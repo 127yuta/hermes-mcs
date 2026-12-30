@@ -209,6 +209,9 @@ def _retained_rows(editions, before, lines, prep):
         return [{**row, "portion_codes": slots} if any(slots) and not row.get("portion_codes") else row
                 for row, slots in zip(rows, codes, strict=True)]
 
+    def untraced_paper(origin):
+        return bool(origin and "trace" not in origin)
+
     retained = {}
     positions = {}
     for (key, version), rx in editions.items():
@@ -241,15 +244,29 @@ def _retained_rows(editions, before, lines, prep):
         original = with_registered_codes(original, origin)
         keys = instructions.course_line_keys(original)
         uncoded_keys = instructions.course_line_keys(without_portion_codes(original))
-        for pos, (row, identity, uncoded) in enumerate(zip(original, keys, uncoded_keys, strict=True), 1):
-            current = positions[mode]
+        rows = list(enumerate(zip(original, keys, uncoded_keys, strict=True), 1))
+        current = positions[mode]
+        exact_matches = {}
+        used = set()
+        for pos, (_, identity, _) in rows:
             kept = current["exact"].get(identity)
+            if kept is not None:
+                exact_matches[pos] = kept
+                used.add(kept)
+        current_paper = untraced_paper(prep.get("paper_origin"))
+        for pos, (row, identity, uncoded) in rows:
+            kept = exact_matches.get(pos)
             if kept is None and mode == "untraced":
                 candidate = current["without_codes"].get(uncoded)
-                if candidate is not None:
+                if candidate is not None and candidate not in used:
                     revised_row = current["rows"][candidate - 1]
-                    if not any(row.get("portion_codes") or ()) or not any(revised_row.get("portion_codes") or ()):
+                    missing_old = not any(row.get("portion_codes") or ())
+                    missing_new = not any(revised_row.get("portion_codes") or ())
+                    if ((missing_old or missing_new)
+                            and (not missing_old or untraced_paper(origin))
+                            and (not missing_new or current_paper)):
                         kept = candidate
+                        used.add(candidate)
             if kept is not None:
                 retained[key, version, pos] = kept
     return retained

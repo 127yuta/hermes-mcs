@@ -144,6 +144,53 @@ class TestRegularPaper(TestCase):
         values.update(issued_on="2027-01-02", copied_from=source["prescription_id"], copy_row_ids=row_ids)
         return case, screen, source, {"values": values, "expected_source_version": source["version"]}
 
+    def coded_copy(self):
+        case, screen, source, body = self.timed_copy([1, 2])
+        body["values"]["lines"] = [dict(source["lines"][0])]
+        body["values"]["copy_row_ids"] = [1]
+        first = case.save(body)
+        assert first["lines"][0].get("portion_codes")
+        assert not first.get("paper_origin")
+        return case, screen, first
+
+    def manual_copy_correction(self, case, first):
+        manual = {key: value for key, value in first["lines"][0].items() if key != "portion_codes"}
+        fields = {"lines": [manual], "prep_groups": [], "mixes": [], "copy_row_ids": [None]}
+        edit = {"id": first["prescription_id"], "expected_version": first["version"], "values": fields}
+        corrected = case.save(edit)
+        assert not corrected["lines"][0].get("portion_codes")
+        return corrected
+
+    def test_untraced_copy_manual_row_accepts_a_stop_or_hold_of_the_coded_source_row(self):
+        for relation in ("stop", "hold"):
+            with self.subTest(relation=relation):
+                case, screen, first = self.coded_copy()
+                corrected = self.manual_copy_correction(case, first)
+                change = _item(relation, previous=_ref(first), start="2027-01-06")
+                edit = {"id": corrected["prescription_id"], "expected_version": corrected["version"],
+                        "values": {"medication_changes": [change]}}
+                shown = screen.preview(edit)
+                saved = screen.request("prescription.update", dict(edit, expected_digest=shown["digest"]))["record"]
+                assert saved["medication_changes"][0]["previous"] == _ref(first)
+
+    def test_untraced_copy_manual_row_keeps_a_saved_stop_or_hold_editable(self):
+        for relation in ("stop", "hold"):
+            with self.subTest(relation=relation):
+                case, screen, first = self.coded_copy()
+                key = first["prescription_id"]
+                manual = {key_: value for key_, value in first["lines"][0].items() if key_ != "portion_codes"}
+                change = _item(relation, previous=_ref(first), start="2027-01-06")
+                fields = {"lines": [manual], "prep_groups": [], "mixes": [], "copy_row_ids": [None],
+                          "medication_changes": [change]}
+                first_edit = {"id": key, "expected_version": first["version"], "values": fields}
+                shown = screen.preview(first_edit)
+                corrected = screen.request("prescription.update", dict(first_edit, expected_digest=shown["digest"]))["record"]
+                edit = {"id": key, "expected_version": corrected["version"],
+                        "values": {"note": "合成再訂正", "medication_changes": [change]}}
+                shown = screen.preview(edit)
+                saved = screen.request("prescription.update", dict(edit, expected_digest=shown["digest"]))["record"]
+                assert saved["medication_changes"][0]["previous"] == _ref(first)
+
     def test_untraced_copy_rejects_an_older_edition_row_that_is_still_retained(self):
         for relation in ("stop", "hold"):
             with self.subTest(relation=relation):
@@ -234,6 +281,69 @@ class TestRegularPaper(TestCase):
                 assert screen.preview(edit, status=400)["fields"] == ["medication_changes.1.previous"]
                 assert screen.request("prescription.update", edit, status=400)["fields"] == [
                     "medication_changes.1.previous"]
+
+    def test_untraced_legacy_paper_does_not_reuse_an_exactly_matched_current_row(self):
+        for relation in ("stop", "hold"):
+            with self.subTest(relation=relation):
+                case = trace.TestPaperTrace()
+                self.addCleanup(case.doCleanups)
+                case.setUp()
+                screen = _Routes(case.db, case.actor, case.pid)
+                body = case.request("paper", timed=True, row_ids=(1,), prescription_kind="regular")
+                origin = dict(case.write("preview", body)["paper_origin"])
+                origin.pop("trace")
+                line = dict(body["values"]["lines"][0], started_on=FIRST)
+                values = dict(body["values"], lines=[line, dict(line, rp_no=2)], paper_origin=origin)
+                digest = prescriptions.draft(case.db, values)["digest"]
+                first = prescriptions.create(case.db, values, actor=case.actor, expected_digest=digest)
+                key = first["prescription_id"]
+                assert len(first["lines"]) == 2
+                assert all(not row.get("portion_codes") for row in first["lines"])
+                codes = first["paper_origin"]["lines"][0]["portion_codes"]
+
+                def coded_dosage(position, portion_codes):
+                    row = case.db.execute("SELECT dosage FROM pharmacy_prescription_lines "
+                                          "WHERE prescription_id=? AND position=?", (key, position)).fetchone()
+                    dosage = json.loads(row["dosage"])
+                    dosage["portion_codes"] = portion_codes
+                    return json.dumps(dosage, ensure_ascii=False, separators=(",", ":"))
+
+                with transaction(case.db):
+                    case.db.execute("UPDATE pharmacy_prescription_lines SET dosage=? "
+                                    "WHERE prescription_id=? AND position=1",
+                                    (coded_dosage(1, codes), key))
+                w = _World(case.db, staff_and_patient=(case.actor, case.pid))
+                noted = w.update(first, note="合成訂正")
+                assert noted["version"] == 2
+                with transaction(case.db):
+                    case.db.execute("UPDATE pharmacy_prescription_lines SET position=60 "
+                                    "WHERE prescription_id=? AND position=1", (key,))
+                    case.db.execute("UPDATE pharmacy_prescription_lines SET position=1,rp_no=1 "
+                                    "WHERE prescription_id=? AND position=2", (key,))
+                    case.db.execute("UPDATE pharmacy_prescription_lines SET position=2,rp_no=2,dosage=? "
+                                    "WHERE prescription_id=? AND position=60",
+                                    (coded_dosage(60, list(reversed(codes))), key))
+                current = prescriptions.prescription(case.db, key)
+                assert not current["lines"][0].get("portion_codes")
+                assert current["lines"][1].get("portion_codes") == list(reversed(codes))
+                removed = _item(relation, previous=_ref(first, 1), start=NOW)
+                retained = _item(relation, previous=_ref(first, 2), start=NOW)
+                base = {"id": key, "expected_version": noted["version"]}
+                removed_edit = dict(base, values={"medication_changes": [removed]})
+                retained_edit = dict(base, values={"medication_changes": [retained]})
+
+                def legacy(raw):
+                    record = json.loads(raw)
+                    if record.get("prescription_id") == key and record.get("version") == first["version"]:
+                        record["lines"][0]["portion_codes"] = codes
+                    return record
+
+                with patch.object(impact, "_audit_record", legacy):
+                    shown = screen.preview(removed_edit)
+                    assert screen.preview(retained_edit, status=400)["fields"] == ["medication_changes.1.previous"]
+                    saved = screen.request("prescription.update", dict(removed_edit, expected_digest=shown["digest"]))[
+                        "record"]
+                    assert saved["medication_changes"][0]["previous"] == _ref(first, 1)
 
     def test_corrections_follow_each_timed_copy_link_and_never_reconnect_manual_rows(self):
         case, screen, source, body = self.timed_copy([1, 2])
