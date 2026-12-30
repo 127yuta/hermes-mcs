@@ -51,9 +51,23 @@ async function checkPrepList() {
     const boundary = workspace(h, mixed);
     await settle();
     assert.match(content(boundary.grid.legend.querySelector("summary")), /一包化 3件・包外 1件/);
+    boundary.grid.legend.querySelector("summary").focus();
     h.run("rxProblems")(boundary.form, ["lines.4.pack_exclusion_note"]);
     assert.equal(boundary.grid.legend.querySelector("details"), null);
     assert.ok(boundary.grid.legend.contains(boundary.grid.prepTarget("exclusions", 4)));
+    assert.ok(document.activeElement === boundary.grid.prepTarget("exclusions", 4));
+
+    const four = workspace(h, sample(4));
+    await settle();
+    h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 400,
+      data: {error: "invalid_fields", fields: ["prep_groups.4.note"]}});
+    four.grid.changed();
+    four.grid.legend.querySelector("summary").focus();
+    h.flush(); await settle();
+    delete h.writes["pharmacy/prescription.preview"];
+    assert.equal(four.grid.legend.querySelector("summary"), null);
+    assert.ok(document.activeElement === four.grid.prepTarget("prep_groups", 4));
+    assert.ok(!four.grid.prepInput);
 
     const {grid, form, field, click, members} = workspace(h, sample(6));
     await settle();
@@ -79,6 +93,25 @@ async function checkPrepList() {
     click("やめる");
     assert.ok(document.activeElement === grid.rows()[5].inputs.drug_name);
     assert.equal(JSON.stringify(grid.collect()), before);
+
+    const marks = {lines: [], missing: [], mixes: [], groups: [
+      {kind: "one_pack", number: 2, positions: [2], fields: [], state: "added"},
+      {kind: "one_pack", number: 6, positions: [6], fields: [], state: "uncertain"}]};
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {previous: {issued_on: "2026-11-01"}, marks});
+    grid.changed();
+    list().firstElementChild.focus();
+    h.flush(); await settle();
+    assert.ok(!list().open && document.activeElement === list().firstElementChild);
+    assert.match(content(list().firstElementChild), /一包化 5件/);
+    assert.ok(list().contains(edit(2)) && !list().contains(edit(6)));
+    assert.match(content(edit(6)), /対応未確定/);
+    grid.refreshPrepLegend();
+    assert.ok(document.activeElement === list().firstElementChild);
+    assert.ok(!list().contains(edit(6)));
+    assert.match(content(edit(6)), /対応未確定/);
+    grid.changed();
+    assert.doesNotMatch(content(edit(6)), /対応未確定/);
+    assert.ok(list().contains(edit(6)));
 
     h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 400,
       data: {error: "invalid_fields", fields: ["prep_groups.5.note"]}});
@@ -118,9 +151,13 @@ async function checkPrepList() {
     // losing the list, changing the draft, or treating it as a regular edit.
     const snapshot = restored.snapshot();
     legend.querySelector(".rx-prep-list").open = true;
+    legend.querySelector(".rx-prep-list").lastElementChild.scrollTop = 86;
+    restored.grid.prepTarget("prep_groups", 6).focus();
     h.model.meta.module_recovery = {pharmacy: ["onetime"]};
     restored.grid.refreshProblems();
     assert.ok(legend.querySelector(".rx-prep-list").open);
+    assert.equal(legend.querySelector(".rx-prep-list").lastElementChild.scrollTop, 86);
+    assert.ok(document.activeElement === restored.grid.prepTarget("prep_groups", 6));
     assert.match(content(legend.querySelector("summary")), /一包化 5件/);
     assert.match(content(legend.querySelector(".hc-caution")), /復旧中/);
     assert.ok(outside(legend.querySelector(".hc-caution")));

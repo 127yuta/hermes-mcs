@@ -886,8 +886,10 @@ function rxDrawMarks(grid, data) {
     if (labels.has(text)) return;
     labels.add(text);
     seen.set(target, labels);
-    const node = el("span", text, "rx-diff chip chip-" + (state === "uncertain" || state === "missing" ? "warn" : "info"));
+    const warning = state === "uncertain" || state === "missing";
+    const node = el("span", text, "rx-diff chip chip-" + (warning ? "warn" : "info"));
     target.append(node);
+    if (warning && target.prepItem) target.closest(".rx-prep-list")?.showPrepTarget(target);
     grid.diffNodes.push(node);
   };
   const states = {changed: "変更", added: "追加", uncertain: "対応未確定", missing: "今回の処方に記載なし"};

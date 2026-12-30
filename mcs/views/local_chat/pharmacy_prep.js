@@ -730,6 +730,27 @@ function rxPrepEditor(grid, unmark) {
       } else issue(target || grid.rows()[0]?.op, message, prefix, target && (() => target.openProblem(part)));
     }
   };
+  // Moving buttons out of a disclosure or rebuilding it can drop focus to the
+  // document. Match the actual instruction, never its renumbered position.
+  function rememberList(promoted) {
+    const list = grid.legend.querySelector(".rx-prep-list");
+    if (!list) return;
+    const active = document.activeElement;
+    const inside = list.contains(active);
+    const top = !promoted && list.open ? list.lastElementChild.scrollTop : 0;
+    if (!inside && !top) return;
+    return () => {
+      const current = grid.legend.querySelector(".rx-prep-list");
+      if (top && current?.open) current.lastElementChild.scrollTop = top;
+      if (!inside) return;
+      const same = active.prepItem && [...targets.values()].find(button => button.prepItem === active.prepItem);
+      const next = same || current?.firstElementChild || promoted || grid.legend.querySelector("button");
+      if (!next || next === document.activeElement) return;
+      next.focus({preventScroll: true});
+      next.scrollIntoView?.({block: "nearest", inline: "nearest"});
+    };
+  }
+
   // Only ordinary edit buttons still standing alone after the one-time choices
   // were paired can move into the list. Keep the original targets for navigation.
   function prepList(buttons, methods) {
@@ -755,20 +776,26 @@ function rxPrepEditor(grid, unmark) {
     // visible even if the reader closes the list before finishing the correction.
     details.showPrepTarget = button => {
       if (!list.contains(button)) return;
+      const restore = rememberList(button);
       details.before(button);
       if (list.children.length <= directLimit) {
         details.before(...list.children);
         details.remove();
       } else describe();
+      restore?.();
     };
     return [...buttons.filter(button => !methods.has(button)), details];
   }
 
   grid.refreshPrepLegend = () => {
     const {changes, numbers} = grid.mixPlan();
-    grid.drawPrepLegend(changes, numbers);
+    // Recovery changes the available actions, not the comparison. Move its
+    // live nodes so clearing the comparison still removes the same marks.
+    const previous = new Map([...targets.values()].map(button => [button.prepItem, button]));
+    grid.drawPrepLegend(changes, numbers, previous);
   };
-  grid.drawPrepLegend = (changes, numbers) => {
+  grid.drawPrepLegend = (changes, numbers, previous) => {
+    const restore = rememberList();
     grid.refreshPrepUndo?.();
     for (const target of targets.values()) unmark?.(target);
     targets.clear();
@@ -781,6 +808,11 @@ function rxPrepEditor(grid, unmark) {
       button.openProblem = part => open(type, row, item, part, button);
       if (type === "group") button.openCell = (drug, cell) => open(type, drug, item, null, button, cell);
       if (key) targets.set(key, button);
+      const prior = previous?.get(item);
+      if (prior) {
+        button.append(...prior.querySelectorAll(".rx-diff"));
+        needs ||= !!button.querySelector(".chip-warn");
+      }
       if (!needs && item !== grid.prepInput?.prepItem) {
         methods.set(button, type === "group" ? RX_PREP_KINDS[item.kind] : type === "mix" ? "混合" : "包外");
       }
@@ -815,6 +847,7 @@ function rxPrepEditor(grid, unmark) {
     grid.legend.replaceChildren(...(buttons.length ? [el("span", "調剤の指示", "rx-legend-title"),
       ...prepList(buttons, methods)] : []));
     grid.legend.hidden = !buttons.length;
+    restore?.();
     grid.drawInstructions(model, {changes, numbers});
   };
 
