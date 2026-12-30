@@ -7942,6 +7942,9 @@
     "pharmacy_rp_table.js": [
      "RX_MAX_LINES"
     ],
+    "pharmacy_injection_view.js": [
+     "rxInjectionLine"
+    ],
     "pharmacy_dose_view.js": [
      "rxDoseDayCheck",
      "rxKnownTimings"
