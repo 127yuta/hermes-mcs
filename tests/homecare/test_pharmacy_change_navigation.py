@@ -9,17 +9,14 @@ import pharmacy_zero_dispense_followups as zdf
 
 QR, PREV, OPT = nav.PANELS
 
-
 def _ctx(*keys):
     lines = [dict(row_key=k, line_id=f"ln-{i}", drug_name="同名の合成薬") for i, k in enumerate(keys, 1)]
     return dict(patient_id=101, prescription_id=500, version=1, lines=lines)
-
 
 def _plan(ctx, keys, required=()):
     reason = dict(panel=PREV, reason_key="pack", label="別包", targets=[dict(row_key=k) for k in keys])
     return nav.build_navigation_plan(ctx, open_panel=PREV, reasons=[reason],
                                      required_inputs=[dict(row_key=k) for k in required])
-
 
 def test_round_trip():
     ctx = _ctx(*range(1, 13))
@@ -49,7 +46,6 @@ def test_round_trip():
     state, only = nav.open_comparison_panel(state, single, PREV)
     assert not only["show_prev_next"] and not nav.step_comparison(state, single)[1]["focus_changed"]
 
-
 def test_access():
     ctx = _ctx("A")
     for denied in (dict(authorized=False), dict(patient_id=202), dict(version=True), dict(permitted=False)):
@@ -59,7 +55,6 @@ def test_access():
         assert not plan["active_reasons"] and not plan["required_targets"]
     denied = _plan(dict(ctx, authorized=False), "A", "A")
     assert not denied["active_reasons"] and not denied["required_targets"]
-
 
 def test_removed_and_recounted():
     ctx = _ctx("A", "B")
@@ -86,7 +81,6 @@ def test_removed_and_recounted():
         state, move = nav.reconcile_navigation(required, _plan(dict(ctx, **change), "AB"))
         assert move["focus_target"] == "summary" and not state["panel_cursors"] and not state["origin_snapshot"]
 
-
 def test_escape():
     ui = dict(ime_composing=True, candidate_open=True, modal_open=True, detail_open=True)
     for key, action in zip(list(ui), ("commit_ime", "close_candidate", "close_modal", "close_detail")):
@@ -94,28 +88,51 @@ def test_escape():
         del ui[key]
     assert not nav.resolve_escape(ui)["handled"]
 
-
 def _rx(pid, issued, code, name):
-    return {"prescription_id": pid, "version": 1, "patient_id": 101, "authorized": True, "voided_at": None, "issued_on": issued, "source_key": 1,
-            "institution": "合成院", "department": "内科", "original_read": True, "lines": [{"code_system": "yj", "drug_code": code, "drug_name": name}]}
+    return dict(prescription_id=pid, version=1, patient_id=101, authorized=True, voided_at=None, issued_on=issued,
+                source_key=1, institution="合成院", department="内科", original_read=True,
+                lines=[dict(code_system="yj", drug_code=code, drug_name=name)])
 
+def _change(n):
+    before = dict(prescription_id=499, version=1, line_id=f"ln-{n}", position=n)
+    return dict(patient_id=101, source_key=1, department="内科", base_edition=dict(prescription_id=499, version=1),
+                current_edition=dict(prescription_id=500, version=1), instruction_id="i1", origin_kind="inquiry",
+                instruction_version=1, change_kind="timing", starts_on="2027-01-10", ends_on="2027-01-23",
+                timings=["evening"], drug_code=f"1111001F000{n}", drug_name=f"合成薬{n}",
+                before_ref=before, after_ref=dict(before, prescription_id=500),
+                differences=dict(timing=dict(before=["morning"], after=["evening"])))
+
+def test_stored_positions_and_fields():
+    ctx = _ctx("A", "B")
+    ctx["lines"][0]["position"], ctx["lines"][1]["position"] = 2, 3
+    change = dict(_change(2), input_required=["days", "dose"])
+    change["after_ref"].update(line_id=None, stored_position=3)
+    grouped = cg.group_change_records(101, [change])
+    missing = [dict(position=2, field=f, timings=["evening"]) for f in change["input_required"]]
+    for summary in (None, es.summarize_entry(ctx, missing_inputs=missing)):
+        plan = nav.build_navigation_plan(ctx, grouped_changes=grouped, entry_summary=summary)
+        assert [t["row_key"] for r in plan["reasons"].values() for t in r["targets"]] == ["B"]
+        assert [t["target_id"] for t in plan["required_targets"]] == ["line:B:evening:days", "line:B:evening:dose"]
+    change["after_ref"]["stored_position"] = 2
+    plan = nav.build_navigation_plan(ctx, open_panel=PREV, grouped_changes=cg.group_change_records(101, [change]))
+    assert not plan["active_reasons"] and not plan["required_targets"]
 
 def test_contracts():
     ctx = _ctx("rk-1", "rk-2", "rk-3")
-    grouped = cg.group_change_records(101, [{"patient_id": 101, "source_key": 1, "department": "内科", "base_edition": {"prescription_id": 499, "version": 1},
-        "current_edition": {"prescription_id": 500, "version": 1}, "instruction_id": "i1", "origin_kind": "inquiry", "instruction_version": 1, "change_kind": "timing",
-        "starts_on": "2027-01-10", "ends_on": "2027-01-23", "timings": ["evening"], "drug_code": f"1111001F000{n}", "drug_name": f"合成薬{n}",
-        "before_ref": {"prescription_id": 499, "version": 1, "line_id": f"ln-{n}", "position": n}, "after_ref": {"prescription_id": 500, "version": 1, "line_id": f"ln-{n}", "position": n},
-        "differences": {"timing": {"before": ["morning"], "after": ["evening"]}}} for n in (1, 2)])
+    grouped = cg.group_change_records(101, [_change(1), _change(2)])
     missing = [dict(position=3, field=f, timings=["morning"]) for f in ("days", "dose")]
     summary = es.summarize_entry(ctx, missing_inputs=missing[:1])
-    zdf_out = zdf.evaluate(101, 500, prescriptions=[_rx(498, "2026-12-01", "9999001F0001", "非交付F"), _rx(499, "2026-12-15", "1111001F0001", "合成薬1"), _rx(500, "2027-01-10", "1111001F0001", "合成薬1")],
-        adjustments=[{"adjustment_id": 1, "version": 1, "patient_id": 101, "authorized": True, "cancelled_at": None, "category": "residual", "outcome": "not_dispensed",
-                      "scope": "linked", "role": "continue", "prescription_id": 499, "prescription_version": 1, "source_prescription_id": 498, "source_prescription_version": 1, "source_position": 1}],
-        decisions=[], confirmations=[])
-    reasons = [{"panel": "origin_diff", "reason_key": "qr1", "label": "QR原本差", "targets": [{"row_key": "rk-1"}, {"row_key": "rk-3"}]},
-               {"panel": "optional_candidate", "reason_key": "opt1", "label": "任意比較", "targets": [{"row_key": "rk-2"}, {"row_key": "rk-3"}]}]
-    plan = nav.build_navigation_plan(ctx, open_panel="origin_diff", grouped_changes=grouped, entry_summary=summary, zero_dispense=zdf_out, reasons=reasons)
+    rx = [_rx(498, "2026-12-01", "9999001F0001", "非交付F"), _rx(499, "2026-12-15", "1111001F0001", "合成薬1"),
+          _rx(500, "2027-01-10", "1111001F0001", "合成薬1")]
+    adjustment = dict(adjustment_id=1, version=1, patient_id=101, authorized=True, cancelled_at=None,
+                      category="residual", outcome="not_dispensed", scope="linked", role="continue",
+                      prescription_id=499, prescription_version=1, source_prescription_id=498,
+                      source_prescription_version=1, source_position=1)
+    zdf_out = zdf.evaluate(101, 500, prescriptions=rx, adjustments=[adjustment], decisions=[], confirmations=[])
+    reasons = [dict(panel=QR, reason_key="qr1", label="QR原本差", targets=[dict(row_key=k) for k in ("rk-1", "rk-3")]),
+               dict(panel=OPT, reason_key="opt1", label="任意比較", targets=[dict(row_key=k) for k in ("rk-2", "rk-3")])]
+    plan = nav.build_navigation_plan(ctx, open_panel=QR, grouped_changes=grouped, entry_summary=summary,
+                                     zero_dispense=zdf_out, reasons=reasons)
     assert len(plan["required_targets"]) == 1 and len(plan["active_reasons"]) == 1
     assert next(r for k, r in plan["reasons"].items() if k.startswith("previous_diff:inst:"))["count"] == 2
     state, move = nav.open_comparison_panel(nav.create_navigation_state(ctx), plan, PREV)
