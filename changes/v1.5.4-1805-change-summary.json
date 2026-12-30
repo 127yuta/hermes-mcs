@@ -1,0 +1,12 @@
+{
+  "category": "added",
+  "title": "処方登録前プレビューに変更の束ね・集計・逆引き参照を追加",
+  "summary": "処方の登録前プレビューで、既存の調剤・服用の要約に加えて、変更指示の束ね（#1804 の status/groups/summary 等）、件数の集計、変更理由ごとの行参照、今回行・前回行・服用時点からの逆引き表を同じ応答で返すようになりました。既存の応答キー・保存処理・画面の既定動作は変わりません。",
+  "upgrade": "追加の操作や設定変更は不要です。既存の画面・保存処理・承認条件・既定値は変わりません。",
+  "details": [
+    "変更の束ねと件数は既存の比較結果と調剤区分の集計だけを使い、患者名や患者IDは応答に含めません。前回だけの薬は交付なし・中止と推測せず、重複を排除して別集計のまま保持します。",
+    "行の照合は比較結果の位置・保存ID・行キーが一致するときだけ確定し、食い違う場合は証明できない変更として独立差分のまま返します。別の処方への自動切替や、保存されていない版・IDの作成は行いません。",
+    "集計には total_drugs・same_count・changed_count・new_only_count・uncomparable_count・previous_only_{total,omitted,uncertain}_count・instruction_count・diff_count・total_change_units・affected_drug_count・affected_timing_count・comparison_fetch_count・counts_consistent を含め、比較を取得していない場合や無効時は null で返します。"
+  ],
+  "refs": ["#1805", "mcs/homecare/pharmacy/pharmacy_change_summary.py", "mcs/homecare/pharmacy/pharmacy_entry_preview.py", "tests/homecare/test_pharmacy_change_summary.py", "tests/homecare/test_pharmacy_entry_preview.py"]
+}
