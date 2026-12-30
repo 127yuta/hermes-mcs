@@ -344,7 +344,8 @@ def _listed_amounts(text, slots, phases):
 
 def _dosing_note(part, timing, slots, phases):
     """連絡文の一部にある時刻と、服用の時刻や量を指示する句を区別する。"""
-    if pharmacy_dosage.single_amount_only(timing):
+    amount_text = timing.removesuffix("ずつ")
+    if pharmacy_dosage.single_amount_only(amount_text):
         return False
     if part == timing and _listed_amounts(part, slots, phases):
         return False
@@ -355,7 +356,7 @@ def _dosing_note(part, timing, slots, phases):
     count = _DAILY_COUNT_PREFIX.match(timing)
     if _CLOCK_NOTE.fullmatch(timing, count.end() if count else 0):
         return True
-    amount = re.search(r"(?<![0-9])[0-9]+(?:[./][0-9]+)?[^0-9./]+$", timing.removesuffix("ずつ"))
+    amount = re.search(r"(?<![0-9])[0-9]+(?:[./][0-9]+)?[^0-9./]+$", amount_text)
     if not amount or not pharmacy_dosage.single_amount_only(amount[0]):
         return False
     prefix = timing[:amount.start()]

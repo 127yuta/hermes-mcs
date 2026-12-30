@@ -397,7 +397,8 @@ class CourseScheduleTests(TestCase):
         self.assertEqual([d["timings"] for d in plan["schedule"]], [["morning"], ["evening"]] * 3 + [["morning"]])
 
     def test_amount_notes_preserve_matching_timings(self):
-        for note in ("1回1錠", "1回1錠服用", "前回残薬14錠", "12/1現在残薬14錠", "牛乳と2時間あけて服用"):
+        for note in ("1回1錠", "1回1錠服用", "1回1錠ずつ", "1回1錠ずつ服用",
+                     "前回残薬14錠", "12/1現在残薬14錠", "牛乳と2時間あけて服用"):
             with self.subTest(note=note):
                 self.assertEqual(_plan(comment=note, usage="朝食後")["planned_doses"], 7)
         for note in ("朝1錠 夕1錠", "朝1錠・夕1錠", "朝食後1錠、夕食後1錠", "朝食後1錠 夕食後1錠"):
