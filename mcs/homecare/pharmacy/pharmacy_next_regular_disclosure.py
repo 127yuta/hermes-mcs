@@ -3,6 +3,7 @@ from copy import deepcopy
 
 import pharmacy_entry_summary as entry
 import pharmacy_next_regular_outlook as outlook
+import pharmacy_rp as rp
 from pharmacy_usage import TIMING_WORDS
 
 _LABELS = {outlook.CANDIDATE: "次回に照合する", outlook.ENDS_THIS_TIME: "今回で終了", outlook.NEEDS_RECHECK: "次回要確認", outlook.INSUFFICIENT_BASIS: "次回要確認"}
@@ -86,8 +87,14 @@ def _change_view(draft):
 def _instruction(draft, pos, timing, reasons, changes):
     line = draft["lines"][pos - 1]
     groups = draft.get("prep_groups", ())
-    grouped = any(g["kind"] == "one_pack" and pos in g["positions"] for g in groups)
-    method = _packing(groups, pos, timing, "一包化" if line.get("one_pack") and not grouped else "包装指定なし")
+    kinds = {g["kind"] for g in groups if g["kind"] in _PACK and pos in g["positions"]}
+    default = "包装指定なし"
+    if line.get("one_pack"):
+        if "one_pack" not in kinds:
+            default = "一包化"
+    elif not kinds and line.get("pack_exclusion") in rp.PACK_EXCLUSIONS:
+        default = "包外"
+    method = _packing(groups, pos, timing, default)
     if line.get("stopped") or "latest_stop" in reasons:
         return "中止"
     if "latest_transfer" in reasons:
