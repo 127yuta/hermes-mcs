@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "前回処方の訂正で引継ぎの根拠が全薬失効しないように",
+  "summary": "中断後の再確認で、前回処方のメモの訂正や1つの薬の訂正が、今回のすべての薬の包装・日付・今回量を失効させないようにしました。引き継いだ行と項目に関係する変更を再確認の対象にします。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "前回処方の版番号ではなく、引継ぎ元の行の内容を、包装・日付・今回量に分けて照合します。",
+    "前回の期間や製品を訂正して期間確定が外れた場合は、同じ前回処方から引き継ぐほかの薬も日付を再確認します。",
+    "根拠を表示した後に前回処方が訂正された場合は、これまでどおり採用できません。"
+  ],
+  "refs": [
+    "#1810",
+    "#1789",
+    "mcs/homecare/pharmacy/pharmacy_evidence_snapshot.py",
+    "tests/homecare/test_pharmacy_recheck_adopted_sources.py",
+    "docs/specs/pharmacy-evidence-snapshot.md"
+  ]
+}

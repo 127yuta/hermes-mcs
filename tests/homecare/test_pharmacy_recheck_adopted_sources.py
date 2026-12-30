@@ -13,6 +13,7 @@ from homecare_records import InvalidFields
 import homecare_testkit as kit
 import pharmacy_evidence_resume as resume
 import pharmacy_prep as prep
+import pharmacy_prescriptions as prescriptions
 import test_pharmacy_carryover_registration as carryover
 from test_pharmacy_medication_changes import _drug, _item, _ref
 
@@ -164,9 +165,7 @@ class RecheckAdoptedSources(TestCase):
         self.assertEqual(len(self.store._entries), 1)
         self.assertEqual(self.invalidated(key), self.UNCHANGED)
 
-    # ---- 以下2件は現行の実装では失敗する（意図した赤） ----
-    # pharmacy_evidence_snapshot._changes の継続採用の照合値が前回処方の版番号を含むため、
-    # 前回処方のどんな訂正でも、全薬の包装・期間・今回量が失効する。
+    # ---- 前回処方の訂正は、採用した元の行と軸にだけ届く ----
 
     def test_memo_only_correction_of_previous_keeps_carried_evidence(self):
         """仕様: 版や全体の更新だけで全行を失効させない。前回のメモだけの訂正では失効しない。"""
@@ -180,3 +179,64 @@ class RecheckAdoptedSources(TestCase):
         lines[0].update(pack_exclusion="preference", pack_exclusion_note="合成の前回訂正")
         self.w.update(self.case.old, lines=lines, prep_groups=[], mixes=[])
         self.assertEqual(self.invalidated(key), {1: {"packaging": ["change_updated"]}, 2: {}})
+
+    def correct_previous(self, lines=None, **fields):
+        if lines is None:
+            lines = _lines(*OLD)
+        self.w.update(self.case.old, lines=lines, prep_groups=[], mixes=[], **fields)
+
+    def test_reordering_previous_rows_keeps_each_source(self):
+        key = self.capture(self.BOTH)
+        lines = _lines(*OLD)[::-1]
+        for number, line in enumerate(lines, 1):
+            line["rp_no"] = number
+        self.correct_previous(lines)
+        self.assertEqual(self.invalidated(key), self.UNCHANGED)
+
+    def test_dose_period_or_product_correction_of_previous_a_leaves_b(self):
+        def dose(line):
+            line.update(_separate_rp("A", amount="2", days=7, started_on=OLD[0], ended_on=OLD[1]))
+
+        def period(line):
+            line.update(days=8, ended_on="2026-12-08")
+
+        def product(line):
+            line.update(drug_name="合成薬D", drug_code="690000004")
+
+        # 期間と製品の訂正は前回処方の期間確定を外すため、Bの元の期間も未確定になる。用量の訂正では外れない。
+        unconfirmed = {"dates": ["change_updated"]}
+        for change, axes, peer in ((dose, {"packaging", "dates", "current_quantity"}, {}),
+                                   (period, {"dates", "current_quantity"}, unconfirmed),
+                                   (product, {"packaging", "dates", "current_quantity"}, unconfirmed)):
+            with self.subTest(change=change.__name__):
+                self.doCleanups()
+                self.setUp()
+                key = self.capture(self.BOTH)
+                lines = _lines(*OLD)
+                change(lines[0])
+                self.correct_previous(lines)
+                confirmed = prescriptions.prescription(self.db, self.case.old["prescription_id"])
+                self.assertEqual(bool(confirmed.get("period_confirmed_at")), not peer)
+                result = self.invalidated(key)
+                self.assertEqual(result[2], peer)
+                self.assertEqual(set(result[1]), axes)
+
+    def test_previous_issue_date_correction_reaches_the_dates_axis(self):
+        key = self.capture(self.BOTH)
+        self.correct_previous(issued_on="2026-11-30")
+        result = self.invalidated(key)
+        for position in (1, 2):
+            self.assertIn("dates", result[position])
+            self.assertNotIn("current_quantity", result[position])
+
+    def test_previous_edition_is_still_checked_at_capture_and_lost_source_is_not_unchanged(self):
+        revision = self.send("prepare")["revision"]
+        self.w.update(self.case.old, note="合成メモ")
+        self.assertEqual(self.send("capture", expected_revision=revision, targets=self.targets(self.BOTH)),
+                         resume.snapshot.compare(None, None))
+        key = self.capture(self.BOTH)
+        prescriptions.void(self.db, self.case.old["prescription_id"], "entry_error", "合成の取消",
+                           expected_version=self.case.old["version"] + 1, actor=self.w.actor)
+        result = self.invalidated(key)
+        for position in (1, 2):
+            self.assertEqual(set(result[position]), {"packaging", "dates", "current_quantity"})
