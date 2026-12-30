@@ -199,6 +199,42 @@ class TestRegularPaper(TestCase):
                     assert screen.request("prescription.update", edit, status=400)["fields"] == [
                         "medication_changes.1.previous"]
 
+    def test_untraced_legacy_paper_ignores_codes_when_either_side_is_ambiguous(self):
+        for with_instructions, relation in product((False, True), ("stop", "hold")):
+            with self.subTest(with_instructions=with_instructions, relation=relation):
+                case = trace.TestPaperTrace()
+                self.addCleanup(case.doCleanups)
+                case.setUp()
+                screen = _Routes(case.db, case.actor, case.pid)
+                body = case.request("paper", timed=True, row_ids=(1,), prescription_kind="regular")
+                origin = dict(case.write("preview", body)["paper_origin"])
+                origin.pop("trace")
+                line = dict(body["values"]["lines"][0], started_on=FIRST)
+                lines = [line, dict(line, rp_no=2, started_on=MIDDLE)]
+                values = dict(body["values"], lines=lines, paper_origin=origin)
+                if with_instructions:
+                    values["instructions"] = [_packing(1)]
+                digest = prescriptions.draft(case.db, values)["digest"]
+                first = prescriptions.create(case.db, values, actor=case.actor, expected_digest=digest)
+                key = first["prescription_id"]
+                assert len(first["lines"]) == 2
+                assert all(not row.get("portion_codes") for row in first["lines"])
+                w = _World(case.db, staff_and_patient=(case.actor, case.pid))
+                noted = w.update(first, note="合成訂正")
+                assert noted["version"] == 2
+                with transaction(case.db):
+                    case.db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=2", (key,))
+                before = prescriptions.prescription(case.db, key)
+                assert len(before["lines"]) == 1 and not before["lines"][0].get("portion_codes")
+                assert "trace" not in before["paper_origin"]
+                assert any(before["paper_origin"]["lines"][0].get("portion_codes") or ())
+                change = _item(relation, previous=_ref(first), start=NOW)
+                edit = {"id": key, "expected_version": noted["version"], "values": {"medication_changes": [change]}}
+
+                assert screen.preview(edit, status=400)["fields"] == ["medication_changes.1.previous"]
+                assert screen.request("prescription.update", edit, status=400)["fields"] == [
+                    "medication_changes.1.previous"]
+
     def test_corrections_follow_each_timed_copy_link_and_never_reconnect_manual_rows(self):
         case, screen, source, body = self.timed_copy([1, 2])
         current = case.save(body)

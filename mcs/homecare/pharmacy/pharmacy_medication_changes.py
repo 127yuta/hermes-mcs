@@ -201,6 +201,9 @@ def _retained_rows(editions, before, lines, prep):
     def without_origin_positions(rows):
         return [{key: value for key, value in row.items() if key != "origin_position"} for row in rows]
 
+    def without_portion_codes(rows):
+        return [{key: value for key, value in row.items() if key != "portion_codes"} for row in rows]
+
     def with_registered_codes(rows, origin):
         codes = registered_codes({"lines": rows, "paper_origin": origin})
         return [{**row, "portion_codes": slots} if any(slots) and not row.get("portion_codes") else row
@@ -226,14 +229,29 @@ def _retained_rows(editions, before, lines, prep):
             else:
                 revised = without_origin_positions(lines)
             revised = with_registered_codes(revised, prep.get("paper_origin"))
-            positions[mode] = {identity: pos for pos, identity in enumerate(instructions.course_line_keys(revised), 1)}
+            positions[mode] = {
+                "rows": revised,
+                "exact": {identity: pos for pos, identity in enumerate(instructions.course_line_keys(revised), 1)},
+                "without_codes": {identity: pos for pos, identity in enumerate(
+                    instructions.course_line_keys(without_portion_codes(revised)), 1)},
+            }
         original = traced_lines(source["lines"], origin)
         if mode == "untraced":
             original = without_origin_positions(original)
         original = with_registered_codes(original, origin)
-        for pos, identity in enumerate(instructions.course_line_keys(original), 1):
-            if identity in positions[mode]:
-                retained[key, version, pos] = positions[mode][identity]
+        keys = instructions.course_line_keys(original)
+        uncoded_keys = instructions.course_line_keys(without_portion_codes(original))
+        for pos, (row, identity, uncoded) in enumerate(zip(original, keys, uncoded_keys, strict=True), 1):
+            current = positions[mode]
+            kept = current["exact"].get(identity)
+            if kept is None and mode == "untraced":
+                candidate = current["without_codes"].get(uncoded)
+                if candidate is not None:
+                    revised_row = current["rows"][candidate - 1]
+                    if not any(row.get("portion_codes") or ()) or not any(revised_row.get("portion_codes") or ()):
+                        kept = candidate
+            if kept is not None:
+                retained[key, version, pos] = kept
     return retained
 
 
