@@ -202,17 +202,25 @@ def start_preview(db, body, draft, ctx):
     key, version = draft["copied_from"], origin["source_version"]
     request = {"patient_id": draft["patient_id"], "prescription_id": key, "version": version,
                "source_key": body["expected_previous_key"], "targets": []}
-    selected = {}
+    selected, matched, paper = {}, set(), None
     for row in plan["lines"]:
-        shown["lines"].append({**{name: row[name] for name in
-                                  ("position", "rp_no", "decision", "reasons", "reference_started_on")},
-                               "previous_ended_on": row["basis"].get("previous_ended_on")})
+        basis = row["basis"]
+        same = basis["previous_prescription_id"] == key and basis["previous_version"] == version
+        if same:
+            matched.add(row["position"])
+        shown["lines"].append({**{name: row[name] for name in ("position", "rp_no", "decision", "reasons")},
+                               "reference_started_on": row["reference_started_on"] if same else None,
+                               "previous_ended_on": basis.get("previous_ended_on") if same else None})
     for group in plan["rp_groups"]:
         rows = [plan["lines"][n - 1] for n in group["positions"]]
-        if not all(row["basis"]["previous_prescription_id"] == key and row["basis"]["previous_version"] == version
-                   and not row["extension"]["findings"] for row in rows):
+        if not all(row["position"] in matched and not row["extension"]["findings"] for row in rows):
             continue
         if group["decision"] == continuation.REFERENCE_ONLY and _late_start_options(rows):
+            # 自動案の登録検査を通らない選択肢も、紙の未解決指示が残る可能性を除外できない。
+            if paper is None:
+                paper = from_paper(current) or from_paper(_source(db, key))
+            if paper:
+                continue
             for row in rows:
                 shown["lines"][row["position"] - 1].update(
                     {name: row[name] for name in ("start_choices", "before_issued_diff", "paper_source_check_required")})

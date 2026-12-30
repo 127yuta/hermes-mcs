@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "前回Doで開始日の根拠にする処方の照合",
+  "summary": "前回Doでは、写し元と異なる処方や版の終了日を参考日として表示しません。紙の原指示や処方QRに由来する場合は、処方日より前の日付をそのまま採用する選択肢を出しません。",
+  "upgrade": "設定の変更は不要です。原本を確認して日付を手入力できます。",
+  "details": ["同じ剤に照合できない薬がある場合は、その剤への一括採用を保留します。ほかの剤は個別に判定します。"],
+  "refs": [
+    "#1878",
+    "#1751",
+    "#1749",
+    "mcs/homecare/pharmacy/pharmacy_carryover_registration.py",
+    "tests/homecare/test_pharmacy_carryover_registration.py",
+    "docs/specs/pharmacy-regular-start-plan.md"
+  ]
+}
