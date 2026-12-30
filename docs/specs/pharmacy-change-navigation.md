@@ -7,6 +7,12 @@
 `prescription.preview` に `entry_summary: true` を付けると、同じ比較で照合した移動先を
 `entry_summary.change_navigation.reasons` に返す。比較をやり直したり、未保存の処方に版を付けたりしない。
 
+同じ薬で混合の印と追加指示の両方が変わった場合、影響する薬は1件、変更理由は2件と数える。
+`grouped_changes.groups[].comparison_item` は、同じ応答内の比較明細を示す。
+`collection` が `groups` または `mixes` なら `marks` 内の同名の配列、それ以外は
+`instruction_comparison` または `standalone_preparation_comparison` の `items` を参照する。
+`number` は先頭を1とした配列内の順番で、保存した指示の番号としては使えない。
+
 | 項目 | 対応する値 |
 | --- | --- |
 | `group_key` | `grouped_changes` の変更理由 |

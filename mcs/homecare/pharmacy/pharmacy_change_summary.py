@@ -34,7 +34,7 @@ _FETCH_STATES = frozenset({"not_fetched", "loading", "failed"})
 _UNIQUE_KEYS = (
     "position", "change_kind", "status", "relation", "role", "timings", "effective_period",
     "instruction_id", "instruction_version", "origin_kind", "confirmation", "differences",
-    "before_ref", "after_ref", "drug_code",
+    "before_ref", "after_ref", "drug_code", "comparison_item",
 )
 
 
@@ -144,14 +144,14 @@ def _change_rows(current, comparison, pairs):
             kind = "date"
         else:
             kind = state if state in ("changed", "uncertain") else "changed"
-        yield (mark["position"], kind, fields, timings, state == "uncertain")
+        yield (mark["position"], kind, fields, timings, state == "uncertain", None)
 
     standalone = comparison.get("standalone_preparation_comparison") or {}
     unavailable = standalone.get("unavailable_collections", ())
     for key, collection in (("groups", "prep_groups"), ("mixes", "mixes")):
         if collection in unavailable:
             continue
-        for mark in marks.get(key, ()):
+        for index, mark in enumerate(marks.get(key, ()), 1):
             if mark["state"] == "same":
                 continue
             fields, _ = _mark_meta(mark)
@@ -161,16 +161,16 @@ def _change_rows(current, comparison, pairs):
                 if mark.get("number") and key == "groups" and group["group_no"] == mark["number"]:
                     timings.extend(group.get("timings") or ())
             for pos in _positions(mark, pairs):
-                yield (pos, mark.get("kind") or key, fields, timings, mark["state"] == "uncertain")
+                yield (pos, mark.get("kind") or key, fields, timings, mark["state"] == "uncertain", (key, index))
 
-    for compared in (comparison.get("instruction_comparison") or {}, standalone):
-        for item in compared.get("items", ()):
+    for key in ("instruction_comparison", "standalone_preparation_comparison"):
+        for index, item in enumerate((comparison.get(key) or {}).get("items", ()), 1):
             if item["status"] == "same":
                 continue
             axes = set(item.get("changed_axes", ()))
             unknown = item["status"] != "different" or bool(item.get("uncomparable_axes"))
             for pos in _positions(item, pairs):
-                yield (pos, item["kind"], axes, item.get("timings"), unknown)
+                yield (pos, item["kind"], axes, item.get("timings"), unknown, (key, index))
 
 
 def _axes(fields):
@@ -202,13 +202,12 @@ def _draft_record(pid, current, row, pos, inverse, edition, kind, fields, timing
 
 def _append_unique(records, record):
     key = canonical({k: record.get(k) for k in _UNIQUE_KEYS})
-    if key not in {canonical({k: old.get(k) for k in _UNIQUE_KEYS}) for old in records}:
-        records.append(record)
+    records.setdefault(key, record)
 
 
 def _medication_records(pid, current, rows, edition):
     """既存の薬ごとの判断を束ね入力へ写す。relation を change_kind の別名にしない。"""
-    records = []
+    records = {}
     raw_items = current.get("medication_changes") or ()
     if not isinstance(raw_items, (list, tuple)):
         raise InvalidFields(["medication_changes"])
@@ -261,10 +260,13 @@ def _draft_groups(pid, current, comparison, entry, rows, pairs):
                                     comparison_reason=state or entry["status"])
     inverse = {c: p for p, c in pairs.items()}
     records = _medication_records(pid, current, rows, edition)
-    for pos, kind, fields, timings, unknown in _change_rows(current, comparison, pairs):
+    for pos, kind, fields, timings, unknown, item in _change_rows(current, comparison, pairs):
         if pos not in rows:
             continue
         record = _draft_record(pid, current, rows[pos], pos, inverse, edition, kind, fields, timings)
+        if item:
+            # 同じ薬・同じ時点でも、単独の印と追加指示は別の変更。今回の比較内だけで識別する。
+            record["comparison_item"] = item
         if unknown:
             record["status"] = "undecidable"
         _append_unique(records, record)
@@ -274,7 +276,7 @@ def _draft_groups(pid, current, comparison, entry, rows, pairs):
                         or set(inverse) != set(rows)):
         status = "uncomparable"
     source = current.get("source_id")
-    return group_change_records(pid, records, expected_base_edition=edition, comparison_status=status,
+    return group_change_records(pid, list(records.values()), expected_base_edition=edition, comparison_status=status,
                                 expected_source_key=source if positive(source) else None)
 
 

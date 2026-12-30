@@ -46,6 +46,20 @@ class EntryMethods(TestCase):
                 values = self.w.values("2026-12-08", [_cream(mark)], instructions=[_mix(note)])
                 result = self.preview(dict(values=values))
                 self.assertEqual(result["entry_summary"]["dispensing"]["changed_count"], 1)
+                entry = result["entry_summary"]
+                expected = set()
+                if not mark:
+                    expected.add("standalone_preparation_comparison")
+                if note.endswith("乙"):
+                    expected.add("instruction_comparison")
+                groups = entry["grouped_changes"]["groups"]
+                self.assertEqual({(g["comparison_item"]["collection"], g["comparison_item"]["number"])
+                                  for g in groups}, {(k, 1) for k in expected})
+                self.assertTrue(all(g["instruction_ref"] is None and not g["proved"] for g in groups))
+                self.assertEqual(entry["change_summary"]["affected_drug_count"], 1)
+                for rows in (groups, entry["change_references"], entry["change_navigation"]["reasons"]):
+                    self.assertEqual(len(rows), len(expected))
+                    self.assertEqual(len({r["group_key"] for r in rows}), len(expected))
                 item, = result["instruction_comparison"]["items"]
                 self.assertEqual((item["kind"], item["current_number"], item["previous_number"]), ("mixing", 1, 1))
                 self.assertEqual(item["status"], "different" if note.endswith("乙") else "same")

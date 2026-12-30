@@ -433,6 +433,12 @@ def _ingest_records(pid, records, buckets, diffs_out, uncomparable, unkeyed_seen
             buckets.setdefault("inst:" + payload_hash(key), (meta, []))[1].append(item)
         else:
             key = [stable_key, change_kind, relation, inst_ref, period_info, slots, diffs, unproved]
+            # 同じ画面の比較明細を区別する。保存された指示とみなす根拠にはしない。
+            ref = raw.get("comparison_item")
+            if (isinstance(ref, tuple) and len(ref) == 2 and positive(ref[1])
+                    and ref[0] in ("groups", "mixes", "instruction_comparison", "standalone_preparation_comparison")):
+                meta["comparison_item"] = {"collection": ref[0], "number": ref[1]}
+                key.append(ref)
             diffs_out.append(_build_group("diff:" + payload_hash(key), UNIT_DIFF, unproved, meta, [item]))
     return visible
 
