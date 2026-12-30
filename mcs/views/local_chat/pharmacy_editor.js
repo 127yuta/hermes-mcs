@@ -3132,9 +3132,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const field = document.activeElement;
     if (!grid.table.contains(field)) return draw();
     const panel = scroller(), top = postStart(panel, field);
+    const adjusted = paging.beforeAdjustment(panel, field);
     draw();
     if (top != null && top >= 0 && top < panel.clientHeight && document.activeElement === field && field.isConnected) {
       panel.scrollTop += postStart(panel, field) - top;
+      adjusted?.();
     }
   };
   const preview = async (canCompare = comparisonScope()) => {

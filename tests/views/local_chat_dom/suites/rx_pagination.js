@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {Element, StubEvent, document, sandbox} = require("../runtime");
-const {rxWorkspaceHarness, rxElectronicLine} = require("../rx_support");
+const {Element, StubEvent, document, sandbox, button, settle, listeners} = require("../runtime");
+const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, rxChecked} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 // Lay out real grid nodes in the DOM stub. Coordinates are viewport-relative,
@@ -327,6 +327,224 @@ function checkCountViewport() {
   });
 }
 
+function checkScheduleViewport() {
+  withPageViewport(1, ({h, form, grid, focus, api, panel, bounds, frames, resize, viewport}) => {
+    const input = grid.rps()[1].inputs.days, box = new Element("section");
+    input.getBoundingClientRect = bounds(250, 294);
+    focus(input);
+    frames.shift()();
+    const status = new Element("p"), result = new Element("div"), summary = new Element("summary");
+    result.className = "rx-schedule-impact-item";
+    result.append(summary);
+    status.getBoundingClientRect = bounds(300, 330);
+    summary.getBoundingClientRect = bounds(380, 424);
+    const shown = [];
+    for (const node of [status, summary, input]) node.scrollIntoView = () => {
+      shown.push(node.tagName);
+      panel.scrollTop += Math.max(0, node.getBoundingClientRect().bottom - viewport.height);
+    };
+    grid.scheduleImpact = {direct: {input, box}};
+    api.refresh();
+    // Resizing the whole window also triggers the shell's reading position restore.
+    const restore = () => {
+      const original = document.querySelector;
+      document.getElementById("timeline-panel").append(form);
+      document.querySelector = () => null;
+      try {
+        h.run("restoreReadingAnchor")(null);
+      } finally {
+        form.remove();
+        form.isConnected = true;
+        if (original) document.querySelector = original; else delete document.querySelector;
+      }
+    };
+    panel.scrollHeight = 737;
+    const resizeViewport = (height, reflow = 0) => {
+      viewport.height = panel.clientHeight = height;
+      const limit = Math.max(0, panel.scrollHeight - height);
+      // WebKit may clamp against the old content, then reflow before reporting the scroll.
+      panel.scrollHeight += reflow;
+      if (panel.scrollTop > limit) {
+        panel.scrollTop = limit;
+        panel.dispatchEvent(new StubEvent("scroll"));
+      }
+      viewport.dispatchEvent(new StubEvent("resize"));
+      frames.shift()();
+      restore();
+    };
+    // The keyboard shrinks the viewport before the first comparison arrives.
+    resizeViewport(280);
+    assert.equal(input.getBoundingClientRect().bottom, viewport.height);
+    box.append(status);
+    api.refresh();
+    box.append(result);
+    api.refresh();
+    assert.equal(summary.getBoundingClientRect().bottom, viewport.height, "follow the automatic adjustment to the input");
+    assert.deepEqual(shown, ["p", "input", "summary", "input"]);
+    assert.ok(input.getBoundingClientRect().top >= 87 && summary.getBoundingClientRect().bottom <= viewport.height);
+    // Closing the keyboard can clamp the scroll position, even to zero.
+    for (const [height, reflow] of [[640, 0], [panel.scrollHeight, 0], [640, 40]]) {
+      assert.equal(panel.scrollTop, 344);
+      resizeViewport(height, reflow);
+      assert.equal(panel.scrollTop, 737 - height);
+      resizeViewport(280, -reflow);
+      assert.deepEqual([input, summary].map(node => node.getBoundingClientRect().bottom), [150, 280]);
+    }
+    shown.length = 0;
+    panel.scrollTop = 0;
+    panel.dispatchEvent(new StubEvent("scroll"));
+    resizeViewport(panel.scrollHeight);
+    resizeViewport(280);
+    resize();
+    frames.shift()();
+    api.refresh();
+    assert.equal(panel.scrollTop, 0, "a layout refresh must not pull the return button out of view");
+    grid.scheduleImpact.direct = {input, box: new Element("section")};
+    api.refresh();
+    panel.scrollTop = 15;
+    resizeViewport(260);
+    grid.scheduleImpact.direct.box.append(result);
+    api.refresh();
+    assert.equal(panel.scrollTop, 15, "respect a scroll while the next comparison is still pending");
+    focus(input);
+    assert.deepEqual(shown, ["summary", "input"], "explicit focus reveals the comparison again");
+    const other = grid.rps()[0].inputs.days;
+    other.focus();
+    restore();
+    assert.equal(other.scrollOptions.block, "nearest", "the shell still reveals another field in this prescription");
+    input.focus();
+    shown.length = 0;
+    const current = grid.scheduleImpact.direct;
+    grid.scheduleImpact.direct = {...current};
+    restore();
+    assert.deepEqual(shown, ["input"], "an earlier comparison for the same field cannot take over");
+    grid.scheduleImpact.direct = current;
+    assert.equal(panel.handlers.scroll.size, 1);
+    api.disconnect();
+    assert.equal(panel.handlers.scroll.size, 0);
+    restore();
+    assert.deepEqual(shown, ["input", "input"], "a disconnected table no longer handles resize");
+  });
+}
+
+function checkScheduleScrollSource() {
+  const {scroller, getComputedStyle} = sandbox, {scrollingElement} = document;
+  const initial = (listeners.scroll || []).slice(), positions = [];
+  try {
+    for (const start of [670, 450]) for (const manual of [false, true]) {
+      withPageViewport(1, ({form, grid, focus, api, panel, viewport, frames}) => {
+        // At width 720 the timeline yields to the page at height 600.
+        const page = document.scrollingElement = new Element("html");
+        sandbox.getComputedStyle = () => ({overflowY: viewport.height > 600 ? "auto" : "visible"});
+        sandbox.scroller = () => scroller(panel);
+        viewport.height = start;
+        form.style.getPropertyValue = () => "730px";
+        const input = grid.rps()[1].inputs.days, box = new Element("section"), summary = new Element("summary");
+        const bounds = offset => () => {
+          const bottom = viewport.height + offset - sandbox.scroller().scrollTop;
+          return {top: bottom - 44, bottom, height: 44};
+        };
+        input.getBoundingClientRect = bounds(133);
+        summary.getBoundingClientRect = bounds(187);
+        summary.scrollIntoView = () => {
+          sandbox.scroller().scrollTop += summary.getBoundingClientRect().bottom - viewport.height;
+        };
+        grid.scheduleImpact = {direct: {input, box}};
+        focus(input);
+        frames.shift()();
+        const first = sandbox.scroller();
+        assert.equal(first.scrollTop, 133);
+        if (manual) {
+          first.scrollTop = 0;
+          if (first === page) {
+            for (const handler of listeners.scroll.slice(initial.length)) handler(new StubEvent("scroll"));
+          } else panel.dispatchEvent(new StubEvent("scroll"));
+        }
+        viewport.height = start === 670 ? 450 : 670;
+        viewport.dispatchEvent(new StubEvent("resize"));
+        frames.shift()();
+        const next = sandbox.scroller();
+        assert.ok(next !== first, "the page and timeline must exchange roles");
+        assert.equal(panel.handlers?.scroll?.size || 0, Number(next === panel));
+        assert.equal(listeners.scroll?.length || 0, initial.length + Number(next === page));
+        const resized = next.scrollTop;
+        const result = new Element("div");
+        result.append(summary);
+        box.append(result);
+        api.refresh();
+        positions.push([resized, next.scrollTop]);
+        // A fresh edit in the same field no longer belongs to the earlier scroll.
+        grid.scheduleImpact.direct = {input, box};
+        api.refresh();
+        assert.equal(next.scrollTop, 187);
+      });
+      assert.deepEqual(listeners.scroll || [], initial);
+    }
+    assert.deepEqual(positions, [[133, 187], [0, 0], [133, 187], [0, 0]]);
+  } finally {
+    if (scrollingElement) document.scrollingElement = scrollingElement; else delete document.scrollingElement;
+    if (getComputedStyle) sandbox.getComputedStyle = getComputedStyle; else delete sandbox.getComputedStyle;
+  }
+}
+
+async function checkComparisonDuringSchedule() {
+  const bottoms = [];
+  for (const [height, manual] of [[0, 0], [48, 0], [101, 0], [48, 30]]) {
+    const h = rxWorkspaceHarness(), active = document.activeElement;
+    const {visualViewport, scroller, readingEdge, requestAnimationFrame} = sandbox;
+    const viewport = Object.assign(new Element("viewport"), {height: 340, offsetTop: 0});
+    const panel = Object.assign(new Element("div"), {clientHeight: 340, scrollHeight: 900});
+    try {
+      sandbox.visualViewport = viewport;
+      const form = h.run("rxForm")(1, rxPreviousRecord(), () => assert.fail("preview only"));
+      await settle();
+      button(form, "処方内容").click();
+      sandbox.scroller = () => panel;
+      sandbox.readingEdge = () => 87;
+      sandbox.requestAnimationFrame = fn => fn();
+      const {grid} = form, input = grid.rps()[0].inputs.days, summary = form.querySelector(".rx-entry-summary");
+      const offset = () => (summary.firstChild ? height : 0) - panel.scrollTop;
+      const bounds = bottom => () => ({top: bottom - 44 + offset(), bottom: bottom + offset(), height: 44});
+      form.fitWorkspace = () => {};
+      form.style.getPropertyValue = () => "481px";
+      form.scrollHeight = 900;
+      grid.table.parentElement.clientHeight = 500;
+      grid.table.getBoundingClientRect = bounds(44);
+      for (const row of grid.table.querySelectorAll("tr")) row.getBoundingClientRect = bounds(64);
+      input.getBoundingClientRect = bounds(304);
+      input.focus();
+      input.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+      let finish;
+      h.writes["pharmacy/prescription.preview"] = sent => {
+        if (sent.schedule_preview) return new Promise(resolve => {finish = () => resolve(rxChecked(sent));});
+        if (height === 101) throw new Error("offline");
+        return rxChecked(sent, {entry_summary: {status: "ready", dispensing: {show_comparison: true, same_count: 2}}});
+      };
+      h.type(form, "21", input);
+      viewport.dispatchEvent(new StubEvent("resize"));
+      assert.ok(form.managesReadingFocus(input));
+      panel.scrollTop = manual;
+      h.flush();
+      await settle();
+      assert.equal(panel.scrollTop, height + manual, "keep the field in place when the comparison appears");
+      finish();
+      await settle();
+      const result = grid.scheduleImpact.direct.box.querySelector("summary");
+      result.getBoundingClientRect = bounds(434);
+      result.scrollIntoView = () => {panel.scrollTop += result.getBoundingClientRect().bottom - viewport.height;};
+      viewport.height = panel.clientHeight = 280;
+      viewport.dispatchEvent(new StubEvent("resize"));
+      bottoms.push([input, result].map(node => node.getBoundingClientRect().bottom));
+    } finally {
+      Object.assign(sandbox, {visualViewport, scroller, readingEdge, requestAnimationFrame});
+      document.activeElement = active;
+      h.restore();
+    }
+  }
+  assert.deepEqual(bottoms, [[150, 280], [150, 280], [150, 280], [274, 404]],
+    "follow the input after automatic compensation, but preserve an earlier manual scroll");
+}
+
 function checkPortionViewport() {
   withPageViewport(60, ({grid, port, measure, focus, next, panel, viewport, bounds, frames}) => {
     const row = grid.rows()[2];
@@ -410,4 +628,6 @@ function checkSplitRpHeadCountsAndJump() {
   });
 }
 
-module.exports = [checkRpPages, checkSplitRpPages, checkSameNameAcrossRps, checkCountViewport, checkPortionViewport, checkSplitRpHeadCountsAndJump].map(check => whenPharmacy(collected(check.name, check)));
+module.exports = [checkRpPages, checkSplitRpPages, checkSameNameAcrossRps, checkCountViewport, checkScheduleViewport,
+  checkScheduleScrollSource, checkComparisonDuringSchedule, checkPortionViewport, checkSplitRpHeadCountsAndJump]
+  .map(check => whenPharmacy(collected(check.name, check)));
