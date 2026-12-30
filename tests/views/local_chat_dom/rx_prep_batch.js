@@ -450,6 +450,58 @@ async function checkPrepResumedPeriod() {
 }
 
 async function checkPrepPendingPeriod() {
+  const pair = [drug(1, {one_pack: true}), drug(2, {one_pack: true, rp_no: 2})];
+  await withEditor(pair, {prep_groups: [group(1, [1, 2])]}, async ctx => {
+    const {grid, state, bar, h, form} = ctx, rp = grid.rps()[1];
+    const end = pendingEnd(ctx, rp);
+    grid.prepTarget("prep_groups", 1).click();
+    grid.prepPanel.querySelectorAll('[name="prep_member"]')[1].checked = false;
+    for (const label of ["まとめを外す", "入力に反映"]) {
+      button(grid.prepPanel, label).click();
+      assert.match(content(grid.prepPanel), /剤2の終了日を計算しています/);
+      assert.deepEqual(state()[0].prep_groups[0].positions, [1, 2]);
+    }
+    button(grid.prepPanel, "やめる").click();
+    await end(null);
+    const before = state();
+    grid.prepTarget("prep_groups", 1).click();
+    button(grid.prepPanel, "まとめを外す").click();
+    assert.match(content(grid.prepPanel), /剤2の終了日を計算できません。日数と開始日を確認/);
+    assert.deepEqual(state(), before);
+    assert.ok(bar.hidden);
+    button(grid.prepPanel, "やめる").click();
+    h.type(form, "2026-12-07", rp.inputs.ended_on);
+    const corrected = state();
+    grid.prepTarget("prep_groups", 1).click();
+    button(grid.prepPanel, "まとめを外す").click();
+    assert.equal(grid.prep.groups.length, 0);
+    button(bar, "直前の包装変更を戻す").click();
+    assert.deepEqual(state(), corrected);
+  });
+  const instructions = [rule(1, {targets: [{scope: "line", number: 1}]}),
+    rule(2, {kind: "processing", targets: [{scope: "line", number: 1}], value: {method: "crush"}})];
+  await withEditor([drug(1), drug(2, {pack_exclusion: "light"}), drug(3, {rp_no: 2, pack_exclusion: "light"})],
+    {instructions}, async ctx => {
+      const {grid, state, bar} = ctx;
+      await pendingEnd(ctx, grid.rps()[0])(null);
+      const before = state();
+      for (const number of [1, 2]) {
+        grid.instructionTarget(number).click();
+        button(grid.instructionPanel, "この指示を外す").click();
+        assert.match(content(grid.instructionPanel), /剤1の終了日を計算できません/);
+        button(grid.instructionPanel, "やめる").click();
+      }
+      grid.prepTarget("exclusions", 2).click();
+      button(grid.prepPanel, "包外を解除").click();
+      assert.match(content(grid.prepPanel), /剤1の終了日を計算できません/);
+      button(grid.prepPanel, "やめる").click();
+      assert.deepEqual(state(), before);
+      grid.prepTarget("exclusions", 3).click();
+      button(grid.prepPanel, "包外を解除").click();
+      assert.equal(grid.rows()[2].line.pack_exclusion, "");
+      button(bar, "直前の包装変更を戻す").click();
+      assert.deepEqual(state(), before);
+    });
   await withEditor([drug(1), drug(2)], {}, async ctx => {
     const {grid, state, bar, open, h} = ctx, [rp] = grid.rps();
     const end = pendingEnd(ctx, rp), edit = open("instruction.crush");
