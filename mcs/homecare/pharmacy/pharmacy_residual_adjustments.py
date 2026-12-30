@@ -475,7 +475,10 @@ def _answered_reductions(db, inquiry, rx, scoped, targets):
         if (scoped and line["ordinal"] not in targets) or type(line["days"]) is not int or line["days"] <= 0:
             continue
         old, _ = _pair_after(line, current, before, meta, old_meta)
-        candidates = [old] if old else [r for r in before if _same_drug(line, r)]
+        # 照会の確定には使わない。残薬と同じ製品コードの行は、薬名を訂正しても確認対象に残す。
+        candidates = [old] if old else [
+            r for r in before if _same_drug(line, r) or paper_lifecycle._product_code_relation(line, r) is True
+        ]
         if any(type(row["days"]) is int and row["days"] > line["days"] for row in candidates):
             reduced.add(line["ordinal"])
     return reduced
