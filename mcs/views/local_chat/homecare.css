@@ -2325,6 +2325,10 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-rp-head-meta, .rx-prep-cell, .rx-ix-chip { min-width: 0; overflow-wrap: anywhere; }
 @container rx-dose (width >= 34rem) {
   .rx-pack-member, .rx-mix-finish, .rx-view-rule { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .rx-schedule-list {
+    display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: var(--space-8);
+  }
+  .rx-schedule-list > .rx-pack-member { grid-column: 1 / -1; grid-template-columns: subgrid; }
   .rx-mix-finish > span { grid-column: 2 / -1; }
   .rx-pack-set:has(.rx-mix-finish):has(.rx-pack-method:not(:empty)) > :is(.rx-pack-member, .rx-mix-finish),
   .rx-pack-member:has(.rx-pack-method:not(:empty)) { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) minmax(0, 2fr); }
