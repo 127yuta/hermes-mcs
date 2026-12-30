@@ -6,6 +6,8 @@ from urllib.parse import urlencode
 import homecare_api
 import homecare_testkit as kit
 import local_chat_homecare as http
+import pharmacy_dispensing_order_review as order_review
+import pharmacy_packet_impact as packet_impact
 import test_pharmacy_dispensing_order_review as order_cases
 from test_pharmacy_medication_changes import _drug, _item, _ref
 
@@ -101,7 +103,10 @@ class HandoffHttp(TestCase):
         order = self.read("prescriptions", scope)["handoff"]["target"]
         query = dict(self.detail, id=order["order_id"], version=order["version"],
                      prescription=current["prescription_id"], prescription_version=current["version"])
-        detail = self.read("dispensing.order", query)["handoff"]
+        with patch.object(packet_impact, "collect", wraps=packet_impact.collect) as collect, \
+                patch.object(order_review, "_line_positions", wraps=order_review._line_positions) as positions:
+            detail = self.read("dispensing.order", query)["handoff"]
+        self.assertEqual((collect.call_count, positions.call_count), (1, 1))
         target, = detail["diff"]["targets"]
         confirmed = next(s for s in target["old_pack_scope"]["slots"] if s["evidence"]["state"] == "confirmed")
         self.assertEqual(confirmed["target"]["position"], 3)
@@ -113,6 +118,29 @@ class HandoffHttp(TestCase):
                              ("line", 1, current["prescription_id"]))
             if link["kind"] == "change_first":
                 self.assertEqual(link["dated_on"], "2026-12-08")
+
+    def test_confirmed_stop_points_same_pack_to_the_change_target(self):
+        group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning"]}
+        drugs = [_drug(k, days=14, started_on="2026-12-02", ended_on="2026-12-15") for k in ("C", "D")]
+        old = self.w.create("2026-12-02", drugs, prep_groups=[group])
+        self.case.start_order(old)
+        stop = _item("stop", previous=_ref(old), timings=["morning"], first_timing="morning", start="2026-12-08")
+        current = self.w.create("2026-12-08", [_drug("E", days=7, started_on="2026-12-08", ended_on="2026-12-14")],
+                                changes=[stop])
+        self.case.observe_packet(old, "2026-12-08")
+        scope = dict(self.lookup, id=current["prescription_id"], version=current["version"])
+        order = self.read("prescriptions", scope)["handoff"]["target"]
+        query = dict(self.detail, id=order["order_id"], version=order["version"],
+                     prescription=current["prescription_id"], prescription_version=current["version"])
+        detail = self.read("dispensing.order", query)["handoff"]
+        change_target = next(row for row in detail["diff"]["targets"] if row["target_key"] == "change:1")
+        confirmed = next(row for row in change_target["old_pack_scope"]["slots"]
+                         if row["evidence"]["state"] == "confirmed")
+        self.assertEqual((confirmed["day"], confirmed["target"]["prescription_id"]), ("2026-12-08", old["prescription_id"]))
+        same_pack = [link for link in detail["links"] if link["kind"] == "same_pack"]
+        self.assertEqual(len(same_pack), 1)
+        self.assertEqual((same_pack[0]["destination"], same_pack[0]["line"], same_pack[0]["target_key"]),
+                         ("pack_review", None, "change:1"))
 
     def test_same_prescription_sparse_packet_reaches_the_replacement_line(self):
         group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2, 3], "timings": ["morning"]}

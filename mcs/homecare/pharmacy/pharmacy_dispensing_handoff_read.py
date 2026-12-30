@@ -1,8 +1,6 @@
 """調剤引継ぎの解決と詳細へ実 DB の読取りを結ぶ。再登録・再発行・書込みはしない。"""
 from __future__ import annotations
 
-import sqlite3
-
 import homecare_links
 from homecare_records import calendar_date, record_id
 from mcs_util import positive
@@ -11,8 +9,6 @@ import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_diff_view as diff_view
 import pharmacy_dispensing_handoff as handoff
 import pharmacy_dispensing_order_review as order_review
-import pharmacy_order_packet_evidence as order_packets
-import pharmacy_packet_impact as packet_impact
 from pharmacy_medication_changes import SLOTS
 import pharmacy_packet_evidence as packets
 
@@ -97,62 +93,6 @@ def _current_target(target, order, current_version):
         and _same_id(target.get("prescription_version"), current_version)
 
 
-def _packet_proofs(db, rx):
-    """旧包投影が解決した変更と旧行の組だけを返す。表示順を保存位置へここで写さない。"""
-    if rx.get("voided_at") is not None or rx.get("unreadable_targets"):
-        return frozenset()
-    lines = rx.get("lines") if isinstance(rx.get("lines"), list) else []
-    positions = order_review._line_positions(db, rx.get("prescription_id"), len(lines))
-    if positions is None:
-        return frozenset()
-    try:
-        projection = packet_impact.collect(db, rx, for_order=True)
-    except (sqlite3.OperationalError, AttributeError, IndexError, KeyError, TypeError, ValueError, RuntimeError):
-        return frozenset()
-    if not isinstance(projection, dict) or projection.get("patient_id") != rx.get("patient_id") \
-            or not isinstance(projection.get("slots"), list):
-        return frozenset()
-    items = rx.get("medication_changes")
-    if not isinstance(items, list):
-        return frozenset()
-    proofs = set()
-    for slot in projection["slots"]:
-        if (not isinstance(slot, dict) or not calendar_date(slot.get("day")) or slot.get("timing") not in SLOTS
-                or not isinstance(slot.get("changes"), list)):
-            continue
-        for entry in slot["changes"]:
-            if not isinstance(entry, dict):
-                continue
-            change, old = entry.get("change"), packets._try_line_key(entry.get("target"))
-            if (not isinstance(change, dict) or old is None
-                    or not _same_id(change.get("prescription_id"), rx.get("prescription_id"))
-                    or not _same_id(change.get("version"), rx.get("version"))
-                    or not positive(change.get("number")) or not isinstance(change.get("relation"), str)):
-                continue
-            if change["number"] > len(items):
-                continue
-            item = items[change["number"] - 1]
-            previous = item.get("previous") if isinstance(item, dict) else None
-            if not isinstance(previous, dict) or not _previous_shape(previous):
-                continue
-            if key := order_packets._target_key(rx, positions, change):
-                proofs.add((key, change["number"], change["relation"], _previous_key(previous), old,
-                            slot["day"], slot["timing"]))
-    return frozenset(proofs)
-
-
-def _previous_shape(previous):
-    keys = previous.keys()
-    return keys in ({"position"}, {"prescription_id", "version", "position"}) \
-        and all(positive(value) for value in previous.values())
-
-
-def _previous_key(previous):
-    if previous.keys() == {"position"}:
-        return ("local", previous["position"])
-    return ("versioned", previous["prescription_id"], previous["version"], previous["position"])
-
-
 def _confirmed_slot(slot, key, changes, proofs, current_prescription):
     """実包の観測と旧行の保存キー、今回の確定変更と移動先をそれぞれ照合する。"""
     if (not isinstance(slot, dict) or not calendar_date(slot.get("day"))
@@ -170,7 +110,7 @@ def _confirmed_slot(slot, key, changes, proofs, current_prescription):
         return False
     relation, previous = item.get("relation"), item.get("previous")
     if (relation in (None, "none", "unknown") or relation != change.get("relation")
-            or not isinstance(previous, dict) or not _previous_shape(previous)):
+            or not isinstance(previous, dict) or not order_review._change_previous_shape(previous)):
         return False
     if "prescription_id" in previous:
         if not (_same_id(previous.get("prescription_id"), old[0]) and _same_id(previous.get("version"), old[1])):
@@ -178,7 +118,7 @@ def _confirmed_slot(slot, key, changes, proofs, current_prescription):
     elif old[0] != current_prescription:
         return False
     if not isinstance(proofs, (set, frozenset)) \
-            or (key, number, relation, _previous_key(previous), old, slot["day"], slot["timing"]) not in proofs:
+            or (key, number, relation, order_review._change_previous_key(previous), old, slot["day"], slot["timing"]) not in proofs:
         return False
     if relation in ("stop", "hold"):
         if "position" in item or key != f"change:{number}":
@@ -280,20 +220,6 @@ def _inquiry_reference(order, inquiry, *, current_version, current_instruction_v
     return ref
 
 
-def _needs_packet_proofs(evidence):
-    targets = evidence.get("targets")
-    if not isinstance(targets, list):
-        return False
-    for target in targets:
-        if not isinstance(target, dict) or not isinstance(target.get("old_pack_scope"), dict):
-            continue
-        slots = target["old_pack_scope"].get("slots")
-        if isinstance(slots, list) and any(isinstance(slot, dict) and isinstance(slot.get("evidence"), dict)
-                                           and slot["evidence"].get("state") == "confirmed" for slot in slots):
-            return True
-    return False
-
-
 def _references(order, evidence, *, current_version, current_instruction_version, changes=None, packet_proofs=None):
     """#1881 の references へ、根拠行の患者・処方・版を移す。F（前回非交付）はここでは結ばない。"""
     refs = []
@@ -359,13 +285,11 @@ def detail(db, params, ctx):
 
     evidence = registered = None
     if order_review._pharmacist_candidate(viewer):
-        evidence, registered = order_review.assemble_evidence(db, order, rx, ctx=ctx)
+        evidence, registered, packet_proofs = order_review._assemble_evidence_with_proofs(db, order, rx, ctx=ctx)
         # 下書きから直接取り下げた照会も、未送信なら差分に残さない。
         evidence = {**evidence, "inquiries": [row for row in evidence.get("inquiries") or ()
                                              if _date_part(row.get("sent_at")) and row.get("status") != "draft"]}
         changes = rx.get("medication_changes")
-        packet_proofs = (_packet_proofs(db, rx) if isinstance(changes, list) and _needs_packet_proofs(evidence)
-                         else frozenset())
         evidence["references"] = _references(
             order, evidence, changes=changes, packet_proofs=packet_proofs,
             current_version=header["version"], current_instruction_version=header["instruction_version"])

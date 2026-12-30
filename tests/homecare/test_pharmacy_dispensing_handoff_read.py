@@ -193,7 +193,7 @@ class ReferenceTest(Fixture):
                     "targets": [_target(patient, prescription, self.rx["version"], 1),
                                 _target(patient, prescription, self.rx["version"], 2)],
                     "inquiries": []}
-        with patch.object(order_review, "assemble_evidence", return_value=(evidence, None)):
+        with patch.object(order_review, "_assemble_evidence_with_proofs", return_value=(evidence, None, frozenset())):
             handoff = handoff_read.detail(self.db, self.detail_params(), _ctx(self.w.actor))["handoff"]
         link, = handoff["links"]
         self.assertEqual((link["kind"], link["destination"], link["line"], link["target"]),
@@ -202,7 +202,7 @@ class ReferenceTest(Fixture):
 
         old_use = dict(evidence, residual_uses=[
             _use(patient, prescription, self.rx["version"] + 1, 1, use_id=12)])
-        with patch.object(order_review, "assemble_evidence", return_value=(old_use, None)):
+        with patch.object(order_review, "_assemble_evidence_with_proofs", return_value=(old_use, None, frozenset())):
             handoff = handoff_read.detail(self.db, self.detail_params(), _ctx(self.w.actor))["handoff"]
         link, = handoff["links"]
         self.assertEqual((link["kind"], link["destination"], link["line"],
@@ -259,6 +259,7 @@ class DetailTest(Fixture):
         self.assertEqual(handoff["reference_state"], "verified")
         evidence, _ = order_review.assemble_evidence(
             self.db, response["record"], response["prescription"], ctx=_ctx(self.w.actor))
+        self.assertNotIn("packet_proofs", evidence)
         expected = [("period_unknown", row["line_no"]) for row in evidence["targets"] if row.get("period_unknown")]
         self.assertEqual([(link["kind"], link["line"]) for link in handoff["links"]], expected)
         self.assertEqual(response["prescription"]["prescription_id"], self.rx["prescription_id"])
@@ -268,7 +269,7 @@ class DetailTest(Fixture):
     def test_unsent_withdrawal_is_absent_from_both_diff_and_links(self):
         row = dict(patient_id=self.w.pid, prescription_id=self.rx["prescription_id"], inquiry_id=99,
                    status="withdrawn", sent_at=None, content="合成本文")
-        with patch.object(order_review, "assemble_evidence", return_value=({"inquiries": [row]}, None)):
+        with patch.object(order_review, "_assemble_evidence_with_proofs", return_value=({"inquiries": [row]}, None, frozenset())):
             handoff = handoff_read.detail(self.db, self.detail_params(), _ctx(self.w.actor))["handoff"]
         self.assertEqual(handoff["diff"]["inquiries"], [])
         self.assertEqual(handoff["links"], [])

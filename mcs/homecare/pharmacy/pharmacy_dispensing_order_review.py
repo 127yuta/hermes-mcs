@@ -4,14 +4,16 @@ from __future__ import annotations
 import sqlite3
 
 import homecare_links
-from homecare_records import qualifications, record_id
+from homecare_records import calendar_date, qualifications, record_id
 from mcs_util import loads_dict, positive
 import pharmacy_change_impact as impact
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_diff_view as diff_view
 import pharmacy_order_packet_evidence as order_packets
 import pharmacy_order_recheck as order_recheck
+import pharmacy_packet_evidence as packets
 import pharmacy_packet_impact as packet_impact
+from pharmacy_medication_changes import SLOTS
 from pharmacy_staff import PHARMACIST
 
 # 原本差は全行の照合後に外す。前回非交付と画面で採用した根拠の再照合は未取得のまま残す。
@@ -177,19 +179,78 @@ def _line_positions(db, prescription, count):
     return positions
 
 
-def _packet_scopes(db, rx):
-    """#1803 の旧包投影を1回だけ読み、現在版の明示変更行へ対応づける。読めない旧帳簿は未取得に残す。"""
+def _change_previous_shape(previous):
+    keys = previous.keys()
+    return keys in ({"position"}, {"prescription_id", "version", "position"}) \
+        and all(positive(value) for value in previous.values())
+
+
+def _change_previous_key(previous):
+    if previous.keys() == {"position"}:
+        return ("local", previous["position"])
+    return ("versioned", previous["prescription_id"], previous["version"], previous["position"])
+
+
+def _packet_proofs(projection, rx, positions):
+    """投影済みの変更と旧行の組だけを返す。内部照合用で、公開応答へは載せない。"""
+    if not isinstance(projection, dict) or projection.get("patient_id") != rx.get("patient_id") \
+            or not isinstance(projection.get("slots"), list):
+        return frozenset()
+    items = rx.get("medication_changes")
+    if not isinstance(items, list):
+        return frozenset()
+    proofs = set()
+    for slot in projection["slots"]:
+        if (not isinstance(slot, dict) or not calendar_date(slot.get("day")) or slot.get("timing") not in SLOTS
+                or not isinstance(slot.get("changes"), list)):
+            continue
+        for entry in slot["changes"]:
+            if not isinstance(entry, dict):
+                continue
+            change, old = entry.get("change"), packets._try_line_key(entry.get("target"))
+            if (not isinstance(change, dict) or old is None
+                    or not positive(change.get("prescription_id")) or type(rx.get("prescription_id")) is not int
+                    or change.get("prescription_id") != rx.get("prescription_id")
+                    or not positive(change.get("version")) or type(rx.get("version")) is not int
+                    or change.get("version") != rx.get("version")
+                    or not positive(change.get("number")) or not isinstance(change.get("relation"), str)):
+                continue
+            if change["number"] > len(items):
+                continue
+            item = items[change["number"] - 1]
+            previous = item.get("previous") if isinstance(item, dict) else None
+            if not isinstance(previous, dict) or not _change_previous_shape(previous):
+                continue
+            if key := order_packets._target_key(rx, positions, change):
+                proofs.add((key, change["number"], change["relation"], _change_previous_key(previous), old,
+                            slot["day"], slot["timing"]))
+    return frozenset(proofs)
+
+
+def _packet_review(db, rx):
+    """#1803 の旧包投影を1回だけ読み、現在行の範囲と引継ぎ用証拠を同じ結果から作る。"""
     if rx.get("voided_at") is not None or rx.get("unreadable_targets"):
-        return {}, True
+        return {}, True, frozenset()
     try:
         projection = packet_impact.collect(db, rx, for_order=True)
         lines = rx.get("lines") if isinstance(rx.get("lines"), list) else []
         positions = _line_positions(db, rx.get("prescription_id"), len(lines))
         if positions is None:
-            return {}, True
-        return order_packets.line_scopes(projection, rx, positions)
+            return {}, True, frozenset()
+        scopes, incomplete = order_packets.line_scopes(projection, rx, positions)
+        try:
+            proofs = _packet_proofs(projection, rx, positions)
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError, RuntimeError):
+            proofs = frozenset()
+        return scopes, incomplete, proofs
     except (sqlite3.OperationalError, AttributeError, IndexError, KeyError, TypeError, ValueError, RuntimeError):
-        return {}, True
+        return {}, True, frozenset()
+
+
+def _packet_scopes(db, rx):
+    """旧包投影の現在行への対応だけを返す従来の内部 interface。投影自体は共有する。"""
+    scopes, incomplete, _ = _packet_review(db, rx)
+    return scopes, incomplete
 
 
 def _use_rows(db, patient, prescription):
@@ -223,7 +284,7 @@ def _date_origin(period):
             "basis_recorded": bool(period.get("basis"))}
 
 
-def assemble_evidence(db, order, rx, *, ctx):
+def _assemble_evidence_with_proofs(db, order, rx, *, ctx):
     """1件の指図詳細について、保存済みの根拠を #1818 の evidence へ変換する。
 
     呼出し側は既に指図の行を患者範囲で読んでいる前提でも、ここで患者範囲を再確認する。書込み・版固定・
@@ -238,7 +299,7 @@ def assemble_evidence(db, order, rx, *, ctx):
         periods = None  # 訂正後の同じ行番号が登録時と同じ薬とは限らない。
     packaging_evidence = None if rx.get("voided_at") is not None else _creation_packaging_evidence(db, patient, prescription, rx)
     packaging = _packaging_origins(rx, packaging_evidence) if packaging_evidence else None
-    packet_scopes, packet_incomplete = _packet_scopes(db, rx)
+    packet_scopes, packet_incomplete, packet_proofs = _packet_review(db, rx)
     targets = []
     lines = rx.get("lines") if isinstance(rx.get("lines"), list) else []
     if periods is not None and len(periods) != len(lines):
@@ -276,6 +337,12 @@ def assemble_evidence(db, order, rx, *, ctx):
                 "inquiries": _inquiry_rows(db, patient, prescription),
                 "targets": targets, "unavailable_sources": unavailable}
     order_recheck.attach(db, order, rx, evidence)
+    return evidence, registered, packet_proofs
+
+
+def assemble_evidence(db, order, rx, *, ctx):
+    """公開の内部 interface は従来どおり evidence と登録版だけを返す。"""
+    evidence, registered, _ = _assemble_evidence_with_proofs(db, order, rx, ctx=ctx)
     return evidence, registered
 
 
