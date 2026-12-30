@@ -554,6 +554,91 @@ class TestMedicationChanges(TestCase):
         assert source["positions"] == [1]
         assert source["review_count"] == 0
 
+    def test_same_version_total_ignores_a_future_restart_when_returning_to_a_new_row(self):
+        w = self.w
+        old = w.create("2027-01-01", [_drug("A")])
+        created = _item("none", position=1, role="new", start="2027-01-02")
+        total = _item("total", previous={"position": 1}, position=2, role="new",
+                      start="2027-01-03", ends_on="2027-01-04")
+        restart = _item("resume", previous=_ref(old), role="continue", position=1, start="2027-01-10")
+        rx = w.create("2027-01-02", [_drug("A", amount="2"), _drug("A", 2, amount="3")],
+                      changes=[created, total, restart])
+        events = w.detail(rx, "2027-01-05")["events"]
+        assert next(event for event in events if event["item"]["relation"] == "none")[
+            "timings"]["morning"]["state"] == "active"
+        assert next(event for event in events if event["item"]["relation"] == "resume")[
+            "timings"]["morning"]["state"] == "future"
+        for day in ("2027-01-05", "2027-01-10"):
+            source, = w.regular(day)
+            assert source["positions"] == [1]
+            assert source["review_count"] == 0
+            assert all("continuation_unknown" not in check["reasons"]
+                       for row in source["rows"] for check in row["checks"])
+
+    def test_same_version_total_ignores_an_expired_restart_after_a_new_row(self):
+        w = self.w
+        old = w.create("2027-01-01", [_drug("A")])
+        expired = _item("resume", previous=_ref(old), role="continue", position=1,
+                        start="2027-01-01", ends_on="2027-01-02")
+        created = _item("none", position=1, role="new", start="2027-01-03")
+        total = _item("total", previous={"position": 1}, position=2, role="new",
+                      start="2027-01-04", ends_on="2027-01-05")
+        rx = w.create("2027-01-02", [_drug("A", amount="2"), _drug("A", 2, amount="3")],
+                      changes=[expired, created, total])
+        events = w.detail(rx, "2027-01-06")["events"]
+        assert next(event for event in events if event["item"]["relation"] == "resume")[
+            "timings"]["morning"]["state"] == "ended"
+        source, = w.regular("2027-01-06")
+        assert source["positions"] == [1]
+        assert source["review_count"] == 0
+        assert all("continuation_unknown" not in check["reasons"]
+                   for row in source["rows"] for check in row["checks"])
+
+    def test_same_version_total_does_not_hold_a_restart_retired_before_the_query(self):
+        w = self.w
+        for expire in (False, True):
+            with self.subTest(expire=expire):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                old = w.create("2027-01-01", [_drug("A")])
+                stop = _item("stop", previous=_ref(old), start="2027-01-02")
+                restart = _item("resume", previous=_ref(old), role="continue", position=1, start="2027-01-03")
+                if expire:
+                    restart["ends_on"] = "2027-01-05"
+                total = _item("total", previous={"position": 1}, position=2, role="new",
+                              start="2027-01-04", ends_on="2027-01-05")
+                rx = w.create("2027-01-02", [_drug("A", amount="2"), _drug("A", 2, amount="3")],
+                              changes=[stop, restart, total])
+                if not expire:
+                    later_stop = _item("stop", previous=_ref(old), start="2027-01-06")
+                    w.create("2027-01-05", [_drug("Z")], kind="temporary", changes=[later_stop])
+                events = w.detail(rx, "2027-01-06")["events"]
+                resumed = next(event for event in events if event["item"]["relation"] == "resume")
+                assert resumed["timings"]["morning"]["state"] == ("ended" if expire else "superseded")
+                source, = w.regular("2027-01-06")
+                assert source["positions"] == []
+                assert source["review_count"] == 0
+                assert [row["status"] for row in source["rows"][:2]] == ["excluded", "excluded"]
+                assert source["rows"][0]["checks"][0]["reasons"] == ["ended" if expire else "superseded"]
+                assert source["rows"][1]["checks"][0]["reasons"] == ["ended"]
+
+    def test_same_version_total_checks_a_restart_on_a_row_without_named_slots(self):
+        w = self.w
+        unscheduled = dict(_drug("A"), timings=[], per_day=None)
+        old = w.create("2027-01-01", [unscheduled])
+        stop = _item("stop", previous=_ref(old), start="2027-01-02")
+        restart = _item("resume", previous=_ref(old), role="continue", position=1, start="2027-01-03")
+        total = _item("total", previous={"position": 1}, position=2, role="new",
+                      start="2027-01-04", ends_on="2027-01-05")
+        restarted = dict(_drug("A", amount="2"), timings=[], per_day=None)
+        changed = dict(_drug("A", 2, amount="3"), timings=[], per_day=None)
+        rx = w.create("2027-01-02", [restarted, changed], changes=[stop, restart, total])
+        resumed = next(event for event in w.detail(rx, "2027-01-06")["events"]
+                       if event["item"]["relation"] == "resume")
+        assert resumed["timings"]["morning"] == {"state": "active", "applies": "review"}
+        source, = w.regular("2027-01-06")
+        assert source["positions"] == []
+        assert "continuation_unknown" in source["rows"][0]["checks"][0]["reasons"]
+
     def test_expired_totals_check_only_the_slots_created_by_a_restart(self):
         w = self.w
         slots = ("morning", "evening")

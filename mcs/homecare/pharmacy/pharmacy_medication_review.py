@@ -232,11 +232,10 @@ def _confirmed_period(line, on):
     return bool(line.get("started_on") and line.get("ended_on") and _within_line_period(line, on))
 
 
-def _created_by_successor(events, target, slot):
-    """その時点の行が再開・継続で作られたものかを、指示の対象時点まで照合する。"""
-    return any(_successor(event) and _key(event["after"]) == target
-               and _at_slot(event, "after", slot) and slot in _affected(event)
-               for event in events)
+def _active_successors(events, index, states, slot):
+    """境界より前に記録され、照会時点で有効な再開・継続の添字を返す。"""
+    return [i for i in range(index)
+            if states[i] == "active" and _successor(events[i]) and _at_slot(events[i], "after", slot)]
 
 
 def _continuation_basis(events, index, states, on, slot):
@@ -246,12 +245,11 @@ def _continuation_basis(events, index, states, on, slot):
     if event["item"]["relation"] != "total" or not before:
         return None
     target = _key(before)
-    restored = next((i for i in range(index - 1, -1, -1)
-                     if states[i] == "active" and _successor(events[i])
-                     and _key(events[i]["before"]) == target and _at_slot(events[i], "after", slot)), None)
+    successors = _active_successors(events, index, states, slot)
+    restored = next((i for i in reversed(successors) if _key(events[i]["before"]) == target), None)
     actual = events[restored]["after"] if restored is not None else before
     same_version = _key(before)[:2] == (event["prescription_id"], event["version"])
-    derived = restored is not None or _created_by_successor(events, target, slot)
+    derived = restored is not None or any(_key(events[i]["after"]) == target for i in successors)
     unknown = ((not same_version and not _confirmed_period(before["line"], on))
                or (derived and not _confirmed_period(actual["line"], on)))
     return _key(actual), unknown
