@@ -1171,6 +1171,47 @@ async function checkNextRegularDisclosure() {
   } finally {h.restore();}
 }
 
+async function checkNextRegularTimings() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const {open, node, grid} = await rxOutlookEditor(h);
+    const original = JSON.stringify(grid.collect());
+    let override;
+    h.writes["pharmacy/prescription.preview"] = body => {
+      const view = rxOutlookReply(body);
+      const {text = "今回の朝は一包化。次回は同じ構成なら一包化が候補", ...changes} = override;
+      const detail = {...view.details[0], timing: "morning", ...changes};
+      const {timing, position, drug_name, source_ref} = detail;
+      view.current.splice(1, 0, {timing, position, drug_name, source_ref, text});
+      view.details.splice(1, 0, detail);
+      return rxChecked(body, {next_regular_outlook: view});
+    };
+    const headers = role => node.querySelectorAll("th").filter(cell => cell.getAttribute("role") === role);
+    override = {};
+    await open();
+    assert.equal(headers("columnheader").length, 3);
+    const names = headers("rowheader");
+    assert.equal(names.length, 2);
+    const first = content(names[0].parentNode);
+    assert.match(first, /見本錠A.*今回の朝は一包化.*今回の夕は別包.*同じ構成なら一包化が候補/s);
+    for (const phrase of ["次回に照合する", "一包化が候補", "期間未確定", "次回に再照合が必要"]) {
+      assert.equal(first.split(phrase).length, 2);
+    }
+    const ref = {source_prescription_id: 18, source_prescription_version: 2, source_position: 1};
+    for (override of [{drug_name: "異なる薬"}, {position: 8}, {source_ref: ref}, {reference: "uncomparable"},
+      {period_confirmed: true}, {period_status: "unknown"}, {confirmation_only: true}, {recheck_required: false},
+      {classification: "needs_recheck_next"}, {reasons: ["latest_strength_change"]}, {label: "次回要確認"},
+      {text: "今回の朝は一包化。次回は要確認"}, {text: "朝の原文を維持"}, {timing: "evening", text: "今回の夕は別包。次回は同じ構成なら一包化が候補"}]) {
+      await open();
+      assert.equal(headers("rowheader").length, 3, JSON.stringify(override));
+      if (override.source_ref) assert.match(content(node), /処方ID 18 第2版 1行目/);
+      if (override.text) assert.ok(content(node).includes(override.text.split("。")[0]));
+    }
+    assert.equal(JSON.stringify(grid.collect()), original);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
 async function checkNextRegularReasons() {
   const h = rxWorkspaceHarness();
   try {
@@ -1309,6 +1350,7 @@ async function savedEvidenceScope() {
 module.exports = [
   whenPharmacy(collected("1887 checkNextRegularComparisonRace", checkNextRegularComparisonRace)),
   whenPharmacy(collected("1887 checkNextRegularDisclosure", checkNextRegularDisclosure)),
+  whenPharmacy(collected("1887 checkNextRegularTimings", checkNextRegularTimings)),
   whenPharmacy(collected("1887 checkNextRegularReasons", checkNextRegularReasons)),
   whenPharmacy(collected("1880 複製元は照会せず職員の失効後は遅延応答を破棄", savedEvidenceScope)),
   whenPharmacy(collected("1750 根拠の一部が変わったら採用中の全行を再確認して処方全体を確定", checkSavedCarryover)),

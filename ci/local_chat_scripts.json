@@ -8478,6 +8478,8 @@
     "ui_kit.js": [
      "bindDisclosureEscape",
      "el",
+     "plainRow",
+     "rowTable",
      "sectionRuntime"
     ],
     "homecare_registry.js": [
@@ -8494,11 +8496,15 @@
      "isDayValue"
     ],
     "pharmacy_lines.js": [
+     "RX_TIMINGS",
      "rxEqual"
     ],
     "pharmacy_rp_table.js": [
      "rxLabeled",
      "rxSelect"
+    ],
+    "pharmacy_dose_view.js": [
+     "RX_DOSE_TIMING_ORDER"
     ],
     "pharmacy_read_matches.js": [
      "rxCanConfirmDispensing",

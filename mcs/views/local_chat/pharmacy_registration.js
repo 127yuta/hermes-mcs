@@ -57,20 +57,42 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
       status.textContent = reason ? reason + "。次回の見通しは未判定です。" : unavailable;
       return;
     }
-    const list = details.map((entry, i) => {
+    // Only share an identical next-time sentence and evidence for the same stored line.
+    // An unfamiliar sentence stays intact and separate, never inferred from its label.
+    const groups = [];
+    details.forEach((entry, i) => {
       const line = current[i];
       if (!line?.drug_name || !line.text || !entry.label || !Array.isArray(entry.reasons) ||
           !["position", "drug_name", "timing", "source_ref"].every(key => rxEqual(entry[key], line[key]))) throw new Error();
+      const {timing, ...basis} = entry;
+      const parts = line.text.match(/^([^。]+)。(次回[^。]+)$/u);
+      const known = Object.hasOwn(RX_TIMINGS, timing) && parts?.[1].startsWith("今回の" + RX_TIMINGS[timing] + "は");
+      const mergeable = known && Number.isInteger(line.position) && line.position > 0;
+      const previous = groups.at(-1);
+      const now = {timing, text: parts?.[1] || line.text};
+      const next = parts?.[2];
+      if (mergeable && previous?.mergeable && previous.next === next && rxEqual(previous.basis, basis) &&
+          !previous.instructions.some(item => item.timing === timing)) previous.instructions.push(now);
+      else groups.push({basis, next, mergeable, instructions: [now]});
+    });
+    const {table, body} = rowTable(["薬・次回の扱い", "今回の指示", "次回の条件・根拠"],
+      {className: "rx-forecast", label: "今回の指示と次回の定期の見通し"});
+    for (const {basis: entry, instructions, next} of groups) {
+      instructions.sort((a, b) => RX_DOSE_TIMING_ORDER.indexOf(a.timing) - RX_DOSE_TIMING_ORDER.indexOf(b.timing));
       const period = entry.period_confirmed ? "期間確定済み" : periods[entry.period_status] || "期間の確定状況不明";
       const notes = [...new Set(entry.reasons.filter(key => !described.has(key)).map(key =>
         Object.hasOwn(reasons, key) ? reasons[key] : "変更の根拠を確認してください"))];
-      const ref = line.source_ref;
-      const source = ref ? `（処方ID ${ref.source_prescription_id} 第${ref.source_prescription_version}版 ${ref.source_position}行目）` : "";
-      return el("div", null, "", el("strong", line.drug_name + source + "　" + entry.label),
-        el("p", line.text), notes.length ? el("p", notes.join("。") + "。") : null,
-        el("p", [period, entry.recheck_required && "次回に再照合が必要", entry.confirmation_only && "確認のみ"].filter(Boolean).join("・"), "hc-quiet"));
-    });
-    rows.replaceChildren(...list);
+      const ref = entry.source_ref;
+      const source = ref ? `処方ID ${ref.source_prescription_id} 第${ref.source_prescription_version}版 ${ref.source_position}行目` : "";
+      const flags = [period, entry.recheck_required && "次回に再照合が必要", entry.confirmation_only && "確認のみ"];
+      body.append(plainRow([
+        el("div", null, "", el("strong", entry.drug_name), el("span", entry.label)),
+        el("div", null, "rx-now", ...instructions.map(item => el("span", item.text))),
+        el("div", null, "", next && el("p", next), notes.length ? el("p", notes.join("。") + "。") : null,
+          el("p", flags.filter(Boolean).join("・"), "hc-quiet"), source && el("p", source, "hc-quiet")),
+      ], {rowHeader: true}));
+    }
+    rows.replaceChildren(table);
     status.textContent = reason || "次回の処方や日付は確定しません。";
   }
   const basis = data => JSON.stringify([data.digest, data.comparison_state, data.previous,
