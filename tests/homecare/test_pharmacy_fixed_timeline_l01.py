@@ -1,6 +1,11 @@
 """固定 L01(2027/1/4 夕の B 置換)の8通りを、登録・並替え・訂正・再読の実経路に通す。すべて合成。
 
-固定条件では旧処方が 1/3 で終わる。旧包の見直し行と回収の事実は、ここでは期待値にしない。
+固定条件では旧処方が 1/3 で終わる。旧包の見直し行と回収の事実は、固定条件では期待値にしない。
+旧処方を 1/10 まで延ばした派生は別の試験にして、同じ朝の包だった A が見直しの相手に入る違いだけを見る。
+
+固定表と実 API は数え方が違う。
+- 版: 表の replays は 2→3→3。API は登録時の期間確定で版2、並替えで3、注記訂正で4になり、再読では増えない。
+- 在庫: 表の a1 は 7「日分」。API は数量と単位で持つので、A が1日1回1錠であることから 7錠で記録する。
 
 下書きの持ち越し比較は test_pharmacy_carryover、1/10 夕へずらした派生の登録と旧包の見直し範囲は
 test_pharmacy_mixed_residual_registration が扱う。
@@ -20,6 +25,23 @@ import test_pharmacy_care_transitions as care
 from test_pharmacy_medication_changes import _drug, _item, _ref, _world
 
 
+def _dose(row):
+    return (row["dosage"]["amount"], row["dosage"]["unit"], row["per_day"], row["daily_quantity"], row["quantity_unit"])
+
+
+def _packs(rx):
+    """包装の構成を行番号ではなく薬で表す。"""
+    names = [row["drug_name"][-1] for row in rx["lines"]]
+    return sorted((group["kind"], sorted(names[p - 1] for p in group["positions"]), group["timings"])
+                  for group in rx["prep_groups"])
+
+
+def _line(rx, key):
+    """薬1行の保存内容。並替えで変わる位置と剤番号は除く。"""
+    row, = [row for row in rx["lines"] if row["drug_name"] == "合成薬" + key]
+    return {k: v for k, v in row.items() if k not in ("position", "rp_no")}
+
+
 def _groups(members):
     return [{"group_no": n, "kind": "one_pack", "positions": positions, "timings": [slot], "label": "", "note": ""}
             for n, (positions, slot) in enumerate(members, 1)]
@@ -36,13 +58,13 @@ class FixedTimelineL01(TestCase):
     def read(self, route, **params):
         return pharmacy_api.read(self.db, route, params, registry=kit.REGISTRY, allowed=None)
 
-    def previous(self, case):
-        """12/7 の28日分。B が A と同剤か、同じ朝の包かを派生ごとに変える。"""
+    def previous(self, case, *, days=None, last=None):
+        """12/7 開始。B が A と同剤か、同じ朝の包かを派生ごとに変える。既定は固定表の28日分、1/3 まで。"""
         lines, before = case["lines"], case["previous"]
         same = lines["A"]["rp"] == lines["B"]["rp"]
         shared = lines["A"]["group"] == lines["B"]["group"]
-        drugs = [_drug(key, rp, days=lines[key]["days"], started_on=before["started_on"],
-                       ended_on=before["ended_on"], one_pack=None)
+        drugs = [_drug(key, rp, days=days or lines[key]["days"], started_on=before["started_on"],
+                       ended_on=last or before["ended_on"], one_pack=None)
                  for key, rp in (("A", 1), ("B", 1 if same else 2), ("D", 2 if same else 3))]
         members = [([1, 2], "morning")] if shared else [([1], "morning"), ([2], "morning")]
         old = self.w.create(before["issued_on"], drugs, prep_groups=_groups([*members, ([3], "morning")]))
@@ -56,7 +78,7 @@ class FixedTimelineL01(TestCase):
                                                      "step": order["step"], "action": "done"})["record"]
         return old, shared
 
-    def register(self, case, old):
+    def register(self, case, old, *, d_period=("2027-01-04", "2027-01-31")):
         """1/4 の処方。D の開始日だけは製品の持ち越し案を使い、ほかは処方の記載として入力する。"""
         entry, days = case["entry"], case["entry"]["prescribed_days"]
         day, slot = entry["issued_on"], entry["timing"]["B"]
@@ -73,7 +95,7 @@ class FixedTimelineL01(TestCase):
                 "expected_previous_key": f"source:{old['source_id']}"}
         carry = self.w.write("prescription.preview", {**body, "regular_starts": True})["regular_starts"]["carryover"]
         offered = [(t["target"]["number"], t["on"], t["through"]) for t in carry["targets"]]
-        self.assertEqual(offered, [(4, day, "2027-01-31")])
+        self.assertEqual(offered, [(4, *d_period)])
         lines[3].update(started_on=offered[0][1], ended_on=offered[0][2])
         version, = self.db.execute("SELECT version FROM patients WHERE patient_id=?", (self.w.pid,)).fetchone()
         body.update(carryover=carry, expected_patient_version=version,
@@ -99,15 +121,16 @@ class FixedTimelineL01(TestCase):
         return self.w.update(rx, lines=lines, medication_changes=changes, prep_groups=groups, mixes=[], **extra)
 
     def facts(self, record):
-        """薬ごとに保存した量・時点・期間・指示の由来と、次回定期の候補を読む。"""
+        """薬ごとの用量・時点・期間、包装構成、指示の時点と期間と由来、次回定期の候補を読む。"""
         rx = prescriptions.prescription(self.db, record["prescription_id"])
         names = [row["drug_name"][-1] for row in rx["lines"]]
         rows = {name: (row["days"], row["timings"], row["started_on"], row["ended_on"])
                 for name, row in zip(names, rx["lines"])}
-        changes = {names[item["position"] - 1]: (item["relation"], item["role"], item.get("previous"))
+        doses = {name: _dose(row) for name, row in zip(names, rx["lines"])}
+        changes = {names[item["position"] - 1]: {k: v for k, v in item.items() if k != "position"}
                    for item in rx["medication_changes"]}
         source, = [row for row in self.w.regular("2027-01-07") if row["prescription_id"] == rx["prescription_id"]]
-        return rows, changes, sorted(names[position - 1] for position in source["positions"])
+        return rows, doses, _packs(rx), changes, sorted(names[position - 1] for position in source["positions"])
 
     def supply(self, rx):
         """保存済みの交付記録はなく、残薬の使用を読む。"""
@@ -137,9 +160,16 @@ class FixedTimelineL01(TestCase):
                 seen.add((case["lines"]["A"]["rp"] == case["lines"]["B"]["rp"], shared, present))
                 members = [1, 2] if shared else [2]
                 self.assertEqual(lot["lines"], ["A", "B"] if shared else ["B"])
+                same = case["lines"]["A"]["rp"] == case["lines"]["B"]["rp"]
+                self.assertEqual([row["rp_no"] for row in old["lines"]], [1, 1, 2] if same else [1, 2, 3])
+                self.assertEqual([_dose(row) for row in old["lines"]], [("1", "錠", 1, 1.0, "錠")] * 3)
+                self.assertEqual(_packs(old), [("one_pack", keys, ["morning"]) for keys in
+                                               ([["A", "B"], ["D"]] if shared else [["A"], ["B"], ["D"]])])
                 # A present pack can be recorded. Collection has no storage, so the other half records nothing.
                 if present:
                     care.CareTransitions.observe(self, old, positions=members, ends_on="2027-01-06")
+                # 表の 7日分 = 7錠。上で確かめた A の1日量1錠が根拠。
+                self.assertEqual((stock["amount"], stock["unit"], old["lines"][0]["daily_quantity"]), (7, "日分", 1.0))
                 residual = self.w.write("residual.save", {"values": {
                     "patient_id": self.w.pid, "drug_name": "合成薬A", "code_system": "mhlw_medicine",
                     "drug_code": "690000001", "quantity": stock["amount"], "unit": "錠", "reuse": True}})["record"]
@@ -160,15 +190,26 @@ class FixedTimelineL01(TestCase):
                 observed = self.observed()
                 self.assertEqual(observed, [(old["prescription_id"], n) for n in members] if present else [])
                 expected = self.facts(saved)
-                rows, changes, carried = expected
+                rows, doses, packs, changes, carried = expected
                 self.assertEqual(rows, {"A": (28, ["morning"], "2027-01-04", "2027-01-31"),
                                         "B": (28, ["evening"], "2027-01-04", "2027-01-31"),
                                         "C": (3, ["morning"], "2027-01-04", "2027-01-06"),
                                         "D": (28, ["morning"], "2027-01-04", "2027-01-31")})
-                self.assertEqual(changes["B"][:2], ("replace", "continue"))
-                self.assertEqual(changes["B"][2], _ref(old, 2))
-                self.assertEqual(changes["C"][:2], ("none", "temporary"))
+                self.assertEqual(doses, dict.fromkeys("ABCD", ("1", "錠", 1, 1.0, "錠")))
+                self.assertEqual(packs, [("one_pack", ["A"], ["morning"]), ("one_pack", ["B"], ["evening"]),
+                                         ("one_pack", ["D"], ["morning"])])
+                common = {"starts_on": "2027-01-04", "confirmation": "confirmed", "evidence": "prescription",
+                          "timings": []}
+                self.assertEqual(changes, {
+                    "B": dict(common, relation="replace", role="continue", first_timing="evening",
+                              ends_on="2027-01-31", previous=_ref(old, 2)),
+                    "C": dict(common, relation="none", role="temporary", ends_on="2027-01-06")})
                 self.assertEqual(carried, variant["facts"]["carry"])
+                # D は対象外。前回から変わるのは服用期間だけで、訂正しても同じ。
+                period = ("started_on", "ended_on")
+                self.assertEqual({k: v for k, v in _line(saved, "D").items() if k not in period},
+                                 {k: v for k, v in _line(old, "D").items() if k not in period})
+                untouched = _line(saved, "D")
                 record = saved
                 for step in case["replays"]:
                     order = step["order"]
@@ -181,6 +222,9 @@ class FixedTimelineL01(TestCase):
                         stored = order
                     before = self.db.total_changes
                     self.assertEqual(self.facts(record), expected, step["id"])
+                    current = prescriptions.prescription(self.db, record["prescription_id"])
+                    self.assertEqual(_line(current, "D"), untouched)
+                    self.assertEqual(current["note"], step.get("note", ""))
                     self.assertEqual([row["drug_name"][-1] for row in
                                       prescriptions.prescription(self.db, record["prescription_id"])["lines"]], stored)
                     # The old version's use is kept but must be rechecked; it never moves to another row.
@@ -197,3 +241,40 @@ class FixedTimelineL01(TestCase):
                 self.assertEqual(prescriptions.prescription(self.db, old["prescription_id"]), before_old)
         self.assertEqual(seen, set(product((False, True), repeat=3)))
         self.assertEqual(transitions, 24)
+
+    def pack_reviews(self, rx):
+        impact = pharmacy_api.read(
+            self.db, "change-impact",
+            {"patient": self.w.pid, "prescription": rx["prescription_id"], "version": rx["version"]},
+            registry=kit.REGISTRY, allowed=None,
+            actor_context={"staff_id": self.actor, "resident": True, "auth_method": "session"})
+        return [review for row in impact["items"] if row["kind"] == "home" for review in row.get("pack_review", ())]
+
+    def test_derived_old_course_to_january_10_reviews_a_only_when_it_shared_the_pack(self):
+        """固定 L01 ではない派生。旧処方だけを 35日分・1/10 までにして、現物を記録した4通りを比べる。
+
+        現物記録がない4通りは、回収の有無を推測することになるので扱わない。
+        """
+        held = [variant for variant in CASES["L01"]["variants"] if variant["id"].startswith("held-")]
+        self.assertEqual(len(held), 4)
+        for variant in held:
+            with self.subTest(variant=variant["id"]):
+                self.patient = self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
+                case = replay("L01", variant["id"])
+                old, shared = self.previous(case, days=35, last="2027-01-10")
+                care.CareTransitions.observe(self, old, positions=[1, 2] if shared else [2], ends_on="2027-01-06")
+                saved = self.register(case, old, d_period=("2027-01-11", "2027-02-07"))
+                before = self.db.total_changes
+                reviews = self.pack_reviews(saved)
+                self.assertEqual(self.db.total_changes, before)
+                now = [r for r in reviews if r["reference"]["change"]["version"] == saved["version"]]
+                # 1/4 朝は夕の置換より前なので入らない。回収は記録がないので未確認のまま。
+                self.assertEqual([(r["reference"]["date"], r["reference"]["timing"]) for r in now],
+                                 [("2027-01-05", "morning"), ("2027-01-06", "morning")])
+                for row in now:
+                    self.assertEqual(row["reference"]["origin"],
+                                     {"prescription_id": old["prescription_id"], "version": old["version"]})
+                    self.assertEqual([d["drug_name"] for d in row["changed"]], ["合成薬B"])
+                    self.assertEqual([d["drug_name"] for d in row["planned_companions"]],
+                                     ["合成薬A"] if shared else [])
+                    self.assertEqual((row["group"], row["reasons"]), ("unknown", ["collection_unknown"]))
