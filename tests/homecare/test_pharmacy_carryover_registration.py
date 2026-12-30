@@ -1,5 +1,4 @@
 """#1858 前回由来の期間の欄を、登録と期間確定の取引内で照合する。すべて架空の患者と一時DB。"""
-from copy import deepcopy
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
