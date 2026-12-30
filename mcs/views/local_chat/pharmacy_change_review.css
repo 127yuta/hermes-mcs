@@ -91,6 +91,8 @@
 }
 .rx-medication .text-button { max-width: 100%; }
 .rx-med-hints:empty, .rx-med-list:empty { display: none; }
+.rx-med-hints > details { min-width: 0; max-width: 100%; }
+.rx-med-hints summary.text-button { display: list-item; list-style-position: inside; overflow-wrap: anywhere; }
 .rx-med-targets {
   display: flex;
   flex-wrap: wrap;

@@ -406,6 +406,9 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
   const button = (label, onclick, cls = "text-button") => el("button", label, cls, {type: "button", onclick});
   const stop = button("中止・休止を指定", () => open());
   const list = el("div", null, "rx-med-list"), hints = el("div", null, "rx-med-hints");
+  const heading = el("summary", null, "text-button");
+  const targets = el("div", null, "rx-med-targets", {role: "group"});
+  const disclosure = el("details", null, "rx-med-details", heading);
   const editor = el("div", null, "rx-med-editor", {hidden: true});
   panel.append(stop, hints, list, editor);
   editor.addEventListener("keydown", event => {
@@ -425,6 +428,7 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
   };
   function load(rx) {
     current = rx;
+    disclosure.open = false;
     previous = null;
     drafting = null;
     editor.replaceChildren();
@@ -516,7 +520,6 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
     if (signature !== next) renderEntries(changes);
     previous = compared;
     signature = next;
-    hints.replaceChildren();
     // A shared code can call attention to a possible overlap. It never sets the relation.
     const matches = [];
     const prior = compared ? rxMedicationStored(compared).map(row =>
@@ -539,16 +542,36 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
       if (!candidates.length) continue;
       const name = `${row.position}行目 ${a.drug_name}`;
       const target = button(name, () => open(row.source, null, candidates.length === 1 ? candidates[0] : null));
+      target.hintSource = row.source;
       target.setAttribute("aria-label", name + "　同じ薬の指示を照合");
       matches.push(target);
+    }
+    // A late comparison can move the same drug across the disclosure threshold.
+    const active = document.activeElement;
+    const focused = hints.contains(active) && (active === heading || active.hintSource);
+    const replacement = focused && matches.find(target => target.hintSource === active.hintSource);
+    if (matches.length <= 3) {
+      disclosure.open = false;
+      hints.replaceChildren();
     }
     if (matches.length === 1) {
       matches[0].textContent = matches[0].getAttribute("aria-label");
       hints.append(matches[0]);
     } else if (matches.length) {
       const label = "同じ薬の指示を照合　" + matches.length + "行";
-      const targets = el("div", null, "rx-med-targets", {role: "group", "aria-label": label}, ...matches);
-      hints.append(el("span", label, "hc-quiet"), targets);
+      targets.setAttribute("aria-label", label);
+      targets.replaceChildren(...matches);
+      if (matches.length <= 3) hints.append(el("span", label, "hc-quiet"), targets);
+      else {
+        if (replacement) disclosure.open = true;
+        heading.textContent = label;
+        if (targets.parentNode !== disclosure) disclosure.append(targets);
+        if (hints.firstChild !== disclosure) hints.replaceChildren(disclosure);
+        else hints.querySelector(".hc-caution")?.remove();
+      }
+    }
+    if (focused && (active !== heading || matches.length <= 3)) {
+      focus(replacement || (matches.length > 3 ? heading : matches[0] || stop));
     }
   }
   function commit(target) {
