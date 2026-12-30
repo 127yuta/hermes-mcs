@@ -8544,6 +8544,9 @@
     ],
     "pharmacy_read_review.js": [
      "rxThreeLayerView"
+    ],
+    "pharmacy_history.js": [
+     "rxSourceFold"
     ]
    },
    "needs_at_load": {}
@@ -8679,6 +8682,7 @@
      "RX_IX_KINDS",
      "RX_IX_WEEKDAYS",
      "RX_SINGLE_FROM_PORTIONS",
+     "RX_TIMINGS",
      "rxByStaff",
      "rxCheckedTargets",
      "rxDrugForField",
@@ -9213,6 +9217,7 @@
     "residualLatestRx",
     "residualLineLabel",
     "residualPeriod",
+    "residualPlaceText",
     "residualSplit",
     "residualSplitComparison",
     "residualSplitEvidence",

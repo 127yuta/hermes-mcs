@@ -485,6 +485,193 @@ class CarryoverRegistration(TestCase):
         self.assertEqual(len(self.saved(record)["targets"]), 2)
         self.confirm(record)
 
+    def mixed_course(self, *, confirm=False, evening_amount="2", adopt=(1,)):
+        """同じ薬の朝夕に同日を設定し、指定した行だけを前回から採用する。"""
+        old = self.w.create("2026-12-02", [
+            _drug("D", rp, days=6, slots=(slot,), started_on="2026-12-02", ended_on="2026-12-07")
+            for rp, slot in ((1, "morning"), (2, "evening"))])
+        self.old = self.confirm(old)
+        lines = [_drug("D", 1, days=7, slots=("morning",), started_on=START, ended_on=END),
+                 _drug("D", 2, days=7, slots=("evening",), amount=evening_amount, started_on=START, ended_on=END)]
+        params = self.declared(self.adopted(lines=adopt))
+        if confirm:
+            params["confirm_periods"] = True
+        return self.create(self.w.request(self.w.values(START, lines), **params))
+
+    def test_manual_same_day_course_is_not_mistaken_for_auto_adoption(self):
+        for at_once in (True, False):
+            with self.subTest(confirm_at_registration=at_once):
+                self.setUp()
+                record = self.mixed_course(confirm=at_once)
+                confirmed = record if at_once else self.confirm(record)
+                self.assertIsNotNone(confirmed["period_confirmed_at"])
+                evening = _drug("D", 1, days=7, slots=("evening",), amount="2", started_on=START, ended_on=END)
+                morning = _drug("D", 2, days=7, slots=("morning",), started_on=START, ended_on=END)
+                moved = self.shifted(confirmed, [evening, morning])
+                self.assertEqual(moved["period_confirmed_at"], confirmed["period_confirmed_at"])
+
+    def test_manual_same_day_course_increase_after_confirmation_keeps_confirmation(self):
+        record = self.mixed_course(confirm=True, evening_amount="1")
+        morning = _drug("D", 1, days=7, slots=("morning",), started_on=START, ended_on=END)
+        evening = _drug("D", 2, days=7, slots=("evening",), amount="2", started_on=START, ended_on=END)
+        changed = self.check_correction(record, {"lines": [morning, evening], "prep_groups": [], "mixes": []},
+                                        invalidated=False)
+        self.assertIsNotNone(changed["period_confirmed_at"])
+
+    def test_new_same_product_course_can_be_reviewed_only_for_the_original_adoption(self):
+        for change, reversed_order in (({"interval_days": 2}, False), ({"interval_days": 2}, True),
+                                       ({"drug_name": "合成薬D別表記"}, False)):
+            with self.subTest(change=change, reversed_order=reversed_order):
+                self.setUp()
+                self.old = self.confirm(self.w.create("2026-12-02", [
+                    _drug("D", days=6, started_on="2026-12-02", ended_on="2026-12-07")]))
+                first = self.line("D")
+                params = self.declared(self.adopted(lines=(1,)))
+                params["period_origins"].pop()
+                record = self.create(self.w.request(self.w.values(START, [first]), **params))
+                second = dict(self.line("D", 2, "2026-12-09", "2026-12-15"), **change)
+                lines = [dict(second, rp_no=1), dict(first, rp_no=2)] if reversed_order else [first, second]
+                corrected = self.shifted(record, lines)
+                self.assert_reviewable(corrected, [2 if reversed_order else 1])
+
+    def test_changed_course_requires_review_if_an_adopted_date_remains(self):
+        for change in ("dose", "evening", "new_morning", "changed_dates"):
+            with self.subTest(change=change):
+                self.setUp()
+                record = self.create(self.body(self.adopted(lines=(1,)), confirm_periods=True))
+                target = _drug("A", days=7, amount="2", started_on=START, ended_on=END)
+                if change in ("evening", "new_morning"):
+                    target = _drug("A", days=7, slots=("evening",), started_on=START, ended_on=END)
+                if change == "changed_dates":
+                    target.update(started_on="2026-12-09", ended_on="2026-12-15")
+                rows = [target, self.line("B", 2)]
+                if change == "new_morning":
+                    rows.append(self.line("A", 3, "2026-12-09", "2026-12-15"))
+                saved = self.shifted(record, rows)
+                self.assertIsNone(saved["period_confirmed_at"])
+                if change == "changed_dates":
+                    self.assertIsNone(self.period_review(saved))
+                    self.confirm(saved)
+                else:
+                    self.assert_reviewable(saved, [1])
+
+    def assert_reviewable(self, saved, positions):
+        self.confirm_refused(saved)
+        writes = self.db.total_changes
+        review = self.period_review(saved)
+        self.assertEqual(self.db.total_changes, writes)
+        self.assertEqual(review["positions"], positions)
+        self.assertEqual(review["reason"], "basis_changed")
+        confirmed = self.w.write("prescription.confirm-periods", {
+            **self.period_request(saved), "carryover_review_digest": review["digest"]})["record"]
+        self.assertEqual(confirmed["period_confirmed_by"], self.w.actor)
+        self.assertEqual(confirmed["lines"], saved["lines"])
+
+    def test_one_of_two_adopted_courses_keeps_the_dates_after_a_dose_change(self):
+        for slot, order in (("morning", 1), ("evening", 2), ("morning", 2), ("evening", 1)):
+            with self.subTest(slot=slot, order=order):
+                self.setUp()
+                record = self.mixed_course(confirm=True, evening_amount="1", adopt=(1, 2))
+                other = "morning" if slot == "evening" else "evening"
+                changed = _drug("D", order, days=7, slots=(slot,), amount="2", started_on=START, ended_on=END)
+                manual = _drug("D", 3 - order, days=7, slots=(other,), started_on="2026-12-09", ended_on="2026-12-15")
+                saved = self.shifted(record, [changed, manual] if order == 1 else [manual, changed])
+                self.assertIsNone(saved["period_confirmed_at"])
+                self.assert_reviewable(saved, [order])
+
+    def test_recheck_the_set_of_adopted_dates_when_both_doses_change(self):
+        for mode in ("both", "morning", "neither", "copy", "missing"):
+            for reverse in (False, True):
+                with self.subTest(mode=mode, reverse=reverse):
+                    self.setUp()
+                    record = self.mixed_course(confirm=True, evening_amount="1", adopt=(1, 2))
+                    slots = ["morning", "morning" if mode == "copy" else "evening"]
+                    if mode == "missing":
+                        slots.pop()
+                    if reverse:
+                        slots.reverse()
+                    rows, kept = [], []
+                    for rp, slot in enumerate(slots, 1):
+                        retain = mode != "neither" and (mode != "morning" or slot == "morning")
+                        start, end = (START, END) if retain else ("2026-12-09", "2026-12-15")
+                        rows.append(_drug("D", rp, days=7, slots=(slot,), amount="2", started_on=start, ended_on=end))
+                        if retain:
+                            kept.append(rp)
+                    saved = self.shifted(record, rows)
+                    self.assertIsNone(saved["period_confirmed_at"])
+                    if mode in ("copy", "missing"):
+                        with self.assertRaises(Conflict):
+                            self.period_review(saved)
+                    elif kept:
+                        self.assert_reviewable(saved, kept)
+                    else:
+                        self.assertIsNone(self.period_review(saved))
+                        self.confirm(saved)
+
+    def test_changed_course_duplicated_with_a_different_date_cannot_be_reviewed(self):
+        for order in ((1, 2, 3), (3, 1, 2)):
+            with self.subTest(order=order):
+                self.setUp()
+                record = self.mixed_course(confirm=True)
+                rows = [
+                    _drug("D", 1, days=7, slots=("morning",), started_on="2026-12-09", ended_on="2026-12-15"),
+                    _drug("D", 2, days=7, slots=("evening",), started_on=START, ended_on=END),
+                    _drug("D", 3, days=7, slots=("evening",), started_on="2026-12-09", ended_on="2026-12-15"),
+                ]
+                saved = self.shifted(record, [dict(rows[i - 1], rp_no=rp) for rp, i in enumerate(order, 1)])
+                self.assertIsNone(saved["period_confirmed_at"])
+                writes = self.db.total_changes
+                with self.assertRaises(Conflict):
+                    self.period_review(saved)
+                self.confirm_refused(saved)
+                self.assertEqual(self.db.total_changes, writes)
+
+    def test_one_new_course_cannot_claim_two_dates_of_displaced_targets(self):
+        record = self.mixed_course(confirm=True, evening_amount="1", adopt=(1, 2))
+        manual = [_drug("D", rp, days=7, slots=(slot,), started_on="2026-12-09", ended_on="2026-12-15")
+                  for rp, slot in ((1, "morning"), (2, "evening"))]
+        new = _drug("D", 3, days=7, slots=("noon",), amount="2", started_on=START, ended_on=END)
+        saved = self.shifted(record, [*manual, new])
+        with self.assertRaises(Conflict):
+            self.period_review(saved)
+
+    def test_changed_same_product_courses_do_not_exchange_review_targets(self):
+        record = self.mixed_course(confirm=True)
+        evening = _drug("D", 1, days=7, slots=("evening",), amount="2", started_on=START, ended_on=END)
+        morning = _drug("D", 2, days=7, slots=("morning",), amount="3", started_on=START, ended_on=END)
+        corrected = self.shifted(record, [evening, morning])
+        self.assert_reviewable(corrected, [2])
+        self.setUp()
+        record = self.mixed_course(confirm=True)
+        evening["dosage"]["amount"] = "4"
+        ambiguous = self.shifted(record, [morning | {"rp_no": 1}, evening | {"rp_no": 2}])
+        with self.assertRaises(Conflict):
+            self.period_review(ambiguous)
+
+    def test_mixed_course_keeps_adopted_row_protections(self):
+        for name in ("dose", "missing", "duplicated"):
+            with self.subTest(change=name):
+                self.setUp()
+                record = self.mixed_course(confirm=name == "dose")
+                morning = _drug("D", 1, days=7, slots=("morning",), started_on=START, ended_on=END)
+                evening = _drug("D", 2, days=7, slots=("evening",), amount="2", started_on=START, ended_on=END)
+                if name == "dose":
+                    increased = dict(morning, dosage={**morning["dosage"], "amount": "2"})
+                    change = {"lines": [increased, evening], "prep_groups": [], "mixes": []}
+                    request = {**self.period_request(record), "values": change}
+                    preview = self.w.write("prescription.preview", request)
+                    self.assertTrue(preview["carryover_invalidated"])
+                    saved = self.w.write("prescription.update", {**request, "expected_digest": preview["digest"]})["record"]
+                    self.assertIsNone(saved["period_confirmed_at"])
+                    self.assert_reviewable(saved, [1])
+                elif name == "missing":
+                    moved = self.shifted(record, [dict(evening, rp_no=1)])
+                    self.confirm_refused(moved)
+                else:
+                    duplicate = _drug("D", 3, days=7, slots=("morning",), started_on=START, ended_on=END)
+                    moved = self.shifted(record, [morning, evening, duplicate])
+                    self.confirm_refused(moved)
+
     def test_confirming_a_temporary_first_is_not_a_change(self):
         other = self.temporary()
         record = self.create(self.body())

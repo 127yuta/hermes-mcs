@@ -222,9 +222,10 @@ function rxPrepChanges(model, intent, {previous, cell}) {
       else return exclude("instruction", "適用範囲が元の追加指示と重なります。", {number: rule.number});
     }
     if (unchanged) return same;
-    if (hidden) return exclude("hidden", "表示範囲外の薬です。");
     if (type === "group" && before.groups.length >= 20) return exclude("limit", "調剤グループは20組までです。");
     if (type === "instruction" && before.instructions.length >= 240) return exclude("limit", "追加指示は240件までです。");
+    // The batch dialog offers inclusion only when visibility is the last obstacle.
+    if (hidden) return exclude("hidden", "表示範囲外の薬です。");
     return {key, hidden, state: "change"};
   };
   const rows = [...selected].map(assess);

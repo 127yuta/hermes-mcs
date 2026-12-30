@@ -80,15 +80,21 @@ def source_editions(db, courses, references):
     """旧行の番号は指定された版の表示順。訂正で空いた番号を現行版の行で補わない。"""
     from pharmacy_change_impact import archived_prescriptions
 
-    editions = {}
-    for key, version in set(references):
+    editions, previous = {}, {}
+    for key, version in references:
         rx = courses.get(key)
-        if not rx:
+        if not rx or not positive(version):
             continue
         if rx["version"] == version:
             editions[key, version] = rx
         elif version < rx["version"]:
-            saved = archived_prescriptions(db, rx, version).get(version)
+            previous.setdefault(key, set()).add(version)
+    for key, versions in previous.items():
+        # 同じ処方の監査記録は一度だけ読む。参照が一版だけなら他の版は読み込まない。
+        target = next(iter(versions)) if len(versions) == 1 else None
+        archived = archived_prescriptions(db, courses[key], target)
+        for version in versions:
+            saved = archived.get(version)
             if saved and saved.get("voided_at") is None:
                 editions[key, version] = saved
     return editions
@@ -197,6 +203,10 @@ def _retained_rows(editions, before, lines, prep):
     """自処方の旧行が今回も残るかを、並べ替えやRpの振り直しに依存せず照合する。"""
     if not before:
         return {}
+
+    def without_origin_positions(rows):
+        return [{key: value for key, value in row.items() if key != "origin_position"} for row in rows]
+
     retained = {}
     positions = {}
     for (key, version), rx in editions.items():
@@ -207,13 +217,22 @@ def _retained_rows(editions, before, lines, prep):
         # 対応表のない版に、訂正直前の行番号や複製元の番号を補わない。
         origin = source.get("paper_origin")
         traced = bool(origin and "trace" in origin)
-        if traced not in positions:
-            revised = traced_lines(lines, prep.get("paper_origin")) if traced else lines
-            positions[traced] = {identity: pos for pos, identity in enumerate(instructions.course_line_keys(revised), 1)}
+        immediate = version == before["version"]
+        mode = "paper" if traced else "correction" if immediate else "untraced"
+        if mode not in positions:
+            if traced:
+                revised = traced_lines(lines, prep.get("paper_origin"))
+            elif immediate:
+                revised = lines
+            else:
+                revised = without_origin_positions(lines)
+            positions[mode] = {identity: pos for pos, identity in enumerate(instructions.course_line_keys(revised), 1)}
         original = traced_lines(source["lines"], origin)
+        if mode == "untraced":
+            original = without_origin_positions(original)
         for pos, identity in enumerate(instructions.course_line_keys(original), 1):
-            if identity in positions[traced]:
-                retained[key, version, pos] = positions[traced][identity]
+            if identity in positions[mode]:
+                retained[key, version, pos] = positions[mode][identity]
     return retained
 
 

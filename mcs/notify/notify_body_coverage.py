@@ -3,8 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from mcs_util import positive
-from mcs_util import loads_dict, payload_hash, strict_json, text_sha256, valid_hash, valid_text
+from mcs_values import loads_dict, payload_hash, positive, strict_json, text_sha256, valid_hash, valid_text
 from notify_scope import render_part_row, render_row, scope_fields, scope_matches
 
 

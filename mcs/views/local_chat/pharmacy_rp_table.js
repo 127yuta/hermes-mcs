@@ -953,11 +953,24 @@ function rxGrid(record, options = {}) {
 
   // Legacy text belongs to the original row, even across a split, move or undo.
   const legacyUsage = new WeakMap();
+  // Keep the editable combobox. Only repeat text that cannot fit on a single line.
+  const overflowText = input => input.clientWidth && input.scrollWidth > input.clientWidth ? input.value : "";
+  const fullName = el("span", null, "rx-name-full", {"aria-hidden": "true"});
+  grid.fitDrugName = row => {
+    // Keep the space during composition, without showing a stale spelling.
+    fullName.style.visibility = row?.composingDrug ? "hidden" : "";
+    if (row?.composingDrug) return;
+    const input = row?.inputs.drug_name;
+    const text = row?.amountRow.hidden && input.getAttribute("aria-expanded") !== "true" ? overflowText(input) : "";
+    if (!text) {fullName.remove(); return;}
+    if (fullName.textContent !== text) fullName.textContent = text;
+    if (!row.contains(fullName)) row.querySelector(".rx-name").after(fullName);
+  };
   function drugRow(line = {}) {
     const row = rxLineRow(line);
     if (!line.direction && !line.unreadable_direction && line.usage?.trim()) legacyUsage.set(row, line.usage.trim());
     const showName = () => {
-      row.moreLabel.textContent = "薬剤" + row.number + "　" + (row.inputs.drug_name.value.trim() || "未入力");
+      row.moreLabel.textContent = row.drugLabel + " " + (row.inputs.drug_name.value.trim() || "未入力");
     };
     row.relabel = (rpLabel, index) => {
       row.number = index;
@@ -1108,11 +1121,10 @@ function rxGrid(record, options = {}) {
     usageRow.hidden = pending;
     rp.append(usageRow, detail);
     rp.usageRow = usageRow;
-    // Keep the editable combobox. Only repeat text that cannot fit on a single line.
     const continued = el("span", null, "rx-usage-full", {"aria-hidden": "true"});
     usageRow.querySelector(".rx-usage-layout").after(continued);
     rp.fitUsage = () => {
-      const text = usage.clientWidth && usage.scrollWidth > usage.clientWidth ? usage.value : "";
+      const text = overflowText(usage);
       if (continued.textContent !== text) continued.textContent = text;
     };
     const retireLegacy = drugs => {
@@ -2110,7 +2122,7 @@ function rxTableBreaks(groups, room) {
 
 // Leave the original rows, fields and tab order intact. Clipping changes only
 // presentation: Enter, validation and draft restore can still focus any row.
-function rxTablePages(form, grid, controls, placeBack) {
+function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   const table = grid.table, port = table.parentElement;
   const button = (key, label) => el("button", label, "text-button rx-page-" + key,
     {type: "button", "aria-label": "処方の" + label + "のページ"});
@@ -2124,8 +2136,176 @@ function rxTablePages(form, grid, controls, placeBack) {
     const top = Math.min(upper, Math.max(lower, port.scrollTop));
     if (Math.abs(port.scrollTop - top) >= 1) port.scrollTop = top;
   };
-  function refresh(target = document.activeElement, step = 0) {
+  // A tall breakdown can scroll both inside the current page and under the
+  // patient heading. Keep the caption with the input before adding context.
+  let pageRoom = 0;
+  // A jump can land on the same dose slot in several different medicines.
+  // Use the detail heading when possible, otherwise repeat its current text
+  // beside this slot only. The input already has its own accessible name.
+  const drugNumber = el("span"), fullName = el("span");
+  const medicine = el("span", null, "rx-more-name rx-portion-drug", {"aria-hidden": "true"}, drugNumber, fullName);
+  medicine.style.display = "inline-block";
+  medicine.style.maxWidth = "100%";
+  medicine.style.paddingInlineStart = "var(--space-6)";
+  function showNumberOnly(short) {
+    drugNumber.style.display = short ? "" : "none";
+    fullName.style.display = short ? "none" : "";
+  }
+  function identifyPortion(target, field, room, measure) {
+    const row = target.closest(".rx-amount-row")?.drug;
+    if (!row || document.activeElement !== target) return;
+    const heading = row.moreLabel, top = heading.getBoundingClientRect().top;
+    if (field.getBoundingClientRect().bottom - top <= room) {
+      medicine.remove();
+      return {top, bottom: field.getBoundingClientRect().bottom};
+    }
+    if (fullName.textContent !== heading.textContent) fullName.textContent = heading.textContent;
+    if (drugNumber.textContent !== row.drugLabel) drugNumber.textContent = row.drugLabel;
+    if (medicine.parentNode !== field.firstElementChild) field.firstElementChild.append(medicine);
+    // Keep the name unless its wrapping costs the caption, amount or reason.
+    // Both versions include the Rp and drug numbers, even for identical names.
+    showNumberOnly(false);
+    const full = measure();
+    if (full.through === field) return full;
+    showNumberOnly(true);
+    const short = measure();
+    if (!full.through || short.through !== full.through) return short;
+    showNumberOnly(false);
+    return full;
+  }
+  // Days and as-needed counts belong to the whole Rp. Keep its number
+  // with the unit if the full heading would displace the correction.
+  const countRp = el("span", "", "rx-rp-head-title rx-count-rp", {"aria-hidden": "true"});
+  countRp.style.paddingInlineStart = "var(--space-6)";
+  const focusField = target => target.closest(".rx-field, .rx-days, .rx-times");
+  function focusBox(target, outer) {
+    const field = focusField(target);
+    const note = field?.querySelector(".rx-portion-note");
+    const problem = field?.querySelector(".field-problem");
+    if (!note && !problem) return target.getBoundingClientRect();
+    const room = outer ? Math.min(pageRoom, outer.bottom - outer.top) : pageRoom;
+    const unit = problem && field.querySelector(".rx-unit");
+    if (unit && document.activeElement === target) {
+      const rp = target.closest("tbody"), top = rp.head.getBoundingClientRect().top;
+      const bottom = problem.getBoundingClientRect().bottom;
+      if (bottom - top <= room) {
+        countRp.remove();
+        return {top, bottom};
+      }
+      const number = rp.getAttribute("aria-label");
+      if (countRp.textContent !== number) countRp.textContent = number;
+      if (countRp.parentNode !== unit) unit.append(countRp);
+    }
+    // Compare the last visible element with each label at the same height.
+    const measure = () => {
+      const box = field.getBoundingClientRect(), top = box.top;
+      const bottom = unit ? problem.getBoundingClientRect().bottom : box.bottom;
+      if (bottom - top <= room) return {top, bottom, through: field};
+      const input = target.getBoundingClientRect();
+      if (input.bottom - top > room) return input;
+      const detail = unit || note;
+      const end = detail && !detail.hidden && detail.getBoundingClientRect().bottom;
+      if (end > input.bottom && end - top <= room) return {top, bottom: end, through: detail};
+      return {top, bottom: input.bottom, through: target};
+    };
+    return (note && identifyPortion(target, field, room, measure)) || measure();
+  }
+  function reveal(area, box, top, bottom) {
+    if (box.top < top) area.scrollTop += Math.floor(box.top - top);
+    else if (box.bottom > bottom) area.scrollTop += Math.ceil(box.bottom - bottom);
+  }
+  const viewport = globalThis.visualViewport, resizeSource = viewport || globalThis.window;
+  function workspace() {
+    if (!form.fitWorkspace) return null;
+    const room = parseFloat(form.style.getPropertyValue("--rx-room"));
+    if (!room) return null;
+    const panel = scroller(), edge = readingEdge(panel);
+    const top = Math.max(edge, viewport?.offsetTop || 0);
+    const bottom = Math.min(edge + room, viewport ? viewport.offsetTop + viewport.height : Infinity);
+    return {panel, edge, room, top, bottom};
+  }
+  // Track the outer page from the start of the edit, including the wait for
+  // the comparison. A late result or reflow must not undo a scroll away.
+  let impactPosition = null;
+  // The shell also restores focus on window resize. Only this live comparison
+  // already handles that field through the viewport listener.
+  form.managesReadingFocus = target => !closed && form.fitWorkspace && port.clientHeight &&
+    impactPosition?.preview.input === target && impactPosition.preview === grid.scheduleImpact?.direct && table.contains(target);
+  function rememberImpact() {
+    const {panel} = impactPosition;
+    impactPosition.top = panel.scrollTop;
+    impactPosition.height = panel.scrollHeight;
+  }
+  function scrolledFromImpact() {
+    const position = impactPosition;
+    if (!position || position.moved) return position?.moved;
+    const {panel, top, height} = position, current = panel.scrollTop;
+    if (current === top) return false;
+    // The browser can clamp to the new maximum before or after the table
+    // reflows. A scroll observed earlier stays intentional, even at zero.
+    const limit = total => Math.max(0, total - panel.clientHeight);
+    if (current < top && (current === limit(height) || current === limit(panel.scrollHeight))) {
+      position.top = current;
+      return false;
+    }
+    position.moved = true;
+    return true;
+  }
+  // Check for a user scroll before the editor changes the layout, even if
+  // its scroll event is still queued. Only the same live preview can follow.
+  function beforeAdjustment(panel, field) {
+    const position = impactPosition;
+    if (!position || position.panel !== panel || position.preview.input !== field || scrolledFromImpact()) return;
+    return () => {
+      if (position === impactPosition && position.preview === grid.scheduleImpact?.direct) rememberImpact();
+    };
+  }
+  function clearImpact() {
+    impactPosition?.source.removeEventListener("scroll", scrolledFromImpact);
+    impactPosition = null;
+  }
+  function revealImpact(preview, summary, target) {
+    if (!preview || preview.input !== target || document.activeElement !== target) {
+      clearImpact();
+      return;
+    }
+    const panel = scroller();
+    if (impactPosition?.preview !== preview || impactPosition.panel !== panel) {
+      // A resize can switch between the timeline and the page. Only the
+      // user's decision to scroll away belongs to both, not their offsets.
+      const moved = impactPosition?.preview === preview && impactPosition.moved;
+      clearImpact();
+      const source = panel === document.scrollingElement ? document : panel;
+      impactPosition = {preview, panel, source, moved};
+      source.addEventListener("scroll", scrolledFromImpact);
+      if (moved) return;
+    } else if (scrolledFromImpact()) return;
+    if (summary) {
+      summary.scrollIntoView({block: "nearest", inline: "nearest"});
+      target.scrollIntoView({block: "nearest", inline: "nearest"});
+    }
+    rememberImpact();
+  }
+  // One expanded name per table. A focus change during a press must not
+  // move its target. Recheck the live row after release, including undo.
+  let editedDrug = null;
+  async function fitDrugName() {
+    if (waitForRelease) await waitForRelease();
+    if (closed) return;
+    const field = document.activeElement;
+    // Clicking Previous/Next in WebKit can focus the surrounding panel.
+    // Preserve the page breaks until focus reaches another control.
+    const paging = field === previous || field === next || field?.contains(form);
+    if (table.contains(field)) editedDrug = field.closest(".rx-drug");
+    else if (!paging || !table.contains(editedDrug)) editedDrug = null;
+    grid.fitDrugName(editedDrug);
+  }
+  let lastReveal = null;
+  function refresh(target = document.activeElement, step = 0, measured = null) {
     if (closed || !port.clientHeight) return;
+    fitDrugName();
+    // Clearing the error can make the page fit without another focusBox call.
+    if (countRp.parentNode && !countRp.closest("label")?.querySelector(".field-problem")) countRp.remove();
     const wanted = table.contains(target) ? target.closest("tr") : null;
     const rows = [], groups = [];
     let first, number = 0;
@@ -2182,32 +2362,31 @@ function rxTablePages(form, grid, controls, placeBack) {
     port.style.setProperty("--rx-page-tail", tail + "px");
     if (step) port.scrollTop = lower;
     align();
+    pageRoom = room;
+    lastReveal = null;
     if (wanted && !target.closest(".rx-menu") && upper > lower) {
-      const top = port.getBoundingClientRect().top + port.clientTop + head;
-      let box = target.getBoundingClientRect();
-      // Keep a portion's original amount beside the focused input. At large
-      // text sizes the two can still fit even if the entire label cannot.
-      const note = target.closest(".rx-field")?.querySelector(".rx-portion-note");
-      if (note && !note.hidden) {
-        const field = note.parentElement.getBoundingClientRect();
-        const {bottom} = note.getBoundingClientRect();
-        if (field.height <= room) box = field;
-        else if (bottom > box.bottom && bottom - box.top <= room) box = {top: box.top, bottom};
-      }
+      // A static column header scrolls away on short screens. This extra
+      // space is usable within a long row, without changing page breaks.
+      const heading = table.tHead?.querySelector("th");
+      if (heading && getComputedStyle(heading).position === "static") pageRoom = port.clientHeight;
+      const bottom = port.getBoundingClientRect().top + port.clientTop + port.clientHeight;
+      const box = focusBox(target, workspace());
       // After reflow the notice above the quantity may be partly outside the page.
       // Keep both in view only when the focused field will still fit.
       const notice = (wanted.querySelector(".rx-c-name")?.querySelector(".rx-diff") ||
         wanted.querySelector(".rx-rp-head"))?.getBoundingClientRect();
-      const start = notice && notice.top < box.top && box.bottom - notice.top <= room ? notice.top : box.top;
-      if (start < top) port.scrollTop -= Math.ceil(top - start);
-      else if (box.bottom > top + room) port.scrollTop += box.bottom - top - room;
-      align();
+      const start = notice && notice.top < box.top && box.bottom - notice.top <= pageRoom ? notice.top : box.top;
+      // A second observer can run after the reader has scrolled within the row.
+      // Compare the scroll limits that show the field, independent of scrollTop.
+      const offset = port.scrollTop - bottom;
+      const min = box.bottom + offset, max = start + offset + pageRoom;
+      lastReveal = {target, min, max};
+      if (measured?.target !== target || measured.min !== min || measured.max !== max) {
+        reveal(port, {top: start, bottom: box.bottom}, bottom - pageRoom, bottom);
+        align();
+      }
     }
-    // On small screens the page itself may scroll too. Keep the input visible at high zoom.
-    if (summary && preview.input === target && document.activeElement === target) {
-      summary.scrollIntoView({block: "nearest", inline: "nearest"});
-      target.scrollIntoView({block: "nearest", inline: "nearest"});
-    }
+    revealImpact(preview, summary, target);
     const span = (a, b) => a === b ? a : a + "〜" + b;
     const drugs = page.filter(item => item.drug);
     const label = drugs.length ? "薬" + span(drugs[0].drug, drugs.at(-1).drug) + " / " + number :
@@ -2221,28 +2400,55 @@ function rxTablePages(form, grid, controls, placeBack) {
     previous.setAttribute("aria-disabled", String(!index));
     next.setAttribute("aria-disabled", String(index + 1 === pages.length));
   }
-  const focus = ({target}) => {
-    refresh(target);
-    // The validation summary centers its field immediately after focusing it.
-    // Keep the patient in view if the entire workspace still fits. At high
-    // zoom or with an on-screen keyboard the field itself takes priority.
-    if (form.fitWorkspace) Promise.resolve().then(() => {
-      if (closed || !form.isConnected || document.activeElement !== target) return;
-      const room = parseFloat(form.style.getPropertyValue("--rx-room"));
-      if (!room) return;
-      const panel = scroller(), edge = readingEdge(panel), viewport = globalThis.visualViewport;
-      if (viewport && (viewport.offsetTop > edge || viewport.offsetTop + viewport.height < edge + room)) return;
-      // When a long caution pushes the grid below the bottom bar, reveal
-      // only the obscured part of the field, including after Tab from Next.
-      if (form.scrollHeight > room + 1) {
-        const box = target.getBoundingClientRect();
-        if (box.top < edge) panel.scrollTop += Math.floor(box.top - edge);
-        else if (box.bottom > edge + room) panel.scrollTop += Math.ceil(box.bottom - edge - room);
-        return;
-      }
+  function revealWorkspace(target, resized = false) {
+    if (closed || !form.isConnected || document.activeElement !== target || !table.contains(target) || !port.clientHeight) return;
+    if (resized) {
+      form.fitWorkspace();
+      refresh(target);
+    }
+    const outer = workspace();
+    if (!outer || outer.bottom <= outer.top || scrolledFromImpact()) return;
+    const {panel, edge, room, top, bottom} = outer;
+    if (form.scrollHeight > room + 1 || top > edge || bottom < edge + room) {
+      reveal(panel, focusBox(target, outer), top, bottom);
+    } else {
+      // When the entire workspace fits, keep the patient in view.
       const moved = form.getBoundingClientRect().top - edge;
       if (Math.abs(moved) >= 1) panel.scrollTop += moved;
-    });
+    }
+    // A keyboard resize can move the input while its comparison is pending.
+    if (impactPosition?.panel === panel) rememberImpact();
+  }
+  // The keyboard may change only the visual viewport. Follow the focused
+  // field on resize, never on a scroll or an unrelated validation refresh.
+  const resized = () => {
+    const target = document.activeElement;
+    requestAnimationFrame(() => revealWorkspace(target, true));
+  };
+  // WebKit can focus a date input without bubbling focusin. The transition
+  // can also start at a page button, with no focusout from the table.
+  const focusOutside = ({target}) => {
+    if (editedDrug && !table.contains(target)) fitDrugName();
+  };
+  const focus = ({target}) => {
+    clearImpact();
+    refresh(target);
+    if (!form.fitWorkspace) return;
+    resizeSource?.addEventListener("resize", resized);
+    // Navigation can scroll and reflow the rows after focus in this turn.
+    requestAnimationFrame(() => revealWorkspace(target));
+  };
+  const blur = async ({target}) => {
+    resizeSource?.removeEventListener("resize", resized);
+    clearImpact();
+    lastReveal = null;
+    const field = focusField(target);
+    const label = field?.contains(medicine) ? medicine : countRp;
+    if (!field?.contains(label)) return;
+    // Removing a wrapped name between pointerdown and click moves the button
+    // being pressed. A later focus may already have reused this label.
+    await waitForRelease?.();
+    if (document.activeElement !== target && field.contains(label)) label.remove();
   };
   // From the page controls, Tab should enter the page just selected. Once in
   // the grid, ordinary Tab and Shift+Tab still follow every row in DOM order.
@@ -2252,9 +2458,10 @@ function rxTablePages(form, grid, controls, placeBack) {
       !node.closest("tr")?.dataset.pageAway && node.tabIndex >= 0 && rxShown(node, table) && node.getClientRects().length);
     if (field) {event.preventDefault(); field.focus({preventScroll: true});}
   };
+  const remeasure = () => refresh(document.activeElement, 0, lastReveal);
   const resize = () => {
     if (!form.isConnected) {disconnect(); return;}
-    refresh();
+    remeasure();
   };
   // Reflow can change the height of the table and the number of page buttons.
   // Measure after the observer has finished delivering the current layout.
@@ -2264,13 +2471,20 @@ function rxTablePages(form, grid, controls, placeBack) {
   });
   // A replacement or a different expanded row can keep exactly the same
   // total height. Only observe changes that pagination itself never writes.
-  const changes = globalThis.MutationObserver && new MutationObserver(() => refresh());
+  const changes = globalThis.MutationObserver && new MutationObserver(remeasure);
   function disconnect() {
     if (closed) return;
     closed = true;
+    clearImpact();
     layout?.disconnect();
     changes?.disconnect();
+    resizeSource?.removeEventListener("resize", resized);
+    medicine.remove();
+    countRp.remove();
+    form.removeEventListener("focus", focusOutside, true);
     table.removeEventListener("focusin", focus);
+    table.removeEventListener("focusout", blur);
+    table.removeEventListener("compositionend", fitDrugName);
     next.removeEventListener("keydown", enter);
     port.removeEventListener("scroll", align);
     previous.onclick = next.onclick = null;
@@ -2278,7 +2492,10 @@ function rxTablePages(form, grid, controls, placeBack) {
   layout?.observe(port);
   layout?.observe(table);
   changes?.observe(table, {childList: true, subtree: true, attributeFilter: ["hidden", "open"]});
+  form.addEventListener("focus", focusOutside, true);
   table.addEventListener("focusin", focus);
+  table.addEventListener("focusout", blur);
+  table.addEventListener("compositionend", fitDrugName);
   next.addEventListener("keydown", enter);
   port.addEventListener("scroll", align);
   previous.onclick = () => {if (previous.getAttribute("aria-disabled") !== "true") refresh(null, -1);};
@@ -2294,7 +2511,7 @@ function rxTablePages(form, grid, controls, placeBack) {
       refresh(row);
     };
   };
-  return {refresh, disconnect, bookmark};
+  return {refresh, disconnect, bookmark, beforeAdjustment};
 }
 
 // The draft retains incomplete rows. grid.collect() intentionally leaves unnamed drugs out of a prescription.

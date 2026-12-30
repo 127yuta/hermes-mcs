@@ -355,6 +355,382 @@ function packetCase() {
   return {rx, packets, history};
 }
 
+async function impactPageLifetime() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const panel = sandbox.rxChangeImpact(1, 2, 3), other = sandbox.el("button", "別の操作");
+  const parent = sandbox.el("details", null, "rx-record", panel);
+  parent.open = true;
+  document.body.append(parent, other);
+  try {
+    let finish;
+    const more = () => button(panel, "続きを表示");
+    const result = {...page, items: [{...item, id: 9}]};
+    const request = () => new Promise((resolve, reject) => {finish = error => error ? reject(error) : resolve(result);});
+    h.answers[route] = p => p.offset || p.detail ? request() : {...page, more: true};
+    await open(panel);
+    const folded = more().onclick();
+    parent.open = false;
+    finish();
+    await folded;
+    parent.open = true;
+    assert.equal(more().disabled, false);
+    assert.equal(panel.querySelectorAll("details").length, 1);
+    more().focus();
+    const conflict = more().onclick();
+    panel.querySelector("details").querySelector("summary").focus();
+    finish(Object.assign(new Error("一覧の版が変わりました"), {code: "version_conflict"}));
+    await conflict;
+    assert.equal(document.activeElement === panel.querySelector("summary"), true);
+    more().focus();
+    const failed = more().onclick();
+    finish(new Error("合成通信エラー"));
+    await failed;
+    assert.match(content(document.activeElement), /続きを読み込めませんでした/);
+    await button(panel, "もう一度読み込む").onclick();
+    const next = more().onclick();
+    other.focus();
+    finish();
+    await next;
+    assert.equal(document.activeElement, other);
+    assert.equal(panel.querySelectorAll("details").length, 2);
+    assert.equal(more(), null);
+    const detail = panel.querySelector("details");
+    detail.querySelector("summary").focus();
+    const loading = open(detail);
+    other.focus();
+    finish(Object.assign(new Error("一覧の版が変わりました"), {code: "version_conflict"}));
+    await loading;
+    assert.equal(document.activeElement, other);
+    assert.ok(!panel.querySelector("details").open);
+    assert.deepEqual(h.reads.at(-1), [route, {patient: 1, prescription: 2, version: 3}]);
+    const delayed = more().onclick();
+    h.model.staff[0].qualifications = ["core.clerk"];
+    panel.refreshActorRead();
+    finish();
+    await delayed;
+    assert.equal(panel.hidden, true);
+    assert.equal(panel.querySelector(".rx-impact"), null);
+    assert.equal(document.activeElement, other);
+    assert.deepEqual(h.posts, []);
+  } finally {parent.remove(); other.remove(); h.restore();}
+}
+
+async function orderChangeTargets() {
+  const h = rxWorkspaceHarness({pharmacist: true}), {rx, history, packets} = packetCase();
+  const first = rx.medication_changes[0], second = {...first, starts_on: "2027-01-11", previous: {...first.previous, position: 2}};
+  rx.medication_changes.push(second);
+  const order = {patient_id: 1, prescription_id: 7, current_version: 3, current_digest: "synthetic",
+    order_id: 13, version: 5, step: "packaging", status: "open"};
+  const work = {patient: 1, prescription: 7, prescriptionVersion: 3, order: 13, orderVersion: 5};
+  const links = [], homes = [], targets = rx.medication_changes.map((item, i) => {
+    const number = i + 1, target_key = "change:" + number, day = item.starts_on, timing = "evening";
+    const target = {...packets.slots[0].target_lines[0], position: 7 + i};
+    const packet = {day, timing, packets: 1, observation_id: 30 + i, version: 2, matched_targets: [target]};
+    const location = {place: "自宅", place_kind: "calendar", timing};
+    const review = {reference: {...location, date: day, origin: {prescription_id: 31, version: 2},
+      change: {prescription_id: 7, version: 3}, observation: {observation_id: packet.observation_id, version: 2}},
+      group: "unknown", changed: [{position: number, drug_name: "合成薬"}], planned_companions: [], pending: [],
+      medication_changes: [{...item, origin_position: number, drug_name: "合成薬"}], observed_set: true};
+    homes.unshift({...location, id: packet.observation_id, version: 2, kind: "home", group: "unknown", reasons: [],
+      pack_review: [review], current: true, stale: false, result: "set", source: "direct", witnessed: true});
+    links.push({target: work, target_key, kind: "change_first", destination: "change_history", dated_on: day},
+      {target: work, target_key, kind: "same_pack", destination: "pack_review"});
+    return {target_key, old_pack_scope: {origin: "packet_impact", prescription_id: 7, prescription_version: 3,
+      incomplete_history: false, slots: [{day, timing, target, change: {number, relation: item.relation},
+        evidence: {state: "confirmed", candidates: [packet]}}]}};
+  });
+  const diff = {...order, order_version: 5, versions: {current: {prescription_id: 7, prescription_version: 3,
+    digest: order.current_digest}, work_started: {}}, inquiries: [], residual_uses: [], unavailable_sources: [], targets};
+  const review = () => sandbox.rxOrderReview(order, rx, diff, work, () => true, links, true);
+  const board = review(), saved = sandbox.pharmacyOpenRegister, back = sandbox.pharmacyDispensingTarget;
+  let entry, next;
+  document.body.append(board);
+  try {
+    sandbox.pharmacyOpenRegister = target => {next = {...target, current: sandbox.careRangeGuard()};};
+    const changeLinks = root => root.querySelectorAll("button").filter(b => /^変更[12]/.test(b.textContent));
+    const actions = changeLinks(board);
+    let screen = 0;
+    const visit = async index => {
+      const generation = ++screen;
+      entry?.remove();
+      actions[index].click();
+      const current = Object.assign(() => generation === screen, {workTarget: next});
+      entry = sandbox.rxEntry(rx, () => {}, "read", null, current);
+      document.body.append(entry);
+      await open(entry);
+      const panel = document.activeElement.parentNode;
+      assert.ok(panel.open);
+      await panel.ontoggle();
+      return panel;
+    };
+    h.answers["hc/pharmacy/prescriptions"] = p => {
+      const data = history(p.on), event = data.events[0];
+      data.events.push({...event, number: 2, item: second, before: {...event.before, position: 2}});
+      return data;
+    };
+    h.answers[route] = p => p.part === "packets" ? packets : {...page, prescription_id: 7, items: homes};
+    // A different date or an ambiguous key is not a destination.
+    const countLinks = () => changeLinks(review()).length;
+    links[2].dated_on = first.starts_on;
+    assert.equal(countLinks(), 3);
+    links[2].dated_on = second.starts_on;
+    targets.push(targets[1]);
+    assert.equal(countLinks(), 2);
+    targets.pop();
+    const scope = targets[1].old_pack_scope;
+    scope.prescription_version++;
+    assert.equal(countLinks(), 3);
+    scope.prescription_version--;
+    scope.slots[0].change.number = 1;
+    assert.equal(countLinks(), 3);
+    scope.slots[0].change.number = 2;
+    scope.pending = [{day: second.starts_on, timing: "evening"}];
+    assert.equal(countLinks(), 3);
+    scope.pending = [{day: second.starts_on, timing: "morning"}];
+    assert.equal(countLinks(), 4);
+    const med = await visit(2);
+    assert.equal(med.querySelector("input").value, second.starts_on);
+    assert.equal(h.reads.find(([, p]) => p.part === "medication-changes")[1].on, second.starts_on);
+    assert.match(content(document.activeElement), /第3版.*変更2/);
+    const medRead = h.answers["hc/pharmacy/prescriptions"];
+    h.answers["hc/pharmacy/prescriptions"] = p => ({...medRead(p), on: first.starts_on});
+    const wrongDay = await visit(2);
+    assert.match(content(wrongDay), /処方の版と薬の行を照合できません/);
+    assert.equal(wrongDay.querySelector(".rx-change-entry"), null);
+    h.answers["hc/pharmacy/prescriptions"] = medRead;
+    assert.equal(actions.length, 4);
+    for (const [index, number, day] of [[1, 1, first.starts_on], [3, 2, second.starts_on]]) {
+      const label = actions[index].getAttribute("aria-label");
+      assert.ok(label.includes("同包") && label.includes("変更" + number) && label.includes(day + "夕"));
+      assert.equal(actions[index].textContent, "変更" + number + "の旧包を開く");
+      assert.ok(content(actions[index].closest("tr")).replaceAll("\n", "").includes("同包 " + day + "夕"));
+      const count = h.reads.length;
+      await visit(index);
+      assert.match(content(document.activeElement), new RegExp("変更" + number + ".*" + day + "夕"));
+      assert.equal(h.reads.length, count + 1);
+      assert.deepEqual(h.reads.at(-1), [route, {patient: 1, prescription: 7, version: 3}]);
+      sandbox.pharmacyDispensingTarget = target => {next = target;};
+      next = null;
+      button(entry, "指図 13 に戻る").click();
+      assert.deepEqual([next.order, next.orderVersion, next.prescription, next.prescriptionVersion], [13, 5, 7, 3]);
+      assert.equal(next.orderReference, undefined);
+    }
+    const record = homes[0].pack_review[0], source = record.reference;
+    for (const [object, key, value] of [[source.origin, "version", 4], [source.change, "version", 7],
+      [source.observation, "version", 9], [source, "date", first.starts_on], [homes[0], "stale", true],
+      [record.medication_changes[0], "previous", first.previous], [record, "observed_set", false],
+      [homes[0], "witnessed", false], [source, "timing", "morning"]]) {
+      const prior = object[key];
+      object[key] = value;
+      await visit(3);
+      assert.match(content(document.activeElement), /旧包.*照合できません/);
+      object[key] = prior;
+    }
+    const read = h.answers[route];
+    h.answers[route] = () => {throw new Error("合成通信エラー");};
+    const panel = await visit(3);
+    assert.match(content(panel), /読み込めませんでした.*合成通信エラー/s);
+    h.answers[route] = read;
+    await button(panel, "もう一度読み込む").onclick();
+    assert.match(content(document.activeElement), /変更2.*2027-01-11夕/);
+    // The list is paged at 50. Only an explicit request extends the current revision.
+    const pages = async (firstPage, continuation) => {
+      const first = {...read({}), items: firstPage, more: true};
+      h.answers[route] = p => p.offset ? continuation(p) : first;
+      const count = h.reads.length;
+      const panel = await visit(3);
+      assert.equal(h.reads.length, count + 1);
+      return panel;
+    };
+    const fillers = Array.from({length: 50}, (_, id) => ({...item, id: id + 1}));
+    const last = {...read({}), items: [homes[0]], more: false};
+    const more = panel => button(panel, "続きを表示");
+    const marked = /変更2.*2027-01-11夕/;
+    const known = await pages([homes[0], ...fillers.slice(1)], p => p.offset === 50 ?
+      {...last, items: fillers, more: true} : {...last, items: [homes[1]]});
+    more(known).focus();
+    await more(known).onclick();
+    assert.equal(document.activeElement === more(known), true);
+    await more(known).onclick();
+    assert.equal(more(known), null);
+    assert.equal(document.activeElement === known.querySelector("summary"), true);
+    assert.match(content(known), marked);
+    const paged = await pages(fillers, params => {
+      assert.deepEqual({...params}, {patient: 1, prescription: 7, version: 3, revision: "a", offset: 50});
+      return last;
+    });
+    assert.match(content(paged), /「続きを表示」/);
+    await more(paged).onclick();
+    assert.match(content(document.activeElement), marked);
+    assert.doesNotMatch(content(paged), /続きを表示|旧包をこの一覧で照合できません/);
+    const missing = await pages(fillers, () => ({...last, items: [homes[1]]}));
+    await more(missing).onclick();
+    assert.match(content(document.activeElement), /指図を開き直して/);
+    assert.doesNotMatch(content(missing), /続きを表示/);
+    const multiple = await pages(fillers, p => p.offset === 50 ?
+      {...last, items: [homes[0], ...fillers.slice(1)], more: true} : last);
+    await more(multiple).onclick();
+    assert.match(content(document.activeElement), marked);
+    assert.doesNotMatch(content(multiple), /旧包をこの一覧で照合できません/);
+    await more(multiple).onclick();
+    assert.equal(h.reads.at(-1)[1].offset, 100);
+    assert.doesNotMatch(content(multiple), marked);
+    assert.match(content(document.activeElement), /指図を開き直して/);
+    const duplicate = await pages([homes[0], ...fillers.slice(1)], () => last);
+    assert.match(content(document.activeElement), marked);
+    await more(duplicate).onclick();
+    assert.doesNotMatch(content(duplicate), marked);
+    assert.match(content(document.activeElement), /指図を開き直して/);
+    for (const patch of [{version: 4}, {patient_id: 2}, {prescription_id: 5}, {revision: "another"}]) {
+      const changed = await pages(fillers, () => ({...last, ...patch}));
+      await more(changed).onclick();
+      assert.match(content(changed), /続きを読み込めませんでした/);
+      assert.doesNotMatch(content(changed), marked);
+    }
+    let fail = true;
+    const failed = await pages(fillers, () => {
+      if (fail) throw new Error("合成通信エラー");
+      return last;
+    });
+    await more(failed).onclick();
+    assert.doesNotMatch(content(failed), /「続きを表示」/);
+    assert.match(content(failed), /続きを読み込めませんでした/);
+    fail = false;
+    await button(failed, "もう一度読み込む").onclick();
+    assert.match(content(failed), /「続きを表示」/);
+    await more(failed).onclick();
+    assert.match(content(document.activeElement), marked);
+    // A folded prescription retains this panel. The pending page must not
+    // advance the offset or leave its action disabled when the row reopens.
+    for (const failWhileFolded of [false, true]) {
+      let complete;
+      const folded = await pages(fillers, () => new Promise((resolve, reject) => {
+        complete = () => failWhileFolded ? reject(new Error("合成通信エラー")) : resolve(last);
+      }));
+      const count = h.reads.length;
+      const loading = more(folded).onclick();
+      entry.open = false;
+      await entry.ontoggle();
+      complete();
+      await loading;
+      await open(entry);
+      assert.equal(h.reads.length, count + 1);
+      assert.equal(more(folded).disabled, false);
+      assert.doesNotMatch(content(folded), marked);
+      h.answers[route] = last;
+      await more(folded).onclick();
+      assert.equal(h.reads.at(-1)[1].offset, 50);
+      assert.match(content(document.activeElement), marked);
+    }
+    const inspect = async (panel, close) => {
+      const detail = panel.querySelector("details");
+      const initial = h.answers[route];
+      h.answers[route] = p => p.detail ? {...last, item: fillers[0], detail: {target_unavailable: true}} : initial(p);
+      await open(detail);
+      assert.match(content(detail), /本文は表示していません/);
+      if (close) {
+        detail.open = false;
+        await detail.ontoggle();
+      }
+    };
+    const inspected = await pages(fillers, () => {throw new Error("合成通信エラー");});
+    await inspect(inspected, true);
+    await more(inspected).onclick();
+    await button(inspected, "もう一度読み込む").onclick();
+    assert.match(content(inspected), /「続きを表示」/);
+    h.answers[route] = last;
+    await more(inspected).onclick();
+    assert.match(content(document.activeElement), marked);
+    let resolvePage;
+    const delayed = () => new Promise(resolve => {resolvePage = resolve;});
+    for (const conflict of [false, true]) {
+      const list = await pages(fillers, delayed);
+      more(list).focus();
+      const loading = more(list).onclick();
+      const row = list.querySelector("details").querySelector("summary");
+      row.focus();
+      resolvePage(conflict ? Promise.reject(Object.assign(new Error("版が変わりました"), {code: "version_conflict"})) : last);
+      await loading;
+      assert.equal(document.activeElement === (conflict ? list.querySelector("summary") : row), true);
+      assert.equal(list.querySelectorAll("summary").includes(row), !conflict);
+    }
+    const heldPage = await pages(fillers, delayed);
+    const reads = h.reads.length;
+    const load = more(heldPage).onclick();
+    await more(heldPage).onclick();
+    assert.equal(h.reads.length, reads + 1);
+    const elsewhere = button(entry, "指図 13 に戻る");
+    elsewhere.focus();
+    resolvePage(last);
+    await load;
+    assert.equal(document.activeElement, elsewhere);
+    assert.match(content(heldPage), marked);
+    const interrupted = await pages(fillers, () => new Promise((_, reject) => {resolvePage = reject;}));
+    await inspect(interrupted, false);
+    const refresh = more(interrupted).onclick();
+    const stay = button(entry, "指図 13 に戻る");
+    stay.focus();
+    resolvePage(Object.assign(new Error("版が変わりました"), {code: "version_conflict"}));
+    await refresh;
+    assert.equal(document.activeElement === stay, true, "an interrupted page refresh must not take focus");
+    assert.match(content(interrupted), /「続きを表示」/);
+    assert.ok(!interrupted.querySelector("details").open);
+    assert.deepEqual(h.reads.at(-1), [route, {patient: 1, prescription: 7, version: 3}]);
+    const revoked = await pages(fillers, delayed);
+    const response = more(revoked).onclick();
+    h.model.staff[0].qualifications = ["core.clerk"];
+    revoked.refreshActorRead();
+    resolvePage(last);
+    await response;
+    assert.equal(revoked.querySelector(".rx-impact"), null);
+    h.model.staff[0].qualifications = ["pharmacy.pharmacist"];
+    revoked.refreshActorRead();
+    h.answers[route] = last;
+    await open(revoked);
+    assert.doesNotMatch(content(revoked), marked);
+    const retired = await pages(fillers, delayed);
+    const previous = more(retired).onclick();
+    const live = await visit(1);
+    const active = document.activeElement;
+    resolvePage(last);
+    await previous;
+    assert.equal(document.activeElement, active);
+    assert.doesNotMatch(content(live), marked);
+    assert.doesNotMatch(content(retired), marked);
+    let finish;
+    h.answers[route] = () => new Promise(resolve => {finish = resolve;});
+    for (const field of ["patient", "actor"]) {
+      const inflight = visit(3);
+      await settle();
+      const original = h.model[field];
+      h.model[field] = 2;
+      finish(read({}));
+      await inflight;
+      assert.equal(entry.querySelector(".rx-impact"), null);
+      h.model[field] = original;
+    }
+    const held = visit(3);
+    await settle();
+    const backButton = button(entry, "指図 13 に戻る");
+    backButton.focus();
+    h.model.staff[0].qualifications = ["core.clerk"];
+    finish(read({}));
+    await held;
+    assert.equal(document.activeElement, backButton);
+    assert.equal(entry.querySelector(".rx-impact"), null);
+    next = null;
+    backButton.click();
+    assert.equal(next, null);
+    assert.deepEqual(h.posts, []);
+  } finally {
+    entry?.remove();
+    board.remove();
+    sandbox.pharmacyOpenRegister = saved;
+    sandbox.pharmacyDispensingTarget = back;
+    h.restore();
+  }
+}
+
 async function packetHistory() {
   const h = rxWorkspaceHarness({pharmacist: true}), {rx, packets, history} = packetCase();
   const impact = sandbox.rxChangeImpact(1, 7, 3), panel = sandbox.rxMedicationHistory(rx, impact);
@@ -460,6 +836,8 @@ async function packetBoundaries() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1882 変更影響の追加取得と明細の再取得で別の操作から移動しない", impactPageLifetime)),
+  whenPharmacy(collected("1882 指図から変更日と現物を照合して同じ指図に戻る", orderChangeTargets)),
   whenPharmacy(collected("1882 指図の番号を示し、処方行から同じ版の指図だけに戻る", returnFromOrderLine)),
   whenPharmacy(collected("1882 指図から指定した版の確認先を開き、同じ指図へ戻る", orderReference)),
   whenPharmacy(collected("1780 retain unlocated targets at the same dose time", partialPackets)),

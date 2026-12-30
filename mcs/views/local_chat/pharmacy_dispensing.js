@@ -157,6 +157,41 @@ function rxOrderReview(order, rx, diff, work, current, links, verified) {
     if (changes.length) rows.push([match ? [match.line.drug_name, rxTimings(match.line.timings)].filter(Boolean).join("　") :
       "対象薬未確認", changes.join("　")]);
   }
+  // Stops and holds have a change number, not a line in the new prescription.
+  // Carry only the identifiers of one confirmed observation, never the packet contents.
+  const orderChange = ref => {
+    const validDay = day => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day) && !day.startsWith("0000") &&
+      Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day;
+    const matches = diff.targets.filter(t => t.target_key === ref.target_key);
+    if (matches.length !== 1 || !Array.isArray(rx.medication_changes)) return null;
+    const index = rx.medication_changes.findIndex((_, i) => ref.target_key === "change:" + (i + 1));
+    const item = rx.medication_changes[index], number = index + 1;
+    if (item?.confirmation !== "confirmed" || !["stop", "hold"].includes(item.relation) || item.position != null) return null;
+    if (ref.kind === "change_first") {
+      return validDay(ref.dated_on) && item.starts_on === ref.dated_on ? {number, day: ref.dated_on} : null;
+    }
+    const scope = matches[0].old_pack_scope;
+    if (scope?.origin !== "packet_impact" || scope.prescription_id !== rx.prescription_id ||
+        scope.prescription_version !== rx.version || scope.incomplete_history !== false || scope.indefinite_unconfirmed?.length ||
+        !Array.isArray(scope.slots) || !Array.isArray(scope.pending ?? [])) return null;
+    // The API orders slots by administration date and time. A different slot can still be pending.
+    for (const slot of scope.slots) {
+      if (slot?.change?.number !== number || slot.change.relation !== item.relation ||
+          slot.evidence?.state !== "confirmed" || slot.evidence.unconfirmed?.length ||
+          !Array.isArray(slot.evidence.candidates) || slot.evidence.candidates.length !== 1) continue;
+      const {day, timing, target} = slot, packet = slot.evidence.candidates[0], old = item.previous;
+      if (!validDay(day) || !rxTimings([timing]) || packet?.day !== day || packet.timing !== timing ||
+          scope.pending?.some(p => !validDay(p?.day) || p.day === day && (!rxTimings([p.timing]) || p.timing === timing)) ||
+          ![packet.observation_id, packet.version, packet.packets, target?.prescription_id, target?.prescription_version,
+            target?.position, old?.position].every(n => Number.isSafeInteger(n) && n > 0) ||
+          !Array.isArray(packet.matched_targets) || packet.matched_targets.filter(t => rxEqual(t, target)).length !== 1 ||
+          target.prescription_id !== (old.prescription_id ?? rx.prescription_id) ||
+          old.version != null && target.prescription_version !== old.version) continue;
+      return {number, day, timing, observation: packet.observation_id, observationVersion: packet.version,
+        origin: target.prescription_id, originVersion: target.prescription_version};
+    }
+    return null;
+  };
   const destinations = {on_hand: ["手持ちと交付", "residual"], change_first: ["変更初回", "change_history"],
     same_pack: ["同包", "pack_review"], not_dispensed: ["前回非交付", "followup"],
     period_unknown: ["期間未確定", "period_confirmation"], inquiry: ["照会", "inquiry"]};
@@ -171,23 +206,31 @@ function rxOrderReview(order, rx, diff, work, current, links, verified) {
       [...diff.inquiries, ...diff.residual_uses].some(row => row.inquiry_id === ref.inquiry_id);
     if (ref.kind === "inquiry" && !inquiry) continue;
     const match = same && ref.destination === "line" && matchingLine(ref.line, ref.target_key, true);
-    const label = [name, inquiry && ref.inquiry_id, ref.dated_on, match && match.line.drug_name,
+    const specific = same && destination === ref.destination && ["change_first", "same_pack"].includes(ref.kind) &&
+      !(typeof ref.target_key === "string" && ref.target_key.startsWith("line:"));
+    const change = specific && orderChange(ref);
+    const date = change?.timing ? change.day + rxTimings([change.timing]) : ref.dated_on;
+    const label = [name, inquiry && ref.inquiry_id, date, match && match.line.drug_name,
       match && rxTimings(match.line.timings)].filter(Boolean).join(" ");
     let link;
     if (match) {
       link = rxInstructionLink(work, ref.line, false, current);
-    } else if ((same || other) && destination === ref.destination) {
-      const orderReference = {destination, inquiry: inquiry ? ref.inquiry_id : null, current: careScopeGuard(),
+    } else if ((same || other) && destination === ref.destination && (!specific || change)) {
+      const orderReference = {destination, ...(change && {change}), inquiry: inquiry ? ref.inquiry_id : null, current: careScopeGuard(),
         prescription: target.prescription, version: target.prescriptionVersion};
       link = rxInstructionLink({...work, orderReference}, null, false, current);
-      link.textContent = other ? "処方ID " + target.prescription + " 第" + target.prescriptionVersion + "版を開く" : "確認先を開く";
+      if (change) link.textContent = "変更" + change.number + (change.timing ? "の旧包を開く" : "を開く");
+      else link.textContent = other ? "処方ID " + target.prescription + " 第" + target.prescriptionVersion + "版を開く" : "確認先を開く";
     }
     if (link) link.setAttribute("aria-label", label + "　" + link.textContent);
     const existing = inquiry && rows.find(row => row[0] === "照会 " + ref.inquiry_id);
-    const action = link || "参照先の版を確認できません";
+    const action = link || (specific ? "変更と確認先を照合できません" : "参照先の版を確認できません");
     if (existing) {
       existing[0] = label;
       existing[1] = el("div", null, "hc-inline", el("span", existing[1]), action);
+    } else if (change) {
+      const when = el("time", null, "", {dateTime: change.day}, date.slice(0, 5), el("wbr"), date.slice(5));
+      rows.push([el("span", name + " ", "", when), action]);
     } else rows.push([label, action]);
   }
   const flags = new Set(diff.status_flags || []);
@@ -216,7 +259,7 @@ function rxOrderReview(order, rx, diff, work, current, links, verified) {
   return box;
 }
 
-// Only numeric references travel between the prescription register and this screen.
+// The return trip checks the original order and prescription editions again.
 function showDispensingBoard(options = {}) {
   const current = hcScreen();
   const readOnly = !canWriteNonclinical();

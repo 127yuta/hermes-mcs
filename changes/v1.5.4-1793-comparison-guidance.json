@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "処方を編集した後の「前回との違い」で薬剤師への訂正依頼を案内",
+  "summary": "薬剤師の訂正が必要な処方でほかの欄を直すと、「前回との違い」に薬剤師への訂正依頼を案内します。入力が必要な欄もあれば、併せて確認を促します。",
+  "upgrade": "追加の操作は不要です。処方の比較や保存に必要な権限と条件は変わりません。",
+  "details": [
+    "「剤・薬を探す」の検索結果で、選んだ薬の明細にある「要入力0件」などの項目をまとめて折り返します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_rx_batches.js",
+    "mcs/views/local_chat/homecare.css",
+    "tests/views/local_chat_dom/suites/rx_change_reasons.js"
+  ]
+}

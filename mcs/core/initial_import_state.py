@@ -5,7 +5,7 @@ import re
 import uuid
 
 import history_walk
-from mcs_util import loads_dict, payload_hash
+from mcs_values import loads_dict, payload_hash
 
 META_KEY = "_initial_import"
 _FIELDS = frozenset({"version", "cohort_id", "boundary_ts", "boundary_source",

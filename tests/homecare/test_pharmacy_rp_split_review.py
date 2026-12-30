@@ -256,6 +256,66 @@ class SplitReview(unittest.TestCase):
         saved = self.write("prescription.update", **self.prepared(instructions=orders))["record"]
         self.assertEqual(saved["instructions"], orders)
 
+    def test_every_other_day_schedule_matches_calendar_and_dose_days(self):
+        for period in ({}, dict(starts_on="2026-12-01"), dict(starts_on="2026-12-01", ends_on="2026-12-21")):
+            with self.subTest(period=period):
+                instruction = dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                   targets=[dict(scope="line", number=2)],
+                                   value=dict(pattern="every_other_day", calendar_days=21, dose_days=11), **period)
+                self.select(instructions=[instruction])
+                self.assertIsNone(self.preview()["error"])
+
+    def test_schedule_numbers_do_not_replace_date_alignment(self):
+        cases = [
+            (dict(starts_on="2026-12-05", ends_on="2026-12-25"), dict(pattern="every_other_day", calendar_days=21, dose_days=11)),
+            ({}, dict(pattern="every_other_day", calendar_days=21, dose_days=10)),
+        ]
+        for period, value in cases:
+            with self.subTest(period=period, value=value):
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[dict(scope="line", number=2)], value=value, **period)])
+                self.assertEqual(self.preview(), dict(plan=None, error="rp_split.instructions"))
+
+    def test_weekdays_and_cycle_use_their_own_dose_days(self):
+        accepted = [
+            dict(pattern="weekdays", weekdays=["mon", "wed", "fri"], calendar_days=21, dose_days=9),
+            dict(pattern="cycle", on_days=5, off_days=2, cycles=3, phase="on", calendar_days=21, dose_days=15),
+        ]
+        for value in accepted:
+            with self.subTest(value=value):
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[dict(scope="line", number=2)], value=value)])
+                self.assertIsNone(self.preview()["error"])
+        for value in [dict(accepted[0], dose_days=8), dict(accepted[1], phase="unknown")]:
+            with self.subTest(value=value):
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[dict(scope="line", number=2)], value=value)])
+                self.assertEqual(self.preview(), dict(plan=None, error="rp_split.instructions"))
+
+    def test_specific_dates_and_titration_use_actual_periods(self):
+        quantity = dict(amount="1", unit="錠", basis="product", meaning="single")
+        steps = [dict(quantity=quantity, starts_on="2026-12-01", ends_on="2026-12-07"),
+                 dict(quantity=quantity, starts_on="2026-12-08", ends_on="2026-12-21")]
+        accepted = [
+            dict(pattern="specific_dates", dates=["2026-12-01", "2026-12-10", "2026-12-21"], dose_days=3),
+            dict(pattern="titration", dose_days=21, steps=steps),
+        ]
+        for value in accepted:
+            with self.subTest(value=value):
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[dict(scope="line", number=2)], value=value)])
+                self.assertIsNone(self.preview()["error"])
+        for steps_with_unknown_period, dose_days in [
+            ([steps[0], dict(steps[1], starts_on="2026-12-09")], 20),
+            ([dict(quantity=quantity, days=7), dict(quantity=quantity, days=14)], 21),
+        ]:
+            with self.subTest(steps=steps_with_unknown_period):
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[dict(scope="line", number=2)],
+                                               value=dict(pattern="titration", dose_days=dose_days,
+                                                          steps=steps_with_unknown_period))])
+                self.assertEqual(self.preview(), dict(plan=None, error="rp_split.instructions"))
+
     def test_period_confirmation_alone_does_not_expire_onetime_marker(self):
         world = _World(self.db, staff_and_patient=(self.actor, self.patient))
         day = "2026-12-01"
@@ -275,6 +335,168 @@ class SplitReview(unittest.TestCase):
         self.base["expected_version"] = changed["version"]
         self.spec["inquiry_id"] = self.inquiry(changed)["inquiry_id"]
         self.assertEqual(self.preview()["error"], "rp_split.onetime")
+
+    def test_shortened_calendar_checks_spacing_steps_and_start_evidence(self):
+        daily = dict(pattern="daily", calendar_days=21, dose_days=21)
+        alternate = dict(pattern="every_other_day", calendar_days=21, dose_days=11)
+        quantity = dict(amount="1", unit="錠", basis="product", meaning="single")
+        step = dict(quantity=quantity, timings=["morning"])
+        first = dict(step, starts_on="2026-12-01", ends_on="2026-12-07")
+        next_step = dict(step, starts_on="2026-12-08", ends_on="2026-12-21")
+        titration = dict(pattern="titration", dose_days=21, steps=[first, next_step])
+        alternating = dict(pattern="alternating", calendar_days=21, dose_days=21,
+                           steps=[step, dict(step, quantity=dict(quantity, amount="2"))])
+        after = dict(daily, start_basis="after_current_finish")
+        base = [dict(row, timings=["morning"], per_day=1) for row in self.lines]
+
+        def spacing(text):
+            return dict(direction=dict(base[0]["direction"], supplements=[dict(kind="3", text=text)]))
+
+        def taper(end):
+            return dict(pattern="titration", direction="custom",
+                        steps=[dict(first, quantity=dict(quantity, amount="2")), dict(next_step, ends_on=end)])
+
+        decreasing = dict(direction=dict(base[0]["direction"], supplements=[dict(kind="1", text="漸減")]))
+        for fields, rule, period, fits in [
+            (decreasing, taper("2026-12-21"), {}, True),
+            (decreasing, taper("2026-12-20"), {}, False),
+            (decreasing, taper("2026-12-22"), {}, False),
+            (dict(interval_days=2), daily, {}, False),
+            (dict(interval_days=2), alternate, {}, True),
+            (spacing("隔日"), daily, {}, False),
+            (spacing("隔日"), alternate, {}, True),
+            (spacing("2日に1回"), alternate, {}, True),
+            (spacing("1日おき"), alternate, {}, True),
+            (spacing("隔日、休薬あり"), alternate, {}, False),
+            ({}, titration, {}, True),
+            ({}, dict(titration, steps=[dict(first, timings=["evening"]), next_step]), {}, False),
+            ({}, dict(titration, steps=[dict(first, per_day=2), next_step]), {}, False),
+            ({}, alternating, {}, True),
+            (dict(usage="毎日朝食後"), alternating, {}, True),
+            (dict(comment="毎日朝食後"), titration, {}, True),
+            ({}, dict(alternating, steps=[step, dict(step, timings=["evening"])]), {}, False),
+            ({}, dict(alternating, steps=[step, dict(step, per_day=2)]), {}, False),
+            ({}, after, {}, False),
+            ({}, after, dict(starts_on="2026-12-01"), True),
+            ({}, dict(daily, start_basis="first_dose"), {}, False),
+            ({}, dict(pattern="specific_dates", dates=["2026-12-01", "2026-12-21"], start_basis="unknown"), {}, False),
+        ]:
+            with self.subTest(fields=fields, rule=rule, period=period):
+                self.lines = [dict(row, **fields) for row in base]
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[dict(scope="line", number=2)], value=rule, **period)])
+                before = self.db.total_changes
+                result = self.preview()
+                self.assertEqual(self.db.total_changes, before)
+                if fits:
+                    self.assertIsNone(result["error"])
+                    self.assertEqual(result["plan"]["lines"][-1]["days"], 21)
+                else:
+                    self.assertEqual(result, dict(plan=None, error="rp_split.instructions"))
+
+    def test_shortening_honors_other_schedule_supplements_and_comments(self):
+        base = [dict(row, timings=["morning"], per_day=1, usage="朝食後") for row in self.lines]
+        daily = dict(pattern="daily", calendar_days=21, dose_days=21)
+        for kind, text, fits in [
+            ("1", "漸減", False), ("5", "隔日", False), ("5", "月曜日のみ服用", False),
+            ("5", "朝食直後", False), ("5", "夕食後", False), ("5", "１日１回", True),
+            ("5", "朝食後", True), ("2", "一包化", True), ("2", "一包化、隔日", False),
+            (None, "隔日", False), (None, "月 食直後", False), (None, "一包化", True),
+        ]:
+            with self.subTest(kind=kind, text=text):
+                self.lines = deepcopy(base)
+                for row in self.lines:
+                    if kind:
+                        row["direction"]["supplements"] = [dict(kind=kind, text=text)]
+                    else:
+                        row["comment"] = text
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[dict(scope="line", number=2)], value=daily)])
+                before = self.db.total_changes
+                result = self.preview()
+                self.assertEqual(self.db.total_changes, before)
+                self.assertEqual(result["error"], None if fits else "rp_split.instructions")
+
+    def test_text_conditions_cannot_be_lost_during_shortening(self):
+        base = [dict(row, timings=["morning"], per_day=1, usage="朝食後") for row in self.lines]
+        daily = dict(pattern="daily", calendar_days=21, dose_days=21)
+        alternate = dict(pattern="every_other_day", calendar_days=21, dose_days=11)
+
+        hourly = dict(usage="１日２回　１２時間毎　服用", timings=["morning", "evening"], per_day=2,
+                      direction=dict(base[0]["direction"], code="1022000000000000"))
+
+        def extra(text, kind="5", **fields):
+            return dict(fields, direction=dict(base[0]["direction"], supplements=[dict(kind=kind, text=text)]))
+
+        for fields, rule, fits in [
+            (extra("2日に1回", "3", interval_days=1), alternate, False),
+            (extra("2日に1回", "3", interval_days=2), alternate, True),
+            *((dict(usage=note), daily, False) for note in
+              ("毎月1回朝食後", "隔月", "月2回", "2026-12-28まで", "月 食直後", "初日は夕から")),
+            (dict(usage="毎日朝食後"), alternate, False),
+            (dict(comment="連日"), alternate, False),
+            (dict(comment="毎日服用してください"), alternate, False),
+            (dict(comment="毎日朝食後に1錠服用"), alternate, False),
+            (dict(comment="毎日朝食後に1錠"), daily, True),
+            (dict(comment="毎日朝8時"), daily, False),
+            (dict(comment="毎日朝食後に1錠"), alternate, False),
+            (dict(comment="毎日朝8時"), alternate, False),
+            *((dict(comment=note), alternate, True) for note in
+              ("毎日朝8時に体温測定", "服用中は毎日血圧を測定", "血圧測定は毎日朝8時のみ")),
+            *((dict(comment=note), daily, False) for note in
+              ("夕食後に1錠服用", "朝8時・夜8時に服用", "1日2回 1錠ずつ", "朝8時・夜8時",
+               "夕食後に1錠飲む", "夕食後に1錠飲んで", "夕食後に1錠服薬", "夕食後に飲む", "朝8時・夜8時に飲む",
+               "1日2回 朝8時・夜8時", "夕食後20時に服用", "朝・夜に服用", "食前に服用", "空腹時に服用",
+               "夕食後に半錠服用", "夕食後に1回服用", "分2 1錠ずつ", "分2 1錠服用",
+               "1回1錠 夕食後", "1錠 夕食後", "1回1錠 1日2回", "1錠ずつ 夕食後に服用",
+               "1錠 1日2回 夕食後", "1回1錠 20時", "朝の残薬14錠、1回1錠 夕食後")),
+            *((dict(comment=note, usage="朝夕食後", per_day=2, timings=["morning", "evening"]), daily, False)
+              for note in ("朝1錠のみ", "朝1錠だけ", "朝1錠のみ服用", "朝1錠服用", "朝1錠を飲む")),
+            (dict(comment="朝１錠、夕１錠、一包化", usage="朝夕食後", per_day=2, timings=["morning", "evening"]), daily, True),
+            *((dict(comment=note), daily, True) for note in
+              ("1回1錠", "1回1錠服用", "1回1錠ずつ", "1回1錠ずつ服用",
+               "朝食後1錠服用", "1回1錠 朝食後", "1錠 1日1回", "1日1回 1錠ずつ",
+               "朝の残薬14錠", "水分摂取 1日1500mL", "前回残薬14錠", "12/1現在残薬14錠", "牛乳と2時間あけて服用")),
+            *((dict(comment=note, usage="朝夕食後", per_day=2, timings=["morning", "evening"]), daily, True)
+              for note in ("朝1錠 夕1錠", "朝1錠・夕1錠", "朝食後1錠、夕食後1錠", "朝食後1錠 夕食後1錠",
+               "朝夕1錠ずつ", "朝夕食後1錠", "朝1錠ずつ 夕1錠ずつ", "1日2回 1錠ずつ",
+               "朝食後1錠、夕食後1錠服用", "1回1錠 朝夕食後", "1錠 1日2回")),
+            *((dict(comment=note, usage="朝夕食後", per_day=2, timings=["morning", "evening"]), daily, False)
+              for note in ("朝食前1錠、夕食後1錠", "朝1錠 昼1錠", "朝1錠、夕1錠のみ", "1回1錠、夜8時に服用")),
+            (dict(comment="12/21まで"), daily, True),
+            (dict(comment="12/21まで服用"), alternate, True),
+            (dict(comment="12/28まで"), daily, False),
+            (dict(comment="翌朝は休薬"), daily, False),
+            (dict(comment="毎日朝8時のみ"), alternate, False),
+            (dict(comment="毎日朝食後に1錠だけ"), alternate, False),
+            *((dict(usage=note), daily, False) for note in
+              ("朝8時・夜8時に服用", "1日2回 朝8時・夜8時に服用", "夕食後に1錠服用", "1日2回 1錠ずつ")),
+            (dict(usage="毎日朝8時・夜8時に服用"), daily, False),
+            (dict(usage="毎日朝食後に1錠服用"), alternate, False),
+            (dict(usage="毎日朝8時に服用"), alternate, False),
+            (dict(usage="分1 毎日朝食後"), alternate, False),
+            (dict(usage="【分１ 朝食後服用】", timings=[], comment="夕食後"), daily, False),
+            (dict(usage="分1 朝食後", timings=["evening"]), daily, False),
+            (dict(usage="分1 朝食後"), daily, True),
+            (dict(usage="【分３ 毎食後服用】", per_day=3, timings=["morning", "noon", "evening"]), daily, True),
+            (dict(hourly, timings=[]), daily, True),
+            (dict(hourly, timings=[]), alternate, False),
+            (hourly, daily, True),
+            (extra("毎日1回"), alternate, False),
+            (extra("1日1回"), alternate, True),
+            (dict(timings=[], comment="夕食後"), daily, False),
+            (extra("朝夕食後", timings=[]), daily, False),
+            (extra("夕食後", timings=[]), daily, False),
+            (extra("朝食後", timings=[]), daily, True),
+            (dict(timings=[], comment="1日1回"), daily, True),
+        ]:
+            with self.subTest(fields=fields, rule=rule):
+                self.lines = [dict(row, **fields) for row in base]
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[dict(scope="line", number=2)], value=rule)])
+                before = self.db.total_changes
+                self.assertEqual(self.preview()["error"], None if fits else "rp_split.instructions")
+                self.assertEqual(self.db.total_changes, before)
 
     def test_other_timing_does_not_block_the_selected_drug(self):
         for row in self.lines:

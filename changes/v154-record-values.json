@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "記録の値とJSONの検査を設定の読み込みから分離",
+  "summary": "記録の値を検査するだけの処理では、設定を読み込む部品に依存しないようにしました。保存形式と入力の判定は変わりません。",
+  "upgrade": "追加の操作や意味解析の再承認は不要です。",
+  "details": [
+    "記録の照合やJSONの読み書きに使う共通処理を分け、従来の呼び出し方も残しました。",
+    "更新や復旧に必要なファイルの一覧に、分けた処理を含めました。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/core/mcs_values.py", "mcs/core/mcs_util.py", "mcs/ops/release_auto_bridge.py"]
+}

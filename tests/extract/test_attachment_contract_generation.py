@@ -37,7 +37,7 @@ UNBOUND = frozenset({
     'cloud_inference', 'cloud_policy', 'cloud_backlog', 'cloud_history_scope', 'cloud_send_admission',
     'cloud_usage_accounting',
     # storage, configuration, locks and collection state
-    'bounded_http', 'history_walk', 'initial_import_state', 'mcs_config', 'mcs_queries', 'mcs_util',
+    'bounded_http', 'history_walk', 'initial_import_state', 'mcs_config', 'mcs_queries', 'mcs_util', 'mcs_values',
     'patient_read_scope', 'safe_io', 'self_identity', 'writer_lock', 'inference_dependency_loss',
     # patient context, rollup and measurements: they read page results
     'patient_context_artifacts', 'patient_context_plan', 'patient_context_quality_controller',

@@ -62,6 +62,7 @@ import mcs_queries
 import inference_dependency_loss
 import patient_context_artifacts
 import mcs_util
+import mcs_values
 import semantic_assembly
 import semantic_facts
 import extraction_context
@@ -119,6 +120,7 @@ _LOADED_SOURCE_PATHS = dict((("extract_llm", str(Path(__file__).with_name("extra
                        ("mcs_config", mcs_config.__file__),
                        ("mcs_queries", mcs_queries.__file__),
                        ("mcs_util", mcs_util.__file__),
+                       ("mcs_values", mcs_values.__file__),
                        ("bounded_http", bounded_http.__file__),
                        ("writer_lock", writer_lock.__file__),
                        ("inference_version", inference.__file__),
