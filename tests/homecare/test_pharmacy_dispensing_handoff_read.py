@@ -69,10 +69,10 @@ def _use(patient, prescription, version, number, **extra):
 
 
 class ReferenceTest(Fixture):
-    def refs(self, evidence, *, version=2, instruction=1):
-        order = {"patient_id": self.w.pid, "prescription_id": self.rx["prescription_id"]}
+    def refs(self, evidence, *, version=2, instruction=1, changes=None):
+        order = {"order_id": self.order_id, "patient_id": self.w.pid, "prescription_id": self.rx["prescription_id"]}
         return handoff_read._references(order, evidence, current_version=version,
-                                        current_instruction_version=instruction)
+                                        current_instruction_version=instruction, changes=changes)
 
     def test_current_edition_uses_the_checked_instruction_version_and_old_editions_are_not_guessed(self):
         patient, prescription = self.w.pid, self.rx["prescription_id"]
@@ -85,46 +85,76 @@ class ReferenceTest(Fixture):
                                 date_origin={"origin": "unknown_draft", "basis_recorded": True})],
             "inquiries": []}
         refs = self.refs(evidence)
-        current, old = refs[:2]
+        current, old = refs
         self.assertEqual((current["kind"], current["target_key"], current["instruction_version"]),
                          ("on_hand", "line:1", 1))
         self.assertEqual((old["kind"], old["target_key"], old["prescription_version"]), ("on_hand", None, 1))
         self.assertNotIn("instruction_version", old)
-        self.assertNotIn("instruction_version", refs[3])
 
-    def test_reference_kinds_dates_and_structured_old_pack_scope(self):
-        patient, prescription = self.w.pid, self.rx["prescription_id"]
-        old_pack = {"origin": "packet_impact", "prescription_id": prescription, "prescription_version": 1,
-                    "complete": False, "incomplete_history": True,
-                    "slots": [{"day": "2026-12-02", "timing": "morning"}], "indefinite_unconfirmed": False}
-        targets = [
-            _target(patient, prescription, 2, 1, change_first={"starts_on": "2026-12-03"}),
-            _target(patient, prescription, 2, 2,
-                    date_origin={"origin": "unknown_draft", "basis_recorded": True}, basis_recorded=True),
-            _target(patient, prescription, 2, 3, old_pack_scope=old_pack),
-            _target(patient, prescription, 2, 4, old_pack_scope={**old_pack, "free_text": "自由記述"}),
-            _target(patient, prescription, 2, 5, old_pack_scope={**old_pack, "slots": []}),
-        ]
-        inquiries = [
-            {"inquiry_id": 31, "patient_id": patient, "prescription_id": prescription, "status": "sent",
-             "sent_prescription_version": 2, "sent_at": "2026-12-04T09:00", "answered_at": "2026-12-05T10:00",
-             "target_key": None},
-            {"inquiry_id": 32, "patient_id": patient, "prescription_id": prescription, "status": "sent",
-             "sent_prescription_version": 2, "sent_at": "2026-12-06T09:00", "target_key": None},
-            {"inquiry_id": 33, "patient_id": patient, "prescription_id": prescription, "status": "withdrawn",
-             "sent_prescription_version": 1, "target_key": None},
-            {"inquiry_id": 34, "patient_id": patient, "prescription_id": prescription, "status": "draft",
-             "sent_prescription_version": 2, "target_key": None},
-        ]
-        refs = self.refs({"residual_uses": [], "targets": targets, "inquiries": inquiries})
-        kinds = [ref["kind"] for ref in refs]
-        self.assertEqual(kinds, ["change_first", "period_unknown", "same_pack", "inquiry", "inquiry", "inquiry"])
-        self.assertEqual(refs[0]["dated_on"], "2026-12-03")
-        self.assertEqual((refs[3]["dated_on"], refs[4]["dated_on"], refs[5]["dated_on"]),
-                         ("2026-12-05", "2026-12-06", None))
-        self.assertEqual(refs[2]["instruction_version"], 1)
-        self.assertNotIn("instruction_version", refs[5])
-        self.assertFalse(any({"content", "target_drug", "free_text", "answer", "rationale"} & ref.keys() for ref in refs))
+    def test_only_explicit_current_targets_and_active_uses_link(self):
+        patient, rx = self.w.pid, self.rx["prescription_id"]
+        target = _target(patient, rx, 2, 1, change_first="2026-12-03", period_unknown=True, non_dispensed=True)
+        targets = [target, dict(target, patient_id=patient + 1), dict(target, prescription_id=rx + 1),
+                   dict(target, prescription_version=1), dict(target, target_key="line:2"),
+                   dict(target, order_id=self.order_id + 1),
+                   dict(target, change_first={"starts_on": "2026-12-03"}, period_unknown=1)]
+        use = _use(patient, rx, 2, 1)
+        uses = [dict(use, cancelled_at=1), dict(use, removed=1), dict(use, patient_id=patient + 1),
+                dict(use, prescription_id=rx + 1)]
+        refs = self.refs({"targets": targets, "residual_uses": uses})
+        self.assertEqual([(r["kind"], r["target_key"], r["dated_on"]) for r in refs],
+                         [("change_first", "line:1", "2026-12-03"), ("period_unknown", "line:1", None)])
+
+    def test_packet_requires_a_matching_observation_and_confirmed_change(self):
+        patient, rx = self.w.pid, self.rx["prescription_id"]
+        old = dict(prescription_id=rx + 1, prescription_version=3, position=2, instruction_version=4)
+        item = dict(relation="replace", position=1, confirmation="confirmed",
+                    previous=dict(prescription_id=rx + 1, version=3, position=2))
+        candidate = dict(day="2026-12-08", timing="morning", packets=1, matched_targets=[old])
+        observed = dict(state="confirmed", candidates=[candidate], unconfirmed=[])
+        slot = dict(day=candidate["day"], timing="morning", change=dict(number=1, relation="replace"),
+                    target=old, drug_name="合成薬", planned_companions=[], evidence=observed)
+        missing = dict(slot, day="2026-12-09", evidence=dict(state="unconfirmed", candidates=[],
+                       unconfirmed=[dict(target_lines=[old], reason="no_observation")]))
+        scope = dict(origin="packet_impact", prescription_id=rx, prescription_version=2,
+                     complete=False, incomplete_history=False, slots=[slot, missing], indefinite_unconfirmed=[], pending=[])
+
+        def links(pack=scope, change=item):
+            target = _target(patient, rx, 2, 1, old_pack_scope=pack)
+            return self.refs({"targets": [target]}, changes=[change])
+
+        ref, = links()
+        self.assertEqual((ref["kind"], ref["target_key"], ref["instruction_version"]), ("same_pack", "line:1", 1))
+        for overrides in (dict(prescription_version=1), dict(prescription_id=rx + 1), dict(incomplete_history=True),
+                      dict(pending=[dict(target=old)]), dict(indefinite_unconfirmed=[dict(target_lines=[old])]),
+                      dict(slots=[missing]), dict(slots=[dict(slot, change=dict(number=2, relation="replace"))]),
+                      dict(slots=[dict(slot, evidence=dict(observed, candidates=[]))])):
+            with self.subTest(overrides=overrides):
+                self.assertEqual(links(dict(scope, **overrides)), [])
+        for field in old:
+            wrong = dict(old, **{field: old[field] + 1})
+            with self.subTest(field=field):
+                self.assertEqual(links(dict(scope, slots=[dict(slot, target=wrong)])), [])
+        for change in (dict(item, position=2), dict(item, confirmation="draft"), dict(item, relation="hold"),
+                       dict(item, previous=dict(item["previous"], version=2)),
+                       dict(item, previous=dict(item["previous"], position=1))):
+            self.assertEqual(links(change=change), [])
+
+    def test_inquiries_use_only_sent_dates_ids_and_matching_versions(self):
+        patient, rx = self.w.pid, self.rx["prescription_id"]
+        sent = dict(inquiry_id=31, patient_id=patient, prescription_id=rx, status="sent",
+                    sent_prescription_version=2, sent_at="2026-12-04T09:00", content="合成本文",
+                    answer="合成回答", target_drug="合成薬", target_key="line:1")
+        rows = [sent, dict(sent, inquiry_id=32, answered_at="2026-12-05T10:00"),
+                dict(sent, status="draft"), dict(sent, status="withdrawn", sent_at=None),
+                dict(sent, sent_at=None), dict(sent, patient_id=patient + 1), dict(sent, prescription_id=rx + 1),
+                dict(sent, answered_at="2026-12-03T10:00"), dict(sent, sent_prescription_version=True)]
+        refs = self.refs({"inquiries": rows})
+        self.assertEqual([(r["inquiry_id"], r["dated_on"], r["target_key"]) for r in refs],
+                         [(31, "2026-12-04", None), (32, "2026-12-05", None)])
+        for ref in refs:
+            self.assertEqual(set(ref), {"kind", "patient_id", "prescription_id", "prescription_version",
+                                        "instruction_version", "target_key", "dated_on", "inquiry_id"})
 
     def test_detail_links_only_a_current_edition_line_and_keeps_other_versions_versioned(self):
         patient, prescription = self.w.pid, self.rx["prescription_id"]
@@ -147,7 +177,6 @@ class ReferenceTest(Fixture):
         self.assertEqual((link["kind"], link["destination"], link["line"],
                           link["target"]["prescriptionVersion"]),
                          ("on_hand", "residual", None, self.rx["version"] + 1))
-
 
 
 class ResolveTest(Fixture):
@@ -196,10 +225,22 @@ class DetailTest(Fixture):
         self.assertEqual((diff["order_id"], diff["order_version"]), (self.order_id, self.order_versions()[self.order_id]))
         self.assertEqual(diff["versions"]["current"]["prescription_version"], self.rx["version"])
         self.assertEqual(diff["versions"]["current"]["digest"], response["record"]["current_digest"])
-        self.assertEqual((handoff["reference_state"], handoff["links"]), ("verified", []))
+        self.assertEqual(handoff["reference_state"], "verified")
+        evidence, _ = order_review.assemble_evidence(
+            self.db, response["record"], response["prescription"], ctx=_ctx(self.w.actor))
+        expected = [("period_unknown", row["line_no"]) for row in evidence["targets"] if row.get("period_unknown")]
+        self.assertEqual([(link["kind"], link["line"]) for link in handoff["links"]], expected)
         self.assertEqual(response["prescription"]["prescription_id"], self.rx["prescription_id"])
         self.assertEqual(self.db.total_changes, before)
         self.assertEqual(handoff_read.detail(self.db, self.detail_params(), _ctx(self.w.actor)), response)
+
+    def test_unsent_withdrawal_is_absent_from_both_diff_and_links(self):
+        row = dict(patient_id=self.w.pid, prescription_id=self.rx["prescription_id"], inquiry_id=99,
+                   status="withdrawn", sent_at=None, content="合成本文")
+        with patch.object(order_review, "assemble_evidence", return_value=({"inquiries": [row]}, None)):
+            handoff = handoff_read.detail(self.db, self.detail_params(), _ctx(self.w.actor))["handoff"]
+        self.assertEqual(handoff["diff"]["inquiries"], [])
+        self.assertEqual(handoff["links"], [])
 
     def test_clerk_gets_only_general_presence_and_state(self):
         response = handoff_read.detail(

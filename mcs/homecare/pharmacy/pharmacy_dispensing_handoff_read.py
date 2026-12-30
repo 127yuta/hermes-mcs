@@ -3,11 +3,17 @@ from __future__ import annotations
 
 import homecare_links
 from homecare_records import calendar_date, record_id
+from mcs_util import positive
 import pharmacy_dispensing as dispensing
+import pharmacy_dispensing_diff_view as diff_view
 import pharmacy_dispensing_handoff as handoff
 import pharmacy_dispensing_order_review as order_review
+import pharmacy_packet_evidence as packets
 
 _PAGE_SIZE = 50
+_INQUIRY_REFERENCE_STATUSES = frozenset({"sent", "reflected", "partial", "rejected", "withdrawn"})
+_OLD_PACK_KEYS = frozenset({"origin", "prescription_id", "prescription_version", "complete", "incomplete_history",
+                            "slots", "indefinite_unconfirmed", "pending"})
 
 
 def _required_id(params, key):
@@ -16,6 +22,10 @@ def _required_id(params, key):
 
 def _optional_id(params, key):
     return None if params.get(key) in (None, "") else record_id(params.get(key))
+
+
+def _same_id(value, expected):
+    return positive(value) and type(expected) is int and value == expected
 
 
 def _check_actor(params, viewer):
@@ -58,70 +68,149 @@ def _base_reference(order, row, kind, target_key, dated_on, *, current_version, 
     return ref
 
 
-def _flag_date(value):
-    if isinstance(value, dict):
-        return next((day for key in ("dated_on", "starts_on", "start", "date")
-                     if (day := _date_part(value.get(key)))), None)
-    return _date_part(value)
+def _same_prescription(row, order):
+    return diff_view._in_scope(row, order) \
+        and _same_id(row.get("prescription_id"), order["prescription_id"])
 
 
-def _period_unknown(target):
-    if target.get("period_unknown") is True:
-        return True
-    origin = target.get("date_origin")
-    origin = origin.get("origin") if isinstance(origin, dict) else origin
-    return target.get("basis_recorded") is True and origin in ("unknown_draft", "period_unknown")
+def _target_key(target):
+    """#1819 の target と line_no の対応が取れるキーだけを返す。形の合わない手掛かりは表示しない。"""
+    key, line_no = target.get("target_key"), target.get("line_no")
+    if not isinstance(key, str) or not key:
+        return None
+    if positive(line_no):
+        return key if key == f"line:{line_no}" else None
+    number = key.removeprefix("change:")
+    if line_no is None and number != key and number.isascii() and number.isdecimal() and not number.startswith("0"):
+        return key
+    return None
 
 
-def _backed_old_pack(scope):
-    """#1819 の構造化された旧包範囲だけを認める。自由記述や形の合わない値は根拠にしない。"""
-    keys = {"origin", "prescription_id", "prescription_version", "complete", "incomplete_history",
-            "slots", "indefinite_unconfirmed"}
-    return isinstance(scope, dict) and scope.keys() == keys and scope["origin"] == "packet_impact" \
-        and type(scope["prescription_id"]) is int and scope["prescription_id"] > 0 \
-        and type(scope["prescription_version"]) is int and scope["prescription_version"] > 0 \
-        and type(scope["complete"]) is bool and type(scope["incomplete_history"]) is bool \
-        and isinstance(scope["slots"], list) and type(scope["indefinite_unconfirmed"]) is bool \
-        and bool(scope["slots"] or scope["indefinite_unconfirmed"])
+def _current_target(target, order, current_version):
+    return isinstance(target, dict) and _same_prescription(target, order) \
+        and _same_id(target.get("prescription_version"), current_version)
 
 
-def _references(order, evidence, *, current_version, current_instruction_version):
+def _confirmed_slot(slot, key, changes):
+    """実包の観測と旧行の保存キー、今回の確定変更と移動先をそれぞれ照合する。"""
+    if (not isinstance(slot, dict) or not calendar_date(slot.get("day"))
+            or not isinstance(slot.get("timing"), str) or not slot["timing"]):
+        return False
+    old = packets._try_line_key(slot.get("target"))
+    change, evidence = slot.get("change"), slot.get("evidence")
+    if not old or not isinstance(change, dict) or not isinstance(evidence, dict):
+        return False
+    number = change.get("number")
+    if not positive(number) or number > len(changes):
+        return False
+    item = changes[number - 1]
+    if not isinstance(item, dict) or item.get("confirmation") != "confirmed":
+        return False
+    relation, previous = item.get("relation"), item.get("previous")
+    if relation in (None, "none", "unknown") or relation != change.get("relation") or not isinstance(previous, dict):
+        return False
+    if not all(_same_id(previous.get(k), v) for k, v in zip(("prescription_id", "version", "position"), old[:3])):
+        return False
+    if relation in ("stop", "hold"):
+        if "position" in item or key != f"change:{number}":
+            return False
+    elif not positive(item.get("position")) or key != f"line:{item['position']}":
+        return False
+    candidates = evidence.get("candidates")
+    return (evidence.get("state") == "confirmed" and evidence.get("unconfirmed") == []
+            and isinstance(candidates, list) and bool(candidates)
+            and all(isinstance(row, dict) and row.get("day") == slot["day"] and row.get("timing") == slot["timing"]
+                    and positive(row.get("packets")) and isinstance(row.get("matched_targets"), list)
+                    and old in map(packets._try_line_key, row["matched_targets"]) for row in candidates))
+
+
+def _backed_old_pack(scope, key, order, current_version, changes):
+    """一部の日だけ観測済みでも、その実包へ戻れる。未確認や保留だけでは結ばない。"""
+    return (isinstance(scope, dict) and scope.keys() == _OLD_PACK_KEYS and scope["origin"] == "packet_impact"
+            and _same_id(scope["prescription_id"], order["prescription_id"])
+            and _same_id(scope["prescription_version"], current_version)
+            and type(scope["complete"]) is bool and scope["incomplete_history"] is False
+            and scope["indefinite_unconfirmed"] == [] and scope["pending"] == []
+            and isinstance(scope["slots"], list) and isinstance(changes, list)
+            and any(_confirmed_slot(slot, key, changes) for slot in scope["slots"]))
+
+
+def _residual_reference(order, use, *, current_version, current_instruction_version):
+    """残薬の使用行は保存済みの患者・処方・版だけを使う。行へ結べなかった use に行番号を補わない。"""
+    if (not isinstance(use, dict) or not _same_prescription(use, order) or not positive(use.get("use_id"))
+            or not positive(use.get("prescription_version")) or use.get("cancelled_at") is not None
+            or use.get("removed") != 0):
+        return None
+    line_no = use.get("line_no") if use["prescription_version"] == current_version and not use.get("unavailable") else None
+    return _base_reference(
+        order, use, "on_hand", f"line:{line_no}" if positive(line_no) else None, None,
+        current_version=current_version, current_instruction_version=current_instruction_version)
+
+
+def _inquiry_reference(order, inquiry, *, current_version, current_instruction_version):
+    """伝達済みの照会だけを、送信版または反映版と実際の送信日・回答日で結ぶ。自由記載の対象薬は使わない。"""
+    if not isinstance(inquiry, dict) or not isinstance(inquiry.get("status"), str) \
+            or inquiry["status"] not in _INQUIRY_REFERENCE_STATUSES \
+            or not positive(inquiry.get("inquiry_id")) or not diff_view._in_scope(inquiry, order):
+        return None
+    prescription = order["prescription_id"]
+    source = inquiry.get("prescription_id")
+    reflected_id = inquiry.get("reflected_prescription_id")
+    if (source is not None and not positive(source)) or (reflected_id is not None and not positive(reflected_id)):
+        return None
+    source_match, reflected_match = source == prescription, reflected_id == prescription
+    if not (source_match or reflected_match):
+        return None
+    sent_at, answered_at = inquiry.get("sent_at"), inquiry.get("answered_at")
+    sent_day = _date_part(sent_at)
+    if sent_day is None:
+        return None
+    if answered_at is not None:
+        answered_day = _date_part(answered_at)
+        if answered_day is None or answered_at < sent_at:
+            return None
+        dated_on = answered_day
+    else:
+        dated_on = sent_day
+    sent_version = inquiry.get("sent_prescription_version")
+    reflected_version = inquiry.get("reflected_version")
+    if reflected_match and positive(reflected_version):
+        version = reflected_version
+    elif source_match and positive(sent_version):
+        version = sent_version
+    else:
+        return None
+    row = {"prescription_version": version}
+    ref = _base_reference(order, row, "inquiry", None, dated_on,
+                          current_version=current_version, current_instruction_version=current_instruction_version)
+    ref["inquiry_id"] = inquiry["inquiry_id"]
+    if positive(source) and source != prescription:
+        if not positive(sent_version):
+            return None
+        ref["source_prescription_id"] = source
+        ref["source_prescription_version"] = sent_version
+    return ref
+
+
+def _references(order, evidence, *, current_version, current_instruction_version, changes=None):
     """#1881 の references へ、根拠行の患者・処方・版を移す。F（前回非交付）はここでは結ばない。"""
     refs = []
-    prescription = order["prescription_id"]
     current = {"current_version": current_version, "current_instruction_version": current_instruction_version}
     for use in evidence.get("residual_uses") or ():
-        if not isinstance(use, dict):
-            continue
-        line_no = use.get("line_no") if use.get("prescription_version") == current_version else None
-        refs.append(_base_reference(
-            order, use, "on_hand", f"line:{line_no}" if type(line_no) is int and line_no > 0 else None, None,
-            **current))
+        if ref := _residual_reference(order, use, **current):
+            refs.append(ref)
     for target in evidence.get("targets") or ():
-        if not isinstance(target, dict):
+        if not _current_target(target, order, current_version) or (key := _target_key(target)) is None:
             continue
-        key = target.get("target_key") if isinstance(target.get("target_key"), str) else None
-        if target.get("change_first"):
-            refs.append(_base_reference(order, target, "change_first", key, _flag_date(target.get("change_first")), **current))
-        if _period_unknown(target):
+        if calendar_date(dated_on := target.get("change_first")):
+            refs.append(_base_reference(order, target, "change_first", key, dated_on, **current))
+        if target.get("period_unknown") is True and target.get("line_no") is not None:
             refs.append(_base_reference(order, target, "period_unknown", key, None, **current))
-        if _backed_old_pack(target.get("old_pack_scope")):
+        if _backed_old_pack(target.get("old_pack_scope"), key, order, current_version, changes):
             refs.append(_base_reference(order, target, "same_pack", key, None, **current))
     for inquiry in evidence.get("inquiries") or ():
-        if not isinstance(inquiry, dict) or inquiry.get("status") == "draft":
-            continue
-        reflected = inquiry.get("reflected_prescription_id") == prescription
-        version = inquiry.get("reflected_version") if reflected else inquiry.get("sent_prescription_version")
-        row = {"prescription_version": version}
-        ref = _base_reference(order, row, "inquiry", inquiry.get("target_key"),
-                              next((day for key in ("answered_at", "sent_at")
-                                    if (day := _date_part(inquiry.get(key)))), None), **current)
-        ref["inquiry_id"] = inquiry.get("inquiry_id")
-        source = inquiry.get("prescription_id")
-        if type(source) is int and source > 0 and source != prescription:
-            ref["source_prescription_id"] = source
-            ref["source_prescription_version"] = inquiry.get("sent_prescription_version")
-        refs.append(ref)
+        if ref := _inquiry_reference(order, inquiry, **current):
+            refs.append(ref)
     return refs
 
 
@@ -169,8 +258,12 @@ def detail(db, params, ctx):
     evidence = registered = None
     if order_review._pharmacist_candidate(viewer):
         evidence, registered = order_review.assemble_evidence(db, order, rx, ctx=ctx)
-        evidence = {**evidence, "references": _references(
-            order, evidence, current_version=header["version"], current_instruction_version=header["instruction_version"])}
+        # 下書きから直接取り下げた照会も、未送信なら差分に残さない。
+        evidence = {**evidence, "inquiries": [row for row in evidence.get("inquiries") or ()
+                                             if _date_part(row.get("sent_at")) and row.get("status") != "draft"]}
+        evidence["references"] = _references(
+            order, evidence, changes=rx.get("medication_changes"),
+            current_version=header["version"], current_instruction_version=header["instruction_version"])
     kwargs = {"requested_order_id": order["order_id"], "requested_patient_id": patient,
               "requested_prescription_id": prescription, "requested_prescription_version": prescription_version,
               "registered_prescription": registered}
