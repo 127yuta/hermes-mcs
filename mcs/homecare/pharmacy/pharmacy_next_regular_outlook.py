@@ -401,7 +401,7 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
         orders, ev_k, ev_rc, cur_c, prev_c = _line_orders(draft, pos), ev_kinds[pos], ev_rechecks[pos], cur_chgs[pos], prev_chgs[pos]
         temp = onetime.temporary_line(draft, line, cur_c)
         chg_ends = any(c.get("relation") in ("stop", "transfer") for c in (*cur_c, *prev_c)) or any(c.get("relation") == "switch" and c.get("confirmation") not in ("pending", "conflict") for c in prev_c)
-        chg_recheck = (chg_oob or pos in external_chgs or any(map(onetime.needs_change_review, cur_c))
+        chg_recheck = (line.get("later_change_recheck") is True or chg_oob or pos in external_chgs or any(map(onetime.needs_change_review, cur_c))
                        or any(c.get("confirmation") in ("pending", "conflict") or c.get("relation") in ("hold", "replace", "total", "none", "unknown") for c in prev_c))
         ends = bool(ev_k & {"stop", "transfer"}) or draft_stopped or line.get("stopped") is True or temp or chg_ends
         crush = draft.get("crush_restricted") is True or line.get("crush_restricted") is True or any(line.get(k) is not None for k in ("crush_feasible", "crush_confirmed", "crush_judgment")) or any(g.get("kind") == "crush" and pos in (g.get("positions") or ()) for g in draft.get("prep_groups") or ()) or any(o.get("kind") == "processing" for o in orders)
@@ -436,6 +436,8 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
             pkg = _pkg("none", reasons=["ends_this_time"])
         elif bad or date_bad or "strength_change" in ev_k or bool(ev_rc) or crush or narc or line.get("original_specified") is True or (line.get("pack_exclusion") and pos not in pkg_plan.get("clear_exclusion_positions", ())):
             pkg = _pkg("unset", reasons=["packaging_blocked"])
+        elif line.get("later_change_recheck") and pkg_plan["action"] != "unset":
+            pkg = _pkg("unset", reasons=["medication_change_recheck"])
         elif pos in broken:
             pkg = _pkg("unset", reasons=["copack_member_departed"])
         elif pkg_plan["action"] == "restore" and pos in pkg_plan["restored"]:

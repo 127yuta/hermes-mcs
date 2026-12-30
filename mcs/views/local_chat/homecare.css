@@ -2483,15 +2483,16 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-prep-editor :is(label, button, select, input:not([type=checkbox])) { min-height: var(--size-44); min-width: 0; max-width: 100%; }
 .rx-prep-editor label:not(.rx-field) { display: flex; gap: var(--space-8); align-items: center; overflow-wrap: anywhere; }
 .rx-prep-editor .rx-field { flex: 1 1 14em; }
-.rx-prep-editor .rx-field > span { white-space: normal; }
+.rx-prep-editor .rx-field > span, .rx-batch-dialog .rx-field > span { white-space: normal; }
 .rx-prep-editor .hc-caution:empty { display: none; }
 .rx-batch-dialog .lookup-head {
   display: flex; flex-wrap: wrap; justify-content: space-between; padding: var(--space-8) var(--space-12); overflow-wrap: anywhere;
 }
 .rx-batch-dialog .lookup-head p { flex: 1 1 auto; }
 .rx-batch-dialog .lookup-head button { margin-inline-start: auto; }
-.rx-batch-dialog .rx-prep-editor { border: 0; padding: 0 var(--space-12) var(--space-12); overflow-wrap: anywhere; }
-.rx-batch-dialog .rx-prep-members { font-size: var(--fs-sm); }
+.rx-batch-dialog > .rx-batch-body { padding: 0 var(--space-12) var(--space-12); overflow-wrap: anywhere; }
+.rx-batch-dialog .rx-prep-editor { border: 0; padding: 0; }
+.rx-batch-dialog .rx-prep-members { grid-auto-rows: max-content; font-size: var(--fs-sm); }
 .rx-batch-dialog .rx-prep-members b { display: block; }
 .rx-adjustments .rx-change-undo { overflow-wrap: anywhere; }
 .rx-adjustments .rx-change-undo button { min-height: var(--size-44); }
@@ -2723,6 +2724,20 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-lines { container: rx-main / inline-size; }
   .rx-lines + .rx-comparison { display: grid; min-height: 0; overflow: auto; }
 }
+.rx-evidence-host, .rx-evidence { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-sm); }
+.rx-evidence-host, .rx-evidence-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-6); }
+.rx-evidence-host > span:empty { display: none; }
+.rx-evidence-host > span { font-weight: 600; }
+.rx-evidence-host .text-button, .rx-evidence .text-button { min-height: var(--size-44); }
+.rx-evidence { flex-basis: 100%; display: grid; gap: var(--space-6); background: var(--bg); padding: var(--space-8);
+  border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.rx-evidence-head { justify-content: space-between; }
+.rx-evidence p { margin: 0; }
+.rx-evidence-table > [role=row] { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--space-6); padding-block: var(--space-6); border-top: 1px solid var(--line); align-items: start; }
+.rx-evidence-table > [role=row]:first-child { color: var(--muted); background: var(--bg-soft); }
+.rx-evidence-table :is(small, strong, .hc-caution) { display: block; font-size: inherit; }
+.rx-evidence-table [role=cell] { font-variant-numeric: tabular-nums; }
 .rx-outlook:empty, .rx-after:empty { display: none; }
 .rx-outlook { padding: 9px 13px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
 .rx-outlook h3 { font-size: var(--fs-sm); margin: 0 0 var(--space-4); }

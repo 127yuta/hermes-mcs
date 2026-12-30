@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "画面の幅が変わっても選んだ薬の包装・加工を続けられるように修正",
+  "summary": "表示外の薬も候補に含めた場合、画面の回転や文字の拡大で薬の表示位置が変わっても、選び直さずに包装・加工を続けられます。日数をまとめて変更するときは、中止などで対象外の剤の日数がほかと違っても操作できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "表示外の薬を含める前にページ内の選択薬が変わった場合は、入力を残して範囲の確認を求めます。薬や原本を差し替えた場合は反映を止めます。",
+    "狭い画面で文字を拡大しても、薬名と変更内容が次の薬に重ならないようにしました。",
+    "日数や開始日を戻すときに個別の修正を残した場合は、戻した剤の数と修正を残した理由を表示します。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_prep_batch.js", "mcs/views/local_chat/pharmacy_prep.js", "mcs/views/local_chat/pharmacy_rx_batches.js", "docs/specs/pharmacy-prescription-entry.md"]
+}

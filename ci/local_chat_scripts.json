@@ -8355,15 +8355,19 @@
     "rxReadNeedsDrugSelection",
     "rxReadNotes",
     "rxReadText",
+    "rxSavedComparison",
+    "rxSavedEvidence",
     "rxThreeLayerView"
    ],
    "needs": {
     "ui_kit.js": [
      "card",
      "el",
-     "readProblem"
+     "readProblem",
+     "sectionRuntime"
     ],
     "homecare_registry.js": [
+     "hc",
      "recordActions"
     ],
     "app_runtime.js": [
@@ -8390,6 +8394,10 @@
      "rxUsageHasSchedule",
      "rxUsageInstructionConflict"
     ],
+    "pharmacy_rp_table.js": [
+     "rxEditingKey",
+     "rxShown"
+    ],
     "pharmacy_dose_view.js": [
      "rxViewTargets"
     ],
@@ -8402,6 +8410,7 @@
   {
    "name": "pharmacy_read_focus.js",
    "provides": [
+    "rxChangeNavigation",
     "rxDirectSupplement",
     "rxInputNavigation",
     "rxInputTarget",
@@ -8678,6 +8687,7 @@
      "rxBatchDays",
      "rxBatchHistory",
      "rxBatchNavigator",
+     "rxBatchPendingInput",
      "rxBatchStarts"
     ],
     "pharmacy_dose_view.js": [
@@ -8713,6 +8723,7 @@
      "rxReadDates",
      "rxReadNeedsDrugSelection",
      "rxReadNotes",
+     "rxSavedComparison",
      "rxThreeLayerView"
     ],
     "pharmacy_read_focus.js": [
@@ -9162,6 +9173,10 @@
     "residualLatestRx",
     "residualLineLabel",
     "residualPeriod",
+    "residualSplit",
+    "residualSplitComparison",
+    "residualSplitEvidence",
+    "residualSplitFields",
     "residualStepper",
     "residualUseEntry",
     "residualUseForm",
@@ -9169,6 +9184,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "csrfPost",
      "el",
      "sectionRuntime"
     ],
@@ -9202,6 +9218,7 @@
      "pharmacyHomeObservations"
     ],
     "pharmacy_rp_table.js": [
+     "rxLabeled",
      "rxShown"
     ],
     "pharmacy_editor.js": [
@@ -9211,6 +9228,7 @@
     ],
     "pharmacy_receipts.js": [
      "rxChoicePages",
+     "rxPagedChoices",
      "rxPaperAction",
      "rxPaperChoices",
      "rxPaperField",
@@ -9331,6 +9349,7 @@
     "rxMedicationOriginals",
     "rxMedicationPair",
     "rxMedicationTerms",
+    "rxPacketScope",
     "rxPeriodReferences",
     "rxPrepDetails",
     "rxPrescriptionDetail",
@@ -9367,8 +9386,10 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindDisclosureEscape",
      "el",
      "fail",
+     "plainRow",
      "readProblem",
      "reviewField",
      "rowTable"

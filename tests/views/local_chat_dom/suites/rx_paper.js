@@ -20,7 +20,34 @@ async function receiptStates() {
   assert.match(content(draw({prescription_id: 1, voided_at: 1})), /処方は取消済み/);
   assert.equal(button(draw({cancelled_at: 1}), "既存の処方に結ぶ"), null);
 }
-module.exports = [whenPharmacy(collected("436 receipt states", receiptStates))];
+function savedEvidenceStates() {
+  const entries = [["previous_regular", "recorded", []], ["previous_temporary", "recorded", ["same_day_cancelled"]],
+    ["do_source", "recorded", ["latest_is_other_temporary", "other_source"]], ["paper_qr", "blank", []],
+    ["effective", "unfetched", []], ["notebook_actual", "unconfirmed", []],
+    ["residual_applied", "explicit_zero", []], ["supply_reduction", "recorded", []]];
+  const item = {input_path: "sources", not_compared: [{field: "days", reason: "no_base"}],
+    evidence: entries.map(([role, state, flags]) => ({role, state, flags, field: "days",
+      value: state === "explicit_zero" ? 0 : 7, unit: "日分", issued_on: "2026-11-19"}))};
+  const render = (row, data = {}) => sandbox.rxSavedEvidence(row, data).map(content).join(" ");
+  const text = render(item);
+  assert.match(text, /前回の定期.*7日分.*前回の臨時.*同日取消.*Do元.*直近の臨時とは別.*処方元が異なる/s);
+  assert.match(text, /紙のQR.*空欄.*照会後の指示.*未取得.*手帳の実績.*未確認.*残薬充当.*0日分（明示ゼロ）.*交付減.*7日分/s);
+  assert.match(text, /原指示を確認できません/);
+  assert.match(render({...item, evidence: [], input_path: "manual_only"}), /手入力のみ/);
+  assert.match(render({...item, evidence: [item.evidence[5]], input_path: "notebook_only"}), /手帳の実績のみ/);
+  const absent = {unlisted_status: "ok", unlisted_held: 1, unlisted: [{
+    source: {source_prescription_id: 4, source_prescription_version: 2, source_position: 6},
+    non_dispensed_basis: [{prescription_id: 5, prescription_version: 1, adjustment_id: 9, version: 2}]}]};
+  const box = sandbox.rxSavedEvidence(item, absent).at(-1);
+  assert.match(content(box), /元の処方4・第2版・6行目.*処方5・第1版.*非交付.*今回記載なし.*照合保留 1件/s);
+  assert.doesNotMatch(content(box), /中止|再開|追加/);
+  box.open = true;
+  button(box, "今回記載のない薬に戻る").onclick();
+  assert.equal(box.open, false);
+  assert.equal(sandbox.document.activeElement, box.querySelector("summary"));
+}
+module.exports = [whenPharmacy(collected("1880 原指示と実績、未取得、今回記載のない薬を区別", savedEvidenceStates)),
+  whenPharmacy(collected("436 receipt states", receiptStates))];
 
 const receipt = {patient_id: 1, receipt_id: 17, version: 4, channel: "fax", received_at: "2026-11-29T09:15",
   issued_on: "2026-11-28", institution: "合成受取医院", prescriber: "合成 受取医"};

@@ -518,6 +518,7 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
     signature = next;
     hints.replaceChildren();
     // A shared code can call attention to a possible overlap. It never sets the relation.
+    const matches = [];
     const prior = compared ? rxMedicationStored(compared).map(row =>
       ({...row, reviewedDose: doseKey(row)})) : [];
     for (const row of rows) {
@@ -536,8 +537,18 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
         !other.prescription_id && item.position === other.position && item.previous?.position === row.position &&
           !item.previous.prescription_id)));
       if (!candidates.length) continue;
-      hints.append(button(`${row.position}行目 ${a.drug_name}　同じ薬の指示を照合`, () =>
-        open(row.source, null, candidates.length === 1 ? candidates[0] : null)));
+      const name = `${row.position}行目 ${a.drug_name}`;
+      const target = button(name, () => open(row.source, null, candidates.length === 1 ? candidates[0] : null));
+      target.setAttribute("aria-label", name + "　同じ薬の指示を照合");
+      matches.push(target);
+    }
+    if (matches.length === 1) {
+      matches[0].textContent = matches[0].getAttribute("aria-label");
+      hints.append(matches[0]);
+    } else if (matches.length) {
+      const label = "同じ薬の指示を照合　" + matches.length + "行";
+      const targets = el("div", null, "rx-med-targets", {role: "group", "aria-label": label}, ...matches);
+      hints.append(el("span", label, "hc-quiet"), targets);
     }
   }
   function commit(target) {

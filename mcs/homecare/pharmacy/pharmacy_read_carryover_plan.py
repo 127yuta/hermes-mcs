@@ -212,10 +212,15 @@ def _match_lines(cur_lines, prev_lines, explicit, route, current, previous, rx_b
 
 def _onetime_exclusions(previous, prev_lines):
     groups, lines = set(), set()
-    state, targets = onetime.classify(previous), (previous["onetime"].get("targets") if isinstance(previous.get("onetime"), dict) else None)
-    if state == "expired" or (state == "onetime" and (not isinstance(targets, list) or not targets or not all(isinstance(t, dict) and positive(t.get("group_no")) for t in targets))):
+    # 表示用に補った通し番号と役割は、印を作った明細の照合に含めない。
+    saved = dict(previous, lines=[{k: v for k, v in row.items() if k not in ("position", "role")} for row in prev_lines])
+    state = onetime.classify(saved)
+    if state == "expired":
         return {"all"}, set()
-    (groups.update(t["group_no"] for t in targets) if state == "onetime" else None)
+    if state == "onetime":
+        # classify は群だけ、包外だけ、両方の印を検証する。包外の印も通常の案にしない。
+        groups.update(t["group_no"] for t in previous["onetime"]["targets"])
+        lines.update(t["position"] for t in previous["onetime"].get("exclusions", ()))
     groups.update(g["group_no"] for g in (previous.get("prep_groups") or ()) if any(g.get(k) for k in ("onetime", "temporary", "starts_on", "ends_on")))
     _req((insts := previous.get("instructions")) is None or isinstance(insts, list), "previous.instructions")
     for inst in insts or ():

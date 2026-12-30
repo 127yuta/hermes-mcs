@@ -237,6 +237,8 @@ function rxGrid(record, options = {}) {
   head.firstChild.lastChild.setAttribute("aria-label", "操作");
   table.append(head);
   const grid = {table, legend, count, undoBar, record};
+  // A partially entered date can have the same empty value as an untouched field.
+  grid.hasIncompleteInput = () => [...table.querySelectorAll("input")].some(input => input.validity?.badInput);
   let serial = 0, fresh = null;
   // Groups and mixes keep the keys of their rows, and become positions again when they are saved.
   const prep = {groups: [], mixes: []};
@@ -1482,6 +1484,7 @@ function rxGrid(record, options = {}) {
   };
   // ---- Building, adding and removing.
   grid.load = (lines, groups = [], mixes = [], rpNumbers = null, sourcePositions = null) => {
+    delete grid.rpSplit;
     originRecord = null;
     clearComparison();
     requiredByRp.clear();
@@ -1514,6 +1517,7 @@ function rxGrid(record, options = {}) {
     notify();
   };
   grid.reset = () => {
+    delete grid.rpSplit;
     originRecord = null;
     clearComparison();
     requiredByRp.clear();
@@ -1760,6 +1764,63 @@ function rxGrid(record, options = {}) {
   };
   grid.moveRow = (row, target) => {
     moveRows([row], target, next => fresh.before(next), target ? `剤${target.number}へ移しました。` : "新しい剤へ移しました。");
+  };
+
+  // The plan owns order and numbering. Keep the live drug nodes (and their source keys),
+  // including the rows of a mixture, together throughout the operation.
+  grid.applyRpSplit = (plan, request, source, focus, title) => {
+    const original = rowsOf(source), rows = allRows(), children = new Map();
+    const bindings = new Map(), mixtures = new Map(), shared = source.values(), state = source.carry();
+    const trace = [...plan.trace].sort((a, b) => a.line_no - b.line_no);
+    for (const ref of trace) {
+      const row = rows[ref.old_line - 1];
+      if (!original.includes(row)) continue;
+      const line = plan.lines[ref.line_no - 1];
+      if (!children.has(ref.rp_no)) {
+        const child = rpBody([{...shared, days: line.days, ended_on: line.ended_on}]);
+        rowsOf(child).forEach(blank => blank.remove());
+        child.adopt({...state, review: null, ...(line.days !== shared.days &&
+          {endDerived: false, endCleared: true, warning: "", calculationFailed: false})});
+        children.set(ref.rp_no, child);
+      }
+    }
+    const parts = [...children.values()];
+    dropUndo();
+    for (const child of parts) source.before(child);
+    for (const ref of trace) {
+      const child = children.get(ref.rp_no);
+      if (child) child.insertBefore(rows[ref.old_line - 1], child.usageRow);
+    }
+    removeRp(source);
+    for (const child of parts) child.applyKind();
+    for (const item of grid.instructions) {
+      if (!item._rps.includes(source)) continue;
+      bindings.set(item, item._rps);
+      item._rps = item._rps.flatMap(rp => rp === source ? parts : [rp]);
+    }
+    for (const mix of prep.mixes) {
+      const members = original.filter(row => row.line.mix_no === mix.mix_no);
+      if (!members.length) continue;
+      mixtures.set(mix, {members: mix.members, ratio_text: mix.ratio_text});
+      mix.members = members.map(grid.mixComponent);
+      mix.ratio_text = plan.mixes[mix.mix_no - 1].ratio_text;
+    }
+    grid.rpSplit = request;
+    edited();
+    grid.history.remember(title + "の回答に合わせて剤を分けました。未保存です。", "剤の分離", parts, unchanged => {
+      if (grid.rpSplit !== request || !parts.every(unchanged)) {
+        return {note: "分けた剤の内容が変わりました。入力を残しています。訂正元と照合してください。"};
+      }
+      parts[0].before(source);
+      for (const row of original) source.insertBefore(row, source.usageRow);
+      for (const child of parts) removeRp(child);
+      for (const [item, prior] of bindings) item._rps = prior;
+      for (const [mix, prior] of mixtures) Object.assign(mix, prior);
+      source.applyKind();
+      delete grid.rpSplit;
+      return {focus};
+    });
+    grid.history.bar.querySelector("button").focus();
   };
 
   // ---- Saving: lines with their rp numbers, and the groups and mixes resolved to positions.
@@ -2232,7 +2293,8 @@ function rxDraftRows(form, grid) {
   }
   function sync(notify) {
     if (applying) return;
-    const saved = JSON.stringify(snapshot());
+    // A recovered row draft cannot carry the versioned answer. Never detach the split from it.
+    const saved = grid.rpSplit ? initial : JSON.stringify(snapshot());
     const value = saved === initial ? initialValue : saved;
     if (field.value === value) return;
     field.value = value;
@@ -2346,10 +2408,10 @@ function rxDraftRows(form, grid) {
     });
   }
   field.draftAccept = value => {
-    if (form.draftRestoreBlock?.() || grid.bulkDays || field.draftInvalid() || drugs.some(row => row.review?.done)) return false;
+    if (grid.rpSplit || form.draftRestoreBlock?.() || grid.bulkDays || field.draftInvalid() || drugs.some(row => row.review?.done)) return false;
     try {return valid(JSON.parse(value));} catch {return false;}
   };
-  field.draftInvalid = () => [...grid.table.querySelectorAll("input")].some(input => input.validity?.badInput);
+  field.draftInvalid = grid.hasIncompleteInput;
   field.addEventListener("input", event => {
     if (!event.draftRestored || !field.draftAccept(field.value)) return;
     applying = true;

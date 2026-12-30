@@ -2129,6 +2129,39 @@ function pairedLines(length) {
     {rp_no: 1 + Math.floor(i / 2), drug_code: String(690000001 + i), amount: "1.00", timings: ["morning"]}));
 }
 
+function checkDoseDayRefresh() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = pairedLines(60);
+    for (const line of lines) Object.assign(line, {started_on: "2027-01-01", ended_on: "2027-01-07"});
+    const instructions = Array.from({length: 240}, (_, i) =>
+      packingRule([{scope: "line", number: 1 + i % 60}], "合成包" + (i + 1)));
+    instructions[0].starts_on = "2027-01-03";
+    const panel = document.createElement("div"), jumps = [];
+    h.run("rxDrawDoseView")(panel, {lines, instructions}, "dose", ref => jumps.push(ref));
+    const rows = panel.querySelector(".rx-dose-grid").querySelector("tbody").children;
+    const cells = rows.map(row => row.querySelector('[data-label="朝"]'));
+    doseDate(panel, "2027-01-02");
+    const last = openDoseSource(cells[59]);
+    const previous = cells.map(cell => cell.firstChild);
+    assert.equal(cells[0].querySelectorAll(".rx-dose-source").length, 3);
+    doseDate(panel, "2027-01-03");
+    assert.equal(cells[0].querySelectorAll(".rx-dose-source").length, 4);
+    assert.equal(cells.filter((cell, i) => cell.firstChild !== previous[i]).length, 1);
+    assert.ok(cells[59].querySelector(".rx-dose-source") === last && last.open);
+    last.querySelector("button").click();
+    assert.equal(jumps[0].number, 60);
+    doseDate(panel, "2027-01-08");
+    assert.ok(rows.every(row => row.hidden));
+    assert.equal(cells[59].querySelector(".rx-dose-source"), null);
+    assert.match(content(cells[59]), /表示日は期間外/);
+    doseDate(panel, "2027-01-02");
+    assert.equal(cells[0].querySelectorAll(".rx-dose-source").length, 3);
+    assert.ok(rows.every(row => !row.hidden));
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkFullPrescriptionProjection() {
   const h = rxWorkspaceHarness();
   try {
@@ -2940,6 +2973,7 @@ module.exports = [
   whenPharmacy(collected("剤形が空のときは用法コードから服用時点を確定しない", checkBlankFormMasterTimings)),
   whenPharmacy(collected("調剤別と服用時点で同じ薬の剤・包・適用期間を混ぜない", checkScopedDoseViews)),
   whenPharmacy(collected("調剤の対象が欠けたら残りの薬に指示を移さない", checkUnresolvedDoseViews)),
+  whenPharmacy(collected("1734 表示日を変えても適用範囲が同じ薬の詳細を開いたままにする", checkDoseDayRefresh)),
   whenPharmacy(collected("編集中と保存済みの60薬・240指示を同じ薬に結び付ける", checkFullPrescriptionProjection)),
   whenPharmacy(collected("行の削除・取消・挿入・移動後も同じ薬に指示を結び付ける", checkProjectionAfterRowEdits)),
   whenPharmacy(collected("先頭の組の薬を外しても表示と登録で残りの組を取り違えない", checkProjectionAfterGroupMemberRemoval)),

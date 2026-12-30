@@ -31,7 +31,7 @@ function rxPrepRevision(grid, selecting = false) {
       source?.patient_id, source?.prescription_id, source?.version, paper?.version, paper?.work_digest,
       source?.read_source_version, paper?.trace, rxPrepBasis(grid),
       rows.map((row, i) => [row.dataset.key, row.loadedPosition, lines[i].rp_no, lines[i].direction_master,
-        lines[i].unreadable_direction, selecting && row.dataset.selected === "1", selecting && !!row.dataset.pageAway]),
+        lines[i].unreadable_direction, selecting && row.dataset.selected === "1"]),
       grid.prep, rps.map(rp => rxBatchInputs(grid, rp)), edits, instruction_state, unreadable_targets]);
   };
   const previous = state();
@@ -108,7 +108,10 @@ function rxPrepBatch(grid, trigger, apply) {
   const selection = grid.readSelection();
   if (rxBatchPendingInput(grid) || selection.reason || selection.selected.length < 2) return;
   const valid = rxPrepRevision(grid, true);
-  const current = () => valid() && selection.current({checkPage: true, periodRows: []});
+  // Page membership matters until the operator explicitly includes off-page medicines.
+  // Selection keys, edit generation and evidence still have to match in either case.
+  let all = false;
+  const current = (checkPage = !all) => valid() && selection.current({checkPage, periodRows: []});
   let model = rxDoseProjection(selection.rx);
   const selected = selection.selected.map(row => model.index.byKey.get(row.dataset.key));
   const visible = selection.page.map(row => row.dataset.key);
@@ -129,7 +132,7 @@ function rxPrepBatch(grid, trigger, apply) {
       const include = el("input", null, "", {name: "batch_member", type: "checkbox", checked: true});
       const text = el("span");
       const name = rxInstructionLine(row.source.drugLabel, row.line.drug_name || "薬品名未入力",
-        rxPublicDrugCode(row.line), !visible.includes(row.key) && "表示外");
+        rxPublicDrugCode(row.line), !visible.includes(row.key) && "開始時は表示外");
       targets.append(el("label", null, "", include, el("span", null, "", el("b", name), text)));
       changes.set(row.key, {include, text, before: rxPrepBatchDescription(row)});
     }
@@ -183,7 +186,25 @@ function rxPrepBatch(grid, trigger, apply) {
     const status = el("p", "", "rx-batch-caption", {role: "status"});
     const problem = el("p", "", "hc-caution", {role: "alert"});
     const accept = el("button", "入力に反映", "button button-primary", {type: "button", disabled: true});
-    let all = false, plan, operation, composing = false;
+    let plan, operation, composing = false;
+    const expired = (fromApply = false) => {
+      accept.disabled = true;
+      accept.textContent = "入力に反映";
+      narrow.hidden = true;
+      plan = null;
+      status.textContent = "";
+      for (const {text, before} of changes.values()) text.textContent = before;
+      if (!all && current(false) && !current()) {
+        const outside = grid.readSelection().hidden.length;
+        problem.textContent = "ページに表示する薬が変わりました。選択した" + selected.length + "薬のうち、現在の表示外は" + outside + "薬です。";
+        includeAll.textContent = "ページに関係なくチェックした薬を確認";
+        includeAll.hidden = false;
+        if (fromApply) includeAll.focus();
+      } else {
+        includeAll.hidden = true;
+        problem.textContent = stale;
+      }
+    };
     const assess = ({keys, ...intent}, previous = null) => grid.packagingOperation(
       grid.readSelection(), "selected", intent, previous, null, {included: new Set(keys), includeHidden: all});
     const intent = () => {
@@ -211,11 +232,7 @@ function rxPrepBatch(grid, trigger, apply) {
       accept.disabled = true;
       narrow.hidden = true;
       const request = intent();
-      if (!current() || rxBatchPendingInput(grid) || (!periodChanged && !model.index.current())) {
-        problem.textContent = stale;
-        plan = null;
-        return;
-      }
+      if (!current() || rxBatchPendingInput(grid) || (!periodChanged && !model.index.current())) return expired();
       if (periodChanged) model = rxDoseProjection(grid.displayRx());
       const period = periodProblem(request);
       operation = request.type && !period ? assess(request) : null;
@@ -227,7 +244,7 @@ function rxPrepBatch(grid, trigger, apply) {
         request.method === "excluded" && !reason.value && (request.type === "line" || detail.value.trim()) ? "包外の理由を選んでください。" :
         request.method === "excluded" && reason.value === "other" && !detail.value.trim() ? "その他の理由を補足してください。" :
         plan?.problem?.reason || "";
-      const summary = ["選択" + selected.length + "薬", hidden && "表示" + visible.length + "薬", hidden && "表示外" + hidden + "薬",
+      const summary = ["選択" + selected.length + "薬", hidden && !all && "表示" + visible.length + "薬", hidden && !all && "表示外" + hidden + "薬",
         all && "表示外も含めて確認", selected.length !== request.keys.length && "選び直して除外" + (selected.length - request.keys.length) + "薬"];
       if (counts && !problem.textContent) summary.push("変更候補" + counts.changed + "薬",
         counts.unchanged && "変更なし" + counts.unchanged + "薬", counts.excluded && "対象外" + counts.excluded + "薬",
@@ -268,11 +285,11 @@ function rxPrepBatch(grid, trigger, apply) {
       const verified = current() && !rxBatchPendingInput(grid) && !periodProblem(request) &&
         (request.type !== "instruction" || !start.validity?.badInput && !end.validity?.badInput) &&
         assess(request, operation).plan;
-      if (!verified?.ready) {accept.disabled = true; problem.textContent = stale; return;}
+      if (!verified?.ready) return expired(true);
       accept.disabled = true;
       finish(() => apply(verified, describe(request) + "　" + verified.targets.length + "薬に反映しました。"));
     };
-    panel.append(rxLabeled("変更内容", method), time, fields, status, includeAll, targets, narrow, problem);
+    panel.append(rxLabeled("変更内容", method), time, fields, status, problem, includeAll, targets, narrow);
     if (!grid.undoBar.hidden) panel.append(el("p", "反映すると、外した薬は元に戻せません。", "hc-caution"));
     panel.append(accept);
     body.append(panel);

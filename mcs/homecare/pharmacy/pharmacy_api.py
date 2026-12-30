@@ -27,12 +27,15 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_rp_split_review as split_review
 import pharmacy_read_mappings as read_mappings
 import pharmacy_read_session as read_session
+import pharmacy_evidence_resume as evidence_resume
 import pharmacy_read_matches as read_matches
 import pharmacy_registration as registration
+import pharmacy_source_comparison_loader
 import pharmacy_sources as sources
 import pharmacy_checklist
 import pharmacy_staff
 import pharmacy_entry_stats
+import pharmacy_entry_preview as entry_preview
 import pharmacy_prep
 import pharmacy_supply
 import pharmacy_supply_observations as supply_observations
@@ -70,6 +73,7 @@ import pharmacy_brief_digest
 import pharmacy_outcomes
 import pharmacy_problems as problems
 import pharmacy_dispensing as dispensing
+import pharmacy_dispensing_order_review as order_review
 import pharmacy_usage_master as usage_master
 import pharmacy_usage_presets as usage_presets
 import pharmacy_copy as copying
@@ -812,6 +816,8 @@ def _write_prep_default(db, body, op, ctx):
 
 
 def _read_prescriptions(db, params, ctx):
+    if params.get("part") == "source-comparison":
+        return pharmacy_source_comparison_loader.read(db, params, ctx)
     patient_id = _id(params.get("patient"))
     if params.get("part") in ("medication-changes", "previous-regular"):
         if "actor" in params:
@@ -1112,7 +1118,7 @@ READS = {
     "problem": homecare_registry.read(problems.detail, subject="patient"),
     "problem-sources": homecare_registry.read(problems.sources, subject="patient"),
     "dispensing.board": homecare_registry.read(dispensing.board, subject="office"),
-    "dispensing.order": homecare_registry.read(dispensing.detail, subject="patient"),
+    "dispensing.order": homecare_registry.read(order_review.review_detail, subject="patient"),
     "dispensing.by-visits": homecare_registry.read(dispensing.by_visits, subject="office"),
     "requirements": homecare_registry.read(_read_requirements, subject="office"),
     "building-candidates": homecare_registry.read(_read_building_candidates, subject="office"),
@@ -1707,7 +1713,16 @@ def _write_prescription_preview(db, body, op, ctx):
     if registration_evidence.requested(body) and digest is not None:
         digest, _, evidence_shown = registration_evidence.review(db, body, draft, read, ctx, base=digest)
         shown.update(evidence_shown)
+    if "next_regular_outlook" in body:
+        if body["next_regular_outlook"] is not True:
+            raise InvalidFields(["next_regular_outlook"])
+        import pharmacy_next_regular_preview
+        shown["next_regular_outlook"] = pharmacy_next_regular_preview.preview(db, body, draft, shown, ctx)
     shown.update(registration_evidence.proposals(db, draft))
+    if "entry_summary" in body:
+        if body["entry_summary"] is not True:
+            raise InvalidFields(["entry_summary"])
+        shown["entry_summary"] = entry_preview.summarize(draft, shown)
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in (*prescriptions.HEADER_FIELDS, "issued_on_basis")
                        if field in draft}, "digest": digest,
@@ -2240,6 +2255,9 @@ WRITES = {
     "prescription.preview": homecare_registry.write(
         _write_prescription_preview, actor="none", transactional=False, idempotent=True, level="nonclinical_write",
         snapshot=True),
+    "prescription.recheck": homecare_registry.write(
+        evidence_resume.review, actor="none", transactional=False, level="nonclinical_write",
+        row_refs=_PRESCRIPTION, snapshot=True),
     "prescription.reconcile-preview": homecare_registry.write(
         dispensing_api.preview, transactional=False, idempotent=True, level="nonclinical_write",
         row_refs=_RECONCILE_REFS, snapshot=True),

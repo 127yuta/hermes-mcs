@@ -1,0 +1,19 @@
+{
+  "category": "added",
+  "title": "新規の定期処方で前回の調剤案を採用する際の照合",
+  "summary": "紙QR・お薬手帳QR・手入力で前回の調剤案を採用するとき、比較元の処方や今回の入力が変わっていれば登録を止めます。",
+  "upgrade": "追加操作は不要です。画面への接続は別の変更で行います。",
+  "details": [
+    "採用した薬の組み合わせと服用時点を、今回の原指示や職員の入力、同じ患者・処方元の前回処方と照合します。",
+    "期間と出所は通常の登録と同じ手順で確かめます。粉砕の適否や承認を前回から引き継ぐことはありません。",
+    "採用しない場合の登録方法、通知、既読化、承認条件は変わりません。"
+  ],
+  "refs": [
+    "#1874",
+    "mcs/homecare/pharmacy/pharmacy_read_carryover_registration.py",
+    "mcs/homecare/pharmacy/pharmacy_registration_evidence.py",
+    "tests/homecare/test_pharmacy_read_carryover_registration.py",
+    "docs/specs/pharmacy-read-carryover-registration.md",
+    "mcs/homecare/pharmacy/pharmacy_read_carryover_plan.py"
+  ]
+}

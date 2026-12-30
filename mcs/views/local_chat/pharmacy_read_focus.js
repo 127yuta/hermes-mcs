@@ -236,9 +236,129 @@ function rxInputTarget(grid, ref) {
   return input && {input, open: () => input.openProblem(part)};
 }
 
+// The preview owns the comparison. Bind only its unambiguous changes to this
+// editor's live rows, in prescription order, without comparing names or notes.
+function rxChangeNavigation(form, context, navigation) {
+  const grid = form.grid, cursors = new Map();
+  const status = el("span", "", "hc-quiet", {role: "status", "aria-atomic": "true"});
+  const controls = el("div", null, "rx-read-heading rx-change-tour", {hidden: true}, status);
+  const step = (title, delta) => el("button", title, "text-button rx-review-jump", {type: "button",
+    onclick: () => active?.go(delta)});
+  const prev = step("前へ", -1), next = step("次へ", 1);
+  controls.append(prev, next);
+  let active = null;
+  const clear = () => {
+    active = null;
+    controls.hidden = true;
+    status.textContent = "";
+  };
+  const labels = {amount: "用量", days: "日数", times: "回数", started_on: "開始日", ended_on: "終了日",
+    usage: "用法", per_day: "1日の回数", interval_days: "服用間隔", drug_name: "薬品名", timings: "服用時点"};
+  const groups = entries => {
+    const reasons = new Map();
+    for (const {row, fields, timings} of entries) {
+      const rp = grid.rpOf(row);
+      for (const field of fields) {
+        if (!Object.hasOwn(labels, field)) continue;
+        const refs = reasons.get(field) || new Map();
+        const slots = field === "timings" ? ["waking", "morning", "noon", "evening", "bedtime"]
+          .filter(key => timings?.includes(key)) : [];
+        for (const timing of slots.length ? slots : [null]) {
+          const input = timing ? rp.timingBoxes.find(box => box.name === "timing-" + timing) :
+            field === "timings" ? rp.inputs.usage : row.inputs[field] || rp.inputs[field];
+          if (input && !input.disabled && !refs.has(input)) {
+            refs.set(input, {row, key: row.dataset.key, rp, input, timing});
+          }
+        }
+        if (refs.size) reasons.set(field, refs);
+      }
+    }
+    return reasons;
+  };
+  const match = (a, b) => a && b && a.row === b.row && a.key === b.key && a.rp === b.rp && a.input === b.input;
+  const live = ref => grid.table.contains(ref.row) && grid.rpOf(ref.row) === ref.rp &&
+    ref.row.dataset.key === ref.key && form.contains(ref.input) && !ref.input.disabled;
+  const buttons = (panel, entries, {edition, current, heading, restoreFilter}) => {
+    const reasons = groups(entries), allowed = navigation.scope(), same = grid.sameEdition();
+    if (!reasons.size) return [];
+    const links = el("div", null, "rx-read-heading rx-change-reasons");
+    links.dataset.panel = panel;
+    for (const [field, targets] of reasons) {
+      const refs = [...targets.values()];
+      const title = labels[field] + "の変更";
+      const button = el("button", title + (refs.length > 1 ? " " + refs.length + "件" : "") + "へ",
+        "text-button rx-review-jump", {type: "button"});
+      button.dataset.reason = field;
+      links.append(button);
+      button.onclick = () => {
+        if (!form.contains(button) || !rxShown(button) || !navigation.ready() || !allowed() || grid.bulkDays) return;
+        const last = cursors.get(panel);
+        const stale = last && (last.edition !== edition || !last.same());
+        const start = last?.field === field ? refs.findIndex(ref => match(ref, last.ref)) : 0;
+        const {lines, views, restoreComparison, position} = context(), view = lines.dataset.rxView;
+        const stage = form.dataset.stage, input = !view || view === "order" ? position.field : null;
+        const restoreView = view && view !== "order" ? views.bookmark() : null;
+        const caret = input?.selectionStart != null && [input.selectionStart, input.selectionEnd, input.selectionDirection];
+        const restorePage = navigation.bookmark(), filter = restoreFilter();
+        const ports = new Set([grid.table.parentNode]);
+        for (let node = button.parentNode; node; node = node.parentNode) ports.add(node);
+        const scroll = [...ports].filter(Boolean).map(node => [node, node.scrollTop, node.scrollLeft]);
+        const valid = () => !stale && same() && current() && refs.every(live);
+        const fallback = () => {
+          cursors.delete(panel);
+          restoreComparison("review");
+          return {heading: heading(), reason: "比較する薬か入力欄が変わりました。差分・確認で最新の内容を確認してください。"};
+        };
+        const origin = {label: "元の位置へ", change: true, restorePage, restore: unchanged => {
+          if (!unchanged || !valid() || input && (!position.edition() || !form.contains(input) || input.disabled)) return fallback();
+          filter();
+          if (input) revealEditorField(input);
+          else if (!restoreComparison(stage, view, restoreView)) return fallback();
+          const destination = input || (form.contains(button) ? button :
+            [...form.querySelectorAll(".rx-change-reasons")].find(node => node.dataset.panel === panel)
+              ?.querySelector('[data-reason="' + field + '"]'));
+          if (!destination || !form.contains(destination) || !rxShown(destination)) return fallback();
+          return {field: destination, afterFocus: () => {
+            if (caret) input.setSelectionRange?.(...caret);
+            for (const [node, top, left] of scroll) {
+              node.scrollTop = top;
+              node.scrollLeft = left;
+            }
+            destination.scrollIntoView?.({block: "nearest", inline: "nearest"});
+          }};
+        }};
+        let index = start;
+        const go = delta => {
+          if (!navigation.ready() || !allowed() || grid.bulkDays) return;
+          if (index < 0 || !valid()) {
+            navigation.clear();
+            navigation.land(fallback());
+            return;
+          }
+          const at = (index + delta + refs.length) % refs.length, ref = refs[at];
+          if (!navigation.move(ref, origin)) return;
+          index = at;
+          cursors.set(panel, {field, ref, same, edition});
+          active = {go};
+          if (!lines.contains(controls)) lines.prepend(controls);
+          prev.hidden = next.hidden = refs.length === 1;
+          controls.hidden = false;
+          const text = [title, ref.timing && rxTimings([ref.timing]), (at + 1) + "/" + refs.length].filter(Boolean).join("　");
+          status.textContent = text;
+          for (const [action, name] of [[prev, "前へ"], [next, "次へ"]]) action.setAttribute("aria-label", text + "　" + name);
+          ref.input.scrollIntoView?.({block: "center", inline: "nearest"});
+        };
+        go(0);
+      };
+    }
+    return [links];
+  };
+  return {buttons, clear, reset: () => {clear(); cursors.clear();}};
+}
+
 // The origin lives only in this editor. Editing may redraw the origin, so the
 // owner resolves it again on an explicit return, without repeating a confirmation.
-function rxInputNavigation(form, patientId, bookmark) {
+function rxInputNavigation(form, patientId, bookmark, context) {
   const grid = form.grid;
   const back = el("button", null, "text-button rx-input-back", {type: "button", hidden: true});
   const notice = el("p", "", "hc-caution", {role: "status", hidden: true});
@@ -248,7 +368,8 @@ function rxInputNavigation(form, patientId, bookmark) {
     if (!moving && target !== arrival) arrival = null;
     if (!notice.hidden && point?.origin.canRestore?.()) notice.hidden = true;
   });
-  const clear = () => {
+  const clear = (keepChanges = false) => {
+    if (!keepChanges) changes.reset();
     point = arrival = null;
     blocked = false;
     back.hidden = notice.hidden = true;
@@ -277,9 +398,9 @@ function rxInputNavigation(form, patientId, bookmark) {
       focus(heading);
     }
   };
-  const land = ({field, heading, reason, handled}) => {
+  const land = ({field, heading, reason, handled, afterFocus}) => {
     if (handled) return;
-    if (field && form.contains(field) && rxShown(field)) focus(field);
+    if (field && form.contains(field) && rxShown(field)) {focus(field); afterFocus?.();}
     else explain(reason || "対象の薬か指示が変わりました。表示を確認してください。", heading);
   };
   const scope = () => {
@@ -288,7 +409,7 @@ function rxInputNavigation(form, patientId, bookmark) {
   };
   const remember = position => {
     point = position;
-    back.textContent = point.origin.label + "に戻る";
+    back.textContent = point.origin.change ? point.origin.label : point.origin.label + "に戻る";
     back.hidden = false;
   };
   // A redraw can detach the original detail field while the instruction stays open.
@@ -320,11 +441,14 @@ function rxInputNavigation(form, patientId, bookmark) {
     // Validating the same open editor must not replace its search or page bookmark.
     const revisiting = target.revisit && point?.required && point.input === target.input && point.current() && point.sameEdition();
     if (!revisiting) {
-      // Keep at most one required origin while inspecting an optional difference.
-      const previous = required ? null : point?.required ? point : point?.previous;
-      clear();
+      // Keep just the other tour's bookmark, even when F8 and comparison
+      // alternate many times. Ordinary links keep only a required bookmark.
+      const other = [point, point?.previous].find(saved => required ? saved?.origin.change : saved?.required);
+      const previous = other && {...other, previous: null};
+      clear(true);
+      if (!required && !origin?.change) changes.clear();
       if (origin) remember({origin, required, previous, sameEdition: grid.sameEdition(),
-        restorePage: bookmark(), current: scope()});
+        restorePage: origin.restorePage || bookmark(), current: scope()});
     }
     // Revealing a tab or opening an instruction may itself synchronously focus
     // a control. Visiting an optional comparison must not start an error tour.
@@ -351,14 +475,17 @@ function rxInputNavigation(form, patientId, bookmark) {
         "編集中の指示を反映するか、「やめる」を選んでください。");
       return false;
     }
-    clear();
+    clear(true);
+    if (!same || !previous?.origin.change) changes.clear();
     if (same) restorePage();
-    land(origin.restore(same));
+    moving = true;
+    try {land(origin.restore(same));} finally {moving = false;}
     if (!point && same && previous?.current() && previous.sameEdition()) remember(previous);
     return true;
   };
   back.onclick = restore;
-  return {back, notice, canFocus, ready, scope, move, restore, land, explain, clear,
+  const changes = rxChangeNavigation(form, context, {scope, ready, move, land, clear, bookmark});
+  return {back, notice, changes, canFocus, ready, scope, move, restore, land, explain, clear,
     arriving: field => moving || arrival === field};
 }
 
@@ -425,6 +552,21 @@ function rxReadComparison(form, source, equal, navigation) {
     line.direction?.form === "2" && !line.times && "回数未確定",
     rxPeriodText(line.started_on, line.ended_on), ...line.prep, line.comment,
   ].filter(Boolean).join(" ・ ");
+  let reasonLinks;
+  const changedFields = ({row, now}) => {
+    const first = initial.get(row), fields = [];
+    if (first && now) {
+      if (first.dosage.amount !== now.dosage.amount) fields.push("amount");
+      for (const key of ["drug_name", "usage", "per_day", "days", "times", "interval_days", "started_on", "ended_on"]) {
+        if (first[key] !== now[key]) fields.push(key);
+      }
+      const timings = [...new Set([...(first.timings || []), ...(now.timings || [])])]
+        .filter(key => Boolean(first.timings?.includes(key)) !== Boolean(now.timings?.includes(key)));
+      if (timings.length) fields.push("timings");
+      return {row, fields, timings};
+    }
+    return {row, fields};
+  };
   const show = () => {
     if (!dirty) return;
     dirty = false;
@@ -446,6 +588,18 @@ function rxReadComparison(form, source, equal, navigation) {
       const target = link(rp.getAttribute("aria-label") + "の用法へ", rp.inputs.usage);
       details.append(el("div", null, "hc-caution", target, notes.join("　")));
     }
+    const revision = grid.displayRevision(), version = draft.source_version;
+    const reasons = navigation.changes.buttons("origin_diff", visible.map(changedFields), {
+      edition: version, heading: () => heading,
+      current: () => form.contains(node) && draft.source_version === version && revision({allowCalculatedEnd: true}),
+      restoreFilter: () => {
+        const saved = all;
+        return () => {if (all !== saved) filter.onclick();};
+      },
+    });
+    reasonLinks?.remove();
+    [reasonLinks] = reasons;
+    if (reasonLinks) node.insertBefore(reasonLinks, list);
     list.replaceChildren(...visible.map(({row, index, now, evidenceText, moved}) => {
       const first = initial.get(row), original = draft.record.lines[index];
       const target = now ? link(row.drugLabel + "へ", row.inputs.drug_name) : el("b", "外した薬");

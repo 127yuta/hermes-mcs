@@ -235,7 +235,7 @@ def _review(old, row, ref, by_day, handling, historical):
                 **{k: row[k] for k in ("starts_on", "ends_on", "source", "result", "witnessed", "stale", "current")})
 
 
-def review_scope(old, changes, observations, *, handling=None):
+def review_scope(old, changes, observations, *, handling=None, with_change_numbers=False):
     """指定された各版を独立に照合する。訂正・取消・後着の記録で過去の参照を書き換えない。"""
     if old.get("void_kind") == "wrong_patient":
         return []
@@ -246,6 +246,9 @@ def review_scope(old, changes, observations, *, handling=None):
     for (key, version), change in editions.items():
         historical = (change.get("voided_at") is not None or old.get("voided_at") is not None
                       or any(other == key and newer > version for other, newer in editions))
+        if with_change_numbers:
+            change = dict(change, medication_changes=[dict(item, change_no=i)
+                          for i, item in enumerate(change.get("medication_changes", ()), 1)])
         items, resumes = _changes(old, change)
         for row in rows:
             by_day = _by_day(old, items, resumes, row)
@@ -254,5 +257,9 @@ def review_scope(old, changes, observations, *, handling=None):
                                 (day, row["timing"]), (row["place_kind"], row["place"]))
                 if ref not in result:
                     result[ref] = _review(old, row, ref, by_day, (handling or {}).get(ref, {}), historical)
+                    if result[ref] and with_change_numbers:
+                        changed = {d["position"] for d in result[ref]["changed"]}
+                        result[ref]["change_numbers"] = sorted({it["change_no"] for pos, it, bound, daily, tail
+                            in by_day[day] if pos in changed and bound and daily and not tail})
     return [result[ref] for ref in sorted(result, key=lambda r: (
         r.change, r.place, r.moment[0] or "", _SLOT_ORDER.index(r.moment[1]) if r.moment[1] in _SLOT_ORDER else len(_SLOT_ORDER), r.observation)) if result[ref]]
