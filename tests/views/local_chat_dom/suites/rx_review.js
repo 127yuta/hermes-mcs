@@ -1082,7 +1082,10 @@ async function checkSavedCarryover() {
     h.review(({controls, accept}) => {
       const notice = controls[0], box = notice.querySelector('[name="review_carryover"]');
       assert.match(content(notice), /根拠が変わり.*2行目.*見本錠B 10mg.*2026-11-20〜2026-12-17/s);
-      assert.doesNotMatch(content(notice), /見本錠A/);
+      if (checked) {
+        assert.match(content(notice), /次の薬をすべて.*1行目.*見本錠A.*2行目/s);
+        assert.doesNotMatch(content(notice), /見本軟膏|見本クリーム/);
+      } else assert.doesNotMatch(content(notice), /見本錠A/);
       assert.equal(accept, "処方全体の服用期間を確定");
       assert.ok(box.required && !box.checked);
       box.checked = checked;
@@ -1090,6 +1093,8 @@ async function checkSavedCarryover() {
     });
     await go.onclick();
     assert.equal(writes().length, 0);
+    // A change to one proof invalidates the set. The API returns all retained positions.
+    basis.positions = [1, 2];
     checked = true;
     h.writes[confirm] = () => ({ok: true, data: {record: {...record, version: 4, period_confirmed_at: 1, period_confirmed_by: 1}}});
     await go.onclick();
@@ -1121,7 +1126,7 @@ async function checkCorrectionConfirmation() {
 }
 
 module.exports = [
-  whenPharmacy(collected("1750 保存した日付の根拠が変わった薬だけを再確認して全体を確定", checkSavedCarryover)),
+  whenPharmacy(collected("1750 根拠の一部が変わったら採用中の全行を再確認して処方全体を確定", checkSavedCarryover)),
   whenPharmacy(collected("1754 訂正で服用期間の確定を維持する場合と外す場合を区別", checkCorrectionConfirmation)),
   whenPharmacy(direct(checkPaperRowIdentity)),
   whenPharmacy(direct(checkPortionCodesAtCopy)),

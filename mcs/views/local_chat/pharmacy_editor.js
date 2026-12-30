@@ -689,7 +689,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
           !Number.isSafeInteger(n) || n < 1 || n > record.lines.length || i && n <= positions[i - 1])) return null;
     const notice = el("section", null, "hc-caution",
       el("strong", "前回から採用した日付の根拠が変わりました。"),
-      el("p", "別の薬と取り違えないよう、次の薬と日付を原本や最新の記録で照合してください。"));
+      el("p", "前回の日付を採用している次の薬をすべて、原本や最新の記録と照合してください。"));
     const validDay = day => typeof day === "string" && !day.startsWith("0000") &&
       Number.isFinite(Date.parse(day + "T00:00:00Z")) && shiftDay(day, 0) === day;
     for (const n of positions) {
@@ -703,6 +703,38 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
     notice.append(el("label", null, "rx-confirm-periods", box, el("span", "薬と日付を再確認しました")));
     return {notice, box, digest};
   }
+  const editionConflict = code => ["version_conflict", "prescription_voided"].includes(code);
+  function retireEdition(code) {
+    period.expiredVersion = record.version;
+    period.reason = code === "prescription_voided" ? "処方が取り消されました。" : "";
+    period.failure = null;
+  }
+  async function handleFailure(error, {active, scope, turn}) {
+    const ref = rxMedicationConflict(error);
+    const medConflict = ref && record.medication_changes?.[Number(ref[1]) - 1]?.[ref[2]];
+    // Retire the shared edition even if the panel that sent it was replaced.
+    const conflict = !medConflict && editionConflict(error.code);
+    if (conflict) retireEdition(error.code);
+    if (!scope.current() || turn !== form.actorTurn) {confirm.disabled = error.code === "outcome_unknown"; return;}
+    const notice = medConflict ?
+      `薬の変更${ref[1]}の${ref[2] === "previous" ? "旧指示" : "変更理由"}を確認できないため、服用期間を確定できません。処方を訂正して${ref[2] === "previous" ? "旧指示" : "変更理由"}を選び直してください。` :
+      (conflict ? refused : error.message);
+    if (!conflict) period.failure = {version: record.version, text: notice};
+    label.textContent = notice;
+    if (conflict) {
+      // A history panel has no editor to recheck a refused edition on return.
+      if (history) form.invalidatePatient(true);
+      await rxResolveConflict(decisions, record, active, label, open, current => {
+        if (error.code === "prescription_voided") return;
+        edition.finish();
+        label.textContent = "患者情報の表示を更新します。内容を確認してから再度確定してください。";
+        return form.reloadPatient(current);
+      }, period);
+      if (held()) showHeld();
+      form.entryResume?.deferConflict(error, active, label);
+    }
+    confirm.disabled = error.code === "outcome_unknown";
+  }
   confirm.onclick = async () => {
     if (confirm.disabled || reviewing) return;
     if (held()) {
@@ -715,7 +747,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
       return;
     }
     if (!ready()) {label.textContent = "編集中の処方を保存してから、服用期間を確定してください。"; return;}
-    const {turn, scope, active, review} = reviewScope();
+    const context = reviewScope(), {active, review} = context;
     if (!review) {
       const retry = form.querySelector(".rx-reload-person");
       if (retry) retry.focus();
@@ -733,8 +765,20 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
         {...body, actor, review_carryover: true}, hc.csrf).catch(() => null));
       if (!approval.current() || !active()) return;
       label.textContent = "";
+      const code = response?.ok === false && response.data?.error;
       if (!ready() || !decisions.ready() || !rxEqual(review, form.reviewPatient())) {
-        label.textContent = changed;
+        // An edit during the read must never be replaced by opening the latest edition.
+        if (editionConflict(code)) {
+          retireEdition(code);
+          showHeld();
+        } else label.textContent = changed;
+        return;
+      }
+      if (editionConflict(code)) {
+        confirm.disabled = true;
+        lock?.(true);
+        try {await handleFailure({code}, context);}
+        finally {lock?.(false);}
         return;
       }
       const check = response?.ok === true && lines === JSON.stringify(record.lines) &&
@@ -777,34 +821,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
       label.textContent = "服用期間を確定しました。";
       if (confirm.isConnected) await refreshAfterWrite(() => onSaved(saved, receive));
     } catch (error) {
-      const ref = rxMedicationConflict(error);
-      const medConflict = ref && record.medication_changes?.[Number(ref[1]) - 1]?.[ref[2]];
-      // Retire the shared edition even if the panel that sent it was replaced.
-      const conflict = !medConflict && ["version_conflict", "prescription_voided"].includes(error.code);
-      if (conflict) {
-        period.expiredVersion = record.version;
-        period.reason = error.code === "prescription_voided" ? "処方が取り消されました。" : "";
-        period.failure = null;
-      }
-      if (!scope.current() || turn !== form.actorTurn) {confirm.disabled = error.code === "outcome_unknown"; return;}
-      const notice = medConflict ?
-        `薬の変更${ref[1]}の${ref[2] === "previous" ? "旧指示" : "変更理由"}を確認できないため、服用期間を確定できません。処方を訂正して${ref[2] === "previous" ? "旧指示" : "変更理由"}を選び直してください。` :
-        (conflict ? refused : error.message);
-      if (!conflict) period.failure = {version: record.version, text: notice};
-      label.textContent = notice;
-      if (conflict) {
-        // A history panel has no editor to recheck a refused edition on return.
-        if (history) form.invalidatePatient(true);
-        await rxResolveConflict(decisions, record, active, label, open, current => {
-          if (error.code === "prescription_voided") return;
-          edition.finish();
-          label.textContent = "患者情報の表示を更新します。内容を確認してから再度確定してください。";
-          return form.reloadPatient(current);
-        }, period);
-        if (held()) showHeld();
-        form.entryResume?.deferConflict(error, active, label);
-      }
-      confirm.disabled = error.code === "outcome_unknown";
+      await handleFailure(error, context);
     } finally {lock?.(false);}
   };
   area.append(restrictToActor(confirm, rxProfession));
