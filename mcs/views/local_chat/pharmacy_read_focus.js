@@ -774,6 +774,13 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   bar.append(grid.count, status, ...controls.map(entry => entry.button), announcement);
   let comparison = source && rxReadComparison(form, source, equal, navigation);
   if (comparison) rail.prepend(problems.summary, comparison.node);
+  // Only the two untouched prompts of a blank prescription can be visited
+  // without opening the error list. Clearing an answer is an edit.
+  const prompts = new Set();
+  if (!source && !grid.record) {
+    prompts.add(form.querySelector('[name="issued_on"]'));
+    prompts.add(grid.rows()[0]?.inputs.drug_name);
+  }
   let issues = [], cursor = null, marked = false, untouched = null;
   let finder = null;
   const watchIssues = listener => {
@@ -828,19 +835,23 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     // Distinct fields can have the same label (for example two RP day counts).
     const targets = [destination(true), destination(false)];
     const shared = targets[0] === targets[1];
+    const names = targets.map(issue => issue && (issue.input.dateName || (issue.recheck ? "再確認" : issue.input.rxFieldName)));
+    const duplicate = !shared && names[0] && names[0] === names[1];
+    bar.classList.toggle("rx-read-same-field", Boolean(duplicate));
     const transfer = shared && targets[1] && document.activeElement === controls[0].button;
     for (const [index, {button, key, short, long}] of controls.entries()) {
       const issue = targets[index];
       button.hidden = !issue || shared && !index;
       if (button.hidden) continue;
-      const input = issue.input;
-      const name = input.dateName || (issue.recheck ? "再確認" : input.rxFieldName);
-      const compact = !index ? "前へ" : name ? name + "へ" : shared ? "未入力へ" : "次へ";
-      const caption = index && name && !shared ? "次は" + compact : compact;
+      const name = names[index], where = duplicate && issue.prefix?.trim();
+      const compact = where ? where + " " + name + "へ" :
+        !index ? "前へ" : name ? name + "へ" : shared ? "未入力へ" : "次へ";
+      const caption = where ? (index ? "次の欄　" : "前の欄　") + compact :
+        index && name && !shared ? "次は" + compact : compact;
       const shortcuts = shared ? "F8 Shift+F8" : key;
       if (short.textContent !== compact) short.textContent = compact;
       if (long.textContent !== caption) long.textContent = caption;
-      const target = title(issue);
+      const target = where ? issue.text : title(issue);
       button.title = caption + "（" + shortcuts.replace(" ", " / ") + "）　" + target;
       button.setAttribute("aria-keyshortcuts", shortcuts);
       button.setAttribute("aria-label", caption + "　" + target);
@@ -887,6 +898,7 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   form.addEventListener("focusin", track);
   grid.instructionTargetsChanged = () => {untouched = null;};
   for (const type of ["input", "change", "keyup", "focusout"]) form.addEventListener(type, event => {
+    if (type === "input" || type === "change") prompts.delete(event.target);
     // A native date may still be empty while a segment is being edited.
     if (!untouched || (type === "keyup" || type === "focusout") && !event.target.validity?.badInput) return;
     if (event.target.closest?.(".rx-prep-editor, .rx-instruction-editor")) untouched = null;
@@ -928,12 +940,9 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   };
   function move(reverse) {
     if (!ready() || !currentIssues().length) return;
-    // Empty fields at first entry need a destination. Imported instructions,
-    // corrections and conflicting doses also need the reason for the check.
-    const issue = destination(reverse), input = issue.input;
-    const empty = (input.dateName || input.rxFieldName) && !input.value && !input.validity?.badInput;
-    if (!marked && (comparison || issue.recheck || issue.doseSources || !empty)) mark();
-    focus(issue, null, null, reverse);
+    if (!marked && issues.some(({input, ref}) => !prompts.has(input) || input.value || input.validity?.badInput ||
+        ref.row && (ref.row.composingDrug || grid.needsName(ref.row)))) mark();
+    focus(destination(reverse), null, null, reverse);
   }
   const key = event => {
     if (event.altKey || event.ctrlKey || event.metaKey) return false;

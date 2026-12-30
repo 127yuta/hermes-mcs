@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {document, content, button, settle, StubEvent} = require("../runtime");
-const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, rxChecked, RX_TEST_AM, RX_TEST_PRN} = require("../rx_support");
+const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, rxOfficial, rxFillLine, rxChecked, RX_TEST_AM, RX_TEST_PRN} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 function scan() {
@@ -105,6 +105,38 @@ async function checkVisibleInputDestination() {
     assert.equal(name.getAttribute("aria-invalid"), "true");
     assert.equal(h.created().length + h.reviews.length, 0);
   } finally {h.restore();}
+}
+
+async function checkClearedFrequency() {
+  for (const correction of [false, true]) {
+    const h = rxWorkspaceHarness();
+    try {
+      const entry = {...RX_TEST_AM, code: "137Z000000000000", name: "１日○回　口腔内塗布", per_day: null,
+        specify_count: true, guide: true};
+      const line = rxElectronicLine("合成薬", {entry, per_day: 11, supplements: [{kind: "5", text: "11回"}]});
+      h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([entry]);
+      const record = correction ? rxPreviousRecord({lines: [line], rp_numbers: [1], prep_groups: [], mixes: [],
+        direction_masters: {[entry.code]: entry}}) : null;
+      const form = h.run("rxForm")(1, record, () => assert.fail("F8 must not submit"));
+      document.body.append(form);
+      await settle();
+      if (!record) {
+        h.type(form, "2026-11-01", form.querySelector('[name="issued_on"]'));
+        await rxFillLine(h, form, line);
+      }
+      const count = form.grid.rps()[0].inputs.per_day;
+      h.type(form, "11", count);
+      h.type(form, "11回", form.grid.rps()[0].directions.supplements.fields[0].input);
+      h.type(form, "", count);
+      assert.match(form.querySelector(".rx-read-next").title, /11〜99回/);
+      h.press(form, "F8");
+      focused(count);
+      assert.match(content(form.querySelector(".form-problems")), /11〜99回/);
+      assert.equal(count.getAttribute("aria-invalid"), "true");
+      assert.ok(count.getAttribute("aria-describedby"));
+      assert.equal(h.created().length + h.reviews.length, 0);
+    } finally {h.restore();}
+  }
 }
 
 async function checkManualDrugFields() {
@@ -686,6 +718,10 @@ async function checkTwoReadDays() {
     // Same field name, different destinations: retain both directions.
     const previous = form.querySelector(".rx-read-prev");
     assert.ok(!previous.hidden);
+    for (const size of ["short", "long"]) {
+      assert.match(previous.querySelector(".rx-read-" + size).textContent, /剤4 日数/);
+      assert.match(button.querySelector(".rx-read-" + size).textContent, /剤2 日数/);
+    }
     assert.match(previous.getAttribute("aria-label"), /剤4 日数/);
     assert.match(button.getAttribute("aria-label"), /剤2 日数/);
     button.click();
@@ -1622,7 +1658,7 @@ module.exports = [
   whenPharmacy(collected("1793 60薬の原本差と要入力", () => checkMixedAttention(60, [1, 2, 3, 4, 5, 60]))),
   ...[checkReasonRequiredInterleave, checkReasonTour, checkSharedDaysReason, checkReasonFields, checkPreviousReason, checkRequiredNeighbours, checkOptionalJumpKeepsPosition, checkRequiredGuards,
   checkCopiedInstructionNeighbours, checkPackExclusionDestination,
-  checkVisibleInputDestination, checkManualDrugFields, checkCorrectionServerCount, checkCorrectionRevalidation,
+  checkVisibleInputDestination, checkClearedFrequency, checkManualDrugFields, checkCorrectionServerCount, checkCorrectionRevalidation,
   checkCorrectionConversion, checkReadConversion, checkCorrectionSupplementDose, checkSupplementUnitDependencies,
   checkIndependentDoseErrors,
   checkCorrectionComment, checkCorrectionRemainingDays, checkReadAdvisoryInstruction, checkCopiedInstructionCount,
