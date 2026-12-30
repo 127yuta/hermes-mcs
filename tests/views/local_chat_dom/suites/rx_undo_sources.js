@@ -407,11 +407,10 @@ async function checkPrescriptionSplitInstructions() {
     const shared = {form: "5", entry, unit: "mL", route: "intravenous", administration: "合成指示"};
     const first = rxElectronicLine("合成注射A", {...shared, amount: "10"});
     const second = rxElectronicLine("合成注射B", {...shared, drug_code: "690000002", amount: "15"});
-    // As the real read does: a verified usage keeps its forms, so restoring the form keeps the selection (#1726).
-    const source = lines => rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: [],
-      direction_masters: {[entry.code]: entry}});
-    const open = async lines => {
-      const form = h.run("rxForm")(1, source(lines), () => {});
+    const source = lines => rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: []});
+    // As the real read does: a verified usage keeps its forms (#1726). Pass {} for an unverified one.
+    const open = async (lines, direction_masters = {[entry.code]: entry}) => {
+      const form = h.run("rxForm")(1, {...source(lines), direction_masters}, () => {});
       await settle();
       return form;
     };
@@ -454,6 +453,19 @@ async function checkPrescriptionSplitInstructions() {
     compatible.grid.joinPrevious(compatible.grid.rps()[1]);
     assert.equal(compatible.grid.rps().length, 1);
     assert.equal(compatible.grid.collect().lines[1].dosage.amount, "15");
+    // Without the current master, reverting the form can restore the amount, but not select a usage.
+    const unverified = await open([first], {}), oldRp = unverified.grid.rps()[0];
+    const priorUpdates = h.updated().length;
+    h.type(unverified, "1", oldRp.inputs.form);
+    h.type(unverified, "5", oldRp.inputs.form);
+    assert.equal(oldRp.inputs.usage.value, first.usage);
+    assert.equal(oldRp.values().direction.code, "");
+    assert.equal(oldRp.checkInstructions(), null);
+    assert.ok(!unverified.grid.rows()[0].amountCheck);
+    await save(unverified);
+    assert.equal(h.updated().length, priorUpdates);
+    assert.ok(h.run("rxProblems")(unverified).some(issue => issue.input === oldRp.inputs.usage));
+    // The exact same usage, when verified against the current master, survives the round trip.
     const edit = await open([first]);
     const rpEdit = edit.grid.rps()[0], rowEdit = edit.grid.rows()[0];
     const kind = rpEdit.inputs.form;
@@ -468,6 +480,7 @@ async function checkPrescriptionSplitInstructions() {
     h.type(edit, "5", kind);
     assert.ok(!rowEdit.amountCheck, "restoring the original form and amount cancels the basis check");
     assert.equal(rpEdit.checkInstructions(), null);
+    assert.equal(rpEdit.values().direction.code, entry.code);
     await save(edit);
     assert.equal(h.reviews.at(-1).accept, "変更を保存");
     const restored = h.updated()[before][1].values.lines[0];

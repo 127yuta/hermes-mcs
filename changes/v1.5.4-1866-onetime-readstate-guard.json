@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "今回だけの包装の復元候補で指示読取状態と整数型を区別",
+  "summary": "指示の読取不能・取得不能・不整合を、確認済みの空として扱わないようにしました。日数や回数などの真偽値・小数も整数と同一視しません。",
+  "upgrade": "追加操作は不要です。今回の包装、期間、保存済みの指図、既定値は変更しません。",
+  "details": [
+    "現在の指示読取に矛盾があると印の作成を拒否し、通常版の読取に矛盾があると復元根拠を残さず、次回の包装案を未設定にします。",
+    "確認済みの空・消去、正規の既存印、通常変更、整数の明示日数と間隔を維持します。画面・保存・APIの接続や新しい取得証明は変更しません。"
+  ],
+  "refs": ["#1866", "mcs/homecare/pharmacy/pharmacy_onetime_packaging.py", "tests/homecare/test_pharmacy_onetime_packaging.py", "docs/specs/pharmacy-onetime-packaging.md"]
+}

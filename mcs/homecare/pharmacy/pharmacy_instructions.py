@@ -380,12 +380,11 @@ def check_copied_instructions(source, lines, prep):
     for old in previous:
         signature, status = _copy_signature(old, source["lines"], source, original)
         recorded[signature] += 1
-        if not regular:
-            by_target[_copy_targets(old, signature[0], original)].append((signature, status, old))
+        by_target[_copy_targets(old, signature[0], original)].append((signature, status, old))
     bodies = {body for _, body in recorded}
     for index, item in inherited:
         signature, status = _copy_signature(item, lines, prep, row_ids)
-        if not regular and signature not in recorded:
+        if signature not in recorded:
             matches = by_target.get(_copy_targets(item, signature[0], row_ids), ())
             if len(matches) == 1:
                 prior, prior_status, old = matches[0]
@@ -393,6 +392,9 @@ def check_copied_instructions(source, lines, prep):
                     # 別の薬にも同じ未確認指示があり得る。対象ごとに元の適用内容を外す。
                     cleared, _ = _copy_signature(old, source["lines"], source, original, clear_applied=True)
                     valid = signature == cleared
+                elif regular:
+                    # 定期薬だけの写しで許すのは、適用内容を外して不明に戻すことだけ。
+                    raise InvalidFields([f"instructions.{index}.targets"])
                 elif signature[1] in bodies:
                     # 別の行からそのまま移した内容を、残った行に対する編集として受け付けない。
                     raise InvalidFields([f"instructions.{index}.targets"])

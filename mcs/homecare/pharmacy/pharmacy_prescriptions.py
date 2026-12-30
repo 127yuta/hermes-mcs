@@ -349,6 +349,21 @@ def bind_course_members(record, lines, groups, *, for_review):
             record["instructions"] = orders
 
 
+def with_verified_clear(db, course):
+    """An absent audit field is not a removal. Trust only a sealed, empty instruction set."""
+    if not course or "instructions" in course or course.get("unreadable_targets"):
+        return course
+    # The live pointer survives metadata-only revisions. Archived records have no
+    # pointer, so a seal for a neighbouring version cannot establish their state.
+    cleared = db.execute("""
+        SELECT 1 FROM pharmacy_instruction_versions v
+        JOIN pharmacy_prescriptions p ON p.prescription_id=v.owner_id AND p.patient_id=v.patient_id
+        WHERE v.owner_kind='prescription' AND v.owner_id=? AND v.patient_id=? AND v.instruction_count=0
+          AND v.version=CASE WHEN p.version=? THEN p.instruction_version ELSE ? END""",
+        (course["prescription_id"], course["patient_id"], course["version"], course["version"])).fetchone()
+    return dict(course, instruction_state="cleared", instructions=[]) if cleared else course
+
+
 def _attach_instruction_state(record, empty_state, *, include_empty):
     """Use the pointer's meaning only after an empty list was read and the targets were checked."""
     if record.get("unreadable_targets"):
@@ -812,11 +827,12 @@ def _paper_write_basis(values, prep, *, before=None, read=None):
 
 def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
               expected_previous_key=None, expected_allergies_digest=UNREVIEWED, expected_digest=UNREVIEWED, read=None,
-              registration_choice=registration.OMITTED):
+              registration_choice=registration.OMITTED, evidence=None):
     """The checked prescription creation inside a caller's transaction.
 
     Only ``pharmacy_read_session.verify`` supplies ``read``. Its origin and the prescription are acquired together,
-    so a second registration of the same block is refused even for a different patient (``read_registered``)."""
+    so a second registration of the same block is refused even for a different patient (``read_registered``).
+    ``evidence`` is what the server checked for this registration, by kind; only the creation audit keeps it."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     if not isinstance(values, dict):
@@ -863,6 +879,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
         saved["regular_copy"] = prep["regular_copy"]
     elif "copy_row_ids" in prep:
         saved["copy_row_ids"] = prep["copy_row_ids"]
+    saved.update(evidence or {})
     audit(db, actor, "pharmacy.prescription.create", prescription_id, None, saved)
     if selected is not None:
         audit(db, actor, "pharmacy.prescription.separate", prescription_id, None,
@@ -882,8 +899,10 @@ def create(db, values, *, actor, expected_source_version=None, expected_patient_
 
 def update_tx(db, prescription_id, values, *, expected_version, actor,
               expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
-              expected_digest=UNREVIEWED):
-    """The checked prescription replacement inside a caller's transaction."""
+              expected_digest=UNREVIEWED, evidence=None):
+    """The checked prescription replacement inside a caller's transaction.
+
+    ``evidence`` joins only the update audit, as in ``create_tx``."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     # A prescription stays with the patient it was recorded for.
@@ -945,6 +964,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
         saved["medication_withdrawals"] = prep["medication_withdrawals"]
     if copy_rows is not None:
         saved["copy_row_ids"] = copy_rows
+    saved.update(evidence or {})
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, saved)
     return after
 
@@ -1556,7 +1576,8 @@ def restore(db, prescription_id, note, *, expected_version, actor,
 
 
 def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry,
-                       expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
+                       expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
+                       ctx=None):
     """The checked period confirmation inside a caller's transaction; pharmacists only, office staff stop at drafts.
 
     The version is the one the pharmacist looked at, so periods edited since then are never confirmed unseen."""
@@ -1575,6 +1596,8 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
     if before.get("medication_changes"):
         from pharmacy_medication_review import check_period_references
         check_period_references(db, before)
+    from pharmacy_carryover_registration import recheck_periods
+    recheck_periods(db, before, ctx)
     now = time.time()
     db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=?, period_confirmed_at=?, version=version+1, "
                "updated_at=? WHERE prescription_id=? AND version=?", (actor, now, now, prescription_id, expected_version))
@@ -1582,9 +1605,10 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
 
 
 def confirm_periods(db, prescription_id, *, expected_version, actor, registry,
-                    expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
+                    expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
+                    ctx=None):
     """Confirm the dosing periods of one prescription as checked by a pharmacist."""
     with transaction(db):
         return confirm_periods_tx(db, prescription_id, expected_version=expected_version, actor=actor, registry=registry,
                                   expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version,
-                                  expected_allergies_digest=expected_allergies_digest)
+                                  expected_allergies_digest=expected_allergies_digest, ctx=ctx)

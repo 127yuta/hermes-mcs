@@ -5,6 +5,7 @@ from copy import deepcopy
 import math
 
 from homecare_records import InvalidFields, calendar_date
+from local_chat_vocabulary import ACQUISITION_STATES
 
 # 表示順。実績と交付案、残薬充当と交付減は別の種別として混ぜない。
 ROLES = ("previous_regular", "previous_temporary", "do_source", "paper_qr", "original", "effective",
@@ -13,7 +14,7 @@ _IDS = ("patient_id", "prescription_id", "version")
 _REVISIONS = (("original_revision", "source_replaced"), ("answer_revision", "answer_corrected"))
 _ENTRY = ("role", "field", "value", "unit", "issued_on", "prescription_id", "prescription_version", "source_key")
 _LABELS = {"days": "日数", "quantity": "数量", "times": "回数", "dose": "1回量"}
-_STATES = {"blank": "空欄", "unfetched": "未取得", "unconfirmed": "未確認"}
+_STATES = {"blank": "空欄", "unfetched": ACQUISITION_STATES["not_fetched"], "unconfirmed": "未確認"}
 _SHOWN = ("recorded", "explicit_zero")
 # 今回分の根拠。別の処方・版・処方元のものは要約に使わない。
 _CURRENT = ("paper_qr", "original", "effective", "draft", "saved", "proposal", "actual", "notebook_actual")

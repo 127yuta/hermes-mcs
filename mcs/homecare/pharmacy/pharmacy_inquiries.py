@@ -233,7 +233,8 @@ def _sent_prescription(db, item):
     rx = json.loads(rows[0][0])
     if rx.get("voided_at") or not rx.get("issued_on") or not all(isinstance(line, dict) for line in rx["lines"]):
         return None
-    return prescriptions.public_record(rx)
+    record = prescriptions.public_record(rx)
+    return record if rx.get("unreadable_targets") else prescriptions.with_verified_clear(db, record)
 
 
 def listing(db, patient, params, prescription=None):
