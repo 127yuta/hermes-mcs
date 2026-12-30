@@ -228,6 +228,81 @@ class ReadCarryoverApi(TestCase):
             store.consume.assert_called_once_with(request["read"]["id"])
         self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_residual_uses").fetchone()[0], 0)
 
+    def test_recovery_is_reported_per_enabled_module_and_cannot_be_requested(self):
+        import homecare_api
+        import homecare_modules
+        import pharmacy_onetime_store as onetime
+
+        def meta(**params):
+            return homecare_api.read(self.db, "meta", params, registry=kit.REGISTRY)
+
+        self.assertNotIn("module_recovery", meta(module_recovery={"pharmacy": ["onetime"]}))
+        with patch.object(onetime, "RECOVERY", True):
+            self.assertEqual(meta()["module_recovery"], {"pharmacy": ["onetime"]})
+            with patch.object(registration, "RECOVERY", True):
+                self.assertEqual(meta()["module_recovery"], {"pharmacy": ["onetime", "read_carryover"]})
+                without = homecare_modules.Registry([], bundled=kit.REGISTRY.bundled)
+                self.assertNotIn("module_recovery", homecare_api.read(self.db, "meta", {}, registry=without))
+        with patch.object(registration, "RECOVERY", True):
+            self.assertEqual(meta()["module_recovery"], {"pharmacy": ["read_carryover"]})
+
+    def test_recovery_blocks_old_adoption_and_date_only_paths_before_writing(self):
+        request, _ = self.combined(None, True)
+        before, total = deepcopy(request), self.db.total_changes
+        with patch.object(registration, "RECOVERY", True):
+            for op in ("prescription.preview", "prescription.create"):
+                dates_only = {k: v for k, v in request.items() if k != "read_carryover"}
+                for fields in (request, dates_only, {k: v for k, v in dates_only.items() if k != "carryover"}):
+                    with self.subTest(op=op, fields=list(fields)), self.assertRaises(InvalidFields) as error:
+                        self.w.write(op, fields)
+                    self.assertEqual(error.exception.fields, ["read_carryover.disabled"])
+        self.assertEqual((request, self.db.total_changes), (before, total))
+
+    def test_recovery_keeps_manual_packing_and_starts_and_a_successful_replay(self):
+        request, _ = self.combined(None, True)
+        saved = self.w.write("prescription.create", request)["record"]
+        with patch.object(registration, "RECOVERY", True):
+            self.assertEqual(self.w.write("prescription.create", request)["record"], saved)
+            values = self.w.values("2027-01-26", [_drug(k, started_on="2027-01-27") for k in "AB"],
+                                   prep_groups=[self.group])
+            manual = self.w.write("prescription.create", self.w.request(values))["record"]
+            self.assertEqual([r["started_on"] for r in manual["lines"]], ["2027-01-27"] * 2)
+            self.assertEqual(manual["prep_groups"][0]["positions"], [1, 2])
+
+    def test_recovery_keeps_the_original_scan_but_offers_no_new_dates_or_packing(self):
+        self.confirm_source()
+        with patch.object(registration, "RECOVERY", True):
+            for kind, route in ((None, "manual"), ("rx", "paper_qr"), ("techo", "techo_qr")):
+                with self.subTest(kind=kind):
+                    body = dict(values=self.values, regular_starts=True,
+                                read_carryover=dict(self.request(), entry_route=route, preview=True))
+                    if kind:
+                        body["read"], store = self.scan(kind)
+                    if kind == "techo":
+                        body["dispensing_link"] = {"read_id": body["read"]["id"]}
+                        body["expected_patient_version"] = self.db.execute(
+                            "SELECT version FROM patients WHERE patient_id=?", (self.w.pid,)).fetchone()[0]
+                    original, total = deepcopy(body), self.db.total_changes
+                    shown = self.w.write("prescription.preview", body)
+                    offer = shown["read_carryover"]
+                    self.assertTrue(offer["disabled"])
+                    self.assertIsNone(offer["candidate_digest"])
+                    self.assertFalse(any(offer["proposals"].values()))
+                    self.assertFalse(any(line["eligible"] for line in offer["continuation"]))
+                    self.assertIsNone(shown["regular_starts"]["carryover"])
+                    self.assertEqual((body, self.db.total_changes), (original, total))
+                    if kind:
+                        store.consume.assert_not_called()
+
+    def test_recovery_rejects_an_automatic_selection_before_notebook_pairing(self):
+        body, store = self.pending_book()
+        total = self.db.total_changes
+        with patch.object(registration, "RECOVERY", True), self.assertRaises(InvalidFields) as error:
+            self.w.write("prescription.preview", body)
+        self.assertEqual(error.exception.fields, ["read_carryover.disabled"])
+        store.consume.assert_not_called()
+        self.assertEqual(self.db.total_changes, total)
+
     def test_manual_periods_without_packing(self):
         self.save_dates(None, False)
 

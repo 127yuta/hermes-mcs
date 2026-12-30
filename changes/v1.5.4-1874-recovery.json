@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "復旧中は以前の画面で選んだ調剤案の登録を止める",
+  "summary": "復旧のために前回の提案を止めたときは、開いたままの処方画面からも、以前の調剤案や自動で引き継いだ期間を登録できません。",
+  "upgrade": "通常の版では追加の操作は不要です。",
+  "details": [
+    "復旧用の版では、「今回だけの包装」と、読取り・手入力時の前回の提案を別々に止められます。手入力と前回Doは引き続き使えます。登録済みの処方と監査記録は残ります。"
+  ],
+  "refs": [
+    "#1867",
+    "#1874",
+    "mcs/homecare/pharmacy/pharmacy_read_carryover_registration.py",
+    "mcs/homecare/core/homecare_api.py"
+  ]
+}

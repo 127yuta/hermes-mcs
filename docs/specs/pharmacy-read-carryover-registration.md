@@ -46,3 +46,11 @@
 `pharmacy_read_carryover_registration.py` は登録と同じ取引で、患者、処方元、前回の版、薬と時点、指示、原本、保護範囲を再照合する。前回だけの包装や包外、今回の未解決の原指示は自動で引き継がない。包外は、反映された理由と備考の一致を確認してから、計算用の複製で反映前の候補を求め直す。
 
 不一致なら `InvalidFields` で登録を止める。採用内容の不一致は `read_carryover`、読取の未解決範囲は `carryover`、形式の不備は該当欄を返す。作成監査には比較元の処方と版、入口、照合値、採用内容、薬ごとの行対応を残す。読取の一時番号と原文は残さない。残薬による非交付確認（#1856）には接続しない。
+
+## 復旧用の版で前回の提案を止めるとき
+
+`pharmacy_read_carryover_registration.RECOVERY` は通常 `False` で、画面からは変更できない。復旧用の版で `True` にすると、薬局モジュールが有効なときだけ `hc/meta` の `module_recovery.pharmacy` に `read_carryover` が入る。「今回だけの包装」の停止は [別に指定する](pharmacy-onetime-packaging.md)。
+
+- 新たに案を求めると、`read_carryover.disabled` が `true`、`candidate_digest` が `null` になり、調剤方法と開始日の候補は空になる。
+- 切り替え前の照合値や採用内容、自動で引き継いだ期間があると、確認と登録のどちらも `InvalidFields` の `read_carryover.disabled` で止まる。画面では自動で採用した分だけを取り除く。原本と手で直した内容は残す。
+- 手入力や前回Doは引き続き使える。登録済みの要求を同じ受付キーと内容で再送すると、保存済みの結果を返す。

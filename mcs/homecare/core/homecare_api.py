@@ -876,7 +876,12 @@ def _read_patient_workspace(db, params, ctx):
 def _read_meta(db, params, ctx):
     ready = [p["code"] for p in inference_runs.purposes(db, params, ctx)["purposes"] if p["state"] == "ready"]
     open_documents = []
+    recovery = {}
     for module in ctx.registry.modules:
+        # 通常版では項目を増やさず、有効なモジュールが復旧中に止める機能だけを伝える。
+        disabled = getattr(module.api, "recovery_features", None)
+        if disabled and (features := disabled()):
+            recovery[module.name] = features
         for kind in dict.fromkeys(schema.kind for schema in module.documents):
             key = module.document_open_settings.get(kind)
             if key is None or homecare_settings.stored_value(db, module.settings, key) is True:
@@ -884,6 +889,7 @@ def _read_meta(db, params, ctx):
     return {**ctx.registry.describe(),
             "write_level": launch_level(db, ctx.registry, ctx.actor_context),
             **({"open_documents": open_documents} if open_documents else {}),
+            **({"module_recovery": recovery} if recovery else {}),
             **({"ready_inferences": ready} if ready else {}),
             **_visit_default(db),
             "contact_skip_reasons": homecare_contacts.SKIP_REASONS,
