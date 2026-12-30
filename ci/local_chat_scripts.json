@@ -6511,6 +6511,7 @@
     "pharmacyRxLabel",
     "reportWriteDenied",
     "rxPatient",
+    "rxPatientEdition",
     "rxSourceName"
    ],
    "needs": {
@@ -8295,6 +8296,7 @@
     "pharmacy_parts.js": [
      "isDayValue",
      "rxPatient",
+     "rxPatientEdition",
      "rxSourceName"
     ],
     "pharmacy_lines.js": [
@@ -8590,6 +8592,7 @@
     "pharmacy_parts.js": [
      "pharmacyReferenceDenied",
      "rxPatient",
+     "rxPatientEdition",
      "rxSourceName"
     ],
     "pharmacy_lines.js": [

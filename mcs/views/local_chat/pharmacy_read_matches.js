@@ -84,7 +84,7 @@ function rxMatchScope(patientId, trigger, current) {
     hc.patient === patientId && scopeAllowsPatient(patientId) && hc.staff.some(row => row.staff_id === hc.actor && row.active);
 }
 
-function rxMatchButton(patientId, data, current, patientCaution) {
+function rxMatchButton(patientId, data, current, {sourceVersions, patientCaution} = {}) {
   if (!Array.isArray(data?.matches) || !data.matches.length) return null;
   const trigger = el("button", null, "text-button rx-match-button", {type: "button", "aria-haspopup": "dialog"});
   // An interruption retires the viewer as well as its in-flight detail. A
@@ -99,7 +99,7 @@ function rxMatchButton(patientId, data, current, patientCaution) {
   // comparison intact. Only the next click uses the new candidates and their scope.
   trigger.updateMatches = next => {
     const matches = Array.isArray(next?.matches) ? next.matches : [];
-    const comparison = {matches, more: next?.more_matches, reading: Boolean(next?.record), patientCaution,
+    const comparison = {matches, sourceVersions, patientCaution, more: next?.more_matches, reading: Boolean(next?.record),
       issued: next?.record?.issued_on || next?.header?.issued_on};
     trigger.hidden = !matches.length;
     trigger.textContent = matches.some(match => match?.conflict) ? "候補を確認" : "候補を見る";
@@ -190,7 +190,8 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
           if (rx.version !== match.version) heading.append(el("small",
             `現在の処方は第${rx.version}版（照合時は第${match.version}版）`, "hc-quiet"));
         }
-        const details = source ? rxHistoryDetails(rx, {current: fresh, versions: sourceVersions, reload: load}) : undefined;
+        // A candidate can carry the same books as a prescription opened from dispensing history.
+        const details = rxHistoryDetails(rx, {current: fresh, versions: sourceVersions, reload: load});
         view.replaceChildren(rxReadView(rx, {details, cautionNode: patientCaution?.(signal)}));
         if (match.read_source_kind === "techo") view.prepend(el("p",
           "同じ処方なら新規登録は不要です。訂正する場合は入力を閉じ、処方履歴の「直す」を選んでください。", "hc-caution"));
@@ -874,7 +875,7 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
   const sourceLines = Array.isArray(previewData?.source?.lines) ? previewData.source.lines : [];
   const proposals = Array.isArray(previewData?.proposals) ? previewData.proposals : [];
   const unmatched = Array.isArray(previewData?.unmatched) ? previewData.unmatched : [];
-  const differences = el("div", null, "", rxDispensingDifferences(previewData));
+  const differences = el("div", null, "rx-reconcile-results", rxDispensingDifferences(previewData));
   const root = el("div", null, "rx-reconcile-compare", differences);
   // 2. 多対多の行対応選択（左右／狭幅で縦積み）
   const seed = Array.isArray(initialPairs) && initialPairs.length ? initialPairs : [...proposals, ...unmatched];
@@ -1194,6 +1195,12 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
     return {write: box};
   };
   const commit = async (action, payload, at) => {
+    // The panel's permission was captured when it opened. Check again on both submit and resend.
+    if (action === "link" && !rxCanConfirmDispensing()) {
+      status.textContent = pending ? "記録結果が不明です。再送には薬剤師の確定権限が必要です。調剤資料履歴を確認してください。" :
+        "薬剤師の資格と確定権限を確認できないため、送信していません。操作者を確認してください。";
+      return;
+    }
     writing = true;
     setBusy(true);
     status.textContent = "記録しています…";
@@ -1329,6 +1336,36 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
     status.textContent = "";
   };
 
+  // A superseded check owns nothing. A check that still owns the editor but lost
+  // its patient edition or authority must release the controls and retire its results.
+  const linkCheck = selected => {
+    const owns = checks.follow(() => box.isConnected), seen = rxPatientEdition(patientId);
+    let version;
+    const allowed = () => samePatient() && rxCanConfirmDispensing() && rxEqual(seen, rxPatientEdition(patientId)) &&
+      (version === undefined || seen[0] == null || version === seen[0]);
+    const current = () => owns() && selected() && allowed();
+    const compare = async (target, pairs) => {
+      if (!current()) return null;
+      version = await resolvePatientVersion();
+      if (!current()) return null;
+      const base = basePayload("link", version, {prescription_id: target.id, prescription_version: target.version,
+        ...(pairs ? {pairs} : {})});
+      const preview = await rxReconcileComparison(base, current);
+      return preview && {base, preview};
+    };
+    const finish = () => {
+      if (!owns() || pending) return false;
+      // After a submitted write, commit owns the outcome message and any resend.
+      if (busy && !allowed()) {
+        workspace.querySelector(".rx-reconcile-results")?.replaceChildren();
+        status.textContent = "薬剤師の資格と確定権限、患者情報を確認して、もう一度照合してください。";
+      }
+      setBusy(false);
+      return selected();
+    };
+    return {current, compare, finish};
+  };
+
   const openLinkEditor = async target => {
     if (busy || pending || !active() || !clinicalAllowed || !target) return;
     if (readId && patientUnknown && !confirmPatient?.checked) {
@@ -1338,15 +1375,12 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
     }
     const selected = () => active() && (!picker || prescriptionMatches[Number(picker.value)] === target) &&
       (!readId || !patientUnknown || confirmPatient.checked);
-    const opening = checks.follow(selected);
+    const opening = linkCheck(selected);
     setBusy(true);
     status.textContent = "既存処方との比較を読み込んでいます…";
     try {
-      const version = await resolvePatientVersion();
-      if (!opening()) return;
-      const base = basePayload("link", version, {prescription_id: target.id, prescription_version: target.version});
-      const preview = await rxReconcileComparison(base, opening);
-      if (!preview || !opening()) return;
+      const result = await opening.compare(target);
+      if (!result || !opening.current()) return;
       status.textContent = "";
       const issueNote = el("p", "", "hc-caution", {role: "alert"});
       const editing = () => selected() && workspace.querySelector(".rx-reconcile-compare") === editor.node;
@@ -1357,7 +1391,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
         status.textContent = "";
         editor.differences.replaceChildren(el("p", "対応を変更しました。記録前にもう一度照合します。", "hc-quiet"));
       };
-      const editor = rxDispensingCompareEditor(preview, {initialPairs: target.pairs, onChange: changed});
+      const editor = rxDispensingCompareEditor(result.preview, {initialPairs: target.pairs, onChange: changed});
       const confirmBtn = el("button", "この対応を確認して記録へ", "button button-primary rx-reconcile-link-confirm", {
         type: "button",
         onclick: async () => {
@@ -1369,25 +1403,21 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
             return;
           }
           const selection = JSON.stringify(pairs);
-          const current = checks.follow(() => editing() && JSON.stringify(editor.collect().pairs) === selection);
+          const check = linkCheck(() => editing() && JSON.stringify(editor.collect().pairs) === selection);
           issueNote.textContent = "";
           setBusy(true);
           status.textContent = "確定内容を確認しています…";
           try {
-            const latestVersion = await resolvePatientVersion();
-            if (!current()) return;
-            const checkedBase = basePayload("link", latestVersion, {
-              prescription_id: target.id, prescription_version: target.version, pairs,
-            });
-            const finalPreview = await rxReconcileComparison(checkedBase, current);
-            if (!finalPreview || !current()) return;
+            const result = await check.compare(target, pairs);
+            if (!result || !check.current()) return;
+            const {base, preview: finalPreview} = result;
             status.textContent = "";
             editor.differences.replaceChildren(rxDispensingDifferences(finalPreview));
             const matched = pairs.filter(p => !p.unmatched_reason);
             const pairSummary = el("ul", null, "hc-list", ...matched.map(p => el("li",
               `調剤${p.source_position}行目 ↔ 処方${p.prescription_position}行目`)));
             await confirmAndSubmit({
-              action: "link", base: checkedBase, preview: finalPreview,
+              action: "link", base, preview: finalPreview,
               title: "既存処方へ調剤資料を関連付けますか？",
               fields: [
                 ["目的", "既存処方へ調剤資料を関連付け"],
@@ -1399,17 +1429,14 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
               ],
               description: "処方の内容や調剤作業は変更・追加しません。関連付け後も履歴から解除・確認できます。",
               accept: "この内容で関連付ける",
-              extraControls: [rxDispensingDifferences(finalPreview), ...(matched.length ? [pairSummary] : [])], current,
+              extraControls: [rxDispensingDifferences(finalPreview), ...(matched.length ? [pairSummary] : [])], current: check.current,
             });
           } catch (error) {
-            if (!current()) return;
+            if (!check.current()) return;
             status.textContent = error?.message || "照合の確認に失敗しました。";
           } finally {
-            if (current()) {
-              setBusy(false);
-              // A longer comparison may have pushed the opener below the viewport.
-              if (!pending && document.activeElement === document.body) confirmBtn.focus();
-            }
+            // A longer comparison may have pushed the opener below the viewport.
+            if (check.finish() && document.activeElement === document.body) confirmBtn.focus();
           }
         },
       });
@@ -1423,10 +1450,10 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
           el("div", null, "hc-inline", confirmBtn, cancelBtn)));
       if (target.pairs?.length) changed();
     } catch (error) {
-      if (!opening()) return;
+      if (!opening.current()) return;
       status.textContent = error?.message || "比較を読み込めませんでした。";
     } finally {
-      if (opening()) setBusy(false);
+      opening.finish();
     }
   };
 

@@ -423,7 +423,8 @@ function rxDraftFrom(rx, reload) {
       const form = rxForm(id, draft, async saved => {
         showNotice(`${patientRef(patient)[1]}に処方を登録しました。`, "done");
         await reload(saved, {registered: true});
-      }, {copiedFrom: {id: rx.prescription_id, version: rx.version, issued_on: rx.issued_on, patient}});
+      }, {copiedFrom: {id: rx.prescription_id, version: rx.version, issued_on: rx.issued_on, patient},
+        dispensingReads: start?.dispensingVersions});
       box.replaceChildren(form);
       box.classList.remove("rx-create-entry");
       box.parentElement?.querySelector(".rx-mobile-note")?.remove();

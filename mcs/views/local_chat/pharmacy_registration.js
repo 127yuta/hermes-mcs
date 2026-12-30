@@ -2,7 +2,7 @@
 
 // Only the explicit create review can choose a second registration. Its opaque
 // review covers *all* conflicts, including those outside the displayed sample.
-function rxRegistrationReview(patientId, checked, current, patientCaution) {
+function rxRegistrationReview(patientId, checked, current, {sourceVersions, patientCaution} = {}) {
   const {registration, matches = [], more_matches: more, header} = checked;
   const legacy = Array.isArray(matches) && matches.some(match => match?.reason === "legacy_projection_only");
   const invalid = () => {
@@ -59,7 +59,7 @@ function rxRegistrationReview(patientId, checked, current, patientCaution) {
       // Reading is not an approval. A fresh, explicit choice must follow it.
       reason.value = "";
       reason.onchange();
-      viewer = rxMatchDialog(patientId, {target: match, onMismatch: stale, patientCaution}, row, active);
+      viewer = rxMatchDialog(patientId, {target: match, onMismatch: stale, sourceVersions, patientCaution}, row, active);
     };
     return row;
   });
