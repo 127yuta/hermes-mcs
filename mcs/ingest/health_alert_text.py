@@ -153,7 +153,8 @@ _REASON_JA = {
     "stall_check_failed": ("停滞の有無を今回の監視で確認できませんでした",
                            "次回の収集で再判定します。続く場合は data/health.json の stall_check を確認"),
     "semantic_jev_payment_required": ("TypeSafe Jev で支払いに関するエラー（HTTP 402）が発生しました",
-                                      "TypeSafe の契約・残高を確認。解消まで意味チェックは待機します。要約通知は遅れる場合があります"),
+                                      "TypeSafe の契約と残高を確認してください。未処理の投稿があれば後で解析を再開します。"
+                                      "処理済みの投稿で省略した外部確認は、復旧だけではやり直しません。要約通知は遅れる場合があります"),
     "semantic_jev_no_api_key": ("TypeSafe Jev のAPIキーを利用できません",
                                 "Jevを使う場合は、まちそいの稼働状況でキーの登録と送信設定を確認"),
     "semantic_jev_budget_exceeded": ("TypeSafe Jev の1日の利用上限に達しました",

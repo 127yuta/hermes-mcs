@@ -43,7 +43,9 @@ async function withRegistration(test, route = "manual", pharmacist = false) {
       entry_method: "read", dispensed_on: data.dispensed_on, issued_on_basis: paper ? "rx_51" : "manual",
       read_source_kind: data.source_kind, read_source_version: data.source_version, rp_numbers: [1]}}});
     const origin = {kind: "read", label: paper ? "処方箋" : "お薬手帳"};
-    form = h.run("rxForm")(1, read ? data.record : null, () => {}, read ? {origin, read: data} : {});
+    const register = document.createElement("section"), dispensingReads = h.run("rxDispensingVersions")(1, register);
+    form = h.run("rxForm")(1, read ? data.record : null, () => {}, {dispensingReads, ...(read ? {origin, read: data} : {})});
+    register.append(form);
     await settle();
     if (route === "copy") {await form.querySelector(".rx-do").onclick(); await settle();}
     h.type(form, day, form.querySelector('[name="issued_on"]'));
@@ -60,7 +62,7 @@ async function withRegistration(test, route = "manual", pharmacist = false) {
       const choose = value => {reason.value = value; reason.onchange();};
       return {dialog, done, action, reason, choose, confirm: () => submit(dialog.querySelector("form"))};
     };
-    await test({h, form, open, dialogs});
+    await test({h, form, open, dialogs, dispensingReads});
   } finally {
     for (const dialog of dialogs.reverse()) if (dialog.open) dialog.close();
     form?.remove();
@@ -170,6 +172,35 @@ async function changedRegistration() {
     await third.done;
     assert.equal(h.created().length, 1);
   });
+}
+
+async function registrationCandidateVersions() {
+  await withRegistration(async ({h, open, dialogs, dispensingReads}) => {
+    const source = {read_source_id: 81, version: 4};
+    const linked = {...source, prescription_id: existing.prescription_id, prescription_version: existing.version,
+      layer: {present: true, header: source, lines: []}};
+    h.answers[history] = {items: [{...existing, three_layer: {
+      layers: {registered: {present: true, header: existing, lines: existing.lines}}, dispensing_sources: [linked],
+    }}]};
+    const review = await open();
+    const trigger = review.dialog.querySelector(".rx-registration-match");
+    trigger.click(); await settle();
+    const view = dialogs.at(-1);
+    assert.match(content(view), /資料ID 81・第4版/);
+    dispensingReads.observe([{...source, patient_id: 1, version: 5, state: "voided"}]);
+    assert.doesNotMatch(content(view), /資料ID 81・第4版/);
+    assert.match(content(view), /調剤資料が更新されました/);
+    h.answers[history] = {items: [{...existing, version: 4}]};
+    await button(view, "もう一度読み込む").onclick();
+    assert.match(content(view), /候補の処方を照合できません/);
+    assert.ok(review.action.disabled);
+    assert.ok(review.reason.disabled);
+    button(view, "登録確認に戻る").click();
+    assert.equal(document.activeElement, trigger);
+    review.dialog.close();
+    await review.done;
+    assert.equal(h.created().length + h.updated().length, 0);
+  }, "read");
 }
 
 async function registrationEvidence() {
@@ -450,3 +481,4 @@ module.exports.push(whenPharmacy(collected("1627 legacyProjectionRegistration", 
 for (const route of ["manual", "copy", "read"]) {
   module.exports.push(whenPharmacy(collected("1720 interrupted registration " + route, () => interruptedRegistration(route))));
 }
+module.exports.push(whenPharmacy(collected("1730 registrationCandidateVersions", registrationCandidateVersions)));

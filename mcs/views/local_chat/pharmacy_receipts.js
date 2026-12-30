@@ -167,8 +167,9 @@ function rxPaperChoices(patient, visits = false, addLines = null, query = {}) {
     if (visits) {
       if (row.status !== "cancelled") choices[row.visit_id] = [row.visit_date, row.start_time, row.staff_name].filter(Boolean).join(" ");
     } else if (row.voided_at == null) {
-      const label = [pharmacyRxLabel(row), row.department, row.prescriber, row.lines?.[0]?.drug_name].filter(Boolean).join(" ");
-      if (addLines) addLines(choices, row, label);
+      const source = [pharmacyRxLabel(row), row.department, row.prescriber].filter(Boolean).join(" ");
+      const label = [source, row.lines?.[0]?.drug_name].filter(Boolean).join(" ");
+      if (addLines) addLines(choices, row, label, source);
       else choices[row.prescription_id] = label;
     }
   }, undefined, false, query);

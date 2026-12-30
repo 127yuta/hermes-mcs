@@ -54,7 +54,7 @@ def _name_key(text):
     return "".join(folded.split())
 
 
-def _drug_key(name):
+def drug_name_key(name):
     """薬名を比べる形（「」の屋号を除いた名前, 屋号）。幅・空白・大文字小文字・かなの表記・長音やハイフンをそろえる。"""
     folded = preserve_number_gaps(name or "").rstrip().translate(_DASHES)
     return (_name_key(_MAKER.sub("", folded)).casefold(),
@@ -63,7 +63,7 @@ def _drug_key(name):
 
 def drug_name_conflict(name, listed):
     """屋号を除いた薬名から規格を比べる。屋号は両方にあるときだけ照合し、薬名だけで品目は決めない。"""
-    (base, maker), (listed_base, listed_maker) = _drug_key(name), _drug_key(listed)
+    (base, maker), (listed_base, listed_maker) = drug_name_key(name), drug_name_key(listed)
     if base != listed_base:
         return "strength" if _STRENGTH.findall(base) != _STRENGTH.findall(listed_base) else "name"
     if maker and listed_maker and maker != listed_maker:
@@ -435,7 +435,7 @@ def build(parsed, patient, institution_code, known, mappings, excluded=frozenset
     人が結んだ対応（``read_mappings.applicable``）、``excluded`` は処方に使えないコード、``candidates`` は
     ``candidate_queries`` を引いて 1 件に決まった品目（{``code``: {コード: (品目のコード, 品目)}, ``name``: {薬名: …}}）。
     患者が合わなければ初期値を作らない。戻り値は {``patient``: 照合の結果, ``mismatch``: 合わなかった項目, ``blocked``, ``drafts``, ``digest``}。
-    ``drafts`` の各要素は {``record``, ``dispensed_on``, ``checks``, ``blocked``}。"""
+    ``drafts`` の各要素は {``record``, ``dispensed_on``, ``dispensing_no``, ``checks``, ``blocked``}。"""
     match, differs = patient_match(parsed["patient"], patient)
     result = {"patient": match, "mismatch": list(differs), "blocked": None, "drafts": [], "digest": parsed["digest"]}
     # 患者を照合できない・版の表に無いレコードがある、はどの下書きの注意にも出す。
@@ -451,6 +451,10 @@ def build(parsed, patient, institution_code, known, mappings, excluded=frozenset
         result["blocked"] = "institution_code_unset"
     if result["blocked"]:
         return result
+    # 薬品行のない情報提供も同じ薬局・作成者の条件で照合し、下書きは作らない。
+    if count := sum(item["omitted"]["421"] for item in parsed.get("information_only", ())
+                    if code and not _source_block(item, code)):
+        result["information_only_421"] = count
     for rx in parsed["prescriptions"]:
         blocked = _source_block(rx, code)
         if blocked:
@@ -464,6 +468,7 @@ def build(parsed, patient, institution_code, known, mappings, excluded=frozenset
             result["drafts"].append({"record": None, "checks": [], "blocked": "too_many_lines"})
         else:
             # 調剤した日は処方の記録に別の項目として残す（登録の段で使う）。
-            result["drafts"].append({"record": record, "dispensed_on": rx["dispensed_on"], "checks": checks,
+            result["drafts"].append({"record": record, "dispensed_on": rx["dispensed_on"],
+                                     "dispensing_no": rx["dispensing_no"], "checks": checks,
                                      "blocked": None})
     return result

@@ -372,11 +372,13 @@ async function residualEvidenceScope() {
     Object.assign(hc, {patient: 7, actor: 1, scope: "all"});
     const row = {patient_id: 7, drug_name: "合成薬A", item_key: 11, version: 3, remaining: 6, unit: "錠"};
     const rx = {patient_id: 7, prescription_id: 2, version: 4, issued_on: "2026-01-05",
-      instructions: [], lines: [{drug_name: row.drug_name, quantity_unit: "錠"}], residual_day_reasons: [""]};
+      department: "合成科", prescriber: "合成医",
+      instructions: [], lines: [{drug_name: "合成薬B"}, {drug_name: row.drug_name, rp_no: 3, quantity_unit: "錠", usage: "朝食後"}],
+      residual_day_reasons: ["", ""]};
     const data = {patient_id: 7, prescription_id: 2, version: 4, places: [
       {source: "self", result: "set", visit_date: "2026-01-08", current: true, targets: [{item_key: 11}]},
       {source: "family", current: true, targets: [{item_key: 99}]}
-    ], counts: [{...row, candidate_lines: [1], reasons: ["in_use"], quantity: 9,
+    ], counts: [{...row, candidate_lines: [2], reasons: ["in_use"], quantity: 9,
       uses: [{used_quantity: 3, scope: "other_source"}, {used_quantity: 2, cancelled_at: 1}]}],
       supply: {adjustments: [{kind: "runout", active: true, adjusted_on: "2026-01-26", period_conflict: true}],
         forecast: {dates: {runout: {correction: {observation_state: "recounted"}}},
@@ -395,13 +397,33 @@ async function residualEvidenceScope() {
       selection.value = value;
       selection.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
     };
-    select("3:1");
-    select("2:1");
+    const checkChoice = () => {
+      const option = [...selection.querySelectorAll("option")].find(item => item.value === selection.value);
+      assert.match(content(option), /^2行目 ・ 合成薬A ・ Rp\.3 ・ 朝食後 ・ 処方2・第4版.*合成科 合成医/);
+      assert.doesNotMatch(content(option), /合成薬B/);
+    };
+    const evidence = selection.closest(".hc-field").nextElementSibling;
+    const checkTarget = id => {
+      assert.equal(evidence.hidden, false);
+      assert.deepEqual(content(evidence).match(/処方[23]・第4版/g), [`処方${id}・第4版`]);
+      assert.match(content(evidence), /2行目.*合成薬A.*朝食後/);
+      assert.doesNotMatch(content(evidence), /合成薬B/);
+    };
+    select("3:2");
+    checkTarget(3);
+    select("2:2");
+    checkTarget(2);
+    assert.match(content(evidence), /読み込んでいます/);
+    checkChoice();
     assert.deepEqual(calls, [3, 2].map(id => ["hc/pharmacy/residuals", "evidence", 7, id]));
     pending.pop()(data);
     await settle();
     pending.pop()({...data, prescription_id: 3, supply: {adjustments: [], forecast: null}});
     await settle();
+    checkTarget(2);
+    assert.equal(evidence.id, selection.id + "-evidence");
+    assert.match(content(evidence), /処方2・第4版.*2行目.*合成薬A.*朝食後.*この薬の残薬/s);
+    assert.doesNotMatch(content(evidence), /処方3|合成薬B/);
     assert.match(content(form), /9錠.*別の処方元で活用 3錠.*残り 6錠/);
     assert.match(content(form), /本人の申告/);
     assert.match(content(form), /処方元全体.*5日分.*前回分のみ.*当日を除く/);
@@ -409,7 +431,13 @@ async function residualEvidenceScope() {
     assert.doesNotMatch(content(form), /確定待ち/);
     assert.doesNotMatch(content(form), /2錠|家族の申告/);
     assert.match(content(form), /1月26日.*再確認.*服用期間と合いません/);
-    select("2:1");
+    select("3:2");
+    checkTarget(3);
+    assert.doesNotMatch(content(evidence), /9錠|本人の申告/);
+    pending.pop()({...data, prescription_id: 3});
+    await settle();
+    assert.match(content(evidence), /処方3・第4版/);
+    select("2:2");
     pending.pop()({...data, supply: {adjustments: [], forecast: {...data.supply.forecast,
       dates: {runout: {calculated: "2026-01-19", correction: null}}}}});
     await settle();
@@ -420,7 +448,7 @@ async function residualEvidenceScope() {
       visit_date: "2026-01-08", observed_at: "2026-01-07T09:30", targets: [{item_key: 11}],
       starts_on: index < 2 ? "2026-01-09" : null, ends_on: index < 2 ? "2026-01-09" : null,
     }));
-    select("2:1");
+    select("2:2");
     pending.pop()({...data, places, supply: {...data.supply, forecast: {}}});
     await settle();
     assert.match(content(form), /2026-01-09 ・ 朝 ・ 職員が現認 ・ セットあり ・ 確認 2026-01-07 09:30/);
@@ -428,21 +456,45 @@ async function residualEvidenceScope() {
     assert.match(content(form), /対象日不明.*現物の範囲未確認/);
     assert.match(content(form), /処方元全体.*薬が切れる日の補正/);
     select("");
+    assert.equal(content(evidence), "");
     assert.doesNotMatch(content(form), /9錠|本人の申告/);
-    for (const invalid of [{patient_id: 8}, {prescription_id: 3}, {version: 5}, {counts: [{...row, version: 5}]}]) {
-      select("2:1");
+    select("3:2");
+    select("");
+    pending.pop()({...data, prescription_id: 3});
+    await settle();
+    assert.equal(content(evidence), "");
+    select("2:2");
+    pending.pop()(Promise.reject(new Error("合成の取得失敗")));
+    await settle();
+    checkTarget(2);
+    assert.match(content(evidence), /読み込めません/);
+    assert.doesNotMatch(content(evidence), /読み込んでいます|9錠|本人の申告/);
+    select("2:2");
+    pending.pop()({...data, counts: []});
+    await settle();
+    checkTarget(2);
+    assert.match(content(evidence), /照合できません/);
+    for (const invalid of [{patient_id: 8}, {prescription_id: 3}, {version: 5}, {counts: [{...row, version: 5}]},
+      {counts: [{...data.counts[0], remaining: 0}]}]) {
+      select("2:2");
       pending.pop()({...data, ...invalid});
       await settle();
       assert.doesNotMatch(content(form), /9錠|本人の申告/);
       assert.match(content(form), /読み込めません|照合できません/);
+      checkChoice();
+      checkTarget(2);
     }
     for (const key of ["patient", "actor", "scope"]) {
       const old = hc[key];
-      select("2:1");
+      select("2:2");
       hc[key] = key === "scope" ? "mine" : 8;
       pending.pop()(data);
       await settle();
       assert.doesNotMatch(content(form), /9錠|本人の申告/);
+      assert.equal(content(evidence), "");
+      select("3:2");
+      assert.equal(content(evidence), "");
+      assert.equal(pending.length, 0);
       hc[key] = old;
     }
     assert.deepEqual(posts, []);
