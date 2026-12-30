@@ -835,7 +835,12 @@ async function checkRxScheduleView() {
       assert.equal(date(a).getAttribute("aria-pressed"), "true");
       button(details, "次の月").click();
       assert.equal(date(a), null);
-      assert.match(content(selected), /2027年12月31日.*追加指示1.*第1段階/s);
+      assert.match(content(details), /表示月 2028年01月/);
+      assert.match(content(selected), /選択日 2027年12月31日.*追加指示1.*第1段階/s);
+      assert.equal(date("2028-01-01").getAttribute("aria-pressed"), "false");
+      button(details, "前の月").click();
+      assert.equal(date(a).getAttribute("aria-pressed"), "true");
+      button(details, "次の月").click();
       date("2028-01-01").click();
       assert.match(content(selected), /段階の指定なし/);
       assert.doesNotMatch(content(selected), /休薬|錠/);

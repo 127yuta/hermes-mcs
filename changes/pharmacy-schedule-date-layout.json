@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "日ごとの服用・休薬の指示を日付の隣にそろえて表示",
+  "summary": "幅の広い画面では日付と指示の間の余白を縮め、狭い画面では引き続き縦に並べます。月を移動しても選択日の年月日を残し、一覧の見出しに「表示月」と明記します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["同じ月の日付列を最も長い日付ボタンの幅に合わせ、指示の書き出しをそろえます。"],
+  "refs": ["mcs/views/local_chat/pharmacy_schedule_view.js", "mcs/views/local_chat/homecare.css"]
+}

@@ -354,7 +354,8 @@ function rxScheduleDetails(model, row, plan, jump) {
   bindDisclosureEscape(details);
   let page = 0, selected = null, hiddenSummary;
   const caption = el("strong", null, "", {"aria-live": "polite"});
-  const days = el("div"), selection = el("div", null, "rx-schedule-selection", {role: "status"});
+  const days = el("div", null, "rx-schedule-list");
+  const selection = el("div", null, "rx-schedule-selection", {role: "status"});
   const stages = el("div", null, "rx-view-switch", {role: "group", "aria-label": "指示の段階"});
   const previous = el("button", "前の月", "button", {type: "button", onclick: () => move(-1)});
   const next = el("button", "次の月", "button", {type: "button", onclick: () => move(1)});
@@ -393,7 +394,7 @@ function rxScheduleDetails(model, row, plan, jump) {
   }
   function renderMonth() {
     const month = months[page];
-    caption.textContent = month.replace("-", "年") + "月";
+    caption.textContent = "表示月 " + month.replace("-", "年") + "月";
     previous.hidden = next.hidden = months.length === 1;
     previous.setAttribute("aria-disabled", String(!page));
     next.setAttribute("aria-disabled", String(page === months.length - 1));
