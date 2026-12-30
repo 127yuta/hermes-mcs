@@ -178,12 +178,11 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
         # 照会と元の明細が一致しても、旧版の使用は今回の日数や全量残の計算に使わない。
         prior = historical.get(key)
         pending_answer = line["ordinal"] in refs["pending"]
-        matched = bool(prior and not use and len(guarded) == 1 and inquiry and not uncertain and not pending_answer
+        matched = bool(prior and not use and len(guarded) == 1 and supply and not uncertain and not pending_answer
                        and not eff["conflict"]
                        and supply_item == prior["item_key"] and not eff["regimen_changed"] and not eff["regimen_unconfirmed"]
-                       and positive(inquiry["sent_prescription_version"])
-                       and prior["prescription_version"] <= inquiry["sent_prescription_version"]
-                       and inquiry["prescription_id"] == inquiry["reflected_prescription_id"] == rx["prescription_id"])
+                       and positive(supply["sent_prescription_version"])
+                       and supply["prescription_id"] == supply["reflected_prescription_id"] == rx["prescription_id"])
         if matched:
             prior["resolved_line_key"] = key
         comparison = _delivery(line, eff, use, draft, delivery, records[key],

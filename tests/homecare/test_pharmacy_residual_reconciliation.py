@@ -1277,6 +1277,88 @@ class ResidualReconciliation(TestCase):
         self.assertTrue(changed["double_reduction_guard"])
         self.assertNotIn("residual_item_unconfirmed", changed["reasons"])
 
+    def test_use_registered_after_the_inquiry_was_sent_can_still_match_the_reflected_reduction(self):
+        other = drug(drug_name="合成薬B", drug_code="690000002")
+        rx = self.issue(drug(), dict(other, rp_no=2))
+        item = self.count()
+        asked = self.ask(rx, residual_item_key=item["item_key"])
+        answer = self.inquiry("answer", asked, answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
+        middle_edit = {"lines": [drug(), drug(drug_name="合成薬B", drug_code="690000002", days=27, rp_no=2)],
+                       "prep_groups": [], "mixes": []}
+        middle = prescriptions.update(self.db, rx["prescription_id"], middle_edit, expected_version=rx["version"],
+                                      actor=self.actor)
+        self.use(middle, item, line_no=1, used_quantity=7)
+        edit = {"lines": [drug(drug_name="合成薬B", drug_code="690000002", days=27),
+                          drug(days=7, ended_on=None, rp_no=2)], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, rx["prescription_id"], edit, expected_version=middle["version"],
+                                       actor=self.actor)
+        self.inquiry("resolve", answer, status="reflected", reflected_prescription_id=rx["prescription_id"])
+        result = self.read(revised)
+        use, = result["uses"]
+        _, changed = result["lines"]
+        self.assertEqual((use["prescription_version"], use["state"], use["line_key"]), (2, "recheck", None))
+        self.assertEqual(use["resolved_line_key"], changed["line_key"])
+        self.assertNotIn("residual_item_unconfirmed", changed["reasons"])
+
+    def test_reordered_use_accepts_a_matching_proposal_as_supply_evidence_without_upgrading_it(self):
+        other = drug(drug_name="合成薬B", drug_code="690000002")
+        rx = self.issue(drug(), dict(other, rp_no=2))
+        item = self.count()
+        self.use(rx, item, line_no=1, used_quantity=7)
+        asked = self.ask(rx, kind="proposal", target_drug="合成薬A", residual_item_key=item["item_key"])
+        answer = self.inquiry("answer", asked, answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
+        edit = {"lines": [other, drug(days=7, ended_on=None, rp_no=2)], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, rx["prescription_id"], edit, expected_version=rx["version"],
+                                       actor=self.actor)
+        self.inquiry("resolve", answer, status="partial", reflected_prescription_id=rx["prescription_id"],
+                     reflected_scope="合成薬A")
+        result = self.read(revised)
+        use, = result["uses"]
+        _, changed = result["lines"]
+        self.assertEqual(use["resolved_line_key"], changed["line_key"])
+        self.assertNotIn("residual_item_unconfirmed", changed["reasons"])
+        self.assertIsNone(changed["prior_inquiry_id"])
+
+    def test_reordered_use_accepts_a_verified_row_when_another_drug_blocks_the_inquiry(self):
+        missing = drug(drug_name="合成薬B", drug_code="690000002", rp_no=2)
+        rx = self.issue(drug(), missing)
+        item = self.count()
+        self.use(rx, item, line_no=1, used_quantity=7)
+        asked = self.ask(rx, target_drug="合成薬A", residual_item_key=item["item_key"])
+        answer = self.inquiry("answer", asked, answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
+        added = drug(drug_name="合成薬C", drug_code="690000003")
+        moved = drug(days=7, ended_on=None, rp_no=2)
+        edit = {"lines": [added, moved], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, rx["prescription_id"], edit, expected_version=rx["version"],
+                                       actor=self.actor)
+        self.inquiry("resolve", answer, status="reflected", reflected_prescription_id=rx["prescription_id"],
+                     reflected_scope="合成薬A、合成薬B")
+        result = self.read(revised)
+        evaluation, = result["basis"]["inquiries"]["items"]
+        self.assertEqual(evaluation["resolution"], "unapplied")
+        self.assertEqual(result["basis"]["effective_after_inquiry"]["applied_inquiry_ids"], [])
+        use, = result["uses"]
+        _, changed = result["lines"]
+        self.assertEqual(use["resolved_line_key"], changed["line_key"])
+        self.assertNotIn("residual_item_unconfirmed", changed["reasons"])
+        self.assertIsNone(changed["prior_inquiry_id"])
+
+    def test_changed_use_does_not_use_a_reflection_on_another_prescription_as_supply_evidence(self):
+        other = drug(drug_name="合成薬B", drug_code="690000002")
+        rx = self.issue(drug(), dict(other, rp_no=2))
+        target = self.issue(drug(), institution="合成別紙")
+        item = self.count()
+        self.use(rx, item, line_no=1, used_quantity=7)
+        self.resolve(rx, target, residual_item_key=item["item_key"])
+        edit = {"lines": [drug(days=7, ended_on=None), dict(other, rp_no=2)], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, rx["prescription_id"], edit, expected_version=rx["version"],
+                                       actor=self.actor)
+        result = self.read(revised)
+        use, = result["uses"]
+        changed, _ = result["lines"]
+        self.assertNotIn("resolved_line_key", use)
+        self.assertIn("residual_item_unconfirmed", changed["reasons"])
+
     def test_reordered_coded_use_is_checked_against_the_unit_of_the_matched_line(self):
         other = drug(drug_name="合成薬B", drug_code="690000002", unit="g")
         rx = self.issue(drug(), dict(other, rp_no=2))
