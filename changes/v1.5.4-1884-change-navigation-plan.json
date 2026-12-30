@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "処方の変更理由から移動先を決める処理を追加",
+  "summary": "今回の変更で処方画面の操作や保存方法は変わりません。変更理由ごとに薬をたどり、入力を再開するための移動先を計算できるようにしました。",
+  "upgrade": "追加の操作や設定変更は不要です。既定値と承認条件は変わりません。",
+  "details": ["比較と要入力欄の巡回（F8）で位置を別々に記憶し、操作中の対象が消えたら要約に戻ります。"],
+  "refs": ["#1884", "mcs/homecare/pharmacy/pharmacy_change_navigation.py", "tests/homecare/test_pharmacy_change_navigation.py", "docs/specs/pharmacy-change-navigation.md"]
+}
