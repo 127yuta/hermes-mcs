@@ -6,6 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import homecare_api
+from homecare_store import Conflict
 import homecare_testkit as kit
 import pharmacy_entry_summary as entry_summary
 import pharmacy_evidence_resume as resume
@@ -115,23 +116,29 @@ class MixedRegistration(TestCase):
         self.assertTrue(period["can_register"])
         self.assertFalse(period["initial_checked"])
         request = self.w.request(**body, expected_period_digest=period["digest"])
+        self.original_request = deepcopy(request)
         saved = self.w.write("prescription.create", request)["record"]
+        before = self.db.total_changes
         repeat = self.w.write("prescription.create", request)["record"]
+        self.assertEqual(self.db.total_changes, before)
         self.assertEqual(saved, repeat)
         self.assertIsNone(saved["period_confirmed_at"])
         self.assertEqual(saved["lines"][3]["started_on"], "2027-01-10")
         self.assertFalse(saved["lines"][2].get("started_on"))
         return saved
 
+    def order(self, rx, actor):
+        key, = self.db.execute("SELECT order_id FROM pharmacy_dispensing_orders WHERE prescription_id=?",
+                               (rx["prescription_id"],))
+        session = dict(staff_id=actor, resident=True, auth_method="session")
+        return homecare_api.read(self.db, "pharmacy/dispensing.order", dict(id=key[0], part="pharmacist-diff"),
+                                 actor_context=session, registry=kit.REGISTRY)["record"]
+
     def test_l02_retry_and_two_roles_resolve_one_order_and_no_automatic_revival(self):
         saved = self.registered()
-        order, = self.db.execute("SELECT order_id FROM pharmacy_dispensing_orders WHERE prescription_id=?",
-                                 (saved["prescription_id"],))
         before = self.db.total_changes
         for actor in (self.clerk, self.w.actor, self.w.actor):
-            session = dict(staff_id=actor, resident=True, auth_method="session")
-            current = homecare_api.read(self.db, "pharmacy/dispensing.order", dict(id=order[0], part="pharmacist-diff"),
-                                        actor_context=session, registry=kit.REGISTRY)["record"]
+            current = self.order(saved, actor)
             self.assertEqual((current["prescription_id"], current["step"]), (saved["prescription_id"], "packaging"))
             self.assertEqual("pharmacist_diff" in current, actor == self.w.actor)
         next_regular = next(row for row in self.w.regular("2027-02-07")
@@ -146,6 +153,78 @@ class MixedRegistration(TestCase):
         self.assertNotIn("合成薬F", by_position.values())
         self.assertIn("合成薬D", names)
         self.assertEqual(self.db.total_changes, before)
+
+    def check_after_edit(self, rx, started, *, changed, voided=False):
+        before = self.db.total_changes
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            self.w.write("prescription.create", self.original_request)
+        order = self.order(rx, self.w.actor)
+        for field in ("order_id", "content_version", "content_digest", "events"):
+            self.assertEqual(order[field], started[field], field)
+        self.assertEqual(order["voided"], voided)
+        if not voided:
+            self.assertEqual(order["changed"], changed)
+            self.assertEqual(order["current_digest"] != started["content_digest"], changed)
+            record, = self.w.read(id=rx["prescription_id"])["items"]
+            for field in ("version", "note", "lines"):
+                self.assertEqual(record[field], rx[field], field)
+
+        source, = self.w.regular("2027-02-07")
+        # 取消後は前回の処方が基点。F はその行で、非交付の根拠はこの例に含めない。
+        base = self.old if voided else rx
+        self.assertEqual((source["prescription_id"], source["version"]), (base["prescription_id"], base["version"]))
+        lines = {row["position"]: row["line"] for row in source["rows"]}
+        names = [lines[n]["drug_name"] for n in source["positions"]]
+        self.assertEqual(names, ["合成薬" + key for key in (_PRIOR if voided else _NOW.replace("C", ""))])
+        self.assertEqual((lines[2]["dosage"]["amount"], lines[2]["days"]),
+                         ("1", 28) if voided else (rx["lines"][1]["dosage"]["amount"], rx["lines"][1]["days"]))
+        self.assertEqual(self.db.total_changes, before)
+
+    def check_correction_and_void(self, *, amount="1", days=28):
+        saved = self.registered()
+        initial = self.order(saved, self.clerk)
+        self.assertIsNone(initial["content_digest"])
+        self.assertEqual([r["reason"] for r in initial["blocked_reasons"]], ["processing_unconfirmed"])
+        confirmation = dict(status="confirmed", confirmed_by=self.w.actor, evidence_version="合成版",
+                            evidence_date="2027-01-10")
+        crush = dict(kind="processing", origin=dict(kind="manual"), status="confirmed", timings=["evening"],
+                     targets=[dict(scope="group", number=3)], value=dict(method="crush", confirmation=confirmation))
+        values = deepcopy(self.original_request["values"])
+        saved = self.w.update(saved, instructions=[crush], medication_changes=values["medication_changes"])
+        order = self.order(saved, self.clerk)
+        self.assertEqual(order["order_id"], initial["order_id"])
+        self.assertEqual(order["blocked_reasons"], [])
+        started = self.w.write("dispensing.step", dict(id=order["order_id"], expected_version=order["version"],
+                                                       action="start", step="packaging",
+                                                       expected_digest=order["current_digest"]), actor=self.clerk)["record"]
+        self.assertEqual(started["content_version"], saved["version"])
+        noted = self.w.update(saved, note="合成の備考訂正")
+        self.assertEqual(noted["note"], "合成の備考訂正")
+        self.check_after_edit(noted, started, changed=False)
+
+        # B の変更で粉砕の確認も失効するため、薬剤師が訂正版で確認し直す。
+        confirmation["evidence_version"] = "合成訂正版"
+        b = values["lines"][1]
+        b["dosage"]["amount"] = amount
+        if days == 14:
+            b.update(days=14, ended_on="2027-01-23")
+        corrected = self.w.update(noted, lines=values["lines"], prep_groups=values["prep_groups"],
+                                  mixes=[], instructions=[crush], medication_changes=values["medication_changes"])
+        for position, (old, new) in enumerate(zip(noted["lines"], corrected["lines"], strict=True), 1):
+            if position != 2:
+                self.assertEqual(old, new, position)
+        line = corrected["lines"][1]
+        self.assertEqual((line["drug_name"], line["dosage"]["amount"], line["days"]), ("合成薬B", amount, days))
+        self.check_after_edit(corrected, started, changed=True)
+        voided = self.w.write("prescription.void", dict(id=corrected["prescription_id"], kind="entry_error",
+                                                        expected_version=corrected["version"]))["record"]
+        self.check_after_edit(voided, started, changed=True, voided=True)
+
+    def test_l02_started_order_after_dose_correction_and_void(self):
+        self.check_correction_and_void(amount="2")
+
+    def test_l02_started_order_after_days_correction_and_void(self):
+        self.check_correction_and_void(days=14)
 
     def test_l04_count_changed_while_away_invalidates_only_the_adopted_target(self):
         saved = self.registered()
