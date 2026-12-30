@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "QRの調剤指示の対象を外した後に古い用法を別の剤で選べる問題を修正",
+  "summary": "QRの調剤指示や補足の対象になっている薬を外すと、元の剤で正式用法を選び直すまで、その用法は「この処方内」の候補に出ません。外した薬をすぐに「元に戻す」で戻した場合も同じです。",
+  "upgrade": "追加操作は不要です。元の剤に入力した用法や登録時の確認条件は変わりません。",
+  "details": [
+    "曜日や服用時点の指定がある薬を外した場合と、一包化の対象を外してすぐに戻した場合に、以前の候補を選べないようにしました。",
+    "薬品の変更中は候補を一時的に隠します。「元の薬に戻す」を押すか、変更後の薬品と用量を確認すると、条件に合う用法が再び候補に出ます。"
+  ],
+  "refs": [
+    "#1741",
+    "mcs/views/local_chat/pharmacy_directions.js",
+    "mcs/views/local_chat/pharmacy_read_review.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "tests/views/local_chat_dom/suites/rx_usage_flow.js"
+  ]
+}

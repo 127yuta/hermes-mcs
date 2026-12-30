@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "処方内の用法候補で服用日と回数、用量を照合",
+  "summary": "「平日のみ」「１週間で１回」などの指定があるときは、ほかの剤で選んだ用法を候補に出しません。一包化の補足に「１日に２回」とあれば、1日2回の用法は候補にできますが、1日1回の用法は候補から外します。",
+  "upgrade": "追加操作は不要です。正式用法の検索や保存形式は変わりません。",
+  "details": [
+    "手入力とQRのどちらでも、候補を表示するときと選ぶときに元の剤と入力先の剤を確認します。",
+    "1回量と1日量を照合するときは、分量の「2」と「2.000000」を同じ値として扱います。"
+  ],
+  "refs": [
+    "#1741",
+    "mcs/views/local_chat/pharmacy_directions.js",
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "mcs/views/local_chat/pharmacy_read_review.js",
+    "tests/views/local_chat_dom/suites/rx_usage_flow.js"
+  ]
+}

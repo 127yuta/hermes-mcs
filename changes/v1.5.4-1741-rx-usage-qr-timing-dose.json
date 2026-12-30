@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "QRの原文にない時点や時刻を加える用法を候補から除外",
+  "summary": "QRに「1日1回」とだけある場合は「朝食後」、「1日1回うがい」とある場合は「起床時」を加える用法を、同じ処方内の候補に出しません。原本にある1回量や不均等量を消した場合も、候補から用法を選べません。",
+  "upgrade": "追加操作は不要です。正式用法の検索、番号やコードによる入力、原文の使用は引き続きできます。",
+  "details": [
+    "候補を表示するときと選ぶときに、元の剤と入力先の剤の両方を照合します。"
+  ],
+  "refs": [
+    "#1741",
+    "mcs/views/local_chat/pharmacy_directions.js",
+    "mcs/views/local_chat/pharmacy_read_review.js",
+    "tests/views/local_chat_dom/suites/rx_usage_flow.js"
+  ]
+}

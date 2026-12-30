@@ -1875,6 +1875,17 @@ async function checkDoseCellEdit() {
       };
       const submit = async () => {await form.onsubmit({preventDefault() {}}); await settle();};
       view();
+      const cell = dosePackSource(body);
+      assert.match(content(cell), /この薬の夕　2行目　合成同名錠 5mg/);
+      const version = h.model.patientIdentity.version;
+      h.model.patientIdentity.version = (version || 0) + 1;
+      cell.querySelector("button").click();
+      assert.ok(!grid.prepInput && !grid.instructionInput);
+      assert.equal(state(), before);
+      assert.match(content(cell), /処方順に戻り/);
+      h.model.patientIdentity.version = version;
+      form.querySelector('[data-rx-view="order"]').click();
+      view();
       doseDate(body, "2027-01-10");
       button(body, "夕").click();
       const source = dosePackSource(body);

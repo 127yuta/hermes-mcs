@@ -40,7 +40,8 @@ def kinds(item):
 
 
 def simple(*rps, patient=PATIENT, head="JAHISTC08,1", pharmacy=PHARMACY):
-    return [head, *([patient] if patient else []), "5,R061201,1", pharmacy, INSTITUTION, "55,合成 医師,内科,1",
+    prescribed = [] if pharmacy.split(",")[3] in ("1", "3") else [INSTITUTION, "55,合成 医師,内科,1"]
+    return [head, *([patient] if patient else []), "5,R061201,1", pharmacy, *prescribed,
             *[line for block in rps for line in block]]
 
 
@@ -449,7 +450,7 @@ def test_only_attributable_supplements_are_transcribed_and_other_records_are_cou
     rows = [*example()[:7], first, "281,1,薬の記入,1", f"281,1,非転記,{creator}", "291,1,非転記,1",
             second, "281,1,別の薬の記入,1", "291,1,非転記,1", usage, "311,1,用法の記入,1",
             f"311,1,非転記,{creator}", "391,1,非転記,1", "55,合成 第二医師,外科,1", *oral_rp(2),
-            "401,非転記,1", "421,非転記,1", *example(date="R061202")[2:]]
+            "401,非転記,1", "421,非転記,1", *example(date="R061130")[2:]]
     result = build(rows)
     first_rx, second_rx, next_date = result["drafts"]
     assert [line["comment"] for line in first_rx["record"]["lines"]] == ["薬の記入、用法の記入", "別の薬の記入"]

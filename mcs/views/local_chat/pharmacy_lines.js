@@ -999,6 +999,14 @@ function rxDoseRatio(value) {
   }
   return [rxDoseUnits(text), 1n];
 }
+// null distinguishes an invalid dose from a valid one that disagrees with
+// the amount. Only the editor can compare against an upper bound without a count.
+function rxDoseMatchesTotal(value, count, total) {
+  const [dose, divisor] = rxDoseRatio(value);
+  if (!dose) return null;
+  if (!total) return false;
+  return count === null ? dose <= total * divisor : dose * BigInt(count) === total * divisor;
+}
 // 221 fixes the number and order of doses. 241 requires a single dose and an explicit
 // frequency. Only the original scan row can supply either constraint.
 function rxReadDoseCounts(row) {
@@ -1028,8 +1036,8 @@ function rxDoseSupplementIssues(rp, prefix, readCount, matchesDose) {
 }
 
 // Keep local validation and the open editor on the same fixed-precision calculation.
-function rxPortionCheck(row, open) {
-  const parts = rxPortions(row), daily = row.dailyCount;
+function rxPortionCheck(row, open, proposedDaily = undefined) {
+  const parts = rxPortions(row), daily = proposedDaily ?? row.dailyCount;
   const total = rxDoseUnits(row.inputs.amount.value.trim());
   const {readCount = 0, singleCount = 0, readPortions} = rxReadDoseCounts(row) || {};
   const state = {parts, total, readCount, singleCount};
@@ -1092,7 +1100,7 @@ function rxPortionCheck(row, open) {
   return state;
 }
 const RX_SINGLE_FROM_PORTIONS = "原本の1回量を確認。各回が空欄なら「1回量に戻す」を選べます。";
-function rxDoseProblems(row, check = rxPortionCheck(row)) {
+function rxDoseProblems(row, check = rxPortionCheck(row), proposedDaily = undefined) {
   const {parts, total, sum, issue, readCount, singleCount} = check, single = row.more.single;
   const value = single.value.trim();
   if (!parts.length && !value && !readCount && !singleCount) return [];
@@ -1109,7 +1117,7 @@ function rxDoseProblems(row, check = rxPortionCheck(row)) {
   if (row.epForm !== "1") {
     issues.push([parts.length ? row.portions[0] : single, "1回量の併記・不均等量は内服のみです。"]);
   }
-  const daily = singleCount || row.dailyCount;
+  const daily = singleCount || (proposedDaily ?? row.dailyCount);
   if (parts.length || readCount) {
     if (issue) issues.push(issue);
     else if (!total && row.inputs.amount.value.trim()) issues.push([row.inputs.amount, RX_EP_ERRORS["dosage.amount"]]);
@@ -1321,7 +1329,10 @@ function rxAmountDetails(row, id, toggle, summary) {
   // Shared directions can change without an input event on this drug. Keep
   // the closed summary and the open comparison on the same validation result.
   let summaryParts = [], invalidSummary = false;
-  row.doseProblems = () => {
+  row.doseProblems = (proposedDaily = undefined) => {
+    if (proposedDaily !== undefined) {
+      return rxDoseProblems(row, rxPortionCheck(row, false, proposedDaily), proposedDaily);
+    }
     const check = rxPortionCheck(row, !panel.hidden && uneven);
     const issues = rxDoseProblems(row, check);
     if (!row.closest("form")?.rxComposing) {

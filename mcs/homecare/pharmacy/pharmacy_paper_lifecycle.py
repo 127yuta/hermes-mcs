@@ -181,7 +181,8 @@ def extract_paper_origin(parsed, index=0):
                 "usage_code": src_rp.get("code") or "",
                 "form": form,
                 "route": "",
-                "per_day": int(usage["frequency"]) if str(usage.get("frequency") or "").isdigit() else None,
+                "per_day": (int(usage["frequency"]) if str(usage.get("frequency") or "").isdigit()
+                            else src_drug.get("single_count")),
                 "days": days,
                 "times": times,
                 "split_current": split_current,
@@ -610,7 +611,7 @@ def _v2_projection(parsed, index=0):
             "split_total": src_rp.get("split_total"),
             "usage": {
                 "name": _check_clean_text(usage.get("name")),
-                "frequency": _check_clean_text(usage.get("frequency")),
+                "frequency": _check_clean_text(block.get("_key_frequency", usage.get("frequency"))),
             },
             "prep": _sorted_unique(block.get("prep")),
             "usage_supplements": [
