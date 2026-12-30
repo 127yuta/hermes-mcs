@@ -598,6 +598,51 @@ async function checkTodayPrescriptionReturn() {
         assert.doesNotMatch(content(home.page), /一覧で確認できません/);
         await backTo("rx:7");
       }
+      // Moving before the patient response must not discard a later history retry.
+      const refresh = document.getElementById("refresh");
+      const deferPatient = async open => {
+        const answer = h.answers["hc/patient"];
+        let release;
+        h.answers["hc/patient"] = () => new Promise(resolve => {release = resolve;});
+        const opening = open();
+        await settle();
+        refresh.focus();
+        h.answers["hc/patient"] = answer;
+        release(answer());
+        await opening;
+        await settle();
+        assert.equal(document.activeElement, refresh);
+        assert.equal(home.page.querySelector(".register-search-hit"), null);
+      };
+      for (const outcome of ["success", "retry", "stale", "changed-work"]) {
+        const route = "hc/pharmacy/prescriptions", answer = h.answers[route], generation = state.generation;
+        if (outcome !== "success") h.answers[route] = () => {throw new Error("合成の読込失敗");};
+        await deferPatient(() => row("rx:7").onclick());
+        assert.doesNotMatch(content(home.page), /一覧で確認できません/);
+        if (outcome !== "success") {
+          const retry = () => button(home.page.querySelector(".read-problem"), "もう一度読み込む").onclick();
+          await retry();
+          await settle();
+          h.answers[route] = answer;
+          if (outcome === "stale") state.generation = "new-publication";
+          if (outcome === "changed-work") {
+            const turn = document.getElementById("heading-actions").firstElementChild.patientTurn;
+            turn.workTarget = {...turn.workTarget, prescription: 1};
+          }
+          await retry();
+          await settle();
+          if (outcome === "retry") expectSelected();
+          else assert.equal(home.page.querySelector(".register-search-hit"), null);
+          state.generation = generation;
+        }
+        await backTo("rx:7");
+      }
+      let shown = false;
+      await deferPatient(() => navigate("patients", {patient: 2, tab: "edit", section: "prescriptions",
+        onShown: () => {shown = true;}}));
+      assert.equal(shown, false, "moving away still cancels ordinary patient actions");
+      await navigate("today");
+      await settle();
       for (const failOnRetry of [false, true]) {
         const route = "hc/pharmacy/prescriptions", answer = h.answers[route];
         let reject;

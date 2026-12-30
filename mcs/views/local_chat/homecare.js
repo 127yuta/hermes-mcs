@@ -930,9 +930,15 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
     hcMain(readProblem(`${subject}を読み込めませんでした。`, null,
       () => current() && openPatientTab(patientId, tab, section, current.workTarget, onShown || focusPatientTab)));
   }).then(() => {
-    if (follow && !follow() || !current() || hc.patient !== patientId) return;
-    if (tab === "edit" && section) hcNav.focusRegisterSection?.(hc.page?.querySelector(`[data-register-section="${section}"]`));
-    onShown?.(tab);
+    const canFocus = !follow || follow();
+    if (!current() || hc.patient !== patientId) return;
+    if (tab === "edit" && section) {
+      const card = hc.page?.querySelector(`[data-register-section="${section}"]`);
+      // An explicit retry belongs to this card even if the reader moved during the patient read.
+      if (card && onShown?.retryRegisterHit) card.retryRegisterHit = onShown.retryRegisterHit;
+      if (canFocus) hcNav.focusRegisterSection?.(card);
+    }
+    if (canFocus) onShown?.(tab);
   });
 }
 hcNav.modulePatientTabs = function() {

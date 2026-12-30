@@ -276,15 +276,7 @@ async function focusRegisterHit(section, record, current) {
   await section.registerReady;
   if (!current() || !section.isConnected) return;
   // A failed history read gives no evidence that the selected record is missing.
-  const failure = section.querySelector('[data-retry-history="' + field + '"]');
-  if (failure) {
-    failure.retryHit = () => {
-      if (!current() || !section.isConnected) return;
-      focusRegisterSection(section);
-      return focusRegisterHit(section, record, current);
-    };
-    return;
-  }
+  if (section.querySelector('[data-retry-history="' + field + '"]')) return;
   if (!active()) return;
   const selector = '[data-register-record="' + key + '"]';
   let matches = section.querySelectorAll(selector);
@@ -361,8 +353,10 @@ function openRegisterSearchHit(item, section, {caption, openDocument, workTarget
     options.workTarget = {patient, section, current: careRangeGuard()};
   } else if (workTarget && !sheet) options.workTarget = workTarget;
   if (key) {
-    const current = careScopeGuard(), intent = scopeRequest;
-    const active = () => current() && (!(sheet || workspace || line != null) || intent === scopeRequest) &&
+    const current = careScopeGuard(), intent = scopeRequest, generation = state.generation;
+    const prescription = field === "prescription_id";
+    const active = () => current() && (!(sheet || workspace || line != null || prescription) || intent === scopeRequest) &&
+      (!prescription || generation === state.generation && scopeAllowsPatient(patient)) &&
       hc.mode === "patients" && hc.patient === patient &&
       hc.patientIdentity?.patient_id === patient;
     const label = kind?.records[field] || careSearchLabels()[item.source];
@@ -375,6 +369,11 @@ function openRegisterSearchHit(item, section, {caption, openDocument, workTarget
         focusRegisterSection(card);
       }
       return focusRegisterHit(card, record, active).catch(error => {if (active()) fail(error);});
+    };
+    if (prescription) options.onShown.retryRegisterHit = card => {
+      if (!active() || !card.isConnected) return;
+      focusRegisterSection(card);
+      return focusRegisterHit(card, record, active);
     };
   }
   return navigate ? navigate(options) : setScreen("patients", options);

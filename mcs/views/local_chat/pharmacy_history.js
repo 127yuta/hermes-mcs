@@ -1835,6 +1835,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
 function rxHistory(patientId, current, refreshBrief, readPart = api, historyChanged = null) {
   const scope = careRangeGuard();
   const writable = rxCanEnter(patientId);
+  const requestedWork = current.workTarget;
   // A save that leaves another source of 前回Do keeps its form open with 「続けて …をDo」 and only redraws the list.
   let redraw = null;
   const receipt = el("div", null, "rx-saved-next", {role: "status"});
@@ -1923,15 +1924,14 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
       invalidate();
       if (!initial && box.querySelector(".rx-history")) throw error;
       const notice = readProblem("処方の記録を読み込めませんでした。", error, async () => {
-        const follow = notice.retryHit && watchActionFocus(document.activeElement, {reading: true});
+        if (!sameChart() || box.firstChild !== notice) return;
+        const retryHit = actor === hc.actor && section.retryRegisterHit;
+        const follow = retryHit && watchActionFocus(document.activeElement, {reading: true});
         let canFocus;
         try {await reload();}
         finally {canFocus = follow?.();}
-        if (!notice.retryHit || box.firstChild === notice || !sameChart() || actor !== hc.actor) return;
-        // Carry the request through another failure even if the reader moved on.
-        const failure = box.querySelector('[data-retry-history="prescription_id"]');
-        if (failure) failure.retryHit = notice.retryHit;
-        else if (canFocus && box.querySelector(".rx-history")) await notice.retryHit();
+        if (canFocus && sameChart() && actor === hc.actor && requestedWork === current.workTarget &&
+            box.querySelector(".rx-history")) await retryHit(section);
       });
       notice.dataset.retryHistory = "prescription_id";
       box.replaceChildren(notice);
