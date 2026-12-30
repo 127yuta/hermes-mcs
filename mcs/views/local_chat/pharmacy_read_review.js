@@ -305,6 +305,9 @@ function rxThreeLayerView(view, preview = false, checked = null) {
   if (summary.children.length) root.append(summary);
   return root;
 }
+// The same evidence is required for a QR medicine at reuse and before preview.
+const rxReadNeedsDrugSelection = row => row.inputs.code_system.value === "mhlw_medicine" && !row.selectionDigest;
+
 function rxReadNotes(form, draft) {
   const grid = form.grid, lines = draft.record.lines;
   // Rows are DOM nodes: moves and undo retain identity, even when a different product is chosen.
@@ -426,7 +429,123 @@ function rxReadNotes(form, draft) {
       ...(selected.length ? {selected_usage_rows: selected} : {}),
       excluded: originals.filter(row => !kept.has(row)).map(row => ids.get(row))};
   };
+  const usageChecks = new Map(), formUnresolved = new Set(), specialRps = new Set(), specialLines = new Set();
+  // A 111 or 181 cannot identify one medicine in a multi-drug Rp, even
+  // after a split or deletion. A 281 stays attached to its original row.
+  const onlyDrug = new Map();
+  lines.forEach(({rp_no}, i) => onlyDrug.set(rp_no, onlyDrug.has(rp_no) ? null : originals[i]));
+  let specialPrescription = false;
+  const markSpecialTarget = (scope, rpNo, lineNo) => {
+    if (scope === "prescription" || (!rpNo && !lineNo)) specialPrescription = true;
+    else if (scope === "rp" && rpNo) specialRps.add(rpNo);
+    else if (scope === "line" && lineNo) specialLines.add(lineNo);
+    else if (rpNo) specialRps.add(rpNo);
+    else if (lineNo) specialLines.add(lineNo);
+  };
+  for (const c of draft.checks || []) {
+    if (c.kind === "usage" && c.rp) {
+      if (!usageChecks.has(c.rp)) usageChecks.set(c.rp, []);
+      usageChecks.get(c.rp).push(c);
+      if (c.has_special_supplement) specialRps.add(c.rp);
+    } else if (c.kind === "form" && c.rp) formUnresolved.add(c.rp);
+    else if (c.kind === "instruction_unresolved" && !RX_USAGE_PREPARATIONS.has(c.instruction_kind)) {
+      markSpecialTarget(c.scope, c.rp, c.line);
+    }
+  }
+  for (const item of draft.record?.paper_instruction_extract?.unresolved || []) {
+    if (!item || RX_USAGE_PREPARATIONS.has(item.kind)) continue;
+    markSpecialTarget(item.scope, item.scope === "rp" ? item.number : null, item.scope === "line" ? item.number : null);
+  }
+  for (const site of draft.record?.paper_instruction_extract?.sites || []) {
+    if (site?.rp_no) specialRps.add(site.rp_no);
+  }
+  const pendingProduct = row => !row.inputs.drug_name.value.trim() || !row.inputs.code_system.value ||
+    !row.inputs.drug_code.value.trim() || rxReadNeedsDrugSelection(row) || row.editingProduct || row.composingDrug || row.amountCheck;
+  // Resolve the entire instruction against the scan before checking live products.
+  // A deleted target loses the correspondence. An edit on that same row does not.
+  const instructionsFor = origLineNos => {
+    const {prep_groups = [], mixes = []} = draft.record, related = [];
+    for (const item of draft.record.instruction_drafts || []) {
+      if (!item?.targets?.length) return null;
+      const positions = rxViewTargets(item, draft.record, prep_groups, mixes, n => lines[n - 1], n => originals[n - 1]);
+      if (!positions) return null;
+      if (!item.targets.some(t => t.scope === "prescription") && !origLineNos.some(n => positions.has(n))) continue;
+      const targets = Array.from(positions, n => originals[n - 1]);
+      if (targets.some(target => !grid.table.contains(target))) return null;
+      const groups = prep_groups.filter(g => item.targets.some(t => t.scope === "group" && t.number === g.group_no));
+      related.push({item, targets, groups});
+    }
+    return related;
+  };
+  // A cleared 241 or 221 is still required by the scan. A conflicting 221
+  // may have left the draft blank, with only the original slot count known.
+  const missingDose = no => {
+    const row = originals[no - 1], dose = lines[no - 1].dosage;
+    const counts = rxReadDoseCounts(row);
+    if ((dose?.single || counts?.singleCount) && !row.more.single.value.trim()) return true;
+    const slots = dose?.portions?.length || counts?.readCount;
+    if (!slots) return false;
+    const parts = rxPortions(row);
+    return parts.length !== slots || parts.some(part => !part);
+  };
+  // Joining Rps changes which drugs share a field, not which QR readings it must agree with.
+  const usageOrigin = no => {
+    const line = lines[no - 1], srcRpNo = line?.rp_no;
+    const checks = usageChecks.get(srcRpNo) || [], [check] = checks;
+    const read = typeof check?.read === "string" ? check.read.trim() : "";
+    const form = line?.direction?.form || "", rawPerDay = check?.per_day ?? line?.per_day;
+    const perDay = Number.isInteger(rawPerDay) && rawPerDay > 0 ? rawPerDay : null;
+    const code = typeof check?.code === "string" ? check.code.trim() : "";
+    const matchKey = draft.read_id && srcRpNo && !formUnresolved.has(srcRpNo) && checks.length === 1 && read && form && perDay
+      ? JSON.stringify([draft.read_id, read, form, perDay, code]) : null;
+    return {srcRpNo, read, form, perDay, code, matchKey, reason: check?.reason, decidedByMapping: Boolean(check?.source)};
+  };
+  form.readUsageInfo = {
+    readId: draft.read_id || "",
+    contextOf: (rp, entry) => {
+      const rows = grid.rowsOf(rp), origRows = rows.filter(row => ids.has(row));
+      const origLineNos = origRows.map(row => ids.get(row));
+      const origins = origLineNos.map(usageOrigin);
+      const rpNos = new Set(origins.map(origin => origin.srcRpNo));
+      const [srcRpNo] = rpNos;
+      const row = rows.length === 1 ? onlyDrug.get(srcRpNo) : null;
+      const instructions = instructionsFor(origLineNos);
+      const specialDraft = perDay => !instructions || instructions.some(({item, targets, groups}) =>
+        targets.some(pendingProduct) || rxUsageInstructionConflict(item, targets, groups, perDay, entry));
+      const hasFreeInstructions = Array.isArray(draft.free_instructions);
+      const freeSource = hasFreeInstructions ? draft.free_instructions :
+        (draft.checks || []).filter(c => c.kind === "instruction").map(c => ({...c, text: c.read}));
+      const instructionNotes = freeSource.filter(c =>
+        (c.rp ? rpNos.has(c.rp) : c.line ? origLineNos.includes(c.line) : true));
+      // Paper QR 81 exposes only a label. It cannot rule out a dosing restriction.
+      const specialNote = perDay => instructionNotes.some(c =>
+        (hasFreeInstructions && draft.source_kind === "rx" && !c.rp && !c.line) ||
+        rxUsageHasSchedule(c.text, perDay, entry, {row: c.rp ? row : c.line ? originals[c.line - 1] : null}));
+      const restricted = perDay => specialPrescription || specialDraft(perDay) || specialNote(perDay);
+      if (!origRows.length) return {isRead: false, hasSpecial: restricted(null)};
+      const [origin] = origins;
+      const hasSpecial = restricted(origin.perDay) ||
+        rxUsageHasSchedule(origin.read, origin.perDay, entry, {original: true, row}) ||
+        origLineNos.some(no => specialLines.has(no) || missingDose(no)) || [...rpNos].some(no => specialRps.has(no));
+      // Only one unambiguous source can supply a suggestion. Keep every origin for conflict checks.
+      if (rpNos.size !== 1 || !origin.matchKey || origins.some(o => o.matchKey !== origin.matchKey)) {
+        return {isRead: true, eligible: false, hasSpecial, origins};
+      }
+      const corresponds = origRows.length === rows.length && !origin.reason && instructions !== null;
+      const eligible = corresponds && !hasSpecial && !origRows.some(pendingProduct);
+      // A 281 can be the only evidence for a rule. Keep its original row even
+      // when the rule conflicts with the pick and currently prevents reuse.
+      const instructionTargets = new Set(instructions?.flatMap(rule => rule.targets));
+      for (const note of instructionNotes) {
+        if (note.line) instructionTargets.add(originals[note.line - 1]);
+        else for (const target of note.rp ? origRows : originals) instructionTargets.add(target);
+      }
+      for (const no of origLineNos) if (specialLines.has(no)) instructionTargets.add(originals[no - 1]);
+      return {isRead: true, corresponds, eligible, hasSpecial, instructionTargets, readId: draft.read_id, origins, ...origin};
+    },
+  };
   const remove = () => {
+    delete form.readUsageInfo;
     choice?.remove();
     top.remove();
     for (const note of notes) note.remove();

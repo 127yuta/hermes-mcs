@@ -12,7 +12,7 @@ import homecare_states
 from homecare_records import (InvalidFields, calendar_date, clock_time, get, require_actor, require_same_version,
                               text_field, unknown_fields)
 from homecare_store import Conflict, audit, in_values, transaction
-from mcs_util import canonical, loads_dict, positive
+from mcs_util import canonical, loads_dict, payload_hash, positive
 import pharmacy_directions as directions
 import pharmacy_episodes as episodes
 from pharmacy_instruction_fields import FieldValueError, check_stored_rps, clean_targets
@@ -539,13 +539,18 @@ def prescription(db, prescription_id, *, for_review=False, positions=False, incl
 UNREVIEWED = object()
 
 
+def _draft_source_id(db, row):
+    source_id = sources.find(db, row["institution"], row["department"])
+    if source_id is None and sources.fold_of(row["institution"], row["department"]):
+        source_id = -1
+    return source_id
+
+
 def _draft_comparison(db, prescription_id, row, lines, prep):
     """Use the same partner for preview and save. New drafts follow saved entries on the same day."""
     import pharmacy_copy
 
-    source_id = sources.find(db, row["institution"], row["department"])
-    if source_id is None and sources.fold_of(row["institution"], row["department"]):
-        source_id = -1
+    source_id = _draft_source_id(db, row)
     subject = {**row, "prescription_id": prescription_id, "source_id": source_id}
     selection = pharmacy_copy.select_comparison(db, subject)
     previous = selection["previous"]
@@ -913,7 +918,7 @@ def create(db, values, *, actor, expected_source_version=None, expected_patient_
 
 def update_tx(db, prescription_id, values, *, expected_version, actor,
               expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
-              expected_digest=UNREVIEWED, evidence=None):
+              expected_digest=UNREVIEWED, evidence=None, ctx=None):
     """The checked prescription replacement inside a caller's transaction.
 
     ``evidence`` controls the one-time marker update and contributes to the audit, as in ``create_tx``."""
@@ -934,10 +939,10 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
             and expected_digest is UNREVIEWED):
         raise InvalidFields(["expected_digest"])
     links = _correction_links(db, before)
-    if expected_digest is not UNREVIEWED:
-        _, selection = _draft_comparison(db, prescription_id, row, lines, prep)
-        if expected_digest != _review_digest(prescription_id, None, row, lines, prep, selection, before=before, links=links):
-            raise InvalidFields(["expected_digest"])
+    review = _correction_review(
+        db, before, values, row, lines, prep, copy_rows, links, ctx, reviewing=expected_digest is not UNREVIEWED)
+    if expected_digest is not UNREVIEWED and expected_digest != review["digest"]:
+        raise InvalidFields(["expected_digest"])
     if "medication_changes" in prep:
         row["medication_changes"] = canonical(prep["medication_changes"]).decode() if prep["medication_changes"] else None
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
@@ -953,7 +958,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     if basis := _paper_write_basis(values, prep, before=before):
         paper_lifecycle.save_paper_origin_tx(db, prescription_id, expected_version + 1, row["patient_id"], actor,
                                              prep["paper_origin"], basis=basis)
-    if not _keeps_period_confirmation(before, lines, prep):
+    if before["period_confirmed_at"] and not review["period_confirmation_kept"]:
         # A pharmacist's confirmation covers the periods they saw; changed periods need it again.
         db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=NULL, period_confirmed_at=NULL "
                    "WHERE prescription_id=?", (prescription_id,))
@@ -1060,6 +1065,58 @@ def _schedule_signatures(items, line_map=None):
             tuple(sorted(targets)),
         ))
     return Counter(signatures)
+
+
+def _draft_record(values, row, lines, prep, copy_rows, shown, *, before=None, read=None, origin=None):
+    """訂正の照合とプレビューで、保存する行・追加指示・紙の根拠を同じ入力から組み立てる。"""
+    prescription_id = before["prescription_id"] if before else None
+    origin = before or origin or {}
+    if before:
+        shown["current_version"] = before["version"]
+        shown.update({key: before[key] for key in ("copied_from", "copy_origin") if key in before})
+    if origin.get("read_source_kind"):
+        shown.update(read_source_kind=origin["read_source_kind"], dispensed_on=origin.get("dispensed_on"))
+    if "instructions" in prep:
+        shown["instructions"] = prep["instructions"]
+    if copy_rows is not None:
+        shown["copy_row_ids"] = copy_rows
+    for field in medication.INPUTS:
+        if field in prep:
+            shown[field] = prep[field]
+    result = {**row, **shown, "prescription_id": prescription_id, "lines": lines,
+              "prep_groups": prep["prep_groups"], "mixes": prep["mixes"], "unverified_products": prep["unverified_products"],
+              "rp_numbers": rp.rp_numbers(lines)}
+    if "paper_origin" in prep:
+        result["paper_origin"] = prep["paper_origin"]
+        # 照合には保存後の根拠を使う。入力内容や確認用の digest には書き戻さない。
+        result["paper_origin_basis"] = (_paper_write_basis(values, prep, before=before, read=read)
+                                        or before["paper_origin"]["basis"])
+    return result
+
+
+def _correction_review(db, before, values, row, lines, prep, copy_rows, links, ctx, *, reviewing=True):
+    """訂正の確認と保存で、同じ入力・根拠・確定状態をダイジェストに結ぶ。"""
+    from pharmacy_carryover_registration import correction
+
+    key = before["prescription_id"]
+    selection = digest = None
+    if reviewing:
+        source_id, selection = _draft_comparison(db, key, row, lines, prep)
+        digest = _review_digest(key, None, row, lines, prep, selection, before=before, links=links)
+    else:
+        source_id = _draft_source_id(db, row)
+    result = _draft_record(values, row, lines, prep, copy_rows,
+                           {"source_id": source_id, "selection": selection, "duplicate": None}, before=before)
+    keep = bool(before["period_confirmed_at"] and _keeps_period_confirmation(before, lines, prep))
+    invalidated = False
+    if keep:
+        invalidated, basis = correction(db, before, result, ctx)
+        if reviewing and basis:
+            digest = payload_hash([digest, basis, invalidated])
+    result.update(digest=digest, period_confirmation_kept=keep and not invalidated, carryover_invalidated=invalidated)
+    if result["period_confirmation_kept"]:
+        result["period_confirmed_at"] = before["period_confirmed_at"]
+    return result
 
 
 def _keeps_period_confirmation(before, lines, prep):
@@ -1273,7 +1330,7 @@ def _check_carry_over(before, values, *, copying=False):
 
 
 def draft(db, values, *, prescription_id=None, expected_source_version=None, expected_previous_key=None,
-          expected_version=UNREVIEWED, read=None, documents=(), registration_choice=registration.OMITTED):
+          expected_version=UNREVIEWED, read=None, documents=(), registration_choice=registration.OMITTED, ctx=None):
     """A prescription as a save would write it, through the same checks, with nothing written (no source either).
 
     ``prescription_id`` names the record being edited: its fields fill what the draft leaves out, as in an update.
@@ -1300,16 +1357,8 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
         row, lines, prep, copy_rows = _clean_correction(db, before, values)
         _check_copy_source(db, row["patient_id"], values, lines, expected_source_version=expected_source_version,
                            expected_previous_key=expected_previous_key)
-        source_id, selection = _draft_comparison(db, prescription_id, row, lines, prep)
-        digest = _review_digest(prescription_id, None, row, lines, prep, selection,
-                                before=before, links=_correction_links(db, before))
-        shown = {"source_id": source_id, "selection": selection, "digest": digest, "duplicate": None}
-        # 訂正元の版は、まだ登録していない入力自身の version と区別する。
-        shown["current_version"] = before["version"]
-        if before["period_confirmed_at"] and _keeps_period_confirmation(before, lines, prep):
-            shown["period_confirmed_at"] = before["period_confirmed_at"]
-        shown.update({key: before[key] for key in ("copied_from", "copy_origin") if key in before})
-        origin = before
+        result = _correction_review(
+            db, before, values, row, lines, prep, copy_rows, _correction_links(db, before), ctx)
     else:
         row, lines, prep = _clean_new(db, values, read)
         copied_from, _, fields, shown = _registration(
@@ -1319,24 +1368,8 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
             shown["copied_from"] = copied_from
         copy_rows = prep.get("copy_row_ids")
         row["issued_on_basis"] = fields["issued_on_basis"] if fields is not None else "manual"
-        origin = fields or {}
-    if origin.get("read_source_kind"):
-        shown.update(read_source_kind=origin["read_source_kind"], dispensed_on=origin.get("dispensed_on"))
-    if "instructions" in prep:
-        shown["instructions"] = prep["instructions"]
-    if copy_rows is not None:
-        shown["copy_row_ids"] = copy_rows
-    for field in medication.INPUTS:
-        if field in prep:
-            shown[field] = prep[field]
-    result = {**row, **shown, "prescription_id": prescription_id, "lines": lines,
-              "prep_groups": prep["prep_groups"], "mixes": prep["mixes"], "unverified_products": prep["unverified_products"],
-              "rp_numbers": rp.rp_numbers(lines)}
+        result = _draft_record(values, row, lines, prep, copy_rows, shown, read=read, origin=fields)
     if "paper_origin" in prep:
-        result["paper_origin"] = prep["paper_origin"]
-        # 照合には保存後の根拠を使う。入力内容や確認用の digest には書き戻さない。
-        result["paper_origin_basis"] = (_paper_write_basis(values, prep, before=before, read=read)
-                                        or before["paper_origin"]["basis"])
         original = (paper_lifecycle.original_paper_origin(db, prescription_id)
                     if prescription_id is not None else prep["paper_origin"])
         result["three_layer"] = paper_lifecycle.three_layer_view(
@@ -1353,12 +1386,12 @@ def three_layer_view(db, prescription_id, *, dispensed=None, paper=None):
 
 def update(db, prescription_id, values, *, expected_version, actor,
            expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
-           expected_digest=UNREVIEWED):
+           expected_digest=UNREVIEWED, ctx=None):
     """Replace a prescription's fields and lines; it stays with the patient it was recorded for."""
     with transaction(db):
         return update_tx(db, prescription_id, values, expected_version=expected_version, actor=actor,
                          expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version,
-                         expected_allergies_digest=expected_allergies_digest, expected_digest=expected_digest)
+                         expected_allergies_digest=expected_allergies_digest, expected_digest=expected_digest, ctx=ctx)
 
 
 def for_patient(db, patient_id, *, limit=20, offset=0, include_empty_instructions=False, include_instruction_state=False):
@@ -1544,7 +1577,7 @@ def void(db, prescription_id, kind, note, *, superseded_by=None, expected_versio
                        expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version)
 
 
-def audit_retained_course(db, actor, action, before, *, reason=None, for_review=False):
+def audit_retained_course(db, actor, action, before, *, reason=None, for_review=False, carryover_review=None):
     """For a metadata-only revision, preserve the attachment keys of a non-contiguous edition in its audit."""
     key = before["prescription_id"]
     after = prescription(db, key, for_review=for_review, positions=True)
@@ -1554,6 +1587,8 @@ def audit_retained_course(db, actor, action, before, *, reason=None, for_review=
         snapshot["instruction_positions"] = positions
     if reason is not None:
         snapshot["reason"] = reason
+    if carryover_review:
+        snapshot["carryover_review"] = carryover_review
     audit(db, actor, action, key, before, snapshot)
     return after
 
@@ -1592,9 +1627,20 @@ def restore(db, prescription_id, note, *, expected_version, actor,
                           expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version)
 
 
+def preview_period_review(db, prescription_id, *, ctx, expected_version, expected_patient_id=None,
+                          expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
+    """保存済みの版だけを対象に、期間の再確認が必要か薬剤師に返す。"""
+    from pharmacy_carryover_registration import period_review
+
+    pharmacy_staff.require_pharmacist(db, ctx.staff_id, ctx.registry)
+    record = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
+                                    expected_allergies_digest=expected_allergies_digest)
+    return period_review(db, record, ctx)
+
+
 def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry,
                        expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
-                       ctx=None):
+                       ctx=None, carryover_review_digest=None):
     """The checked period confirmation inside a caller's transaction; pharmacists only, office staff stop at drafts.
 
     The version is the one the pharmacist looked at, so periods edited since then are never confirmed unseen."""
@@ -1614,18 +1660,22 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
         from pharmacy_medication_review import check_period_references
         check_period_references(db, before)
     from pharmacy_carryover_registration import recheck_periods
-    recheck_periods(db, before, ctx)
+    if carryover_review_digest is not None and (ctx is None or ctx.staff_id != actor):
+        raise InvalidFields(["carryover_review_digest"])
+    review = recheck_periods(db, before, ctx, carryover_review_digest)
     now = time.time()
     db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=?, period_confirmed_at=?, version=version+1, "
                "updated_at=? WHERE prescription_id=? AND version=?", (actor, now, now, prescription_id, expected_version))
-    return audit_retained_course(db, actor, "pharmacy.prescription.confirm-periods", before)
+    return audit_retained_course(db, actor, "pharmacy.prescription.confirm-periods", before,
+                                 carryover_review=review)
 
 
 def confirm_periods(db, prescription_id, *, expected_version, actor, registry,
                     expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
-                    ctx=None):
+                    ctx=None, carryover_review_digest=None):
     """Confirm the dosing periods of one prescription as checked by a pharmacist."""
     with transaction(db):
         return confirm_periods_tx(db, prescription_id, expected_version=expected_version, actor=actor, registry=registry,
                                   expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version,
-                                  expected_allergies_digest=expected_allergies_digest, ctx=ctx)
+                                  expected_allergies_digest=expected_allergies_digest, ctx=ctx,
+                                  carryover_review_digest=carryover_review_digest)

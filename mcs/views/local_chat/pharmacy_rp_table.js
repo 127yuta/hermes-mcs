@@ -57,15 +57,23 @@ function rxMenu(form) {
   const show = (place, cls, label, items, back, anchor = null) => {
     close(false);
     const node = el("div", null, `rx-popup ${cls}`, {role: "menu", "aria-label": label});
+    if (cls === "rx-menu") {
+      node.append(el("strong", label, "rx-menu-target", {role: "presentation"}));
+      const box = anchor.getBoundingClientRect?.();
+      if (box) {
+        node.style.setProperty("--rx-menu-end", box.right + "px");
+        node.style.setProperty("--rx-menu-start", box.bottom + "px");
+      }
+    }
     const entries = items.filter(Boolean).map(item => {
       const button = el("button", null, "rx-menu-item", {type: "button", role: "menuitem", tabIndex: -1});
-      button.append(el("span", item.label));
+      button.append(el("span", item.disabled && item.reason ? item.label + "（" + item.reason + "）" : item.label));
       if (item.hint) button.append(el("kbd", item.hint));
       // Keep the selection shortcut in focus on an empty row. Otherwise Space would insert a row.
       if (item.disabled && item.keepFocus) button.setAttribute("aria-disabled", "true");
       else button.disabled = Boolean(item.disabled);
       button.onmousedown = event => event.preventDefault();
-      button.onclick = () => {if (!item.disabled && !button.disabled) {close(false); return item.run();}};
+      button.onclick = () => {if (open?.node === node && !item.disabled && !button.disabled) {close(false); return item.run();}};
       node.append(button);
       return {...item, button};
     });
@@ -1309,10 +1317,21 @@ function rxGrid(record, options = {}) {
       rp.refreshHead();
     });
     for (const control of [started, days, interval]) control.addEventListener("input", () => rp.refreshPeriod());
-    started.addEventListener("input", () => {rp.startFromBand = false; rp.startFromCarried = false;});
+    rp.periodOrigin = "unknown_draft";
+    started.addEventListener("input", event => {
+      if (event.rxFilled || event.draftRestored) return;
+      const previous = rp.startFromCarried || ["batch_reference", "manual_retype_auto"].includes(rp.periodOrigin);
+      rp.periodOrigin = !started.value ? "cleared" : previous ? "manual_retype_auto" : "manual";
+      rp.startFromBand = false;
+      rp.startFromCarried = false;
+      rp.startOrigin = "";
+      delete started.dataset.startOrigin;
+    });
     rp.draftDates = () => [Boolean(rp.startFromBand), isCalculated(), endCleared];
     rp.enteredEnd = () => isCalculated() ? null : ended.value || null;
-    rp.restoreDates = ([band, calculated, cleared]) => {
+    rp.restoreDates = ([band, calculated, cleared, startCleared = true]) => {
+      // An empty date in a legacy draft may have been deliberately cleared.
+      rp.periodOrigin = !started.value && startCleared ? "cleared" : "unknown_draft";
       rp.startFromBand = band;
       rp.startFromCarried = false;
       calculatedEnd = "";
@@ -1324,10 +1343,12 @@ function rxGrid(record, options = {}) {
         setPeriodWarning();
       }
     };
-    rp.carry = () => ({startFromBand: rp.startFromBand, startFromCarried: Boolean(rp.startFromCarried), endDerived: isCalculated(), endCleared,
+    rp.carry = () => ({periodOrigin: rp.periodOrigin, startFromBand: rp.startFromBand, startFromCarried: Boolean(rp.startFromCarried),
+      endDerived: isCalculated(), endCleared,
       calculating: Boolean(periodRequest && !ended.value), calculationFailed, warning: rp.periodWarning.textContent,
       direction: directions.save(), review: rp.reviewState()});
     rp.adopt = (state, {keepDirection = false} = {}) => {
+      rp.periodOrigin = state.periodOrigin;
       rp.startFromBand = state.startFromBand;
       rp.startFromCarried = Boolean(state.startFromCarried);
       endCleared = state.endCleared;
@@ -1349,6 +1370,8 @@ function rxGrid(record, options = {}) {
       const fixedStart = started.value && Boolean(rp.startFromBand) !== Boolean(other.startFromBand);
       const fixedEnd = ended.value && isCalculated() !== other.endDerived;
       if (fixedStart) rp.startFromBand = false;
+      if (other.periodOrigin === "cleared" || other.periodOrigin === "batch_reference" ||
+          rp.periodOrigin === "manual" && other.periodOrigin !== "manual") rp.periodOrigin = other.periodOrigin;
       if (fixedEnd) {
         calculatedEnd = "";
         periodNote.textContent = "個別に入力した終了日";
@@ -1530,6 +1553,13 @@ function rxGrid(record, options = {}) {
     });
     return row;
   };
+  // A QR instruction can span Rps. Check the picks made before the rows left,
+  // including picks on an Rp that will be removed and may later be restored.
+  function forgetDepartedTargets(sources, departed) {
+    for (const source of sources) {
+      for (const row of departed) source.directions.forgetRemovedTarget(row);
+    }
+  }
   function reviewRemainingInstructions(rp, departed) {
     if (departed.some(row => row.wasNamed) && !named(rp).length) rp.rememberInstructions();
   }
@@ -1539,13 +1569,15 @@ function rxGrid(record, options = {}) {
     row.closeDrugPicker?.();
     options.unmark?.(row.inputs.drug_name);
     const index = rowsOf(rp).indexOf(row);
+    const list = rps();
     if (undo) rp.before(removedAt);
     const shared = rp.values(), state = rp.carry();
     row.remove();
+    forgetDepartedTargets(list, [row]);
     reviewRemainingInstructions(rp, [row]);
     let rpRemoved = false, placeholder = null;
     if (!rowsOf(rp).length) {
-      if (rps().length > 1) {removeRp(rp); rpRemoved = true;} else rp.insertBefore(placeholder = drugRow({}), rp.usageRow);
+      if (list.length > 1) {removeRp(rp); rpRemoved = true;} else rp.insertBefore(placeholder = drugRow({}), rp.usageRow);
     }
     if (undo) {
       lastRemoved = {row, rp, index, placeholder, shared, state};
@@ -1651,11 +1683,12 @@ function rxGrid(record, options = {}) {
   const moveRows = (rows, target, place, label) => {
     const rp = grid.rpOf(rows[0]);
     if (!prepareMove(rp, target, rows)) return false;
-    const fromRows = rowsOf(rp), fromState = rp.carry();
+    const list = rps(), fromRows = rowsOf(rp), fromState = rp.carry();
     const targetRows = target ? rowsOf(target) : null, targetReview = target?.reviewState();
     const to = target || rpBody([{...rp.values()}]);
     if (!target) rowsOf(to).forEach(blank => blank.remove());
     for (const row of rows) to.insertBefore(row, to.usageRow);
+    forgetDepartedTargets(list, rows);
     if (!target) {
       to.adopt(fromState);
       place(to);
@@ -1672,6 +1705,8 @@ function rxGrid(record, options = {}) {
     edited();
     const groups = rp.isConnected ? [to, rp] : [to];
     grid.history?.order(label, groups, rows[0].inputs.drug_name, () => {
+      // A different Rp may have picked a shared instruction since the move.
+      forgetDepartedTargets(rps(), rows);
       restoreRp(rp, movedFrom);
       for (const row of fromRows) rp.insertBefore(row, rp.usageRow);
       // The history has already checked the shared inputs. Restore the row
@@ -1758,6 +1793,26 @@ function rxGrid(record, options = {}) {
 
   // ---- Menus.
   grid.menu = null;
+  // Capture after blur commits the previous field. The destination menu keeps
+  // the original snapshot, including the prescription and patient editions.
+  function menuScope(rp, back, row = null) {
+    const selection = grid.readSelection(), rows = rowsOf(rp);
+    const current = () => selection.current({periodRows: row ? [row] : rows});
+    const valid = (check = current) => table.contains(rp) && (!row || grid.rpOf(row) === rp) && check();
+    const expired = () => {
+      options.message?.(selection.reason || "患者、処方、選択範囲、編集権限を確認し、操作を開き直してください。");
+      if (back.isConnected) back.focus();
+    };
+    const show = (anchor, label, items) => {
+      if (!valid()) return expired();
+      const guarded = items.filter(Boolean).map(item => ({...item, run: () => {
+        if (valid(item.current)) return item.run();
+        expired();
+      }}));
+      grid.menu.show(anchor.closest(".rx-c-op"), "rx-menu", label, guarded, back, anchor);
+    };
+    return {selection, show};
+  }
   function openRowMenu(row, back) {
     const rp = grid.rpOf(row);
     if (!rp || !grid.menu) return;
@@ -1765,41 +1820,42 @@ function rxGrid(record, options = {}) {
     row.op.focus({preventScroll: true});
     if (!table.contains(row) || grid.rpOf(row) !== rp) return;
     const list = rps(), at = list.indexOf(rp), rows = rowsOf(rp), index = rows.indexOf(row);
-    const selection = grid.readSelection();
-    const run = (action, current = () => selection.current({periodRows: [row]})) => {
-      if (current()) return action();
-      options.message?.("薬や選択範囲が変わりました。対象を確認して操作を開き直してください。");
-      if (back.isConnected) back.focus();
-    };
+    const scope = menuScope(rp, back, row), {selection} = scope;
+    const name = row.inputs.drug_name.value.trim() || "薬品名を入力してください";
+    const count = selection.selected.length;
+    const label = `${rp.getAttribute("aria-label")}・この薬　${name}` +
+      (count ? `　選択中 ${count}薬（この薬${marked(row) ? "を含む" : "は未選択"}）` : "");
     const items = [
       {label: marked(row) ? "この行の選択を解除" : "この行を選ぶ", hint: "Space", keys: [" "], keepFocus: true,
-        disabled: !!selection.reason || !selection.rows.includes(row), run: () => run(() => {
+        disabled: !selection.rows.includes(row), run: () => {
           grid.toggleSelection(row);
           back.focus();
-        })},
+        }},
       row.dataset.code && {label: "薬品を選び直す", run: row.reselectDrug},
-      {label: "上に薬剤を挿入", hint: "Shift+O", keys: ["O"], disabled: grid.full(), run: () => grid.insertRow(rp, null, row)?.inputs.drug_name.focus()},
-      {label: "下に薬剤を挿入", hint: "O", keys: ["o"], disabled: grid.full(), run: () => grid.insertRow(rp, row)?.inputs.drug_name.focus()},
+      {label: "上に薬剤を挿入", hint: "Shift+O", keys: ["O"], disabled: grid.full(), reason: "上限です。行数を確認", run: () => grid.insertRow(rp, null, row)?.inputs.drug_name.focus()},
+      {label: "下に薬剤を挿入", hint: "O", keys: ["o"], disabled: grid.full(), reason: "上限です。行数を確認", run: () => grid.insertRow(rp, row)?.inputs.drug_name.focus()},
       {label: "この薬剤を外す", hint: "Del", keys: ["Delete", "Del"], run: () => {
         const left = grid.removeRow(row);
         const next = left ? rowsOf(left)[Math.min(index, rowsOf(left).length - 1)] : rps()[Math.min(at, rps().length - 1)]?.querySelector(".rx-drug");
         (next?.inputs.drug_name || undoBar.querySelector("button"))?.focus();
       }},
-      {label: "前の剤とまとめる", hint: "J", keys: ["j", "J"], disabled: at < 1, run: () => joinInto(rp, back)},
-      {label: "ここから下を新しい剤に分ける", hint: "S", keys: ["s", "S"], disabled: index < 1, run: () => {grid.split(row); back.focus();}},
-      {label: "別の剤へ移す", hint: "M", keys: ["m", "M"], run: () => openMoveMenu(row, back)},
+      {label: "前の剤とまとめる", hint: "J", keys: ["j", "J"], disabled: at < 1, reason: "2剤目以降で操作", run: () => joinInto(rp, back)},
+      {label: "ここから下を新しい剤に分ける", hint: "S", keys: ["s", "S"], disabled: index < 1, reason: "剤の2行目以降で操作", run: () => {grid.split(row); back.focus();}},
+      {label: "別の剤へ移す", hint: "M", keys: ["m", "M"], run: () => openMoveMenu(row, back, scope, label)},
       {label: "詳細を開く", hint: "D", keys: ["d", "D"], run: () => {row.openMore();}},
       grid.viewDrug && {label: "この薬を調剤別で見る", run: () => grid.viewDrug("prep", row, back)},
       grid.viewDrug && {label: "この薬の服用・投与を見る", run: () => grid.viewDrug("dose", row, back)},
       ...RX_ROW_ACTIONS.map(action => {
         const plan = grid.prepOperation(action.type, row, null, selection);
-        return {label: action.label + plan.caption, hint: action.hint, keys: action.keys,
-          disabled: !plan.canOpen, run: () => run(() => action.run(row, grid), plan.current)};
+        const reason = action.type === "batch" && !plan.canOpen ?
+          selection.pending || (count < 2 || !marked(row) ? "この薬を含めて2薬以上を選択" : "入力中の操作を終えてください") : "";
+        return {label: action.label + plan.caption, reason, hint: action.hint, keys: action.keys,
+          disabled: !plan.canOpen, current: plan.current, run: () => action.run(row, grid)};
       }),
     ];
-    grid.menu.show(row.querySelector(".rx-c-op"), "rx-menu", `${rp.getAttribute("aria-label")}の薬剤の操作`, items, back, row.op);
+    scope.show(row.op, label, items);
   }
-  function openMoveMenu(row, back) {
+  function openMoveMenu(row, back, scope, label) {
     const here = grid.rpOf(row);
     const items = rps().filter(rp => rp !== here).map((rp, index) => {
       const hint = index < 9 ? String(index + 1) : "";
@@ -1807,22 +1863,26 @@ function rxGrid(record, options = {}) {
         run: () => {grid.moveRow(row, rp); back.focus();}};
     });
     items.push({label: "新しい剤へ", hint: "N", keys: ["n", "N"], run: () => {grid.moveRow(row, null); back.focus();}});
-    grid.menu.show(row.querySelector(".rx-c-op"), "rx-menu", "移す先の剤", items, back, row.op);
+    scope.show(row.op, label + "　この薬の移動先", items);
   }
   function openRpMenu(rp, back) {
-    if (!grid.menu) return;
-    const list = rps(), at = list.indexOf(rp);
+    if (!grid.menu || !table.contains(rp)) return;
+    const anchor = rp.usageRow.querySelector(".rx-op");
+    anchor.focus({preventScroll: true});
+    if (!table.contains(rp)) return;
+    const scope = menuScope(rp, back), at = rps().indexOf(rp);
     const items = [
       {label: rp.detail.hidden ? "詳細を開く" : "詳細を閉じる", hint: "D", keys: ["d", "D"], run: () => {
         rp.expand(rp.detail.hidden);
         (rp.detail.hidden ? back : rp.inputs.per_day).focus();
       }},
       {label: "剤形を選ぶ", hint: "K", keys: ["k", "K"], run: () => {rp.inputs.form.focus();}},
-      {label: "薬剤を足す", hint: "O", keys: ["o"], disabled: grid.full(), run: () => grid.appendDrug(rp)},
-      {label: "前の剤とまとめる", hint: "J", keys: ["j", "J"], disabled: at < 1, run: () => joinInto(rp, back)},
+      {label: "薬剤を足す", hint: "O", keys: ["o"], disabled: grid.full(), reason: "上限です。行数を確認", run: () => grid.appendDrug(rp)},
+      {label: "前の剤とまとめる", hint: "J", keys: ["j", "J"], disabled: at < 1, reason: "2剤目以降で操作", run: () => joinInto(rp, back)},
     ];
-    grid.menu.show(rp.usageRow.querySelector(".rx-c-op"), "rx-menu", `${rp.getAttribute("aria-label")}の操作`, items, back,
-      rp.usageRow.querySelector(".rx-op"));
+    const names = rowsOf(rp).map(row => row.inputs.drug_name.value.trim()).filter(Boolean);
+    scope.show(anchor, rp.getAttribute("aria-label") + "全体・" + names.length + "薬" +
+      (names.length ? "　" + names[0] + (names.length > 1 ? " ほか" + (names.length - 1) + "薬" : "") : ""), items);
   }
   // Joined, an rp's own fields are gone: the focus goes to the usage of the rp it joined when it came from them.
   function joinInto(rp, back) {
@@ -1992,16 +2052,7 @@ function rxTablePages(form, grid, controls) {
     port.style.setProperty("--rx-page-tail", tail + "px");
     if (step) port.scrollTop = lower;
     align();
-    const menu = wanted && target.closest(".rx-menu");
-    if (menu) {
-      // The last row may touch the bottom edge. Place the menu inside the
-      // visible page, not on the following (clipped) row.
-      const top = port.getBoundingClientRect().top + port.clientTop + head;
-      const cell = menu.parentElement.getBoundingClientRect();
-      menu.style.setProperty("--rx-menu-room", room + "px");
-      const y = Math.max(top, Math.min(cell.bottom, top + room - menu.offsetHeight));
-      menu.style.setProperty("--rx-menu-top", y - cell.top - menu.parentElement.clientTop + "px");
-    } else if (wanted && upper > lower) {
+    if (wanted && !target.closest(".rx-menu") && upper > lower) {
       const top = port.getBoundingClientRect().top + port.clientTop + head;
       let box = target.getBoundingClientRect();
       // Keep a portion's original amount beside the focused input. At large
@@ -2113,7 +2164,7 @@ function rxDraftRows(form, grid) {
   grid.table.dataset.noDraft = "true";
   if (grid.prepPanel) grid.prepPanel.dataset.noDraft = "true";
   form.append(field);
-  let original, drugs, products, directions, applying = false;
+  let original, drugs, products, directions, initial, initialValue, applying = false;
   const controls = row => [...Object.values(row.inputs), ...Object.values(row.more || {})];
   const values = row => controls(row).map(input => input.value);
   const product = row => JSON.stringify([row.dataset.system, row.dataset.code]);
@@ -2133,24 +2184,30 @@ function rxDraftRows(form, grid) {
       });
       const supplements = rp.directions.supplements.fields.map(({kind, input}) => [kind.value, input.value]);
       return [original.indexOf(rp) + 1, values(rp), rp.values().timings, supplements, rows,
-        rp.draftDates(), directions.has(rp) && directions.get(rp) !== direction(rp), rp.pendingInstructions()];
+        [...rp.draftDates(), rp.periodOrigin === "cleared"], directions.has(rp) && directions.get(rp) !== direction(rp), rp.pendingInstructions()];
     });
     const groups = grid.prep.groups.map(group => [group.kind, group.label || "", group.note || "", group.timings || [],
       group.keys.map(key => keys.get(key)).filter(Boolean)]).filter(group => group[4].length);
     const changes = grid.mixPlan().changes;
     const mixes = grid.prep.mixes.map(mix => [mix.ratio_text || "", mix.note || "", changes.has(mix.mix_no)]);
-    return JSON.stringify([1, parts, groups, mixes]);
+    return [3, parts, groups, mixes, Boolean(grid.usedStartReference), grid.bandOrigin ?? "unknown_draft"];
   }
   function reset() {
     original = grid.rps();
     drugs = grid.rows();
     products = new Map(drugs.map(row => [row, product(row)]));
     directions = new Map(original.map(rp => [rp, direction(rp)]));
-    field.value = snapshot();
+    // The editor includes the pristine field value in the draft key. Keep that key stable.
+    const data = snapshot();
+    initial = JSON.stringify(data);
+    const [, parts, groups, mixes] = data;
+    for (const part of parts) part[5].pop();
+    initialValue = field.value = JSON.stringify([1, parts, groups, mixes]);
   }
   function sync(notify) {
     if (applying) return;
-    const value = snapshot();
+    const saved = JSON.stringify(snapshot());
+    const value = saved === initial ? initialValue : saved;
     if (field.value === value) return;
     field.value = value;
     if (notify) rxNotify(field);
@@ -2172,14 +2229,17 @@ function rxDraftRows(form, grid) {
     });
   };
   function valid(data) {
-    if (!array(data, 4) || data[0] !== 1 || !data.slice(1).every(Array.isArray)) return false;
+    const legacy = array(data, 4) && data[0] === 1;
+    const current = array(data, 6) && data[0] === 3 && ["manual", "unknown_draft", "batch_reference"].includes(data[5]);
+    if (!legacy && (!(current || array(data, 5) && data[0] === 2) || typeof data[4] !== "boolean")) return false;
+    if (!data.slice(1, 4).every(Array.isArray)) return false;
     const [, parts, groups, mixes] = data;
     if (!parts.length || parts.length > RX_MAX_LINES || groups.length > 20 || mixes.length > 20) return false;
     const rps = new Set(), rows = new Set();
     const take = (id, base, used) => id === 0 || Number.isInteger(id) && id > 0 && id <= base.length && !used.has(id) && used.add(id);
     let count = 0;
     for (const part of parts) {
-      if (!array(part, 8) || !array(part[5], 3) || ![...part[5], part[6], part[7]].every(flag => typeof flag === "boolean")) return false;
+      if (!array(part, 8) || !array(part[5], legacy ? 3 : 4) || ![...part[5], part[6], part[7]].every(flag => typeof flag === "boolean")) return false;
       const [source, input, times, extra, lines] = part;
       if (!take(source, original, rps) || !validFields(input, original[0]) || !timings(times) ||
           !Array.isArray(extra) || extra.length > 99 || !extra.every(s => array(s, 2) &&
@@ -2238,7 +2298,9 @@ function rxDraftRows(form, grid) {
     rp.checkInstructions();
     rp.restoreDates(dates);
   }
-  function restore([, parts, groups, mixes]) {
+  function restore([, parts, groups, mixes, usedReference = true, origin = "unknown_draft"]) {
+    grid.bandOrigin = origin;
+    if (usedReference || origin === "batch_reference") grid.usedStartReference = true;
     grid.restoreRows(parts.map(part => ({
       source: original[part[0] - 1], apply: rp => applyPart(rp, part),
       drugs: part[4].map(line => ({source: drugs[line[0] - 1], apply: row => applyDrug(row, line)})),

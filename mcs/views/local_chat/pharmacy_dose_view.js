@@ -157,7 +157,9 @@ function rxDoseSlots(line, master, {dailyOnly = true} = {}) {
 
 const RX_MISSING_TARGET_NOTICE = "指示の対象の薬を特定できません。原本を確認してください。";
 
-function rxViewTargets(item, rx, rows, groups, mixes) {
+// Resolve positions in the referenced revision. A scan keeps its original
+// positions even when a product still needs to be selected in the editor.
+function rxViewTargets(item, rx, groups, mixes, lineAt, hasLine) {
   const targets = item.targets || [], scope = targets[0]?.scope;
   const injection = item.status === "confirmed" && (item.kind === "injection" || item.kind === "injection_mix");
   if (injection && !["line", "rp"].includes(scope) && !(scope === "mix" && item.kind === "injection_mix")) return null;
@@ -170,8 +172,8 @@ function rxViewTargets(item, rx, rows, groups, mixes) {
     // their display positions but do not join a prescription or RP instruction.
     let matched = false;
     for (const n of rxTargetLines([target], rx).positions) {
-      const line = rows[n - 1]?.line;
-      if (!line?.drug_name?.trim()) {
+      const line = lineAt(n);
+      if (!line || !hasLine(n)) {
         if (rx.rows && (scope === "prescription" || scope === "rp") && line?.spare) continue;
         return null;
       }
@@ -295,11 +297,12 @@ function rxDoseProjection(rx, {dailyOnly = true, paper = null} = {}) {
       groups: [], instructions: [], ...rxDoseSlots(line, master, {dailyOnly})};
   });
   const groups = rx.unreadable_targets ? [] : rx.prep_groups || [];
+  const named = n => rows[n - 1]?.line.drug_name?.trim();
   const usable = groups.filter(group => {
     const numbers = group.positions || [];
     const known = Array.isArray(numbers) && numbers.length && new Set(numbers).size === numbers.length &&
       Number.isInteger(group.group_no) && group.group_no > 0 && Object.hasOwn(RX_PREP_KINDS, group.kind) &&
-      numbers.every(n => Number.isInteger(n) && rows[n - 1]?.line.drug_name?.trim()) &&
+      numbers.every(n => Number.isInteger(n) && named(n)) &&
       groups.filter(g => g.group_no === group.group_no).length === 1 &&
       (!group.keys || group.keys.length === numbers.length) && rxKnownTimings(group.timings ?? []);
     if (known) for (const n of numbers) rows[n - 1].groups.push(group);
@@ -319,7 +322,7 @@ function rxDoseProjection(rx, {dailyOnly = true, paper = null} = {}) {
     return true;
   });
   const instructions = (rx.unreadable_targets ? [] : rx.instructions || []).map((item, i) => {
-    const positions = (!item.stale || item.stale === "course") && rxViewTargets(item, rx, rows, usable, mixed);
+    const positions = (!item.stale || item.stale === "course") && rxViewTargets(item, rx, usable, mixed, n => rows[n - 1]?.line, named);
     const stale = item.stale || (!positions ? "target" : !rxViewScopeMatches(item, usable) ? "course" : "");
     // A changed course retains the drug identities for warnings only. Never
     // attach the stale instruction or guess a scope after a target was lost.
@@ -689,6 +692,9 @@ function rxDoseMarkView(mark, row, {key: timing, periods}, {day, model, jump, sc
   details.rxCell = {source: row.source, timing};
   details.ontoggle = () => {
     if (!details.open || details.children.length > 1 || !model.index.current()) return;
+    const selection = jump && model.rx.readSelection?.();
+    const current = () => !selection || selection.current({selection: false});
+    if (jump) details.append(el("strong", `この薬の${RX_TIMINGS[timing]}　${row.position}行目　${row.line.drug_name || "薬品名未入力"}`));
     if (group) {
       const members = model.index.byGroup.get(group).rows;
       const scope = [rxScopeText(group), group.note].filter(Boolean).join("　");
@@ -716,12 +722,22 @@ function rxDoseMarkView(mark, row, {key: timing, periods}, {day, model, jump, sc
       details.append(el("div", original + rxInstructionSummary(item, model.rx), "hc-note"));
     }
     if (!jump) return;
+    const expired = () => {
+      details.append(el("p", "処方順に戻り、薬と編集権限を確認してください。", "hc-caution", {role: "status"}));
+    };
+    if (!current()) return expired();
+    const edit = (ref, button) => {
+      if (current()) return jump(ref, button);
+      for (const action of details.querySelectorAll("button")) action.remove();
+      expired();
+      details.querySelector("summary").focus();
+    };
     const count = entry ? entry.keys.size : group.positions.length;
     const target = entry ? "追加指示" + number : rxGroupName(group);
     const scope = item || group;
     const range = scope.starts_on || scope.ends_on ? rxScopeText({...scope, timings: []}) : "全期間";
     if (!entry && group.kind !== "crush") {
-      details.append(rxViewAction(`この薬の${RX_TIMINGS[timing]}だけを編集（${range}）`, jump,
+      details.append(rxViewAction(`この薬の${RX_TIMINGS[timing]}だけを編集（${range}）`, edit,
         {group, member: row, timing, cell: true, key: row.key, position: row.position,
           starts_on: scope.starts_on, ends_on: scope.ends_on}));
     }
@@ -733,7 +749,7 @@ function rxDoseMarkView(mark, row, {key: timing, periods}, {day, model, jump, sc
     const ref = entry ? {number, member: row, key: row.key, timing, starts_on: item.starts_on, ends_on: item.ends_on} :
       {group, member: row, timing};
     const title = entry ? target + (shared ? "全体を開く" : "を開く") : target + "の組全体を編集";
-    const open = rxViewAction(`${title}（対象${count}薬・${range}）`, jump, ref);
+    const open = rxViewAction(`${title}（対象${count}薬・${range}）`, edit, ref);
     if (jump && item?.kind === "packing") {
       // Name the medicine and time, so the same instruction stays distinct between cells.
       open.setAttribute("aria-label", [row.position + "行目", row.line.drug_name, RX_TIMINGS[timing],

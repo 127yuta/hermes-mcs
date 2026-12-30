@@ -748,6 +748,25 @@ class ResidualReconciliation(TestCase):
                     self.assertEqual((row["reasons"], row["planned_days"], row["zero_delivery_check"]),
                                      (["medication_change"], None, False))
 
+    def test_untranscribed_paper_holds_only_the_matched_row_before_and_after_inquiry(self):
+        other = drug(drug_name="合成薬B", drug_code="690000002", rp_no=2)
+        paper = {"lines": [{"drug_name": "合成薬A", "drug_code": "690000001", "rp_no": 1,
+                            "code_system": "mhlw_medicine", "origin_position": 1, "origin_key": "1:1", "usage": "朝食後 隔日"},
+                           {"drug_name": "合成薬B", "drug_code": "690000002", "rp_no": 2,
+                            "code_system": "mhlw_medicine", "origin_position": 2, "origin_key": "2:1"}]}
+        rx = self.issue(drug(), other, paper_origin=paper)
+        expected = ["paper_schedule_untranscribed", ""]
+        self.assertEqual(self.candidates(id=rx["prescription_id"])[rx["prescription_id"]], expected)
+        self.register_quantity_only(rx, self.count(), 1)
+        after = self.issue(drug(days=7, ended_on=None), other, institution="合成先")
+        item = self.count(21)
+        self.resolve(rx, after, residual_item_key=item["item_key"])
+        for record in (rx, after):
+            pid = record["prescription_id"]
+            self.assertEqual(self.candidates(id=pid)[pid], expected)
+        _, row = self.register_quantity_only(after, item, 1, days=21, quantity=21)
+        self.assertEqual((row["original_days"], row["zero_delivery_check"]), (28, False))
+
     def test_new_schedule_beyond_delivery_is_checked_through_confirmed_or_proposed_days(self):
         self.issue(issued_on="2026-12-07")
         for confirmed in (True, False):

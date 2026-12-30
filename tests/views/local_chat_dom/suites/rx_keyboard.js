@@ -211,6 +211,14 @@ async function checkCompositionAndUnchosenKeys() {
       await settle();
       assert.equal(field.getAttribute("aria-expanded"), "true");
       key("F8", {shiftKey: true});
+      if (field === usage) {
+        for (const [name, mods] of [["Enter", {ctrlKey: true}], ["Enter", {altKey: true}], ["F10", {shiftKey: true}]]) {
+          key(name, mods);
+          focused(usage);
+          assert.equal(form.querySelector(".rx-menu"), null);
+          assert.ok(grid.rps()[0].directions.choosing());
+        }
+      }
       form.querySelector(".rx-read-next").click();
       focused(field);
       assert.equal(field.getAttribute("aria-expanded"), "true");
@@ -361,6 +369,59 @@ async function checkMenuAfterDoseEdit() {
   } finally {Element.prototype.focus = focus; h.restore();}
 }
 
+async function checkMenuScope() {
+  const h = rxWorkspaceHarness();
+  try {
+    for (const [where, key, change] of [
+      ["row", "Delete", "permission"], ["row", "o", "patient"], ["row", "O", "prescription"],
+      ["row", "Delete", "name"], ["row", "g", "selection"], ["row", "s", "permission"],
+      ["move", "n", "permission"], ["move", "1", "destination"], ["rp", "o", "permission"],
+      ["rp", "j", "patient"], ["rp", "o", "selection"],
+    ]) {
+      h.model.readOnly = false;
+      const source = rxPreviousRecord(), form = h.run("rxForm")(1, source, () => {}), {grid} = form;
+      await settle();
+      const [other, row] = grid.rows(), rp = grid.rps()[1];
+      grid.toggleSelection(other);
+      const back = where === "rp" ? rp.inputs.usage : row.inputs.amount;
+      back.focus();
+      h.press(form, "ContextMenu");
+      if (where === "move") h.press(form, "m");
+      const menu = form.querySelector(".rx-menu"), label = content(menu.querySelector(".rx-menu-target"));
+      assert.equal(menu.getAttribute("aria-label"), label);
+      if (where === "rp") assert.match(label, /剤2全体・2薬.*見本軟膏/);
+      else {
+        assert.match(label, /この薬.*見本錠B.*選択中 1薬.*この薬は未選択/);
+        if (where === "row") {
+          assert.match(content(menu), /調剤をまとめる（この薬を含む2薬）/);
+          assert.match(content(menu), /一包化から外す（この薬のみ）/);
+          assert.match(content(menu), /追加指示（複雑処方）（この薬のみ）/);
+          assert.equal(document.activeElement.querySelector("kbd").textContent, "Space");
+        }
+      }
+      if (change === "permission") h.model.readOnly = true;
+      if (change === "patient") h.model.patientIdentity.version = (h.model.patientIdentity.version || 0) + 1;
+      if (change === "prescription") source.version++;
+      if (change === "name") row.inputs.drug_name.value = "合成差替薬";
+      if (change === "selection") grid.toggleSelection(row);
+      if (change === "destination") rp.inputs.days.value = "9";
+      const before = JSON.stringify(grid.collect());
+      h.press(form, key);
+      assert.equal(form.querySelector(".rx-menu"), null);
+      assert.equal(JSON.stringify(grid.collect()), before, [where, key, change].join("/"));
+      assert.equal(grid.rows().length, 4);
+      assert.equal(grid.rps().length, 2);
+      assert.ok(!grid.prepInput && !grid.instructionInput);
+      focused(back);
+      if (change === "permission") {
+        h.press(form, "ContextMenu");
+        assert.equal(form.querySelector(".rx-menu"), null);
+      }
+    }
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
 async function checkSelectionOnly() {
   const h = rxWorkspaceHarness();
   try {
@@ -443,5 +504,5 @@ async function checkSelectionKeepsDoSource() {
   } finally {h.restore();}
 }
 
-module.exports = [checkMenuAfterDoseEdit, checkSelectionOnly, checkSelectionKeepsDoSource, checkCommittedCompositionPreview, checkPrescriptionKeysAndButtons, checkLastDrugAndPendingDose, checkCompositionAndUnchosenKeys, checkShortcutsWhilePending,
+module.exports = [checkMenuScope, checkMenuAfterDoseEdit, checkSelectionOnly, checkSelectionKeepsDoSource, checkCommittedCompositionPreview, checkPrescriptionKeysAndButtons, checkLastDrugAndPendingDose, checkCompositionAndUnchosenKeys, checkShortcutsWhilePending,
   checkKeyboardLayers].map(check => whenPharmacy(collected(check.name, check)));

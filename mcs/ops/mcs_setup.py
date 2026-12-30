@@ -1390,7 +1390,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help='診断結果を機械処理用のJSONで表示します')
     p.add_argument("--share", action="store_true", help='設定値・患者件数を除いた共有用JSONを表示します。送信はしません')
     p.add_argument("--probe", action="append", choices=("llm", "services", "data"),
-                   help='追加で調べる範囲（llm=ローカルAIへの接続、services=常駐処理、data=復元後の保留と収集・処理の記録）。--probe を繰り返して複数指定できます')
+                   help='追加で調べる範囲（llm=ローカルAIへの接続、services=常駐処理と宣言されたTailscale中継地域、data=復元後の保留と収集・処理の記録）。--probe を繰り返して複数指定できます')
     p.set_defaults(fn=cmd_doctor, yes=True)
     import cloud_cli
     cloud_cli.add_parsers(sub)

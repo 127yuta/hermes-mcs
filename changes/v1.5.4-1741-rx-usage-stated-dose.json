@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "処方内の用法候補で原文や補足の用量を照合",
+  "summary": "補足が「１日１回朝食後、１回１錠」で1日量が2錠の場合など、用量が合わないときは、ほかの剤で選んだ用法を候補に出しません。「袋に曜日を印字してください」「袋に曜日を印字する」などの印字指示だけなら候補を選べます。",
+  "upgrade": "追加操作は不要です。正式用法の検索、番号入力、保存形式は変わりません。",
+  "details": [
+    "候補の表示時と選択時に、元の剤と入力先の剤の両方で、QRの原文や補足、手入力の補足にある用量を確認します。どの薬の用量か特定できない場合や、分量、単位、回数が合わない場合は候補から外します。"
+  ],
+  "refs": [
+    "#1741",
+    "mcs/views/local_chat/pharmacy_directions.js",
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "mcs/views/local_chat/pharmacy_read_review.js",
+    "tests/views/local_chat_dom/suites/rx_usage_flow.js"
+  ]
+}

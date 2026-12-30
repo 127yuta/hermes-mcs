@@ -70,11 +70,6 @@ def _normalized_dose(line, amount, unit, potency):
     return ("legacy", _norm_num(amount), dosage_mod._unit(unit or "") or (unit or "").strip(), potency, (line.get("dose") or "").strip())
 
 
-def _effective_start(before, after):
-    """The same pair has the same start, whichever prescription is open."""
-    return after["started_on"] or before["started_on"]
-
-
 def _active_schedules(line):
     return [inst for inst in line.get("schedule_instructions") or ()
             if isinstance(inst, dict) and inst.get("status") not in ("none", "not_applicable")]
@@ -145,19 +140,10 @@ def _total_quantity(line):
     return None
 
 
-def _scheduled_lines(rx):
-    """Instruction targets use ordered rows, even when stored positions have gaps."""
-    rps = rx.get("rp_numbers") or prescriptions.rp.rp_numbers(rx["lines"])
-    readable = regimen.readable_schedules(rx)
-    for idx, (line, rp_no) in enumerate(zip(rx["lines"], rps, strict=True), 1):
-        raw = expected_mod.scheduled_line({**line, "rp_no": line.get("rp_no") or rp_no}, rx.get("instructions"), position=idx)
-        yield raw if readable else {**raw, "unreadable_targets": True}
-
-
 def _rx_rows(rx, *, positions):
     clean = {**rx, "lines": [{k: v for k, v in ln.items() if k != "position"} for ln in rx["lines"]]} if positions else rx
     rows, meta = [], {}
-    for idx, (ln, cl, raw) in enumerate(zip(rx["lines"], clean["lines"], _scheduled_lines(clean), strict=True), 1):
+    for idx, (ln, cl, raw) in enumerate(zip(rx["lines"], clean["lines"], regimen.scheduled_lines(clean), strict=True), 1):
         pos = ln["position"] if positions else None
         key = f"rx:{rx['prescription_id']}:pos:{pos}" if positions else f"rx:{rx['prescription_id']}:ord:{idx}"
         d = cl.get("dosage") if isinstance(cl.get("dosage"), dict) else None
@@ -371,6 +357,18 @@ def _edition_history(db, edition, current, corrected_through):
     return (None if _work_matches(db, current, version, digest) else "source_stale"), replaced
 
 
+def _has_line_update_between(db, patient, pid, v_from, v_to):
+    """Only a complete, unchanged edition history can retain an earlier use's ordinal."""
+    from pharmacy_change_impact import audited_prescriptions
+
+    current = prescriptions.prescription(db, pid, for_review=True, include_empty_instructions=True)
+    if current["patient_id"] != patient or current["version"] != v_to:
+        return True
+    edition = audited_prescriptions(db, current, v_from, version=v_from).get(v_from)
+    failure, replaced = _edition_history(db, edition, current, v_from)
+    return bool(failure) or replaced
+
+
 def _sent_rows(sent_rx, current_rows, current_meta, replaced):
     # Audited editions omit an empty instruction list. Live reads explicitly request it.
     sent_rx = {"instructions": [], **sent_rx}
@@ -577,7 +575,7 @@ def _evaluate(db, patient, rx, row, cache):
         if row["prescription_id"] != ref_id:
             confirmed = confirmed or regimen.confirmed_period(src_rx, b)
         confirmed = confirmed or regimen.confirmed_period(ref_rx, a)
-        period = confirmed or {"started_on": _effective_start(b, a)}
+        period = confirmed or {"started_on": regimen.effective_start(b, a)}
         changed = None if error else (regimen.signature(before_meta[b["line_key"]], period)
                                       != regimen.signature(ref_meta[a["line_key"]], period))
         source_key = source_target_keys[b["line_key"]] if row["prescription_id"] != ref_id else a["line_key"]
@@ -779,7 +777,7 @@ def _build_effective(original, evals, queried_id, orig_meta, cache, competing=()
         # Only the residual course can also use the source start.
         course_period = dict(lines[-1])
         if update and not raw.get("started_on"):
-            start, end = _effective_period({**raw, "started_on": _effective_start(before, after)})
+            start, end = _effective_period({**raw, "started_on": regimen.effective_start(before, after)})
             course_period = {**course_period, "started_on": start, "ended_on": end}
         # A verified pair remains evidence of the original supply even when a
         # different row prevents applying the inquiry. Keep it off the public basis.
@@ -840,7 +838,7 @@ def conversion_courses(db, rx):
         return courses
     # No reflected edition to compare. Use the scoped page's already loaded instructions.
     courses = []
-    for ordinal, line in enumerate(_scheduled_lines(rx), 1):
+    for ordinal, line in enumerate(regimen.scheduled_lines(rx), 1):
         effective = {**line, "ended_on": _effective_end(line, line["started_on"])}
         courses.append(regimen.Course({(pid, ordinal): rx["issued_on"]}, (line,), effective, regimen.confirmed_period(rx, line)))
     return courses

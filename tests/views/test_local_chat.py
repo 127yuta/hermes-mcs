@@ -1067,18 +1067,47 @@ def test_nodelist_results_are_spread_before_array_methods():
         assert not lines, f"{name}: spread querySelectorAll results before array methods (lines {lines})"
 
 
-@pytest.mark.parametrize("pharmacy", [False, True], ids=["core", "pharmacy"])
-def test_browser_dom_contracts(pharmacy):
+# Split only the expensive prescription suites. The surrounding suites share page state
+# (e.g. collab needs patient_selection), so they stay together in the pharmacy run.
+_DOM_SPLITS = ("rx_prep", "rx_usage_flow", "rx_keyboard", "rx_u09_u12", "dispensing")
+
+
+def _pharmacy_suites(listing, part):
+    suites = list(dict.fromkeys(line.split("\t", 1)[0] for line in listing.splitlines()))
+    cuts = [suites.index(name) for name in _DOM_SPLITS]
+    assert cuts == sorted(set(cuts))
+    if part == "pharmacy":
+        return suites[:cuts[0]] + suites[cuts[-1]:]
+    index = _DOM_SPLITS.index(part)
+    return suites[cuts[index]:cuts[index + 1]]
+
+
+@pytest.mark.parametrize("part", ["core", "pharmacy", *_DOM_SPLITS[:-1]])
+def test_browser_dom_contracts(part):
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node is optional; browser DOM contract checks require it")
-    names = [name for name in _SCRIPT_ORDER if pharmacy or not name.startswith("pharmacy")]
-    run = subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")),
-                          *(str(chat.ASSETS / name) for name in names)],
-                         capture_output=True, text=True,
-                         env={**os.environ, "MCS_LOCAL_CHAT_VOCABULARY": json.dumps(local_chat_vocabulary.payload())})
+    names = [name for name in _SCRIPT_ORDER if part != "core" or not name.startswith("pharmacy")]
+
+    def invoke(*options):
+        return subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")), *options,
+                               *(str(chat.ASSETS / name) for name in names)],
+                              capture_output=True, text=True,
+                              env={**os.environ, "MCS_LOCAL_CHAT_VOCABULARY": json.dumps(local_chat_vocabulary.payload())})
+
+    if part == "core":
+        run = invoke()
+    else:
+        listing = invoke("--list")
+        assert listing.returncode == 0, listing.stderr
+        suites = _pharmacy_suites(listing.stdout, part)
+        assert suites
+        run = invoke("--suite=" + ",".join(suites))
     # The failing checks name themselves on stderr, the first one first; the report carries them.
     assert run.returncode == 0, run.stderr[:40000] or run.stdout[-2000:]
+    if part != "core":
+        # --suite adds prerequisites automatically. Reject any that would run in two parts.
+        assert run.stdout.splitlines()[-1] == "local chat DOM contracts passed for: " + ", ".join(suites)
 
 
 @pytest.mark.parametrize("script", ["office_status_race.cjs", "clinical_editor_race.cjs", "emergency_contact_race.cjs", "section_runtime_race.cjs", "system_news_render.cjs"])

@@ -4,12 +4,19 @@ from datetime import date
 from decimal import Decimal
 import json
 
+from homecare_records import InvalidFields
 import pharmacy_directions
 import pharmacy_dispensing as dispensing
 import pharmacy_dosage as dosage
 import pharmacy_expected as expected
 from pharmacy_instruction_fields import FieldValueError, clean_targets
+import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
+
+
+def effective_start(before, after):
+    """The same pair has the same start, whichever prescription is open."""
+    return after.get("started_on") or before.get("started_on")
 
 
 def confirmed_period(rx, line):
@@ -130,6 +137,47 @@ def readable_schedules(rx):
     return True
 
 
+def scheduled_lines(rx):
+    """Bind paper and schedule targets by ordered row, independently of stored position gaps."""
+    lines = rx["lines"]
+    rps = rx.get("rp_numbers") or prescriptions.rp.rp_numbers(lines)
+    readable = readable_schedules(rx)
+    origin = rx.get("paper_origin")
+    try:
+        targets = paper._paper_targets(origin, lines) if origin else [None] * len(lines)
+    except InvalidFields:
+        readable = False
+        targets = [None] * len(lines)
+    instructions = rx.get("instructions") if readable else ()
+    for idx, (line, rp_no, target) in enumerate(zip(lines, rps, targets, strict=True), 1):
+        raw = expected.scheduled_line({**line, "rp_no": line.get("rp_no") or rp_no}, instructions, position=idx)
+        if target:
+            raw["paper_target"] = target
+        if not readable:
+            raw["unreadable_targets"] = True
+        yield raw
+
+
+def line_day_reason(line, period, proposed_days=None):
+    """Check transcription against the same applicable non-daily rules used for conversion."""
+    if line.get("unreadable_targets"):
+        return "unconfirmed"
+    exceptions = list(_exceptions(line, period, proposed_days))
+    target = line.get("paper_target")
+    if target and paper.has_untranscribed_special_schedule(target, line, (item for item, _ in exceptions)):
+        return paper.PAPER_SCHEDULE_UNTRANSCRIBED
+    if line.get("unreadable_direction"):
+        return "unconfirmed"
+    if line.get("line_kind") != "regular" or not line.get("daily_quantity") or not line.get("quantity_unit"):
+        return "quantity"
+    supplements = (line.get("direction") or {}).get("supplements", ())
+    if any(pharmacy_directions.spacing(line)) or any(item["kind"] == "1" for item in supplements):
+        return "schedule"
+    if any(item["kind"] == "5" for item in supplements):
+        return "unconfirmed"
+    return exceptions[0][1] if exceptions else ""
+
+
 @dataclass
 class Course:
     """The matched editions are private to this read. Never add their raw lines to the response."""
@@ -145,19 +193,10 @@ class Course:
             return "unconfirmed"
         # An out-of-course instruction may itself have a calculated end.
         # Only an independently confirmed end can extend the window here.
-        period = self.confirmed or {"started_on": self.effective["started_on"]}
+        start = effective_start(self.lines[0], self.lines[-1])
+        period = self.confirmed or {"started_on": start}
         for line in self.lines:
-            if line.get("unreadable_direction") or line.get("unreadable_targets"):
-                return "unconfirmed"
-            if line.get("line_kind") != "regular" or not line.get("daily_quantity") or not line.get("quantity_unit"):
-                return "quantity"
-            supplements = (line.get("direction") or {}).get("supplements", ())
-            if any(pharmacy_directions.spacing(line)) or any(item["kind"] == "1" for item in supplements):
-                return "schedule"
-            # A free-text continuation can specify weekdays or pauses.
-            if any(item["kind"] == "5" for item in supplements):
-                return "unconfirmed"
-            for _, reason in _exceptions(line, period, proposed_days):
+            if reason := line_day_reason(line, period, proposed_days):
                 return reason
         return ""
 

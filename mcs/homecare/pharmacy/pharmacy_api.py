@@ -1638,6 +1638,11 @@ def _write_prescription_preview(db, body, op, ctx):
     edited = body.get("id")
     prescription_id = None if edited in (None, "") else _id(edited)
     homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", prescription_id, ctx.allowed)
+    if "review_carryover" in body:
+        if body["review_carryover"] is not True or prescription_id is None or "values" in body:
+            raise InvalidFields(["review_carryover"])
+        return {"carryover_review": prescriptions.preview_period_review(
+            db, prescription_id, ctx=ctx, expected_allergies_digest=_allergies_review(body), **_prescription_review(body))}
     values = body.get("values")
     medication.check_writer(db, values, ctx, preview=True)
     if isinstance(values, dict) and ctx.allowed is not None:
@@ -1653,7 +1658,7 @@ def _write_prescription_preview(db, body, op, ctx):
     read = _verified_read(db, body, values, ctx)
     documents = (read_matches.documents_for(db, values["patient_id"], (read,), actor=ctx.actor, allowed=ctx.allowed)
                  if read else ())
-    draft = prescriptions.draft(db, values, prescription_id=prescription_id,
+    draft = prescriptions.draft(db, values, prescription_id=prescription_id, ctx=ctx,
                                 registration_choice=body.get("registration_choice", registration.OMITTED),
                                 expected_version=body.get("expected_version", prescriptions.UNREVIEWED),
                                 expected_source_version=body.get("expected_source_version"),
@@ -1673,6 +1678,7 @@ def _write_prescription_preview(db, body, op, ctx):
         shown["paper_origin"] = draft["paper_origin"]
     if prescription_id is not None:
         dispensing_api.attach_correction_reviews(db, draft, ctx)
+        shown.update({key: draft[key] for key in ("period_confirmation_kept", "carryover_invalidated")})
     if "three_layer" in draft:
         shown["three_layer"] = draft["three_layer"]
     if combined is not None:
@@ -1721,7 +1727,7 @@ def _write_prescription_update(db, body, op, ctx):
     with transaction(db):
         medication.check_writer(db, body.get("values"), ctx)
         before = prescriptions.prescription(db, _id(body.get("id")))
-        record = prescriptions.update_tx(db, before["prescription_id"], body.get("values"),
+        record = prescriptions.update_tx(db, before["prescription_id"], body.get("values"), ctx=ctx,
                                          expected_digest=body.get("expected_digest", prescriptions.UNREVIEWED),
                                          evidence=registration_evidence.columns(body),
                                          expected_allergies_digest=_allergies_review(body),
@@ -1816,7 +1822,11 @@ def _write_chart_copy_reverse(db, body, op, ctx):
 
 
 def _write_prescription_confirm_periods(db, body, op, ctx):
+    digest = body.get("carryover_review_digest")
+    if "carryover_review_digest" in body and (not isinstance(digest, str) or not digest):
+        raise InvalidFields(["carryover_review_digest"])
     return {"record": prescriptions.confirm_periods(db, _id(body.get("id")),
+                                                    carryover_review_digest=digest,
                                                     expected_allergies_digest=_allergies_review(body),
                                                     actor=ctx.actor, registry=ctx.registry, ctx=ctx,
                                                     **_prescription_review(body))}

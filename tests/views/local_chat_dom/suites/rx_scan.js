@@ -2005,7 +2005,7 @@ async function joinedReadReview() {
   const paper = scanDraft("B"), book = scanDraft("C", "techo");
   paper.record.lines[0].days = 14;
   book.record.lines[0].days = 10;
-  for (const mode of ["single", "unknown", "mixed", "held", "stale", "changed", "receipt"]) {
+  for (const mode of ["single", "unknown", "mixed", "held", "stale", "changed", "receipt", "period"]) {
     const alone = ["single", "unknown"].includes(mode), held = mode === "held";
     const drafts = alone ? [{...book, patient: mode === "unknown" ? "unknown" : "match"}] :
       held ? [paper] : [book, paper, scanDraft("A", "techo")];
@@ -2033,6 +2033,10 @@ async function joinedReadReview() {
         select.value = held ? "held-81" : "scan-0";
         await select.onchange();
       }
+      if (mode === "period") {
+        h.type(form, "2026-12-18", form.querySelector('[name="start_all"]'));
+        await settle();
+      }
       const source = {read_source_id: held ? 81 : null, version: held ? 4 : null, read_source_kind: "techo",
         state: held ? "pending" : "preview", dispensed_on: "2026-12-18", source_institution: "合成医院",
         lines: [{position: 1, drug_name: "合成後発錠", amount: "2", unit: "錠", quantity: 10, quantity_unit: "日分"}]};
@@ -2058,6 +2062,17 @@ async function joinedReadReview() {
           assert.equal(accept.disabled, true);
           await settle();
           assert.equal(accept.disabled, mode === "stale");
+          if (mode === "period") {
+            const box = opts.controls.map(node => node.querySelector('[name="confirm_periods"]')).find(Boolean);
+            assert.ok(box.checked && !box.disabled);
+            assert.equal(previews.at(-1).confirm_periods, true);
+            box.checked = false;
+            box.onchange();
+            assert.equal(accept.disabled, true);
+            await settle();
+            assert.ok(!box.checked && !accept.disabled);
+            assert.equal(previews.at(-1).confirm_periods, undefined);
+          }
           if (mode === "changed") {
             const box = root.querySelector('[name="pair-1-1"]');
             box.checked = false;
@@ -2094,6 +2109,8 @@ async function joinedReadReview() {
       assert.deepEqual(body.dispensing_link, held ? {read_source_id: 81, expected_version: 4, pairs} :
         {read_id: book.read_id, ...(mode === "unknown" ? {patient_confirmed: true} : {}), pairs});
       assert.equal(body.expected_digest, "c".repeat(64));
+      assert.equal(body.expected_period_digest, "9".repeat(64));
+      assert.equal(body.confirm_periods, undefined);
       if (mode === "receipt") assert.equal(form.dataset.rxStatus, "unknown");
       else assert.equal(panel.querySelector(".rx-workspace"), null);
     }, true);

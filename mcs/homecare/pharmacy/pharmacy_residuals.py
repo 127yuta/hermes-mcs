@@ -381,6 +381,18 @@ def attach_day_reasons(db, patient, records):
         rx["residual_day_reasons"] = [course.day_reason() for course in courses]
 
 
+def continuation_day_reasons(rx):
+    """未保存の下書きだけ、追加指示欄の省略を「入力なし」と読める。"""
+    if "version" not in rx and "instructions" not in rx:
+        rx = dict(rx, instructions=[])
+    return day_reasons(rx)
+
+
+def day_reasons(rx, *, proposed_days=None):
+    """One reason per ordered row. Only a completed read of this edition can establish an empty set."""
+    return [regimen.line_day_reason(line, {}, proposed_days) for line in regimen.scheduled_lines(rx)]
+
+
 def _plan(db, row, rx, body, uses, *, courses):
     if not row["reuse"] or row["removed"] or row["taken_at"] or not row["quantity"]:
         raise Conflict("bad_transition")

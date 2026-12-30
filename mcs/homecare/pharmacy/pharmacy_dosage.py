@@ -6,6 +6,10 @@ from fractions import Fraction
 import re
 import unicodedata
 
+# 医薬品マスターの単位のうち、数で数えるもの。力価で量を書くことはない。
+COUNTED_UNITS = frozenset(("錠", "カプセル", "丸", "包", "枚", "個", "本", "瓶", "管", "筒", "袋", "缶", "容器", "キット", "組",
+                           "セット", "シート", "カセット", "シリンジ", "ブリスター"))
+
 # Only width variants: general NFKC would turn, for instance, a superscript into another digit.
 _WIDTH = str.maketrans("０１２３４５６７８９．／", "0123456789./")
 
@@ -82,6 +86,14 @@ def _oral_single_matches(values, amount, count):
 
 
 _SINGLE_LABEL = r"1\s*回(?:\s*量|\s*につき)?"
+_SINGLE_AMOUNT = rf"(?:{_SINGLE_LABEL} *:? *)?([0-9]+(?:[./][0-9]+)?)"
+_DOSE_UNITS = COUNTED_UNITS | {"粒", "滴", "単位", "mg", "g", "μg", "mL", "ml"}
+
+
+def single_amount_only(text):
+    """幅と空白をそろえた補足の全体が、既知の単位を使う1回量かを判定する。"""
+    match = re.fullmatch(_SINGLE_AMOUNT + r"([^0-9./]+)", text)
+    return bool(match and match[2] in _DOSE_UNITS and _number(match[1], single=True))
 
 
 def single_conflicts(row, text, *, daily_count=None):
@@ -93,8 +105,7 @@ def single_conflicts(row, text, *, daily_count=None):
     for unit, factor in _units(values):
         # A package size starting with a digit needs a separator.
         separator = r" +" if unit[:1].isdigit() or unit.startswith(".") else r" *"
-        match = re.fullmatch(rf"(?:{_SINGLE_LABEL} *:? *)?([0-9]+(?:[./][0-9]+)?)"
-                             + separator + re.escape(unit) + r"(?: *[。.])?", text)
+        match = re.fullmatch(_SINGLE_AMOUNT + separator + re.escape(unit) + r"(?: *[。.])?", text)
         if match:
             try:
                 amount = Fraction(match[1]) / Fraction(factor)
