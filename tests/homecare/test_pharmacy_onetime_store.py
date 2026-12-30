@@ -94,10 +94,24 @@ class OnetimeStore(TestCase):
             "action": "restore", "one_pack": [True, True],
             "prep_groups": [EVENING_APART[0], _group(2, "one_pack", ["evening"], 1, 2)]})
 
-    def three_drugs(self, extra=()):
+    def three_drugs(self, extra=(), *, mixing=False):
         first = self.update(self.first, lines=_lines(FIRST, names="ABC"), prep_groups=ONE_PACK, mixes=[])
-        return self.register(first, SECOND, lines=_lines(SECOND, names="ABC"),
+        lines = _lines(SECOND, names="ABC")
+        if mixing:
+            lines[2]["mixing"] = True
+        return self.register(first, SECOND, lines=lines,
                              groups=[*EVENING_APART, *extra], onetime={"group_nos": [2, 3]})
+
+    def test_unmarked_drug_with_new_mixing_flag_keeps_its_instruction(self):
+        second = self.three_drugs()
+        lines = _lines(THIRD, names="ABC")
+        lines[2]["mixing"] = True
+        self.assertEqual(self.carry(second, lines=lines), {"action": "unset"})
+
+    def test_unmarked_drug_with_previous_mixing_flag_is_not_restored(self):
+        second = self.three_drugs(mixing=True)
+        self.assertTrue(second["lines"][2]["mixing"])
+        self.assertEqual(self.carry(second, lines=_lines(THIRD, names="ABC", mixing=None)), {"action": "unset"})
 
     def test_third_drug_draft_changes_are_not_discarded(self):
         second = self.three_drugs()

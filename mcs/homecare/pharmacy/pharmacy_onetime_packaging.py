@@ -223,8 +223,9 @@ def carry_over(previous, current, *, normal=None, recovery=False, supported=Fals
                 _check(order["kind"] not in _PROCESSING)
                 if order["kind"] == "packing":
                     _check(all(order["value"].get(k) != "crushed_separate" for k in ("reason", "exclusion_reason")))
-            _check(not any(s["kind"] == "4" for line in rx["lines"]
-                           for s in (line.get("direction") or {}).get("supplements", ())))
+            for line in rx["lines"]:
+                _check(not line.get("mixing") and not line.get("mix_no"))
+                _check(not any(s["kind"] == "4" for s in (line.get("direction") or {}).get("supplements", ())))
         before, ids = _packaging(normal), previous["copy_row_ids"]
         _check(canonical(previous["onetime"]["normal"]) == canonical(dict(_reference(normal), positions=ids)))
         _protect(normal, before, {(ids[p - 1], t) for p, t in cells})
