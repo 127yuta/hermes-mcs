@@ -260,12 +260,15 @@ function rxPrepEditor(grid, unmark) {
       const list = grid.prep.groups.flatMap(group => {
         const members = rows.filter(row => group.keys.includes(row.dataset.key));
         if (!members.length) return [];
+        // Keep the draft owner across copies and undo. Like grid.collect, bind
+        // decisions to the rows still present and skip groups with no member.
+        const owner = draftGroups.get(shape(group)) || group;
+        if (restored.has(owner) && members.length < group.keys.length) {
+          group = {...group, keys: members.map(row => row.dataset.key)};
+        }
         const key = binding(group, members);
         const text = members.map(row => row.drugLabel + " " + row.inputs.drug_name.value).join("・") +
           "の" + rxTimings(group.timings) + "は" + RX_PREP_KINDS[group.kind];
-        // Applying defaults can rebuild even an untouched group. Keep its draft
-        // decision attached to the original rows and timings across that copy.
-        const owner = draftGroups.get(shape(group)) || group;
         return [{group, members, key, text, owner}];
       });
       rows.forEach((row, i) => {
@@ -321,17 +324,10 @@ function rxPrepEditor(grid, unmark) {
       resetChoices();
       const sameEdition = grid.editionScope(), actor = grid.actorInfo();
       draftCurrent = () => sameEdition() && rxEqual(actor, grid.actorInfo());
-      const rows = grid.rows();
-      const excluded = new Set(rows.filter(row => row.line.pack_exclusion).map(row => row.dataset.key));
-      // Excluding a drug also shortens its old bag. Only the exclusion needs a decision.
-      const remaining = baseline([...initial.values()].filter(group => group.kind === "one_pack").map(group =>
-        ({...group, keys: group.keys.filter(key => !excluded.has(key))})));
-      // A draft keeps the packaging target even when its product must be
-      // selected again. Only an explicit decision binds it to a live product.
-      for (const {group, owner} of entries(rows)) {
-        const original = remaining.get(shape(group));
-        if (initial.has(shape(group)) || original && (original.label || "") === group.label &&
-            (original.note || "") === group.note) continue;
+      // An explicit group edit and automatic removal by exclusion have
+      // identical drafts. Neither is evidence of a regular decision.
+      for (const {group, owner} of entries(grid.rows())) {
+        if (initial.has(shape(group))) continue;
         if (owner === group) draftGroups.set(shape(group), owner);
         restored.set(owner, null);
       }
@@ -401,6 +397,30 @@ function rxPrepEditor(grid, unmark) {
         });
     }
     const undecided = ({owner, key}) => restored.has(owner) && restored.get(owner) !== key;
+    function choices(list = entries()) {
+      const live = list.filter(currentEligibility());
+      const pending = live.filter(undecided);
+      // Offer a joint decision only for an unambiguous one-row reduction.
+      // Both controls name the outcome for the remaining group.
+      const bags = pending.filter(item => item.group.kind === "one_pack");
+      const pairs = [];
+      for (const item of pending.filter(item => item.position)) {
+        for (const bag of bags) {
+          const group = bag.group;
+          const original = initial.get(shape({...group, keys: [...group.keys, ...item.group.keys]}));
+          if (original && (original.label || "") === (group.label || "") && (original.note || "") === (group.note || "")) {
+            pairs.push({item, bag});
+          }
+        }
+      }
+      for (const pair of pairs) {
+        if (pairs.some(other => pair !== other && (other.item === pair.item || other.bag === pair.bag))) continue;
+        pair.item.bag = pair.bag;
+        pair.item.joint = "一包化は通常の変更になります（" + pair.bag.text + "）。";
+        pair.bag.paired = true;
+      }
+      return live;
+    }
     function request() {
       // The server checks clear against the previous edition. Recheck the live rows even before redraw.
       if (cleared) syncStored(entries());
@@ -488,17 +508,19 @@ function rxPrepEditor(grid, unmark) {
         return;
       }
       const missing = new Map(chosen);
-      const eligible = currentEligibility();
-      function toggle(key, text, owner, regular = false) {
+      const live = choices(list);
+      function toggle({key, text, owner, bag, joint = ""}, regular = false) {
         const stale = !owner;
         const selected = chosen.has(key);
-        const label = stale ? "指定を外す" : regular ? "通常の変更にする" : selected ? "印を外す" : "今回だけ";
+        const label = stale ? "指定を外す" : bag ? (regular ? "両方を通常の変更にする" : "今回だけ（包外のみ）") :
+          regular ? "通常の変更にする" : selected ? "印を外す" : "今回だけ";
         const id = regular ? "regular:" + key : key;
         const control = action(label, () => {
           if (!canToggle(id, control) || restored.size && !draftCurrent()) return;
           if (!stale) {
-            const allowed = currentEligibility();
-            if (!entries().some(item => item.owner === owner && item.key === key && allowed(item))) return;
+            const current = choices().find(item => item.owner === owner && item.key === key);
+            if (!current || current.bag?.key !== bag?.key || current.bag?.owner !== bag?.owner) return;
+            if (bag) restored.set(bag.owner, bag.key);
           }
           if (stale) {
             for (const [target, decision] of restored) if (decision === key) restored.set(target, null);
@@ -508,6 +530,7 @@ function rxPrepEditor(grid, unmark) {
           refresh(key);
         }, "chip rx-prep-edit" + (selected ? " chip-info" : ""));
         control.setAttribute("aria-label", label + (selected && !stale ? "　今回だけ　" : "　") + text +
+          (joint && "　" + joint) +
           (selected && !stale ? "　次回はこの変更を引き継ぎません。" : ""));
         if (!regular) control.setAttribute("aria-pressed", String(selected));
         controls.set(id, control);
@@ -515,18 +538,19 @@ function rxPrepEditor(grid, unmark) {
       }
       for (const [i, item] of list.entries()) {
         const {owner, key, text, position} = item;
-        if (!eligible(item)) continue;
+        if (!live.includes(item)) continue;
         const edit = grid.prepTarget(position ? "exclusions" : groups, position || i + 1);
         const at = buttons.indexOf(edit);
         if (at < 0) continue;
         if (missing.delete(key)) chosen.set(key, text);
-        const control = toggle(key, text, owner);
+        const control = toggle(item);
         const pair = el("div", null, "rx-prep-fields", edit);
         if (restored.has(owner)) displayedDraft.add(key);
         if (undecided(item)) {
           control.rxTargets = edit.rxTargets;
-          pair.append(el("span", "下書きの変更　" + text, "hc-note"),
-            el("div", null, "rx-prep-fields", control, toggle(key, text, owner, true)));
+          pair.append(el("span", "下書きの変更　" + text, "hc-note"));
+          if (item.bag) pair.append(el("span", item.joint, "hc-note"));
+          pair.append(el("div", null, "rx-prep-fields", control, toggle(item, true)));
         } else {
           pair.append(control);
           if (restored.has(owner) && !chosen.has(key)) pair.append(el("span", "通常の変更", "hc-note"));
@@ -536,7 +560,7 @@ function rxPrepEditor(grid, unmark) {
       }
       if (missing.size) {
         for (const [key, text] of missing) {
-          problem = toggle(key, text, null);
+          problem = toggle({key, text});
           buttons.push(el("span", detached + "（変更前　" + text + "）", "hc-caution"), problem);
         }
       }
@@ -559,14 +583,15 @@ function rxPrepEditor(grid, unmark) {
         if (restored.size && (!copying || copying.binding())) {
           // Product selection and timing edits need not redraw the legend.
           // Validate the live targets, refreshing controls only when they changed.
-          const eligible = currentEligibility();
-          const live = entries().filter(item => restored.has(item.owner) && eligible(item));
+          const live = choices().filter(item => restored.has(item.owner));
           if (live.length !== displayedDraft.size || live.some(item => !displayedDraft.has(item.key))) {
             const {changes, numbers} = grid.mixPlan();
             grid.drawPrepLegend(changes, numbers);
           }
-          for (const item of live) if (undecided(item)) {
-            issue(controls.get(item.key) || item.members[0].op, "「今回だけ」か「通常の変更にする」を選んでください。", item.text + "　");
+          for (const item of live) if (undecided(item) && !item.paired) {
+            const message = item.bag ? "「今回だけ（包外のみ）」か「両方を通常の変更にする」を選んでください。" :
+              "「今回だけ」か「通常の変更にする」を選んでください。";
+            issue(controls.get(item.key) || item.members[0].op, message, item.text + "　");
           }
         }
         if (problem) issue(problem, detached);
