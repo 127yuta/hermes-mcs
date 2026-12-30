@@ -1088,7 +1088,7 @@ def test_pharmacy_followup_counts_follow_the_saved_schema(tmp_path, version):
 @pytest.mark.parametrize(("core", "pharmacy"), [
     (66, 48), (80, 51), (82, 55), (82, 56), (83, 60), (83, 64), (84, 65), (84, 68), (84, 69),
     (84, 70), (84, 71), (84, 72), (84, 73), (84, 74), (84, 75), (84, 76), (84, 77), (84, 78), (84, 79), (84, 80),
-    (90, 82), (90, 83), (90, 84), (90, 85), (90, 86), (90, 87),
+    (90, 82), (90, 83), (90, 84), (90, 85), (90, 86), (90, 87), (90, 88),
 ])
 def test_followup_upgrade_keeps_the_original_backup_verifiable(tmp_path, core, pharmacy):
     prior, updated = tmp_path / "before.db", tmp_path / "updated.db"
@@ -1112,11 +1112,11 @@ def test_followup_upgrade_keeps_the_original_backup_verifiable(tmp_path, core, p
         finally:
             db.close()
     current = backup_evidence.homecare_inventory_snapshot(updated)
-    assert current["migrations"] == {"core": 93, "pharmacy": 87}
+    assert current["migrations"] == {"core": 93, "pharmacy": 88}
     assert len(current["counts"]) == 118
     if pharmacy >= 55:
         assert saved["counts"]["schema_migrations"] == core + pharmacy
-        assert current["counts"] == {**saved["counts"], "schema_migrations": 93 + 87, "pharmacy_hearing_facts": 0,
+        assert current["counts"] == {**saved["counts"], "schema_migrations": 93 + 88, "pharmacy_hearing_facts": 0,
                                      "meeting_audio_refusals": 0,
                                      "visit_transcript_meeting_summaries": 0,
                                      "audio_diarization_consents": 0,

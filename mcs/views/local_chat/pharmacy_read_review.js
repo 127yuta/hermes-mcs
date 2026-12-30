@@ -467,7 +467,7 @@ function rxReadNotes(form, draft) {
     const {prep_groups = [], mixes = []} = draft.record, related = [];
     for (const item of draft.record.instruction_drafts || []) {
       if (!item?.targets?.length) return null;
-      const positions = rxViewTargets(item, draft.record, prep_groups, mixes, n => originals[n - 1]);
+      const positions = rxViewTargets(item, draft.record, prep_groups, mixes, n => lines[n - 1], n => originals[n - 1]);
       if (!positions) return null;
       if (!item.targets.some(t => t.scope === "prescription") && !origLineNos.some(n => positions.has(n))) continue;
       const targets = Array.from(positions, n => originals[n - 1]);

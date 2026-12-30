@@ -2283,7 +2283,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-view-switch [aria-pressed=true] { color: var(--accent-ink); border-color: currentColor; background: var(--accent-soft); }
 .rx-view-body, .rx-dose-body { container: rx-dose / inline-size; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-sm); }
 .rx-view-drug { justify-content: start; text-align: start; max-width: 100%; flex-wrap: wrap; }
-.rx-view-mark { color: var(--accent-ink); font-size: var(--fs-xs); }
+.rx-view-mark, .rx-view-jump { color: var(--accent-ink); font-size: var(--fs-xs); }
 .rx-view-drug[aria-current=true] { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 .rx-view-caption {
   display: flex; align-items: baseline; flex-wrap: wrap; column-gap: var(--space-8); font-weight: normal; color: var(--ink-2);
@@ -2293,20 +2293,40 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-dose-grid tbody :is(th, td) { padding-block: var(--space-4); }
 .rx-dose-grid td > .hc-caution, .rx-pack-method:not(:empty) { font-weight: 600; }
 .rx-dose-grid td > .hc-caution { color: var(--warn-ink); }
-.rx-pack-set h4, .rx-dose-outside, .rx-view-rules h4 { margin: 0; padding: 0; }
-.rx-pack-set h4, .rx-view-rules h4 {
+.rx-pack-set h4, .rx-dose-outside, .rx-view-rules h4, .rx-schedule-view h4 { margin: 0; padding: 0; }
+.rx-pack-set h4, .rx-view-rules h4, .rx-schedule-view h4 {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8);
   padding-inline: var(--space-6); background: var(--bg-soft); border-block-end: 1px solid var(--line-strong);
 }
-.rx-pack-member, .rx-view-rule, .rx-dose-outside li {
+.rx-pack-member, .rx-mix-finish, .rx-view-rule, .rx-dose-outside li {
   display: grid; gap: var(--space-2) var(--space-8); align-items: baseline;
   padding: var(--space-4) var(--space-6); border-block-end: 1px solid var(--line);
 }
 .rx-pack-method:empty { display: none; }
+/* The finished amounts read as one more row under the materials. */
+.rx-mix-finish.hc-note { margin: 0; font-size: inherit; }
+/* Conditions are spaced phrases; break between them, and inside one only when it cannot fit. */
+.rx-schedule-condition { word-break: keep-all; overflow-wrap: anywhere; }
 .rx-pack-member > .text-button, .rx-view-rule > .text-button { justify-self: start; }
+.rx-injections { margin-block-start: var(--space-8); }
+.rx-injections h4 { padding-block: var(--space-4); font-size: var(--fs); }
+.rx-injections .rx-pack-member { padding-block: var(--space-8); gap: var(--space-6) var(--space-12); }
+.rx-injections span.hc-caution { word-break: keep-all; }
+.rx-injection-source + .rx-injection-source { margin-block-start: var(--space-6); }
+.rx-injection-order, .rx-injection-part { display: grid; gap: var(--space-4); min-width: 0; }
+.rx-injection-order { font-size: var(--fs); }
+.rx-injection-order .hc-caution { color: var(--warn-ink); }
+.rx-injection-facts, .rx-injection-heading { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: var(--space-12); }
+.rx-injection-heading { font-weight: 600; }
+.rx-injection-parts > summary {
+  cursor: pointer; min-height: var(--size-44); padding-block: var(--space-10); color: var(--accent-ink); font-weight: 600;
+}
+.rx-injection-part { justify-items: start; padding-block: var(--space-4); border-block-start: 1px solid var(--line); }
 .rx-rp-head-meta, .rx-prep-cell, .rx-ix-chip { min-width: 0; overflow-wrap: anywhere; }
 @container rx-dose (width >= 34rem) {
-  .rx-pack-member, .rx-view-rule { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .rx-pack-member, .rx-mix-finish, .rx-view-rule { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .rx-mix-finish > span { grid-column: 2 / -1; }
+  .rx-pack-set:has(.rx-mix-finish):has(.rx-pack-method:not(:empty)) > :is(.rx-pack-member, .rx-mix-finish),
   .rx-pack-member:has(.rx-pack-method:not(:empty)) { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) minmax(0, 2fr); }
 }
 .rx-reception, .rx-rail { display: grid; gap: var(--space-10); padding-top: var(--space-8); min-width: 0; }
@@ -2378,14 +2398,49 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 }
 .rx-dose-table { min-width: 0; overflow-wrap: anywhere; }
 .rx-dose-table > summary { cursor: pointer; color: var(--accent-ink); min-height: var(--size-44); padding-block: var(--space-10); font-weight: 600; }
+.rx-dose-tools, .rx-dose-tools label {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-8); min-width: 0;
+}
+.rx-dose-tools { padding-block: var(--space-4); font-variant-numeric: tabular-nums; }
+.rx-dose-tools input.rx-dose-day { width: auto; min-height: var(--control); }
+.rx-dose-status { font-weight: 600; }
+.rx-change .rx-dose-tools { padding-inline: var(--space-6); }
+.rx-change .rx-dose-tools .button { padding-inline: var(--space-4); }
+.rx-change .rx-dose-tools select { width: auto; }
+.rx-change button[aria-disabled=true] { color: var(--muted); cursor: default; }
+.rx-change-row {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-6) var(--space-12);
+  padding: var(--space-8) var(--space-6); border-block-start: 1px solid var(--line);
+}
+.rx-change-row .hc-caution { color: var(--warn-ink); }
+.rx-change-side > strong { color: var(--ink-2); }
+.rx-change-side > span { display: block; }
+.rx-change-side .text-button { text-align: start; }
+@container rx-dose (width >= 48rem) {
+  .rx-change-row { grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 3fr)); }
+}
 .rx-dose-scroll { overflow-x: auto; max-width: 100%; }
-.rx-dose-grid { table-layout: fixed; font-size: var(--fs-sm); }
+.rx-dose-grid { table-layout: fixed; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .rx-dose-grid :is(th,td) { white-space: normal; overflow-wrap: anywhere; }
 .rx-dose-grid th:first-child { width: 32%; position: sticky; left: 0; background: var(--bg); }
+.rx-dose-grid thead th { padding: var(--space-4) var(--space-6); }
+.rx-dose-grid thead button { min-width: var(--size-44); text-decoration: underline; text-underline-offset: .15em; }
+.rx-dose-grid [aria-pressed=true] { color: var(--accent-ink); background: var(--accent-soft); text-decoration: underline; }
+.rx-dose-grid tbody th { vertical-align: top; }
+.rx-dose-grid .rx-dose-only { text-decoration: underline; text-underline-offset: .15em; }
+.rx-dose-source summary {
+  color: var(--accent-ink); cursor: pointer; min-height: var(--control); padding-block: var(--space-6);
+}
+.rx-dose-source summary.hc-caution { color: var(--warn-ink); }
+.rx-dose-source[open] { background: var(--bg-soft); padding-inline: var(--space-4); }
+.rx-dose-source .text-button { text-align: start; }
 .rx-dose-grid small { display: block; color: var(--ink-2); }
-@container rx-dose (width < 34rem) {
-  .rx-dose-grid, .rx-dose-grid tbody, .rx-dose-grid tbody tr { display: block; }
-  .rx-dose-grid thead { position: absolute; clip-path: inset(50%); inline-size: var(--space-2); overflow: hidden; }
+/* Keep the original dates and the confirmation state readable when all five times are present. */
+@container rx-dose (width < 48rem) {
+  .rx-dose-grid, .rx-dose-grid thead, .rx-dose-grid tbody, .rx-dose-grid tbody tr { display: block; }
+  .rx-dose-grid thead tr { display: flex; flex-wrap: wrap; align-items: center; }
+  .rx-dose-grid thead th { padding: var(--space-2); border: 0; background: var(--bg); }
+  .rx-dose-grid thead th:first-child { position: static; width: auto; }
   .rx-dose-grid tbody th:first-child { display: block; position: static; width: auto; background: var(--bg-soft); }
   .rx-dose-grid tbody td {
     display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
@@ -2571,6 +2626,10 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-detail-group { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-4) var(--space-8); min-width: 0; margin: 0; padding: 0; border: 0; }
 .rx-detail-group > legend { font-size: var(--fs-sm); font-weight: 600; color: var(--ink); margin-bottom: var(--space-4); }
 .rx-detail-group .rx-field { flex: 1 1 8em; }
+.rx-detail-group .rx-field:has(> select[name="ix_pattern"]) { flex-basis: max-content; }
+.rx-detail-group.rx-prn-interval { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: start; flex: 1 1 max-content; }
+.rx-detail-group.rx-prn-interval:not(:has(select)) { display: contents; }
+.rx-prn-interval .hc-note { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .rx-frequency { flex-basis: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-8); }
 .rx-period .rx-field { flex-basis: 10em; }
 .rx-period .rx-period-note { flex-basis: 100%; }
@@ -2599,7 +2658,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-menu, .rx-do-menu { max-height: min(27em, 55vh); overflow-y: auto; }
 .rx-menu-item { display: flex; justify-content: space-between; gap: var(--space-12); width: 100%; min-height: var(--size-34); padding: 5px var(--space-8); border-radius: var(--radius-5); text-align: start; }
 .rx-menu-item:is(:hover, :focus-visible) { background: var(--accent-soft); outline: 2px solid var(--focus); outline-offset: -2px; }
-.rx-menu-item:disabled { color: var(--muted); }
+.rx-menu-item:is(:disabled, [aria-disabled="true"]) { color: var(--muted); cursor: default; }
 .rx-menu-item kbd { font: inherit; font-size: var(--fs-xs); color: var(--muted-ink); }
 .rx-undo-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6) var(--space-12); padding: var(--space-4) var(--space-10); font-size: var(--fs-sm); background: var(--muted-bg); border-radius: var(--radius-sm); }
 .rx-undo-bar[hidden] { display: none; }
@@ -2643,8 +2702,11 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-period-status { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-8) var(--space-12); }
 .rx-period-status .button[aria-disabled="true"] { cursor: default; color: var(--muted-ink); background: var(--muted-bg); border-color: var(--muted-line); }
 .rx-workspace[data-stage="review"] .rx-next .rx-jump { display: inline-flex; align-self: center; }
-.rx-review-jumps { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); margin-top: var(--space-8); }
-.rx-review-jumps .text-button, .rx-review-jump-select { min-height: var(--size-44); }
+.rx-review-jump, .rx-input-back, .rx-dose-grid td > .text-button {
+  min-height: var(--size-44); min-width: 0; max-width: 100%; text-align: start; white-space: normal;
+  justify-content: start; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: .2em;
+}
+.rx-table .rx-review-jump { grid-column: 2; padding-inline: 0; }
 .rx-rp-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-8); margin-bottom: var(--space-4); font-size: var(--fs-xs); color: var(--muted); }
 .rx-rp-head[hidden] { display: none; }
 .rx-rp-head-title { font-weight: 600; color: var(--ink); }
@@ -2679,6 +2741,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-ix-targets :is(legend, .rx-ix-counts) { font-weight: 600; font-variant-numeric: tabular-nums; }
 .rx-ix-targets .rx-field { flex: 1 1 auto; }
 .rx-detail-group .rx-ix-diluent { flex-basis: 100%; }
+.rx-detail-group:has(> .rx-ix-diluent) > .rx-field:has([name="ix_extra_mode"]) { flex-basis: max-content; }
 .rx-ix-targets .rx-field > span, .rx-ix-diluent.rx-field > span { white-space: normal; }
 .rx-ix-tools { align-items: end; }
 .rx-ix-tools [aria-pressed="true"] { background: var(--accent-soft); text-decoration: underline; }
@@ -2689,15 +2752,27 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 }
 .rx-ix-option:hover { background: var(--bg-hover); }
 .rx-ix-option:has(:checked) { background: var(--accent-soft); }
-.rx-ix-option input { flex: none; margin: 0; }
+.rx-ix-option input { flex: none; margin: 0; position: sticky; top: var(--space-6); }
 .rx-ix-content { display: grid; gap: var(--space-4); min-width: 0; }
 .rx-ix-drug { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-12); }
 .rx-ix-peers summary { color: var(--accent-ink); }
 .rx-ix-detail-fields { display: flex; flex-wrap: wrap; gap: var(--space-8) var(--space-12); align-items: end; }
 .rx-ix-confirm { width: 100%; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: var(--space-8); background: var(--bg); }
+.rx-infusion-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-12); min-width: 0; }
+.rx-infusion-fields :is(fieldset, details) { min-width: 0; }
+.rx-infusion-fields .rx-field { grid-template-columns: minmax(0, 1fr); flex: 0 1 auto; max-width: 100%; }
+.rx-infusion-fields .rx-field:has([name$="_note"]) { flex-grow: 1; }
+.rx-infusion-fields .rx-field > span { white-space: normal; }
+.rx-infusion-fields :is(.rx-ix-time, .rx-infusion-value) { font-size: var(--fs); color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.rx-infusion-value { display: inline-block; max-width: 100%; padding-inline-start: var(--space-8); }
+.rx-infusion-fields .hc-caution { max-width: 100%; align-self: center; overflow-wrap: anywhere; }
+.rx-infusion-fields summary { cursor: pointer; min-height: var(--control); color: var(--accent-ink); font-weight: 600; }
 .rx-instruction-comparison, .rx-instruction-changes, .rx-visit-instruction-changes, .rx-history-instructions, .rx-report-instruction-changes { display: grid; gap: var(--space-4); padding: var(--space-8) var(--space-12); border: 1px solid var(--warn-line, var(--line)); border-radius: var(--radius-sm); background: var(--bg-soft); font-size: var(--fs-sm); }
 .rx-instruction-comparison[hidden], .rx-visit-instruction-changes[hidden] { display: none; }
 .rx-ix-diff-list, .rx-ix-changes-list, .rx-ix-blocked-list, .rx-ix-summary-list { margin: 0; padding-inline-start: 0; list-style: none; display: grid; gap: var(--space-4); }
+.rx-prior-infusion, .rx-ix-infusion { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.rx-prior-infusion .hc-note, .rx-ix-summary-list .rx-ix-infusion { font-size: var(--fs); white-space: pre-wrap; word-break: keep-all; }
+.rx-ix-summary-list .rx-ix-infusion + li, .rx-ix-summary-list li + .rx-ix-infusion { border-top: 1px solid var(--line); padding-top: var(--space-8); }
 .rx-ix-diff-list li, .rx-ix-changes-list li, .rx-ix-blocked-list li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); }
 @media (max-width: 699px) {
   .rx-register[data-rx-mobile="enabled"] .rx-create-entry { display: inline-flex; }
@@ -2748,6 +2823,14 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-date:has(.rx-period-status) { display: contents; }
   .rx-date:has(.rx-period-status) > * { order: 2; }
   .rx-context .rx-period-status .button, .rx-context .rx-next .button { padding-inline: var(--space-6); }
+  /* A way back wraps its own label beside the one button instead of adding a header row.
+     A shown message or resend still takes the full width. */
+  .rx-next:has(.rx-input-back:not([hidden])):not(:has(p:not([hidden], :empty), .rx-resend:not([hidden]))) {
+    flex: 1 0 calc(4 * var(--size-44)); gap: var(--space-4); justify-content: end;
+  }
+  .rx-next:not(:has(p:not([hidden], :empty), .rx-resend:not([hidden]))) .rx-input-back:not([hidden]) {
+    flex: 1 1 0; padding-inline: 0; line-height: 1.3; word-break: auto-phrase;
+  }
   .rx-table-tools .rx-original-open { min-height: var(--size-44); padding-inline: var(--space-2); }
   .rx-adjustments .rx-prep-legend { gap: var(--space-2) var(--space-4); }
 }

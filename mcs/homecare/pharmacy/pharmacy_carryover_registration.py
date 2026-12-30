@@ -1,0 +1,223 @@
+"""前回由来の期間の欄を、同じ取引で読み直した根拠と照合する。提案と根拠はサーバーが作り、保存は作成監査に限る。"""
+from homecare_records import InvalidFields, get
+from homecare_store import Conflict
+import homecare_absences
+import homecare_links
+from mcs_util import loads_dict, payload_hash, positive
+import pharmacy_carryover_validation as validation
+from pharmacy_instruction_fields import FieldValueError
+import pharmacy_medication_review as review
+import pharmacy_prescriptions as prescriptions
+import pharmacy_read_sources as reads
+import pharmacy_regular_continuation as continuation
+import pharmacy_residual_evidence
+import pharmacy_sources as sources
+
+# この接続で扱う欄。包装・メモの引継ぎと患者既定・残薬補正は、供給元ができるまで受け付けない。
+FIELDS = ("started_on", "ended_on")
+
+
+def _require(condition):
+    if not condition:
+        raise InvalidFields(["carryover"])
+
+
+def _source(db, key):
+    rx = prescriptions.prescription(db, key, for_review=True, positions=True, include_instruction_state=True,
+                                    include_empty_instructions=True)
+    return {**rx, "effective_source_id": sources.key_of(db, rx)}
+
+
+def _prescriptions(db, source, current_id):
+    """前回と今回以外の有効な処方。別の処方元と診療科は validation 側で外す。"""
+    for row in db.execute(
+            "SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND voided_at IS NULL "
+            "AND prescription_id NOT IN (?,?) ORDER BY prescription_id",
+            (source["patient_id"], source["prescription_id"], current_id or 0)):
+        yield prescriptions.prescription(db, row["prescription_id"], for_review=True)
+
+
+def _drug(line):
+    """訂正で行が移っても同じ薬を探すキー。今回の行は、登録でも訂正でも薬剤コードが必須。"""
+    return [line.get("code_system"), line.get("drug_code")]
+
+
+def _events(db, source, current_id, issued_on):
+    """期間の欄を左右する8種類の記録を、ローカルの台帳から読む。"""
+    patient, key = source["patient_id"], source["prescription_id"]
+    events = {kind: [] for kind in validation.EVENTS}
+    for row in db.execute("SELECT * FROM pharmacy_inquiries WHERE patient_id=? AND "
+                          "(prescription_id=? OR reflected_prescription_id=?)", (patient, key, key)):
+        events["inquiries"].append({**dict(row), "id": row["inquiry_id"]})
+    for rx in _prescriptions(db, source, current_id):
+        # 期間の確定やメモの訂正は版を進めるため、版番号でなく期間に効く内容を比べる。
+        row = {"id": rx["prescription_id"], "version": 1, "department": rx["department"],
+               "kind": rx["prescription_kind"], "issued_on": rx["issued_on"],
+               "source_key": sources.group_key(sources.key_of(db, rx), rx["institution"], rx["department"]),
+               "starts_on": min([rx["issued_on"], *(line["started_on"] for line in rx["lines"] if line["started_on"])]),
+               # starts_on は発行日より後の開始日を区別しないため、行の開始日も比べる。
+               "line_starts": [line["started_on"] for line in rx["lines"]]}
+        if rx["prescription_kind"] == "temporary":
+            events["temporary"].append(row)
+        elif source["issued_on"] <= rx["issued_on"] <= issued_on:
+            # 今回より後に発行された定期は、前回から今回への引継ぎの根拠にしない。
+            events["papers"].append(row)
+        if rx.get("medication_changes"):
+            events["stops"].append({**row, "starts_on": None, "changes": rx["medication_changes"]})
+    for row in homecare_absences.for_patient(db, patient):
+        if row["kind"] == "hospital":
+            events["admissions"].append({"id": row["absence_id"], "version": row["version"],
+                                         "starts_on": row["started_on"], "ends_on": row["ended_on"]})
+    for row in db.execute(
+            "SELECT e.* FROM pharmacy_discharge_entries e WHERE e.patient_id=? AND NOT EXISTS("
+            "SELECT 1 FROM pharmacy_discharge_entries n WHERE n.previous_id=e.entry_id)", (patient,)):
+        events["discharges"].append({**dict(row), "id": row["original_id"] or row["entry_id"]})
+    for row in db.execute("SELECT receipt_id,version,received_at,cancelled_at FROM pharmacy_rx_receipts "
+                          "WHERE patient_id=? AND prescription_id=?", (patient, key)):
+        events["receipts"].append({**dict(row), "id": row["receipt_id"]})
+    # メモだけの訂正では失効させないよう、版番号ではなく確定と期間の内容を比べる。
+    events["periods"].append({"id": key, "version": 1, "confirmed_by": source["period_confirmed_by"],
+                              "confirmed_at": source["period_confirmed_at"],
+                              "lines": [[line[name] for name in ("position", *FIELDS, "days")]
+                                        for line in source["lines"]]})
+    return events
+
+
+def _proofs(source, residual, events, previous, target):
+    """保存して期間確定の時に比べる照合値。今回の処方の内容には依存しない。"""
+    facts = validation.source_facts(source, residual, events, previous, target)
+    facts["lines"] = [source["prescription_kind"], source["issued_on"], source["institution"], source["department"],
+                      [source["lines"][n - 1] for n in previous]]
+    return {name: payload_hash(value) for name, value in facts.items()}
+
+
+def from_paper(rx):
+    """紙の原指示を持つ処方と、紙の処方QRから読み取った処方。後者は原指示の欄がない場合もある。"""
+    return bool(rx.get("paper_origin")) or rx.get("read_source_kind") == "rx"
+
+
+def continuation_of(db, draft, ctx):
+    """期間を空にした今回の下書きか保存済みの版に、サーバーの継続判定を適用する。入力済みの日付は提案の根拠にしない。
+
+    同じ剤の行が違う日付を持つ下書きは、この前の共通の検査が拒否する。"""
+    blank = {**draft, "lines": [{**line, **dict.fromkeys(FIELDS)} for line in draft["lines"]]}
+    return continuation.read(db, blank, ctx)
+
+
+def _proposals(db, draft, ctx):
+    return {row["position"]: row for row in continuation_of(db, draft, ctx)["lines"]}
+
+
+def _adoptable(row, key, dates):
+    """その行に、前回の処方 ``key`` からこの日付を自動で採用できるか。登録と期間確定が同じ条件を使う。"""
+    return bool(row and row["decision"] == continuation.AUTO_INITIAL
+                and row["basis"]["previous_prescription_id"] == key
+                and all(row[f"auto_{name}"] == day for name, day in dates.items()))
+
+
+def review_registration(db, body, draft, read, ctx, *, base):
+    """新規登録の引継ぎを確かめ、確認ダイジェストと作成監査に残す照合値を返す。何も書かない。
+
+    ``base`` は通常の確認、または手帳との同時登録の確認で確定したダイジェスト。``draft`` は同じ取引の下書き。"""
+    request = body.get("carryover")
+    _require(isinstance(request, dict) and isinstance(request.get("targets"), list))
+    for item in request["targets"]:
+        _require(isinstance(item, dict) and not {"default", "adjustment"} & item.keys()
+                 and all(isinstance(item.get(side), dict) and item[side].get("scope") == "line"
+                         and positive(item[side].get("number")) for side in ("target", "source"))
+                 and isinstance(item.get("fields"), list) and all(name in FIELDS for name in item["fields"]))
+    patient, key = draft["patient_id"], request.get("prescription_id")
+    _require(positive(key) and db.execute(
+        "SELECT 1 FROM pharmacy_prescriptions WHERE prescription_id=? AND patient_id=? AND voided_at IS NULL",
+        (key, patient)).fetchone())
+    homecare_links.require_patient_scope(db, patient, ctx.allowed)
+    source = _source(db, key)
+    # 紙の原指示の未解決一覧は保存していないので、紙に由来する処方は解決済みとみなさない。
+    current = {**draft, "effective_source_id": draft["source_id"], "voided_at": None,
+               "entry_method": "read" if read is not None else "copy" if draft.get("copied_from") else "manual"}
+    if read is not None:
+        fields = reads.prescription_fields(read, draft["issued_on"])
+        current.update({name: fields[name] for name in ("read_source_kind", "read_source_version")})
+    _require(not from_paper(current) and not from_paper(source))
+    proposals, windows = _proposals(db, draft, ctx), []
+    events = _events(db, source, None, draft["issued_on"])
+    residual = pharmacy_residual_evidence.read(db, patient, key)
+    for item in request["targets"]:
+        row = proposals.get(item["target"]["number"])
+        _require(_adoptable(row, key, {"started_on": item.get("on"), "ended_on": item.get("through")})
+                 and row["basis"]["previous_position"] == item["source"]["number"])
+        windows.append({**{name: source[name] for name in ("patient_id", "prescription_id", "version")},
+                        **{name: item[name] for name in ("target", "source", "on", "through")}, "events": events,
+                        "values": {name: row[f"auto_{name}"] for name in FIELDS}})
+    snapshot = {"source": source, "current": current, "references": review.preview_references(db, draft, {}),
+                "residual": residual, "digest": base, "has_unresolved_paper": False, "windows": windows,
+                "dispensing_sources": []}
+    if "expected_patient_version" in body:
+        snapshot["patient_version"] = get(db, "patient", patient)["version"]
+    checked = validation.review(body, snapshot)
+    drugs = [_drug(line) for line in draft["lines"]]
+    targets = [{**{name: item[name] for name in ("on", "through", "values")},
+                "target": item["target"]["number"], "source": item["source"]["number"],
+                "drug": drugs[item["target"]["number"] - 1],
+                "rows": drugs.count(drugs[item["target"]["number"] - 1]),
+                "proofs": _proofs(source, residual, events, [item["source"]["number"]], item)}
+               for item in checked.get("carryover", {}).get("targets", ())]
+    return checked["digest"], {"prescription_id": key, "targets": targets} if targets else None
+
+
+def _saved(db, record):
+    """作成監査の照合値。作成記録が一つに定まらないか、値がなければ照合できない処方として None。"""
+    rows = db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.create' "
+                      "AND entity_id=?", (record["prescription_id"],)).fetchall()
+    saved = loads_dict(rows[0][0]) if len(rows) == 1 else None
+    if not saved or any(saved.get(name) != record[name] for name in ("patient_id", "prescription_id")):
+        return None
+    return saved.get("carryover")
+
+
+def recheck_periods(db, record, ctx):
+    """期間確定の直前に、登録時に採用した期間の欄の根拠を読み直し、継続判定をやり直す。
+
+    今回と相手の処方の訂正は、判定が同じ日付を出し続けるかで確かめる。判定が読む項目はここで列挙しない。
+
+    手で直した欄は由来を切り離す。照合値のない処方は対象にせず、従来の確定条件に従う。"""
+    carried = _saved(db, record)
+    if not carried:
+        return
+    if ctx is None:
+        raise RuntimeError("carryover confirmation needs the caller's scope")
+    current = record["prescription_id"]
+    adopted, kept = [], {}
+    for item in carried["targets"]:
+        # 行番号は訂正でずれるため、登録した薬で行を探す。同じ薬の行数が登録時と違えば行を特定できない。
+        lines = {n: line for n, line in enumerate(record["lines"], 1) if _drug(line) == item["drug"]}
+        if not lines:
+            raise Conflict("version_conflict")
+        dates = {n: {name: day for name, day in item["values"].items() if line.get(name) == day}
+                 for n, line in lines.items()}
+        if any(dates.values()):
+            if len(lines) != item["rows"]:
+                raise Conflict("version_conflict")
+            adopted.append(item)
+            for n, found in dates.items():
+                if found:
+                    kept.setdefault(n, {}).update(found)
+    if not adopted:
+        return
+    key = carried["prescription_id"]
+    if not db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE prescription_id=? AND patient_id=? "
+                      "AND voided_at IS NULL", (key, record["patient_id"])).fetchone():
+        raise Conflict("version_conflict")
+    try:
+        source = _source(db, key)
+        events = _events(db, source, current, record["issued_on"])
+        residual = pharmacy_residual_evidence.read(db, record["patient_id"], key)
+        for item in adopted:
+            if (item["source"] > len(source["lines"])
+                    or _proofs(source, residual, events, [item["source"]], item) != item["proofs"]):
+                raise Conflict("version_conflict")
+        proposals = _proposals(db, record, ctx)
+        if not all(_adoptable(proposals.get(position), key, dates) for position, dates in kept.items()):
+            raise Conflict("version_conflict")
+    except (KeyError, TypeError, AttributeError, IndexError, FieldValueError, InvalidFields):
+        raise Conflict("version_conflict") from None
