@@ -192,21 +192,17 @@ def _default_rows(rx, targets, defaults):
     患者共通の設定は全行に、製品ごとの指定はその製品の行と、調剤群・混合・剤でつながる行に当てる。
     """
     settings = dict(_NO_DEFAULTS, **(defaults[0]["values"] if defaults else {}))
-    shared = {t["position"]: {(k, v) for k in ("shared_group_ids", "shared_rp_ids") for v in t[k]} for t in targets}
     products = {line["position"]: (line.get("code_system"), line.get("drug_code")) for line in rx["lines"]}
+    linked, digests = recheck.linked_positions(targets), {}
     for pos in products:
-        linked = {pos}
-        while True:
-            keys = set().union(*(shared[k] for k in linked))
-            peers = linked | {k for k, v in shared.items() if v & keys}
-            if peers == linked:
-                break
-            linked = peers
-        codes = {products[k] for k in linked}
-        drugs = sorted((d for d in settings["drugs"] if (d["code_system"], d["drug_code"]) in codes),
-                       key=lambda d: (d["code_system"], d["drug_code"], d["kind"]))
+        group = linked[pos]
+        if group not in digests:
+            codes = {products[k] for k in group}
+            drugs = sorted((d for d in settings["drugs"] if (d["code_system"], d["drug_code"]) in codes),
+                           key=lambda d: (d["code_system"], d["drug_code"], d["kind"]))
+            digests[group] = payload_hash(dict(settings, drugs=drugs))
         yield dict(change_id=f"defaults:{pos}", prescription_id=rx["prescription_id"], target_ids=[pos],
-                   axes=["packaging"], digest=payload_hash(dict(settings, drugs=drugs)))
+                   axes=["packaging"], digest=digests[group])
 
 
 def _changes(db, rx, courses, ctx, basis, editions):

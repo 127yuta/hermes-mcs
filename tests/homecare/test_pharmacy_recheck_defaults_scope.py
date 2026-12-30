@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import homecare_api
 import homecare_testkit as kit
+import pharmacy_evidence_recheck as recheck
 import pharmacy_evidence_resume as resume
 from test_pharmacy_medication_changes import _drug, _world
 from test_pharmacy_onetime_store import _group
@@ -203,6 +204,30 @@ class RecheckDefaultsScope(TestCase):
         targets = self.recheck("compare", recheck_id=key)["targets"]
         self.assertEqual({n: t["invalidated_axes"] for n, t in targets.items()},
                          {1: PACKAGING, 2: PACKAGING, 3: PACKAGING, 4: UNCHANGED})
+
+    def test_a_group_number_equal_to_an_rp_number_does_not_link(self):
+        # 調剤群1はBとD、剤番号1はAだけ。番号が同じでもAはつながらない。
+        drugs = [_drug(key, rp, started_on=ISSUED) for key, rp in (("A", 1), ("B", 2), ("D", 3))]
+        self.use(self.w.create(ISSUED, drugs, prep_groups=[_group(1, "one_pack", ["morning"], 2, 3)]))
+        self.save()
+        key = self.adopt()
+        self.save(drugs=[self.exclude("B")])
+        self.assertEqual(self.invalidated(key), {1: UNCHANGED, 2: PACKAGING, 3: PACKAGING})
+
+    def test_linked_positions_are_shared_by_capture_and_defaults(self):
+        def row(position, groups=(), rps=()):
+            return dict(position=position, shared_group_ids=list(groups), shared_rp_ids=list(rps))
+
+        # 9-2は調剤群、2-7は混合、7-5は剤でつながる。4は単独で、1の剤番号は9の群番号と同じ。
+        rows = [row(9, [1], [3]), row(4), row(2, [1, "mix:1"], [4]), row(7, ["mix:1"], [2]),
+                row(5, rps=[2]), row(1, rps=[1])]
+        chain = {9, 2, 7, 5}
+        self.assertEqual(recheck.linked_positions(rows),
+                         {**{n: chain for n in chain}, 4: {4}, 1: {1}})
+        picked = resume._targets(rows, {5: ("changes",), 4: ("visits",)})
+        self.assertEqual([(t["position"], t["adopted_sources"]) for t in picked],
+                         [(9, ()), (4, ("visits",)), (2, ()), (7, ()), (5, ("changes",))])
+        self.assertEqual(resume._targets(rows, {5: ("changes",), 8: ("changes",)}), [])
 
     def test_default_saved_after_prepare_is_not_captured(self):
         self.save()

@@ -22,6 +22,29 @@ def _id(value):
     return type(value) is int or isinstance(value, str) and bool(value.strip())
 
 
+def linked_positions(targets):
+    """保存位置ごとに、調剤群・混合・剤を共有して直接・間接につながる位置の集合を返す。"""
+    # 調剤群と剤は同じ番号でも別なので、種類を添えて引く。
+    keys = {t["position"]: [(field, value) for field in _GROUPS for value in t[field]] for t in targets}
+    members = defaultdict(list)
+    for position, items in keys.items():
+        for key in items:
+            members[key].append(position)
+    linked = {}
+    for start in keys:
+        if start in linked:
+            continue
+        found, queue = {start}, [start]
+        for position in queue:
+            for key in keys[position]:
+                for peer in members.pop(key, ()):
+                    if peer not in found:
+                        found.add(peer)
+                        queue.append(peer)
+        linked.update(dict.fromkeys(found, frozenset(found)))
+    return linked
+
+
 def _stamp(value):
     if type(value) in (int, float) and isfinite(value):
         return True, value
