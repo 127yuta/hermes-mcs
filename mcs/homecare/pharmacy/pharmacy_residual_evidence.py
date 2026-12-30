@@ -1,23 +1,22 @@
 """処方の再照合用に、数えた現物、申告、既に使った数量、処方元の見込みを別々に読む。"""
-from decimal import Decimal
+from contextlib import nullcontext
 import hashlib
 import json
-import sys
 
+import homecare_links
+from homecare_records import record_id
+from homecare_store import read_snapshot
 import pharmacy_expected as expected
 import pharmacy_home_observations as home
 import pharmacy_prescriptions as prescriptions
+import pharmacy_residual_allocation as allocation
+import pharmacy_residual_reconciliation as reconciliation
 import pharmacy_residuals as residuals
 import pharmacy_sources as sources
 
 
 def _fields(row, *keys):
     return {key: row[key] for key in keys}
-
-
-def _uncertain(amount):
-    """SQLite REAL does not guarantee a round trip beyond its decimal precision."""
-    return not residuals.quantity(amount) or len(Decimal(str(amount)).as_tuple().digits) > sys.float_info.dig
 
 
 def _use_sources(db, patient, counts):
@@ -79,12 +78,8 @@ def _count(row, rx, source, origins):
     balance = row["remaining"]
     if row["quantity"] is None:
         reasons.append("cleared" if row["cleared"] else "not_measured")
-    else:
-        amounts = [row["quantity"], row["taken_quantity"] or 0, *(u["used_quantity"] for u in active)]
-        if (any(_uncertain(v) for v in amounts) or _uncertain(balance)
-                or Decimal(str(balance)) != residuals._remaining(row, active)):
-            reasons.append("check_balance")
-            balance = None
+    elif balance is None:
+        reasons.append("check_balance")
     # Arithmetic after a take-back or use is useful for reconciliation, never an authorization for another use.
     if any(key in reasons for key in ("removed", "recounted", "visit_cancelled")):
         balance = None
@@ -159,14 +154,21 @@ def _supply(db, patient, rx, source):
             "adjustments": adjustments, "forecast": forecast}
 
 
-def read(db, patient, prescription):
+def read(db, patient, prescription, *, actor=None, allowed=None):
     """A single patient and prescription version. No inventory allocation and no writes."""
+    with nullcontext() if db.in_transaction else read_snapshot(db):
+        patient, prescription = record_id(patient), record_id(prescription)
+        homecare_links.require_patient_scope(db, patient, allowed)
+        return _read(db, patient, prescription, actor, allowed)
+
+
+def _read(db, patient, prescription, actor, allowed):
     if not db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE patient_id=? AND prescription_id=? "
                       "AND voided_at IS NULL", (patient, prescription)).fetchone():
         raise ValueError("not_found")
-    rx = prescriptions.prescription(db, prescription, for_review=True)
+    rx = prescriptions.prescription(db, prescription, for_review=True, include_empty_instructions=True)
     source = sources.group_key(sources.key_of(db, rx), rx["institution"], rx["department"])
-    items = residuals.related_items(db, patient, prescription)
+    items = allocation.related_items(db, patient, prescription)
     origins = _use_sources(db, patient, items)
     counts = [_count(item, rx, source, origins) for item in items]
     orders = [dict(r) for r in db.execute("""
@@ -176,5 +178,7 @@ def read(db, patient, prescription):
             "counts": counts, "visits": _visits(db, patient), "orders": orders,
             "places": list(_places(db, patient, prescription, {c["item_key"] for c in counts})),
             "supply": _supply(db, patient, rx, source)}
+    if actor is not None:
+        data["reconciliation"] = reconciliation.for_evidence(db, rx, items, actor=actor, allowed=allowed)
     data["revision"] = hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
     return data

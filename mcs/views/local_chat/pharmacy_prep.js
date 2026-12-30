@@ -13,12 +13,15 @@ function rxOnetimeCopy(grid, source, previousDo) {
   const stale = "通常の包装を照合できません。原本を確認し、今回の包装を手入力してください。";
   const changed = "包装が変わりました。「処方内容」で通常の包装案を取り消し、今回の包装を確認してください。";
   let offer, applied, notice, appliedState;
+  // Object spread preserves these cells in preparation history, JSON never sends them.
+  const proposed = Symbol("proposal cells");
   const rows = () => grid.rows().filter(row => row.inputs.drug_name.value.trim());
   const state = () => {
     const {lines, prep_groups} = grid.collect();
     const drugs = rows();
-    return {prep_groups, lines: lines.map(({drug_code, code_system, drug_name, one_pack, pack_exclusion, pack_exclusion_note}, i) =>
-      ({key: drugs[i]?.dataset.key, drug_code, code_system, drug_name, one_pack, pack_exclusion, pack_exclusion_note}))};
+    return {prep_groups, lines: lines.map(({drug_code, code_system, drug_name, timings, one_pack, pack_exclusion, pack_exclusion_note}, i) =>
+      ({identity: [drugs[i]?.dataset.key, drugs[i]?.loadedPosition, drug_code, code_system, drug_name, timings],
+        one_pack, pack_exclusion, pack_exclusion_note}))};
   };
   const sameSource = () => {
     const live = grid.viewSource();
@@ -77,7 +80,7 @@ function rxOnetimeCopy(grid, source, previousDo) {
       if (g.kind === "crush" || !g.timings.length) return [g];
       const parts = [];
       for (const t of g.timings) {
-        const positions = g.positions.filter(n => !marked(n, t));
+        const positions = g.positions.filter(n => !marked(n, t, g));
         if (!positions.length) continue;
         const part = parts.find(p => rxEqual(p.positions, positions));
         if (part) part.timings.push(t);
@@ -122,7 +125,10 @@ function rxOnetimeCopy(grid, source, previousDo) {
     const groups = next.map((g, i) => {
       // Keep the identity of unrelated edits, including any new “今回だけ” selection.
       if (currentGroups && rxEqual(g, currentGroups[g.group_no - 1])) return grid.prep.groups[g.group_no - 1];
-      return {...g, group_no: i + 1, keys: g.positions.map(n => drugs[n - 1].dataset.key)};
+      const group = {...g, group_no: i + 1, keys: g.positions.map(n => drugs[n - 1].dataset.key)};
+      if (carry) group[proposed] = g.positions.flatMap((n, j) =>
+        g.timings.filter(t => marked(n, t)).map(t => [group.keys[j], t]));
+      return group;
     });
     if (grid.losesPrepTargets(groups)) return null;
     const marks = new Map();
@@ -133,14 +139,32 @@ function rxOnetimeCopy(grid, source, previousDo) {
       else if (affected.has(i + 1)) marks.set(row, {one_pack});
       else if (one_pack !== (lines[i].one_pack || null)) return null;
     }
-    return {type: "defaults", groups, marks, marked, affected};
+    return {type: "defaults", groups, marks, affected};
+  }
+  function editing({type, item, values, groups, rows, remove}) {
+    if (!item?.[proposed] || remove) return;
+    const retain = group => item[proposed].filter(([key, t]) =>
+      item.keys.includes(key) && group.keys.includes(key) && group.timings.includes(t));
+    if (type === "cell") {
+      // The split creates one explicit edit and zero or more untouched rectangles.
+      for (const group of groups) if (group !== values && !grid.prep.groups.includes(group)) group[proposed] = retain(group);
+    } else if (type === "group") {
+      item[proposed] = ["kind", "label", "note"].every(k => (item[k] ?? "") === values[k]) ?
+        retain({...values, keys: rows.map(row => row.dataset.key)}) : [];
+    }
   }
   function undo(live) {
-    const {affected, marked} = applied;
+    const {affected} = applied, drugs = rows();
     if (!appliedState || grid.prep.groups.length !== live.prep_groups.length ||
-        [...affected].some(n => !rxEqual(live.lines[n - 1], appliedState.lines[n - 1]))) return null;
-    const next = withoutMarked(live.prep_groups, marked);
-    return build(next, {drugs: rows(), lines: live.lines, affected, clear: [], currentGroups: live.prep_groups});
+        [...affected].some(n => !rxEqual(live.lines[n - 1]?.identity, appliedState.lines[n - 1].identity))) return null;
+    const removed = new Set();
+    const next = withoutMarked(live.prep_groups, (n, t, group) => {
+      const cells = grid.prep.groups[group.group_no - 1][proposed];
+      if (!cells?.some(([key, time]) => key === drugs[n - 1].dataset.key && time === t)) return false;
+      removed.add(n);
+      return true;
+    });
+    return build(next, {drugs, lines: live.lines, affected: removed, clear: [], currentGroups: live.prep_groups});
   }
   function copyProblem(carry) {
     if (!sameSource()) return stale;
@@ -167,8 +191,9 @@ function rxOnetimeCopy(grid, source, previousDo) {
         const live = applied ? undo(state()) : plan(restore && offer.carry);
         if (!live || !rxEqual(differences, grid.prepDifferences?.(live))) return;
         const undoing = !!applied;
-        applied = restore ? {...offer.carry, affected: live.affected, marked: live.marked} : "manual";
-        notice = restore ? "通常の包装案を反映しました。登録前にもう一度照合します。" : "前回だけの包装を外しました。今回の包装を原本で確認してください。";
+        applied = restore ? {...offer.carry, affected: live.affected} : "manual";
+        notice = restore ? "通常の包装案を反映しました。登録前にもう一度照合します。" :
+          (undoing ? "通常の包装案を取り消しました。" : "前回だけの包装を外しました。") + "今回の包装を原本で確認してください。";
         offer = null;
         accept(live, undoing);
         appliedState = state();
@@ -195,7 +220,7 @@ function rxOnetimeCopy(grid, source, previousDo) {
     const {changes, numbers} = grid.mixPlan();
     grid.drawPrepLegend(changes, numbers);
   }
-  return {draw, copyProblem, get notice() {return notice || pending;},
+  return {draw, editing, copyProblem, get notice() {return notice || pending;},
     binding: () => applied && sameSource() ? mark.binding : null,
     proposal(carry, submission) {
       if (applied || !previousDo) return;
@@ -339,6 +364,7 @@ function rxPrepEditor(grid, unmark) {
       if (copying) {
         copying.draw(buttons, canToggle, controls, (plan, undoing) => {
           if (!undoing) initial = new Set(plan.groups.map(shape));
+          grid.history.clear();
           grid.prepStarted();
           rxApplyPrep(grid, plan);
         });
@@ -413,6 +439,7 @@ function rxPrepEditor(grid, unmark) {
     return {start, request, matches, review, draw,
       proposal: (carry, submission) => copying?.proposal(carry, submission),
       copyProblem: carry => copying?.copyProblem(carry),
+      editing: plan => copying?.editing(plan),
       applied(plan) {
         if (!manual || saved || plan.remove || !["group", "cell", "batch", "exclude"].includes(plan.type)) return;
         if (plan.type === "batch" && !plan.packaging) return;
@@ -690,7 +717,7 @@ function rxPrepEditor(grid, unmark) {
           kind: kind.value, label: label.value.trim(), note: memo, unresolvedPaper: grid.unresolvedPaperPrep?.(),
         });
         if (error) return warn(error);
-        return finish(plan);
+        return finish(plan && {...plan, item});
       }
       if (reason) {
         if (!reason.value) return warn("包外の理由を選んでください。", reason);
@@ -2112,6 +2139,7 @@ function rxApplyPrep(grid, plan) {
   let {groups, mixes} = grid.prep;
   const drugs = grid.rows();
   const before = drugs.filter(drug => rxPrepPacked(grid, drug));
+  grid.onetime?.editing(plan);
   if (type === "defaults" || type === "batch") {
     groups = plan.groups;
     for (const [target, mark] of plan.marks) Object.assign(target.line, mark);

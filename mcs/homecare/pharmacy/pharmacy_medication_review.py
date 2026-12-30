@@ -653,6 +653,44 @@ def _review_days(events, courses, on, through, periods, detail):
     return sorted(days)
 
 
+def _period_decisions(courses, recorded, referenced, days):
+    """同じ旧版・行・時点の指示を、定期候補と残薬の照合で同じ順序で適用する。"""
+    changed = list(_changed_references(courses, recorded, referenced))
+    for day in days:
+        events, decisions = _resolve(recorded, day, SLOTS)
+        _hold_changed_references(changed, events, decisions, day)
+        yield day, events, decisions
+
+
+def blocked_courses(db, patient, periods):
+    """処方IDと表示順ごとに、予定期間の一部でも中止・休止や判断待ちがある行を返す。"""
+    if not periods:
+        return set()
+    try:
+        courses = _active(db, patient, set())
+        if not courses:
+            return set()
+        courses.update(load_courses(db, patient, {pid for pid, _ in periods} - courses.keys()))
+        if not history.readable_changes(courses):
+            return set(periods)
+        recorded, referenced = _events(db, patient, courses)
+    except (json.JSONDecodeError, RecursionError):
+        return set(periods)
+    bounds = {day for period in periods.values() for day in period}
+    days = bounds.union(_review_days(recorded, courses.values(), min(bounds), max(bounds), (), None))
+    blocked = set()
+    for day, _, decisions in _period_decisions(courses, recorded, referenced, sorted(days)):
+        for rows in decisions.values():
+            for (pid, version, position), row in rows.items():
+                key = pid, position
+                if key not in periods or version != courses[pid]["version"]:
+                    continue
+                start, end = periods[key]
+                if start <= day <= end and (row.blocked or row.pending):
+                    blocked.add(key)
+    return blocked
+
+
 def _outside(periods, day):
     def active(spans, base):
         within = [span for span in spans if span.contains(day)]
@@ -712,12 +750,10 @@ def _overlap_rows(events, decisions, day, source_keys, periods, short, current):
 
 def _review_intervals(courses, events, editions, source_keys, on, through, bounded, *, detail=None):
     """前回定期の候補と引継ぎの両方で、同じ境界と時点別の中止・併用を使う。"""
-    changed = list(_changed_references(courses, events, editions))
     periods, short, current = _overlap_periods(courses.values(), bounded)
     days = _review_days(events, courses.values(), on, through, chain(periods.values(), short.values()), detail)
-    for day, following in zip(days, days[1:] + [None], strict=True):
-        resolved, decisions = _resolve(events, day, SLOTS)
-        _hold_changed_references(changed, resolved, decisions, day)
+    windows = _period_decisions(courses, events, editions, days)
+    for (day, resolved, decisions), following in zip(windows, days[1:] + [None], strict=True):
         overlaps = _overlap_rows(resolved, decisions, day, source_keys, periods, short, current)
         yield day, following, resolved, decisions, overlaps
 

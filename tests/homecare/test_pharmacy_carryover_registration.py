@@ -426,6 +426,23 @@ class CarryoverRegistration(TestCase):
         request = {**self.period_request(record), "review_carryover": True}
         return self.w.write("prescription.preview", request, **options)["carryover_review"]
 
+    def test_empty_instruction_check_rejects_another_edition_or_unavailable_read(self):
+        record = self.create(self.body())
+        self.assertNotIn("instructions", record)
+        self.assertIsNone(self.period_review(record))
+        read_source = registration._source
+        for change in ({"version": record["version"] + 1}, {"patient_id": self.w.pid + 1},
+                       {"instruction_state": "unavailable"}, {"instruction_state": "unreadable"},
+                       {"instructions": [_packing(1)]}):
+            def incomplete(db, key):
+                source = read_source(db, key)
+                return {**source, **change} if key == record["prescription_id"] else source
+
+            with self.subTest(change=change), patch.object(registration, "_source", incomplete):
+                with self.assertRaises(Conflict):
+                    self.period_review(record)
+                self.confirm_refused(record)
+
     def test_only_corrections_breaking_adopted_periods_remove_confirmation(self):
         for name, change in {
             "amount": {"lines": [_drug("A", amount="2", days=7, started_on=START, ended_on=END), self.line("B")],
