@@ -1102,7 +1102,68 @@ async function checkMixtureStaleEditor() {
   }
 }
 
+async function checkMixtureOtherEditor() {
+  const h = rxWorkspaceHarness(), rx = mixedRecord();
+  rx.instructions[2].value.finish_quantity.amount = "3";
+  const form = h.run("rxForm")(1, rx, () => assert.fail("edit only"));
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form, body = form.querySelector(".rx-view-body");
+    const editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+    const choose = key => form.querySelector('[data-rx-view="' + key + '"]').click();
+    const material = () => mixture(body, 3).querySelector(".rx-mix-component");
+    choose("prep");
+    material().click();
+    const typed = h.type(form, "81", editor.querySelector('[name="ix_line_5_ingredient_quantity_amount"]'));
+    for (const view of ["prep", "dose"]) {
+      choose(view);
+      const other = body.querySelectorAll("button").find(node => node.rxViewRef?.number === 1);
+      assert.ok(other, view + " offers the other instruction");
+      other.click();
+      const notice = form.querySelectorAll(".hc-caution").find(node => /混合3の追加指示3（[^）]+）を編集中です。/.test(content(node)));
+      assert.ok(notice && !notice.hidden, view + " names the open instruction");
+      assert.equal(body.hidden, false);
+      button(notice, "編集欄へ移る").click();
+      assert.equal(body.hidden, true, "the editor is in the prescription order");
+      assert.equal(document.activeElement.name, "ix_kind");
+      assert.ok(editor.contains(typed));
+      assert.equal(typed.value, "81");
+      assert.ok(notice.hidden);
+    }
+    choose("dose");
+    body.querySelectorAll("button").find(node => node.rxViewRef?.number === 1).click();
+    const notice = form.querySelectorAll(".hc-caution").find(node => /を編集中です。/.test(content(node)));
+    button(editor, "やめる").click();
+    assert.ok(notice.hidden, "closing the editor withdraws the request");
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkMixtureOtherMaterial() {
+  const h = rxWorkspaceHarness(), rx = mixedRecord();
+  rx.instructions[2].value.finish_quantity.amount = "3";
+  const form = h.run("rxForm")(1, rx, () => assert.fail("edit only"));
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form, body = form.querySelector(".rx-view-body");
+    const editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+    const materials = () => mixture(body, 3).querySelectorAll(".rx-mix-component");
+    const prep = () => form.querySelector('[data-rx-view="prep"]').click();
+    prep();
+    materials()[0].click();
+    const typed = h.type(form, "1.1", editor.querySelector('[name="ix_line_5_product_quantity_amount"]'));
+    prep();
+    materials()[1].click();
+    assert.equal(body.hidden, true);
+    assert.equal(document.activeElement.name, "ix_line_6_product_quantity_amount");
+    assert.equal(typed.value, "1.1", "the unapplied input stays");
+  } finally {form.remove(); h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("別の指示を開く操作は編集中の指示を示し、その欄へ移れる", checkMixtureOtherEditor)),
+  whenPharmacy(collected("編集中の指示の別の原料を直すと、その薬の量の欄へ移る", checkMixtureOtherMaterial)),
   whenPharmacy(collected("原料を直す欄を開いたまま薬や用法、日数が変わると反映と削除を止める", checkMixtureStaleEditor)),
   whenPharmacy(collected("混合別に左右と容器、原薬量と仕上がりを分け、元の薬と指示を開く", checkMixtureAmounts)),
   whenPharmacy(collected("混合と全行が一致した指示だけを表示し、失効した配合を引き継がない", checkMixtureBindings)),

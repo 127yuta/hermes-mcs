@@ -274,6 +274,18 @@ function rxInputNavigation(form, patientId, bookmark) {
     if (field && form.contains(field) && rxShown(field)) focus(field);
     else explain(reason || "対象の薬か指示が変わりました。表示を確認してください。", heading);
   };
+  // A redraw can detach the original detail field while the instruction stays open.
+  const editorField = input => input && !form.contains(input) ?
+    grid.instructionPanel.querySelector('[name="ix_kind"]') : input;
+  const explainEditing = origin => {
+    const name = editors()[0].rxName?.();
+    explain((name ? name + "を編集中です。" : "") + "編集中の指示を反映するか、「やめる」を選んでから、別の指示を開いてください。");
+    notice.append(el("button", "編集欄へ移る", "text-button", {type: "button", onclick: () => {
+      const input = editorField(editors()[0]);
+      if (input) move({input}, origin);
+    }}));
+    blocked = true;
+  };
   const move = (ref, origin) => {
     if (!ready()) return false;
     const target = rxInputTarget(grid, ref);
@@ -283,10 +295,9 @@ function rxInputNavigation(form, patientId, bookmark) {
     }
     // The instruction already being edited is only focused again, keeping what was entered.
     const item = ref.item || target.input.prepItem || target.input.rxItem;
-    let same = item && editors().find(editor => editor.rxItem === item);
+    const same = item && editorField(editors().find(editor => editor.rxItem === item));
     if (target.open && !same && editors().length) {
-      explain("編集中の指示を反映するか、「やめる」を選んでから、別の指示を開いてください。");
-      blocked = true;
+      explainEditing(origin);
       return false;
     }
     clear();
@@ -297,12 +308,11 @@ function rxInputNavigation(form, patientId, bookmark) {
       back.textContent = origin.label + "に戻る";
       back.hidden = false;
     }
-    // Redrawn detail fields leave the remembered input outside the page.
-    if (same && !form.contains(same)) same = grid.instructionPanel.querySelector('[name="ix_kind"]');
     revealEditorField(same || target.input);
     // A material opens on its own field and returns to the table when the editor closes.
-    const opened = target.open && !same && target.open(restore);
-    const field = same || ref.component && opened || (target.open ? editors()[0] : target.input);
+    // The open editor itself finds the field of another material.
+    const opened = target.open && (!same || ref.component) && target.open(restore);
+    const field = ref.component && opened || same || (target.open ? editors()[0] : target.input);
     if (field) focus(field);
     return Boolean(field);
   };

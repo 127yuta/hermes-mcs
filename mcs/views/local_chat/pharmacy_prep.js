@@ -276,6 +276,8 @@ function rxPrepEditor(grid, unmark) {
     }
     grid.prepInput = target || kind || reason || members[0]?.input || ratio;
     grid.prepInput.rxItem = item;
+    const name = mixLabel || (group && item ? RX_PREP_KINDS[item.kind] + item.group_no : title);
+    grid.prepInput.rxName = () => name;
     grid.prepInput.rxTargets = reason ? () => [row] : selectedRows;
     grid.prepInput.rxLabel = group ? "調剤グループ" : mix ? "混合" : "包外";
     const description = source?.getAttribute("aria-describedby");
@@ -1204,7 +1206,12 @@ function rxPrepEditor(grid, unmark) {
   }
 
   function open(initialKind = "schedule", row = null, existing = null, part = null, component = null) {
-    if (grid.instructionInput) {grid.instructionInput.focus(); return;}
+    if (grid.instructionInput) {
+      // Another material of the instruction being edited: go to its field, keeping what was entered.
+      const material = component && grid.instructionInput.rxItem === existing && grid.instructionInput.rxMaterial(component);
+      if (!material) grid.instructionInput.focus();
+      return material || undefined;
+    }
     if (minuteReadOnly(existing)) {
       itemButtons.get(grid.instructions.indexOf(existing) + 1)?.focus();
       return;
@@ -1515,17 +1522,28 @@ function rxPrepEditor(grid, unmark) {
     grid.instructionInput = control || kindSelect;
     grid.instructionInput.rxItem = existing;
     grid.instructionInput.rxTargets = selectedRows;
+    grid.instructionInput.rxName = () => {
+      const kind = RX_IX_KINDS[kindSelect.value]?.split("（")[0];
+      const title = existing ? "追加指示" + (grid.instructions.indexOf(existing) + 1) : "追加中の指示";
+      const mixes = existing?._scope === "mix" ? prepNumbers(existing) : [];
+      const label = mixes.length === 1 && rxMixLabel(mixes[0], grid.mixPlan().numbers);
+      return (label ? label + "の" : "") + title + (kind ? `（${kind}）` : "");
+    };
+    // The field names use the row numbers of this editor, not those of a later view.
+    grid.instructionInput.rxMaterial = ({source, field}) => {
+      const n = rows.indexOf(source) + 1;
+      const input = n && detailArea.querySelector(`[name="ix_line_${n}_${field}"]`);
+      if (!input) return null;
+      const detail = input.closest("details");
+      if (detail && editor.contains(detail)) detail.open = true;
+      input.focus({preventScroll: true});
+      input.scrollIntoView?.({block: "center", inline: "nearest"});
+      return input;
+    };
     // A component can disappear while the selection is edited. Keep the stable
     // instruction input for validation and resuming an unfinished edit.
-    if (component) {
-      const n = rows.indexOf(component.source) + 1;
-      const input = detailArea.querySelector(`[name="ix_line_${n}_${component.field}"]`);
-      if (input) {
-        input.focus({preventScroll: true});
-        input.scrollIntoView?.({block: "center", inline: "nearest"});
-        return input;
-      }
-    }
+    const material = component && grid.instructionInput.rxMaterial(component);
+    if (material) return material;
     if (change === "pca" && control) warn(pcaMessage(existing), control);
     else if (Object.hasOwn(RX_PRN_INTERVALS, part) && control) warn(intervalWarning, control);
     else grid.instructionInput.focus();

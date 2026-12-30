@@ -144,7 +144,7 @@ function rxViewMixture(block, {mix, rows, entries}, jump) {
       const cell = nodes[i].querySelector(".rx-view-caption");
       cell.append(rxMixtureComponent(row, parts.get(row.position), entry, jump, entries.length > 1));
     });
-    if (finish) block.append(el("div", null, "hc-note rx-mix-finish", link,
-      el("span", finish, incomplete ? "hc-caution" : "")));
+    if (finish) block.append(el("div", null, "hc-note rx-mix-finish",
+      el("span", null, "", link, el("span", finish, incomplete ? "hc-caution" : ""))));
   }
 }
