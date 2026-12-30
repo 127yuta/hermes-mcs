@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "剤を分けるときも隔日の表記を統一して判定",
+  "summary": "服用間隔の補足が「2日に1回」「1日おき」でも、確定指示と一致する場合は「隔日」と同じように日数変更を確認できます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "休薬の指示などが含まれ、間隔や適用期間を確認できない場合は分離案を保留します。"
+  ],
+  "refs": [
+    "#1865",
+    "#1781",
+    "mcs/homecare/pharmacy/pharmacy_rp_split_review.py",
+    "mcs/homecare/pharmacy/pharmacy_dose_schedule.py",
+    "docs/specs/pharmacy-rp-split-plan.md"
+  ]
+}

@@ -348,12 +348,18 @@ class SplitReview(unittest.TestCase):
                            steps=[step, dict(step, quantity=dict(quantity, amount="2"))])
         after = dict(daily, start_basis="after_current_finish")
         base = [dict(row, timings=["morning"], per_day=1) for row in self.lines]
-        supplement = dict(direction=dict(base[0]["direction"], supplements=[dict(kind="3", text="隔日")]))
+
+        def spacing(text):
+            return dict(direction=dict(base[0]["direction"], supplements=[dict(kind="3", text=text)]))
+
         for fields, rule, period, fits in [
             (dict(interval_days=2), daily, {}, False),
             (dict(interval_days=2), alternate, {}, True),
-            (supplement, daily, {}, False),
-            (supplement, alternate, {}, True),
+            (spacing("隔日"), daily, {}, False),
+            (spacing("隔日"), alternate, {}, True),
+            (spacing("2日に1回"), alternate, {}, True),
+            (spacing("1日おき"), alternate, {}, True),
+            (spacing("隔日、休薬あり"), alternate, {}, False),
             ({}, titration, {}, True),
             ({}, dict(titration, steps=[dict(first, timings=["evening"]), next_step]), {}, False),
             ({}, dict(titration, steps=[dict(first, per_day=2), next_step]), {}, False),

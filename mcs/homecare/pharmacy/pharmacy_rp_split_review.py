@@ -48,14 +48,9 @@ def _check_shortening(rx, days):
         if pos not in days:
             continue
         slots = expected.line_timings(line)
-        checked = set()
-        for _, _, rules in expected.timing_schedules(rx, pos, slots):
-            for rule in rules:
-                if id(rule) in checked:
-                    continue
-                if not schedules.fits_calendar_days(line, rule, slots, days[pos]):
-                    raise InvalidFields(["rp_split.instructions"])
-                checked.add(id(rule))
+        rules = {id(rule): rule for _, _, items in expected.timing_schedules(rx, pos, slots) for rule in items}
+        if not schedules.fits_calendar_days(line, list(rules.values()), slots, days[pos]):
+            raise InvalidFields(["rp_split.instructions"])
 
 
 def _candidate(db, key, version, request, ctx):

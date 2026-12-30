@@ -499,10 +499,8 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
         _add(reasons, "schedule_paper_untranscribed")
     interval = item.get("interval_days") if "invalid_interval_days" not in reasons else None
     _, supplemental = pharmacy_directions.spacing({"interval_days": interval, "direction": direction if direction and direction.get("supplements") else None})
-    if supplemental:
-        if (interval not in (None, 2) or not schedule_text.matches_spacing("alternate_day", item, rules, slots)
-                or any(not schedule_text.ALTERNATE_DAY.fullmatch(_compact_text(t)) for t in supplemental)):
-            _add(reasons, "supplement_spacing_unresolved")
+    if supplemental and not _matches_supplements(item, interval, supplemental, rules, slots):
+        _add(reasons, "supplement_spacing_unresolved")
     if rules or interval and interval > 1 or item.get("interruptions") or item.get("holds"):
         basis["timing_source"] = timing_source
         return _expand_courses(key, item, basis, slots, rules, reasons, max_days, 2 if supplemental else interval, changes)
@@ -707,24 +705,37 @@ def _calendar_parts(course, until):
         yield day, _parts(course, day, offset)
 
 
-def fits_calendar_days(line, rule, slots, days):
+def _matches_supplements(line, interval, supplemental, rules, slots):
+    return (interval in (None, 2) and schedule_text.matches_spacing("alternate_day", line, rules, slots)
+            and all(schedule_text.ALTERNATE_DAY.fullmatch(_compact_text(t)) for t in supplemental))
+
+
+def fits_calendar_days(line, rules, slots, days):
     """剤を分ける前に、確定指示を変えずに短縮後の暦日数に収まるかを調べる。"""
-    value = rule["value"]
-    if (not 1 <= days <= _MAX_PLAN_DAYS_HARD or value.get("start_basis") and not rule.get("starts_on")
-            or value.get("calendar_days", days) != days or value["pattern"] == "prn_conditional"):
+    if not rules:
+        return True
+    if not 1 <= days <= _MAX_PLAN_DAYS_HARD:
         return False
-    interval, supplemental = pharmacy_directions.spacing(line)
+    shortened = dict(line, days=days, ended_on=None, derived_end=None)
+    interval, supplemental = pharmacy_directions.spacing(shortened)
     if supplemental:
-        if interval not in (None, 2) or any(_compact_text(text) != "隔日" for text in supplemental):
+        if not _matches_supplements(shortened, interval, supplemental, rules, slots):
             return False
         interval = 2
+    return all(_fits_calendar_rule(shortened, rule, slots, interval) for rule in rules)
+
+
+def _fits_calendar_rule(line, rule, slots, interval):
+    value, days = rule["value"], line["days"]
+    if (value.get("start_basis") and not rule.get("starts_on")
+            or value.get("calendar_days", days) != days or value["pattern"] == "prn_conditional"):
+        return False
     times = [t for t in slots if not rule.get("timings") or t in rule["timings"]]
     if rule.get("timings") and not times:
         return False
-    shortened = dict(line, days=days, ended_on=None, derived_end=None)
     reasons = []
-    scoped = expected._scoped_schedule(rule, line=shortened)
-    course = _course(shortened, scoped, times, 1, interval, reasons, [])
+    scoped = expected._scoped_schedule(rule, line=line)
+    course = _course(line, scoped, times, 1, interval, reasons, [])
     if (not course or reasons or line.get("started_on") and course["start"] != line["started_on"]
             or calendar_span(course["start"], course["end"]) != days):
         return False
