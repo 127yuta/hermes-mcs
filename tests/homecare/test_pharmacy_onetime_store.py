@@ -140,6 +140,14 @@ class OnetimeStore(TestCase):
     def test_temporary_exclusion_keeps_the_mark_without_restoring_the_pair(self):
         self.check_temporary_member(_item(start=SECOND))
 
+    def test_unconfirmed_role_blocks_only_the_restoration(self):
+        self.check_temporary_member(_item("unknown", position=2, start=SECOND, role="unknown",
+                                          confirmation="pending", pending_reason="relation"))
+
+    def test_conflicting_partner_blocks_only_the_restoration(self):
+        self.check_temporary_member(_item("none", position=2, start=SECOND, role="continue",
+                                          confirmation="conflict", pending_reason="conflict"))
+
     def test_bridge_partner_cannot_be_restored(self):
         self.check_temporary_member(_item(position=2, role="bridge", start=SECOND, ends_on="2026-11-10"))
 
