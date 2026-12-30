@@ -13,7 +13,8 @@
 
 前回Doの複製で `regular_starts: true` を指定し、写し元の服用期間が未確定のとき、サーバーは `regular_starts.unconfirmed` を返す。確定済みの写し元、紙の原指示または紙の処方QRに由来する処方、写し元と同じ処方版へ結ばない行だけの場合は付けない。既存の `regular_starts.lines` の参考日と `regular_starts.carryover` は変えない。
 
-- サーバーは `pharmacy_regular_continuation.read` が作る元行照合をそのまま使う。製品・用法・日時の対応が既存照合で一意でない行は候補にしない。写し元と異なる処方 ID・版に結んだ行は未確定経路の根拠に使わず、元行のない今回行は候補にせず除外理由として扱う。
+- サーバーは `pharmacy_regular_continuation.read` で前回の行を照合する。製品・用法・日時から写し元の処方 ID・版・行を特定できない場合は、その剤を候補から外して理由を返す。
+- 前回の終了日が記録されている場合、期間が未確定で次の期間を自動で求められないことだけを理由に、手動指定の候補から外さない。日付と日数が合わない場合や、残薬や服用日程の確認が必要な場合は、その剤を除く。頓服などが混在していたかは写し元の記録で確かめる。
 - `unconfirmed` の最上位は `reference_prescription_id`・`reference_previous_version`・`reference_previous_ended_on`・`unconfirmed_reason`・`eligible_rps`・`excluded_rps`・`initial_filled_count`・`preselected_rp_nos`・`confirm_periods`・`initial_confirm_periods`・`period_confirmed_history`・`next_continuation_basis` を持つ。`eligible_rps` の各要素は `rp_no`・`positions`・`days`・`previous_ended_on`・`previous_prescription_id`・`previous_version`・`selected` に絞り、開始日・終了日を入れない。`excluded_rps` は純粋計算モジュールの剤別理由と保持行を返す。
 - 応答は候補の提示だけで、指定日の自動入力・事前選択・自動確定・`carryover` への転記を行わない。`initial_filled_count=0`、`preselected_rp_nos=[]`、`confirm_periods=False`、`initial_confirm_periods=False`、`period_confirmed_history=False`、`next_continuation_basis=None` を保つ。未確定経路で後に人が指定する日付は、確定済みの前回Doから採用した自動値ではなく `manual_batch_start` 系の手動出所として区別する。
 - `period_origins` の手入力（`manual`・`manual_retype_auto`・`batch_reference`）・明示消去（`cleared`）・原本由来・既入力日付を保護し、該当する剤は候補にせず理由を返す。消去の印と日付が混在する入力は未確定経路へ渡さず、上書きしない手入力として扱う。確定済みの自動案または開始日選択肢が使える剤には、未確定経路の候補と除外理由を重ねない。紙の読取保留がある行は候補にしない。

@@ -66,11 +66,28 @@ class UnconfirmedStartsPreview(TestCase):
         self.assertTrue(all("lines" not in group and "started_on" not in group and "ended_on" not in group
                             for group in candidates["eligible_rps"]))
         self.assertEqual([(group["rp_no"], group["reasons"]) for group in candidates["excluded_rps"]],
-                         [(3, ["prn_not_eligible"])])
+                         [(3, ["direction", "match_unconfirmed", "prn_not_eligible"])])
         self.assertEqual((candidates["initial_filled_count"], candidates["preselected_rp_nos"],
                           candidates["confirm_periods"], candidates["initial_confirm_periods"],
                           candidates["period_confirmed_history"], candidates["next_continuation_basis"]),
                          (0, [], False, False, False, None))
+
+    def test_current_prn_does_not_explain_an_unconfirmed_source(self):
+        source = self.make_source(with_prn=False)
+        candidates = self.preview(source, self.copy_values(source))["unconfirmed"]
+        self.assertEqual(candidates["unconfirmed_reason"], {"code": "previous_period_unconfirmed",
+                                                             "has_non_regular_mix": False, "non_regular_reasons": []})
+
+    def test_unknown_window_does_not_mask_other_holds_or_missing_recorded_end(self):
+        row = {"current_line": {"position": 1}, "assessment": {"reasons": ["period_unknown", "previous_period_unknown",
+               "proposed_end_unknown", "residual_conflict", "schedule_unconfirmed"]},
+               "previous_prescription": {"prescription_id": 1, "version": 2}}
+        for end in (None, "2026-12-07"):
+            with self.subTest(end=end):
+                plan = {1: {"basis": {"previous_ended_on": end}, "reasons": ["period_unconfirmed"]}}
+                _, scoped = registration._scoped_unconfirmed_entries([row], plan, 1, 2, ())
+                self.assertEqual(scoped[0]["assessment"]["reasons"], ["residual_conflict", "schedule_unconfirmed"]
+                                 if end else row["assessment"]["reasons"])
 
     def test_manual_input_and_clear_are_excluded_without_losing_their_values(self):
         source = self.make_source()
@@ -84,7 +101,7 @@ class UnconfirmedStartsPreview(TestCase):
         self.assertEqual((excluded[1]["preserved_lines"][0]["started_on"], excluded[1]["preserved_lines"][0]["ended_on"]),
                          ("2026-12-09", "2026-12-15"))
 
-        self.setUp()
+    def test_cleared_start_is_not_selected(self):
         source = self.make_source()
         origins = [{"origin": "cleared"}, {"origin": "unknown_draft"}, {"origin": "unknown_draft"}]
         candidates = self.preview(source, period_origins=origins)["unconfirmed"]
@@ -102,7 +119,7 @@ class UnconfirmedStartsPreview(TestCase):
         self.assertIsNotNone(result["carryover"])
         self.assertNotIn("unconfirmed", result)
 
-        self.setUp()
+    def test_paper_source_is_not_selected(self):
         source = self.make_source()
         read_source = registration._source
         with patch.object(registration, "_source",

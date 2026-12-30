@@ -216,21 +216,16 @@ def _scoped_unconfirmed_entries(entries, rows, key, version, origins):
         position = line.get("position")
         if type(position) is int and 1 <= position <= len(origins):
             line.update(_period_origin_overlay(line, origins[position - 1]))
-        raw_assessment = entry.get("assessment")
-        assessment = dict(raw_assessment) if isinstance(raw_assessment, dict) else {}
-        raw_reasons = assessment.get("reasons")
-        if isinstance(raw_reasons, str):
-            reasons = [raw_reasons]
-        elif isinstance(raw_reasons, (list, tuple, set, frozenset)):
-            reasons = list(raw_reasons)
-        else:
-            reasons = []
+        reasons = continuation._assessment_reasons(entry.get("assessment"))
         row = rows.get(position)
         if row and PAPER_SCHEDULE_UNTRANSCRIBED in row.get("reasons", ()) and PAPER_SCHEDULE_UNTRANSCRIBED not in reasons:
             reasons.append(PAPER_SCHEDULE_UNTRANSCRIBED)
-        # 未確定そのものを示す保留はこの経路の前提なので、剤別の障害としては二重に渡さない。
-        assessment["reasons"] = [reason for reason in reasons if reason not in ("period_unconfirmed", "previous_period_unknown")]
-        scoped.append({**entry, "current_line": line, "assessment": assessment})
+        # 記録上の終了日があり、未確定で自動の期間案がない場合だけ、手動指定の前提を除く。
+        # 日付と日数の整合は plan_candidates で再検査し、別の保留はそのまま残す。
+        if same and row and row["basis"].get("previous_ended_on") and "period_unconfirmed" in row["reasons"]:
+            pending = {"period_unconfirmed", "previous_period_unknown", "period_unknown", "proposed_end_unknown"}
+            reasons = [reason for reason in reasons if reason not in pending]
+        scoped.append({**entry, "current_line": line, "assessment": {"reasons": reasons}})
     return matched, scoped
 
 
@@ -245,6 +240,10 @@ def _unconfirmed_candidate_plan(current, entries, plan, source, key, version, or
     previous = {name: source.get(name) for name in ("prescription_id", "version", "prescription_kind",
                                                     "period_confirmed_by", "period_confirmed_at", "voided_at")}
     previous["current_version"] = source.get("version")
+    # 頓服などは今回行と照合できなくても、写し元そのものに開始日がない記録が残る。
+    mixed = {reason for line in source["lines"] if not line.get("started_on")
+             and (reason := continuation._non_regular_oral_reason(line))}
+    previous.update(has_prn="prn_not_eligible" in mixed, has_non_regular_mix=bool(mixed))
     planned = unconfirmed.plan_candidates({**current, "previous_prescription": previous}, scoped)
     if (not planned["applicable"] or planned["unconfirmed_reason"] is None
             or planned["reference_prescription_id"] != key or planned["reference_previous_version"] != version):
