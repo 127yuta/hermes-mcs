@@ -596,7 +596,7 @@ function rxReadMappings(current) {
 function rxSavedEvidence(item, data) {
   const roles = {previous_regular: "前回の定期", previous_temporary: "前回の臨時", do_source: "Do元", paper_qr: "処方せんQR",
     original: "原指示", effective: "照会後の指示", draft: "入力", saved: "保存版", proposal: "交付案", actual: "調剤実績",
-    notebook_actual: "手帳の実績", residual_applied: "残薬充当", supply_reduction: "交付減"};
+    notebook_actual: "電子お薬手帳QR", residual_applied: "残薬充当", supply_reduction: "交付減"};
   const flags = {cancelled: "取消済み", same_day_cancelled: "同日取消", other_source: "処方元が異なる",
     other_prescription: "別の処方・版", unidentified: "対応未確認", latest_is_other_temporary: "直近の臨時とは別",
     temporary_order_unknown: "臨時との順序は未確認"};
@@ -604,21 +604,25 @@ function rxSavedEvidence(item, data) {
   const states = {blank: "空欄", unfetched: "未取得", unconfirmed: "未確認"};
   const reasons = {no_base: "原指示を確認できません", no_input: "入力を確認できません",
     type_mismatch: "形式が異なります", value_conflict: "記録が一致しません"};
-  const title = {manual_only: "手入力のみ", notebook_only: "手帳の実績のみ"}[item.input_path];
+  const title = {manual_only: "手入力のみ", notebook_only: "電子お薬手帳QRの調剤記録のみ"}[item.input_path];
   const result = title ? [el("strong", title)] : [];
   const table = el("div", null, "rx-evidence-table", {role: "table", "aria-label": "根拠別の記録"},
     el("div", null, "", {role: "row"}, el("span", "根拠・日付", "", {role: "columnheader"}),
       el("span", "項目・値", "", {role: "columnheader"})));
   for (const e of item.evidence) {
+    const notebook = e.role === "notebook_actual";
     const source = el("div", null, "", {role: "rowheader"}, el("strong", roles[e.role] || "種別未確認"),
-      el("small", e.issued_on || "日付未確認", "hc-quiet"));
+      el("small", notebook ? "調剤日 " + (e.issued_on || "未確認") : e.issued_on || "日付未確認", "hc-quiet"));
     if (e.prescription_id) source.append(el("small", "処方" + e.prescription_id +
       (e.prescription_version ? "・第" + e.prescription_version + "版" : ""), "hc-quiet"));
     for (const key of e.flags) source.append(el("span", flags[key] || "要確認", "hc-caution"));
     const value = e.state === "recorded" || e.state === "explicit_zero" ?
       String(e.value) + (e.unit || "") + (e.state === "explicit_zero" ? "（明示ゼロ）" : "") : states[e.state] || "未確認";
-    table.append(el("div", null, "", {role: "row"}, source,
-      el("div", null, "", {role: "cell"}, el("small", fields[e.field] || e.field, "hc-quiet"), el("strong", value))));
+    const field = fields[e.field] || e.field;
+    const cell = el("div", null, "", {role: "cell"},
+      el("small", notebook ? "調剤記録・" + field : field, "hc-quiet"), el("strong", value));
+    if (notebook) cell.append(el("small", "交付実績", "hc-quiet"), el("strong", "未確認"));
+    table.append(el("div", null, "", {role: "row"}, source, cell));
   }
   if (item.evidence.length) result.push(table);
   for (const entry of item.not_compared) result.push(el("p", (fields[entry.field] || entry.field) + "　" +

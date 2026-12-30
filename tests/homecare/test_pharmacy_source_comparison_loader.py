@@ -53,7 +53,9 @@ class SourceComparisonLoaderTest(TestCase):
         latest = self.read(pid)
         self.assertNotEqual(first["revision"], latest["revision"])
         self.assertEqual(_days(latest["rows"][0]), {**_days(first["rows"][0]), "notebook_actual": 20})
-        self.assertIn("手帳実績20日分", latest["rows"][0]["summary"])
+        self.assertEqual("日数 原指示28日分→保存版21日分（電子お薬手帳の調剤記録20日分・交付実績は未確認）",
+                         latest["rows"][0]["summary"])
+        self.assertNotIn("actual", _days(latest["rows"][0]))
         self.assertNotIn("read_source_id", str(latest))
 
     def test_unresolved_answer_keeps_the_proposal_unconfirmed_but_retains_the_record(self):

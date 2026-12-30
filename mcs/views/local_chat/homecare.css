@@ -2804,6 +2804,13 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-evidence-table > [role=row]:first-child { color: var(--muted); background: var(--bg-soft); }
 .rx-evidence-table :is(small, strong, .hc-caution) { display: block; font-size: inherit; }
 .rx-evidence-table [role=cell] { font-variant-numeric: tabular-nums; }
+@container rx-main (width < 15rem) {
+  /* Read one source at a time when magnification leaves no room for two columns. */
+  .rx-evidence-table > [role=row] { grid-template-columns: minmax(0, 1fr); }
+  .rx-evidence-table > [role=row]:first-child { position: absolute; clip-path: inset(50%); block-size: 0; padding: 0; }
+  .rx-evidence-table [role=cell] { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    column-gap: var(--space-6); text-wrap: balance; }
+}
 .rx-outlook:empty, .rx-after:empty { display: none; }
 .rx-outlook { padding: 9px 13px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
 .rx-outlook h3 { font-size: var(--fs-sm); margin: 0 0 var(--space-4); }
