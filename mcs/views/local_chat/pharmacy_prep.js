@@ -681,12 +681,14 @@ function rxPrepEditor(grid, unmark) {
   };
   const identity = row => {
     const {drug_name, drug_code, code_system, dosage} = rxDrugValues(row);
+    const rp = grid.rpOf(row);
     const {route, line_kind, administration, timings, per_day, interval_days,
-      usage, direction, days, times, started_on, ended_on} = grid.rpOf(row).values();
+      usage, direction, days, times, started_on, ended_on} = rp.values();
     // Match pharmacy_instructions._line_identity. The server derives dose from dosage and direction.
     return {
       drug: {key: row.dataset.key, drug_name, drug_code, code_system, dosage, route, line_kind, administration, timings, per_day, interval_days},
-      course: {usage, direction, days, times, started_on, ended_on},
+      course: {usage, direction, days, times, started_on, ended_on,
+        ...(!grid.record?.prescription_id && {periodOrigin: rp.periodOrigin})},
     };
   };
   // The displayed group number can be reused, and two groups can trade drugs

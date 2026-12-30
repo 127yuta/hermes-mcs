@@ -1317,10 +1317,21 @@ function rxGrid(record, options = {}) {
       rp.refreshHead();
     });
     for (const control of [started, days, interval]) control.addEventListener("input", () => rp.refreshPeriod());
-    started.addEventListener("input", () => {rp.startFromBand = false; rp.startFromCarried = false;});
+    rp.periodOrigin = "unknown_draft";
+    started.addEventListener("input", event => {
+      if (event.rxFilled || event.draftRestored) return;
+      const previous = rp.startFromCarried || ["batch_reference", "manual_retype_auto"].includes(rp.periodOrigin);
+      rp.periodOrigin = !started.value ? "cleared" : previous ? "manual_retype_auto" : "manual";
+      rp.startFromBand = false;
+      rp.startFromCarried = false;
+      rp.startOrigin = "";
+      delete started.dataset.startOrigin;
+    });
     rp.draftDates = () => [Boolean(rp.startFromBand), isCalculated(), endCleared];
     rp.enteredEnd = () => isCalculated() ? null : ended.value || null;
-    rp.restoreDates = ([band, calculated, cleared]) => {
+    rp.restoreDates = ([band, calculated, cleared, startCleared = true]) => {
+      // An empty date in a legacy draft may have been deliberately cleared.
+      rp.periodOrigin = !started.value && startCleared ? "cleared" : "unknown_draft";
       rp.startFromBand = band;
       rp.startFromCarried = false;
       calculatedEnd = "";
@@ -1332,10 +1343,12 @@ function rxGrid(record, options = {}) {
         setPeriodWarning();
       }
     };
-    rp.carry = () => ({startFromBand: rp.startFromBand, startFromCarried: Boolean(rp.startFromCarried), endDerived: isCalculated(), endCleared,
+    rp.carry = () => ({periodOrigin: rp.periodOrigin, startFromBand: rp.startFromBand, startFromCarried: Boolean(rp.startFromCarried),
+      endDerived: isCalculated(), endCleared,
       calculating: Boolean(periodRequest && !ended.value), calculationFailed, warning: rp.periodWarning.textContent,
       direction: directions.save(), review: rp.reviewState()});
     rp.adopt = (state, {keepDirection = false} = {}) => {
+      rp.periodOrigin = state.periodOrigin;
       rp.startFromBand = state.startFromBand;
       rp.startFromCarried = Boolean(state.startFromCarried);
       endCleared = state.endCleared;
@@ -1357,6 +1370,8 @@ function rxGrid(record, options = {}) {
       const fixedStart = started.value && Boolean(rp.startFromBand) !== Boolean(other.startFromBand);
       const fixedEnd = ended.value && isCalculated() !== other.endDerived;
       if (fixedStart) rp.startFromBand = false;
+      if (other.periodOrigin === "cleared" || other.periodOrigin === "batch_reference" ||
+          rp.periodOrigin === "manual" && other.periodOrigin !== "manual") rp.periodOrigin = other.periodOrigin;
       if (fixedEnd) {
         calculatedEnd = "";
         periodNote.textContent = "個別に入力した終了日";
@@ -2149,7 +2164,7 @@ function rxDraftRows(form, grid) {
   grid.table.dataset.noDraft = "true";
   if (grid.prepPanel) grid.prepPanel.dataset.noDraft = "true";
   form.append(field);
-  let original, drugs, products, directions, applying = false;
+  let original, drugs, products, directions, initial, initialValue, applying = false;
   const controls = row => [...Object.values(row.inputs), ...Object.values(row.more || {})];
   const values = row => controls(row).map(input => input.value);
   const product = row => JSON.stringify([row.dataset.system, row.dataset.code]);
@@ -2169,24 +2184,30 @@ function rxDraftRows(form, grid) {
       });
       const supplements = rp.directions.supplements.fields.map(({kind, input}) => [kind.value, input.value]);
       return [original.indexOf(rp) + 1, values(rp), rp.values().timings, supplements, rows,
-        rp.draftDates(), directions.has(rp) && directions.get(rp) !== direction(rp), rp.pendingInstructions()];
+        [...rp.draftDates(), rp.periodOrigin === "cleared"], directions.has(rp) && directions.get(rp) !== direction(rp), rp.pendingInstructions()];
     });
     const groups = grid.prep.groups.map(group => [group.kind, group.label || "", group.note || "", group.timings || [],
       group.keys.map(key => keys.get(key)).filter(Boolean)]).filter(group => group[4].length);
     const changes = grid.mixPlan().changes;
     const mixes = grid.prep.mixes.map(mix => [mix.ratio_text || "", mix.note || "", changes.has(mix.mix_no)]);
-    return JSON.stringify([1, parts, groups, mixes]);
+    return [3, parts, groups, mixes, Boolean(grid.usedStartReference), grid.bandOrigin ?? "unknown_draft"];
   }
   function reset() {
     original = grid.rps();
     drugs = grid.rows();
     products = new Map(drugs.map(row => [row, product(row)]));
     directions = new Map(original.map(rp => [rp, direction(rp)]));
-    field.value = snapshot();
+    // The editor includes the pristine field value in the draft key. Keep that key stable.
+    const data = snapshot();
+    initial = JSON.stringify(data);
+    const [, parts, groups, mixes] = data;
+    for (const part of parts) part[5].pop();
+    initialValue = field.value = JSON.stringify([1, parts, groups, mixes]);
   }
   function sync(notify) {
     if (applying) return;
-    const value = snapshot();
+    const saved = JSON.stringify(snapshot());
+    const value = saved === initial ? initialValue : saved;
     if (field.value === value) return;
     field.value = value;
     if (notify) rxNotify(field);
@@ -2208,14 +2229,17 @@ function rxDraftRows(form, grid) {
     });
   };
   function valid(data) {
-    if (!array(data, 4) || data[0] !== 1 || !data.slice(1).every(Array.isArray)) return false;
+    const legacy = array(data, 4) && data[0] === 1;
+    const current = array(data, 6) && data[0] === 3 && ["manual", "unknown_draft", "batch_reference"].includes(data[5]);
+    if (!legacy && (!(current || array(data, 5) && data[0] === 2) || typeof data[4] !== "boolean")) return false;
+    if (!data.slice(1, 4).every(Array.isArray)) return false;
     const [, parts, groups, mixes] = data;
     if (!parts.length || parts.length > RX_MAX_LINES || groups.length > 20 || mixes.length > 20) return false;
     const rps = new Set(), rows = new Set();
     const take = (id, base, used) => id === 0 || Number.isInteger(id) && id > 0 && id <= base.length && !used.has(id) && used.add(id);
     let count = 0;
     for (const part of parts) {
-      if (!array(part, 8) || !array(part[5], 3) || ![...part[5], part[6], part[7]].every(flag => typeof flag === "boolean")) return false;
+      if (!array(part, 8) || !array(part[5], legacy ? 3 : 4) || ![...part[5], part[6], part[7]].every(flag => typeof flag === "boolean")) return false;
       const [source, input, times, extra, lines] = part;
       if (!take(source, original, rps) || !validFields(input, original[0]) || !timings(times) ||
           !Array.isArray(extra) || extra.length > 99 || !extra.every(s => array(s, 2) &&
@@ -2274,7 +2298,9 @@ function rxDraftRows(form, grid) {
     rp.checkInstructions();
     rp.restoreDates(dates);
   }
-  function restore([, parts, groups, mixes]) {
+  function restore([, parts, groups, mixes, usedReference = true, origin = "unknown_draft"]) {
+    grid.bandOrigin = origin;
+    if (usedReference || origin === "batch_reference") grid.usedStartReference = true;
     grid.restoreRows(parts.map(part => ({
       source: original[part[0] - 1], apply: rp => applyPart(rp, part),
       drugs: part[4].map(line => ({source: drugs[line[0] - 1], apply: row => applyDrug(row, line)})),

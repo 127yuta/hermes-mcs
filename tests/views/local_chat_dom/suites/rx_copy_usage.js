@@ -506,6 +506,11 @@ async function checkPrescriptionConfirmOnRegister() {
       assert.equal(line.direction.code, RX_TEST_AM.code);
       assert.equal(line.dosage.amount, "1");
       assert.equal(line.days, 28);
+      const saved = h.created()[0][1];
+      assert.deepEqual(saved.period_origins, [{origin: "manual"}]);
+      assert.equal(saved.period_context.auto_used, false);
+      assert.ok(saved.period_context.generation > 0);
+      assert.equal(saved.expected_period_digest, "9".repeat(64));
       const box = review.controls.map(node => find(node, child => child.name === "confirm_periods")).find(Boolean);
       if (pharmacist && signedIn) {
         assert.equal(review.accept, "登録して服用期間を確定", "a pharmacist registers and confirms in one approval");
@@ -530,7 +535,9 @@ async function checkPrescriptionConfirmOnRegister() {
     await form.onsubmit({preventDefault() {}});
     await settle();
     assert.notEqual(h.reviews[0].accept, "登録して服用期間を確定");
-    assert.equal(Object.hasOwn(h.updated()[0][1], "confirm_periods"), false);
+    for (const key of ["confirm_periods", "period_origins", "period_context", "expected_period_digest"]) {
+      assert.equal(Object.hasOwn(h.updated()[0][1], key), false);
+    }
   } finally {h.restore();}
 }
 
