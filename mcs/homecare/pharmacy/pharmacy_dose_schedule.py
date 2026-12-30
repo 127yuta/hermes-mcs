@@ -320,8 +320,34 @@ _CLOCK_TIME = r"(?:朝|昼|夕|夜|午前|午後)?[0-9]{1,2}(?:時(?:半|[0-9]{1
 _CLOCK_NOTE = re.compile(rf"(?:毎日|連日)?{_CLOCK_TIME}(?:[・と/]{_CLOCK_TIME})*(?:に|から|まで)?")
 
 
-def _dosing_note(part, timing, slots):
+_AMOUNT_SLOT = re.compile(r"・?(?=" + "|".join(_SLOT_WORDS) + ")")
+
+
+def _listed_amounts(text, slots, phases):
+    """時点ごとの分量だけなら、各時点が用法に含まれ、食前・食後も矛盾しないことを確認する。"""
+    seen = set()
+    for piece in _AMOUNT_SLOT.split(text):
+        if not piece:
+            continue
+        parsed = _slot_timing(piece, 0)
+        if not parsed:
+            return False
+        end, named, phase = parsed
+        if len(named) != 1 or not pharmacy_dosage.single_amount_only(piece[end:]):
+            return False
+        slot = next(iter(named))
+        if slot not in slots or slot in seen or phase and phases.get(slot) != phase:
+            return False
+        seen.add(slot)
+    return bool(seen)
+
+
+def _dosing_note(part, timing, slots, phases):
     """連絡文の一部にある時刻と、服用の時刻や量を指示する句を区別する。"""
+    if pharmacy_dosage.single_amount_only(timing):
+        return False
+    if part == timing and _listed_amounts(part, slots, phases):
+        return False
     # 服用動詞の直前に用量や限定語があっても、時点や回数を見落とさない。
     if (part.removesuffix("のみ").removesuffix("だけ").endswith(_DOSE_VERBS)
             and schedule_text.has_administration_time(timing)):
@@ -333,11 +359,8 @@ def _dosing_note(part, timing, slots):
     if not amount or not pharmacy_dosage.single_amount_only(amount[0]):
         return False
     prefix = timing[:amount.start()]
-    # 「朝1錠、夕1錠」の分量表記で、1句だけを全時点の指定とみなさない。
-    if part == timing and prefix in _SLOT_WORDS and _SLOT_WORDS[prefix] in slots:
-        return False
     # 「分2 1錠」は空白を詰めると「分21錠」となり、分量の先頭を確定できない。
-    return prefix == "分" or bool(_DAILY_MARKER.search(prefix) or schedule_text.has_dose_hint(prefix))
+    return prefix == "分" or schedule_text.has_administration_time(prefix) or bool(re.search(r"[0-9一]日$", prefix))
 
 
 def _check_comment(item, slots, checks, reasons, rules, changes):
@@ -365,7 +388,7 @@ def _check_comment(item, slots, checks, reasons, rules, changes):
             if _HOURLY.search(part) or schedule_text.other_condition(part, item.get("ended_on") or item.get("ends_on")):
                 _add(reasons, "free_text_non_daily")
                 continue
-            if not _dosing_note(part, timing, slots):
+            if not _dosing_note(part, timing, slots, checks.phases):
                 continue
         checks.check(timing, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed")
 

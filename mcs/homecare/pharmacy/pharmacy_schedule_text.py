@@ -202,7 +202,7 @@ def has_weekdays(text):
 
 def has_administration_time(text):
     """服用動詞を除いた句に時点・回数があるか。終了日だけの指定は別に照合する。"""
-    return bool(re.search(rf"{_DAY_TIMING}|毎日|連日|分{_NUMBER}|{_NUMBER}(?:時|回|:)", text))
+    return bool(re.search(rf"{_DAY_TIMING}|毎日|連日|分{_NUMBER}|{_NUMBER}(?:時(?!間)|回|:)", text))
 
 
 def has_dose_hint(text):

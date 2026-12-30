@@ -396,6 +396,17 @@ class CourseScheduleTests(TestCase):
         plan = _plan(alt, timings=["morning", "evening"])
         self.assertEqual([d["timings"] for d in plan["schedule"]], [["morning"], ["evening"]] * 3 + [["morning"]])
 
+    def test_amount_notes_preserve_matching_timings(self):
+        for note in ("1回1錠", "1回1錠服用", "前回残薬14錠", "12/1現在残薬14錠", "牛乳と2時間あけて服用"):
+            with self.subTest(note=note):
+                self.assertEqual(_plan(comment=note, usage="朝食後")["planned_doses"], 7)
+        for note in ("朝1錠 夕1錠", "朝1錠・夕1錠", "朝食後1錠、夕食後1錠", "朝食後1錠 夕食後1錠"):
+            with self.subTest(note=note):
+                self.assertEqual(_plan(comment=note, usage="朝夕食後", timings=["morning", "evening"])["planned_doses"], 14)
+        for note in ("朝食前1錠、夕食後1錠", "朝1錠 昼1錠", "朝1錠、夕1錠のみ", "1回1錠、夜8時に服用"):
+            with self.subTest(note=note):
+                self.assertIsNone(_plan(comment=note, usage="朝夕食後", timings=["morning", "evening"])["planned_doses"])
+
     def test_dosing_comments_and_monitoring_notes(self):
         alternate = _inst(value={"pattern": "every_other_day"})
         for note in ("毎日朝8時に体温測定", "服用中は毎日血圧を測定", "血圧測定は毎日朝8時のみ", "血圧測定は毎日朝8時"):
