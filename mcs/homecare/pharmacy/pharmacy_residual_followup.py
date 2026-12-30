@@ -47,12 +47,16 @@ def _records(db, rx, visits):
 def references(db, rx, basis, items, active):
     """Visit links are explicit. A patient match, date or drug name alone is insufficient."""
     patient, pid = rx["patient_id"], rx["prescription_id"]
-    inquiries = {r["inquiry_id"]: r for r in adjustments._inquiry_rows(db, patient, pid)
-                 if r["category"] == "residual" and r["status"] in ("reflected", "partial")}
-    uncertain = {}
+    rows = {r["inquiry_id"]: r for r in adjustments._inquiry_rows(db, patient, pid)
+            if r["category"] == "residual"}
+    inquiries, uncertain = {}, {}
     for evaluation in basis["inquiries"]["items"]:
-        inquiry = inquiries.get(evaluation["inquiry_id"])
+        inquiry = rows.get(evaluation["inquiry_id"])
         if not inquiry:
+            continue
+        if inquiry["status"] in ("reflected", "partial"):
+            inquiries[inquiry["inquiry_id"]] = inquiry
+        elif evaluation["display_state"] != "answered":
             continue
         if key := inquiry["residual_item_key"]:
             inquiry["targets"] = set(residuals.matching_lines(items[key], rx)) if key in items else set()

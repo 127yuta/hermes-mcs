@@ -375,6 +375,62 @@ class ResidualReconciliation(TestCase):
                         self.assertIn("inquiry_conflict" if competing else "regimen_unconfirmed", b["reasons"])
                         self.assertEqual((b["zero_delivery_check"], b["route"]), (False, "review"))
 
+    def test_unresolved_answer_only_holds_the_decreased_days_of_the_related_drug(self):
+        self.issue(issued_on="2026-12-07")
+        b = {"drug_name": "合成薬B", "drug_code": "690000002"}
+        for case, held in (("unanswered", False), ("unchanged", False), ("increased", False),
+                           ("moved", True), ("unrelated", False), ("empty_target", True),
+                           ("no_version", False), ("not_residual", False)):
+            with self.subTest(case=case):
+                before = self.issue(drug(), drug(**b, rp_no=2), institution="合成元" + case)
+                asked = self.ask(before, target_drug={"unrelated": "合成薬B", "empty_target": ""}.get(case, "合成薬A"),
+                                 **({"category": "other"} if case == "not_residual" else {}))
+                if case != "unanswered":
+                    self.inquiry("answer", asked, answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
+                if case == "no_version":
+                    self.db.execute("UPDATE pharmacy_inquiries SET sent_prescription_version=NULL WHERE inquiry_id=?",
+                                    (asked["inquiry_id"],))
+                days = {"unchanged": 28, "increased": 35}.get(case, 7)
+                revised = [drug(**b, rp_no=1), drug(days=days, ended_on=None, rp_no=2)]
+                after = prescriptions.update(self.db, before["prescription_id"],
+                                             {"lines": revised, "prep_groups": [], "mixes": []},
+                                             expected_version=before["version"], actor=self.actor)
+                item = self.count(max(days, 21))
+                use = draft(item, 2, used_quantity=max(days, 21))
+                options = dict(paper_source=INFORM["paper_source"], checks=[dict(CHECKS[0], position=2)])
+                preview = self.read(after, **options, draft_uses=[use])
+                self.use(after, item, line_no=2, used_quantity=max(days, 21))
+                for result in (preview, self.read(after, **options), self.evidence(after)["reconciliation"]):
+                    other, line_a = result["lines"]
+                    self.assertNotIn("residual_item_unconfirmed", other["reasons"])
+                    self.assertEqual("residual_item_unconfirmed" in line_a["reasons"], held)
+                    self.assertEqual(line_a["zero_delivery_check"], not held)
+                    self.assertEqual(line_a["route"], "review" if held else "prior_inquiry")
+                    self.assertIsNone(line_a["prior_inquiry_id"])
+                    self.assertEqual(result["basis"]["effective_after_inquiry"]["applied_inquiry_ids"], [])
+
+    def test_pending_answer_does_not_use_a_new_brand_name_to_infer_full_stock(self):
+        self.issue(issued_on="2026-12-07")
+        for name in ("合成薬A「甲」", "合成薬A改"):
+            for linked in (True, False):
+                with self.subTest(name=name, linked=linked):
+                    rx = self.issue(drug(), institution="合成先" + name + str(linked))
+                    item = self.count(21)
+                    question = self.ask(rx, **({"residual_item_key": item["item_key"]} if linked else {}))
+                    after = prescriptions.update(self.db, rx["prescription_id"],
+                                                 {"lines": [drug(drug_name=name, days=7, ended_on=None)],
+                                                  "prep_groups": [], "mixes": []}, expected_version=1, actor=self.actor)
+                    self.inquiry("answer", question, answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
+                    preview = self.read(after, **INFORM, draft_uses=[draft(item, used_quantity=21)])
+                    self.use(after, item, line_no=1, used_quantity=21)
+                    for result in (preview, self.read(after, **INFORM), self.evidence(after)["reconciliation"]):
+                        row, = result["lines"]
+                        self.assertIn("residual_item_unconfirmed", row["reasons"])
+                        self.assertFalse(row["zero_delivery_check"])
+                        self.assertEqual(row["route"], "review")
+                        self.assertIsNone(row["prior_inquiry_id"])
+                        self.assertEqual(result["basis"]["effective_after_inquiry"]["applied_inquiry_ids"], [])
+
     def test_reflected_stock_identity(self):
         self.issue(issued_on="2026-12-07")
         other = drug(drug_name="合成薬B", drug_code="690000002", rp_no=2)
@@ -424,9 +480,11 @@ class ResidualReconciliation(TestCase):
                         self.assertTrue(second["zero_delivery_check"])
                         self.assertNotIn("residual_item_unconfirmed", second["reasons"])
                         self.assertIsNone(first["prior_inquiry_id"])
-                        self.assertEqual(first["zero_delivery_check"], case == "sent")
-                        self.assertEqual("residual_item_unconfirmed" in first["reasons"], case not in ("proposal", "sent"))
-                        if case not in ("proposal", "sent"):
+                        unlinked_answer = case == "sent" and not same
+                        self.assertEqual(first["zero_delivery_check"], unlinked_answer)
+                        must_review = case != "proposal" and not unlinked_answer
+                        self.assertEqual("residual_item_unconfirmed" in first["reasons"], must_review)
+                        if must_review:
                             self.assertEqual(first["route"], "review")
                             self.assertTrue(first["double_reduction_guard"])
                         elif case == "proposal":
