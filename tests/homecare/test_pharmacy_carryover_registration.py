@@ -15,7 +15,7 @@ import pharmacy_carryover_registration as registration
 import pharmacy_prescriptions as prescriptions
 import pharmacy_receipts
 import pharmacy_registration_evidence as evidence
-from test_pharmacy_medication_changes import _drug, _world
+from test_pharmacy_medication_changes import _drug, _packing, _world
 
 START, END = "2026-12-08", "2026-12-14"
 
@@ -428,7 +428,8 @@ class CarryoverRegistration(TestCase):
 
     def test_only_corrections_breaking_adopted_periods_remove_confirmation(self):
         for name, change in {
-            "amount": {"lines": [dict(self.line("A"), amount="2"), self.line("B")], "prep_groups": [], "mixes": []},
+            "amount": {"lines": [_drug("A", amount="2", days=7, started_on=START, ended_on=END), self.line("B")],
+                       "prep_groups": [], "mixes": []},
             "timing": {"lines": [dict(self.line(k), timings=["evening"]) for k in "AB"], "prep_groups": [], "mixes": []},
             "department": {"department": "合成別科"},
             "kind": {"prescription_kind": "temporary"},
@@ -455,11 +456,66 @@ class CarryoverRegistration(TestCase):
         self.admission()
         memo = self.w.update(moved, note="合成メモ")
         self.assertEqual(memo["period_confirmed_at"], record["period_confirmed_at"])
+        changed = self.w.update(memo, department="合成別科")
+        self.assertEqual(changed["period_confirmed_at"], record["period_confirmed_at"])
+        self.assertIsNotNone(self.period_review(changed))
         self.setUp()
         manual = self.create(self.w.request(self.values(), confirm_periods=True))
         changed = self.w.update(manual, department="合成別科")
         self.assertEqual(changed["period_confirmed_at"], manual["period_confirmed_at"])
         self.assertIsNone(self.period_review(changed))
+
+    def check_correction(self, record, change, *, invalidated):
+        request = {**self.period_request(record), "values": change}
+        preview = self.w.write("prescription.preview", request)
+        saved = self.w.write("prescription.update", {**request, "expected_digest": preview["digest"]})["record"]
+        self.assertEqual(self.period_review(saved) is not None, invalidated)
+        self.assertEqual(preview["carryover_invalidated"], invalidated)
+        self.assertEqual(preview["period_confirmation_kept"], not invalidated)
+        self.assertEqual(saved["period_confirmed_at"], None if invalidated else record["period_confirmed_at"])
+        return saved
+
+    def test_supplement_rp(self):
+        for initial, updated, shared in (("ABC", "BCA", False), ("AB", "AB", True)):
+            with self.subTest(initial=initial):
+                self.setUp()
+
+                def drug(key, rp, shared=shared):
+                    row = self.line(key, rp)
+                    if key == "A" or shared:
+                        row["direction"]["supplements"] = [{"kind": "7", "text": "1回1錠"}]
+                    return row
+
+                previous = [dict(drug(k, i), days=6, started_on="2026-12-02", ended_on="2026-12-07")
+                            for i, k in enumerate("AB", 1)]
+                self.old = self.confirm(self.w.create("2026-12-02", previous))
+                declared = self.declared(self.adopted(lines=(1,)))
+                if not shared:
+                    declared["period_origins"].append({"origin": "manual_retype_auto"})
+                values = self.w.values(START, [drug(k, 1 if k == "A" else 2) for k in initial])
+                record = self.create(self.w.request(values, confirm_periods=True, **declared))
+                lines = [drug(k, 2 if k == "A" and not shared else 1) for k in updated]
+                self.check_correction(record, {"lines": lines, "prep_groups": [], "mixes": []}, invalidated=shared)
+
+    def test_first_paper(self):
+        record = self.create(self.body(confirm_periods=True))
+        paper = {"issued_on": START, "lines": [
+            {"origin_key": f"1:{i}", "origin_position": i, "rp_no": 1, "drug_name": row["drug_name"],
+             "drug_code": row["drug_code"], "code_system": row["code_system"], "usage": row["usage"],
+             "days": 7, "amount": "1", "unit": "錠", "potency": "1"}
+            for i, row in enumerate(record["lines"], 1)]}
+        self.check_correction(record, {"paper_origin": paper}, invalidated=True)
+
+    def test_clear_instructions(self):
+        values = self.values(instructions=[_packing(1)])
+        record = self.create(self.w.request(values, confirm_periods=True, **self.declared(self.adopted())))
+        with patch.object(registration, "continuation_of", wraps=registration.continuation_of) as read:
+            saved = self.check_correction(record, {"instructions": []}, invalidated=False)
+        drafts = [call.args[1] for call in read.call_args_list if "current_version" in call.args[1]]
+        self.assertTrue(drafts)
+        self.assertFalse(saved.get("instructions"))
+        for draft in drafts:
+            self.assertFalse(draft.get("instructions"))
 
     def test_correction_digest_covers_the_confirmation_decision(self):
         record = self.create(self.body(confirm_periods=True))

@@ -240,16 +240,16 @@ def _checked(db, record, ctx, carried):
         raise Conflict("version_conflict") from None
 
 
-def correction(db, before, row, lines, prep, source_id, copy_rows, ctx):
+def correction(db, before, draft, ctx):
     """書込み前に同じ根拠で比較し、訂正によって成立しなくなる場合だけ確定を外す。"""
     carried = _saved(db, before)
     if not carried:
         return False, None
-    # メモだけの訂正は、外部の変化によって既存の確定を取り消さない。
-    if (all(before.get(k) == value for k, value in row.items() if k != "note")
-            and lines == before["lines"] and copy_rows is None
-            and all(prep.get(k, before.get(k)) == before.get(k) for k in
-                    ("prep_groups", "mixes", "instructions", "medication_changes", "paper_origin"))):
+    # 服薬変更の省略は保存済みの値を維持する。追加指示の消去とは区別する。
+    if "medication_changes" in before and "medication_changes" not in draft:
+        draft = {**draft, "medication_changes": before["medication_changes"]}
+    fields = (*prescriptions.FIELDS, "issued_on_basis", "instructions", "paper_origin", "medication_changes")
+    if "copy_row_ids" not in draft and all(draft.get(k) == before.get(k) for k in fields if k != "note"):
         return False, None
     try:
         previous = _checked(db, before, ctx, carried)
@@ -258,10 +258,6 @@ def correction(db, before, row, lines, prep, source_id, copy_rows, ctx):
         return False, None
     if not previous or not previous["valid"]:
         return False, previous
-    draft = {**before, **row, **prep, "source_id": source_id, "lines": lines}
-    draft["current_version"] = draft.pop("version")
-    if copy_rows is not None:
-        draft["copy_row_ids"] = copy_rows
     try:
         proposed = _checked(db, draft, ctx, carried)
     except Conflict:
