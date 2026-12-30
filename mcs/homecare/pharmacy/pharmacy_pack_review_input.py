@@ -5,6 +5,9 @@ import json
 from homecare_store import in_values
 from mcs_util import positive
 import pharmacy_change_impact as impact
+import pharmacy_dispensing as dispensing
+import pharmacy_dispensing_sources as sources
+import pharmacy_home_observations as home
 from pharmacy_medication_changes import load_courses
 import pharmacy_pack_review_scope as pack_scope
 
@@ -50,24 +53,95 @@ def _orders(db, patient, origins):
         ORDER BY o.prescription_id,o.content_version""", (patient, *args))
 
 
-def matches_course(db, course, order):
+def _content(course):
     """保存位置は観察用のキー。調剤時の内容を照合するときは除く。"""
-    content = dict(course, lines=[{k: v for k, v in line.items() if k != "position"} for line in course["lines"]])
-    return impact.matches_order(db, content, order)
+    return dict(course, lines=[{k: v for k, v in line.items() if k != "position"} for line in course["lines"]])
 
 
-def _editions(live, records):
-    """旧版に行番号を補う。保存時の欠番を復元できない場合は対象を確定させない。"""
-    editions = {live["version"]: live}
-    for version, record in records.items():
-        course = impact.archived_course(record, include_void=True)
-        if course is None:
+def matches_course(db, course, order):
+    return impact.matches_order(db, _content(course), order)
+
+
+def _linked_positions(old, links):
+    """照合先を省いた薬も含め、同じ版のすべての行が一致する調剤資料だけを使う。"""
+    content = _content(old)
+    digests = [sources.line_digest(line) for line in content["lines"]]
+    digest = dispensing.content_digest(content)
+    for link in links:
+        if not link["eligible"] or link["content_digest"] != digest:
             continue
-        if "instruction_positions" not in record and any(
-                line["position"] != n for n, line in enumerate(live["lines"], 1)):
-            course["instruction_positions"] = []
-        editions[version] = course
-    return editions
+        pairs = [r for r in link["pairs"] if r["prescription_position"] is not None]
+        rows = {r["prescription_position"]: r["prescription_line_digest"] for r in pairs}
+        if len(rows) != len(pairs) or not all(map(positive, rows)):
+            continue
+        keys = sorted(rows)
+        if [rows[k] for k in keys] == digests:
+            yield keys
+
+
+def _observed_positions(old, targets):
+    """監査に保存位置がないとき、観察した薬ごとの照合値を当時の行と突き合わせる。"""
+    lines = [home.archived_target(old, line) for line in old["lines"]]
+    keys = [None] * len(lines)
+    for stored, values in targets.items():
+        if not positive(stored) or len(values) != 1 or not all(values):
+            continue
+        matches = [i for i, line in enumerate(lines[:stored])
+                   if line and home._target_digest(dict(line, position=stored)) in values]
+        if len(matches) == 1:
+            i, = matches
+            if keys[i] is not None:
+                return []
+            keys[i] = stored
+    return keys
+
+
+def _positions(old, following, links, targets, sparse):
+    maps = []
+    if "instruction_positions" in old:
+        maps.append(old["instruction_positions"])
+    if "_prior_positions" in following:
+        maps.append(following["_prior_positions"])
+    if links:
+        maps.extend(_linked_positions(old, links))
+    if maps:
+        first = maps[0]
+        if (not isinstance(first, list) or not all(map(positive, first))
+                or any(keys != first for keys in maps)):
+            return []
+        return first
+    if targets:
+        return _observed_positions(old, targets)
+    return [] if sparse else [line["position"] for line in old["lines"]]
+
+
+def load_editions(db, patient, courses, observations):
+    """調剤時の版の行だけを照合する。訂正で詰めた番号を観察の保存位置には使わない。"""
+    limits = {key: item["version"] for key, item in courses.items() if item["version"] > 1}
+    archives = impact.audit_batch(db, patient, limits, prior_positions=True)
+    links, targets = defaultdict(list), defaultdict(lambda: defaultdict(set))
+    if limits:
+        for link in sources.linked_editions(db, patient, prescription_ids=tuple(limits)).values():
+            links[link["prescription_id"], link["prescription_version"]].append(link)
+        for row in observations:
+            if row["patient_id"] == patient:
+                for t in row["targets"]:
+                    targets[t.get("prescription_id"), t.get("prescription_version")][t.get("position")].add(t.get("digest"))
+    result = {}
+    for key, live in courses.items():
+        result[key] = {live["version"]: live}
+        records = archives.get(key, {})
+        sparse = any(line["position"] != n for n, line in enumerate(live["lines"], 1))
+        for version, record in records.items():
+            if version >= live["version"]:
+                continue
+            old = impact.archived_course(record, include_void=True)
+            if old is None:
+                continue
+            old["_packet_positions"] = _positions(old, records.get(version + 1, {}), links[key, version],
+                                                   targets[key, version], sparse)
+            result[key][version] = old
+    return result
 
 
 def _reference(ref):
@@ -109,8 +183,7 @@ def collect(db, rx, observations):
     if not origins:
         return {}, False
     courses = load_courses(db, patient, origins | changes)
-    archives = impact.audit_batch(db, patient, {k: live["version"] - 1 for k, live in courses.items()})
-    editions = {k: _editions(live, archives.get(k, {})) for k, live in courses.items()}
+    editions = load_editions(db, patient, courses, observations)
     incomplete = any(len(editions[k]) != live["version"] for k, live in courses.items())
     entries = {(row["observation_id"], row["version"]): row for row in observations}
     reviews = defaultdict(list)

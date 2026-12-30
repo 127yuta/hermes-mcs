@@ -1,0 +1,21 @@
+{
+  "category": "fixed",
+  "title": "訂正前の薬とセット記録の取り違えを防止",
+  "summary": "古い処方で薬の保存番号に欠番があっても、訂正後の並び順で別の薬のセット記録を結び付けないようにしました。",
+  "upgrade": "設定変更は不要です。これまでの処方や観察記録は書き換えません。",
+  "details": [
+    "訂正前の保存番号を監査記録に残します。以前の記録に番号がない場合は、同じ版の調剤資料や観察時の照合値を確かめます。",
+    "変更した薬を特定できない場合は、旧包の見直しで対象を未確認として扱います。"
+  ],
+  "refs": [
+    "#1767",
+    "#1860",
+    "#1803",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_pack_review_input.py",
+    "mcs/homecare/pharmacy/pharmacy_packet_impact.py",
+    "tests/homecare/test_pharmacy_packet_evidence.py",
+    "docs/specs/pharmacy-pack-review-scope.md",
+    "docs/specs/pharmacy-packet-impact.md"
+  ]
+}
