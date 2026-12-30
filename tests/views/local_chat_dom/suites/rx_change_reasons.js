@@ -280,6 +280,14 @@ async function medicationCorrection() {
     assert.match(text, /服用期間の確定が解除/);
     assert.equal(document.activeElement, field("previous"));
     assert.equal(field("relation").value, "add");
+    h.answers["hc/pharmacy/change-impact"] = {patient_id: 1, prescription_id: 42, version: 3,
+      origin: {kind: "update", at: 1797000000}, items: []};
+    const impact = med.panel.querySelector(".actor-restricted");
+    set({ends_on: "2027-01-09"});
+    await open(impact);
+    button(impact, "薬の変更に戻る").click();
+    assert.equal(document.activeElement, field("previous"));
+    assert.equal(field("ends_on").value, "2027-01-09");
     button(med.panel, "やめる").click();
     h.review(options => options.collect());
     await submit();

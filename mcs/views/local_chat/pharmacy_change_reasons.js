@@ -412,6 +412,7 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
     if (event.key === "Escape" && !rxEditingKey(event)) {
       event.preventDefault();
       event.stopPropagation();
+      if (drafting.impact) drafting.impact.open = false;
       focus(drafting.first);
     }
   });
@@ -858,6 +859,11 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
         ...slots.map(input => el("label", null, "", input, RX_TIMINGS[input.value]))),
       fields(evidenceField, reasonField, rxLabeled("確認状態", confirmation), pendingField),
       el("p", "薬ごとの変更は下書きに保存されません。", "hc-quiet"), actions);
+    if ((entry?.number || entry?.corrects) && current?.patient_id === patient) {
+      session.impact = rxChangeImpact(patient, current.prescription_id, current.version, {
+        current: valid, owner: editor.closest("form") || editor, returnToEdit: () => valid() && focus(first)});
+      pair.after(session.impact);
+    }
     editor.hidden = false;
     showPair();
     refresh();

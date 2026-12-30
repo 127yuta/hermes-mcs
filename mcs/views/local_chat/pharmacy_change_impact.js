@@ -69,7 +69,7 @@ function rxChartReference(panel, patient, current, owner) {
   return panel;
 }
 
-const RX_IMPACT_KIND = {order: "調剤指図", residual: "残薬の活用", inquiry: "提案・照会", cause: "関連する出来事",
+const RX_IMPACT_KIND = {pack_review: "旧包の見直し範囲", order: "調剤指図", residual: "残薬の活用", inquiry: "提案・照会", cause: "関連する出来事",
   prescription: "関連する処方", home: "患者宅の現物", problem: "薬学的課題", intervention: "介入", plan: "計画と目標",
   document: "訪問報告書", draft: "訪問報告書の下書き"};
 const RX_IMPACT_WHY = {changed: "処方の内容が変わりました", voided: "処方は取消済み", unrecorded: "当時の内容を照合できません",
@@ -219,8 +219,51 @@ function rxImpactEvidence(result, reload, current, renderRx) {
   return area;
 }
 
+function rxPackReview(row, prescription) {
+  const area = el("div", null, "rx-change-entry", el("strong", "旧包の見直し"),
+    el("p", "登録済みの変更と現物記録を照合しています。同じ版の予定の比較とは別です。予定上の同包だけでは、実際の中身は分かりません。", "hc-note"));
+  const timing = {morning: "朝", noon: "昼", evening: "夕", bedtime: "眠前", waking: "起床時"};
+  const relation = {stop: "中止", hold: "一時休止", replace: "期間限定の置換", switch: "恒久切替", total: "変更後の総量", resume: "明示再開"};
+  const role = {continue: "継続", new: "新規", temporary: "臨時", bridge: "つなぎ", unknown: "指示不明"};
+  const pending = {relation: "旧指示との関係", evidence: "根拠", period: "適用期間", timing: "服用時点", target: "対象薬", conflict: "指示の矛盾"};
+  const confirmation = {confirmed: "確認済み", conflict: "矛盾", pending: "未確認"};
+  const groups = new Map();
+  for (const item of row.pack_review) {
+    const {reference: {date, ...ref}, ...facts} = item;
+    if (ref.observation?.observation_id !== row.id || ref.observation.version !== row.version ||
+        !ref.change || !ref.origin || ![ref.change.prescription_id, ref.origin.prescription_id].includes(prescription) ||
+        ref.place !== row.place || ref.place_kind !== row.place_kind || ref.timing !== row.timing) {
+      return el("p", "旧包と現物記録を照合できません。", "hc-caution");
+    }
+    const key = JSON.stringify([ref, facts]);
+    if (!groups.has(key)) groups.set(key, {ref, facts, dates: []});
+    groups.get(key).dates.push(date || "対象日不明");
+  }
+  const edition = rx => `処方${rx.prescription_id}・第${rx.version}版`;
+  for (const {ref, facts, dates} of groups.values()) {
+    const names = drugs => drugs.map(d => `${d.drug_name}（旧処方${d.position}行目）`).join("、");
+    const state = facts.group === "history" ? "履歴" : facts.group === "unknown" ? "範囲未確認" : "見直し対象";
+    area.append(el("p", [state, homeObservationText(row), "見直す日　" + dates.join("、")].join("　")),
+      el("p", "変更指示　" + edition(ref.change) + "　旧包の元　" + edition(ref.origin), "hc-note"));
+    for (const change of facts.medication_changes) {
+      const start = change.starts_on ? change.starts_on + (timing[change.first_timing] || "") + "から" : "開始日未確認";
+      area.append(el("p", [change.drug_name || "対象薬未確認", role[change.role], relation[change.relation] || "関係不明",
+        confirmation[change.confirmation] || "未確認", pending[change.pending_reason], start,
+        change.ends_on && change.ends_on + (timing[change.last_timing] || "") + "まで"].filter(Boolean).join("　")));
+    }
+    if (facts.changed.length) area.append(el("p", "変更対象　" + names(facts.changed)));
+    if (facts.pending.length) area.append(el("p", "変更・対応が未確認　" + names(facts.pending)));
+    if (facts.reasons?.includes("target_unknown")) area.append(el("p", "旧指示との対応が未確認です。", "hc-caution"));
+    if (facts.planned_companions.length) area.append(el("p", "予定上の同包　" + names(facts.planned_companions)));
+    area.append(el("p", facts.observed_set ? "セット記録あり" : "セット範囲未確認"));
+  }
+  area.append(el("p", "回収・抜薬・再分包・再セット・受取・服用はこの一覧では未確認です。", "hc-note"));
+  return area;
+}
+
 function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
-  const label = "処方の変更で見直す箇所";
+  const returnToEdit = place?.returnToEdit;
+  const label = returnToEdit ? "登録済みの処方の影響一覧を開く" : "処方の変更で見直す箇所";
   const restore = () => place?.patient === patient && place.prescription === prescription && place.version === version && place.current();
   const panel = rxChangePanel(patient, prescription, version, "change-impact", label, async (read, reload, current, summary, invalidate) => {
     const data = await read({});
@@ -235,6 +278,14 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
         if (!groups[row.group]) {
           groups[row.group] = el("section", null, "", el("h5", names[row.group]));
           area.append(groups[row.group]);
+        }
+        const group = groups[row.group];
+        if (row.kind === "home" && row.pack_review?.length) group.append(rxPackReview(row, prescription));
+        // Keep detail forms and their write actions outside the prescription editor.
+        if (returnToEdit) {
+          group.append(el("p", rxImpactLabel(row)));
+          if (row.reflected_scope) group.append(el("p", "反映範囲　" + row.reflected_scope));
+          continue;
         }
         const evidence = pharmacyReadPanel(patient, rxImpactLabel(row), async (_reload, valid) => {
           const result = await read({revision: data.revision, detail: row.kind, id: row.id});
@@ -268,7 +319,7 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
       area.append(el("p", code === "document" ?
         RX_IMPACT_KIND[code] + "は根拠を照合できないため未判定です。既存の文書検索から確認してください。" :
         RX_IMPACT_KIND[code] + "の根拠を照合できませんでした。", "hc-caution"));
-      if (code === "document") area.append(el("button", "この患者の文書を探す", "button", {
+      if (!returnToEdit && code === "document") area.append(el("button", "この患者の文書を探す", "button", {
         type: "button", onclick: () => current() && pharmacyOpenRegister({patient}, "documents")}));
     }
     if (!data.items.length && !data.unavailable?.length) area.append(el("p", "この処方に結び付く記録は見つかりません。"));
@@ -291,10 +342,12 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
       };
       area.append(more);
     }
+    if (returnToEdit) area.append(el("button", "薬の変更に戻る", "text-button", {type: "button", onclick: () => {panel.open = false; returnToEdit();}}));
     return area;
   });
   const reset = panel.refreshActorRead;
   panel.refreshActor = panel.refreshActorRead = () => {place = null; reset();};
+  if (returnToEdit) return rxChartReference(panel, patient, place.current, place.owner);
   if (restore()) panel.open = true;
   return panel;
 }
