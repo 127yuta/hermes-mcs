@@ -1353,7 +1353,10 @@ function rxAmountDetails(row, id, toggle, summary) {
     input.addEventListener("change", announce);
     input.addEventListener("blur", announce);
   }
+  let residuals;
   const refresh = () => {
+    if (!panel.hidden && !residuals) residuals = residualCorrection(row);
+    residuals?.();
     const parts = rxPortions(row);
     const unit = row.inputs.unit.value.trim();
     const daily = row.dailyCount;

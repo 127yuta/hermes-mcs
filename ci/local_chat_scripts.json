@@ -1756,13 +1756,16 @@
     "AUDIO_BLOCKED",
     "AUDIO_BUSY",
     "AUDIO_CALLER",
+    "AUDIO_CHECKING",
     "AUDIO_DELETED",
     "AUDIO_ENDED",
     "AUDIO_HOLD_PIECES",
     "AUDIO_MEETING_BUSY",
     "AUDIO_PENDING",
     "AUDIO_RATE",
+    "AUDIO_SAVED",
     "AUDIO_STATE",
+    "AUDIO_VISIT_NOTE",
     "AUDIO_WAIT_MS",
     "audioBand",
     "audioBandState",
@@ -7126,6 +7129,9 @@
      "rxLabeled",
      "rxSelect",
      "rxShown"
+    ],
+    "pharmacy_residuals.js": [
+     "residualCorrection"
     ]
    },
    "needs_at_load": {}
@@ -8029,6 +8035,7 @@
    "provides": [
     "RX_PRN_READ_ONLY",
     "rxApplyPrep",
+    "rxOnetimeCopy",
     "rxPrepEditor",
     "rxPrepPacked"
    ],
@@ -9136,6 +9143,8 @@
     "pharmacyResiduals",
     "residualBase",
     "residualChecks",
+    "residualCorrection",
+    "residualCorrectionFacts",
     "residualCount",
     "residualDescription",
     "residualDrugRows",
@@ -9144,6 +9153,7 @@
     "residualEvidenceText",
     "residualForm",
     "residualLatestRx",
+    "residualLineLabel",
     "residualPeriod",
     "residualStepper",
     "residualUseEntry",
@@ -9184,9 +9194,13 @@
      "homeObservationText",
      "pharmacyHomeObservations"
     ],
+    "pharmacy_rp_table.js": [
+     "rxShown"
+    ],
     "pharmacy_editor.js": [
      "rxProfession",
-     "rxReceivedNow"
+     "rxReceivedNow",
+     "rxWriteScope"
     ],
     "pharmacy_receipts.js": [
      "rxChoicePages",
@@ -9524,7 +9538,8 @@
     "rxImpactDocument",
     "rxImpactEvidence",
     "rxImpactLabel",
-    "rxImpactPanel"
+    "rxImpactPanel",
+    "rxPackReview"
    ],
    "needs": {
     "ui_kit.js": [
