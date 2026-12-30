@@ -1332,6 +1332,8 @@ async function checkNextRegularComparisonRace() {
       await reopened;
       assert.doesNotMatch(content(node), /次回に照合する/);
       const retry = button(node, "前回ともう一度比較する").onclick();
+      await settle(); // The retry can first renew the read and carry-over choices.
+      assert.equal(requests.length, 4, first);
       requests[3](2);
       await retry;
       assert.match(content(outlook), /第2版/);
