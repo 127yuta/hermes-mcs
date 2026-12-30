@@ -11,6 +11,8 @@ import pharmacy_read_session as read_session
 from pharmacy_regular_continuation import _roles
 import pharmacy_sources as sources
 
+# 復旧用の版でだけ有効にする。通常の処方登録、原本の確認、前回Doには影響させない。
+RECOVERY = False
 _ROUTES = {"manual", "paper_qr", "techo_qr"}
 _ADOPTED = ("prep_groups", "pack_exclusions", "processing_candidates")
 _REQUEST_KEYS = {"entry_route", "previous", "protected", "line_matches", "preview", "candidate_digest", "adopted"}
@@ -23,6 +25,23 @@ def _invalid():
 def _req(condition):
     if not condition:
         _invalid()
+
+
+def check_recovery(body, draft):
+    """旧画面の採用済み日付・調剤案を受け入れない。前回Doは別の引継ぎ経路。"""
+    if not RECOVERY:
+        return
+    request = body.get("read_carryover")
+    if isinstance(request, dict):
+        adopted = request.get("adopted")
+        if request.get("candidate_digest") is not None or isinstance(adopted, dict) and any(adopted.values()):
+            raise InvalidFields(["read_carryover.disabled"])
+    if (draft.get("copy_origin") or {}).get("kind") == "previous_do":
+        return
+    origins = body.get("period_origins")
+    if "carryover" in body or (isinstance(origins, list)
+                               and any(isinstance(row, dict) and row.get("origin") == "auto" for row in origins)):
+        raise InvalidFields(["read_carryover.disabled"])
 
 
 def _request(body):
@@ -138,9 +157,9 @@ def _plan_and_signature(db, req, draft, read, adopted, periods):
     # 登録と同じ取引で選んだ比較元だけを使う。要求された任意の処方番号を読まない。
     selection = draft["selection"]
     prior = selection["previous"]
-    if not prior and not any(adopted.values()) and not req.get("candidate_digest"):
+    if RECOVERY or (not prior and not any(adopted.values()) and not req.get("candidate_digest")):
         current = _course(draft, sources.key_of(db, draft))
-        plan = carryover_plan.plan_read_carryover(current, None, entry_route=req["entry_route"], read=read)
+        plan = carryover_plan.plan_read_carryover(current, None, entry_route=req["entry_route"], read=read, disabled=RECOVERY)
         return plan, None, None
     _req(selection["state"] == "ok" and prior and prior.get("prescription_kind") == "regular"
          and not prior.get("voided_at") and prior["patient_id"] == draft["patient_id"]
@@ -222,6 +241,8 @@ def review(db, body, draft, read, ctx, *, base):
         read_session.verify_carryover(read, adopted.get("prep_groups", []), exclusions=singles)
     shown = {"read_carryover": {"candidate_digest": signature, **{name: planned[name] for name in
              ("proposals", "comparisons", "conflicts", "holds", "unresolved_checks", "day_reconciliations", "continuation")}}}
+    if planned["disabled"]:
+        shown["read_carryover"]["disabled"] = True
     evidence = None
     if taking:
         used = {p for g in adopted.get("prep_groups", ()) for p in g["positions"]} | {i["position"] for i in singles}

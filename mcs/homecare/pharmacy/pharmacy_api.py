@@ -43,6 +43,7 @@ import pharmacy_receipts as receipts
 import pharmacy_residuals as residuals
 import pharmacy_residual_evidence
 import pharmacy_registration_evidence as registration_evidence
+from pharmacy_registration_evidence import recovery_features as recovery_features
 import pharmacy_carryover_registration as carryover_registration
 import pharmacy_inquiries as inquiries
 from pharmacy_contact_topics import inquiries_for_contacts as inquiries_for_contacts
@@ -1603,6 +1604,7 @@ def _register_prescription(db, body, ctx, sample):
                                         expected_source_version=body.get("expected_source_version"),
                                         expected_previous_key=body.get("expected_previous_key"),
                                         read=read, documents=docs)
+            registration_evidence.check_recovery(body, draft)
             combined = dispensing_api.review_combined(db, body, draft, read, ctx, saving=True,
                                                       verify_digest=not evidenced)
             if evidenced:
@@ -1691,6 +1693,7 @@ def _write_prescription_preview(db, body, op, ctx):
                                 include_instruction_numbers=body.get("entry_summary") is True)
     if "rp_split" in body:
         split_review.review(db, draft, body.get("expected_version"), body["rp_split"], ctx, onetime=body.get("onetime"))
+    registration_evidence.check_recovery(body, draft)
     combined = dispensing_api.review_combined(db, body, draft, read, ctx, saving=False)
     selection = draft["selection"]
     previous = selection["previous"]

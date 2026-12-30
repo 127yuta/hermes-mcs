@@ -5,6 +5,7 @@ import pharmacy_carryover_registration as carryover_registration
 import pharmacy_onetime_store as onetime_store
 import pharmacy_period_origins as period_origins
 import pharmacy_read_carryover_registration as read_carryover
+from pharmacy_read_carryover_registration import check_recovery as check_recovery
 
 
 def _carryover(db, body, draft, read, ctx, *, base):
@@ -23,6 +24,12 @@ ALSO = {"period_origins": ("period_context", "expected_period_digest", "carryove
 
 def _asked(kind, body):
     return kind in body or any(name in body for name in ALSO.get(kind, ()))
+
+
+def recovery_features():
+    """復旧用の版で停止している処方入力の機能。利用者の要求から設定しない。"""
+    return [name for name, source in (("onetime", onetime_store), ("read_carryover", read_carryover))
+            if source.RECOVERY]
 
 
 def requested(body):
