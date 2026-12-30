@@ -140,6 +140,18 @@ function rxAppendInstructions(box, rx, comparison) {
     box.prepend(el("p", problem, "hc-caution"));
     return;
   }
+  const mark = rx.onetime;
+  if (mark && rx.void_kind !== "wrong_patient") {
+    // Quote the marked edition, never today's drug at a possibly reassigned position.
+    const known = mark.prescription_id === rx.prescription_id && Number.isSafeInteger(mark.version) && mark.version > 0 &&
+      mark.version <= rx.version && Array.isArray(mark.targets) && mark.targets.length && mark.targets.every(t =>
+        ["one_pack", "separate"].includes(t?.kind) && Array.isArray(t.positions) && t.positions.length &&
+        t.positions.every(n => Number.isSafeInteger(n) && n > 0) && Array.isArray(t.timings) && rxTimings(t.timings));
+    const summary = known && mark.targets.map(t =>
+      t.positions.join("・") + "行目の" + rxTimings(t.timings) + "は" + RX_PREP_KINDS[t.kind]).join("。");
+    box.append(known ? el("p", `今回だけ（第${mark.version}版）　${summary}。`, "hc-note") :
+      el("p", "「今回だけ」の対象を確認できません。", "hc-caution"));
+  }
   const ixItems = Array.isArray(rx?.instructions) ? rx.instructions : [];
   if (!ixItems.length && rx?.prescription_id) {
     const state = rxInstructionState(rx);
