@@ -37,7 +37,7 @@ def test_untranscribed_only_on_original_line():
         assert day_reasons(rx) == ["", HOLD]
         trace.update(row_ids=[2, None], excluded=[1])
         assert day_reasons(rx) == ["", ""]
-    for text in ("１日に１回", "毎日", "一包化", "12日ごと"):
+    for text in ("１日に１回", "毎日", "一包化", "1日ごと"):
         assert day_reasons(_rx(text)) == ["", ""]
     rx = _rx()
     del rx["paper_origin"]["trace"]
@@ -93,6 +93,125 @@ def test_only_applicable_confirmed_schedule_counts():
         for other in ("daily", "weekdays"):
             rule["value"] = {"pattern": other}
             assert day_reasons(rx)[0] == HOLD
+
+
+def test_days_of_the_week_must_match_each_timing_of_the_source_drug():
+    for label in ("服用年月日を印字", "交付月日を印字", "曜日印字", "外泊は1 日だけ", "受診日のみ持参", "服用日のみ印字"):
+        assert day_reasons(_rx(label)) == ["", ""]
+    for text in ("毎週月曜に服用する", "月曜のみ、食前", "月曜、一包化", "月曜日、一包化", "月のみ、食前", "月のみ服用、一包化"):
+        assert day_reasons(_rx(text)) == [HOLD, ""]
+    for text in ("月のみ 食前", "月のみ　起床時", "月のみ・食前", "火だけ 食後", "朝食後 木に服用",
+                "一包化 月のみ 食前", "遮光　月のみ 食前", "食間 月のみ", "食直前 月のみ",
+                "食直後 木に服用", "空腹時 月のみ", "就寝時 月のみ", "1日1回 月のみ",
+                "1回1錠 月のみ", "※月のみ 食前", "内服　日だけ 夕食後", "確認後 月 のみ 食前"):
+        assert day_reasons(_rx(text)) == [HOLD, ""]
+    assert day_reasons(_rx("服用年月日を印字、月水金")) == [HOLD, ""]
+    rx = _rx("月・水・金")
+    rx["lines"][0].update(started_on="2027-01-01", timings=["morning", "evening"], per_day=2)
+    rule = {"kind": "schedule", "status": "confirmed", "targets": [{"scope": "line", "number": 1}],
+            "value": {"pattern": "weekdays", "weekdays": ["mon", "wed"]}}
+    rx["instructions"] = [rule]
+    assert day_reasons(rx) == [HOLD, ""]
+    rule["value"]["weekdays"].append("fri")
+    rule["timings"] = ["morning"]
+    assert day_reasons(rx) == [HOLD, ""]
+    del rule["timings"]
+    assert day_reasons(rx) == ["schedule", ""]
+    original = rx["paper_origin"]["lines"][0]["usage_supplements"][0]
+    original["text"] = "土曜 日曜"
+    rule["value"]["weekdays"] = ["sat"]
+    assert day_reasons(rx) == [HOLD, ""]
+    rule["value"]["weekdays"].append("sun")
+    assert day_reasons(rx) == ["schedule", ""]
+    original["text"] = "毎週月曜に服用する"
+    rule["value"]["weekdays"] = ["mon"]
+    assert day_reasons(rx) == ["schedule", ""]
+    for text in ("月のみ、食前", "月のみ服用、一包化", "食前、月曜のみ", "月曜のみ、食前", "一包化、 月のみ", "毎週 月のみ"):
+        original["text"] = text
+        assert day_reasons(rx) == ["schedule", ""]
+    original["text"] = "月、水、金、食前"
+    assert day_reasons(rx) == [HOLD, ""]
+    rule["value"]["weekdays"] = ["mon", "wed", "fri"]
+    assert day_reasons(rx) == ["schedule", ""]
+    original["text"] = "月 水 金のみ"
+    assert day_reasons(rx) == ["schedule", ""]
+    original["text"] = "1/20で中止"
+    assert day_reasons(rx) == [HOLD, ""]
+
+
+def test_weekly_and_monthly_source_notes_only_hold_the_unverified_drug():
+    for text in ("分1 月のみ 食前", "分１ 日のみ服用", "分３木だけ", "食直後木に服用", "朝食直前月のみ",
+                 "1日1回月のみ", "寝る前月のみ", "毎食後１錠月のみ", "週に1回服用", "1週間に1回",
+                 "4週に1回", "１週間で１回", "週に三日", "月1回", "月に１回", "２か月毎", "平日のみ服用",
+                 "月〜金 朝食後", "月～金のみ服用", "月から金まで服用", "祝日は休み", "休日以外は内服"):
+        assert day_reasons(_rx(text)) == [HOLD, ""], text
+    for label in ("12月1日受診", "月〜金を印字", "平日を印字", "水だけで服用", "水のみで服用"):
+        assert day_reasons(_rx(label)) == ["", ""], label
+    rx = _rx("週に1回服用")
+    extra = {"kind": "5", "text": "月に1回服用"}
+    rx["lines"][0]["direction"]["supplements"] = [extra]
+    assert day_reasons(rx) == [HOLD, ""]
+    extra["text"] = "週に1回服用"
+    assert day_reasons(rx) == ["unconfirmed", ""]
+
+
+def test_frequency_ranges_and_non_daily_intervals_must_not_default_to_daily():
+    for note in ("週1〜2回", "週2〜3日", "月1〜2回", "週１", "週に2", "月２・３回", "月二～三回", "週2-3回",
+                 "奇数日", "偶数日", "3日ごと", "三日ごと", "2日おき", "12日ごと", "２〜３日毎", "３日に１回",
+                 "毎週月 朝食後", "毎週日 夕食後", "毎週火 起床時", "週に数回", "月1、2回", "3日に1度",
+                 "月 朝食後", "日 夕食後", "月1、2回服用", "月1、2回 朝食後", "金 就寝前",
+                 "月 食直前", "金 食直後", "日 食事中", "水 食２時間後", "一包化 火 食直後",
+                 "週末のみ", "透析日のみ", "毎週", "5mg月のみ", "1滴月のみ", "1枚月のみ", "水のみで服用、週1"):
+        rx = _rx(note)
+        assert day_reasons(rx) == [HOLD, ""], note
+        # 12日ごと等を「2日ごと」の転記済みとして扱わない。
+        rx["lines"][0]["interval_days"] = 2
+        assert day_reasons(rx) == [HOLD, ""], note
+    for note in ("1日に1回", "1日毎", "1週間分", "分包紙に平日を印字", "水のみで服用してください", "12月1回受診",
+                 "3日に38度の発熱", "毎日 朝食後", "翌日 朝食後", "1日 朝食後"):
+        assert day_reasons(_rx(note)) == ["", ""], note
+    for note in ("1日おき", "2日に1回", "2日ごと", "二日毎"):
+        rx = _rx(note)
+        rx["lines"][0]["interval_days"] = 2
+        assert day_reasons(rx)[0] != HOLD, note
+
+
+def test_source_counts_must_match_the_recorded_days_and_slots():
+    for text, days in (("週1回 月曜日に服用", ["mon"]), ("週３回 月水金", ["mon", "wed", "fri"])):
+        rx = _rx(text)
+        row = rx["lines"][0]
+        row.update(timings=["morning"], per_day=1, started_on="2027-01-04")
+        rule = {"kind": "schedule", "status": "confirmed", "targets": [{"scope": "line", "number": 1}],
+                "value": {"pattern": "weekdays", "weekdays": days}}
+        rx["instructions"] = [rule]
+        assert day_reasons(rx) == ["schedule", ""]
+        row.update(timings=["morning", "evening"], per_day=2)
+        assert day_reasons(rx) == [HOLD, ""]
+        row.update(timings=["morning"], per_day=1)
+        rule["value"]["weekdays"] = ["tue"]
+        assert day_reasons(rx) == [HOLD, ""]
+    rx = _rx("3日ごと")
+    rx["lines"][0]["interval_days"] = 3
+    assert day_reasons(rx) == ["schedule", ""]
+    for text, reason in (("１日１～２回　塗布", "quantity"), ("1日3〜4回点眼", "quantity"),
+                         ("週１〜２回塗布", HOLD), ("１日１～２回　塗布、月のみ", HOLD)):
+        rx = _rx(text)
+        rx["lines"][0]["line_kind"] = "topical"
+        assert day_reasons(rx) == [reason, ""]
+
+
+def test_alternate_day_direction_does_not_cover_a_partial_schedule():
+    rx = _rx()
+    line = rx["lines"][0]
+    line.update(started_on="2027-01-01", timings=["morning", "evening"], per_day=2, days=28)
+    rule = {"kind": "schedule", "status": "confirmed", "targets": [{"scope": "line", "number": 1}],
+            "starts_on": "2027-01-01", "ends_on": "2027-01-07", "value": {"pattern": "every_other_day"}}
+    rx["instructions"] = [rule]
+    assert day_reasons(rx) == [HOLD, ""]
+    line["direction"]["supplements"] = [{"kind": "3", "text": "隔日"}]
+    assert day_reasons(rx) == [HOLD, ""]
+    rule["ends_on"] = "2027-01-28"
+    assert day_reasons(rx) == ["schedule", ""]
 
 
 def test_current_or_previous_paper_holds_period_only():

@@ -227,9 +227,14 @@ def choices(db, patient, headers, issued_on, on, through, used, current, edition
                   if row["prescription_id"] != current_id and row["issued_on"] == issued_on
                   and series_key(row["source_key"], row["institution"], row["department"]) not in latest]
     former_days = _former_regular_days(db, editions, latest)
+    withheld = {}
     for key, row in list(latest.items()):
         if (key, row["issued_on"]) in former_days:
             unresolved.append((latest.pop(key), "multiple_papers"))
+            # 訂正前の処方日と重なる全ての定期を、試算時の中止照合用に限って残す。
+            withheld[key] = {peer["prescription_id"] for peer in records[key]
+                             if peer["issued_on"] == row["issued_on"] and peer["prescription_kind"] == "regular"
+                             and peer["source_key"] is not None}
     result = sources.selected_regular(db, patient, [row["prescription_id"] for row in latest.values()], series_key)
     for item in result["previous"]:
         key = _item_series(item)
@@ -242,6 +247,8 @@ def choices(db, patient, headers, issued_on, on, through, used, current, edition
         item["used_positions"] = (list(range(1, item["drug_count"] + 1)) if ident in whole
                                   else sorted(rows.get(ident, ())))
     unresolved.extend((row, "unreadable") for row in latest.values())
+    if withheld and current:
+        result["withheld_regulars"] = withheld.get(_source(db, current), set())
     result["unresolved"] = list(_unresolved(unresolved, directory))
     entries = result["previous"] + result["unresolved"]
     if changed:
@@ -606,7 +613,23 @@ def conflicting_source(result, position, row):
     return any(previous != key for previous in result["current_previous"].get(position, ()))
 
 
-def references(db, result, current):
+def _schedule_peers(db, result, item, series, lines, sources_by_line):
+    """同日に複数の定期があるとき、最後に登録した処方だけで中止の有無を決めない。"""
+    peers = result.get("withheld_regulars", set())
+    if item:
+        peers = {ref["prescription_id"] for ref in item["issues"] if ref["reason"] == "multiple_papers"
+                 and ref["issued_on"] == item["issued_on"] and ref["prescription_id"] != item["prescription_id"]}
+    for pid, rx in sorted(medication.load_courses(db, result["patient_id"], peers).items()):
+        if (rx["prescription_kind"] != "regular" or rx["voided_at"]
+                or _source(db, rx) != series):
+            continue
+        for index, (pos, _) in enumerate(_pairs(copying.registered_lines(rx), lines), 1):
+            ref = {"prescription_id": pid, "version": rx["version"], "position": pos}
+            if pos and not conflicting_source(result, index, ref):
+                sources_by_line[index].append((pid, rx["version"], pos))
+
+
+def references(db, result, current, *, for_schedule=False):
     """登録済みの処方とプレビューのどちらでも、比較相手や患者既定から引継ぎ元を補わない。"""
     series = _source(db, current)
     item = next((row for row in result["items"] if _matches(row, series)), None)
@@ -631,7 +654,8 @@ def references(db, result, current):
     previous = [row["line"] for row in item.get("rows", ())] if item else []
     lines = copying.registered_lines(current)
     declared = _copied_positions(result["current_editions"], previous, current, lines) if copied and not issues else None
-    matches = []
+    check_stops = for_schedule and current.get("prescription_kind") == "regular"
+    matches, schedule_sources = [], defaultdict(list)
     for index, (pos, issue) in enumerate(_pairs(previous, lines), 1):
         reasons = issues.copy()
         source = None
@@ -640,13 +664,22 @@ def references(db, result, current):
         if not reasons and declared is not None and (
                 not positive(declared[index - 1]) or declared[index - 1] != pos):
             reasons.add("unlinked_copy_row")
+        row = item["rows"][pos - 1] if pos else None
+        # 複製や日付の候補を保留しても、同じ処方元の中止・休止は照合する。
+        conflict = row is not None and conflicting_source(result, index, row)
+        if check_stops and row and not conflict:
+            schedule_sources[index].append((row["prescription_id"], row["version"], row["position"]))
         if not reasons:
-            row = item["rows"][pos - 1]
-            if conflicting_source(result, index, row):
+            if conflict:
                 reasons.add("conflict")
             reasons.update(reason for check in row["checks"] for reason in check["reasons"])
             reasons.update(result["current_reasons"].get(index, ()))
             if not reasons:
                 source = {field: row[field] for field in ("prescription_id", "version", "position", "stored_position")}
         matches.append({"position": index, "source": source, "reasons": sorted(reasons)})
-    return {"matches": matches, "unresolved": list(holds.values())}
+    refs = {"matches": matches, "unresolved": list(holds.values())}
+    if for_schedule:
+        if check_stops:
+            _schedule_peers(db, result, item, series, lines, schedule_sources)
+        refs["schedule_sources"] = dict(schedule_sources)
+    return refs

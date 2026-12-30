@@ -336,6 +336,40 @@ class TestPharmacyChangeSummary(unittest.TestCase):
         self.assertEqual({ref["instruction_ref"]["instruction_id"] for ref in result["change_references"]},
                          {101, 102})
 
+    def test_change_position_is_an_ordinal_and_never_substitutes_a_missing_rp(self):
+        item = dict(position=1, role="temporary", relation="replace", confirmation="confirmed",
+                    previous=dict(PREVIOUS, position=1, rp_no=9), starts_on="2027-01-10", evidence="prescription")
+        for rp in (4, None):
+            with self.subTest(rp=rp):
+                current = _current([_line(7, rp, "合成薬A"), _line(1, 2, "合成薬B")])
+                current.update(selection=_comparison([_same(1), _same(2)]), medication_changes=[item])
+                result = cs.summarize_change_comparison(current, patient_id=10)
+                ref, = result["change_references"]
+                self.assertEqual((ref["current_position"], ref["rp_no"]), (7, rp))
+                self.assertEqual((ref["after_ref"]["position"], ref["after_ref"]["stored_position"]), (1, 7))
+
+                group, = result["grouped_changes"]["groups"]
+                self.assertEqual(group["items"][0]["drug"]["drug_name"], "合成薬A")
+                self.assertEqual(group["rp_numbers"], [] if rp is None else [rp])
+
+    def test_missing_change_target_cannot_be_replaced_by_a_pair_with_the_previous_row(self):
+        before = dict(PREVIOUS, position=1, rp_no=9)
+        for pos, name in ((7, "合成薬A"), (99, "合成薬A"), (1, ""), (None, "合成薬A")):
+            with self.subTest(position=pos, name=name):
+                item = dict(relation="stop", previous=before, confirmation="confirmed",
+                            starts_on="2027-01-10", evidence="prescription")
+                if pos is not None:
+                    item.update(position=pos, role="temporary", relation="replace")
+                current = _current([_line(7, 4, name), _line(1, 2, "合成薬B")])
+                comparison = _comparison([_same(1), _same(2)]) if name else _comparison([_same(2)], line_pairs=[[1, 2]])
+                current.update(selection=comparison, medication_changes=[item])
+                result = cs.summarize_change_comparison(current, patient_id=10)
+                ref, = result["change_references"]
+                self.assertIsNone(ref["rp_no"])
+                self.assertIsNone(ref["current_position"])
+                self.assertEqual(ref["match_status"], "conflicting" if pos is not None else "unmatched")
+                self.assertEqual(result["change_navigation"]["reasons"], [])
+
     def test_removed_group_without_a_valid_current_slot_keeps_only_the_row(self):
         for before, expected in (("夕", ["evening"]), ("（空）", [])):
             comparison = _comparison([_same(1)])

@@ -137,6 +137,80 @@ class SourceComparisonLoaderTest(TestCase):
 
 
 class ResidualComparisonTest(TestCase):
+    def test_name_only_use_is_still_visible_after_a_reduction_without_an_item(self):
+        case = reconciliation.ResidualReconciliation()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        rx = case.issue()
+        used = case.use(rx, case.count(code_system="", drug_code=""), used_quantity=7)
+        after = case.issue(reconciliation.drug(days=21, ended_on=None), institution="合成先")
+        case.resolve(rx, after)
+        query = dict(part="source-comparison", patient=case.patient, id=rx["prescription_id"], version=rx["version"])
+        ctx = SimpleNamespace(allowed={11}, actor_context=case.ctx)
+
+        def evidence():
+            before = case.db.total_changes
+            with homecare_auth.bounded("read_only"):
+                row, = loader.read(case.db, query, ctx)["rows"]
+            self.assertEqual(case.db.total_changes, before)
+            return {e["role"]: e for e in row["evidence"] if e["field"] in ("days", "quantity")}
+
+        entries = evidence()
+        self.assertEqual(entries["proposal"]["state"], "unconfirmed")
+        self.assertEqual(entries["saved"]["state"], "recorded")
+        self.assertNotIn("actual", entries)
+        use = entries["residual_applied"]
+        self.assertEqual((use["state"], use["value"], use["unit"]), ("unconfirmed", 7, "錠"))
+        case.use(rx, used, reason="合成の訂正")
+        self.assertNotIn("residual_applied", evidence())
+
+    def test_reordered_reduction_keeps_the_proposal_unconfirmed_without_reassigning_the_use(self):
+        case = reconciliation.ResidualReconciliation()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        other = reconciliation.drug(drug_code="690000002", drug_name="合成薬B")
+        rx = case.issue(reconciliation.drug(), dict(other, rp_no=2))
+        case.use(rx, case.count(code_system="", drug_code=""), used_quantity=7, line_no=1)
+        answer = case.inquiry("answer", case.ask(rx), answered_at=reconciliation.DAY + "T09:00",
+                              answer="合成回答", answer_source="合成先")
+        edit = {"lines": [other, reconciliation.drug(days=21, ended_on=None, rp_no=2)], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(case.db, rx["prescription_id"], edit, expected_version=rx["version"],
+                                       actor=case.actor)
+        case.inquiry("resolve", answer, status="reflected", reflected_prescription_id=rx["prescription_id"])
+        query = dict(part="source-comparison", patient=case.patient, id=rx["prescription_id"], version=revised["version"])
+        ctx = SimpleNamespace(allowed={11}, actor_context=case.ctx)
+        before = case.db.total_changes
+        with homecare_auth.bounded("read_only"):
+            first, second = loader.read(case.db, query, ctx)["rows"]
+        self.assertEqual(case.db.total_changes, before)
+        self.assertEqual(_days(second)["effective"], 21)
+        proposal, = [e for e in second["evidence"] if e["role"] == "proposal" and e["field"] == "days"]
+        self.assertEqual(proposal["state"], "unconfirmed")
+        for row in (first, second):
+            self.assertFalse(any(e["role"] == "residual_applied" for e in row["evidence"]))
+        other_row, changed = case.read(revised)["lines"]
+        self.assertNotIn("name_only", other_row["reasons"])
+        self.assertIn("residual_item_unconfirmed", changed["reasons"])
+        self.assertIn("name_only", changed["reasons"])
+
+    def test_same_name_does_not_move_the_quantity_to_a_new_product_after_correction(self):
+        case = reconciliation.ResidualReconciliation()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        rx = case.issue()
+        case.use(rx, case.count(code_system="", drug_code=""), used_quantity=7)
+        edit = {"lines": [reconciliation.drug(drug_code="690000002")], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(case.db, rx["prescription_id"], edit, expected_version=rx["version"],
+                                       actor=case.actor)
+        query = dict(part="source-comparison", patient=case.patient, id=rx["prescription_id"], version=revised["version"])
+        ctx = SimpleNamespace(allowed={11}, actor_context=case.ctx)
+        with homecare_auth.bounded("read_only"):
+            row, = loader.read(case.db, query, ctx)["rows"]
+        self.assertFalse(any(e["role"] == "residual_applied" for e in row["evidence"]))
+        saved, = case.read(revised)["uses"]
+        self.assertIsNone(saved["line_key"])
+        self.assertEqual((saved["state"], saved["used_quantity"]), ("recheck", 7))
+
     def test_saved_use_is_not_a_dispensing_result(self):
         case = reconciliation.ResidualReconciliation()
         self.addCleanup(case.doCleanups)

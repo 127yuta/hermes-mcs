@@ -1223,6 +1223,82 @@ class ResidualReconciliation(TestCase):
         row, = self.read(rx, **INFORM, draft_uses=request, entered_values=changed)["lines"]
         self.assertEqual((row["route"], row["reasons"]), ("prior_inquiry", ["regimen_changed"]))
 
+    def test_name_only_use_stays_recheck_while_a_code_match_can_cover_the_course(self):
+        for coded in (False, True):
+            with self.subTest(coded=coded):
+                rx = self.issue(institution="合成名称照合" + str(coded))
+                identity = {} if coded else {"code_system": "", "drug_code": ""}
+                item = self.count(28, **identity)
+                if coded:
+                    self.assertEqual(self.use(rx, item, preview=True, days=7)["used_quantity"], 7)
+                else:
+                    with self.assertRaisesRegex(Conflict, "residual_days_unavailable"):
+                        self.use(rx, item, preview=True, days=7)
+                plan = self.use(rx, item, preview=True, used_quantity=28)
+                self.assertEqual(plan["suggested_days"], 28 if coded else None)
+                used = self.use(rx, item, used_quantity=28)
+                self.assertEqual((used["remaining"], used["uses"][0]["suggested_days"]), (0, 28 if coded else None))
+                result = self.read(rx)
+                use, = result["uses"]
+                self.assertEqual((use["state"], use["reasons"]), ("active" if coded else "recheck",
+                                                                  [] if coded else ["name_only"]))
+                row, = result["lines"]
+                self.assertEqual((row["active_days"], row["zero_delivery_check"]), (28 if coded else None, coded))
+                self.assertTrue(row["double_reduction_guard"])
+                self.assertEqual("name_only" in row["reasons"], not coded)
+                recovered = self.use(rx, used, reason="合成の訂正")
+                self.assertEqual(recovered["remaining"], 28)
+
+    def test_name_only_guard_follows_the_product_when_a_different_product_is_inserted(self):
+        rx = self.issue()
+        used = self.use(rx, self.count(code_system="", drug_code=""), used_quantity=7)
+        edit = {"lines": [drug(drug_code="690000002"), drug(rp_no=2)], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, rx["prescription_id"], edit, expected_version=rx["version"],
+                                       actor=self.actor)
+        result = self.read(revised)
+        self.assertIsNone(result["uses"][0]["line_key"])
+        other, moved = result["lines"]
+        self.assertFalse(other["double_reduction_guard"])
+        self.assertNotIn("name_only", other["reasons"])
+        self.assertTrue(moved["double_reduction_guard"])
+        self.assertIn("name_only", moved["reasons"])
+        self.assertIsNone(moved["active_days"])
+        self.use(revised, used, reason="合成の訂正")
+        self.assertFalse(any(r["double_reduction_guard"] for r in self.read(revised)["lines"]))
+
+    def test_legacy_name_only_guard_survives_a_code_addition_and_a_change_in_order(self):
+        self.issue(issued_on="2026-12-07")
+        old = historical(self.db, {"patient_id": self.patient, "issued_on": DAY,
+                         "lines": [{"drug_name": "合成薬A"}]}, actor=self.actor)
+        self.use(old, self.count(code_system="", drug_code=""), used_quantity=7)
+        edit = {"lines": [drug(drug_code="690000002", drug_name="合成薬B"), drug(rp_no=2)],
+                "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, old["prescription_id"], edit, expected_version=old["version"],
+                                       actor=self.actor)
+        first, moved = self.read(revised)["lines"]
+        self.assertEqual((first["double_reduction_guard"], moved["double_reduction_guard"]), (False, True))
+        self.assertIsNone(moved["use_id"])
+
+    def test_name_only_guard_with_a_current_line_key_does_not_cover_the_same_product_twice(self):
+        rx = self.issue(drug(timings=["morning"]), drug(rp_no=2, timings=["evening"]))
+        self.use(rx, self.count(code_system="", drug_code=""), used_quantity=7, line_no=2)
+        first, second = self.read(rx)["lines"]
+        self.assertEqual((first["double_reduction_guard"], second["double_reduction_guard"]), (False, True))
+
+    def test_name_only_draft_is_visible_but_not_a_trial_allocation(self):
+        rx = self.issue(institution="合成名称下書き")
+        item = self.count(28, code_system="", drug_code="")
+        with self.assertRaisesRegex(Conflict, "residual_days_unavailable"):
+            self.read(rx, draft_uses=[draft(item, days=7)])
+        result = self.read(rx, draft_uses=[draft(item, used_quantity=28)])
+        proposal, = result["draft_uses"]
+        self.assertEqual((proposal["state"], proposal["reasons"], proposal["days"], proposal["used_quantity"]),
+                         ("recheck", ["name_only"], None, 28))
+        row, = result["lines"]
+        self.assertEqual((row["use_id"], row["active_days"], row["zero_delivery_check"]), (None, None, False))
+        self.assertFalse(row["double_reduction_guard"])
+        self.assertIn("name_only", row["reasons"])
+
     def test_unknown_legacy_unit_never_qualifies_a_draft_or_a_saved_use(self):
         self.issue(issued_on="2026-12-07")
         old = historical(self.db, {"patient_id": self.patient, "issued_on": DAY,
@@ -1230,7 +1306,7 @@ class ResidualReconciliation(TestCase):
         item = self.count(unit="日分", code_system="", drug_code="")
         for result in self.preview_and_register(old, item, used_quantity=7):
             use, = result["draft_uses"] or result["uses"]
-            self.assertEqual((use["state"], use["reasons"]), ("recheck", ["check_unit"]))
+            self.assertEqual((use["state"], use["reasons"]), ("recheck", ["name_only", "check_unit"]))
             row, = result["lines"]
             self.assertEqual((row["route"], row["active_days"], row["zero_delivery_check"]), ("review", None, False))
             self.assertIn("check_unit", row["reasons"])
@@ -1330,8 +1406,11 @@ class ResidualReconciliation(TestCase):
         row, = result["uses"]
         self.assertEqual((row["state"], row["line_key"], row["prescription_version"], row["current_version"]),
                          ("recheck", None, 1, 2))
+        self.assertIn("name_only", row["reasons"])
         self.assertEqual(row["use_id"], used["uses"][0]["use_id"])
         self.assertIsNone(result["lines"][0]["active_days"])
+        self.assertIn("name_only", result["lines"][0]["reasons"])
+        self.assertTrue(result["lines"][0]["double_reduction_guard"])
 
     def test_inform_checks_history_condition_and_only_linked_provided_reports(self):
         rx = self.issue()

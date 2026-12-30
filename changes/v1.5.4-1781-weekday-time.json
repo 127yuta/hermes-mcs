@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "曜日一文字と服用時点を組み合わせた指示を確認",
+  "summary": "「月 朝食後」「月1、2回服用」などの指定を毎日分として数えず、確認が必要な薬だけ試算を保留します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "備考と処方せんQRの用法補足を同じ条件で確認します。服用回数と体温の記載を区別します。"
+  ],
+  "refs": [
+    "#1781",
+    "#1735",
+    "mcs/homecare/pharmacy/pharmacy_schedule_text.py",
+    "tests/homecare/test_pharmacy_dose_schedule.py",
+    "tests/homecare/test_pharmacy_paper_schedule.py",
+    "docs/specs/pharmacy-dose-schedule.md"
+  ]
+}

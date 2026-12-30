@@ -88,6 +88,8 @@ def registered(db, rx, original, items):
             reasons = []
             if not current:
                 reasons.append("target_changed")
+            if use["cancelled_at"] is None and not row["drug_code"]:
+                reasons.append("name_only")
             if not origin["item_version"]:
                 reasons.append("item_version_unknown")
             elif use["cancelled_at"] is None:
@@ -130,7 +132,9 @@ def drafts(db, rx, original, items, requests, *, courses):
             raise Conflict("residual_duplicate")
         seen.add(row["item_key"])
         products.append(target)
-        reasons = [] if _same_unit(row, target) else ["check_unit"]
+        reasons = [] if row["drug_code"] else ["name_only"]
+        if not _same_unit(row, target):
+            reasons.append("check_unit")
         result.append({"item_key": row["item_key"], "item_version": row["version"], "line_key": target["line_key"],
                        "line_no": plan["line_no"], "prescription_version": rx["version"], "unit": row["unit"],
                        "state": "recheck" if reasons else "draft", "reasons": reasons,

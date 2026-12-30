@@ -1539,6 +1539,8 @@ def _write_prescription_create(db, body, op, ctx):
     """Recheck the caller on every attempt. Never replay a subsequently edited or voided record."""
     if "schedule_preview" in body:
         raise InvalidFields(["schedule_preview"])
+    if "reference_ended_on" in body:
+        raise InvalidFields(["reference_ended_on"])
     if "rp_split" in body or "rp_split_preview" in body:
         raise InvalidFields(["rp_split"])
     # The stored retry digest must not link a sample to an identified registration.
@@ -1663,6 +1665,10 @@ def _write_prescription_preview(db, body, op, ctx):
     edited = body.get("id")
     prescription_id = None if edited in (None, "") else _id(edited)
     homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", prescription_id, ctx.allowed)
+    if "reference_ended_on" in body and (
+            body.get("regular_starts") is not True or prescription_id is not None or "rp_split_preview" in body
+            or not calendar_date(body["reference_ended_on"])):
+        raise InvalidFields(["reference_ended_on"])
     if "packet_references" in body and (
             body["packet_references"] is not True or body.get("entry_summary") is not True
             or "rp_split_preview" in body or "review_carryover" in body):
@@ -1740,6 +1746,10 @@ def _write_prescription_preview(db, body, op, ctx):
     if "regular_starts" in body:
         shown["regular_starts"] = carryover_registration.start_preview(
             db, body, draft, ctx, read=read, offer=shown.get("read_carryover"))
+        if "reference_ended_on" in body:
+            manual = shown["regular_starts"].get("unconfirmed")
+            if not manual or not manual["eligible_rps"] or manual["reference_previous_ended_on"] != body["reference_ended_on"]:
+                raise InvalidFields(["reference_ended_on"])
     if "next_regular_outlook" in body:
         if body["next_regular_outlook"] is not True:
             raise InvalidFields(["next_regular_outlook"])
@@ -1782,6 +1792,8 @@ def _prescription_review(body):
 
 
 def _write_prescription_update(db, body, op, ctx):
+    if "reference_ended_on" in body:
+        raise InvalidFields(["reference_ended_on"])
     if "schedule_preview" in body:
         raise InvalidFields(["schedule_preview"])
     if "rp_split_preview" in body:

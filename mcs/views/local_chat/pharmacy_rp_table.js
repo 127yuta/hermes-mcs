@@ -964,11 +964,13 @@ function rxGrid(record, options = {}) {
       const name = rpLabel + " 薬剤" + index;
       row.drugLabel = name;
       const labels = {drug_name: "薬剤名", drug_code: "薬品コード", code_system: "コード種別", potency: "力価区分",
-        unit: "単位", single: "1回量", standard_unit: "標準単位", conversion: "単位変換係数", comment: "コメント"};
+        unit: "単位", standard_unit: "標準単位", conversion: "単位変換係数", comment: "コメント"};
+      row.portions.forEach((input, n) => {labels[input.name] = (n + 1) + "回目の量";});
       for (const [key, label] of Object.entries(labels)) {
-        (row.inputs[key] || row.more[key]).setAttribute("aria-label", name + " " + label);
+        const input = row.inputs[key] || row.more[key];
+        input.rxFieldName = label;
+        input.setAttribute("aria-label", name + " " + label);
       }
-      row.portions.forEach((input, n) => input.setAttribute("aria-label", name + " " + (n + 1) + "回目の量"));
       row.op.setAttribute("aria-label", name + "の操作");
       row.firstChild.textContent = index === 1 ? rpLabel.replace("新しい剤", "新") : "";
       const rp = grid.rpOf(row);
@@ -1200,7 +1202,10 @@ function rxGrid(record, options = {}) {
       const name = "剤" + rp.number;
       const labels = {usage: "用法", days: "日数", times: "回数", form: "剤形", form_name: "剤形名", per_day: "1日の回数",
         interval_days: "間隔（日）", started_on: "開始日", ended_on: "終了日", route: "投与経路", administration: "投与方法"};
-      for (const [key, text] of Object.entries(labels)) rp.inputs[key].setAttribute("aria-label", name + " " + text);
+      for (const [key, text] of Object.entries(labels)) {
+        rp.inputs[key].rxFieldName = text;
+        rp.inputs[key].setAttribute("aria-label", name + " " + text);
+      }
       toggle.setAttribute("aria-label", name + "の詳細");
       op.setAttribute("aria-label", name + "の操作");
       addDrug.setAttribute("aria-label", name + "に薬品を追加");
@@ -1814,6 +1819,15 @@ function rxGrid(record, options = {}) {
     }
     grid.rpSplit = request;
     edited();
+    const form = table.closest("form"), received = form.querySelector('[name="received_at"]');
+    const receivedAt = received.value, canEdit = grid.changeScope(), sameEdition = grid.editionScope();
+    const reason = el("span", "受付日時が変わったため、剤の分離を戻せません。「受付・処方元」で確認し、分離時の日時が正しければ元に戻してから再度お試しください。");
+    const dismiss = () => reason.remove();
+    const blockedHint = () => {
+      if (grid.rpSplit !== request || received.value === receivedAt || !canEdit() || !sameEdition() || !form.reviewPatient()) return;
+      received.addEventListener("input", dismiss, {once: true});
+      return reason;
+    };
     grid.history.remember(title + "の回答に合わせて剤を分けました。未保存です。", "剤の分離", parts, unchanged => {
       if (grid.rpSplit !== request || !parts.every(unchanged)) {
         return {note: "分けた剤の内容が変わりました。入力を残しています。訂正元と照合してください。"};
@@ -1826,7 +1840,7 @@ function rxGrid(record, options = {}) {
       source.applyKind();
       delete grid.rpSplit;
       return {focus};
-    });
+    }, blockedHint);
     grid.history.bar.querySelector("button").focus();
   };
 

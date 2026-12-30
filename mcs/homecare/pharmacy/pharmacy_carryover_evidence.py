@@ -36,7 +36,7 @@ def line_keys(rx, *, same_prescription=False):
 def packing_references(db, current, matches):
     """行全体が中止などで除外されても、時点を特定できる指示の照合用に元行を保持する。"""
     refs = {m["position"]: m["source"] for m in matches if m["source"] and not m["reasons"]}
-    timed = {"intervening_change", "stop", "hold", "replace", "switch", "resume", "superseded", "awaiting_resume",
+    timed = {"intervening_change", "stop", "hold", "replace", "switch", "resume", "total", "superseded", "awaiting_resume",
              "pending", "conflict", "previous_changed", "future", "ended", "relation_missing", "bridge_overlap"}
     withheld = {m["position"] for m in matches if not m["source"] and m["reasons"] and set(m["reasons"]) <= timed}
     if not withheld:
@@ -274,6 +274,24 @@ class Evidence:
             self.add(positions or self.links.values(), "inquiry", ref, [] if reflected else ["inquiry_pending"],
                      packing=not reflected and row["category"] != "residual", period=not reflected)
 
+    def _recorded_window(self, old, item, reasons):
+        """未確定の服用期間は、重なりの照合に限って同じ薬の記録日までとする。"""
+        rx = self.previous
+        line = rx["lines"][old - 1]
+        if (item["destination"] == "prescriptions" and item["reference"] == _edition(rx)
+                and not item["starts_on"] and not item["ends_on"]
+                and reasons in ({"previous_period_unknown"}, {"previous_period_unknown", "previous_start_unknown"})
+                and not rx["period_confirmed_at"] and not rx.get("unreadable_targets")
+                and line["line_kind"] == "regular" and not self.previous_days[old - 1]):
+            courses = [c for c in self.courses[line["position"]] if c.timing == item["timing"]]
+            if len(courses) == 1:
+                course = courses[0]
+                if (not course.pending and course.end and course.end == line.get("ended_on")
+                        and course.start == line.get("started_on")
+                        and (not course.start or prescriptions.period_end(course.start, line["days"]) == course.end)):
+                    return course.start, course.end
+        return item["starts_on"], item["ends_on"]
+
     def _transitions(self, db, ctx):
         rx = self.previous
         params = {"patient": self.patient, "prescription": rx["prescription_id"], "version": rx["version"],
@@ -282,19 +300,22 @@ class Evidence:
             params.update(current=self.current["prescription_id"], current_version=self.current["version"])
         data = transitions.read(db, params, ctx)
         self.versions.append(data["revision"])
-        stored = {rx["lines"][n - 1]["position"]: pos for n, pos in self.links.items()}
+        stored = {rx["lines"][n - 1]["position"]: n for n in self.links}
         for item in data["items"]:
             hold = item["hold"]
             for n in item["positions"]:
                 if n not in stored:
                     continue
+                old = stored[n]
+                pos = self.links[old]
                 reasons = set(item["reasons"])
-                if self.ends[stored[n]].end and "proposed_end_unknown" in reasons:
+                if self.ends[pos].end and "proposed_end_unknown" in reasons:
                     reasons.remove("proposed_end_unknown")
                     if not reasons:
                         continue
-                self.add([stored[n]], item["destination"], item["reference"], reasons, timing=item["timing"],
-                         start=item["starts_on"], end=item["ends_on"], period=hold,
+                start, end = self._recorded_window(old, item, reasons)
+                self.add([pos], item["destination"], item["reference"], reasons, timing=item["timing"],
+                         start=start, end=end, period=hold,
                          packing=hold and item["destination"] == "home-observations", limited=True)
 
     def _changes(self, db, ctx):

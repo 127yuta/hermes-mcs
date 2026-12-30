@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "包装や用量の後に書かれた曜日を確認",
+  "summary": "処方せんQRや備考に「一包化 月のみ 食前」とある薬を、毎日服用するものとして数えないようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "空白で区切られた曜日の指定を確認します。「1 日だけ」や「服用日のみ印字」は曜日の指定に含めません。",
+    "指定を照合できない薬は試算を保留します。原文から日程を作ったり、他の薬の予定を変更したりしません。"
+  ],
+  "refs": [
+    "#1781",
+    "#1735",
+    "mcs/homecare/pharmacy/pharmacy_schedule_text.py",
+    "mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py",
+    "mcs/homecare/pharmacy/pharmacy_dose_schedule.py",
+    "tests/homecare/test_pharmacy_paper_schedule.py",
+    "tests/homecare/test_pharmacy_dose_schedule.py",
+    "docs/specs/pharmacy-dose-schedule.md"
+  ]
+}
