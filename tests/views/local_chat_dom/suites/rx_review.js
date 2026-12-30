@@ -1192,6 +1192,7 @@ async function checkNextRegularTimings() {
     assert.equal(headers("columnheader").length, 3);
     const names = headers("rowheader");
     assert.equal(names.length, 2);
+    assert.doesNotMatch(content(node), /薬剤[12]|false/);
     const first = content(names[0].parentNode);
     assert.match(first, /見本錠A.*今回の朝は一包化.*今回の夕は別包.*同じ構成なら一包化が候補/s);
     for (const phrase of ["次回に照合する", "一包化が候補", "期間未確定", "次回に再照合が必要"]) {
@@ -1208,6 +1209,19 @@ async function checkNextRegularTimings() {
       if (override.text) assert.ok(content(node).includes(override.text.split("。")[0]));
     }
     assert.equal(JSON.stringify(grid.collect()), original);
+    const [a, b] = grid.rows();
+    b.inputs.drug_name.value = a.inputs.drug_name.value;
+    override = {};
+    await open();
+    const duplicate = headers("rowheader");
+    assert.equal(duplicate.length, 2);
+    assert.match(content(duplicate[0]), /見本錠A.*剤1 薬剤1/s);
+    assert.match(content(duplicate[1]), /見本錠A.*剤1 薬剤2/s);
+    override = {position: null, source_ref: ref, text: "朝は前回非交付。次回は自動追加せず確認"};
+    await open();
+    const previous = headers("rowheader")[1];
+    assert.doesNotMatch(content(previous), /薬剤[12]/);
+    assert.match(content(previous.parentNode), /処方ID 18 第2版 1行目/);
     assert.equal(h.created().length + h.updated().length, 0);
   } finally {h.restore();}
 }

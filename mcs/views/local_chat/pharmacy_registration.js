@@ -49,7 +49,7 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
     status.textContent = "";
     rows.replaceChildren();
   }
-  function paint(data) {
+  function paint(data, sent) {
     const {current, details, reason, expanded, status: state} = data || {};
     const available = state === "ready" || state === "unknown" || state === "failed" && data.zero_dispense_status === "failed";
     if (!expanded || !available || !["edit", "registration"].includes(data.owner) || !Array.isArray(details) ||
@@ -60,6 +60,11 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
     // Only share an identical next-time sentence and evidence for the same stored line.
     // An unfamiliar sentence stays intact and separate, never inferred from its label.
     const groups = [];
+    const repeated = new Set(), seen = new Set();
+    for (const {drug} of sent) {
+      if (seen.has(drug.drug_name)) repeated.add(drug.drug_name);
+      seen.add(drug.drug_name);
+    }
     details.forEach((entry, i) => {
       const line = current[i];
       if (!line?.drug_name || !line.text || !entry.label || !Array.isArray(entry.reasons) ||
@@ -85,8 +90,12 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
       const ref = entry.source_ref;
       const source = ref ? `処方ID ${ref.source_prescription_id} 第${ref.source_prescription_version}版 ${ref.source_position}行目` : "";
       const flags = [period, entry.recheck_required && "次回に再照合が必要", entry.confirmation_only && "確認のみ"];
+      // Preview positions address the submitted draft. Show the editor's RP and drug labels,
+      // never a stored position or an ordinal inferred from the timing groups.
+      const target = Number.isInteger(entry.position) && sent[entry.position - 1];
+      const location = repeated.has(entry.drug_name) && target?.drug?.drug_name === entry.drug_name && target.row.drugLabel;
       body.append(plainRow([
-        el("div", null, "", el("strong", entry.drug_name), el("span", entry.label)),
+        el("div", null, "", el("strong", entry.drug_name), location ? el("p", location, "hc-quiet") : null, el("span", entry.label)),
         el("div", null, "rx-now", ...instructions.map(item => el("span", item.text))),
         el("div", null, "", next && el("p", next), notes.length ? el("p", notes.join("。") + "。") : null,
           el("p", flags.filter(Boolean).join("・"), "hc-quiet"), source && el("p", source, "hc-quiet")),
@@ -131,7 +140,7 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
       if (!attempt.current() || review && !review.current()) return clear();
       attempt.basis = basis(result);
       if (compared && attempt.basis !== compared) return mismatch();
-      paint(result.next_regular_outlook);
+      paint(result.next_regular_outlook, request.submission.submitted.sent);
     } catch {
       if (active === attempt && !attempt.mismatch && node.open) status.textContent = unavailable;
     }

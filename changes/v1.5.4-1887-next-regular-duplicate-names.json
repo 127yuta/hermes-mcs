@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "次回の定期の見通しで同名の薬を区別",
+  "summary": "今回の処方に同じ薬名の明細が複数あるときだけ、薬名に「剤1 薬剤1」などを添えて入力欄と見比べられるようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["前回非交付の薬には元の処方の情報を表示します。登録や確認の条件は変わりません。"],
+  "refs": ["mcs/views/local_chat/pharmacy_registration.js", "docs/specs/pharmacy-next-regular-disclosure.md", "tests/views/local_chat_dom/suites/rx_review.js"]
+}
