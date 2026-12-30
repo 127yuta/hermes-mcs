@@ -1922,7 +1922,15 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
       if (!live()) return;
       invalidate();
       if (!initial && box.querySelector(".rx-history")) throw error;
-      box.replaceChildren(readProblem("処方の記録を読み込めませんでした。", error, reload));
+      const notice = readProblem("処方の記録を読み込めませんでした。", error, async () => {
+        const follow = notice.retryHit && watchActionFocus(document.activeElement, {reading: true});
+        try {await reload();}
+        finally {
+          if (follow?.() && box.firstChild !== notice && sameChart() && actor === hc.actor) await notice.retryHit();
+        }
+      });
+      notice.dataset.retryHistory = "prescription_id";
+      box.replaceChildren(notice);
     } finally {if (turn === generation) reading = false;}
   }, writable ? {label: "手入力", cls: "rx-create-entry", form: added => rxForm(patientId, null, async (rx, {remaining} = {}) => {
     saved(rx);

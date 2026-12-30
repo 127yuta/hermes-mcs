@@ -928,7 +928,7 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
     }
     const subject = tab === "timeline" ? "MCSの投稿" : "患者情報";
     hcMain(readProblem(`${subject}を読み込めませんでした。`, null,
-      () => current() && openPatientTab(patientId, tab, section, current.workTarget)));
+      () => current() && openPatientTab(patientId, tab, section, current.workTarget, onShown || focusPatientTab)));
   }).then(() => {
     if (follow && !follow() || !current() || hc.patient !== patientId) return;
     if (tab === "edit" && section) hcNav.focusRegisterSection?.(hc.page?.querySelector(`[data-register-section="${section}"]`));

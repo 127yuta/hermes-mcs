@@ -9404,7 +9404,8 @@
      "plainRow",
      "readProblem",
      "reviewField",
-     "rowTable"
+     "rowTable",
+     "watchActionFocus"
     ],
     "homecare_registry.js": [
      "HC_ERRORS",

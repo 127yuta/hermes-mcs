@@ -579,6 +579,44 @@ async function checkTodayPrescriptionReturn() {
         expectSelected();
       }
       await backTo("visit:2");
+      for (const route of ["hc/pharmacy/prescriptions", "hc/patient"]) {
+        items = [confirmed, selected];
+        const answer = h.answers[route];
+        h.answers[route] = () => {throw new Error("合成の読込失敗");};
+        await row("rx:7").onclick();
+        await settle();
+        assert.equal(home.page.querySelector(".register-search-hit"), null);
+        assert.doesNotMatch(content(home.page), /一覧で確認できません/);
+        // A repeated failure still belongs to the same explicit request.
+        await button(home.page.querySelector(".read-problem"), "もう一度読み込む").onclick();
+        await settle();
+        assert.doesNotMatch(content(home.page), /一覧で確認できません/);
+        h.answers[route] = answer;
+        await button(home.page.querySelector(".read-problem"), "もう一度読み込む").onclick();
+        await settle();
+        expectSelected();
+        assert.doesNotMatch(content(home.page), /一覧で確認できません/);
+        await backTo("rx:7");
+      }
+      {
+        const route = "hc/pharmacy/prescriptions", answer = h.answers[route];
+        h.answers[route] = () => {throw new Error("合成の読込失敗");};
+        await row("rx:7").onclick();
+        await settle();
+        let release;
+        h.answers[route] = () => new Promise(resolve => {release = resolve;});
+        const retry = button(home.page.querySelector(".read-problem"), "もう一度読み込む").onclick();
+        await settle();
+        const back = document.getElementById("patient-chips").querySelector(".notice-return");
+        back.focus();
+        release(answer());
+        await retry;
+        await settle();
+        assert.equal(document.activeElement, back);
+        assert.equal(home.page.querySelector(".register-search-hit"), null);
+        h.answers[route] = answer;
+        await backTo("rx:7");
+      }
       for (const available of [true, false]) {
         items = available ? [confirmed, selected] : [confirmed];
         await row("rx:7").onclick();
