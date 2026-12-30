@@ -339,6 +339,34 @@ class CarryoverRegistration(TestCase):
         self.assertIsNone(blocked["carryover"])
         self.assertFalse(any("start_choices" in row for row in blocked["lines"]))
 
+    def test_late_choices_exclude_paper_but_leave_the_reference_for_manual_review(self):
+        body = self.start_request()
+        body["values"]["issued_on"] = "2026-12-09"
+        source = registration._source
+        with patch.object(registration, "_source", side_effect=lambda db, key: {**source(db, key), "read_source_kind": "rx"}):
+            result = self.start_preview(body)
+        self.assertIsNone(result["carryover"])
+        self.assertEqual([row["reference_started_on"] for row in result["lines"]], [START, START])
+        self.assertFalse(any("start_choices" in row for row in result["lines"]))
+
+    def test_reference_from_another_source_or_edition_is_not_shown_as_the_copied_one(self):
+        read = registration.continuation.read
+        for field in ("previous_prescription_id", "previous_version"):
+            def different(*args, field=field, **kwargs):
+                plan = read(*args, **kwargs)
+                plan["lines"][0]["basis"][field] += 1
+                return plan
+
+            with self.subTest(field=field), patch.object(registration.continuation, "read", side_effect=different):
+                body = self.start_request()
+                body["values"]["issued_on"] = "2026-12-09"
+                result = self.start_preview(body)
+                self.assertIsNone(result["carryover"])
+                first, second = result["lines"]
+                self.assertEqual((first["reference_started_on"], first["previous_ended_on"]), (None, None))
+                self.assertEqual((second["reference_started_on"], second["previous_ended_on"]), (START, "2026-12-07"))
+                self.assertFalse(any("start_choices" in row for row in result["lines"]))
+
     def test_shared_rp_with_different_previous_ends_has_no_common_late_start(self):
         a = _drug("A", 1, days=7, started_on="2026-12-01", ended_on="2026-12-07")
         b = _drug("B", 2, days=7, started_on="2026-12-04", ended_on="2026-12-10")
