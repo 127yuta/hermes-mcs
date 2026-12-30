@@ -257,7 +257,7 @@ def _medication_records(pid, current, rows, edition):
 
 
 def _draft_groups(pid, current, comparison, entry, rows, pairs):
-    """未保存の今回版や指示IDは作らず、証明できない変更を独立した差分に保つ。"""
+    """未保存の今回版や指示IDは作らず、同じ比較明細の差だけをまとめる。"""
     previous = comparison.get("previous")
     edition = _edition(previous)
     state = _cmp_state(comparison)
@@ -288,7 +288,7 @@ def _draft_groups(pid, current, comparison, entry, rows, pairs):
         status = "uncomparable"
     source = current.get("source_id")
     grouped = group_change_records(pid, list(records.values()), expected_base_edition=edition, comparison_status=status,
-                                   expected_source_key=source if positive(source) else None)
+                                   expected_source_key=source if positive(source) else None, draft_comparison=True)
     # 前回の時点は照合できた明細にだけ付け、今回の集計や移動先には使わない。
     for group in grouped["groups"]:
         ref = group.get("comparison_item")
@@ -495,6 +495,8 @@ def _references(entry, grouped, rows, pairs, comparison, current_edition):
         refs.append({
             "reference_id": f"cr-{number}", "group_key": group.get("group_key") if group else None,
             "unit_kind": group.get("unit_kind") if group else "uncomparable",
+            **({k: _strip_patient(item.get(k)) for k in ("comparison_item", "change_kind")}
+               if group is None and item.get("comparison_item") else {}),
             **{k: _strip_patient(item.get(k)) for k in (
                 "stable_key", "drug_key", "rp_no", "instruction_ref", "before_ref", "after_ref")},
             **({"before_timings": _timings(item["before_timings"])} if item.get("before_timings") else {}),

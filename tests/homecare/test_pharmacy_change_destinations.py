@@ -31,6 +31,37 @@ class Destinations(TestCase):
                  dict(_ref("e", 1, 1), unit_kind="uncomparable")]
         self.assertEqual(navigation.comparison_destinations(refs), {"reasons": []})
 
+    def test_one_note_change_on_three_drugs_has_three_destinations_and_no_invented_instruction(self):
+        case = fixture.CarryoverRegistration()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+
+        def values(day, note):
+            group = dict(group_no=1, kind="separate", positions=[1, 2, 3], timings=["evening"], note=note)
+            lines = [fixture._drug(k, days=7, slots=("morning", "evening")) for k in "ABC"]
+            return case.w.values(day, lines, prep_groups=[group])
+
+        case.create(case.w.request(values("2026-12-08", "合成変更前")))
+        draft = values("2026-12-15", "合成変更後")
+        writes, before = case.db.total_changes, deepcopy(draft)
+        entry = case.w.write("prescription.preview", dict(values=draft, entry_summary=True))["entry_summary"]
+        self.assertEqual((case.db.total_changes, draft), (writes, before))
+        summary = entry["change_summary"]
+        self.assertEqual((summary["instruction_count"], summary["diff_count"], summary["affected_drug_count"]),
+                         (0, 1, 3))
+        self.assertTrue(summary["counts_consistent"])
+        group, = entry["grouped_changes"]["groups"]
+        self.assertEqual(group["comparison_item"], {"collection": "groups", "number": 1})
+        self.assertFalse(group["proved"])
+        self.assertIsNone(group["current_edition"])
+        self.assertEqual(group["drug_count"], 3)
+        reason, = entry["change_navigation"]["reasons"]
+        self.assertEqual(reason["group_key"], group["group_key"])
+        self.assertEqual([(v["current_position"], v["timing"]) for v in reason["targets"]],
+                         [(1, "evening"), (2, "evening"), (3, "evening")])
+        self.assertCountEqual([target["reference_ids"][0] for target in reason["targets"]],
+                              [ref["reference_id"] for ref in entry["change_references"]])
+
     def test_one_preview_reuses_the_comparison_and_keeps_the_draft_and_database(self):
         case = fixture.CarryoverRegistration()
         self.addCleanup(case.doCleanups)

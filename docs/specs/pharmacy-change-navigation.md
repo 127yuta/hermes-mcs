@@ -13,12 +13,16 @@
 `instruction_comparison` または `standalone_preparation_comparison` の `items` を参照する。
 `number` は先頭を1とした配列内の順番で、保存した指示の番号としては使えない。
 
+同じ明細で変更内容と対象の時点が一致する薬は、1件の差（`diff`）にまとめる。例えば、夕に別包にする3薬の注記だけを直すと、差は1件、影響する薬は3件になる。未保存の指示は確定件数に含めない。対象の薬が同じでも、別の明細の指示は分ける。
+
+比較できない明細も、特定できた場合は `change_references` に `comparison_item`、変更の種類、対象の時点を残す。こうした参照は、影響する時点の集計や移動先には含めない。
+
 | 項目 | 対応する値 |
 | --- | --- |
 | `group_key` | `grouped_changes` の変更理由 |
 | `targets[].current_comparison_position` | 今回の入力順。空行を含め、先頭は1 |
 | `targets[].current_position` | その行の `position`。保存位置に欠番があれば入力順と異なる |
-| `targets[].timing` | 服用時点。行全体の変更は `null` |
+| `targets[].timing` | 今回の服用時点。時点を特定できず行だけに移る場合は `null` |
 | `targets[].reference_ids` | 同じ行・時点に対応する `change_references` の参照番号 |
 
 同じ理由の移動先は、入力順、次に服用時点順に並べる。前回だけの薬や行を照合できない差は移動先に含めない。

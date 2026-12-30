@@ -163,7 +163,7 @@ class TestPharmacyChangeSummary(unittest.TestCase):
         current = _current(current_lines)
         marks = [_method_changed(1), _method_changed(2)]
         comparison = _comparison(marks)
-        records = [_raw_record(1), _raw_record(2)]
+        records = [dict(_raw_record(n), comparison_item=("groups", 1)) for n in (1, 2)]
         result = cs.summarize_change_comparison(current, patient_id=10, comparison=comparison,
                                                 change_records=records)
         summary = result["grouped_changes"]["summary"]
@@ -194,6 +194,27 @@ class TestPharmacyChangeSummary(unittest.TestCase):
         self.assertFalse(result["previous_only"]["asserted_discontinued"])
         self.assertTrue(all("交付なし" not in item["label"] and "中止" not in item["label"]
                             for item in result["previous_only"]["items"]))
+
+    def test_independent_evening_instructions_and_unresolved_item_keep_their_references(self):
+        comparison = _comparison([_same(1), _same(2)])
+        item = dict(kind="packing", status="different", current_positions=[1, 2], previous_positions=[1, 2],
+                    timings=["evening"], changed_axes=["note"])
+        comparison["instruction_comparison"] = {"items": [item, dict(item), dict(item, status="uncomparable",
+                                                     current_positions=[1], previous_positions=[])]}
+        current = dict(_current([_line(n, 1, f"合成薬{n}", timings=["morning", "evening"]) for n in (1, 2)]),
+                       selection=comparison)
+        result = cs.summarize_change_comparison(current, patient_id=10)
+        groups = result["grouped_changes"]["groups"]
+        self.assertCountEqual([g["comparison_item"]["number"] for g in groups], [1, 2])
+        self.assertEqual(len({g["group_key"] for g in groups}), 2)
+        self.assertEqual([g["drug_count"] for g in groups], [2, 2])
+        self.assertEqual(len(result["change_navigation"]["reasons"]), 2)
+        ref, = [r for r in result["change_references"] if r["unit_kind"] == "uncomparable"]
+        self.assertIsNone(ref["group_key"])
+        self.assertEqual(ref["comparison_item"], dict(collection="instruction_comparison", number=3))
+        self.assertEqual((ref["change_kind"], ref["timings"]), ("packing", ["evening"]))
+        self.assertNotIn(ref["reference_id"], result["reverse_index"]["timings"][0]["reference_ids"])
+        self.assertTrue(result["change_summary"]["counts_consistent"])
 
     def test_removed_preparation_and_mix_marks_reach_grouping_references_and_navigation(self):
         for key, kind in (("groups", "separate"), ("mixes", "mix")):
