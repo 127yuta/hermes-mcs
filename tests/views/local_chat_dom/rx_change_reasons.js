@@ -274,6 +274,54 @@ function checkEntryMarks() {
       change(data);
       assert.equal(unit(data).items.length, 0, String(change));
     }
+    // A previous row cannot at the same time belong to a current drug and
+    // appear among the previous-only rows. Position alone is not its identity.
+    const source = {prescription_id: 5, version: 2, position: 1};
+    for (const change of [
+      d => d.marks.missing = [{position: 1, state: "missing"}],
+      d => d.omitted_candidates = [{position: 1}],
+      d => d.entry_summary.previous_only = {items: [{state: "not_in_current", source}]},
+      d => d.entry_summary.previous_only = {items: [{state: "uncertain_match", source}]},
+      d => d.entry_summary.references.previous_only_uncertain = [{source}],
+      d => d.entry_summary.references.previous_only_omitted = [{source}],
+      d => d.marks.lines[0] = {position: 1, state: "added"},
+      d => d.marks.lines[0] = {position: 1, state: "uncertain"},
+    ]) {
+      const data = missing();
+      change(data);
+      assert.equal(unit(data).items.length, 0, String(change));
+    }
+    const other = missing();
+    other.marks.missing = [{position: 3, state: "missing"}];
+    other.omitted_candidates = [{...source, prescription_id: 7}];
+    other.entry_summary.previous_only = {items: [{source: {...source, version: 1}}]};
+    assert.equal(unit(other).items.length, 2);
+
+    const mixed = () => {
+      const data = comparison(sent, [{positions: [1, 2], kind: "mix"}]).data;
+      data.entry_summary.grouped_changes.groups[0].comparison_item = {collection: "mixes", number: 1};
+      for (const line of data.lines) line.mix_no = 3;
+      data.mixes = [{mix_no: 3, rp_no: data.lines[0].rp_no, ratio_text: "2:1", note: "合成の指示"}];
+      data.marks = {mixes: [{kind: "mix", state: "changed", number: 3, previous_number: 1,
+        positions: [1, 2], previous_positions: [2, 1],
+        fields: [{key: "ratio_text", before: "1:1", after: "2:1"}]}]};
+      return data;
+    };
+    assert.equal(unit(mixed()).items.length, 2);
+    for (const change of [
+      d => d.marks.mixes[0].number = 2,
+      d => d.marks.mixes[0].positions.reverse(),
+      d => d.marks.mixes[0].fields[0].after = "1:2",
+      d => d.marks.mixes[0].fields.push({key: "note", after: "（空）"}),
+      d => d.mixes.push({...d.mixes[0]}),
+      d => d.mixes[0].rp_no = 7,
+      d => d.lines[0].mix_no = 2,
+    ]) {
+      const data = mixed();
+      change(data);
+      assert.equal(unit(data).items.length, 0, String(change));
+    }
+
     const label = h.run("rxEntryReasonTitle");
     const mix = {change_kind: "mix", timings: [], comparison_item: {collection: "mixes", number: 1}};
     assert.equal(label(mix, {state: "added", number: 1}), "混合を追加");

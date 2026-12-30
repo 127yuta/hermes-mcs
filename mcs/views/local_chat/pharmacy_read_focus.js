@@ -254,14 +254,25 @@ function rxEntryTarget(data, {position, source}) {
   // summary. A reused row or group number is not evidence of a match.
   const prior = source?.position;
   const pairs = data.line_pairs || [];
-  const sameSource = source && data.previous && source.prescription_id === data.previous.prescription_id &&
-    source.version === data.previous.version;
+  const summary = data.entry_summary, previous = data.previous;
+  const isPrior = row => row && row.position === prior &&
+    (row.prescription_id ?? previous.prescription_id) === previous.prescription_id &&
+    (row.version ?? previous.version) === previous.version;
+  // A previous-only or unresolved medicine can never establish a link, even
+  // when a stale pair still says otherwise. Check identities within one edition.
+  const excluded = source && previous && (data.marks?.missing?.some(isPrior) ||
+    data.omitted_candidates?.some(isPrior) ||
+    [summary?.previous_only?.items, summary?.references?.previous_only_omitted,
+      summary?.references?.previous_only_uncertain].some(list => list?.some(item => isPrior(item.source))) ||
+    data.marks?.lines?.some(mark => mark.position === position && ["added", "uncertain"].includes(mark.state)));
+  const sameSource = !excluded && source && previous && source.prescription_id === previous.prescription_id &&
+    source.version === previous.version;
   // Display marks can contradict a pair but cannot establish one on their own.
   const conflict = (p, c) => p === prior ? c !== position : c === position;
   const paired = sameSource && Number.isSafeInteger(prior) && prior > 0 &&
     pairs.some(([p, c]) => p === prior && c === position) && !pairs.some(([p, c]) => conflict(p, c)) &&
     !data.marks?.lines?.some(m => m.previous_position && conflict(m.previous_position, m.position));
-  const applies = (current, previous) => current?.length ? current.includes(position) : paired && previous?.includes(prior);
+  const applies = (current, before) => current?.length ? !excluded && current.includes(position) : paired && before?.includes(prior);
   return {sameSource, paired, applies};
 }
 
@@ -320,20 +331,38 @@ function rxEntryChanges(data, rows, ordinals) {
   // A displayed change can cover more times than any one member. Compare the
   // mark with its group first, then intersect the group's slots with each row.
   const matchesMark = (group, detail, items) => {
-    if (group.comparison_item?.collection !== "groups") return true;
-    const field = detail.fields?.find(f => f.key === "timings");
+    const collection = group.comparison_item?.collection;
+    if (collection !== "groups" && collection !== "mixes") return true;
     const missing = detail.state === "missing";
+    if (!Array.isArray(detail.positions) || !Array.isArray(detail.fields)) return false;
+    if (missing ? detail.number != null || detail.positions.length :
+        !Number.isSafeInteger(detail.number) || detail.number < 1) return false;
+    const matchesText = entry => detail.fields.every(({key, after}) => {
+      if (collection === "groups" && key === "timings") return true;
+      return (key === "note" || key === (collection === "mixes" ? "ratio_text" : "label")) &&
+        after === (entry?.[key] || "（空）");
+    });
+    if (collection === "mixes") {
+      if (missing) return matchesText(null);
+      const entries = data.mixes?.filter(mix => mix.mix_no === detail.number);
+      if (entries?.length !== 1 || !matchesText(entries[0])) return false;
+      // A ratio follows the order of medicines within the current RP.
+      const positions = data.lines.flatMap((line, i) => line.mix_no === detail.number ? [i + 1] : []);
+      return positions.length >= 2 && positions.length === detail.positions.length &&
+        positions.every((pos, i) => pos === detail.positions[i] && data.lines[pos - 1].rp_no === entries[0].rp_no);
+    }
+    const field = detail.fields?.find(f => f.key === "timings");
     // A removed group has no current instruction. Only its checked prior
     // time slots can explain why it appears in this row's comparison.
     let slots;
     if (missing) {
-      if (!field || field.after !== "（空）" || detail.positions?.length) return false;
+      if (!field || field.after !== "（空）" || !matchesText(null)) return false;
       slots = group.items[0].before_timings || [];
     } else {
       const entries = data.prep_groups?.filter(item => item.group_no === detail.number);
       if (entries?.length !== 1) return false;
       const [prep] = entries;
-      if (prep.kind !== group.change_kind || !sameSlots(prep.positions, detail.positions) ||
+      if (prep.kind !== group.change_kind || !matchesText(prep) || !sameSlots(prep.positions, detail.positions) ||
           field && field.after !== (rxTimings(prep.timings) || "（空）")) return false;
       slots = prep.timings;
     }
