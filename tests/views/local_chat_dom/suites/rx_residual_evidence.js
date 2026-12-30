@@ -34,7 +34,7 @@ async function checkEvidence() {
     const area = first.moreBox, before = form.grid.collect().lines;
     first.openMore();
     const load = button(area, "残薬調整を確認");
-    assert.ok(load && !load.parentNode.hidden);
+    assert.ok(load && !load.closest(".actor-restricted").hidden);
     assert.equal(h.reads.filter(([r]) => r === route).length, 0);
     const data = h.answers[route] = evidence(rx), rec = data.reconciliation;
     await load.onclick();
@@ -131,7 +131,7 @@ async function checkEvidence() {
       await pending;
       assert.doesNotMatch(content(area), /使用記録あり|交付実績|確認しています/);
       object[key] = original;
-      load.parentNode.refreshActor();
+      load.closest(".actor-restricted").refreshActor();
     }
     h.answers[route] = data;
     const closing = load.onclick();
@@ -140,8 +140,8 @@ async function checkEvidence() {
     assert.doesNotMatch(content(area), /使用記録あり|交付実績|確認しています/);
     first.openMore();
     h.model.staff[0].qualifications = [];
-    load.parentNode.refreshActor();
-    assert.ok(load.parentNode.hidden);
+    load.closest(".actor-restricted").refreshActor();
+    assert.ok(load.closest(".actor-restricted").hidden);
     const priorReads = h.reads.length;
     await load.onclick();
     assert.equal(h.reads.length, priorReads);
@@ -979,6 +979,53 @@ async function checkManualStockOnResume() {
     assert.match(content(b.moreBox), /3錠（変更なし）.*使用記録32/s);
     assert.doesNotMatch(content(b.moreBox), /合成居間|使用記録31/);
     assert.equal(trial(a).value, "21");
+    // Retiring the active preview for another drug must not imply verification.
+    const preview = "pharmacy/prescription.preview", respond = h.writes[preview];
+    // A new proposal on B supersedes even the first recheck on a previously
+    // verified A. The old use must disappear before A's late response.
+    let finishFirst;
+    h.writes[preview] = body => body.schedule_preview
+      ? new Promise(resolve => {finishFirst = () => resolve(trialPreview(body, true));}) : respond(body);
+    await type(input, "22");
+    assert.equal(typeof finishFirst, "function");
+    h.writes[preview] = respond;
+    other.focus();
+    await type(other, "26");
+    const checkFirst = () => {
+      assert.equal(document.activeElement, other);
+      assert.equal(trial(a).value, "22");
+      assert.doesNotMatch(content(a.moreBox), /使用記録31|使用記録あり|使用後|服用予定は同じ/);
+      assert.match(content(a.moreBox), /手入力の試算は未確認/);
+      assert.match(content(b.moreBox), /交付案26日分で試算/);
+    };
+    checkFirst();
+    finishFirst(); await flush();
+    checkFirst();
+    await load.onclick(); await flush();
+    assert.match(content(a.moreBox), /使用記録31.*交付案22日分で試算/s);
+    rejectSupply = true;
+    await type(input, "22");
+    assert.match(content(a.moreBox), /手入力の試算は未確認/);
+    rejectSupply = false;
+    let release;
+    h.writes[preview] = body => body.schedule_preview
+      ? new Promise(resolve => {release = () => resolve(respond(body));}) : respond(body);
+    await load.onclick();
+    await flush();
+    assert.equal(typeof release, "function");
+    h.writes[preview] = respond;
+    await type(other, "25");
+    release(); await flush();
+    assert.match(content(b.moreBox), /交付案25日分で試算/);
+    assert.equal(trial(a).value, "22");
+    assert.match(content(a.moreBox), /手入力の試算は未確認/);
+    assert.doesNotMatch(content(a.moreBox), /使用記録31|使用記録あり|使用後|服用予定は同じ/);
+    await load.onclick();
+    await flush();
+    assert.match(content(a.moreBox), /使用記録31.*交付案22日分で試算/s);
+    assert.doesNotMatch(content(a.moreBox), /手入力の試算は未確認/);
+    await type(input, "0");
+    assert.match(content(a.moreBox), /交付案0日分で試算/);
     await type(other, "");
     await type(input, "");
     const count = reads().length;
@@ -990,15 +1037,260 @@ async function checkManualStockOnResume() {
       const field = await open(), original = object[key];
       form.entryVisibility(true);
       object[key] = value;
-      if (key === "qualifications") load.parentNode.refreshStaff();
-      else load.parentNode.refreshActorRead();
+      if (key === "qualifications") load.closest(".actor-restricted").refreshStaff();
+      else load.closest(".actor-restricted").refreshActorRead();
       assert.equal(field.value, "");
       object[key] = original;
-      load.parentNode.refreshActor();
+      load.closest(".actor-restricted").refreshActor();
       await form.entryVisibility(false);
       assert.equal(trial(a), undefined);
       assert.equal(field.value, "");
     }
+    // The form can still show the old rights while the server already denies access.
+    const previewRoute = "pharmacy/prescription.preview", success = h.writes[previewRoute];
+    for (const [status, error] of [[403], [400, "pharmacist_required"], [409, "version_conflict"],
+      [400, "prescription_voided"], [404, "not_found"]]) {
+      const first = await open();
+      await button(b.moreBox, "残薬調整を確認").onclick(); await flush();
+      const secondField = trial(b);
+      await type(secondField, "23");
+      h.writes[previewRoute] = body => body.schedule_preview ? {ok: false, status, data: {error}} : success(body);
+      first.focus();
+      await type(first, "22");
+      h.writes[previewRoute] = success;
+      assert.equal(first.value, "", error ?? "403");
+      assert.equal(secondField.value, "");
+      assert.ok(!trial(a) && !trial(b));
+      assert.equal(document.activeElement, load);
+      assert.doesNotMatch(content(a.moreBox) + content(b.moreBox), /使用記録あり|交付案2[23]日分|使用後|手入力の試算は未確認/);
+      assert.match(content(a.moreBox), /権限|処方の版/);
+    }
+    // The evidence read still belongs to this edition if the proposed days change.
+    for (const [status, error] of [[403, "pharmacist_required"], [409, "version_conflict"]]) {
+      const edited = await open();
+      await button(b.moreBox, "残薬調整を確認").onclick(); await flush();
+      const sibling = trial(b);
+      await type(sibling, "24");
+      rejectSupply = true;
+      await type(edited, "22");
+      rejectSupply = false;
+      let refuse;
+      h.writes[previewRoute] = body => body.schedule_preview
+        ? new Promise(resolve => {refuse = () => resolve({ok: false, status, data: {error}});}) : success(body);
+      await load.onclick();
+      await flush();
+      assert.equal(typeof refuse, "function");
+      edited.focus();
+      await type(edited, "23");
+      assert.match(content(a.moreBox), /手入力の試算は未確認/);
+      h.writes[previewRoute] = success;
+      refuse(); await flush();
+      assert.equal(edited.value, "", "a prescription denial outlives the proposed days");
+      assert.equal(sibling.value, "");
+      assert.equal(document.activeElement, load);
+      assert.match(content(a.moreBox), /処方の版と権限/);
+    }
+    // Hiding this row cannot leave a failed trial busy. Editing the row can retire
+    // the calculation, but cannot turn an edition-wide denial into a local error.
+    for (const [status, field] of [[403, a.inputs.amount], [409, a.more.comment], [503, null]]) {
+      const first = await open();
+      await button(b.moreBox, "残薬調整を確認").onclick(); await flush();
+      const sibling = trial(b);
+      await type(sibling, "25");
+      let finish;
+      h.writes[previewRoute] = body => body.schedule_preview
+        ? new Promise(resolve => {finish = () => resolve({ok: false, status,
+          data: status === 409 ? {error: "version_conflict"} : {}});}) : success(body);
+      await type(first, "22");
+      assert.equal(typeof finish, "function");
+      const original = field?.value;
+      if (field) await type(field, status === 403 ? "2" : "合成変更");
+      else button(form, "受付・処方元").click();
+      h.writes[previewRoute] = success;
+      finish(); await flush();
+      if (field) {
+        assert.equal(first.value, "");
+        assert.equal(sibling.value, "");
+        assert.match(content(a.moreBox), /処方の版と権限/);
+        await type(field, original);
+      } else {
+        button(form, "処方内容").click(); await flush();
+        assert.equal(first.value, "22");
+        assert.equal(sibling.value, "25");
+        assert.match(content(a.moreBox), /手入力の試算は未確認/);
+        assert.doesNotMatch(content(a.moreBox), /計算しています|使用記録31/);
+        await type(first, "");
+        await type(sibling, "");
+        await resume();
+        assert.ok(!trial(a) && !trial(b));
+      }
+    }
+    // Removing a row alone does not supersede a denial for the current edition.
+    const loadB = button(b.moreBox, "残薬調整を確認");
+    const active = await open();
+    await loadB.onclick(); await flush();
+    let denyRemoved;
+    h.writes[previewRoute] = body => body.schedule_preview
+      ? new Promise(resolve => {denyRemoved = () => resolve({ok: false, status: 403, data: {}});}) : success(body);
+    await type(trial(b), "22");
+    grid.removeRow(b);
+    h.writes[previewRoute] = success;
+    assert.equal(active.value, "21");
+    denyRemoved(); await flush();
+    assert.equal(active.value, "");
+    assert.ok(!trial(a));
+    assert.match(content(a.moreBox), /処方の版と権限を確かめ、処方を開き直してください/);
+    grid.undo();
+    await flush();
+    // Both records alone and unverified manual values can return only in the same edition.
+    const recordOnly = structuredClone(both);
+    recordOnly.reconciliation.basis.dispensing_plan.find(p => p.line_key === second.line_key).recheck_required = true;
+    for (const data of [both, recordOnly]) for (const discard of [false, true]) {
+      h.answers[route] = data;
+      const remaining = await open();
+      await loadB.onclick(); await flush();
+      const unverified = trial(b);
+      if (data === recordOnly) {
+        assert.ok(!unverified);
+        assert.match(content(b.moreBox), /使用記録32/);
+      } else {
+        h.writes[previewRoute] = body => body.schedule_preview
+          ? {ok: false, status: 503, data: {}} : success(body);
+        await type(unverified, "22");
+        assert.match(content(b.moreBox), /手入力の試算は未確認/);
+      }
+      grid.removeRow(b);
+      if (discard) {
+        h.writes[previewRoute] = body => body.schedule_preview
+          ? {ok: false, status: 403, data: {}} : success(body);
+        await type(remaining, "24");
+        assert.ok(!trial(a));
+      }
+      h.writes[previewRoute] = success;
+      grid.undo(); await flush();
+      if (discard) {
+        if (unverified) assert.equal(unverified.value, "");
+        assert.ok(!trial(b));
+        assert.doesNotMatch(content(b.moreBox), /使用記録あり|手入力の試算は未確認|使用記録32|訂正元の処方/);
+      } else if (data === recordOnly) {
+        assert.match(content(b.moreBox), /使用記録32/);
+      } else {
+        assert.equal(trial(b).value, "22");
+        assert.match(content(b.moreBox), /手入力の試算は未確認/);
+        await type(unverified, "");
+      }
+    }
+    // Resuming shares a prescription read. Closing its last visible line retires
+    // the field, but a voided or superseded prescription still invalidates undo.
+    for (const reason of ["current", "version", "voided"]) {
+      h.answers[route] = recordOnly;
+      await open();
+      await loadB.onclick(); await flush();
+      assert.match(content(b.moreBox), /使用記録32/);
+      grid.removeRow(b);
+      let answer;
+      h.answers[route] = () => new Promise(resolve => {answer = resolve;});
+      await resume();
+      assert.equal(typeof answer, "function");
+      a.querySelector(".rx-amount-detail").click();
+      assert.ok(a.amountRow.hidden);
+      const response = structuredClone(recordOnly);
+      if (reason === "version") response.version++;
+      if (reason === "voided") response.reconciliation.basis.original_prescription.voided = true;
+      answer(response); await flush();
+      grid.undo(); await flush();
+      assert.equal(content(b.moreBox).includes("使用記録32"), reason === "current", reason);
+      a.openMore();
+      assert.ok(!trial(a));
+    }
+    h.answers[route] = both;
+    // An edition-wide discard ends *all* of its outstanding denial handlers.
+    for (const remove of [false, true]) {
+      await open();
+      await loadB.onclick(); await flush();
+      const [pending, remaining, reload] = remove ? [b, a, load] : [a, b, loadB];
+      let refuse;
+      h.writes[previewRoute] = body => !body.schedule_preview ? success(body) :
+        body.schedule_preview.changes[0].position === pending.loadedPosition
+          ? new Promise(resolve => {refuse = () => resolve({ok: false, status: 403, data: {}});})
+          : {ok: false, status: 403, data: {}};
+      await type(trial(pending), "22");
+      assert.equal(typeof refuse, "function");
+      // Keep the first row at its saved position so its use can be verified again.
+      if (remove) grid.removeRow(pending);
+      await type(trial(remaining), "23");
+      assert.ok(!trial(a) && !trial(b));
+      h.writes[previewRoute] = success;
+      await reload.onclick(); await flush();
+      const reopened = trial(remaining);
+      reopened.focus();
+      await type(reopened, "25");
+      refuse(); await flush();
+      assert.equal(reopened.value, "25");
+      assert.equal(trial(remaining), reopened);
+      assert.equal(document.activeElement, reopened);
+      assert.match(content(remaining.moreBox), /交付案25日分で試算/);
+      await type(reopened, "");
+      if (remove) grid.undo();
+      await resume();
+    }
+    // A new evidence read supersedes a refusal to a previous read.
+    const refreshed = await open();
+    let lateDenial;
+    h.writes[previewRoute] = body => body.schedule_preview
+      ? new Promise(resolve => {lateDenial = () => resolve({ok: false, status: 403, data: {}});}) : success(body);
+    await type(refreshed, "25");
+    assert.equal(typeof lateDenial, "function");
+    h.writes[previewRoute] = success;
+    await load.onclick(); await flush();
+    lateDenial(); await flush();
+    assert.equal(trial(a), refreshed);
+    assert.equal(refreshed.value, "25");
+    assert.match(content(a.moreBox), /使用記録31/);
+    assert.doesNotMatch(content(a.moreBox), /処方の版と権限/);
+    // Repeated input events (including the same text) replace this pending calculation.
+    for (const digits of ["2", "2", "24", "245"]) {
+      refreshed.value = digits;
+      refreshed.dispatchEvent({type: "input", bubbles: true});
+    }
+    await flush();
+    assert.match(content(a.moreBox), /交付案245日分で試算/);
+    assert.doesNotMatch(content(a.moreBox), /手入力の試算は未確認/);
+    await type(refreshed, "");
+    // A stage change hides the table while the first read for A can still reject the whole edition.
+    for (const [stage, fail] of [["差分・確認", true], ["受付・処方元", false]]) {
+      await button(b.moreBox, "残薬調整を確認").onclick(); await flush();
+      const kept = trial(b);
+      await type(kept, "25");
+      let release;
+      h.answers[route] = () => new Promise((resolve, reject) => {
+        release = () => fail ? reject(Object.assign(new Error(), {status: 403})) : resolve({...both, version: rx.version + 1});
+      });
+      const pendingRead = load.onclick();
+      await flush();
+      assert.equal(typeof release, "function");
+      button(form, stage).click();
+      assert.equal(kept.value, "25");
+      release(); await pendingRead; await flush();
+      h.answers[route] = both;
+      assert.notEqual(form.dataset.stage, "lines");
+      button(form, "処方内容").click(); await flush();
+      assert.equal(kept.value, "", stage + " cannot suppress an edition-wide denial");
+      assert.ok(!trial(a) && !trial(b));
+      assert.doesNotMatch(content(b.moreBox), /使用記録32|交付案25日分/);
+      assert.match(content(a.moreBox), /処方の版と権限/);
+    }
+    const local = await open();
+    h.writes[previewRoute] = body => body.schedule_preview ? {ok: false, status: 503, data: {}} : success(body);
+    await type(local, "0");
+    h.writes[previewRoute] = success;
+    assert.ok(trial(a) === local && local.value === "0");
+    assert.match(content(a.moreBox), /手入力の試算は未確認/);
+    h.answers[route] = () => {throw Object.assign(new Error(), {code: "pharmacist_required"});};
+    await load.onclick();
+    assert.equal(local.value, "");
+    assert.ok(!trial(a));
+    h.answers[route] = both;
     await open();
     const last = reads().length;
     h.answers[history] = {items: [{...rx, version: rx.version + 1}]};
@@ -1291,19 +1583,66 @@ async function checkScheduleEvidence() {
     activeUse = {use_id: 32, current_item_version: 4};
     trial().focus();
     assert.match(await inspect("on_hand_days", 7, "21"), /使用記録を確認できません/);
-    assert.equal(document.activeElement, load);
-    assert.equal(trial(), undefined);
+    const held = trial();
+    assert.ok(held);
+    assert.equal(held, document.activeElement);
+    assert.equal(held.value, "21");
+    const note = row.moreBox.querySelectorAll("p").find(p => content(p).includes("「内訳」を閉じると"));
+    assert.equal(note.hidden, false);
+    assert.ok(held.getAttribute("aria-describedby").split(" ").includes(note.id));
+    assert.match(content(row.moreBox), /手入力の試算は未確認/);
     assert.doesNotMatch(content(row.moreBox), /使用記録31|第2版|使用後|服用予定は同じ/);
     Object.assign(rec.uses[0], activeUse);
     rec.lines[0].use_id = 32;
     data.counts[0].version = 4;
+    const rejected = count();
+    await load.onclick();
+    h.flush(); await settle();
+    assert.equal(count(), rejected);
+    assert.equal(trial(), held);
+    assert.equal(held.value, "21");
+    assert.match(content(row.moreBox), /同じ使用記録を確認できません。交付日数を消して再読み込み/);
+    assert.doesNotMatch(content(row.moreBox), /使用記録32|使用記録あり|使用後|服用予定は同じ/);
+    const clearTrial = async () => {
+      const field = trial();
+      field.value = "";
+      field.dispatchEvent({type: "input", bubbles: true});
+      h.flush(); await settle();
+      assert.equal(note.hidden, true);
+      assert.ok(!field.getAttribute("aria-describedby").split(" ").includes(note.id));
+    };
+    await clearTrial();
+    assert.doesNotMatch(content(row.moreBox), /手入力の試算は未確認|交付日数を消して|入力を消して/);
+    assert.match(content(row.moreBox), /今の使用記録を再読み込み/);
+    held.value = "0";
+    held.dispatchEvent({type: "input", bubbles: true});
+    h.flush(); await settle();
+    assert.match(content(row.moreBox), /手入力の試算は未確認/);
+    assert.equal(held.value, "0");
+    await clearTrial();
+    assert.equal(count(), rejected);
     assert.match(await inspect("on_hand_days", 7), /使用記録32.*第4版.*服用予定は同じ/s);
     // A cancellation between the first read and the trial retires both the
     // old comparison and the assertion that this medicine was used.
     unverified = [1];
     assert.match(await inspect("on_hand_days", 7, "21"), /使用記録を確認できません/);
-    assert.equal(trial(), undefined);
+    assert.equal(trial().value, "21");
+    assert.match(content(row.moreBox), /手入力の試算は未確認/);
     assert.doesNotMatch(content(row.moreBox), /使用記録あり|使用後|服用予定は同じ/);
+    unverified = [];
+    const beforeReload = count();
+    await load.onclick();
+    h.flush(); await settle();
+    assert.equal(count(), beforeReload + 1);
+    assert.equal(trial().value, "21");
+    assert.match(content(row.moreBox), /使用記録32.*手持ち7日分・交付案21日分で試算/s);
+    assert.match(content(row.moreBox), /「内訳」を閉じると/);
+    unverified = [1];
+    trial().focus();
+    assert.match(await inspect("on_hand_days", 7, ""), /使用記録を確認できません/);
+    assert.equal(document.activeElement, load);
+    assert.equal(trial(), undefined);
+    assert.doesNotMatch(content(row.moreBox), /使用記録あり|使用後|服用予定は同じ|「内訳」を閉じると/);
     unverified = undefined;
     assert.match(await inspect("on_hand_days", 7), /使用記録を確認できません/);
     assert.equal(trial(), undefined);
