@@ -13,10 +13,12 @@ import homecare_links
 import homecare_testkit as kit
 import homecare_visits
 from local_chat_homecare import _read_params
+import pharmacy_dispensing
 import pharmacy_dispensing_diff_view as diff_view
 import pharmacy_dispensing_order_review as review
 import pharmacy_episodes
-from test_pharmacy_medication_changes import _drug, _world
+from test_pharmacy_bulk_reads import measure
+from test_pharmacy_medication_changes import _drug, _packing, _world
 
 DAY = "2027-01-04"
 BOARD, VISITS, ORDER = "pharmacy/dispensing.board", "pharmacy/dispensing.by-visits", "pharmacy/dispensing.order"
@@ -25,6 +27,10 @@ BOARD, VISITS, ORDER = "pharmacy/dispensing.board", "pharmacy/dispensing.by-visi
 class OrderListingScope(TestCase):
     def setUp(self):
         self.enterContext(patch("mcs_util.load_config", return_value={}))
+        self.open()
+
+    def open(self):
+        """空の一時DBに、職員2人と患者2人を用意する。"""
         self.db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "listing.db")
         self.addCleanup(self.db.close)
         self.w = self.enterContext(_world(self.db))
@@ -44,15 +50,17 @@ class OrderListingScope(TestCase):
         self.assertEqual(self.db.total_changes, before)
         return result
 
-    def order(self, patient, drugs, *, code_base):
+    def order(self, patient, drugs, *, code_base, episode=None, instructions=()):
         """処方を登録すると指図ができる。訪問を結び、残薬の使用と照会を1件ずつ持たせる。"""
         self.w.pid = patient
-        rx = self.w.create(DAY, [_drug(key, n, days=14) for n, key in enumerate(drugs, 1)])
+        lines = [_drug(key, n, days=14) for n, key in enumerate(drugs, 1)]
+        rx = self.w.create(DAY, lines, instructions=list(instructions))
         row, = self.read(BOARD, f"patient={patient}&prescription={rx['prescription_id']}")["items"]
-        visit = homecare_visits.create(self.db, kit.REGISTRY, {
-            "patient_id": patient, "staff_id": self.actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
-            actor=self.actor)
-        episode = pharmacy_episodes.create_episode(self.db, {"visit_id": visit["visit_id"]}, actor=self.actor)
+        if episode is None:
+            visit = homecare_visits.create(self.db, kit.REGISTRY, {
+                "patient_id": patient, "staff_id": self.actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+                actor=self.actor)
+            episode = pharmacy_episodes.create_episode(self.db, {"visit_id": visit["visit_id"]}, actor=self.actor)
         self.w.write("dispensing.schedule", {"id": row["order_id"], "expected_version": row["version"],
                                              "episode_id": episode["episode_id"], "due_on": DAY})
         stock = self.w.write("residual.save", {"values": {
@@ -67,8 +75,48 @@ class OrderListingScope(TestCase):
             "to_whom": "合成医師"}})["record"]
         self.w.write("inquiry.send", {"id": inquiry["inquiry_id"], "expected_version": inquiry["version"],
                                       "sent_at": DAY + "T10:00"})
-        return {"patient": patient, "rx": rx["prescription_id"], "id": row["order_id"],
-                "visit": visit["visit_id"], "inquiry": inquiry["inquiry_id"], "item": stock["item_key"]}
+        return {"patient": patient, "rx": rx["prescription_id"], "id": row["order_id"], "record": rx, "lines": lines,
+                "episode": episode, "visit": episode["visit_id"], "inquiry": inquiry["inquiry_id"],
+                "item": stock["item_key"]}
+
+    def revise(self, order):
+        """作業を始めた後に指示を外して訂正し、一覧が作業時の版も読む状態にする。"""
+        row = self.read(ORDER, f"id={order['id']}")["record"]
+        self.w.write("dispensing.step", {"id": order["id"], "expected_version": row["version"],
+                                         "step": row["step"], "action": "start"})
+        self.w.update(order["record"], lines=order["lines"], prep_groups=[], mixes=[], instructions=[])
+
+    def populate(self, orders, patients, visits, *, revised):
+        """指図・患者・訪問の数を別々に指定して合成する。"""
+        self.open()
+        people = [self.patient, self.other]
+        while len(people) < patients:
+            people.append(kit.patient(self.db, self.actor)["patient_id"])
+        made, episodes = [], {}
+        for n in range(orders):
+            patient, slot = people[n % patients], n % visits
+            key = chr(ord("A") + n)
+            made.append(self.order(patient, key, code_base=f"6900000{n + 1:02}", episode=episodes.get(slot),
+                                   instructions=[_packing(1)] if revised else []))
+            episodes[slot] = made[-1]["episode"]
+        if revised:
+            for order in made:
+                self.revise(order)
+        self.assertEqual((len({o["patient"] for o in made}), len({o["visit"] for o in made})), (patients, visits))
+        return made
+
+    def count_listing(self, orders):
+        """dispensing.board と by-visits を1回ずつ読み、応答とSELECT数を返す。measure は書込みを拒否する。"""
+        refuse = dict(side_effect=AssertionError("一覧で薬剤師の確認を作らない"))
+        replies, selects = [], []
+        with patch.object(review, "viewer", **refuse), patch.object(review, "assemble_evidence", **refuse), \
+                patch.object(diff_view, "build_pharmacist_diff_view", **refuse):
+            for call in (self.board, lambda: self.by_visits(orders)):
+                reply, counts, changes = measure(self.db, call)
+                self.assertEqual((counts["write"], changes), (0, 0))
+                replies.append(reply)
+                selects.append(counts["select"])
+        return (*replies, tuple(selects))
 
     def board(self, query="", **options):
         return {row["order_id"]: row for row in self.read(BOARD, query, **options)["items"]}
@@ -153,3 +201,32 @@ class OrderListingScope(TestCase):
         for route, query in ((BOARD, f"patient={self.other}"), (ORDER, f"id={foreign['id']}")):
             with self.subTest(route), self.assertRaises(ValueError):
                 self.read(route, query, allowed={11})
+
+    def test_listing_select_count_does_not_grow_with_orders_patients_or_visits(self):
+        shapes = ((1, 1, 1), (12, 1, 1), (12, 1, 12), (12, 12, 12))  # 指図・患者・訪問
+        for revised in (False, True):
+            measured = {}
+            for shape in shapes:
+                with self.subTest(revised=revised, shape=shape):
+                    made = self.populate(*shape, revised=revised)
+                    listed, grouped, measured[shape] = self.count_listing(made)
+                    self.assertEqual(set(listed), {o["id"] for o in made})
+                    self.assertEqual({row["order_id"] for rows in grouped.values() for row in rows}, set(listed))
+                    self.assertEqual({(row["stale"], row["changed"]) for row in listed.values()},
+                                     {(revised, revised)})
+                    print(f"指図一覧 {'訂正後' if revised else '通常'} 指図{shape[0]} 患者{shape[1]} 訪問{shape[2]}: "
+                          f"board {measured[shape][0]}件 by-visits {measured[shape][1]}件")
+            self.assertEqual(len(set(measured.values())), 1, f"行数・患者数・訪問数で照会が増える: {measured}")
+
+    def test_the_select_count_would_see_one_extra_query_per_row(self):
+        made = self.populate(3, 1, 1, revised=False)
+        *_, plain = self.count_listing(made)
+        state = pharmacy_dispensing._state
+
+        def per_row(*args):
+            self.db.execute("SELECT 1").fetchone()
+            return state(*args)
+
+        with patch.object(pharmacy_dispensing, "_state", per_row):
+            *_, noisy = self.count_listing(made)
+        self.assertEqual(noisy, tuple(count + len(made) for count in plain))
