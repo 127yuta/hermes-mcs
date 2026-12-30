@@ -1317,10 +1317,22 @@ function rxGrid(record, options = {}) {
       rp.refreshHead();
     });
     for (const control of [started, days, interval]) control.addEventListener("input", () => rp.refreshPeriod());
-    started.addEventListener("input", () => {rp.startFromBand = false; rp.startFromCarried = false;});
+    rp.periodOrigin = "unknown_draft";
+    started.addEventListener("input", event => {
+      if (event.rxFilled || event.draftRestored) return;
+      const previous = rp.startFromCarried || ["batch_reference", "manual_retype_auto"].includes(rp.periodOrigin);
+      rp.periodOrigin = !started.value ? "cleared" : previous ? "manual_retype_auto" : "manual";
+      rp.startFromBand = false;
+      rp.startFromCarried = false;
+      rp.startOrigin = "";
+      delete started.dataset.startOrigin;
+    });
     rp.draftDates = () => [Boolean(rp.startFromBand), isCalculated(), endCleared];
     rp.enteredEnd = () => isCalculated() ? null : ended.value || null;
     rp.restoreDates = ([band, calculated, cleared]) => {
+      // The persisted draft predates origin tracking. Retyping cannot prove it never used a suggestion.
+      if (started.value) grid.usedStartReference = true;
+      rp.periodOrigin = "unknown_draft";
       rp.startFromBand = band;
       rp.startFromCarried = false;
       calculatedEnd = "";
@@ -1332,10 +1344,12 @@ function rxGrid(record, options = {}) {
         setPeriodWarning();
       }
     };
-    rp.carry = () => ({startFromBand: rp.startFromBand, startFromCarried: Boolean(rp.startFromCarried), endDerived: isCalculated(), endCleared,
+    rp.carry = () => ({periodOrigin: rp.periodOrigin, startFromBand: rp.startFromBand, startFromCarried: Boolean(rp.startFromCarried),
+      endDerived: isCalculated(), endCleared,
       calculating: Boolean(periodRequest && !ended.value), calculationFailed, warning: rp.periodWarning.textContent,
       direction: directions.save(), review: rp.reviewState()});
     rp.adopt = (state, {keepDirection = false} = {}) => {
+      rp.periodOrigin = state.periodOrigin;
       rp.startFromBand = state.startFromBand;
       rp.startFromCarried = Boolean(state.startFromCarried);
       endCleared = state.endCleared;
@@ -1357,6 +1371,8 @@ function rxGrid(record, options = {}) {
       const fixedStart = started.value && Boolean(rp.startFromBand) !== Boolean(other.startFromBand);
       const fixedEnd = ended.value && isCalculated() !== other.endDerived;
       if (fixedStart) rp.startFromBand = false;
+      if (other.periodOrigin === "cleared" || other.periodOrigin === "batch_reference" ||
+          rp.periodOrigin === "manual" && other.periodOrigin !== "manual") rp.periodOrigin = other.periodOrigin;
       if (fixedEnd) {
         calculatedEnd = "";
         periodNote.textContent = "個別に入力した終了日";

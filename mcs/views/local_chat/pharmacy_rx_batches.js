@@ -468,7 +468,7 @@ function rxBatchSummary(plan) {
 function rxBatchPeriod(rp, rows = []) {
   const {started_on, days} = rp.inputs;
   const {calculationFailed, warning} = rp.carry();
-  return {start: started_on.value, days: days.value, startFromBand: rp.startFromBand,
+  return {start: started_on.value, days: days.value, periodOrigin: rp.periodOrigin, startFromBand: rp.startFromBand,
     failure: calculationFailed ? warning : "",
     batchDays: rows.map(row => [row, row.rxBatchDays]),
     edits: {days: days.rxIndividualEdit, started_on: started_on.rxIndividualEdit}};
@@ -522,7 +522,10 @@ function rxRememberDates(grid, targets, summary, action, restoreBand) {
       input.value = input.name === "days" ? original.days : original.start;
       for (const [row, value] of original.batchDays) row.rxBatchDays = value;
       rxNotify(input, {byStaff: true});
-      if (input.name === "started_on") rp.startFromBand = original.startFromBand;
+      if (input.name === "started_on") {
+        rp.startFromBand = original.startFromBand;
+        rp.periodOrigin = original.periodOrigin;
+      }
       if (unchanged(rp) && original.failure) rp.restorePeriodFailure(original.failure);
       restored.push(input);
     }
@@ -787,7 +790,7 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
 function rxBatchStarts(grid, band, input, changed, patientId) {
   const status = el("p", null, "rx-start-plan hc-quiet", {role: "status"});
   band.append(status);
-  let prior = input.value;
+  let prior = input.value, reference = false, suggesting = false;
   const refresh = () => {
     const {targets, count, excluded} = rxBatchSummary(rxBatchPlan(grid, "started_on"));
     const dates = [...new Set(targets.map(item => item.before || "未入力"))];
@@ -795,10 +798,13 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
     if (status.textContent !== text) status.textContent = text;
   };
   const write = (targets, value, follow) => {
-    const changes = targets.filter(item => item.before !== value);
+    const suggested = follow && reference;
+    const changes = targets.filter(item => item.before !== value && !(suggested && item.rp.periodOrigin === "cleared"));
+    if (suggested && changes.length) grid.usedStartReference = true;
     for (const item of changes) {
       item.original = rxBatchPeriod(item.rp);
       item.input.value = value;
+      item.rp.periodOrigin = suggested ? "batch_reference" : "manual";
       item.rp.startFromBand = follow;
       item.rp.refreshPeriod();
     }
@@ -849,7 +855,8 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
   };
   const apply = (only = null, staff = false) => {
     if (input.validity?.badInput) return;
-    const before = prior, value = input.value;
+    const before = prior, wasReference = reference, value = input.value;
+    if (staff) reference = suggesting;
     prior = value;
     if (!value) return;
     const plan = rxBatchPlan(grid, "started_on");
@@ -859,7 +866,10 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
     if (staff) {
       const summary = [changes.length + "剤の開始日　" + (before || "未入力") + " → " + value, excluded].filter(Boolean).join("　");
       rxRememberDates(grid, changes, summary, "開始日", () => {
-        if (input.value === value) input.value = prior = before;
+        if (input.value === value) {
+          input.value = prior = before;
+          reference = wasReference;
+        }
         return input;
       });
       if (!band.closest(".tabbed-panel")?.hidden) band.append(grid.history.bar);
@@ -871,7 +881,12 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
     else apply(null, true);
   });
   input.addEventListener("change", () => apply(null, true));
-  return {refresh, apply, choose};
+  function suggest(value) {
+    suggesting = true;
+    input.value = value;
+    try {rxNotify(input, {byStaff: true});} finally {suggesting = false;}
+  }
+  return {refresh, apply, choose, suggest};
 }
 
 // Group the live prescription fields, keeping the plan (and its instruction facts)

@@ -97,7 +97,7 @@ async function separateRegistration() {
       assert.equal(h.created().length, 1);
       const body = h.created()[0][1];
       assert.deepEqual(body.registration_choice, {action: "separate", reason, review: registration.review});
-      assert.equal(body.expected_digest, digests[reason]);
+      assert.equal(body.expected_digest, "8".repeat(64), "the reason and period review share the final digest");
       assert.equal(body.expected_patient_version, 2);
       assert.equal(body.values.registration_choice, undefined);
       assert.equal(body.values.registration_reason, undefined);
@@ -280,7 +280,7 @@ async function legacyProjectionRegistration() {
     assert.equal(h.created().length, 1);
     const body = h.created()[0][1];
     assert.deepEqual(body.registration_choice, {action: "separate", reason: "distinct", review: registration.review});
-    assert.equal(body.expected_digest, digests.distinct);
+    assert.equal(body.expected_digest, "8".repeat(64), "the reason and period review share the final digest");
     assert.deepEqual(body.read, {id: "synthetic", row_ids: [1], excluded: []});
   }, "paper");
 }
@@ -375,7 +375,7 @@ async function interruptedRegistration(route) {
       assert.equal(h.created().length, 1);
       const body = h.created()[0][1];
       assert.equal(body.registration_choice.review, checked.registration.review);
-      assert.equal(body.expected_digest, checked.registration.digests.additional);
+      assert.equal(body.expected_digest, "8".repeat(64), "the reason and period review share the final digest");
       assert.equal(body.expected_patient_version, patient.version);
       assert.equal(body.expected_allergies_digest, patient.allergies_digest);
     } finally {document.hidden = hidden;}
@@ -482,3 +482,71 @@ for (const route of ["manual", "copy", "read"]) {
   module.exports.push(whenPharmacy(collected("1720 interrupted registration " + route, () => interruptedRegistration(route))));
 }
 module.exports.push(whenPharmacy(collected("1730 registrationCandidateVersions", registrationCandidateVersions)));
+
+async function periodRegistration() {
+  for (const mode of ["reference", "confirm", "retype", "clear", "undo", "manual", "declined", "missing", "changed"]) {
+    await withRegistration(async ({h, form, open}) => {
+      const [first, second] = form.grid.rps();
+      const day = "2026-12-18", suggest = form.querySelector(".rx-start-suggestion");
+      const type = (value, input = first.inputs.started_on) => h.type(form, value, input);
+      if (mode === "clear" || mode === "manual") {
+        type(day);
+        type("");
+      }
+      suggest.click();
+      if (mode === "retype" || mode === "undo") type(day);
+      if (mode === "undo") {
+        button(form, "開始日を戻す").click();
+        assert.equal(first.inputs.started_on.value, day);
+        assert.equal(second.inputs.started_on.value, "");
+      }
+      if (mode === "manual") type("2026-12-22", form.querySelector('[name="start_all"]'));
+      await settle();
+      h.writes[preview] = body => {
+        const result = rxChecked(body, conflict);
+        if (mode === "declined") result.data.period_review.can_register = false;
+        if (mode === "missing") delete result.data.period_review;
+        if (mode === "changed" && body.registration_choice) result.data.period_review.digest = "7".repeat(64);
+        return result;
+      };
+      if (["declined", "missing"].includes(mode)) {
+        await submit(form);
+        assert.equal(h.created().length, 0);
+        assert.equal(first.inputs.started_on.value, day);
+        assert.match(content(form.querySelector(".rx-next")), /登録できません|照合できません/);
+        return;
+      }
+      const review = await open();
+      const box = review.dialog.querySelector('[name="confirm_periods"]');
+      if (mode === "clear" || mode === "undo") {
+        assert.ok(!box);
+        assert.match(content(review.dialog), /未確定で登録/);
+      } else {
+        assert.equal(box.checked, false);
+        if (mode === "confirm") {box.checked = true; box.onchange();}
+      }
+      const release = review.dialog.querySelector('[name="release_mixes"]');
+      if (release) release.checked = true;
+      review.choose("additional");
+      review.confirm();
+      assert.ok(!review.dialog.open, mode);
+      await review.done;
+      if (mode === "changed") {
+        assert.equal(h.created().length, 0);
+        assert.match(content(form.querySelector(".rx-next")), /根拠が変わりました/);
+        return;
+      }
+      assert.equal(h.created().length, 1);
+      const body = h.created()[0][1];
+      assert.equal(body.confirm_periods, mode === "confirm" ? true : undefined);
+      assert.equal(body.expected_period_digest, "9".repeat(64));
+      assert.equal(body.period_context.auto_used, true);
+      const a = {retype: "manual_retype_auto", undo: "manual_retype_auto", clear: "cleared", manual: "manual"}[mode] || "batch_reference";
+      const b = {undo: "unknown_draft", manual: "manual"}[mode] || "batch_reference";
+      assert.deepEqual(body.period_origins.map(item => item.origin), [a, a, b, b]);
+      if (mode === "clear") assert.equal(body.values.lines[0].started_on, null);
+      if (mode === "manual") assert.ok(body.values.lines.every(line => line.started_on === "2026-12-22"));
+    }, "copy", true);
+  }
+}
+module.exports.push(whenPharmacy(collected("1863 periodRegistration", periodRegistration)));

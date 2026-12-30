@@ -77,7 +77,7 @@ function rxRegistrationReview(patientId, checked, current, {sourceVersions, pati
       if (!selected()) return null;
       if (!active()) {stale(); return null;}
       const choice = reason.value;
-      return {registration_choice: {action: "separate", reason: choice, review}, expected_digest: digests[choice]};
+      return {registration_choice: {action: "separate", reason: choice, review}};
     },
   };
 }
@@ -298,12 +298,57 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
   return {container, selected, problem, refresh, expired, registered};
 }
 
+// The review belongs to the submitted rows. A book proposal has no period decision until its pairs are chosen.
+function rxRegistrationPeriods(submission, checked, pharmacist) {
+  const {input: {lines}, periods: {period_origins: origins, period_context: context}} = submission;
+  const complete = lines.every(line => line.started_on);
+  const box = pharmacist && complete ? el("input", null, "", {type: "checkbox", name: "confirm_periods"}) : null;
+  const summary = el("p", "", "hc-quiet", {role: "status"});
+  const node = el("div", null, "", summary);
+  const label = box && el("label", null, "rx-confirm-periods", box, el("span", "服用期間も確定する（薬剤師）"));
+  if (label) node.append(label);
+  let shown;
+  function apply(review) {
+    if (!review || typeof review.digest !== "string" || !/^[a-f0-9]{64}$/.test(review.digest) ||
+        ![review.can_register, review.can_confirm, review.initial_checked].every(value => typeof value === "boolean") ||
+        ![review.previous_rps, review.individual_rps].every(n => Number.isSafeInteger(n) && n >= 0 && n <= lines.length) ||
+        !Array.isArray(review.periods) || review.periods.length !== lines.length ||
+        review.periods.some((p, i) => !p || p.origin !== origins[i].origin || p.rp_no !== lines[i].rp_no ||
+          (p.started_on || null) !== (lines[i].started_on || null) || (p.ended_on || null) !== (lines[i].ended_on || null))) {
+      throw new Error("服用期間を照合できません。入力を残しています。もう一度確認してください。");
+    }
+    if (!review.can_register) throw new Error("登録できません。職員の権限と処方の入力内容を確認してください。");
+    const first = !shown;
+    if (box) {
+      box.disabled = label.hidden = !review.can_confirm;
+      if (first) box.checked = review.can_confirm && review.initial_checked && !context.auto_used &&
+        origins.every(item => item.origin === "manual");
+      else if (!review.can_confirm || review.digest !== shown.digest) box.checked = false;
+    }
+    shown = review;
+    const ends = new Set(review.periods.filter(p => p.previous_end && ["auto", "batch_reference"].includes(p.origin))
+      .map(p => `剤${p.rp_no} 前回${p.previous_end}まで`));
+    const unknown = review.periods.some(p => p.started_on && p.origin === "unknown_draft");
+    const state = !complete ? "開始日が空欄の薬があるため、処方全体の期間は未確定で登録します。" :
+      !box || box.disabled ? "服用期間は未確定で登録します。" : "";
+    summary.textContent = [`服用開始日　前回由来 ${review.previous_rps}剤・個別指定 ${review.individual_rps}剤`,
+      ...ends, unknown && "由来が不明な開始日があります。原本で確認してください。", state].filter(Boolean).join("　");
+  }
+  if (checked.digest !== null) apply(checked.period_review);
+  else {
+    if (box) box.disabled = label.hidden = true;
+    summary.textContent = "調剤資料との対応を選ぶと、服用期間を確認できます。";
+  }
+  return {node, box, apply, get review() {return shown;}};
+}
+
 // The same dialog owns the correspondence, the optional separate-registration reason,
 // the period choice and the one approval. An earlier response can never enable a later choice.
-function rxJoinedDecision(patientId, checked, link, registration, box, current, inspect, equal) {
+function rxJoinedDecision(patientId, checked, link, registration, periods, current, inspect, equal) {
+  const {box} = periods;
   const status = el("span", "", "hc-quiet", {role: "status"});
   const layers = el("div"), cancel = registration?.cancel || "戻る";
-  let send, turn = 0, approved = null, expired = false, conflict = null;
+  let send, turn = 0, approved = null, expired = false, conflict = null, reviewedLink;
   const review = rxDispensingLinkReview(patientId, checked, link, current, () => refresh());
   const comparison = el("section", null, "rx-joined-review", ...review.evidence);
   const inputs = problems => {
@@ -341,9 +386,18 @@ function rxJoinedDecision(patientId, checked, link, registration, box, current, 
           !equal(dl.source, checked.dispensing_link.source) || !data.three_layer?.layers?.dispensed?.present) {
         throw new Error("照合中に対象が変わりました。入力に戻り、もう一度確認してください。");
       }
+      const prior = periods.review;
+      if (prior && (!equal(prior.periods, data.period_review?.periods) ||
+          equal(reviewedLink, pending.dispensing_link) && !equal(prior, data.period_review))) {
+        throw new Error("服用期間の根拠が変わりました。入力に戻り、もう一度確認してください。");
+      }
+      periods.apply(data.period_review);
+      reviewedLink = pending.dispensing_link;
+      // The combined digest includes the checkbox, but the first pairs were checked without it.
+      if (box && box.checked !== Boolean(pending.confirm_periods)) return box.onchange();
       review.differences.replaceChildren(rxDispensingDifferences(dl));
       layers.replaceChildren(rxThreeLayerView(data.three_layer, true, data));
-      approved = {pending, digest: data.digest};
+      approved = {pending, digest: data.digest, period: periods.review.digest};
       status.textContent = "処方と調剤資料の対応を確認してください。";
       send.disabled = false;
     } catch (error) {
@@ -382,7 +436,7 @@ function rxJoinedDecision(patientId, checked, link, registration, box, current, 
     },
     collect(problems) {
       if (!approved || !equal(approved.pending, inputs(problems))) return null;
-      return {...approved.pending, expected_digest: approved.digest};
+      return {...approved.pending, expected_digest: approved.digest, expected_period_digest: approved.period};
     },
   };
 }
