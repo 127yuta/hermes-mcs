@@ -1254,8 +1254,9 @@ function rxEntryResume(form, capture, {grid, activeField, focusField, resumePrev
     field.scrollIntoView?.({block: "nearest", inline: "nearest"});
   };
   // Removing the guide on pointer focus could move a button before click.
-  for (const type of ["click", "input"]) form.addEventListener(type, () => {if (point) clear();});
-  return {reset, ready, approval,
+  const dismissPoint = () => {if (point) clear();};
+  for (const type of ["click", "input"]) form.addEventListener(type, dismissPoint);
+  return {reset, ready, approval, dismissPoint,
     // Choosing again ends the earlier proposal before the next prompt opens.
     // Only the draft actually in the form may still need a return check.
     choosePrevious: () => {
@@ -1907,6 +1908,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
       },
       canReturn: () => canCompare() && !patientChanged() && !busy && revision === edits && stage === form.dataset.stage};
   }, {grid, activeField, focusField, resumePreview});
+  grid.instructionSelectionInput = event => {
+    rememberPosition(event);
+    resume.dismissPoint();
+  };
   const clearResume = (owner, replacement) => {
     navigation.clear();
     readFocus.reset();

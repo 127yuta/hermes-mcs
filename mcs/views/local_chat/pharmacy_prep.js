@@ -1269,10 +1269,12 @@ function rxPrepEditor(grid, unmark) {
       list.replaceChildren(...checks.map(c => c.node));
       filter(false);
     }
-    // These controls only stage a selection. The form tracks prescription edits
-    // and schedules comparisons independently, once the instruction is applied.
-    for (const control of [scopeSelect, box]) for (const type of ["input", "change", "compositionstart", "compositionend"]) {
-      control.addEventListener(type, event => event.stopPropagation?.());
+    // Keep focus, resume and IME handling on the form. Only applying the selection edits the prescription.
+    for (const control of [scopeSelect, box]) for (const type of ["input", "change"]) {
+      control.addEventListener(type, event => {
+        event.stopPropagation?.();
+        if (type === "input") grid.instructionSelectionInput?.(event);
+      });
     }
     search.addEventListener("keydown", event => {
       if (rxEditingKey(event) || flush.composing() || !["Enter", "Escape"].includes(event.key)) return;
