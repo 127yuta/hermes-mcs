@@ -446,12 +446,17 @@ const rxUsageHasSchedule = (() => {
     // complete field list and any following dosage instructions for validation.
     const text = rxUsageKey(read).replace(/,/g, "、").replace(/。$/, "")
       .replace(/(一包化|粉砕|印[字刷])(?:希望|する|して(?:ください|下さい))(?=】?(?:[、。;]|$))/g, "$1");
+    const master = entry && daily(rxUsageKey(entry.name));
+    if (original && entry && (!master || master.count !== entry.per_day)) return true;
+    // Require timing evidence in the 111 itself, even for an alias or a print-only note.
+    const needsTiming = original && Boolean(master?.at || master?.clock || entry?.timings?.length);
+    let statedTiming = false;
     // An opaque QR name can only identify the same 111 in this scan. It
     // cannot turn an unrecognised supplement into a safe instruction.
-    if (original && /^(?:(?:院内|標準|登録|合成)の?)?(?:略称[A-Z]?|原?用法[A-Z])$/.test(text)) return false;
+    if (original && /^(?:(?:院内|標準|登録|合成)の?)?(?:略称[A-Z]?|原?用法[A-Z])$/.test(text)) return needsTiming;
     // A 181/281 ending in 。 is followed by the reader's 、 before the next record.
     const parts = text.replace(/(印[字刷])(?:して?)?、/g, "$1。").split(/[。;][。、]*|、(?=(?:一包化|粉砕)(?:[:、。;]|$))/);
-    return parts.some(part => {
+    const conflict = parts.some(part => {
       const note = part.replace(/^(?:一包化|粉砕):/, "").replace(/^【(.+)】$/, "$1");
       if (/^(?:[1-9]\d{0,2}(?:週間|日)分を)?(?:一包化|粉砕)$/.test(note) || printing(note)) return false;
       let regimen = daily(note);
@@ -460,14 +465,15 @@ const rxUsageHasSchedule = (() => {
       }
       if (!regimen || (regimen.count && perDay !== undefined && regimen.count !== perDay)) return true;
       if (regimen.dose && perDay !== undefined && !doseFits(regimen.dose, row, perDay)) return true;
+      if (regimen.at || regimen.clock) statedTiming = true;
       if (!entry || (!regimen.at && !regimen.clock && !regimen.action)) return false;
-      const master = daily(rxUsageKey(entry.name));
       if (!master || master.count !== entry.per_day) return true;
       if (regimen.at && master.at !== regimen.at) return true;
       if ((regimen.clock || (original && master.clock)) && master.clock !== regimen.clock) return true;
       if (regimen.action && master.action && master.action !== regimen.action) return true;
       return false;
     });
+    return conflict || (needsTiming && !statedTiming);
   };
 })();
 

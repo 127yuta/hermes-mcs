@@ -477,6 +477,17 @@ function rxReadNotes(form, draft) {
     }
     return related;
   };
+  // A cleared 241 or 221 is still required by the scan. A conflicting 221
+  // may have left the draft blank, with only the original slot count known.
+  const missingDose = no => {
+    const row = originals[no - 1], dose = lines[no - 1].dosage;
+    const counts = rxReadDoseCounts(row);
+    if ((dose?.single || counts?.singleCount) && !row.more.single.value.trim()) return true;
+    const slots = dose?.portions?.length || counts?.readCount;
+    if (!slots) return false;
+    const parts = rxPortions(row);
+    return parts.length !== slots || parts.some(part => !part);
+  };
   // Joining Rps changes which drugs share a field, not which QR readings it must agree with.
   const usageOrigin = no => {
     const line = lines[no - 1], srcRpNo = line?.rp_no;
@@ -512,7 +523,7 @@ function rxReadNotes(form, draft) {
       const [origin] = origins;
       const hasSpecial = restricted(origin.perDay) ||
         rxUsageHasSchedule(origin.read, origin.perDay, entry, {original: true, row}) ||
-        origLineNos.some(no => specialLines.has(no)) || [...rpNos].some(no => specialRps.has(no));
+        origLineNos.some(no => specialLines.has(no) || missingDose(no)) || [...rpNos].some(no => specialRps.has(no));
       // Only one unambiguous source can supply a suggestion. Keep every origin for conflict checks.
       if (rpNos.size !== 1 || !origin.matchKey || origins.some(o => o.matchKey !== origin.matchKey)) {
         return {isRead: true, eligible: false, hasSpecial, origins};

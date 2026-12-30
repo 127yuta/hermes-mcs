@@ -8293,6 +8293,8 @@
      "rxInput",
      "rxNotify",
      "rxPortionText",
+     "rxPortions",
+     "rxReadDoseCounts",
      "rxRecordedQuantity"
     ],
     "pharmacy_drugs.js": [
