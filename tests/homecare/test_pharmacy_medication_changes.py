@@ -101,6 +101,13 @@ class _World:
         values = self.values(day, drugs, **params)
         return self.write("prescription.create", self.request(values))["record"]
 
+    def saved_course(self, record):
+        """引継ぎ判定に渡す保存版は、登録応答で省略される空の指示も明示して読み直す。"""
+        rx = prescriptions.prescription(self.db, record["prescription_id"], for_review=True,
+                                        include_instruction_state=True, include_empty_instructions=True)
+        assert (rx["patient_id"], rx["version"]) == (record["patient_id"], record["version"])
+        return rx
+
     def update(self, rx, **fields):
         return self.write("prescription.update", self.request(fields, editing=rx))["record"]
 
