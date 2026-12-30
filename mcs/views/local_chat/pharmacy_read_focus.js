@@ -676,21 +676,37 @@ function rxChangeNavigation(form, context, navigation) {
     }
     if (!prep?.show_comparison || result.status !== "ready") return;
     const methods = [], dates = [], ordinals = rxEntryPositions(data.lines);
+    // The wide comparison, narrow disclosure and spoken description share the same dates.
+    const date = ({day, text}) => el("time", text, "", {datetime: day});
+    const basisLine = note => {
+      if (typeof note === "string") return {text: note, render: () => el("div", note)};
+      const {timing, first, last, id, version} = note;
+      const heading = "旧包のセット　" + timing, source = "現物記録" + id + "・第" + version + "版";
+      const span = first === last ? first : first + "〜" + last;
+      return {text: [heading, span, source].join("　"),
+        render: () => el("div", null, "rx-entry-packet", el("strong", heading), "　",
+          date({day: first, text: first}), first !== last ? ["〜", date({day: last, text: last})] : null,
+          "　", el("span", source, "hc-quiet"))};
+    };
     const jump = (panel, text, items, name, reason) => {
       const entries = items.map(item => ({row: item.row, fields: ["drug_name"], target: item}));
       return buttons(panel, entries, {
         current: () => turn === summaryTurn && matches(), heading: () => comparison,
         summary: {comparison, title: text, reason, visit: ({row, target}) => {
-          const {info, timing} = target, notes = basis(target);
+          const {info, timing} = target, notes = basis(target).map(basisLine);
           const time = reason ? timing && reason.timings.length > 1 && rxTimings([timing]) : rxTimings(info.timings);
-          const heading = [info.drug_name, time, name, reason?.bounds].filter(Boolean).join("　");
-          const details = () => el("div", null, "rx-entry-basis", el("strong", heading),
-            notes.map(note => el("div", note)));
+          const heading = [info.drug_name, time, name].filter(Boolean).join("　");
+          if (reason?.bounds.length) {
+            const label = "変更の期間", bounds = reason.bounds;
+            notes.unshift({text: [label, ...bounds.map(b => b.text)].join("　"),
+              render: () => el("div", null, "rx-entry-effective", el("strong", label), bounds.map(b => ["　", date(b)]))});
+          }
+          const details = () => el("div", null, "rx-entry-basis", el("strong", heading), notes.map(n => n.render()));
           const side = details(), input = row.inputs.drug_name;
           const inline = reason ? el("details", null, "rx-entry-basis",
-            el("summary", "変更の内訳", "text-button rx-review-jump"), notes.map(note => el("div", note))) : details();
+            el("summary", "変更の内訳", "text-button rx-review-jump"), notes.map(n => n.render())) : details();
           const previous = input.getAttribute("aria-description");
-          const description = [previous, heading, ...notes].filter(Boolean).join("　");
+          const description = [previous, heading, ...notes.map(n => n.text)].filter(Boolean).join("　");
           input.setAttribute("aria-description", description);
           if (!reason) inline.tabIndex = 0;
           row.querySelector(".rx-c-name").append(controls, inline);
@@ -752,8 +768,8 @@ function rxChangeNavigation(form, context, navigation) {
       units.forEach(({group, items, detail, missed, valid}, i) => {
         const title = valid ? rxEntryReasonTitle(group, detail) : "";
         const {starts_on: start, ends_on: end, first_timing: first, last_timing: last} = group.effective_period || {};
-        const boundary = (day, slot, suffix) => day && day + (RX_TIMINGS[slot] || "") + suffix;
-        const bounds = valid && [boundary(start, first, "から"), boundary(end, last, "まで")].filter(Boolean).join("　");
+        const boundary = (day, slot, suffix) => day && {day, text: day + (RX_TIMINGS[slot] || "") + suffix};
+        const bounds = valid ? [boundary(start, first, "から"), boundary(end, last, "まで")].filter(Boolean) : [];
         const drug = items[0]?.info.drug_name;
         const firstDrug = drug && (repeated.has(drug) ? items[0].row.drugLabel + " " : "") + drug;
         const affected = firstDrug ? firstDrug + (group.drug_count > 1 ? " ほか" + (group.drug_count - 1) + "薬" : "") :
@@ -761,7 +777,7 @@ function rxChangeNavigation(form, context, navigation) {
         const notice = items.length && missed && missed + "薬の移動先は未確認";
         const label = [multiple && counts.diff_count && counts.instruction_count && (group.proved ? "指示" : "差分"),
           title, multiple ? affected : total + "・" + group.drug_count + "薬",
-          bounds, notice]
+          ...bounds.map(b => b.text), notice]
           .filter(Boolean).join("　");
         const links = items.length && jump("change-" + i, label, items, title, {title, menu, notice, bounds, timings: group.timings});
         const link = links?.length ? links[0] : el("span", label + "　移動先を照合できません", "hc-quiet");

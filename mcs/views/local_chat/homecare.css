@@ -2299,6 +2299,25 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   padding: var(--space-8); border-inline-start: var(--space-4) solid var(--accent);
   font-size: var(--fs-sm); overflow-wrap: anywhere; white-space: normal; background: var(--accent-soft);
 }
+.rx-entry-effective, .rx-entry-packet {
+  padding-block: var(--space-4); font-variant-numeric: tabular-nums;
+}
+.rx-entry-effective { border-block-end: 1px solid var(--line); }
+.rx-entry-packet { border-block-start: 1px solid var(--line); margin-block-start: var(--space-4); }
+.rx-entry-basis time, .rx-entry-packet > :is(strong, span), .rx-entry-effective strong {
+  display: inline-block; max-width: 100%; overflow-wrap: anywhere;
+}
+@supports (grid-template-columns: subgrid) {
+  @container rx-main (width <= 38rem) {
+    /* Let evidence use the space below the Rp number and row menu. */
+    .rx-drug > .rx-c-name:has(> .rx-entry-basis) {
+      display: grid; grid-column: 1 / -1; grid-template-columns: subgrid;
+    }
+    .rx-drug:has(> .rx-c-name > .rx-entry-basis) > .rx-c-no { grid-column: 1; grid-row: 1; z-index: 1; }
+    .rx-c-name:has(> .rx-entry-basis) > * { grid-column: 2 / 4; min-width: 0; }
+    .rx-c-name > :is(.rx-entry-basis, .rx-change-tour) { grid-column: 1 / -1; }
+  }
+}
 .rx-shortcuts { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-4) var(--space-12); }
 .rx-shortcuts:not(:has(> :not(:empty))) { display: none; }
 .rx-shortcuts .rx-starts:not(:empty) { flex-basis: auto; }

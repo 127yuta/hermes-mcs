@@ -2481,10 +2481,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const response = await csrfPost("api/hc/pharmacy/prescription.preview", body, hc.csrf);
     return candidate ? {...response, candidate} : response;
   };
+  const packetViewer = () => hc.resident && rxProfession() ? hc.actor : null;
   const inspect = (submission, selected = {}) => {
     const {input, positions, periods} = submission;
     const body = {...asRequest(submission), ...periods, ...selected};
-    if (body.entry_summary && hc.resident && rxProfession() && !body.rp_split_preview && !body.review_carryover) {
+    if (body.entry_summary && packetViewer() && !body.rp_split_preview && !body.review_carryover) {
       body.packet_references = true;
     }
     if (input.prescription_kind === "regular") {
@@ -2864,12 +2865,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const priorPackets = (data, {sources, timing, period}, paired) => {
     const records = data.entry_summary.packet_references;
-    if (!hc.resident || !rxProfession() || !Array.isArray(records) || !sources?.length) return [];
+    if (!packetViewer() || !Array.isArray(records) || !sources?.length) return [];
     const active = (id, slot) => sources.some(ref => {
       if (id !== ref.reference_id) return false;
-      // An instruction can move to a different time. The packet is evidence
-      // for its old time, scoped to this reason and this medicine.
-      return ref.before_timings?.length ? ref.before_timings.includes(slot) : slot === timing;
+      // Keep a shared instruction on this stop. Only a one-to-one move
+      // establishes a different prior time without guessing.
+      const before = ref.before_timings;
+      if (!before?.length || before.includes(timing)) return slot === timing;
+      return before.length === 1 && ref.timings.length === 1 && slot === before[0];
     });
     const notes = [], byId = new Map();
     // The service returns one observation even when it covers several drugs.
@@ -2885,8 +2888,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           !Number.isSafeInteger(version) || version < 1 ||
           !rxCarryDay(first) || !rxCarryDay(last) || first > last ||
           period?.starts_on && last < period.starts_on || period?.ends_on && first > period.ends_on) continue;
-      const dates = first === last ? first : first + "〜" + last;
-      notes.push(`旧包のセット　${RX_TIMINGS[slot]}　${dates}　現物記録${id}・第${version}版`);
+      notes.push({timing: RX_TIMINGS[slot], first, last, id, version});
     }
     return notes.length ? notes : ["旧包のセット　未確認"];
   };
@@ -3723,12 +3725,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
 
   // A patient tab can survive selection of an operator. Retire the previous operator's reads
   // even when the same person is chosen again before their request completes.
-  let operator = hc.actor;
+  let operator = hc.actor, viewer = packetViewer();
   form.refreshActorRead = () => {
     grid.scheduleImpact?.refresh();
     grid.savedComparison.check();
     grid.splitEvidence?.refresh();
     const changed = operator !== hc.actor;
+    // A qualification can change while the operator and the editor stay put.
+    const nextViewer = packetViewer();
+    if (viewer && viewer !== nextViewer) navigation.changes.clear();
+    viewer = nextViewer;
     if (!changed && activeOperator()) {nextRegular.sync(); return false;}
     nextRegular.clear();
     operator = hc.actor;
