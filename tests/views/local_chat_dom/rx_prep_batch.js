@@ -449,7 +449,69 @@ async function checkPrepResumedPeriod() {
   });
 }
 
+async function checkPartialPrepTargets() {
+  const lines = [1, 2, 3, 4].map(n => drug(n, {rp_no: n <= 2 ? 1 : 2, one_pack: true}));
+  const prep_groups = [group(1, [1, 2]), group(2, [3, 4])];
+  const targets = [1, 2].map(number => ({scope: "group", number}));
+  const instructions = [rule(1, {targets}), rule(1, {targets, kind: "processing", value: {method: "crush"}}),
+    rule(1, {targets: [{scope: "line", number: 1}]})];
+  await withEditor(lines, {prep_groups, instructions}, async ctx => {
+    const {grid, bar, rows, state, h} = ctx, panel = grid.instructionPanel;
+    await pendingEnd(ctx, grid.rps()[1])(null);
+    const before = state();
+    grid.prepTarget("prep_groups", 1).click();
+    button(grid.prepPanel, "まとめを外す").click();
+    const partial = state();
+    assert.equal(partial[0].prep_groups.length, 1);
+    for (const number of [1, 2]) {
+      assert.equal(grid.displayRx().instructions[number - 1].stale, "target");
+      const item = grid.instructions[number - 1];
+      assert.deepEqual(grid.prepOperation("instruction", null, item).candidates.map(r => r.dataset.key),
+        rows.slice(2).map(r => r.dataset.key));
+      grid.instructionTarget(number).click();
+      for (const label of ["この指示を外す", "指示を反映"]) {
+        button(panel, label).click();
+        assert.match(content(panel), /剤2の終了日を計算できません/);
+        assert.deepEqual(state(), partial);
+      }
+      button(panel, "やめる").click();
+    }
+    button(bar, "直前の包装変更を戻す").click();
+    assert.deepEqual(state(), before);
+    grid.instructionTarget(1).click();
+    const second = panel.querySelectorAll('[name="ix_target"]')[1];
+    second.checked = false;
+    second.dispatchEvent(new StubEvent("change", {bubbles: true}));
+    button(panel, "指示を反映").click();
+    assert.match(content(panel), /剤2の終了日を計算できません/);
+    button(panel, "やめる").click();
+    assert.deepEqual(state(), before);
+    grid.instructionTarget(3).click();
+    button(panel, "この指示を外す").click();
+    assert.equal(grid.instructions.length, 2);
+    assert.equal(h.posts.length, 0);
+  });
+  // A missing source number must neither hide a known target nor select another group.
+  const unresolved = rule(1, {targets: [{scope: "group", number: 99}, targets[1]]});
+  await withEditor(lines, {prep_groups, instructions: [unresolved]}, async ctx => {
+    const {grid, rows} = ctx;
+    const end = pendingEnd(ctx, grid.rps()[1]);
+    assert.equal(grid.displayRx().instructions[0].targets.length, 0);
+    assert.deepEqual(grid.instructionRows(grid.instructions[0], rows).map(r => r.dataset.key),
+      rows.slice(2).map(r => r.dataset.key));
+    grid.instructionTarget(1).click();
+    button(grid.instructionPanel, "この指示を外す").click();
+    assert.match(content(grid.instructionPanel), /剤2の終了日を計算しています/);
+    button(grid.instructionPanel, "やめる").click();
+    await end();
+    grid.instructionTarget(1).click();
+    button(grid.instructionPanel, "この指示を外す").click();
+    assert.equal(grid.instructions.length, 0);
+  });
+}
+
 async function checkPrepPendingPeriod() {
+  await checkPartialPrepTargets();
   const pair = [drug(1, {one_pack: true}), drug(2, {one_pack: true, rp_no: 2})];
   await withEditor(pair, {prep_groups: [group(1, [1, 2])]}, async ctx => {
     const {grid, state, bar, h, form} = ctx, rp = grid.rps()[1];
