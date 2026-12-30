@@ -64,6 +64,21 @@
   text-align: start;
 }
 .rx-medication .text-button { max-width: 100%; }
+.rx-med-hints:empty, .rx-med-list:empty { display: none; }
+.rx-med-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-8);
+  min-width: 0;
+  max-block-size: calc(3 * var(--size-44) + 2 * var(--space-4));
+  overflow: auto;
+}
+.rx-med-targets .text-button { padding-inline: var(--space-4); }
+@container rx-main (width < 48rem) {
+  .rx-medication:has(.rx-med-editor[hidden]):has(.rx-med-targets) { display: contents; }
+  .rx-med-hints:has(.rx-med-targets) { flex-basis: 100%; gap: 0 var(--space-8); }
+  .rx-med-targets { gap: var(--space-4); }
+}
 .rx-med-editor:not([hidden]), .rx-med-history, .rx-med-fields {
   display: grid;
   gap: var(--space-8);
