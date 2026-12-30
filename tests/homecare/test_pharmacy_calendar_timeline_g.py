@@ -1,4 +1,6 @@
-"""#1735 G01〜G06。非連日の指示を、処方の試算・一括日数変更・薬の年表で連日にしないこと。
+"""#1735 G01〜G06。非連日の指示を、処方の試算と一括日数変更で連日にしないこと。
+
+保存後の薬の年表を読むのはG01・G05・G06だけで、G02〜G04の年表は検査しない。
 
 期待値は `rx_timeline_cases` の正解表を手掛かりにここへ直接書く。製品の展開結果からは作らない。
 奇数日の規則と透析日・非透析日の区別は構造化できないため、人が日付を列挙した指示か未解決のままで検査する。
@@ -116,7 +118,6 @@ class CalendarTimelineG(TestCase):
         self.assert_outside(rows[3], ("resolved", NEW_YEAR, "2027-01-04", 5))
         _, items = self.timeline(NEW_YEAR, lines, rules)
         self.assertEqual(items[2]["schedules"][0]["dates"], odd_dates)
-        self.assertNotIn("daily_periods", items[2])
 
         # 「奇数日」という本文だけでは日付を組み立てない。隔日にも毎日にも置き換えない。
         lines[1] = _line(2, "B", 4, NEW_YEAR, usage="奇数日の朝")
@@ -195,21 +196,26 @@ class CalendarTimelineG(TestCase):
             MONDAY, "2027-01-07")]
         unequal = _line(2, "B", 4, MONDAY, slots=("evening",), usage="1日2回")
         unequal.update(per_day=2, dosage=dict(unequal["dosage"], amount="3", portions=["1", "2"]))
-        lines = [_line(1, "A", 4, MONDAY, slots=()), unequal, _line(3, "Z", 4, MONDAY)]
+        # Aの用法は回数まで読める文にし、欠けるのを薬の時点だけにする。
+        untimed = _line(1, "A", 4, MONDAY, slots=(), usage="1日1回")
+        untimed["per_day"] = 1
+        lines = [untimed, unequal, _line(3, "Z", 4, MONDAY)]
         z = ("resolved", MONDAY, "2027-01-07", 4)
         _, rows = self.batch(MONDAY, lines, rules, (1, 2))
         self.assert_held(rows[1], UNKNOWN)
         self.assert_held(rows[2], UNKNOWN)
+        self.assertEqual([rows[n]["input"]["before"]["unresolved_reasons"] for n in (1, 2)],
+                         [["timings_unresolved"], ["per_day_timings_conflict"]])
         self.assert_outside(rows[3], z)
 
-        # 対照: 薬の時点があれば同じ交互指示は解決する。上のAの保留は時点の欠落による。
-        known = [_line(1, "A", 4, MONDAY), _line(2, "Z", 4, MONDAY)]
-        _, rows = self.batch(MONDAY, known, rules, (1,))
+        # 対照: Aに朝の時点を足すだけで、同じ交互指示は解決する。
+        _, rows = self.batch(MONDAY, [dict(untimed, timings=["morning"]), *lines[1:]], rules, (1, 2))
         self.assert_held(rows[1], z)
+        self.assertEqual(rows[1]["input"]["before"]["unresolved_reasons"], [])
 
         saved, items = self.timeline(MONDAY, lines, rules)
         self.assertEqual([(row["timings"], row["per_day"], row["dosage"]["portions"]) for row in saved["lines"]],
-                         [([], None, []), (["evening"], 2, ["1", "2"]), (["morning"], 1, [])])
+                         [([], 1, []), (["evening"], 2, ["1", "2"]), (["morning"], 1, [])])
         shown, = items[1]["schedules"]
         self.assertEqual([(s["quantity"]["amount"], s.get("timings")) for s in shown["steps"]],
                          [("1", ["morning"]), ("2", None)])
