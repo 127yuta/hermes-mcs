@@ -26,9 +26,12 @@ async function checkSplitReturn() {
       trace: [{old_line: 2, line_no: 1, rp_no: 1}, {old_line: 1, line_no: 2, rp_no: 2}]};
     const evidence = grid.splitEvidence = h.run("residualSplitEvidence")(form, rx);
     const route = "pharmacy/prescription.recheck";
-    h.writes[route] = () => ({ok: true, data: {status: "captured", recheck_id: "S".repeat(32)}});
-    await evidence.capture({positions: [4, 8], revision: "c".repeat(64)}, split, "疑義照会14・第5版", () => true,
-      () => grid.applyRpSplit(plan, split, grid.rpOf(a), a.inputs.amount, "疑義照会14"));
+    const separate = async () => {
+      h.writes[route] = () => ({ok: true, data: {status: "captured", recheck_id: "S".repeat(32)}});
+      assert.ok(await evidence.capture({positions: [4, 8], revision: "c".repeat(64)}, split, "疑義照会14・第5版", () => true,
+        () => grid.applyRpSplit(plan, split, grid.rpOf(a), a.inputs.amount, "疑義照会14")));
+    };
+    await separate();
     assert.equal(grid.rpOf(a).inputs.days.value, "21");
     assert.equal(grid.rpOf(b).inputs.days.value, "28");
 
@@ -122,8 +125,9 @@ async function checkSplitReturn() {
     assert.ok(guide.hidden, "the selection now includes the drug whose answer changed");
     targets[1].checked = false;
 
-    for (const [owner, key, changed] of [[h.model, "patient", 2], [h.model, "actor", 2], [h.model, "readOnly", true],
-      [h.model.meta, "write_level", "nonclinical_write"], [rx, "version", 4], [b.dataset, "key", "replacement"]]) {
+    const scopeChanges = [[h.model, "patient", 2], [h.model, "actor", 2], [h.model, "readOnly", true],
+      [h.model.meta, "write_level", "nonclinical_write"], [rx, "version", 4]];
+    for (const [owner, key, changed] of [...scopeChanges, [b.dataset, "key", "replacement"]]) {
       const original = owner[key];
       memo.focus();
       await resume();
@@ -195,6 +199,61 @@ async function checkSplitReturn() {
     assert.equal(h.reviews.length, 2);
     assert.match(content(notice), /保存前の照合.*比較できません/);
     assert.deepEqual(rechecks(), [...previous, "discard"]);
+
+    // Restoring the reception allows undo, but cannot recover the discarded handle.
+    button(form, "処方内容").click();
+    const undo = button(form, "剤の分離を戻す"), bar = grid.history.bar;
+    const reason = /受付日時が変わったため.*受付・処方元.*分離時の日時/;
+    for (const [owner, key, changed] of scopeChanges) {
+      const original = owner[key];
+      owner[key] = changed;
+      undo.click();
+      assert.doesNotMatch(content(bar), reason);
+      assert.equal(grid.rpSplit, split);
+      owner[key] = original;
+    }
+    undo.click();
+    undo.click();
+    assert.match(content(bar), reason);
+    assert.equal(content(bar).match(/受付日時が変わったため/g).length, 1);
+    assert.equal(grid.rpSplit, split);
+    assert.equal(received.value, "2026-11-19T10:10");
+    assert.match(content(notice), /保存前の照合.*比較できません/);
+    button(form, "受付・処方元").click();
+    h.type(form, rx.received_at, received);
+    assert.doesNotMatch(content(bar), reason);
+    button(form, "処方内容").click();
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.reviews.length, 3);
+    assert.match(content(notice), /保存前の照合.*比較できません/);
+    const message = form.querySelectorAll(".state-note").find(field => /照会の回答か訂正元/.test(content(field)));
+    assert.ok(message);
+    button(form, "処方内容").click();
+    undo.click();
+    assert.ok(!grid.rpSplit && grid.rpOf(a) === grid.rpOf(b));
+    assert.equal(grid.rpOf(a).inputs.days.value, "28");
+    assert.ok(notice.hidden && !content(notice) && !content(message));
+    const note = h.type(form, "合成の追記", form.querySelector('[name="note"]'));
+    assert.ok(notice.hidden && !content(notice));
+    assert.deepEqual(rechecks(), [...previous, "discard"]);
+
+    // A late answer after undo cannot replace an unrelated error.
+    h.type(form, rx.note, note);
+    await separate();
+    let late;
+    h.writes[route] = body => body.action === "compare" ? new Promise(resolve => {late = resolve;}) :
+      {ok: true, data: {status: "discarded"}};
+    const reading = resume();
+    await settle();
+    message.textContent = "入力欄を確認してください。";
+    button(form, "剤の分離を戻す").click();
+    assert.ok(!grid.rpSplit && notice.hidden);
+    late(comparison("changed"));
+    await reading;
+    assert.equal(content(message), "入力欄を確認してください。");
+    assert.ok(notice.hidden && !content(notice));
+    await separate();
     b.inputs.amount.focus();
     h.answers["hc/pharmacy/prescriptions"] = {items: [{...rx, version: 4}]};
     await resume();

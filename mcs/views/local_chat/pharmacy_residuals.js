@@ -577,12 +577,13 @@ function residualSplitEvidence(form, rx) {
     return data;
   };
   const received = form.querySelector('[name="received_at"]');
-  let adopted = null, generation = 0, resumingAt = null;
+  let adopted = null, generation = 0, resumingAt = null, noticeScope = null;
   const notice = el("div", null, "rx-undo-bar rx-evidence-status", {role: "status", hidden: true});
   form.querySelector(".rx-entry-return").after(notice);
   const pause = () => {
     generation++;
     resumingAt = null;
+    noticeScope = null;
     notice.hidden = true;
     notice.replaceChildren();
   };
@@ -635,6 +636,8 @@ function residualSplitEvidence(form, rx) {
     if (checked && data.status === "unchanged" && !changed.length) return true;
     const context = saving ? "保存前の照合" : "中断後の照合";
     const known = data?.status === "changed" && changed?.length;
+    // Even without a handle, a warning belongs only to this split and editor.
+    noticeScope = {split: grid.rpSplit, owner: basis?.owner || rxWriteScope(form, rx.patient_id, rx)};
     notice.hidden = false;
     notice.append(el("strong", context + (known ? "　回答・反映先に変更" :
       "　回答を比較できません。訂正元を確認してください。"), "hc-caution"));
@@ -678,7 +681,11 @@ function residualSplitEvidence(form, rx) {
     return available(basis) && report(basis, data, saving);
   };
   return {prepare, capture, compare, clear, pause, refresh: () => {
-    if (!adopted || grid.rpSplit === adopted.split && adopted.owner.current() && adopted.allowed()) return;
+    if (!adopted) {
+      if (noticeScope && !ownsSplit(noticeScope)) clear();
+      return;
+    }
+    if (grid.rpSplit === adopted.split && adopted.owner.current() && adopted.allowed()) return;
     // Warn at the edit, not when the superseded comparison eventually settles.
     const changedReception = resumingAt !== null && received.value !== resumingAt && ownsSplit(adopted) && form.reviewPatient();
     clear();

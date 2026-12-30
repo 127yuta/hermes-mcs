@@ -1450,6 +1450,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const form = el("form", null, "rx-form rx-workspace actor-restricted", {noValidate: true});
   form.actorTurn = 0;
   const problems = formProblems(form), message = el("p", null, "state-note", {role: "status"});
+  const splitSaveWarning = "照会の回答か訂正元を確認できないため、保存していません。入力は残っています。";
   const warn = text => {message.dataset.tone = "warn"; message.textContent = text;};
   const identity = () => rxPatient(patientId);
   const context = el("div", null, "rx-context");
@@ -3084,6 +3085,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     if (!checked) {rowDraft?.sync(); reset.compare(); markUnsaved();}
     if (issued.value && message.textContent === "処方日を入力してください。") message.textContent = "";
+    if (!grid.rpSplit && message.textContent === splitSaveWarning) message.textContent = "";
     defaults?.refresh();
     if (message.textContent === RX_EARLY_DISPENSING || message.textContent === referenceError || message.textContent === temporaryWarning) message.textContent = "";
     temporaryWarning = null;
@@ -4297,7 +4299,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         const verified = await approval.prepare(() => grid.splitEvidence?.compare(true));
         if (!verified || !reviewCurrent() || !canSendChoice(choice.confirm, joined) ||
             dispensingReads?.superseded(books)) {
-          return endReview("照会の回答か訂正元を確認できないため、保存していません。入力は残っています。");
+          return endReview(splitSaveWarning);
         }
       }
       if (sample) body.entry_stats = sample;
