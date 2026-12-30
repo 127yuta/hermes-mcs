@@ -172,6 +172,68 @@ function checkRecordedScheduleWarnings() {
   } finally {h.restore();}
 }
 
+function checkUnassignedScheduleTiming() {
+  const h = rxWorkspaceHarness();
+  try {
+    const line = both(1, "A"), calls = [];
+    line.direction.supplements = [{kind: "5", text: "透析日"}];
+    const am = daily("1/2", first, last, morning);
+    const rules = [first, change].map(start => ({...processRule("crush", start), timings: evening}));
+    const rx = {lines: [line, drug(2, "B")], instructions: [am, ...rules]};
+    const original = structuredClone(rx);
+    const table = open(h.run("rxDoseTable")(() => rx, ref => calls.push([ref.number, ref.timing])));
+    const panel = open(table.querySelector(".rx-change"));
+    select(panel, change);
+    const pm = visible(panel).find(row => content(row.querySelector("strong")).includes("夕"));
+    const [before, after] = pm.querySelectorAll(".rx-change-side");
+    assert.match(content(after), /加工指示が重複/);
+    assert.match(content(before), /追加指示2/);
+    assert.doesNotMatch(content(before), /加工指示が重複|追加指示3/);
+    assert.doesNotMatch(content(after), /追加指示1|1日1回|1錠|1\/2錠|用量　|加工　/);
+    for (const link of after.querySelectorAll("button")) link.click();
+    assert.deepEqual(calls, [[2, "evening"], [3, "evening"]]);
+    const at = (record, time) => compare(h, record).compare(change).find(item => item.timing === time);
+    const held = at(rx, "evening");
+    assert.deepEqual([...held.axes], ["前後不明"]);
+    for (const state of [held.before, held.after]) {
+      assert.equal(state.kind, "unknown");
+      assert.equal(state.quantity, undefined);
+      assert.deepEqual(Object.keys(state.fields), []);
+    }
+    assert.match(at(rx, "morning").after.fields["指示の記載"].join(), /1\/2錠/);
+    assert.doesNotMatch(content(table.querySelector(".rx-dose-grid")), /合成錠A/);
+    assert.match(content(table.querySelector(".rx-dose-grid")), /合成錠B/);
+    assert.match(content(table.querySelector(".rx-dose-outside")), /合成錠A.*日ごとの指示を確認.*透析日/s);
+    // The display must not change which times a preparation edit can select.
+    assert.deepEqual([...h.run("rxDoseProjection")(rx).rows[0].slots], ["morning", "evening"]);
+    const ordinary = structuredClone(rx);
+    ordinary.lines[0].direction.supplements = [];
+    const plain = open(h.run("rxDoseTable")(() => ordinary));
+    assert.match(content(plain.querySelector(".rx-dose-grid")), /合成錠A/);
+    assert.equal(plain.querySelector(".rx-schedule-view"), null);
+    const noSchedule = {...rx, instructions: rules};
+    const alone = open(h.run("rxDoseTable")(() => noSchedule));
+    assert.match(content(alone.querySelector(".rx-dose-grid")), /合成錠A/);
+    assert.equal(alone.querySelector(".rx-schedule-view"), null);
+    const pending = {...am, status: "unknown", value: undefined};
+    const alternate = structuredClone(rx);
+    alternate.lines[0].direction.supplements.push({kind: "3", text: "隔日"});
+    for (const blocked of [alternate, {...rx, instructions: [pending, ...rules]},
+      {...rx, instructions: [am, ...rules, {...pending, timings: evening}]}]) {
+      const state = at(blocked, "evening").after;
+      assert.equal(state.kind, "unknown");
+      assert.doesNotMatch(state.warnings.join(), /加工指示が重複/);
+    }
+    for (const field of ["started_on", "ended_on"]) {
+      const missing = at({...rx, lines: [{...line, [field]: null}]}, "evening").after;
+      assert.doesNotMatch(missing.warnings.join(), /加工指示が重複/);
+      assert.equal(missing.kind, "unknown");
+    }
+    assert.deepEqual(rx, original);
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 function checkScheduleChanges() {
   const h = rxWorkspaceHarness();
   try {
@@ -1000,6 +1062,7 @@ module.exports = [
   whenPharmacy(collected("1740 起点や補足の照合が必要な薬だけ日別の回数と時点の比較を保留する", checkRecordedScheduleChanges)),
   whenPharmacy(collected("1740 用法の続きがある連日指示と周期の休薬を元の記載として残す", checkDailyAndRestRecords)),
   whenPharmacy(collected("1740 用法の補足で回数を保留しても1回量の照合と包装・加工の重複を残す", checkRecordedScheduleWarnings)),
+  whenPharmacy(collected("1740 朝の連日指示と用法の続きがあるときも夕の加工指示を照合する", checkUnassignedScheduleTiming)),
   whenPharmacy(collected("1740 同じ版の薬・剤・時点ごとに包装と期間開始、組の対象を分ける", checkScheduleChanges)),
   whenPharmacy(collected("1740 夕だけの別包と粉砕の解除は朝に適用せず、以前の包装を再開しない", checkEveningOnly)),
   whenPharmacy(collected("1740 重なり、空白、起点や時点不明を残し、補足を指示に変換しない", checkScheduleBoundaries)),

@@ -104,13 +104,16 @@ function rxChangeDose(row, timing, date, {periods, active, plan}) {
   if (blocked) return state;
   const value = entry?.item.value;
   let kind, start = starts_on, end = ends_on;
-  // Only ordinary daily rows bypass the calendar. A plan without a matching
-  // course has already explained why this timing could not be resolved.
+  // A withheld line has no calendar to expand. Its recorded bounds still
+  // have to pass the same checks as a course before checking preparation.
   if (!plan && pattern === "daily") {
     // A time specified in another period cannot establish this period's dose.
     if (!timings.length) return warn("服用時点不明");
     dose = rxDoseAllocation(entry, value || {}, timings);
     kind = "dose";
+  } else if (!entry && plan?.lineCheck && timings.length) {
+    state.allocationCheck = true;
+    warn(plan.lineCheck);
   } else {
     if (!course?.days.length) return warn(plan?.reasons.join("、") || "日程を確認");
     if (dose?.step) {

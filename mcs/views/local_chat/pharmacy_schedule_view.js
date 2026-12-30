@@ -285,6 +285,7 @@ function rxScheduleForRow(model, row, periods) {
   // Another instruction may still expand this row. Keep the reason beside it.
   if (row.recheckSchedule) warn(RX_SCHEDULE_RECHECK);
   const courses = [];
+  let uncovered;
   const preview = !model.rx.prescription_id && !model.rx.instruction_state && (model.rx.header || model.rx.rows);
   if (model.index.state === "unreadable" || model.index.state === "unavailable" && !preview) {
     warn("追加指示を確認できません");
@@ -295,12 +296,17 @@ function rxScheduleForRow(model, row, periods) {
   } else if (!applicable && row.staleSchedule) {
     warn(RX_SCHEDULE_RECHECK);
   } else {
-    const checkSupplement = notes.some(s => s.kind === "1" || s.kind === "5");
     for (const period of periods) {
-      if (!period.entry && notes.length && !interval) warn(rxTimings(period.timings) + "の日程を補足だけでは特定できません");
-      else courses.push(rxScheduleCourse(line, period, checks, checkSupplement));
+      if (!period.entry && notes.length && !interval) {
+        uncovered = rxTimings(period.timings) + "の日程を補足だけでは特定できません";
+        warn(uncovered);
+      } else courses.push(rxScheduleCourse(line, period, checks, row.checkSupplement));
     }
   }
+  // Check preparation for a recorded time outside a dated course. A pending
+  // schedule or an unresolved interval cannot supply that scope.
+  const lineCheck = uncovered && row.checkSupplement && !row.spaced && !row.recheckSchedule &&
+    courses.some(c => c.allocationCheck && c.days.length) ? uncovered : null;
   const firstDate = course => course.start || course.days[0]?.date || course.end || "9999-12-31";
   courses.sort((a, b) => firstDate(a).localeCompare(firstDate(b)));
   const byDate = new Map();
@@ -335,7 +341,7 @@ function rxScheduleForRow(model, row, periods) {
   const signature = date => byDate.get(date).map(d => [d.entry?.number, d.kind, d.step, d.check?.number].join("/")).join(",");
   const initial = dates.length && signature(dates[0]);
   const change = dates.find(date => byDate.get(date).some(d => d.kind !== "excluded" || d.step) && signature(date) !== initial);
-  return {key, edition: model.index.edition, courses, byDate, dates, first: active[0], last: active.at(-1),
+  return {key, edition: model.index.edition, courses, lineCheck, byDate, dates, first: active[0], last: active.at(-1),
     next: active[1], change, reasons: [...reasons], fromCode: row.fromCode && courses.some(c => c.days.some(d => d.usesLineTimes)), notes};
 }
 

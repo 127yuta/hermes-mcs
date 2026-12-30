@@ -3,6 +3,15 @@
   "title": "用法の補足があっても1回量の違いと加工指示の重複を表示",
   "summary": "前日との比較で、用法の補足だけを理由に日別の回数と時点を保留した場合も、処方行と指示の1回量が異なるときは照合を促します。包装の指示や同じ方法の加工指示が重なるときは、重複の案内と追加指示の番号を表示します。",
   "upgrade": "追加操作は不要です。",
-  "details": ["期間と照合する時点が分かる範囲で、包装や加工の指示の空白も示します。日別の回数や用量は補いません。"],
-  "refs": ["mcs/views/local_chat/pharmacy_schedule_view.js", "mcs/views/local_chat/pharmacy_schedule_diff.js"]
+  "details": [
+    "期間と照合する時点が分かる範囲で、包装や加工の指示の空白も示します。日別の回数や用量は補いません。",
+    "「漸減」や「用法の続き」の補足と連日の追加指示がある薬は、服用時点の表から「日ごとの指示」の確認に案内します。朝だけに連日の指示がある場合も、処方行の期間と夕の時点が分かれば、夕の加工指示の重複と両方の指示番号を表示します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_schedule_view.js",
+    "mcs/views/local_chat/pharmacy_schedule_diff.js",
+    "mcs/views/local_chat/pharmacy_dose_view.js",
+    "mcs/views/local_chat/pharmacy_dose_table.js",
+    "docs/specs/pharmacy-schedule-view.md"
+  ]
 }
