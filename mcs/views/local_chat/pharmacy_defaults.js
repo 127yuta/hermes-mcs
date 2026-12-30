@@ -471,16 +471,21 @@ function rxDefaultsSection(patientId, current, readPart, patient = null) {
 // A read or manual entry stays independent of a previous Do. Only a proposal
 // verified for this draft can modify empty preparation cells.
 function rxReadCarry(grid, {kind, note, route, available}) {
-  const option = el("option", "定期（前回の続き）", "", {value: "continue"});
   const bar = el("div", null, "rx-default-bar rx-read-carry", {role: "status"});
   let offer, selected, applied, dates, changing = false;
-  const continueHere = el("button", "定期（前回の続き）にする", "text-button", {type: "button", onclick: () => {
-    if (!available() || kind.value || !kind.contains(option) || !offer?.matches()) return;
-    kind.value = option.value;
+  // A proposal is an action, never a new saved prescription kind or draft option.
+  const choose = focus => {
+    if (!available() || kind.value || !offer?.matches()) return;
+    selected = offer;
+    hide();
+    bar.replaceChildren(el("span", "前回の続き（未反映）"));
+    kind.value = "regular";
     kind.dispatchEvent(new Event("input", {bubbles: true}));
-    bar.tabIndex = -1;
-    bar.focus({preventScroll: true});
-  }});
+    if (focus === bar) bar.tabIndex = -1;
+    focus.focus({preventScroll: true});
+  };
+  const option = el("button", "定期（前回の続き）", "text-button rx-continue", {type: "button", onclick: () => choose(kind)});
+  const continueHere = el("button", "定期（前回の続き）にする", "text-button", {type: "button", onclick: () => choose(bar)});
   const hide = () => {
     option.remove();
     continueHere.remove();
@@ -494,7 +499,8 @@ function rxReadCarry(grid, {kind, note, route, available}) {
   const scope = input => JSON.stringify([input.institution, input.department, input.prescriber, input.issued_on,
     input.lines.map(({one_pack, pack_exclusion, pack_exclusion_note, started_on, ended_on, ...line}) => line),
     input.mixes, input.medication_changes]);
-  const periods = input => JSON.stringify(input.lines.map(line => [line.started_on, line.ended_on]));
+  const comparisonKey = input => JSON.stringify([input.instructions,
+    input.lines.map(line => [line.started_on, line.ended_on])]);
   const unchanged = item => grid.prep.groups.includes(item.group) && item.key === signature(item.group);
   const signature = g => JSON.stringify([g.kind, g.keys, g.timings, g.label || "", g.note || ""]);
   const sameMark = (row, mark) => row.line.pack_exclusion === mark.pack_exclusion &&
@@ -540,22 +546,16 @@ function rxReadCarry(grid, {kind, note, route, available}) {
     bar.replaceChildren(el("span", message));
     return true;
   };
-  const choose = () => {
-    if (kind.value !== "continue") return;
-    kind.value = "regular";
-    selected = offer;
-    hide();
-    if (selected) bar.replaceChildren(el("span", "前回の続き（未反映）"));
-  };
-  for (const type of ["input", "change"]) kind.addEventListener(type, choose);
   function refresh(input) {
     if (changing || !offer && !selected) return;
     if (offer && (kind.value || !offer.matches())) hide();
     if (!selected) return;
-    if (route() && kind.value === "regular" && selected.scope === scope(input()) && selected.rows.every((row, i) =>
-        grid.rows()[i] === row) && (!applied || applied.added.every(unchanged) &&
-          [...applied.marks].every(([row, mark]) => sameMark(row, mark)))) return;
-    dates = null;
+    const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
+    const sameCourse = route() && kind.value === "regular" && selected.scope === scope(input()) &&
+      selected.rows.length === rows.length && selected.rows.every((row, i) => rows[i] === row);
+    if (sameCourse && (!applied || applied.added.every(unchanged) &&
+        [...applied.marks].every(([row, mark]) => sameMark(row, mark)))) return;
+    if (!sameCourse) dates = null;
     if (applied) remove("入力が変わったため、調剤の自動分を外しました。");
     else reset();
   }
@@ -563,10 +563,23 @@ function rxReadCarry(grid, {kind, note, route, available}) {
   // Match the row itself: removing or reordering another drug changes its position.
   const cleared = new WeakMap();
   const packing = group => group.kind === "one_pack" || group.kind === "separate";
-  const beforeEdit = drugs => {
+  const beforeEdit = (drugs, plan) => {
+    // A cell split produces a manual replacement and untouched pieces of the
+    // original group. Only the complete original group can be revalidated.
+    const keepDates = dates && (plan.type === "cell" || plan.type === "exclude" ||
+      plan.type === "group" && packing(plan.values || plan.item)) ? grid.readCarry.beforePacking() : null;
+    const split = plan.type === "cell" && applied?.added.some(item => item.group === plan.item && unchanged(item));
+    const remnants = split ? plan.groups.filter(group => group !== plan.values && !grid.prep.groups.includes(group)) : [];
+    if (plan.type === "exclude" && !plan.remove) {
+      for (const item of applied?.added || []) {
+        if (item.group.kind === "one_pack" && item.group.keys.includes(plan.row.dataset.key)) remnants.push(item.group);
+      }
+    }
     const prior = grid.prep.groups.map(group => ({...group, keys: [...group.keys], timings: [...(group.timings || [])]}));
     const excluded = drugs.filter(row => row.line.pack_exclusion);
     return () => {
+      keepDates?.();
+      if (applied && remnants.length) applied.added = [...applied.added, ...remnants.map(group => ({group, key: signature(group)}))];
       for (const row of drugs) {
         const times = cleared.get(row) || new Set();
         for (const group of prior) {
@@ -657,7 +670,7 @@ function rxReadCarry(grid, {kind, note, route, available}) {
     }
     if ((!added.length && !marks.size) || groups.length > 20 || grid.losesPrepTargets(groups)) return false;
     const source = request.previous;
-    applied = {added, marks, before, packed, periods: periods(submission.input), request: {...request, adopted, candidate_digest: result.candidate_digest}};
+    applied = {added, marks, before, packed, key: comparisonKey(submission.input), request: {...request, adopted, candidate_digest: result.candidate_digest}};
     changing = true;
     try {rxApplyPrep(grid, {type: "defaults", groups, marks});}
     finally {changing = false;}
@@ -687,14 +700,28 @@ function rxReadCarry(grid, {kind, note, route, available}) {
   }
   async function renew(submission, inspect, active) {
     const {input, periods: evidence} = submission;
-    if (!applied || evidence?.carryover || !evidence?.read_carryover || applied.periods === periods(input)) return;
-    const used = applied, {candidate_digest, adopted, ...basis} = applied.request;
-    const original = withoutAutomaticExclusions(submission, used);
-    const data = await inspect({...submission, input: original}, {read_carryover: {...basis, preview: true}});
+    if (!evidence?.read_carryover) return;
+    const used = applied || dates;
+    if (!used) return;
+    const {carryover, read_carryover, ...periods} = evidence;
+    const automatic = new Map(carryover?.targets.map(item => [item.target.number, item.source.number]));
+    const original = withoutAutomaticExclusions(submission, applied);
+    const probe = {...original, lines: original.lines.map((line, i) => automatic.has(i + 1) ?
+      {...line, started_on: null, ended_on: null} : line)};
+    const key = comparisonKey(probe);
+    if (used.key === key) return;
+    periods.period_origins = periods.period_origins.map((origin, i) => automatic.has(i + 1) ? {origin: "unknown_draft"} : origin);
+    const {candidate_digest, adopted, ...basis} = read_carryover;
+    const data = await inspect({...submission, input: probe, periods}, {read_carryover: {...basis, preview: true}});
     const result = data?.read_carryover;
-    if (!active() || !submission.matches() || used !== applied) throw new Error("入力が変わりました。もう一度確認してください。");
+    if (!active() || !submission.matches() || used !== (applied || dates)) throw new Error("入力が変わりました。もう一度確認してください。");
     verifyGroups(result, adopted);
-    used.periods = periods(input);
+    for (const [position, previous] of automatic) {
+      if (!result.continuation?.some(item => item.position === position && item.previous_position === previous && item.eligible)) {
+        throw new Error("前回の開始日を照合できません。開始日を確認してください。");
+      }
+    }
+    used.key = key;
     evidence.read_carryover = used.request = {...basis, adopted, candidate_digest: result.candidate_digest};
   }
   async function compare(submission, data, inspect, active, applyStarts) {
@@ -732,9 +759,9 @@ function rxReadCarry(grid, {kind, note, route, available}) {
       return false;
     }
     if (!selected) {
-      if (!kind.value && !kind.contains(option)) {
+      if (!kind.value && !offer) {
         offer = {previous: request.previous, rows, scope: scope(input), matches};
-        kind.append(option);
+        note.after(option);
         bar.replaceChildren(continueHere);
       }
       return false;
@@ -754,7 +781,7 @@ function rxReadCarry(grid, {kind, note, route, available}) {
     if (applyStarts && checked.regular_starts?.carryover && (unpaired || checked.period_review?.can_register === true)) {
       const positions = new Map(result.continuation.filter(row => row.eligible === true)
         .map(row => [row.position, row.previous_position]));
-      dates = {...request, adopted: {}, candidate_digest: result.candidate_digest};
+      dates = {key: comparisonKey(input), request: {...request, adopted: {}, candidate_digest: result.candidate_digest}};
       if (applyStarts(submission, checked.regular_starts, {...request.previous, positions})) {
         if (unpaired) note.textContent = "開始日は仮の案です。登録前に手帳と処方の対応を確認してください。";
         return true;
@@ -764,7 +791,23 @@ function rxReadCarry(grid, {kind, note, route, available}) {
     if (!packing && !bar.children.length) bar.append(el("span", "自動で入る調剤方法と開始日はありません。"));
     return packing;
   }
+  // Called only by the existing single-step undo after its row, revision and role checks.
+  const captureUndo = () => {
+    const prior = applied && {...applied, key: null};
+    const selection = selected && {...selected}, priorDates = dates;
+    const children = [...bar.children];
+    const old = grid.rows().map(row => [row, new Set(cleared.get(row))]);
+    return () => {
+      for (const [row, times] of old) cleared.set(row, times);
+      if (!prior || !route() || kind.value !== "regular" || !prior.added.every(unchanged)) return;
+      selected = selection;
+      applied = prior;
+      dates = priorDates;
+      if (dates) grid.readCarry.keepDates();
+      bar.replaceChildren(...children);
+    };
+  };
   const restoreDates = () => {if (selected) selected.restore = true;};
-  return {bar, refresh, compare, draft, retained, reset, renew, beforeEdit, restoreDates, withdrawOffer: hide,
-    request: auto => applied?.request || (auto ? dates : null)};
+  return {bar, refresh, compare, draft, retained, reset, renew, beforeEdit, captureUndo, restoreDates, withdrawOffer: hide,
+    request: auto => applied?.request || (auto ? dates?.request : null)};
 }

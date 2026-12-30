@@ -3078,7 +3078,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
     active: canCopy, edits: () => edits, scope: () => rxWriteScope(form, patientId), identity, invalidateOutlook: nextRegular.clear,
   });
   const carry = grid.readCarry;
-  if (carry) carry.keepDates = () => adopted?.keepDates();
+  if (carry) {
+    carry.keepDates = () => adopted?.keepDates();
+    carry.beforePacking = () => {
+      const basis = adopted;
+      return basis?.matches() ? () => {if (basis === adopted) basis.keepDates();} : null;
+    };
+  }
   // A history copy can be present before the defaults bar supplies the comparison.
   if (copySource?.onetime) grid.changed();
   const priorNotes = el("details", null, "rx-keys", {hidden: true});

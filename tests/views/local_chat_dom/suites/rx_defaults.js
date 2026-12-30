@@ -884,3 +884,6 @@ module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryRes
 
 module.exports.push(whenPharmacy(collected("1874 continuation manual", () => require("../rx_carryover").checkCarryover("manual"))));
 module.exports.push(whenPharmacy(collected("1887 checkNextRegularRetirement", checkNextRegularRetirement)));
+for (const mode of ["blank", "split", "exclude", "instructions"]) {
+  module.exports.push(whenPharmacy(collected("1874 continuation " + mode, () => require("../rx_carryover").checkCarryover(mode))));
+}

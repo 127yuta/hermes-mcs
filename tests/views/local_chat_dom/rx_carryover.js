@@ -41,7 +41,12 @@ async function checkCarryover(mode) {
     };
     const form = h.run("rxForm")(1, record, () => {}, options), grid = form.grid;
     const kind = form.querySelector('[name="prescription_kind"]');
-    const offered = () => [...kind.children].some(item => item.value === "continue");
+    if (mode === "blank") {
+      grid.insertRow(grid.rps()[0], grid.rows()[0]);
+      assert.equal(grid.rows()[1].inputs.drug_name.value, "");
+    }
+    const offered = () => !!form.querySelector(".rx-continue");
+    const choices = [...kind.children].map(item => item.value);
     const tick = async () => {await settle(); h.flush(); await settle();};
     if (book) h.type(form, day, form.querySelector('[name="issued_on"]'));
     await tick();
@@ -60,6 +65,7 @@ async function checkCarryover(mode) {
       return;
     }
     assert.ok(offered(), mode);
+    assert.deepEqual([...kind.children].map(item => item.value), choices, "the draft select stays stable");
     assert.equal(calls[0].entry_route, book ? "techo_qr" : mode === "manual" ? "manual" : "paper_qr");
     assert.equal(grid.prep.groups.length, 0);
     if (mode === "cleared") {
@@ -73,7 +79,7 @@ async function checkCarryover(mode) {
       return;
     }
     if (book) button(form, "定期（前回の続き）にする").click();
-    else h.type(form, "continue", kind);
+    else button(form, "定期（前回の続き）").click();
     await tick();
     assert.equal(kind.value, "regular");
     if (mode === "unavailable") {
@@ -86,6 +92,55 @@ async function checkCarryover(mode) {
     assert.equal(grid.readCarry.retained().size, 1);
     assert.equal(grid.readCarry.draft(grid.rows()[0]).one_pack, null);
     assert.equal(grid.readCarry.request().adopted.prep_groups.length, 1);
+    if (mode === "instructions") {
+      const carry = grid.readCarry;
+      const request = carry.request();
+      const input = {instructions: [{kind: "packing", note: "合成"}],
+        lines: [{started_on: day, ended_on: day}, {started_on: day, ended_on: day}]};
+      const periods = {read_carryover: request, period_origins: [{origin: "auto"}, {origin: "manual"}],
+        carryover: {targets: [{target: {number: 1}, source: {number: 2}}]}};
+      const next = "a".repeat(64);
+      await carry.renew({input, rows: grid.rows(), periods, matches: () => true}, async (probe, options) => {
+        assert.equal(probe.periods.carryover, undefined);
+        assert.equal(probe.periods.read_carryover, undefined);
+        assert.equal(probe.periods.period_origins[0].origin, "unknown_draft");
+        assert.equal(probe.input.lines[0].started_on, null);
+        assert.equal(probe.input.lines[1].started_on, day);
+        assert.equal(probe.input.instructions[0].note, "合成");
+        assert.equal(options.read_carryover.preview, true);
+        assert.equal(options.read_carryover.candidate_digest, undefined);
+        assert.equal(options.read_carryover.adopted, undefined);
+        return {read_carryover: {candidate_digest: next, proposals: request.adopted,
+          continuation: [{position: 1, previous_position: 2, eligible: true}]}};
+      }, () => true);
+      assert.equal(periods.read_carryover.candidate_digest, next);
+      assert.equal(carry.request().candidate_digest, next);
+      assert.equal(input.lines[0].started_on, day);
+    }
+    if (mode === "split" || mode === "exclude") {
+      const [first, second] = grid.rows();
+      const original = grid.prep.groups[0];
+      const remember = h.run("rxPrepUndo")(grid, first.inputs.drug_name, "包装変更");
+      const replacement = {kind: "separate", keys: [first.dataset.key], timings: ["morning"]};
+      const rest = {...original, keys: [second.dataset.key]};
+      h.run("rxApplyPrep")(grid, mode === "split" ?
+        {type: "cell", item: original, groups: [rest, replacement], values: replacement} :
+        {type: "exclude", row: first, reason: "other", note: "合成"});
+      remember();
+      await tick();
+      assert.equal(grid.prep.groups.length, mode === "split" ? 1 : 0);
+      if (mode === "split") assert.equal(grid.prep.groups[0], replacement);
+      else assert.equal(first.line.pack_exclusion, "other");
+      assert.equal(second.line.one_pack, null);
+      assert.equal(grid.readCarry.request(), null);
+      const n = calls.length;
+      grid.history.bar.querySelector("button").click();
+      await tick();
+      assert.equal(grid.prep.groups[0], original);
+      assert.equal(grid.readCarry.retained().size, 1);
+      assert.ok(calls.slice(n).some(req => req.preview), "undo revalidates the proposal");
+      assert.equal(grid.readCarry.request().adopted.prep_groups.length, 1);
+    }
     button(form, "調剤の自動分を外す").click();
     await tick();
     assert.equal(grid.prep.groups.length, 0);
