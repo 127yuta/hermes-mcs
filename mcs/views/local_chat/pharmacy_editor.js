@@ -12,7 +12,7 @@ const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・
   " 行のメニューの先頭で Space を押すと、その薬の選択を切り替えます。ほかの項目で Space を押すと、その操作を実行します。G（調剤）と C（混合）はこの薬と選択中の薬、I（追加指示）と X（包外）はこの薬だけが対象です。" +
   " 夕だけを変えるときは「服用・投与」の夕の欄を開きます。X はこの薬を全時点で一包化から外す操作です。" +
   " 時点を指定して一包化や別包を変えたら、調剤の指示で「今回だけ」を選べます。もう一度押すと指定を外せます。いつもの調剤方法は変わりません。" +
-  " F8 次の要入力　Shift+F8 前の要入力。" +
+  " F8 次の要入力　Shift+F8 前の要入力。差分・確認で変更理由を選ぶと該当欄へ移り、「元の位置へ」で入力を再開できます。" +
   " 薬品を選び、用量・単位・力価区分、剤形・用法、日数か回数の順に入力します。Enter で空行を追加せず、次の剤へ進みます。" +
   " 同じ剤に続けて入力するには、力価区分で Shift+Enter を押すか「＋ 薬品を追加」を選びます。";
 // Do not attach a new version to the old name on the chart.
@@ -1489,7 +1489,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     el("div", null, "rx-grid-scroll", grid.table), grid.missing, grid.undoBar);
   grid.history = rxBatchHistory(grid, lines);
   lines.append(grid.history.bar);
-  const navigation = rxInputNavigation(form, patientId, () => paging.bookmark());
+  const navigation = rxInputNavigation(form, patientId, () => paging.bookmark(), () => ({lines, views, stages, position}));
   const views = rxEntryViews(form, grid, lines, pages, menu, () => paging.refresh(), navigation);
   const tools = el("div", null, "rx-table-tools", grid.count, views.bar, originalButton, pages);
   const extras = el("div", null, "rx-options", memo,
@@ -2526,6 +2526,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     };
     return rxPrescriptionComparison(data, {reviewing, copy, kinds: RX_KINDS, defaults: !current && defaults?.review,
       current, loadedPositions: current && rows.map(row => row.loadedPosition), list: comparisonList, sources: rows,
+      changeNavigation: !reviewing && ((entries, restoreFilter) => navigation.changes.buttons("previous_diff", entries, {
+        edition, restoreFilter, heading: () => outlook.querySelector("h3") || outlook,
+        current: () => turn === previewTurn && comparisonList.edition === edition && matches(),
+      })),
       available, jump: index => {
         const row = rows[index], stage = form.dataset.stage, view = lines.dataset.rxView;
         if (!row || row.inputs.drug_name.value.trim() !== data.lines[index].drug_name) return false;

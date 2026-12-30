@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {document, content, button, settle, StubEvent} = require("../runtime");
-const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, RX_TEST_AM} = require("../rx_support");
+const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, rxChecked, RX_TEST_AM} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 function scan() {
@@ -1257,7 +1257,156 @@ async function checkRequiredGuards() {
   } finally {h.restore();}
 }
 
-module.exports = [checkRequiredNeighbours, checkOptionalJumpKeepsPosition, checkRequiredGuards,
+async function checkReasonTour() {
+  const h = rxWorkspaceHarness();
+  try {
+    const item = scan();
+    for (const line of item.record.lines) line.drug_name = "同名の合成薬";
+    const form = await open(h, item), grid = form.grid, rows = grid.rows();
+    const compare = form.querySelector(".rx-read-comparison");
+    tab(form, "差分・確認");
+    assert.equal(compare.querySelector(".rx-change-reasons"), null);
+    tab(form, "処方内容");
+    for (const row of rows) h.type(form, "2", row.inputs.amount);
+    const origin = rows[5].inputs.amount;
+    visit(origin);
+    grid.table.parentNode.scrollTop = 73;
+    tab(form, "差分・確認");
+    button(compare, "全件").click();
+    const before = JSON.stringify(grid.collect()), count = status(form), posts = h.posts.length;
+    const start = button(compare, "用量の変更 12件へ");
+    start.click();
+    focused(rows[0].inputs.amount);
+    const tour = form.querySelector(".rx-change-tour");
+    assert.match(content(tour), /用量の変更.*1\/12/);
+    button(tour, "前へ").click();
+    focused(rows[11].inputs.amount);
+    button(tour, "次へ").click();
+    focused(rows[0].inputs.amount);
+    button(tour, "次へ").click();
+    focused(rows[1].inputs.amount);
+    grid.table.parentNode.scrollTop = 501;
+    button(form, "元の位置へ").click();
+    focused(origin);
+    assert.equal(grid.table.parentNode.scrollTop, 73);
+    assert.equal(JSON.stringify(grid.collect()), before);
+    assert.equal(status(form), count);
+    assert.equal(h.posts.length, posts);
+    tab(form, "差分・確認");
+    button(compare, "用量の変更 12件へ").click();
+    focused(rows[1].inputs.amount);
+    h.model.patient = 2;
+    button(tour, "次へ").click();
+    focused(rows[1].inputs.amount);
+    h.model.patient = 1;
+    grid.removeRow(rows[0]);
+    button(tour, "次へ").click();
+    focused(compare.querySelector("h3"));
+    assert.equal(tour.hidden, true);
+  } finally {h.restore();}
+}
+
+async function checkReasonFields() {
+  const h = rxWorkspaceHarness();
+  try {
+    const item = singleRead(), form = await open(h, item), rp = form.grid.rps()[0];
+    const compare = form.querySelector(".rx-read-comparison");
+    const boxes = ["morning", "evening"].map(key => rp.timingBoxes.find(box => box.name === "timing-" + key));
+    for (const box of boxes) box.checked = true;
+    h.type(form, "2026-12-21", rp.inputs.started_on);
+    visit(rp.inputs.days);
+    tab(form, "差分・確認");
+    button(compare, "開始日の変更へ").click();
+    focused(rp.inputs.started_on);
+    const tour = form.querySelector(".rx-change-tour");
+    assert.equal(button(tour, "次へ").hidden, true);
+    button(form, "元の位置へ").click();
+    focused(rp.inputs.days);
+    tab(form, "差分・確認");
+    button(compare, "服用時点の変更 2件へ").click();
+    focused(boxes[0]);
+    button(tour, "次へ").click();
+    focused(boxes[1]);
+    assert.match(content(tour), /夕.*2\/2/);
+    item.source_version = "08";
+    button(tour, "次へ").click();
+    focused(compare.querySelector("h3"));
+  } finally {h.restore();}
+}
+
+async function checkPreviousReason() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, rxPreviousRecord(), () => {});
+    await settle();
+    const rows = form.grid.rows(), outlook = form.querySelector(".rx-outlook");
+    const field = {key: "daily", label: "1日量", before: "2錠", after: "1錠"};
+    const marks = {lines: [2, 1].map(position => ({position, previous_position: position,
+      state: "changed", fields: [field]})), missing: [{position: 3, state: "missing", text: "前回だけの合成薬"}],
+      groups: [], mixes: []};
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {marks, comparison_state: "ok",
+      previous: {prescription_id: 5, version: 1, issued_on: "2026-11-01"}});
+    h.type(form, "合成メモ", rows[0].more.comment);
+    h.flush(); await settle();
+    visit(rows[3].inputs.amount);
+    tab(form, "差分・確認");
+    button(outlook, "用量の変更 2件へ").click();
+    focused(rows[0].inputs.amount);
+    button(form.querySelector(".rx-change-tour"), "次へ").click();
+    focused(rows[1].inputs.amount);
+    h.press(form, "Escape");
+    focused(rows[3].inputs.amount);
+    button(form, "調剤別").click();
+    const lines = form.querySelector(".rx-lines"), view = lines.querySelector(".rx-view-body");
+    view.scrollTop = 37;
+    tab(form, "差分・確認");
+    button(outlook, "用量の変更 2件へ").click();
+    focused(rows[1].inputs.amount);
+    button(form, "元の位置へ").click();
+    assert.equal(lines.dataset.rxView, "prep");
+    assert.equal(view.scrollTop, 37);
+    focused(button(outlook, "用量の変更 2件へ"));
+    assert.equal(h.updated().length, 0);
+  } finally {h.restore();}
+}
+
+async function checkReasonRequiredInterleave() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await open(h, scan()), grid = form.grid, [first, second, third] = grid.rows();
+    for (const row of [first, second]) h.type(form, "", row.inputs.amount);
+    const compare = form.querySelector(".rx-read-comparison"), before = form.dataset.unsaved;
+    visit(second.inputs.amount);
+    tab(form, "差分・確認");
+    const start = button(compare, "用量の変更 2件へ");
+    form.listeners.compositionstart({target: start});
+    start.click();
+    assert.equal(form.dataset.stage, "review");
+    form.listeners.compositionend({target: start});
+    start.click();
+    focused(first.inputs.amount);
+    const tour = form.querySelector(".rx-change-tour");
+    h.press(form, "F8");
+    focused(first.inputs.amount);
+    button(tour, "次へ").click();
+    focused(second.inputs.amount);
+    h.press(form, "F8", {shiftKey: true});
+    focused(second.inputs.amount);
+    button(tour, "前へ").click();
+    focused(first.inputs.amount);
+    assert.equal(form.dataset.unsaved, before);
+    button(form, "元の位置へ").click();
+    focused(second.inputs.amount);
+    visit(third.inputs.amount);
+    tab(form, "差分・確認");
+    button(compare, "用量の変更 2件へ").click();
+    grid.removeRow(third);
+    button(form, "元の位置へ").click();
+    focused(compare.querySelector("h3"));
+  } finally {h.restore();}
+}
+
+module.exports = [checkReasonRequiredInterleave, checkReasonTour, checkReasonFields, checkPreviousReason, checkRequiredNeighbours, checkOptionalJumpKeepsPosition, checkRequiredGuards,
   checkCopiedInstructionNeighbours, checkPackExclusionDestination,
   checkManualDrugFields, checkCorrectionServerCount, checkCorrectionRevalidation,
   checkCorrectionConversion, checkReadConversion, checkCorrectionSupplementDose, checkSupplementUnitDependencies,
