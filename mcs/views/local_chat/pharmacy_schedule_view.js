@@ -220,6 +220,9 @@ function rxScheduleCourse(line, period, checks, checkSupplement) {
     if (!rxScheduleCount(interval, 31)) return stop("服用間隔を確認してください");
     const weekday = (dayOf(first).getUTCDay() + 6) % 7, codes = Object.keys(RX_IX_WEEKDAYS);
     const detail = course.steps.length ? null : part(value);
+    // Keep the timing scope for overlaps even when it cannot label an off day.
+    const offDay = kind => ({kind, entry, timings: detail.timings,
+      hideLineTimes: !!course.allocationCheck && !item.timings?.length});
     for (let offset = 0; offset < span; offset++) {
       const date = shiftDay(first, offset);
       if (titration) {
@@ -229,9 +232,9 @@ function rxScheduleCourse(line, period, checks, checkSupplement) {
       } else if (alternating) {
         add(date, course.steps[offset % course.steps.length]);
       } else if (pattern === "cycle" && (offset + (phase === "off" ? on : 0)) % (on + off) >= on) {
-        add(date, {kind: "rest", entry, timings: detail.timings});
+        add(date, offDay("rest"));
       } else if (offset % interval || pattern === "weekdays" && !weekdays.includes(codes[(weekday + offset) % 7])) {
-        add(date, {kind: "excluded", entry, timings: detail.timings});
+        add(date, offDay("excluded"));
       } else add(date, detail);
     }
   }
@@ -352,7 +355,7 @@ function rxScheduleLabel(course, line) {
 }
 
 function rxScheduleDayText(day, summary = false) {
-  const times = rxTimings(day.timings), stage = day.step && "第" + day.step + "段階";
+  const times = day.hideLineTimes ? "" : rxTimings(day.timings), stage = day.step && "第" + day.step + "段階";
   if (day.kind === "check") return rxInstructionLine(stage, times || "時点未定", "期間要確認", day.reason);
   if (day.kind === "gap") return rxInstructionLine(times, "段階の指定なし");
   if (day.kind === "rest") return rxInstructionLine(times, "休薬");

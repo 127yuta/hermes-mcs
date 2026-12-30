@@ -57,13 +57,7 @@ function rxChangeDose(row, timing, date, {periods, active, plan}) {
   }
   const {entry, pattern, starts_on, ends_on, timings, check} = active[0];
   const course = active.length === 1 ? plan?.courses.find(c => c.entry === entry) : null;
-  if (course?.allocationCheck) {
-    state.allocationCheck = true;
-    const recorded = (plan.byDate.get(date) || []).filter(d => d.entry === entry && d.recorded != null &&
-      (!d.timings.length || d.timings.includes(timing))).map(d => rxInstructionLine(
-        pattern === "specific_dates" && "指定日", d.step && "第" + d.step + "段階", d.recorded)).filter(Boolean);
-    if (recorded.length) state.fields["指示の記載"] = recorded;
-  }
+  if (course?.allocationCheck) state.allocationCheck = true;
   // Calendar checks can already explain a missing time. A period check is
   // also in course.reasons, so report it only once, with its original number.
   if (!check && course?.reasons.length) {
@@ -86,9 +80,26 @@ function rxChangeDose(row, timing, date, {periods, active, plan}) {
     }
     return warn("服用指示が重複");
   }
+  // A withheld allocation can still have a gap or overlapping stages.
+  // Check the same day and timing as the recorded instructions before returning.
+  let dose;
+  if (course?.days.length && (!state.warnings.length || state.allocationCheck)) {
+    const items = (plan.byDate.get(date) || []).filter(d => d.entry === entry &&
+      (!d.timings?.length || d.timings.includes(timing)));
+    if (state.allocationCheck) {
+      const recorded = items.filter(d => d.recorded != null).map(d => rxInstructionLine(
+        pattern === "specific_dates" && "指定日", d.step && "第" + d.step + "段階", d.recorded)).filter(Boolean);
+      if (recorded.length) state.fields["指示の記載"] = recorded;
+    }
+    if (items.length > 1) return warn("段階が重複");
+    dose = items[0];
+    if (!dose && pattern === "titration") return warn("この時点の段階の指定なし");
+    if (dose?.kind === "gap") return warn("段階に空白");
+    if (dose?.kind === "check") return warn(dose.reason);
+  }
   if (state.warnings.length) return state;
   const value = entry?.item.value;
-  let dose, start = starts_on, end = ends_on;
+  let start = starts_on, end = ends_on;
   // Only ordinary daily rows bypass the calendar. A plan without a matching
   // course has already explained why this timing could not be resolved.
   if (!plan && pattern === "daily") {
@@ -98,13 +109,6 @@ function rxChangeDose(row, timing, date, {periods, active, plan}) {
     state.kind = "dose";
   } else {
     if (!course?.days.length) return warn(plan?.reasons.join("、") || "日程を確認");
-    const items = (plan.byDate.get(date) || []).filter(d => d.entry === entry &&
-      (!d.timings?.length || d.timings.includes(timing)));
-    if (items.length > 1) return warn("段階が重複");
-    dose = items[0];
-    if (!dose && pattern === "titration") return warn("この時点の段階の指定なし");
-    if (dose?.kind === "gap") return warn("段階に空白");
-    if (dose?.kind === "check") return warn(dose.reason);
     if (dose?.step) {
       state.step = dose.step;
       if (dose.timingIssue) return warn(dose.timingIssue);

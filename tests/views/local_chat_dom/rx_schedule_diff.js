@@ -236,6 +236,23 @@ function checkScheduleStages() {
     assert.deepEqual([...leap.axes], ["段階", "用量", "適用期間"]);
     assert.match(course([a, b, d]).compare("2028-02-01")[0].after.warnings.join(), /段階に空白/);
     assert.match(course([a, b, {...c, ends_on: d.starts_on}, d]).compare(d.starts_on)[0].after.warnings.join(), /重複/);
+    for (const [steps, date, reason] of [
+      [[a, b, d], "2028-02-01", /段階に空白/],
+      [[a, b, {...c, ends_on: d.starts_on}, d], d.starts_on, /段階が重複/],
+    ]) {
+      const rx = {lines: [drug(1, "段階", {started_on: start, ended_on: end, days: 62,
+        supplements: [{kind: "1", text: "漸減"}]})],
+        instructions: [instruction("schedule", {pattern: "titration", direction: "decrease", steps}, start, end)]};
+      const root = open(h.run("rxDoseTable")(() => rx)), panel = open(root.querySelector(".rx-change"));
+      select(panel, date);
+      const row = visible(panel)[0], [before, after] = row.querySelectorAll(".rx-change-side");
+      assert.match(content(row), /前後不明/);
+      assert.match(content(before), /指示の記載.*段階/);
+      assert.doesNotMatch(content(before), reason);
+      assert.match(content(after), /用法の補足あり.*原本で確認/);
+      assert.match(content(after), reason);
+      assert.doesNotMatch(content(after), /休薬|用量　|1日1回/);
+    }
     const alternate = compare(h, {lines: [drug(1, "隔日", {interval_days: 2}), drug(2, "連日", {started_on: change})],
       instructions: [], prep_groups: [{group_no: 1, kind: "one_pack", positions: [1, 2], timings: morning}]});
     assert.deepEqual([...alternate.dates], [first, change, "2028-01-15"]);

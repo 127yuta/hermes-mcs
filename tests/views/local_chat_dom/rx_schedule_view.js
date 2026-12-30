@@ -399,6 +399,33 @@ async function checkRxScheduleRecordedDates() {
   } finally {form.remove(); h.restore();}
 }
 
+function checkRxScheduleOffDays() {
+  const h = rxWorkspaceHarness(), start = "2027-01-04", end = "2027-01-05";
+  try {
+    const supplements = [{kind: "5", text: "透析日"}];
+    for (const [value, label] of [
+      [{pattern: "cycle", phase: "on", on_days: 1, off_days: 1}, "休薬"],
+      [{pattern: "weekdays", weekdays: ["mon"]}, "指定の対象外"],
+      [{pattern: "every_other_day"}, "指定の対象外"],
+    ]) {
+      for (const [notes, timings, showTime] of [[supplements, [], false], [supplements, ["morning"], true], [[], [], true]]) {
+        const rx = {lines: [drug({started_on: start, ended_on: end, supplements: notes})],
+          instructions: [instruction(value, {timings})]};
+        const root = h.run("rxDoseTable")(() => rx);
+        root.open = true; root.ontoggle();
+        const days = root.querySelector(".rx-schedule-days");
+        days.open = true; days.ontoggle();
+        assert.ok(content(days).includes(label));
+        days.querySelector('[data-date="' + end + '"]').click();
+        const selected = content(days.querySelector(".rx-schedule-selection"));
+        assert.ok(selected.includes(label));
+        assert.equal(selected.includes("朝"), showTime, selected);
+        if (!showTime) assert.doesNotMatch(content(days.parentNode), /朝|1日1回|処方行の記載/);
+      }
+    }
+  } finally {h.restore();}
+}
+
 function checkRxScheduleAllocation() {
   const h = rxWorkspaceHarness();
   try {
@@ -964,6 +991,7 @@ module.exports = [
   whenPharmacy(collected("1727 再確認が必要な指示の薬は理由を残し、毎日薬の日付を展開しない", checkRxScheduleRecheck)),
   whenPharmacy(collected("1727 段階と時点の重なり・空白・数量基準を保つ", checkRxScheduleStages)),
   whenPharmacy(collected("1727 起点不明や用法補足があるときは指定日・段階の記載と薬別の回数を区別する", checkRxScheduleRecordedDates)),
+  whenPharmacy(collected("1727 用法の補足がある休薬日や対象外の日に処方行の時点を補わない", checkRxScheduleOffDays)),
   whenPharmacy(collected("1727 共有指示を薬と段階の時点に絞り、共通の指示量と回数を割り当てない", checkRxScheduleAllocation)),
   whenPharmacy(collected("1727 朝だけの指定日を処方全体に追加しても夕の隔日指示を保つ", checkRxScheduleUncoveredInterval)),
   whenPharmacy(collected("1727 矛盾する日と時点だけを期間要確認にし、他の指示量を保つ", checkRxSchedulePeriodConflict)),
