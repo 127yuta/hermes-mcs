@@ -597,7 +597,7 @@ function rxInputNavigation(form, patientId, bookmark, context) {
 // changes to the proposed lines without replacing, filtering or renumbering the inputs.
 function rxReadComparison(form, source, equal, navigation) {
   const {draft, originals, ids, names} = source, grid = form.grid;
-  const label = draft.source_kind === "techo" ? "お薬手帳" : "処方箋";
+  const label = draft.source_kind === "techo" ? "電子お薬手帳QR" : "処方せんQR";
   const heading = el("h3", label + "と入力中の違い");
   const count = el("span", "", "hc-quiet");
   const filter = el("button", "全件", "text-button", {type: "button"});
@@ -754,10 +754,10 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   const announcement = el("span", "", "sr-only", {role: "status", "aria-atomic": "true"});
   const controls = ["前", "次"].map((direction, index) => {
     const key = index ? "F8" : "Shift+F8", action = direction + "の未入力へ";
+    const long = el("span", action, "rx-read-long"), short = el("span", direction + "へ", "rx-read-short");
     const button = el("button", "", "text-button rx-read-" + (index ? "next" : "prev"),
-      {type: "button", "aria-keyshortcuts": key, onclick: () => move(!index)},
-      el("span", action, "rx-read-long"), el("span", direction + "へ", "rx-read-short"));
-    return {button, action, key};
+      {type: "button", "aria-keyshortcuts": key, onclick: () => move(!index)}, long, short);
+    return {button, action, key, long, short, direction};
   });
   const bar = el("div", null, "rx-read-bar");
   tools.insertBefore(bar, grid.count);
@@ -814,12 +814,18 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     return [name, text].filter(Boolean).join("　");
   };
   const label = () => {
-    for (const [index, {button, action, key}] of controls.entries()) {
-      button.hidden = !issues.length;
+    const single = issues.length === 1;
+    for (const [index, {button, action, key, short, long, direction}] of controls.entries()) {
+      button.hidden = !issues.length || single && !index;
       if (button.hidden) continue;
-      const target = title(destination(!index));
-      button.title = action + "（" + key + "）　" + target;
-      button.setAttribute("aria-label", action + "　" + target);
+      const issue = destination(!index), target = title(issue);
+      const date = issue.input.name === "issued_on" && issue.input.dateName + "へ";
+      const caption = single ? date || (issue.recheck ? "再確認へ" : "未入力へ") : action;
+      const compact = single ? caption : direction + "へ";
+      if (short.textContent !== compact) short.textContent = compact;
+      if (long.textContent !== caption) long.textContent = caption;
+      button.title = caption + "（" + key + "）　" + target;
+      button.setAttribute("aria-label", caption + "　" + target);
     }
   };
   // A pending edit is never replaced by navigation. An untouched instruction
@@ -842,7 +848,7 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
       if (trigger && comparison) comparison.node.closest(".tabbed-panel").reveal();
       else if (bar.hidden) grid.table.closest(".tabbed-panel").reveal();
       const current = same && issues.find(entry => rxSameReference(entry.ref, issue.ref));
-      const field = trigger ? current && problems.linkFor(current.input) : same && controls[reverse ? 0 : 1].button;
+      const field = trigger ? current && problems.linkFor(current.input) : same && controls[reverse && issues.length > 1 ? 0 : 1].button;
       const heading = trigger && comparison ? (problems.summary.hidden ? comparison.heading : problems.summary) : status;
       return {field, heading, reason: !issues.length ? "現在、入力エラーはありません。" :
         "この欄は現在の要入力の一覧にありません。"};

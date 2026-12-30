@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "設定と手順書で読み取り元を「処方せんQR」「電子お薬手帳QR」に統一",
+  "summary": "事業所の設定、手順書、体験版と印刷見本で、読み取るQRの種類を同じ名前で確認できます。手順書には、交付日と調剤日のどちらが入力されるかを表で示しました。",
+  "upgrade": "設定の変更や登録済みデータの更新は不要です。",
+  "details": ["電子お薬手帳QRの交付日は従来どおり原本で確認して入力します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_settings.py", "docs/guides/manual/prescriptions.md"]
+}

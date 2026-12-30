@@ -2,11 +2,14 @@
 import json
 import time
 from unittest import TestCase
+from unittest.mock import patch
 
 from homecare_records import InvalidFields
 import homecare_api
 import homecare_testkit as kit
+import pharmacy_instructions as instructions
 import pharmacy_prescriptions as prescriptions
+from rx_testkit import line
 import test_pharmacy_carryover_registration as carried
 from test_pharmacy_medication_changes import _drug
 
@@ -58,6 +61,31 @@ class PeriodOrigins(TestCase):
         self.assertNotIn("period_origins", record)
         self.assertNotIn("period_origins", prescriptions.prescription(self.db, record["prescription_id"]))
         self.assertNotIn("period_origins", prescriptions.FIELDS + prescriptions.LINE_FIELDS)
+
+    def test_prn_minutes_use_the_same_capability_for_review_and_registration(self):
+        prn = line("合成頓服", form="2", times=5)
+        item = dict(kind="schedule", origin=dict(kind="manual"), status="confirmed",
+                    targets=[dict(scope="line", number=1)],
+                    value=dict(pattern="prn_conditional", condition="合成条件", min_interval_minutes=90))
+        values = self.w.values(START, [prn], instructions=[item], prn_interval_minutes=True)
+        params = self.declared("manual")
+        with self.assertRaisesRegex(ValueError, "stale_client"):
+            self.preview(values, **params)
+        with patch.object(instructions, "PRN_INTERVAL_MINUTES_ENABLED", True):
+            for wrong in (False, 1, "true"):
+                with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "stale_client"):
+                    self.preview(dict(values, prn_interval_minutes=wrong), **params)
+            with self.assertRaises(InvalidFields):
+                self.preview({k: v for k, v in values.items() if k != "prn_interval_minutes"}, **params)
+            for items in ([], [item]):
+                review = self.preview(dict(values, instructions=items), **params)["period_review"]
+                self.assertTrue(review["can_register"])
+                self.assertFalse(review["can_confirm"])
+            body = self.request(values, **params)
+            saved = self.w.write("prescription.create", body)["record"]
+            self.assertNotIn("prn_interval_minutes", saved)
+            self.assertEqual(saved["instructions"][0]["value"]["min_interval_minutes"], 90)
+            self.assertNotIn("min_interval_hours", saved["instructions"][0]["value"])
 
     def test_one_automatic_row_leaves_the_box_unchecked(self):
         params = self.declared("auto", "manual", carryover=self.adopted(lines=(1,)))

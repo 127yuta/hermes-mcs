@@ -67,7 +67,7 @@ async function checkReadRegister() {
     assert.doesNotMatch(content(form), /以前に登録して/);
     // The handbook has no issue date. Only an explicit choice can reuse the dispensing day.
     assert.equal(issued.value, "");
-    assert.match(content(day), /調剤日 12\/20 を使う/);
+    assert.match(content(day), /原本で同日と確認したら[\s\S]*調剤日 12\/20 を使う/);
     h.type(form, "2026-12-19", issued);
     assert.equal(button(day, "調剤日 12/20 を使う").getAttribute("aria-pressed"), "false");
 
@@ -100,7 +100,7 @@ async function checkReadRegister() {
     assert.equal(body.values.lines[0].selection_digest, "d".repeat(64));
     assert.deepEqual(body.read, {id: "one", row_ids: [1], excluded: [], selected_usage_rows: [1]});
     assert.deepEqual(h.posts.find(([path]) => path.endsWith("prescription.preview"))[1].read, body.read);
-    assert.match(content(form), /お薬手帳から登録済み/);
+    assert.match(content(form), /電子お薬手帳QRから登録済み/);
     assert.doesNotMatch(content(form), /読取 合成の用法|照合できませんでした/);
     assert.equal(usage.getAttribute("aria-describedby"), null);
 
@@ -642,7 +642,7 @@ async function checkPaperCrush() {
   } finally {h.restore();}
 }
 
-// 処方箋のコード（#1424）: 交付日はコードの値で、調剤日は無い。調剤グループの初期値は入力欄に入り、
+// 処方せんQR（#1424）: 交付日はコードの値で、調剤日は無い。調剤グループの初期値は入力欄に入り、
 // 薬名の違い・総量の式・指示は、読んだ文字のまま入力欄のそばに出る。
 async function checkPrescriptionCode() {
   const h = rxWorkspaceHarness({readBasis: "rx_51"}), area = document.createElement("div");
@@ -658,7 +658,7 @@ async function checkPrescriptionCode() {
     h.run("rxReadQueue")(area, [item], () => {closed = true;}, () => true, 1);
     await settle();
     const form = area.querySelector("form"), row = form.grid.rows()[0];
-    assert.match(content(form), /処方箋のコードから作成/);
+    assert.equal(form.querySelector(".rx-origin-note").textContent, "処方せんQR");
     assert.doesNotMatch(content(form), /調剤日を入れています/);
     assert.doesNotMatch(content(usageOf(form)), /読取/);
     assert.match(content(row.querySelector(".rx-c-name")), /読取 合成錠B[\s\S]*読取 一包化/);
@@ -683,7 +683,7 @@ async function checkPrescriptionCode() {
     assert.equal(shown.get("読み取った名前と違う薬"), "合成錠B → 合成錠");
     assert.equal(h.created().length, 1);
     assert.deepEqual(h.created()[0][1].read, {id: "rx", row_ids: [1], excluded: []});
-    assert.match(content(form), /処方箋のコードから登録済み/);
+    assert.match(content(form), /処方せんQRから登録済み/);
     assert.ok(closed);
   } finally {h.restore();}
 }

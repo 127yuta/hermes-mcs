@@ -194,14 +194,14 @@ SETTINGS = {
     # #1429: 実機で読めることを確かめてから管理者が有効にする。手入力の処方登録には関わらない。
     "pharmacy.read.enabled": {
         "topic": "処方・調剤・配達",
-        "label": "お薬手帳・処方箋のコードから処方の入力を始める", "type": "bool", "default": False, "clinical": True,
+        "label": "処方せんQR・電子お薬手帳QRから処方の入力を始める", "type": "bool", "default": False, "clinical": True,
         "description": "有効にすると、撮ったコードの内容を処方の入力欄に入れます。登録は手入力と同じ確認画面で行います",
         "admin_only": True, "implemented": True,
     },
     "pharmacy.read.institution_code": {
         "topic": "処方・調剤・配達",
         "label": "事業所の医療機関等コード（10桁）", "type": "str", "default": "", "max_length": 10,
-        "description": "都道府県番号2桁・点数表番号1桁・薬局コード7桁。お薬手帳のコードは、調剤した薬局がこの番号と合うものだけを使えます",
+        "description": "都道府県番号2桁・点数表番号1桁・薬局コード7桁。電子お薬手帳QRは、調剤した薬局がこの番号と合うものだけを使えます",
         "admin_only": True, "implemented": True,
     },
     "pharmacy.delivery.default_confirmation_required": {

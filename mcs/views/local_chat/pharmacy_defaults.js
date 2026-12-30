@@ -97,7 +97,7 @@ function rxDefaultDifferences(grid, plan) {
   return fields;
 }
 
-function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, waitForRelease}) {
+function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, waitForRelease, invalidateOutlook}) {
   grid.prepDifferences = plan => rxDefaultDifferences(grid, plan);
   const bar = el("div", null, "rx-default-bar", {role: "status"});
   const action = (label, onclick) => el("button", label, "button", {type: "button", onclick});
@@ -156,6 +156,7 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
     offer("");
   };
   const read = async apply => {
+    invalidateOutlook();
     const turn = ++generation, {current: inScope, visible, writable} = scope(), version = edits(), before = snapshot();
     const current = () => turn === generation && bar.isConnected && inScope() && writable();
     const unchanged = () => current() && visible() && active() && version === edits() && before === snapshot() &&

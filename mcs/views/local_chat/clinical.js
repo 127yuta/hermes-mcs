@@ -337,7 +337,12 @@ function prescriptionAllergies(patientId, initial, onPatient, onReload) {
       return;
     }
     notice.ready = true;
-    notice.replaceChildren(...allergyStates(allergies).map(row =>
+    const states = allergyStates(allergies);
+    if (states.every(row => row.state === "unchecked")) {
+      notice.replaceChildren(allergyNotice(allergies));
+      return;
+    }
+    notice.replaceChildren(...states.map(row =>
       el("p", row.values.map(value => `${row.label}：${value}`).join("\n"), row.cls)));
   };
   if (Array.isArray(initial?.items)) notice.updateFor(patientId, initial);
