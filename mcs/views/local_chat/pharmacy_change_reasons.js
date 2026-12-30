@@ -938,7 +938,12 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
     targets: () => [...buttons.values()],
     async review(checked) {
       const result = [];
-      if (current?.period_confirmed_at && !rxEqual(current.medication_changes || [], checked.medication_changes)) {
+      // Reordering can renumber the same drug, or a correction can reuse its number for another drug.
+      // Follow the preview's decision and keep the original comparison for older responses.
+      const kept = checked.period_confirmation_kept;
+      const corrected = kept === false && checked.medication_withdrawals?.length > 0;
+      if (current?.period_confirmed_at && kept !== true &&
+          (corrected || !rxEqual(current.medication_changes || [], checked.medication_changes))) {
         result.push(el("p", "薬ごとの変更を保存すると、服用期間の確定が解除されます。", "hc-caution"));
       }
       const events = saved.size ? (await rxMedicationOriginals(current)).events : new Map();
