@@ -409,6 +409,49 @@ async function checkPrnReturnToLink() {
   }
 }
 
+// Pressing the link of the instruction already being edited returns to its editor.
+// Only another instruction waits, and its request ends when the editor is closed.
+async function checkPrnReopenWhileEditing() {
+  const h = rxWorkspaceHarness();
+  const rules = [1, 2].map(number => schedule(number, limits, {targets: [{scope: "rp", number}]}));
+  const lines = [prn(), {...prn(), rp_no: 2}];
+  const form = h.run("rxForm")(1, prescription(lines, {instructions: rules}), () => assert.fail("navigation cannot save"));
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form;
+    const body = form.querySelector(".rx-view-body");
+    const links = () => body.querySelectorAll(".rx-prn-source").map(source => source.querySelector("button"));
+    const notice = () => form.querySelectorAll(".hc-caution").find(node => node.getAttribute("role") === "status" &&
+      node.parentNode.className.split(" ").includes("rx-next"));
+    const press = index => {
+      form.querySelector('[data-rx-view="dose"]').click();
+      links()[index].click();
+    };
+    press(0);
+    const editor = grid.instructionInput;
+    assert.ok(editor);
+    for (const turn of [1, 2]) {
+      form.querySelector(".rx-input-back").click();
+      press(0);
+      assert.ok(grid.instructionInput === editor && document.activeElement === editor, "the same editor, turn " + turn);
+      assert.ok(notice().hidden);
+    }
+    form.querySelector(".rx-input-back").click();
+    press(1);
+    assert.ok(grid.instructionInput === editor && !notice().hidden);
+    assert.match(notice().textContent, /別の指示を開いてください/);
+    press(0);
+    assert.ok(document.activeElement === editor && notice().hidden, "opening the edited instruction answers the request");
+    form.querySelector(".rx-input-back").click();
+    press(1);
+    assert.ok(!notice().hidden);
+    editor.closest("fieldset").querySelectorAll("button").find(node => node.textContent === "やめる").click();
+    assert.ok(!grid.instructionInput && notice().hidden, "closing the editor ends the request");
+    assert.equal(h.posts.length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
 async function checkPrnChangeOfForm() {
   const h = rxWorkspaceHarness();
   try {
@@ -599,6 +642,7 @@ async function checkPrnReadSaveAndCopy() {
 
 module.exports = [
   whenPharmacy(collected("頓服の追加指示から入力欄へ移り、押したリンクに戻る", checkPrnReturnToLink)),
+  whenPharmacy(collected("編集中の追加指示は開き直せ、別の指示の案内は編集を終えると消える", checkPrnReopenWhileEditing)),
   whenPharmacy(collected("頓服の薬別の1回量と剤の交付回分を指示ごとの条件・上限から区別する", checkPrnProjection)),
   whenPharmacy(collected("頓服の未記載・不明・失効・矛盾を補わず原本に戻す", checkPrnGaps)),
   whenPharmacy(collected("履歴で読めなかった頓服の訂正中も未選択の用法と追加指示を区別する", checkPrnUnreadableCorrection)),

@@ -18,6 +18,7 @@ function rxPrepEditor(grid, unmark) {
     panel.replaceChildren();
     panel.hidden = true;
     grid.prepInput = null;
+    grid.editorClosed?.();
   };
   grid.clearPrepEditor();
   grid.prepProblems = (issue, serverFields) => {
@@ -190,6 +191,7 @@ function rxPrepEditor(grid, unmark) {
       timings: timings[0], pack_exclusion: reason, pack_exclusion_note: note};
     const target = Object.hasOwn(fields, part) && fields[part];
     grid.prepInput = target || kind || reason || members[0]?.input || ratio;
+    grid.prepInput.rxItem = item;
     grid.prepInput.rxTargets = reason ? () => [row] : selectedRows;
     grid.prepInput.rxLabel = group ? "調剤グループ" : mix ? "混合" : "包外";
     const description = source?.getAttribute("aria-describedby");
@@ -573,6 +575,7 @@ function rxPrepEditor(grid, unmark) {
     editor.hidden = true;
     addButton.setAttribute("aria-expanded", "false");
     grid.instructionInput = null;
+    grid.editorClosed?.();
   };
   grid.clearInstructions = () => {
     grid.clearInstructionEditor();
@@ -706,6 +709,7 @@ function rxPrepEditor(grid, unmark) {
         onclick: () => open(item.kind, null, item),
       });
       if (minuteReadOnly(item)) btn.setAttribute("aria-disabled", "true");
+      btn.rxItem = item;
       itemButtons.set(index + 1, btn);
       nodes.push(btn);
     });
@@ -1278,6 +1282,7 @@ function rxPrepEditor(grid, unmark) {
     const detail = control?.closest("details");
     if (detail && editor.contains(detail)) detail.open = true;
     grid.instructionInput = control || kindSelect;
+    grid.instructionInput.rxItem = existing;
     grid.instructionInput.rxTargets = selectedRows;
     if (change === "pca" && control) warn(pcaMessage(existing), control);
     else if (Object.hasOwn(RX_PRN_INTERVALS, part) && control) warn(intervalWarning, control);

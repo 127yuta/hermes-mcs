@@ -225,10 +225,18 @@ function rxInputNavigation(form, patientId, bookmark) {
   const grid = form.grid;
   const back = el("button", null, "text-button rx-input-back", {type: "button", hidden: true});
   const notice = el("p", "", "hc-caution", {role: "status", hidden: true});
-  let point = null;
+  let point = null, blocked = false;
+  const editors = () => [grid.prepInput, grid.instructionInput, grid.medication?.editing].filter(Boolean);
   const clear = () => {
     point = null;
+    blocked = false;
     back.hidden = notice.hidden = true;
+  };
+  // The request to close an editor has no purpose once every editor is closed.
+  grid.editorClosed = () => {
+    if (!blocked || editors().length) return;
+    blocked = false;
+    notice.hidden = true;
   };
   // A loss of write access can still be announced in the active editor.
   const canFocus = options => !document.hidden && !document.documentElement?.hidden && !form.rxComposing &&
@@ -240,6 +248,7 @@ function rxInputNavigation(form, patientId, bookmark) {
     input.scrollIntoView?.({block: "nearest", inline: "nearest"});
   };
   const explain = (text, heading) => {
+    blocked = false;
     notice.textContent = text;
     notice.hidden = false;
     if (heading) {
@@ -259,8 +268,12 @@ function rxInputNavigation(form, patientId, bookmark) {
       explain("対象の薬か指示が変わりました。元の表示で対象を確認してください。", origin?.heading);
       return false;
     }
-    if (target.open && (grid.prepInput || grid.instructionInput || grid.medication?.editing)) {
+    // The instruction already being edited is only focused again, keeping what was entered.
+    const item = ref.item || target.input.prepItem || target.input.rxItem;
+    const same = item && editors().find(editor => editor.rxItem === item);
+    if (target.open && !same && editors().length) {
       explain("編集中の指示を反映するか、「やめる」を選んでから、別の指示を開いてください。");
+      blocked = true;
       return false;
     }
     clear();
@@ -271,9 +284,9 @@ function rxInputNavigation(form, patientId, bookmark) {
       back.textContent = origin.label + "に戻る";
       back.hidden = false;
     }
-    revealEditorField(target.input);
-    if (target.open) target.open();
-    const field = target.open ? grid.prepInput || grid.instructionInput || grid.medication?.editing : target.input;
+    revealEditorField(same || target.input);
+    if (target.open && !same) target.open();
+    const field = same || (target.open ? editors()[0] : target.input);
     if (field) focus(field);
     return Boolean(field);
   };

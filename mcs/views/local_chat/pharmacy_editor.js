@@ -1505,6 +1505,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   for (const type of ["focusin", "click", "input"]) form.addEventListener(type, rememberPosition);
   const resumePreview = () => {
+    if (!rxCanEnter(patientId)) return;
     if (canResumePreview?.() && !grid.prnMinutesBlocked()) return retryPreview();
     if (previewPaused && canUseRead()) preview();
   };
