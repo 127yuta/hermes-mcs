@@ -938,6 +938,17 @@ function rxViewTiming(body, model, jump, schedules) {
     reset.hidden = !timing && !selected && !day;
   }
   if (timed.length) {
+    // A trip to the editor rebuilds the table. Only live row identities can
+    // carry a single-drug filter across that rebuild, never its row number.
+    table.captureFilter = () => ({day, timing, source: selected?.source, key: selected?.key});
+    table.restoreFilter = saved => {
+      const target = saved.source && timed.find(({row}) => row.source === saved.source && row.key === saved.key);
+      if (!index.current() || saved.source && !target || saved.timing && !columns.includes(saved.timing) ||
+          saved.day && !index.byDate.size) return false;
+      date.value = saved.day;
+      filter(saved.timing, target?.row || null);
+      return true;
+    };
     reset.onclick = () => {
       if (!index.current()) return;
       const back = headers.find(h => h.key === timing)?.button || timed.find(t => t.row === selected)?.only || date;

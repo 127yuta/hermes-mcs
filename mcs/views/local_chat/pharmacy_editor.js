@@ -13,7 +13,7 @@ const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・
   " 日数や開始日は「探す」で変更範囲を選びます。「選択済み全体」には別のページの薬も含みます。包装・加工は2薬以上を選んで行のメニューから開き、表示外の薬も含めるか確認します。" +
   " 夕だけを変えるときは「服用・投与」の夕の欄を開きます。X はこの薬を全時点で一包化から外す操作です。" +
   " 時点を指定して一包化や別包を変えたら、調剤の指示で「今回だけ」を選べます。もう一度押すと指定を外せます。いつもの調剤方法は変わりません。" +
-  " F8 次の要入力　Shift+F8 前の要入力。" +
+  " F8 次の要入力　Shift+F8 前の要入力。差分・確認で変更理由を選ぶと該当欄へ移り、「元の位置へ」で入力を再開できます。" +
   " 薬品を選び、用量・単位・力価区分、剤形・用法、日数か回数の順に入力します。Enter で空行を追加せず、次の剤へ進みます。" +
   " 同じ剤に続けて入力するには、力価区分で Shift+Enter を押すか「＋ 薬品を追加」を選びます。";
 // Do not attach a new version to the old name on the chart.
@@ -1040,7 +1040,8 @@ function rxFitWorkspace(form) {
     const space = bottom - readingEdge(scroll) - (parseFloat(getComputedStyle(scroll).scrollPaddingBottom) || 0);
     if (space > 0) form.style.setProperty("--rx-room", Math.floor(space) + "px");
   };
-  const observer = new ResizeObserver(fit);
+  // Changing --rx-room can resize the observed form when the scrolling surface switches.
+  const observer = new ResizeObserver(() => requestAnimationFrame(fit));
   observer.observe(form);
   form.fitWorkspace = fit;
 }
@@ -1153,6 +1154,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage, navigation) {
       }
     } else {
       body.setAttribute("aria-label", views.find(([id]) => id === key)[1] + "・処方全体");
+      savedScroll = null;
       body.scrollTop = 0;
       const matches = draw(key);
       if (fromRow) (matches.length === 1 ? matches[0] : body).focus({preventScroll: true});
@@ -1184,7 +1186,31 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage, navigation) {
       }
     };
   };
-  return {bar, reset, origin, show: select, captureOrigin, rememberOrigin, isRestoring: target => target === restoring,
+  // A hidden tab reports zero offsets. Keep the last visible position without
+  // revealing the tab, which can itself change the height and clamp the scroll.
+  let savedScroll = null;
+  const rememberScroll = () => {
+    if (body.hidden || lines.closest(".tabbed-panel").hidden) return;
+    const top = body.scrollTop, left = body.scrollLeft;
+    savedScroll = {top, left, bottom: top > 0 && body.scrollHeight - body.clientHeight - top < 1};
+  };
+  body.addEventListener("scroll", rememberScroll);
+  const bookmark = () => {
+    rememberScroll();
+    const scroll = savedScroll;
+    const dose = () => body.querySelector(".rx-dose-grid");
+    const filter = dose()?.captureFilter();
+    return () => {
+      if (filter && !dose()?.restoreFilter(filter)) return false;
+      if (scroll) {
+        body.scrollTop = scroll.bottom ? body.scrollHeight : scroll.top;
+        body.scrollLeft = scroll.left;
+        rememberScroll();
+      }
+      return true;
+    };
+  };
+  return {bar, reset, origin, show: select, bookmark, captureOrigin, rememberOrigin, isRestoring: target => target === restoring,
     refresh: () => {if (!body.hidden) draw(lines.dataset.rxView);}};
 }
 
@@ -1490,7 +1516,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     el("div", null, "rx-grid-scroll", grid.table), grid.missing, grid.undoBar);
   grid.history = rxBatchHistory(grid, lines);
   lines.append(grid.history.bar);
-  const navigation = rxInputNavigation(form, patientId, () => paging.bookmark());
+  const navigation = rxInputNavigation(form, patientId, () => paging.bookmark(), () => ({lines, views, restoreComparison, position}));
   const views = rxEntryViews(form, grid, lines, pages, menu, () => paging.refresh(), navigation);
   const tools = el("div", null, "rx-table-tools", grid.count, views.bar, originalButton, pages);
   const extras = el("div", null, "rx-options", memo,
@@ -2503,6 +2529,18 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     return applyStarts(submission, data.regular_starts) ? null : data;
   };
+  const restoreComparison = (stage, view, restoreView) => {
+    if (view && view !== "order") {
+      stages.select("lines");
+      views.show(view);
+      // Restore the filter and scroll before the review tab hides the table.
+      if (restoreView && !restoreView()) return false;
+    }
+    stages.select(stage);
+    // Resizing or zooming can hide the side column. The review tab owns the same list.
+    if (stage === "lines" && outlook.getClientRects && !outlook.getClientRects().length) stages.select("review");
+    return true;
+  };
   const comparisonPosition = ({row, edition, sameEdition}) => {
     const valid = sameEdition() && comparisonList.edition === edition;
     const link = valid && comparisonList.links?.get(row);
@@ -2530,15 +2568,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
     };
     return rxPrescriptionComparison(data, {reviewing, copy, kinds: RX_KINDS, defaults: !current && defaults?.review,
       current, loadedPositions: current && rows.map(row => row.loadedPosition), list: comparisonList, sources: rows,
+      changeNavigation: !reviewing && ((entries, restoreFilter) => navigation.changes.buttons("previous_diff", entries, {
+        edition, restoreFilter, heading: () => outlook.querySelector("h3") || outlook,
+        current: () => turn === previewTurn && comparisonList.edition === edition && matches(),
+      })),
       available, jump: index => {
         const row = rows[index], stage = form.dataset.stage, view = lines.dataset.rxView;
         if (!row || row.inputs.drug_name.value.trim() !== data.lines[index].drug_name) return false;
         const position = {row, edition, sameEdition: grid.sameEdition()};
         return navigation.move({row}, {label: "前回との差", heading: outlook, restore: same => {
-          stages.select(stage);
-          if (stage === "lines" && view && view !== "order") views.show(view);
-          // The side column disappears at narrow widths. The review tab owns the same list.
-          if (outlook.getClientRects && !outlook.getClientRects().length) stages.select("review");
+          restoreComparison(stage, stage === "lines" && view);
           if (same && !comparisonList.links && (previewTimer || checking)) {
             // Keep focus on the comparison while the normal preview finishes.
             // Do not follow a late result after the operator has moved on.
