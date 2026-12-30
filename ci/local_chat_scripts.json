@@ -6560,6 +6560,7 @@
     "pharmacyOpenRegister",
     "pharmacyPatientFlow",
     "pharmacyPreparation",
+    "pharmacyPrescriptionLabel",
     "pharmacyRegisterFlow",
     "pharmacyRunMatches",
     "pharmacyRunVersions",
@@ -6585,7 +6586,9 @@
      "careRangeGuard",
      "careScopeGuard",
      "explainPatientScope",
+     "hc",
      "openPatient",
+     "openPatientTab",
      "patientWriteGuard",
      "scopeAllowsPatient",
      "setScreen",
@@ -6593,6 +6596,9 @@
     ],
     "app_runtime.js": [
      "api"
+    ],
+    "record_forms.js": [
+     "canWriteNonclinical"
     ],
     "schedule.js": [
      "visitActionLabel"
@@ -9398,7 +9404,8 @@
      "plainRow",
      "readProblem",
      "reviewField",
-     "rowTable"
+     "rowTable",
+     "watchActionFocus"
     ],
     "homecare_registry.js": [
      "HC_ERRORS",
@@ -10186,6 +10193,9 @@
     ],
     "pharmacy_care_reviews.js": [
      "careHoldReason"
+    ],
+    "search_all.js": [
+     "openRegisterSearchHit"
     ]
    },
    "needs_at_load": {
@@ -12461,6 +12471,7 @@
      "pharmacyFlow",
      "pharmacyMatchesVisit",
      "pharmacyOpenRegister",
+     "pharmacyPrescriptionLabel",
      "pharmacyUpdateReturn",
      "pharmacyWithoutPrescription"
     ],

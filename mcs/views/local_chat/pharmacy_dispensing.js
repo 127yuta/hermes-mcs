@@ -872,7 +872,7 @@ function showDispensingBoard(options = {}) {
         missingTarget ? el("p", RX_MISSING_TARGET_NOTICE, "hc-caution", {role: "status"}) : [
           row.changed && row.content_version ? el("p", "作業時の第" + row.content_version + "版と比較", "hc-quiet") : null,
           rxWorkInstructionList(ix, matched ? work : null, rx),
-          ix.blocked ? el("p", "薬剤師確認が完了するまで、一包化（ピッキング含む）以降は進められません。「処方登録」で確認してください。",
+          ix.blocked ? el("p", `薬剤師確認が完了するまで、一包化（ピッキング含む）以降は進められません。「${pharmacyPrescriptionLabel()}」で確認してください。`,
             "hc-caution", {role: "status"}) : null]);
     }
     present([subject(row), el("span", state(row), "dispensing-state" + (row.voided || row.changed ? " state-note" : ""))],
