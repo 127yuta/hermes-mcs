@@ -26,6 +26,7 @@ _EXCLUDED_INST_KINDS = frozenset({"injection", "injection_mix", "continuous_infu
 _NON_DAILY = frozenset(p for p in SCHEDULE_PATTERNS if p not in ("daily", "prn_conditional"))
 _HOURLY = re.compile(r"[0-9]+時間(?:毎|ごと|おき|置き)")
 _PRINT_WEEKDAY = re.compile(r"(?:(?:薬袋|袋|分包紙)に)?曜日を印(?:字|刷)(?:する|してください)?")
+_MEAL_SUFFIX = re.compile(r"直?[前後]")
 _KNOWN_NON_DAILY_RE = re.compile(
     r"隔日|隔週|奇数日|偶数日|(?:[2-9]|[1-9][0-9]+)日(?:ごと|毎|に[0-9]+回)|[0-9一二三四五六七八九十]+日(?:おき|置き)|"
     r"週|曜|(?:[月火水木金土日][・、/]?){2,7}|漸減|漸増|休薬|中止|再開|交互|指定日|頓服|頓用|必要時|適宜|透析日|疼痛時|"
@@ -182,9 +183,8 @@ def _consume_connectors(text: str, pos: int) -> int:
 def _meal_timing(text: str, pos: int):
     if text.startswith("毎食", pos):
         end = pos + 2
-        if end < len(text) and text[end] in "後前":
-            end += 1
-        return end, {"morning", "noon", "evening"}
+        suffix = _MEAL_SUFFIX.match(text, end)
+        return suffix.end() if suffix else end, set(_MEAL_SLOTS.values())
     meals, end = [], pos
     while end < len(text) and text[end] in _MEAL_SLOTS:
         meals.append(text[end])
@@ -193,9 +193,8 @@ def _meal_timing(text: str, pos: int):
             end += 1
     if meals and end < len(text) and text[end] == "食":
         end += 1
-        if end < len(text) and text[end] in "後前":
-            end += 1
-        return end, {_MEAL_SLOTS[meal] for meal in meals}
+        suffix = _MEAL_SUFFIX.match(text, end)
+        return suffix.end() if suffix else end, {_MEAL_SLOTS[meal] for meal in meals}
     return None
 
 
@@ -300,8 +299,9 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
                 _check_text(sup["text"], slots, reasons, "supplement_non_daily_unresolved", "supplement_conflict", "supplement_daily_unconfirmed", per_day=per_day)
             else:
                 # 包装などの補足にも、用法と両立しない服用条件が書かれる。
-                text = _compact_text(sup["text"])
-                if not _PRINT_WEEKDAY.fullmatch(text) and (_KNOWN_NON_DAILY_RE.search(text) or _HOURLY.search(text)):
+                clauses = re.split(r"[、,。;]", _compact_text(sup["text"]))
+                text = "、".join(part for part in clauses if not _PRINT_WEEKDAY.fullmatch(part))
+                if _KNOWN_NON_DAILY_RE.search(text) or _HOURLY.search(text):
                     _add(reasons, "supplement_non_daily_unresolved")
     return slots, source
 

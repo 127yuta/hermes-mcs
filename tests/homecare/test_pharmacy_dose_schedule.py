@@ -68,11 +68,22 @@ class PharmacyDoseScheduleTests(TestCase):
                                                                ends_on=None, consecutive_days=14))
                 self.assertEqual((out["status"], out["planned_doses"], out["ends_on"]), ("unresolved", None, None))
                 self.assertIn("supplement_non_daily_unresolved", out["unresolved_reasons"])
-        for text in ("一包化", "袋に患者名を印字", "服用量を印字", "袋に曜日を印字"):
+        for text in ("一包化", "袋に患者名を印字", "服用量を印字", "袋に曜日を印字", "一包化、袋に曜日を印字", "薬袋に曜日を印刷。粉砕"):
             direction = _dir(supplements=[{"kind": "2", "text": text}])
             self.assertEqual(dose_schedule.expand_drug_schedule(_item(direction=direction))["planned_doses"], 56)
-        mixed = _dir(supplements=[{"kind": "2", "text": "袋に曜日を印字、月水金のみ服用"}])
-        self.assertIsNone(dose_schedule.expand_drug_schedule(_item(direction=mixed))["planned_doses"])
+        for text in ("袋に曜日を印字、月水金のみ服用", "一包化、袋に曜日を印字。月、水、金", "一時中止、袋に曜日を印字",
+                     "火曜日を印字", "粉砕、曜日を印刷、12時間毎", "一包化、袋に曜日を印字して隔日"):
+            mixed = _dir(supplements=[{"kind": "2", "text": text}])
+            self.assertIsNone(dose_schedule.expand_drug_schedule(_item(direction=mixed))["planned_doses"], text)
+
+    def test_daily_immediately_before_meals_with_known_slots(self):
+        daily = _item(ends_on=None, consecutive_days=14, per_day=3, timings=["morning", "noon", "evening"])
+        for text in ("1日3回 毎食直前", "１日３回朝昼夕食直後", "毎食直前に服用"):
+            result = dose_schedule.expand_drug_schedule({**daily, "usage": text})
+            self.assertEqual((result["planned_doses"], result["ends_on"]), (42, "2026-01-23"), text)
+        for text in ("1日2回 毎食直前", "1日3回 朝夕食直前", "毎食直前、休薬", "毎食直", "毎食直前後"):
+            result = dose_schedule.expand_drug_schedule({**daily, "free_text": text})
+            self.assertIsNone(result["planned_doses"], text)
 
     def test_an_hour_interval_is_not_a_fixed_morning_and_evening(self):
         out = dose_schedule.expand_drug_schedule(_item(direction=_dir(code="1022000000000000"),
