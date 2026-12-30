@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "中止・休薬した薬の用量を訂正しても包装の保護を維持",
+  "summary": "別の処方で中止・休薬を記録した薬は、用量や用法を訂正しても「今回だけ」の印を作り直せません。普段の包装に戻す案も出しません。",
+  "upgrade": "追加の操作は不要です。保存済みの処方と中止・休薬の記録は変更しません。",
+  "details": [
+    "中止・休薬を指定した行が、訂正後も印の対象外に一意に残っていることを照合します。対象の薬にも同じ製品があるときは保護を続けます。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_onetime_store.py",
+    "tests/homecare/test_pharmacy_onetime_store.py"
+  ]
+}

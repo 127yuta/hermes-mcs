@@ -2,7 +2,7 @@
 from copy import deepcopy
 
 from homecare_records import calendar_date
-from mcs_util import canonical, payload_hash, positive
+from mcs_util import canonical, payload_hash, positive, valid_hash
 import pharmacy_expected as expected
 from pharmacy_instruction_fields import calendar_span
 import pharmacy_instructions as instructions
@@ -10,6 +10,7 @@ import pharmacy_rp as rp
 from pharmacy_usage_master import direction_masters
 
 _GUARDS = ("original_specified", "pharmacist_confirmation", "crush_restricted", "stopped")
+_PROCESSING = ("processing", "mixing", "powder_liquid_mix", "topical_mix", "injection_mix")
 _PRODUCT = ("code_system", "drug_code", "drug_name")
 _LINE_FIELDS = {*_PRODUCT, "pack_exclusion", *rp.RP_SHARED} - {"kind_source", "days", "times", "started_on", "ended_on"}
 _BAD_SHAPE = (KeyError, TypeError, AttributeError, IndexError)
@@ -81,7 +82,7 @@ def _protect(rx, groups, cells, *, retained=()):
         line = rx["lines"][p - 1]
         _check(not line["pack_exclusion"] and not line.get("mix_no") and not line.get("mixing"), "protected")
     for order in rx["instructions"]:
-        if order["kind"] not in ("packing", "processing", "mixing", "powder_liquid_mix", "topical_mix", "injection_mix"):
+        if order["kind"] not in ("packing", *_PROCESSING):
             continue
         # 一つの指示が複数の組を参照しても、薬とその組の時点は対にして照合する。
         for ref in order["targets"]:
@@ -158,10 +159,52 @@ def _mapping(source, dest, groups):
             _check(len({(_dosing(source, p, slot), _dosing(dest, mapping[p], slot)) for p in members}) == 1)
     return mapping
 
+def _binding(marker, rx, ids):
+    return payload_hash([marker, rx.get("copied_from"), rx.get("copy_origin"), ids])
+
+
+def _check_reference(ref):
+    _check(positive(ref["prescription_id"]) and positive(ref["version"]) and valid_hash(ref["digest"]))
+
+
+def source_binding(rx):
+    """保存時の印と不変の複製元だけを照合する。現行の用量や群が変わっても印の破損とは限らない。"""
+    try:
+        marker = dict(rx["onetime"])
+        binding = marker.pop("binding")
+        _check(set(marker) == {"prescription_id", "version", "digest", "targets", "normal"})
+        _check_reference(marker)
+        _check(marker["prescription_id"] == rx["prescription_id"] and marker["version"] <= rx["version"])
+        ids = None
+        if (normal := marker["normal"]) is not None:
+            _check(set(normal) == {"prescription_id", "version", "digest", "positions"})
+            _check_reference(normal)
+            _check(normal["prescription_id"] == rx["copied_from"] != rx["prescription_id"]
+                   and rx["copy_origin"] == {"kind": "previous_do", "source_version": normal["version"]})
+            ids = normal["positions"]
+            _check(isinstance(ids, list) and ids and all(positive(p) for p in ids)
+                   and sorted(ids) == list(range(1, len(ids) + 1)))
+        targets = marker["targets"]
+        _check(isinstance(targets, list) and targets)
+        last = 0
+        for group in targets:
+            _check(set(group) == {"group_no", "kind", "positions", "timings"})
+            number, rows, slots = group["group_no"], group["positions"], group["timings"]
+            _check(positive(number) and last < number <= rp.MAX_GROUPS and group["kind"] in ("one_pack", "separate"))
+            _check(isinstance(rows, list) and rows and all(positive(p) for p in rows)
+                   and rows == sorted(set(rows)) and (ids is None or rows[-1] <= len(ids)))
+            _check(slots and rp.clean_timings(slots, []) == slots)
+            last = number
+        _check(binding == _binding(marker, rx, ids))
+        return binding
+    except _INVALID:
+        raise ValueError("stale_client") from None
+
+
 def _marker(rx, selected, normal):
     targets = [{k: g[k] for k in ("group_no", "kind", "positions", "timings")} for g in selected]
     marker = {**_reference(rx), "targets": targets, "normal": deepcopy(normal)}
-    marker["binding"] = payload_hash([marker, rx.get("copied_from"), rx.get("copy_origin"), rx.get("copy_row_ids")])
+    marker["binding"] = _binding(marker, rx, rx.get("copy_row_ids"))
     return marker
 
 def mark(rx, group_nos, *, normal=None, recovery=False):
@@ -216,7 +259,13 @@ def _restore(groups, cells, mapping):
     _check(covered == cells)
     return restored
 
-def carry_over(previous, current, *, normal=None, recovery=False, supported=False):
+def _group_slots(groups, mapping):
+    """朝夕をまとめた群と時点ごとに分けた群を、今回の行番号で照合する。"""
+    return sorted((g["kind"], sorted(mapping[p] for p in g["positions"]), slot, g["label"], g["note"])
+                  for g in groups for slot in g["timings"] or [""])
+
+
+def carry_over(previous, current, *, normal=None, recovery=False, supported=False, draft=False):
     """印なしは従来の前回Doへ渡す。今回限りなら包装の案だけを返し、競合時は未設定とする。"""
     state, selection = _read(previous)
     if state == "normal":
@@ -225,7 +274,18 @@ def carry_over(previous, current, *, normal=None, recovery=False, supported=Fals
         _check(state == "onetime" and recovery is False and supported is True and normal is not None)
         groups, numbers, cells = selection
         _check(classify(normal) == "normal" and current.get("onetime") is None)
-        _check(not _packaging(current) and current.get("prescription_id") != normal["prescription_id"])
+        proposed = _packaging(current)
+        _check((draft or not proposed) and current.get("prescription_id") != normal["prescription_id"])
+        # 一括で返す案に粉砕や加工の判断を含めない。印の対象外の薬も確認する。
+        for rx in (previous, current):
+            _check(not rx["mixes"] and not any(g["kind"] == "crush" for g in rx["prep_groups"]))
+            for order in rx["instructions"]:
+                _check(order["kind"] not in _PROCESSING)
+                if order["kind"] == "packing":
+                    _check(all(order["value"].get(k) != "crushed_separate" for k in ("reason", "exclusion_reason")))
+            for line in rx["lines"]:
+                _check(not line.get("mixing") and not line.get("mix_no"))
+                _check(not any(s["kind"] == "4" for s in (line.get("direction") or {}).get("supplements", ())))
         before, ids = _packaging(normal), previous["copy_row_ids"]
         _check(canonical(previous["onetime"]["normal"]) == canonical(dict(_reference(normal), positions=ids)))
         _protect(normal, before, {(ids[p - 1], t) for p, t in cells})
@@ -239,6 +299,16 @@ def carry_over(previous, current, *, normal=None, recovery=False, supported=Fals
             index = ref["number"] - 1
             _check(0 <= index < len(plan) and plan[index] is groups[index])
         new = _mapping(previous, current, plan)
+        if draft and not proposed:
+            # 空の下書きでは、印のない薬の群を意図して外した可能性を排除できない。
+            _check(all(set(g["positions"]) <= {p for p, _ in cells} for g in retained))
+        if proposed:
+            identity = {p: p for p in new}
+            _check(_group_slots(proposed, identity) in (_group_slots(groups, new), _group_slots(plan, new)))
+            for ref in (r for order in current["instructions"] for r in order["targets"] if r["scope"] == "group"):
+                index = ref["number"] - 1
+                _check(0 <= index < len(plan) and _group_slots([proposed[index]], identity)
+                       == _group_slots([plan[index]], new))
         for index, group in enumerate(plan, 1):
             group.update(group_no=index, positions=sorted(new[p] for p in group["positions"]))
         _protect(current, plan, {(new[p], t) for p, t in cells}, retained=retained)
