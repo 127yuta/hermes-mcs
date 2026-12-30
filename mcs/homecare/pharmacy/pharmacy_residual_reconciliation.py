@@ -57,7 +57,8 @@ def _reduced(original, effective, delivered):
             or baseline is not None and delivered is not None and delivered < baseline)
 
 
-def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item, uncertain, pending_answer):
+def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item, uncertain, pending_answer,
+              registered_guard=False):
     original = Decimal(eff["original_total_quantity"]) if eff["original_total_quantity"] else None
     total = Decimal(eff["total_quantity"]) if eff["total_quantity"] else None
     use = active or draft
@@ -84,9 +85,20 @@ def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item
     reduced = (_reduced(eff["original_days"], eff["days"], disp_days)
                or _reduced(eff["original_times"], eff["times"], delivery.get("times"))
                or _reduced(original, total, disp_amount if dosage._unit(delivery.get("unit")) == line["unit"] else None))
-    return {"disp_days": disp_days, "double_reduction_guard": bool(active) or zero or conflict or reduced or "residual_item_unconfirmed" in reasons,
+    return {"disp_days": disp_days, "double_reduction_guard": bool(active) or registered_guard or zero or conflict or reduced
+            or "residual_item_unconfirmed" in reasons,
             "zero_delivery_check": zero, "not_dispensed": explicit_zero or (missing and not conflict),
             "delivery_conflict": conflict}
+
+
+def _name_only_guard(use, line):
+    """A name-only deduction still guards the line it was recorded for, including a later product-code addition."""
+    if use["cancelled_at"] is not None or "name_only" not in use["reasons"]:
+        return False
+    if use["line_key"] == line["line_key"]:
+        return True
+    identities = {(line["code_system"] or "", line["drug_code"] or line["drug_name"]), ("", line["drug_name"])}
+    return use["line_no"] == line["ordinal"] and (use["drug_system"], use["drug_key"]) in identities
 
 
 def _course(raw, eff, active, assessment, reasons):
@@ -113,7 +125,10 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
     drafts = allocation.drafts(db, rx, original, items, draft_uses, courses=courses)
     active = {u["line_key"]: u for u in registered if u["state"] == "active"}
     pending = {u["line_key"]: u for u in drafts if u["state"] == "draft"}
-    check_units = {u["line_key"] for u in (*registered, *drafts) if u["state"] == "recheck" and "check_unit" in u["reasons"]}
+    recheck_reasons = defaultdict(set)
+    for use in (*registered, *drafts):
+        if use["state"] == "recheck":
+            recheck_reasons[use["line_key"]].update({"name_only", "check_unit"} & set(use["reasons"]))
     by_item = {row["item_key"]: row for row in items}
     deliveries = {r["line_key"]: r for r in basis["explicit_deliveries"]}
     none = _bound(non_deliveries, original["lines"], "explicit_deliveries")
@@ -131,7 +146,11 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
         key = line["line_key"]
         use, draft, delivery = active.get(key), pending.get(key), deliveries.get(key, {})
         checked = confirmed.get(key, {})
-        reasons = (["check_unit"] if key in check_units else []) + assessment.reasons
+        reasons = [reason for reason in ("name_only", "check_unit") if reason in recheck_reasons[key]]
+        name_only_guard = any(_name_only_guard(u, line) for u in registered)
+        if name_only_guard and "name_only" not in reasons:
+            reasons.insert(0, "name_only")
+        reasons += assessment.reasons
         course = _course(raw, eff, use, assessment, reasons)
         item = by_item[(use or draft)["item_key"]] if use or draft else None
         supply = followup.matched_inquiry(refs, line, eff.get("supply_inquiry_id"))
@@ -141,7 +160,8 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
         uncertain = refs["uncertain"].get(line["ordinal"], set()) - {eff.get("supply_inquiry_id")}
         comparison = _delivery(line, eff, use, draft, delivery, records[key],
                                reasons=reasons, supply_item=supply_item, uncertain=uncertain,
-                               pending_answer=line["ordinal"] in refs["pending"])
+                               pending_answer=line["ordinal"] in refs["pending"],
+                               registered_guard=name_only_guard)
         review = followup.review(refs, basis["original_instructions"]["status"], eff, inquiry=inquiry, item=item,
                                  delivery=delivery, checked=checked, books=records[key], comparison=comparison,
                                  registered=bool(use), reasons=reasons)
