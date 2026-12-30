@@ -182,6 +182,102 @@ class LineageChanges(TestCase):
         self.stop(old)
         self.assert_rows(current, ["review", "eligible", "eligible"])
 
+    # 朝と夕の2行を、時点別の継続で1行にまとめる。
+
+    def merged(self, *, order=("morning", "evening"), evening_is_new=False, until="2027-04-30"):
+        def lines(start):
+            return [_drug("A", 1, started_on=start), _drug("A", 2, slots=("evening",), started_on=start),
+                    _drug("B", 3, started_on=start)]
+
+        old = self.first(lines(FIRST))
+        middle = self.confirm(self.regular_copy(old, SECOND, lines(SECOND)))
+        changes = {slot: _item("none", start=THIRD, position=1, role="continue", timings=[slot],
+                               previous=_ref(middle, number))
+                   for number, slot in enumerate(("morning", "evening"), 1)}
+        if evening_is_new:
+            changes["evening"] = {"relation": "none", "role": "new", "position": 1, "timings": ["evening"],
+                                  "starts_on": THIRD, "confirmation": "confirmed", "evidence": "prescription"}
+        dates = {"started_on": THIRD, "ended_on": until}
+        current = self.w.create(THIRD, [_drug("A", 1, slots=("morning", "evening"), **dates), _drug("B", 2, **dates)],
+                                changes=[changes[slot] for slot in order])
+        self.assertEqual(self.held(current), [])
+        return old, current
+
+    def held(self, rx, day=NEXT):
+        """薬 A の行で、継続未確認になった服用時点。"""
+        item, = [row for row in self.w.regular(day) if row["prescription_id"] == rx["prescription_id"]]
+        return [check["timing"] for check in item["rows"][0]["checks"] if "continuation_unknown" in check["reasons"]]
+
+    def test_each_timing_follows_its_own_source_row_in_either_order(self):
+        for order in (("morning", "evening"), ("evening", "morning")):
+            for position, slot in ((1, "morning"), (2, "evening")):
+                with self.subTest(order=order, stopped=slot):
+                    self.setUp()
+                    old, current = self.merged(order=order)
+                    self.stop(old, position=position)
+                    self.assertEqual(self.held(current), [slot])
+
+    def test_the_copy_of_the_merged_row_keeps_the_stopped_timing(self):
+        old, current = self.merged()
+        dates = {"started_on": "2027-02-02", "ended_on": "2027-04-30"}
+        following = self.previous_do(current, "2027-02-02", [
+            _drug("A", 1, slots=("morning", "evening"), **dates), _drug("B", 2, **dates)])
+        self.stop(old)
+        self.assertEqual(self.held(following), ["morning"])
+
+    def test_the_automatic_start_date_after_the_merged_row_sees_both_timings(self):
+        # まとめた行そのものは対応未確認で自動にならないため、一度複製した次の処方で確かめる。
+        for position in (1, 2):
+            with self.subTest(stopped=position):
+                self.setUp()
+                old, current = self.merged(until="2027-02-25")
+                current = self.confirm(current)
+
+                def lines(**dates):
+                    return [_drug("A", 1, slots=("morning", "evening"), **dates), _drug("B", 2, **dates)]
+
+                current = self.confirm(self.previous_do(current, "2027-02-26", lines(started_on="2027-02-26")))
+                key = self.db.execute("SELECT source_id FROM pharmacy_prescriptions WHERE prescription_id=?",
+                                      (current["prescription_id"],)).fetchone()[0]
+                body = {"values": self.w.values("2027-03-26", lines(), copied_from=current["prescription_id"]),
+                        "expected_source_version": current["version"], "expected_previous_key": f"source:{key}",
+                        "regular_starts": True}
+
+                def decisions():
+                    shown = self.w.write("prescription.preview", body)["regular_starts"]["lines"]
+                    return [row["decision"] == "auto_initial" for row in shown]
+
+                self.assertEqual(decisions(), [True, True])
+                self.stop(old, position=position)
+                self.assertEqual(decisions(), [False, True])
+
+    def test_a_timing_confirmed_as_new_is_not_held_by_the_old_row(self):
+        old, current = self.merged(evening_is_new=True)
+        self.stop(old, position=2)
+        self.assertEqual(self.held(current), [])
+        self.stop(old)
+        self.assertEqual(self.held(current), ["morning"])
+
+    def test_continuations_that_point_at_each_other_still_answer(self):
+        old, current = self.merged()
+        self.stop(old)
+        self.assertEqual(self.held(current), ["morning"])
+        dates = {"started_on": "2027-02-02", "ended_on": "2027-04-30"}
+        loop = self.w.create("2027-02-02", [_drug("A", 1, **dates), _drug("A", 2, slots=("evening",), **dates)], changes=[
+            _item("none", start="2027-02-02", position=1, role="continue", previous={"position": 2}),
+            _item("none", start="2027-02-02", position=2, role="continue", previous={"position": 1})])
+        self.assertEqual(self.held(loop), [])
+
+    def test_a_stop_on_the_day_the_timing_moved_is_not_taken_as_earlier(self):
+        old = self.first()
+        middle = self.confirm(self.regular_copy(old, SECOND))
+        dates = {"started_on": THIRD, "ended_on": "2027-04-30"}
+        current = self.w.create(THIRD, [_drug("A", 1, slots=("evening",), **dates), _drug("B", 2, **dates)], changes=[
+            _item("none", start=STARTS_ON, position=1, role="continue", previous=_ref(middle, 1))])
+        self.assertEqual(self.held(current), [])
+        self.stop(old)
+        self.assertEqual(self.held(current), ["evening"])
+
 class CarriedLineageDates(TestCase):
     """同じ照合を、引継ぎで登録した処方の開始日の自動候補でも確かめる。"""
     setUp = copied.CarriedStop.setUp

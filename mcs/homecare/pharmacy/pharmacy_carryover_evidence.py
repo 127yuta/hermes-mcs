@@ -362,10 +362,24 @@ class Evidence:
         # 継続・再開を確認した薬には、その時点以後の指示だけを及ぼす。
         known = {**editions, **{(r["prescription_id"], r["version"]): r for r in courses.values()}}
         confirmed = history.continuations(current)
-        stops = [(self.links[old], index, row, timings)
-                 for old, index, row, timings in history.check_copied_rows(db, rx, events, known)[1]
-                 if old in self.links and ((pos := self.links[old]) not in confirmed
-                                           or confirmed[pos] and history.stops_after(events, index, confirmed[pos][1]))]
+
+        def reached(pos, index, scope):
+            """今回の行 pos へ指示が届く服用時点。届かなければ空。"""
+            if pos not in confirmed:
+                return [scope]
+            line = current["lines"][pos - 1]
+            found = []
+            for ref, change, times in history.followed_changes(confirmed[pos], scope, expected.line_timings(line)):
+                source = ref and (current if ref["prescription_id"] == current["prescription_id"]
+                                  else known.get((ref["prescription_id"], ref["version"])))
+                before = source["lines"][ref["position"] - 1] if source else None
+                if ref and history.stops_after(events, index, history.since_continued(change, before, line)):
+                    found.append(times)
+            return found
+
+        stops = [(self.links[old], index, row, timings, times)
+                 for old, index, row, timings, scope in history.check_copied_rows(db, rx, events, known)[1]
+                 if old in self.links for times in reached(self.links[old], index, scope)]
         self._events(events, courses, current, editions, source_keys, previous, pairs, stops)
 
     def _event_checks(self, events, decisions, overlaps, day, watched, previous):
@@ -444,9 +458,11 @@ class Evidence:
         spans = defaultdict(list)
         for day, following, resolved, decisions, overlaps in windows:
             checks = self._event_checks(resolved, decisions, overlaps, day, watched, previous)
-            for pos, i, row, timings in stops:
-                for slot in expected.line_timings(self.current["lines"][pos - 1]) or SLOTS:
-                    if review._lineage_holds(events, decisions, day, slot, i, row, timings):
+            for pos, i, row, timings, scope in stops:
+                slots = expected.line_timings(self.current["lines"][pos - 1]) or SLOTS
+                for slot in slots:
+                    if (history.in_scope(scope, slot, slots)
+                            and review._lineage_holds(events, decisions, day, slot, i, row, timings)):
                         checks.setdefault(("medication_change", i, slot, pos), set()).add("continuation_unknown")
             for row, slot, other in review._overlapping_lines(pairs, overlaps):
                 pos = watched[review._key(row)]

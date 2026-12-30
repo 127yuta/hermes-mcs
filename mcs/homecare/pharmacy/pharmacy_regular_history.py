@@ -457,17 +457,36 @@ def _moment(item, before, after):
 
 
 def continuations(rx):
-    """継続・再開を確認した行番号と、(指定した元の行, 引き継ぎ始めた時点)。新規の確認は None。"""
-    lines = copying.registered_lines(rx)
-    found = dict.fromkeys(_confirmed_anchor_positions(rx))
+    """継続・再開・新規を確認した行番号と、その指示の全件。指示は (指定した元の行、指示)で、新規は元の行がない。"""
+    confirmed = _confirmed_anchor_positions(rx)
+    found = defaultdict(list)
     for change in rx.get("medication_changes", ()):
-        pos, previous = change.get("position"), change.get("previous")
-        if pos not in found or not previous or change.get("role") != "continue":
-            continue
-        ref = {"prescription_id": rx["prescription_id"], "version": rx["version"], **previous}
-        since = (_moment(change, (), line_timings(lines[pos - 1])) if change.get("starts_on") else ("", -1))
-        found[pos] = ref, since
-    return found
+        if (pos := change.get("position")) in confirmed and change.get("confirmation") == "confirmed":
+            previous = change.get("previous") if change.get("role") == "continue" else None
+            ref = previous and {"prescription_id": rx["prescription_id"], "version": rx["version"], **previous}
+            found[pos].append((ref, change))
+    return dict(found)
+
+
+def followed_changes(changes, scope, slots):
+    """届く服用時点 scope(None は行の全時点)に関係する指示と、その先へ届く服用時点を返す。
+
+    時点を指定した指示はその時点の元の行だけへ辿る。どれも重ならない場合は服用時点を移した行とみなす。
+    """
+    wanted = frozenset(slots) if scope is None else scope
+    named = [(ref, change, frozenset(change.get("timings") or ())) for ref, change in changes]
+    matched = [item for item in named if not item[2] or item[2] & wanted] or named
+    return [(ref, change, times & wanted or scope) for ref, change, times in matched]
+
+
+def in_scope(scope, slot, slots):
+    """今回の行の服用時点 slot が、届く服用時点に含まれるか。移した時点は行全体に及ぼす。"""
+    return scope is None or slot in scope or not scope & frozenset(slots)
+
+
+def since_continued(change, before, after):
+    """継続・再開の指示が元の行から引き継ぎ始めた時点。直接の照合と同じく両方の行の時点から決める。"""
+    return _moment(change, line_timings(before) if before else (), line_timings(after))
 
 
 def stops_after(events, index, since):
@@ -477,29 +496,30 @@ def stops_after(events, index, since):
 
 
 def _copy_stops(ancestors, unread, prescription_id, events, editions):
-    """系譜の行に及び得る別の処方の指示を、今回の行番号、指示の添字、元の行とその服用時点で返す。
+    """系譜の行に及び得る別の処方の指示を、今回の行番号、指示の添字、元の行、その服用時点、届く時点で返す。
 
     指示が直接指した行と、継続などで判断を引き継いだ行の両方を、時点別の判定で後から絞る。
     """
     for anchor in ancestors.keys() | unread.keys():
-        rows = {}
+        rows, reached = {}, defaultdict(dict)
 
-        def add(key, slots, since):
-            if key not in rows or since < rows[key][1]:
-                rows[key] = slots, since
+        def add(key, slots, since, scope):
+            rows[key] = slots
+            if scope not in reached[key] or since < reached[key][scope]:
+                reached[key][scope] = since
 
-        for source, position, since in ancestors.get(anchor, ()):
+        for source, position, since, scope in ancestors.get(anchor, ()):
             add((source["prescription_id"], source["version"], position),
-                line_timings(source["lines"][position - 1]), since)
+                line_timings(source["lines"][position - 1]), since, scope)
             for event in events:
                 before = event["before"]
                 if before and _same_row(source, position, before, editions):
-                    add(_row_key(before), line_timings(before["line"]), since)
-        if drug := unread.get(anchor):
+                    add(_row_key(before), line_timings(before["line"]), since, scope)
+        for drug, since, scope in unread.get(anchor, ()):
             # 系譜を読めない行は、同じ製品の行への指示を時点に限って確認する。
             for event in events:
                 if event["before"] and medication.product(event["before"]["line"]) == drug:
-                    add(_row_key(event["before"]), line_timings(event["before"]["line"]), ("", -1))
+                    add(_row_key(event["before"]), line_timings(event["before"]["line"]), since, scope)
         for index, event in enumerate(events):
             relation, after = event["item"]["relation"], event["after"]
             if event["prescription_id"] == prescription_id or relation not in _CHANGING:
@@ -507,12 +527,13 @@ def _copy_stops(ancestors, unread, prescription_id, events, editions):
             # 系譜の行そのものが指示の変更後の行なら、その指示は今回の薬を止めていない。
             if after and relation not in ("stop", "hold") and (_row_key(after) in rows or any(
                     _same_row(source, position, after, editions)
-                    for source, position, _ in ancestors.get(anchor, ()))):
+                    for source, position, *_ in ancestors.get(anchor, ()))):
                 continue
-            for key, (slots, since) in rows.items():
-                if stops_after(events, index, since):
-                    # 時点を指定しない指示は、服用時点を移した今回の行にも元の行の時点で及ぶ。
-                    yield anchor, index, key, () if event["item"]["timings"] else tuple(slots)
+            for key, slots in rows.items():
+                for scope, since in reached[key].items():
+                    if stops_after(events, index, since):
+                        # 時点を指定しない指示は、服用時点を移した今回の行にも元の行の時点で及ぶ。
+                        yield anchor, index, key, () if event["item"]["timings"] else tuple(slots), scope
 
 
 def _adopted(db, rx, first):
@@ -624,37 +645,41 @@ def check_copied_rows(db, rx, events, editions):
                and event["prescription_id"] != rx["prescription_id"] and event["item"]["relation"] in _CHANGING}
     if not rx.get("copied_from") and not stopping:
         return set(), []
-    flagged_anchor, ancestors, unread = set(), defaultdict(list), {}
+    flagged_anchor, ancestors, unread = set(), defaultdict(list), defaultdict(set)
     links_of, continued_of, flagged_of = {}, {}, {}
-    # (今回の行, 版, 行, 全行複製の区間か, 写しを経由したか, 継続の時点, 辿った処方)
-    pending = [(pos, rx, pos, True, False, ("", -1), frozenset({rx["prescription_id"]}))
+    # (今回の行, 版, 行, 全行複製の区間か, 写しを経由したか, 継続の時点, 届く服用時点, 辿った処方)
+    pending = [(pos, rx, pos, True, False, ("", -1), None, frozenset({rx["prescription_id"]}))
                for pos in range(1, len(rx["lines"]) + 1)]
     seen = set()
     while pending:
-        anchor, cur, pos, strict, via_copy, since, path = pending.pop()
+        anchor, cur, pos, strict, via_copy, since, scope, path = pending.pop()
         key = cur["prescription_id"], cur["version"]
-        if (state := (anchor, key, pos, strict, via_copy, since)) in seen:
+        if (state := (anchor, key, pos, strict, via_copy, since, scope)) in seen:
             continue
         seen.add(state)
-        drug = medication.product(copying.registered_lines(cur)[pos - 1])
+        line = copying.registered_lines(cur)[pos - 1]
+        drug = medication.product(line)
         if key not in continued_of:
             continued_of[key] = continuations(cur)
         if pos in continued_of[key]:
-            # 新規の確認はそこで終わる。継続・再開は、指定した元の行へ確認した時点以後の指示だけを辿る。
-            if not stopping or not (continued := continued_of[key][pos]):
+            # 新規の確認はそこで終わる。継続・再開は指定した元の行をすべて辿り、確認した時点以後の指示を見る。
+            if not stopping:
                 continue
-            ref, started = continued
-            ref_key = ref["prescription_id"], ref["version"]
-            src = (cur if ref_key == key else editions.get(ref_key)
-                   or _edition(db, cur["patient_id"], *ref_key))
-            if not src or ref["position"] > len(src["lines"]):
-                if via_copy and drug:
-                    unread[anchor] = drug
-                continue
-            since = max(since, started)
-            if via_copy:
-                ancestors[anchor].append((src, ref["position"], since))
-            pending.append((anchor, src, ref["position"], False, via_copy, since, path | {ref["prescription_id"]}))
+            for ref, change, reached in followed_changes(continued_of[key][pos], scope, line_timings(line)):
+                if not ref:
+                    continue
+                ref_key = ref["prescription_id"], ref["version"]
+                src = (cur if ref_key == key else editions.get(ref_key)
+                       or _edition(db, cur["patient_id"], *ref_key))
+                if not src or ref["position"] > len(src["lines"]):
+                    if via_copy and drug:
+                        unread[anchor].add((drug, since, reached))
+                    continue
+                started = max(since, since_continued(change, src["lines"][ref["position"] - 1], line))
+                if via_copy:
+                    ancestors[anchor].append((src, ref["position"], started, reached))
+                pending.append((anchor, src, ref["position"], False, via_copy, started, reached,
+                                path | {ref["prescription_id"]}))
             continue
         copied = cur.get("copied_from") is not None
         strict = strict and copied
@@ -670,7 +695,7 @@ def check_copied_rows(db, rx, events, editions):
             if strict:
                 flagged_anchor.add(anchor)
             elif stopping and copied and drug:
-                unread[anchor] = drug
+                unread[anchor].add((drug, since, scope))
         if status != "linked":
             continue
         strict = strict and not row_copy
@@ -689,8 +714,8 @@ def check_copied_rows(db, rx, events, editions):
                 flagged_anchor.add(anchor)
                 continue
         for src_pos in sorted(positions):
-            ancestors[anchor].append((src, src_pos, since))
-            pending.append((anchor, src, src_pos, strict, True, since, path | {src["prescription_id"]}))
+            ancestors[anchor].append((src, src_pos, since, scope))
+            pending.append((anchor, src, src_pos, strict, True, since, scope, path | {src["prescription_id"]}))
     return flagged_anchor, list(_copy_stops(ancestors, unread, rx["prescription_id"], events, editions))
 
 

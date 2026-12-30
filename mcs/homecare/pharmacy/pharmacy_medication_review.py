@@ -1279,12 +1279,13 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                     ref["checks"][slot].update(issues)
                 ref["references"].update(row["references"])
             # 複製元の行が今回の時点で外れていても中止とは断定せず、継続の確認を求める。
-            for position, index, old, old_timings in stops:
+            for position, index, old, old_timings, scope in stops:
                 ref = item["rows"][position - 1]
                 if day > source_ends.get(_key(ref), through):
                     continue
                 for slot, issues in ref["checks"].items():
-                    if _lineage_holds(events, decisions, day, slot, index, old, old_timings):
+                    if (history.in_scope(scope, slot, ref["checks"])
+                            and _lineage_holds(events, decisions, day, slot, index, old, old_timings)):
                         issues.add("continuation_unknown")
                         event = events[index]
                         ref["references"].add((event["prescription_id"], event["version"], event["number"]))
