@@ -180,7 +180,8 @@ class NextRegularPreview(TestCase):
 
     def test_unmarked_line_stays_held_when_product_dose_or_strength_is_ambiguous(self):
         day = "2026-11-10"
-        cases = ("same_product", "same_name_different_system", "dose_changed", "strength_changed", "out_of_range")
+        cases = ("same_product", "same_name_different_system", "dose_changed", "strength_changed",
+                 "out_of_range", "unknown_status", "invalid_version")
         for case in cases:
             with self.subTest(case=case):
                 self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
@@ -193,11 +194,16 @@ class NextRegularPreview(TestCase):
                 first = self.w.create(FIRST, first_lines, prep_groups=ONE_PACK)
                 change = self.w.create(day, _lines(day, names="C"), kind="temporary", institution="合成別院",
                                        changes=[_item("stop", start=day, previous=_ref(first, 2))])
-                if case == "out_of_range":
+                if case in ("out_of_range", "unknown_status", "invalid_version"):
                     items = json.loads(self.db.execute(
                         "SELECT medication_changes FROM pharmacy_prescriptions WHERE prescription_id=?",
                         (change["prescription_id"],)).fetchone()[0])
-                    items[0]["previous"]["position"] = 3
+                    if case == "out_of_range":
+                        items[0]["previous"]["position"] = 3
+                    elif case == "unknown_status":
+                        items[0].pop("confirmation")
+                    else:
+                        items[0]["previous"]["version"] = True
                     self.db.execute("UPDATE pharmacy_prescriptions SET medication_changes=? WHERE prescription_id=?",
                                     (json.dumps(items), change["prescription_id"]))
                 copied = self.copy(first, SECOND, [])
@@ -208,6 +214,7 @@ class NextRegularPreview(TestCase):
                     copied_lines[0]["dosage"] = dict(copied_lines[0]["dosage"], potency="2")
                 copied["values"]["lines"] = copied_lines
                 result = self.project(copied, prescriptions.draft(self.db, **copied))
+                self.assertTrue(result["details"])
                 self.assertTrue(all("medication_change_recheck" in row["reasons"] for row in result["details"]))
 
     def test_unmarked_line_stays_held_for_replace_or_uncertain_change(self):

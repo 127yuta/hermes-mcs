@@ -141,6 +141,14 @@ class DisclosureTest(unittest.TestCase):
         stopped = self.opened(latest_events=[dict(patient_id=7, authorized=True, kind="stop", position=2)])
         self.assertIn("onetime_restore_blocked", stopped["details"][1]["reasons"])
         self.assertIn("composition_changed_by_stop", stopped["details"][1]["reasons"])
+        self.assertIn("copack_member_departed", stopped["details"][1]["reasons"])
+        for kind in ("transfer", "strength_change"):
+            with self.subTest(kind=kind):
+                changed = self.opened(latest_events=[dict(patient_id=7, authorized=True, kind=kind, position=2)])
+                reasons = changed["details"][1]["reasons"]
+                self.assertIn("copack_member_departed", reasons)
+                self.assertIn("onetime_restore_blocked", reasons)
+                self.assertNotIn("composition_changed_by_stop", reasons)
         self.assertIn("latest_stop", stopped["details"][3]["reasons"])
         self.assertEqual(stopped["details"][3]["label"], "今回で終了")
         prior = self.draft

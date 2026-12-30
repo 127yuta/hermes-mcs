@@ -1,11 +1,11 @@
 {
   "category": "fixed",
-  "title": "次回定期の見通しで参照の確認が薬数に比例して増える問題を修正",
-  "summary": "次回の定期処方の見通しで、別処方の中止などを確認する読み取りを処方ごとにまとめ、薬数が増えても照会数が増えないようにしました。参照行が不正なときや、参照された元の版を確認できないときは、関係する薬だけを外す推測をせず、次回要確認のままにします。",
+  "title": "次回定期の見通しで中止などの記録を処方ごとに照合",
+  "summary": "次回定期の見通しを開くとき、中止・休薬・切替の記録を処方ごとにまとめて照合します。参照先の版や行を確認できない場合は、次回要確認のままにします。",
   "upgrade": "追加の操作や設定変更は不要です。",
   "details": [
-    "確定した中止・休薬・切替の対象薬だけがなくなり、行キー・製品・薬名が一意に対応するときだけ、無関係な薬を次回要確認から外します。薬名が同じでコード体系だけ異なる薬があるとき、用量や規格が変わったとき、印のある案、関係が replace の指定、未確定の参照では、従来どおり保留します。",
-    "合成DBの回帰確認では1・12・60薬のいずれでも、初回と再読の照会数が同じ48件で、書き込みはありませんでした。"
+    "中止・休薬・切替が確定した薬が今回の案から外れても、ほかの薬を一意に照合できれば、その変更だけでは保留しません。薬名や製品が重複する場合、用量や規格が変わった場合、今回だけの印がある場合、期間を限った置換や未確認の変更がある場合は、保留を続けます。",
+    "同包薬が外れて通常の包装に戻せないときは、同包薬の変更と復元を保留した理由の両方を示します。"
   ],
-  "refs": ["#1871", "#1734", "mcs/homecare/pharmacy/pharmacy_next_regular_preview.py", "mcs/homecare/pharmacy/pharmacy_onetime_store.py", "tests/homecare/test_pharmacy_next_regular_preview.py", "tests/homecare/test_pharmacy_bulk_reads.py"]
+  "refs": ["#1871", "#1734", "mcs/homecare/pharmacy/pharmacy_next_regular_preview.py", "mcs/homecare/pharmacy/pharmacy_next_regular_outlook.py", "mcs/homecare/pharmacy/pharmacy_onetime_store.py", "tests/homecare/test_pharmacy_next_regular_preview.py", "tests/homecare/test_pharmacy_bulk_reads.py"]
 }
