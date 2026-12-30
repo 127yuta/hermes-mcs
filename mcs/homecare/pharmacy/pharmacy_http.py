@@ -5,6 +5,7 @@ _UNLINKED = "cooperation/events/unlinked"
 
 ROUTES = HttpRoutes(
     part_fields={
+        "change-impact": {"packets": frozenset({"patient", "part", "prescription", "version", "actor", "revision"})},
         "prescriptions": {"medication-changes": frozenset({"patient", "part", "id", "version", "on", "timing"})},
     },
     read_fields={

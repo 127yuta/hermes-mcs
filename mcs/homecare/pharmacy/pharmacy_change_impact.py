@@ -519,6 +519,15 @@ def _detail(db, rx, row, ctx, selected):
 
 def read(db, params, ctx):
     """Read one snapshot. Recheck the requested prescription and the entire ordering on page changes."""
+    if "part" in params:
+        if (params["part"] != "packets"
+                or params.keys() - {"patient", "part", "prescription", "version", "actor", "revision"}):
+            raise ValueError("bad_arguments")
+        result = packet_impact(db, params, ctx)
+        revision = payload_hash(result)
+        if "revision" in params and params["revision"] != revision:
+            raise Conflict("version_conflict")
+        return dict(result, revision=revision)
     rx = prescription_for(db, params, ctx)
     if rx["void_kind"] == "wrong_patient" or record_id(params.get("version")) != rx["version"]:
         raise Conflict("version_conflict")

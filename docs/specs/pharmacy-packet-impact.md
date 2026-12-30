@@ -1,8 +1,10 @@
 # 処方変更が旧包に及ぶ時点と包数候補（#1803）
 
-薬剤師のセッションで患者の参照範囲を確認し、処方と版を指定して
-`pharmacy_change_impact.packet_impact(db, params, ctx)` を読む。
-引数は `patient`、`prescription`、`version`。指定版が現在の版と違えば再読込を求める。
+薬剤師がログインし、閲覧できる患者の処方を指定して `GET pharmacy/change-impact` を呼ぶ。
+`part=packets` と `patient`、`prescription`、`version` を指定すると、
+`pharmacy_change_impact.packet_impact(db, params, ctx)` の結果と照合値 `revision` を返す。
+処方版が現在の版と違うときや、渡した照合値が現物記録の訂正などで変わったときは再読込を求める。
+通常の影響一覧や明細とは照合値を共有しない。`offset`、`detail`、`id` は同時に指定できない。
 この読取りを外しても、従来の変更影響と見直し範囲は変わらない。
 
 ## 予定と現物の照合
@@ -17,6 +19,11 @@
 
 - `slots` は確定した日と時点の組。各組の `target_lines` は処方版・保存行・指示版を、`changes` は変更版・薬名・予定上の同包薬を示す。
   朝の観察がなくても朝の予定は残る。予定に未確定分があれば `scheduled_dose_count` は null とし、履歴の照合に失敗した場合は `incomplete_history` も立てる。
+- `changes` の各要素は、旧版の保存行 `target` と薬名 `drug_name` に対し、その時点に該当する変更を `change` に返す。
+  `number` は変更した処方の `medication_changes` の先頭を1とする通し番号。`relation` は変更の種類を示す。
+  変更後の薬がある場合は、その保存位置 `current_position` と薬名 `current_drug_name` を返す。中止などで該当行がなければ両方とも null。
+- `companion_names` は予定上の同包薬と現物で確認した同包薬のうち、調剤時の処方と版、保存位置、指示版で名前が一つに決まる薬だけを含む。
+  同じ保存位置でも、処方や版が違えば名前を補わない。
 - `places` は場所ごとの対象時点、現物で確認した同包薬、候補と根拠、未確認の範囲を返す。
   [現物観察の契約](pharmacy-home-observation-packets.md)に従い、同じ時点の対象薬を処方横断でまとめて照合する。
   同じ包に変更薬が複数あっても一度だけ数える。場所が競合した分は場所別の数を足さない。

@@ -268,6 +268,30 @@ class PacketImpactTest(TestCase):
     def result(self, *rows):
         return self.project(7, [(self.old, [self.change])], rows)
 
+    def test_link_multiple_changes_by_occurrence_not_drug_name(self):
+        s = self.sample
+        self.change = dict(s._change(s._stop(2, starts_on=s.DAYS[3]), s._stop(1),
+                                     s._stop(1, relation="switch", position=1, starts_on=s.DAYS[2]), key=20),
+                           lines=[dict(position=9, drug_name="合成変更薬")])
+        result = self.result(self.seen())
+        first = result["slots"][0]["changes"]
+        self.assertEqual([c["change"]["number"] for c in first], [2])
+        self.assertIsNone(first[0]["change"]["current_position"])
+        self.assertEqual(first[0]["target"], self.a)
+        self.assertIn(dict(self.b, drug_name="B"), result["companion_names"])
+        last = result["places"][0]["slots"][-1]["changes"]
+        self.assertCountEqual([c["change"]["number"] for c in last], [1, 2, 3])
+        after, = [c["change"] for c in last if c["change"]["number"] == 3]
+        self.assertEqual((after["current_position"], after["current_drug_name"]), (9, "合成変更薬"))
+        self.assertEqual(result["candidate_packet_count"], 5)
+
+    def test_unverified_companion_is_a_reference_only(self):
+        row = self.seen()
+        row["packet"]["members"].append(dict(self.b, prescription_id=99))
+        result = self.result(row)
+        self.assertNotIn(99, {c["prescription_id"] for c in result["companion_names"]})
+        self.assertTrue(all(c["drug_name"] != "E" for c in result["companion_names"]))
+
     def test_schedule_independent_of_observations_and_grouped_targets(self):
         for rows, count in [((), None), ((self.seen(packet=None),), None), ((self.seen(),), 5),
                             ((self.seen(), self.seen("morning")), 9), ((self.seen(count=2), self.seen("morning", 2)), 18)]:
@@ -360,7 +384,10 @@ class PacketImpactTest(TestCase):
 
     def test_read_only_scoped_order_and_observation(self):
         import homecare_api
+        from homecare_store import Conflict
+        import local_chat_homecare
         import pharmacy_change_impact as impact
+        from urllib.parse import urlencode
 
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -387,17 +414,37 @@ class PacketImpactTest(TestCase):
                       lines=[line("合成薬C", days=7, started_on=day, drug_code="690000003")])
         change = pharmacy_prescriptions.create(db, values, actor=actor, expected_digest=pharmacy_prescriptions.draft(db, values)["digest"])
         params = dict(patient=patient, prescription=change["prescription_id"], version=1)
+        route = "pharmacy/change-impact"
+        query = urlencode(dict(params, part="packets"))
+
+        def packets(**args):
+            return homecare_api.read(db, route, local_chat_homecare._read_params(route, query), **(options | args))
+
+        with self.assertRaisesRegex(ValueError, "bad_arguments"):
+            local_chat_homecare._read_params(route, query + "&offset=1")
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            packets(allowed=set())
+        with self.assertRaisesRegex(ValueError, "auth_required"):
+            packets(actor_context=dict(auth_method="none", staff_id=actor))
+        with self.assertRaises(Conflict):
+            homecare_api.read(db, route, dict(params, part="packets", version=2), **options)
+        self.assertNotIn("slots", homecare_api.read(db, route, params, **options))
         ctx = SimpleNamespace(**options)
         with self.assertRaisesRegex(ValueError, "project_not_allowed"):
             impact.packet_impact(db, params, SimpleNamespace(**(options | dict(allowed=set()))))
         before = db.total_changes
         result = impact.packet_impact(db, params, ctx)
+        initial = packets()
+        self.assertEqual(initial, dict(result, revision=initial["revision"]))
         self.assertEqual(db.total_changes, before)
         self.assertEqual(result["scheduled_dose_count"], 5)
         self.assertIsNone(result["candidate_packet_count"])
         saved = _save(db, _obs(actor, patient, visit, [target], packet=_packet(target)))
         before = db.total_changes
         result = impact.packet_impact(db, params, ctx)
+        self.assertEqual(packets()["candidate_packet_count"], 5)
+        with self.assertRaises(Conflict):
+            homecare_api.read(db, route, dict(params, part="packets", revision=initial["revision"]), **options)
         self.assertEqual(db.total_changes, before)
         self.assertEqual(result["candidate_packet_count"], 5)
         _save(db, dict(actor=actor, request_key=_key(), supersedes=saved["observation_id"], expected_version=1,
