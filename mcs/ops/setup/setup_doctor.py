@@ -20,6 +20,8 @@ import service_contract
 import service_runtime_gate
 from setup_config_snapshot import _DiagnosticConfigUnreadable
 import sql_deadline
+import tailscale_derp_diagnostics
+from mcs_config import tailscale_derp_tokyo_only
 
 
 class DoctorCheck(TypedDict):
@@ -32,6 +34,16 @@ def _doctor_check(errors: list[str], warnings: list[str]) -> DoctorCheck:
     """Discard arbitrary diagnostic text at the shared-output boundary."""
     return {"status": "blocked" if errors else "warning" if warnings else "healthy",
             "errors": len(errors), "warnings": len(warnings)}
+
+
+def _tailscale_derp_check(result: dict) -> DoctorCheck:
+    """Count only the fixed policy outcome; an unreadable map is not a pass or a failure."""
+    scope = result.get("relay_scope") if isinstance(result, dict) else None
+    if scope == tailscale_derp_diagnostics.TOKYO_ONLY:
+        return {"status": "healthy", "errors": 0, "warnings": 0}
+    if scope == tailscale_derp_diagnostics.INCLUDES_OTHER_REGIONS:
+        return {"status": "warning", "errors": 0, "warnings": 1}
+    return {"status": "not_checked", "errors": 0, "warnings": 0}
 
 
 def _doctor_v3_status(cfg: dict):
@@ -300,6 +312,7 @@ def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, 
     for scope in ("llm", "services", "credentials", "data"):
         checks[scope] = {"status": "not_checked", "errors": 0, "warnings": 0}
     checks["bcp"] = {"status": "not_checked", "errors": 0, "warnings": 0}
+    tailscale_derp = None
     if not config_errors and mode != "invalid":
         bcp_warnings = environment_diagnostics.bcp_power_warnings(
             lambda argv, **kwargs: lifecycle_io.run_bounded(argv, **kwargs), platform=sys.platform)
@@ -316,6 +329,9 @@ def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, 
                     checks["services"] = _doctor_check(*service_runtime_gate.check_runtime(cfg, paths=service_paths()))
             elif mcs_runtime.standalone(cfg):
                 checks["services"] = _doctor_check(*service_runtime_gate.check_runtime(cfg, paths=service_paths()))
+            if tailscale_derp_tokyo_only(cfg):
+                tailscale_derp = tailscale_derp_diagnostics.probe_relay_regions()
+                checks["tailscale_derp"] = _tailscale_derp_check(tailscale_derp)
     # No paths, values, messages from validators/subprocesses, IDs or raw
     # responses cross this boundary. Only process IDs/source hashes are exposed
     # by the explicit source probe; application/patient IDs stay private.
@@ -360,6 +376,8 @@ def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, 
               "source": environment_diagnostics.source_status(cfg, probe="services" in probes and not config_errors, paths=service_paths()),
               "recovery_selection": {"explicit": "recovery_python" in cfg,
                                      "matches_deployed": matches}}
+    if tailscale_derp is not None:
+        report["tailscale_derp"] = tailscale_derp
     if not _print_machine_report(args, report):
         _show_report(report, cfg, home=home, probes=probes, config_ok=not config_errors)
     return 1 if any(check["status"] == "blocked" for check in checks.values()) else 0
@@ -391,6 +409,7 @@ _LABELS = {
     "card_worker": "通知の配送処理", "restore_delivery": "復元後の配送保留",
     "desired_recovery": "設定した復旧用の実行環境", "desired_recovery_runtime": "設定した復旧用の実行環境",
     "recovery_selection": "設定と適用済みの復旧環境の一致",
+    "tailscale_derp": "Tailscaleの中継地域",
 }
 _PROVIDER_STATUS = {
     "local": "ローカル処理の設定", "configured": "接続を設定済み", "warning": "注意あり",
@@ -426,6 +445,21 @@ def _show_priorities(checks, worker, *, probes, config_ok):
             elif name != "data" and checks[name]["status"] == "not_checked":
                 _tell(f"  {purpose}: 今回は状態を確認できませんでした。")
     _tell("  処理の進み具合を調べる\n    mcs doctor pipelines")
+
+
+def _show_tailscale_derp(result):
+    """Show the fixed DERP-map outcome without region IDs, node names or command output."""
+    scope = result.get("relay_scope") if isinstance(result, dict) else None
+    _tell("Tailscaleの中継地域（宣言された東京限定の確認）")
+    if scope == tailscale_derp_diagnostics.TOKYO_ONLY:
+        _tell("  配られた中継候補は東京（tok）だけでした。")
+    elif scope == tailscale_derp_diagnostics.INCLUDES_OTHER_REGIONS:
+        _tell("  注意: 配られた中継候補に東京以外があります。"
+              "tailnetのポリシーのderpMapと、このMacに配られた地域一覧を確認してください。")
+    else:
+        _tell("  配られた中継候補は未確認です。コマンドがない・応答しない・出力形式が違う場合があり、"
+              "合格にも不合格にもしていません。")
+    _tell("  この結果は候補の一覧で、実際の通信経路を証明しません。")
 
 
 def _show_delivery(worker, cfg):
@@ -546,6 +580,8 @@ def _show_report(report, cfg, *, home, probes, config_ok):
     if config_ok and account_setup.direct_setup(cfg):
         warning = account_setup.setup_warning(cfg, home)
         _tell("まちそい: " + (warning or "管理者は登録済みです。固定URLの接続確認は mcs setup remote --url"))
+    if report.get("tailscale_derp") is not None:
+        _show_tailscale_derp(report["tailscale_derp"])
     _tell("\n通知と収集")
     if config_ok:
         setup_wizard.show_notification_scope(cfg)

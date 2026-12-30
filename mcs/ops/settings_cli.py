@@ -183,6 +183,7 @@ def state(cfg, *, root=None):
     notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
     remote = cfg.get("remote_access") if isinstance(cfg.get("remote_access"), dict) else {}
     ocr = cfg.get("attachment_ocr") if isinstance(cfg.get("attachment_ocr"), dict) else {}
+    derp_policy = cfg.get("tailscale_derp_tokyo_only")
     capabilities = _capabilities(cfg)
     return {
         "runtime_mode": cfg.get("runtime_mode", "hermes"),
@@ -209,6 +210,10 @@ def state(cfg, *, root=None):
             "enabled": bool(remote_access(cfg)),
             "tailnet_host": remote.get("tailnet_host"),
             "tailscale_capability": capabilities["tailscale"],
+            "tailscale_derp_tokyo_only": {
+                "declared": type(derp_policy) is bool,
+                "value": derp_policy if type(derp_policy) is bool else None,
+            },
         },
         "local_ai": {**_local_ai_state(cfg), "installer": capabilities["local_ai"]},
         "ocr": {
@@ -330,6 +335,11 @@ def _print_screen(cfg, local):
         _tell("  利用設定: なし")
     selected = local["tailscale_capability"] == "selected"
     _tell(f"  導入時のTailscaleの選択: {'あり' if selected else 'なし'}")
+    policy = local["tailscale_derp_tokyo_only"]
+    declared = ("on" if policy["value"] else "off") if policy["declared"] else "未宣言"
+    _tell(f"  tailscale_derp_tokyo_only: {declared}")
+    _tell("  中継地域を東京だけに使う方針の宣言です。on のときだけ mcs doctor --probe services で確認し、\n"
+          "    Tailscaleの設定は変えません。")
     if selected and "remote_access" not in cfg:
         _tell("  固定URLとテナント管理者の初回設定\n    mcs setup accounts")
 
@@ -653,6 +663,8 @@ def _capability_notes(cfg, changes):
         notes.append("導入時に --with-yomitoku が選択されていません。OCRの実行ファイルを確認してください。")
     if changes.get("local_llm.url") is not None and caps["local_ai"] == "disabled_by_installer":
         notes.append("ローカルAIサーバーはinstallerで省略されています。--no-llm を外す再導入計画が必要です")
+    if "tailscale_derp_tokyo_only" in changes:
+        notes.append("tailscale_derp_tokyo_only は診断の対象を決めるだけで、Tailscaleの設定は変えません。")
     return notes
 
 

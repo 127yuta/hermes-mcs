@@ -16,6 +16,7 @@ import local_llm
 import mcs_setup
 import setup_check_warnings
 import setup_doctor
+import tailscale_derp_diagnostics
 from ops_testkit import bounded_python, git_reads_or
 
 
@@ -206,6 +207,100 @@ def test_service_probe_excludes_arbitrary_diagnostic_text(local_config, monkeypa
         assert "mcs doctor --probe services" not in captured.out
         assert "未確認 （問題0件" not in captured.out
     assert "synthetic-secret/body/123456" not in captured.out + captured.err
+
+
+def _healthy_service_probe(monkeypatch):
+    monkeypatch.setattr(mcs_setup.sys, "platform", "darwin")
+    monkeypatch.setattr(lifecycle_io, 'run_bounded',
+                        git_reads_or(lambda *a, **k: SimpleNamespace(returncode=0)))
+    monkeypatch.setattr(service_runtime_gate, 'check_runtime', lambda cfg, **_kw: ([], []))
+
+
+def _tailscale_policy_config(monkeypatch, value=True):
+    cfg = {**mcs_setup._diagnostic_config(), "tailscale_derp_tokyo_only": value}
+    monkeypatch.setattr(mcs_setup, "_diagnostic_config", lambda: cfg)
+    return cfg
+
+
+@pytest.mark.parametrize("declaration", [None, False])
+def test_tailscale_derp_probe_is_unchanged_without_true_declaration(
+        local_config, monkeypatch, capsys, declaration):
+    cfg = mcs_setup._diagnostic_config()
+    if declaration is not None:
+        cfg = {**cfg, "tailscale_derp_tokyo_only": declaration}
+    monkeypatch.setattr(mcs_setup, "_diagnostic_config", lambda: cfg)
+    _healthy_service_probe(monkeypatch)
+    monkeypatch.setattr(tailscale_derp_diagnostics, "probe_relay_regions",
+                        lambda: pytest.fail("unexpected tailscale invocation"))
+    assert mcs_setup.main(["doctor", "--probe", "services", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert "tailscale_derp" not in report["checks"]
+    assert "tailscale_derp" not in report
+
+
+def test_tailscale_derp_probe_waits_for_the_explicit_services_probe(local_config, monkeypatch, capsys):
+    _tailscale_policy_config(monkeypatch)
+    monkeypatch.setattr(lifecycle_io, 'run_bounded', git_reads_or(lambda *a, **k: pytest.fail("service probe")))
+    monkeypatch.setattr(tailscale_derp_diagnostics, "probe_relay_regions",
+                        lambda: pytest.fail("unexpected tailscale invocation"))
+    assert mcs_setup.main(["doctor", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert "tailscale_derp" not in report["checks"]
+    assert "tailscale_derp" not in report
+
+
+@pytest.mark.parametrize("scope,reason,expected", [
+    (tailscale_derp_diagnostics.TOKYO_ONLY, "classified",
+     {"status": "healthy", "errors": 0, "warnings": 0}),
+    (tailscale_derp_diagnostics.INCLUDES_OTHER_REGIONS, "classified",
+     {"status": "warning", "errors": 0, "warnings": 1}),
+    (tailscale_derp_diagnostics.UNKNOWN, "indeterminate",
+     {"status": "not_checked", "errors": 0, "warnings": 0}),
+])
+def test_tailscale_derp_probe_is_read_once_when_declared(
+        local_config, monkeypatch, capsys, scope, reason, expected):
+    _tailscale_policy_config(monkeypatch)
+    _healthy_service_probe(monkeypatch)
+    calls = []
+
+    def probe():
+        calls.append("read")
+        return {"relay_scope": scope, "reason": reason}
+
+    monkeypatch.setattr(tailscale_derp_diagnostics, "probe_relay_regions", probe)
+    assert mcs_setup.main(["doctor", "--probe", "services", "--probe", "services", "--json"]) == 0
+    out = capsys.readouterr().out
+    report = json.loads(out)
+    assert calls == ["read"]
+    assert report["checks"]["tailscale_derp"] == expected
+    assert report["tailscale_derp"] == {"relay_scope": scope, "reason": reason}
+    for leaked in ("RegionID", "RegionCode", "Nodes", "synthetic-node", "synthetic.example"):
+        assert leaked not in out
+
+
+def test_tailscale_derp_warning_points_to_policy_review_without_region_details(
+        local_config, monkeypatch, capsys):
+    _tailscale_policy_config(monkeypatch)
+    _healthy_service_probe(monkeypatch)
+    monkeypatch.setattr(tailscale_derp_diagnostics, "probe_relay_regions",
+                        lambda: {"relay_scope": tailscale_derp_diagnostics.INCLUDES_OTHER_REGIONS, "reason": "classified"})
+    assert mcs_setup.main(["doctor", "--probe", "services"]) == 0
+    out = capsys.readouterr().out
+    assert "配られた中継候補に東京以外があります" in out
+    assert "tailnetのポリシーのderpMap" in out
+    assert "実際の通信経路を証明しません" in out
+    assert "RegionID" not in out and "RegionCode" not in out and "Nodes" not in out
+
+
+def test_shared_diagnostics_do_not_gain_tailscale_derp_facts(local_config, monkeypatch, capsys):
+    _tailscale_policy_config(monkeypatch)
+    _healthy_service_probe(monkeypatch)
+    monkeypatch.setattr(tailscale_derp_diagnostics, "probe_relay_regions",
+                        lambda: {"relay_scope": tailscale_derp_diagnostics.TOKYO_ONLY, "reason": "classified"})
+    assert mcs_setup.main(["doctor", "--probe", "services", "--share"]) == 0
+    shared = json.loads(capsys.readouterr().out)
+    assert "tailscale_derp" not in shared
+    assert "tailscale_derp" not in shared["checks"]
 
 
 @pytest.mark.parametrize("version,safe", [
