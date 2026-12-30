@@ -627,7 +627,8 @@ async function restoredStartDates() {
     assert.equal(ended_on.value, "2027-01-07");
   }, "copy", true);
 
-  for (const mode of ["reference", "manual", "legacy"]) {
+  for (const [mode, changeDate] of [["reference", true], ["manual", false], ["manual", true], ["legacy", true]]) {
+    const scenario = changeDate ? mode + " after issue date change" : mode;
     await withRegistration(async ({h, form, open}) => {
       h.run("rxDraftRows")(form, form.grid);
       const field = form.querySelector('[name="rx_rows"]');
@@ -640,14 +641,15 @@ async function restoredStartDates() {
       field.dispatchEvent({type: "input", bubbles: true, rxFilled: true, draftRestored: true});
       await settle();
       assert.equal(form.grid.rps()[0].inputs.days.value, "21");
-      if (mode !== "manual") {
+      if (changeDate) {
         await changeIssued(h, form);
-        assert.equal(form.querySelector(".rx-start-suggestion"), null);
+        assert.equal(form.querySelector(".rx-start-suggestion"), null, scenario);
       }
       for (const rp of form.grid.rps()) {
-        assert.equal(rp.inputs.started_on.value, "", mode);
-        h.type(form, "2026-12-22", rp.inputs.started_on);
+        assert.equal(rp.inputs.started_on.value, "", scenario);
+        assert.equal(rp.inputs.ended_on.value, "", scenario);
       }
+      for (const rp of form.grid.rps()) h.type(form, "2026-12-22", rp.inputs.started_on);
       await settle();
       const review = await open();
       assert.equal(review.dialog.querySelector('[name="confirm_periods"]').checked, mode === "manual", mode);
