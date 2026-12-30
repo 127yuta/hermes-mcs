@@ -250,6 +250,31 @@ class PackReviewScope(TestCase):
         morning_only["prep_groups"][0]["timings"] = [AM]
         self.assertFalse(review_scope(morning_only, [_change(_stop())], [_seen(targets=[_target(4)])]))
 
+    def test_packet_confirms_only_its_members_among_observed_targets(self):
+        old = _old()
+        for timing, member in ((PM, 10), (AM, 8)):
+            with self.subTest(timing=timing):
+                change = _change(_stop(timings=[timing], first_timing=timing))
+                packet = dict(members=[_target(member)], starts_on=START, ends_on=END, packets_per_dose=1)
+                row = _seen(timing=timing, targets=[_target(4), _target(member)], packet=packet)
+                reviewed = review_scope(old, [change], [row])
+                self.assertEqual([r["reference"].moment for r in reviewed], [(d, timing) for d in DAYS])
+                for review in reviewed:
+                    self.assertEqual(_names(review)["pending"], ["A"])
+                    self.assertIn("target_unknown", review["reasons"])
+                packet["members"] = row["targets"]
+                self.assertFalse(review_scope(old, [change], [row]))
+
+    def test_unrelated_stop_does_not_trigger_undated_resumption(self):
+        observed = _seen(targets=[_target(4)])
+        resume = _stop(1, relation="resume", starts_on=None)
+        self.assertFalse(review_scope(_old(), [_change(_stop(5), resume)], [observed]))
+        packet = dict(members=[_target(4)], starts_on=START, ends_on=DAYS[1], packets_per_dose=1)
+        changes = [_change(_stop(1, ends_on=DAYS[1]), resume)]
+        self.assertFalse(review_scope(_old(), changes, [dict(observed, packet=packet)]))
+        self.assertTrue(review_scope(_old(), changes, [observed]))
+        self.assertFalse(review_scope(_old(), [_change(_stop(starts_on="bad"))], [observed]))
+
     def test_unconfirmed_peer_uses_only_possible_dates_and_slots(self):
         observed = _seen(targets=[_target(4)])
         def moments(old, row=observed, change=None):

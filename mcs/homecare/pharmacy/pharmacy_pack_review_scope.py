@@ -184,8 +184,10 @@ def _position_numbers(old, refs):
 
 def _unverified_ranges(old, row, number, anchor, span, slot):
     """包の内訳・包装指示が変わる日だけで区切る。日付不明の観察でも全日を展開しない。"""
+    if not span:
+        return
     packet = row.get("packet")
-    if (not isinstance(packet, dict) or not packet.get("members")
+    if (not isinstance(packet, dict) or anchor not in _position_numbers(old, packet.get("members") or ())
             or not all(calendar_date(packet.get(k)) for k in ("starts_on", "ends_on"))):
         packet = None
     bounds = {span.start, span.stop}
@@ -283,7 +285,8 @@ def _by_day(old, items, resumes, row):
     result = {date.fromordinal(day).isoformat(): [entry for span, entry in periods if day in span] for day in dates}
     if rest := [entry for span, entry in periods if not span or not all(day in dates for day in span)]:
         result[None] = rest
-    if result:
+    # 別の包だけの変更も同包候補を絞るために残すが、それだけでは再開を見直す根拠にならない。
+    if dates or any(bound is not False for _, _, bound, _, _ in result.get(None, ())):
         for span, (number, item, bound, daily, _) in _periods(old, resumes, row):
             if bound is False:
                 continue
