@@ -242,31 +242,47 @@ class _LineState:
     past_end: set[int] = field(default_factory=set)
 
 
-def _decisions(events, row, since):
-    """行で since より後に記録され、継続する行にも及ぶ判断を、引き継ぎ先の欄とともに返す。
+def _restarted_at(events, row):
+    """行を旧行にした明示再開のうち、最後の適用時点を返す。"""
+    return max((_start(events[i]) for i in row.blocked if events[i]["item"]["relation"] == "resume"),
+               default=("", -1))
+
+
+def _decisions(events, row, link=None):
+    """行の判断のうち継続する行にも及ぶものを、引き継ぎ先の欄とともに返す。
 
     中止と再開待ちは除外、切替・期間限定置換と判断待ちは保留にする。後の明示再開は先の判断待ちを解く。
+    継続の指示 link より前の判断は引き継がず、同じ時点の判断は記録順で選ばず競合にする。
     """
-    for i, reason in row.blocked.items():
-        if i > since and (reason == "stop" or reason in _RESUME_REQUIRED):
-            yield i, reason, "blocked"
-        elif i > since and reason in ("switch", "replace"):
-            yield i, reason, "pending"
-    for i, reason in row.pending.items():
-        if (i > since and reason != "period"
-                and not any(j > i and events[j]["item"]["relation"] == "resume" for j in row.blocked)):
-            yield i, reason, "pending"
+    since = None if link is None else _start(events[link])
+    restarted = _restarted_at(events, row)
+    found = [(i, reason, "blocked" if reason == "stop" or reason in _RESUME_REQUIRED else "pending")
+             for i, reason in row.blocked.items()
+             if reason == "stop" or reason in _RESUME_REQUIRED or reason in ("switch", "replace")]
+    found += [(i, reason, "pending") for i, reason in row.pending.items()
+              if reason != "period" and _start(events[i]) >= restarted]
+    for i, reason, part in found:
+        if since is None or (i != link and _start(events[i]) > since):
+            yield i, reason, part
+        elif i != link and _start(events[i]) == since:
+            yield i, "conflict", "pending"
 
 
 def _inherit_decisions(events, lines, sources):
-    """再開・継続した行へ、その指示より後に継続元へ記録された判断を適用順に引き継ぐ。
+    """再開・継続した行へ、その指示以後に継続元へ記録された判断を適用順に引き継ぐ。
 
     継続元が先に並ぶので、多段の継続も1回の走査で末端まで届く。
+    引き継ぎ先を後で明示再開していれば、それより前の判断は持ち込まない。
     """
-    for after, (since, before) in sorted(sources.items(), key=lambda item: item[1][0]):
+    for after, (link, before) in sorted(sources.items(), key=lambda item: item[1][0]):
         row = lines[after]
-        for i, reason, part in list(_decisions(events, lines[before], since)):
-            getattr(row, part)[i] = reason
+        restarted = _restarted_at(events, row)
+        for i, reason, part in list(_decisions(events, lines[before], link)):
+            moment = _start(events[i])
+            if moment > restarted:
+                getattr(row, part)[i] = reason
+            elif moment == restarted:
+                row.pending[i] = "conflict"
 
 
 def _check_continuation(events, lines, continued, sources, index, on):
@@ -285,7 +301,7 @@ def _check_continuation(events, lines, continued, sources, index, on):
     derived = moved or bool(source and source[0] in lines[key].active and _start(events[source[0]]) <= start)
 
     row = lines[key]
-    holds = [reason for _, reason, _ in _decisions(events, row, -1)]
+    holds = [reason for _, reason, _ in _decisions(events, row)]
     # 戻り先の除外理由は変えず、変更後の行を照合元にする次回の試算にも反映する。
     if "stop" in holds:
         reason = "stop"

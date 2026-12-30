@@ -194,6 +194,65 @@ class StoredScheduleSpans(TestCase):
                     self.assertEqual(row["after"]["planned_doses"], 28)
                     self.assertEqual((source["positions"], check["reasons"]), ([1], []))
 
+    def test_inherited_stops_ignore_record_order_and_yield_to_a_later_restart_of_that_row(self):
+        for shape in ("chain", "total"):
+            for later in ("stop", "hold"):
+                # 継続と同時点の中止は記録順で選ばない。継続後の行への明示再開は、それより前の中止を解く。
+                cases = [("same_time", order, "conflict") for order in ("decision_first", "link_first")
+                         if shape == "chain"]
+                cases += [("restarted", "link_first", None)]
+                cases += [("restarted_same_time", order, "conflict") for order in ("decision_first", "link_first")
+                          if shape == "total"]
+                for timing, order, reason in cases:
+                    with self.subTest(shape=shape, later=later, timing=timing, order=order):
+                        self._check_restart_order(shape, later, timing, order, reason)
+
+    def _check_restart_order(self, shape, later, timing, order, reason):
+        w = _World(self.db, staff_and_patient=(self.actor, patient(self.db, self.actor)["patient_id"]))
+        period = dict(started_on="2027-01-01", ended_on="2027-01-28")
+        old = w.create("2027-01-01", [_drug("A", slots=("morning", "evening"), amount="2", **period)])
+
+        def carry(prior, day, **fields):
+            change = _item(previous=_ref(prior), role="continue", start=day, **fields)
+            return w.create(day, [_bid(start=day, ended_on=fields.get("ends_on", "2027-01-28"))], changes=[change])
+
+        def issue(day, relation, prior):
+            end = {"ends_on": day} if relation == "hold" else {}
+            role = {"role": "continue"} if relation == "resume" else {}
+            change = _item(relation, previous=_ref(prior), start=day, **role, **end)
+            return w.create(day, [_drug("A" if relation == "resume" else "C")], kind="temporary", changes=[change])
+
+        first = carry(old, "2027-01-03")
+        day = "2027-01-04" if timing == "same_time" else "2027-01-06"
+        if timing == "same_time" and order == "decision_first":
+            issue(day, later, old)
+        if shape == "chain":
+            target = carry(first, "2027-01-04")
+        else:
+            target = carry(first, "2027-01-04", relation="total", ends_on="2027-01-05")
+        if timing == "restarted_same_time" and order == "link_first":
+            issue(day, "resume", first)
+        if not (timing == "same_time" and order == "decision_first"):
+            issue(day, later, old)
+        if timing == "restarted":
+            issue("2027-01-08", "resume", first)
+        elif timing == "restarted_same_time" and order == "decision_first":
+            issue(day, "resume", first)
+        preview = w.write("prescription.preview", dict(
+            values=w.values("2027-01-10", [_bid(start="2027-01-10")]),
+            schedule_preview=_request(dict(position=1, days=14))))
+        row, = preview["schedule_preview"]["lines"]
+        source = next(item for item in w.regular("2027-01-10")
+                      if item["prescription_id"] == target["prescription_id"])
+        reasons = source["rows"][0]["checks"][0]["reasons"]
+        if reason:
+            self.assertIsNone(row["after"]["planned_doses"])
+            self.assertIn(reason, reasons)
+            self.assertNotIn("stop", reasons)
+        else:
+            self.assertEqual(row["after"]["planned_doses"], 28)
+            self.assertEqual(reasons, ["ended" if shape == "total" else "superseded"])
+
     def save(self, instructions, *lines, issued=FIRST):
         self.pid = patient(self.db, self.actor)["patient_id"]
         values = {"patient_id": self.pid, "issued_on": issued, "institution": "合成医院",
