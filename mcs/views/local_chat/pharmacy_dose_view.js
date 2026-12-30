@@ -519,14 +519,13 @@ function rxDoseMarks(row, timing, onMethod) {
   return [...labels];
 }
 
-function rxViewAction(text, jump, ref, cls = "text-button") {
-  return jump ? el("button", text, cls, {type: "button", onclick: () => jump(ref)}) : el("span", text);
-}
-
-function rxViewDrug(row, jump) {
+function rxViewDrug(row, jump, section) {
   const label = [row.rp && "剤" + row.rp, row.position + "行目", row.line.drug_name || "薬品名未入力"].filter(Boolean).join("　");
-  const button = rxViewAction(label, jump, {row}, "text-button rx-view-drug");
-  if (jump) button.rxSource = row.source;
+  const button = rxViewAction(label, jump, {row, section}, "text-button rx-view-drug");
+  if (jump) {
+    button.rxSource = row.source;
+    button.setAttribute("aria-label", [label, rxTimings(row.slots), "薬品名を修正"].filter(Boolean).join("　"));
+  }
   return button;
 }
 
@@ -550,7 +549,7 @@ function rxViewInstructions(model, jump, shown) {
     const warn = problem || item._needsReconfirm || status && status.status !== "confirmed" ||
       ["unknown", "conflict"].includes(item.status) || !Object.hasOwn(RX_IX_KINDS, item.kind);
     const label = "追加指示" + number;
-    const heading = rxViewAction(label, jump, {number});
+    const heading = rxViewAction(label, jump, {number, rule: true});
     const kind = item.kind === "packing" ? "包装" : (RX_IX_KINDS[item.kind] || "追加指示").split("（")[0];
     const description = problem ? kind + "　" + problem : rxInstructionSummary(item, model.rx);
     list.append(el("div", null, "rx-view-rule", heading, el("span", description, warn ? "hc-caution hc-note" : "hc-note")));
@@ -577,7 +576,7 @@ function rxViewGroups(body, model, jump) {
       listed.add(row);
       const notes = [ref?.group?.kind === "one_pack" && rxDoseDayCheck(row, ref.group.timings),
         methods?.(row), line.comment].filter(Boolean);
-      block.append(el("div", null, "rx-pack-member", rxViewDrug(row, jump), rxDrugCaption(row, rx),
+      block.append(el("div", null, "rx-pack-member", rxViewDrug(row, jump, ref), rxDrugCaption(row, rx),
         el("span", notes.join("　"), "rx-pack-method")));
     }
     body.append(block);
@@ -686,6 +685,8 @@ function rxDoseMarkView(mark, row, {key: timing, periods}, {day, model, jump, sc
     note && "処方行の補足 " + note].filter(Boolean).join("　");
   // Expand on demand. A prescription-wide instruction can cover 60 medicines.
   const details = el("details", null, "rx-dose-source", el("summary", label, cls));
+  // Its buttons are built on demand; returning from an edit opens this cell again.
+  details.rxCell = {source: row.source, timing};
   details.ontoggle = () => {
     if (!details.open || details.children.length > 1 || !model.index.current()) return;
     if (group) {
@@ -721,16 +722,24 @@ function rxDoseMarkView(mark, row, {key: timing, periods}, {day, model, jump, sc
     const range = scope.starts_on || scope.ends_on ? rxScopeText({...scope, timings: []}) : "全期間";
     if (!entry && group.kind !== "crush") {
       details.append(rxViewAction(`この薬の${RX_TIMINGS[timing]}だけを編集（${range}）`, jump,
-        {group, key: row.key, position: row.position, timing, starts_on: scope.starts_on, ends_on: scope.ends_on}));
+        {group, member: row, timing, cell: true, key: row.key, position: row.position,
+          starts_on: scope.starts_on, ends_on: scope.ends_on}));
     }
     const shared = count > 1 || scope.timings?.length !== 1;
     if (shared) {
       const when = rxTimings(scope.timings) || "時点の指定なし";
       details.append(el("p", `元の指示は${count}薬（${when}）が対象です。表の絞り込みは引き継ぎません。`, "hc-caution"));
     }
-    const ref = entry ? {number, key: row.key, timing, starts_on: item.starts_on, ends_on: item.ends_on} : {group};
+    const ref = entry ? {number, member: row, key: row.key, timing, starts_on: item.starts_on, ends_on: item.ends_on} :
+      {group, member: row, timing};
     const title = entry ? target + (shared ? "全体を開く" : "を開く") : target + "の組全体を編集";
-    details.append(rxViewAction(`${title}（対象${count}薬・${range}）`, jump, ref));
+    const open = rxViewAction(`${title}（対象${count}薬・${range}）`, jump, ref);
+    if (jump && item?.kind === "packing") {
+      // Name the medicine and time, so the same instruction stays distinct between cells.
+      open.setAttribute("aria-label", [row.position + "行目", row.line.drug_name, RX_TIMINGS[timing],
+        open.textContent, text, "包装を修正"].filter(Boolean).join("　"));
+    }
+    details.append(open);
   };
   return details;
 }

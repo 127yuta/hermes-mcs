@@ -692,10 +692,14 @@ function rxGrid(record, options = {}) {
   let generation = 0;
   grid.invalidateDisplay = () => {generation++;};
   for (const type of ["input", "change"]) table.addEventListener(type, grid.invalidateDisplay, true);
+  grid.sameEdition = () => rxEditionScope(() => grid.viewSource?.());
+  grid.displayRevision = () => {
+    const snapshot = generation, same = grid.sameEdition();
+    return () => snapshot === generation && same();
+  };
   grid.displayScope = () => {
-    const snapshot = generation, available = grid.changeScope?.();
-    const sameEdition = rxEditionScope(() => grid.viewSource?.());
-    return () => snapshot === generation && (!available || available()) && sameEdition();
+    const current = grid.displayRevision(), available = grid.changeScope?.();
+    return () => current() && (!available || available());
   };
   const notify = () => {grid.invalidateDisplay(); draw(); options.changed?.();};
   grid.changed = notify;
@@ -1403,11 +1407,14 @@ function rxGrid(record, options = {}) {
   };
   grid.pendingRow = () => fresh.querySelector(".rx-drug");
   // Settle neither a highlighted choice nor an in-flight re-selection by submitting the old value.
-  grid.pendingChoice = () => {
+  grid.pendingChoice = ({resuming = false} = {}) => {
+    // An unfocused debounce is not a visible picker when resuming a parked
+    // form. It still blocks submission until the product choice is settled.
+    const blocks = input => !resuming || input === document.activeElement || input.getAttribute("aria-expanded") === "true";
     for (const rp of rps()) {
-      const drug = rowsOf(rp).find(row => row.choosingDrug());
+      const drug = rowsOf(rp).find(row => row.choosingDrug() && blocks(row.inputs.drug_name));
       if (drug) return drug.inputs.drug_name;
-      if (rp.directions.choosing()) return rp.inputs.usage;
+      if (rp.directions.choosing() && blocks(rp.inputs.usage)) return rp.inputs.usage;
     }
     return null;
   };
@@ -1979,7 +1986,17 @@ function rxTablePages(form, grid, controls) {
   previous.onclick = () => {if (previous.getAttribute("aria-disabled") !== "true") refresh(null, -1);};
   next.onclick = () => {if (next.getAttribute("aria-disabled") !== "true") refresh(null, 1);};
   refresh();
-  return {refresh, disconnect};
+  // The origin may be in a different tab. Retain the row until layout is
+  // available again, even when the number of pages changes in the meantime.
+  const bookmark = () => {
+    const row = anchor;
+    return () => {
+      if (!row || !table.contains(row)) return;
+      anchor = row;
+      refresh(row);
+    };
+  };
+  return {refresh, disconnect, bookmark};
 }
 
 // The draft retains incomplete rows. grid.collect() intentionally leaves unnamed drugs out of a prescription.

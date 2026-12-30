@@ -154,6 +154,14 @@ function rxMixLabel(original, numbers) {
   return current ? `混合${current}` : `元の混合${original}`;
 }
 
+// A view action keeps its reference, so the table can find the same button again.
+function rxViewAction(text, jump, ref, cls = "text-button") {
+  if (!jump) return el("span", text);
+  const button = el("button", text, cls, {type: "button", onclick: () => jump(ref, button)});
+  button.rxViewRef = ref;
+  return button;
+}
+
 // Read the stored line references in this revision. Neither a repeated name nor a
 // component's array index identifies its prescription line.
 function rxTargetLines(targets, {lines = [], prep_groups = [], rp_numbers, rows, mixNumbers}) {

@@ -82,12 +82,9 @@ function rxMixtureComponent(row, part, entry, jump, multiple) {
   if (jump) {
     const missing = item.kind === "powder_liquid_mix" ? "product_quantity_amount" : "quantity_amount";
     const ref = {number, component: row, field: field || missing};
-    const action = el("button", label + "を直す", "text-button rx-mix-component", {
-      type: "button", onclick: () => jump(ref),
-      "aria-label": `${label}を直す　${row.mixLabel || "追加指示" + number}　${row.position}行目　${row.line.drug_name}`,
-    });
-    action.rxSource = row.source;
-    action.rxInstructionNumber = number;
+    const action = rxViewAction(label + "を直す", jump, ref, "text-button rx-mix-component");
+    action.setAttribute("aria-label",
+      `${label}を直す　${row.mixLabel || "追加指示" + number}　${row.position}行目　${row.line.drug_name}`);
     detail.append(action);
   } else detail.append(el("strong", label + "　"));
   if (text) detail.append(el("span", text));
@@ -136,8 +133,7 @@ function rxViewMixture(block, {mix, rows, entries}, jump) {
     const {item, number, parts, incomplete, editable} = entry;
     const title = "追加指示" + number;
     // Without a mixture number the heading itself opens the instruction.
-    const link = !mix ? null : jump ? el("button", title, "text-button", {type: "button", onclick: () => jump({number})})
-      : el("strong", title + "　");
+    const link = !mix ? null : jump ? rxViewAction(title, jump, {number}) : el("strong", title + "　");
     const finish = incomplete ? "構成薬と処方行の対応を原本で確認してください。" : rxMixtureFinish(item.value);
     if (!finish && link) heading.append(link);
     if (!incomplete) {

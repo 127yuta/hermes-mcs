@@ -211,8 +211,8 @@ async function checkMixtureChanges() {
     const before = read();
     choose("prep");
     const old = mixture(body, 3).querySelector(".rx-mix-component");
-    assert.equal(old.rxSource, rows[4]);
-    assert.equal(old.rxInstructionNumber, 3);
+    assert.equal(old.rxViewRef.component.source, rows[4]);
+    assert.equal(old.rxViewRef.number, 3);
     choose("order");
     old.click();
     assert.equal(grid.instructionInput, null);
@@ -309,7 +309,7 @@ async function checkMixtureFocus() {
     const before = JSON.stringify(grid.collectInstructions());
     const prep = () => form.querySelector('[data-rx-view="prep"]').click();
     const action = (line, number) => body.querySelectorAll(".rx-mix-component").find(b =>
-      b.rxSource === rows[line - 1] && b.rxInstructionNumber === number);
+      b.rxViewRef.component.source === rows[line - 1] && b.rxViewRef.number === number);
     prep();
     for (const [line, number, field, value] of [[3, 2, "ratio", "1/2"], [4, 2, "tube_size_amount", "10"],
       [4, 4, "ratio", "1"], [6, 3, "ingredient_quantity_amount", "180"], [2, 1, "quantity_amount", "20"]]) {
@@ -329,7 +329,7 @@ async function checkMixtureFocus() {
     assert.equal(document.activeElement, ratio);
     prep();
     action(2, 1).click();
-    assert.equal(document.activeElement, grid.instructionInput, "resume the pending editor");
+    assert.match(content(form), /編集中の指示を反映するか、「やめる」を選んでから/, "keep the pending editor");
     assert.equal(ratio.value, "0");
     assert.match(content(editor.querySelector("legend")), /追加指示4/);
     h.type(form, "2", ratio);
@@ -340,7 +340,7 @@ async function checkMixtureFocus() {
     action(4, 2).click();
     button(editor, "この指示を外す").click();
     assert.equal(document.activeElement.rxSource, rows[3]);
-    assert.equal(document.activeElement.rxInstructionNumber, undefined, "never focus a reused ordinal");
+    assert.equal(document.activeElement.rxViewRef?.number, undefined, "never focus a reused ordinal");
     const stale = action(4, 3);
     grid.invalidateDisplay();
     stale.click();
@@ -395,8 +395,8 @@ async function checkMixtureReview(change) {
       assert.equal(document.activeElement.name, "ix_line_4_quantity_amount");
       h.type(form, "19");
       button(grid.instructionPanel, "指示を反映").click();
-      assert.equal(document.activeElement.rxSource, source);
-      assert.equal(document.activeElement.rxInstructionNumber, 2);
+      assert.equal(document.activeElement.rxViewRef.component.source, source);
+      assert.equal(document.activeElement.rxViewRef.number, 2);
       assert.match(document.activeElement.getAttribute("aria-label"), /5行目/);
       assert.match(content(mixture(form.querySelector(".rx-view-body"), 2)), /19g/);
       assert.equal(grid.collectInstructions()[0].value.components[0].quantity.amount, "20");
@@ -430,7 +430,7 @@ async function checkMixtureNumbers() {
       return action;
     };
     form.querySelector('[data-rx-view="prep"]').click();
-    assert.equal(check(body).rxSource, rows[3]);
+    assert.equal(check(body).rxViewRef.component.source, rows[3]);
     mixture(body, 1).querySelector("h4").firstChild.click();
     assert.equal(grid.prepPanel.querySelector("legend").textContent, "混合1を編集");
     button(grid.prepPanel, "やめる").click();
@@ -475,7 +475,7 @@ async function checkMixtureSpareRows() {
     right.click();
     assert.equal(document.activeElement.name, "ix_line_4_quantity_amount");
     button(grid.instructionPanel, "やめる").click();
-    assert.equal(document.activeElement.rxSource, rows[3]);
+    assert.equal(document.activeElement.rxViewRef.component.source, rows[3]);
     h.type(form, "合成の訂正", form.querySelector('[name="note"]'));
     h.review(({controls}) => {
       const action = mixture(reviewTable(controls), 3).querySelector(".rx-mix-component");
@@ -487,7 +487,7 @@ async function checkMixtureSpareRows() {
     assert.equal(document.activeElement.name, "ix_line_5_product_quantity_amount");
     h.type(form, "80", grid.instructionPanel.querySelector('[name="ix_line_5_ingredient_quantity_amount"]'));
     button(grid.instructionPanel, "指示を反映").click();
-    assert.equal(document.activeElement.rxSource, rows[4]);
+    assert.equal(document.activeElement.rxViewRef.component.source, rows[4]);
     assert.match(document.activeElement.getAttribute("aria-label"), /混合3　7行目/);
     assert.match(content(mixture(body, 3)), /原薬量 80mg.*原薬量 180mg/s);
     assert.equal(grid.collectInstructions()[2].value.components[0].line_no, 5);
@@ -692,7 +692,7 @@ async function checkUnnumberedMixtures() {
     assert.equal(document.activeElement.name, "ix_line_6_product_quantity_amount");
     button(grid.instructionPanel, "やめる").click();
     assert.equal(document.activeElement, action(body, 6));
-    assert.equal(document.activeElement.rxSource, rows[5]);
+    assert.equal(document.activeElement.rxViewRef.component.source, rows[5]);
     assert.equal(h.updated().length + h.created().length, 0);
   } finally {form.remove(); h.restore();}
 }

@@ -364,6 +364,7 @@ function watchReviewOwner(owner, dialog, notice = "画面を閉じたため、�
     if (notice && !closingSession && hc.page?.isConnected) showNotice(notice);
   });
 }
+const RX_REVIEW_PAGE_ACTIONS = 10;
 // Keep the original table, fields and controls. A page break can fall inside a prescription,
 // but never between a drug and its dose, an item and its value, or a warning and its text.
 function prescriptionReviewItems(content) {
@@ -394,7 +395,8 @@ function prescriptionReviewItems(content) {
           };
         }
       }
-      items.push({row, title, number: table || differences ? index + 1 : null, lead, table});
+      const corrections = row.querySelectorAll(".rx-review-jump").length;
+      items.push({row, title, number: table || differences ? index + 1 : null, lead, table, corrections});
     }
     blocks.push({node, heading, start, end: items.length});
     heading = null;
@@ -466,8 +468,18 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
   back.onclick = () => select(current - 1);
   next.onclick = () => select(current + 1);
   for (const [i, {row}] of items.entries()) {
-    if (row.querySelector("input, textarea, select")) row.revealField = () => select(pages.findIndex(p => p.end > i));
+    if (row.querySelector("input, textarea, select, .rx-review-jump")) row.revealField = () => select(pages.findIndex(p => p.end > i));
   }
+  // Bound the number of visible correction actions even on a tall display.
+  // Keep a drug and its instructions together when the page changes.
+  const pageLimit = first => {
+    let count = 0;
+    for (let i = first; i < items.length; i++) {
+      count += items[i].corrections;
+      if (count > RX_REVIEW_PAGE_ACTIONS && i > first) return i;
+    }
+    return items.length;
+  };
   const fits = () => details.scrollHeight <= details.clientHeight;
   const geometry = () => [details, header, summary].flatMap(node => [node.clientWidth, node.clientHeight]).join("/");
   let measured;
@@ -485,7 +497,7 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
     content.removeAttribute("role");
     content.removeAttribute("tabindex");
     content.removeAttribute("aria-labelledby");
-    if (fits() || items.length < 2) {
+    if ((fits() && pageLimit(0) === items.length) || items.length < 2) {
       measured = geometry();
       if (onTab || active === back || active === next) details.focus({preventScroll: true});
       return;
@@ -500,7 +512,7 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
     // Measure the real rows with the current font, wrapping and viewport. Keep a single
     // over-height item scrollable rather than clipping a long warning or direction.
     for (let first = 0; first < items.length;) {
-      let end = first + 1, limit = items.length;
+      let end = first + 1, limit = pageLimit(first);
       if (heights[first]) {
         let used = heights[first];
         for (let i = end; i < limit && heights[i]; i++) {
@@ -578,7 +590,8 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
   details.append(evidence);
   if (decision) evidence.append(...decision.evidence);
   if (estimate) evidence.append(estimate);
-  if (fields.length) evidence.append(kv(fields));
+  if (fields.length) evidence.append(kv(prescriptionPages ? fields.map(([label, value, render]) =>
+    [label, typeof render === "function" ? render() : value]) : fields));
   if (description) evidence.append(el("p", description));
   evidence.append(problems.summary, ...controls);
   form.append(details);
@@ -631,6 +644,12 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
     const viewport = fitReviewViewport(dialog);
     const pages = prescriptionPages && fitPrescriptionReview(dialog, details, header, evidence, problems.summary, seq);
     const observer = fitReview(details, header, evidence), watch = watchReviewOwner(owner, dialog);
+    const returning = prescriptionPages && evidence.querySelector('[data-review-return="true"]');
+    if (returning) {
+      revealEditorField(returning);
+      returning.focus({preventScroll: true});
+      returning.scrollIntoView({block: "nearest"});
+    }
     const dismiss = () => {if (dialog.open) dialog.close();};
     signal?.addEventListener("abort", dismiss, {once: true});
     dialog.onclose = () => {
