@@ -517,13 +517,17 @@ class CourseScheduleTests(TestCase):
         fields = dict(timings=["morning", "evening"])
         for comment in ("朝のみ", "朝食後、遮光", "初日は夕から", "1/8まで", "服薬休止", "月水金",
                         "週３回", "疼痛時頓服", "薬袋に曜日を印字、月・水・金のみ服用",
-                        "月のみ 食前", "月のみ　起床時", "月のみ・食前", "火だけ 食後", "朝食後 木に服用"):
+                        "月のみ 食前", "月のみ　起床時", "月のみ・食前", "火だけ 食後", "朝食後 木に服用",
+                        "一包化 月のみ 食前", "遮光　月のみ 食前", "食間 月のみ", "食直前 月のみ",
+                        "食直後 木に服用", "空腹時 月のみ", "就寝時 月のみ", "1日1回 月のみ",
+                        "1回1錠 月のみ", "※月のみ 食前", "内服　日だけ 夕食後", "確認後 月 のみ 食前"):
             with self.subTest(comment=comment):
                 plan = _plan(comment=comment, **fields)
                 self.assertIsNone(plan["planned_doses"])
                 self.assertIsNone(plan["first_dose"])
         for comment in ("来週受診", "曜日印字", "生年月日確認", "頓服と別包", "朝１錠、夕１錠、一包化",
-                        "朝、夕食後、遮光", "1/10まで", "日付・曜日を印字", "外泊は1日だけ", "受診日のみ持参"):
+                        "朝、夕食後、遮光", "1/10まで", "日付・曜日を印字", "外泊は1日だけ", "受診日のみ持参",
+                        "外泊は1 日だけ", "服用日のみ印字", "内服日のみ印字"):
             with self.subTest(comment=comment):
                 self.assertEqual(_plan(comment=comment, **fields)["planned_doses"], 14)
         self.assertEqual(_plan(comment="朝食後、遮光")["planned_doses"], 7)
@@ -553,7 +557,7 @@ class CourseScheduleTests(TestCase):
         alt = _inst(value={"pattern": "every_other_day"})
         mwf = _inst(value={"pattern": "weekdays", "weekdays": ["mon", "wed", "fri"]})
         for comment, rule, count in (("隔日", alt, 8), ("１日おき", alt, 8), ("月、水、金", mwf, 6),
-                                     ("月水金のみ服用", mwf, 6), ("毎週月曜・水曜・金曜", mwf, 6)):
+                                     ("月水金のみ服用", mwf, 6), ("毎週月曜・水曜・金曜", mwf, 6), ("月 水 金のみ", mwf, 6)):
             with self.subTest(comment=comment):
                 self.assertEqual(_plan(rule, comment=comment, **fields)["planned_doses"], count)
                 for mismatch in (dict(rule, timings=["morning"]), dict(rule, status="pending"),

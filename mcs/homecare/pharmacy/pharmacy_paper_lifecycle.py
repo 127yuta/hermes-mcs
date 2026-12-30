@@ -956,7 +956,7 @@ def _paper_schedule_text_kinds(text):
     """用法の続きや補足用法にある日程語だけを種類へ写す。日付や周期はここで作らない。"""
     if not isinstance(text, str):
         return set()
-    compact = "".join(unicodedata.normalize("NFKC", text).split())
+    compact = schedule_text.compact_note(text)
     kinds = {kind for kind, pattern in _PAPER_SCHEDULE_TEXT if pattern.search(compact)}
     if schedule_text.STOP.search(compact):
         kinds.add(("stop", compact))

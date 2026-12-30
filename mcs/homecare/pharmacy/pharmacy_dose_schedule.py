@@ -293,7 +293,7 @@ def _check_comment(item, slots, phases, reasons, rules, changes):
     comment = item.get("comment")
     if not isinstance(comment, str) or not comment:
         return
-    text = _PACKAGING_ONLY.sub("", _compact_text(comment)).strip("、,。;")
+    text = _PACKAGING_ONLY.sub("", schedule_text.compact_note(comment).rstrip("。．.")).strip("、,。;")
     if not text:
         return
     for part in schedule_text.clauses(text, _parse_daily_text):

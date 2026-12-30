@@ -1,6 +1,7 @@
 """処方せんQRと薬の備考にある日程を照合する。日程の生成や日付の補完はしない。"""
 from datetime import date, timedelta
 import re
+import unicodedata
 
 from homecare_records import calendar_date
 from pharmacy_instruction_fields import WEEKDAYS, count_weekdays
@@ -13,11 +14,10 @@ _DAY_KEYS = dict(zip("月火水木金土日", WEEKDAYS, strict=True))
 _DAY = r"[月火水木金土日](?:曜(?:日(?!曜))?)?"
 _WEEKDAYS = re.compile(rf"(?:毎週)?({_DAY}(?:[・、,/と]?{_DAY}){{0,6}})(?:のみ|だけ)?(?:に?(?:服用|内服)(?:する)?)?")
 _DAY_LIST = re.compile(rf"[月火水木金土日]曜|{_DAY}(?:[・、,/と]?{_DAY}){{1,6}}")
-# 「月のみ 食前」のように、空白を詰めると曜日と時点が一つの句になることがある。
-# 数量の「1日だけ」や「受診日のみ」は曜日に含めない。
+_LIMITED_DAY = re.compile(r"[月火水木金土日](?:のみ|だけ|に(?:限|服用|内服|飲))")
 _DAY_LIMIT = re.compile(
-    r"(?:^|[・/:(【「]|毎週|朝|昼|夕|夜|起床時|就寝前|眠前|食[前後]|服用|内服|は)"
-    r"[月火水木金土日](?:のみ|だけ|に(?:限|服用|内服|飲))")
+    r"(?:^|[^\w]|毎週|朝|昼|夕|夜|起床時|就寝前|眠前|食[前後]|(?:服用|内服)(?!日)|は)"
+    + _LIMITED_DAY.pattern)
 _DATE_LABEL = re.compile(r"(?:年|交付|処方|調剤|服用)月日(?!曜)")
 _END = re.compile(r"(?:(\d{4})[年/])?(\d{1,2})[月/](\d{1,2})日?まで(?:服用|内服)?")
 _SCHEDULE_CUE = re.compile(
@@ -27,9 +27,24 @@ _SCHEDULE_CUE = re.compile(
     r"漸減|漸増|休薬|再開|交互|指定日|必要時|適宜|透析日|疼痛時|頓[服用](?!と別包)|[0-9]+[～〜~-][0-9]+回")
 
 
+def compact_note(text):
+    """「一包化 月のみ 食前」の曜日直前の区切りを残し、「1 日だけ」の数量はつなげる。"""
+    words = unicodedata.normalize("NFKC", text).split()
+    compact = "".join(words)
+    if len(words) < 2 or not _LIMITED_DAY.search(compact):
+        return compact
+    offset = 0
+    for i, word in enumerate(words):
+        if (offset and _LIMITED_DAY.match(compact, offset)
+                and not (word[0] in "月日" and compact[offset - 1].isnumeric())):
+            words[i] = " " + word
+        offset += len(word)
+    return "".join(words)
+
+
 def weekday_key(text):
     """曜日の列が句全体を占める場合だけ、構造化指示と比較する集合を返す。"""
-    match = _WEEKDAYS.fullmatch(text)
+    match = _WEEKDAYS.fullmatch(text.replace(" ", ""))
     if match:
         # 「土曜 日曜」を詰めた「土曜日曜」の日を、土曜日の末尾として消さない。
         names = [token[0][0] for token in re.finditer(_DAY, match[1])]
