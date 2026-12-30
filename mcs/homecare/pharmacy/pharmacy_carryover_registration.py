@@ -452,7 +452,7 @@ def _remaining_dates(item, lines):
             if (dates := {key: day for key, day in item["values"].items() if day == line.get(key)})}
 
 
-def _retained(item, rows, courses):
+def _retained(item, rows, courses, claimed):
     """同じ内容の行を優先する。別の内容に残る日付には薬剤師の再確認が必要。"""
     if not rows:
         raise Conflict("version_conflict")
@@ -470,7 +470,8 @@ def _retained(item, rows, courses):
             raise Conflict("version_conflict")
         return kept, False
     # 増量や時点変更で元と違う行になった場合。作成時から別の用法で残る行は対象外。
-    changed = {n: row for n, row, course in rows if course not in courses}
+    # 同じ内容の行で全日付を直したなら、別の採用行が移った先の行を二重に拾わない。
+    changed = {n: row for n, row, course in rows if course not in courses and not (exact and n in claimed)}
     if not exact and not changed:
         raise Conflict("version_conflict")
     kept = _remaining_dates(item, changed)
@@ -489,14 +490,18 @@ def _assessment(db, record, ctx, carried):
     for n, key in enumerate(continuation_keys(record["lines"]), 1):
         row = record["lines"][n - 1]
         by_drug.setdefault(tuple(_drug(row)), []).append((n, row, key[0]))
-    changed = False
-    for item in carried["targets"]:
-        dates, moved = _retained(item, by_drug.get(tuple(item["drug"])), courses)
+    # 元の内容が残っていない採用行を先に特定する。入力順や訂正後の並べ替えに依存しない。
+    present = {course for rows in by_drug.values() for _, _, course in rows}
+    changed, claimed = False, set()
+    for item in sorted(carried["targets"], key=lambda target: target.get("course") in present):
+        dates, moved = _retained(item, by_drug.get(tuple(item["drug"])), courses, claimed)
         if dates:
             if kept.keys() & dates.keys():
                 raise Conflict("version_conflict")
             adopted.append(item)
             kept.update(dates)
+            if moved and item["course"] not in present:
+                claimed.update(dates)
             changed |= moved
     if not adopted:
         return None

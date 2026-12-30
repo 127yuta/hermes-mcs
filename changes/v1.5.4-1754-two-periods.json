@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "同じ薬の朝夕で用量と日付を別々に訂正した後の再確認",
+  "summary": "朝夕とも前回の日付を引き継いだ後、朝を増量して夕の日付を手で直しても、薬剤師は朝の行に残る日付を再確認できます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "採用した日付がどの行に残るか特定できない場合は確定を止めます。"
+  ],
+  "refs": [
+    "#1754",
+    "#1750",
+    "mcs/homecare/pharmacy/pharmacy_carryover_registration.py",
+    "docs/specs/pharmacy-carryover-validation.md",
+    "tests/homecare/test_pharmacy_carryover_registration.py"
+  ]
+}
