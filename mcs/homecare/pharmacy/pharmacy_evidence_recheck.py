@@ -187,7 +187,7 @@ def _diff(section, a, b):
         if b.get("stale") and not a.get("stale"):
             reasons.append("observation_stale")
         names = "starts_on ends_on timing result place place_kind source current witnessed targets stale cancelled visit_cancelled"
-        names += " version current_visit_version"
+        names += " version current_visit_version impact_digest"
         if _fields(a, names) != _fields(b, names) or _fields(before, "starts_on ends_on") != _fields(after, "starts_on ends_on"):
             reasons.append("old_packet_revised")
         return reasons
