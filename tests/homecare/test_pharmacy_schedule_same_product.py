@@ -1,0 +1,107 @@
+"""#1782 前回の定期に同じ製品が複数行あっても、試算の中止照合を落とさない。合成処方だけを使う。"""
+from unittest import TestCase
+
+import homecare_testkit as kit
+from test_pharmacy_medication_changes import _drug, _item, _ref
+import test_pharmacy_schedule_proposal as proposal
+
+
+USAGES = {"morning": ("１日１回朝食後　服用", "1011000400000000"),
+          "evening": ("１日１回夕食後　服用", "1011040000000000")}
+
+
+def _line(rp=1, *, key="A", amount="1", slot="morning", **extra):
+    usage, code = USAGES[slot]
+    return _drug(key, rp, amount=amount, slots=(slot,), usage=usage, code=code, **extra)
+
+
+def _row(rp=1, *, days=14, **extra):
+    return _line(rp, days=days, started_on="2026-12-18", ended_on="2026-12-31", **extra)
+
+
+def _new(**extra):
+    return _line(started_on="2027-01-01", **extra)
+
+
+_bid, _request = proposal._bid, proposal._request
+
+
+class SameProductStop(TestCase):
+    # `lookup` は下書きの不変とDB書込み0も確かめる。
+    setUp, lookup = proposal.ScheduleProposal.setUp, proposal.ScheduleProposal.lookup
+
+    def scenario(self, previous, current, *, stop=None, other=None, relation="stop", event=None, **options):
+        self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
+        old = self.w.create("2026-12-18", previous)
+        if other:
+            self.w.create("2026-12-18", other)
+        self.values = self.w.values("2027-01-01", current, **options)
+        if stop:
+            self.w.create("2026-12-30", [_drug("C", days=1)], kind="temporary",
+                          changes=[_item(relation, previous=_ref(old, stop), start="2027-01-01", **(event or {}))])
+        return old
+
+    def planned(self, position=1):
+        row = self.lookup(_request(dict(position=position, days=14)))["lines"][position - 1]
+        return row["before"]["planned_doses"], row["after"]["planned_doses"]
+
+    def test_rows_that_differ_only_in_days_or_dose_hold_when_either_is_stopped(self):
+        cases = {"days": [_row(amount="2", days=d) for d in (14, 7)],
+                 "dose": [_row(amount=a) for a in ("1", "3")]}
+        for name, rows in cases.items():
+            # 朝夕の2回で、用法まで同じ2行にする。
+            rows = [dict(row, rp_no=rp, per_day=2, timings=["morning", "evening"], usage=_bid()["usage"],
+                         direction=_bid()["direction"]) for rp, row in enumerate(rows, 1)]
+            for stop in (1, 2):
+                for relation in ("stop", "hold"):
+                    with self.subTest(name=name, stop=stop, relation=relation):
+                        self.scenario(rows, [_bid(), _bid("B", 2)], stop=stop, relation=relation)
+                        self.assertEqual(self.planned(), (None, None))
+                        self.assertEqual(self.planned(2), (56, 28))
+            with self.subTest(name=name, stop=None):
+                self.scenario(rows, [_bid()])
+                self.assertEqual(self.planned(), (56, 28))
+
+    def test_a_pending_stop_on_the_sibling_also_holds(self):
+        self.scenario([_row(), _row(2, days=7)], [_new()], stop=2,
+                      event={"confirmation": "pending", "pending_reason": "timing"})
+        self.assertEqual(self.planned(), (None, None))
+
+    def test_stop_after_the_preview_makes_it_stale(self):
+        old = self.scenario([_row(), _row(2, days=7)], [_new()])
+        first = self.lookup(self.changes)
+        self.assertEqual(first["lines"][0]["after"]["planned_doses"], 14)
+        self.w.create("2026-12-30", [_drug("C", days=1)], kind="temporary",
+                      changes=[_item("stop", previous=_ref(old, 2), start="2027-01-01")])
+        again = self.lookup(dict(self.changes, expected_revision=first["revision"]))
+        self.assertTrue(again["validation"]["stale"])
+        self.assertFalse(again["validation"]["applicable"])
+        self.assertIsNone(again["lines"][0]["after"]["planned_doses"])
+
+    def test_same_day_regular_papers_with_two_rows_are_all_checked(self):
+        self.scenario([_row(), _row(2, days=7)], [_new()], stop=2,
+                      other=[_drug("D", days=3)])
+        self.assertEqual(self.planned(), (None, None))
+
+    def test_an_evening_course_ignores_the_stopped_morning_row(self):
+        rows = [_row(), _row(2, slot="evening")]
+        for amount in ("1", "2"):
+            current = [_new(amount=amount, slot="evening")]
+            for stop, expected in ((1, (28, 14)), (2, (None, None))):
+                with self.subTest(amount=amount, stop=stop):
+                    self.scenario(rows, current, stop=stop)
+                    self.assertEqual(self.planned(), expected)
+
+    def test_another_product_with_the_same_name_is_not_stopped(self):
+        rows = [_row(), dict(_row(2, key="B"), drug_name="合成薬A"), _row(3, days=7)]
+        self.scenario(rows, [_new(amount="2")], stop=2)
+        self.assertEqual(self.planned(), (28, 14))
+
+    def test_a_declared_previous_row_and_an_explicit_resume_exclude_the_sibling(self):
+        rows = [_row(), _row(2, days=7)]
+        for relation, role in (("none", "continue"), ("resume", "continue")):
+            with self.subTest(relation=relation):
+                old = self.scenario(rows, [_new()], stop=2, relation="hold")
+                self.values["medication_changes"] = [
+                    _item(relation, role=role, previous=_ref(old, 1), start="2027-01-01")]
+                self.assertEqual(self.planned(), (28, 14))
