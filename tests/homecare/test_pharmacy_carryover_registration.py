@@ -14,6 +14,7 @@ import pharmacy_api
 import pharmacy_carryover_registration as registration
 import pharmacy_prescriptions as prescriptions
 import pharmacy_receipts
+import pharmacy_registration_evidence as evidence
 from test_pharmacy_medication_changes import _drug, _world
 
 START, END = "2026-12-08", "2026-12-14"
@@ -164,6 +165,20 @@ class CarryoverRegistration(TestCase):
         self.temporary()
         self.admission()
         self.confirm(record)
+
+    def test_another_kind_of_evidence_joins_the_digest_and_the_audit(self):
+        def stub(db, body, draft, read, ctx, *, base):
+            return f"{base}:{body['stub']}", {"note": body["stub"]}, {}
+
+        plain = self.w.write("prescription.preview", {"values": self.values()})["digest"]
+        with patch.dict(evidence.KINDS, {"stub": stub}):
+            body = self.w.request(self.values(), stub="synthetic")
+            self.assertEqual(body["expected_digest"], f"{plain}:synthetic")
+            record = self.create(body)
+        raw = self.db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.create' "
+                              "AND entity_id=?", (record["prescription_id"],)).fetchone()[0]
+        self.assertEqual(json.loads(raw)["stub"], {"note": "synthetic"})
+        self.assertNotIn("stub", record)
 
     def rejected_adoption(self, carryover, values=None):
         """確認ダイジェストを使わないプレビューで、引継ぎ自体の拒否を確かめる。"""
