@@ -34,7 +34,7 @@ FIELDS = (*HEADER_FIELDS, "lines", "prep_groups", "mixes")
 _PUBLIC_FIELDS = frozenset((*FIELDS, "instructions", "medication_changes", "paper_origin", "rp_numbers", "prescription_id", "version",
                             "created_at", "updated_at", "voided_at", "voided_by", "void_kind", "void_note",
                             "superseded_by", "source_id", "period_confirmed_by", "period_confirmed_at",
-                            "copied_from", "entry_method", "dispensed_on"))
+                            "copied_from", "entry_method", "dispensed_on", "onetime"))
 _PROVENANCE_FIELDS = frozenset(("read_source_kind", "read_source_version", "issued_on_basis"))
 # Why a prescription was voided; `other` always carries its reason in the note.
 VOID_KINDS = {"wrong_patient": "患者の取り違え", "entry_error": "入力の誤り", "reissued": "出し直しで不要",
@@ -243,6 +243,10 @@ def public_record(record):
         record.pop("medication_changes", None)
     elif isinstance(record["medication_changes"], str):
         record["medication_changes"] = json.loads(record["medication_changes"])
+    if record.get("onetime") is None:
+        record.pop("onetime", None)
+    elif isinstance(record["onetime"], str):
+        record["onetime"] = json.loads(record["onetime"])
     result = {key: value for key, value in record.items()
               if key in _PUBLIC_FIELDS or (key in _PROVENANCE_FIELDS and value is not None)}
     origin = record.get("copy_origin")
@@ -825,6 +829,13 @@ def _paper_write_basis(values, prep, *, before=None, read=None):
     return "rx_original" if read is not None else "corrected"
 
 
+def _join_evidence(saved, evidence):
+    """根拠を監査の写しに足す。種類の名前が処方の欄と重なる場合は、上書きせず取引ごと止める。"""
+    if taken := (saved.keys() | _PUBLIC_FIELDS) & evidence.keys():
+        raise RuntimeError(f"evidence overwrites audited field: {', '.join(sorted(taken))}")
+    saved.update(evidence)
+
+
 def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
               expected_previous_key=None, expected_allergies_digest=UNREVIEWED, expected_digest=UNREVIEWED, read=None,
               registration_choice=registration.OMITTED, evidence=None):
@@ -832,7 +843,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
 
     Only ``pharmacy_read_session.verify`` supplies ``read``. Its origin and the prescription are acquired together,
     so a second registration of the same block is refused even for a different patient (``read_registered``).
-    ``evidence`` is what the server checked for this registration, by kind; only the creation audit keeps it."""
+    ``evidence`` supplies checked registration data. We persist the one-time marker and audit the result."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     if not isinstance(values, dict):
@@ -870,6 +881,9 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
                                              basis=basis,
                                              price_links=prep.get("price_links", ()),
                                              read_rows=read["terms"].get("paper_rows") if read else None)
+    import pharmacy_registration_evidence as registration_evidence
+
+    evidence = registration_evidence.write_tx(db, prescription_id, evidence, copy_origin=checked.get("copy_origin"))
     created = prescription(db, prescription_id)
     if "copy_origin" in checked:
         created["copy_origin"] = checked["copy_origin"]
@@ -879,7 +893,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
         saved["regular_copy"] = prep["regular_copy"]
     elif "copy_row_ids" in prep:
         saved["copy_row_ids"] = prep["copy_row_ids"]
-    saved.update(evidence or {})
+    _join_evidence(saved, evidence)
     audit(db, actor, "pharmacy.prescription.create", prescription_id, None, saved)
     if selected is not None:
         audit(db, actor, "pharmacy.prescription.separate", prescription_id, None,
@@ -902,7 +916,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
               expected_digest=UNREVIEWED, evidence=None):
     """The checked prescription replacement inside a caller's transaction.
 
-    ``evidence`` joins only the update audit, as in ``create_tx``."""
+    ``evidence`` controls the one-time marker update and contributes to the audit, as in ``create_tx``."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     # A prescription stays with the patient it was recorded for.
@@ -943,6 +957,9 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
         # A pharmacist's confirmation covers the periods they saw; changed periods need it again.
         db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=NULL, period_confirmed_at=NULL "
                    "WHERE prescription_id=?", (prescription_id,))
+    import pharmacy_registration_evidence as registration_evidence
+
+    evidence = registration_evidence.write_tx(db, prescription_id, evidence, before=before)
     after = prescription(db, prescription_id)
     old_kind = before["prescription_kind"] or "regular"
     new_kind = after["prescription_kind"] or "regular"
@@ -964,7 +981,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
         saved["medication_withdrawals"] = prep["medication_withdrawals"]
     if copy_rows is not None:
         saved["copy_row_ids"] = copy_rows
-    saved.update(evidence or {})
+    _join_evidence(saved, evidence)
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, saved)
     return after
 
