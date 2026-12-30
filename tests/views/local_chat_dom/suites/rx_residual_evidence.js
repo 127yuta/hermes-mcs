@@ -1050,6 +1050,30 @@ async function checkManualStockOnResume() {
     await flush();
     assert.match(content(a.moreBox), /交付案245日分で試算/);
     assert.doesNotMatch(content(a.moreBox), /手入力の試算は未確認/);
+    await type(refreshed, "");
+    // A stage change hides the table while the first read for A can still reject the whole edition.
+    for (const [stage, fail] of [["差分・確認", true], ["受付・処方元", false]]) {
+      await button(b.moreBox, "残薬調整を確認").onclick(); await flush();
+      const kept = trial(b);
+      await type(kept, "25");
+      let release;
+      h.answers[route] = () => new Promise((resolve, reject) => {
+        release = () => fail ? reject(Object.assign(new Error(), {status: 403})) : resolve({...both, version: rx.version + 1});
+      });
+      const pendingRead = load.onclick();
+      await flush();
+      assert.equal(typeof release, "function");
+      button(form, stage).click();
+      assert.equal(kept.value, "25");
+      release(); await pendingRead; await flush();
+      h.answers[route] = both;
+      assert.notEqual(form.dataset.stage, "lines");
+      button(form, "処方内容").click(); await flush();
+      assert.equal(kept.value, "", stage + " cannot suppress an edition-wide denial");
+      assert.ok(!trial(a) && !trial(b));
+      assert.doesNotMatch(content(b.moreBox), /使用記録32|交付案25日分/);
+      assert.match(content(a.moreBox), /処方の版と権限/);
+    }
     const local = await open();
     h.writes[previewRoute] = body => body.schedule_preview ? {ok: false, status: 503, data: {}} : success(body);
     await type(local, "0");

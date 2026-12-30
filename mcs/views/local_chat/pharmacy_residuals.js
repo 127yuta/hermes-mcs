@@ -584,17 +584,21 @@ function residualCorrection(row) {
       rxShown(button, plan?.basis && form.dataset.stage !== "lines" ? grid.table : null);
     if (!guard()) return clear();
     const read = reads.begin();
+    // A hidden stage still owns a denial for this edition, but never a superseded read.
+    const ownsRead = () => read.current() && scope.current() && grid.viewSource() === rx && rx.version === version;
+    const onError = error => ownsRead() && rejectedSource(error);
     const loading = "残薬調整を確認しています…";
     if (previous) unverified(loading);
     else result.replaceChildren(el("p", loading));
     try {
       const params = {patient, prescription, part: "evidence"};
       const data = await (shared ? shared(params) : api("hc/pharmacy/residuals", params, {signal: read.signal}));
-      if (!read.current() || !guard()) return;
+      if (!ownsRead()) return;
       const savedRx = data?.reconciliation?.basis?.original_prescription;
       if (data?.patient_id != null && data.patient_id !== patient || data?.prescription_id != null && data.prescription_id !== prescription ||
           data?.version != null && data.version !== version || savedRx?.voided === true ||
           savedRx?.version != null && savedRx.version !== version) return discardTrials();
+      if (!guard()) return;
       if (previous && !sameLine()) return unverified(changedLine);
       const rec = data.reconciliation, basis = rec.basis, original = basis.original_prescription;
       const source = original.lines.filter(l => l.ordinal === ordinal);
@@ -631,8 +635,6 @@ function residualCorrection(row) {
         const visible = guard;
         guard = () => visible() && originalSchedule() && sameLine();
         const current = () => read.current() && guard() && rxShown(button);
-        const onError = error => read.current() && scope.current() && grid.viewSource() === rx &&
-          rx.version === version && rejectedSource(error);
         const preview = (input, proposal, verified) => {
           if (!current()) return;
           const requested = input.value;
@@ -706,8 +708,7 @@ function residualCorrection(row) {
         }
       }
     } catch (error) {
-      if (read.current() && guard()) {
-        if (rejectedSource(error)) return;
+      if (ownsRead() && !rejectedSource(error) && guard()) {
         if (previous) unverified("残薬調整を取得・照合できません。再読み込みしてください。");
         else result.replaceChildren(el("p", "残薬調整を照合できません。処方の版を確認し、もう一度読み込んでください。", "hc-caution"));
       }
