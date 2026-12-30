@@ -612,7 +612,10 @@ async function restoredStartDates() {
       await settle();
       assert.equal(form.grid.rps()[0].inputs.days.value, "21");
       if (mode !== "manual") {
-        h.type(form, "2026-12-18", form.querySelector('[name="issued_on"]'));
+        const issued = "2026-12-18";
+        h.writes[preview] = sent => rxChecked(sent, {...conflict,
+          matches: conflict.matches.map(item => ({...item, issued_on: issued}))});
+        h.type(form, issued, form.querySelector('[name="issued_on"]'));
         await settle();
         assert.equal(form.querySelector(".rx-start-suggestion"), null);
       }
