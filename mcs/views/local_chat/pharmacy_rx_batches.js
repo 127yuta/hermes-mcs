@@ -801,7 +801,7 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
 }
 
 // Display the server's dates and set differences. Days and dispensed quantities are not dose counts.
-function rxScheduleResult(lines, sent) {
+function rxScheduleResult(lines, sent, {evidence = false} = {}) {
   const warnings = {
     comparison_unresolved: "開始日・日数・用法を確認してください", schedule_excluded: "定期の服用予定の対象外です",
     drug_changed: "薬が変わりました", shared_scope_changed: "同じ日程の薬が変わりました", basis_changed: "根拠が変わりました",
@@ -809,7 +809,8 @@ function rxScheduleResult(lines, sent) {
     earlier_start_adds_dose: "開始を早めると服用回数が増えます", manual_input_conflict: "手入力した期間と一致しません",
     unconfirmed_shortening_basis: "日数を短くする根拠が未確認です", schedule_intersection_new: "別の指示や予定と重なります",
     target_missing_after: "変更後の対象がありません", added_after_selection: "選択後に追加された薬です",
-    shared_rp: "同じ剤の薬をすべて選んでください", effective_days_unconfirmed: "照会後の日数が未確認です",
+    shared_rp: evidence ? "この薬だけの試算です。処方内容で同じ剤のほかの薬も確認してください" : "同じ剤の薬をすべて選んでください",
+    effective_days_unconfirmed: "照会後の日数が未確認です",
   };
   const dose = (point, year) => {
     const label = RX_TIMINGS[point?.timing];
@@ -888,6 +889,7 @@ function rxScheduleImpact(form, capture) {
   function clear() {
     if (!active) return;
     clearTimeout(active.timer);
+    active.recheck = null;
     active.box.replaceChildren();
     if (active.direct) active.box.remove();
     active = null;
@@ -895,9 +897,35 @@ function rxScheduleImpact(form, capture) {
   function refresh() {
     if (active && !active.live()) clear();
   }
+  function staleDetails(result, sent) {
+    const labels = {
+      operation_mismatch: "変更内容", scope_mismatch: "対象の薬", versions_mismatch: "記録の版",
+      usage_mismatch: "薬・用法", change_date_mismatch: "変更日", shared_mismatch: "剤・調剤方法",
+      exclusions_mismatch: "対象外の条件", period_mismatch: "服用期間", supply_mismatch: "処方日数・残薬・交付案",
+      basis_mismatch: "試算の根拠", preview_mismatch: "前回の試算", revision_changed: "試算の版",
+    };
+    const reasons = result?.validation?.stale_reasons;
+    const changes = new Set(Array.isArray(reasons) ? reasons.filter(code => Object.hasOwn(labels, code)).map(code => labels[code]) : []);
+    const details = [];
+    if (changes.size) details.push(el("p", "変更点　" + [...changes].join("、")));
+    // These are the server's current candidates, never a replacement for the operator's selection.
+    for (const [label, groups] of [["引き続き対象", result?.continued_targets], ["自動反映の対象外", result?.dropped_targets],
+      ["新しい候補（未選択）", result?.newly_eligible_lines]]) {
+      if (!Array.isArray(groups) || !groups.length) continue;
+      const names = new Set();
+      for (const group of groups) {
+        const positions = Array.isArray(group?.positions) ? group.positions : [group?.position];
+        for (const n of positions) {
+          const item = Number.isSafeInteger(n) && sent[n - 1];
+          if (item) names.add(group.positions ? "剤" + item.rp.number : item.row.drugLabel + "　" + item.drug.drug_name);
+        }
+      }
+      if (names.size) details.push(el("p", label + "　" + [...names].join("、")));
+    }
+    return details;
+  }
   function proposal(input, field, valid, verified) {
     const evidence = field === "effective_days" || field === "on_hand_days";
-    let last;
     const box = el("section", null, "rx-schedule-impact", {"aria-label": "服用予定の変化"});
     const status = el("p", "", "hc-quiet", {role: "status"});
     const reset = () => {if (active?.box === box) clear();};
@@ -910,13 +938,18 @@ function rxScheduleImpact(form, capture) {
       const sameRows = () => keys.every(([row, key, rp]) => row.dataset.key === key && grid.rpOf(row) === rp);
       const live = () => box.isConnected && input.value === requested && sameRows() && valid() &&
         (!box.closest("dialog") || box.closest("dialog").open);
-      const run = last = active = {input, box, live, state: "waiting", direct: Boolean(prior || evidence)};
+      const run = active = {input, box, live, state: "waiting", direct: Boolean(prior || evidence)};
       const current = () => active === run && run.live();
-      function explain(text) {
+      function explain(text, details = []) {
         run.state = "blocked";
-        verified?.(false);
+        run.recheck = null;
+        if (verified) {
+          reset();
+          verified(false, text);
+          return;
+        }
         status.textContent = text;
-        box.replaceChildren(status);
+        box.replaceChildren(status, ...details);
         if (!run.direct) box.append(el("button", "現在の内容で再試算", "text-button", {type: "button", onclick: () => {
           if (active !== run || !live()) return;
           input.focus();
@@ -948,7 +981,10 @@ function rxScheduleImpact(form, capture) {
           const operation = {kind, targets: {positions}};
           if (kind === "days" || evidence) operation.days_input = evidence ? field : "prescription_days";
           const query = {operation, changes};
-          if (accept) query.expected_revision = run.revision;
+          if (accept) {
+            query.expected_revision = run.revision;
+            if (run.recheck) query.expected_recheck = run.recheck;
+          }
           run.live = () => live() && request.current();
           if (!current()) {reset(); return;}
           const result = await request.read(baseline, query);
@@ -959,8 +995,7 @@ function rxScheduleImpact(form, capture) {
             return explain("手持ちの使用記録を確認できません。残薬調整を再読み込みしてください。");
           }
           if (validation?.stale || accept && result?.revision !== run.revision) {
-            explain("根拠が変わりました。変更は反映していません。");
-            return;
+            return explain("根拠が変わりました。変更は反映していません。", staleDetails(result, sent));
           }
           if (!/^[a-f0-9]{64}$/.test(result?.revision) || !Array.isArray(result.lines) || validation?.partial_allowed !== false ||
               validation.stale !== false || typeof validation.applicable !== "boolean" || result.lines.length !== lines.length ||
@@ -983,7 +1018,7 @@ function rxScheduleImpact(form, capture) {
             status.textContent = field === "effective_days" ? "照会後の処方日数で試算" :
               value.dispensing_plan_days == null ? "手持ちの使用記録で試算（処方日数は同じ）" :
                 `手持ち${value.on_hand_days}日分・交付案${value.dispensing_plan_days}日分で試算（処方日数は同じ）`;
-            box.replaceChildren(status, rxScheduleResult(selected, sent));
+            box.replaceChildren(status, rxScheduleResult(selected, sent, {evidence}));
             return;
           }
           const eligible = line => line.decision === "eligible" && !line.reasons.length &&
@@ -1008,6 +1043,11 @@ function rxScheduleImpact(form, capture) {
             accept();
             return;
           }
+          // Only this proposal can return the opaque evidence. Older servers provide just a revision.
+          if (!run.direct && result.recheck !== undefined) {
+            if (!result.recheck || typeof result.recheck !== "object" || Array.isArray(result.recheck)) throw new Error();
+            if (applicable || manual) run.recheck = result.recheck;
+          }
           run.revision = result.revision;
           run.manualPositions = manualPositions;
           run.state = applicable || manual ? "ready" : "blocked";
@@ -1026,7 +1066,7 @@ function rxScheduleImpact(form, capture) {
     }
     function apply(accept) {
       const run = active;
-      if (!last || run !== last) {
+      if (run?.box !== box) {
         status.textContent = "処方が変わりました。対象を選び直してください。";
         box.replaceChildren(status);
         return;
@@ -1105,6 +1145,7 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
     const valid = grid.operationScope();
     const plan = operation.plan;
     const {targets, count, excluded} = rxBatchSummary(plan);
+    let impact;
     rxBatchDialog(trigger, "開始日を変更", patientId, valid, (body, done) => {
       const date = el("input", null, "", {type: "date", "aria-label": "変更後の開始日"});
       const status = el("p", "", "state-note", {role: "status"});
@@ -1113,7 +1154,7 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
         (item.before || "未入力") + "　" + item.rows.length + "薬"));
       before.hidden = !targets.length;
       const accept = el("button", "開始日を反映", "button button-primary", {type: "button"});
-      const impact = grid.scheduleImpact.proposal(date, "started_on", () => valid() && operation.current());
+      impact = grid.scheduleImpact.proposal(date, "started_on", () => valid() && operation.current());
       const show = () => {
         const same = date.value && !targets.some(item => changesStart(item, date.value, false));
         accept.disabled = !date.value || same;
@@ -1146,7 +1187,7 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
         rxLabeled("対象の全剤に入れる開始日", date), impact.box, accept);
       show();
       return targets.length ? date : body.closest("dialog").querySelector("button");
-    });
+    }, {dismiss: () => impact.reset()});
   };
   const apply = (only = null, staff = false) => {
     if (input.validity?.badInput) return;
@@ -1206,6 +1247,7 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
       new_or_added_line: "新規・追加薬", duplicate: "重複あり", existing_period_preserved: "期間を入力済み",
       explicitly_cleared: "日付を消去済み", manual_edited: "手入力済み", original_start_specified: "原本指定あり",
     };
+    let impact;
     rxBatchDialog(trigger, "定期の開始日を指定", patientId, valid, (body, done) => {
       const label = source.unconfirmed_reason.has_non_regular_mix ? "頓服などを含む・期間未確定" : "期間未確定";
       const choices = el("div", null, "rx-prep-members", {role: "group", "aria-label": "開始日を入れる剤"});
@@ -1215,7 +1257,7 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
       const checks = new Map();
       const selected = () => items.filter(item => checks.get(item).checked);
       let requested = [];
-      const impact = grid.scheduleImpact.proposal(date, "started_on", () =>
+      impact = grid.scheduleImpact.proposal(date, "started_on", () =>
         valid() && current() && !stale() && requested.length === selected().length &&
         selected().every((target, i) => target === requested[i]));
       const update = () => {
@@ -1266,7 +1308,7 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
       };
       update();
       return checks.get(items[0]);
-    });
+    }, {dismiss: () => impact.reset()});
   };
   return {refresh, apply, choose, continuation, changeGroup, reference};
 }

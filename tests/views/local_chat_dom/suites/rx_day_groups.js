@@ -834,6 +834,7 @@ async function checkScheduleImpact(h) {
   h.writes[preview] = body => body.schedule_preview ? new Promise(resolve => {release = () => resolve(projection(body));}) : projection(body);
   accept().click();
   assert.equal(requests().at(-1).schedule_preview.expected_revision, revision);
+  assert.ok(!Object.hasOwn(requests().at(-1).schedule_preview, "expected_recheck"), "revision-only server");
   assert.deepEqual(days(form), original);
   omit(1);
   assert.doesNotMatch(content(impact()), /減る/);
@@ -976,3 +977,71 @@ async function checkScheduleImpact(h) {
   assert.equal(h.created().length + h.updated().length, 0);
 }
 module.exports.push(whenPharmacy(collected("1783 日数群の試算、選択の変更と版の再照合", () => withDialogs(checkScheduleImpact))));
+
+async function checkScheduleRecheck(h) {
+  const form = await copy(h), {grid} = form, preview = "pharmacy/prescription.preview";
+  h.type(form, "2027-01-10", grid.rps()[1].inputs.started_on);
+  await settle();
+  const requests = () => h.posts.flatMap(([, body]) => body.schedule_preview || []);
+  const impact = () => content(dialog().querySelector(".rx-schedule-impact"));
+  const first = {opaque: ["synthetic-only", {v: 1}]}, second = {opaque: ["synthetic-only", {v: 2}]};
+  let stale = true;
+  h.writes[preview] = body => {
+    const reply = rxChecked(body), result = reply.data.schedule_preview;
+    if (!result) return reply;
+    result.recheck = stale ? first : second;
+    if (stale && body.schedule_preview.expected_revision) {
+      Object.assign(result.validation, {stale: true, stale_reasons: ["usage_mismatch", "period_mismatch", "unknown_code"]});
+      Object.assign(result, {continued_targets: [{rp_no: 2, positions: [2, 3, 4]}],
+        dropped_targets: [{rp_no: 3, positions: [5, 6, 7]}], newly_eligible_lines: [{position: 8, rp_no: 4}]});
+    }
+    return reply;
+  };
+  open(form); select(); omit(2); omit(3); enter(h, "21");
+  h.flush(); await settle();
+  const initial = requests().at(-1);
+  assert.ok(!Object.hasOwn(initial, "expected_recheck"));
+  accept().click(); await settle();
+  assert.deepEqual(requests().at(-1), {...initial, expected_revision: "a".repeat(64), expected_recheck: first});
+  assert.match(impact(), /反映していません.*薬・用法.*服用期間.*引き続き対象.*剤2.*対象外.*剤3.*新しい候補（未選択）.*剤4.*合成錠D1/s);
+  assert.doesNotMatch(impact(), /synthetic-only|unknown_code/);
+  assert.deepEqual(days(form), original);
+  assert.equal(grid.bulkDays.value, "21");
+  assert.deepEqual(checks(), [true, true, false, false]);
+  stale = false;
+  button(dialog(), "現在の内容で再試算").click(); await settle();
+  assert.deepEqual(requests().at(-1), initial);
+  accept().click(); await settle();
+  assert.deepEqual(requests().at(-1).expected_recheck, second);
+  assert.deepEqual(days(form), ["7", "21", "21", "14", "14", "28"]);
+  assert.equal(grid.rps()[2].inputs.started_on.value, "");
+  button(form, "日数を戻す").click(); await settle();
+  for (const [obj, key, replacement] of [[h.model, "patient", 2], [h.model.meta, "write_level", "read_only"]]) {
+    open(form); select(); enter(h, "21");
+    h.flush(); await settle();
+    assert.ok(impact());
+    const previous = obj[key], count = requests().length;
+    obj[key] = replacement;
+    form.refreshActorRead();
+    obj[key] = previous;
+    assert.equal(impact(), "");
+    accept().click(); await settle();
+    assert.equal(requests().length, count);
+    assert.deepEqual(days(form), original);
+    cancel();
+  }
+  form.querySelector(".rx-page-find").click();
+  h.type(dialog(), "剤3", dialog().querySelector("input"));
+  button(dialog(), "開始日を変更").click();
+  h.type(dialog(), "2027-01-12", dialog().querySelector("input"));
+  h.flush(); await settle();
+  const start = requests().at(-1);
+  assert.equal(start.operation.kind, "started_on");
+  assert.ok(!Object.hasOwn(start, "expected_recheck"));
+  button(dialog(), "開始日を反映").click(); await settle();
+  assert.deepEqual(requests().at(-1), {...start, expected_revision: "a".repeat(64), expected_recheck: second});
+  assert.equal(grid.rps()[2].inputs.started_on.value, "2027-01-12");
+  assert.ok(h.posts.every(([, body]) => body.schedule_preview || !JSON.stringify(body).includes("synthetic-only")));
+  assert.equal(h.created().length + h.updated().length, 0);
+}
+module.exports.push(whenPharmacy(collected("1783 反映前だけ試算の根拠を返し、変更後の候補を自動選択しない", () => withDialogs(checkScheduleRecheck))));

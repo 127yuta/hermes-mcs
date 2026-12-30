@@ -733,18 +733,19 @@ async function checkScheduleEvidence() {
       first_dose: {date: "2026-11-20", timing: "morning"}, last_dose: {date, timing: "evening"}, planned_doses: count});
     const before = period("2026-12-17", 56), after = period("2026-12-10", 42);
     const removed = Array.from({length: 14}, (_, i) => ({date: "2026-12-" + (11 + Math.floor(i / 2)), timing: i % 2 ? "evening" : "morning"}));
-    let confirmed = true, unverified = [];
+    let confirmed = true, unverified = [], activeUse = {use_id: 31, current_item_version: 2};
     h.writes["pharmacy/prescription.preview"] = body => {
       if (!body.schedule_preview) return rxChecked(body);
       const {operation, changes} = body.schedule_preview;
       const shorter = operation.days_input === "effective_days";
+      const mismatch = !shorter && Object.keys(activeUse).some(key => changes[0][key] !== activeUse[key]);
       const lines = body.values.lines.map((_, i) => i ? {position: i + 1, decision: "outside_scope"} : {
-        position: 1, before, after: shorter ? after : before, reasons: [], decision: "eligible",
+        position: 1, before, after: shorter ? after : before, reasons: ["shared_rp"], decision: "hold",
         input: {after: {days_inputs: {...changes[0], effective_days_confirmed: shorter && confirmed}}},
         diff: {comparison_status: shorter ? "changed" : "same", removed_doses: shorter ? removed : [], added_doses: [], previous_end_diff_days: null},
       });
       return rxChecked(body, {schedule_preview: {operation, lines, revision: "a".repeat(64),
-        validation: {applicable: !unverified?.length, unverified_supply_positions: unverified, partial_allowed: false, stale: false}}});
+        validation: {applicable: false, unverified_supply_positions: mismatch ? [1] : unverified, partial_allowed: false, stale: false}}});
     };
     const inspect = async (field, value, planDays) => {
       if (planDays === undefined) await load.onclick();
@@ -756,13 +757,29 @@ async function checkScheduleEvidence() {
       const query = h.posts.filter(([, body]) => body.schedule_preview).at(-1)?.[1];
       assert.deepEqual(query.schedule_preview.operation, {kind: "line", days_input: field, targets: {positions: [1]}});
       assert.deepEqual(query.schedule_preview.changes, [{position: 1, [field]: value,
+        ...(field === "on_hand_days" && {use_id: rec.lines[0].use_id, current_item_version: data.counts[0].version}),
         ...(planDays !== undefined && planDays !== "" && {dispensing_plan_days: Number(planDays)})}]);
       assert.equal(query.values.lines[0].days, 28);
       assert.deepEqual(form.grid.collect().lines, source);
       return content(row.moreBox);
     };
     const trial = () => row.moreBox.querySelectorAll("label").find(label => content(label).includes("交付日数"))?.querySelector("input");
+    for (const [field, invalid] of [["use_id", 0], ["current_item_version", "2"]]) {
+      const broken = h.answers[route] = evidence(rx), entry = broken.reconciliation;
+      entry.lines[0].active_days = 7;
+      entry.uses[0][field] = invalid;
+      if (field === "use_id") entry.lines[0].use_id = invalid;
+      else broken.counts[0].version = invalid;
+      await load.onclick(); h.flush(); await settle();
+      assert.match(content(row.moreBox), /照合できません/);
+      assert.doesNotMatch(content(row.moreBox), /使用記録あり/);
+      assert.equal(trial(), undefined);
+      assert.ok(!h.posts.some(([, body]) => body.schedule_preview));
+    }
+    h.answers[route] = data;
     assert.match(await inspect("on_hand_days", 7), /交付案　28日分.*使用記録あり.*14錠.*7日分.*手持ちの使用記録で試算.*服用予定は同じ.*56回/s);
+    assert.match(content(row.moreBox), /この薬だけの試算.*同じ剤のほかの薬も確認/s);
+    assert.doesNotMatch(content(row.moreBox), /すべて選んで/);
     assert.equal(trial().value, "");
     assert.match(await inspect("on_hand_days", 7, "21"), /手持ち7日分・交付案21日分で試算.*服用予定は同じ.*56回/s);
     assert.equal(plan.days, 28);
@@ -777,6 +794,17 @@ async function checkScheduleEvidence() {
       assert.doesNotMatch(content(row.moreBox), /服用予定は同じ/);
     }
     assert.match(await inspect("on_hand_days", 7, ""), /手持ちの使用記録で試算.*56回/s);
+    // The same 7 days on another use are not the evidence shown in this panel.
+    activeUse = {use_id: 32, current_item_version: 4};
+    trial().focus();
+    assert.match(await inspect("on_hand_days", 7, "21"), /使用記録を確認できません/);
+    assert.equal(document.activeElement, load);
+    assert.equal(trial(), undefined);
+    assert.doesNotMatch(content(row.moreBox), /使用記録31|第2版|使用後|服用予定は同じ/);
+    Object.assign(rec.uses[0], activeUse);
+    rec.lines[0].use_id = 32;
+    data.counts[0].version = 4;
+    assert.match(await inspect("on_hand_days", 7), /使用記録32.*第4版.*服用予定は同じ/s);
     // A cancellation between the first read and the trial retires both the
     // old comparison and the assertion that this medicine was used.
     unverified = [1];
@@ -794,6 +822,7 @@ async function checkScheduleEvidence() {
     Object.assign(rec.basis.effective_after_inquiry.lines[0], {applied_inquiry_id: 11, days: 21});
     assert.match(await inspect("effective_days", 21), /照会後の処方日数で試算.*減る 14回.*56回.*42回/s);
     assert.equal(trial(), undefined);
+    assert.doesNotMatch(content(row.moreBox), /すべて選んで/);
     confirmed = false;
     assert.match(await inspect("effective_days", 21), /照合できません/);
     assert.doesNotMatch(content(row.moreBox), /服用予定は同じ|減る 14回/);

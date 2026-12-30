@@ -498,38 +498,39 @@ function residualCorrection(row) {
       const usage = change?.usage;
       result.replaceChildren(...(usage ? facts.items.filter(item => !usage.includes(item)) : facts.items));
       if (change) {
-        const {field, days} = change;
+        const {field, values} = change;
         const visible = guard;
         guard = () => visible() && originalSchedule();
         const current = () => read.current() && guard();
-        const preview = (input, values, verified) => {
+        const preview = (input, proposal, verified) => {
           if (!current()) return;
           impact = grid.scheduleImpact.proposal(input, field, current, verified);
           trial.append(impact.box);
-          impact.show([{rp, rows: [row]}], values);
+          impact.show([{rp, rows: [row]}], proposal);
         };
-        if (field === "effective_days") preview(button, {effective_days: days});
+        if (field === "effective_days") preview(button, values);
         else {
           // Recheck the active use before showing its amount or offering a trial.
           const {input, label} = planInput(value => {
             if (!current()) return;
             impact?.reset();
             if (value === undefined) return;
-            const values = {on_hand_days: days};
-            if (value !== null) values.dispensing_plan_days = value;
-            preview(input, values, verified);
+            preview(input, value === null ? values : {...values, dispensing_plan_days: value}, verified);
           });
-          const verified = ok => {
+          const verified = (ok, reason) => {
             if (ok) {
               if (label.hidden) result.append(...usage);
               label.hidden = false;
             } else {
-              for (const item of usage) item.remove();
-              if (document.activeElement === input) button.focus({preventScroll: true});
+              const focused = document.activeElement === input;
               label.remove();
+              for (const item of usage) item.remove();
+              result.prepend(el("p", reason, "hc-caution"));
+              if (focused) button.focus();
+              if (document.activeElement === button) area.scrollIntoView?.({block: "nearest"});
             }
           };
-          preview(input, {on_hand_days: days}, verified);
+          preview(input, values, verified);
         }
       }
     } catch {
@@ -931,10 +932,14 @@ function residualCorrectionFacts(data, line) {
   let change;
   if (!conflict && !check.reasons.length && (!linked.length || stock) && line.days > 0) {
     if (check.prior_inquiry_id && Number.isSafeInteger(effective.days) && effective.days > 0 && effective.days !== line.days) {
-      change = {field: "effective_days", days: effective.days};
+      change = {field: "effective_days", values: {effective_days: effective.days}};
     } else if (!check.prior_inquiry_id && stock && Number.isSafeInteger(check.active_days) && check.active_days > 0 &&
         effective.days === line.days && plan.days === line.days) {
-      change = {field: "on_hand_days", days: check.active_days, usage: facts.slice(usageStart)};
+      // Bind every trial to the use we showed, even if a replacement covers the same days.
+      const {use_id, current_item_version} = use;
+      if (![use_id, current_item_version].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error();
+      change = {field: "on_hand_days", values: {on_hand_days: check.active_days, use_id, current_item_version},
+        usage: facts.slice(usageStart)};
     }
   }
   return {items: facts, change};
