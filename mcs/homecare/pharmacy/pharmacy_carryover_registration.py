@@ -7,12 +7,14 @@ from mcs_util import loads_dict, payload_hash, positive
 import pharmacy_carryover_validation as validation
 from pharmacy_instruction_fields import FieldValueError
 import pharmacy_medication_review as review
+from pharmacy_paper_lifecycle import PAPER_SCHEDULE_UNTRANSCRIBED
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_sources as reads
 import pharmacy_regular_continuation as continuation
 import pharmacy_regular_start_plan as start_plan
 import pharmacy_residual_evidence
 import pharmacy_sources as sources
+import pharmacy_unconfirmed_regular_starts as unconfirmed
 
 # この接続で扱う欄。包装・メモの引継ぎと患者既定・残薬補正は、供給元ができるまで受け付けない。
 FIELDS = ("started_on", "ended_on")
@@ -178,6 +180,102 @@ def _late_start_options(rows):
                and not set(row["reasons"]).difference(allowed) for row in rows)
 
 
+def _period_origin_overlay(line, item):
+    """画面が申告した期間の由来を、未確定経路の保護区分へ写す。"""
+    if not isinstance(item, dict):
+        return {}
+    origin = item.get("origin")
+    if origin == "cleared":
+        # 消去の印と日付が混在する入力は未確定経路へ渡さず、上書きしない手入力として守る。
+        if not line.get("started_on") and not line.get("ended_on"):
+            return {"origin": unconfirmed.ORIGIN_CLEARED, "explicitly_cleared": True}
+        return {"origin": unconfirmed.ORIGIN_MANUAL, "manual_edited": True}
+    if origin in ("manual", "batch_reference"):
+        return {"origin": unconfirmed.ORIGIN_MANUAL, "manual_edited": True}
+    if origin == "manual_retype_auto":
+        return {"origin": "manual_retype_auto", "manual_edited": True}
+    if origin in ("paper_source", "paper_origin", "original"):
+        return {"origin": unconfirmed.ORIGIN_ORIGINAL}
+    if origin == "auto":
+        return {"origin": unconfirmed.ORIGIN_AUTO}
+    return {}
+
+
+def _scoped_unconfirmed_entries(entries, rows, key, version, origins):
+    """既存の元行照合を写し元の同じ版へ限定し、未確定経路の入力にする。"""
+    matched, scoped = False, []
+    for entry in entries:
+        previous = entry.get("previous_prescription")
+        same = (isinstance(previous, dict) and previous.get("prescription_id") == key
+                and previous.get("version") == version)
+        if previous is not None and not same:
+            # 別の処方・版に結んだ行を写し元の根拠に混ぜず、未確認の行として剤別に外す。
+            entry = {**entry, "previous_prescription": None, "previous_line": None, "match_status": "unconfirmed"}
+        matched = matched or same
+        line = dict(entry["current_line"])
+        position = line.get("position")
+        if type(position) is int and 1 <= position <= len(origins):
+            line.update(_period_origin_overlay(line, origins[position - 1]))
+        raw_assessment = entry.get("assessment")
+        assessment = dict(raw_assessment) if isinstance(raw_assessment, dict) else {}
+        raw_reasons = assessment.get("reasons")
+        if isinstance(raw_reasons, str):
+            reasons = [raw_reasons]
+        elif isinstance(raw_reasons, (list, tuple, set, frozenset)):
+            reasons = list(raw_reasons)
+        else:
+            reasons = []
+        row = rows.get(position)
+        if row and PAPER_SCHEDULE_UNTRANSCRIBED in row.get("reasons", ()) and PAPER_SCHEDULE_UNTRANSCRIBED not in reasons:
+            reasons.append(PAPER_SCHEDULE_UNTRANSCRIBED)
+        # 未確定そのものを示す保留はこの経路の前提なので、剤別の障害としては二重に渡さない。
+        assessment["reasons"] = [reason for reason in reasons if reason not in ("period_unconfirmed", "previous_period_unknown")]
+        scoped.append({**entry, "current_line": line, "assessment": assessment})
+    return matched, scoped
+
+
+def _unconfirmed_candidate_plan(current, entries, plan, source, key, version, origins):
+    """写し元が未確定のときだけ、同じ照合結果から手動候補の初期案を求める。"""
+    if from_paper(current) or from_paper(source):
+        return None
+    rows = {row["position"]: row for row in plan["lines"]}
+    matched, scoped = _scoped_unconfirmed_entries(entries, rows, key, version, origins)
+    if not matched:
+        return None
+    previous = {name: source.get(name) for name in ("prescription_id", "version", "prescription_kind",
+                                                    "period_confirmed_by", "period_confirmed_at", "voided_at")}
+    previous["current_version"] = source.get("version")
+    planned = unconfirmed.plan_candidates({**current, "previous_prescription": previous}, scoped)
+    if (not planned["applicable"] or planned["unconfirmed_reason"] is None
+            or planned["reference_prescription_id"] != key or planned["reference_previous_version"] != version):
+        return None
+    return planned
+
+
+def _unconfirmed_response(plan, blocked_positions):
+    """確定済みの案と重ならない剤だけを、画面が選択前に表示できる形へ絞る。"""
+    def blocked(group):
+        return not blocked_positions.isdisjoint(group["positions"])
+
+    eligible = [{name: group[name] for name in ("rp_no", "positions", "days", "previous_ended_on",
+                                                "previous_prescription_id", "previous_version", "selected")}
+                for group in plan["eligible_rps"] if not blocked(group)]
+    excluded = [dict(group) for group in plan["excluded_rps"] if not blocked(group)]
+    if not eligible and not excluded:
+        return None
+    return {"reference_prescription_id": plan["reference_prescription_id"],
+            "reference_previous_version": plan["reference_previous_version"],
+            "reference_previous_ended_on": plan["reference_previous_ended_on"],
+            "unconfirmed_reason": plan["unconfirmed_reason"],
+            "eligible_rps": eligible, "excluded_rps": excluded,
+            "initial_filled_count": plan["initial_filled_count"],
+            "preselected_rp_nos": plan["preselected_rp_nos"],
+            "confirm_periods": plan["confirm_periods"],
+            "initial_confirm_periods": plan["initial_confirm_periods"],
+            "period_confirmed_history": plan["period_confirmed_history"],
+            "next_continuation_basis": plan["next_continuation_basis"]}
+
+
 def start_preview(db, body, draft, ctx):
     """前回Doで確認済みの写し元と同じ処方に限り、採用できる剤の期間を返す。
 
@@ -198,11 +296,32 @@ def start_preview(db, body, draft, ctx):
         current = {**draft, "lines": [
             {**line, "manual_override": item.get("origin") != "unknown_draft"}
             for line, item in zip(draft["lines"], origins, strict=True)]}
-    plan = continuation.read(db, current, ctx, planner=start_plan.plan_regular_starts)
+    entries = []
+
+    def regular_start_planner(current_rx, rows):
+        """既存の継続判定へ渡す元行照合を、同じ読取りのまま未確定経路でも使う。"""
+        entries.extend(rows)
+        return start_plan.plan_regular_starts(current_rx, rows)
+
+    plan = continuation.read(db, current, ctx, planner=regular_start_planner)
     key, version = draft["copied_from"], origin["source_version"]
+    source_cache, paper = None, None
+
+    def copied_source():
+        nonlocal source_cache
+        if source_cache is None:
+            source_cache = _source(db, key)
+        return source_cache
+
+    def paper_source():
+        nonlocal paper
+        if paper is None:
+            paper = from_paper(current) or from_paper(copied_source())
+        return paper
+
     request = {"patient_id": draft["patient_id"], "prescription_id": key, "version": version,
                "source_key": body["expected_previous_key"], "targets": []}
-    selected, matched, paper = {}, set(), None
+    selected, matched = {}, set()
     for row in plan["lines"]:
         basis = row["basis"]
         same = basis["previous_prescription_id"] == key and basis["previous_version"] == version
@@ -217,9 +336,7 @@ def start_preview(db, body, draft, ctx):
             continue
         if group["decision"] == continuation.REFERENCE_ONLY and _late_start_options(rows):
             # 自動案の登録検査を通らない選択肢も、紙の未解決指示が残る可能性を除外できない。
-            if paper is None:
-                paper = from_paper(current) or from_paper(_source(db, key))
-            if paper:
+            if paper_source():
                 continue
             for row in rows:
                 shown["lines"][row["position"] - 1].update(
@@ -252,6 +369,13 @@ def start_preview(db, body, draft, ctx):
     for row in shown["lines"]:
         if row["decision"] == continuation.AUTO_INITIAL and row["position"] not in selected:
             row.update(decision=continuation.REFERENCE_ONLY, reasons=[*row["reasons"], "source_validation_failed"])
+    confirmed_positions = {row["position"] for row in shown["lines"] if "start_choices" in row} | set(selected)
+    candidate_plan = _unconfirmed_candidate_plan(current, entries, plan, copied_source(), key, version,
+                                                 body.get("period_origins") or ())
+    if candidate_plan:
+        candidates = _unconfirmed_response(candidate_plan, confirmed_positions)
+        if candidates:
+            shown["unconfirmed"] = candidates
     return shown
 
 
