@@ -18,8 +18,8 @@ import rx_timeline_cases as catalog
 from rx_separate_testkit import separate_decision
 
 USAGE = "１日１回朝食後　服用"
-# 正解表の薬キーに対応する合成の製品。A は対象、Z は変わらないことを確かめる薬。
-DRUGS = {"A": ("690000001", "合成薬A錠５ｍｇ"), "Z": ("690000791", "合成薬Z")}
+# 正解表の薬キーに対応する合成の製品。A は対象、Z は変わらないことを確かめる薬。B は正解表外の同じ紙の2剤目。
+DRUGS = {"A": ("690000001", "合成薬A錠５ｍｇ"), "Z": ("690000791", "合成薬Z"), "B": ("690000002", "合成薬B")}
 PRODUCTS = {code: {"name": name, "unit": "錠", "form_code": "1", "generic_name": name, "generic": False}
             for code, name in DRUGS.values()}
 WRITTEN = ("pharmacy_prescriptions", "pharmacy_read_prescriptions", "pharmacy_dispensing_orders", "write_requests")
@@ -174,14 +174,40 @@ class FillTimelineH(TestCase):
                 for table in ("pharmacy_inquiries", "pharmacy_residual_checks", "pharmacy_residual_uses"):
                     self.assertEqual(self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0, table)
 
-    def split_scenario(self, variant):
-        """63 がある処方せんは全RPに 102 が要るため、分割の指示を持つ対象の薬だけを原本に載せる。"""
-        scenario = catalog.replay("H02", variant)
+    def targets_only(self, scenario):
+        """分割の指示は処方せん全体に掛かるため、対象の薬だけを原本に載せる。"""
         scenario["lines"] = {key: scenario["lines"][key] for key in scenario["expected"]["targets"]}
         return scenario
 
+    def save_untouched(self, scenario):
+        """影響させない薬は、同じ患者の別の通常処方（正解表の前回交付日）として先に保存する。"""
+        other = {"entry": {"issued_on": scenario["previous"]["issued_on"]},
+                 "lines": {key: scenario["lines"][key] for key in scenario["expected"]["untouched"]}}
+        record = self.register(self.body(self.scan(other, [])))
+        row = self.stored(record)
+        self.assert_lines(row["lines"], None, other)
+
+        def assert_unchanged():
+            self.assertEqual(self.stored(record)["lines"], row["lines"])
+
+        return record, assert_unchanged
+
+    def assert_refused(self, scenario):
+        """分割の今回量がない紙は、全剤の日数が空欄のまま登録できない。"""
+        before = self.counts()
+        body = self.body(self.scan(scenario))
+        self.assertEqual([row["days"] for row in body["values"]["lines"]], [None] * len(scenario["lines"]))
+        fields = [f"lines.{n}.days" for n in range(1, len(scenario["lines"]) + 1)]
+        for op, extra in (("preview", {}), ("create", {"request_key": self.request_key(), "expected_digest": "0" * 64})):
+            with self.subTest(op=op), self.assertRaises(InvalidFields) as refused:
+                self.write(op, **body, **extra)
+            self.assertEqual(refused.exception.fields, fields)
+        self.assertEqual(self.counts(), before)
+
     def test_h02_matching_split_records_give_only_the_current_portion(self):
-        scenario = self.split_scenario("matched")
+        scenario = catalog.replay("H02", "matched")
+        _, assert_unchanged = self.save_untouched(scenario)
+        self.targets_only(scenario)
         total = scenario["entry"]["prescribed_days"]
         current = scenario["expected"]["facts"]["current_days"]
         body = self.body(self.scan(scenario))
@@ -192,29 +218,32 @@ class FillTimelineH(TestCase):
         portions = self.latest()["fill_basis"]["paper"]["portions"]
         self.assertEqual(portions[0], {"rp_no": 1, "positions": [1], "current": current, "total": total,
                                        "unit": "日分"})
+        assert_unchanged()
 
     def test_h02_conflicting_split_total_cannot_be_registered(self):
-        scenario = self.split_scenario("conflict")
+        scenario = catalog.replay("H02", "conflict")
         self.assertIsNone(scenario["expected"]["facts"]["current_days"])
+        other, assert_unchanged = self.save_untouched(scenario)
         before = self.counts()
-        scanned = self.scan(scenario)
+        scanned = self.scan(self.targets_only(scenario))
         self.assertEqual(scanned["drafts"], [])
         self.assertEqual(scanned["reason"], "malformed")
         self.assertEqual(self.counts(), before)
-        self.assertEqual(self.read()["items"], [])
+        self.assertEqual([row["prescription_id"] for row in self.read()["items"]], [other["prescription_id"]])
+        assert_unchanged()
 
     def test_h03_split_note_without_a_portion_leaves_days_empty_and_is_refused(self):
         scenario = catalog.replay("H03")
         self.assertIsNone(scenario["expected"]["facts"]["current_days"])
-        before = self.counts()
-        body = self.body(self.scan(scenario))
-        # 備考81の分割は処方せん全体の指示なので、どの薬の日数も推定しない。
-        self.assertEqual([row["days"] for row in body["values"]["lines"]], [None, None])
-        for op, extra in (("preview", {}), ("create", {"request_key": self.request_key(), "expected_digest": "0" * 64})):
-            with self.subTest(op=op), self.assertRaises(InvalidFields) as refused:
-                self.write(op, **body, **extra)
-            self.assertEqual(refused.exception.fields, ["lines.1.days", "lines.2.days"])
-        self.assertEqual(self.counts(), before)
+        other, assert_unchanged = self.save_untouched(scenario)
+        self.assert_refused(self.targets_only(scenario))
+        self.assertEqual([row["prescription_id"] for row in self.read()["items"]], [other["prescription_id"]])
+        assert_unchanged()
+
+    def test_h03_split_note_blanks_every_drug_on_the_same_paper(self):
+        scenario = self.targets_only(catalog.replay("H03"))
+        scenario["lines"]["B"] = dict(scenario["lines"]["A"])
+        self.assert_refused(scenario)
         self.assertEqual(self.read()["items"], [])
 
     def test_h04_refill_limit_does_not_become_the_current_fill(self):
