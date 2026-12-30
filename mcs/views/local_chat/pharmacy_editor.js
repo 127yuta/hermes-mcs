@@ -4083,11 +4083,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
       read?.duplicate(checked.duplicate);
       showMatches(checked);
       drawComparison(checked, submission);
-      const packagingProblem = grid.onetime?.copyProblem(checked.onetime_carry);
-      if (packagingProblem) {
-        temporaryWarning = packagingProblem;
-        return endReview(packagingProblem);
-      }
+      const checkPackaging = data => {
+        const problem = grid.onetime?.copyProblem(data.onetime_carry);
+        if (problem) throw Object.assign(new Error(problem), {packagingProblem: true});
+        return data;
+      };
+      checkPackaging(checked);
+      // Once validated, only an applied restoration still requires a carry.
+      // Manual packaging and undo can share the very same source_binding.
+      const needsCarry = checked.onetime_carry?.action === "restore" && Boolean(grid.onetime?.copyProblem());
       const method = current ? current.entry_method : copiedFrom ? "copy" : options.origin?.kind || "manual";
       const rpTotal = new Set(input.lines.map(line => line.rp_no)).size;
       const dated = read ? options.read : current?.entry_method === "read" || current?.dispensed_on ? current : null;
@@ -4212,12 +4216,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ...medicationTargets.map((target, i) => corrections.jump(`薬の変更${i + 1}を直す`,
           {input: target, open: () => target.click()}))));
       const sample = !current && counter?.review();
-      const recheck = async selected => {
-        const fresh = await inspect(submission, selected);
-        const problem = grid.onetime?.copyProblem(fresh.onetime_carry);
-        if (problem) throw new Error(problem);
-        return fresh;
-      };
+      const recheck = selected => inspect(submission, selected).then(checkPackaging);
       const joined = link && rxJoinedDecision(patientId, checked, link, decision, periods,
         () => reviewCurrent() && canSendChoice(box?.checked, true), recheck, rxEqual, defaults?.conflict);
       activeReview = joined || (current && {invalidate: () => inspection.closest("dialog")?.close()});
@@ -4273,17 +4272,21 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (joined || decision) {
         if (!choice.registration) throw new Error("別処方として登録する理由を確認してください。");
         Object.assign(body, choice.registration);
-        if (!joined) {
-          // The separate-reason digest predates period evidence. Bind both in the same review.
-          const fresh = await approval.prepare(() => recheck({registration_choice: body.registration_choice}));
-          if (!reviewCurrent() || !canSendChoice(choice.confirm, false) ||
-              !rxEqual(fresh.period_review, periods.review) || !rxEqual(fresh.registration, checked.registration) ||
-              !rxEqual(fresh.regular_copy, checked.regular_copy)) {
-            return endReview("処方か服用期間の根拠が変わりました。もう一度確認してください。");
-          }
-          body.expected_digest = fresh.digest;
-        }
       } else body.expected_digest = checked.digest;
+      // A separate reason first binds the period evidence here. Otherwise the
+      // last preview must match the digest already approved, including any pairs.
+      const separateReason = decision && !joined;
+      if (separateReason || needsCarry) {
+        const {expected_digest, expected_period_digest, ...selected} = choice.registration || {};
+        const fresh = await approval.prepare(() => recheck(selected));
+        if (!reviewCurrent() || !canSendChoice(choice.confirm, joined) ||
+            !rxEqual(fresh.period_review, periods.review) || !rxEqual(fresh.registration, checked.registration) ||
+            !rxEqual(fresh.regular_copy, checked.regular_copy) ||
+            !separateReason && fresh.digest !== body.expected_digest) {
+          return endReview("処方か服用期間の根拠が変わりました。もう一度確認してください。");
+        }
+        body.expected_digest = fresh.digest;
+      }
       if (choice.prepReason) body.prep_reason = choice.prepReason;
       if (body.rp_split) {
         const verified = await approval.prepare(() => grid.splitEvidence?.compare(true));
@@ -4301,6 +4304,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return send({op, body, scope, actor, before, review, checked, at, positions});
     } catch (error) {
       if (!approval.current()) return endReview();
+      if (error.packagingProblem) {
+        temporaryWarning = error.message;
+        endReview(temporaryWarning);
+        if (choice && scope.visible() && samePatient() && navigation.ready()) focusReadingStart(next);
+        return;
+      }
       return reportFailure(error, scope.visible);
     } finally {activeReview = null; nextRegular.back();}
   };
