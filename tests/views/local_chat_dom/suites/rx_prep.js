@@ -113,6 +113,38 @@ async function checkPrepList() {
     assert.ok(outside(button(legend, "印を外す")));
     assert.ok(outside(legend.querySelector(".hc-note")));
     assert.equal(JSON.stringify(restored.grid.onetime.request()), '{"onetime":{"group_nos":[4]}}');
+
+    // Recovery can begin while the list is open. Redraw the mark without
+    // losing the list, changing the draft, or treating it as a regular edit.
+    const snapshot = restored.snapshot();
+    legend.querySelector(".rx-prep-list").open = true;
+    h.model.meta.module_recovery = {pharmacy: ["onetime"]};
+    restored.grid.refreshProblems();
+    assert.ok(legend.querySelector(".rx-prep-list").open);
+    assert.match(content(legend.querySelector("summary")), /一包化 5件/);
+    assert.match(content(legend.querySelector(".hc-caution")), /復旧中/);
+    assert.ok(outside(legend.querySelector(".hc-caution")));
+    assert.ok(outside(legend.querySelectorAll(".hc-note").find(node => content(node).includes("未保存の印"))));
+    const clear = button(legend, "印を外す");
+    assert.ok(outside(clear));
+    assert.equal(JSON.stringify(restored.grid.onetime.request()), '{"onetime":{"group_nos":[4]}}');
+    clear.click();
+    assert.ok(document.activeElement === restored.grid.prepTarget("prep_groups", 4));
+    assert.equal(restored.snapshot(), snapshot);
+    assert.equal(legend.querySelector("[aria-pressed]"), null);
+
+    const paused = await draftWorkspace(h, original);
+    await paused.restore(snapshot);
+    const pending = paused.grid.legend, regular = button(pending, "通常の変更にする");
+    assert.equal(pending.querySelector(".rx-prep-list").open, false);
+    assert.equal(pending.querySelector("[aria-pressed]"), null);
+    assert.ok(!regular.closest(".rx-prep-list"));
+    assert.ok(!pending.querySelector(".hc-note").closest(".rx-prep-list"));
+    assert.ok(h.press(paused.form, "F8").defaultPrevented);
+    assert.ok(document.activeElement === regular);
+    regular.click();
+    assert.ok(document.activeElement === paused.grid.prepTarget("prep_groups", 4));
+    assert.equal(paused.snapshot(), snapshot);
     assert.equal(h.created().length, 0);
   } finally {h.restore();}
 }
@@ -518,6 +550,141 @@ function draftChoice(grid, excluded, regular = false) {
     const name = control.getAttribute("aria-label") || "";
     return (regular ? /^(両方を)?通常の変更にする/ : /^今回だけ/).test(name) && name.includes("は包外") === excluded;
   });
+}
+
+async function checkOnetimeRecovery(mode) {
+  const {content, sandbox} = require("../runtime");
+  const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
+  const record = rxPreviousRecord({prescription_id: null, instructions: [], mixes: [], rp_numbers: [1, 1],
+    lines: rxPreviousRecord().lines.slice(0, 2)});
+  const pause = () => {h.model.meta.module_recovery = {pharmacy: ["onetime"]};};
+  const submit = async form => {await form.onsubmit({preventDefault() {}}); await settle();};
+  function followError(form, target) {
+    const summary = form.querySelector(".form-problems");
+    assert.ok(document.activeElement === summary);
+    summary.querySelector("button").click();
+    assert.ok(document.activeElement === target);
+  }
+  const toggle = grid => grid.legend.querySelector("[aria-pressed]");
+  try {
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000001867"};
+    if (mode === "copy" || mode === "applied") {
+      const source = {...record, prescription_id: 7, entry_method: "copy",
+        prep_groups: [{...record.prep_groups[0], positions: [1]}],
+        lines: [record.lines[0], {...record.lines[1], one_pack: null, pack_exclusion: "preference"}],
+        onetime: {prescription_id: 7, version: 3, binding: "a".repeat(64), targets: [],
+          normal: {prescription_id: 5, version: 1, positions: [1, 2]},
+          exclusions: [{position: 2, timings: ["morning"], reason: "preference", source: "line", instruction: null}]}};
+      const {form, grid} = workspace(h, source, {copiedFrom: {id: 7, version: 3, issued_on: source.issued_on}});
+      await settle();
+      const carry = {action: "restore", prep_groups: record.prep_groups, one_pack: [true, true], clear_exclusion_positions: [2]};
+      grid.onetime.start({copy: source, previousDo: true, loaded: true});
+      const offer = () => grid.onetime.proposal(carry, {matches: () => true});
+      offer();
+      const old = button(grid.legend, "通常の包装案を反映");
+      if (mode === "applied") old.click();
+      pause();
+      old.click();
+      offer();
+      grid.changed();
+      await submit(form);
+      assert.equal(h.reviews.length, 0);
+      assert.equal(h.created().length, 0);
+      assert.doesNotMatch(content(grid.legend), /通常の包装案を反映/);
+      const applied = mode === "applied";
+      assert.equal(grid.collect().lines[1].pack_exclusion, applied ? "" : "preference");
+      assert.ok(grid.onetime.copyProblem({...carry, clear_exclusion_positions: []}));
+      const undo = button(grid.legend, applied ? "通常の包装案を取り消す" : "前回だけの包装を外す");
+      followError(form, undo);
+      undo.click();
+      assert.equal(grid.collect().lines[1].pack_exclusion, "");
+      assert.equal(grid.collect().lines[1].one_pack, null);
+      assert.equal(source.lines[1].pack_exclusion, "preference");
+      assert.equal(grid.onetime.copyProblem(), "");
+      await submit(form);
+      assert.deepEqual(h.created()[0][1].onetime, {source_binding: source.onetime.binding});
+      const correction = workspace(h, source);
+      await settle();
+      assert.deepEqual(JSON.parse(JSON.stringify(correction.grid.onetime.request())), {onetime: {echo: source.onetime}});
+      return;
+    }
+    h.model.meta.module_recovery = {pharmacy: ["read_carryover"]};
+    if (mode === "initial") pause();
+    const w = await draftWorkspace(h, record);
+    w.edit("包A");
+    w.field("kind").value = "separate";
+    w.apply();
+    const old = toggle(w.grid);
+    if (mode === "initial" || mode === "new") {
+      if (mode === "new") {
+        pause();
+        old.click();
+        w.grid.changed();
+      }
+      assert.equal(toggle(w.grid), null);
+      await submit(w.form);
+      assert.equal(h.created()[0][1].onetime, undefined);
+      return;
+    }
+    old.click();
+    const snapshot = w.snapshot();
+    if (mode === "draft") {
+      pause();
+      const restored = await draftWorkspace(h, record);
+      await restored.restore(snapshot);
+      const {grid, form} = restored;
+      await submit(form);
+      assert.equal(h.reviews.length, 0);
+      assert.equal(toggle(grid), null);
+      const regular = draftChoice(grid, false, true);
+      followError(form, regular);
+      regular.click();
+      assert.ok(document.activeElement === grid.prepTarget("prep_groups", 1));
+      assert.equal(restored.snapshot(), snapshot);
+      await submit(form);
+      assert.equal(h.created()[0][1].onetime, undefined);
+      return;
+    }
+    const {form, grid} = w;
+    if (mode === "review") {
+      h.review(options => {
+        const choice = options.collect ? options.collect() : true;
+        pause();
+        return choice;
+      });
+      await submit(form);
+      assert.equal(h.reviews.length, 1);
+      assert.equal(h.created().length, 0);
+      assert.equal(w.snapshot(), snapshot);
+      await submit(form);
+      assert.equal(h.reviews.length, 1);
+      followError(form, toggle(grid));
+      return;
+    }
+    const op = "pharmacy/prescription." + mode;
+    h.writes[op] = () => ({ok: false, data: {error: "invalid_fields", fields: ["onetime.disabled"], request_key_unused: true}});
+    await submit(form);
+    const count = h.posts.length;
+    assert.ok(h.posts.at(-1)[0].endsWith(op));
+    assert.match(content(grid.legend), /復旧中/);
+    assert.match(toggle(grid).getAttribute("aria-label"), /印を外す.*見本錠A.*見本錠B/);
+    const jump = form.querySelector(".rx-read-next").getAttribute("aria-label");
+    assert.equal(jump.match(/印を外すと通常の変更になります。/g)?.length, 1);
+    followError(form, toggle(grid));
+    grid.changed();
+    h.flush(); await settle();
+    await submit(form);
+    assert.equal(h.posts.length, count, "a refused mark must not be previewed or posted again");
+    assert.equal(w.snapshot(), snapshot);
+    toggle(grid).click();
+    assert.equal(toggle(grid), null);
+    assert.ok(document.activeElement === grid.prepTarget("prep_groups", 1));
+    assert.equal(w.snapshot(), snapshot);
+    delete h.writes[op];
+    await submit(form);
+    assert.equal(h.created().at(-1)[1].onetime, undefined);
+    assert.equal(h.created().at(-1)[1].values.prep_groups[0].kind, "separate");
+  } finally {sandbox.crypto = crypto; h.restore();}
 }
 
 async function checkRestoredPackaging(excluded) {
@@ -4192,6 +4359,8 @@ module.exports = [
   whenPharmacy(collected("x03_x15 checkInstructionFields", checkInstructionFields)),
   whenPharmacy(collected("1734 調剤の一覧と訂正先", checkPrepList)),
   whenPharmacy(collected("1867 checkOnetimePackaging", checkOnetimePackaging)),
+  ...["initial", "new", "draft", "copy", "applied", "review", "preview", "create"].map(mode =>
+    whenPharmacy(collected("1867 復旧中の包装 " + mode, () => checkOnetimeRecovery(mode)))),
   whenPharmacy(collected("1867 復元した別包の再指定と取消", () => checkRestoredPackaging(false))),
   whenPharmacy(collected("1867 復元した本人希望の包外の再指定と取消", () => checkRestoredPackaging(true))),
   whenPharmacy(collected("1867 下書きの変更ごとに包装の引継ぎを選ぶ", checkRestoredChoices)),

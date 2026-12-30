@@ -1663,6 +1663,10 @@ def _write_prescription_preview(db, body, op, ctx):
     edited = body.get("id")
     prescription_id = None if edited in (None, "") else _id(edited)
     homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", prescription_id, ctx.allowed)
+    if "packet_references" in body and (
+            body["packet_references"] is not True or body.get("entry_summary") is not True
+            or "rp_split_preview" in body or "review_carryover" in body):
+        raise InvalidFields(["packet_references"])
     if "prep_default" in body and (prescription_id is not None or "rp_split_preview" in body or "review_carryover" in body):
         raise InvalidFields(["prep_default"])
     if "rp_split_preview" in body:
@@ -1751,6 +1755,9 @@ def _write_prescription_preview(db, body, op, ctx):
         unpaired = (registration_evidence.unpaired_periods(db, body, draft, read, ctx)
                     if combined is not None and digest is None else {})
         shown["entry_summary"] = entry_preview.summarize(draft, shown, unpaired=unpaired)
+        if body.get("packet_references"):
+            import pharmacy_entry_packets
+            pharmacy_entry_packets.attach(db, ctx, draft, shown["entry_summary"])
         standalone = selection.get("standalone_preparation_comparison")
         if standalone and (standalone["items"] or standalone["unavailable_collections"]):
             shown["standalone_preparation_comparison"] = standalone
