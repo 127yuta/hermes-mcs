@@ -18,19 +18,32 @@
 .rx-pack-scope {
   display: grid;
   gap: var(--space-6);
+  container: rx-pack / inline-size;
   border-inline-start: var(--space-4) solid var(--line-strong);
   padding-inline-start: var(--space-8);
   margin-block: var(--space-8);
   min-width: 0;
 }
-.rx-pack-places strong span { display: inline-block; }
+.rx-pack-places { table-layout: fixed; }
+.rx-pack-places th { white-space: normal; overflow-wrap: anywhere; }
+.rx-pack-places .hc-caution { display: block; }
+.rx-pack-count { display: inline-block; }
+@container rx-pack (width < 46rem) {
+  .rx-pack-places, .rx-pack-places tbody { display: block; }
+  .rx-pack-places thead { position: absolute; inset: 0; overflow: hidden; clip-path: inset(50%); pointer-events: none; }
+  .rx-pack-places tbody tr { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .rx-pack-places td {
+    display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-8);
+    padding-block: var(--space-4);
+  }
+  .rx-pack-places td::before { content: attr(data-label); color: var(--muted); }
+}
 .rx-pack-scope details section { margin-block: var(--space-8); }
-.rx-pack-places section { min-width: 0; background: var(--bg-soft); padding: var(--space-8); }
 .rx-pack-scope > button { justify-self: start; }
 .rx-pack-scope summary { cursor: pointer; color: var(--accent); align-content: center; }
 
 /* Compare within the available pane, including the narrower timeline detail. */
-.rx-impact-source .rx-change-pair, .rx-change-directions, .rx-pack-places {
+.rx-impact-source .rx-change-pair, .rx-change-directions {
   display: grid;
   gap: var(--space-12);
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));

@@ -731,10 +731,13 @@ function rxPacketScope(data, events, visit) {
   const names = new Map(data.companion_names.map(line => [key(line), line.drug_name]));
   const companions = lines => [...new Set(lines.map(line => names.get(key(line)) ||
     `処方${line.prescription_id}・第${line.prescription_version}版・${line.position}行目`))].join("、");
-  const moment = slot => slot.day + (RX_TIMINGS[slot.timing] || "（時点未確認）");
+  const moment = (slot, from) => {
+    const date = from && slot.day.slice(0, 4) === from.day.slice(0, 4) ? slot.day.slice(5) : slot.day;
+    return date + (RX_TIMINGS[slot.timing] || "（時点未確認）");
+  };
   const range = rows => {
     if (!rows.length) return "対象日未確認";
-    return moment(rows[0]) + (rows.length > 1 ? "〜" + moment(rows.at(-1)) : "");
+    return moment(rows[0]) + (rows.length > 1 ? "〜" + moment(rows.at(-1), rows[0]) : "");
   };
   // Medication events use display ordinals. Packet targets use stored positions, which can have gaps.
   const eventKey = row => [row.prescription_id, row.version, row.number].join("/");
@@ -760,13 +763,15 @@ function rxPacketScope(data, events, visit) {
     linesBySlot.set(slotKey(slot), lines);
   }
   const area = el("div", null, "rx-pack-scope");
-  if (slots.length) area.append(el("strong", "旧包の最初の対象時点　" + moment(slots[0])));
+  if (slots.length) area.append(el("strong", "旧包の最初の対象　" + moment(slots[0])));
   if (pending.length || data.incomplete_history) area.append(el("p",
     "旧包の対象には未確認の範囲があります。" + reasons(pending), "hc-caution"));
   const detail = el("details", null, "", el("summary", "変更薬と同包薬を確認"));
   bindDisclosureEscape(detail);
-  const locations = el("div", null, "rx-pack-places");
+  const headers = ["場所", "服用予定", "対象包の候補", "現物確認日"];
+  const locations = rowTable(headers, {className: "rx-pack-places", label: "場所ごとの予定と現物"});
   const located = new Set();
+  const lineKey = (slot, line) => slotKey(slot) + "/" + key(line);
   const breakdown = (site, rows) => {
     if (!rows.length) return;
     const group = el("section", null, "", el("strong", site?.place || "場所未確認"));
@@ -774,26 +779,39 @@ function rxPacketScope(data, events, visit) {
     for (const packet of site?.candidates || []) {
       const id = slotKey(packet);
       if (!actual.has(id)) actual.set(id, []);
-      const seen = companions(packet.copacked_lines);
-      actual.get(id).push("現物　1回につき" + packet.packets + "包の候補" + (seen ? "　同包薬　" + seen : ""));
+      actual.get(id).push(packet);
     }
     // Keep each date explicit even for an intermittent course. Share only identical explanations.
-    let previous, dates;
+    let previous, dates, firstDate;
     for (const slot of rows) {
       const id = slotKey(slot), planned = linesBySlot.get(id);
-      located.add(id);
-      const lines = [];
-      for (const {change, target} of slot.changes) {
+      const lines = [], targets = new Map();
+      for (const {change, target, drug_name} of slot.changes) {
         const description = planned.get(eventKey(change) + "/" + key(target));
         if (!description) throw new Error();
+        located.add(lineKey(slot, target));
+        targets.set(key(target), drug_name);
         lines.push(...description);
       }
-      const packets = actual.get(id);
-      if (packets?.length > 1) lines.push("別包の記録");
-      lines.push(...(packets || ["予定のみ。現物の同包薬は未確認です。"]));
+      const packets = actual.get(id) || [], confirmed = new Set();
+      for (const packet of packets) {
+        const matched = packet.matched_targets.map(line => {
+          const name = targets.get(key(line));
+          if (!name) throw new Error();
+          confirmed.add(key(line));
+          return name;
+        });
+        if (!matched.length) throw new Error();
+        const seen = companions(packet.copacked_lines);
+        lines.push((packets.length > 1 ? "別包　" : "現物　") + matched.join("、") +
+          "　1回" + packet.packets + "包の候補" + (seen ? "　同包薬　" + seen : ""));
+      }
+      const unknown = [...targets].filter(([id]) => !confirmed.has(id)).map(([, name]) => name);
+      if (unknown.length) lines.push("現物未確認　" + unknown.join("、") + "（予定のみ）");
       const signature = JSON.stringify(lines);
-      if (previous === signature) dates.append("、" + moment(slot));
+      if (previous === signature) dates.append("、" + moment(slot, firstDate));
       else {
+        firstDate = slot;
         dates = el("p", moment(slot), "hc-note");
         group.append(dates, ...lines.map(text => el("p", text)));
         previous = signature;
@@ -803,23 +821,31 @@ function rxPacketScope(data, events, visit) {
   };
   for (const place of places) {
     const known = place.candidate_packet_count;
-    const count = known == null ? "包数不明" : (place.unconfirmed.length || !data.complete ? "確認できた分で" : "") + "対象" + known + "包の候補";
-    const heading = el("strong", place.place);
-    if (place.slots.length) heading.append("　", el("span", "予定" + place.slots.length + "回"));
-    const site = el("section", null, "", heading, el("p", range(place.slots)), el("p", count));
+    const count = known == null ? "包数不明" : known + "包" + (place.unconfirmed.length || !data.complete ? "（確認分）" : "");
+    const schedule = el("span", range(place.slots));
+    if (place.slots.length) schedule.append("　", el("span", place.slots.length + "回", "rx-pack-count"));
+    const amount = el("span", count);
+    const names = new Map(place.slots.flatMap(slot => slot.changes.map(row => [key(row.target), row.drug_name])));
+    const missingDrugs = [...new Set(place.unconfirmed.flatMap(row =>
+      row.target_lines.map(line => names.get(key(line))).filter(Boolean)))];
     const missing = reasons(place.unconfirmed);
-    if (missing && missing !== count) site.append(el("p", "未確認　" + missing, "hc-caution"));
+    if (missing && missing !== count) {
+      const prefix = known != null && missingDrugs.length ? missingDrugs.join("、") + "　" : "";
+      amount.append(el("span", prefix + missing, "hc-caution"));
+    }
     const dates = [...new Set(place.candidates.map(c => c.observed_at?.slice(0, 10)).filter(Boolean))];
-    if (dates.length) site.append(el("p", "現物確認日　" + dates.join("、"), "hc-quiet"));
-    locations.append(site);
+    const row = plainRow([place.place, schedule, amount, dates.join("、") || "未確認"], {rowHeader: true});
+    for (const [index, cell] of Array.from(row.children).entries()) cell.dataset.label = headers[index];
+    locations.body.append(row);
     breakdown(place, place.slots);
   }
-  if (places.length) area.append(locations);
+  if (places.length) area.append(locations.table);
   if (!places.length && slots.length) area.append(el("p", "予定" + slots.length + "回　現物の場所・包数は未確認です。", "hc-caution"));
   const unknown = unconfirmed.filter(row => !row.place);
   if (unknown.length) area.append(el("p", "場所未確認　" + reasons(unknown), "hc-caution"));
-  breakdown(null, slots.filter(slot => !located.has(slotKey(slot))));
-  detail.append(el("p", "回収・再セット・服用の状況は未確認です。", "hc-quiet"));
+  breakdown(null, slots.map(slot => ({...slot,
+    changes: slot.changes.filter(row => !located.has(lineKey(slot, row.target)))})).filter(slot => slot.changes.length));
+  detail.append(el("p", "回収・再セット・服用　未確認", "hc-quiet"));
   const go = el("button", "影響一覧へ", "text-button", {type: "button", onclick: () => visit(go)});
   if (slots.length) area.append(detail);
   area.append(go);
