@@ -542,7 +542,10 @@ class StoredScheduleSpans(TestCase):
                 if again:
                     w.create("2027-01-09", [_drug("A", amount="3", slots=("morning", "evening"))], kind="temporary",
                              changes=[_item(previous=_ref(total), role="continue", start="2027-01-09")])
-                _, reasons = self._planned_and_reasons(w, target)
+                planned, reasons = self._planned_and_reasons(w, target)
+                if continued and day == "2027-01-08":
+                    # 再開が指すのは総量変更の行で、置き換えられた継続行の試算は保留しない。
+                    self.assertEqual(planned, 28)
                 held = sorted({"stop", "pending", "conflict"} & set(reasons))
                 self.assertEqual(held, ["conflict"] if day == "2027-01-06" else [], reasons)
 
@@ -564,6 +567,55 @@ class StoredScheduleSpans(TestCase):
                 self.assertEqual("stop" in reasons, held == "stop", reasons)
                 if stopped is not None and held:
                     self.assertIsNone(planned)
+
+    def test_an_unconfirmed_instruction_does_not_cut_the_return_of_a_total_change(self):
+        for other, start, held in ((None, None, "stop"), ("pending", "2027-01-03", "stop"),
+                                   ("pending", "2027-01-04", "stop"), ("total", None, "pending")):
+            for stopped in (False, True):
+                with self.subTest(other=other, start=start, stopped=stopped):
+                    w, old = self._new_patient_with_morning_evening_course()
+                    second = w.create("2027-01-02", [_bid(start="2027-01-02", ended_on="2027-01-28")])
+                    unsure = {"confirmation": "pending", "pending_reason": "evidence"}
+                    items = [_item("total", previous=_ref(old), role="continue", start="2027-01-04",
+                                   ends_on="2027-01-05", **(unsure if other == "total" else {}))]
+                    if other == "pending":
+                        items.append(_item(previous=_ref(second), role="continue", start=start, **unsure))
+                    total = w.create("2027-01-04", [_bid(start="2027-01-04", ended_on="2027-01-05")], changes=items)
+                    target = w.create("2027-01-06", [_bid(start="2027-01-06", ended_on="2027-01-28")], changes=[
+                        _item(previous=_ref(total), role="continue", start="2027-01-06")])
+                    if stopped:
+                        w.create("2027-01-08", [_drug("C")], kind="temporary",
+                                 changes=[_item("stop", previous=_ref(old), start="2027-01-08")])
+                    planned, reasons = self._planned_and_reasons(w, target)
+                    self.assertEqual({"stop", "pending"} & set(reasons), {held} if stopped else set(), reasons)
+                    self.assertEqual(planned, None if stopped else 28)
+
+    def test_an_instruction_that_defines_a_row_does_not_retire_that_row(self):
+        for stopped in (False, True):
+            with self.subTest(shape="continuation_then_total", stopped=stopped):
+                w, old = self._new_patient_with_morning_evening_course()
+                items = [_item(previous=_ref(old), role="continue", start="2027-01-03"),
+                         _item("total", previous=_ref(old), role="continue", start="2027-01-06",
+                               ends_on="2027-01-20")]
+                target = w.create("2027-01-03", [_bid(start="2027-01-03", ended_on="2027-01-28")], changes=items)
+                if stopped:
+                    w.create("2027-01-08", [_drug("C")], kind="temporary",
+                             changes=[_item("stop", previous=_ref(old), start="2027-01-08")])
+                _, reasons = self._planned_and_reasons(w, target)
+                self.assertNotIn("superseded", reasons)
+            with self.subTest(shape="expired_restart_then_total", stopped=stopped):
+                w, old = self._new_patient_with_morning_evening_course()
+                second = w.create("2027-01-01", [_bid(start="2027-01-01", ended_on="2027-01-28")])
+                items = [_item("resume", previous=_ref(old), role="continue", start="2027-01-01",
+                               ends_on="2027-01-02"),
+                         _item("total", previous=_ref(second), role="continue", start="2027-01-03",
+                               ends_on="2027-01-20")]
+                target = w.create("2027-01-02", [_bid(start="2027-01-01", ended_on="2027-01-28")], changes=items)
+                if stopped:
+                    w.create("2027-01-06", [_drug("C")], kind="temporary",
+                             changes=[_item("stop", previous=_ref(old), start="2027-01-06")])
+                _, reasons = self._planned_and_reasons(w, target)
+                self.assertNotIn("stop", reasons)
 
     def save(self, instructions, *lines, issued=FIRST):
         self.pid = patient(self.db, self.actor)["patient_id"]
