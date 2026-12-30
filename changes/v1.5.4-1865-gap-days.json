@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "服用指示の間にある休薬日を照合",
+  "summary": "段階的に薬の量を変える途中でも、休薬日と「毎日」の指示が重なったときは、服用予定の計算を保留します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "薬ごとに日数を変えるときは、用法や備考の「毎日」に量や時刻だけを添えた記載も確認します。服用回数が未入力なら、正式用法の回数と矛盾がないかを調べます。"
+  ],
+  "refs": [
+    "#1865",
+    "#1781",
+    "mcs/homecare/pharmacy/pharmacy_dose_schedule.py",
+    "docs/specs/pharmacy-dose-schedule.md"
+  ]
+}

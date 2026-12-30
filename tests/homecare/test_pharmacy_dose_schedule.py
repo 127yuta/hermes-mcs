@@ -541,9 +541,21 @@ class CourseScheduleTests(TestCase):
         self.assertIn("schedule_gap", gap["unresolved_reasons"])
         self.assertEqual(len(gap["schedule"]), 5)
         self.assertEqual(_plan(a, b, holds=[{"starts_on": _day(6), "ends_on": _day(7)}])["planned_doses"], 5)
+        daily = _plan(a, b, usage="毎日朝食後", holds=[{"starts_on": _day(6), "ends_on": _day(7)}])
+        self.assertIn("free_text_non_daily", daily["unresolved_reasons"])
+        self.assertIsNone(daily["planned_doses"])
+        self.assertEqual(daily["schedule"], [])
         conflict = _plan(a, b, holds=[{"starts_on": _day(5), "ends_on": _day(7)}])
         self.assertIn("schedule_overlap", conflict["unresolved_reasons"])
         self.assertIsNone(conflict["planned_doses"])
+
+    def test_master_count_is_checked_even_without_stored_per_day(self):
+        line = _item(direction=_dir("1022000000000000"), usage="１日２回　１２時間毎　服用",
+                     per_day=None, timings=[], started_on=_day(4))
+        rule = _inst(value={"pattern": "daily", "calendar_days": 7, "dose_days": 7})
+        self.assertTrue(dose_schedule.fits_calendar_days(line, [rule], [], 7))
+        self.assertFalse(dose_schedule.fits_calendar_days(dict(line, comment="夕食後"), [rule], [], 7))
+        self.assertFalse(dose_schedule.fits_calendar_days(dict(line, usage=["朝"]), [rule], [], 7))
 
     def test_comments_compare_timing_phrases_without_inferring_a_schedule(self):
         fields = dict(timings=["morning", "evening"])

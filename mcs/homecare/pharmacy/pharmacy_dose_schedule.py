@@ -28,6 +28,7 @@ _EXCLUDED_KINDS = frozenset({"prn", "topical", "injection", "other"})
 _EXCLUDED_FORMS = frozenset({"2", "3", "4", "5", "6", "9"})
 _EXCLUDED_INST_KINDS = frozenset({"injection", "injection_mix", "continuous_infusion", "narcotic_pca", "topical_mix"})
 _NON_DAILY = frozenset(p for p in SCHEDULE_PATTERNS if p not in ("daily", "prn_conditional"))
+_DAILY_MARKER = re.compile("毎日|連日")
 _HOURLY = re.compile(r"([0-9]+)時間(?:毎|ごと|おき|置き)")
 _PRINT_TARGET = r"(?:曜日|日付|服用日|患者名|氏名|服用量|薬品名)"
 _PACKAGING_ONLY = re.compile(
@@ -275,7 +276,7 @@ class _TextTimings:
         # 正式用法だけはマスタの時点判定と同じく、全角空白より後の投与方法を切り離す。
         compact = _compact_text(text.split("　", 1)[0] if authoritative else text)
         # 用量や時刻の併記で文全体が読めなくても、明示された頻度は失わない。
-        if "毎日" in compact or "連日" in compact:
+        if _DAILY_MARKER.search(compact):
             self.daily = non_daily_code
         parsed = _parse_daily_text(compact)
         if not parsed:
@@ -313,6 +314,16 @@ def _supplement_instruction(sup: dict) -> str:
     return "、".join(part for part in re.split(r"[、,。;]", text) if part and not (non_dosing and non_dosing(part)))
 
 
+def _daily_dosing_note(part):
+    """連日の量・時刻だけを記した指定も拾い、測定などの連絡事項とは区別する。"""
+    if not _DAILY_MARKER.search(part):
+        return False
+    if re.search(r"服用|内服|服薬|飲用|飲む|飲んで|[0-9](?:時(?:半|[0-9]{1,2}分)?|:[0-9]{2})(?:に|から|まで)?$", part):
+        return True
+    amount = re.search(r"(?<![0-9])[0-9]+(?:[./][0-9]+)?[^0-9./]+$", part.removesuffix("ずつ"))
+    return bool(amount and pharmacy_dosage.single_amount_only(amount[0]))
+
+
 def _check_comment(item, slots, checks, reasons, rules, changes):
     """備考の連絡事項は除き、服用条件は入力済みの日程と照合する。"""
     comment = item.get("comment")
@@ -323,7 +334,7 @@ def _check_comment(item, slots, checks, reasons, rules, changes):
         return
     for part in schedule_text.clauses(text, _parse_daily_text):
         timing = re.sub(r"(?:のみ|だけ)$", "", _strip_dose_verb(part))
-        if _parse_daily_text(timing) or (re.search("毎日|連日", part) and re.search("服用|内服|服薬|飲用|飲む|飲んで", part)):
+        if _parse_daily_text(timing) or _daily_dosing_note(part):
             checks.check(timing, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed")
             continue
         if match := re.fullmatch(r"(初日|最終日)は?(朝|昼|夕|起床時|就寝前|眠前)(から|まで)", part):
@@ -380,7 +391,7 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
                       (slots and per_day not in (None, len(slots)), "per_day_timings_conflict")):
         if bad:
             _add(reasons, code)
-    checks = _TextTimings(slots, per_day, reasons)
+    checks = _TextTimings(slots, per_day or (entry and entry["per_day"]), reasons)
     usage = usage_text or (entry["name"] if entry else "")
     checks.check(usage, "free_text_non_daily", "usage_free_text_conflict", "usage_daily_unconfirmed",
                  authoritative=bool(entry and usage == entry["name"]))
@@ -757,7 +768,9 @@ def fits_calendar_days(line, rules, slots, days):
     interval = _checked_interval(shortened, direction, rules, slots, reasons)
     # 暦日だけの照合では、時点未入力や正式用法がないこと自体は不一致ではない。
     # 補足や備考に残る別の日程、時点や回数の矛盾は通常の服用予定と同じく保留する。
-    tolerated = {"usage_daily_unconfirmed", "timings_unresolved"}
+    tolerated = {"timings_unresolved"}
+    if isinstance(usage := line.get("usage"), str) and not _DAILY_MARKER.search(usage):
+        tolerated.add("usage_daily_unconfirmed")
     if entry and not _variable_direction(entry):
         # 「1日2回 12時間毎」などの正式用法なら、何時からかは決めず日付だけを比べる。
         hours = _HOURLY.search(_compact_text(entry["name"]))
@@ -899,6 +912,12 @@ def _daily_evidence(days, slots, pending, rests, first, last, first_t, last_t, r
     return schedule
 
 
+def _confirmed_rest(evidence):
+    """空白を埋める休薬も数える。別の時点で服用する日や、未確認の時点がある日を除く。"""
+    kinds = {part["kind"] for part in evidence}
+    return bool(kinds & {"rest", "excluded"}) and not kinds & {"dose", "check"}
+
+
 def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval, changes, daily):
     # 行の服用日数は全時点を合わせた日付集合と照合する。交付日数は期間に変換しない。
     counts = [item.get("dose_days")]
@@ -972,8 +991,7 @@ def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval, ch
             days.setdefault(day, []).append(part)
     _course_gaps(courses, slots, days, until)
     schedule = _daily_evidence(days, slots, pending, rests, first, last, first_t, last_t, reasons)
-    if daily and any(evidence and all(e["kind"] in ("rest", "excluded") for e in evidence)
-                     for evidence in days.values()):
+    if daily and any(_confirmed_rest(evidence) for evidence in days.values()):
         _add(reasons, daily)
         schedule = []
     if truncated and any(n is not None for n in counts):
