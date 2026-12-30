@@ -19,7 +19,7 @@ import tempfile
 import time
 from typing import Any, Callable
 
-from mcs_util import canonical, strict_json
+from mcs_values import canonical, strict_json
 
 SANDBOX = "/usr/bin/sandbox-exec"
 STAGES = ("launch", "deps", "device", "compile", "workdir", "cleanup")

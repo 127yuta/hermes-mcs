@@ -1,7 +1,7 @@
 """Verify home-care attachment bytes for storage, backup, restoration and viewing."""
 import hashlib
 
-from mcs_util import valid_hash
+from mcs_values import valid_hash
 from safe_io import read_regular_nofollow
 
 MAX_SIZE = 10 * 1024 * 1024

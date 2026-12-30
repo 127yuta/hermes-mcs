@@ -11,7 +11,7 @@ from pathlib import Path
 import time
 
 import safe_io
-from mcs_util import loads_dict
+from mcs_values import loads_dict
 from stats_math import finite_number
 from site_time import JST
 

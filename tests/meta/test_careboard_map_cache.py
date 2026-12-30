@@ -65,6 +65,16 @@ class MapCacheTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             cache.key(self.root, CENTER, 25, PIN)
 
+    def test_split_value_reader_is_part_of_the_converter_identity(self):
+        reader = self.root / cache.VALUE_READER
+        reader.write_bytes(b"# split reader")
+        split = cache.key(self.root, CENTER, 25, PIN)
+        self.assertNotEqual(split, self.identity)
+        reader.write_bytes(b"# changed reader")
+        self.assertNotEqual(cache.key(self.root, CENTER, 25, PIN), split)
+        reader.unlink()
+        self.assertEqual(cache.key(self.root, CENTER, 25, PIN), self.identity)
+
     def test_only_the_verified_file_is_published_and_never_overwritten(self):
         self.assertIsNone(self.restore())
         self.save()
