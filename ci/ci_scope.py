@@ -79,6 +79,7 @@ MACOS_NATIVE_FILES = {
     "mcs/core/ledger.py",
     "mcs/core/maintenance.py",
     "mcs/core/mcs_util.py",
+    "mcs/core/mcs_values.py",
     "mcs/core/quarantine_bootstrap.py",
     "mcs/core/run_log.py",
     "mcs/core/safe_io.py",

@@ -1,10 +1,13 @@
 """#1882 登録した処方から既存の指図を同じ版で開く。HTTP の引数と台帳は合成データだけを使う。"""
 from unittest import TestCase
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 import homecare_api
 import homecare_testkit as kit
 import local_chat_homecare as http
+import pharmacy_dispensing_order_review as order_review
+import pharmacy_packet_impact as packet_impact
 import test_pharmacy_dispensing_order_review as order_cases
 from test_pharmacy_medication_changes import _drug, _item, _ref
 
@@ -85,6 +88,11 @@ class HandoffHttp(TestCase):
         group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning"]}
         drugs = [_drug(k, days=14, started_on="2026-12-02", ended_on="2026-12-15") for k in ("C", "D")]
         old = self.w.create("2026-12-02", drugs, prep_groups=[group])
+        # 旧版の保存位置は欠番を残す。previous.position=1 は表示順で、観測キーの保存位置は 3 になる。
+        self.db.execute("UPDATE pharmacy_prescription_lines SET position=position+2 WHERE prescription_id=?",
+                        (old["prescription_id"],))
+        self.db.execute("UPDATE pharmacy_prescription_prep_members SET position=position+2 WHERE prescription_id=?",
+                        (old["prescription_id"],))
         self.case.start_order(old)
         change = _item("replace", position=1, role="temporary", previous=_ref(old), timings=["morning"],
                        start="2026-12-08", ends_on="2026-12-10", first_timing="morning", last_timing="morning")
@@ -95,9 +103,13 @@ class HandoffHttp(TestCase):
         order = self.read("prescriptions", scope)["handoff"]["target"]
         query = dict(self.detail, id=order["order_id"], version=order["version"],
                      prescription=current["prescription_id"], prescription_version=current["version"])
-        detail = self.read("dispensing.order", query)["handoff"]
+        with patch.object(packet_impact, "collect", wraps=packet_impact.collect) as collect, \
+                patch.object(order_review, "_line_positions", wraps=order_review._line_positions) as positions:
+            detail = self.read("dispensing.order", query)["handoff"]
+        self.assertEqual((collect.call_count, positions.call_count), (1, 1))
         target, = detail["diff"]["targets"]
-        self.assertTrue(any(s["evidence"]["state"] == "confirmed" for s in target["old_pack_scope"]["slots"]))
+        confirmed = next(s for s in target["old_pack_scope"]["slots"] if s["evidence"]["state"] == "confirmed")
+        self.assertEqual(confirmed["target"]["position"], 3)
         self.assertFalse(target["old_pack_scope"]["complete"])
         self.assertTrue(any(p["day"] == "2026-12-11" for p in target["old_pack_scope"]["pending"]))
         self.assertEqual({r["kind"] for r in detail["links"]}, {"change_first", "same_pack"})
@@ -106,6 +118,64 @@ class HandoffHttp(TestCase):
                              ("line", 1, current["prescription_id"]))
             if link["kind"] == "change_first":
                 self.assertEqual(link["dated_on"], "2026-12-08")
+
+    def test_confirmed_stop_points_same_pack_to_the_change_target(self):
+        group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning"]}
+        drugs = [_drug(k, days=14, started_on="2026-12-02", ended_on="2026-12-15") for k in ("C", "D")]
+        old = self.w.create("2026-12-02", drugs, prep_groups=[group])
+        self.case.start_order(old)
+        stop = _item("stop", previous=_ref(old), timings=["morning"], first_timing="morning", start="2026-12-08")
+        current = self.w.create("2026-12-08", [_drug("E", days=7, started_on="2026-12-08", ended_on="2026-12-14")],
+                                changes=[stop])
+        self.case.observe_packet(old, "2026-12-08")
+        scope = dict(self.lookup, id=current["prescription_id"], version=current["version"])
+        order = self.read("prescriptions", scope)["handoff"]["target"]
+        query = dict(self.detail, id=order["order_id"], version=order["version"],
+                     prescription=current["prescription_id"], prescription_version=current["version"])
+        detail = self.read("dispensing.order", query)["handoff"]
+        change_target = next(row for row in detail["diff"]["targets"] if row["target_key"] == "change:1")
+        confirmed = next(row for row in change_target["old_pack_scope"]["slots"]
+                         if row["evidence"]["state"] == "confirmed")
+        self.assertEqual((confirmed["day"], confirmed["target"]["prescription_id"]), ("2026-12-08", old["prescription_id"]))
+        same_pack = [link for link in detail["links"] if link["kind"] == "same_pack"]
+        self.assertEqual(len(same_pack), 1)
+        self.assertEqual((same_pack[0]["destination"], same_pack[0]["line"], same_pack[0]["target_key"]),
+                         ("pack_review", None, "change:1"))
+
+    def test_same_prescription_sparse_packet_reaches_the_replacement_line(self):
+        group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2, 3], "timings": ["morning"]}
+        original = _drug("A", 2, days=14, started_on="2026-12-01", ended_on="2026-12-14")
+        companion = _drug("B", 1, days=14, started_on="2026-12-01", ended_on="2026-12-14")
+        replacement = _drug("C", 3, days=3, started_on="2026-12-08", ended_on="2026-12-10")
+        change = _item("replace", position=3, role="temporary", previous={"position": 2}, timings=["morning"],
+                       start="2026-12-08", ends_on="2026-12-10", first_timing="morning", last_timing="morning")
+        with patch("pharmacy_dispensing.from_registration_tx"):
+            current = self.w.create("2026-12-01", [companion, original, replacement],
+                                    prep_groups=[group], changes=[change])
+        # 旧帳簿に残る欠番の形を再現する。表示順は companion, original, replacement のまま、
+        # 観測キーの保存位置だけ 1, 3, 4 にする。
+        for position in (3, 2):
+            self.db.execute("UPDATE pharmacy_prescription_lines SET position=position+1 "
+                            "WHERE prescription_id=? AND position=?", (current["prescription_id"], position))
+            self.db.execute("UPDATE pharmacy_prescription_prep_members SET position=position+1 "
+                            "WHERE prescription_id=? AND position=?", (current["prescription_id"], position))
+        created = self.w.write("dispensing.create", {
+            "prescription": current["prescription_id"], "expected_version": current["version"]}, actor=self.w.actor)["record"]
+        self.w.write("dispensing.step", {"id": created["order_id"], "expected_version": created["version"],
+                                         "step": "input", "action": "done"}, actor=self.w.actor)
+        self.case.start_order(current)
+        self.case.observe_packet(current, "2026-12-08")
+
+        order = self.case.read_order(self.case.order_id(current))
+        query = dict(self.detail, id=order["order_id"], version=order["version"],
+                     prescription=current["prescription_id"], prescription_version=current["version"])
+        detail = self.read("dispensing.order", query)["handoff"]
+        target = next(row for row in detail["diff"]["targets"] if row["target_key"] == "line:3")
+        slot = next(row for row in target["old_pack_scope"]["slots"] if row["day"] == "2026-12-08")
+        self.assertEqual((slot["target"]["position"], slot["evidence"]["state"]), (3, "confirmed"))
+        same_pack = [link for link in detail["links"] if link["kind"] == "same_pack"]
+        self.assertEqual(len(same_pack), 1)
+        self.assertEqual((same_pack[0]["destination"], same_pack[0]["line"]), ("line", 3))
 
     def test_no_mixed_revisions_or_scope(self):
         for route, query in (("prescriptions", self.lookup), ("dispensing.order", self.detail)):

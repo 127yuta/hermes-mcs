@@ -17,6 +17,8 @@ import zlib
 from . import inspect_artifact as inspect
 from .bundle_contract import ROAD
 
+# Earlier releases keep their JSON reader in mcs_util. Git's pathspec matches both layouts.
+VALUE_READER = "mcs/core/mcs_values.py"
 SOURCES = (
     "mcs/homecare/core/homecare_map_builder.py", "mcs/homecare/core/homecare_osm.py",
     "mcs/homecare/core/homecare_store.py", "mcs/homecare/core/homecare_map_source.py",
@@ -38,7 +40,8 @@ def key(root, center, radius, pin):
     # This file owns the gzip settings. The selected release owns the SQLite schema and conversion.
     # Edits to the rest of the generator do not change a road file, so they must not rebuild it.
     root = root.resolve()
-    for path in (Path(__file__).resolve(), *(root / name for name in SOURCES)):
+    sources = SOURCES + ((VALUE_READER,) if os.path.lexists(root / VALUE_READER) else ())
+    for path in (Path(__file__).resolve(), *(root / name for name in sources)):
         if path.resolve() != path or not path.is_file():
             raise ValueError("missing map converter input")
         with path.open("rb") as source:

@@ -458,18 +458,28 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
     if (entry.number) return "原本を確認し、必要なら登録済みの変更を撤回してください。";
     return "この変更を外し、原本から指定し直してください。";
   }
+  const needsPharmacist = ({item}) => item.confirmation === "confirmed" || item.reason_id;
   function problems(issue, fields) {
     if (drafting) issue(drafting.first, "薬の変更を反映するか「やめる」を選んでください。");
     if (!entries.length && !removed.size) return;
-    const rows = rxMedicationRows(grid);
-    for (const entry of entries) {
+    const rows = rxMedicationRows(grid), clinical = rxMedicationClinical(), currentRows = grid.displayRevision();
+    for (const [index, entry] of entries.entries()) {
       const target = buttons.get(entry);
-      if (!rxMedicationValue(entry, rows)) issue(target, "薬・用量・用法か対象行が変わりました。" + unlinked(entry));
-      if (!rxMedicationClinical() && (entry.item.confirmation === "confirmed" || entry.item.reason_id)) {
-        issue(target, "この変更を含む訂正は確定権限のある薬剤師が行ってください。");
-      }
+      const value = rxMedicationValue(entry, rows);
+      const changed = value ? "" : "薬・用量・用法か対象行が変わりました。";
+      // Search the same named rows that passed validation. A previous edition's
+      // ordinal never identifies a row in this prescription.
+      const positions = [value?.position, !value?.previous?.prescription_id && value?.previous?.position].filter(Boolean);
+      target.rxTargets = () => currentRows() && buttons.get(entry) === target ?
+        positions.map(position => rows[position - 1].source) : [];
+      if (!clinical && needsPharmacist(entry)) {
+        const where = positions.length ? positions.map(n => n + "行目").join("・") : "薬の変更" + (index + 1);
+        issue(target, changed + "確定権限のある薬剤師に訂正を依頼してください。",
+          where + "　", null, {pharmacistTarget: "対象の薬"});
+      } else if (changed) issue(target, changed + unlinked(entry));
     }
-    if (removed.size && !rxMedicationClinical()) issue(stop, "撤回には薬剤師の確定権限が必要です。");
+    if (removed.size && !clinical) issue(stop, "撤回には薬剤師の確定権限が必要です。", "", null,
+      {pharmacistTarget: "中止・休止の指定"});
     for (const field of fields) {
       const [kind, index, part] = field.split(".");
       if (kind !== "medication_changes" && kind !== "medication_withdrawals") continue;
@@ -497,6 +507,7 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
       const label = [item ? "" : "対象を再確認", position && position + "行目", target,
         rxMedicationLabel(entry.item)].filter(Boolean).join("　");
       const edit = button(label, () => open(entry.after?.source, entry));
+      edit.rxItem = entry;
       buttons.set(entry, edit);
       list.append(edit);
     });
@@ -923,8 +934,7 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
   load(current);
   return {panel, load, open, collect, problems, compare,
     get editing() {return drafting?.first;},
-    canSubmit: () => rxMedicationClinical() || !removed.size &&
-      !entries.some(({item}) => item.confirmation === "confirmed" || item.reason_id),
+    canSubmit: () => rxMedicationClinical() || !removed.size && !entries.some(needsPharmacist),
     targets: () => [...buttons.values()],
     async review(checked) {
       const result = [];

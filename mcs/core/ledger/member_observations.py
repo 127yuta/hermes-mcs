@@ -3,7 +3,7 @@
 import os
 import uuid
 
-from mcs_util import canonical, payload_hash, positive, strict_json
+from mcs_values import canonical, payload_hash, positive, strict_json
 from member_changes import compare, hold_reason
 from project_metadata_contract import CARE_TEAM_DIRECTORY_KIND
 

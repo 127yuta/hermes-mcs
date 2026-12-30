@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "同一処方内の変更と欠番のある旧版でも確認済みの旧包へ案内",
+  "summary": "調剤引継ぎの同包確認では、同一処方内の変更の参照に処方IDや版がない場合や、保存位置に欠番のある旧版を使う場合でも、実包の観測が確認済みなら対象行へ案内できます。証明できない変更、競合する観測、未確認の観測にはリンクしません。",
+  "upgrade": "追加操作は不要です。権限、取得範囲、通知、既読化、承認条件、既定値は変わりません。",
+  "details": [
+    "旧包の投影が解決した変更番号、現在の明細、旧行、日、服用時点の組を照合します。表示順の番号を保存位置として扱いません。",
+    "案内に使う実包の候補は1件だけに限り、対象行の重複や欠損がある場合は案内しません。",
+    "読取りは調剤指図の詳細を開く範囲にとどまり、確認状態や指図の内容を更新しません。"
+  ],
+  "refs": [
+    "#1791",
+    "#1792",
+    "#1882",
+    "mcs/homecare/pharmacy/pharmacy_dispensing_handoff_read.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing_order_review.py",
+    "tests/homecare/test_pharmacy_dispensing_handoff_read.py",
+    "tests/homecare/test_pharmacy_dispensing_handoff_http.py"
+  ]
+}
