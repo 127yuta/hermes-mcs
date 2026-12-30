@@ -216,6 +216,9 @@ class FixedTimelineL01(TestCase):
                 self.assertEqual({k: v for k, v in _line(saved, "D").items() if k not in period},
                                  {k: v for k, v in _line(old, "D").items() if k not in period})
                 untouched = _line(saved, "D")
+                first = prescriptions.prescription(self.db, saved["prescription_id"])
+                confirmed = (first["period_confirmed_by"], first["period_confirmed_at"])
+                self.assertIsNotNone(confirmed[1])
                 record = saved
                 for step in case["replays"]:
                     order = step["order"]
@@ -230,6 +233,7 @@ class FixedTimelineL01(TestCase):
                     current = prescriptions.prescription(self.db, record["prescription_id"])
                     self.assertEqual(_line(current, "D"), untouched)
                     self.assertEqual(current["note"], step.get("note", ""))
+                    self.assertEqual((current["period_confirmed_by"], current["period_confirmed_at"]), confirmed)
                     self.assertEqual([row["drug_name"][-1] for row in
                                       prescriptions.prescription(self.db, record["prescription_id"])["lines"]], stored)
                     # The old version's use is kept but must be rechecked; it never moves to another row.
@@ -247,11 +251,8 @@ class FixedTimelineL01(TestCase):
         self.assertEqual(seen, set(product((False, True), repeat=3)))
         self.assertEqual(transitions, 24)
 
-    def test_period_confirmation_controls_from_the_same_order_to_a_b_and_c_swap(self):
-        """同じ順、注記だけ、B と C の位置が動かない入替では確定が残る。最後に B と C を入れ替える。
-
-        最後の入替後の確定の有無は期待値にしない。薬ごとの内容は何も動かないが、指示の行番号が変わる。
-        """
+    def test_period_confirmation_survives_the_same_order_a_note_and_line_moves(self):
+        """同じ順、注記だけ、B と C の位置が動かない入替、B と C の入替の順に訂正する(#1754)。"""
         steps = (("ABCD", ""), ("ABCD", "合成の注記訂正"), ("DBCA", "合成の注記訂正"), ("DCBA", "合成の注記訂正"))
         for variant in CASES["L01"]["variants"]:
             with self.subTest(variant=variant["id"]):
@@ -265,7 +266,6 @@ class FixedTimelineL01(TestCase):
                 self.assertIsNotNone(confirmed[1])
                 expected = self.facts(record)
                 for version, (order, note) in enumerate(steps, 3):
-                    swaps_b_and_c = order == "DCBA"
                     rx, fields = self.reordered(record, list(order), note=note)
                     view = self.w.write("prescription.preview", {
                         "values": fields, "id": rx["prescription_id"], "expected_version": rx["version"]})
@@ -277,9 +277,8 @@ class FixedTimelineL01(TestCase):
                     self.assertEqual(self.facts(record), expected)
                     for key in "ABCD":
                         self.assertEqual(_line(now, key), _line(first, key))
-                    if not swaps_b_and_c:
-                        self.assertTrue(view["period_confirmation_kept"])
-                        self.assertEqual((now["period_confirmed_by"], now["period_confirmed_at"]), confirmed)
+                    self.assertTrue(view["period_confirmation_kept"])
+                    self.assertEqual((now["period_confirmed_by"], now["period_confirmed_at"]), confirmed)
 
     def pack_reviews(self, rx):
         impact = pharmacy_api.read(

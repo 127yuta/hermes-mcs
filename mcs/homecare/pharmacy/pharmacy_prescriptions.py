@@ -1140,7 +1140,7 @@ def _correction_review(db, before, values, row, lines, prep, copy_rows, links, c
 
 def _keeps_period_confirmation(before, lines, prep):
     """訂正プレビューと保存で、薬剤師が確認した期間を維持する条件をそろえる。"""
-    if "medication_changes" in prep and before.get("medication_changes", []) != prep["medication_changes"]:
+    if "medication_changes" in prep and not _same_medication_changes(before, lines, prep["medication_changes"]):
         return False
     if any(line.get("unreadable_direction") for line in before["lines"]):
         return False
@@ -1148,6 +1148,44 @@ def _keeps_period_confirmation(before, lines, prep):
     # Counts, totals, groups, mixes, exclusions and routes never drop it (owner decision).
     return _same_periods(before["lines"], lines, before_instructions=before.get("instructions", ()),
                          current_instructions=prep.get("instructions", ()))
+
+
+def _same_medication_changes(before, lines, items):
+    """指示の内容が同じで、今回の行を指す番号がどれも同じ薬の同じ行を指し続ける場合だけ真。
+
+    他の版への参照は番号も含めて一致が必要。行が移る場合は、内容から一意に同定できる行だけ番号を読み替える。"""
+    old = before.get("medication_changes", [])
+    if len(old) != len(items):
+        return False
+    old_keys = instructions.course_line_keys(before["lines"])
+    new_keys = instructions.course_line_keys(lines)
+    old_names = Counter(map(_period_name, before["lines"]))
+    new_names = Counter(map(_period_name, lines))
+
+    def split(item):
+        rest, numbers = dict(item), []
+        if "position" in rest:
+            numbers.append(rest.pop("position"))
+        previous = rest.get("previous")
+        if previous and "prescription_id" not in previous:
+            rest["previous"] = {}
+            numbers.append(previous["position"])
+        return rest, numbers
+
+    def same_line(was, now):
+        if old_keys[was - 1] == new_keys[now - 1]:
+            return True
+        # 位置が同じで薬が1行だけなら、行の内容の訂正は期間の照合に任せる。
+        line, revised = before["lines"][was - 1], lines[now - 1]
+        return (was == now and old_names[_period_name(line)] == new_names[_period_name(revised)] == 1
+                and _product_compatible(line, revised))
+
+    for previous, proposed in zip(old, items, strict=True):
+        (old_rest, old_numbers), (new_rest, new_numbers) = split(previous), split(proposed)
+        if (old_rest != new_rest or len(old_numbers) != len(new_numbers)
+                or not all(map(same_line, old_numbers, new_numbers))):
+            return False
+    return True
 
 
 def _same_periods(before, current, *, before_instructions=(), current_instructions=()):
