@@ -8508,6 +8508,7 @@
     "RX_KINDS",
     "RX_METHODS",
     "RX_PATIENT_CHANGED",
+    "rxCarryDay",
     "rxConfirmation",
     "rxDoLabel",
     "rxDoSourceKey",
@@ -9158,6 +9159,7 @@
     "residualPeriod",
     "residualSplit",
     "residualSplitComparison",
+    "residualSplitEvidence",
     "residualSplitFields",
     "residualStepper",
     "residualUseEntry",
@@ -9166,6 +9168,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "csrfPost",
      "el",
      "sectionRuntime"
     ],
