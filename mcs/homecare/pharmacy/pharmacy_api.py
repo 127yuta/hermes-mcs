@@ -73,6 +73,7 @@ import pharmacy_brief_digest
 import pharmacy_outcomes
 import pharmacy_problems as problems
 import pharmacy_dispensing as dispensing
+import pharmacy_dispensing_handoff_read as handoff_read
 import pharmacy_dispensing_order_review as order_review
 import pharmacy_usage_master as usage_master
 import pharmacy_usage_presets as usage_presets
@@ -815,7 +816,15 @@ def _write_prep_default(db, body, op, ctx):
     return {"record": pharmacy_prep.save(db, _id(body.get("patient")), body, actor=ctx.actor)}
 
 
+def _read_dispensing_order(db, params, ctx):
+    if params.get("part") == "handoff":
+        return handoff_read.detail(db, params, ctx)
+    return order_review.review_detail(db, params, ctx)
+
+
 def _read_prescriptions(db, params, ctx):
+    if params.get("part") == "dispensing-handoff":
+        return handoff_read.resolve(db, params, ctx)
     if params.get("part") == "source-comparison":
         return pharmacy_source_comparison_loader.read(db, params, ctx)
     patient_id = _id(params.get("patient"))
@@ -1118,7 +1127,7 @@ READS = {
     "problem": homecare_registry.read(problems.detail, subject="patient"),
     "problem-sources": homecare_registry.read(problems.sources, subject="patient"),
     "dispensing.board": homecare_registry.read(dispensing.board, subject="office"),
-    "dispensing.order": homecare_registry.read(order_review.review_detail, subject="patient"),
+    "dispensing.order": homecare_registry.read(_read_dispensing_order, subject="patient"),
     "dispensing.by-visits": homecare_registry.read(dispensing.by_visits, subject="office"),
     "requirements": homecare_registry.read(_read_requirements, subject="office"),
     "building-candidates": homecare_registry.read(_read_building_candidates, subject="office"),

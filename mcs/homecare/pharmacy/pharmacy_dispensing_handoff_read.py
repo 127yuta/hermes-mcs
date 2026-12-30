@@ -8,6 +8,7 @@ import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_diff_view as diff_view
 import pharmacy_dispensing_handoff as handoff
 import pharmacy_dispensing_order_review as order_review
+from pharmacy_medication_changes import SLOTS
 import pharmacy_packet_evidence as packets
 
 _PAGE_SIZE = 50
@@ -94,7 +95,7 @@ def _current_target(target, order, current_version):
 def _confirmed_slot(slot, key, changes):
     """実包の観測と旧行の保存キー、今回の確定変更と移動先をそれぞれ照合する。"""
     if (not isinstance(slot, dict) or not calendar_date(slot.get("day"))
-            or not isinstance(slot.get("timing"), str) or not slot["timing"]):
+            or slot.get("timing") not in SLOTS):
         return False
     old = packets._try_line_key(slot.get("target"))
     change, evidence = slot.get("change"), slot.get("evidence")
@@ -124,15 +125,30 @@ def _confirmed_slot(slot, key, changes):
                     and old in map(packets._try_line_key, row["matched_targets"]) for row in candidates))
 
 
+def _separate_pending(row, slot, scope):
+    """同じ変更で、保留の日・時点が実際に観察した時点と別だと確認する。"""
+    if not isinstance(row, dict) or not calendar_date(row.get("day")):
+        return False
+    change = row.get("change")
+    return (isinstance(change, dict)
+            and _same_id(change.get("prescription_id"), scope["prescription_id"])
+            and _same_id(change.get("version"), scope["prescription_version"])
+            and _same_id(change.get("number"), slot["change"]["number"])
+            and packets._try_line_key(row.get("target")) == packets._try_line_key(slot["target"])
+            and (row["day"] != slot["day"] or row.get("timing") in SLOTS and row["timing"] != slot["timing"]))
+
+
 def _backed_old_pack(scope, key, order, current_version, changes):
     """一部の日だけ観測済みでも、その実包へ戻れる。未確認や保留だけでは結ばない。"""
     return (isinstance(scope, dict) and scope.keys() == _OLD_PACK_KEYS and scope["origin"] == "packet_impact"
             and _same_id(scope["prescription_id"], order["prescription_id"])
             and _same_id(scope["prescription_version"], current_version)
             and type(scope["complete"]) is bool and scope["incomplete_history"] is False
-            and scope["indefinite_unconfirmed"] == [] and scope["pending"] == []
+            and scope["indefinite_unconfirmed"] == [] and isinstance(scope["pending"], list)
             and isinstance(scope["slots"], list) and isinstance(changes, list)
-            and any(_confirmed_slot(slot, key, changes) for slot in scope["slots"]))
+            and any(_confirmed_slot(slot, key, changes)
+                    and all(_separate_pending(row, slot, scope) for row in scope["pending"])
+                    for slot in scope["slots"]))
 
 
 def _residual_reference(order, use, *, current_version, current_instruction_version):

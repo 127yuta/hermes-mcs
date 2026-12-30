@@ -125,6 +125,13 @@ class ReferenceTest(Fixture):
 
         ref, = links()
         self.assertEqual((ref["kind"], ref["target_key"], ref["instruction_version"]), ("same_pack", "line:1", 1))
+        later = dict(target=old, day="2026-12-11", timing="morning",
+                     change=dict(prescription_id=rx, version=2, number=1))
+        self.assertEqual(links(dict(scope, pending=[later])), [ref])
+        for pending in (dict(later, day=slot["day"]), dict(later, day=None),
+                        dict(later, change=dict(later["change"], number=2)),
+                        dict(later, target=dict(old, position=3))):
+            self.assertEqual(links(dict(scope, pending=[pending])), [])
         for overrides in (dict(prescription_version=1), dict(prescription_id=rx + 1), dict(incomplete_history=True),
                       dict(pending=[dict(target=old)]), dict(indefinite_unconfirmed=[dict(target_lines=[old])]),
                       dict(slots=[missing]), dict(slots=[dict(slot, change=dict(number=2, relation="replace"))]),
