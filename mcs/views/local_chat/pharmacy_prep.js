@@ -479,20 +479,24 @@ function rxPrepEditor(grid, unmark) {
     return item.targets || [{scope: "prescription"}];
   };
 
+  // Withdrawing an instruction still affects each surviving preparation, even
+  // when the full target is no longer valid for display or submission.
+  const itemRows = (item, rows) => {
+    if (item._scope === "prescription") return rows;
+    if (item._scope === "rp") return rows.filter(row => item._rps.includes(grid.rpOf(row)));
+    if (item._scope === "line") return rows.filter(row => item._keys.includes(row.dataset.key));
+    if (item._scope !== "group" && item._scope !== "mix") return [];
+    const live = item._preps.filter(prep => attached(item._scope, prep));
+    return rows.filter(row => live.some(prep => item._scope === "group" ?
+      prep.keys.includes(row.dataset.key) : row.line.mix_no === prep.mix_no));
+  };
+  grid.instructionRows = itemRows;
   // Wire positions count named rows. Keep each quantity on the same product
   // through reorder, and refuse a disappearing or substituted target.
   const targetRows = (item, rows) => {
-    const numbers = prepNumbers(item);
-    return rows.filter(row => {
-      const key = row.dataset.key;
-      if (item._scope === "line") return item._keys.includes(key);
-      if (item._scope === "rp") return item._rps.includes(grid.rpOf(row));
-      if (item._scope === "mix") return numbers.includes(row.line.mix_no);
-      if (item._scope === "group") return numbers.length && item._preps.some(g => g.keys.includes(key));
-      return item._scope === "prescription";
-    });
+    if ((item._scope === "group" || item._scope === "mix") && !prepNumbers(item).length) return [];
+    return itemRows(item, rows);
   };
-  grid.instructionRows = targetRows;
   const identity = row => {
     const {drug_name, drug_code, code_system, dosage} = rxDrugValues(row);
     const {route, line_kind, administration, timings, per_day, interval_days,
@@ -721,14 +725,8 @@ function rxPrepEditor(grid, unmark) {
   };
 
   const itemRowsInRp = (item, rp, rows = grid.rowsOf(rp)) => {
-    if (item._scope === "prescription") return rows;
     if (item._scope === "rp") return (item._rps || []).includes(rp) ? rows : [];
-    if (item._scope === "line") return rows.filter(r => (item._keys || []).includes(r.dataset.key));
-    if (item._scope === "mix" || item._scope === "group") {
-      return rows.filter(row => item._preps.some(prep => attached(item._scope, prep) &&
-        (item._scope === "group" ? prep.keys.includes(row.dataset.key) : row.line.mix_no === prep.mix_no)));
-    }
-    return [];
+    return itemRows(item, rows);
   };
   const itemMatchesRp = (item, rp) => itemRowsInRp(item, rp).length > 0;
 
