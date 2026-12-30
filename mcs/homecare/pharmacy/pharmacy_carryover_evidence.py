@@ -358,7 +358,13 @@ class Evidence:
                 skipped.extend(review._line(other, n) for n in range(1, len(other["lines"]) + 1) if n not in defined)
         pairs.extend(review._product_pairs(previous.values(), skipped))
         events, editions = review._events(db, self.patient, courses)
-        self._events(events, courses, current, editions, source_keys, previous, pairs)
+        # 前回の行が引き継いだ元の行への中止。今回の行で継続・新規・再開を確認した薬には及ぼさない。
+        known = {**editions, **{(r["prescription_id"], r["version"]): r for r in courses.values()}}
+        confirmed = history._confirmed_anchor_positions(current)
+        stops = [(self.links[old], index, row)
+                 for old, index, row in history.check_copied_rows(db, rx, events, known)[1]
+                 if old in self.links and self.links[old] not in confirmed]
+        self._events(events, courses, current, editions, source_keys, previous, pairs, stops)
 
     def _event_checks(self, events, decisions, overlaps, day, watched, previous):
         """この区間の時点別判定。直接指示と、別の行が有効な間だけの重複を区別する。"""
@@ -415,7 +421,7 @@ class Evidence:
                             checks[i, slot, pos].add(event["item"]["confirmation"])
         return {("medication_change", *key): reasons for key, reasons in checks.items()}
 
-    def _events(self, events, courses, current, editions, source_keys, previous, pairs):
+    def _events(self, events, courses, current, editions, source_keys, previous, pairs, stops):
         # 前回の定期同士は複製時の重なりも確認する。今回と別紙は実際の服用期間だけを比べる。
         bounded = {peer["prescription_id"]: {} for _, peer in pairs}
         bounded[current["prescription_id"]] = self.ends
@@ -436,6 +442,10 @@ class Evidence:
         spans = defaultdict(list)
         for day, following, resolved, decisions, overlaps in windows:
             checks = self._event_checks(resolved, decisions, overlaps, day, watched, previous)
+            for pos, i, row in stops:
+                for slot in decisions:
+                    if history.holds(decisions, slot, i, row):
+                        checks.setdefault(("medication_change", i, slot, pos), set()).add("continuation_unknown")
             for row, slot, other in review._overlapping_lines(pairs, overlaps):
                 pos = watched[review._key(row)]
                 key = review._key(other)

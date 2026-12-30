@@ -1276,12 +1276,11 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                 if day > source_ends.get(_key(ref), through):
                     continue
                 for slot, issues in ref["checks"].items():
-                    for timing in decisions if slot == "unknown" else (slot,):
-                        state = decisions[timing].get(old)
-                        if state and (index in state.blocked or index in state.pending):
-                            issues.add("continuation_unknown")
-                            event = events[index]
-                            ref["references"].add((event["prescription_id"], event["version"], event["number"]))
+                    if any(history.holds(decisions, timing, index, old)
+                           for timing in (decisions if slot == "unknown" else (slot,))):
+                        issues.add("continuation_unknown")
+                        event = events[index]
+                        ref["references"].add((event["prescription_id"], event["version"], event["number"]))
     for item, (held, _) in zip(items, copied, strict=True):
         source = group(item)
         history.check_fills(item, regulars[source], courses)

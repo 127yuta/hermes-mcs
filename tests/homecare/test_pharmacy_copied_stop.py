@@ -11,6 +11,7 @@ from homecare_records import InvalidFields
 from homecare_store import Conflict
 import homecare_testkit as kit
 from test_pharmacy_medication_changes import _copy, _drug, _item, _ref, _world
+import test_pharmacy_read_late_change as late
 
 FIRST, SECOND, THIRD, NEXT = "2026-12-04", "2027-01-01", "2027-01-29", "2027-03-01"
 STOPPED_ON, STARTS_ON = "2027-02-05", "2027-02-10"
@@ -243,3 +244,59 @@ class CopiedStop(TestCase):
                   previous=_ref(old, 1))]))
         current = self.regular_copy(middle, THIRD, increased(THIRD))
         self.assert_rows(current, ["eligible", "eligible"])
+
+
+class CarriedStop(TestCase):
+    """copied_from を持たず、作成時の日付の引継ぎだけで元の行につながる処方の対照。"""
+    setUp = late.ReadLateChange.setUp
+    scan = late.ReadLateChange.scan
+    confirm = late.ReadLateChange.confirm
+    preview_next = late.ReadLateChange.preview_next
+    register = late.ReadLateChange.register
+    today = late.ReadLateChange.today
+
+    def stop(self, start):
+        return self.w.create("2026-12-30", [_drug("C", days=3)], institution="合成別院",
+                             changes=[_item("stop", start=start, previous=_ref(self.old, 1))])
+
+    def offered(self, rx, day=late.NEXT_DAY):
+        item, = [row for row in self.w.regular(day) if row["prescription_id"] == rx["prescription_id"]]
+        return item["positions"]
+
+    def dated(self, rx, issued="2027-01-20"):
+        _, shown = self.preview_next(rx, self.w.values(issued, [_drug("A", 1), _drug("B", 2)]))
+        plan = shown["regular_starts"]["carryover"]
+        return [item["target"]["number"] for item in (plan or {}).get("targets", ())]
+
+    def test_a_stop_after_the_next_period_does_not_hold_the_carried_drug(self):
+        current = self.confirm(self.today(None))
+        self.stop("2027-04-01")
+        self.assertEqual((self.offered(current), self.dated(current)), ([1, 2, 3], [1, 2]))
+
+    def test_a_stop_within_the_next_period_holds_only_the_stopped_drug(self):
+        current = self.confirm(self.today(None))
+        self.stop("2027-02-01")
+        self.assertEqual(self.dated(current), [2])
+
+    def test_a_voided_stop_returns_the_carried_drug(self):
+        current = self.confirm(self.today(None))
+        stopping = self.stop("2026-12-29")
+        self.w.write("prescription.void", {"id": stopping["prescription_id"], "kind": "entry_error", "note": "",
+                                           "expected_version": stopping["version"]})
+        self.assertEqual((self.offered(current), self.dated(current)), ([1, 2, 3], [1, 2]))
+
+    def test_the_second_carryover_keeps_holding_the_first_source_row(self):
+        current = self.confirm(self.today(None))
+        following = self.register(current, self.w.values("2027-01-20", [_drug("A", 1), _drug("B", 2)]))
+        following = self.confirm(following)
+        self.assertEqual(self.offered(following, "2027-02-23"), [1, 2])
+        self.stop("2026-12-29")
+        self.assertEqual(self.offered(following, "2027-02-23"), [2])
+
+    def test_a_drug_typed_over_the_carried_row_is_not_held(self):
+        current = self.confirm(self.today(None))
+        lines = [dict(line) for line in current["lines"]]
+        lines[0] = _drug("E", 1, started_on="2026-12-29", ended_on="2027-01-25")
+        current = self.w.update(current, lines=lines, prep_groups=[], mixes=[])
+        self.stop("2026-12-29")
+        self.assertIn(1, self.offered(current))
