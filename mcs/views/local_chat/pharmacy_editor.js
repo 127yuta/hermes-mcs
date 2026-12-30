@@ -8,7 +8,7 @@ const RX_FORM = [["issued_on", "処方日（必須）", "date"], ["received_at",
   ["prescription_kind", "定期・臨時", "select", RX_KINDS], ["institution", "医療機関"], ["department", "診療科"],
   ["prescriber", "処方医"], ["note", "メモ", "textarea"]];
 const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・Shift+Tab 次・前の操作　Alt+Enter 行の操作　Esc 候補や詳細を閉じる（編集中の指示は残ります）　Ctrl+Enter（⌘+Enter）確認へ。" +
-  " 処方内容の調剤は薬数、服用は剤数です。変更の薬数を押すと根拠が開き、「元の位置へ」で入力に戻ります。" +
+  " 調剤は薬数、服用は剤数です。変更の薬数で根拠を、指示や差分で対象の薬を開けます。" +
   " Shift+F10 またはメニューキーでも行や剤の操作を開けます。Esc で元の欄に戻ります。" +
   " 行のメニューの先頭で Space を押すと、その薬の選択を切り替えます。ほかの項目で Space を押すと、その操作を実行します。G（調剤）と C（混合）はこの薬と選択中の薬、I（追加指示）と X（包外）はこの薬だけが対象です。" +
   " 日数や開始日は「探す」で変更範囲を選びます。「選択済み全体」には別のページの薬も含みます。包装・加工は2薬以上を選んで行のメニューから開き、表示外の薬も含めるか確認します。" +
@@ -18,7 +18,7 @@ const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・
   " 「次回の定期に何が残る？」は「今回だけ」のそば、差分・確認、登録前の確認で開けます。次回の候補を見ても、今回の入力や確定状態は変わりません。" +
   " 前回の期間が未確定なら「開始日を指定」で定期の剤を選び、今回の開始日を入力します。" +
   " 登録後は「登録した処方を調剤ボードで開く」で指図を確認できます。候補が複数なら種別と訪問日で選びます。" +
-  " F8 次の要入力　Shift+F8 前の要入力。差分・確認で変更理由を選ぶと該当欄へ移り、「元の位置へ」で入力を再開できます。" +
+  " F8 次の要入力　Shift+F8 前の要入力。調剤の要約や差分・確認で変更理由を選ぶと該当欄へ移ります。「元の位置へ」で入力を再開できます。" +
   " 薬品を選び、用量・単位・力価区分、剤形・用法、日数か回数の順に入力します。Enter で空行を追加せず、次の剤へ進みます。" +
   " 同じ剤に続けて入力するには、力価区分で Shift+Enter を押すか「＋ 薬品を追加」を選びます。" +
   " 登録後は「薬ごとの変更と服用時点を照合」で旧包の予定と現物を見比べ、「影響一覧へ」から元の時点に戻れます。";
@@ -1688,7 +1688,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const rememberPosition = event => {
     const {target} = event;
-    if (views.isRestoring(target)) return;
+    // A visit moves focus for reading. Only a click or actual edit makes it a new input origin.
+    if (views.isRestoring(target) || event.type === "focusin" && navigation.visitingChange()) return;
     const field = isField(target) && !sourcePicker.contains(target);
     // Clicking or editing the already focused field does not fire another focusin.
     if (event.type !== "focusin" && !(field && target === document.activeElement && rxByStaff(event))) return;
@@ -2824,14 +2825,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const standaloneMarks = data => {
     const summary = data.entry_summary, result = [], items = data.standalone_preparation_comparison?.items;
     if (!items?.length || summary?.status !== "ready" || summary.disabled || !summary.dispensing?.show_comparison) return result;
+    const ordinals = rxEntryPositions(data.lines);
     for (const bucket of ["dispensing_changed", "dispensing_uncomparable"]) {
       const refs = summary.references?.[bucket];
       if (!Array.isArray(refs)) continue;
       for (const ref of refs) {
-        const position = ref?.position, line = data.lines[position - 1];
+        const position = ordinals.get(ref?.position), line = data.lines[position - 1];
         if (!line || !Number.isSafeInteger(position) || ref.bucket !== bucket || ref.drug_name !== line.drug_name ||
             ref.rp_no !== line.rp_no || !Array.isArray(ref.basis_kinds)) continue;
-        const {paired} = entryTarget(data, ref);
+        const {paired} = entryTarget(data, {...ref, position});
         for (const [kind, label] of [["one_pack", "一包化"], ["mixing", "混合"]]) {
           // A group or an extra instruction can share the basis code. Only the
           // standalone comparison establishes whether the mark itself changed.

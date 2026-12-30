@@ -8426,6 +8426,9 @@
    "provides": [
     "rxChangeNavigation",
     "rxDirectSupplement",
+    "rxEntryChanges",
+    "rxEntryPositions",
+    "rxEntryReasonTitle",
     "rxInputNavigation",
     "rxInputTarget",
     "rxReadComparison",
@@ -8449,6 +8452,9 @@
      "revealEditorField"
     ],
     "pharmacy_lines.js": [
+     "RX_IX_KINDS",
+     "RX_PREP_KINDS",
+     "RX_TIMINGS",
      "rxDoseProblems",
      "rxDrugValues",
      "rxInput",
@@ -8751,6 +8757,7 @@
      "rxThreeLayerView"
     ],
     "pharmacy_read_focus.js": [
+     "rxEntryPositions",
      "rxInputNavigation",
      "rxInputTarget",
      "rxReadFocus",
