@@ -1896,6 +1896,7 @@
     ],
     "homecare_registry.js": [
      "HC_ERRORS",
+     "hc",
      "hcPost"
     ],
     "app_runtime.js": [
