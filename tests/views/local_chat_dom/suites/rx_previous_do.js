@@ -47,9 +47,12 @@ async function checkPreviousChoice() {
     assert.equal(document.activeElement.name, "issued_on");
     assert.equal(form.querySelector('[name="start_all"]').value, "");
     assert.ok(form.grid.collect().lines.every(line => !line.started_on && !line.ended_on));
-    const suggestion = form.querySelector(".rx-start-suggestion");
-    assert.match(content(suggestion), /12\/18.*前回内服.*12\/17.*翌日/s);
+    const suggestion = form.querySelector(".rx-start-manual");
+    assert.match(content(suggestion), /開始日を指定.*前回内服.*12\/17/s);
     suggestion.click();
+    assert.equal(document.activeElement.name, "start_all");
+    assert.equal(document.activeElement.value, "");
+    h.type(form, "2026-12-18");
     await settle();
     // U08 (#1655): 「変わった所を直す」 opens the finder dialog (openFinder) when mounted in a modal-capable DOM.
     document.body.append(form);
@@ -485,13 +488,13 @@ async function checkInterruptedCopy() {
       await copying;
       // The only source was selected implicitly. Even an empty draft must wait for the new list.
       assert.equal(form.grid.collect().lines.length, 0);
-      assert.equal(form.querySelector(".rx-start-suggestion"), null);
+      assert.equal(form.querySelector(".rx-start-manual"), null);
       const checks = h.reads.length;
       h.answers[route] = {...page, items: [previous]};
       document.hidden = false;
       await form.entryVisibility(false);
       assert.equal(h.reads.slice(checks).filter(([name, q]) => name === route && q?.part !== "previous-regular").length, unreadable ? 0 : 1);
-      const suggestion = form.querySelector(".rx-start-suggestion");
+      const suggestion = form.querySelector(".rx-start-manual");
       if (!unreadable) assert.ok(suggestion && !suggestion.hidden && !suggestion.disabled);
       assert.equal(form.grid.collect().lines.length, unreadable ? 0 : 4);
       assert.equal(form.querySelector(".rx-entry-return").hidden, !unreadable);
@@ -548,7 +551,7 @@ async function copyWhileParked(last, result = "changed") {
     if (last !== "list") list(page);
     await settle();
     assert.equal(checks.length, last === "list" ? 0 : 1);
-    const suggested = () => form.querySelector(".rx-start-suggestion");
+    const suggested = () => form.querySelector(".rx-start-manual");
     if (last === "parked") assert.ok(suggested().hidden && suggested().disabled);
     else assert.ok(!suggested());
     assert.ok(document.activeElement === back);
@@ -593,6 +596,9 @@ async function copyWhileParked(last, result = "changed") {
       assert.ok(form.entryResume.ready() && !suggestion.hidden && !suggestion.disabled);
       if (last === "patient") assert.equal(form.reviewPatient().expected_patient_version, 5);
       suggestion.click();
+      assert.equal(document.activeElement.name, "start_all");
+      assert.equal(document.activeElement.value, "");
+      h.type(form, "2026-12-18");
       assert.equal(form.querySelector('[name="start_all"]').value, "2026-12-18");
       return;
     }
@@ -636,7 +642,7 @@ async function checkInterruptedReplacement() {
         assert.equal(row.inputs.drug_name.value, "合成手入力錠");
         assert.equal(label.value, "未反映の合成指示");
         assert.ok(form.draftRestoreBlock());
-        assert.ok(!form.querySelector(".rx-start-suggestion"));
+        assert.ok(!form.querySelector(".rx-start-manual"));
       };
       let patient, verify;
       h.answers["hc/patient"] = () => new Promise(resolve => {patient = resolve;});
@@ -671,7 +677,7 @@ async function checkInterruptedReplacement() {
       if (result === "same" || result === "parked") {
         assert.equal(form.grid.collect().lines[0].drug_name, fresh.lines[0].drug_name);
         assert.equal(issued.value, "");
-        assert.ok(form.entryResume.ready() && !form.querySelector(".rx-start-suggestion").hidden);
+        assert.ok(form.entryResume.ready() && !form.querySelector(".rx-start-manual").hidden);
       } else if (result === "edited") {
         assert.ok(form.contains(label) && label.value === "訂正した指示");
       } else {
@@ -760,7 +766,7 @@ async function checkReplacementStaff(change, timing) {
     assert.equal(form.grid.viewSource().prescription_id, allowed ? 8 : 7);
     assert.equal(form.grid.collect().lines[0].drug_name, allowed ? "合成錠B" : "合成錠A");
     assert.equal(issued.value, allowed ? "" : "2026-12-23");
-    const suggestion = form.querySelector(".rx-start-suggestion");
+    const suggestion = form.querySelector(".rx-start-manual");
     assert.equal(Boolean(suggestion.disabled), !allowed);
     assert.equal(Boolean(suggestion.hidden), !allowed);
     assert.equal(h.created().length, 0);
@@ -774,7 +780,7 @@ async function checkReplacementStaff(change, timing) {
 async function checkReplacementRecovery(change, timing) {
   await withPendingReplacement(async ({h, form, issued, note, pending, page}) => {
     const staff = h.model.staff, install = h.run("installStaff");
-    const suggestion = form.querySelector(".rx-start-suggestion");
+    const suggestion = form.querySelector(".rx-start-manual");
     const details = [];
     h.answers[route] = params => {details.push(params.id); return page(params);};
     let seen;
@@ -956,7 +962,7 @@ async function checkReplaceUnverifiedCopy(result, timing = "settled") {
   document.body.append(form);
   try {
     await settle();
-    const day = form.querySelector('[name="issued_on"]'), suggestion = form.querySelector(".rx-start-suggestion");
+    const day = form.querySelector('[name="issued_on"]'), suggestion = form.querySelector(".rx-start-manual");
     h.type(form, "2026-12-23", day);
     const submit = () => form.onsubmit({preventDefault() {}});
     const details = [];
@@ -1211,7 +1217,7 @@ async function checkRetainedCopy(changed) {
   document.body.append(form);
   try {
     await settle();
-    const issued = form.querySelector('[name="issued_on"]'), suggestion = form.querySelector(".rx-start-suggestion");
+    const issued = form.querySelector('[name="issued_on"]'), suggestion = form.querySelector(".rx-start-manual");
     h.type(form, "2026-12-23", issued);
     let receive, recheck;
     h.answers[route] = () => new Promise(resolve => {receive = resolve;});
@@ -1309,7 +1315,7 @@ async function checkPendingCopy(result) {
     if (choosing) {
       assert.equal(issued.value, empty ? "" : "2026-12-23");
       assert.equal(form.grid.collect().lines.length, empty ? 0 : 1);
-      assert.ok(!form.querySelector(".rx-start-suggestion"));
+      assert.ok(!form.querySelector(".rx-start-manual"));
       assert.match(content(form), /処方元を選び直/);
       await buttonDo.onclick();
       const menu = form.querySelector(".rx-do-menu");
@@ -1321,7 +1327,7 @@ async function checkPendingCopy(result) {
     if (keepManual) {
       assert.equal(issued.value, editing ? "2026-12-25" : "2026-12-23");
       assert.equal(form.grid.rows()[0].inputs.drug_name.value, "合成手入力錠");
-      assert.ok(!form.querySelector(".rx-start-suggestion"));
+      assert.ok(!form.querySelector(".rx-start-manual"));
       assert.ok(form.querySelector(".rx-entry-return").hidden);
     } else {
       assert.equal(form.reviewPatient().expected_patient_version, fresh.version);
@@ -1518,7 +1524,7 @@ async function checkInterruptedPatient(order, change) {
       assert.ok(!form.entryResume.ready());
       assert.equal(form.grid.rows()[0].inputs.drug_name.value, "合成手入力錠");
       assert.equal(day.value, "2026-12-23");
-      assert.equal(form.querySelector(".rx-start-suggestion"), null);
+      assert.equal(form.querySelector(".rx-start-manual"), null);
     };
     if (change === "allergy") {patients[returns]({patient: fresh}); await settle(); hold();}
     sources[1](page);
@@ -2620,7 +2626,7 @@ async function checkRecheckAfterInterruption() {
     await form.querySelector(".rx-do").onclick();
     await settle();
     const field = form.grid.rows()[1].inputs.amount, start = form.querySelector('[name="start_all"]');
-    const guide = form.querySelector(".rx-entry-return"), suggestion = form.querySelector(".rx-start-suggestion");
+    const guide = form.querySelector(".rx-entry-return"), suggestion = form.querySelector(".rx-start-manual");
     assert.ok(suggestion);
     h.type(form, "1.75", field);
     field.focus();

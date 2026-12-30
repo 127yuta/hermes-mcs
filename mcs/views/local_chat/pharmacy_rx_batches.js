@@ -397,7 +397,10 @@ function rxBatchPlan(grid, field, scope = null, range = "search") {
     else if (scope && !rows.every(row => scope.has(row))) reason = range === "search" ? "同じ剤に非表示の薬あり" : "同じ剤に対象外の薬あり";
     else if (input.validity?.badInput) reason = "入力途中";
     else if (field === "started_on") {
-      if (input.value && !rp.startFromBand) reason = "開始日を個別に入力済み";
+      if (input.value && !rp.startFromBand && !(range === "continuation" && rp.periodOrigin === "auto")) {
+        reason = rp.periodOrigin === "auto" ? "前回から開始日を自動入力済み" :
+          rp.periodOrigin === "batch_reference" ? "前回終了翌日を選択済み" : "開始日を個別に入力済み";
+      }
       // Topical courses and a new Rp awaiting its form can still follow the common start.
       else if (["2", "5"].includes(rp.inputs.form.value)) reason = RX_EP_FORMS[rp.inputs.form.value];
       else if (prescription?.medication_changes?.length) reason = rxDayEvidence(grid, rows, prescription).changeReason;
@@ -795,12 +798,11 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
   };
 }
 
-// Start dates still follow the common field as they are typed. A new rp and the
-// initial previous-prescription suggestion use the same rule without creating an edit.
+// Only manually entered band dates follow onto a new Rp.
 function rxBatchStarts(grid, band, input, changed, patientId) {
   const status = el("p", null, "rx-start-plan hc-quiet", {role: "status"});
   band.append(status);
-  let prior = input.value, suggesting = false;
+  let prior = input.value;
   const refresh = () => {
     const {targets, count, excluded} = rxBatchSummary(rxBatchPlan(grid, "started_on"));
     const dates = [...new Set(targets.map(item => item.before || "未入力"))];
@@ -809,7 +811,8 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
   };
   const write = (targets, value, follow) => {
     const origin = follow ? grid.bandOrigin ?? "unknown_draft" : "manual";
-    const changes = targets.filter(item => item.before !== value && !(origin !== "manual" && item.rp.periodOrigin === "cleared"));
+    const changes = targets.filter(item => (item.before !== value || !follow && item.rp.periodOrigin === "auto") &&
+      !(origin !== "manual" && item.rp.periodOrigin === "cleared"));
     if (origin !== "manual" && changes.length) grid.usedStartReference = true;
     for (const item of changes) {
       item.original = rxBatchPeriod(item.rp);
@@ -857,7 +860,7 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
         });
       };
       date.addEventListener("input", show);
-      body.append(el("p", ["対象 " + count, excluded].filter(Boolean).join("　")), before, status,
+      body.append(el("p", ["対象 " + count, operation.outside, excluded].filter(Boolean).join("　")), before, status,
         rxLabeled("対象の全剤に入れる開始日", date), accept);
       show();
       return targets.length ? date : body.closest("dialog").querySelector("button");
@@ -866,10 +869,7 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
   const apply = (only = null, staff = false) => {
     if (input.validity?.badInput) return;
     const before = prior, beforeOrigin = grid.bandOrigin, value = input.value;
-    if (staff) {
-      grid.bandOrigin = !value ? undefined : suggesting ? "batch_reference" : "manual";
-      if (suggesting) grid.usedStartReference = true;
-    }
+    if (staff) grid.bandOrigin = value ? "manual" : undefined;
     prior = value;
     const originChanged = beforeOrigin !== grid.bandOrigin;
     if (!value) return originChanged && changed();
@@ -899,12 +899,18 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
     });
   });
   input.addEventListener("change", () => apply(null, true));
-  function suggest(value) {
-    suggesting = true;
-    input.value = value;
-    try {rxNotify(input, {byStaff: true});} finally {suggesting = false;}
-  }
-  return {refresh, apply, choose, suggest};
+  const continuation = previousMatch => rxBatchCourseAssessment(grid, {previousMatch}).items;
+  const changeGroup = (trigger, date, current) => {
+    const scope = new Set(grid.rows().filter(row => {
+      const rp = grid.rpOf(row);
+      return rp.periodOrigin === "auto" && rp.inputs.started_on.value === date;
+    }));
+    const plan = rxBatchPlan(grid, "started_on", scope, "continuation");
+    const stale = rxBatchStale(grid, "started_on", plan, scope, "continuation");
+    const outside = rxBatchSummary(plan).targets.filter(item => item.rows.some(row => row.dataset.pageAway)).length;
+    choose(trigger, {plan, outside: "うち表示外 " + outside + "剤", current: () => current() && !stale()});
+  };
+  return {refresh, apply, choose, continuation, changeGroup};
 }
 
 // Group the live prescription fields, keeping the plan (and its instruction facts)
