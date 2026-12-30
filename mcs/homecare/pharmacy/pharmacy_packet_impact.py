@@ -164,8 +164,8 @@ def _order_origins(rx):
     for item in rx.get("medication_changes") or ():
         if item.get("relation") not in scope._CHANGE_RELS:
             continue
-        if not (prior := item.get("previous")):
-            # 変更前の薬をまだ指定していない入力では、旧包の有無を確かめられない。
+        if item["relation"] == "resume" or not (prior := item.get("previous")):
+            # 再開は休薬の範囲を区切る情報で、単独では旧包の対象時点を決められない。
             incomplete = True
             continue
         required.add((prior.get("prescription_id", rx["prescription_id"]), prior.get("version")))

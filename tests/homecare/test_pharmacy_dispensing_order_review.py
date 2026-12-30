@@ -359,6 +359,24 @@ class RealEvidence(TestCase):
             self.assertIn("old_pack_review", diff["unavailable_sources"])
             self.assertTrue(all(row["old_pack_scope"] is None for row in diff["targets"]))
 
+    def test_resume_alone_cannot_prove_there_is_no_old_packet(self):
+        group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning"]}
+        prior = self.w.create("2026-12-01", [_drug("A"), _drug("B")], prep_groups=[group])
+        self.start_order(prior)
+        for pending in (False, True):
+            with self.subTest(pending=pending):
+                day = "2026-12-16" if pending else "2026-12-15"
+                change = _item("resume", role="continue", start=day, previous=_ref(prior), timings=["morning"])
+                if pending:
+                    change.update(confirmation="pending", pending_reason="relation")
+                rx = self.w.create(day, [_drug("A")], changes=[change])
+                before = self.db.total_changes
+                diff = self.diff(rx)
+                self.assertEqual(self.db.total_changes, before)
+                self.assertIn("old_pack_review", diff["unavailable_sources"])
+                target, = diff["targets"]
+                self.assertIsNone(target["old_pack_scope"])
+
     def test_an_unresolved_prior_does_not_hide_an_independent_verified_change(self):
         old = self.w.create("2026-12-01", [_drug("A", days=14, started_on="2026-12-01", ended_on="2026-12-14"),
                                            _drug("B", days=14, started_on="2026-12-01", ended_on="2026-12-14")],
