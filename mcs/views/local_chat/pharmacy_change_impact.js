@@ -17,7 +17,7 @@ function rxChangePanel(patient, prescription, version, route, title, render) {
       panel.refreshActorRead();
       panel.onReferenceInvalid?.(error);
     };
-    const read = async options => {
+    const read = async (options, followRefresh) => {
       if (!current()) throw new Error(WRITE_GUARD_MOVED);
       let data;
       try {data = await api("hc/pharmacy/" + route, {patient, prescription, version, ...options}, {signal});}
@@ -31,7 +31,7 @@ function rxChangePanel(patient, prescription, version, route, title, render) {
         }
         if (error?.code === "version_conflict") {
           if (current() && (options.detail || options.offset || options.choices)) {
-            summary.focus();
+            if (!followRefresh || followRefresh()) summary.focus();
             await reload();
           }
           throw new Error("処方か参照先が変わりました。画面を更新してください。");
@@ -270,6 +270,7 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
   const returnToEdit = place?.returnToEdit;
   const label = returnToEdit ? "登録済みの処方の影響一覧を開く" : "処方の変更で見直す箇所";
   const restore = () => place?.patient === patient && place.prescription === prescription && place.version === version && place.current();
+  let keepPosition = false;
   const render = async (read, reload, current, summary, invalidate, pack) => {
     const data = await read({});
     const event = {create: "登録", update: "訂正", void: "取消し", restore: "取消しを戻した処方",
@@ -294,7 +295,7 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
         }
         const group = groups[row.group];
         if (row.kind === "home" && row.pack_review?.length) {
-          const observed = pack && place === pack && row.current && !row.stale && row.source === "direct" &&
+          const observed = pack && row.current && !row.stale && row.source === "direct" &&
             row.witnessed && row.result === "set";
           group.append(rxPackReview(row, prescription, observed ? locate : null));
         }
@@ -331,20 +332,30 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
         if (row.reflected_scope) groups[row.group].append(el("p", "反映範囲　" + row.reflected_scope, "hc-note"));
       }
     };
-    append(data.items);
-    if (pack && place === pack && restore()) {
-      let target;
+    // Only the loaded pages of this revision count. A later page can also
+    // disprove the uniqueness of a previously marked observation.
+    let marker, notice;
+    const reconcile = (more, failed = false) => {
+      if (!pack?.current()) return;
       if (!data.voided_at && matches.length === 1 && area.contains(matches[0])) {
-        target = matches[0];
-        target.prepend(el("strong", pack.label + "　"));
-      } else {
-        const next = data.more ? "「続きを表示」で残りの記録を確認してください。" : "指図を開き直してください。";
-        target = el("p", `変更${pack.number}の旧包をこの一覧で照合できません。` + next, "hc-caution", {role: "alert"});
-        area.prepend(target);
+        if (marker) return;
+        notice?.remove();
+        marker = el("strong", pack.label + "　");
+        matches[0].prepend(marker);
+        return matches[0];
       }
-      area.orderFocus = target;
-      place = null;
-    }
+      marker?.remove();
+      const next = failed ? "「もう一度読み込む」で一覧を更新してください。" :
+        more ? "「続きを表示」で残りの記録を確認してください。" : "指図を開き直してください。";
+      const text = `変更${pack.number}の旧包をこの一覧で照合できません。` + next;
+      if (notice?.textContent === text && area.contains(notice)) return;
+      notice?.remove();
+      notice = el("p", text, "hc-caution", {role: "alert"});
+      area.prepend(notice);
+      return notice;
+    };
+    append(data.items);
+    area.orderFocus = reconcile(data.more);
     for (const code of data.unavailable || []) {
       area.append(el("p", code === "document" ?
         RX_IMPACT_KIND[code] + "は根拠を照合できないため未判定です。既存の文書検索から確認してください。" :
@@ -357,17 +368,42 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
       let offset = data.items.length;
       const more = el("button", "続きを表示", "button", {type: "button"});
       more.onclick = async () => {
+        const valid = () => current() && (!pack || pack.current());
+        if (!valid() || more.disabled || !more.isConnected) return;
+        let finish = pack?.watch(), target;
+        // A revision conflict refreshes the list. Carry the user's focus decision
+        // through that refresh, even when scrolling left focus on the document.
+        const followRefresh = () => {
+          keepPosition = !finish();
+          finish = null;
+          return !keepPosition;
+        };
         more.disabled = true;
         try {
-          const next = await read({revision: data.revision, offset});
-          if (!current() || next.revision !== data.revision) return;
+          const next = await read({revision: data.revision, offset}, pack && followRefresh);
+          if (!valid()) return;
+          if (next.revision !== data.revision || !!next.voided_at !== !!data.voided_at)
+            throw new Error("処方か参照先が変わりました。画面を更新してください。");
           append(next.items);
           offset += next.items.length;
-          area.append(more);
-          if (next.more) more.disabled = false;
-          else {more.remove(); summary.focus();}
+          target = reconcile(next.more);
+          if (next.more) {
+            area.append(more);
+            more.disabled = false;
+          } else {
+            more.remove();
+            if (!pack) summary.focus();
+          }
         } catch (error) {
-          if (current()) more.replaceWith(readProblem("続きを読み込めませんでした。", error, reload));
+          if (!valid()) return;
+          const problem = readProblem("続きを読み込めませんでした。", error, reload, valid);
+          more.before(problem);
+          more.remove();
+          reconcile(false, true);
+          target = problem.problemLabel;
+        } finally {
+          const focus = finish?.();
+          if (target && valid()) focus?.(target);
         }
       };
       area.append(more);
@@ -378,7 +414,9 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
   const panel = rxChangePanel(patient, prescription, version, "change-impact", label, (read, reload, current, summary, invalidate) => {
     const pack = place?.kind === "pack_review" && restore() ? place : null;
     const show = () => render(read, reload, current, summary, invalidate, pack);
-    return pack ? pack.read(summary, current, show) : show();
+    const hold = keepPosition;
+    keepPosition = false;
+    return pack ? pack.read(summary, () => !hold && current(), show) : show();
   });
   const reset = panel.refreshActorRead;
   panel.refreshActor = panel.refreshActorRead = () => {place = null; reset();};
