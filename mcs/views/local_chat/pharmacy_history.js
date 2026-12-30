@@ -1845,7 +1845,12 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
     }
   };
   let generation = 0, reading = false;
-  const invalidate = () => {generation++; reading = false; section.rxStart?.sources([]); historyChanged?.(null, redraw);};
+  const invalidate = (retryDefaults = true) => {
+    generation++;
+    reading = false;
+    section.rxStart?.sources([]);
+    if (retryDefaults) historyChanged?.(null, redraw);
+  };
   const fetchPage = async (offset, id, live) => {
     // Resident pages already carry the signed-in staff context, including the prefetched register page.
     const data = await (id ? rxPrescriptionDetail(patientId, id, readPart) : readPart("hc/pharmacy/prescriptions",
@@ -1921,8 +1926,10 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
       historyChanged?.(data, reload);
     } catch (error) {
       if (!live()) return;
-      invalidate();
-      if (!initial && box.querySelector(".rx-history")) throw error;
+      // Until the first page is visible, only the history retry can reopen the requested prescription.
+      const refreshing = !initial && Boolean(box.querySelector(".rx-history"));
+      invalidate(refreshing);
+      if (refreshing) throw error;
       const notice = readProblem("処方の記録を読み込めませんでした。", error, async () => {
         if (!sameChart() || box.firstChild !== notice) return;
         const retryHit = actor === hc.actor && section.retryRegisterHit;

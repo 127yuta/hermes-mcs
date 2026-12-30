@@ -507,7 +507,7 @@ async function checkTodayPrescriptionReturn() {
   const navigate = sandbox.setScreen;
   for (const readOnly of [true, false]) await withBoard(async h => {
     const {home, run} = h, nav = run("hcNav"), register = nav.registerView, state = run("state"), prior = {...state};
-    const patient = {patient_id: 2, name: "合成 患者2", status: "active", version: 8};
+    const patient = {patient_id: 2, name: "合成 患者2", status: "active", version: 8, profile: {support: []}};
     h.answers["hc/schedule"] = () => ({visits: [visit(1), visit(2)]});
     h.answers["hc/patient"] = () => ({patient});
     h.answers["hc/visits"] = () => ({items: [visit(2)], more: false});
@@ -542,7 +542,9 @@ async function checkTodayPrescriptionReturn() {
       sandbox.rxEntry = (rx, reload, ...args) => {saved = reload; return rxEntry(rx, reload, ...args);};
       nav.registerView = (id, data, current) => {
         if (current.workTarget?.section === "records") return sandbox.pharmacyPatientFlow(id, current, "records");
-        const card = sandbox.rxHistory(id, current);
+        const defaults = sandbox.rxDefaultsSection(id, current, sandbox.api, data.patient);
+        const card = sandbox.rxHistory(id, current, null, sandbox.api, defaults.historyChanged);
+        card.append(defaults);
         card.dataset.registerSection = "prescriptions";
         return card;
       };
@@ -620,7 +622,12 @@ async function checkTodayPrescriptionReturn() {
         await deferPatient(() => row("rx:7").onclick());
         assert.doesNotMatch(content(home.page), /一覧で確認できません/);
         if (outcome !== "success") {
-          const retry = () => button(home.page.querySelector(".read-problem"), "もう一度読み込む").onclick();
+          const retry = () => {
+            assert.match(content(home.page), /いつもの調剤方法は未登録です/);
+            const buttons = home.page.querySelectorAll("button").filter(node => node.textContent === "もう一度読み込む");
+            assert.equal(buttons.length, 1, "the first history page owns the retry, including after another failure");
+            return buttons[0].onclick();
+          };
           await retry();
           await settle();
           h.answers[route] = answer;
@@ -631,8 +638,10 @@ async function checkTodayPrescriptionReturn() {
           }
           await retry();
           await settle();
-          if (outcome === "retry") expectSelected();
-          else assert.equal(home.page.querySelector(".register-search-hit"), null);
+          if (outcome === "retry") {
+            expectSelected();
+            assert.equal(Boolean(button(home.page, "直近の処方から写して作る")), !readOnly);
+          } else assert.equal(home.page.querySelector(".register-search-hit"), null);
           state.generation = generation;
         }
         await backTo("rx:7");
