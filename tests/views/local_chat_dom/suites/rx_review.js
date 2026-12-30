@@ -930,7 +930,7 @@ async function checkPrescriptionProblemLinkAndConfirmation() {
     const missing = h.run("rxForm")(1, partial, () => {});
     await settle();
     const guidance = missing.querySelector(".rx-period-status");
-    assert.match(content(guidance), /残り1件/);
+    assert.equal(content(guidance).trim(), "服用期間　未確定（開始日未入力　1薬）");
     assert.equal(find(guidance, node => node.tagName === "button" && node.textContent.includes("服用期間を確定")), null,
       "no confirmation while a start is missing");
   } finally {h.restore();}

@@ -9169,6 +9169,7 @@
     "residualPeriod",
     "residualSplit",
     "residualSplitComparison",
+    "residualSplitEvidence",
     "residualSplitFields",
     "residualStepper",
     "residualUseEntry",
@@ -9177,6 +9178,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "csrfPost",
      "el",
      "sectionRuntime"
     ],
@@ -9341,6 +9343,7 @@
     "rxMedicationOriginals",
     "rxMedicationPair",
     "rxMedicationTerms",
+    "rxPacketScope",
     "rxPeriodReferences",
     "rxPrepDetails",
     "rxPrescriptionDetail",
@@ -9377,8 +9380,10 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindDisclosureEscape",
      "el",
      "fail",
+     "plainRow",
      "readProblem",
      "reviewField",
      "rowTable"

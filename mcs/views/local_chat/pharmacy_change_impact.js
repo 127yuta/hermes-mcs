@@ -46,9 +46,11 @@ function rxChangePanel(patient, prescription, version, route, title, render) {
     return render(read, reload, current, summary, invalidate);
   }, {current: allowed});
   const reset = panel.refreshActorRead, toggle = panel.ontoggle;
+  panel.canReadPackets = allowed;
   panel.hidden = !allowed();
   panel.refreshActor = panel.refreshActorRead = () => {
     controller?.abort();
+    panel.clearPacketReturn?.();
     reset();
     panel.hidden = !allowed();
   };
@@ -348,6 +350,23 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
   const reset = panel.refreshActorRead;
   panel.refreshActor = panel.refreshActorRead = () => {place = null; reset();};
   if (returnToEdit) return rxChartReference(panel, patient, place.current, place.owner);
+  // Keep the return action outside the replaceable page, including while loading or retrying.
+  let back;
+  panel.clearPacketReturn = () => {back?.remove(); back = null;};
+  panel.openFromPacket = (target, resume) => {
+    if (!panel.isConnected || panel.hidden || !target.isConnected) return;
+    panel.clearPacketReturn();
+    back = el("button", "旧包の対象時点に戻る", "text-button", {type: "button", onclick: () => {
+      if (!target.isConnected || target.closest("[hidden]") || !panel.canReadPackets()) return;
+      panel.clearPacketReturn();
+      return resume();
+    }});
+    panel.insertBefore(back, panel.querySelector(".pharmacy-evidence"));
+    panel.open = true;
+    back.focus();
+    back.scrollIntoView?.({block: "start"});
+  };
+  panel.addEventListener("toggle", () => {if (!panel.open) panel.clearPacketReturn();});
   if (restore()) panel.open = true;
   return panel;
 }

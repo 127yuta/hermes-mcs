@@ -915,7 +915,78 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
     const outside = rxBatchSummary(plan).targets.filter(item => item.rows.some(row => row.dataset.pageAway)).length;
     choose(trigger, {plan, outside: "うち表示外 " + outside + "剤", current: () => current() && !stale()});
   };
-  return {refresh, apply, choose, continuation, changeGroup};
+  // The previous end explains the selection. It is never a proposed start.
+  const reference = (trigger, source, eligible, current, reveal) => {
+    const valid = grid.operationScope();
+    const plan = rxBatchPlan(grid, "started_on");
+    const stale = rxBatchStale(grid, "started_on", plan);
+    const items = plan.filter(item => eligible.has(item.rp) && !item.reason && !item.before);
+    if (!valid() || !current() || !items.length || items.length !== eligible.size) return;
+    const reasons = {
+      prn_not_eligible: "頓服", injection_not_eligible: "注射", mixed_rp: "対象外の薬を含む剤",
+      different_previous_end: "前回の終了日が異なる", residual_conflict: "残薬と不一致", residual_unknown: "残薬が不明",
+      schedule_unknown: "服用日が不明", schedule_unconfirmed: "日程が未確定", mid_course_change: "途中変更あり",
+      new_or_added_line: "新規・追加薬", duplicate: "重複あり", existing_period_preserved: "期間を入力済み",
+      explicitly_cleared: "日付を消去済み", manual_edited: "手入力済み", original_start_specified: "原本指定あり",
+    };
+    rxBatchDialog(trigger, "定期の開始日を指定", patientId, valid, (body, done) => {
+      const label = source.unconfirmed_reason.has_non_regular_mix ? "頓服などを含む・期間未確定" : "期間未確定";
+      const choices = el("div", null, "rx-prep-members", {role: "group", "aria-label": "開始日を入れる剤"});
+      const date = el("input", null, "", {type: "date"});
+      const apply = el("button", "選んだ剤に反映", "button button-primary", {type: "button", disabled: true});
+      const status = el("span", "", "hc-quiet", {role: "status"});
+      const checks = new Map();
+      const selected = () => items.filter(item => checks.get(item).checked);
+      const update = () => {
+        const count = selected().length;
+        status.textContent = count + " / " + items.length + "剤";
+        apply.disabled = !count || !date.value || date.validity?.valid === false;
+      };
+      for (const item of items) {
+        const check = el("input", null, "", {type: "checkbox"});
+        checks.set(item, check);
+        check.addEventListener("change", update);
+        const names = item.rows.map(row => row.inputs.drug_name.value).join("、");
+        choices.append(el("label", null, "rx-batch-check", check, el("span", null, "rx-batch-caption",
+          el("strong", "剤" + item.rp.number + "　" + names), "　" + item.rp.inputs.days.value + "日分")));
+      }
+      const excluded = source.excluded_rps.map(row => {
+        const code = Object.keys(reasons).find(key => row.reasons.includes(key));
+        return "剤" + row.rp_no + "　" + (reasons[code] || "個別に確認");
+      });
+      body.append(el("strong", "前回の記録　" + source.reference_previous_ended_on + "まで"),
+        el("p", "処方" + source.reference_prescription_id + "・第" + source.reference_previous_version + "版　" + label, "hc-quiet"),
+        choices);
+      if (excluded.length) body.append(el("p", "対象外　" + excluded.join(" ／ "), "hc-quiet"));
+      body.append(rxLabeled("今回の開始日", date), el("div", null, "hc-inline", status, apply));
+      date.addEventListener("input", update);
+      date.addEventListener("change", update);
+      apply.onclick = () => {
+        update();
+        if (apply.disabled) return;
+        if (!valid() || !current() || stale()) {
+          status.textContent = "対象が変わりました。閉じて選び直してください。";
+          apply.disabled = true;
+          return;
+        }
+        const targets = selected();
+        done(() => {
+          const changes = write(targets, date.value, false);
+          if (!changes.length) return;
+          // This is a manual choice, but the operator consulted an unconfirmed record.
+          grid.usedStartReference = true;
+          const summary = changes.map(item => "剤" + item.rp.number).join("・") +
+            "　開始日 " + date.value + "（前回第" + source.reference_previous_version + "版を参照）";
+          rxRememberDates(grid, changes, summary, "開始日");
+          grid.edited();
+          reveal(changes[0].input);
+        });
+      };
+      update();
+      return checks.get(items[0]);
+    });
+  };
+  return {refresh, apply, choose, continuation, changeGroup, reference};
 }
 
 // Group the live prescription fields, keeping the plan (and its instruction facts)
