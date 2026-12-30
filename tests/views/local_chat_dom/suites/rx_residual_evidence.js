@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {document, Element, StubEvent, content, button, settle} = require("../runtime");
+const {document, Element, StubEvent, content, button, settle, listeners} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord, rxChecked} = require("../rx_support");
 const {collected, whenPharmacy} = require("../registry");
 
@@ -308,17 +308,67 @@ async function checkSplit() {
       assert.ok(input.maxLength == null || input.maxLength === -1);
       h.type(form, " 210", input);
       const calls = h.posts.length;
+      compare.focus();
       await compare.onclick();
       assert.match(content(area), /1〜27の整数/);
+      assert.equal(document.activeElement, input);
+      assert.ok(!compare.nextElementSibling.firstElementChild.scrollOptions);
       assert.equal(h.posts.length, calls);
       h.type(form, "21", input);
       return {input, compare};
     };
     const {input, compare} = await start();
     const blocked = error => ({ok: true, data: {rp_split: {plan: null, error}}});
+    const message = () => compare.nextElementSibling.firstElementChild;
+    form.listeners.compositionstart({target: input});
+    h.press(form, "Enter");
+    assert.equal(document.activeElement, input);
+    form.listeners.compositionend({target: input});
+    h.press(form, "Enter");
+    assert.equal(document.activeElement, compare);
+    h.writes[preview] = () => blocked("rp_split.instructions");
+    await compare.onclick();
+    assert.match(content(message()), /日数.*追加指示.*補足・備考.*照合できず.*通常の訂正/);
+    assert.doesNotMatch(content(message()), /見本錠|調剤グループ/);
+    assert.equal(message().scrollOptions?.block, "nearest");
+    assert.equal(document.activeElement, compare);
+    assert.equal(input.value, "21");
+    assert.ok(!button(area, "変更した薬を別の剤に分ける"));
+    assert.deepEqual(grid.collect(), before);
+
+    // A late result remains available but must not pull the reader back.
+    const port = grid.table.parentElement, wheelCount = () => listeners.wheel?.length || 0;
+    const wheel = () => {
+      for (const handler of [...listeners.wheel]) handler({type: "wheel", target: port});
+    };
+    for (const leave of [() => input.focus(), () => port.scrollTop++, wheel, () => form.listeners.compositionstart({target: input})]) {
+      let finish;
+      h.writes[preview] = () => new Promise(resolve => {finish = resolve;});
+      compare.focus();
+      const initial = wheelCount();
+      const pending = compare.onclick();
+      leave();
+      const active = document.activeElement;
+      finish(blocked("rp_split.instructions"));
+      await pending;
+      assert.match(content(message()), form.rxComposing ? /訂正元と入力が異なります/ : /通常の訂正/);
+      assert.ok(!message().scrollOptions);
+      assert.equal(document.activeElement, active);
+      assert.equal(wheelCount(), initial);
+      if (form.rxComposing) form.listeners.compositionend({target: input});
+    }
+    h.writes[preview] = () => {throw new Error("offline");};
+    await compare.onclick();
+    assert.match(content(message()), /回答を再読み込み/);
+    assert.equal(message().scrollOptions?.block, "nearest");
+    h.writes[preview] = () => blocked("rp_split.lines");
+    await compare.onclick();
+    assert.match(content(message()), /調剤グループ/);
     h.writes[preview] = () => blocked("mixes.1.rp_no");
     await compare.onclick();
     assert.match(content(area), /混合1の薬が別の剤/);
+    assert.equal(message().scrollOptions?.block, "nearest");
+    assert.ok(button(area, "混合の組成を確認"));
     assert.deepEqual(grid.collect(), before);
     h.writes[preview] = () => blocked("version_conflict");
     await compare.onclick();
@@ -327,6 +377,7 @@ async function checkSplit() {
     await compare.onclick();
     const action = "変更した薬を別の剤に分ける";
     assert.ok(button(area, action), content(area));
+    assert.equal(message().scrollOptions?.block, "nearest");
     assert.doesNotMatch(content(area), /原本の剤/);
     assert.match(content(area), /剤1・2行目 → 剤2・2行目/);
     const request = {inquiry_id: 14, expected_version: 5, days_by_line: [{position: 1, days: 21}]};
@@ -335,6 +386,17 @@ async function checkSplit() {
     h.type(form, "20", input);
     assert.ok(!button(area, action));
     h.type(form, "21", input);
+    await compare.onclick();
+    const normal = h.writes[recheck];
+    h.writes[recheck] = () => ({ok: true, data: {status: "uncomparable"}});
+    button(area, action).focus();
+    await button(area, action).onclick();
+    assert.match(content(message()), /回答と訂正元を照合できません/);
+    assert.equal(message().scrollOptions?.block, "nearest");
+    assert.equal(input.value, "21");
+    assert.deepEqual(grid.collect(), before);
+    h.writes[recheck] = normal;
+    compare.focus();
     await compare.onclick();
     await button(area, action).onclick();
     const result = grid.collect();

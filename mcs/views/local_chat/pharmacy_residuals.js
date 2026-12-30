@@ -936,6 +936,18 @@ function residualSplit(row, grid, rx, eligible) {
 function residualSplitFields({row, grid, rx, sources, item, title, current, panel, load, changed, stale, prepared}) {
   const compare = el("button", "変更前後を比較", "button", {type: "button"});
   const result = el("div", null, "", {role: "status"});
+  const form = panel.closest("form");
+  // WebKit may leave focus on the containing pane after a click. Follow only
+  // this action, and respect movement in both the grid and the outer page.
+  const watchResult = (action, live) => {
+    const origin = document.activeElement, port = grid.table.parentElement, page = scroller();
+    const startedHere = origin?.contains(action), inner = port.scrollTop, outer = page.scrollTop;
+    const follow = watchActionFocus(origin, {reading: true});
+    return () => {
+      if (follow() && startedHere && !form.rxComposing && live() && port.scrollTop === inner && page.scrollTop === outer)
+        result.firstElementChild?.scrollIntoView?.({block: "nearest", inline: "nearest"});
+    };
+  };
   let revision = 0;
   const fields = sources.map(({line, position}) => {
     const input = el("input", null, "", {type: "text", inputMode: "numeric", autocomplete: "off"});
@@ -946,7 +958,7 @@ function residualSplitFields({row, grid, rx, sources, item, title, current, pane
       result.replaceChildren();
     });
     input.addEventListener("keydown", event => {
-      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+      if (event.key !== "Enter" || rxEditingKey(event)) return;
       event.preventDefault();
       event.stopPropagation();
       compare.focus();
@@ -957,28 +969,30 @@ function residualSplitFields({row, grid, rx, sources, item, title, current, pane
   panel.append(compare, result);
   fields[0].input.focus();
   compare.onclick = async () => {
+    if (form.rxComposing) return;
     const attempt = ++revision, source = grid.rpOf(row);
     const entered = fields.map(({input}) => input.value);
     const live = () => current() && revision === attempt && panel.contains(compare) &&
       fields.every(({input}, i) => input.value === entered[i]);
     const show = text => result.replaceChildren(el("p", text, "hc-caution"));
     if (!live()) return;
-    if (!grid.canSplit()) return show(changed);
-    const days_by_line = [];
-    for (const {input, line, position} of fields) {
-      const raw = input.value.trim();
-      if (!raw) continue;
-      if (!/^[1-9]\d{0,2}$/.test(raw) || Number(raw) >= line.days) {
-        input.focus();
-        return show(line.drug_name + "は1〜" + (line.days - 1) + "の整数で入力してください。変更しない薬は空欄にします。");
-      }
-      days_by_line.push({position, days: Number(raw)});
-    }
-    if (!days_by_line.length || days_by_line.length === fields.length && new Set(days_by_line.map(d => d.days)).size === 1)
-      return show("同じ剤で処方日数が分かれる場合に使えます。変更する薬の日数を確認してください。");
-    const request = {inquiry_id: item.inquiry_id, expected_version: item.version, days_by_line};
-    result.replaceChildren(el("p", "処方と回答を照合しています…"));
+    const reveal = watchResult(compare, live);
     try {
+      if (!grid.canSplit()) return show(changed);
+      const days_by_line = [];
+      for (const {input, line, position} of fields) {
+        const raw = input.value.trim();
+        if (!raw) continue;
+        if (!/^[1-9]\d{0,2}$/.test(raw) || Number(raw) >= line.days) {
+          input.focus();
+          return show(line.drug_name + "は1〜" + (line.days - 1) + "の整数で入力してください。変更しない薬は空欄にします。");
+        }
+        days_by_line.push({position, days: Number(raw)});
+      }
+      if (!days_by_line.length || days_by_line.length === fields.length && new Set(days_by_line.map(d => d.days)).size === 1)
+        return show("同じ剤で処方日数が分かれる場合に使えます。変更する薬の日数を確認してください。");
+      const request = {inquiry_id: item.inquiry_id, expected_version: item.version, days_by_line};
+      result.replaceChildren(el("p", "処方と回答を照合しています…"));
       const {rp_split: {plan, error}} = await hcPost("pharmacy/prescription.preview",
         {id: rx.prescription_id, expected_version: rx.version, rp_split_preview: request}, {quiet: true});
       if (!live()) return;
@@ -992,6 +1006,7 @@ function residualSplitFields({row, grid, rx, sources, item, title, current, pane
         return;
       }
       if (error) return show(error === "version_conflict" || error === "answer" ? stale :
+        error === "rp_split.instructions" ? "変更後の日数と追加指示・用法の補足・備考を照合できず、剤を分けられません。原本を確認し、通常の訂正で直してください。" :
         error === "rp_limit" ? "60剤を超えるため分けられません。" :
         "この内容では分けられません。原本と追加指示、調剤グループを確認し、通常の訂正で直してください。");
       const comparison = residualSplitComparison(grid, rx, plan, days_by_line);
@@ -999,16 +1014,23 @@ function residualSplitFields({row, grid, rx, sources, item, title, current, pane
       const apply = el("button", "変更した薬を別の剤に分ける", "button", {type: "button"});
       result.replaceChildren(...comparison, apply);
       apply.onclick = async () => {
-        if (!live() || !result.contains(apply) || apply.disabled) return;
-        if (!grid.canSplit() || grid.rpOf(row) !== source) return show(changed);
-        apply.disabled = true;
-        const answer = title + "・第" + item.version + "版　" + item.answered_at.replace("T", " ") + " 回答";
-        const captured = await grid.splitEvidence.capture(prepared, request, answer,
-          () => live() && grid.rpOf(row) === source, () => grid.applyRpSplit(plan, request, source, load, title));
-        if (!captured && live()) show("回答と訂正元を照合できません。入力した日数を確認し、回答を再読み込みしてください。");
+        if (!live() || !result.contains(apply) || apply.disabled || form.rxComposing) return;
+        const revealFailure = watchResult(apply, live);
+        try {
+          if (!grid.canSplit() || grid.rpOf(row) !== source) return show(changed);
+          apply.disabled = true;
+          const answer = title + "・第" + item.version + "版　" + item.answered_at.replace("T", " ") + " 回答";
+          const captured = await grid.splitEvidence.capture(prepared, request, answer,
+            () => live() && grid.rpOf(row) === source, () => grid.applyRpSplit(plan, request, source, load, title));
+          if (!captured && live()) show("回答と訂正元を照合できません。入力した日数を確認し、回答を再読み込みしてください。");
+        } finally {
+          revealFailure();
+        }
       };
     } catch (error) {
       if (live()) show(error.code === "version_conflict" ? stale : "処方と回答を照合できません。回答を再読み込みしてください。");
+    } finally {
+      reveal();
     }
   };
 }
