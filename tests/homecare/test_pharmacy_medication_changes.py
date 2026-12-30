@@ -471,6 +471,96 @@ class TestMedicationChanges(TestCase):
                 assert w.regular(day)[0]["positions"] == ([1, 2] if period else [2])
                 assert not w.regular("2027-01-08")[0]["positions"]
 
+    def test_expired_total_does_not_restore_a_restart_without_a_confirmed_line_period(self):
+        w = self.w
+        old = w.create("2027-01-01", [_drug("A", started_on="2027-01-01", ended_on="2027-01-28")])
+        stop = _item("stop", previous=_ref(old), start="2027-01-02")
+        resume = _item("resume", previous=_ref(old), role="continue", start="2027-01-03")
+        w.create("2027-01-02", [_drug("A", amount="2")], changes=[stop, resume])
+        total = _item("total", previous=_ref(old), start="2027-01-04", ends_on="2027-01-05")
+        w.create("2027-01-04", [_drug("A", amount="3")], kind="temporary", changes=[total])
+        for day, positions in (("2027-01-03", [1]), ("2027-01-04", []), ("2027-01-05", [])):
+            assert w.regular(day)[0]["positions"] == positions
+        resumed = next(event for event in w.detail(old, "2027-01-06")["events"]
+                       if event["item"]["relation"] == "resume")
+        assert resumed["timings"]["morning"] == {"state": "active", "applies": "review"}
+        for params in ({}, {"issued_on": "2027-01-06"}):
+            source, = w.regular("2027-01-06", **params)
+            assert source["positions"] == []
+            assert source["review_count"] == 1
+            assert source["rows"][0]["checks"][0]["reasons"] == ["continuation_unknown"]
+
+    def test_expired_total_can_restore_a_restart_only_inside_its_confirmed_line_period(self):
+        w = self.w
+        for end, positions, applies in (("2027-01-06", [1], "after"), ("2027-01-05", [], "review")):
+            with self.subTest(end=end):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                old = w.create("2027-01-01", [_drug("A", started_on="2027-01-01", ended_on="2027-01-28")])
+                stop = _item("stop", previous=_ref(old), start="2027-01-02")
+                resume = _item("resume", previous=_ref(old), role="continue", start="2027-01-03")
+                restarted = _drug("A", amount="2", started_on="2027-01-03", ended_on=end)
+                w.create("2027-01-02", [restarted], changes=[stop, resume])
+                total = _item("total", previous=_ref(old), start="2027-01-04", ends_on="2027-01-05")
+                w.create("2027-01-04", [_drug("A", amount="3")], kind="temporary", changes=[total])
+                resumed = next(event for event in w.detail(old, "2027-01-06")["events"]
+                               if event["item"]["relation"] == "resume")
+                assert resumed["timings"]["morning"]["applies"] == applies
+                source, = w.regular("2027-01-06")
+                assert source["positions"] == positions
+
+    def test_expired_total_after_a_restart_needs_both_the_old_and_restarted_periods(self):
+        w = self.w
+        for old_period, direct in (({}, False), ({"started_on": "2027-01-01", "ended_on": "2027-01-28"}, True)):
+            with self.subTest(old_period=old_period, direct=direct):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                old = w.create("2027-01-01", [_drug("A", **old_period)])
+                stop = _item("stop", previous=_ref(old), start="2027-01-02")
+                resume = _item("resume", previous=_ref(old), role="continue", start="2027-01-03")
+                restarted = _drug("A", amount="2", started_on="2027-01-03", ended_on="2027-01-07")
+                rx = w.create("2027-01-02", [restarted], changes=[stop, resume])
+                total = _item("total", previous=_ref(rx if direct else old), start="2027-01-04", ends_on="2027-01-05")
+                w.create("2027-01-04", [_drug("A", amount="3")], kind="temporary", changes=[total])
+                source, = w.regular("2027-01-06")
+                assert source["positions"] == []
+                assert "continuation_unknown" in source["rows"][0]["checks"][0]["reasons"]
+
+    def test_expired_replace_still_awaits_restart_and_a_later_restart_is_respected(self):
+        w = self.w
+        for relation, later in (("replace", False), ("total", True)):
+            with self.subTest(relation=relation, later=later):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                old = w.create("2027-01-01", [_drug("A", started_on="2027-01-01", ended_on="2027-01-28")])
+                stop = _item("stop", previous=_ref(old), start="2027-01-02")
+                resume = _item("resume", previous=_ref(old), role="continue", start="2027-01-03")
+                w.create("2027-01-02", [_drug("A", amount="2")], changes=[stop, resume])
+                limited = _item(relation, previous=_ref(old), start="2027-01-04", ends_on="2027-01-05")
+                w.create("2027-01-04", [_drug("A", amount="3")], kind="temporary", changes=[limited])
+                if later:
+                    restart = _item("resume", previous=_ref(old), role="continue", start="2027-01-06")
+                    w.create("2027-01-05", [_drug("A", amount="4")], changes=[restart])
+                events = w.detail(old, "2027-01-06")["events"]
+                if relation == "replace":
+                    state = next(event for event in events if event["item"]["relation"] == "replace")
+                    assert state["timings"]["morning"]["state"] == "awaiting_resume"
+                    assert not w.regular("2027-01-06")[0]["positions"]
+                else:
+                    restart = next(event for event in events if event["item"]["starts_on"] == "2027-01-06")
+                    assert restart["timings"]["morning"]["applies"] == "after"
+                    assert w.regular("2027-01-06")[0]["positions"] == [1]
+
+    def test_expired_total_does_not_restore_an_unbounded_none_continuation(self):
+        w = self.w
+        old = w.create("2027-01-01", [_drug("A", started_on="2027-01-01", ended_on="2027-01-28")])
+        continuation = _item("none", previous=_ref(old), role="continue", start="2027-01-03")
+        rx = w.create("2027-01-02", [_drug("A", amount="2")], changes=[continuation])
+        total = _item("total", previous=_ref(old), start="2027-01-04", ends_on="2027-01-05")
+        w.create("2027-01-04", [_drug("A", amount="3")], kind="temporary", changes=[total])
+        event, = w.detail(rx, "2027-01-06")["events"]
+        assert event["timings"]["morning"]["applies"] == "review"
+        source, = w.regular("2027-01-06")
+        assert source["positions"] == []
+        assert "continuation_unknown" in source["rows"][0]["checks"][0]["reasons"]
+
     def test_renewal_compares_rows_even_when_the_old_periods_have_ended(self):
         w = self.w
         prior = {"started_on": "2027-01-01", "ended_on": "2027-01-03"}

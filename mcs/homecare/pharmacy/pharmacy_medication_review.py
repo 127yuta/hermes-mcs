@@ -227,13 +227,28 @@ def _within_line_period(line, day):
             and (not line.get("ended_on") or line["ended_on"] >= day))
 
 
-def _needs_continuation(event, on):
+def _confirmed_period(line, on):
+    """継続の根拠にできるのは、両端が記録され照会日を含む期間だけ。"""
+    return bool(line.get("started_on") and line.get("ended_on") and _within_line_period(line, on))
+
+
+def _needs_continuation(events, index, states, on, slot):
     """同じ版に旧行が残っている場合だけ、別の期間指定なしで継続を確認できる。"""
+    event = events[index]
     item, before = event["item"], event["before"]
     if item["relation"] != "total" or not before or _key(before)[:2] == (event["prescription_id"], event["version"]):
         return False
-    line = before["line"]
-    return not (line.get("started_on") and line.get("ended_on") and _within_line_period(line, on))
+    if not _confirmed_period(before["line"], on):
+        return True
+    target = _key(before)
+    # 再開・継続で作られた行を直接置き換えた場合は、その行だけを根拠に自動復帰しない。
+    if any(_successor(other) and _key(other["after"]) == target for other in events):
+        return True
+    # 期限切れの総量変更を履歴から外したときに現れる直前の再開・継続だけを復帰候補にする。
+    restored = next((i for i in range(index - 1, -1, -1)
+                     if states[i] == "active" and _successor(events[i])
+                     and _key(events[i]["before"]) == target and _at_slot(events[i], "after", slot)), None)
+    return restored is not None and not _confirmed_period(events[restored]["after"]["line"], on)
 
 
 @dataclass(slots=True)
@@ -245,7 +260,7 @@ class _LineState:
     past_end: set[int] = field(default_factory=set)
 
 
-def _define_row(row, indices, events, states, on):
+def _define_row(row, indices, events, states, on, slot):
     """同じ今回行を開始する指示を適用順に追い、再開の期限後も以前の継続に戻さない。"""
     applicable = []
     for i in indices:
@@ -261,7 +276,7 @@ def _define_row(row, indices, events, states, on):
     row.active.update(i for i in applicable if states[i] == "active")
     if not row.active and not any(states[i] in _UNCERTAIN for i in applicable):
         for i in applicable:
-            unknown = states[i] == "ended" and _needs_continuation(events[i], on)
+            unknown = states[i] == "ended" and _needs_continuation(events, i, states, on, slot)
             row.blocked[i] = "continuation_unknown" if unknown else states[i]
     for i in row.active:
         line = events[i]["after"]["line"]
@@ -292,11 +307,11 @@ def _line_states(events, states, on, slot):
             row.blocked[index] = state
         elif (state == "active" and relation != "add") or (state == "ended" and _successor(event)):
             row.blocked[index] = "superseded" if relation == "none" else relation
-        elif state == "ended" and _needs_continuation(event, on):
+        elif state == "ended" and _needs_continuation(events, index, states, on, slot):
             row.pending[index] = "continuation_unknown"
 
     for key, indices in definitions.items():
-        _define_row(lines[key], indices, events, states, on)
+        _define_row(lines[key], indices, events, states, on, slot)
 
     for i, (event, state) in enumerate(zip(events, states, strict=True)):
         if state != "active" or not event["before"] or not _at_slot(event, "after", slot):
