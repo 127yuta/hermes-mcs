@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "剤を分けた根拠を作業再開時と保存直前に再確認",
+  "summary": "薬剤師が照会の回答に基づいて剤を分けた後で回答や反映先が変わった場合は、入力した日数を残して保存を止めます。変更のあった薬から日数欄に移れます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "回答の読み込みから剤を分けるまでに根拠が変わった場合は、分離せずに回答の再読み込みを案内します。",
+    "通信が途切れたときや照合用の番号が失効したときは、比較できないことを伝えます。照合用の番号は下書きに保存しません。",
+    "中断前に開いた残薬や交付案の表示を消し、遅れて届いた結果で入力を上書きしません。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_residuals.js", "docs/specs/pharmacy-prescription-entry.md"]
+}

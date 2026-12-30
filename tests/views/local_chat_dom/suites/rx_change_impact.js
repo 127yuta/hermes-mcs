@@ -253,7 +253,145 @@ async function packReview() {
   } finally {form.remove(); h.restore();}
 }
 
+function packetCase() {
+  const previous = {prescription_id: 31, version: 2, position: 1};
+  const item = {previous, relation: "stop", starts_on: "2027-01-10", first_timing: "evening", timings: ["evening"],
+    evidence: "prescription", confirmation: "confirmed"};
+  const rx = rxPreviousRecord({medication_changes: [item], issued_on: "2027-01-10"});
+  const {patient_id, prescription_id, version} = rx;
+  const identity = {patient_id, prescription_id, version};
+  const target = {prescription_id: 31, prescription_version: 2, position: 7, instruction_version: 4};
+  const companion = {...target, position: 9};
+  const change = {prescription_id, version, number: 1, relation: "stop", current_position: null, current_drug_name: null};
+  const slots = Array.from({length: 5}, (_, i) => ({day: "2027-01-" + (10 + i), timing: "evening", target_lines: [target],
+    changes: [{change, target, drug_name: "合成薬B", planned_companions: [companion]}]}));
+  const candidates = slots.slice(0, 3).map(({day, timing}) => ({day, timing, packets: 1, observed_at: "2027-01-09T16:30",
+    matched_targets: [target], copacked_lines: [companion]}));
+  const unconfirmed = slots.slice(3).map(({day, timing}) => ({day, timing, reason: "packet_count_unknown", target_lines: [target],
+    place_kind: "calendar", place: "自宅", observations: []}));
+  const packets = {...identity, revision: "synthetic-packets", complete: false, pending: [], incomplete_history: false,
+    companion_names: [{...companion, drug_name: "合成薬E"}], scheduled_dose_count: 5, candidate_packet_count: 3,
+    confirmed_slot_count: 3, unconfirmed_slot_count: 2, slots, unconfirmed, handling: {}, places: [
+      {place: "施設", place_kind: "box", slots: slots.slice(0, 3), confirmed_copacked_lines: [companion],
+        candidates, unconfirmed: [], candidate_packet_count: 3, confirmed_slot_count: 3},
+      {place: "自宅", place_kind: "calendar", slots: slots.slice(3), confirmed_copacked_lines: [],
+        candidates: [], unconfirmed, candidate_packet_count: null, confirmed_slot_count: 0}]};
+  const before = {...previous, issued_on: "2027-01-01", line: {...rx.lines[0], drug_name: "合成薬B"}};
+  const history = on => ({...identity, current_version: version, historical: false, voided: false, on,
+    lines: rx.lines.map((line, i) => ({prescription_id, version, position: i + 1, line})), withdrawals: [],
+    events: [{prescription_id, version, number: 1, item, before, after: null, issues: [],
+      timings: {morning: {state: "unaffected", applies: "before"}, evening: {state: "active", applies: "none"}}}]});
+  return {rx, packets, history};
+}
+
+async function packetHistory() {
+  const h = rxWorkspaceHarness({pharmacist: true}), {rx, packets, history} = packetCase();
+  const impact = sandbox.rxChangeImpact(1, 7, 3), panel = sandbox.rxMedicationHistory(rx, impact);
+  document.body.append(panel, impact);
+  try {
+    h.answers["hc/pharmacy/prescriptions"] = p => history(p.on);
+    h.answers[route] = p => p.part === "packets" ? packets : {...page, prescription_id: 7, items: []};
+    await open(panel);
+    assert.deepEqual(h.reads[1], [route, {patient: 1, prescription: 7, version: 3, part: "packets"}]);
+    assert.equal(panel.querySelectorAll(".rx-pack-scope").length, 1);
+    const scope = panel.querySelector(".rx-change-entry").querySelector(".rx-pack-scope");
+    assert.match(content(scope), /現物確認日.*施設.*01-12夕.*3回.*3包（確認分）.*自宅.*01-14夕.*2回.*包数不明/s);
+    assert.match(content(scope), /変更薬　合成薬B.*中止.*同包薬　合成薬E/s);
+    assert.doesNotMatch(content(scope), /変更薬　合成薬E|対象5包|対象0包|回収済み|朝/);
+    scope.querySelector("details").open = true;
+    button(scope, "影響一覧へ").click();
+    assert.equal(impact.open, true);
+    const back = button(impact, "旧包の対象時点に戻る");
+    assert.equal(document.activeElement, back);
+    packets.places[0].candidate_packet_count = null;
+    packets.places[0].candidates = [];
+    packets.revision = "corrected";
+    await back.onclick();
+    assert.doesNotMatch(content(panel), /3包（確認分）/);
+    assert.equal(panel.querySelector(".rx-pack-scope").querySelector("details").open, true);
+    assert.equal(document.activeElement, button(panel, "影響一覧へ"));
+    assert.deepEqual(h.posts, []);
+    h.answers[route] = {...packets, version: 4};
+    await open(panel);
+    assert.match(content(panel), /旧包の範囲を取得できません/);
+    assert.doesNotMatch(content(panel), /3包（確認分）|合成薬E/);
+    h.answers[route] = {...packets, slots: [], places: [], unconfirmed: [], pending: [{reason: "schedule_unknown"}]};
+    await open(panel);
+    assert.match(content(panel), /未確認の範囲.*予定日不明/s);
+    assert.doesNotMatch(content(panel), /対象0包|予定0回/);
+    h.answers[route].pending = [];
+    await open(panel);
+    assert.equal(panel.querySelector(".rx-pack-scope"), null);
+    let finish;
+    h.answers[route] = () => new Promise(resolve => {finish = resolve;});
+    const late = open(panel);
+    await settle();
+    h.model.patient = 2;
+    finish(packets);
+    await late;
+    assert.doesNotMatch(content(panel), /合成薬B|合成薬E|候補/);
+  } finally {panel.remove(); impact.remove(); h.restore();}
+}
+
+function partialPackets() {
+  const {packets, history} = packetCase();
+  const event = history("2027-01-10").events[0];
+  const other = {...event, number: 2, before: {...event.before, position: 2, line: {drug_name: "合成薬D"}}};
+  const slot = packets.slots[0], row = slot.changes[0], target = {...row.target, position: 11};
+  const added = {...row, target, change: {...row.change, number: 2}, drug_name: "合成薬D", planned_companions: []};
+  // A single time may have a located target and a second one without any known place.
+  packets.slots[0] = {...slot, changes: [row, added]};
+  const detail = () => sandbox.rxPacketScope(packets, [event, other], () => {}).area.querySelector("details");
+  assert.match(content(detail()), /場所未確認.*01-10夕.*現物未確認　合成薬D/s);
+  // Only B is covered by the package, even if both drugs are stored at the same site.
+  packets.places[0].slots[0] = packets.slots[0];
+  const text = content(detail());
+  assert.match(text, /現物　合成薬B　1回1包の候補.*同包薬　合成薬E.*現物未確認　合成薬D/s);
+  assert.doesNotMatch(text, /現物　合成薬D|現物　合成薬B、合成薬D/);
+}
+
+async function packetBoundaries() {
+  const h = rxWorkspaceHarness({pharmacist: true}), {rx, packets, history} = packetCase();
+  const impact = sandbox.rxChangeImpact(1, 7, 3);
+  const regular = sandbox.rxMedicationHistory({...rx, medication_changes: []}, impact);
+  const panel = sandbox.rxMedicationHistory(rx, impact);
+  document.body.append(regular, panel, impact);
+  try {
+    h.answers["hc/pharmacy/prescriptions"] = p => ({...history(p.on), events: []});
+    await open(regular);
+    assert.equal(h.reads.length, 1);
+    assert.doesNotMatch(content(regular), /旧包/);
+    h.answers["hc/pharmacy/prescriptions"] = p => history(p.on);
+    impact.hidden = true;
+    await open(panel);
+    assert.equal(h.reads.length, 2);
+    assert.match(content(panel), /薬剤師のログイン/);
+    impact.hidden = false;
+    h.answers[route] = () => {throw new Error("offline");};
+    await open(panel);
+    assert.match(content(panel), /旧包の範囲を取得できません.*合成薬B/s);
+    for (const [reason, label] of [["empty_packet", "空包の記録"], ["not_direct", "現認なし"],
+      ["legacy_without_packet", "包の内訳なし"], ["stale_observation", "旧記録"]]) {
+      const row = {...packets.unconfirmed[0], reason};
+      h.answers[route] = {...packets, unconfirmed: [row], places: [packets.places[0], {...packets.places[1], unconfirmed: [row]}]};
+      await open(panel);
+      assert.ok(content(panel).includes(label));
+      assert.doesNotMatch(content(panel), /対象5包|回収済み/);
+    }
+    const event = packets.slots[0].changes[0];
+    event.change.number = 2;
+    h.answers[route] = packets;
+    await open(panel);
+    assert.match(content(panel), /旧包の範囲を取得できません/);
+    assert.doesNotMatch(content(panel), /3包（確認分）/);
+    assert.deepEqual(h.posts, []);
+  } finally {regular.remove(); panel.remove(); impact.remove(); h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("1780 retain unlocated targets at the same dose time", partialPackets)),
+  whenPharmacy(collected("1780 no extra regular read or inferred physical status", packetBoundaries)),
+  whenPharmacy(collected("1780 packet candidates, shared drugs and return after correction", packetHistory)),
   whenPharmacy(collected("1860 distinguish planned companions and return to the open medication", packReview)),
   ...["history", "timeline", "changes"].map(kind => whenPharmacy(collected("1586 patient scope denial in " + kind,
     () => deniedParent(kind, kind === "changes" ? "bad_scope" : "project_not_allowed")))),
