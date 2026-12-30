@@ -778,6 +778,34 @@ async function checkReplacementStaff(change, timing) {
   });
 }
 
+async function checkWorkspaceDisposal() {
+  const outer = rxWorkspaceHarness(), forms = [];
+  const make = h => {
+    const form = h.run("rxForm")(1, rxPreviousRecord(), () => {});
+    forms.push(form);
+    return form;
+  };
+  try {
+    const first = make(outer), later = make(outer);
+    document.body.append(first);
+    await settle();
+    const inner = rxWorkspaceHarness();
+    let a, b;
+    try {
+      a = make(inner);
+      b = make(inner);
+      // Mount an outer editor during the inner check. Mount order does not imply ownership.
+      document.body.append(a, later, b);
+      await settle();
+    } finally {inner.restore();}
+    assert.ok(document.body.contains(first) && document.body.contains(later));
+    assert.ok(!document.body.contains(a) && !document.body.contains(b));
+  } finally {
+    outer.restore();
+    for (const form of forms) form.remove();
+  }
+}
+
 async function checkReplacementRecovery(change, timing) {
   await withPendingReplacement(async ({h, form, issued, note, pending, page}) => {
     const staff = h.model.staff, install = h.run("installStaff");
@@ -2716,6 +2744,7 @@ module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, c
   pendingCopies, retainedCopies, unverifiedCopies, newerChoices, pendingTargets,
   [false, true].map(entered => whenPharmacy(collected("1728 regular infusions " + (entered ? "entered" : "unknown"),
     () => checkRegularInfusions(entered)))),
+  whenPharmacy(collected("1720 職員情報の更新前に終了したテストの処方だけを外す", checkWorkspaceDisposal)),
   replacementStaff, recovery, staffSources, whenPharmacy(collected("1720 recovery draft", checkStaffDraft)), interruptedPatients, interruptedLists,
   ["retry", "failed", "replace"].map(step =>
     whenPharmacy(collected("1720 before detail " + step, () => checkPreviousBeforeDetail(step)))));
