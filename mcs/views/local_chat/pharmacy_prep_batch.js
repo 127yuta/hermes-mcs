@@ -120,8 +120,7 @@ function rxPrepBatch(grid, trigger, apply) {
   const current = (checkPage = !all) => valid() && selection.current({checkPage, periodRows: []});
   let model = rxDoseProjection(selection.rx);
   const selected = selection.selected.map(row => model.index.byKey.get(row.dataset.key));
-  const visible = selection.page.map(row => row.dataset.key);
-  const hidden = selected.length - visible.length;
+  const visible = new Set(selection.page.map(row => row.dataset.key));
   const stale = "処方や対象、編集条件が変わりました。閉じて薬を選び直してください。";
   rxBatchDialog(trigger, RX_PREP_BATCH_TITLE, hc.patient, current, (body, finish) => {
     const panel = el("div", null, "rx-prep-editor");
@@ -138,7 +137,7 @@ function rxPrepBatch(grid, trigger, apply) {
       const include = el("input", null, "", {name: "batch_member", type: "checkbox", checked: true});
       const text = el("span");
       const name = rxInstructionLine(row.source.drugLabel, row.line.drug_name || "薬品名未入力",
-        rxPublicDrugCode(row.line), !visible.includes(row.key) && "開始時は表示外");
+        rxPublicDrugCode(row.line), !visible.has(row.key) && "開始時は表示外");
       targets.append(el("label", null, "", include, el("span", null, "", el("b", name), text)));
       changes.set(row.key, {include, text, before: rxPrepBatchDescription(row)});
     }
@@ -187,7 +186,7 @@ function rxPrepBatch(grid, trigger, apply) {
       }
       fields.hidden = !fields.firstChild;
     };
-    const includeAll = el("button", "表示外の" + hidden + "薬も候補に含める", "text-button", {type: "button", hidden: !hidden});
+    const includeAll = el("button", "", "text-button", {type: "button", hidden: true});
     const narrow = el("button", "", "text-button", {type: "button", hidden: true});
     const status = el("p", "", "rx-batch-caption", {role: "status"});
     const problem = el("p", "", "hc-caution", {role: "alert"});
@@ -250,8 +249,14 @@ function rxPrepBatch(grid, trigger, apply) {
         request.method === "excluded" && !reason.value && (request.type === "line" || detail.value.trim()) ? "包外の理由を選んでください。" :
         request.method === "excluded" && reason.value === "other" && !detail.value.trim() ? "その他の理由を補足してください。" :
         plan?.problem?.reason || "";
-      const summary = ["選択" + selected.length + "薬", hidden && !all && "表示" + visible.length + "薬", hidden && !all && "表示外" + hidden + "薬",
-        all && "表示外も含めて確認", selected.length !== request.keys.length && "選び直して除外" + (selected.length - request.keys.length) + "薬"];
+      const outside = request.keys.filter(key => !visible.has(key)).length;
+      includeAll.hidden = all || !outside;
+      if (!includeAll.hidden) includeAll.textContent = "表示外の" + outside + "薬も候補に含める";
+      const summary = ["選択" + selected.length + "薬"];
+      if (outside && all) summary.push("開始時に表示外の" + outside + "薬を含む");
+      else if (outside) summary.push("表示" + (request.keys.length - outside) + "薬", "表示外" + outside + "薬");
+      const omitted = selected.length - request.keys.length;
+      if (omitted) summary.push("選び直して除外" + omitted + "薬");
       if (counts && !problem.textContent) summary.push("変更候補" + counts.changed + "薬",
         counts.unchanged && "変更なし" + counts.unchanged + "薬", counts.excluded && "対象外" + counts.excluded + "薬",
         to, Object.hasOwn(RX_IX_PROC_METHODS, request.method) && "薬剤師未確認");
@@ -272,7 +277,7 @@ function rxPrepBatch(grid, trigger, apply) {
       accept.disabled = !plan?.ready || !!problem.textContent || composing;
       accept.textContent = accept.disabled ? "入力に反映" : counts.changed + "薬に反映";
     };
-    includeAll.onclick = () => {all = true; includeAll.hidden = true; update(); method.focus();};
+    includeAll.onclick = () => {all = true; update(); method.focus();};
     narrow.onclick = () => {
       if (!plan || narrow.hidden) return;
       for (const [key, {include}] of changes) include.checked = plan.candidates.includes(key);
