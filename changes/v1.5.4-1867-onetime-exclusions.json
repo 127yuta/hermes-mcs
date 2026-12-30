@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "本人や家族の希望で包外にした薬に「今回だけ」を指定",
+  "summary": "本人や家族の希望で薬を一包化から外したとき、次の前回Doでは、元の組の全員と服用時点、服用日を確認できた場合だけ同包に戻す案を出します。原本の指定や安全上の包外は解除しません。",
+  "upgrade": "保存済みの群の印はそのまま使えます。患者ごとの既定や過去の調剤記録は変わりません。",
+  "details": [
+    "中止、休薬、切替元の薬が元の組に含まれる場合や、直前の通常の包装を確認できない場合は未設定にします。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_onetime_packaging.py",
+    "mcs/homecare/pharmacy/pharmacy_onetime_store.py",
+    "tests/homecare/test_pharmacy_onetime_packaging.py",
+    "tests/homecare/test_pharmacy_onetime_store.py"
+  ]
+}

@@ -68,6 +68,57 @@ class OnetimePackaging(unittest.TestCase):
         self.assertEqual(self.marked["prep_groups"][1]["kind"], "separate")
         self.assertEqual(self.third["lines"][0]["started_on"], "2026-03-01")
 
+    def test_only_the_marked_preference_follows_the_drug_when_reordered(self):
+        second = course(2, [group(1, "one_pack", ["evening", "morning"], 2)])
+        second["lines"][0]["pack_exclusion"] = "preference"
+        for rx in (self.first, second, self.third):
+            rx["lines"].append(dict(rx["lines"][0], drug_code="999999993", drug_name="合成薬C錠1mg",
+                                    one_pack=None, pack_exclusion="light"))
+        second["copy_row_ids"] = [1, 2, 3]
+        second["onetime"] = pack.mark(second, exclusion_positions=[1], normal=self.first)
+        self.assertEqual(pack.source_binding(second), second["onetime"]["binding"])
+        a, b, c = self.third["lines"]
+        current = dict(self.third, lines=[c, b, dict(a, pack_exclusion="preference")], copy_row_ids=[3, 2, 1])
+        self.assertEqual(self.plan(previous=second, current=current), {
+            "action": "restore", "clear_exclusion_positions": [3], "one_pack": [None, True, True],
+            "prep_groups": [group(1, "one_pack", ["evening", "morning"], 2, 3)]})
+        for edit in ({"pack_exclusion": "physician"}, {"drug_code": "999999994"}, {"days": 27}):
+            self.unset(previous=second, current=dict(current, lines=[c, b, current["lines"][2] | edit]))
+        second["onetime"]["exclusions"][0]["position"] = 2
+        self.assertRaisesRegex(ValueError, "stale_client", pack.source_binding, second)
+        self.unset(previous=second, current=current)
+
+    def test_only_preference_and_unambiguous_positions_can_be_marked(self):
+        rx = course(2, [group(1, "one_pack", ["evening", "morning"], 2)])
+        for reason in ("", "moisture", "light", "size", "shape", "physician", "prn", "other"):
+            rx["lines"][0]["pack_exclusion"] = reason
+            self.assertRaises(ValueError, pack.mark, rx, exclusion_positions=[1])
+        rx["lines"][0]["pack_exclusion"] = "preference"
+        for positions in ([], [1, 1], [0], [True], [1.0], [3], [2], "1"):
+            self.assertRaises(ValueError, pack.mark, rx, exclusion_positions=positions)
+        for flag in ("original_specified", "pharmacist_confirmation", "period_applicable", "stopped"):
+            self.assertRaises(ValueError, pack.mark, rx | {flag: True}, exclusion_positions=[1])
+        for groups in ([], [group(1, "one_pack", ["morning"], 2)]):
+            partial = course(2, groups)
+            partial["lines"][0]["pack_exclusion"] = "preference"
+            partial["onetime"] = pack.mark(partial, exclusion_positions=[1], normal=self.first)
+            self.unset(previous=partial)
+
+    def test_evening_preference_order_does_not_clear_a_current_instruction(self):
+        second = course(2, [group(1, "one_pack", ["morning"], 1, 2), group(2, "one_pack", ["evening"], 2)])
+        order = dict(kind="packing", status="confirmed", origin={"kind": "manual"}, timings=["evening"],
+                     targets=[dict(scope="line", number=1)], value=dict(method="excluded", exclusion_reason="preference"))
+        second["instructions"] = [order]
+        marker = pack.mark(second, exclusion_positions=[1], normal=self.first)
+        self.assertEqual(marker["exclusions"][0]["timings"], ["evening"])
+        previous = dict(second, onetime=marker)
+        self.assertEqual(self.plan(previous=previous), dict(action="restore", clear_exclusion_positions=[],
+                         one_pack=[True, True], prep_groups=[second["prep_groups"][0], group(2, "one_pack", ["evening"], 1, 2)]))
+        self.unset(previous=previous, current=dict(self.third, instructions=[order]))
+        for change in ({"status": "pending"}, {"starts_on": "2026-02-02"}, {"value": {"method": "excluded"}},
+                       {"origin": {"kind": "dispensing"}}, {"targets": [{"scope": "prescription"}]}):
+            self.assertRaises(ValueError, pack.mark, dict(second, instructions=[order | change]), exclusion_positions=[1])
+
     def test_ordinary_change_and_explicit_clear_both_keep_separate(self):
         before = deepcopy(self.marked)
         self.assertIsNone(cleared := pack.correction(self.marked, supported=True, echoed=self.mark, clear=True))
