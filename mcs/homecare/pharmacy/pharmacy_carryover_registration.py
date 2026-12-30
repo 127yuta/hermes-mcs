@@ -10,6 +10,7 @@ import pharmacy_medication_review as review
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_sources as reads
 import pharmacy_regular_continuation as continuation
+import pharmacy_regular_start_plan as start_plan
 import pharmacy_residual_evidence
 import pharmacy_sources as sources
 
@@ -164,6 +165,70 @@ def review_registration(db, body, draft, read, ctx, *, base):
                for item in checked.get("carryover", {}).get("targets", ())]
     return checked["digest"], {"prescription_id": key, "source_key": request["source_key"],
                                "targets": targets} if targets else None
+
+
+def start_preview(db, body, draft, ctx):
+    """前回Doで確認済みの写し元と同じ処方に限り、採用できる剤の期間を返す。
+
+    表示用の行には日付と理由だけを添える。登録には従来どおり carryover の再照合が必要。
+    """
+    shown = {"lines": [], "carryover": None}
+    origin = draft.get("copy_origin") or {}
+    if (draft.get("prescription_kind") != "regular" or origin.get("kind") != "previous_do"
+            or body.get("read") or body.get("dispensing_link") or not draft.get("digest")):
+        return shown
+    current = draft
+    if "period_origins" in body:
+        origins = body["period_origins"]
+        if (not isinstance(origins, list) or len(origins) != len(draft["lines"])
+                or not all(isinstance(item, dict) for item in origins)):
+            return shown
+        # 空欄に見えても、今回の手入力や明示的な消去を初期状態へ戻さない。
+        current = {**draft, "lines": [
+            {**line, "manual_override": item.get("origin") != "unknown_draft"}
+            for line, item in zip(draft["lines"], origins, strict=True)]}
+    plan = continuation.read(db, current, ctx, planner=start_plan.plan_regular_starts)
+    key, version = draft["copied_from"], origin["source_version"]
+    request = {"patient_id": draft["patient_id"], "prescription_id": key, "version": version,
+               "source_key": body["expected_previous_key"], "targets": []}
+    selected = {}
+    for row in plan["lines"]:
+        shown["lines"].append({**{name: row[name] for name in
+                                  ("position", "rp_no", "decision", "reasons", "reference_started_on")},
+                               "previous_ended_on": row["basis"].get("previous_ended_on")})
+    for group in plan["rp_groups"]:
+        if group["decision"] != continuation.AUTO_INITIAL:
+            continue
+        rows = [plan["lines"][n - 1] for n in group["positions"]]
+        if not all(row["basis"]["previous_prescription_id"] == key and row["basis"]["previous_version"] == version
+                   and row["start_origin"] == row["end_origin"] == start_plan.ORIGIN_AUTO
+                   and not row["extension"]["findings"] for row in rows):
+            continue
+        for row in rows:
+            n = row["position"]
+            dates = {"started_on": row["started_on"], "ended_on": row["ended_on"]}
+            selected[n] = dates
+            request["targets"].append({
+                "target": {"scope": "line", "number": n},
+                "source": {"scope": "line", "number": row["basis"]["previous_position"]},
+                "on": dates["started_on"], "through": dates["ended_on"], "fields": list(FIELDS), "manual": [],
+            })
+    if selected:
+        # 登録時に使えない案は提示しない。入力欄と元の確認値には触れない。
+        lines = [{**line, **selected.get(n, {})} for n, line in enumerate(draft["lines"], 1)]
+        try:
+            _, recorded = review_registration(db, {**body, "carryover": request}, {**draft, "lines": lines},
+                                              None, ctx, base=draft["digest"])
+        except InvalidFields:
+            recorded = None
+        if recorded and len(recorded["targets"]) == len(selected):
+            shown["carryover"] = request
+        else:
+            selected.clear()
+    for row in shown["lines"]:
+        if row["decision"] == continuation.AUTO_INITIAL and row["position"] not in selected:
+            row.update(decision=continuation.REFERENCE_ONLY, reasons=[*row["reasons"], "source_validation_failed"])
+    return shown
 
 
 def _saved(db, record):

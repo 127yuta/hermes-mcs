@@ -247,6 +247,100 @@ class CarryoverRegistration(TestCase):
         with self.assertRaises(InvalidFields):
             self.body()
 
+    def start_request(self, *, values=None, **extra):
+        return {"values": values or self.values(None, None, copied_from=self.old["prescription_id"]),
+                "expected_source_version": self.old["version"], "expected_previous_key": f"source:{self.source_id()}",
+                "regular_starts": True, **extra}
+
+    def start_preview(self, body):
+        return self.w.write("prescription.preview", body)["regular_starts"]
+
+    def test_start_preview_round_trip_keeps_blank_draft_and_registers_once(self):
+        body = self.start_request()
+        before, count = json.dumps(body), self.db.total_changes
+        plain = self.w.write("prescription.preview", {k: v for k, v in body.items() if k != "regular_starts"})
+        result = self.w.write("prescription.preview", body)
+        proposal = result.pop("regular_starts")
+        self.assertEqual(result, plain)
+        self.assertEqual((json.dumps(body), self.db.total_changes), (before, count))
+        self.assertEqual(proposal["carryover"], self.adopted())
+        for n, line in enumerate(proposal["lines"], 1):
+            self.assertEqual(line, {"position": n, "rp_no": 1, "decision": "auto_initial", "reasons": [],
+                                    "previous_ended_on": "2026-12-07", "reference_started_on": START})
+        body.pop("regular_starts")
+        for target in proposal["carryover"]["targets"]:
+            line = body["values"]["lines"][target["target"]["number"] - 1]
+            line.update(started_on=target["on"], ended_on=target["through"])
+        body.update(self.declared(proposal["carryover"]))
+        period = self.w.write("prescription.preview", body)["period_review"]
+        self.assertTrue(period["can_register"])
+        self.assertFalse(period["initial_checked"])
+        request = self.w.request(**body, expected_period_digest=period["digest"])
+        record = self.create(request)
+        self.assertIsNone(record["period_confirmed_at"])
+        self.assertEqual(len(self.saved(record)["targets"]), 2)
+        self.assertEqual(self.create(request), record)
+
+    def test_start_preview_preserves_explicit_clears_and_dates(self):
+        for start, end in ((START, END), (START, None), ("2026-12-09", "2026-12-15")):
+            with self.subTest(start=start, end=end):
+                values = self.values(start, end, copied_from=self.old["prescription_id"])
+                self.assertIsNone(self.start_preview(self.start_request(values=values))["carryover"])
+
+    def test_start_preview_rejects_cleared_origins_per_rp(self):
+        context = self.declared(self.adopted())
+        context.pop("carryover")
+        context["period_context"]["auto_used"] = False
+        context["period_origins"] = [{"origin": "cleared"}, {"origin": "unknown_draft"}]
+        plan = self.start_preview(self.start_request(**context))
+        self.assertIsNone(plan["carryover"])
+        self.assertTrue(all(line["decision"] != "auto_initial" for line in plan["lines"]))
+        self.assertIn("individual_edit_preserved", plan["lines"][0]["reasons"])
+
+    def test_start_preview_uses_each_end_and_excludes_only_a_past_start(self):
+        lines = [_drug("A", 1, days=7, started_on="2026-12-01", ended_on="2026-12-07"),
+                 _drug("B", 2, days=7, started_on="2026-12-04", ended_on="2026-12-10")]
+        self.old = self.confirm(self.w.update(self.old, lines=lines, prep_groups=[], mixes=[]))
+        candidates = [(1, START, END), (2, "2026-12-11", "2026-12-17")]
+        for issued, expected in (("2026-12-07", candidates), ("2026-12-09", candidates[1:]),
+                                 ("2026-12-11", candidates[1:]), ("2026-12-18", [])):
+            with self.subTest(issued=issued):
+                drugs = [_drug("A", 1, days=7), _drug("B", 2, days=7)]
+                values = self.w.values(issued, drugs, copied_from=self.old["prescription_id"])
+                shown = self.start_preview(self.start_request(values=values))
+                targets = (shown["carryover"] or {}).get("targets", [])
+                self.assertEqual([(i["target"]["number"], i["on"], i["through"]) for i in targets], expected)
+                self.assertEqual([i["reference_started_on"] for i in shown["lines"]], [START, "2026-12-11"])
+                self.assertEqual([i["position"] for i in shown["lines"] if i["decision"] == "auto_initial"],
+                                 [i[0] for i in expected])
+
+    def test_start_preview_is_only_for_checked_do_and_same_edition(self):
+        body = self.start_request()
+        for fields in ({"values": self.values(None, None)}, {k: v for k, v in body.items() if k != "expected_previous_key"}):
+            self.assertEqual(self.start_preview({**fields, "regular_starts": True}), {"lines": [], "carryover": None})
+        with self.assertRaises(InvalidFields):
+            self.start_preview(self.start_request(regular_starts=1))
+        with self.assertRaises(InvalidFields):
+            self.start_preview({"id": self.old["prescription_id"], "expected_version": self.old["version"],
+                                "regular_starts": True, "values": self.values()})
+        self.old = self.w.update(self.old, lines=[_drug(key, days=7, started_on="2026-12-02",
+                                                        ended_on="2026-12-08") for key in "AB"],
+                                 prep_groups=[], mixes=[])
+        with self.assertRaises((Conflict, InvalidFields)):
+            self.start_preview(body)
+        self.assertIsNone(self.start_preview(self.start_request())["carryover"])
+
+    def test_start_preview_rechecks_the_source_at_registration(self):
+        body = self.start_request()
+        carry = self.start_preview(body)["carryover"]
+        self.assertIsNotNone(carry)
+        request = self.w.request(self.values(copied_from=self.old["prescription_id"]), **self.declared(carry),
+                                 expected_source_version=body["expected_source_version"],
+                                 expected_previous_key=body["expected_previous_key"])
+        self.admission()
+        self.refused((InvalidFields, Conflict), request)
+        self.assertIsNone(self.start_preview(body)["carryover"])
+
     def test_previous_do_keeps_its_route(self):
         body = self.w.request(self.values(copied_from=self.old["prescription_id"]), **self.declared(self.adopted()),
                               expected_source_version=self.old["version"],
