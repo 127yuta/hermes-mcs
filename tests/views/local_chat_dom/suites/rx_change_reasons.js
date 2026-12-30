@@ -1687,7 +1687,12 @@ async function medicationOverlapTargets() {
   try {
     await settle();
     const hints = med.panel.querySelector(".rx-med-hints");
-    const targets = hints.querySelector(".rx-med-targets");
+    const disclosure = hints.querySelector("details");
+    assert.ok(!disclosure.open);
+    assert.equal(disclosure.querySelector("summary").textContent, "同じ薬の指示を照合　59行");
+    disclosure.open = true;
+    assert.equal(med.collect().medication_changes, undefined);
+    const targets = disclosure.querySelector(".rx-med-targets");
     assert.equal(targets.getAttribute("aria-label"), "同じ薬の指示を照合　59行");
     const actions = targets.querySelectorAll("button");
     assert.equal(actions.length, 59);

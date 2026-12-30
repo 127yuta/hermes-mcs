@@ -406,6 +406,9 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
   const button = (label, onclick, cls = "text-button") => el("button", label, cls, {type: "button", onclick});
   const stop = button("中止・休止を指定", () => open());
   const list = el("div", null, "rx-med-list"), hints = el("div", null, "rx-med-hints");
+  const heading = el("summary", null, "text-button");
+  const targets = el("div", null, "rx-med-targets", {role: "group"});
+  const disclosure = el("details", null, "rx-med-details", heading);
   const editor = el("div", null, "rx-med-editor", {hidden: true});
   panel.append(stop, hints, list, editor);
   editor.addEventListener("keydown", event => {
@@ -425,6 +428,7 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
   };
   function load(rx) {
     current = rx;
+    disclosure.open = false;
     previous = null;
     drafting = null;
     editor.replaceChildren();
@@ -516,7 +520,6 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
     if (signature !== next) renderEntries(changes);
     previous = compared;
     signature = next;
-    hints.replaceChildren();
     // A shared code can call attention to a possible overlap. It never sets the relation.
     const matches = [];
     const prior = compared ? rxMedicationStored(compared).map(row =>
@@ -542,13 +545,25 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
       target.setAttribute("aria-label", name + "　同じ薬の指示を照合");
       matches.push(target);
     }
+    // The list shows at most three rows. Keep longer lists out of the tab order until opened.
+    if (matches.length <= 3) {
+      disclosure.open = false;
+      hints.replaceChildren();
+    }
     if (matches.length === 1) {
       matches[0].textContent = matches[0].getAttribute("aria-label");
       hints.append(matches[0]);
     } else if (matches.length) {
       const label = "同じ薬の指示を照合　" + matches.length + "行";
-      const targets = el("div", null, "rx-med-targets", {role: "group", "aria-label": label}, ...matches);
-      hints.append(el("span", label, "hc-quiet"), targets);
+      targets.setAttribute("aria-label", label);
+      targets.replaceChildren(...matches);
+      if (matches.length <= 3) hints.append(el("span", label, "hc-quiet"), targets);
+      else {
+        heading.textContent = label;
+        if (targets.parentNode !== disclosure) disclosure.append(targets);
+        if (hints.firstChild !== disclosure) hints.replaceChildren(disclosure);
+        else hints.querySelector(".hc-caution")?.remove();
+      }
     }
   }
   function commit(target) {
