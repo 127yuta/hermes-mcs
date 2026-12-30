@@ -1280,6 +1280,7 @@ function rxAmountDetails(row, id, toggle, summary) {
   group.style.alignItems = "start";
   for (const label of divided) label.style.flexBasis = "calc(12ch + var(--space-32))";
   const total = row.portionTotal = el("div", "", "rx-portion-total rx-more-name", {tabIndex: -1, role: "group"});
+  total.rxFieldName = "用量内訳";
   const source = el("div", "", "rx-portion-source");
   source.style.overflowWrap = "anywhere";
   const live = el("span", "", "sr-only", {role: "status", "aria-atomic": "true"});
@@ -1302,7 +1303,8 @@ function rxAmountDetails(row, id, toggle, summary) {
     const unit = unitInput.value.trim();
     const text = rxPortionComparison(row, check, unit);
     // F8 reads the target's name before opening it. Keep the hidden panel silent.
-    const name = row.drugLabel + "　不均等量の内訳全体　" + text;
+    total.rxFieldDetail = "不均等量の内訳全体　" + text;
+    const name = row.drugLabel + "　" + total.rxFieldDetail;
     if (total.getAttribute("aria-label") !== name) total.setAttribute("aria-label", name);
     if (panel.hidden) return;
     const {codes, dose, changed, note} = rxPortionReference(row, check);

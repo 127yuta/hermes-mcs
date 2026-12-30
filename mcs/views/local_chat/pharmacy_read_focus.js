@@ -829,8 +829,10 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     }
     return reverse ? issues.findLast(available) : issues.find(available);
   };
-  const title = ({input, prefix, text}) => {
-    const name = input.getAttribute("aria-label") || prefix || input.closest("label")?.querySelector("span")?.textContent;
+  const title = ({input, prefix, text}, labelled = false) => {
+    // A numbered caption already identifies the field. Keep its dose comparison or supplement type.
+    const name = labelled ? input.rxFieldDetail :
+      input.getAttribute("aria-label") || prefix || input.closest("label")?.querySelector("span")?.textContent;
     return [name, text].filter(Boolean).join("　");
   };
   const label = () => {
@@ -855,7 +857,7 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
       const shortcuts = shared ? "F8 Shift+F8" : key;
       if (short.textContent !== compact) short.textContent = compact;
       if (long.textContent !== caption) long.textContent = caption;
-      const target = where ? issue.text : title(issue);
+      const target = title(issue, Boolean(where));
       button.title = caption + "（" + shortcuts.replace(" ", " / ") + "）　" + target;
       button.setAttribute("aria-keyshortcuts", shortcuts);
       button.setAttribute("aria-label", caption + "　" + target);

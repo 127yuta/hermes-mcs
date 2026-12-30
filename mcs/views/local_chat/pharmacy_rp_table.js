@@ -963,12 +963,12 @@ function rxGrid(record, options = {}) {
       row.drugLabel = name;
       const labels = {drug_name: "薬剤名", drug_code: "薬品コード", code_system: "コード種別", potency: "力価区分",
         unit: "単位", single: "1回量", standard_unit: "標準単位", conversion: "単位変換係数", comment: "コメント"};
+      row.portions.forEach((input, n) => {labels[input.name] = (n + 1) + "回目の量";});
       for (const [key, label] of Object.entries(labels)) {
         const input = row.inputs[key] || row.more[key];
         input.rxFieldName = label;
         input.setAttribute("aria-label", name + " " + label);
       }
-      row.portions.forEach((input, n) => input.setAttribute("aria-label", name + " " + (n + 1) + "回目の量"));
       row.op.setAttribute("aria-label", name + "の操作");
       row.firstChild.textContent = index === 1 ? rpLabel.replace("新しい剤", "新") : "";
       const rp = grid.rpOf(row);
