@@ -1039,7 +1039,7 @@ function rxScheduleImpact(form, capture) {
           };
           if (field === "on_hand_days" && (validation?.stale || !Array.isArray(validation?.unverified_supply_positions) ||
               validation.unverified_supply_positions.length)) {
-            return explain("手持ちの使用記録を確認できません。残薬調整を再読み込みしてください。");
+            return explain("使用記録を確認できません。");
           }
           if (validation?.stale || accept && (result?.revision !== run.revision || run.recheck && !rxEqual(result?.recheck, run.recheck)) ||
               validation?.current_revision !== undefined && validation.current_revision !== result?.revision) {

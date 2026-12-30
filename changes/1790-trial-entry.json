@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "残薬の使用記録を確認できなくなっても試算用の交付日数を保持",
+  "summary": "処方の訂正中に残薬の使用記録が取り消されたときも、手入力した交付日数が欄に残ります。古い試算結果は消え、同じ使用記録を照合できるまで「未確認」と表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "別の使用記録を確認するには、試算欄の交付日数を消してから「残薬調整を再読み込み」を押します。",
+    "入力中は「内訳」を閉じると試算用の入力が消えることを表示します。試算では処方日数や使用記録を変更しません。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_residuals.js", "mcs/views/local_chat/pharmacy_rx_batches.js", "mcs/views/local_chat/homecare.css", "docs/specs/pharmacy-prescription-entry.md"]
+}

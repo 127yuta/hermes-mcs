@@ -431,6 +431,7 @@ function residualCorrection(row) {
   // This hypothetical delivery is local to the comparison, never a field in
   // the prescription draft. Empty, zero and an invalid value are distinct.
   function planInput() {
+    const note = el("p", "「内訳」を閉じると入力は消えます。", "hc-note", {id: result.id + "-expiry", hidden: true});
     const input = el("input", null, "", {type: "text", inputMode: "numeric", autocomplete: "off", "aria-describedby": result.id});
     const error = el("span", "", "field-problem", {role: "status"});
     input.addEventListener("input", event => {
@@ -440,6 +441,8 @@ function residualCorrection(row) {
       input.setAttribute("aria-invalid", String(invalid));
       error.textContent = invalid ? "交付日数は0〜999の整数で入力してください。" : "";
       if (plan?.input !== input) return;
+      note.hidden = !value;
+      input.setAttribute("aria-describedby", value ? result.id + " " + note.id : result.id);
       plan.update?.(invalid || event.isComposing ? undefined : value === "" ? null : Number(value));
     });
     input.addEventListener("change", event => event.stopPropagation());
@@ -450,13 +453,15 @@ function residualCorrection(row) {
       trial.querySelector(".rx-schedule-impact")?.scrollIntoView?.({block: "nearest"});
     });
     const label = el("label", "交付日数（日分・任意・試算のみ）", "rx-field", {hidden: true}, input, error);
-    trial.append(label);
-    return {input, label};
+    const fields = el("div", null, "rx-detail-group", label, note);
+    trial.append(fields);
+    return {input, label, fields};
   }
 
   // Evidence follows the last save. The split plan is bound to the edition opened in this grid.
   const split = !legacy && grid.record === rx ? residualSplit(row, grid, rx, eligible) : null;
-  const area = el("div", null, "actor-restricted", button, result, trial, split);
+  const report = el("div", null, "rx-trial-report", button, result);
+  const area = el("div", null, "actor-restricted", report, trial, split);
   // The last column is the right side on desktop and the only column on a narrow screen.
   area.style.gridColumn = "-2 / -1";
   row.moreBox.append(area);
@@ -492,9 +497,16 @@ function residualCorrection(row) {
   const sameLine = (lines, positions) => !plan?.basis ||
     (plan.basis.line != null && plan.basis.line === trialLine(lines, positions));
   const changedLine = "薬の順番・用量・用法などが訂正元と異なります。";
-  const unverified = reason => {
-    plan.update = null;
-    result.replaceChildren(el("p", reason + "手入力の交付試算は未確認です。", "hc-caution"));
+  // Until the same use is verified, edits only update the notice. Clearing
+  // the trial lets the next explicit read start from the current record.
+  const unverified = (reason, cleared = reason) => {
+    const message = el("p", null, "hc-caution rx-trial-hold");
+    result.replaceChildren(message);
+    plan.update = () => {
+      const text = plan.input.value.trim() ? reason + "手入力の試算は未確認です。" : cleared;
+      if (message.textContent !== text) message.textContent = text;
+    };
+    plan.update();
   };
   const invalidateTrial = () => {
     if (!manual()) return clear();
@@ -555,7 +567,9 @@ function residualCorrection(row) {
       rxShown(button, plan?.basis && form.dataset.stage !== "lines" ? grid.table : null);
     if (!guard()) return clear();
     const read = reads.begin();
-    result.replaceChildren(el("p", "残薬調整を確認しています…" + (previous ? "手入力の交付試算は未確認です。" : "")));
+    const loading = "残薬調整を確認しています…";
+    if (previous) unverified(loading);
+    else result.replaceChildren(el("p", loading));
     try {
       const params = {patient, prescription, part: "evidence"};
       const data = await (shared ? shared(params) : api("hc/pharmacy/residuals", params, {signal: read.signal}));
@@ -589,7 +603,8 @@ function residualCorrection(row) {
       if (previous && (!usage || change.values.use_id !== previous.use_id || change.values.on_hand_days !== previous.on_hand_days ||
           change.stock.item_key !== previous.item_key || change.stock.used_quantity !== previous.used_quantity ||
           change.stock.line_key !== previous.line_key || change.values.current_item_version < previous.current_item_version)) {
-        return unverified("同じ残薬の使用記録を確認できません。別の記録を確認するには入力を消して再読み込みしてください。");
+        return unverified("同じ使用記録を確認できません。交付日数を消して再読み込み。",
+          "今の使用記録を再読み込みしてください。");
       }
       result.replaceChildren(...(usage ? facts.items.filter(item => !usage.includes(item)) : facts.items));
       if (change) {
@@ -611,7 +626,7 @@ function residualCorrection(row) {
             plan = {...planInput(), patient: patientEdition(),
               owns: () => scope.current() && scope.writable() && allowed() && eligible() && !grid.rpSplit && grid.rpOf(row) === rp};
           }
-          const {input, label} = plan;
+          const {input, label, fields} = plan;
           const basis = {...values, ...change.stock, line: previous?.line};
           const caption = el("p", "処方" + line.days + "日分");
           plan.update = value => {
@@ -630,13 +645,14 @@ function residualCorrection(row) {
               else if (plan.rejected) result.replaceChildren(...usage);
               plan.rejected = false;
               label.hidden = false;
-            } else if (previous && input.value.trim()) {
+            } else if (manual()) {
+              // The user may have typed after this evidence read started.
               plan.rejected = true;
               unverified(reason);
             } else {
               const focused = document.activeElement === input;
               plan = null;
-              label.remove();
+              fields.remove();
               for (const item of usage) item.remove();
               result.prepend(el("p", reason, "hc-caution"));
               if (focused) button.focus();
@@ -647,9 +663,9 @@ function residualCorrection(row) {
             // Do not submit the draft for a calculation on return (another drug may still be in IME).
             const value = input.value.trim();
             if (plan.rejected) {
-              result.replaceChildren(el("p", "手入力の交付試算は未確認です。残薬調整を再読み込みしてください。", "hc-caution"));
               if (!shared && !form.rxComposing && validDays.test(value))
                 preview(input, {...values, dispensing_plan_days: Number(value)}, verified);
+              else unverified("残薬調整を再読み込みしてください。");
               return;
             }
             trackTrial(basis);
