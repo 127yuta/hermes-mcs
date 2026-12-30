@@ -10,12 +10,14 @@ from unittest.mock import patch
 
 import homecare_api
 from homecare_records import InvalidFields
+from homecare_store import Conflict
 import homecare_testkit as kit
 import pharmacy_evidence_resume as resume
+import pharmacy_medication_review as medication_review
 import pharmacy_prep as prep
 import pharmacy_prescriptions as prescriptions
 import test_pharmacy_carryover_registration as carryover
-from test_pharmacy_medication_changes import _drug, _item, _ref
+from test_pharmacy_medication_changes import _drug, _item, _packing, _ref
 
 DEFAULT_DAY = "2026-12-01"
 OLD = ("2026-12-01", "2026-12-07")
@@ -221,13 +223,10 @@ class RecheckAdoptedSources(TestCase):
                 self.assertEqual(result[2], peer)
                 self.assertEqual(set(result[1]), axes)
 
-    def test_previous_issue_date_correction_reaches_the_dates_axis(self):
+    def test_previous_issue_date_correction_reaches_only_the_dates_axis(self):
         key = self.capture(self.BOTH)
         self.correct_previous(issued_on="2026-11-30")
-        result = self.invalidated(key)
-        for position in (1, 2):
-            self.assertIn("dates", result[position])
-            self.assertNotIn("current_quantity", result[position])
+        self.assertEqual(self.invalidated(key), {n: {"dates": ["change_updated"]} for n in (1, 2)})
 
     def test_previous_edition_is_still_checked_at_capture_and_lost_source_is_not_unchanged(self):
         revision = self.send("prepare")["revision"]
@@ -240,3 +239,101 @@ class RecheckAdoptedSources(TestCase):
         result = self.invalidated(key)
         for position in (1, 2):
             self.assertEqual(set(result[position]), {"packaging", "dates", "current_quantity"})
+
+    # ---- 前回の指示。番号ではなく中身で比べ、種類ごとの軸に届ける ----
+
+    def reregister(self, *, lines=None, **previous):
+        """指示を持つ前回処方を確定し直し、その版から引き継いだ処方を登録し直す。"""
+        self.void(self.rx)
+        lines = lines or _lines(*OLD)
+        old = self.w.update(self.case.old, lines=lines, prep_groups=[], mixes=previous.pop("mixes", []), **previous)
+        self.case.old = self.case.confirm(old)
+        self.rx = self.case.create(self.w.request(self.case.values()))
+
+    def void(self, rx):
+        prescriptions.void(self.db, rx["prescription_id"], "entry_error", "合成の取消",
+                           expected_version=rx["version"], actor=self.w.actor)
+
+    def test_removing_one_instruction_does_not_renumber_the_other_drug(self):
+        self.reregister(instructions=[_packing(1), _packing(2)])
+        key = self.capture(self.BOTH)
+        self.correct_previous(instructions=[_packing(2)])
+        self.assertEqual(self.invalidated(key), {1: {"packaging": ["change_updated"]}, 2: {}})
+
+    def test_instruction_and_component_numbers_follow_the_reordered_rows(self):
+        def mixing(number):
+            return dict(kind="mixing", origin={"kind": "manual"}, status="confirmed",
+                        targets=[{"scope": "line", "number": number}],
+                        value={"method": "compound", "mix_scope": "single_agent",
+                               "components": [{"line_no": number, "role": "active", "ratio": "1"}]})
+
+        lines = _lines(*OLD)[::-1]
+        for number, line in enumerate(lines, 1):
+            line["rp_no"] = number
+        self.reregister(instructions=[mixing(1), mixing(2)])
+        key = self.capture(self.BOTH)
+        # 行も指示も逆順にする。対象と成分の行番号は、並べ替えた後の同じ薬を指す。
+        self.correct_previous(lines, instructions=[mixing(1), mixing(2)])
+        self.assertEqual(self.invalidated(key), self.UNCHANGED)
+
+    def test_losing_a_shared_target_reaches_the_remaining_drug(self):
+        both = _packing(1, targets=[{"scope": "line", "number": n} for n in (1, 2)])
+        self.reregister(instructions=[both])
+        key = self.capture(self.BOTH)
+        self.correct_previous(instructions=[_packing(1)])
+        self.assertEqual(self.invalidated(key), {n: {"packaging": ["change_updated"]} for n in (1, 2)})
+
+    def test_previous_schedule_note_reaches_dates_and_quantity_but_not_packaging(self):
+        def schedule(start):
+            return dict(kind="schedule", status="unknown", origin={"kind": "manual"}, starts_on=start,
+                        targets=[{"scope": "line", "number": 1}])
+
+        self.reregister(instructions=[schedule(OLD[0])])
+        key = self.capture(self.BOTH)
+        self.correct_previous(instructions=[schedule("2026-12-02")])
+        # 日程の訂正は前回処方の期間確定を外すため、Bの日付も未確定になる。
+        old = prescriptions.prescription(self.db, self.case.old["prescription_id"])
+        self.assertFalse(old.get("period_confirmed_at"))
+        result = self.invalidated(key)
+        self.assertEqual(set(result[1]), {"dates", "current_quantity"})
+        self.assertEqual(result[2], {"dates": ["change_updated"]})
+
+    # ---- 版で守る経路。採用できなくなった行は、前回のメモだけの訂正でも失効する ----
+
+    def reasons(self):
+        current = self.w.saved_course(self.rx)
+        matches = medication_review.regular_references(self.db, self.w.pid, current)["matches"]
+        return [match["reasons"] for match in matches]
+
+    def test_copy_is_invalidated_when_its_source_edition_can_no_longer_be_adopted(self):
+        for name in ("memo", "receipt"):
+            with self.subTest(change=name):
+                self.doCleanups()
+                self.setUp()
+                self.void(self.rx)
+                values = dict(self.case.values(), copied_from=self.case.old["prescription_id"])
+                self.rx = self.case.create(self.w.request(values, expected_source_version=self.case.old["version"]))
+                self.assertEqual(self.reasons(), [[], []])
+                key = self.capture(self.BOTH)
+                if name == "memo":
+                    self.w.update(self.case.old, note="合成メモ")
+                else:
+                    self.case.receipt()
+                # 版が進むと登録側の照合が複製元を採用できなくなる。行の内容が同じでも出所を失う。
+                self.assertEqual(self.reasons(), [["other_copy_origin"]] * 2)
+                result = self.invalidated(key)
+                for position in (1, 2):
+                    self.assertEqual(set(result[position]), {"packaging", "dates", "current_quantity"})
+
+    def test_line_naming_the_previous_edition_is_invalidated_alone(self):
+        self.void(self.rx)
+        change = _item("none", start="2026-12-08", previous=_ref(self.case.old, 1), role="continue")
+        self.rx = self.case.create(self.w.request(dict(self.case.values(), medication_changes=[change])))
+        key = self.capture(self.BOTH)
+        self.w.update(self.case.old, note="合成メモ")
+        self.assertIn("previous_changed", self.reasons()[0])
+        result = self.invalidated(key)
+        self.assertEqual(set(result[1]), {"packaging", "dates", "current_quantity", "old_packet_impact"})
+        self.assertEqual(result[2], {})
+        with self.assertRaises(Conflict):
+            self.case.confirm(self.rx)

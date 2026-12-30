@@ -9,7 +9,7 @@ from mcs_util import payload_hash, positive
 import pharmacy_carryover as carryover
 import pharmacy_evidence_recheck as recheck
 import pharmacy_home_observations as home
-from pharmacy_instructions import positions
+from pharmacy_instructions import _signature, positions
 import pharmacy_medication_review as review
 import pharmacy_pack_review_scope as pack
 import pharmacy_packet_evidence as packets
@@ -122,52 +122,78 @@ _IDENTITY = tuple(k for k in prescriptions.LINE_FIELDS
                   if k not in (*_PACKING, *_AMOUNT, "started_on", "ended_on", "rp_no", "mix_no"))
 
 
-def _source_row(previous, ref):
-    """引継ぎ元の1行を軸ごとの中身で表す。版番号と並び順は出所の変化にしない。"""
-    n, lines = ref["position"], previous["lines"]
-    if not 0 < n <= len(lines) or lines[n - 1]["position"] != ref["stored_position"]:
+# 指示の種類ごとの影響軸。ここにない注射系の指示は投与方法なので、3軸すべてで比べる。
+_ORDER_AXES = {"schedule": ("dates", "current_quantity"),
+               **dict.fromkeys(("packing", "processing", "mixing", "topical_mix", "powder_liquid_mix"), ("packaging",))}
+_AXES = ("packaging", "dates", "current_quantity")
+
+
+def _edition(db, ident, version):
+    """前回版を読み、行と指示を番号でなく中身で表す。"""
+    previous = prescriptions.prescription(db, ident, for_review=True, positions=True,
+                                          include_instruction_state=True, include_empty_instructions=True)
+    if previous["version"] != version:
         raise ValueError
-    line = lines[n - 1]
+    lines, groups, mixes = previous["lines"], previous["prep_groups"], previous["mixes"]
+    keys = [payload_hash([line.get(k) for k in _IDENTITY]) for line in lines]
+    orders = [(item["kind"], positions(item["targets"], lines, groups),
+               payload_hash(_signature(item, lines, groups, mixes, keys))) for item in previous["instructions"]]
+    return previous, keys, orders
 
-    def same(row):
-        return [row.get(k) for k in _IDENTITY]
 
-    def members(numbers):
-        return sorted(payload_hash(same(lines[m - 1])) for m in numbers)
-
-    groups = [[g.get("kind"), g.get("label"), g.get("timings"), g.get("note"), members(g["positions"])]
-              for g in previous["prep_groups"] if n in g["positions"]]
+def _source_row(edition, n):
+    """引継ぎ元の1行を軸ごとの中身で表す。版番号と、行や指示の並び順は変化にしない。"""
+    previous, keys, orders = edition
+    line = previous["lines"][n - 1]
+    groups = sorted(payload_hash([g.get("kind"), g.get("label"), g.get("timings"), g.get("note"),
+                                  sorted(keys[m - 1] for m in g["positions"])])
+                    for g in previous["prep_groups"] if n in g["positions"])
     mix = previous["mixes"][line["mix_no"] - 1] if line.get("mix_no") else {}
-    orders = [{k: v for k, v in i.items() if k != "targets"} for i in previous["instructions"]
-              if n in positions(i["targets"], lines, previous["prep_groups"])]
-    base = [ref["prescription_id"], same(line)]
-    return dict(packaging=[*base, [line.get(k) for k in _PACKING], groups, mix.get("ratio_text"), mix.get("note"), orders],
-                dates=[*base, previous["issued_on"], [line.get(k) for k in ("days", "started_on", "ended_on")]],
-                current_quantity=[*base, [line.get(k) for k in _AMOUNT]])
+    parts = dict(packaging=[[line.get(k) for k in _PACKING], groups, mix.get("ratio_text"), mix.get("note")],
+                 dates=[previous["issued_on"], [line.get(k) for k in ("days", "started_on", "ended_on")]],
+                 current_quantity=[[line.get(k) for k in _AMOUNT]])
+    return {axis: [previous["prescription_id"], keys[n - 1], parts[axis],
+                   sorted(sig for kind, members, sig in orders
+                          if n in members and axis in _ORDER_AXES.get(kind, _AXES))] for axis in _AXES}
 
 
 def _carried(db, rows):
-    """引継ぎの行ごとの照合値と、参照した前回版。前回処方の読取りは版ごとに1回。"""
-    editions = {}
+    """引継ぎの行ごとの照合値と、参照した前回版。版も行も解決は1回だけ。"""
+    editions, sources_by_row = {}, {}
+
+    def edition(ref):
+        key = ref["prescription_id"], ref["version"]
+        if key not in editions:
+            editions[key] = _edition(db, *key)
+        return editions[key]
 
     def basis(ref, axis):
         if not ref:
             return None
-        key = ref["prescription_id"], ref["version"]
-        if key not in editions:
-            editions[key] = prescriptions.prescription(db, key[0], for_review=True, positions=True,
-                                                       include_instruction_state=True, include_empty_instructions=True)
-            if editions[key]["version"] != key[1]:
+        n, stored = ref["position"], ref["stored_position"]
+        key = ref["prescription_id"], ref["version"], n, stored
+        if key not in sources_by_row:
+            previous = edition(ref)
+            if not 0 < n <= len(previous[0]["lines"]) or previous[0]["lines"][n - 1]["position"] != stored:
                 raise ValueError
-        return _source_row(editions[key], ref)[axis]
+            sources_by_row[key] = _source_row(previous, n)
+        return sources_by_row[key][axis]
+
+    def packing(parts):
+        # 前回の指示番号は、その版の指示の中身に置き換える。版を特定できなければ比較しない。
+        ref = next((part["source"] for part in parts if part["source"]), None)
+        for part in parts:
+            numbers = part["previous_instructions"]
+            if numbers and not ref:
+                raise ValueError
+            yield dict(part, source=basis(part["source"], "packaging"),
+                       previous_instructions=sorted(edition(ref)[2][n - 1][2] for n in numbers))
 
     changes = []
     for row in rows:
         pos = row["row_key"]
-        for field, axis in (("packing", "packaging"), ("period", "dates"), ("quantity", "current_quantity")):
-            value = row[field]
-            if field == "packing":
-                value = [dict(part, source=basis(part["source"], axis)) for part in value]
+        for field, axis in zip(("packing", "period", "quantity"), _AXES, strict=True):
+            value = list(packing(row[field])) if field == "packing" else row[field]
             changes.append(dict(change_id=f"carry:{pos}:{axis}", target_ids=[pos], axes=[axis],
                                 digest=payload_hash([basis(row["source"], axis), value])))
     return changes, sorted(editions)
