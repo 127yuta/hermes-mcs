@@ -7,9 +7,11 @@ from unittest.mock import patch
 
 from homecare_records import InvalidFields
 from homecare_store import transaction
+import homecare_absences
 import homecare_testkit as kit
 import pharmacy_inquiries as inquiries
 import pharmacy_prescriptions as prescriptions
+import pharmacy_residual_reconciliation as reconciliation
 from test_pharmacy_medication_changes import _drug, _item, _world
 
 
@@ -99,6 +101,22 @@ class ScheduleProposal(TestCase):
         key = dict(item_key=item["item_key"], prescription=original["id"])
         used = self.w.write("residual.use", dict(key, expected_version=item["version"], days=7,
                                                  prescription_version=saved["version"]))["record"]
+        missing = self.lookup(request, **original)
+        self.assertEqual(missing["validation"]["unverified_supply_positions"], [1])
+        self.assertEqual((missing["status"], missing["continued_targets"]), ("hold", []))
+        self.assertTrue(missing["requires_review"])
+        self.assertEqual(missing["summary"]["held_line_count"], 1)
+        self.assertIn("unverified_supply", missing["lines"][0]["reasons"])
+        change = request["changes"][0]
+        change.update(use_id=used["uses"][0]["use_id"], current_item_version=used["version"])
+        for field in ("use_id", "current_item_version"):
+            partial = deepcopy(request)
+            partial["changes"][0].pop(field)
+            self.assertEqual(self.lookup(partial, **original)["validation"]["unverified_supply_positions"], [1])
+            for invalid in (0, True, "1"):
+                partial["changes"][0][field] = invalid
+                with self.assertRaises(InvalidFields):
+                    self.lookup(partial, **original)
         shown = self.lookup(request, **original)
         self.assertEqual(shown["validation"]["unverified_supply_positions"], [])
         self.assertEqual(shown["lines"][0]["after"]["planned_doses"], 56)
@@ -109,11 +127,58 @@ class ScheduleProposal(TestCase):
         self.values["lines"] = [_bid("B")]
         self.assertFalse(self.lookup(request, **original)["validation"]["applicable"])
         self.values["lines"] = [_bid()]
-        self.w.write("residual.cancel-use", dict(key, expected_version=used["version"], reason="合成訂正"))
+        cancelled = self.w.write("residual.cancel-use", dict(key, expected_version=used["version"], reason="合成訂正"))["record"]
         current = self.lookup(dict(request, expected_revision=shown["revision"]), **original)
         self.assertTrue(current["validation"]["stale"])
         self.assertEqual(current["validation"]["unverified_supply_positions"], [1])
         self.assertFalse(current["validation"]["applicable"])
+
+        reused = self.w.write("residual.use", dict(key, expected_version=cancelled["version"], days=7,
+                                                   prescription_version=saved["version"]))["record"]
+        active, = [u for u in reused["uses"] if not u["cancelled_at"]]
+        self.assertNotEqual(active["use_id"], change["use_id"])
+        self.assertEqual((used["version"], reused["version"]), (2, 4))
+        for ids in ({}, {"use_id": active["use_id"]}, {"current_item_version": reused["version"]}):
+            wrong = _request(dict(change, **ids), kind="line", mode="on_hand_days")
+            held = self.lookup(wrong, **original)
+            self.assertEqual(held["validation"]["unverified_supply_positions"], [1])
+            self.assertFalse(held["validation"]["applicable"])
+        change.update(use_id=active["use_id"], current_item_version=reused["version"])
+        self.assertTrue(self.lookup(request, **original)["validation"]["applicable"])
+
+    def test_use_identity_is_unique_and_bound_to_the_selected_line(self):
+        self.values["lines"] = [_bid(), _bid("B", 2)]
+        saved = self.w.create("2027-01-01", self.values["lines"])
+        self.values.pop("patient_id")
+        pid = saved["prescription_id"]
+        original = dict(id=pid, expected_version=saved["version"])
+        result = reconciliation.read(self.db, self.w.pid, pid, actor=self.w.actor, allowed=None,
+                                     expected_version=saved["version"])
+        first, other = result["lines"]
+        first.update(active_days=7, use_id=31)
+        use = dict(use_id=31, current_item_version=2, suggested_days=7, line_key=first["line_key"], line_no=1,
+                   state="active", current_version=saved["version"], prescription_id=pid)
+        change = dict(position=1, on_hand_days=7, dispensing_plan_days=21, use_id=31, current_item_version=2)
+        request = _request(change, mode="on_hand_days")
+        with patch.object(reconciliation, "read", return_value=result):
+            result["uses"] = [use]
+            self.assertTrue(self.lookup(request, **original)["validation"]["applicable"])
+            for uses in ([use, use], [dict(use, line_key=other["line_key"], line_no=2)],
+                         [dict(use, current_version=saved["version"] + 1)], [dict(use, suggested_days=6)],
+                         [dict(use, prescription_id=pid + 1)], [dict(use, state="recheck")]):
+                result["uses"] = uses
+                self.assertEqual(self.lookup(request, **original)["validation"]["unverified_supply_positions"], [1])
+            result["uses"] = [use]
+            with patch.dict(result["basis"], patient_id=self.w.pid + 1):
+                self.assertEqual(self.lookup(request, **original)["validation"]["unverified_supply_positions"], [1])
+            first.update(use_id=32)
+            result["uses"] = [dict(use, state="cancelled"), dict(use, use_id=32, current_item_version=4)]
+            held = self.lookup(request, **original)
+            self.assertEqual(held["validation"]["unverified_supply_positions"], [1])
+            self.assertEqual([row["decision"] for row in held["lines"]], ["hold", "outside_scope"])
+            self.assertFalse(held["validation"]["applicable"])
+            change.update(use_id=32, current_item_version=4)
+            self.assertTrue(self.lookup(request, **original)["validation"]["applicable"])
 
     def test_protected_edits_and_incomplete_rp_are_not_applied(self):
         self.values["lines"] = [_bid("A"), _bid("B")]
@@ -125,6 +190,8 @@ class ScheduleProposal(TestCase):
         protected = self.lookup(dict(both, protected_positions=[2]))
         self.assertFalse(protected["validation"]["applicable"])
         self.assertIn("manual_input_conflict", protected["lines"][1]["reasons"])
+        manual = _request(dict(position=1, days=14), dict(position=2, days=14), kind="line")
+        self.assertTrue(self.lookup(dict(manual, protected_positions=[2]))["validation"]["applicable"])
         mixed = _request(dict(position=1, days=14), dict(position=2, days=21))
         self.assertFalse(self.lookup(mixed)["validation"]["applicable"])
 
@@ -204,6 +271,91 @@ class ScheduleProposal(TestCase):
             values.update(id=record["inquiry_id"], expected_version=record["version"])
         with transaction(self.db):
             return inquiries.write_tx(self.db, "inquiry." + step, values, actor=self.w.actor, registry=kit.REGISTRY)
+
+    def previous(self):
+        rx = self.w.create("2026-12-18", [_bid(days=14, start="2026-12-18")])
+        prior = prescriptions.confirm_periods(self.db, rx["prescription_id"], expected_version=rx["version"],
+                                              registry=kit.REGISTRY, actor=self.w.actor)
+        return dict(prescription_id=prior["prescription_id"], version=prior["version"], position=1)
+
+    def reflected(self, lines):
+        saved = self.w.create("2027-01-01", self.values["lines"])
+        self.values.pop("patient_id")
+        other = self.w.create("2027-01-01", lines, institution="合成医療機関")
+        for line in lines:
+            draft = self.inquiry("save", values={"patient_id": self.w.pid, "prescription_id": saved["prescription_id"],
+                                 "category": "residual", "target_drug": line["drug_name"], "kind": "inquiry",
+                                 "content": "合成の照会", "rationale": "合成の理由", "to_whom": "合成医", "channel": "phone"})
+            sent = self.inquiry("send", draft, sent_at="2027-01-01T08:00")
+            answered = self.inquiry("answer", sent, answered_at="2027-01-01T09:00", answer="合成回答", answer_source="合成医")
+            self.inquiry("resolve", answered, status="reflected", reflected_prescription_id=other["prescription_id"])
+        return {"id": saved["prescription_id"], "expected_version": saved["version"]}
+
+    def extension(self, event):
+        prior = self.previous()
+        original = self.reflected([_bid(days=35)])
+        request = _request(dict(position=1, effective_days=35), mode="effective_days")
+        self.assertTrue(self.lookup(request, **original)["validation"]["applicable"])
+        if event == "hospital":
+            homecare_absences.create(self.db, dict(patient_id=self.w.pid, kind=event, started_on="2027-02-01"),
+                                     actor=self.w.actor)
+        else:
+            extra = {"ends_on": "2027-02-02"} if event == "hold" else {}
+            self.w.create("2026-12-31", [_drug("C", 1, days=1)], kind="temporary",
+                          changes=[_item(event, previous=prior, start="2027-02-01", **extra)])
+        result = self.lookup(request, **original)
+        row, = result["lines"]
+        self.assertEqual(row["after"]["ends_on"], "2027-02-04")
+        self.assertEqual(row["input"]["after"]["days_inputs"]["prescription_days"], 28)
+        self.assertIn("schedule_intersection_new", row["reasons"])
+        self.assertFalse(result["validation"]["applicable"])
+
+    def test_extended_into_stop(self):
+        self.extension("stop")
+
+    def test_extended_into_hold(self):
+        self.extension("hold")
+
+    def test_extended_into_hospital(self):
+        self.extension("hospital")
+
+    def test_history_failure_holds_even_when_both_reads_fail(self):
+        self.previous()
+        self.values["lines"] = [_bid(days=14)]
+        for source in ("pharmacy_care_transitions.read", "pharmacy_carryover._bindings"):
+            with self.subTest(source=source), patch(source, side_effect=RuntimeError):
+                result = self.lookup(_request(dict(position=1, days=28)))
+                self.assertIn("history_unchecked", result["lines"][0]["reasons"])
+                self.assertFalse(result["validation"]["applicable"])
+
+    def test_failed_history_does_not_prevent_manual_registration(self):
+        with patch("pharmacy_carryover._bindings", side_effect=RuntimeError):
+            result = self.lookup(self.changes)
+            self.assertFalse(result["validation"]["applicable"])
+            saved = self.w.create("2027-01-01", [_bid(days=14)])
+        self.assertEqual(saved["lines"][0]["days"], 14)
+
+    def test_line_shortening_conflicts_with_fixed_end(self):
+        self.values["lines"] = [_bid(ended_on="2027-01-28")]
+        original = self.reflected([_bid(days=21)])
+        for field, mode in (("days", "prescription_days"), ("effective_days", "effective_days")):
+            with self.subTest(field=field):
+                result = self.lookup(_request({"position": 1, field: 21}, kind="line", mode=mode), **original)
+                row, = result["lines"]
+                self.assertEqual(row["input"]["after"]["schedule_days"], 21)
+                self.assertEqual(row["after"]["ends_on"], "2027-01-28")
+                self.assertIn("manual_input_conflict", row["reasons"])
+                self.assertFalse(result["validation"]["applicable"])
+
+    def test_shared_rp_with_different_reflected_days(self):
+        self.values["lines"] = [_bid(), _bid("B")]
+        original = self.reflected([_bid(days=21), _bid("B", 2, 14)])
+        request = _request(dict(position=1, effective_days=21), dict(position=2, effective_days=14), mode="effective_days")
+        result = self.lookup(request, **original)
+        self.assertEqual([r["input"]["after"]["schedule_days"] for r in result["lines"]], [21, 14])
+        self.assertEqual([r["decision"] for r in result["lines"]], ["hold", "hold"])
+        self.assertIn("shared_scope_changed", result["target_groups"][0]["reasons"])
+        self.assertFalse(result["validation"]["applicable"])
 
     def test_only_reflected_same_line_can_change_effective_days(self):
         saved = self.w.create("2027-01-01", self.values["lines"])

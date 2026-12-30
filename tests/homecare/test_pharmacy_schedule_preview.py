@@ -147,6 +147,19 @@ class PharmacySchedulePreviewTests(TestCase):
         self.assertEqual((other["decision"], other["diff"]["comparison_status"], other["reasons"]), ("outside_scope", "same", []))
 
 
+    def test_unreadable_history_is_not_cancelled_out_or_applied_to_other_rows(self):
+        finding = {"kind": "changes", "reasons": ["history_unchecked"]}
+        uncertain = line(extension={"findings": [finding]})
+        outside = line(2, 2, line_kind="prn")
+        for before, after in ((uncertain, line()), (line(), uncertain), (uncertain, uncertain)):
+            result = build([before, outside], [after, outside])
+            first, second = result["lines"]
+            self.assertEqual(first["decision"], "hold")
+            self.assertIn("history_unchecked", first["reasons"])
+            self.assertEqual(second["decision"], "outside_scope")
+            self.assertEqual(second["diff"]["comparison_status"], "excluded")
+            self.assertFalse(result["auto_applicable"])
+
     def test_many_rows_keep_their_own_dose_differences(self):
         before_rows = [line(i, (i - 1) // 2 + 1, days=14) for i in range(1, 61)]
         after_rows = [line(i, (i - 1) // 2 + 1, days=21) for i in range(1, 61)]
@@ -231,6 +244,10 @@ class PharmacySchedulePreviewTests(TestCase):
         self.assertIn("added_after_selection", rows[3]["reasons"])
 
     def test_previous_end_difference_uses_only_after_first_dose_and_confirmed_previous_end(self):
+        for reason in ("period_conflict", "previous_period_unknown", "explicit_end_mismatch", "previous_days_invalid"):
+            with self.subTest(reason=reason):
+                result = build([line()], [line(reasons=[reason])])
+                self.assertIsNone(result["lines"][0]["diff"]["previous_end_diff_days"])
         for previous, expected in (("2026-01-09", 1), ("2026-01-10", 0), ("2026-01-11", -1)):
             row = line(basis={"previous_ended_on": previous})
             result = build([row], [deepcopy(row)])

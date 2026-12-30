@@ -37,7 +37,8 @@ _BASIS_COMPARE_KEYS = (
     "previous_prescription_id", "previous_version", "previous_position", "previous_stored_position",
     "end_derivation", "previous_started_on", "previous_ended_on", "previous_span_days", "previous_days",
 )
-_UNCONFIRMED_PREVIOUS = {"period_unconfirmed", "previous_voided", "previous_version_mismatch", "period_version_mismatch"}
+_UNCONFIRMED_PREVIOUS = {"period_unconfirmed", "previous_voided", "previous_version_mismatch", "period_version_mismatch",
+                         "previous_period_unknown", "period_conflict", "explicit_end_mismatch", "previous_days_invalid"}
 
 
 def _require(ok, field):
@@ -135,9 +136,10 @@ def _days_inputs(line):
     }
 
 
-def _expansion_line(line, inputs):
+def schedule_line(line):
     """計算済みの終了日は再利用せず、明示の固定末だけを展開に渡す。"""
-    row = dict(line, ended_on=line["fixed_end"], days=inputs["prescription_days"])
+    inputs = _days_inputs(line)
+    row = dict(line, ended_on=line.get("fixed_end", line.get("ended_on")), days=inputs["prescription_days"])
     row.pop("ends_on", None)
     effective = inputs["effective_days"]
     if inputs["effective_days_confirmed"] and _pos_int(effective):
@@ -160,7 +162,7 @@ def _prepare_state(state, name, operation, max_days):
     lines = [_validate_line(line, i) for i, line in enumerate(state["lines"], 1)]
     _require(len({line["position"] for line in lines}) == len(lines), "lines.position")
     inputs = [_days_inputs(line) for line in lines]
-    expanded = [_expansion_line(line, days) for line, days in zip(lines, inputs, strict=True)]
+    expanded = [schedule_line(line) for line in lines]
     plans = dose_schedule.expand_prescription_schedules(
         expanded, instructions=state.get("instructions"), groups=list(state.get("groups") or ()), max_days=max_days)
     by_key = {}
@@ -208,7 +210,8 @@ def _fingerprint_state(state, by_key):
         "shared": _digest([state.get("groups") or [], state.get("mixes") or [], fields("position", "rp_no", "mix_no", "one_pack")]),
         "exclusions": _digest([fields("line_kind", "pack_exclusion", "packing"), [v["plan"]["exclusion_reason"] for v in by_key.values()]]),
         "period": _digest([fields("fixed_end", *_PERIOD_KEYS), [_schedule_part(v["plan"]) for v in by_key.values()]]),
-        "supply": _digest([v["days_inputs"] for v in by_key.values()]),
+        "supply": _digest([fields("use_id", "current_item_version", "unverified_supply"),
+                           [v["days_inputs"] for v in by_key.values()]]),
         "basis": _digest([state.get("basis"), fields("basis", "extension", "decision", "reasons", "provisional")]),
     }
 
@@ -241,8 +244,10 @@ def _finding_key(finding):
     reasons = finding.get("reasons")
     if isinstance(reasons, (list, tuple)):
         reasons = sorted(str(reason) for reason in reasons)
+    # 別紙との重複区間は試算の末日で切られる。同じ開始・時点の重複を延長だけで新規にしない。
+    end = None if finding.get("kind") == "prescription" else finding.get("ends_on")
     return _digest([finding.get("kind"), finding.get("reference"), reasons, finding.get("timing"),
-                    finding.get("starts_on"), finding.get("ends_on")], "lines.extension.findings")
+                    finding.get("starts_on"), end], "lines.extension.findings")
 
 
 def _overlap_keys(line, doses):
@@ -268,9 +273,19 @@ def _manual_conflict(line, operation):
     return any(line.get(key) in _MANUAL_ORIGINS for key in keys)
 
 
+def _unchecked(line):
+    return ("history_unchecked" in (line.get("reasons") or ())
+            or any("history_unchecked" in (item.get("reasons") or ())
+                   for item in (line.get("extension") or {}).get("findings", ())))
+
+
 def _intrinsic_problems(info, operation):
     line, plan = info["line"], info["plan"]
     reasons = set()
+    if _unchecked(line):
+        reasons.add("history_unchecked")
+    if line.get("unverified_supply"):
+        reasons.add("unverified_supply")
     if plan["status"] == "excluded":
         reasons.add("schedule_excluded")
     elif plan["status"] != "resolved":
@@ -325,6 +340,8 @@ def _pair_problems(before, after, operation, basis_changes):
         return {"target_missing_after"}
     old, new = before["line"], after["line"]
     reasons = _intrinsic_problems(after, operation)
+    if _unchecked(old):
+        reasons.add("history_unchecked")
     if before["plan"]["status"] == "unresolved":
         reasons.add("comparison_unresolved")
     if before["plan"]["status"] == "excluded":
@@ -346,6 +363,8 @@ def _pair_problems(before, after, operation, basis_changes):
         end = plan["ends_on"]
         if new.get("days_kind") != "dose_days" and not plan["basis"].get("courses"):
             end = period_end(plan["starts_on"], after["schedule_days"]) or end
+            if end and end < fixed and before["schedule_days"] != after["schedule_days"]:
+                reasons.add("manual_input_conflict")
         if end and end > fixed or any(day > fixed for day, _ in after["doses"]):
             reasons.add("fixed_end_exceeded")
     if operation["days_input"] in ("on_hand_days", "dispensing_plan_days") and before["schedule_days"] != after["schedule_days"]:
@@ -419,7 +438,7 @@ def _group_targets(rows, before, after):
             for info in after.values():
                 if info["line"].get("rp_no") != number:
                     continue
-                shared = pharmacy_rp._shared(info["line"])
+                shared = pharmacy_rp._shared(info["line"]), info["schedule_days"]
                 if shared not in shared_values:
                     shared_values.append(shared)
             if len(shared_values) > 1:
