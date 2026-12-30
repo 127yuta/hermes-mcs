@@ -404,13 +404,19 @@ def temporary_line(rx, line, changes):
             or line.get("temporary") is True or any(change.get("role") in roles for change in changes))
 
 
+def needs_change_review(change):
+    """現在の薬の役割や変更の根拠を再確認する必要があるか。"""
+    return (change.get("confirmation") in ("pending", "conflict") or change.get("role") == "unknown"
+            or change.get("relation") in ("hold", "switch", "replace", "unknown"))
+
+
 def _check_members(rx, rows):
     """印の指定とは別に、元の組に戻す薬だけを各版の行番号で確かめる。"""
     changes = rx.get("medication_changes") or ()
     for p in rows:
         current = [change for change in changes if change.get("position") == p]
         _check(not temporary_line(rx, rx["lines"][p - 1], current))
-        _check(not any(change.get("relation") == "replace" for change in current))
+        _check(rx["lines"][p - 1].get("role") != "unknown" and not any(map(needs_change_review, current)))
 
 
 def carry_over(previous, current, *, normal=None, recovery=False, supported=False, draft=False):

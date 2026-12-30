@@ -347,7 +347,11 @@ def _eval_packaging(draft, normal, history_latest, eff_defaults, void_ids, exclu
             or _protected_packaging(normal, {work["copy_row_ids"][p - 1] for p in rows})
             or _history_blocks_restore(history_latest, void_ids, work, normal, rows)):
         return blocked
-    return {**res, "reasons": ["onetime_restore_if_same_composition"], "state": "onetime", "marked": mk}
+    # 復元する組とは別の組で離脱があっても、その組を次回の候補に含めない。
+    groups = [g for g in res["prep_groups"] if excluded_pos.isdisjoint(g["positions"])]
+    packed = {p for g in groups if g["kind"] == "one_pack" for p in g["positions"]}
+    return {**res, "prep_groups": groups, "one_pack": [True if p in packed else None for p in range(1, len(work["lines"]) + 1)],
+            "reasons": ["onetime_restore_if_same_composition"], "state": "onetime", "marked": mk, "restored": rows}
 
 def _eval_zero_dispense(draft, history, zd_inputs):
     if zd_inputs is None or not isinstance(zd_inputs, dict):
@@ -397,7 +401,7 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
         orders, ev_k, ev_rc, cur_c, prev_c = _line_orders(draft, pos), ev_kinds[pos], ev_rechecks[pos], cur_chgs[pos], prev_chgs[pos]
         temp = onetime.temporary_line(draft, line, cur_c)
         chg_ends = any(c.get("relation") in ("stop", "transfer") for c in (*cur_c, *prev_c)) or any(c.get("relation") == "switch" and c.get("confirmation") not in ("pending", "conflict") for c in prev_c)
-        chg_recheck = (chg_oob or pos in external_chgs or any(c.get("confirmation") in ("pending", "conflict") or c.get("relation") in ("hold", "switch", "replace", "unknown") or c.get("role") == "unknown" for c in cur_c)
+        chg_recheck = (chg_oob or pos in external_chgs or any(map(onetime.needs_change_review, cur_c))
                        or any(c.get("confirmation") in ("pending", "conflict") or c.get("relation") in ("hold", "replace", "total", "none", "unknown") for c in prev_c))
         ends = bool(ev_k & {"stop", "transfer"}) or draft_stopped or line.get("stopped") is True or temp or chg_ends
         crush = draft.get("crush_restricted") is True or line.get("crush_restricted") is True or any(line.get(k) is not None for k in ("crush_feasible", "crush_confirmed", "crush_judgment")) or any(g.get("kind") == "crush" and pos in (g.get("positions") or ()) for g in draft.get("prep_groups") or ()) or any(o.get("kind") == "processing" for o in orders)
@@ -432,12 +436,12 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
             pkg = _pkg("none", reasons=["ends_this_time"])
         elif bad or date_bad or "strength_change" in ev_k or bool(ev_rc) or crush or narc or line.get("original_specified") is True or (line.get("pack_exclusion") and pos not in pkg_plan.get("clear_exclusion_positions", ())):
             pkg = _pkg("unset", reasons=["packaging_blocked"])
-        elif pkg_plan["action"] == "restore":
+        elif pos in broken:
+            pkg = _pkg("unset", reasons=["copack_member_departed"])
+        elif pkg_plan["action"] == "restore" and pos in pkg_plan["restored"]:
             pkg = _pkg("restore", "packaging_only" if leftover else "normal", pos in pkg_plan["marked"], [deepcopy(g) for g in pkg_plan["prep_groups"] if pos in g["positions"]], pkg_plan["reasons"])
         elif pkg_plan["action"] == "unset" and (pos in pkg_plan["marked"] or pkg_plan["state"] in ("expired", "onetime")):
             pkg = _pkg("unset", reasons=pkg_plan["reasons"])
-        elif pos in broken:
-            pkg = _pkg("unset", reasons=["copack_member_departed"])
         else:
             pkg = _pkg("carry", "packaging_only" if leftover else "normal", False, (), ["packaging_only_with_leftover" if leftover else "ordinary_carry"])
         if pkg["action"] == "unset" and not ends and not (bad or date_bad):

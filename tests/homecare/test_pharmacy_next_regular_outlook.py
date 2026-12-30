@@ -97,6 +97,30 @@ class NextRegularOutlookTest(unittest.TestCase):
                         self.assertEqual(plan["prep_groups"][0]["positions"], [1, 2])
                         self.assertEqual(result["items"][2]["axes"]["packaging"]["action"], "none")
 
+    def test_departure_in_an_independent_pack_never_restores_its_partner(self):
+        other = [regular_line("合成薬" + s, "69000000" + str(n), rp_no=2, one_pack=True)
+                 for n, s in enumerate("CD", 3)]
+        group = grp(2, "one_pack", ["morning", "evening"], 3, 4)
+        normal = dict(self.normal, lines=[*self.normal["lines"], *other],
+                      prep_groups=[*self.normal["prep_groups"], group])
+        rx = self.preference()
+        rx.update(lines=[*rx["lines"], *other], copy_row_ids=[1, 2, 3, 4],
+                  prep_groups=[*rx["prep_groups"], group], onetime_exclusion_positions=[1])
+        temp = shaped(dict(role="temporary", position=3, relation="none", confirmation="confirmed",
+                           evidence="prescription", starts_on="2026-02-01"))
+        for changes, events in (([temp], []), ([], [dict(ACCESS, kind="stop", position=3)])):
+            with self.subTest(changes=changes):
+                result = self.run_eval(dict(rx, medication_changes=changes), normal=normal, latest_events=events)
+                plan = result["summary"]["packaging_plan"]
+                self.assertEqual(plan["action"], "restore")
+                self.assertEqual([g["positions"] for g in plan["prep_groups"]], [[1, 2]])
+                self.assertEqual(plan["one_pack"], [True, True, None, None])
+                self.assertEqual([i["axes"]["packaging"]["action"] for i in result["items"]],
+                                 ["restore", "restore", "none", "unset"])
+                partner = result["items"][3]
+                self.assertEqual(partner["classification"], outlook.NEEDS_RECHECK)
+                self.assertIn("copack_member_departed", partner["axes"]["packaging"]["reasons"])
+
     def test_exclusion_and_separate_group_can_be_marked_together(self):
         rx = self.preference()
         rx["lines"][1] = dict(rx["lines"][1], one_pack=None)
