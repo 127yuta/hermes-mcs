@@ -183,10 +183,30 @@ def _carried(db, rx, refs, rows):
     return changes, [(previous["prescription_id"], previous["version"])] if previous else []
 
 
+_NO_DEFAULTS = dict(packs=[], drugs=[], holder="", crush_all=False, print=[], note="")
+
+
+def _default_rows(rx, targets, defaults):
+    """行ごとの患者既定。版番号・適用日・理由は影響に数えない(版そのものは照合値に含める)。
+
+    患者共通の設定は全行に、製品ごとの指定はその製品の行と、調剤群・混合・剤でつながる行に当てる。
+    """
+    settings = dict(_NO_DEFAULTS, **(defaults[0]["values"] if defaults else {}))
+    products = {line["position"]: (line.get("code_system"), line.get("drug_code")) for line in rx["lines"]}
+    linked, digests = recheck.linked_positions(targets), {}
+    for pos in products:
+        group = linked[pos]
+        if group not in digests:
+            codes = {products[k] for k in group}
+            drugs = sorted((d for d in settings["drugs"] if (d["code_system"], d["drug_code"]) in codes),
+                           key=lambda d: (d["code_system"], d["drug_code"], d["kind"]))
+            digests[group] = payload_hash(dict(settings, drugs=drugs))
+        yield dict(change_id=f"defaults:{pos}", prescription_id=rx["prescription_id"], target_ids=[pos],
+                   axes=["packaging"], digest=digests[group])
+
+
 def _changes(db, rx, courses, ctx, basis, editions):
     pid = rx["prescription_id"]
-    defaults = prep.defaults(db, rx["patient_id"], 1, end=rx["issued_on"])
-    yield dict(change_id="defaults", prescription_id=pid, axes=["packaging"], digest=payload_hash(defaults))
     for row in (*basis["dispensing_records"], *basis["stale_unmatched"]):
         pos = row.get("position")
         edge_pos = pos if pos is not None else row.get("reviewed_position")
@@ -264,12 +284,13 @@ def _read(db, patient, pid, ctx):
                            target_ids=[line["position"] for line in lines])
                        for k, h in scope.items() if k != pid and h["issued_on"] == rx["issued_on"])]
     targets = list(_targets(rx))
+    defaults = prep.defaults(db, patient, 1, end=rx["issued_on"])
     editions = []
-    changes = list(_changes(db, rx, courses, ctx, basis, editions))
+    changes = [*_default_rows(rx, targets, defaults), *_changes(db, rx, courses, ctx, basis, editions)]
     return dict(patient_id=patient, prescription_id=pid, version=data["version"], staff_id=actor,
                 staff_role=staff.PHARMACIST, source_key=payload_hash(series),
                 authorized=True, source_in_scope=True, registered=True, fetch_status="ok",
-                revision=payload_hash([data["revision"], basis["revision"], editions]), targets=targets, prescriptions=papers,
+                revision=payload_hash([data["revision"], basis["revision"], editions, defaults]), targets=targets, prescriptions=papers,
                 counts=list(_counts(data, targets)), visits=data["visits"], supply=list(_supply(data)),
                 inquiries=list(_inquiries(basis, scope)), observations=list(_observations(db, data, rx, courses)),
                 changes=changes)
