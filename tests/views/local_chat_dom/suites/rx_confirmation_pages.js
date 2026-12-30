@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), path = require("node:path");
 const {Element, document, sandbox, content, button} = require("../runtime");
-const {rxElectronicLine} = require("../rx_support");
+const {rxElectronicLine, rxChecked} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 function visible(node) {
@@ -31,6 +31,43 @@ function checkPeriodFocus() {
   observer.disconnect();
 }
 
+function checkLongReview() {
+  const {el, fitReview, rxRegistrationReview} = sandbox;
+  const lines = Array.from({length: 20}, (_, i) => rxElectronicLine("合成薬" + (i + 1), {
+    rp_no: i === 4 ? 4 : i + 1, started_on: i === 0 || i === 2 ? null : i === 19 ? "2027-01-09" : "2027-01-10",
+  }));
+  const periods = {period_context: {auto_used: true},
+    period_origins: lines.map(line => ({origin: !line.started_on ? "cleared" : line.rp_no === 20 ? "batch_reference" : "auto"}))};
+  const input = {lines}, checked = rxChecked({values: input, ...periods}).data;
+  for (const p of checked.period_review.periods) {
+    if (p.started_on) p.previous_end = p.rp_no === 20 ? "2027-01-08" : "2027-01-09";
+  }
+  const review = rxRegistrationReview(1, checked, () => true, {submission: {input, periods}, pharmacist: true});
+  const status = review.periods.node.querySelector(".rx-period-summary");
+  assert.equal(status.getAttribute("role"), "status");
+  const summary = status.textContent;
+  assert.equal(review.periods.box, null);
+  assert.match(summary, /^処方全体の期間は未確定で登録します。\n開始日が空欄の薬　剤1 合成薬1、剤3 合成薬3\n/);
+  assert.equal(summary.match(/2027-01-09/g).length, 1);
+  assert.match(summary, /前回2027-01-09まで　剤2、剤4、剤6、.*剤19\n前回2027-01-08まで　剤20$/);
+
+  const subject = el("p", "合成患者", "review-subject"), header = el("div", null, "review-header", subject);
+  const nav = el("div", null, "review-pages"), panel = el("div", null, "review-content", review.periods.node);
+  const details = el("div", null, "review-details", header, nav, panel);
+  subject.offsetHeight = 38;
+  header.offsetHeight = 88;
+  nav.offsetHeight = 51;
+  details.scrollHeight = 1340;
+  for (const [height, top, padding] of [[567, "88px", "143px"], [210, "38px", "93px"], [160, "auto", "42px"]]) {
+    details.clientHeight = height;
+    const observer = fitReview(details, header, panel);
+    assert.equal(nav.style.top, top);
+    assert.equal(details.style.scrollPaddingBlockStart, padding);
+    assert.equal(details.tabIndex, 0);
+    observer.disconnect();
+  }
+}
+
 async function checkPrescriptionReviewPages() {
   const {el, reviewAction, rxTable, ResizeObserver, requestAnimationFrame} = sandbox, focused = document.activeElement;
   const {showModal, close, getBoundingClientRect} = Element.prototype, observers = new Set(), frames = [];
@@ -50,6 +87,7 @@ async function checkPrescriptionReviewPages() {
       disconnect() {observers.delete(this.run);}
     };
     checkPeriodFocus();
+    checkLongReview();
     Element.prototype.showModal = function() {
       dialog = this;
       dialog.open = true;
@@ -248,6 +286,9 @@ async function checkPrescriptionReviewPages() {
 // measure page 10 and both registration verbs at 320px / 200% in Chrome.
 function checkNarrowReview() {
   const css = fs.readFileSync(path.join(path.dirname(process.argv[2]), "style.css"), "utf8");
+  assert.match(css, /\.review-pages\s*\{[^}]*position:\s*sticky/, "keep page navigation in reach on tall items");
+  assert.match(css, /\.action-review:has\(\.review-pages\) \.rx-field > span\s*\{[^}]*white-space:\s*normal/,
+    "wrap the preparation reason label inside the review at 200% text size");
   const narrow = css.split("@media (max-width: 470px) {").slice(1).map(block => block.split("\n}")[0]).join("\n");
   assert.match(narrow, /\.review-compact-tabs \.tab\s*\{[^}]*white-space:\s*normal/, "allow the entire page count to wrap");
   const actions = css.split("@container review-form (max-width: 470px) or (width < 17rem) {")[1].split("\n}")[0];
