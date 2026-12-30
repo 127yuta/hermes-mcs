@@ -105,8 +105,8 @@ class FixedTimelineL01(TestCase):
         request = self.w.request(**body, expected_period_digest=review["digest"], confirm_periods=True)
         return self.w.write("prescription.create", request)["record"]
 
-    def reorder(self, record, order, **extra):
-        """行の並びを替え、行番号を指す指示と包の対象も同じ薬へ付け替えて訂正する。"""
+    def reordered(self, record, order, **extra):
+        """行の並びを替え、行番号を指す指示と包の対象も同じ薬へ付け替えた訂正内容。"""
         rx = prescriptions.prescription(self.db, record["prescription_id"])
         names = [row["drug_name"][-1] for row in rx["lines"]]
         moved = {names.index(key) + 1: n for n, key in enumerate(order, 1)}
@@ -118,7 +118,11 @@ class FixedTimelineL01(TestCase):
             row.update(direction=old_row["direction"], dosage=old_row["dosage"])
         changes = [{**item, "position": moved[item["position"]]} for item in rx["medication_changes"]]
         groups = [{**group, "positions": sorted(moved[p] for p in group["positions"])} for group in rx["prep_groups"]]
-        return self.w.update(rx, lines=lines, medication_changes=changes, prep_groups=groups, mixes=[], **extra)
+        return rx, dict(lines=lines, medication_changes=changes, prep_groups=groups, mixes=[], **extra)
+
+    def reorder(self, record, order, **extra):
+        rx, fields = self.reordered(record, order, **extra)
+        return self.w.update(rx, **fields)
 
     def facts(self, record):
         """薬ごとの用量・時点・期間、包装構成、指示の時点と期間と由来、次回定期の候補を読む。"""
@@ -189,6 +193,8 @@ class FixedTimelineL01(TestCase):
                 self.assertEqual(read(), plain)
                 observed = self.observed()
                 self.assertEqual(observed, [(old["prescription_id"], n) for n in members] if present else [])
+                # 登録時の期間確定で版2。
+                self.assertEqual((saved["version"], saved["period_confirmed_by"]), (2, self.actor))
                 expected = self.facts(saved)
                 rows, doses, packs, changes, carried = expected
                 self.assertEqual(rows, {"A": (28, ["morning"], "2027-01-04", "2027-01-31"),
@@ -210,21 +216,24 @@ class FixedTimelineL01(TestCase):
                 self.assertEqual({k: v for k, v in _line(saved, "D").items() if k not in period},
                                  {k: v for k, v in _line(old, "D").items() if k not in period})
                 untouched = _line(saved, "D")
+                first = prescriptions.prescription(self.db, saved["prescription_id"])
+                confirmed = (first["period_confirmed_by"], first["period_confirmed_at"])
+                self.assertIsNotNone(confirmed[1])
                 record = saved
                 for step in case["replays"]:
                     order = step["order"]
                     # The catalog's reread is a display order only: reading never rewrites the stored rows.
                     if step["id"] != "reread":
                         extra = {"note": step["note"]} if "note" in step else {}
-                        previous_version = record["version"]
                         record = self.reorder(record, order, **extra)
-                        self.assertEqual(record["version"], previous_version + 1)
                         stored = order
+                    self.assertEqual(record["version"], {"reorder": 3, "correct": 4, "reread": 4}[step["id"]])
                     before = self.db.total_changes
                     self.assertEqual(self.facts(record), expected, step["id"])
                     current = prescriptions.prescription(self.db, record["prescription_id"])
                     self.assertEqual(_line(current, "D"), untouched)
                     self.assertEqual(current["note"], step.get("note", ""))
+                    self.assertEqual((current["period_confirmed_by"], current["period_confirmed_at"]), confirmed)
                     self.assertEqual([row["drug_name"][-1] for row in
                                       prescriptions.prescription(self.db, record["prescription_id"])["lines"]], stored)
                     # The old version's use is kept but must be rechecked; it never moves to another row.
@@ -241,6 +250,35 @@ class FixedTimelineL01(TestCase):
                 self.assertEqual(prescriptions.prescription(self.db, old["prescription_id"]), before_old)
         self.assertEqual(seen, set(product((False, True), repeat=3)))
         self.assertEqual(transitions, 24)
+
+    def test_period_confirmation_survives_the_same_order_a_note_and_line_moves(self):
+        """同じ順、注記だけ、B と C の位置が動かない入替、B と C の入替の順に訂正する(#1754)。"""
+        steps = (("ABCD", ""), ("ABCD", "合成の注記訂正"), ("DBCA", "合成の注記訂正"), ("DCBA", "合成の注記訂正"))
+        for variant in CASES["L01"]["variants"]:
+            with self.subTest(variant=variant["id"]):
+                self.patient = self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
+                case = replay("L01", variant["id"])
+                old, _ = self.previous(case)
+                record = self.register(case, old)
+                first = prescriptions.prescription(self.db, record["prescription_id"])
+                confirmed = (first["period_confirmed_by"], first["period_confirmed_at"])
+                self.assertEqual(first["version"], 2)
+                self.assertIsNotNone(confirmed[1])
+                expected = self.facts(record)
+                for version, (order, note) in enumerate(steps, 3):
+                    rx, fields = self.reordered(record, list(order), note=note)
+                    view = self.w.write("prescription.preview", {
+                        "values": fields, "id": rx["prescription_id"], "expected_version": rx["version"]})
+                    self.assertFalse(view["carryover_invalidated"])
+                    record = self.w.update(rx, **fields)
+                    now = prescriptions.prescription(self.db, record["prescription_id"])
+                    self.assertEqual(("".join(row["drug_name"][-1] for row in now["lines"]), now["version"]),
+                                     (order, version))
+                    self.assertEqual(self.facts(record), expected)
+                    for key in "ABCD":
+                        self.assertEqual(_line(now, key), _line(first, key))
+                    self.assertTrue(view["period_confirmation_kept"])
+                    self.assertEqual((now["period_confirmed_by"], now["period_confirmed_at"]), confirmed)
 
     def pack_reviews(self, rx):
         impact = pharmacy_api.read(
