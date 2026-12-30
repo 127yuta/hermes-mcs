@@ -17,6 +17,7 @@ import pharmacy_medication_review as medication_review
 import pharmacy_prep as prep
 import pharmacy_prescriptions as prescriptions
 import test_pharmacy_carryover_registration as carryover
+from test_pharmacy_carryover_registration import END, START
 from test_pharmacy_medication_changes import _drug, _item, _packing, _ref
 
 DEFAULT_DAY = "2026-12-01"
@@ -185,7 +186,7 @@ class RecheckAdoptedSources(TestCase):
     def correct_previous(self, lines=None, **fields):
         if lines is None:
             lines = _lines(*OLD)
-        self.w.update(self.case.old, lines=lines, prep_groups=[], mixes=[], **fields)
+        self.w.update(self.case.old, lines=lines, prep_groups=[], **{"mixes": []} | fields)
 
     def test_reordering_previous_rows_keeps_each_source(self):
         key = self.capture(self.BOTH)
@@ -242,13 +243,14 @@ class RecheckAdoptedSources(TestCase):
 
     # ---- 前回の指示。番号ではなく中身で比べ、種類ごとの軸に届ける ----
 
-    def reregister(self, *, lines=None, **previous):
+    def reregister(self, *, lines=None, current=None, **previous):
         """指示を持つ前回処方を確定し直し、その版から引き継いだ処方を登録し直す。"""
         self.void(self.rx)
         lines = lines or _lines(*OLD)
         old = self.w.update(self.case.old, lines=lines, prep_groups=[], mixes=previous.pop("mixes", []), **previous)
         self.case.old = self.case.confirm(old)
-        self.rx = self.case.create(self.w.request(self.case.values()))
+        values = dict(self.case.values(), **(current or {}))
+        self.rx = self.case.create(self.w.request(values))
 
     def void(self, rx):
         prescriptions.void(self.db, rx["prescription_id"], "entry_error", "合成の取消",
@@ -297,6 +299,65 @@ class RecheckAdoptedSources(TestCase):
         result = self.invalidated(key)
         self.assertEqual(set(result[1]), {"dates", "current_quantity"})
         self.assertEqual(result[2], {"dates": ["change_updated"]})
+
+    def test_partner_of_a_written_ratio_is_compared_even_when_it_is_not_linked(self):
+        def mixed(*keys, start=OLD[0], end=OLD[1], amount="1"):
+            # AとCは同じ剤の混合、Bは別の剤。Cは今回と用量が違い、前回の行と対応しない。
+            lines = []
+            for key in keys:
+                extra = dict(days=7, started_on=start, ended_on=end)
+                if key == "C":
+                    extra["amount"] = amount
+                line = _separate_rp(key, **extra)
+                if key != "B":
+                    line.update(rp_no=1, mix_no=1, mixing=True)
+                lines.append(line)
+            return lines
+
+        mixes = [{"mix_no": 1, "rp_no": 1, "ratio_text": "1:2", "note": ""}]
+
+        def other_dose():
+            return mixed("A", "C", "B", amount="3")
+
+        def reversed_order():
+            return mixed("C", "A", "B")
+
+        for change in (other_dose, reversed_order):
+            with self.subTest(change=change.__name__):
+                self.doCleanups()
+                self.setUp()
+                self.reregister(lines=mixed("A", "C", "B"), mixes=mixes,
+                                current={"lines": mixed("A", "C", "B", start=START, end=END, amount="2"),
+                                         "mixes": mixes})
+                key = self.capture({n: ("changes",) for n in (1, 3)})
+                self.correct_previous(change(), mixes=mixes)
+                old = prescriptions.prescription(self.db, self.case.old["prescription_id"])
+                self.assertTrue(old["period_confirmed_at"])
+                result = self.invalidated(key)
+                self.assertIn("packaging", result[1])
+                self.assertEqual(result.get(3, {}), {})
+
+    def test_linked_row_without_a_public_source_is_still_comparable(self):
+        ended = _item("none", start=OLD[0], role="new", ends_on=OLD[1], position=1)
+        self.reregister(instructions=[_packing(1)], medication_changes=[ended])
+        self.assertIn("ended", self.reasons()[0])
+        key = self.capture(self.BOTH)
+        self.assertEqual(self.invalidated(key), self.UNCHANGED)
+        # 引継ぎの計算の後で行の対応が失われた場合は、指示の番号を解決せず比較不可にする。
+        module, calls = resume.snapshot.carryover, []
+        real = module._bindings
+
+        def lose_links(*args):
+            previous, links = real(*args)
+            calls.append(links)
+            return previous, links if len(calls) % 2 else {}
+
+        with patch.object(module, "_bindings", lose_links):
+            self.assertEqual(self.send("compare", recheck_id=key), resume.snapshot.compare(None, None))
+        # 出所を公開しない行でも、対応する前回の指示の中身は比べる。
+        self.w.update(self.case.old, lines=_lines(*OLD), prep_groups=[], mixes=[], instructions=[],
+                      medication_changes=[ended])
+        self.assertEqual(self.invalidated(key), {1: {"packaging": ["change_updated"]}, 2: {}})
 
     # ---- 版で守る経路。採用できなくなった行は、前回のメモだけの訂正でも失効する ----
 
