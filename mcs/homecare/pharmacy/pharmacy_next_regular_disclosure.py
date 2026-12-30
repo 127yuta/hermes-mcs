@@ -73,8 +73,9 @@ def _changes(draft):
 
 def _instruction(draft, pos, timing, reasons, changes):
     line = draft["lines"][pos - 1]
-    default = "一包化" if line.get("one_pack") else "包装指定なし"
-    method = _packing(draft.get("prep_groups", ()), pos, timing, default)
+    groups = draft.get("prep_groups", ())
+    grouped = any(g["kind"] == "one_pack" and pos in g["positions"] for g in groups)
+    method = _packing(groups, pos, timing, "一包化" if line.get("one_pack") and not grouped else "包装指定なし")
     if line.get("stopped") or "latest_stop" in reasons:
         return "中止"
     if "latest_transfer" in reasons:
@@ -86,28 +87,11 @@ def _instruction(draft, pos, timing, reasons, changes):
     return method
 
 
-def _current_only(draft, result):
-    rows = []
-    changes = _changes(draft)
-    for item in result["items"]:
-        pos = item["position"]
-        if pos is None:
-            continue
-        line = draft["lines"][pos - 1]
-        if not line.get("drug_name"):
-            continue
-        for timing in dict.fromkeys(line.get("timings") or [None]):
-            slot = TIMING_WORDS.get(timing, timing or "時点不明")
-            instruction = _instruction(draft, pos, timing, item["reasons"], changes)
-            rows.append(dict(position=line.get("position", pos), drug_name=line["drug_name"], timing=timing,
-                             source_ref=None, text=f"今回の{slot}は{instruction}。次回の見通しは未判定"))
-    return rows
-
-
 def _project(draft, summary, result, evidence):
     refs = {r["position"]: r for k, rows in summary["references"].items()
             if k.startswith("dispensing_") or k == "new_only" for r in rows}
     current, basis, status = [], [], "ready"
+    ready = summary["status"] == "ready"
     changes = _changes(draft)
     stopped = ("中止" in changes.values() or any(line.get("stopped") for line in draft["lines"])
                or any(row["position"] and "latest_stop" in row["reasons"] for row in result["items"]))
@@ -115,6 +99,8 @@ def _project(draft, summary, result, evidence):
         if "zero_dispense_failed" in item["reasons"]:
             continue
         pos, axes = item["position"], item["axes"]
+        if not ready and (pos is None or not item["drug_name"]):
+            continue
         stored, timings, bucket = _targets(item, draft, refs, evidence)
         pkg, period = axes["packaging"], axes["period_basis"]
         reasons = list(dict.fromkeys(item["reasons"] + pkg["reasons"] + period["reasons"]))
@@ -138,7 +124,9 @@ def _project(draft, summary, result, evidence):
             else:
                 instruction = _instruction(draft, pos, timing, reasons, changes)
                 condition = "次回は要確認"
-                if cls == outlook.CANDIDATE:
+                if not ready:
+                    condition = "次回の見通しは未判定"
+                elif cls == outlook.CANDIDATE:
                     future = _packing(pkg["prep_groups"], pos, timing, "包装未定") if pkg["action"] == "restore" else instruction
                     condition = f"次回は同じ構成なら{future}が候補"
                 elif cls == outlook.ENDS_THIS_TIME:
@@ -146,8 +134,11 @@ def _project(draft, summary, result, evidence):
             slot = TIMING_WORDS.get(timing, timing or "時点不明")
             text = f"今回の{slot}は{instruction}" if pos is not None else f"{slot}は前回非交付"
             current.append({**target, "text": f"{text}。{condition}"})
-            basis.append((target, cls, bucket, reasons, period, item["confirmation_only"]))
+            if ready:
+                basis.append((target, cls, bucket, reasons, period, item["confirmation_only"]))
     zero = result["summary"]["zero_dispense_status"]
+    if not ready:
+        return current, None, summary["status"] if summary["status"] in _STATUS else "unknown", zero
     return current, basis, "failed" if zero == "failed" else status, zero
 
 
@@ -182,9 +173,9 @@ class Disclosure:
             return None
         self._request = None
 
-        def unavailable(status, current=None):
+        def unavailable(status):
             self.clear()
-            return dict(status=status, zero_dispense_status=None, reason=_STATUS[status], expanded=False, owner=None, current=current or [], details=None)
+            return dict(status=status, zero_dispense_status=None, reason=_STATUS[status], expanded=False, owner=None, current=[], details=None)
 
         if (authorized is not True or type(patient_id) is not int or patient_id <= 0
                 or not isinstance(draft, dict) or draft.get("patient_id") != patient_id):
@@ -203,14 +194,11 @@ class Disclosure:
                 if result["status"] != "ok":
                     return unavailable(result["status"])
                 summary = entry.summarize_entry(draft, comparison=comparison)
-                status = summary["status"]
-                if status != "ready":
-                    return unavailable(status if status in _STATUS else "unknown", _current_only(draft, result))
-                if not result["items"]:
+                if not result["items"] and summary["status"] == "ready":
                     return unavailable("unknown")
                 self._cache = _project(draft, summary, result, evidence)
                 self._key = key
-            elif expanded is not None:
+            elif expanded is not None and self._cache[1] is not None:
                 self._expanded = expanded
         except PermissionError:
             return unavailable("denied")
@@ -219,6 +207,8 @@ class Disclosure:
         current, basis, status, zero = self._cache
         if self._expanded and self._details is None:
             self._details = _details(basis)
-        reason = "前回非交付の取得に失敗" if zero == "failed" else _STATUS.get(status)
+        reason = _STATUS.get(status)
+        if zero == "failed":
+            reason = (f"{reason}。" if basis is None else "") + "前回非交付の取得に失敗"
         return dict(status=status, zero_dispense_status=zero, reason=reason, expanded=self._expanded, owner=site if self._expanded else None,
                     current=deepcopy(current), details=deepcopy(self._details) if self._expanded else None)

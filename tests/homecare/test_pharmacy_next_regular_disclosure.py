@@ -193,6 +193,26 @@ class DisclosureTest(unittest.TestCase):
         self.draft["medication_changes"] = [dict(relation="stop", previous=dict(position=2), confirmation="pending")]
         self.assertIn("変更要確認", self.read()["current"][2]["text"])
 
+    def test_one_pack_mark_does_not_extend_a_group_to_other_timings(self):
+        self.draft["prep_groups"] = [group(1, "one_pack", ["morning"], 1)]
+        self.draft["onetime"] = None
+        for comparison in (None, self.args["comparison"]):
+            rows = self.read(comparison=comparison)["current"]
+            self.assertIn("朝は一包化", rows[0]["text"])
+            self.assertIn("夕は包装指定なし", rows[1]["text"])
+            self.assertIn("夕は一包化", rows[3]["text"])  # 群のない旧形式の行印。
+
+    def test_cache_without_comparison_keeps_zero_dispense_status(self):
+        with patch.object(disclosure.outlook, "evaluate", wraps=disclosure.outlook.evaluate) as calc, \
+                patch.object(disclosure.entry, "summarize_entry", wraps=disclosure.entry.summarize_entry) as summary:
+            for inputs, zero in ((None, "not_requested"), ({}, "ok"), (dict(prescriptions=None), "failed")):
+                args = dict(comparison=None, zero_dispense_inputs=inputs)
+                first = self.read(**args)
+                self.assertEqual(self.read("registration", expanded=True, **args), first)
+                self.assertEqual((first["status"], first["zero_dispense_status"]), ("not_fetched", zero))
+                self.assertFalse(first["expanded"])
+            self.assertEqual((calc.call_count, summary.call_count), (3, 3))
+
     def test_zero_status(self):
         for inputs, expected in ((None, "not_requested"), ({}, "ok"), (dict(prescriptions=None), "failed")):
             view = self.read(zero_dispense_inputs=inputs)
