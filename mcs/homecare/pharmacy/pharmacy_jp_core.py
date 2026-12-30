@@ -183,16 +183,15 @@ def _days(value):
 def _requested(line, instruction, missing):
     dose, form = line["dosage"], line["direction"]["form"]
     count = directions.dispensing_quantity(line)
+    # 原薬量から調剤量は求められない。交付実績があっても処方量を逆算しない。
+    if dose["potency"] != "1":
+        missing.append("dispenseRequest.quantity")
+        return {}
     amount, unit = Decimal(dose["amount"]), dose["unit"]
     request = {"quantity": _quantity(amount * count, unit, "dispenseRequest.quantity", missing)}
-    if missing:
+    if missing or form == "3":
         return request
-    if form == "3":
-        # 外用は総量のみ。原薬量を製剤の交付量とはみなせない。
-        if dose["potency"] != "1":
-            missing.append("dosageInstruction.doseAndRate.type")
-        return request
-    strength = {"system": _MHLW + "CodeSystem/MedicationIngredientStrengthType", "code": dose["potency"]}
+    strength = {"system": validation.STRENGTH_TYPE_SYSTEM, "code": dose["potency"]}
     rate = {"type": {"coding": [strength]}}
     instruction["doseAndRate"] = [rate]
     path = "dosageInstruction.doseAndRate."

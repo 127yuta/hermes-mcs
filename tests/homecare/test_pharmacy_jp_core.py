@@ -124,7 +124,7 @@ class Projection(unittest.TestCase):
         for unit, code in (("mg", "MG"), ("ｍｇ", "MG"), ("μｇ", "MCG"), ("mL", "ML"), ("包", "PCK"),
                            ("枚", "SHT"), ("瓶", "BTL"), ("袋", "BAG"), ("回", "TIME"), ("回分", "DOSE")):
             with self.subTest(unit=unit):
-                key = self.create(_drug(days=2, amount="2", unit=unit, potency="2") |
+                key = self.create(_drug(days=2, amount="2", unit=unit, potency="1") |
                                   {"code_system": "general_name", "drug_code": "9999999F1ZZZ"})
                 result = self.read(prescription_id=key, deliveries=[dict(self.delivery, prescription_id=key,
                                                                          unit=unit, quantity=Decimal("0.2"))])
@@ -132,9 +132,25 @@ class Projection(unittest.TestCase):
                 request, = result["requests"]
                 self.assertEqual(request["dispenseRequest"]["quantity"]["code"], code)
                 self.assertEqual(request["dispenseRequest"]["quantity"]["value"], 4)
-                self.assertEqual(request["dosageInstruction"][0]["doseAndRate"][0]["type"]["coding"][0]["code"], "2")
+                self.assertEqual(request["dosageInstruction"][0]["doseAndRate"][0]["type"]["coding"], [{
+                    "system": "http://jpfhir.jp/fhir/core/mhlw/CodeSystem/MedicationIngredientStrengthStrengthType",
+                    "code": "1",
+                }])
                 self.assertEqual(result["dispenses"][0]["quantity"]["code"], code)
                 self.assertEqual(result["dispenses"][0]["quantity"]["value"], 0.2)
+
+    def test_ingredient_strength_never_becomes_dispense_quantity(self):
+        for form, fields in (("1", {"days": 5}), ("2", {"times": 4}), ("3", {})):
+            with self.subTest(form=form):
+                key = self.create(_drug(form=form, unit="g", amount="0.2", potency="2", **fields))
+                item = dict(self.delivery, prescription_id=key, unit="g", quantity=3)
+                result = self.read(prescription_id=key, deliveries=[item])
+                self.assertEqual(result["requests"], [])
+                self.assertEqual(result["rejected"], [{"position": 1, "kind": "MedicationRequest",
+                                                       "missing": ["dispenseRequest.quantity"]}])
+                self.assertEqual(result["dispenses"][0]["quantity"]["value"], 3)
+                without = self.read(prescription_id=key, deliveries=[])
+                self.assertFalse(without["requests"] or without["dispenses"])
 
     def test_no_simplification_of_mixtures_or_special_directions(self):
         keys = [self.create(_drug(days=3, mix_no=1), _drug(2, days=3, mix_no=1),
