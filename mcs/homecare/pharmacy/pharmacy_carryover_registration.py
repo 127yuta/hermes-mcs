@@ -229,14 +229,20 @@ def _scoped_unconfirmed_entries(entries, rows, key, version, origins):
             reasons.append(PAPER_SCHEDULE_UNTRANSCRIBED)
         # 記録上の終了日があり、未確定で自動の期間案がない場合だけ、手動指定の前提を除く。
         # 日付と日数の整合は plan_candidates で再検査し、別の保留はそのまま残す。
-        if same and row and row["basis"].get("previous_ended_on") and "period_unconfirmed" in row["reasons"]:
-            pending = {"period_unconfirmed", "previous_period_unknown", "period_unknown", "proposed_end_unknown"}
+        prior = entry.get("previous_line") or {}
+        end_only = prior.get("ended_on") and not prior.get("started_on")
+        if same and row and ((row["basis"].get("previous_ended_on") and "period_unconfirmed" in row["reasons"])
+                             or (end_only and "previous_period_missing" in row["reasons"])):
+            # shared_period は同じ剤の他の行から波及した保留。手動案も全行で日付と保留を判定し直す。
+            pending = {"period_unconfirmed", "previous_period_unknown", "period_unknown", "proposed_end_unknown", "shared_period"}
+            if end_only:
+                pending.add("previous_start_unknown")
             reasons = [reason for reason in reasons if reason not in pending]
         scoped.append({**entry, "current_line": line, "assessment": {"reasons": reasons}})
     return matched, scoped
 
 
-def _unconfirmed_candidate_plan(current, entries, plan, source, key, version, origins):
+def _unconfirmed_candidate_plan(current, entries, plan, source, key, version, origins, blocked_positions, reference_ended_on):
     """写し元が未確定のときだけ、同じ照合結果から手動候補の初期案を求める。"""
     if from_paper(current) or from_paper(source):
         return None
@@ -251,7 +257,12 @@ def _unconfirmed_candidate_plan(current, entries, plan, source, key, version, or
     mixed = {reason for line in source["lines"] if not line.get("started_on")
              and (reason := continuation._non_regular_oral_reason(line))}
     previous.update(has_prn="prn_not_eligible" in mixed, has_non_regular_mix=bool(mixed))
-    planned = unconfirmed.plan_candidates({**current, "previous_prescription": previous}, scoped)
+    # 自動案や確定期間の選択肢を持つ剤は、参考日の集計からも外す。
+    for entry in scoped:
+        if entry["current_line"]["position"] in blocked_positions:
+            entry["assessment"]["reasons"].append("existing_period_preserved")
+    planned = unconfirmed.plan_candidates({**current, "previous_prescription": previous}, scoped,
+                                          reference_ended_on=reference_ended_on)
     if (not planned["applicable"] or planned["unconfirmed_reason"] is None
             or planned["reference_prescription_id"] != key or planned["reference_previous_version"] != version):
         return None
@@ -272,6 +283,7 @@ def _unconfirmed_response(plan, blocked_positions):
     return {"reference_prescription_id": plan["reference_prescription_id"],
             "reference_previous_version": plan["reference_previous_version"],
             "reference_previous_ended_on": plan["reference_previous_ended_on"],
+            **({"reference_end_groups": plan["reference_end_groups"]} if "reference_end_groups" in plan else {}),
             "unconfirmed_reason": plan["unconfirmed_reason"],
             "eligible_rps": eligible, "excluded_rps": excluded,
             "initial_filled_count": plan["initial_filled_count"],
@@ -398,7 +410,8 @@ def start_preview(db, body, draft, ctx, *, read=None, offer=None):
         return shown
     confirmed_positions = {row["position"] for row in shown["lines"] if "start_choices" in row} | set(selected)
     candidate_plan = _unconfirmed_candidate_plan(current, entries, plan, copied_source(), key, version,
-                                                 body.get("period_origins") or ())
+                                                 body.get("period_origins") or (), confirmed_positions,
+                                                 body.get("reference_ended_on"))
     if candidate_plan:
         candidates = _unconfirmed_response(candidate_plan, confirmed_positions)
         if candidates:
