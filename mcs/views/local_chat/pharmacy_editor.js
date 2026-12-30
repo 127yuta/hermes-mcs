@@ -1689,7 +1689,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const rememberPosition = event => {
     const {target} = event;
     if (views.isRestoring(target)) return;
-    const field = isField(target) && !sourcePicker.contains(target);
+    // Applying or cancelling a medication change closes its temporary fields.
+    // The editor returns focus to the exact change button, even for a duplicate drug.
+    const field = isField(target) && !sourcePicker.contains(target) ||
+      rxTag(target) === "button" && grid.medication?.targets().includes(target);
     // Clicking or editing the already focused field does not fire another focusin.
     if (event.type !== "focusin" && !(field && target === document.activeElement && rxByStaff(event))) return;
     if (lines.contains(target)) views.rememberOrigin(target);
