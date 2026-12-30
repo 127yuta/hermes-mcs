@@ -139,9 +139,10 @@ def test_boundaries_and_malformed_source():
         result = compare_snapshots(bad, bad)
         assert result["status"] == "uncomparable" and result["revision_changed"] is None and secret not in str(result)
     assert compare_snapshots(_base(targets=[]), _base(targets=[], inquiries=dict(state="forbidden")))["status"] == "uncomparable"
-    hidden = _base(counts=dict(state="forbidden"), observations=[dict(observation_id=1, targets=[dict(item_key="x")])])
-    hidden["targets"] = [dict(target_id=A, adopted_sources=["observations"])]
-    _check(hidden, dict(hidden, observations=[]), "ambiguous_source", P, single=False)
+    prior = _base(targets=[dict(target_id=A, adopted_sources=["observations"])])
+    hidden = dict(prior, counts=dict(state="forbidden"))
+    for source in (prior, hidden):
+        _check(source, dict(hidden, observations=[]), "ambiguous_source", P, single=False)
     del old["inquiries"]
     _check(old, old, "source_missing", single=False)
     mixed = _base(targets=[dict(target_id=1, prescription_id=10, line_no=1, drug_key=A)], observations=[])

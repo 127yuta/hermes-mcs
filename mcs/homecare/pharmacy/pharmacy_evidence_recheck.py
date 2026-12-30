@@ -171,11 +171,9 @@ def _diff(section, a, b):
             return []
         if not b or b.get("withdrawn") or b.get("cancelled_at") or b.get("status") == "withdrawn":
             return ["inquiry_cancelled"]
-        if b.get("status") == "partial":
-            return ["inquiry_partial_answer"]
         if b.get("status") in ("answered", "answered_pending") or b.get("status") == "sent" and b.get("answered_at"):
             return ["inquiry_answered_pending"]
-        return ["inquiry_changed" if a else "inquiry_added"]
+        return ["inquiry_partial_answer" if b.get("status") == "partial" else "inquiry_changed" if a else "inquiry_added"]
     if section == "observations":
         if not a or not b or b.get("cancelled") and not old.get("cancelled"):
             return ["observation_added" if not a and not new.get("cancelled") else "observation_cancelled"]
@@ -197,7 +195,9 @@ def _diff(section, a, b):
         return ["evidence_cancelled"]
     if section == "prescriptions":
         fields = (("instruction_version instruction_digest receipt_instruction", "receipt_instruction_changed"),
-                  ("issued_on voided_at cancelled status prep_groups mixes instructions", "prescription_changed"),
+                  ("issued_on voided_at cancelled status prep_groups mixes instructions onetime rp_numbers", "prescription_changed"),
+                  ("medication_changes superseded_by paper_origin dispensed_on source_id", "prescription_changed"),
+                  ("received_at prescription_kind institution department prescriber issued_on_basis", "prescription_changed"),
                   ("lines", "lines_changed"), ("version content_digest", "prescription_changed"))
         return ["prescription_added"] if not a else next(([r] for f, r in fields if _fields(a, f) != _fields(b, f)), [])
     if section == "visits":
@@ -221,9 +221,8 @@ def _compare(a, b, targets, board):
         selected = {k for k, t in targets.items() if section in t.get("adopted_sources", _SCOPES)}
         if not selected and targets and section not in ("counts", "observations"):
             continue
-        days = defaultdict(set)
         try:
-            left = _index(a, section, targets, links, visits, days)
+            left = _index(a, section, targets, links, visits, days := defaultdict(set))
             right = _index(b, section, targets, links, visits, defaultdict(set))
             for key in sorted(left.keys() | right.keys(), key=repr):
                 old, before = left.get(key, (None, set()))
@@ -232,9 +231,9 @@ def _compare(a, b, targets, board):
                 if set(scope) - set(AXES):
                     raise ValueError("invalid_evidence")
                 tids = before | after
-                if not tids and (section == "visits" and failed & {"observations", "counts"}
-                                 or section == "observations" and "counts" in failed
-                                 and any("item_key" in t for r in (old, new) if r for t in r.get("targets", ()))):
+                if (section == "visits" and failed & {"observations", "counts"}
+                        or section == "observations" and "counts" in failed
+                        and any("item_key" in t for r in (old, new) if r for t in r.get("targets", ()))):
                     raise ValueError("ambiguous_source")
                 try:
                     reasons = _diff(section, old, new) or (["scope_changed"] if before != after else [])
