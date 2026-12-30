@@ -546,3 +546,15 @@ def read(db, params, ctx):
         return {**_header(rx), "item": row, "detail": _detail(db, rx, row, ctx, selected)}
     return {**_header(rx), "origin": _event(db, rx), "revision": revision, "unavailable": sorted(gaps),
             **page(lambda limit, offset: rows[offset:offset + limit], params, size=50)}
+
+
+def packet_impact(db, params, ctx):
+    """薬剤師の指定した処方版について、旧包の予定と実包の根拠だけを読む。"""
+    import homecare_links
+    import pharmacy_packet_impact as packets
+
+    homecare_links.require_patient_scope(db, record_id(params.get("patient")), ctx.allowed)
+    rx = prescription_for(db, params, ctx, positions=True)
+    if rx["void_kind"] == "wrong_patient" or record_id(params.get("version")) != rx["version"]:
+        raise Conflict("version_conflict")
+    return {**_header(rx), **packets.collect(db, rx)}

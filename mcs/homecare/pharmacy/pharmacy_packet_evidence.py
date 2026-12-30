@@ -187,7 +187,7 @@ def _resolve_place_packets(slot, pkey, items, contradictions, pkt_unknowns, plac
     return clean
 
 
-def _build_places(place_cands, place_unconf, target_set):
+def _build_places(place_cands, place_unconf, targets_by_slot):
     places, all_copacked, total_packets, has_cands = [], set(), 0, False
     for pkey in sorted(set(place_cands) | set(place_unconf)):
         cands, unconf = place_cands[pkey], place_unconf[pkey]
@@ -202,7 +202,7 @@ def _build_places(place_cands, place_unconf, target_set):
         for c in cands:
             slot_targets[(c["day"], c["timing"])].update(_try_line_key(t) for t in c["matched_targets"])
         places.append({"place_kind": pkey[0], "place": pkey[1], "slots": [{"day": d, "timing": t} for d, t in p_slots], "target_lines": [_line_dict(k) for k in p_targets],
-                       "confirmed_copacked_lines": [_line_dict(k) for k in p_copacked], "confirmed_slot_count": sum(1 for ts in slot_targets.values() if ts == target_set),
+                       "confirmed_copacked_lines": [_line_dict(k) for k in p_copacked], "confirmed_slot_count": sum(1 for slot, ts in slot_targets.items() if ts == targets_by_slot[slot]),
                        "candidate_packet_count": p_count, "candidates": cands, "unconfirmed": unconf})
     return places, all_copacked, total_packets if has_cands else None
 
@@ -342,7 +342,7 @@ def evaluate(patient_id, rows, target_lines, slots):
         if deferred_hits[idx]:
             _add_unconf(place_unconf, top_unconf, dpk, None, dtim, drsn, sorted(deferred_hits[idx], key=_line_sort), [dref])
 
-    places, all_copacked, total_packets = _build_places(place_cands, place_unconf, target_set)
+    places, all_copacked, total_packets = _build_places(place_cands, place_unconf, dict.fromkeys(norm_slots, target_set))
     return {"patient_id": patient_id, "target_lines": [_line_dict(k) for k in norm_targets], "slots": [{"day": d, "timing": t} for d, t in norm_slots],
             "scheduled_dose_count": len(norm_slots), "confirmed_slot_count": confirmed_slots, "unconfirmed_slot_count": len(norm_slots) - confirmed_slots,
             "candidate_packet_count": total_packets, "complete": confirmed_slots == len(norm_slots) and not top_unconf,
@@ -356,3 +356,28 @@ def collect(db, patient, target_lines, slots, *, allowed=None):
     records.get(db, "patient", patient_id)
     rows = home._rows(db, "o.patient_id=?", (patient_id,), include_old=False, include_packet=True)
     return evaluate(patient_id, rows, target_lines, slots)
+
+
+def evaluate_schedule(patient_id, rows, targets_by_slot):
+    """同じ対象行の時点を一括照合し、処方をまたぐ同一時点を一度だけ数える。"""
+    groups = defaultdict(list)
+    slots = sorted(targets_by_slot, key=lambda s: (s[0], _TIMING_ORDER[s[1]]))
+    for slot in slots:
+        groups[tuple(sorted(targets_by_slot[slot], key=_line_sort))].append(slot)
+    candidates, missing = defaultdict(list), defaultdict(list)
+    unconfirmed, confirmed = [], 0
+    for keys, moments in groups.items():
+        part = evaluate(patient_id, rows, [_line_dict(k) for k in keys], moments)
+        confirmed += part["confirmed_slot_count"]
+        unconfirmed.extend(part["unconfirmed"])
+        for place in part["places"]:
+            key = place["place_kind"], place["place"]
+            candidates[key].extend(place["candidates"])
+            missing[key].extend(place["unconfirmed"])
+    places, companions, count = _build_places(candidates, missing, targets_by_slot)
+    return dict(patient_id=patient_id, scheduled_dose_count=len(slots), confirmed_slot_count=confirmed,
+                unconfirmed_slot_count=len(slots) - confirmed, candidate_packet_count=count,
+                complete=confirmed == len(slots) and not unconfirmed, places=places, unconfirmed=unconfirmed,
+                confirmed_copacked_lines=[_line_dict(k) for k in sorted(companions, key=_line_sort)],
+                slots=[dict(day=d, timing=t, target_lines=[_line_dict(k) for k in sorted(targets_by_slot[d, t], key=_line_sort)])
+                       for d, t in slots])
