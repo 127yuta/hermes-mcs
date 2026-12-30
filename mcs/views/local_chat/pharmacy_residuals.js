@@ -1062,15 +1062,16 @@ function residualCorrectionFacts(data, line, previous) {
   const amount = (value, unit) => value == null || !unit ? "" : value + unit;
   const facts = [el("strong", `訂正元の処方${data.prescription_id}・第${data.version}版　${line.ordinal}行目 ${line.drug_name}`)];
   const add = (label, ...values) => facts.push(el("p", label + "　" + (values.filter(Boolean).join("・") || "未確認")));
-  if (conflict) {
-    facts.push(el("p", "要確認　照会の回答が競合しています。回答と反映先を確認してください。", "hc-caution"));
-  } else if (byName && !check.reasons.includes("residual_item_unconfirmed")) {
+  const unconfirmed = check.reasons.includes("residual_item_unconfirmed");
+  if (conflict || unconfirmed) {
+    const reasons = [conflict && "回答が競合", unconfirmed && "減数に使った残薬が不明"];
+    facts.push(el("p", "要確認　照会の回答と反映先", "hc-caution"), el("p", reasons.filter(Boolean).join("・")));
+  }
+  if (byName) {
     const confirm = check.reasons.includes("check_unit") ? "規格と処方の単位" : "規格";
-    facts.push(el("p", "薬剤名だけが一致しています。" + confirm + "を確認してください。", "hc-caution"));
-  } else if (check.reasons.length || (linked.length && !stock)) {
-    facts.push(el("p", check.reasons.includes("residual_item_unconfirmed")
-      ? "要確認　減数に使った残薬を特定できません。照会の回答と反映先を確認してください。"
-      : "要確認　残薬の記録と処方を照合してください。", "hc-caution"));
+    facts.push(el("p", "薬剤名のみ一致　" + confirm + "を確認", "hc-caution"));
+  } else if (!conflict && !unconfirmed && (check.reasons.length || (linked.length && !stock))) {
+    facts.push(el("p", "要確認　残薬の記録と処方を照合してください。", "hc-caution"));
   }
   add(line.days == null && line.times == null ? "処方日数" : "処方", days(line.days), line.times != null && line.times + "回分");
   if (check.original_days != null && check.original_days !== line.days) add("変更前の処方", days(check.original_days));

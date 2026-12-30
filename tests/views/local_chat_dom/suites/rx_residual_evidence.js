@@ -175,6 +175,22 @@ async function checkEvidence() {
     await read.onclick();
     assert.match(content(line.moreBox), /規格と処方の単位.*使用量　7日分.*服用日数未確認/s);
     assert.doesNotMatch(content(line.moreBox), /手持ち（使用後）|使用記録あり|交付日数を試算/);
+    const recCheck = legacyData.reconciliation;
+    const afterInquiry = recCheck.basis.effective_after_inquiry.lines[0];
+    for (const [conflict, missing] of [[true, false], [false, true], [true, true]]) {
+      afterInquiry.conflict = conflict;
+      recCheck.lines[0].reasons = missing ? [...reasons, "residual_item_unconfirmed"] : reasons;
+      await read.onclick();
+      const facts = content(line.moreBox);
+      assert.match(facts, /薬剤名のみ一致　規格と処方の単位を確認/);
+      assert.equal(facts.match(/要確認　照会の回答と反映先/g)?.length, 1);
+      assert.equal(facts.includes("回答が競合"), conflict);
+      assert.equal(facts.includes("減数に使った残薬が不明"), missing);
+      assert.match(facts, /使用量　7日分.*服用日数未確認/s);
+      assert.doesNotMatch(facts, /手持ち（使用後）|使用記録あり|交付日数を試算/);
+    }
+    afterInquiry.conflict = false;
+    recCheck.lines[0].reasons = reasons;
     const target = legacyData.reconciliation.basis.original_prescription.lines[0];
     for (const field of [{unit: "錠"}, {rp_no: 2}, {line_key: "rx:7:pos:5"}]) {
       const saved = {...target};
