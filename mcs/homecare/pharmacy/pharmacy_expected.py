@@ -253,8 +253,10 @@ def _schedule_period(line, issued_on, schedules, *, purpose):
                 if detail and (not start or detail["end"] >= datetime.date.fromisoformat(start))]
     if not unresolved and any(inst["value"]["pattern"] == "prn_conditional" for inst in active):
         # A conditional dose is never a continuous course. Only a common recorded end bounds the whole line.
-        starts = {start for start, _ in periods}
-        point = {"mark": "point", "start": (starts.pop() if len(starts) == 1 else None) or issued_on}
+        if not slots and any(inst.get("timings") for inst in active):
+            return {"mark": "point", "start": issued_on}
+        start = periods[0][0] if len({s for s, _ in periods}) == 1 else None
+        point = {"mark": "point", "start": start or issued_on}
         if (len(resolved) == len(periods) and all(item["derivation"] in _RECORDED_ENDS for item in resolved)
                 and len({item["end"] for item in resolved}) == 1):
             point["recorded_end"] = resolved[0]["end"]

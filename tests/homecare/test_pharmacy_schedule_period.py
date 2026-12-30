@@ -117,6 +117,18 @@ class SchedulePeriod(TestCase):
         partial = _course(evening, started_on="2028-02-27", timings=["morning", "bedtime"])
         self.assertNotIn("recorded_end", expected.line_period(partial, ISSUED))
 
+    def test_a_timed_exception_cannot_set_the_end_when_line_timings_are_unknown(self):
+        night = _schedule("first_dose", pattern="prn_conditional", timings=["bedtime"], ends_on="2028-03-10")
+        night["value"]["condition"] = "合成条件"
+        for timings in ([], ["bedtime"], ["bedtime", "bedtime"]):
+            with self.subTest(timings=timings):
+                course = _course(night, started_on="2028-02-27", ended_on="2028-03-19",
+                                 timings=timings, per_day=2, usage="1日2回朝食後と就寝前")
+                found = expected.line_period(course, ISSUED)
+                self.assertEqual(found["mark"], "point")
+                self.assertNotIn("recorded_end", found)
+                self.assertIsNone(expected.expected_after([course], ISSUED))
+
     def test_a_later_titration_step_cannot_supply_the_missing_first_start(self):
         instruction = _schedule("first_dose", pattern="titration")
         quantity = {"amount": "2", "unit": "錠", "basis": "product", "meaning": "single"}
