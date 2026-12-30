@@ -51,11 +51,11 @@ def _targets(item, draft, refs, evidence):
     return stored, line.get("timings") or ref.get("timings") or [None], ref.get("bucket")
 
 
-def _changes(draft):
-    """#1870 と同じ行対応で、切替は旧薬だけを対象にする。"""
+def _change_view(draft):
+    """#1870 と同じ行対応で切替は旧薬だけにし、未確定の終了は要確認用に読み替える。"""
     mapped = outlook._collect_changes(draft, ())
     if mapped is None:
-        return {}
+        return {}, draft
     current, previous, *_ = mapped
     labels = {}
     for pos, rows in current.items():
@@ -68,7 +68,10 @@ def _changes(draft):
         if kinds:
             kind = next(iter(kinds)) if len(kinds) == 1 else "unknown"
             labels[pos] = {"stop": "中止", "transfer": "転院", "switch": "切替前の薬"}.get(kind, "変更要確認")
-    return labels
+    raw = draft.get("medication_changes") or ()
+    review = [{**change, "relation": "hold"} if isinstance(change, dict) and change.get("relation") in ("stop", "transfer", "switch")
+              and change.get("confirmation") != "confirmed" else change for change in raw]
+    return labels, {**draft, "medication_changes": review}
 
 
 def _instruction(draft, pos, timing, reasons, changes):
@@ -87,19 +90,18 @@ def _instruction(draft, pos, timing, reasons, changes):
     return method
 
 
-def _project(draft, summary, result, evidence):
+def _project(draft, summary, result, evidence, changes):
     refs = {r["position"]: r for k, rows in summary["references"].items()
             if k.startswith("dispensing_") or k == "new_only" for r in rows}
     current, basis, status = [], [], "ready"
     ready = summary["status"] == "ready"
-    changes = _changes(draft)
     stopped = ("中止" in changes.values() or any(line.get("stopped") for line in draft["lines"])
                or any(row["position"] and "latest_stop" in row["reasons"] for row in result["items"]))
     for item in result["items"]:
         if "zero_dispense_failed" in item["reasons"]:
             continue
         pos, axes = item["position"], item["axes"]
-        if not ready and (pos is None or not item["drug_name"]):
+        if not item["drug_name"] or (not ready and pos is None):
             continue
         stored, timings, bucket = _targets(item, draft, refs, evidence)
         pkg, period = axes["packaging"], axes["period_basis"]
@@ -188,7 +190,8 @@ class Disclosure:
             key = _key((draft, inquiry_revision, tab_revision, comparison, evidence), patient_id)
             if key != self._key:
                 self.clear()
-                result = outlook.evaluate(draft, **evidence)
+                changes, review = _change_view(draft)
+                result = outlook.evaluate(review, **evidence)
                 if result["reason"] == "draft_voided" or outlook._is_voided(draft):
                     return unavailable("expired")
                 if result["status"] != "ok":
@@ -196,7 +199,7 @@ class Disclosure:
                 summary = entry.summarize_entry(draft, comparison=comparison)
                 if not result["items"] and summary["status"] == "ready":
                     return unavailable("unknown")
-                self._cache = _project(draft, summary, result, evidence)
+                self._cache = _project(draft, summary, result, evidence, changes)
                 self._key = key
             elif expanded is not None and self._cache[1] is not None:
                 self._expanded = expanded

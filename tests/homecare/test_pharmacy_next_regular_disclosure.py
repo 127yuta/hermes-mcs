@@ -25,6 +25,12 @@ def course(number, lines, groups, **kw):
                 lines=lines, prep_groups=groups, mixes=[], instructions=[], **kw)
 
 
+def med_change(relation, confirmation="confirmed"):
+    extra = dict(position=1, role="new") if relation == "switch" else {}
+    return dict(relation=relation, previous=dict(position=2), confirmation=confirmation,
+                starts_on="2026-02-01", evidence="prescription", **extra)
+
+
 class DisclosureTest(unittest.TestCase):
     def setUp(self):
         lines = [drug("合成A", 1, started_on="2026-02-01"), drug("合成B", 2, started_on="2026-02-01")]
@@ -39,8 +45,9 @@ class DisclosureTest(unittest.TestCase):
                          history=[self.normal], normal=self.normal)
         self.slot = disclosure.Disclosure()
 
-    def read(self, site="edit", **kw):
-        return self.slot.read(site, self.draft, request=self.slot.begin(), **{**self.args, **kw})
+    def read(self, site="edit", slot=None, **kw):
+        slot = slot or self.slot
+        return slot.read(site, self.draft, request=slot.begin(), **{**self.args, **kw})
 
     def opened(self, **kw):
         self.assertFalse(self.read(**kw)["expanded"])
@@ -55,8 +62,7 @@ class DisclosureTest(unittest.TestCase):
         with patch.object(disclosure.outlook, "evaluate", wraps=disclosure.outlook.evaluate) as calc, \
                 patch.object(disclosure.entry, "summarize_entry", wraps=disclosure.entry.summarize_entry) as summary:
             initial = self.read(expanded=True)
-            self.assertIsNone(initial["details"])
-            self.assertIsNone(self.slot._details)
+            self.assertEqual((initial["details"], self.slot._details), (None, None))
             self.assertIn("夕は別包。次回は同じ構成なら一包化が候補", initial["current"][1]["text"])
             self.assertIn("朝は一包化", initial["current"][0]["text"])
             opened = self.opened()
@@ -83,15 +89,22 @@ class DisclosureTest(unittest.TestCase):
         self.assertEqual(self.read(valid=False)["status"], "expired")
         self.assertFalse(self.read()["expanded"])
 
+    def test_void_discards_current_and_details(self):
+        event = dict(patient_id=7, authorized=True, kind="void", prescription_id=2)
+        for comparison in (None, self.args["comparison"]):
+            self.opened()
+            view = self.read(comparison=comparison, latest_events=[event])
+            self.assertEqual((view["status"], view["current"], view["details"]), ("expired", [], None))
+            self.assertEqual(vars(self.slot), vars(disclosure.Disclosure()))
+
     def test_not_empty_and_clear(self):
         for state, expected in [("failed", "failed"), ("first", "new_patient"), ("temporary", "temporary_only"),
                                 ("loading", "loading"), ("unlinked", "no_comparison"), (None, "not_fetched")]:
             self.opened()
             view = self.read(comparison=dict(state=state) if state else None)
-            self.assertEqual(view["status"], expected)
+            self.assertEqual((view["status"], view["details"]), (expected, None))
             self.assertTrue(view["reason"])
             self.assertIn("夕は別包", view["current"][1]["text"])
-            self.assertIsNone(view["details"])
         unknown = self.opened(comparison=dict(previous=dict(prescription_id=1, version=1), comparison_state="ok"))
         self.assertEqual(unknown["status"], "unknown")
         self.assertIn("comparison_unknown", unknown["details"][0]["reasons"])
@@ -101,6 +114,15 @@ class DisclosureTest(unittest.TestCase):
             self.assertEqual(view["status"], "denied")
             self.assertNotIn("合成", str(view))
             self.assertEqual(vars(self.slot), vars(disclosure.Disclosure()))
+
+    def test_empty_drug_rows_are_omitted(self):
+        blank = drug("", 9, started_on="2026-02-01")
+        blank["timings"] = []
+        self.draft["lines"].append(blank)
+        view = self.opened()
+        self.assertEqual((view["status"], len(view["current"])), ("ready", 4))
+        self.assertTrue(all(row["drug_name"] for row in view["current"] + view["details"]))
+        self.assertNotIn("時点不明", str(view))
 
     def test_current_instruction_without_comparison_respects_latest_changes(self):
         for kind, label in (("stop", "中止"), ("transfer", "転院")):
@@ -113,14 +135,6 @@ class DisclosureTest(unittest.TestCase):
         view = self.read(comparison=dict(state="failed"))
         self.assertEqual(len(view["current"]), 4)
         self.assertTrue(all("中止" in row["text"] for row in view["current"]))
-
-    def test_void_discards_current_and_details(self):
-        event = dict(patient_id=7, authorized=True, kind="void", prescription_id=2)
-        for comparison in (None, self.args["comparison"]):
-            self.opened()
-            view = self.read(comparison=comparison, latest_events=[event])
-            self.assertEqual((view["status"], view["current"], view["details"]), ("expired", [], None))
-            self.assertEqual(vars(self.slot), vars(disclosure.Disclosure()))
 
     def test_blocked(self):
         stopped = self.opened(latest_events=[dict(patient_id=7, authorized=True, kind="stop", position=2)])
@@ -139,9 +153,8 @@ class DisclosureTest(unittest.TestCase):
         self.draft = deepcopy(self.normal)
         self.draft["lines"][0].update(position=8, confirmed_period_saved=True)
         normal = self.opened()
-        self.assertEqual(normal["details"][0]["position"], 8)
-        self.assertTrue(normal["details"][0]["period_confirmed"])
-        self.assertEqual(normal["details"][0]["reference"], "dispensing_same")
+        self.assertEqual((normal["details"][0]["position"], normal["details"][0]["period_confirmed"], normal["details"][0]["reference"]),
+                         (8, True, "dispensing_same"))
         b = self.draft["lines"][1]
         self.draft = course(4, [drug("合成C", 3, role="temporary"), drug("合成D", 4, started_on=None)], [])
         f = drug("合成F", 6, started_on="2026-02-01", ended_on="2026-02-28")
@@ -177,11 +190,7 @@ class DisclosureTest(unittest.TestCase):
 
     def test_change_instruction(self):
         for relation, label in (("stop", "中止"), ("transfer", "転院"), ("switch", "切替前の薬")):
-            change = dict(relation=relation, previous=dict(position=2), confirmation="confirmed",
-                          starts_on="2026-02-01", evidence="prescription")
-            if relation == "switch":
-                change.update(position=1, role="new")
-            self.draft["medication_changes"] = [change]
+            self.draft["medication_changes"] = [med_change(relation)]
             view = self.opened()
             self.assertIn("medication_change_stop", view["details"][2]["reasons"])
             self.assertIn(f"朝は{label}。", view["current"][2]["text"])
@@ -190,8 +199,15 @@ class DisclosureTest(unittest.TestCase):
                 self.assertNotIn("中止", str(view))
                 self.assertNotIn("composition_changed_by_stop", str(view))
 
-        self.draft["medication_changes"] = [dict(relation="stop", previous=dict(position=2), confirmation="pending")]
-        self.assertIn("変更要確認", self.read()["current"][2]["text"])
+        for relation in ("stop", "transfer", "switch"):
+            for confirmation in ("pending", "conflict"):
+                self.draft["medication_changes"] = [med_change(relation, confirmation)]
+                view = self.opened()
+                row = view["details"][2]
+                self.assertIn("変更要確認。次回は要確認", view["current"][2]["text"])
+                self.assertEqual((row["label"], row["classification"], row["period_status"]), ("次回要確認", disclosure.outlook.NEEDS_RECHECK, "unknown"))
+                self.assertIn("medication_change_recheck", row["reasons"])
+                self.assertNotIn("medication_change_stop", row["reasons"])
 
     def test_one_pack_mark_does_not_extend_a_group_to_other_timings(self):
         self.draft["prep_groups"] = [group(1, "one_pack", ["morning"], 1)]
@@ -202,23 +218,19 @@ class DisclosureTest(unittest.TestCase):
             self.assertIn("夕は包装指定なし", rows[1]["text"])
             self.assertIn("夕は一包化", rows[3]["text"])  # 群のない旧形式の行印。
 
-    def test_cache_without_comparison_keeps_zero_dispense_status(self):
+    def test_zero_dispense_status_and_cache_without_comparison(self):
         with patch.object(disclosure.outlook, "evaluate", wraps=disclosure.outlook.evaluate) as calc, \
                 patch.object(disclosure.entry, "summarize_entry", wraps=disclosure.entry.summarize_entry) as summary:
-            for inputs, zero in ((None, "not_requested"), ({}, "ok"), (dict(prescriptions=None), "failed")):
+            other = disclosure.Disclosure()
+            for inputs, expected in ((None, "not_requested"), ({}, "ok"), (dict(prescriptions=None), "failed")):
                 args = dict(comparison=None, zero_dispense_inputs=inputs)
                 first = self.read(**args)
                 self.assertEqual(self.read("registration", expanded=True, **args), first)
-                self.assertEqual((first["status"], first["zero_dispense_status"]), ("not_fetched", zero))
-                self.assertFalse(first["expanded"])
-            self.assertEqual((calc.call_count, summary.call_count), (3, 3))
-
-    def test_zero_status(self):
-        for inputs, expected in ((None, "not_requested"), ({}, "ok"), (dict(prescriptions=None), "failed")):
-            view = self.read(zero_dispense_inputs=inputs)
-            self.assertEqual(view["zero_dispense_status"], expected)
-            self.assertEqual(len(view["current"]), 4)
-            self.assertIn("夕は別包", view["current"][1]["text"])
-            if expected == "failed":
-                self.assertEqual(view["status"], "failed")
-                self.assertIn("前回非交付", view["reason"])
+                self.assertEqual((first["status"], first["zero_dispense_status"], first["expanded"]), ("not_fetched", expected, False))
+                view = self.read(slot=other, zero_dispense_inputs=inputs)
+                self.assertEqual((view["zero_dispense_status"], len(view["current"])), (expected, 4))
+                self.assertIn("夕は別包", view["current"][1]["text"])
+                if expected == "failed":
+                    self.assertEqual(view["status"], "failed")
+                    self.assertIn("前回非交付", view["reason"])
+            self.assertEqual((calc.call_count, summary.call_count), (6, 6))
