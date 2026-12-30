@@ -19,10 +19,10 @@ USAGE = "１日１回朝食後　服用"
 STARTED = "2026-12-18"
 TABLES = ("pharmacy_prescriptions", "pharmacy_prescription_lines", "pharmacy_read_sources",
           "pharmacy_read_prescriptions", "pharmacy_dispensing_orders", "pharmacy_dispensing_events",
-          "audit_events", "write_requests")
+          "pharmacy_paper_prescriptions", "audit_events", "write_requests")
 # 訂正で内容が変わってはならない、指図と原資料の行。
 KEPT = ("pharmacy_dispensing_orders", "pharmacy_dispensing_events", "pharmacy_read_sources",
-        "pharmacy_read_prescriptions")
+        "pharmacy_read_prescriptions", "pharmacy_paper_prescriptions")
 REGISTERED_AUDIT = dict.fromkeys(("pharmacy.prescription.create", "pharmacy.prescription.confirm-periods",
                                   "pharmacy.dispensing.create", "pharmacy.dispensing.done"), 1)
 
@@ -125,7 +125,7 @@ class RegistrationRetryL06(unittest.TestCase):
             "pharmacy_prescriptions": self.case["expected"]["facts"]["registrations"],
             "pharmacy_prescription_lines": len(self.case["lines"]), "pharmacy_read_sources": 1,
             "pharmacy_read_prescriptions": 1, "pharmacy_dispensing_orders": 1, "pharmacy_dispensing_events": 1,
-            "write_requests": 1})
+            "pharmacy_paper_prescriptions": 1, "write_requests": 1})
         saved, = self.read("prescriptions", patient=str(self.patient))
         self.assertEqual((saved["prescription_id"], saved["version"], saved["lines"]),
                          (record["prescription_id"], record["version"], record["lines"]))
@@ -133,8 +133,13 @@ class RegistrationRetryL06(unittest.TestCase):
         self.assertEqual((order["prescription_id"], order["step"]), (record["prescription_id"], "packaging"))
         event, = self.db.execute("SELECT actor_staff_id,step,action FROM pharmacy_dispensing_events")
         self.assertEqual(tuple(event), (self.actor, "input", "done"))
-        link, = self.rows()["pharmacy_read_prescriptions"]
-        source, = self.rows()["pharmacy_read_sources"]
+        rows = self.rows()
+        paper, = rows["pharmacy_paper_prescriptions"]
+        self.assertEqual((paper["prescription_id"], paper["patient_id"], paper["actor_staff_id"],
+                          paper["basis"], paper["source_version"]),
+                         (record["prescription_id"], self.patient, self.actor, "rx_original", "11"))
+        link, = rows["pharmacy_read_prescriptions"]
+        source, = rows["pharmacy_read_sources"]
         self.assertEqual((link["prescription_id"], link["read_source_id"], source["patient_id"]),
                          (record["prescription_id"], source["read_source_id"], self.patient))
         self.assertEqual(self.audit(), REGISTERED_AUDIT)
