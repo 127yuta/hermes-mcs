@@ -5,6 +5,10 @@ const {rxReviewLinks, rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rx
 const {whenPharmacy, collected} = require("../registry");
 const {checkPrepServerCases, checkPrepSelection, checkPrepGroupsAndLimits, checkLivePrepPlan,
   checkPrepRenumbering} = require("../rx_prep_plan");
+const {checkPrepBatchEntry, checkPrepBatchRange, checkPrepBatchBindings, checkPrepBatchCell, checkPrepBatchStale,
+  checkPrepEmptyMix, checkPrepPendingPeriod, checkPrepResumedPeriod, checkPrepRestoredPeriod, checkPrepRowPeriod,
+  checkPrepOtherPeriod, checkPrepMixPeriod, checkPrepMovePeriod, checkPrepUndoNumbering, checkPrepBusyUndo, checkPrepUnchanged,
+  checkPrepBatchConfirmation, checkPrepBatchRegister} = require("../rx_prep_batch");
 const {checkInstructionTargets, checkInstructionDiluent, checkInstructionStaleTargets} = require("../rx_instruction_targets");
 
 function workspace(h, record, options = {}) {
@@ -1631,7 +1635,7 @@ async function checkLegacyPaperPreview1719() {
     await settle();
     // Without trace, the registered layer may infer origin_position from the reused Rp number.
     h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {paper_origin: sent.values.paper_origin,
-      three_layer: {layers: {paper_origin: {present: true, ...paper}, registered: {present: true,
+      three_layer: {layers: {paper_origin: {present: true, header: {version: 1}, ...paper}, registered: {present: true,
         lines: sent.values.lines.map((line, i) => ({...line, origin_position: i ? null : 1}))}}}});
     const [evening, morning] = grid.rps();
     const check = () => {
@@ -2875,6 +2879,24 @@ async function checkRpHeadAndComparison1719() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1724 checkPrepBatchEntry", checkPrepBatchEntry)),
+  whenPharmacy(collected("1724 checkPrepBatchRange", checkPrepBatchRange)),
+  whenPharmacy(collected("1724 checkPrepBatchBindings", checkPrepBatchBindings)),
+  whenPharmacy(collected("1724 一括加工後の時点別の包装変更だけを戻す", checkPrepBatchCell)),
+  whenPharmacy(collected("1724 中断後の終了日を一度だけ再計算し、失敗時は一括と時点別の変更を止める", checkPrepResumedPeriod)),
+  whenPharmacy(collected("1724 checkPrepBatchStale", checkPrepBatchStale)),
+  whenPharmacy(collected("1724 checkPrepEmptyMix", checkPrepEmptyMix)),
+  whenPharmacy(collected("1724 checkPrepPendingPeriod", checkPrepPendingPeriod)),
+  whenPharmacy(collected("1724 checkPrepRestoredPeriod", checkPrepRestoredPeriod)),
+  whenPharmacy(collected("1724 checkPrepMovePeriod", checkPrepMovePeriod)),
+  whenPharmacy(collected("1724 checkPrepUndoNumbering", checkPrepUndoNumbering)),
+  whenPharmacy(collected("1724 checkPrepRowPeriod", checkPrepRowPeriod)),
+  whenPharmacy(collected("1724 checkPrepOtherPeriod", checkPrepOtherPeriod)),
+  whenPharmacy(collected("1724 checkPrepMixPeriod", checkPrepMixPeriod)),
+  whenPharmacy(collected("1724 checkPrepBusyUndo", checkPrepBusyUndo)),
+  whenPharmacy(collected("1724 checkPrepUnchanged", checkPrepUnchanged)),
+  whenPharmacy(collected("1724 checkPrepBatchConfirmation", checkPrepBatchConfirmation)),
+  whenPharmacy(collected("1724 checkPrepBatchRegister", checkPrepBatchRegister)),
   ...require("../rx_prn_interval"),
   whenPharmacy(collected("1786 checkOperationTargets", checkOperationTargets)),
   whenPharmacy(collected("1786 checkCalculatedEndDuringPrep", checkCalculatedEndDuringPrep)),
