@@ -953,6 +953,19 @@ function rxGrid(record, options = {}) {
 
   // Legacy text belongs to the original row, even across a split, move or undo.
   const legacyUsage = new WeakMap();
+  // Keep the editable combobox. Only repeat text that cannot fit on a single line.
+  const overflowText = input => input.clientWidth && input.scrollWidth > input.clientWidth ? input.value : "";
+  const fullName = el("span", null, "rx-name-full", {"aria-hidden": "true"});
+  grid.fitDrugName = row => {
+    // Keep the space during composition, without showing a stale spelling.
+    fullName.style.visibility = row?.composingDrug ? "hidden" : "";
+    if (row?.composingDrug) return;
+    const input = row?.inputs.drug_name;
+    const text = row?.amountRow.hidden && input.getAttribute("aria-expanded") !== "true" ? overflowText(input) : "";
+    if (!text) {fullName.remove(); return;}
+    if (fullName.textContent !== text) fullName.textContent = text;
+    if (!row.contains(fullName)) row.querySelector(".rx-name").after(fullName);
+  };
   function drugRow(line = {}) {
     const row = rxLineRow(line);
     if (!line.direction && !line.unreadable_direction && line.usage?.trim()) legacyUsage.set(row, line.usage.trim());
@@ -1108,11 +1121,10 @@ function rxGrid(record, options = {}) {
     usageRow.hidden = pending;
     rp.append(usageRow, detail);
     rp.usageRow = usageRow;
-    // Keep the editable combobox. Only repeat text that cannot fit on a single line.
     const continued = el("span", null, "rx-usage-full", {"aria-hidden": "true"});
     usageRow.querySelector(".rx-usage-layout").after(continued);
     rp.fitUsage = () => {
-      const text = usage.clientWidth && usage.scrollWidth > usage.clientWidth ? usage.value : "";
+      const text = overflowText(usage);
       if (continued.textContent !== text) continued.textContent = text;
     };
     const retireLegacy = drugs => {
@@ -2274,8 +2286,23 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     }
     rememberImpact();
   }
+  // One expanded name per table. A focus change during a press must not
+  // move its target. Recheck the live row after release, including undo.
+  let editedDrug = null;
+  async function fitDrugName() {
+    if (waitForRelease) await waitForRelease();
+    if (closed) return;
+    const field = document.activeElement;
+    // Clicking Previous/Next in WebKit can focus the surrounding panel.
+    // Preserve the page breaks until focus reaches another control.
+    const paging = field === previous || field === next || field?.contains(form);
+    if (table.contains(field)) editedDrug = field.closest(".rx-drug");
+    else if (!paging || !table.contains(editedDrug)) editedDrug = null;
+    grid.fitDrugName(editedDrug);
+  }
   function refresh(target = document.activeElement, step = 0) {
     if (closed || !port.clientHeight) return;
+    fitDrugName();
     // Clearing the error can make the page fit without another focusBox call.
     if (countRp.parentNode && !countRp.closest("label")?.querySelector(".field-problem")) countRp.remove();
     const wanted = table.contains(target) ? target.closest("tr") : null;
@@ -2389,6 +2416,11 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     const target = document.activeElement;
     requestAnimationFrame(() => revealWorkspace(target, true));
   };
+  // WebKit can focus a date input without bubbling focusin. The transition
+  // can also start at a page button, with no focusout from the table.
+  const focusOutside = ({target}) => {
+    if (editedDrug && !table.contains(target)) fitDrugName();
+  };
   const focus = ({target}) => {
     clearImpact();
     refresh(target);
@@ -2438,8 +2470,10 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     resizeSource?.removeEventListener("resize", resized);
     medicine.remove();
     countRp.remove();
+    form.removeEventListener("focus", focusOutside, true);
     table.removeEventListener("focusin", focus);
     table.removeEventListener("focusout", blur);
+    table.removeEventListener("compositionend", fitDrugName);
     next.removeEventListener("keydown", enter);
     port.removeEventListener("scroll", align);
     previous.onclick = next.onclick = null;
@@ -2447,8 +2481,10 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   layout?.observe(port);
   layout?.observe(table);
   changes?.observe(table, {childList: true, subtree: true, attributeFilter: ["hidden", "open"]});
+  form.addEventListener("focus", focusOutside, true);
   table.addEventListener("focusin", focus);
   table.addEventListener("focusout", blur);
+  table.addEventListener("compositionend", fitDrugName);
   next.addEventListener("keydown", enter);
   port.addEventListener("scroll", align);
   previous.onclick = () => {if (previous.getAttribute("aria-disabled") !== "true") refresh(null, -1);};

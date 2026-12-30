@@ -2309,13 +2309,13 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 }
 @supports (grid-template-columns: subgrid) {
   @container rx-main (width <= 38rem) {
-    /* Let evidence use the space below the Rp number and row menu. */
-    .rx-drug > .rx-c-name:has(> .rx-entry-basis) {
+    /* Let evidence and wrapped names use the space below the Rp number and row menu. */
+    .rx-drug > .rx-c-name:has(> :is(.rx-entry-basis, .rx-name-full)) {
       display: grid; grid-column: 1 / -1; grid-template-columns: subgrid;
     }
-    .rx-drug:has(> .rx-c-name > .rx-entry-basis) > .rx-c-no { grid-column: 1; grid-row: 1; z-index: 1; }
-    .rx-c-name:has(> .rx-entry-basis) > * { grid-column: 2 / 4; min-width: 0; }
-    .rx-c-name > :is(.rx-entry-basis, .rx-change-tour) { grid-column: 1 / -1; }
+    .rx-drug:has(> .rx-c-name > :is(.rx-entry-basis, .rx-name-full)) > .rx-c-no { grid-column: 1; grid-row: 1; z-index: 1; }
+    .rx-c-name:has(> :is(.rx-entry-basis, .rx-name-full)) > * { grid-column: 2 / 4; min-width: 0; }
+    .rx-c-name > :is(.rx-entry-basis, .rx-change-tour, .rx-name-full) { grid-column: 1 / -1; }
   }
 }
 .rx-shortcuts { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-4) var(--space-12); }
@@ -2730,7 +2730,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-period-text:empty, .rx-direction-code:empty, .rx-usage-status:empty, .rx-direction-warning:empty { display: none; }
 .rx-usage-status, .rx-direction-warning { margin: 3px 0 0; color: var(--warn-ink); font-size: var(--fs-sm); }
 .rx-usage-picker, .rx-instructions > * { min-width: 0; }
-.rx-usage-full { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rx-usage-full, .rx-name-full { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
 .rx-usage-choice { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2) var(--space-8); min-height: var(--size-36);
   padding: 5px var(--space-8); border-radius: var(--radius-sm); cursor: pointer; overflow-wrap: anywhere; }
 .rx-usage-choice small { font-variant-numeric: tabular-nums; font-size: var(--fs-xs); color: var(--muted); }

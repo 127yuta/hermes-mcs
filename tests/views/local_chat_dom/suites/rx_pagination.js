@@ -47,6 +47,7 @@ function withPages(perRp, check) {
     resize();
     assert.ok(stopped);
     assert.equal(port.handlers.scroll.size, 0);
+    assert.equal(form.handlers.focus.size, 0);
     assert.equal(grid.table.handlers.focusin.size, 0);
   } finally {
     api?.disconnect();
@@ -596,6 +597,85 @@ function checkPortionViewport() {
   });
 }
 
+function checkClippedDrugName() {
+  withPages(2, ({h, form, grid, port, focus, resize, next, prev, visible}) => {
+    addPrescriptionHeader(form, grid);
+    const date = form.querySelector('[name="issued_on"]'), memo = new Element("textarea");
+    form.append(memo);
+    // The stub has no capture phase. Deliver focus to the form without a bubbling focusin.
+    const focusOutside = target => {
+      target.focus();
+      form.dispatchEvent(Object.assign(new StubEvent("focus"), {target}));
+    };
+    const rows = grid.rows(), first = rows[0], last = rows.at(-1);
+    const name = first.inputs.drug_name, label = name.getAttribute("aria-label");
+    for (const row of [first, last]) {
+      Object.assign(row.inputs.drug_name, {clientWidth: 120, scrollWidth: 210});
+    }
+    h.type(form, "合成薬用シロップ１２％「テスト」服用液 125mL", name);
+    const before = JSON.stringify(grid.collect());
+    const full = () => grid.table.querySelector(".rx-name-full");
+    focus(first.inputs.amount);
+    assert.equal(full().textContent, name.value);
+    assert.equal(full().getAttribute("aria-hidden"), "true");
+    assert.equal(name.getAttribute("aria-label"), label);
+    focusOutside(date);
+    assert.ok(!full(), "leaving the grid for the date needs no resize to collapse the name");
+    focus(first.inputs.amount);
+    focusOutside(next);
+    next.click();
+    resize();
+    assert.ok(!visible(first) && first.contains(full()), "keep page breaks stable during navigation");
+    focusOutside(prev);
+    prev.click();
+    assert.ok(visible(first) && first.contains(full()));
+    const panel = new Element("main");
+    panel.append(form);
+    panel.focus();
+    next.click();
+    resize();
+    assert.ok(!visible(first) && first.contains(full()), "pointer paging can focus the surrounding panel");
+    focusOutside(date);
+    resize();
+    assert.ok(!full(), "page navigation does not pin the name after editing resumes elsewhere");
+    focus(name);
+    first.composingDrug = true;
+    resize();
+    assert.equal(full().style.visibility, "hidden");
+    first.composingDrug = false;
+    name.dispatchEvent(new StubEvent("compositionend", {bubbles: true}));
+    assert.equal(full().style.visibility, "");
+    name.setAttribute("aria-expanded", "true");
+    resize();
+    assert.equal(full(), null, "the list already shows the names");
+    name.setAttribute("aria-expanded", "false");
+    first.amountRow.hidden = false;
+    resize();
+    assert.equal(full(), null, "the breakdown already identifies the drug");
+    first.amountRow.hidden = true;
+    resize();
+    assert.equal(full().textContent, name.value);
+    name.clientWidth = name.scrollWidth;
+    resize();
+    assert.equal(full(), null);
+    name.clientWidth = 120;
+    resize();
+    focus(last.inputs.amount);
+    assert.equal(grid.table.querySelectorAll(".rx-name-full").length, 1);
+    assert.ok(last.contains(full()) && visible(last));
+    assert.equal(full().textContent, last.inputs.drug_name.value);
+    port.clientHeight = 0;
+    focusOutside(memo);
+    assert.ok(!full(), "a different tab can take focus while the grid is hidden");
+    port.clientHeight = 300;
+    resize();
+    assert.equal(full(), null);
+    focus(last.inputs.amount);
+    assert.ok(last.contains(full()) && visible(last));
+    assert.equal(JSON.stringify(grid.collect()), before);
+  });
+}
+
 function checkSplitRpHeadCountsAndJump() {
   const {content} = require("../runtime");
   withPages(12, ({h, form, grid, next, visible, focus}) => {
@@ -629,5 +709,5 @@ function checkSplitRpHeadCountsAndJump() {
 }
 
 module.exports = [checkRpPages, checkSplitRpPages, checkSameNameAcrossRps, checkCountViewport, checkScheduleViewport,
-  checkScheduleScrollSource, checkComparisonDuringSchedule, checkPortionViewport, checkSplitRpHeadCountsAndJump]
+  checkScheduleScrollSource, checkComparisonDuringSchedule, checkPortionViewport, checkClippedDrugName, checkSplitRpHeadCountsAndJump]
   .map(check => whenPharmacy(collected(check.name, check)));
