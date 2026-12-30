@@ -11,7 +11,7 @@ _DESTINATIONS = {"on_hand": "residual", "change_first": "change_history", "same_
 # これ以外の状態フラグがある指図では、現行の行へのリンクを作らない。
 _LINE_SAFE_FLAGS = frozenset({"remand", "late_evidence", "evidence_corrected", "residual_use_cancelled"})
 _CANDIDATE_FIELDS = ("order_id", "patient_id", "prescription_id", "kind", "status", "step", "voided", "due_on",
-                     "visit_id", "visit_date", "visit_status", "issued_on")
+                     "visit_id", "visit_date", "visit_status", "issued_on", "version")
 _ORDER_FIELDS = ("order_id", "patient_id", "prescription_id", "status", "step", "voided")
 _STAMP_KEYS = frozenset("generation viewer patient_id order_id order_version status voided prescription_id "
                         "prescription_version digest instruction_version evidence_version".split())

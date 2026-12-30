@@ -1,6 +1,21 @@
 # 登録後の指図解決・確認先リンク・表示の世代ガード（#1881）
 
-親 `#1792` の第 1 段。`mcs/homecare/pharmacy/pharmacy_dispensing_handoff.py` は、画面と DB に触れない読取専用の関数を提供する。画面への接続は `#1882`。
+親 `#1792` の第 1 段。`mcs/homecare/pharmacy/pharmacy_dispensing_handoff.py` は、画面と DB に触れない読取専用の関数を提供する。この結果を `#1882` の読取りに使う。
+
+## 登録後に同じ調剤指図を開く（#1882）
+
+| GET の対象 | 必須の指定 | 結果 |
+| --- | --- | --- |
+| `prescriptions?part=dispensing-handoff` | `patient`、処方の `id` と `version` | `handoff` に候補と判定を返す。指図の ID が分かる場合は `order` で照合できる |
+| `dispensing.order?part=handoff` | `patient`、`prescription`、`prescription_version`、指図の `id` と `version` | 通常の指図詳細に `handoff` を添える |
+
+候補の `version` は指図の版を示す。処方または指図の版が変わったときは `version_conflict` を返す。
+どちらの読取りでも、職員と閲覧できる患者をサーバー側で確認する。任意の `actor` はログイン中の職員と照合する。
+
+薬剤師だけが `handoff.diff` と `handoff.links` を受け取る。照会の確認先には回答日を使い、未回答なら送信日を使う。
+未送信の照会は案内せず、照会文から対象の薬を推定しない。旧包の確認先は、実際に観察した包を旧処方の版と行、
+今回の変更番号に結び付けられる場合に限る。別の日や時点に保留があっても、確認できた時点の記録はたどれる。
+保留の時点が不明なときや、確認した時点と重なるときは案内しない。前回の非交付の確認先は今回の読取りには含めない。
 
 ## 指図の解決（`resolve_instruction`）
 
