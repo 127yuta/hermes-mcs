@@ -117,12 +117,7 @@ def project(patient, editions, observations, *, incomplete=False):
             _plan(old, changes, targets, details, pending)
     for item in pending:
         if "target" in item:
-            key = evidence._try_line_key(item["target"])
-            item["observations"] = [evidence._obs_ref(row) for row in observations
-                                    if row["patient_id"] == patient and row["current"] and not row.get("cancelled")
-                                    and key in evidence._row_target_keys(row, {key})
-                                    and row["timing"] in (item.get("timing", row["timing"]), "unknown")
-                                    and (not item.get("day") or not row["starts_on"] or row["starts_on"] <= item["day"] <= row["ends_on"])]
+            item["observations"] = evidence.pending_observations(patient, observations, item)
     result = evidence.evaluate_schedule(patient, observations, targets)
     for slot in result["slots"]:
         slot["changes"] = details[slot["day"], slot["timing"]]

@@ -293,6 +293,35 @@ class PacketImpactTest(TestCase):
         self.change["voided_at"] = 1
         self.assertEqual(self.result()["scheduled_dose_count"], 0)
 
+    def test_periodless_observation_covers_distinct_groups_once(self):
+        row = self.seen("unknown", starts_on="", ends_on="", packet=None)
+        other = dict(row, observation_id=8, targets=[self.a], place="施設")
+        result = self.result(row, other)
+        self.assertEqual(result["unconfirmed_slot_count"], 9)
+        self.assertIsNone(result["candidate_packet_count"])
+        self.assertEqual(len(result["unconfirmed"]), 2)
+        self.assertEqual({u["place"]: u["target_lines"] for u in result["unconfirmed"]},
+                         {"自宅": [self.a, self.b], "施設": [self.a]})
+        for place in result["places"]:
+            self.assertEqual(len(place["unconfirmed"]), 1)
+            self.assertEqual(place["unconfirmed"][0]["target_lines"], place["target_lines"])
+
+    def test_pending_skips_prn_and_keeps_partial_period_unconfirmed(self):
+        s = self.sample
+        self.change = s._change(s._stop(timings=[], relation="hold", ends_on=s.DAYS[2], last_timing="morning"))
+        for end in ("", None):
+            with self.subTest(end=end):
+                row = self.seen("unknown", ends_on=end, packet=None)
+                later = dict(row, observation_id=3, starts_on="2027-02-01")
+                result = self.result(row, later)
+                self.assertTrue(result["pending"])
+                self.assertTrue(all(p["observations"] == [evidence._obs_ref(row)] for p in result["pending"]))
+                self.assertIsNone(result["candidate_packet_count"])
+        self.old["lines"][0]["timings"] = []
+        result = self.result(self.seen("prn", packet=None))
+        self.assertTrue(result["pending"])
+        self.assertTrue(all(p["observations"] == [] for p in result["pending"]))
+
     def test_sparse_and_unknown_dates(self):
         s = self.sample
         self.change = s._change(s._stop(), key=20)
