@@ -897,8 +897,9 @@ function rxViewTiming(body, model, jump, schedules) {
   // This view owns its filters. Keep the original row buttons (including the
   // editor's selected row and return point) and the unfiltered source list.
   function render() {
-    const redraw = day !== date.value;
+    const previous = day;
     day = date.value;
+    const crossed = period => rxDoseOnDay(period, previous) !== rxDoseOnDay(period, day);
     for (const {key, th, button} of headers) {
       th.hidden = !!timing && key !== timing;
       button.setAttribute("aria-pressed", String(key === timing));
@@ -906,7 +907,13 @@ function rxViewTiming(body, model, jump, schedules) {
     let visible = 0, unknown = 0;
     const other = new Map();
     for (const {row, tr, only, cells} of timed) {
-      const checks = schedules.get(row).filter(p => p.check && rxDoseOnDay(p, day));
+      const courses = schedules.get(row);
+      // Keep an open source when the same instructions still apply. A group can
+      // quote other medicines' dates. Incomplete periods have different all-days checks.
+      const redraw = previous !== day && (row.groups.length ||
+        courses.some(p => p.check || p.dates || rxDosePeriodCheck(p.starts_on, p.ends_on) || crossed(p)) ||
+        row.instructions.some(({item}) => crossed(item)));
+      const checks = courses.filter(p => p.check && rxDoseOnDay(p, day));
       const context = {day, model, jump, known, schedules, checks};
       for (const slot of cells) {
         const {cell, key, periods} = slot;
