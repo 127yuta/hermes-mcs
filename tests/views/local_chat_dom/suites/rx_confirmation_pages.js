@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
+const fs = require("node:fs"), path = require("node:path");
 const {Element, document, sandbox, content, button} = require("../runtime");
 const {rxElectronicLine} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
@@ -169,4 +170,18 @@ async function checkPrescriptionReviewPages() {
   }
 }
 
-module.exports = [whenPharmacy(collected("処方の確認ページと必須項目", checkPrescriptionReviewPages))];
+// The DOM stub has no layout engine. Guard the narrow layout rules here and
+// measure page 10 and both registration verbs at 320px / 200% in Chrome.
+function checkNarrowReview() {
+  const css = fs.readFileSync(path.join(path.dirname(process.argv[2]), "style.css"), "utf8");
+  const narrow = css.split("@media (max-width: 470px) {").slice(1).map(block => block.split("\n}")[0]).join("\n");
+  assert.match(narrow, /\.review-compact-tabs \.tab\s*\{[^}]*white-space:\s*normal/, "allow the entire page count to wrap");
+  assert.match(narrow, /form:has\(\[name="confirm_periods"\]\)[^{]*\.review-actions[^{]*\{[^}]*grid-template-columns:/,
+    "keep both actions on the same row when the period choice changes");
+  assert.match(narrow, /\.review-actions > \.button\s*\{[^}]*min-height:[^;]*2lh/, "reserve both lines of the longer verb");
+}
+
+module.exports = [
+  whenPharmacy(collected("処方の確認ページと必須項目", checkPrescriptionReviewPages)),
+  whenPharmacy(collected("文字を拡大した処方確認のページ番号と期間確定の操作欄", checkNarrowReview)),
+];
