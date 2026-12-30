@@ -1736,7 +1736,9 @@ def _write_prescription_preview(db, body, op, ctx):
     if "entry_summary" in body:
         if body["entry_summary"] is not True:
             raise InvalidFields(["entry_summary"])
-        shown["entry_summary"] = entry_preview.summarize(draft, shown)
+        unpaired = (registration_evidence.unpaired_periods(db, body, draft, read, ctx)
+                    if combined is not None and digest is None else {})
+        shown["entry_summary"] = entry_preview.summarize(draft, shown, unpaired=unpaired)
         standalone = selection.get("standalone_preparation_comparison")
         if standalone and (standalone["items"] or standalone["unavailable_collections"]):
             shown["standalone_preparation_comparison"] = standalone

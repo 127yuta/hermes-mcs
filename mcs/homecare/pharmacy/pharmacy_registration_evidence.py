@@ -55,6 +55,26 @@ def unpaired_offers(db, body, draft, read, ctx):
     return shown
 
 
+def unpaired_periods(db, body, draft, read, ctx):
+    """同じ手帳の対応を選ぶ前に、要約で使う自動採用日だけを再照合する。未証明の行は未決とする。"""
+    origins = body.get("period_origins")
+    if (not read or read.get("source_kind") != "techo" or "pairs" in body["dispensing_link"]
+            or not isinstance(origins, list)):
+        return {}
+    pending = {n: None for n, row in enumerate(origins, 1) if isinstance(row, dict) and row.get("origin") == "auto"}
+    if not pending or not draft.get("digest") or not {"read_carryover", "carryover"} <= body.keys():
+        return pending
+    # review_combined が同一読取と薬剤師を検証済み。登録時と同じ順に照合し、登録用の値は返さない。
+    try:
+        _, _, shown = review(db, body, draft, read, ctx, base=draft["digest"])
+    except InvalidFields:
+        return pending
+    period = shown["period_review"]
+    if not period["can_register"]:
+        return pending
+    return {n: row for n, row in enumerate(period["periods"], 1) if n in pending}
+
+
 def columns(body):
     """訂正の要求から、処方の欄に書く種類の値だけを取り出す。"""
     if "read_carryover" in body:

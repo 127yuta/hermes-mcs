@@ -21,6 +21,8 @@
 
 薬剤師が同じ電子お薬手帳QRから処方と調剤資料を登録する場合は、`read.id` と `dispensing_link.read_id` に同じ番号を指定する。薬の対応（`pairs`）を選ぶ前でも、`read_carryover.preview` を `true` にすると調剤案を確認できる。`regular_starts: true` も指定すると開始日案が加わる。
 
+開始日案を選んだ後は `preview` を外し、`carryover`、`period_origins` と `read_carryover` の採用内容を送る。`entry_summary` を求めたときは、前回処方の版、対象薬、日付、調剤案の照合値を確認し、[服用開始日の要約](pharmacy-entry-summary.md)にだけ使う。薬の対応を選ぶ前は `period_review` を返さない。
+
 この時点では登録用の `digest` は空で、候補の照合値だけでは登録できない。薬の対応を選び、採用した内容を含めて再度照会する。登録にはその応答の `digest` を使う。別の電子お薬手帳QRの番号には差し替えられない。
 
 ## 開始日と調剤方法を別々に選ぶ
