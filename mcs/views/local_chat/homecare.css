@@ -2569,8 +2569,17 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-batch-dialog .lookup-head button { margin-inline-start: auto; }
 .rx-batch-dialog > .rx-batch-body { padding: 0 var(--space-12) var(--space-12); overflow-wrap: anywhere; }
 .rx-batch-dialog .rx-prep-editor { border: 0; padding: 0; }
+.rx-batch-dialog .rx-prep-fields .rx-field:has([name=batch_label], [name=batch_note]) { flex-basis: max-content; }
+.rx-batch-dialog .rx-prep-fields input:is([name=batch_label], [name=batch_note]) { width: 0; min-width: 100%; }
+.rx-prep-summary { display: grid; gap: var(--space-2); font-variant-numeric: tabular-nums; }
+.rx-prep-summary > div, .rx-prep-comparison { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-10); }
+.rx-prep-counts { word-break: keep-all; }
+.rx-prep-counts strong { color: var(--ink); }
+.rx-prep-summary .state-note { font-size: var(--fs); }
 .rx-batch-dialog .rx-prep-members { grid-auto-rows: max-content; font-size: var(--fs-sm); }
-.rx-batch-dialog .rx-prep-members b { display: block; }
+.rx-prep-comparison b { flex-basis: 100%; }
+.rx-prep-outcome { font-weight: 600; }
+.rx-prep-outcome:empty { display: none; }
 .rx-adjustments .rx-change-undo { overflow-wrap: anywhere; }
 .rx-adjustments .rx-change-undo button { min-height: var(--size-44); }
 .rx-grid .rx-menu-item { min-height: var(--size-44); }

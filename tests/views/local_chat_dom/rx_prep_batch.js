@@ -5,6 +5,7 @@ const {document, Element, StubEvent, content, button, settle} = require("./runti
 const {rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness} = require("./rx_support");
 
 const plain = value => JSON.parse(JSON.stringify(value));
+const countRows = panel => panel.querySelectorAll(".rx-prep-counts").map(row => row.children.map(item => item.textContent));
 const drug = (n, extra = {}) => rxElectronicLine("合成錠 " + n + "mg", {
   drug_code: String(690000000 + n), timings: ["morning", "evening"], per_day: 2, ...extra});
 const group = (group_no, positions, timing = "morning", kind = "one_pack") =>
@@ -91,10 +92,19 @@ async function checkPrepBatchEntry() {
     const before = state();
     const edit = open("instruction.crush");
     const old = edit.accept;
+    const summary = edit.panel.querySelector(".rx-batch-caption");
+    assert.equal(summary.getAttribute("role"), "status");
+    assert.deepEqual(countRows(summary), [["選択12薬"], ["変更候補12薬"]]);
+    assert.equal(summary.querySelector(".state-note").textContent, "薬剤師未確認");
+    assert.match(content(summary), /朝.*粉砕/);
     edit.set("start", "2026-12-05");
     edit.set("end", "2026-12-04");
     assert.ok(old.disabled);
+    assert.deepEqual(countRows(summary), [["選択12薬"]]);
+    assert.doesNotMatch(content(summary), /薬剤師未確認/);
     edit.set("end", "2026-12-08");
+    assert.match(content(summary), /朝.*2026-12-05〜2026-12-08.*粉砕/);
+    assert.equal(summary.querySelector(".state-note").textContent, "薬剤師未確認");
     edit.panel.listeners.compositionstart();
     old.click();
     assert.deepEqual(state(), before);
@@ -157,16 +167,21 @@ async function checkPrepBatchRange() {
       rows[31].dataset.pageAway = rows[59].dataset.pageAway = "1";
       const before = state(), subset = open("group.separate");
       assert.notEqual(form.dataset.unsaved, "true");
-      assert.match(content(subset.panel), /選択5薬.*表示3薬.*表示外2薬/);
+      assert.deepEqual(countRows(subset.panel), [["選択5薬", "表示3薬", "表示外2薬"], ["変更候補3薬", "対象外2薬"]]);
       const outside = button(subset.panel, "表示外の2薬も候補に含める");
       const status = subset.panel.querySelector(".rx-batch-caption");
       subset.select("member", 4, false);
       assert.equal(outside.textContent, "表示外の1薬も候補に含める");
-      assert.match(content(status), /表示3薬.*表示外1薬.*選び直して除外1薬/);
+      assert.deepEqual(countRows(status), [["選択5薬", "表示3薬", "表示外1薬", "選び直して除外1薬"], ["変更候補3薬", "対象外1薬"]]);
+      const outcomes = subset.panel.querySelectorAll(".rx-prep-outcome");
+      assert.match(outcomes[0].textContent, /朝.*別包を追加/);
+      assert.equal(outcomes[3].textContent, "対象外　表示範囲外の薬です。");
+      assert.equal(outcomes[4].textContent, "今回の変更から除外");
+      assert.doesNotMatch(content(status), /薬剤師未確認/);
       subset.select("member", 3, false);
       assert.ok(outside.hidden);
       assert.doesNotMatch(content(status), /表示外/);
-      assert.match(content(status), /選択5薬.*選び直して除外2薬.*変更候補3薬/);
+      assert.deepEqual(countRows(status), [["選択5薬", "選び直して除外2薬"], ["変更候補3薬"]]);
       assert.equal(subset.accept.disabled, false);
       subset.select("member", 3, true);
       assert.equal(outside.hidden, false);
@@ -261,7 +276,7 @@ async function checkPrepBatchRange() {
       rows[3].dataset.pageAway = rows[4].dataset.pageAway = "1";
       const before = state();
       const edit = open("group.one_pack", "evening");
-      assert.match(content(edit.panel), /選択5薬.*表示3薬.*表示外2薬.*変更候補2薬.*対象外3薬/);
+      assert.deepEqual(countRows(edit.panel), [["選択5薬", "表示3薬", "表示外2薬"], ["変更候補2薬", "対象外3薬"]]);
       assert.match(content(edit.panel), /別包の組を確認/);
       assert.match(content(edit.panel), /表示範囲外/);
       assert.ok(edit.accept.disabled);
@@ -860,7 +875,7 @@ async function checkPrepUndoNumbering() {
     toggle(2);
     const edit = open("line.excluded", null);
     edit.set("reason", "light");
-    assert.match(content(edit.panel), /変更候補1薬.*対象外1薬/);
+    assert.deepEqual(countRows(edit.panel)[1], ["変更候補1薬", "対象外1薬"]);
     const last = edit.panel.querySelectorAll('[name="batch_member"]')[1];
     assert.match(content(last.closest("label")), /剤3 薬剤1.*同じ剤の一包化の補足/s);
     assert.ok(edit.accept.disabled);

@@ -135,11 +135,12 @@ function rxPrepBatch(grid, trigger, apply) {
     const changes = new Map();
     for (const row of selected) {
       const include = el("input", null, "", {name: "batch_member", type: "checkbox", checked: true});
-      const text = el("span");
+      const outcome = el("span", "", "rx-prep-outcome");
       const name = rxInstructionLine(row.source.drugLabel, row.line.drug_name || "薬品名未入力",
         rxPublicDrugCode(row.line), !visible.has(row.key) && "開始時は表示外");
-      targets.append(el("label", null, "", include, el("span", null, "", el("b", name), text)));
-      changes.set(row.key, {include, text, before: rxPrepBatchDescription(row)});
+      targets.append(el("label", null, "", include, el("span", null, "rx-prep-comparison",
+        el("b", name), el("span", rxPrepBatchDescription(row)), outcome)));
+      changes.set(row.key, {include, outcome});
     }
     const time = el("fieldset", null, "rx-prep-fields", el("legend", "服用時点"));
     const timings = Object.entries({all: "全時点", ...RX_TIMINGS}).map(([key, name]) => {
@@ -188,7 +189,9 @@ function rxPrepBatch(grid, trigger, apply) {
     };
     const includeAll = el("button", "", "text-button", {type: "button", hidden: true});
     const narrow = el("button", "", "text-button", {type: "button", hidden: true});
-    const status = el("p", "", "rx-batch-caption", {role: "status"});
+    const status = el("div", null, "rx-batch-caption rx-prep-summary", {role: "status"});
+    const countLine = ([total, ...parts]) => el("div", null, "rx-prep-counts", el("strong", total),
+      parts.map(part => el("span", part)));
     const problem = el("p", "", "hc-caution", {role: "alert"});
     const accept = el("button", "入力に反映", "button button-primary", {type: "button", disabled: true});
     let plan, operation, composing = false;
@@ -197,8 +200,8 @@ function rxPrepBatch(grid, trigger, apply) {
       accept.textContent = "入力に反映";
       narrow.hidden = true;
       plan = null;
-      status.textContent = "";
-      for (const {text, before} of changes.values()) text.textContent = before;
+      status.replaceChildren();
+      for (const {outcome} of changes.values()) outcome.textContent = "";
       if (!all && current(false) && !current()) {
         const outside = grid.readSelection().hidden.length;
         problem.textContent = "ページに表示する薬が変わりました。選択した" + selected.length + "薬のうち、現在の表示外は" + outside + "薬です。";
@@ -252,23 +255,31 @@ function rxPrepBatch(grid, trigger, apply) {
       const outside = request.keys.filter(key => !visible.has(key)).length;
       includeAll.hidden = all || !outside;
       if (!includeAll.hidden) includeAll.textContent = "表示外の" + outside + "薬も候補に含める";
-      const summary = ["選択" + selected.length + "薬"];
-      if (outside && all) summary.push("開始時に表示外の" + outside + "薬を含む");
-      else if (outside) summary.push("表示" + (request.keys.length - outside) + "薬", "表示外" + outside + "薬");
+      const scope = ["選択" + selected.length + "薬"];
+      if (outside && all) scope.push("開始時に表示外の" + outside + "薬を含む");
+      else if (outside) scope.push("表示" + (request.keys.length - outside) + "薬", "表示外" + outside + "薬");
       const omitted = selected.length - request.keys.length;
-      if (omitted) summary.push("選び直して除外" + omitted + "薬");
-      if (counts && !problem.textContent) summary.push("変更候補" + counts.changed + "薬",
-        counts.unchanged && "変更なし" + counts.unchanged + "薬", counts.excluded && "対象外" + counts.excluded + "薬",
-        to, Object.hasOwn(RX_IX_PROC_METHODS, request.method) && "薬剤師未確認");
-      if (plan?.affected.reviewKeys.length) summary.push("同じ組・混合などの選択外" + plan.affected.reviewKeys.length + "薬も確認してください。");
-      const caption = [...summary, period].filter(Boolean).join("　");
-      if (status.textContent !== caption) status.textContent = caption;
-      for (const [key, {include, text, before}] of changes) {
+      if (omitted) scope.push("選び直して除外" + omitted + "薬");
+      const effect = counts && !problem.textContent ? ["変更候補" + counts.changed + "薬",
+        counts.unchanged && "変更なし" + counts.unchanged + "薬", counts.excluded && "対象外" + counts.excluded + "薬"].filter(Boolean) : [];
+      const check = effect.length && Object.hasOwn(RX_IX_PROC_METHODS, request.method);
+      const review = plan?.affected.reviewKeys.length;
+      const warnings = [review && "同じ組・混合などの選択外" + review + "薬も確認してください。", period].filter(Boolean);
+      const caption = [...scope, ...effect, effect.length && to, check && "薬剤師未確認", ...warnings].filter(Boolean).join("");
+      if (status.textContent !== caption) {
+        const summary = [countLine(scope)];
+        if (effect.length) {
+          const detail = el("div", null, "", el("span", to));
+          if (check) detail.append(el("strong", "薬剤師未確認", "state-note"));
+          summary.push(countLine(effect), detail);
+        }
+        status.replaceChildren(...summary, ...warnings.map(text => el("strong", text, "state-note")));
+      }
+      for (const [key, {include, outcome}] of changes) {
         const result = plan?.rows.find(r => r.key === key);
-        const change = !include.checked ? "今回の変更から除外" : !result || problem.textContent ? "" :
-          result.state === "excluded" ? result.reason : result.state === "same" ? "変更なし" :
+        outcome.textContent = !include.checked ? "今回の変更から除外" : !result || problem.textContent ? "" :
+          result.state === "excluded" ? "対象外　" + result.reason : result.state === "same" ? "変更なし" :
             request.type === "line" ? "→ " + to : "→ " + to + "を追加";
-        text.textContent = rxInstructionLine(before, change);
       }
       if (counts?.excluded && counts.changed && !problem.textContent && !request.group) {
         narrow.textContent = "変更できる" + counts.changed + "薬だけを選ぶ";
