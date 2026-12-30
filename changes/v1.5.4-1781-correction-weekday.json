@@ -1,0 +1,22 @@
+{
+  "category": "fixed",
+  "title": "処方日の訂正と曜日の指定を服用予定に反映",
+  "summary": "処方日を訂正したときも、前回の薬に中止の指示があれば、その間の服用回数は出しません。「月のみ 食前」のように曜日と服用時点を並べた指示も確認します。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "訂正前の処方日と同日に発行された定期処方も、中止や休止の照合に使います。前回からの自動入力の対象は変わりません。",
+    "処方せんQRの曜日指定を転記していない薬は、残薬の日数換算と開始日の自動入力も保留します。"
+  ],
+  "refs": [
+    "#1781",
+    "#1782",
+    "#1735",
+    "mcs/homecare/pharmacy/pharmacy_regular_history.py",
+    "mcs/homecare/pharmacy/pharmacy_medication_review.py",
+    "mcs/homecare/pharmacy/pharmacy_schedule_text.py",
+    "tests/homecare/test_pharmacy_schedule_proposal.py",
+    "tests/homecare/test_pharmacy_dose_schedule.py",
+    "tests/homecare/test_pharmacy_paper_schedule.py",
+    "docs/specs/pharmacy-dose-schedule.md"
+  ]
+}

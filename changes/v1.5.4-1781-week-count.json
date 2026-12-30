@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "曜日の略記や週の服用回数を確定した日程と照合",
+  "summary": "備考や処方せんQRに「毎週月 朝食後」と書かれた薬を、毎日服用する予定として数えないようにしました。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "「週3回 月水金」は確定した曜日と週の回数が合い、服用時点が一つの場合に照合できます。「3日ごと」は登録した間隔が3日のときに限ります。原文から服用日を作りません。",
+    "外用薬の「1日1〜2回塗布」だけで日程の転記を求めないようにしました。"
+  ],
+  "refs": [
+    "#1781",
+    "#1735",
+    "mcs/homecare/pharmacy/pharmacy_schedule_text.py",
+    "mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py",
+    "mcs/homecare/pharmacy/pharmacy_dose_schedule.py",
+    "docs/specs/pharmacy-dose-schedule.md"
+  ]
+}
