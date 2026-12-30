@@ -843,7 +843,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
 
     Only ``pharmacy_read_session.verify`` supplies ``read``. Its origin and the prescription are acquired together,
     so a second registration of the same block is refused even for a different patient (``read_registered``).
-    ``evidence`` is what the server checked for this registration, by kind; only the creation audit keeps it."""
+    ``evidence`` supplies checked registration data. We persist the one-time marker and audit the result."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     if not isinstance(values, dict):
@@ -916,7 +916,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
               expected_digest=UNREVIEWED, evidence=None):
     """The checked prescription replacement inside a caller's transaction.
 
-    ``evidence`` joins only the update audit, as in ``create_tx``."""
+    ``evidence`` controls the one-time marker update and contributes to the audit, as in ``create_tx``."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     # A prescription stays with the patient it was recorded for.

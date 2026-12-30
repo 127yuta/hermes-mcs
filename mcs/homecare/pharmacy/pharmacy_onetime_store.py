@@ -245,7 +245,6 @@ def _restoration(db, previous, draft):
     rows = {n for n, old in enumerate(ids or (), 1) if old in _targets(saved)}
     current = _inputs(db, {**draft, "voided_at": None, "entry_method": "copy", "onetime": None}, rows,
                       version=None, row_ids=ids)
-    # 判定は包装を入れる前の明細を受け取る。版の違いは、下書き時に写し元の現行版を確かめてから合わせる。
-    current.update(prep_groups=[], lines=[{**line, "one_pack": None} for line in current["lines"]],
-                   copy_origin={**origin, "source_version": saved["version"]})
-    return packaging.carry_over(before, current, normal=normal, supported=True)
+    # 写し元の現行版は下書き作成時に確認済み。群は明示的な変更の照合に使う。
+    current["copy_origin"] = {**origin, "source_version": saved["version"]}
+    return packaging.carry_over(before, current, normal=normal, supported=True, draft=True)

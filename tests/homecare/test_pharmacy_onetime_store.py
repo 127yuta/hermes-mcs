@@ -94,6 +94,36 @@ class OnetimeStore(TestCase):
             "action": "restore", "one_pack": [True, True],
             "prep_groups": [EVENING_APART[0], _group(2, "one_pack", ["evening"], 1, 2)]})
 
+    def three_drugs(self, extra=()):
+        first = self.update(self.first, lines=_lines(FIRST, names="ABC"), prep_groups=ONE_PACK, mixes=[])
+        return self.register(first, SECOND, lines=_lines(SECOND, names="ABC"),
+                             groups=[*EVENING_APART, *extra], onetime={"group_nos": [2, 3]})
+
+    def test_third_drug_draft_changes_are_not_discarded(self):
+        second = self.three_drugs()
+        lines = _lines(THIRD, names="ABC")
+        for groups in (ONE_PACK, EVENING_APART):
+            self.assertEqual(self.carry(second, groups=groups, lines=lines)["action"], "restore")
+        for kind in ("crush", "separate"):
+            groups = [*ONE_PACK, _group(2, kind, ["morning"], 3)]
+            self.assertEqual(self.carry(second, groups=groups, lines=lines), {"action": "unset"})
+
+        values, params = self.copy(second, THIRD, lines=lines)
+        values["instructions"] = [{"kind": "processing", "origin": {"kind": "manual"}, "status": "confirmed",
+                                   "targets": [{"scope": "line", "number": 3}],
+                                   "value": {"method": "crush", "confirmation": {"status": "unconfirmed"}}}]
+        preview = self.w.write("prescription.preview", {"values": values, **params})
+        self.assertEqual(preview["onetime_carry"], {"action": "unset"})
+
+    def test_empty_draft_does_not_revive_other_drug_group(self):
+        second = self.three_drugs([_group(4, "separate", ["morning"], 3)])
+        self.assertEqual(self.carry(second, groups=[], lines=_lines(THIRD, names="ABC")), {"action": "unset"})
+
+    def test_previous_crush_is_not_restored(self):
+        second = self.three_drugs([_group(4, "crush", ["morning"], 3)])
+        self.assertIsNotNone(second["onetime"]["normal"])
+        self.assertEqual(self.carry(second, lines=_lines(THIRD, names="ABC")), {"action": "unset"})
+
     def test_ordinary_change_carries_and_keeps_the_old_shape(self):
         second = self.register(self.first, SECOND, groups=EVENING_APART)
         self.assertNotIn("onetime", second)

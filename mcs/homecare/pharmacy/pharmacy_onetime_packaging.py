@@ -10,6 +10,7 @@ import pharmacy_rp as rp
 from pharmacy_usage_master import direction_masters
 
 _GUARDS = ("original_specified", "pharmacist_confirmation", "crush_restricted", "stopped")
+_PROCESSING = ("processing", "mixing", "powder_liquid_mix", "topical_mix", "injection_mix")
 _PRODUCT = ("code_system", "drug_code", "drug_name")
 _LINE_FIELDS = {*_PRODUCT, "pack_exclusion", *rp.RP_SHARED} - {"kind_source", "days", "times", "started_on", "ended_on"}
 _BAD_SHAPE = (KeyError, TypeError, AttributeError, IndexError)
@@ -70,7 +71,7 @@ def _protect(rx, groups, cells, *, retained=()):
         line = rx["lines"][p - 1]
         _check(not line["pack_exclusion"] and not line.get("mix_no") and not line.get("mixing"), "protected")
     for order in rx["instructions"]:
-        if order["kind"] not in ("packing", "processing", "mixing", "powder_liquid_mix", "topical_mix", "injection_mix"):
+        if order["kind"] not in ("packing", *_PROCESSING):
             continue
         # 一つの指示が複数の組を参照しても、薬とその組の時点は対にして照合する。
         for ref in order["targets"]:
@@ -198,7 +199,13 @@ def _restore(groups, cells, mapping):
     _check(covered == cells)
     return restored
 
-def carry_over(previous, current, *, normal=None, recovery=False, supported=False):
+def _group_slots(groups, mapping):
+    """朝夕をまとめた群と時点ごとに分けた群を、今回の行番号で照合する。"""
+    return sorted((g["kind"], sorted(mapping[p] for p in g["positions"]), slot, g["label"], g["note"])
+                  for g in groups for slot in g["timings"] or [""])
+
+
+def carry_over(previous, current, *, normal=None, recovery=False, supported=False, draft=False):
     """印なしは従来の前回Doへ渡す。今回限りなら包装の案だけを返し、競合時は未設定とする。"""
     state, selection = _read(previous)
     if state == "normal":
@@ -207,7 +214,17 @@ def carry_over(previous, current, *, normal=None, recovery=False, supported=Fals
         _check(state == "onetime" and recovery is False and supported is True and normal is not None)
         groups, numbers, cells = selection
         _check(classify(normal) == "normal" and current.get("onetime") is None)
-        _check(not _packaging(current) and current.get("prescription_id") != normal["prescription_id"])
+        proposed = _packaging(current)
+        _check((draft or not proposed) and current.get("prescription_id") != normal["prescription_id"])
+        # 一括で返す案に粉砕や加工の判断を含めない。印の対象外の薬も確認する。
+        for rx in (previous, current):
+            _check(not rx["mixes"] and not any(g["kind"] == "crush" for g in rx["prep_groups"]))
+            for order in rx["instructions"]:
+                _check(order["kind"] not in _PROCESSING)
+                if order["kind"] == "packing":
+                    _check(all(order["value"].get(k) != "crushed_separate" for k in ("reason", "exclusion_reason")))
+            _check(not any(s["kind"] == "4" for line in rx["lines"]
+                           for s in (line.get("direction") or {}).get("supplements", ())))
         before, ids = _packaging(normal), previous["copy_row_ids"]
         _check(canonical(previous["onetime"]["normal"]) == canonical(dict(_reference(normal), positions=ids)))
         _protect(normal, before, {(ids[p - 1], t) for p, t in cells})
@@ -221,6 +238,16 @@ def carry_over(previous, current, *, normal=None, recovery=False, supported=Fals
             index = ref["number"] - 1
             _check(0 <= index < len(plan) and plan[index] is groups[index])
         new = _mapping(previous, current, plan)
+        if draft and not proposed:
+            # 空の下書きでは、印のない薬の群を意図して外した可能性を排除できない。
+            _check(all(set(g["positions"]) <= {p for p, _ in cells} for g in retained))
+        if proposed:
+            identity = {p: p for p in new}
+            _check(_group_slots(proposed, identity) in (_group_slots(groups, new), _group_slots(plan, new)))
+            for ref in (r for order in current["instructions"] for r in order["targets"] if r["scope"] == "group"):
+                index = ref["number"] - 1
+                _check(0 <= index < len(plan) and _group_slots([proposed[index]], identity)
+                       == _group_slots([plan[index]], new))
         for index, group in enumerate(plan, 1):
             group.update(group_no=index, positions=sorted(new[p] for p in group["positions"]))
         _protect(current, plan, {(new[p], t) for p, t in cells}, retained=retained)
