@@ -212,6 +212,18 @@ def _resolve_status(current, active, comparison, carryover):
         return "ready" if carry_d.get("rows") is not None else "not_fetched"
     return "ready" if prev or st in _GLOBAL_UNCOMP else "no_comparison"
 
+def _previous_name(item, field, source, previous):
+    """比較の説明文と薬名を分ける。前回行の番号は保存位置ではなく比較時の配列順。"""
+    name = _str_opt(item.get("drug_name"), field)
+    rows = previous.get("lines") or ()
+    n = source["position"]
+    if (not name and source["prescription_id"] == previous.get("prescription_id")
+            and source["version"] and source["version"] == previous.get("version")
+            and isinstance(rows, (list, tuple)) and n <= len(rows) and isinstance(rows[n - 1], dict)):
+        name = _str_opt(rows[n - 1].get("drug_name"), "comparison")
+    return name or _str_opt(item.get("text"), field)
+
+
 def _previous_only(comparison):
     cmp_d = _dict_opt(comparison, "comparison")
     prev_rx, marks = _dict_opt(cmp_d.get("previous"), "comparison"), _dict_opt(cmp_d.get("marks"), "marks")
@@ -220,11 +232,11 @@ def _previous_only(comparison):
                                    (marks.get("missing"), "marks", "marks_missing")):
         for item in _seq(raw_list, field):
             st_raw = _str_opt(item.get("state"), field)
-            name = _str_opt(item.get("drug_name"), field) or _str_opt(item.get("text"), field)
             for pk in ("position", "stored_position"):
                 _pos_opt(item.get(pk), field)
             if not (src := _source(item, prev_rx=prev_rx)):
                 continue
+            name = _previous_name(item, field, src, prev_rx)
             st = "missing" if (st_raw or "missing") == "missing" else "uncertain"
             key = (str(src["prescription_id"]), src["version"], src["position"])
             rec = entries.setdefault(key, {"source": src, "state": st, "drug_name": name, "timings": set(),

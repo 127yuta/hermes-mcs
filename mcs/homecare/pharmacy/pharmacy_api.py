@@ -1676,7 +1676,8 @@ def _write_prescription_preview(db, body, op, ctx):
                                 registration_choice=body.get("registration_choice", registration.OMITTED),
                                 expected_version=body.get("expected_version", prescriptions.UNREVIEWED),
                                 expected_source_version=body.get("expected_source_version"),
-                                expected_previous_key=body.get("expected_previous_key"), read=read, documents=documents)
+                                expected_previous_key=body.get("expected_previous_key"), read=read, documents=documents,
+                                include_instruction_numbers=body.get("entry_summary") is True)
     if "rp_split" in body:
         split_review.review(db, draft, body.get("expected_version"), body["rp_split"], ctx, onetime=body.get("onetime"))
     combined = dispensing_api.review_combined(db, body, draft, read, ctx, saving=False)
@@ -1727,6 +1728,9 @@ def _write_prescription_preview(db, body, op, ctx):
         if body["entry_summary"] is not True:
             raise InvalidFields(["entry_summary"])
         shown["entry_summary"] = entry_preview.summarize(draft, shown)
+        standalone = selection.get("standalone_preparation_comparison")
+        if standalone and (standalone["items"] or standalone["unavailable_collections"]):
+            shown["standalone_preparation_comparison"] = standalone
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in (*prescriptions.HEADER_FIELDS, "issued_on_basis")
                        if field in draft}, "digest": digest,
