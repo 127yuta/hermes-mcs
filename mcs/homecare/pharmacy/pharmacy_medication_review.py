@@ -258,13 +258,20 @@ def _decisions(events, row, link=None):
     """行の判断のうち継続する行にも及ぶものを、引き継ぎ先の欄とともに返す。
 
     中止と再開待ちは除外、切替・期間限定置換と判断待ちは保留にする。後の明示再開は先の判断待ちを解く。
+    継続元の明示再開と総量変更は、それ以前の指示から継続した行も置き換える。
     継続の指示 link より前の判断は引き継がず、同じ時点の判断は記録順で選ばず競合にする。
     """
     since = None if link is None else _start(events[link])
     restarted = _restarted_at(events, row)
-    found = [(i, reason, "blocked" if reason == "stop" or reason in _RESUME_REQUIRED else "pending")
-             for i, reason in row.blocked.items()
-             if reason == "stop" or reason in _RESUME_REQUIRED or reason in ("switch", "replace")]
+    found = []
+    for i, reason in row.blocked.items():
+        if reason == "stop" or reason in _RESUME_REQUIRED:
+            found.append((i, reason, "blocked"))
+        elif reason in ("switch", "replace"):
+            found.append((i, reason, "pending"))
+        elif (link is not None and reason in ("resume", "total", "superseded")
+              and events[i]["item"]["relation"] in ("resume", "total")):
+            found.append((i, "superseded", "blocked"))
     found += [(i, reason, "pending") for i, reason in row.pending.items()
               if reason != "period" and _decided_at(events[i]) >= restarted]
     for i, reason, part in found:
@@ -312,20 +319,27 @@ def _inherit_decisions(events, lines, sources):
                 row.pending[i] = "conflict"
 
 
-def _check_continuation(events, lines, continued, sources, index, on):
-    """中止や切替を反映した後、期限付きの総量変更から実際に戻る行を確認する。"""
-    total = events[index]
-    before = actual = total["before"]
-    start = _start(total)
-    reached, moved, seen = ("", -1), False, set()
-    # 継続の指示を適用開始順にたどる。同時点の継続は記録順にかかわらず含め、循環は一度で止める。
+def _destination(events, continued, total):
+    """総量変更の開始までに続いた指示を継続元からたどり、戻り先と移動の有無を返す。
+
+    指示の開始順や記録順では打ち切らず、循環は一度で止める。
+    """
+    actual, start, seen = total["before"], _start(total), set()
     while _key(actual) not in seen:
         seen.add(_key(actual))
-        following = next(((i, ref) for i, ref in continued.get(_key(actual), ())
-                          if reached <= _start(events[i]) <= start), None)
+        following = next((ref for i, ref in continued.get(_key(actual), ()) if _start(events[i]) <= start), None)
         if not following:
             break
-        reached, actual, moved = _start(events[following[0]]), following[1], True
+        actual = following
+    return actual, actual is not total["before"]
+
+
+def _check_continuation(events, lines, sources, index, destination, on):
+    """中止や切替を反映した後、期限付きの総量変更から実際に戻る行を確認する。"""
+    total = events[index]
+    before = total["before"]
+    start = _start(total)
+    actual, moved = destination
     key = _key(actual)
     source = sources.get(key)
     derived = moved or bool(source and source[0] in lines[key].active and _start(events[source[0]]) <= start)
@@ -354,6 +368,23 @@ def _check_continuation(events, lines, continued, sources, index, on):
     else:
         # 判断待ちや切替では、総量変更の表示は期間終了のまま、次回の定期候補と試算だけを保留する。
         changed.pending[index] = reason
+
+
+def _check_totals(events, lines, sources, totals, on):
+    """終了した総量変更を、戻り先の行が先に決まる順で確認する。連続する総量変更も開始順に頼らない。"""
+    continued = defaultdict(list)
+    for i, event in enumerate(events):
+        if _successor(event) and (row := lines.get(_key(event["after"]))) and i in row.active:
+            continued[_key(event["before"])].append((i, event["after"]))
+    checks, parents = defaultdict(list), {}
+    for i in totals:
+        destination = _destination(events, continued, events[i])
+        after = _key(events[i]["after"])
+        checks[after].append((i, destination))
+        parents[after] = i, _key(destination[0])
+    for after in _inheritance_order(parents):
+        for i, destination in checks[after]:
+            _check_continuation(events, lines, sources, i, destination, on)
 
 
 def _define_row(row, indices, events, states, on):
@@ -412,14 +443,14 @@ def _line_states(events, states, on, slot):
     for key, indices in definitions.items():
         _define_row(lines[key], indices, events, states, on)
 
+    # 期限切れの継続より後に独立した指示がある行は、その継続元の判断を受けない。
+    for after, (link, _) in list(sources.items()):
+        if any(events[i]["before"] is None and states[i] in ("active", "ended", "superseded")
+               and _start(events[i]) > _start(events[link]) for i in definitions[after]):
+            del sources[after]
     _inherit_decisions(events, lines, sources)
     if ended_totals:
-        continued = defaultdict(list)
-        for i, event in enumerate(events):
-            if _successor(event) and (row := lines.get(_key(event["after"]))) and i in row.active:
-                continued[_key(event["before"])].append((i, event["after"]))
-        for i in ended_totals:
-            _check_continuation(events, lines, continued, sources, i, on)
+        _check_totals(events, lines, sources, ended_totals, on)
 
     for i, (event, state) in enumerate(zip(events, states, strict=True)):
         if state != "active" or not event["before"] or not _at_slot(event, "after", slot):
