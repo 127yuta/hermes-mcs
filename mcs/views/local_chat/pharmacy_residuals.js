@@ -577,13 +577,12 @@ function residualSplitEvidence(form, rx) {
     return data;
   };
   const received = form.querySelector('[name="received_at"]');
-  let adopted = null, generation = 0, resumingAt = null, noticeScope = null;
+  let adopted = null, generation = 0, checkScope = null;
   const notice = el("div", null, "rx-undo-bar rx-evidence-status", {role: "status", hidden: true});
   form.querySelector(".rx-entry-return").after(notice);
   const pause = () => {
     generation++;
-    resumingAt = null;
-    noticeScope = null;
+    checkScope = null;
     notice.hidden = true;
     notice.replaceChildren();
   };
@@ -623,7 +622,7 @@ function residualSplitEvidence(form, rx) {
   const ownsSplit = basis => grid.rpSplit === basis.split && grid.viewSource() === rx &&
     basis.owner.visible() && basis.owner.writable() && rxProfession();
   const available = basis => basis && adopted === basis && basis.allowed() && ownsSplit(basis);
-  const report = (basis, data, saving) => {
+  const report = (scope, basis, data) => {
     const rows = data?.targets;
     const axes = ["packaging", "dates", "current_quantity", "old_packet_impact"];
     const checked = basis && data?.comparable === true && typeof data.revision_changed === "boolean" && rows && !Array.isArray(rows) &&
@@ -634,10 +633,9 @@ function residualSplitEvidence(form, rx) {
         (item.status === "changed") === axes.some(axis => item.axes[axis].status === "changed"));
     const changed = checked && Object.values(rows).filter(item => item.status === "changed");
     if (checked && data.status === "unchanged" && !changed.length) return true;
-    const context = saving ? "保存前の照合" : "中断後の照合";
+    const context = scope.saving ? "保存前の照合" : "中断後の照合";
     const known = data?.status === "changed" && changed?.length;
-    // Even without a handle, a warning belongs only to this split and editor.
-    noticeScope = {split: grid.rpSplit, owner: basis?.owner || rxWriteScope(form, rx.patient_id, rx)};
+    checkScope = scope;
     notice.hidden = false;
     notice.append(el("strong", context + (known ? "　回答・反映先に変更" :
       "　回答を比較できません。訂正元を確認してください。"), "hc-caution"));
@@ -665,31 +663,32 @@ function residualSplitEvidence(form, rx) {
     }
     return false;
   };
+  // Only the scope of a pending check or its warning can survive the loss of
+  // the handle. Never keep the old answer, row bindings or jump links.
+  const currentCheck = scope => scope.split && ownsSplit(scope) && form.reviewPatient();
+  const unavailable = scope => currentCheck(scope) ? report(scope, null, null) : false;
   const compare = async saving => {
     pause();
     const basis = adopted, turn = generation;
-    // Editing the reception can discard the handle while the split remains.
-    // Report that loss without reading or showing the previous answer.
-    if (!basis && grid.rpSplit && grid.viewSource() === rx && rxShown(form) && rxProfession()) {
-      return report(null, null, saving);
-    }
+    const scope = {split: grid.rpSplit, owner: basis?.owner || rxWriteScope(form, rx.patient_id, rx),
+      receivedAt: received.value, saving};
+    if (!basis) return unavailable(scope);
     if (!available(basis)) return false;
-    if (!saving) resumingAt = received.value;
+    checkScope = scope;
     const data = await post("compare", {recheck_id: basis.id});
     if (turn !== generation) return false;
-    resumingAt = null;
-    return available(basis) && report(basis, data, saving);
+    checkScope = null;
+    return available(basis) && report(scope, basis, data);
   };
   return {prepare, capture, compare, clear, pause, refresh: () => {
     if (!adopted) {
-      if (noticeScope && !ownsSplit(noticeScope)) clear();
+      if (checkScope && !currentCheck(checkScope)) clear();
       return;
     }
     if (grid.rpSplit === adopted.split && adopted.owner.current() && adopted.allowed()) return;
-    // Warn at the edit, not when the superseded comparison eventually settles.
-    const changedReception = resumingAt !== null && received.value !== resumingAt && ownsSplit(adopted) && form.reviewPatient();
+    const scope = checkScope;
     clear();
-    if (changedReception) report(null, null, false);
+    if (scope && received.value !== scope.receivedAt) unavailable(scope);
   }};
 }
 

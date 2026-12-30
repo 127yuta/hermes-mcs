@@ -238,8 +238,43 @@ async function checkSplitReturn() {
     assert.ok(notice.hidden && !content(notice));
     assert.deepEqual(rechecks(), [...previous, "discard"]);
 
-    // A late answer after undo cannot replace an unrelated error.
     h.type(form, rx.note, note);
+    // A finished check still owns its warning. Changing the reception invalidates
+    // the answer, and restoring the time cannot restore its link or approval.
+    for (const [status, saving] of [["changed", false], ["uncomparable", false], ["changed", true]]) {
+      await separate();
+      h.writes[route] = body => body.action === "compare" ? comparison(status) :
+        {ok: true, data: {status: "discarded"}};
+      if (saving) await form.onsubmit({preventDefault() {}});
+      else await resume();
+      await settle();
+      const oldJump = notice.querySelector("button"), context = saving ? "保存前の照合" : "中断後の照合";
+      assert.equal(Boolean(oldJump), status === "changed");
+      assert.ok(!notice.hidden && content(notice).includes(context));
+      const calls = rechecks(), reviews = h.reviews.length;
+      button(form, "受付・処方元").click();
+      received.focus();
+      for (const time of ["2026-11-19T10:10", rx.received_at]) {
+        h.type(form, time, received);
+        assert.ok(grid.rpSplit && !notice.hidden && content(notice).includes(context));
+        assert.match(content(notice), /回答を比較できません/);
+        assert.doesNotMatch(content(notice), /疑義照会14|分離時/);
+        assert.ok(!notice.querySelector("button"));
+        oldJump?.click();
+        assert.ok(document.activeElement === received);
+      }
+      button(form, "処方内容").click();
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.match(content(notice), /保存前の照合.*比較できません/);
+      assert.equal(h.reviews.length, reviews + 1);
+      assert.deepEqual(rechecks(), [...calls, "discard"]);
+      button(form, "処方内容").click();
+      button(form, "剤の分離を戻す").click();
+      assert.ok(!grid.rpSplit && notice.hidden && !content(notice));
+    }
+
+    // A late answer after undo cannot replace an unrelated error.
     await separate();
     let late;
     h.writes[route] = body => body.action === "compare" ? new Promise(resolve => {late = resolve;}) :
