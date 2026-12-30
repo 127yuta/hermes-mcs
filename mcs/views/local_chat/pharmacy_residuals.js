@@ -622,7 +622,7 @@ function residualSplitEvidence(form, rx) {
   const report = (basis, data, saving) => {
     const rows = data?.targets;
     const axes = ["packaging", "dates", "current_quantity", "old_packet_impact"];
-    const checked = data?.comparable === true && typeof data.revision_changed === "boolean" && rows && !Array.isArray(rows) &&
+    const checked = basis && data?.comparable === true && typeof data.revision_changed === "boolean" && rows && !Array.isArray(rows) &&
       basis.targets.every(t => rows[t.position]?.target_id === t.position) &&
       Object.entries(rows).every(([key, item]) => basis.rows.has(item?.target_id) && key === String(item.target_id) &&
         ["changed", "unchanged"].includes(item.status) &&
@@ -662,6 +662,11 @@ function residualSplitEvidence(form, rx) {
   const compare = async saving => {
     pause();
     const basis = adopted, turn = generation;
+    // Editing the reception can discard the handle while the split remains.
+    // Report that loss without reading or showing the previous answer.
+    if (!basis && grid.rpSplit && grid.viewSource() === rx && rxShown(form) && rxProfession()) {
+      return report(null, null, saving);
+    }
     if (!available(basis)) return false;
     const data = await post("compare", {recheck_id: basis.id});
     return turn === generation && available(basis) && report(basis, data, saving);

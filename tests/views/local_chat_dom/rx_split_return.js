@@ -32,13 +32,16 @@ async function checkSplitReturn() {
     assert.equal(grid.rpOf(a).inputs.days.value, "21");
     assert.equal(grid.rpOf(b).inputs.days.value, "28");
 
-    grid.openInstruction("processing", b);
     const control = name => grid.instructionPanel.querySelector(`[name="ix_${name}"]`);
-    control("status").value = "confirmed";
-    control("status").onchange();
-    control("proc_method").value = "crush";
-    control("proc_method").onchange?.();
-    const memo = h.type(form, "合成の加工メモ", control("proc_note"));
+    const openMemo = () => {
+      grid.openInstruction("processing", b);
+      control("status").value = "confirmed";
+      control("status").onchange();
+      control("proc_method").value = "crush";
+      control("proc_method").onchange?.();
+      return h.type(form, "合成の加工メモ", control("proc_note"));
+    };
+    const memo = openMemo();
     const guide = form.querySelector(".rx-entry-return"), back = button(guide, "編集に戻る");
     const notice = form.querySelector(".rx-evidence-status");
     const resume = () => {form.entryVisibility(true); return form.entryVisibility(false);};
@@ -113,6 +116,41 @@ async function checkSplitReturn() {
     await settle();
     assert.equal(h.reviews.length, 1);
     assert.match(content(notice), /保存前の照合.*比較できません/);
+
+    // A reception edit discards the handle before the next interruption.
+    // The warning still belongs with the split, but the old answer does not.
+    button(form, "受付・処方元").click();
+    const received = form.querySelector('[name="received_at"]');
+    assert.equal(received.value, "2026-11-19T10:00");
+    const rechecks = () => h.posts.filter(([path]) => path.endsWith(route)).map(([, body]) => body.action);
+    const previous = rechecks();
+    h.type(form, "2026-11-19T10:10", received);
+    assert.deepEqual(rechecks(), [...previous, "discard"]);
+    button(form, "処方内容").click();
+    const next = openMemo();
+    next.focus();
+    next.setSelectionRange(1, 4);
+    form.listeners.compositionstart({target: next});
+    const approval = form.entryResume.approval();
+    await resume();
+    assert.ok(!approval.current() && !guide.hidden && !back.hidden);
+    assert.ok(!notice.hidden && !notice.querySelector("button"));
+    assert.match(content(notice), /中断後の照合.*比較できません/);
+    assert.doesNotMatch(content(notice), /疑義照会14|分離時/);
+    assert.ok(form.rxComposing === next && document.activeElement === next);
+    form.listeners.compositionend({target: next});
+    document.activeElement = document.body;
+    next.setSelectionRange(0, 0);
+    back.click();
+    assert.ok(document.activeElement === next);
+    assert.deepEqual([next.value, next.selectionStart, next.selectionEnd], ["合成の加工メモ", 1, 4]);
+    assert.equal(control("proc_method").value, "crush");
+    button(grid.instructionPanel, "やめる").click();
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.reviews.length, 2);
+    assert.match(content(notice), /保存前の照合.*比較できません/);
+    assert.deepEqual(rechecks(), [...previous, "discard"]);
     b.inputs.amount.focus();
     h.answers["hc/pharmacy/prescriptions"] = {items: [{...rx, version: 4}]};
     await resume();
