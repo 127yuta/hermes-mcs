@@ -65,6 +65,15 @@ def _same_unit(row, target):
     return bool(target and target["unit"] and target["unit"] == row["unit"])
 
 
+def _historical_dose(line, dose):
+    """外用薬では201の量が総量なので、臨床上の用量としては比べない。"""
+    form = (line.get("direction") or {}).get("form")
+    total_only = form not in ("1", "2") if form else line.get("line_kind") in ("topical", "other", "injection")
+    if dose and dose[0] in ("dosage", "legacy") and total_only:
+        return (dose[0], None, *dose[2:])
+    return dose
+
+
 def _verified_rows(edition):
     """監査記録から薬を一意に区別でき、用法と量を比較できる行だけを返す。"""
     if not edition or edition.get("voided_at") is not None or not adjustments._audited_digest(edition):
@@ -78,8 +87,36 @@ def _verified_rows(edition):
         if product in result or not all(product) or line.get("unreadable_targets") or line.get("unreadable_direction"):
             result[product] = None
         else:
-            result[product] = row, detail["dose"], regimen.signature(detail, row)
+            row = dict(row, supply_total=adjustments._total_quantity(line))
+            result[product] = row, _historical_dose(line, detail["dose"]), regimen.signature(detail, row)
     return result
+
+
+def supply_changed_before_inquiry(db, rx, use, sent_version):
+    """使用版と送信版の間で対象薬の総量が変わったかを、監査済みの版だけで調べる。"""
+    start = use["prescription_version"]
+    if not positive(start) or not positive(sent_version):
+        return True
+    if start >= sent_version:
+        return False
+    if sent_version > rx["version"]:
+        return True
+    from pharmacy_change_impact import audited_prescriptions
+
+    editions = audited_prescriptions(db, rx, rx["version"])
+    product = use["drug_system"], use["drug_key"]
+    baseline = None
+    for version in range(start, sent_version + 1):
+        value = _verified_rows(editions.get(version)).get(product)
+        total = value and value[0].get("supply_total")
+        if total is None:
+            return True
+        amount = Decimal(str(total))
+        if baseline is None:
+            baseline = amount
+        elif amount != baseline:
+            return True
+    return False
 
 
 def _historical_targets(db, rx, original, uses, origins):
