@@ -546,6 +546,45 @@ async function checkComparisonDuringSchedule() {
     "follow the input after automatic compensation, but preserve an earlier manual scroll");
 }
 
+function checkScrolledBreakdown() {
+  withPageViewport(60, ({grid, port, measure, focus, resize, frames, bounds, api}) => {
+    const row = grid.rows()[2];
+    row.openMore();
+    const load = new Element("button"), days = new Element("input");
+    row.moreBox.append(load);
+    port.clientHeight = 180;
+    measure(row.amountRow);
+    load.getBoundingClientRect = bounds(152, 196);
+    focus(load);
+    frames.shift()();
+    assert.equal(port.scrollTop, 120);
+    // The result appears below its button. Scroll to it before the queued
+    // ResizeObserver frame runs, without changing focus yet.
+    row.moreBox.append(days);
+    days.getBoundingClientRect = bounds(374, 418);
+    api.refresh();
+    resize();
+    port.scrollTop = 260;
+    port.dispatchEvent(new StubEvent("scroll"));
+    frames.shift()();
+    assert.equal(port.scrollTop, 260, "keep the newly revealed field in view");
+    resize();
+    frames.shift()();
+    assert.equal(port.scrollTop, 260, "a second measurement must not undo the scroll");
+    focus(load);
+    frames.shift()();
+    assert.equal(port.scrollTop, 132, "an explicit return still reveals the button");
+    focus(days);
+    frames.shift()();
+    assert.equal(port.scrollTop, 238);
+    // The same field moves when a message wraps. Keep it visible after reflow.
+    days.getBoundingClientRect = bounds(390, 434);
+    resize();
+    frames.shift()();
+    assert.equal(port.scrollTop, 254);
+  });
+}
+
 function checkPortionViewport() {
   withPageViewport(60, ({grid, port, measure, focus, next, panel, viewport, bounds, frames}) => {
     const row = grid.rows()[2];
@@ -709,5 +748,5 @@ function checkSplitRpHeadCountsAndJump() {
 }
 
 module.exports = [checkRpPages, checkSplitRpPages, checkSameNameAcrossRps, checkCountViewport, checkScheduleViewport,
-  checkScheduleScrollSource, checkComparisonDuringSchedule, checkPortionViewport, checkClippedDrugName, checkSplitRpHeadCountsAndJump]
+  checkScheduleScrollSource, checkComparisonDuringSchedule, checkScrolledBreakdown, checkPortionViewport, checkClippedDrugName, checkSplitRpHeadCountsAndJump]
   .map(check => whenPharmacy(collected(check.name, check)));
