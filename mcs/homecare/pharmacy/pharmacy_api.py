@@ -34,6 +34,7 @@ import pharmacy_sources as sources
 import pharmacy_checklist
 import pharmacy_staff
 import pharmacy_entry_stats
+import pharmacy_entry_preview as entry_preview
 import pharmacy_prep
 import pharmacy_supply
 import pharmacy_supply_observations as supply_observations
@@ -1709,6 +1710,10 @@ def _write_prescription_preview(db, body, op, ctx):
         digest, _, evidence_shown = registration_evidence.review(db, body, draft, read, ctx, base=digest)
         shown.update(evidence_shown)
     shown.update(registration_evidence.proposals(db, draft))
+    if "entry_summary" in body:
+        if body["entry_summary"] is not True:
+            raise InvalidFields(["entry_summary"])
+        shown["entry_summary"] = entry_preview.summarize(draft, shown)
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in (*prescriptions.HEADER_FIELDS, "issued_on_basis")
                        if field in draft}, "digest": digest,
