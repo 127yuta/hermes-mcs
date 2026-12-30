@@ -19,19 +19,35 @@ async function checkCarryover(mode) {
       ...(book && {dispensingLink: {read_id: mode === "foreign" ? "scan-B" : read.read_id}})};
     const calls = [];
     const item = {kind: "one_pack", positions: [1, 2], timings: ["morning"], previous_group_no: 1};
+    const withDates = mode === "exclude-dates" || mode === "undo-dates";
+    const automatic = mode === "auto-exclusion";
+    const edits = [["other", "合成", "a"], ["other", "補足を修正", "b"], ["light", "補足を修正", "c"]];
     let release;
     h.writes["pharmacy/prescription.preview"] = async body => {
       const req = body.read_carryover;
       if (req) calls.push(req);
       if (req?.preview && mode === "late" && !release) await new Promise(resolve => {release = resolve;});
       const protectedTime = req?.protected?.[1]?.packing?.morning;
-      const read_carryover = {candidate_digest: "d".repeat(64), continuation: [1, 2].map(position =>
+      const manual = body.values.lines[automatic ? 1 : 0];
+      const edit = edits.find(([reason, note]) => manual.pack_exclusion === reason && manual.pack_exclusion_note === note);
+      const digest = (edit?.[2] || "d").repeat(64);
+      const read_carryover = {candidate_digest: digest, continuation: [1, 2].map(position =>
         ({position, previous_position: position, eligible: true})), proposals: {
-        prep_groups: protectedTime ? [] : [item], pack_exclusions: [], processing_candidates: []}};
+        prep_groups: protectedTime || automatic || edit ? [] : [item], processing_candidates: [],
+        pack_exclusions: automatic ? [{position: 1, pack_exclusion: "preference", pack_exclusion_note: "前回分"}] : []}};
       const reply = rxChecked(body, {previous, comparison_state: "ok", ...(req?.preview && {read_carryover}),
         ...(book && {digest: null, dispensing_link: {source: {read_source_id: null, version: null, state: "preview",
           read_source_kind: "techo", dispensed_on: day, lines: lines.map((v, i) => ({...v, position: i + 1}))},
           pairs: [], unmatched: [], comparisons: [], proposals: []}})});
+      if (withDates && body.regular_starts) {
+        reply.data.regular_starts = {
+          lines: lines.map(({rp_no}, i) => ({position: i + 1, rp_no, previous_ended_on: "2026-12-17",
+            decision: "auto_initial", reasons: []})),
+          carryover: {patient_id: 1, source_key: "source:1", prescription_id: previous.prescription_id, version: previous.version,
+            targets: [1, 2].map(number => ({target: {scope: "line", number}, source: {scope: "line", number},
+              on: day, through: "2026-12-24", fields: ["started_on", "ended_on"], manual: []}))},
+        };
+      }
       if (mode === "unavailable" && !req && body.values.prescription_kind === "regular") {
         reply.data.previous = null;
         reply.data.comparison_state = "none";
@@ -86,6 +102,63 @@ async function checkCarryover(mode) {
       assert.match(content(grid.readCarry.bar), /前回と照合できません/);
       assert.equal(grid.prep.groups.length, 0);
       assert.equal(grid.readCarry.request(), null);
+      return;
+    }
+    if (withDates || automatic) {
+      const [first, second] = grid.rows(), rp = grid.rps()[0], apply = h.run("rxApplyPrep");
+      const checkDates = () => {
+        assert.equal(rp.inputs.started_on.value, day);
+        assert.equal(rp.inputs.ended_on.value, "2026-12-24");
+        assert.equal(rp.periodOrigin, "auto");
+      };
+      if (withDates) {
+        checkDates();
+        assert.equal(grid.readCarry.retained().size, 1);
+      }
+      if (mode === "undo-dates") {
+        button(form, "調剤の自動分を外す").click();
+        await tick();
+        const remember = h.run("rxPrepUndo")(grid, first.inputs.drug_name, "包装変更");
+        apply(grid, {type: "group", rows: [first], values: {kind: "separate", timings: ["morning"]}});
+        remember();
+        await tick();
+        assert.equal(grid.prep.groups[0].kind, "separate");
+        checkDates();
+        const count = h.posts.length;
+        h.writes["pharmacy/prescription.preview"] = () => ({ok: false, data: {error: "照会失敗"}});
+        button(grid.history.bar, "直前の包装変更を戻す").click();
+        checkDates();
+        await tick();
+        assert.ok(h.posts.length > count);
+        checkDates();
+        assert.equal(grid.prep.groups.length, 0);
+        assert.equal(grid.readCarry.request(), null);
+        return;
+      }
+      const row = automatic ? second : first;
+      for (const [reason, note, digit] of edits) {
+        const count = h.posts.length;
+        apply(grid, {type: "exclude", row, reason, note});
+        await tick();
+        const probes = h.posts.slice(count).map(([, body]) => body).filter(body => body.read_carryover?.preview);
+        assert.equal(probes.length, 1);
+        const probe = probes[0].values.lines, sent = h.posts.at(-1)[1];
+        assert.equal(probe[automatic ? 1 : 0].pack_exclusion, reason);
+        assert.equal(probe[automatic ? 1 : 0].pack_exclusion_note, note);
+        assert.equal(sent.read_carryover.candidate_digest, digit.repeat(64));
+        assert.equal(grid.prep.groups.length, 0);
+        if (automatic) {
+          assert.equal(probe[0].pack_exclusion, "");
+          assert.equal(probe[0].pack_exclusion_note, "");
+          assert.equal(sent.values.lines[0].pack_exclusion, "preference");
+          assert.equal(first.line.pack_exclusion_note, "前回分");
+        } else {
+          checkDates();
+          assert.equal(probe[0].started_on, null);
+          assert.equal(sent.values.lines[0].started_on, day);
+          assert.equal(sent.carryover.targets.length, 2);
+        }
+      }
       return;
     }
     assert.equal(grid.prep.groups.length, 1);

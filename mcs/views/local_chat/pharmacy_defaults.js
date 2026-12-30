@@ -499,8 +499,9 @@ function rxReadCarry(grid, {kind, note, route, available}) {
   const scope = input => JSON.stringify([input.institution, input.department, input.prescriber, input.issued_on,
     input.lines.map(({one_pack, pack_exclusion, pack_exclusion_note, started_on, ended_on, ...line}) => line),
     input.mixes, input.medication_changes]);
+  // Registration includes manual exclusions even when only the dates were adopted.
   const comparisonKey = input => JSON.stringify([input.instructions,
-    input.lines.map(line => [line.started_on, line.ended_on])]);
+    input.lines.map(line => [line.started_on, line.ended_on, line.pack_exclusion, line.pack_exclusion_note])]);
   const unchanged = item => grid.prep.groups.includes(item.group) && item.key === signature(item.group);
   const signature = g => JSON.stringify([g.kind, g.keys, g.timings, g.label || "", g.note || ""]);
   const sameMark = (row, mark) => row.line.pack_exclusion === mark.pack_exclusion &&
@@ -781,7 +782,7 @@ function rxReadCarry(grid, {kind, note, route, available}) {
     if (applyStarts && checked.regular_starts?.carryover && (unpaired || checked.period_review?.can_register === true)) {
       const positions = new Map(result.continuation.filter(row => row.eligible === true)
         .map(row => [row.position, row.previous_position]));
-      dates = {key: comparisonKey(input), request: {...request, adopted: {}, candidate_digest: result.candidate_digest}};
+      dates = {key: comparisonKey(probe.input), request: {...request, adopted: {}, candidate_digest: result.candidate_digest}};
       if (applyStarts(submission, checked.regular_starts, {...request.previous, positions})) {
         if (unpaired) note.textContent = "開始日は仮の案です。登録前に手帳と処方の対応を確認してください。";
         return true;
@@ -799,7 +800,8 @@ function rxReadCarry(grid, {kind, note, route, available}) {
     const old = grid.rows().map(row => [row, new Set(cleared.get(row))]);
     return () => {
       for (const [row, times] of old) cleared.set(row, times);
-      if (!prior || !route() || kind.value !== "regular" || !prior.added.every(unchanged)) return;
+      if (!prior && !priorDates || !route() || kind.value !== "regular") return;
+      if (prior && !prior.added.every(unchanged)) return;
       selected = selection;
       applied = prior;
       dates = priorDates;
