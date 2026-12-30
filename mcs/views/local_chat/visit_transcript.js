@@ -230,8 +230,14 @@ function createTranscript(target, patient, isMeeting) {
 
   // 訂正後は録音一覧全体を読み直す。応答待ちの間にほかの録音で入力を始めさせない。
   let savingBar = null;
+  const refresh = el("button", "会話の文字を更新する", "text-button", {type: "button", onclick: () => {
+    if (savingBar) return;
+    say("");
+    reload();
+  }});
   function setSavingBar(bar) {
     savingBar = bar;
+    refresh.disabled = Boolean(bar);
     for (const other of list.querySelectorAll(".transcript-triage-bar")) {
       other.setOtherSaving(Boolean(bar && other !== bar));
     }
@@ -268,8 +274,7 @@ function createTranscript(target, patient, isMeeting) {
       list.replaceChildren(...drawn.map(drawRecording));
       box.hidden = !drawn.length;
       // A text still being made, or one that changed under a pointer, is read again from here.
-      head.replaceChildren(el("h4", "会話の文字"),
-        el("button", "会話の文字を更新する", "text-button", {type: "button", onclick: () => {say(""); reload();}}));
+      head.replaceChildren(el("h4", "会話の文字"), refresh);
       await Promise.all(drawn.filter(item => item.row.state === "ready").map(item => more(item)));
       return drawn;
     })().catch(() => null);

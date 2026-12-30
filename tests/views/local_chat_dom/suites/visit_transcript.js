@@ -908,7 +908,7 @@ async function checkReviewSaveReload() {
   try {
     fakeBoard(reads, {recordings: [recording(), recording({audio_id: 6})]});
     const board = sandbox.api;
-    let finish, refresh;
+    let finish, fail, refresh;
     sandbox.api = async (path, query, options) => {
       if (path === "hc/transcript-marks") return {marks: []};
       if (path === "hc/transcript-segment-confirmed") return {raw_text: SEGMENTS[query.segment].text};
@@ -917,7 +917,11 @@ async function checkReviewSaveReload() {
       return board(path, query, options);
     };
     const posts = [];
-    sandbox.hcPost = (op, body) => new Promise(resolve => {posts.push(body); finish = resolve;});
+    sandbox.hcPost = (op, body) => new Promise((resolve, reject) => {
+      posts.push(body);
+      finish = resolve;
+      fail = reject;
+    });
     const {box} = await shown(saved);
     const tools = [...box.querySelectorAll(".transcript-review-tools")];
     const mount = async panel => {panel.open = true; await panel.ontoggle(); await settle();};
@@ -925,16 +929,33 @@ async function checkReviewSaveReload() {
     const editor = panel => find(panel, n => n.getAttribute?.("aria-label") === "訂正後の文");
     assert.match(content(tools[0]), /ほかの発言や録音の未保存の入力は消えます/);
     editor(tools[0]).value = "合成の訂正";
-    const saving = button(tools[0], "訂正を保存").onclick();
+    const update = () => button(box, "会話の文字を更新する");
+    const save = button(tools[0], "訂正を保存");
+    const failed = save.onclick();
+    assert.equal(update().disabled, true);
+    update().onclick();
+    assert.equal(refresh, undefined);
+    fail(new Error("合成の保存失敗"));
+    await failed;
+    assert.equal(editor(tools[0]).value, "合成の訂正");
+    assert.equal(editor(tools[0]).disabled, false);
+    assert.equal(update().disabled, false);
+    assert.equal(save.disabled, false);
+    const saving = save.onclick();
+    save.onclick();
+    update().onclick();
+    assert.equal(refresh, undefined);
     button(tools[0], "次の発言").onclick();
     await mount(tools[1]);
     assert.ok(tools.every(panel => editor(panel).disabled));
-    assert.deepEqual(posts.map(p => [p.audio, p.segment_n]), [[5, 0]]);
+    assert.deepEqual(posts.map(p => [p.audio, p.segment_n]), [[5, 0], [5, 0]]);
     finish({version: 1});
     await settle();
     assert.ok(tools.every(panel => editor(panel).disabled));
+    assert.equal(update().disabled, true);
     refresh();
     await saving;
+    assert.equal(update().disabled, false);
     assert.ok([...box.querySelectorAll(".transcript-review-tools")].every(panel => !tools.includes(panel)));
     const fresh = box.querySelector(".transcript-review-tools");
     await mount(fresh);
