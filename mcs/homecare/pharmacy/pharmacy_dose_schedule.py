@@ -333,8 +333,9 @@ def _check_comment(item, slots, checks, reasons, rules, changes):
     if not text:
         return
     for part in schedule_text.clauses(text, _parse_daily_text):
-        timing = re.sub(r"(?:のみ|だけ)$", "", _strip_dose_verb(part))
-        if _parse_daily_text(timing) or _daily_dosing_note(part):
+        note = re.sub(r"(?:のみ|だけ)$", "", part)
+        timing = re.sub(r"(?:のみ|だけ)$", "", _strip_dose_verb(note))
+        if _parse_daily_text(timing) or _daily_dosing_note(note):
             checks.check(timing, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed")
             continue
         if match := re.fullmatch(r"(初日|最終日)は?(朝|昼|夕|起床時|就寝前|眠前)(から|まで)", part):
@@ -769,7 +770,7 @@ def fits_calendar_days(line, rules, slots, days):
     # 暦日だけの照合では、時点未入力や正式用法がないこと自体は不一致ではない。
     # 補足や備考に残る別の日程、時点や回数の矛盾は通常の服用予定と同じく保留する。
     tolerated = {"timings_unresolved"}
-    if isinstance(usage := line.get("usage"), str) and not _DAILY_MARKER.search(usage):
+    if isinstance(usage := line.get("usage"), str) and not schedule_text.has_dose_hint(_compact_text(usage)):
         tolerated.add("usage_daily_unconfirmed")
     if entry and not _variable_direction(entry):
         # 「1日2回 12時間毎」などの正式用法なら、何時からかは決めず日付だけを比べる。

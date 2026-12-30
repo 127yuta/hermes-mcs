@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "一部の薬の日数を変える前に用法を照合",
+  "summary": "照会後に薬ごとに日数を変えるとき、用法の時刻や量を確定済みの日程と照合できなければ、剤を分ける案を保留します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "備考に「毎日朝8時のみ」などの指示があるときも、隔日などの服用予定と矛盾しないかを確認します。"
+  ],
+  "refs": [
+    "#1865",
+    "#1781",
+    "mcs/homecare/pharmacy/pharmacy_dose_schedule.py",
+    "docs/specs/pharmacy-rp-split-plan.md"
+  ]
+}
