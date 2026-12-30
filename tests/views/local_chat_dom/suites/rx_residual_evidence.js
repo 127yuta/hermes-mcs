@@ -1118,6 +1118,29 @@ async function checkManualStockOnResume() {
         await type(unverified, "");
       }
     }
+    // Resuming shares a prescription read. Closing its last visible line retires
+    // the field, but a voided or superseded prescription still invalidates undo.
+    for (const reason of ["current", "version", "voided"]) {
+      h.answers[route] = recordOnly;
+      await open();
+      await loadB.onclick(); await flush();
+      assert.match(content(b.moreBox), /使用記録32/);
+      grid.removeRow(b);
+      let answer;
+      h.answers[route] = () => new Promise(resolve => {answer = resolve;});
+      await resume();
+      assert.equal(typeof answer, "function");
+      a.querySelector(".rx-amount-detail").click();
+      assert.ok(a.amountRow.hidden);
+      const response = structuredClone(recordOnly);
+      if (reason === "version") response.version++;
+      if (reason === "voided") response.reconciliation.basis.original_prescription.voided = true;
+      answer(response); await flush();
+      grid.undo(); await flush();
+      assert.equal(content(b.moreBox).includes("使用記録32"), reason === "current", reason);
+      a.openMore();
+      assert.ok(!trial(a));
+    }
     h.answers[route] = both;
     // An edition-wide discard ends *all* of its outstanding denial handlers.
     for (const remove of [false, true]) {

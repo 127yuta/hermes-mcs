@@ -599,7 +599,7 @@ function residualCorrection(row) {
     // denial of access to the same prescription and edition.
     latestRead = read;
     const sameEdition = () => currentEdition() && latestRead === read && scope.current() && grid.viewSource() === rx && rx.version === version;
-    const ownsRead = () => read.current() && sameEdition();
+    const current = () => read.current() && guard();
     const onError = error => sameEdition() && rejectedSource(error);
     const loading = "残薬調整を確認しています…";
     if (previous) unverified(loading);
@@ -607,12 +607,14 @@ function residualCorrection(row) {
     try {
       const params = {patient, prescription, part: "evidence"};
       const data = await (shared ? shared(params) : api("hc/pharmacy/residuals", params, {signal: read.signal}));
-      if (!ownsRead()) return;
+      // A shared reply can invalidate the prescription even after the last
+      // open line was folded. Only updating this line needs its live read.
+      if (!sameEdition()) return;
       const savedRx = data?.reconciliation?.basis?.original_prescription;
       if (data?.patient_id != null && data.patient_id !== patient || data?.prescription_id != null && data.prescription_id !== prescription ||
           data?.version != null && data.version !== version || savedRx?.voided === true ||
           savedRx?.version != null && savedRx.version !== version) return discardTrials();
-      if (!guard()) return;
+      if (!current()) return;
       if (previous && !sameLine()) return unverified(changedLine);
       const rec = data.reconciliation, basis = rec.basis, original = basis.original_prescription;
       const source = original.lines.filter(l => l.ordinal === ordinal);
@@ -648,14 +650,13 @@ function residualCorrection(row) {
         const {field, values} = change;
         const visible = guard;
         guard = () => visible() && originalSchedule() && sameLine();
-        const current = () => read.current() && guard();
         const preview = (input, proposal, verified) => {
           if (!current()) return;
           const requested = input.value;
           const onState = (state, prior) => {
             if (state !== "retired" || prior !== "waiting" && prior !== "loading") return;
             // Replacing this input starts its own check. Switching rows leaves it unfinished.
-            if (plan?.basis && input === plan.input && input.value === requested && read.current() && guard())
+            if (plan?.basis && input === plan.input && input.value === requested && current())
               verified(false, "残薬調整を再読み込みしてください。");
           };
           impact = grid.scheduleImpact.proposal(input, field, current, {verified, onError, onState});
@@ -723,7 +724,7 @@ function residualCorrection(row) {
         }
       }
     } catch (error) {
-      if (!onError(error) && ownsRead() && guard()) {
+      if (!onError(error) && current()) {
         if (previous) unverified("残薬調整を取得・照合できません。再読み込みしてください。");
         else result.replaceChildren(el("p", "残薬調整を照合できません。処方の版を確認し、もう一度読み込んでください。", "hc-caution"));
       }
