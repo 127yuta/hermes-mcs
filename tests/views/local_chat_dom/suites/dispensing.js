@@ -843,6 +843,106 @@ async function withDispensingDraft(test) {
   }
 }
 
+async function checkPharmacistOrderReview() {
+  await withDispensingDraft(async ({root, model, row, rx, posts, reviews}) => {
+    model.resident = true;
+    const calls = [], staff = model.staff[0], line = {drug_name: "合成薬A", rp_no: 1, timings: ["evening"]};
+    const orders = [8, 9].map(order_id => ({...row, order_id, step: "packaging", current_version: 3,
+      content_version: null, content_digest: null}));
+    const response = id => {
+      const order = orders.find(o => o.order_id === id);
+      const use = {use_id: 11, line_no: 1, needs_recheck: true, status_kind: "partially_reflected", inquiry_id: 42};
+      const pharmacist_diff = {order_id: id, patient_id: 17, prescription_id: 23, order_version: 1,
+        step: "packaging", status: "open", review_status: "partial_unavailable", unavailable_sources: ["old_pack_review"],
+        versions: {registered: {prescription_version: 2}, current: {prescription_id: 23, prescription_version: 3, digest: "synthetic"},
+          work_started: {locked: false, content_version: null, content_digest: null}},
+        targets: [{target_key: "line:1", effective_instruction: line, residual_links: [use]}],
+        inquiries: [{inquiry_id: id + 10, status_kind: "unanswered", unresolved: true}], residual_uses: [use]};
+      return {record: {...order, pharmacist_diff}, prescription: {...rx(23), lines: [line]}};
+    };
+    let read = response;
+    sandbox.api = async (route, params) => {
+      calls.push({...params});
+      if (route.endsWith(".board")) return {items: orders};
+      assert.ok(route.endsWith(".order"));
+      return read(params.id);
+    };
+    sandbox.showDispensingBoard();
+    await settle();
+    const entries = root.querySelectorAll(".dispensing-entry");
+    const panel = () => root.querySelector(".dispensing-diff");
+    const open = async i => {await entries[i].onclick(); await settle();};
+    assert.equal(calls.length, 1);
+    assert.doesNotMatch(content(root), /薬剤師の確認点|照会 18/);
+    await open(0);
+    assert.deepEqual(calls.at(-1), {id: 8, patient: 17, prescription: 23, actor: 1, part: "pharmacist-diff"});
+    assert.match(content(panel()), /照会 18.*未回答.*合成薬A.*夕.*照会 42.*一部反映.*未取得.*旧包/s);
+    assert.equal(button(panel(), "1行目を開く"), null);
+    const source = button(panel(), "処方ID 23 第3版を確認");
+    assert.ok(source);
+    staff.qualifications = ["core.clerk"];
+    panel().refreshActorRead();
+    assert.equal(panel(), null);
+    source.click();
+    await open(0);
+    assert.deepEqual(calls.at(-1), {id: 8});
+    assert.doesNotMatch(content(root), /薬剤師の確認点|照会 18/);
+    staff.qualifications = ["pharmacy.pharmacist"];
+    let resolve;
+    read = id => id === 8 ? new Promise(ok => {resolve = ok;}) : response(id);
+    const late = entries[0].onclick();
+    await settle();
+    await open(1);
+    resolve(response(8));
+    await late;
+    await settle();
+    assert.match(content(panel()), /照会 19/);
+    assert.doesNotMatch(content(root), /照会 18/);
+    for (const change of [d => d.order_version++, d => d.versions.current.prescription_version++,
+      d => d.patient_id++, d => d.versions.current.digest = "changed", d => d.order_id++]) {
+      read = id => {
+        const result = response(id);
+        change(result.record.pharmacist_diff);
+        return result;
+      };
+      await open(0);
+      assert.match(content(panel()), /差分を照合できません/);
+      assert.doesNotMatch(content(root), /照会 18|照会 19/);
+    }
+    read = id => {
+      const result = response(id);
+      result.record.pharmacist_diff.targets[0].effective_instruction = {...line, drug_name: "別の薬"};
+      return result;
+    };
+    await open(0);
+    assert.match(content(panel()), /対象薬未確認/);
+    assert.doesNotMatch(content(panel()), /別の薬|合成薬A/);
+    read = id => {
+      const result = response(id);
+      Object.assign(result.record.pharmacist_diff, {inquiries: [], residual_uses: [], unavailable_sources: [],
+        review_status: "no_review_needed"});
+      return result;
+    };
+    await open(1);
+    assert.equal(panel(), null);
+    read = () => new Promise(ok => {resolve = ok;});
+    const pending = entries[1].onclick();
+    await settle();
+    model.actor = 2;
+    resolve(response(9));
+    await pending;
+    await settle();
+    assert.doesNotMatch(content(root), /薬剤師の確認点|照会 19/);
+    model.actor = 1;
+    read = () => {throw new Error("合成の読取失敗");};
+    await open(1);
+    assert.equal(panel(), null);
+    assert.match(content(root), /指図を取得できません/);
+    assert.deepEqual(posts, []);
+    assert.deepEqual(reviews, []);
+  });
+}
+
 async function checkMissingInstructionTarget() {
   await withDispensingDraft(async h => {
     const {root, row, rx, posts, model} = h;
@@ -1995,7 +2095,7 @@ async function checkChangeImpactDispensingRegression() {
 }
 
 module.exports = [whenPharmacy(direct(checkDispensingBoard)), whenPharmacy(direct(checkRegistrationLink)),
-  ...[checkMissingInstructionTarget, checkInstructionPrescriptionVersion, checkEpisodeNavigation, checkPharmacyWorkflow,
+  ...[checkPharmacistOrderReview, checkMissingInstructionTarget, checkInstructionPrescriptionVersion, checkEpisodeNavigation, checkPharmacyWorkflow,
     checkSelectedVisit, checkOtherOrderVisit, checkResumeOrder, checkAuditDraft, checkOrderDraft, checkSavedOrder,
     checkOlderDispensingPrescriptions, checkDispensingPageChanges, checkChangeImpactDispensingRegression]
     .map(check => whenPharmacy(collected(check.name, check)))];

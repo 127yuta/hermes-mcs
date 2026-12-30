@@ -12371,6 +12371,7 @@
     "removalTargets",
     "rxInstructionLink",
     "rxInstructionSourceTarget",
+    "rxOrderReview",
     "rxWorkInstructionList",
     "rxWorkInstructionNotice",
     "rxWorkInstructionSource",
@@ -12384,7 +12385,9 @@
      "el",
      "fmt",
      "kv",
-     "readProblem"
+     "plainRow",
+     "readProblem",
+     "rowTable"
     ],
     "homecare_registry.js": [
      "HC_ERRORS",
@@ -12443,7 +12446,9 @@
      "pharmacyWithoutPrescription"
     ],
     "pharmacy_lines.js": [
-     "rxInstructionAxes"
+     "rxEqual",
+     "rxInstructionAxes",
+     "rxTimings"
     ],
     "pharmacy_rp_table.js": [
      "RX_MAX_LINES"
