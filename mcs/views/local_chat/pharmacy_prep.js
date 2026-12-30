@@ -704,39 +704,135 @@ function rxPrepEditor(grid, unmark) {
     grid.editorClosed?.();
   };
   grid.clearPrepEditor();
+  let warnings = new Set(), invalid = new Set(), arrange;
+  grid.setPrepWarnings = items => {
+    if (!items.size && !warnings.size) return;
+    warnings = items;
+    arrange?.();
+  };
   grid.prepProblems = (issue, serverFields) => {
-    once.validate(issue, serverFields);
+    once.validate(issue, serverFields || []);
     if (grid.prepInput) issue(grid.prepInput, "調剤の入力を「入力に反映」するか、「やめる」を選んでください。");
     for (const rp of grid.rps()) {
       const rows = grid.rowsOf(rp).filter(row => row.inputs.drug_name.value.trim());
       if (rows.length && rows.every(row => row.line.pack_exclusion) && hasPack(rp)) issue(rows[0].op, conflict, rows[0].drugLabel + "　");
     }
+    // A local preflight has no update for the visible server errors.
+    // Only a refresh with an explicit empty list clears the last one.
+    if (!serverFields) return;
+    const problems = new Set();
     for (const field of serverFields) {
       const [name, index, part] = field.split(".");
-      if (name === groups || name === mixes) {
-        const label = name === groups ? "調剤グループ" : "混合";
-        const hint = {label: "名前は20字以内です。", note: "指示は100字以内です。", ratio_text: "比率は40字以内です。",
-          positions: "対象の薬を選んでください。", timings: "服用時点を確認してください。", rp_no: "同じ剤の薬を選んでください。"};
-        const target = grid.prepTarget(name, index || 1);
-        const message = hint[part] || (index ? "対象の薬と指示を確認してください。" : "20件まで入力できます。");
-        const prefix = label + (index || "") + "　";
-        if (!target && index) {
-          // The action cell is only as wide as its button. Keep the full guidance in the error list.
-          const command = name === groups ? "調剤をまとめる" : "混合にする";
-          issue(grid.rows()[0]?.op, "要確認", prefix + `行の操作で「${command}」を開き、${message}　`);
-        } else issue(target || grid.rows()[0]?.op, message, prefix, target && (() => target.openProblem(part)));
-      }
+      const exclusion = name === "lines" && (part === "pack_exclusion" || part === "pack_exclusion_note");
+      if (!exclusion && name !== groups && name !== mixes) continue;
+      const target = grid.prepTarget(exclusion ? "exclusions" : name, index || 1);
+      if (target) problems.add(target.prepItem);
+      if (exclusion) continue; // The row menu owns the validation message.
+      const label = name === groups ? "調剤グループ" : "混合";
+      const hint = {label: "名前は20字以内です。", note: "指示は100字以内です。", ratio_text: "比率は40字以内です。",
+        positions: "対象の薬を選んでください。", timings: "服用時点を確認してください。", rp_no: "同じ剤の薬を選んでください。"};
+      const message = hint[part] || (index ? "対象の薬と指示を確認してください。" : "20件まで入力できます。");
+      const prefix = label + (index || "") + "　";
+      if (!target && index) {
+        // The action cell is only as wide as its button. Keep the full guidance in the error list.
+        const command = name === groups ? "調剤をまとめる" : "混合にする";
+        issue(grid.rows()[0]?.op, "要確認", prefix + `行の操作で「${command}」を開き、${message}　`);
+      } else issue(target || grid.rows()[0]?.op, message, prefix, target && (() => target.openProblem(part)));
+    }
+    if (problems.size || invalid.size) {
+      invalid = problems;
+      arrange?.();
     }
   };
+
+  // A warning can move a button in either direction. Follow the instruction
+  // across the whole legend, even if it has left the list or changed number.
+  function rememberList() {
+    const list = grid.legend.querySelector(".rx-prep-list");
+    const active = document.activeElement;
+    const inside = grid.legend.contains(active);
+    const top = list?.open ? list.lastElementChild.scrollTop : 0;
+    if (!inside && !top) return;
+    return promoted => {
+      const current = grid.legend.querySelector(".rx-prep-list");
+      if (top && current?.open) current.lastElementChild.scrollTop = top;
+      if (!inside) return;
+      const same = active.prepItem && [...targets.values()].find(button => button.prepItem === active.prepItem);
+      if (!same && active !== list?.firstElementChild && grid.legend.contains(active)) return;
+      const next = same || current?.firstElementChild || promoted || targets.values().next().value || grid.rows()[0]?.op;
+      if (!next) return;
+      if (current?.contains(next) && next !== current.firstElementChild) current.open = true;
+      if (next === document.activeElement) return;
+      next.focus({preventScroll: true});
+      next.scrollIntoView?.({block: "nearest", inline: "nearest"});
+    };
+  }
+
+  // Keep the original order and button identities. Only standalone edits
+  // left by once.draw can be grouped. Reconcile once per comparison, including
+  // when an edit clears the marks without rebuilding the prescription grid.
+  function prepList(buttons, methods, open) {
+    const directLimit = 3;
+    const edits = buttons.filter(button => methods.has(button));
+    if (edits.length <= directLimit) return;
+    const counts = el("span");
+    const summary = el("summary", null, "button", counts,
+      el("span", "一覧を開く", "rx-prep-expand"), el("span", "一覧を閉じる", "rx-prep-collapse"));
+    const list = el("div", null, "rx-prep-fields");
+    const details = el("details", null, "board-options rx-prep-list", summary, list);
+    details.open = open;
+    let grouped = new Set();
+    return () => {
+      const ordinary = new Set(edits.filter(({prepItem}) => !warnings.has(prepItem) && !invalid.has(prepItem) &&
+        prepItem !== grid.prepInput?.prepItem));
+      const next = ordinary.size > directLimit ? ordinary : new Set();
+      if (next.size === grouped.size && [...next].every(button => grouped.has(button))) return;
+      const restore = rememberList();
+      const promoted = edits.find(button => grouped.has(button) && !ordinary.has(button));
+      if (!details.parentNode) grid.legend.append(details);
+      // Insert before the next sibling in the same section. Unchanged buttons
+      // stay mounted, including the one currently being pressed.
+      let direct = details, listed = null;
+      for (let i = buttons.length - 1; i >= 0; i--) {
+        const button = buttons[i];
+        if (next.has(button)) {
+          if (!grouped.has(button)) list.insertBefore(button, listed);
+          listed = button;
+        } else {
+          if (grouped.has(button)) direct.before(button);
+          direct = button;
+        }
+      }
+      if (next.size) {
+        const totals = new Map();
+        for (const button of next) {
+          const method = methods.get(button);
+          totals.set(method, (totals.get(method) || 0) + 1);
+        }
+        counts.textContent = [...totals].map(([method, n]) => method + " " + n + "件").join("・");
+      } else {
+        details.open = false;
+        details.remove();
+      }
+      grouped = next;
+      restore?.(promoted);
+    };
+  }
+
   grid.refreshPrepLegend = () => {
     const {changes, numbers} = grid.mixPlan();
-    grid.drawPrepLegend(changes, numbers);
+    // Recovery changes the available actions, not the comparison. Move its
+    // live nodes so clearing the comparison still removes the same marks.
+    const previous = new Map([...targets.values()].map(button => [button.prepItem, button]));
+    grid.drawPrepLegend(changes, numbers, previous);
   };
-  grid.drawPrepLegend = (changes, numbers) => {
+  grid.drawPrepLegend = (changes, numbers, previous) => {
+    const restore = rememberList();
+    const wasOpen = !!grid.legend.querySelector(".rx-prep-list")?.open;
     grid.refreshPrepUndo?.();
     for (const target of targets.values()) unmark?.(target);
     targets.clear();
-    const buttons = [], rows = named(), model = rxDoseProjection(grid.displayRx());
+    const buttons = [], methods = new Map(), rows = named(), model = rxDoseProjection(grid.displayRx());
     function entry(key, title, type, row, item, needs = false) {
       const button = action(title, () => open(type, row, item), "chip rx-prep-edit" + (needs ? " chip-warn" : ""));
       button.prepItem = item;
@@ -745,6 +841,11 @@ function rxPrepEditor(grid, unmark) {
       button.openProblem = part => open(type, row, item, part, button);
       if (type === "group") button.openCell = (drug, cell) => open(type, drug, item, null, button, cell);
       if (key) targets.set(key, button);
+      const prior = previous?.get(item);
+      if (prior) button.append(...prior.querySelectorAll(".rx-diff"));
+      if (!needs) {
+        methods.set(button, type === "group" ? RX_PREP_KINDS[item.kind] : type === "mix" ? "混合" : "包外");
+      }
       buttons.push(button);
     }
     let number = 0;
@@ -774,7 +875,10 @@ function rxPrepEditor(grid, unmark) {
     }
     once.draw(buttons);
     grid.legend.replaceChildren(...(buttons.length ? [el("span", "調剤の指示", "rx-legend-title"), ...buttons] : []));
+    arrange = prepList(buttons, methods, wasOpen);
+    arrange?.();
     grid.legend.hidden = !buttons.length;
+    restore?.();
     grid.drawInstructions(model, {changes, numbers});
   };
 
@@ -1010,9 +1114,12 @@ function rxPrepEditor(grid, unmark) {
       const model = rxDoseProjection(grid.displayRx());
       opening = {model, matches: rxPrepSnapshot(model).matches};
     }
+    const list = grid.legend.querySelector(".rx-prep-list");
     grid.prepInput = target || kind || reason || members[0]?.input || ratio;
     grid.prepInput.prepField = fieldFor;
     grid.prepInput.prepItem = item;
+    arrange?.();
+    if (list) list.open = false;
     grid.prepInput.rxItem = item;
     const name = mixLabel || (group && item ? RX_PREP_KINDS[item.kind] + item.group_no : title);
     grid.prepInput.rxName = () => name;
@@ -1020,7 +1127,7 @@ function rxPrepEditor(grid, unmark) {
     grid.prepInput.rxLabel = group ? "調剤グループ" : mix ? "混合" : "包外";
     const description = source?.getAttribute("aria-describedby");
     if (description) grid.prepInput.setAttribute("aria-describedby", description);
-    if (part) member?.scrollIntoView?.({block: "center", inline: "nearest", container: "nearest"});
+    if (part || list && item) member?.scrollIntoView?.({block: "center", inline: "nearest", container: "nearest"});
     const openedSelection = grid.readSelection();
     grid.prepInput.focus();
   }
