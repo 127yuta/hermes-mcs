@@ -8,6 +8,7 @@ import pharmacy_expected as expected
 import pharmacy_home_observations as home
 from pharmacy_medication_changes import SLOTS
 import pharmacy_pack_review_input as review
+from pharmacy_pack_review_scope import timing_span
 import pharmacy_packet_evidence as evidence
 from pharmacy_staff import require_pharmacist
 
@@ -65,12 +66,7 @@ def _index(course, draft, summary):
 
 
 def _overlaps(period, packet, timing):
-    """発効範囲がある指示は初回・最終の時点まで照合する。"""
-    start, end = period["starts_on"], period["ends_on"]
-    rank = SLOTS.index(timing)
-    if start and (start, SLOTS.index(period["first_timing"] or SLOTS[0])) > (packet["ends_on"], rank):
-        return False
-    return not end or (end, SLOTS.index(period["last_timing"] or SLOTS[-1])) >= (packet["starts_on"], rank)
+    return bool(timing_span(packet["starts_on"], packet["ends_on"], period, SLOTS.index(timing)))
 
 
 def _observations(db, course, index):

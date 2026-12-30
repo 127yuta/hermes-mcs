@@ -155,6 +155,25 @@ class EntryPackets(TestCase):
         self.assertGreater(calls[0], 0)
         self.assertEqual(calls[0], calls[1])
 
+    def test_only_doses_between_the_first_and_last_timing_can_link_to_a_week_long_record(self):
+        slots = ("morning", "noon", "evening")
+        lines = [registration._drug(key, slots=slots, days=7, started_on="2026-12-01", ended_on="2026-12-07")
+                 for key in "AB"]
+        old = self.w.update(self.case.old, lines=lines, prep_groups=[], mixes=[])
+        self.order()
+        for slot in slots:
+            self.observe(0, timing=slot)
+        prior = dict(prescription_id=self.key, version=old["version"], position=1)
+        for end, last, expected in (("2026-12-03", "evening", {"evening"}),
+                                    ("2026-12-04", "morning", {"evening", "morning"})):
+            with self.subTest(end=end):
+                change = dict(relation="replace", role="temporary", position=1, previous=prior,
+                              starts_on="2026-12-03", first_timing="evening", ends_on=end, last_timing=last,
+                              confirmation="confirmed", evidence="prescription")
+                self.values = self.w.values("2026-12-03", lines, changes=[change])
+                summary = self.preview()
+                self.assertCountEqual([row["timing"] for row in summary["packet_references"]], expected)
+
     def test_same_slot_must_intersect_the_effective_period(self):
         packet = dict(starts_on="2026-12-01", ends_on="2026-12-07")
         period = dict(starts_on="2026-12-07", first_timing="evening", ends_on=None, last_timing=None)

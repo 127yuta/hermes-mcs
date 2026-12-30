@@ -85,14 +85,21 @@ def _spans(old, number, slot, start, end):
             yield lower, upper, daily
 
 
+def timing_span(start, end, item, rank):
+    """両方の期間に含まれ、初回と最終の時点を満たす日を通日で返す。"""
+    first, last = max(start, item.get("starts_on") or start), min(end, item.get("ends_on") or end)
+    skip_first = (rank is not None and first == item.get("starts_on")
+                  and rank < SLOTS.index(item.get("first_timing") or SLOTS[0]))
+    skip_last = (rank is not None and last == item.get("ends_on")
+                 and rank > SLOTS.index(item.get("last_timing") or SLOTS[-1]))
+    return range(date.fromisoformat(first).toordinal() + skip_first, date.fromisoformat(last).toordinal() + 1 - skip_last)
+
+
 def _emit_span(start, end, item, daily, rank=None):
     if not all(map(calendar_date, (start, end, item.get("starts_on")))):
         yield (), False, False
         return
-    first, last = max(start, item["starts_on"]), min(end, item.get("ends_on", end))
-    skip_first = rank is not None and first == item["starts_on"] and rank < SLOTS.index(item.get("first_timing", SLOTS[0]))
-    skip_last = rank is not None and last == item.get("ends_on") and rank > SLOTS.index(item.get("last_timing", SLOTS[-1]))
-    if span := range(date.fromisoformat(first).toordinal() + skip_first, date.fromisoformat(last).toordinal() + 1 - skip_last):
+    if span := timing_span(start, end, item, rank):
         yield span, daily, False
     if item["relation"] in ("hold", "replace") and item.get("ends_on") and end >= item["ends_on"]:
         after = max(start, item["ends_on"])
