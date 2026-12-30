@@ -1272,12 +1272,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const {opened, allergies, patientReady, lastReview} = rxSafetyBand(form, patientId, copiedFrom?.patient, context);
   const period = options.period || {};
   let current = record?.prescription_id && !copiedFrom ? record : null;
-  let copySource = copiedFrom ? record : null;
+  let copySource = copiedFrom ? record : null, selectedSource = null;
   const usedSources = new Set(options.used || []);
   const counter = current || options.origin ? null : rxEntryCounter(form, copiedFrom ? "copy" : "blank");
   // The table reports changes while it is built; the rail listens once it exists.
   let ready = false;
-  const grid = rxGrid(record, {patientId, copied: Boolean(copiedFrom), changed: () => changed(), unmark: problems.unmark, edited: () => {edits++;},
+  const grid = rxGrid(record, {patientId, copied: Boolean(copiedFrom), changed: refreshForm, unmark: problems.unmark, edited: () => {edits++;},
     leave: () => {memo.open = true; focusField(note);}, reviewTarget: () => save,
     message: warn, advance: target => advance(target),
     excludeId: () => current?.prescription_id ?? null});
@@ -1583,6 +1583,22 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const scope = rxWriteScope(form, patientId);
     return () => !busy && !blocked && !pending && canUseRead() && scope.visible();
   };
+  // A new reception or a different scan can have the same patient and no saved prescription ID.
+  grid.operationScope = () => {
+    const reception = () => [received.value, options.receipt?.receipt_id, options.receipt?.version,
+      options.read?.read_id, options.read?.source_version, hc.resident, hc.meta?.write_level, rxProfession()];
+    const before = reception(), valid = grid.changeScope();
+    return () => {
+      const source = grid.viewSource();
+      // Only a draft opened from history can use a voided source. A correction
+      // or 前回Do still requires an effective prescription.
+      const historyDraft = !current && copiedFrom && !selectedSource;
+      return valid() && rxCanEnter(patientId) && (!copiedFrom || !!source) &&
+        (historyDraft ? rxCanDraftFrom(source) : !source?.voided_at) &&
+        [source, copiedFrom?.patient, options.receipt].every(item => item?.patient_id == null || item.patient_id === patientId) &&
+        rxEqual(before, reception());
+    };
+  };
   grid.medication = rxMedicationEditor(grid, patientId, current, kind);
   instructions.append(grid.medication.panel);
   let matchButton = null, matched = null;
@@ -1713,7 +1729,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     finally {if (openingPrevious === scope) openingPrevious = null;}
   };
   let refusal = null;
-  let sources = [], selectedSource = null, retrySources = false, sourceOmitted = false;
+  let sources = [], retrySources = false, sourceOmitted = false;
   const entryOwner = () => {
     const scope = rxWriteScope(form, patientId);
     const {receipt_id, version: receiptVersion} = options.receipt || {};
@@ -1944,9 +1960,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const bulk = el("div", null, "rx-bulk-days");
   const batchDays = rxBatchDays(form, bulk, {
     counter, unmark: problems.unmark, changed: () => changed(), message, focusField, patientId,
+    resume: () => {refreshProblems(); resumePreview();},
   });
   const openFinder = rxBatchNavigator(form, patientId, () => rxProblems(form, applicable?.()), navigation,
-    (trigger, scope) => batchDays.begin(trigger, scope), (trigger, scope) => batchStarts.choose(trigger, scope));
+    batchDays.begin, batchStarts.choose);
   const findButton = el("button", "探す", "text-button rx-page-find", {type: "button", "aria-haspopup": "dialog",
     onclick: () => openFinder(findButton)});
   pages.prepend(findButton);
@@ -2202,6 +2219,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (busy || blocked || form.rxComposing || previewPaused || !scope.writable() || !current && linkage?.problem()) return;
     if (!active()) return;
     if (rxProblems(form).length) {
+      // A pending day count can be dismissed without another input event.
+      previewPaused = !!grid.bulkDays;
       comparisonFailed();
       outlook.replaceChildren(el("h3", "前回との違い"), el("p", "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
       return;
@@ -2239,10 +2258,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     outlook.replaceChildren(el("h3", "前回との違い"), el("p", reason, "state-note", {role: "status"}),
     el("button", "もう一度計算する", "button", {type: "button", onclick: retryPreview}));
   function changed(checked = false, initial = false) {
-    if (!ready) return;
     // The displayed table follows the refreshed values. A trailing blur
     // change after input must not retire the buttons just drawn for them.
     grid.invalidateDisplay();
+    refreshForm(checked, initial);
+  }
+  // A notification from the grid already invalidated the display. A calculated end is not another edit.
+  function refreshForm(checked = false, initial = false) {
+    if (!ready) return;
     if (entryPhase === "invalid" || entryPhase === "conflict" || entryPhase === "saved_history_failed") {
       entryPhase = "";
       showState();
@@ -2295,6 +2318,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   });
   form.addEventListener("input", entryInput);
 
+  // ---- 前回Do: every rp, group, mix and comment of the previous prescription from one source (design 3.6).
   // Latest Do consumes a whole source. The regular lookup consumes only prescriptions
   // or versioned rows, so using a temporary prescription doesn't hide the regular one.
   const availableSources = () => sources.filter(source => (regularCopy || source !== selectedSource) &&

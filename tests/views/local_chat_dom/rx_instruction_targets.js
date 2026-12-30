@@ -46,7 +46,7 @@ async function withPicker(record, exercise) {
       const row = grid.rows()[n - 1], wasSelected = row.dataset.selected === "1";
       row.op.click();
       const item = form.querySelector(".rx-menu-item");
-      assert.match(content(item), /この行を選ぶ/);
+      assert.equal(item.querySelector("span").textContent, wasSelected ? "この行の選択を解除" : "この行を選ぶ");
       item.click();
       assert.equal(row.getAttribute("aria-selected"), String(!wasSelected));
       assert.equal(document.activeElement, row.inputs.drug_name);
