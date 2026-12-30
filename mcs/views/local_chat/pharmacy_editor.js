@@ -18,7 +18,7 @@ const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・
   " 「次回の定期に何が残る？」は「今回だけ」のそば、差分・確認、登録前の確認で開けます。次回の候補を見ても、今回の入力や確定状態は変わりません。" +
   " 前回の期間が未確定なら「開始日を指定」で定期の剤を選び、今回の開始日を入力します。" +
   " 登録後は「登録した処方を調剤ボードで開く」で指図を確認できます。候補が複数なら種別と訪問日で選びます。" +
-  " F8 次の要入力　Shift+F8 前の要入力。調剤の要約や差分・確認で変更理由を選ぶと該当欄へ移ります。「元の位置へ」で入力を再開できます。" +
+  " F8 で次の要入力欄や薬剤師の訂正が必要な薬へ、Shift+F8 で前へ移ります。調剤の要約や差分・確認で変更理由を選ぶと該当欄へ移ります。「元の位置へ」で入力を再開できます。" +
   " 薬品を選び、用量・単位・力価区分、剤形・用法、日数か回数の順に入力します。Enter で空行を追加せず、次の剤へ進みます。" +
   " 同じ剤に続けて入力するには、力価区分で Shift+Enter を押すか「＋ 薬品を追加」を選びます。" +
   " 登録後は「薬ごとの変更と服用時点を照合」で旧包の予定と現物を見比べ、「影響一覧へ」から元の時点に戻れます。";
@@ -197,7 +197,7 @@ function rxProblems(form, serverFields, order = new Map()) {
   const issue = (input, text, prefix = "", open = null, options = {}) => {
     if (!input) return;
     if (typeof options === "boolean") options = {recheck: options};
-    const {item, part, recheck = false, doseRow = null} = options || {};
+    const {item, part, recheck = false, doseRow = null, pharmacistTarget} = options || {};
     const key = item || identity(input), existing = issues.get(key);
     const detail = entry => {
       if (doseRow) (entry.doseSources ??= new Map()).set(doseRow, text);
@@ -216,7 +216,7 @@ function rxProblems(form, serverFields, order = new Map()) {
       return;
     }
     place(key);
-    const entry = {input, text, prefix, open, part, recheck, ref: reference()};
+    const entry = {input, text, prefix, open, part, recheck, pharmacistTarget, ref: reference()};
     issues.set(key, entry);
     detail(entry);
   };
@@ -3168,10 +3168,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     batchStarts.refresh();
     if (regularCopy && !doReading && canUseRead()) regular.sync();
     refreshNext();
-    if (!form.rxComposing) refreshProblems();
     const issue = !current && linkage?.problem();
     const hadSummary = entrySummary.firstChild && !form.rxComposing && !issue;
     drawComparison(null);
+    // The comparison can replace the medication buttons used by the list and F8.
+    if (!form.rxComposing) refreshProblems();
     if (hadSummary) entrySummary.append(el("strong", "調剤・服用"), el("span", "照合中", "hc-quiet"));
     views.refresh();
     // An answer for the input before never stands for this one: the older comparison waits for the new answer.

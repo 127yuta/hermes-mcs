@@ -230,6 +230,79 @@ function medicationCase(items = [medPlan], pharmacist = true, lines, extra = {})
     done: () => {form.remove(); h.restore();}};
 }
 
+async function medicationCorrectionNotice() {
+  const {h, grid, med, form, submit, done} = medicationCase([medPlan], false);
+  try {
+    await settle();
+    const status = form.querySelector(".rx-read-status"), next = form.querySelector(".rx-read-next");
+    const summary = form.querySelector(".form-problems"), target = () => med.targets()[0];
+    const notice = "薬剤師の訂正が必要";
+    assert.equal(status.getAttribute("aria-label"), notice);
+    assert.equal(status.dataset.missingCount, "0");
+    assert.ok(summary.hidden && !med.canSubmit());
+    for (const size of ["short", "long"]) {
+      assert.equal(next.querySelector(".rx-read-" + size).textContent, "対象の薬へ");
+      assert.equal(status.querySelector(".rx-read-" + size).textContent, notice);
+    }
+    assert.equal(next.getAttribute("aria-keyshortcuts"), "F8 Shift+F8");
+    assert.match(next.getAttribute("aria-label"), /対象の薬へ.*1行目.*確定権限のある薬剤師/);
+    next.click();
+    assert.ok(document.activeElement === target());
+    assert.match(document.getElementById(target().getAttribute("aria-describedby")).textContent, /薬剤師に訂正を依頼/);
+    assert.match(content(form.querySelector(".rx-read-bar").querySelector(".sr-only")), /^薬剤師の訂正が必要.*1行目/);
+    button(form, "注意事項に戻る").click();
+    assert.ok(document.activeElement === next);
+    await submit();
+    assert.equal(summary.getAttribute("aria-label"), "保存前の確認事項（1か所）");
+    const link = summary.querySelector("button");
+    link.click();
+    assert.ok(document.activeElement === target());
+    h.press(form, "Escape");
+    assert.ok(document.activeElement === link);
+
+    const amount = grid.rows()[1].inputs.amount;
+    h.type(form, "", amount);
+    assert.equal(status.getAttribute("aria-label"), notice + "・要入力1件");
+    assert.equal(status.dataset.missingCount, "1");
+    const hits = h.run("rxBatchMatches")(grid, h.run("rxProblems")(form), "", true);
+    assert.equal(hits.unbound, 0);
+    assert.equal(hits.matches.length, 2);
+    assert.match(hits.matches[0].label, /薬剤師に訂正を依頼/);
+    h.press(form, "F8");
+    assert.ok(document.activeElement === amount);
+    h.press(form, "F8", {shiftKey: true});
+    assert.ok(document.activeElement === target());
+    h.type(form, "1", amount);
+    assert.equal(status.getAttribute("aria-label"), notice);
+    h.type(form, "3", grid.rows()[0].inputs.amount);
+    assert.equal(status.getAttribute("aria-label"), notice);
+    await submit();
+    assert.match(content(summary), /対象行が変わりました。.*薬剤師に訂正を依頼/);
+    assert.equal(h.created().length + h.updated().length + h.reviews.length, 0);
+  } finally {done();}
+}
+
+async function medicationCorrectionAuthority() {
+  const other = {...medPlan, position: 2, confirmation: "pending", evidence: "change_reason", reason_id: 11, reason_version: 2};
+  const {h, grid, med, form, done} = medicationCase([medPlan, other]);
+  try {
+    await settle();
+    const status = form.querySelector(".rx-read-status"), next = form.querySelector(".rx-read-next");
+    assert.equal(status.getAttribute("aria-label"), "要入力0件");
+    assert.ok(next.hidden && med.canSubmit());
+    h.model.meta.write_level = "nonclinical";
+    grid.refreshProblems();
+    assert.ok(!med.canSubmit());
+    assert.equal(status.getAttribute("aria-label"), "薬剤師の訂正が必要（2件）");
+    assert.match(next.getAttribute("aria-label"), /1行目 対象の薬へ/);
+    assert.match(form.querySelector(".rx-read-prev").getAttribute("aria-label"), /2行目 対象の薬へ/);
+    h.model.meta.write_level = "clinical_confirm";
+    grid.refreshProblems();
+    assert.equal(status.getAttribute("aria-label"), "要入力0件");
+    assert.ok(next.hidden && med.canSubmit());
+  } finally {done();}
+}
+
 async function medicationEditorBlocksJump() {
   const packing = {kind: "packing", status: "confirmed", origin: {kind: "manual"},
     targets: [{scope: "line", number: 1}], timings: ["morning"], value: {method: "separate", reason: "timing"}};
@@ -1831,6 +1904,8 @@ async function medicationOverlap() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1793 薬剤師の訂正と未入力を別に示し、対象と一覧を往復する", medicationCorrectionNotice)),
+  whenPharmacy(collected("1793 確定権限に応じて確認済みの変更と理由付きの変更を区別する", medicationCorrectionAuthority)),
   whenPharmacy(collected("1793 薬の変更を閉じて比較した後もその薬の操作に戻る", medicationReturnAfterEdit)),
   whenPharmacy(collected("1760 reopen a saved reason without withdrawing the unchanged judgment", medicationRetainedReason)),
   whenPharmacy(collected("1760 retain a start reason without a previous prescription", medicationStartReason)),

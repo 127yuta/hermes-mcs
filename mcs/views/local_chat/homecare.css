@@ -2952,7 +2952,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-main-area > .tabs { flex-wrap: wrap; gap: var(--space-4); }
   .rx-main-area > .tabs .tab { min-height: var(--size-44); }
   .rx-read-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-8); }
-  .rx-read-status { flex-shrink: 0; }
+  .rx-read-status { flex-shrink: 0; max-width: 100%; }
 }
 @media (max-height: 480px) and (max-width: 899px) {
   .rx-grid thead th { position: static; }
