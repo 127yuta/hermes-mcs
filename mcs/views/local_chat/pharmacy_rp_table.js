@@ -2118,6 +2118,14 @@ function rxTablePages(form, grid, controls) {
       if (group.length) groups.push(group);
     }
     if (!groups.length) return;
+    // Reserve space for the edited field through the first comparison, not the expanded dose list.
+    const preview = grid.scheduleImpact?.direct;
+    const result = preview?.box.querySelector(".rx-schedule-impact-item") || preview?.box.firstElementChild;
+    const summary = result?.querySelector("summary") || result;
+    if (summary) {
+      const height = summary.getBoundingClientRect().bottom - preview.input.getBoundingClientRect().top;
+      port.style.setProperty("--rx-impact-height", Math.ceil(height + first - table.getBoundingClientRect().top) + "px");
+    } else port.style.removeProperty("--rx-impact-height");
     const head = first - table.getBoundingClientRect().top;
     const room = Math.floor(port.clientHeight - head);
     if (room <= 0) return;
@@ -2159,6 +2167,11 @@ function rxTablePages(form, grid, controls) {
       if (start < top) port.scrollTop -= Math.ceil(top - start);
       else if (box.bottom > top + room) port.scrollTop += box.bottom - top - room;
       align();
+    }
+    // On small screens the page itself may scroll too. Keep the input visible at high zoom.
+    if (summary && preview.input === target && document.activeElement === target) {
+      summary.scrollIntoView({block: "nearest", inline: "nearest"});
+      target.scrollIntoView({block: "nearest", inline: "nearest"});
     }
     const span = (a, b) => a === b ? a : a + "〜" + b;
     const drugs = page.filter(item => item.drug);

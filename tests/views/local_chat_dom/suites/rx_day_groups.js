@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {document, Element, content, button, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxFillLine, RX_TEST_AM} = require("../rx_support");
+const {rxWorkspaceHarness, rxChecked, rxPreviousRecord, rxElectronicLine, rxFillLine, RX_TEST_AM} = require("../rx_support");
 const {collected, whenPharmacy} = require("../registry");
 
 const route = "hc/pharmacy/prescriptions";
@@ -786,3 +786,142 @@ module.exports = [checkSelectionAfterEditing, checkMixedDays, checkLongSelection
   checkManualAndReadDays, checkProtectedPeriods, checkChangedRows, checkCurrentDaysAndScope,
   checkSelectedRangeGroups].map(check =>
   whenPharmacy(collected("1737 " + check.name, () => withDialogs(check))));
+
+async function checkScheduleImpact(h) {
+  const form = await copy(h), {grid} = form, [one, two, three] = grid.rps();
+  h.type(form, "2027-01-10", two.inputs.started_on);
+  h.type(form, "2027-01-10", three.inputs.started_on);
+  await settle();
+  const source = JSON.stringify(grid.collect());
+  const revision = "a".repeat(64);
+  const projection = body => {
+    const schedule = body.schedule_preview;
+    if (!schedule) return rxChecked(body);
+    const morning = date => ({date, timing: "morning"});
+    const plan = (until, count) => ({status: "resolved", starts_on: "2027-01-10", ends_on: until,
+      first_dose: morning("2027-01-10"), last_dose: morning(until), dosing_days: count, planned_doses: count});
+    const lines = body.values.lines.map((_, i) => i + 1).map(position => !schedule.operation.targets.positions.includes(position) ?
+      {position, decision: "outside_scope"} : ({
+      position, decision: "eligible", reasons: [], before: plan("2027-01-23", 14), after: plan("2027-01-21", 12),
+      diff: {comparison_status: "changed", added_doses: [], removed_doses: [morning("2027-01-22"), morning("2027-01-23")],
+        previous_end_diff_days: 0, unchanged_dose_count: 12},
+    }));
+    return rxChecked(body, {schedule_preview: {revision, lines,
+      validation: {applicable: true, stale: false, stale_reasons: [], partial_allowed: false}}});
+  };
+  const preview = "pharmacy/prescription.preview", requests = () => h.posts.filter(([, body]) => body.schedule_preview).map(([, body]) => body);
+  h.writes[preview] = projection;
+  open(form); select(); omit(2); omit(3);
+  enter(h, "12");
+  h.flush(); await settle();
+  const impact = () => dialog().querySelector(".rx-schedule-impact");
+  assert.match(content(impact()), /減る 2回.*1\/10朝〜1\/23朝.*14回.*1\/10朝〜1\/21朝.*12回/s);
+  assert.match(content(impact()), /初回が前回の終了日と同日/);
+  assert.equal(JSON.stringify(grid.collect()), source);
+  const initial = requests()[0];
+  assert.equal(requests().length, 1);
+  assert.equal(initial.values.lines[1].ended_on, null);
+  assert.deepEqual(initial.schedule_preview.operation.targets.positions, [2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(initial.schedule_preview.changes, [2, 3, 4, 5, 6, 7].map(position => ({position, days: 12})));
+  let release;
+  h.writes[preview] = body => body.schedule_preview ? new Promise(resolve => {release = () => resolve(projection(body));}) : projection(body);
+  accept().click();
+  assert.equal(requests().at(-1).schedule_preview.expected_revision, revision);
+  assert.deepEqual(days(form), original);
+  omit(1);
+  assert.doesNotMatch(content(impact()), /減る/);
+  release(); await settle();
+  assert.deepEqual(days(form), original);
+  h.writes[preview] = body => {
+    const result = projection(body);
+    if (body.schedule_preview?.expected_revision) {
+      result.data.schedule_preview.validation.stale = true;
+      result.data.schedule_preview.validation.applicable = false;
+    }
+    return result;
+  };
+  h.flush(); await settle();
+  accept().click(); await settle();
+  assert.match(content(impact()), /根拠が変わりました/);
+  assert.doesNotMatch(content(impact()), /減る/);
+  assert.equal(grid.bulkDays.value, "12");
+  assert.deepEqual(days(form), original);
+  h.writes[preview] = projection;
+  button(dialog(), "現在の内容で再試算").click();
+  accept().click();
+  assert.deepEqual(days(form), original, "a pending retry cannot bypass revalidation");
+  h.flush(); await settle();
+  assert.deepEqual(requests().at(-1).schedule_preview.operation.targets.positions, [2, 3, 4]);
+  accept().click(); await settle();
+  assert.deepEqual(days(form), ["7", "12", "14", "14", "14", "28"]);
+  button(form, "日数を戻す").click(); await settle();
+  assert.deepEqual(days(form), original);
+  assert.equal(one.inputs.started_on.value, "");
+
+  // An individual edit compares against the original field value, even after several keystrokes.
+  const field = two.inputs.days;
+  field.focus();
+  field.dispatchEvent({type: "focusin", bubbles: true});
+  h.type(form, "1", field);
+  h.type(form, "12", field);
+  h.flush(); await settle();
+  const direct = requests().at(-1);
+  assert.equal(direct.values.lines[1].days, 14);
+  assert.deepEqual(direct.schedule_preview.operation.targets.positions, [2, 3, 4]);
+  assert.equal(document.activeElement, field);
+  const panel = field.closest(".rx-instructions").querySelector(".rx-schedule-impact");
+  assert.match(content(panel), /未保存.*剤2・3薬.*減る 2回/s);
+  assert.equal(field.value, "12");
+  h.type(form, "14", field);
+  assert.equal(form.querySelector(".rx-schedule-impact"), null);
+
+  const result = h.run("rxScheduleResult"), sample = projection(direct).data.schedule_preview.lines[1];
+  const sent = h.run("rxSubmittedPositions")(grid).sent;
+  const compare = (gap, extra = {}) => content(result([{...sample, diff: {...sample.diff, previous_end_diff_days: gap}, ...extra}], sent));
+  assert.match(compare(-2), /初回が前回の終了日より2日前/);
+  assert.match(compare(3), /前回との空白 2日/);
+  for (const gap of [null, 1]) assert.doesNotMatch(compare(gap), /前回/);
+  const morning = sample.before.first_dose, evening = {...morning, timing: "evening"};
+  const shift = compare(null, {after: {...sample.before, first_dose: evening},
+    diff: {comparison_status: "changed", removed_doses: [morning], added_doses: [evening], previous_end_diff_days: null}});
+  assert.match(shift, /減る 1回.*増える 1回.*1\/10朝.*14回.*1\/10夕.*14回/s);
+  assert.doesNotMatch(shift, /服用予定は同じ/);
+  const unknown = compare(null, {before: {status: "unresolved"}, decision: "hold", reasons: ["comparison_unresolved"],
+    diff: {comparison_status: "unresolved", added_doses: [], removed_doses: [], previous_end_diff_days: null}});
+  assert.match(unknown, /比較できません.*変更前　未確定.*変更前の開始日が未入力/s);
+  assert.doesNotMatch(unknown, /予定は同じ|前回/);
+
+  // A missing start alone still permits a manual entry. A second reason on one
+  // medicine must prevent applying the proposal even to the rest of the Rp.
+  let conflict = true;
+  h.writes[preview] = body => {
+    const answer = projection(body);
+    if (!body.schedule_preview) return answer;
+    const result = answer.data.schedule_preview;
+    result.validation.applicable = false;
+    for (const row of result.lines.filter(line => line.decision === "eligible")) {
+      row.decision = "hold";
+      row.before = row.after = {status: "unresolved", starts_on: null};
+      row.reasons = ["comparison_unresolved"];
+      row.input = {before: {unresolved_reasons: ["start_missing"]}};
+      row.diff = {comparison_status: "unresolved", added_doses: [], removed_doses: [], previous_end_diff_days: null};
+      if (conflict && row.position === 8) row.reasons.push("fixed_end_exceeded");
+    }
+    return answer;
+  };
+  open(form); select(); omit(0); omit(1); omit(3);
+  enter(h, "21");
+  h.flush(); await settle();
+  assert.match(content(impact()), /まとめて反映できません.*終了日を超えます/s);
+  accept().click();
+  assert.deepEqual(days(form), original);
+  conflict = false;
+  enter(h, "20");
+  h.flush(); await settle();
+  assert.match(content(impact()), /服用予定は未確定。日数だけを入力します/);
+  accept().click(); await settle();
+  assert.deepEqual(days(form), ["7", "14", "14", "20", "14", "28"]);
+  assert.equal(grid.rps()[3].inputs.started_on.value, "");
+  assert.equal(h.created().length + h.updated().length, 0);
+}
+module.exports.push(whenPharmacy(collected("1783 日数群の試算、選択の変更と版の再照合", () => withDialogs(checkScheduleImpact))));

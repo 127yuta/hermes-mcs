@@ -1179,7 +1179,8 @@ async function checkCancelledDays() {
   try {
     const form = readForm(h, [line(1)]);
     const {grid} = form, [rp] = grid.rps();
-    const previews = () => h.posts.filter(([path]) => path.endsWith("prescription.preview"));
+    const previews = () => h.posts.filter(([path, body]) => path.endsWith("prescription.preview") && !body.schedule_preview);
+    const trials = () => h.posts.filter(([, body]) => body.schedule_preview);
     const open = () => {
       form.querySelector(".rx-page-find").click();
       const range = dialog.querySelector(".rx-batch-range");
@@ -1194,13 +1195,17 @@ async function checkCancelledDays() {
     dialog.close();
     h.flush(); await settle();
     assert.equal(previews().length, initial, "closing without a prescription edit needs no comparison");
+    assert.equal(trials().length, 0);
     for (const [day, dismiss] of [[23, () => dialog.close()], [24, () => button(dialog, "一括入力をやめる").click()]]) {
-      const before = previews().length;
+      const before = previews().length, reads = trials().length;
       h.type(form, "2026-12-" + day, rp.inputs.started_on);
       open();
       await settle(); h.flush(); await settle();
       assert.equal(rp.inputs.ended_on.value, "2026-12-" + (day + 6));
       assert.equal(previews().length, before);
+      assert.equal(trials().length, reads + 1);
+      assert.equal(trials().at(-1)[1].values.lines[0].days, 7);
+      assert.deepEqual(trials().at(-1)[1].schedule_preview.changes, [{position: 1, days: 14}]);
       dismiss();
       assert.equal(h.run("rxProblems")(form).length, 0);
       assert.match(form.querySelector(".rx-read-status").getAttribute("aria-label"), /^要入力0件/);

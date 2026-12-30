@@ -420,9 +420,11 @@ function residualCorrection(row) {
   area.style.gridColumn = "-2 / -1";
   row.moreBox.append(area);
   const compare = grid.savedComparison?.record() === rx && grid.savedComparison.bind(row, matches, button);
-  let guard;
+  let guard, impact;
   const clear = () => {
     reads.cancel();
+    impact?.reset();
+    impact = null;
     result.replaceChildren();
     button.textContent = "残薬調整を確認";
     guard = null;
@@ -454,7 +456,24 @@ function residualCorrection(row) {
           !Number.isSafeInteger(line.position) || line.position < 1 || line.line_key !== `rx:${prescription}:pos:${line.position}` ||
           saved.position != null && saved.position !== line.position || original.lines.some(l => l !== line && l.position === line.position) ||
           line.unit !== saved.dosage.unit || line.days !== saved.days) throw new Error();
-      result.replaceChildren(...residualCorrectionFacts(data, line));
+      const facts = residualCorrectionFacts(data, line);
+      result.replaceChildren(...facts.items);
+      // Only compare the matched medicine, never the other members of its Rp.
+      // Used quantities and actual deliveries are not inputs to the schedule.
+      const rp = grid.rpOf(row);
+      const originalSchedule = () => {
+        const values = rp.values();
+        return grid.record === rx && !grid.rpSplit &&
+          ["days", "usage", "started_on", "per_day", "interval_days"].every(key => values[key] === saved[key]) &&
+          (values.ended_on === saved.ended_on || !saved.ended_on && !rp.enteredEnd()) &&
+          values.timings.length === saved.timings.length && values.timings.every(time => saved.timings.includes(time));
+      };
+      if (facts.change && originalSchedule()) {
+        const {field, days} = facts.change;
+        impact = grid.scheduleImpact.proposal(button, field, () => read.current() && guard() && originalSchedule());
+        result.append(impact.box);
+        impact.show([{rp, rows: [row]}], days);
+      }
     } catch {
       if (read.current() && guard()) result.replaceChildren(el("p",
         "残薬調整を照合できません。処方の版を確認し、もう一度読み込んでください。", "hc-caution"));
@@ -818,8 +837,8 @@ function residualCorrectionFacts(data, line) {
       linked.some(u => u.prescription_id !== data.prescription_id || u.current_version !== data.version ||
         u.line_no !== line.ordinal || u.drug_system !== line.code_system || u.drug_key !== (line.drug_code || line.drug_name))) throw new Error();
   const conflict = effective.conflict || plan.recheck_required;
-  if (!conflict && !linked.length && !check.prior_inquiry_id && !check.double_reduction_guard && !delivery &&
-      !check.reasons.includes("residual_item_unconfirmed")) return [el("p", "この薬に対応する残薬調整の記録は見つかりません。", "hc-quiet")];
+  if (!conflict && !linked.length && !check.prior_inquiry_id && !check.double_reduction_guard && !delivery && plan.days === line.days &&
+      !check.reasons.includes("residual_item_unconfirmed")) return {items: [el("p", "この薬に対応する残薬調整の記録は見つかりません。", "hc-quiet")]};
   const items = use ? data.counts.filter(c => c.item_key === use.item_key) : [];
   const item = items.length === 1 && items[0].version === use.current_item_version && items[0];
   const stock = item && item.remaining != null && item.candidate_lines.includes(line.ordinal) && item.unit === use.unit && use.unit === line.unit &&
@@ -845,12 +864,22 @@ function residualCorrectionFacts(data, line) {
   if (!conflict) add("交付案", days(plan.days));
   if (delivery) add("交付実績", days(delivery.days), amount(delivery.amount, delivery.unit),
     delivery.times != null && delivery.times + "回分");
-  add(use ? "手持ち（使用後）" : "手持ち", stock && amount(item.remaining, item.unit));
+  if (use) add("手持ち（使用後）", stock ? amount(item.remaining, item.unit) : "未確認");
   if (use) {
-    add("使用記録あり", amount(use.used_quantity, use.unit), "使用記録" + use.use_id);
+    add("使用記録あり", amount(use.used_quantity, use.unit), stock && days(check.active_days), "使用記録" + use.use_id);
     if (stock) add("残薬の確認", item.visit_date, "第" + item.version + "版", item.storage);
   }
-  return facts;
+  let change;
+  if (!conflict && !check.reasons.length && (!linked.length || stock) && line.days > 0) {
+    const inquiry = Boolean(check.prior_inquiry_id);
+    const value = inquiry ? effective.days : plan.days;
+    if (Number.isSafeInteger(value) && value > 0 && value !== line.days && (inquiry || effective.days === line.days)) {
+      change = {field: inquiry ? "effective_days" : "dispensing_plan_days", days: value};
+    } else if (!inquiry && stock && Number.isSafeInteger(check.active_days) && check.active_days > 0 && effective.days === line.days) {
+      change = {field: "on_hand_days", days: check.active_days};
+    }
+  }
+  return {items: facts, change};
 }
 
 function residualLineLabel(line, position) {

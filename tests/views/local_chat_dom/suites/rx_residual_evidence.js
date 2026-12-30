@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {document, content, button, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
+const {rxWorkspaceHarness, rxPreviousRecord, rxChecked} = require("../rx_support");
 const {collected, whenPharmacy} = require("../registry");
 
 const route = "hc/pharmacy/residuals";
@@ -708,7 +708,73 @@ async function checkEvidenceAfterPeriod() {
   }
 }
 
-module.exports = [whenPharmacy(collected("1880 服用期間の確定で内訳を新版に結び直し、確定前の遅延応答を破棄", checkEvidenceAfterPeriod)),
+async function checkScheduleEvidence() {
+  const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
+  const rx = rxPreviousRecord();
+  for (const line of rx.lines.slice(0, 2)) {
+    Object.assign(line, {timings: ["morning", "evening"], per_day: 2, usage: "１日２回朝夕食後　服用"});
+    line.daily_quantity = 2;
+    line.dosage.amount = "2";
+    line.direction.code = "1012040400000000";
+  }
+  const form = h.run("rxForm")(1, rx, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    button(form, "処方内容").click();
+    const row = form.grid.rows()[0], source = form.grid.collect().lines;
+    row.openMore();
+    const load = button(row.moreBox, "残薬調整を確認");
+    const data = h.answers[route] = evidence(rx), rec = data.reconciliation;
+    rec.uses[0].used_quantity = 14;
+    rec.lines[0].active_days = 7;
+    const plan = rec.basis.dispensing_plan[0];
+    const period = (date, count) => ({status: "resolved", starts_on: "2026-11-20", ends_on: date,
+      first_dose: {date: "2026-11-20", timing: "morning"}, last_dose: {date, timing: "evening"}, planned_doses: count});
+    const before = period("2026-12-17", 56), after = period("2026-12-10", 42);
+    const removed = Array.from({length: 14}, (_, i) => ({date: "2026-12-" + (11 + Math.floor(i / 2)), timing: i % 2 ? "evening" : "morning"}));
+    let confirmed = true;
+    h.writes["pharmacy/prescription.preview"] = body => {
+      if (!body.schedule_preview) return rxChecked(body);
+      const {operation, changes} = body.schedule_preview;
+      const shorter = operation.days_input === "effective_days";
+      const lines = body.values.lines.map((_, i) => i ? {position: i + 1, decision: "outside_scope"} : {
+        position: 1, before, after: shorter ? after : before, reasons: [], decision: "eligible",
+        input: {after: {days_inputs: {...changes[0], effective_days_confirmed: shorter && confirmed}}},
+        diff: {comparison_status: shorter ? "changed" : "same", removed_doses: shorter ? removed : [], added_doses: [], previous_end_diff_days: null},
+      });
+      return rxChecked(body, {schedule_preview: {operation, lines, revision: "a".repeat(64),
+        validation: {applicable: true, partial_allowed: false, stale: false}}});
+    };
+    const inspect = async (field, value) => {
+      await load.onclick();
+      h.flush(); await settle();
+      const query = h.posts.filter(([, body]) => body.schedule_preview).at(-1)?.[1];
+      assert.equal(query?.schedule_preview.operation.days_input, field);
+      assert.deepEqual(query.schedule_preview.changes, [{position: 1, [field]: value}]);
+      assert.equal(query.values.lines[0].days, 28);
+      assert.deepEqual(form.grid.collect().lines, source);
+      return content(row.moreBox);
+    };
+    assert.match(await inspect("on_hand_days", 7), /使用記録あり.*14錠.*7日分.*手持ちの使用記録で試算.*服用予定は同じ.*56回/s);
+    plan.days = 21;
+    assert.match(await inspect("dispensing_plan_days", 21), /交付案　21日分.*交付案のみ.*服用予定は同じ.*56回/s);
+    Object.assign(rec.lines[0], {prior_inquiry_id: 11, effective_days: 21});
+    Object.assign(rec.basis.effective_after_inquiry.lines[0], {applied_inquiry_id: 11, days: 21});
+    assert.match(await inspect("effective_days", 21), /照会後の処方日数で試算.*減る 14回.*56回.*42回/s);
+    confirmed = false;
+    assert.match(await inspect("effective_days", 21), /照合できません/);
+    assert.doesNotMatch(content(row.moreBox), /服用予定は同じ|減る 14回/);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {
+    form.remove();
+    document.activeElement = prior;
+    h.restore();
+  }
+}
+
+module.exports = [whenPharmacy(collected("1783 残薬の使用・交付案と照会後の日数の試算を区別", checkScheduleEvidence)),
+  whenPharmacy(collected("1880 服用期間の確定で内訳を新版に結び直し、確定前の遅延応答を破棄", checkEvidenceAfterPeriod)),
   whenPharmacy(collected("1880 訂正保存後は新版の残薬を照合し、旧版の操作と剤分離を使わない", checkEvidenceAfterCorrection)),
   whenPharmacy(collected("採用した回答だけを復帰時と保存直前に照合し、古い応答を使わない", checkResumeEvidence)),
   whenPharmacy(collected("表示しただけの残薬は再採用せず、別の薬の未反映の粉砕と文字変換を残す", checkPassiveStockOnResume)),
