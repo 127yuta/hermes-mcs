@@ -376,6 +376,20 @@ class TestRegularPaper(TestCase):
                     saved = screen.request("prescription.update", dict(removed_edit, expected_digest=shown["digest"]))[
                         "record"]
                     assert saved["medication_changes"][0]["previous"] == _ref(first, 1)
+                    assert not saved["lines"][0].get("portion_codes")
+                    again = {"id": key, "expected_version": saved["version"]}
+                    with self.subTest(target="retained"):
+                        wrong = dict(again, values={"medication_changes": [retained],
+                                                   "medication_withdrawals": [{"number": 1, "reason": "correction"}]})
+                        assert screen.preview(wrong, status=400)["fields"] == ["medication_changes.1.previous"]
+                        assert screen.request("prescription.update", wrong, status=400)["fields"] == [
+                            "medication_changes.1.previous"]
+                    with self.subTest(target="removed"):
+                        resend = dict(again, values={"note": "合成再訂正",
+                                                     "medication_changes": saved["medication_changes"]})
+                        shown = screen.preview(resend)
+                        updated = screen.request("prescription.update", dict(resend, expected_digest=shown["digest"]))
+                        assert updated["record"]["medication_changes"] == saved["medication_changes"]
 
     def test_corrections_follow_each_timed_copy_link_and_never_reconnect_manual_rows(self):
         case, screen, source, body = self.timed_copy([1, 2])

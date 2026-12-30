@@ -752,6 +752,9 @@ def _instruction_lines(lines, prep, row_ids):
 def _bind_instructions(db, values, patient_id, lines, prep, *, actor, before=None, copied=None, read=None):
     """Validate retained sources, qualifications and confirmations against the same finalized targets."""
     copy_rows = _bind_portion_codes(values, lines, prep, before=before, copied=copied, read=read)
+    # 対応表のない紙処方の残存行だけは、指示の照合用に時点コードを補う前の明細で比べる。
+    origin = (before or {}).get("paper_origin")
+    legacy_rows = (before, lines) if origin and "trace" not in origin else None
     prior = before or copied
     if prior and (prior.get("instructions") or prior.get("medication_changes")) and (before or "copy_row_ids" in prep):
         # A copy names positions in its immediate source. Paper corrections use each edition's own trace.
@@ -769,7 +772,8 @@ def _bind_instructions(db, values, patient_id, lines, prep, *, actor, before=Non
         # A paper-only edit can change a target without resubmitting any instruction.
         prep["instructions"] = before["instructions"]
     instructions.check_confirmations(lines, prep, before=prior, actor=actor, copying=before is None)
-    medication.bind(db, values, patient_id, lines, prep, actor=actor, before=prior if before else None, copied=copied)
+    medication.bind(db, values, patient_id, lines, prep, actor=actor, before=prior if before else None,
+                    copied=copied, legacy_rows=legacy_rows)
     if "regular_copy" in values:
         prep["regular_copy"] = values["regular_copy"]
     return copy_rows

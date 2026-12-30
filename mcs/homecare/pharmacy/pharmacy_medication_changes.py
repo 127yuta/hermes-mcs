@@ -323,7 +323,7 @@ def _check_targets(item, prior, current, field):
         raise InvalidFields([field + ".timings"])
 
 
-def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None):
+def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None, legacy_rows=None):
     """プレビューと保存で同じ検査を行い、確認の対象を処方の digest に含める。"""
     if "medication_changes" not in values:
         if "medication_withdrawals" in values:
@@ -363,7 +363,8 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None):
     retained = _retained(before, items, lines, withdrawals)
     courses = load_courses(db, patient, {key for key, _ in refs})
     editions = source_editions(db, courses, refs)
-    retained_rows = _retained_rows(editions, before, lines, prep)
+    row_source, revised = legacy_rows or (before, lines)
+    retained_rows = _retained_rows(editions, row_source, revised, prep)
     reasons = medication_evidence(db, patient, {item["reason_id"] for item in items if "reason_id" in item})
     for i, item in enumerate(items):
         field = f"medication_changes.{i + 1}"
