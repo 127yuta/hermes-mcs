@@ -12,14 +12,14 @@ from test_pharmacy_read_session import scan, world as world
 
 
 def mixed_sections():
-    # 同日2人の医師、翌日の他局、翌々日の自局。1人目は患者等が作成した医師の区切り。
-    base = example()
+    # 同日2人の医師、前日の他局、前々日の自局。1人目は患者等が作成した医師の区切り。
+    base = example(date="R061203")
     unrelated = oral_rp(1, name="候補外の合成薬", usage="候補外の用法", code="690000099")
     first = [*base[:6], "55,候補外の医師,合成科,2", *unrelated]
     drug, usage = oral_rp(2)
     own = [base[6], drug, "281,2,本文非採用,2", drug, usage, "391,2,本文非採用,1"]
     other = [*example(date="R061202", pharmacy="11,合成薬局,13,4,9000002,,,,1")[2:7], *unrelated]
-    last = [*example(date="R061203")[2:7], *oral_rp(1)]
+    last = [*example(date="R061201")[2:7], *oral_rp(1)]
     return [*first, *own, *other, *last]
 
 
@@ -42,7 +42,7 @@ def test_rejected_sections_never_change_original_positions_or_disclose_their_con
     for value in (repr(result), *(entry.shown for entry in document.drafts)):
         assert "候補外" not in value and "本文非採用" not in value
     for draft, position, dispensing, date, original_rps in (
-        (own, 2, 1, "2024-12-01", (2, 2)), (last, 4, 3, "2024-12-03", (1,))
+        (own, 2, 1, "2024-12-03", (2, 2)), (last, 4, 3, "2024-12-01", (1,))
     ):
         held = world["store"].read(draft["read_id"], staff_id=world["clerk"], patient_id=world["patient"], allowed=None)
         assert held.read_key == session.read_key(digest, position - 1)
@@ -74,7 +74,7 @@ def test_rejected_sections_do_not_enter_drug_or_usage_lookups(world, monkeypatch
     monkeypatch.setattr(products, "_lookup", lookup)
     monkeypatch.setattr(mappings, "for_scan", usage)
     monkeypatch.setattr(session, "_candidate_lookup", candidates)
-    rows = [*mixed_sections(), "5,R061204,8", *example()[3:7], *oral_rp(1, code_type="1", code=""),
+    rows = [*mixed_sections(), "5,R061130,8", *example()[3:7], *oral_rp(1, code_type="1", code=""),
             *oral_rp(2, code_type="4", code="9990000F9999")]
     result = scan(world, [encode(rows)])
     assert result["drafts"][-1]["blocked"] == "creator_unverified"

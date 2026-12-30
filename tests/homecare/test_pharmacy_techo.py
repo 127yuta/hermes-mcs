@@ -178,7 +178,7 @@ def test_versions_before_the_generic_name_columns(version, eof):
 def test_creator_marks_the_section_or_the_whole_dispensing_without_renumbering(number, creator):
     # 同一の調剤情報に医師2人、同じRPに2行。その後に別の調剤情報が続く。
     rows = [*example()[:7], oral_rp(1)[0], *oral_rp(1), "55,合成 第二医師,外科,1", *oral_rp(2),
-            *example(date="R061202")[2:7], *oral_rp(1)]
+            *example(date="R061130")[2:7], *oral_rp(1)]
     pos = next(i for i, row in enumerate(rows) if row.startswith(number + ",")) + int(number == "201")
     fields = rows[pos].split(",")
     fields[7 if number == "201" else -1] = creator

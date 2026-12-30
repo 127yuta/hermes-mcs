@@ -13,7 +13,7 @@ if __name__ == "__main__":
     import _mcs_path  # noqa: F401
 
 import pharmacy_techo as techo
-from techo_testkit import encode, example, split
+from techo_testkit import PATIENT, encode, example, split
 
 
 PHARM = "11,合成薬局 本店,13,4,9000001,,,,1"
@@ -204,24 +204,70 @@ class OfficialSpecRepro(unittest.TestCase):
         self.assertEqual(["次の薬の補足"], rp["drugs"][1]["supplements"])
         self.assertEqual(["一包化", "奇数日"], rp["usage"]["supplements"])
 
-    def test_hospital_and_dental_dispensing_reject_prescriber_records(self):
-        heads = (("JAHISTC08,1", []), ("JAHISTC08,2", ["1,合成 花子,2,S300101,,,,,,,"]))
-        for head, prefix in heads:
-            for institution in (HOSP, DENTAL):
-                for record in (INST, DOC):
-                    with self.subTest(head=head, institution=institution, record=record):
-                        self.assert_rejected([head, *prefix, "5,R061201,1", institution, record, DRUG, USE])
+    def test_prescriber_records_for_hospital_and_dental_depend_on_output_class(self):
+        for institution in (HOSP, DENTAL):
+            for records in ([INST], [DOC], [INST, DOC]):
+                with self.subTest(institution=institution, records=records):
+                    body = ["5,R061201,1", institution, *records, DRUG, USE]
+                    self.assertEqual(("malformed", "prescribing_record_prohibited", records[0][:2]),
+                                     self.assert_rejected(["JAHISTC08,1", *body]))
+                    rx, = parsed(["JAHISTC08,2", PATIENT, *body])["prescriptions"]
+                    self.assertEqual(DOC in records, bool(rx["prescriber"]))
+                    self.assertEqual(INST in records, bool(rx["institution"]))
+
+    def test_patient_transfer_optional_codes_and_materials(self):
+        head = ["JAHISTC08,2", PATIENT, "5,R061201,1", PHARM]
+        for form in ("9", "10"):
+            with self.subTest(form=form):
+                rp = parsed([*head, "201,1,合成材料,1,本,2,,1,合成成分,2,",
+                             f"301,1,,1,調剤,{form},1,,1"])["prescriptions"][0]["rps"][0]
+                self.assertIsNone(rp["drugs"][0]["code"])
+                self.assertEqual("", rp["usage"]["name"])
+                self.assertEqual(form, rp["usage"]["form"])
+        self.assert_rejected([*head, DRUG, "301,1,,1,日分,1,1,,1"])
+        self.assert_rejected([*head, "201,1,合成薬,1,錠,2,,1,合成成分,1,123", USE])
+        self.assertIsNone(parsed([*head, DRUG])["prescriptions"][0]["rps"][0]["usage"])
+        self.assertEqual([], parsed(head)["prescriptions"])
+
+    def test_dispensing_order_and_doctors_are_local_to_each_date_record(self):
+        for head in (["JAHISTC08,1"], ["JAHISTC08,2", PATIENT]):
+            for first, second in (([DOC], []), ([], [DOC])):
+                with self.subTest(head=head, first=first):
+                    rows = [*head, "5,R061201,1", PHARM, INST, *first, DRUG, USE]
+                    tail = [PHARM, INST, *second, DRUG, USE]
+                    rxs = parsed([*rows, "5,20241201,1", *tail])["prescriptions"]
+                    self.assertEqual([bool(first), bool(second)], [bool(rx["prescriber"]) for rx in rxs])
+                    self.assertEqual(("malformed", "dispensing_order", "5"),
+                                     self.assert_rejected([*rows, "5,20241202,1", *tail]))
+            self.assertEqual(("malformed", "rp_before_prescriber", "55"),
+                             self.assert_rejected([*head, "5,R061201,1", PHARM, INST, DRUG, USE, DOC]))
+
+    def test_patient_cannot_change_within_a_document_or_disappear_from_class_two(self):
+        other = PATIENT.replace("花子", "別人")
+        body = ["5,R061201,1", PHARM, INST, DRUG, USE]
+        for head in ("JAHISTC08,1", "JAHISTC08,2"):
+            for rows in ([PATIENT, other, *body], [PATIENT, *body, other, *body]):
+                self.assertEqual(("malformed", "head_order", "1"), self.assert_rejected([head, *rows]))
+        self.assertEqual(("malformed", "patient_required", None), self.assert_rejected(["JAHISTC08,2", *body]))
+        self.assert_rejected(["JAHISTC08,2", "1,合成 花子,,,,,,,,,", *body])
 
     def test_information_only_dispensing_requires_provision_or_residual_confirmation(self):
-        self.assert_rejected(["JAHISTC08,1", "5,R061201,1", PHARM])
+        self.assertEqual(("malformed", "information_content_required", "5"),
+                         self.assert_rejected(["JAHISTC08,1", "5,R061201,1", PHARM]))
         self.assert_rejected(["JAHISTC08,1", "5,R061201,1", PHARM, "501,備考だけ,1"])
         for record in ("411,退院時服薬情報,31,1", "421,合成薬が残っている,1"):
             with self.subTest(record=record):
                 result = parsed(["JAHISTC08,1", "5,R061201,1", HOSP, "15,合成 医師,,1", record])
                 self.assertEqual(1, result["dispensing_count"])
                 self.assertEqual([], result["prescriptions"])
-        result = parsed(["JAHISTC08,1", "5,R061201,1", PHARM, "421,合成薬が残っている,1"])
+        result = parsed(["JAHISTC08,1", "5,R061201,1", PHARM, "411,合成情報,31,1",
+                         "5,R061130,1", PHARM, "421,合成残薬,1", "421,合成残薬,1"])
         self.assertEqual([], result["prescriptions"])
+        self.assertEqual([{"dispensing_no": 2, "omitted": {"421": 2}, "creator_verified": True,
+                           "pharmacy": {"prefecture": "13", "table": "4", "code": "9000001"}}],
+                         result["information_only"])
+        self.assertNotIn("合成残薬", repr(result))
+        self.assertNotIn("合成情報", repr(result))
 
     def test_split_parts_are_incomplete_until_every_part_is_present(self):
         first, second = split(example(), 8)

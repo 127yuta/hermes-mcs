@@ -327,8 +327,7 @@ def _drug(fields, version, *, required):
         generic_name = _text(fields[7], 120, required=False)
         generic_code_type = _value(fields[8], r"[12]", required=False)
         generic_code = _value(fields[9], r"[0-9A-Za-z.\-]+", required=False, size=12)
-        if ((generic_code_type == "1" or generic_code_type is None) and generic_code
-                or generic_code_type == "2" and not generic_code):
+        if (generic_code and generic_code_type != "2") or (required and generic_code_type == "2" and not generic_code):
             raise TechoError("malformed", rule="generic_code")
     return {"name": _text(fields[1], 120, required=True),
             **({"generic_name": generic_name} if version == "08" and generic_name else {}),
@@ -338,9 +337,8 @@ def _drug(fields, version, *, required):
             "code": code if code_type != "1" else None, "supplements": []}
 
 
-def _usage(fields, *, output_class, named):
+def _usage(fields, *, required, named):
     # 表 3-23: RP 番号・用法名称・調剤数量・調剤単位・剤形コード・用法コード種別・用法コード。
-    required = output_class == "1"
     form = _value(fields[4], r"[0-9]{1,2}", required=required)
     if form is not None and form not in FORMS:
         raise TechoError("malformed", rule="usage_form")
@@ -350,7 +348,8 @@ def _usage(fields, *, output_class, named):
     code = _value(fields[6], r"[0-9A-Za-z.\-]+", required=required and code_type == "2", size=16)
     if code_type == "1" and code:
         raise TechoError("malformed", rule="usage_code")
-    name_required = output_class == "2" or (named and form not in ("9", "10"))
+    # 表 3-23 の区分 2 は必須だが、3.2.9 (4) の移行で付録 1 の材料・その他の空欄も受ける。
+    name_required = named and form not in ("9", "10")
     return {"name": _text(fields[1], 100, required=name_required),
             "quantity": int(quantity) if quantity else None, "unit": _text(fields[3], 100, required=required),
             "form": form, "code_type": code_type, "code": code, "supplements": []}
@@ -369,14 +368,18 @@ def _section(prescriber=None, department=None):
             "professional": True, "omitted": Counter()}
 
 
-def _supplement(target, fields, creator, section, number):
+def _supplement(target, fields, creator, group, number):
     """転記するのは医療関係者が記載した補足だけ。作成者欄のない旧版も件数だけを残す。"""
     supplement = number in ("281", "311")
+    # 表 3-6・3-7: 同じ薬品・用法の注意が始まった後に補足へ戻れない。
+    if supplement and group["caution"]:
+        raise TechoError("malformed", rule="drug_note_order" if number == "281" else "usage_note_order")
+    group["caution"] = not supplement
     text = _text(fields[1], 100 if supplement else 400, required=True)
     if supplement and creator == "1":
         target["supplements"].append(text)
     else:
-        section["omitted"][number] += 1
+        group["sections"][-1]["omitted"][number] += 1
 
 
 def _notice(number, fields):
@@ -402,8 +405,9 @@ def _close(group, output_class):
         # 医薬品等を提供しない情報提供では、処方－医療機関から服用注意までは記録できない。
         if seen & _DISPENSED_ONLY:
             raise TechoError("malformed", rule="provision_only")
+        # 3.2.9 (2) は 411 を指定。残薬確認だけの 421 も件数と出所を残すため受ける（#1796）。
         if output_class == "1" and not seen & {"411", "421"}:
-            raise TechoError("malformed", rule="information_content_required")
+            raise TechoError("malformed", rule="information_content_required", record="5")
         return
     if section["prescriber"] is not None and not section["rps"]:
         raise TechoError("malformed", rule="prescriber_without_rp")  # 薬の無い医師の区切り
@@ -472,10 +476,12 @@ def _parse(document, where):
             raise TechoError("malformed", rule="after_last_dispensing")
         if number == "5":
             _close(group, output_class)
-            group = {"dispensed_on": _date(_value(fields[0], r"[0-9A-Z]+", required=True)), "pharmacy": None,
+            dispensed_on = _date(_value(fields[0], r"[0-9A-Z]+", required=True))
+            if group and dispensed_on > group["dispensed_on"]:  # 表 3-6・3-7 ※1。同日は元の順を保つ。
+                raise TechoError("malformed", rule="dispensing_order")
+            group = {"dispensed_on": dispensed_on, "pharmacy": None,
                      "institution": None, "sections": [_section()], "professional": creator == "1", "omitted": Counter(),
-                     "seen": {"5"}, "stage": 0, "last_rp": 0, "open": None, "rp": None, "has_doctor": False,
-                     "drug_note": 0, "usage_note": 0}
+                     "seen": {"5"}, "stage": 0, "last_rp": 0, "open": None, "rp": None, "caution": False}
             dispensings.append(group)
             continue
         if group is None:
@@ -490,7 +496,7 @@ def _parse(document, where):
         # 5・11・51 は同じ調剤情報の全処方に共通。15 は調剤した担当者で、処方医には使わない。
         if number in ("11", "51") and creator != "1":
             group["professional"] = False
-        if number in ("51", "55") and (group["pharmacy"] or {}).get("table") in ("1", "3"):
+        if required and number in ("51", "55") and (group["pharmacy"] or {}).get("table") in ("1", "3"):
             raise TechoError("malformed", rule="prescribing_record_prohibited")
         if number == "11":
             group["pharmacy"] = _institution(fields, ("1", "3", "4"), required=required)
@@ -499,7 +505,6 @@ def _parse(document, where):
         elif number == "15":
             _text(fields[0], 40, required=True)  # 調剤した薬剤師の氏名・連絡先は使わない
         elif number == "55":
-            group["has_doctor"] = True
             section = group["sections"][-1]
             if group["open"] is not None and required:
                 raise TechoError("malformed", rule="usage_missing")
@@ -533,36 +538,24 @@ def _parse(document, where):
                 elif rp["usage"] is not None:
                     raise TechoError("malformed", rule="drug_after_usage")  # 用法の後ろに同じ RP の薬
                 rp["drugs"].append(_drug(fields, version, required=required))
-                group["drug_note"] = 0
+                group["caution"] = False
             elif rp is None or rp["rp_no"] != rp_no:
                 raise TechoError("malformed", rule="rp_reference")  # 対応する薬品の後ろに無い補足・注意・用法
             elif number in ("281", "291"):
                 if rp["usage"] is not None:
                     raise TechoError("malformed", rule="supplement_after_usage")
-                if number == "281":
-                    if group["drug_note"] == 2:
-                        raise TechoError("malformed", rule="record_order")
-                    group["drug_note"] = 1
-                else:
-                    group["drug_note"] = 2
-                _supplement(rp["drugs"][-1], fields, creator, section, number)
+                _supplement(rp["drugs"][-1], fields, creator, group, number)
             elif number == "301":
                 if rp["usage"] is not None:
                     raise TechoError("malformed", rule="usage_once")  # 表 3-8: 1 RP に 1 レコード
-                named = required and (group["pharmacy"] or {}).get("table") == "4"
-                rp["usage"] = _usage(fields, output_class=output_class, named=named)
+                named = not required or (group["pharmacy"] or {}).get("table") == "4"
+                rp["usage"] = _usage(fields, required=required, named=named)
                 group["open"] = None
-                group["usage_note"] = 0
+                group["caution"] = False
             else:  # 311・391
                 if rp["usage"] is None:
                     raise TechoError("malformed", rule="usage_supplement_before_usage")
-                if number == "311":
-                    if group["usage_note"] == 2:
-                        raise TechoError("malformed", rule="record_order")
-                    group["usage_note"] = 1
-                else:
-                    group["usage_note"] = 2
-                _supplement(rp["usage"], fields, creator, section, number)
+                _supplement(rp["usage"], fields, creator, group, number)
                 if number == "311":
                     # 転記できない作成者の文も、この RP に用法補足があった事実だけは区別する。
                     rp["has_usage_supplement"] = True
@@ -587,7 +580,7 @@ def _parse(document, where):
             skipped += part["omitted"].total()
             if not part["rps"]:
                 continue
-            if dispensing["has_doctor"] and part["prescriber"] is None:
+            if "55" in dispensing["seen"] and part["prescriber"] is None:
                 raise TechoError("malformed", rule="prescriber_required")  # 表 3-8 ※3: パターン 1 では全部の処方に医師が要る
             professional = dispensing["professional"] and part["professional"]
             prescriptions.append({"dispensing_no": dispensing_no, "creator_verified": professional if creators else None,
