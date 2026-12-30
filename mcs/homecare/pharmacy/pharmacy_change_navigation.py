@@ -16,11 +16,9 @@ def _id(value):
     return positive(value) or (isinstance(value, str) and bool(value.strip()))
 
 def _allowed(scope, obj):
-    if not isinstance(obj, dict) or obj.get("void_kind") == "wrong_patient":
-        return False
-    if obj.get("scope") in ("forbidden", "unauthorized", "denied"):
-        return False
-    return (obj.get("authorized", True) is True and obj.get("permitted", True) is True
+    return (isinstance(obj, dict) and obj.get("void_kind") != "wrong_patient"
+            and obj.get("scope") not in ("forbidden", "unauthorized", "denied")
+            and obj.get("authorized", True) is True and obj.get("permitted", True) is True
             and all(type(obj[k]) is type(scope[k]) and obj[k] == scope[k] for k in _SCOPE if k in obj))
 
 def _context(context):
@@ -62,7 +60,7 @@ def _match(ctx, ref, *, comparison=False):
         row = found
     return row
 
-def _targets(ctx, item, timings=()):
+def _targets(ctx, item, group=None):
     if not _allowed(ctx, item):
         return
     if "source_prescription_id" in item and "after_ref" not in item:
@@ -73,14 +71,17 @@ def _targets(ctx, item, timings=()):
                     drug_name=item.get("drug_name"), explain_ref={k: item.get(k) for k in (*_SOURCE, "revision")})
         prefix = "zero_dispense:" + ":".join(map(str, source))
     else:
-        if not (row := _match(ctx, item.get("after_ref", item), comparison="after_ref" in item)):
+        ref, edition = item.get("after_ref", item), group and group.get("current_edition")
+        if isinstance(ref, dict) and "after_ref" in item and edition and all(k in edition for k in _SCOPE[1:]):
+            ref = dict(ref, **{k: edition[k] for k in _SCOPE[1:] if ref.get(k) is None})
+        if not (row := _match(ctx, ref, comparison="after_ref" in item)):
             return
         bases = set(item.get("basis_kinds", ())) - {"missing_required"}
         fields = bases if len(bases) == 1 else bases & {"days", "dose"}
         field = item.get("field") or (fields.pop() if len(fields) == 1 else None)
         base = dict(row, target_kind="line", field=field)
         prefix = f"line:{row['row_key']}"
-    slots = item.get("timings") or item.get("timing") or timings
+    slots = item.get("timings") or item.get("timing") or (group and group.get("timings"))
     for timing in _timings(slots) or (None,):
         yield dict(base, timing=timing, target_id=f"{prefix}:{timing or '*'}")
 
@@ -100,8 +101,7 @@ def _ordered(items):
         source = t.get("explain_ref", {})
         return (t.get("order", math.inf), *(source.get(k) for k in _SOURCE),
                 _SLOT_RANK.get(t["timing"], 99), t["target_id"])
-    unique = {t["target_id"]: t for t in items}
-    return sorted(unique.values(), key=order)
+    return sorted({t["target_id"]: t for t in items}.values(), key=order)
 
 def _groups(ctx, grouped, zero):
     for result in ([grouped] if isinstance(grouped, dict) else grouped or ()):
@@ -113,9 +113,8 @@ def _groups(ctx, grouped, zero):
                 key = group.get("group_key") or group["change_kind"]
                 yield dict(group, panel=panel, reason_key=f"{panel}:{key}", targets=group["items"])
     rx = ctx["prescription_id"]
-    if not _allowed(ctx, zero) or zero.get("status") not in (None, "ok"):
-        return
-    if not _id(current := zero.get("current_id", rx)) or current != rx:
+    if (not _allowed(ctx, zero) or zero.get("status") not in (None, "ok")
+            or not _id(current := zero.get("current_id", rx)) or current != rx):
         return
     if "issue_versions" in zero and not any(_id(p) and p == rx and positive(v) and v == ctx["version"]
                                             for p, v in zero["issue_versions"]):
@@ -137,14 +136,14 @@ def build_navigation_plan(context, *, open_panel=None, grouped_changes=None, ent
                 inputs.extend(entry_summary.get("references", {}).get("missing_inputs", ()))
         required.extend(t for ref in inputs for line in _targets(ctx, ref) for t in _required(line, ref))
         for group in (*_groups(ctx, grouped_changes, zero_dispense), *(reasons or ())):
-            if not _allowed(ctx, group):
+            if not _allowed(ctx, group) or not _allowed(ctx, group.get("current_edition", {})):
                 continue
             key, panel = group["reason_key"], group["panel"]
             label = group.get("label") or _LABELS.get(group.get("change_kind", key), "処方の変更")
             reason = groups.setdefault(key, dict(panel=panel, reason_key=key, label=label, targets=[]))
             _chk(panel in PANELS and reason["panel"] == panel, "reasons")
             for item in group["targets"]:
-                for target in _targets(ctx, item, group.get("timings")):
+                for target in _targets(ctx, item, group):
                     reason["targets"].append(target)
                     required.extend(_required(target, item.get("differences", {}).get("input_required")))
     for reason in groups.values():
@@ -248,8 +247,7 @@ def open_comparison_panel(state, plan, panel, *, reason_key=None, origin_view=No
     if result["action"] != "keep":
         return nxt, result
     nxt["open_panel"] = panel
-    prev = state["panel_cursors"].get(panel, {}).copy()
-    index = 0
+    prev, index = state["panel_cursors"].get(panel, {}).copy(), 0
     if prev and reason_key in (None, prev["reason_key"]):
         if not _find(plan, prev):
             nxt["panel_cursors"].pop(panel, None)

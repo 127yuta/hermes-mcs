@@ -43,14 +43,15 @@ def test_round_trip():
     assert view.items() <= restore["restore_view"].items() and state["origin_snapshot"] is None
     assert ctx == before and not _plan(ctx, [])["has_persistent_controls"]
     single = _plan(ctx, [1])
-    state, only = nav.open_comparison_panel(state, single, PREV)
+    state, only = nav.open_comparison_panel(state, single, PREV, reason_key="pack")
     assert not only["show_prev_next"] and not nav.step_comparison(state, single)[1]["focus_changed"]
 
 def test_access():
     ctx = _ctx("A")
-    for denied in (dict(authorized=False), dict(patient_id=202), dict(version=True), dict(permitted=False)):
+    for denied in (dict(authorized=False), dict(patient_id=202), dict(version=True), dict(permitted=False),
+                   dict(prescription_id=501, version=None), dict(prescription_id=None, version=2)):
         item = dict(after_ref=dict(denied, position=1), differences={"input_required": True})
-        groups = dict(groups=[dict(group_key="g", items=[item])])
+        groups = dict(groups=[dict(group_key="g", current_edition=_change(1)["current_edition"], items=[item])])
         plan = nav.build_navigation_plan(ctx, open_panel=PREV, grouped_changes=groups)
         assert not plan["active_reasons"] and not plan["required_targets"]
     denied = _plan(dict(ctx, authorized=False), "A", "A")
@@ -107,10 +108,11 @@ def test_stored_positions_and_fields():
     ctx["lines"][0]["position"], ctx["lines"][1]["position"] = 2, 3
     change = dict(_change(2), input_required=["days", "dose"])
     change["after_ref"].update(line_id=None, stored_position=3)
-    grouped = cg.group_change_records(101, [change])
     missing = [dict(position=2, field=f, timings=["evening"]) for f in change["input_required"]]
-    for summary in (None, es.summarize_entry(ctx, missing_inputs=missing)):
-        plan = nav.build_navigation_plan(ctx, grouped_changes=grouped, entry_summary=summary)
+    summary = es.summarize_entry(ctx, missing_inputs=missing)
+    for ref, entry in ((change["after_ref"], None), (change["after_ref"], summary), (dict(line_id="ln-2"), None)):
+        grouped = cg.group_change_records(101, [dict(change, after_ref=ref)])
+        plan = nav.build_navigation_plan(ctx, grouped_changes=grouped, entry_summary=entry)
         assert [t["row_key"] for r in plan["reasons"].values() for t in r["targets"]] == ["B"]
         assert [t["target_id"] for t in plan["required_targets"]] == ["line:B:evening:days", "line:B:evening:dose"]
     change["after_ref"]["stored_position"] = 2
