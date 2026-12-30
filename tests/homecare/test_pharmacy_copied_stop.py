@@ -159,6 +159,27 @@ class CopiedStop(TestCase):
             self.send(request)
         self.assertEqual(list(self.db.iterdump()), before)
 
+    def test_a_stop_already_in_effect_on_the_next_issue_date_blocks_the_automatic_start(self):
+        old = self.first()
+        current = self.confirm(self.regular_copy(old, SECOND))
+        self.stop(old, start=THIRD, issued="2027-01-20")
+        key = self.db.execute("SELECT source_id FROM pharmacy_prescriptions WHERE prescription_id=?",
+                              (current["prescription_id"],)).fetchone()[0]
+        preview = self.w.write("prescription.preview", {
+            "values": self.w.values(THIRD, [_drug("A"), _drug("B", 2)], copied_from=current["prescription_id"]),
+            "expected_source_version": current["version"], "expected_previous_key": f"source:{key}",
+            "regular_starts": True})
+        after_a, after_b = [row["decision"] for row in preview["regular_starts"]["lines"]]
+        self.assertEqual((after_a != "auto_initial", after_b), (True, "auto_initial"))
+
+    def test_a_stop_naming_the_corrected_source_still_reaches_the_copy(self):
+        old = self.first()
+        current = self.regular_copy(old, SECOND)
+        corrected = self.w.update(old, note="合成の訂正メモ")
+        self.assertGreater(corrected["version"], old["version"])
+        self.stop(corrected)
+        self.assert_rows(current, ["review", "eligible"])
+
     # 対照。ここは現在も通り、修正後も A を巻き込まない。
 
     def test_a_voided_stop_returns_the_copy_to_eligible(self):
@@ -209,4 +230,16 @@ class CopiedStop(TestCase):
         lines[0] = dict(lines[0], drug_code="690000004")
         current = self.previous_do(old, SECOND, lines)
         self.stop(old)
+        self.assert_rows(current, ["eligible", "eligible"])
+
+    def test_the_replacement_that_the_copy_descends_from_does_not_hold_it(self):
+        """系譜の行が切替先なら、旧行を外した指示は今回の薬を止めていない。"""
+        def increased(start):
+            return [_drug("A", amount="2", started_on=start), _drug("B", 2, started_on=start)]
+
+        old = self.first()
+        middle = self.confirm(self.previous_do(old, SECOND, increased(SECOND), changes=[
+            _item("replace", start=SECOND, ends_on="2027-06-30", position=1, role="continue",
+                  previous=_ref(old, 1))]))
+        current = self.regular_copy(middle, THIRD, increased(THIRD))
         self.assert_rows(current, ["eligible", "eligible"])

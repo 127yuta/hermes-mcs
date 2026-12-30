@@ -1061,6 +1061,9 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
         for pos, window in current_windows.items():
             if window.end and on <= window.end < through:
                 current_ends[pos] = source_ends[window.source] = window.end
+    # 複製の系譜は日ごとに読み直さず、ここで一度だけ辿る。
+    editions = {**referenced, **{(rx["prescription_id"], rx["version"]): rx for rx in courses.values()}}
+    copied = [history.check_copied_rows(db, courses[item["prescription_id"]], recorded, editions) for item in items]
     windows = _review_intervals(courses, recorded, referenced, source_keys, on, through, bounded)
     for day, _, events, decisions, overlaps in windows:
         if current:
@@ -1071,7 +1074,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
             for pos, issues in reasons.items():
                 if day <= current_ends.get(pos, through):
                     result["current_reasons"][pos].update(issues)
-        for item in items:
+        for item, (_, stops) in zip(items, copied, strict=True):
             source = group(item)
             rows = _review_rows(item["rows"], item["skipped"], events, decisions, overlaps, day)
             if day in renewals[source]:
@@ -1090,10 +1093,24 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                 for slot, issues in row["checks"].items():
                     ref["checks"][slot].update(issues)
                 ref["references"].update(row["references"])
-    for item in items:
+            # 複製元の行が今回の時点で外れていても中止とは断定せず、継続の確認を求める。
+            for position, index, old in stops:
+                ref = item["rows"][position - 1]
+                if day > source_ends.get(_key(ref), through):
+                    continue
+                for slot, issues in ref["checks"].items():
+                    for timing in decisions if slot == "unknown" else (slot,):
+                        state = decisions[timing].get(old)
+                        if state and (index in state.blocked or index in state.pending):
+                            issues.add("continuation_unknown")
+                            event = events[index]
+                            ref["references"].add((event["prescription_id"], event["version"], event["number"]))
+    for item, (held, _) in zip(items, copied, strict=True):
         source = group(item)
         history.check_fills(item, regulars[source], courses)
-        history.check_copied_rows(db, item, courses[item["prescription_id"]])
+        for position in held:
+            for checks in item["rows"][position - 1]["checks"].values():
+                checks.add("continuation_unknown")
         if issued_on is not None:
             history.check_rows(item, courses[item["prescription_id"]], recorded, through, source_ends)
         prescription_issues = {ref["reason"] for ref in item.get("issues", ())}
