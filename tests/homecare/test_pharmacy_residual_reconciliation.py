@@ -1249,6 +1249,97 @@ class ResidualReconciliation(TestCase):
                 recovered = self.use(rx, used, reason="合成の訂正")
                 self.assertEqual(recovered["remaining"], 28)
 
+    def test_coded_use_follows_the_same_product_after_a_same_prescription_reorder(self):
+        other = drug(drug_name="合成薬B", drug_code="690000002")
+        rx = self.issue(drug(), dict(other, rp_no=2))
+        item = self.count()
+        used = self.use(rx, item, line_no=1, used_quantity=7)
+        asked = self.ask(rx, residual_item_key=item["item_key"])
+        answer = self.inquiry("answer", asked, answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
+        edit = {"lines": [other, drug(days=21, ended_on=None, rp_no=2)], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, rx["prescription_id"], edit, expected_version=rx["version"],
+                                       actor=self.actor)
+        self.inquiry("resolve", answer, status="reflected", reflected_prescription_id=rx["prescription_id"])
+        result = self.read(revised)
+        use, = result["uses"]
+        self.assertEqual((use["state"], use["reasons"], use["line_no"], use["rp_no"]), ("active", [], 2, 2))
+        self.assertIsNotNone(use["line_key"])
+        other_row, changed = result["lines"]
+        self.assertIsNone(other_row["use_id"])
+        self.assertFalse(other_row["double_reduction_guard"])
+        self.assertEqual(changed["use_id"], used["uses"][0]["use_id"])
+        self.assertEqual(changed["active_days"], 7)
+        self.assertTrue(changed["double_reduction_guard"])
+        self.assertNotIn("residual_item_unconfirmed", changed["reasons"])
+
+    def test_reordered_coded_use_is_checked_against_the_unit_of_the_matched_line(self):
+        other = drug(drug_name="合成薬B", drug_code="690000002", unit="g")
+        rx = self.issue(drug(), dict(other, rp_no=2))
+        item = self.count()
+        self.use(rx, item, line_no=1, used_quantity=7)
+        edit = {"lines": [other, drug(rp_no=2)], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, rx["prescription_id"], edit, expected_version=rx["version"],
+                                       actor=self.actor)
+        result = self.read(revised)
+        use, = result["uses"]
+        self.assertEqual((use["state"], use["reasons"]), ("active", []))
+        _, moved = result["lines"]
+        self.assertEqual((moved["use_id"], moved["active_days"]), (use["use_id"], 7))
+
+    def test_an_orphaned_use_does_not_displace_a_valid_use_on_the_same_line(self):
+        line = {"line_key": "rx:1:pos:2", "ordinal": 2, "rp_no": 2, "code_system": "mhlw_medicine",
+                "drug_code": "690000001", "drug_name": "合成薬A", "unit": "錠"}
+        valid = {"use_id": 1, "item_key": 1, "line_key": line["line_key"], "state": "active", "reasons": [],
+                 "cancelled_at": None, "drug_system": "mhlw_medicine", "drug_key": "690000001", "unit": "錠"}
+        orphan = {"use_id": 2, "item_key": 2, "line_key": None, "state": "recheck", "reasons": ["target_changed"],
+                  "cancelled_at": None, "drug_system": "mhlw_medicine", "drug_key": "690000001", "unit": "錠"}
+        items = {1: {"unit": "錠"}, 2: {"unit": "錠"}}
+        unresolved = reconciliation._reallocate_product_uses([orphan, valid], [line], items)
+        self.assertEqual(unresolved, set())
+        self.assertEqual((orphan["state"], orphan["line_key"], orphan["reasons"]), ("recheck", None, ["target_changed"]))
+        self.assertEqual((valid["state"], valid["line_key"]), ("active", line["line_key"]))
+
+    def test_repeated_product_lines_keep_a_reordered_use_unallocated_and_the_reduction_unconfirmed(self):
+        morning = drug(timings=["morning"])
+        evening = drug(drug_name="合成薬A夕方", timings=["evening"], rp_no=2)
+        rx = self.issue(morning, evening)
+        item = self.count()
+        self.use(rx, item, line_no=1, used_quantity=7)
+        asked = self.ask(rx, residual_item_key=item["item_key"])
+        answer = self.inquiry("answer", asked, answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
+        edit = {"lines": [drug(drug_name="合成薬A夕方", timings=["evening"]),
+                          drug(days=21, ended_on=None, timings=["morning"], rp_no=2)],
+                "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, rx["prescription_id"], edit, expected_version=rx["version"],
+                                       actor=self.actor)
+        self.inquiry("resolve", answer, status="reflected", reflected_prescription_id=rx["prescription_id"])
+        result = self.read(revised)
+        use, = result["uses"]
+        self.assertEqual((use["state"], use["line_key"]), ("recheck", None))
+        self.assertIn("target_changed", use["reasons"])
+        evening_row, morning_row = result["lines"]
+        self.assertIsNone(evening_row["use_id"])
+        self.assertNotIn("residual_item_unconfirmed", evening_row["reasons"])
+        self.assertIsNone(morning_row["use_id"])
+        self.assertIn("residual_item_unconfirmed", morning_row["reasons"])
+        self.assertTrue(morning_row["double_reduction_guard"])
+
+    def test_cancelled_coded_use_is_not_rebound_after_a_reorder(self):
+        other = drug(drug_name="合成薬B", drug_code="690000002")
+        rx = self.issue(drug(), dict(other, rp_no=2))
+        item = self.count()
+        used = self.use(rx, item, line_no=1, used_quantity=7)
+        edit = {"lines": [other, drug(days=21, ended_on=None, rp_no=2)], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, rx["prescription_id"], edit, expected_version=rx["version"],
+                                       actor=self.actor)
+        self.use(revised, used, reason="合成の取消理由")
+        result = self.read(revised)
+        use, = result["uses"]
+        self.assertEqual((use["state"], use["line_key"]), ("cancelled", None))
+        _, changed = result["lines"]
+        self.assertIsNone(changed["use_id"])
+        self.assertNotIn("residual_item_unconfirmed", changed["reasons"])
+
     def test_name_only_guard_follows_the_product_when_a_different_product_is_inserted(self):
         rx = self.issue()
         used = self.use(rx, self.count(code_system="", drug_code=""), used_quantity=7)

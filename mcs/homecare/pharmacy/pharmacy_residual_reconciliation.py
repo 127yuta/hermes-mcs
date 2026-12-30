@@ -92,21 +92,71 @@ def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item
             "delivery_conflict": conflict}
 
 
+def _line_product(line):
+    return line["code_system"] or "", line["drug_code"] or line["drug_name"]
+
+
+def _use_matches_line(use, line):
+    """Use the duplicate-registration identity: a coded product exactly, a legacy key also by name."""
+    return ((use["drug_system"], use["drug_key"]) == _line_product(line)
+            or use["drug_system"] == "" and use["drug_key"] == line["drug_name"])
+
+
+def _coded_use_matches_line(use, line):
+    return bool(line["drug_code"] and use["drug_system"] == line["code_system"] and use["drug_key"] == line["drug_code"])
+
+
+def _rebind_use(use, target, item):
+    # This payload exposes the resolved allocation. The stored use keeps its original edition and digest.
+    use.update(line_key=target["line_key"], line_no=target["ordinal"], rp_no=target["rp_no"])
+    reasons = [reason for reason in use["reasons"] if reason not in {"target_changed", "check_unit"}]
+    if use["unit"] != item["unit"] or not target["unit"] or target["unit"] != item["unit"]:
+        index = reasons.index("check_balance") if "check_balance" in reasons else len(reasons)
+        reasons.insert(index, "check_unit")
+    use["reasons"] = reasons
+    use["state"] = "recheck" if reasons else "active"
+
+
+def _reallocate_product_uses(registered, lines, items):
+    """Rebind a coded use only when the corrected edition has one matching product line."""
+    occupied = {use["line_key"] for use in registered if use["cancelled_at"] is None and use["line_key"]}
+    valid = {use["line_key"] for use in registered if use["state"] == "active" and use["line_key"]}
+    movable, unresolved, wanted = [], set(), defaultdict(list)
+    for use in registered:
+        if (use["cancelled_at"] is not None or use["line_key"] is not None or "target_changed" not in use["reasons"]
+                or {"name_only", "item_version_unknown"} & set(use["reasons"])):
+            continue
+        matches = [line for line in lines if _coded_use_matches_line(use, line)]
+        if matches:
+            movable.append((use, matches))
+    for use, matches in movable:
+        if len(matches) == 1:
+            wanted[matches[0]["line_key"]].append((use, matches[0]))
+        else:
+            unresolved.update(line["line_key"] for line in matches)
+    for key, pairs in wanted.items():
+        if len(pairs) == 1 and key not in occupied:
+            use, target = pairs[0]
+            _rebind_use(use, target, items[use["item_key"]])
+        else:
+            unresolved.add(key)
+    return unresolved - valid
+
+
 def _name_only_guards(registered, lines):
     """Keep the duplicate-use guard after an edit, without moving the recorded quantity."""
-    keys, unresolved = set(), set()
+    keys, unresolved = set(), []
     for use in registered:
         if use["cancelled_at"] is not None or "name_only" not in use["reasons"]:
             continue
         if use["line_key"] is not None:
             keys.add(use["line_key"])
         else:
-            unresolved.add((use["drug_system"], use["drug_key"]))
+            unresolved.append(use)
     # Match the product (or a legacy uncoded name) exactly as in residuals._plan.
     # A corrected line can move, and its old ordinal can now belong to a different drug.
     for line in lines:
-        product = (line["code_system"] or "", line["drug_code"] or line["drug_name"])
-        if product in unresolved or ("", line["drug_name"]) in unresolved:
+        if any(_use_matches_line(use, line) for use in unresolved):
             keys.add(line["line_key"])
     return keys
 
@@ -132,6 +182,8 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
     regimen.check_regimen(courses, original["lines"], entered=entered, checks=confirmed)
     regimen.check_holds(db, rx["patient_id"], courses)
     registered = allocation.registered(db, rx, original, items)
+    by_item = {row["item_key"]: row for row in items}
+    unresolved_product = _reallocate_product_uses(registered, original["lines"], by_item)
     drafts = allocation.drafts(db, rx, original, items, draft_uses, courses=courses)
     active = {u["line_key"]: u for u in registered if u["state"] == "active"}
     pending = {u["line_key"]: u for u in drafts if u["state"] == "draft"}
@@ -140,7 +192,6 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
     for use in (*registered, *drafts):
         if use["state"] == "recheck":
             recheck_reasons[use["line_key"]].update({"name_only", "check_unit"} & set(use["reasons"]))
-    by_item = {row["item_key"]: row for row in items}
     deliveries = {r["line_key"]: r for r in basis["explicit_deliveries"]}
     none = _bound(non_deliveries, original["lines"], "explicit_deliveries")
     if deliveries.keys() & none.keys():
@@ -172,7 +223,7 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
         comparison = _delivery(line, eff, use, draft, delivery, records[key],
                                reasons=reasons, supply_item=supply_item, uncertain=uncertain,
                                pending_answer=line["ordinal"] in refs["pending"],
-                               registered_guard=name_only_guard)
+                               registered_guard=name_only_guard or key in unresolved_product)
         review = followup.review(refs, basis["original_instructions"]["status"], eff, inquiry=inquiry, item=item,
                                  delivery=delivery, checked=checked, books=records[key], comparison=comparison,
                                  registered=bool(use), reasons=reasons)
