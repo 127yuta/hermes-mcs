@@ -70,6 +70,63 @@ class StoredScheduleSpans(TestCase):
                 self.assertEqual(check["status"], "excluded" if relation == "stop" else "review")
                 self.assertEqual(check["reasons"], ["stop" if relation == "stop" else "continuation_unknown"])
 
+    def test_ended_total_next_plan_follows_later_decisions_on_the_source_of_its_destination(self):
+        held = (("stop", "stop"), ("hold", "continuation_unknown"), ("pending", "pending"),
+                ("conflict", "conflict"), ("switch", "switch"), ("replace", "replace"))
+        cases = [(via, later, reason) for via in (None, "resume", "none", "chain") for later, reason in held]
+        # 後の明示再開は中止と確認待ちを解く。何も指示がなければ試算を保留しない。
+        cases += [(via, later, None) for via in (None, "resume", "none", "chain")
+                  for later in (None, "restarted", "confirmed_after_pending")]
+        for via, later, reason in cases:
+            with self.subTest(via=via, later=later):
+                w = _World(self.db, staff_and_patient=(self.actor, patient(self.db, self.actor)["patient_id"]))
+                old = w.create("2027-01-01", [_drug("A", slots=("morning", "evening"), amount="2",
+                                                    started_on="2027-01-01", ended_on="2027-01-28")])
+
+                def issue(day, *changes, prior_drug="B"):
+                    return w.create(day, [_drug(prior_drug)], kind="temporary", changes=list(changes))
+
+                def carry(prior, relation, day):
+                    change = _item(relation, previous=_ref(prior), role="continue", start=day)
+                    return w.create(day, [_bid(start=day, ended_on="2027-01-28")], changes=[change])
+
+                prior = old
+                if via == "resume":
+                    issue("2027-01-02", _item("stop", previous=_ref(old), start="2027-01-02"))
+                    prior = carry(old, "resume", "2027-01-03")
+                elif via == "none":
+                    prior = carry(old, "none", "2027-01-03")
+                elif via == "chain":
+                    prior = carry(carry(old, "none", "2027-01-02"), "none", "2027-01-03")
+                total = _item("total", previous=_ref(prior), role="continue", start="2027-01-04",
+                              ends_on="2027-01-05")
+                w.create("2027-01-04", [_bid(start="2027-01-04", ended_on="2027-01-05")], changes=[total])
+                stop = _item("stop", previous=_ref(old), start="2027-01-06")
+                pending = dict(stop, confirmation="pending", pending_reason="relation")
+                if later in ("stop", "restarted"):
+                    issue("2027-01-06", stop)
+                elif later == "hold":
+                    issue("2027-01-06", _item("hold", previous=_ref(old), start="2027-01-06", ends_on="2027-01-07"))
+                elif later in ("pending", "confirmed_after_pending"):
+                    issue("2027-01-06", pending)
+                elif later == "conflict":
+                    issue("2027-01-06", stop, _item("hold", previous=_ref(old), start="2027-01-06"))
+                elif later in ("switch", "replace"):
+                    end = {"ends_on": "2027-01-10"} if later == "replace" else {}
+                    issue("2027-01-06", _item(later, previous=_ref(old), role="continue", start="2027-01-06", **end))
+                if later in ("restarted", "confirmed_after_pending"):
+                    issue("2027-01-07", _item("resume", previous=_ref(old), role="continue", start="2027-01-07"),
+                          prior_drug="A")
+                preview = w.write("prescription.preview", dict(
+                    values=w.values("2027-01-08", [_bid(start="2027-01-08")]),
+                    schedule_preview=_request(dict(position=1, days=14))))
+                row, = preview["schedule_preview"]["lines"]
+                self.assertEqual(row["after"]["planned_doses"], None if reason else 28)
+                source, = w.regular("2027-01-08")
+                check = source["rows"][0]["checks"][0]
+                self.assertEqual(source["positions"], [])
+                self.assertEqual(check["reasons"], [reason or "ended"])
+
     def save(self, instructions, *lines, issued=FIRST):
         self.pid = patient(self.db, self.actor)["patient_id"]
         values = {"patient_id": self.pid, "issued_on": issued, "institution": "合成医院",

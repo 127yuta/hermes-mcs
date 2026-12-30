@@ -242,6 +242,33 @@ class _LineState:
     past_end: set[int] = field(default_factory=set)
 
 
+def _destination_holds(events, lines, actual, start):
+    """戻り先の行と、そこへ至る再開・継続元の行に残る中止・切替や判断待ちを返す。
+
+    継続元の行は、戻り先を定めた指示より後の判断だけを使う。先の中止を明示再開が解いた場合は引き継がない。
+    """
+    parents = defaultdict(list)
+    for i, event in enumerate(events):
+        if _start(event) > start:
+            break
+        if _successor(event) and _key(event["after"]):
+            parents[_key(event["after"])].append((i, _key(event["before"])))
+    since = max((i for i, _ in parents.get(actual, ())), default=-1)
+    holds, seen, queue = [], set(), [(actual, -1)]
+    while queue:
+        key, after = queue.pop()
+        row = lines.get(key)
+        if key in seen or not row:
+            continue
+        seen.add(key)
+        holds.extend(reason for i, reason in row.blocked.items() if i > after)
+        # 確認待ちは、後の明示再開がある場合を除いて残す。行の期間は呼び出し側で別に確かめる。
+        holds.extend(reason for i, reason in row.pending.items() if i > after and reason != "period"
+                     and not any(j > i and events[j]["item"]["relation"] == "resume" for j in row.blocked))
+        queue.extend((parent, since) for _, parent in parents.get(key, ()))
+    return holds
+
+
 def _check_continuation(events, lines, index, on):
     """中止や切替を反映した後、期限付きの総量変更から実際に戻る行を確認する。"""
     total = events[index]
@@ -264,25 +291,29 @@ def _check_continuation(events, lines, index, on):
             derived = True
 
     row = lines[_key(actual)]
-    if row.blocked:
-        # 戻り先の除外理由は変えず、変更後の行を照合元にする次回の試算にも反映する。
-        reasons = row.blocked.values()
-        if "stop" in reasons:
-            reason = "stop"
-        elif any(value in _RESUME_REQUIRED for value in reasons):
-            reason = "continuation_unknown"
-        else:
-            return
+    holds = _destination_holds(events, lines, _key(actual), start)
+    # 戻り先の除外理由は変えず、変更後の行を照合元にする次回の試算にも反映する。
+    if "stop" in holds:
+        reason = "stop"
+    elif any(value in _RESUME_REQUIRED for value in holds):
+        reason = "continuation_unknown"
     else:
+        reason = next((value for value in holds if value in (*_UNCERTAIN, "switch", "replace")), None)
+    if not reason:
         same_version = _key(before)[:2] == (total["prescription_id"], total["version"])
-        if ((same_version or _confirmed_period(before["line"], on))
-                and (not derived or _confirmed_period(actual["line"], on))):
+        if row.blocked or ((same_version or _confirmed_period(before["line"], on))
+                           and (not derived or _confirmed_period(actual["line"], on))):
             return
         reason = "continuation_unknown"
         row.pending[index] = reason
     changed = lines.get(_key(total["after"]))
-    if changed and index in changed.blocked:
+    if not changed or index not in changed.blocked:
+        return
+    if reason in ("stop", "continuation_unknown"):
         changed.blocked[index] = reason
+    else:
+        # 判断待ちや切替では、総量変更の表示は期間終了のまま、次回の定期候補と試算だけを保留する。
+        changed.pending[index] = reason
 
 
 def _define_row(row, indices, events, states, on):
