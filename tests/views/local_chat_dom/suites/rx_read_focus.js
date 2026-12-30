@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {document, content, button, settle, StubEvent} = require("../runtime");
-const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, rxChecked, RX_TEST_AM} = require("../rx_support");
+const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, rxChecked, RX_TEST_AM, RX_TEST_PRN} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 function scan() {
@@ -1480,7 +1480,102 @@ async function checkReasonRequiredInterleave() {
   } finally {h.restore();}
 }
 
-module.exports = [checkReasonRequiredInterleave, checkReasonTour, checkSharedDaysReason, checkReasonFields, checkPreviousReason, checkRequiredNeighbours, checkOptionalJumpKeepsPosition, checkRequiredGuards,
+// #1793 L01派生。任意欄と原本の差だけでは、要入力を増やさない。
+async function checkMixedOptionalFields() {
+  const h = rxWorkspaceHarness({readBasis: "rx_51"});
+  try {
+    const item = scan(), groups = [1, 1, 2, 2, 3, 3, 4];
+    item.record.lines = groups.map((rp_no, i) => rxElectronicLine("合成薬" + (i + 1), {
+      rp_no, form: rp_no === 4 ? "2" : "1", drug_code: String(690000001 + i), selection_digest: "d".repeat(64)}));
+    item.record.rp_numbers = groups;
+    item.record.direction_masters[RX_TEST_PRN.code] = RX_TEST_PRN;
+    const form = await open(h, item);
+    assert.deepEqual(headCounts(form.grid), [0, 0, 0, 0]);
+    assert.equal(status(form), "要入力0件");
+    assert.equal(h.press(form, "F8").defaultPrevented, false);
+    const issued = form.querySelector('[name="issued_on"]');
+    h.type(form, "", issued);
+    const rp = form.grid.rps()[0], usage = rp.inputs.usage;
+    assert.equal(status(form), "要入力1件・受付の変更1件");
+    visit(usage);
+    h.press(form, "ArrowDown");
+    await settle();
+    assert.ok(rp.directions.choosing());
+    const initial = JSON.stringify(form.grid.collect());
+    for (const [key, mods] of [["Enter", {ctrlKey: true}], ["Enter", {altKey: true}], ["F10", {shiftKey: true}], ["F8", {}]]) {
+      h.press(form, key, mods);
+      await settle();
+      focused(usage);
+      assert.ok(rp.directions.choosing());
+      assert.equal(form.querySelector(".rx-menu"), null);
+      assert.equal(JSON.stringify(form.grid.collect()), initial);
+    }
+    h.press(form, "Escape");
+    h.press(form, "F8");
+    focused(issued);
+    assert.equal(h.created().length + h.updated().length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkMixedAttention(size, positions) {
+  const h = rxWorkspaceHarness({readBasis: "rx_51"});
+  try {
+    const item = scan();
+    item.record.lines = Array.from({length: size}, (_, i) => rxElectronicLine("合成薬" + (i + 1), {
+      rp_no: Math.floor(i / 2) + 1, drug_code: String(690000001 + i), selection_digest: "d".repeat(64)}));
+    item.record.rp_numbers = item.record.lines.map(line => line.rp_no);
+    item.checks = positions.map(line => ({kind: "quantity", line, read: "合成の確認対象" + line}));
+    const form = await open(h, item), rows = form.grid.rows();
+    const comparison = form.querySelector(".rx-read-comparison");
+    const links = () => comparison.querySelector(".rx-read-changes").querySelectorAll("button");
+    assert.equal(status(form), "要入力0件・差を確認" + positions.length + "薬");
+    tab(form, "差分・確認");
+    assert.equal(links().length, positions.length);
+    for (const [i, n] of positions.entries()) {
+      links()[i].click();
+      focused(rows[n - 1].inputs.drug_name);
+      h.press(form, "Escape");
+      focused(links()[i]);
+    }
+    tab(form, "処方内容");
+    for (const n of positions) h.type(form, "2", rows[n - 1].inputs.amount);
+    assert.equal(status(form), "要入力0件・差を確認" + positions.length + "薬");
+    const target = n => rows[n - 1].inputs.amount;
+    const origin = rows[size - 2].inputs.drug_name;
+    visit(origin);
+    tab(form, "差分・確認");
+    button(comparison, "用量の変更 " + positions.length + "件へ").click();
+    const tour = form.querySelector(".rx-change-tour");
+    for (const n of positions) {
+      focused(target(n));
+      button(tour, "次へ").click();
+    }
+    focused(target(positions[0]));
+    button(form, "元の位置へ").click();
+    focused(origin);
+    for (const n of positions) h.type(form, "", target(n));
+    assert.equal(status(form), "要入力" + positions.length + "件・差を確認" + positions.length + "薬");
+    visit(target(positions[0]));
+    tab(form, "差分・確認");
+    links().at(-1).click();
+    focused(rows[positions.at(-1) - 1].inputs.drug_name);
+    for (const n of [...positions.slice(1), positions[0]]) {
+      h.press(form, "F8");
+      focused(target(n));
+    }
+    for (const n of positions.slice().reverse()) {
+      h.press(form, "F8", {shiftKey: true});
+      focused(target(n));
+    }
+    assert.equal(h.created().length + h.updated().length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
+module.exports = [
+  whenPharmacy(collected("1793 定期3剤と頓服・能動候補と受付不足", checkMixedOptionalFields)),
+  whenPharmacy(collected("1793 6薬の原本差と要入力", () => checkMixedAttention(6, [1, 2, 3, 4, 5]))),
+  whenPharmacy(collected("1793 60薬の原本差と要入力", () => checkMixedAttention(60, [1, 2, 3, 4, 5, 60]))),
+  ...[checkReasonRequiredInterleave, checkReasonTour, checkSharedDaysReason, checkReasonFields, checkPreviousReason, checkRequiredNeighbours, checkOptionalJumpKeepsPosition, checkRequiredGuards,
   checkCopiedInstructionNeighbours, checkPackExclusionDestination,
   checkManualDrugFields, checkCorrectionServerCount, checkCorrectionRevalidation,
   checkCorrectionConversion, checkReadConversion, checkCorrectionSupplementDose, checkSupplementUnitDependencies,
@@ -1489,4 +1584,5 @@ module.exports = [checkReasonRequiredInterleave, checkReasonTour, checkSharedDay
   checkReadMovedDirections, checkEditedHeadCounts, checkReadFocusCounts, checkReadRechecks, checkReadMissingPotency,
   checkReadEnteredPotency, checkReadBlankCrushTarget, checkReadCarriedInstructions, checkReadClearedPotency, checkReadFocusFirstTap, checkReadFocusReorder,
   checkReadLastErrorReturn, checkReadCountReturn, checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse,
-  checkReadFocusDatesAndStop, checkReadUnresolvedInstructions, checkReadFocusSharedNotes, checkReadMissingAndAdditional, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check)));
+  checkReadFocusDatesAndStop, checkReadUnresolvedInstructions, checkReadFocusSharedNotes, checkReadMissingAndAdditional, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check))),
+];

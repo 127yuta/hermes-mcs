@@ -1536,6 +1536,8 @@ def _allergies_review(body):
 
 def _write_prescription_create(db, body, op, ctx):
     """Recheck the caller on every attempt. Never replay a subsequently edited or voided record."""
+    if "schedule_preview" in body:
+        raise InvalidFields(["schedule_preview"])
     if "rp_split" in body or "rp_split_preview" in body:
         raise InvalidFields(["rp_split"])
     # The stored retry digest must not link a sample to an identified registration.
@@ -1733,6 +1735,9 @@ def _write_prescription_preview(db, body, op, ctx):
         import pharmacy_next_regular_preview
         shown["next_regular_outlook"] = pharmacy_next_regular_preview.preview(db, body, draft, shown, ctx)
     shown.update(registration_evidence.proposals(db, draft))
+    if "schedule_preview" in body:
+        import pharmacy_schedule_proposal
+        shown["schedule_preview"] = pharmacy_schedule_proposal.preview(db, draft, body["schedule_preview"], ctx)
     if "entry_summary" in body:
         if body["entry_summary"] is not True:
             raise InvalidFields(["entry_summary"])
@@ -1761,6 +1766,8 @@ def _prescription_review(body):
 
 
 def _write_prescription_update(db, body, op, ctx):
+    if "schedule_preview" in body:
+        raise InvalidFields(["schedule_preview"])
     if "rp_split_preview" in body:
         raise InvalidFields(["rp_split_preview"])
     if "registration_choice" in body:

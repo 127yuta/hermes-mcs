@@ -374,7 +374,7 @@ function rxPriorValue({key, label, before, after}) {
   return `${label} ${before} → ${after}`;
 }
 
-function rxPriorDrugNotes(data, rows, extra, changes) {
+function rxPriorDrugNotes(data, rows, extra, changes, standalone) {
   const {marks, instruction_comparison: instructions} = data;
   const changed = new Set(), uncertain = new Set();
   let added = 0, missing = 0, unresolved = 0;
@@ -422,6 +422,7 @@ function rxPriorDrugNotes(data, rows, extra, changes) {
     if (!item.current_positions.length) extra.push(text + "（今回の指示に対応する行なし）");
     for (const pos of item.current_positions) note(pos, text, diff, unknown || item.status === "uncomparable");
   }
+  for (const mark of standalone) note(mark.position, mark.text, !mark.uncertain, mark.uncertain);
   const summary = rxComparisonCounts([["変更", changed.size], ["比較不能", uncertain.size], ["今回だけ", added],
     ["前回だけ", missing], ["前回の対応不明", unresolved]]);
   if (summary) return summary;
@@ -617,7 +618,7 @@ function rxRegularComparison(data) {
 }
 
 function rxPrescriptionComparison(data, options) {
-  const {reviewing, copy, defaults, current, kinds} = options;
+  const {reviewing, copy, defaults, current, kinds, standalone = []} = options;
   const {previous, comparison_state: state, three_layer: view, dispensing_link: link} = data;
   const parts = [], extra = [], rows = data.lines.map(() => []), changes = new Map();
   const heading = (label, source) => el("h3", label, "", el("small", "　" + source, "hc-quiet"));
@@ -627,10 +628,14 @@ function rxPrescriptionComparison(data, options) {
   }
   if (previous) {
     parts.push(heading("前回との違い", "比較元　" + rxComparisonSource(previous)));
-    // The final review keeps the complete server wording, in the digest's order.
-    if (!reviewing && data.marks) parts.push(el("p", rxPriorDrugNotes(data, rows, extra, changes)));
-    else if (data.differences?.length) parts.push(list(data.differences));
-    else if (!data.instruction_comparison) parts.push(el("p", "薬剤・調製欄に変更なし", "hc-quiet"));
+    if (!reviewing && data.marks) parts.push(el("p", rxPriorDrugNotes(data, rows, extra, changes, standalone)));
+    else {
+      // Keep the complete server wording in digest order, then show the read-only marks.
+      const differences = [...(data.differences || []), ...standalone.map(({position, text}) =>
+        `今回${position}行目　${data.lines[position - 1].drug_name}　${text}`)];
+      if (differences.length) parts.push(list(differences));
+      else if (!data.instruction_comparison) parts.push(el("p", "薬剤・調製欄に変更なし", "hc-quiet"));
+    }
   } else if (!reviewing || data.regular_references || ["unreadable_direction", "unreadable_targets"].includes(state)) {
     parts.push(el("h3", "前回との違い"), el("p", data.medication_previous ?
       "臨時の処方です。前回の定期とは同じ薬の指示だけを照合します。" : rxComparisonLabel(null, state), "hc-quiet"));

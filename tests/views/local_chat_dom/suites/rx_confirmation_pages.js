@@ -127,12 +127,15 @@ async function checkPrescriptionReviewPages() {
     // explicit review reveals the original medicine without confirming it.
     capacity = 500;
     const large = Array.from({length: 60}, (_, i) => rxElectronicLine("合成錠 " + (i + 1) + "mg"));
-    const edited = rxTable(large, {rp_numbers: large.map((_, i) => Math.floor(i / 2) + 1)}, "", (text, ref) => {
+    // Reading the two counts in the input view must not add review steps.
+    const edited = rxTable(large, {entry_summary: {status: "ready", dispensing: {changed_count: 1}}, rp_numbers: large.map((_, i) => Math.floor(i / 2) + 1)}, "", (text, ref) => {
       const link = el("button", text, "rx-review-jump", {type: "button"});
       if (!ref.period && ref.row.position === 60) link.dataset.reviewReturn = "true";
       return link;
     });
     const check = reviewAction({...opts, prescriptionPages: true, controls: [edited]});
+    assert.equal(dialog.querySelector(".rx-entry-summary"), null);
+    assert.equal(edited.querySelectorAll(".rx-review-jump").filter(b => b.textContent.includes("合成錠")).length, 60);
     const last = edited.querySelector('[data-review-return="true"]');
     assert.ok(document.activeElement === last && visible(last));
     const visited = [];

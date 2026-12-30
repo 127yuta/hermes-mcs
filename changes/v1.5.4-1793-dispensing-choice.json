@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方のみ登録するかどうかを拡大表示でも読み取れるように修正",
+  "summary": "処方入力で文字を大きくしても「処方のみ登録」と「資料を選択」の両方を最後まで読めます。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["幅が足りないときは「一緒に登録する調剤資料」の下に選択欄を移します。選んだ資料の詳しい内容は引き続き欄の下に表示します。登録の対象や確認の手順は変わりません。"],
+  "refs": ["mcs/views/local_chat/homecare.css", "mcs/views/local_chat/pharmacy_registration.js", "#1793"]
+}
