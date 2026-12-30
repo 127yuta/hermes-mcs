@@ -402,12 +402,19 @@ class CourseScheduleTests(TestCase):
             with self.subTest(note=note):
                 self.assertEqual(_plan(alternate, comment=note)["planned_doses"], 4)
         for note in ("夕食後に1錠服用", "朝8時・夜8時に服用", "1日2回 1錠ずつ", "朝8時・夜8時",
+                     "夕食後に1錠飲む", "夕食後に1錠飲んで", "夕食後に1錠服薬", "夕食後に飲む", "朝8時・夜8時に飲む",
+                     "1日2回 朝8時・夜8時", "夕食後20時に服用", "朝・夜に服用", "食前に服用", "空腹時に服用",
+                     "夕食後に半錠服用", "夕食後に1回服用", "分2 1錠ずつ", "分2 1錠服用",
                      "血圧測定は毎日朝8時のみ、夕食後に1錠服用", "毎日朝8時に体温測定、1日2回 1錠ずつ"):
             with self.subTest(note=note):
                 result = _plan(usage="朝食後", comment=note, per_day=1)
                 self.assertIsNone(result["planned_doses"])
                 self.assertIsNone(result["first_dose"])
+        for note in ("朝1錠のみ", "朝1錠だけ", "朝1錠のみ服用", "朝1錠服用", "朝1錠を飲む"):
+            with self.subTest(note=note):
+                self.assertIsNone(_plan(comment=note, usage="朝夕食後", timings=["morning", "evening"])["planned_doses"])
         self.assertEqual(_plan(comment="朝１錠、夕１錠、一包化", timings=["morning", "evening"])["planned_doses"], 14)
+        self.assertEqual(_plan(comment="朝食後に飲む", usage="朝食後")["planned_doses"], 7)
         self.assertEqual(_plan(comment="1/10まで服用")["planned_doses"], 7)
         self.assertIsNone(_plan(comment="1/11まで服用")["planned_doses"])
 

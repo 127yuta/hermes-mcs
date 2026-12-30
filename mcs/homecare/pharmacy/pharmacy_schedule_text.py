@@ -200,6 +200,11 @@ def has_weekdays(text):
     return _DAY_LIST.search(text) or _DAY_LIMIT.search(text) or _DAY_GROUP_TEXT.search(text)
 
 
+def has_administration_time(text):
+    """服用動詞を除いた句に時点・回数があるか。終了日だけの指定は別に照合する。"""
+    return bool(re.search(rf"{_DAY_TIMING}|毎日|連日|分{_NUMBER}|{_NUMBER}(?:時|回|:)", text))
+
+
 def has_dose_hint(text):
     """読み切れない用法に時点、回数、量の指定が残っていないかを調べる。"""
     return bool(re.search(rf"{_DAY_TIMING}|[0-9]|[日回時錠]|{_NUMBER}(?:度|分|包|個|滴|枚|本|カプセル)|半量", text))

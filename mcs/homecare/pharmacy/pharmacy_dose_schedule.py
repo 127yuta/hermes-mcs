@@ -44,7 +44,9 @@ _KNOWN_NON_DAILY_RE = re.compile(
     r"漸減|漸増|休薬|中止|再開|交互|指定日|頓服|頓用|必要時|適宜|透析日|疼痛時|"
     r"[0-9]+[～〜~-][0-9]+回")
 _DAILY_COUNT_PREFIX = re.compile(r"(?:(?:1|一)日に?|毎日)([0-9]{1,2}|[一二三四五六七八九十]{1,3})回")
-_DOSE_VERBS = ("を服用してください", "服用してください", "を内服してください", "内服してください", "を服用する", "服用する", "を内服する", "内服する", "を飲用する", "飲用する", "を服用", "を内服", "を飲用", "服用", "内服", "飲用")
+_DOSE_VERBS = tuple(prefix + verb for verb in (
+    "服用してください", "内服してください", "飲んでください", "服用する", "内服する", "飲用する",
+    "服薬する", "服用", "内服", "飲用", "服薬", "飲む", "飲んで") for prefix in ("を", ""))
 _TEXT_CONNECTORS = ("及び", "並びに", "、", "・", "と", "に")
 _MEAL_SLOTS = {"朝": "morning", "昼": "noon", "夕": "evening"}
 _SLOT_WORDS = {**_MEAL_SLOTS, "起床時": "waking", "就寝前": "bedtime", "寝る前": "bedtime", "眠前": "bedtime", "就寝": "bedtime"}
@@ -318,21 +320,24 @@ _CLOCK_TIME = r"(?:朝|昼|夕|夜|午前|午後)?[0-9]{1,2}(?:時(?:半|[0-9]{1
 _CLOCK_NOTE = re.compile(rf"(?:毎日|連日)?{_CLOCK_TIME}(?:[・と/]{_CLOCK_TIME})*(?:に|から|まで)?")
 
 
-def _dosing_note(note, timing, slots):
-    """服用の指示か、時刻や量だけを記した句を照合する。連絡文から時刻を切り出さない。"""
-    if _CLOCK_NOTE.fullmatch(timing):
+def _dosing_note(part, timing, slots):
+    """連絡文の一部にある時刻と、服用の時刻や量を指示する句を区別する。"""
+    # 服用動詞の直前に用量や限定語があっても、時点や回数を見落とさない。
+    if (part.removesuffix("のみ").removesuffix("だけ").endswith(_DOSE_VERBS)
+            and schedule_text.has_administration_time(timing)):
         return True
-    if note.endswith((*_DOSE_VERBS, "飲む", "飲んで", "服薬")) and (
-            _DAILY_MARKER.search(timing) or _DAILY_COUNT_PREFIX.search(timing)):
+    count = _DAILY_COUNT_PREFIX.match(timing)
+    if _CLOCK_NOTE.fullmatch(timing, count.end() if count else 0):
         return True
     amount = re.search(r"(?<![0-9])[0-9]+(?:[./][0-9]+)?[^0-9./]+$", timing.removesuffix("ずつ"))
     if not amount or not pharmacy_dosage.single_amount_only(amount[0]):
         return False
     prefix = timing[:amount.start()]
     # 「朝1錠、夕1錠」の分量表記で、1句だけを全時点の指定とみなさない。
-    if prefix in _SLOT_WORDS and _SLOT_WORDS[prefix] in slots:
+    if part == timing and prefix in _SLOT_WORDS and _SLOT_WORDS[prefix] in slots:
         return False
-    return bool(_DAILY_MARKER.search(prefix) or schedule_text.has_dose_hint(prefix))
+    # 「分2 1錠」は空白を詰めると「分21錠」となり、分量の先頭を確定できない。
+    return prefix == "分" or bool(_DAILY_MARKER.search(prefix) or schedule_text.has_dose_hint(prefix))
 
 
 def _check_comment(item, slots, checks, reasons, rules, changes):
@@ -360,7 +365,7 @@ def _check_comment(item, slots, checks, reasons, rules, changes):
             if _HOURLY.search(part) or schedule_text.other_condition(part, item.get("ended_on") or item.get("ends_on")):
                 _add(reasons, "free_text_non_daily")
                 continue
-            if not _dosing_note(note, timing, slots):
+            if not _dosing_note(part, timing, slots):
                 continue
         checks.check(timing, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed")
 
