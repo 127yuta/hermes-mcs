@@ -9231,7 +9231,8 @@
     "ui_kit.js": [
      "csrfPost",
      "el",
-     "sectionRuntime"
+     "sectionRuntime",
+     "watchActionFocus"
     ],
     "homecare_registry.js": [
      "HC_ERRORS",
@@ -9244,7 +9245,8 @@
      "visitWhen"
     ],
     "app_runtime.js": [
-     "api"
+     "api",
+     "scroller"
     ],
     "record_forms.js": [
      "RECORD_SAVE_DELAY",
@@ -9263,6 +9265,7 @@
      "pharmacyHomeObservations"
     ],
     "pharmacy_rp_table.js": [
+     "rxEditingKey",
      "rxLabeled",
      "rxShown"
     ],
