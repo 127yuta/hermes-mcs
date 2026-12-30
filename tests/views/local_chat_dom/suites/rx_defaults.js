@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {button, content, document, find, findAll, sandbox, settle} = require("../runtime");
+const {button, content, document, find, findAll, listeners, sandbox, settle} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -131,7 +131,11 @@ async function checkRxDefaults() {
     let finish;
     const pending = await open(() => new Promise(resolve => {finish = resolve;}));
     h.type(pending, "2026-12-10", pending.querySelector('[name="issued_on"]'));
+    pending.listeners.pointerdown({pointerId: 1, button: 0});
     finish(answer);
+    await settle();
+    assert.match(content(pending), /いつもの調剤方法を読み込んでいます/);
+    listeners.pointercancel.at(-1)({type: "pointercancel", pointerId: 1});
     await settle();
     assert.match(content(pending), /いつもの調剤方法との差/);
     assert.equal(pending.grid.collect().prep_groups[0].label, "包A");

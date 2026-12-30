@@ -97,7 +97,7 @@ function rxDefaultDifferences(grid, plan) {
   return fields;
 }
 
-function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity}) {
+function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, waitForRelease}) {
   grid.prepDifferences = plan => rxDefaultDifferences(grid, plan);
   const bar = el("div", null, "rx-default-bar", {role: "status"});
   const action = (label, onclick) => el("button", label, "button", {type: "button", onclick});
@@ -156,8 +156,8 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity})
     offer("");
   };
   const read = async apply => {
-    const turn = ++generation, {current: inScope, visible} = scope(), version = edits(), before = snapshot();
-    const current = () => turn === generation && bar.isConnected && inScope();
+    const turn = ++generation, {current: inScope, visible, writable} = scope(), version = edits(), before = snapshot();
+    const current = () => turn === generation && bar.isConnected && inScope() && writable();
     const unchanged = () => current() && visible() && active() && version === edits() && before === snapshot() &&
       !grid.prepInput && !grid.instructionInput && !grid.pendingChoice();
     items = null;
@@ -165,6 +165,7 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity})
     offer("いつもの調剤方法を読み込んでいます…");
     try {
       const result = await api("hc/pharmacy/prep-defaults", {patient_id: patientId});
+      await waitForRelease();
       if (!current()) return;
       if (!Array.isArray(result.items)) throw new Error();
       items = result.items;
@@ -201,6 +202,7 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity})
       }));
       bar.querySelector("button").focus();
     } catch {
+      await waitForRelease();
       if (current()) {items = null; offer("いつもの調剤方法を読めませんでした。もう一度お試しください。");}
     }
   };

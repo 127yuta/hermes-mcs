@@ -1887,6 +1887,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // A late preview can move a row between pointerdown and click. This guard
   // lasts for the gesture only, including a release outside the form.
   let press = null;
+  const waitForRelease = async () => {while (press) await press.done;};
   form.addEventListener("pointerdown", event => {
     if (event.isPrimary === false || event.button !== 0 || !globalThis.AbortController) return;
     press?.finish();
@@ -2616,9 +2617,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     let plan;
     try {
       const data = await inspect(probe, {regular_starts: true});
+      await waitForRelease();
       if (!valid() || !data.regular_starts || data.period_review?.can_register !== true) return;
       plan = startPlan(probe, data.regular_starts, rp => explicit.has(rp));
     } catch {
+      await waitForRelease();
       if (valid() && !regularNotice.textContent) regularNotice.textContent = "前回の終了日との差を取得できません。";
       return;
     }
@@ -2637,7 +2640,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     const generation = edits, scope = rxWriteScope(form, patientId);
     const data = await inspect(submission, {regular_starts: true, entry_summary: true});
-    while (press) await press.done;
+    await waitForRelease();
     if (!active() || generation !== edits || form.rxComposing || !scope.current() || !scope.writable() ||
         !submission.matches() || !wantsStarts(submission)) throw new Error("入力が変わりました。もう一度確認してください。");
     if (data.regular_starts && (data.period_review?.can_register !== true || data.digest === null)) {
@@ -2820,7 +2823,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     try {
       const data = await inspectEntry(submission, () => !busy && active());
       if (!data) return;
-      while (press) await press.done;
+      await waitForRelease();
       if (!active() || form.rxComposing || !scope.current() || !scope.writable() ||
           retireComparison(data.three_layer?.dispensing_sources)) return;
       receiveIssues();
@@ -2829,7 +2832,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       drawComparison(data, submission);
       if (data.period_review?.can_register === true) await compareExplicitStarts(submission, () => !busy && active());
     } catch (error) {
-      while (press) await press.done;
+      await waitForRelease();
       if (!active() || form.rxComposing || !scope.current() || !scope.writable()) return;
       comparisonFailed();
       if (!error.fields?.length) entrySummary.append(el("strong", "調剤・服用"), el("span", "照合できません", "hc-quiet"));
@@ -3090,7 +3093,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     rxReceiptReference(options.receipt, {institution, department, prescriber, issued}, () => canCopy() && !copiedFrom, () => edits) : null;
   if (receipt) reception.insertBefore(receipt, sheet);
   const defaults = current || read ? null : rxDefaultBar(grid, patientId, issued, {
-    active: canCopy, edits: () => edits, scope: () => rxWriteScope(form, patientId), identity,
+    active: canCopy, edits: () => edits, scope: () => rxWriteScope(form, patientId), identity, waitForRelease,
   });
   // A history copy can be present before the defaults bar supplies the comparison.
   if (copySource?.onetime) grid.changed();
