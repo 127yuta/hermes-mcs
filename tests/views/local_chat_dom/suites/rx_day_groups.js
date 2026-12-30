@@ -665,9 +665,87 @@ async function checkCurrentDaysAndScope(h) {
   assert.deepEqual(days(form), ["7", "21", "14", "28", "28", "28"]);
 }
 
-module.exports = [checkMixedDays, checkChoiceAndBounds, checkResumeDays, checkBlockedResume, checkReplacedDuringResume,
+// A table selection (#1786) keeps its range when the day groups need a choice.
+async function checkSelectedRangeGroups(h) {
+  const form = await copy(h), {grid} = form;
+  h.type(form, "14", grid.rps()[1].inputs.days);
+  await settle();
+  for (const rp of grid.rps().slice(1, 3)) for (const row of grid.rowsOf(rp)) grid.toggleSelection(row);
+  const openSelected = () => {
+    form.querySelector(".rx-page-find").click();
+    const range = dialog().querySelector(".rx-batch-range");
+    range.value = "selected"; range.listeners.change();
+    button(dialog(), "該当する剤の日数を変更").click();
+  };
+  openSelected();
+  assert.deepEqual(radios().map(r => r.value), ["14"]);
+  select();
+  assert.deepEqual(checks(), [false, true]);
+  assert.match(content(dialog()), /選択範囲外/);
+  cancel();
+  assert.ok(!dialog() && !grid.bulkDays);
+  assert.deepEqual(days(form), original);
+  openSelected();
+  select();
+  mark(0);
+  enter(h);
+  accept().click();
+  assert.deepEqual(days(form), ["7", "28", "28", "14", "14", "28"]);
+}
+
+// A resumed proposal must not keep a table selection the staff has since changed.
+async function checkSelectionAfterEditing(h) {
+  for (const scope of ["selected", "page"]) {
+    const form = await copy(h), {grid} = form, [, second, third] = grid.rps();
+    h.type(form, "14", second.inputs.days);
+    await settle();
+    for (const rp of [second, third]) for (const row of grid.rowsOf(rp)) grid.toggleSelection(row);
+    const toggleThird = () => {for (const row of grid.rowsOf(third)) grid.toggleSelection(row);};
+    const editThenResume = (change = () => {}, value = "14") => {
+      form.querySelector(".rx-page-find").click();
+      const range = dialog().querySelector(".rx-batch-range");
+      range.value = scope; range.listeners.change();
+      button(dialog(), "該当する剤の日数を変更").click();
+      select();
+      mark(0);
+      enter(h);
+      button(dialog(), "個別に直す").click();
+      h.type(form, value, second.inputs.days);
+      change();
+      button(form, "日数の変更に戻る").click();
+    };
+    const discarded = () => {
+      assert.ok(!dialog() && !grid.bulkDays && !form.querySelector(".rx-bulk-days"), scope);
+      assert.match(content(form), /薬や選択範囲が変わりました。対象を確認して選び直してください。/);
+      assert.deepEqual(days(form), original);
+    };
+    editThenResume(() => {
+      toggleThird();
+      assert.ok(grid.rowsOf(third).every(row => row.dataset.selected !== "1"));
+    });
+    discarded();
+    // The same holds when the selection changes under a reopened proposal.
+    toggleThird();
+    editThenResume();
+    const apply = accept();
+    toggleThird();
+    apply.click();
+    discarded();
+    toggleThird();
+    // Editing alone keeps the proposal, although the prescription itself has changed
+    // and the selected rows may have moved to another page.
+    editThenResume(() => {for (const row of grid.rowsOf(third)) row.dataset.pageAway = "1";}, "21");
+    assert.match(content(dialog()), /1剤3薬　14日 → 28日/, scope);
+    accept().click();
+    for (const row of grid.rowsOf(third)) delete row.dataset.pageAway;
+    assert.deepEqual(days(form), ["7", "21", "28", "14", "14", "28"], scope);
+  }
+}
+
+module.exports = [checkSelectionAfterEditing, checkMixedDays, checkChoiceAndBounds, checkResumeDays, checkBlockedResume, checkReplacedDuringResume,
   checkSplitAndRestoredDays, checkAddedDrugSplit, checkNewDrugSelection, checkContinuationBasis, checkUniformDrugSelection,
   checkRepeatedBulkDays,
   checkDayExclusions, checkMedicationLimits, checkUndoDayAdjustments,
-  checkManualAndReadDays, checkProtectedPeriods, checkChangedRows, checkCurrentDaysAndScope].map(check =>
+  checkManualAndReadDays, checkProtectedPeriods, checkChangedRows, checkCurrentDaysAndScope,
+  checkSelectedRangeGroups].map(check =>
   whenPharmacy(collected("1737 " + check.name, () => withDialogs(check))));

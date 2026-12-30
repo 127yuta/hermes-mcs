@@ -1,7 +1,7 @@
 "use strict";
 // Synthetic prescriptions and the prescription workspace harness.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {StubEvent, document, sandbox, content, settle} = require("./runtime");
+const {StubEvent, document, sandbox, content, settle, button} = require("./runtime");
 
 // Every reply is synthetic. The harness answers every read and write it is asked for, so no await is left pending.
 const rxShiftDay = (day, days) => {const date = new Date(day + "T00:00:00Z"); date.setUTCDate(date.getUTCDate() + days); return date.toISOString().slice(0, 10);};
@@ -179,5 +179,40 @@ function rxPreviousRecord(extra = {}) {
     mixes: [{mix_no: 1, rp_no: 2, ratio_text: "1:1", note: ""}], ...extra};
 }
 
-module.exports = {leavingEditors, RX_TEST_AM, RX_TEST_12H, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine,
+// reviewAction renders the field values alongside the table. Preserve the raw
+// values for checks that verify the evidence or the outgoing prescription.
+function rxReviewLinks({fields, controls}) {
+  const values = fields.flatMap(([, , render]) => typeof render === "function" ? [render()] : []);
+  return [...values, ...controls.flatMap(node => node.querySelectorAll(".rx-review-jump"))];
+}
+
+// Bind the mixture or instruction to the completed period. Re-entering the same
+// days temporarily changes its review state, without editing the instruction.
+async function rxBindSecondPeriod(h, form, kind) {
+  const {grid} = form, second = grid.rps()[1];
+  h.type(form, "2026-12-23", second.inputs.started_on);
+  await second.periodRead;
+  assert.equal(second.inputs.ended_on.value, "2026-12-29");
+  if (kind === "mix") {
+    grid.openPrep("mix", grid.rows()[2]);
+    grid.prepPanel.querySelectorAll('[name="prep_member"]')[3].checked = true;
+    grid.prepPanel.querySelector('[name="prep_ratio"]').value = "1:2";
+    button(grid.prepPanel, "入力に反映").click();
+    assert.equal(grid.displayRx().mixes[0].change, undefined);
+  } else {
+    grid.loadInstructions([{kind: "schedule", status: "confirmed", targets: [{scope: "rp", number: 2}],
+      origin: {kind: "manual"}, value: {pattern: "weekdays", weekdays: ["mon"]}}]);
+    assert.equal(grid.displayRx().instructions[0].stale, "");
+  }
+  return () => {
+    h.type(form, "", second.inputs.days);
+    h.type(form, "7", second.inputs.days);
+    const view = grid.displayRx();
+    assert.equal(second.inputs.ended_on.value, "");
+    if (kind === "mix") assert.match(view.mixes[0].change, /期間/);
+    else assert.equal(view.instructions[0].stale, "course");
+  };
+}
+
+module.exports = {rxReviewLinks, leavingEditors, RX_TEST_AM, RX_TEST_12H, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine, rxBindSecondPeriod,
   rxFillLine, rxChecked, rxWorkspaceHarness, rxRps, rxPreviousRecord, rxSplitFill};

@@ -958,7 +958,7 @@ async function checkPrescriptionPendingRegistration() {
     } finally {h.restore();}
   }
 
-  for (const change of ["none", "actor", "patient", "range", "value", "cancelled", "denied", "noKey",
+  for (const change of ["none", "actor", "patient", "range", "level", "value", "cancelled", "denied", "noKey",
       "missingActor", "wrongActor", "missingTime", "zeroTime", "storage_unavailable", "access_log_unavailable"]) {
     const h = rxWorkspaceHarness({pharmacist: true}), crypto = sandbox.crypto;
     try {
@@ -1002,10 +1002,12 @@ async function checkPrescriptionPendingRegistration() {
       if (change === "actor") h.model.actor = 9;
       if (change === "patient") h.model.patient = 2;
       if (change === "value") h.type(form, "2", form.grid.rows()[0].inputs.amount);
+      if (change === "level") h.model.meta.write_level = "read_only";
       if (change === "range") Object.assign(h.model, {scope: "assigned", scopeResolved: {patients: [], projects: []}});
       let retrying = retry.onclick();
       await settle();
-      if (["actor", "patient", "range", "value"].includes(change)) {
+      if (["actor", "patient", "range", "level", "value"].includes(change)) {
+        assert.equal(h.created().length, 1, change + " must prevent resending");
         await retrying;
         assert.ok(retry.hidden && save.disabled);
         assert.equal(h.created().length, 1);

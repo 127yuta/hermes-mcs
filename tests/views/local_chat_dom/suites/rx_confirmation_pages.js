@@ -123,6 +123,31 @@ async function checkPrescriptionReviewPages() {
     assert.equal(collected, 1);
     assert.equal(observers.size, 0);
 
+    // Even a very tall page keeps direct corrections bounded. The next
+    // explicit review reveals the original medicine without confirming it.
+    capacity = 500;
+    const large = Array.from({length: 60}, (_, i) => rxElectronicLine("合成錠 " + (i + 1) + "mg"));
+    const edited = rxTable(large, {rp_numbers: large.map((_, i) => Math.floor(i / 2) + 1)}, "", (text, ref) => {
+      const link = el("button", text, "rx-review-jump", {type: "button"});
+      if (!ref.period && ref.row.position === 60) link.dataset.reviewReturn = "true";
+      return link;
+    });
+    const check = reviewAction({...opts, prescriptionPages: true, controls: [edited]});
+    const last = edited.querySelector('[data-review-return="true"]');
+    assert.ok(document.activeElement === last && visible(last));
+    const visited = [];
+    for (const page of dialog.querySelectorAll(".tab")) {
+      page.click();
+      const shown = edited.querySelectorAll(".rx-review-jump").filter(visible);
+      assert.ok(shown.length <= 10);
+      visited.push(...shown.filter(b => b.textContent.includes("合成錠")).map(b => b.textContent));
+    }
+    assert.deepEqual(visited, large.map(line => line.drug_name));
+    button(dialog, "戻る").click();
+    assert.equal(await check, null);
+    assert.equal(collected, 1);
+    capacity = 5;
+
     // Other operations also show an rxTable (void / restore), but retain their existing dialog.
     for (const prescriptionPages of [false, true]) {
       const answer = reviewAction({...opts, prescriptionPages, controls: [rxTable(lines)]});

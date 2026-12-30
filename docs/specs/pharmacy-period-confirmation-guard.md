@@ -1,6 +1,6 @@
 # 開始日を引き継いだ処方の登録確認（#1862）
 
-[判定モジュール](../../mcs/homecare/pharmacy/pharmacy_period_confirmation_guard.py)は通常の登録確認1回で服用期間も確定できるかを判定する。データベースを読み書きせず、入力も変えない。画面、API、保存処理への接続は #1863 で行う。
+[判定モジュール](../../mcs/homecare/pharmacy/pharmacy_period_confirmation_guard.py)は通常の登録確認1回で服用期間も確定できるかを判定する。データベースを読み書きせず、入力も変えない。API と保存処理への接続は[サーバーの接続](#サーバーの接続1863)に示す。画面はまだ接続していない。
 
 ## 確認を開くときの `review(request, origins, context, source=...)`
 - `request` は既存の検査を通した新規登録の内容。患者ID、処方区分、明細、調剤グループ、混合、追加指示を含む `values` と `expected_patient_version`、照合条件などを含める。受付キーと期間確定の選択はまだ加えない。複製時だけ、照合した写し元の版を `source` に渡す。
@@ -24,3 +24,33 @@
 
 ## 登録結果が分からないとき
 新規登録を止め、`operation=resend` で `can_resend(承認結果, 元の本文, origins, context, elapsed_ms=経過ミリ秒, source=...)` を使う。再送時だけ、承認時の `ready` から `outcome_unknown` への遷移を認める。`ready` のままでも照合できる。受付キーがあり、0〜20時間以内で、本人・権限・世代・患者・処方・根拠・写し元・承認した原文が一致するときだけ再送できる。プレビューで同じ内容になる場合も、承認後に分量の表記や曜日の順序を変えて再送できない。未確定なら `confirm_periods` を省略し、確定を選んだ場合だけ `true` を含める。選択の変更や `false` の追加は認めない。受付番号の照合、権限の再検査、保存時の版確認やトランザクションは引き続き必要になる。
+
+## サーバーの接続（#1863）
+[接続モジュール](../../mcs/homecare/pharmacy/pharmacy_period_origins.py)は `prescription.preview` と `prescription.create` の取引内で、由来と権限を確かめて上の判定を呼ぶ。`period_origins` を送らない要求の扱いは変わらない。ただし [`carryover`](pharmacy-carryover-validation.md#登録と期間確定への接続) を送る要求には `period_origins` が必要になる。`period_context` か `expected_period_digest` だけを送る要求も拒否する。
+
+### 画面が送る値
+いずれも本文の直下に置く。`values` に入れると登録できない。
+
+| 欄 | 内容 |
+| --- | --- |
+| `period_origins` | 明細順の `[{"origin": …}]`。欠けた行と未知の値は `unknown_draft` として扱う。明細より多い件数は拒否する |
+| `period_context` | `{"generation": 正の整数, "auto_used": 真偽値}`。`auto_used` は `false` 以外を使用済みとする |
+| `expected_patient_version` | 確認と登録の両方で送る。ないと通常登録もできない判定になる |
+| `actor` | 通常起動では確認でも送る。サインイン中の確認で省くと本人とする |
+| `expected_period_digest` | 登録で、確認が返した `period_review.digest` を送る |
+
+`auto` を認めるのは、`carryover` で開始日を採用した行のうち、継続判定が同じ日付を自動の初期値にする行だけである。開始日を採用した行を `manual` と申告した要求は拒否する。引継ぎの対象でも、開始日を手で直した行は `manual` と申告できる。自動の行か `carryover` があれば、サーバーは `auto_used` を `true` にする。前回末と根拠は継続判定から入れ、画面の値は使わない。操作者、権限、資格はサーバーが確かめ、`operation` と `state` は `create` と `ready` に固定する。
+
+### 画面が受け取る値
+確認の応答に `period_review` が加わる。欄は `digest`、`can_register`、`can_confirm`、`initial_checked`、`previous_rps`、`individual_rps`、`periods` である。`periods` は明細順で、各行に `rp_no`、`started_on`、`ended_on`、`origin`、`previous_end`、`basis` が入る。
+
+手帳との同時登録で、行の対応か別に登録する理由が決まらない間は、確認の `digest` が空になり、`period_review` も返さない。
+
+応答の `digest` は期間の確認値を含む。登録は `expected_digest` が一致し、判定が選択した操作を認める場合だけ進む。世代、権限、根拠、内容のどれかが変われば登録全体を拒否し、未確定の登録には切り替えない。画面は確認の照会に `expected_digest` を含めない。サーバーはこの欄の有無で登録の要求を見分ける。再送は受付番号の控えで判定する。
+
+### 保存と未対応
+新規登録の作成監査 `period_origins` に `periods` を残す。処方の取得結果には含めない。移行はなく、この記録がない処方を読むときは由来を `unknown_draft` として扱う。保存済みの処方の期間確定は従来のままで、この記録を使わない。訂正の確認に `period_origins` を付けると拒否する。`prescription.update` はこの欄を読まずに無視する。
+
+未対応の事項は次のとおり。
+
+- 結果不明の再送を20時間以内に限る判定（`can_resend`）はサーバーに接続していない。再送は受付番号の控えの期限に従う。

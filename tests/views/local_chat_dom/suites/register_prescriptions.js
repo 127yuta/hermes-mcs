@@ -859,7 +859,7 @@ async function checkHomecareCreateOutcomeUnknown() {
   const model = run("hc"), previousPatient = {patient: model.patient, patientIdentity: model.patientIdentity, scope: model.scope,
     scopeResolved: model.scopeResolved};
   try {
-  run('hc.enabled = true; hc.resident = false; hc.actor = 1; hc.csrf = "synthetic"; hc.meta = {qualifications: {}, roles: {}, visit_kinds: {}}; hc.staff = []');
+  run('hc.enabled = true; hc.resident = false; hc.actor = 1; hc.csrf = "synthetic"; hc.meta = {write_level: "clinical_confirm", qualifications: {}, roles: {}, visit_kinds: {}, modules: [{name: "pharmacy"}]}; hc.staff = []');
   const forms = [["patient", () => run('recordForm("patient", PATIENT_FORM, null, () => {})'), () => run('recordForm("patient", PATIENT_FORM, {patient_id: 1, version: 1, name: "合成"}, () => {})')]];
   const prescriptionEditor = existing => {
     const patient = {patient_id: 1, name: "合成", version: 2, allergies: {items: [], none: {}}, allergies_digest: "a".repeat(64)};

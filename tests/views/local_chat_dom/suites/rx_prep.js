@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {document, button, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked} = require("../rx_support");
+const {rxReviewLinks, rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, rxBindSecondPeriod} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 const {checkPrepServerCases, checkPrepSelection, checkPrepGroupsAndLimits, checkLivePrepPlan,
   checkPrepRenumbering} = require("../rx_prep_plan");
@@ -369,8 +369,9 @@ async function checkMixDisplayNumbers() {
     assert.equal(grid.collectInstructions()[0].targets[0].number, 1);
     const draft = JSON.stringify(grid.collect());
     h.review(options => {
-      const jumps = options.controls.find(c => c?.className === "rx-review-jumps");
-      button(jumps, "混合1を直す").click();
+      const links = rxReviewLinks(options).filter(b => b.textContent.startsWith("混合1　"));
+      assert.equal(links.length, 1);
+      links[0].click();
       return null;
     });
     await form.onsubmit({preventDefault() {}});
@@ -1213,6 +1214,190 @@ async function checkPreparationTargetChanges() {
     grid.rps()[0].querySelector('[name="timing-evening"]').checked = true;
     assert.ok(problem(), "a change in the prescribed timing invalidates the same approval");
   } finally {form.remove(); h.restore();}
+}
+
+async function checkCalculatedEndDuringPrep() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const lines = [1, 2, 3].map(i => rxElectronicLine("合成薬" + i, {
+      rp_no: i === 3 ? 2 : 1, drug_code: String(690000000 + i)}));
+    const source = rxPreviousRecord({lines, rp_numbers: [1, 1, 2], mixes: [], prep_groups: [], instructions: []});
+    const open = async (key, duringMenu, kind = "") => {
+      const extra = rxElectronicLine("合成薬4", {rp_no: 2, drug_code: "690000004"});
+      const controls = workspace(h, kind ? {...source, lines: [...lines, extra], rp_numbers: [1, 1, 2, 2]} : source);
+      const {form, grid} = controls;
+      await settle();
+      const [row, peer] = grid.rows(), second = grid.rps()[1];
+      const recalculate = kind && await rxBindSecondPeriod(h, form, kind);
+      if (key === "c") grid.toggleSelection(peer);
+      if (kind) recalculate();
+      else h.type(form, "2026-12-23", second.inputs.started_on);
+      row.inputs.drug_name.focus();
+      h.press(form, "ContextMenu");
+      assert.equal(second.inputs.ended_on.value, "");
+      if (duringMenu) await second.periodRead;
+      h.press(form, key);
+      if (key === "g") controls.field("label").value = "合成の組";
+      if (key === "x") controls.field("reason").value = "moisture";
+      if (key === "i") {
+        const status = grid.instructionPanel.querySelector('[name="ix_status"]');
+        status.value = "unknown"; status.onchange();
+      }
+      if (!duringMenu) await second.periodRead;
+      assert.equal(second.inputs.ended_on.value, "2026-12-29");
+      return controls;
+    };
+    const {grid: selected} = await open(" ", true);
+    assert.equal(selected.rows()[0].getAttribute("aria-selected"), "true");
+    const [origin, , other] = selected.rows();
+    selected.toggleSelection(other);
+    h.type(selected.table.closest("form"), "2026-12-24", selected.rps()[1].inputs.started_on);
+    const group = selected.prepOperation("group", origin), exclude = selected.prepOperation("exclude", origin);
+    await selected.rps()[1].periodRead;
+    assert.ok(!group.current() && exclude.current(), "the selected second Rp belongs to G but not X");
+    for (const kind of ["", "mix", "instruction"]) {
+      if (kind) assert.equal((await open(" ", true, kind)).grid.rows()[0].getAttribute("aria-selected"), "true", kind);
+      for (const key of ["g", "c", "i", "x"]) for (const duringMenu of [true, false]) {
+        const {grid, apply} = await open(key, duringMenu, kind);
+        const [row, peer] = grid.rows();
+        if (key === "i") button(grid.instructionPanel, "指示を反映").click();
+        else apply();
+        assert.ok(!grid.prepInput && !grid.instructionInput, kind + key);
+        assert.equal(grid.prep.mixes.length, Number(kind === "mix") + Number(key === "c"));
+        assert.equal(grid.instructions.length, Number(kind === "instruction") + Number(key === "i"));
+        if (key === "g") assert.deepEqual([...grid.prep.groups[0].keys], [row.dataset.key]);
+        if (key === "c") assert.deepEqual(Array.from(grid.prep.mixes.at(-1).members, m => m.key), [row.dataset.key, peer.dataset.key]);
+        if (key === "i") assert.deepEqual([...grid.instructions.at(-1)._keys], [row.dataset.key]);
+        if (key === "x") assert.equal(row.line.pack_exclusion, "moisture");
+        assert.equal(grid.rps()[1].inputs.ended_on.value, "2026-12-29");
+        if (kind === "mix") assert.equal(grid.collect().mixes[0].ratio_text, "1:2");
+        if (kind === "instruction") assert.equal(grid.displayRx().instructions[0].value.weekdays[0], "mon");
+      }
+    }
+    for (const change of ["include", "manual", "without-event", "permission"]) {
+      const {grid, form, members, apply, panel} = await open("g", false);
+      if (change === "include") members()[2].checked = true;
+      if (change === "manual") h.type(form, "2026-12-29", grid.rps()[1].inputs.ended_on);
+      if (change === "without-event") grid.rps()[1].inputs.ended_on.value = "2026-12-28";
+      if (change === "permission") h.model.meta.write_level = "read_only";
+      apply();
+      assert.equal(grid.prep.groups.length, 0, change);
+      assert.match(panel.querySelector(".hc-caution").textContent, /変わりました/);
+    }
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
+async function checkOperationTargets() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const lines = Array.from({length: 5}, (_, i) => rxElectronicLine("合成薬" + (i + 1), {
+      rp_no: i < 3 ? 1 : 2, timings: ["morning"], drug_code: String(690000001 + i)}));
+    const {form, grid, menu, members, panel, click, apply} = workspace(h, rxPreviousRecord({
+      lines, rp_numbers: [1, 1, 1, 2, 2], mixes: [], prep_groups: [], instructions: []}));
+    await settle();
+    const [a, b, origin, d, e] = grid.rows();
+    const numbers = rows => Array.from(rows, row => grid.rows().indexOf(row) + 1);
+    for (const row of [a, b, d]) grid.toggleSelection(row);
+    d.dataset.pageAway = "1";
+    e.inputs.amount.focus();
+    const selection = grid.readSelection();
+    assert.deepEqual(numbers(selection.page), [1, 2]);
+    assert.deepEqual(numbers(selection.selected), [1, 2, 4]);
+    assert.deepEqual(numbers(selection.hidden), [4]);
+    for (const [key, type, expected] of [["G", "group", [1, 2, 3, 4]], ["C", "mix", [1, 2, 3, 4]],
+      ["I", "instruction", [3]], ["X", "exclude", [3]]]) {
+      const action = grid.prepOperation(type, origin);
+      assert.ok(action.origin === origin && action.canOpen);
+      assert.deepEqual(numbers(action.candidates), expected);
+      if (type === "mix") {
+        assert.ok(!action.allowed && action.requiresReview);
+        assert.match(action.reason, /同じ剤/);
+      }
+      menu(2, key);
+      const field = grid.instructionInput || grid.prepInput;
+      assert.deepEqual(numbers(field.rxTargets()), expected);
+      if (type === "instruction") {
+        for (const kind of ["group", "mix", "instruction", "exclude"]) {
+          const pending = grid.prepOperation(kind, a);
+          assert.ok(!pending.canOpen && !pending.allowed);
+          assert.match(pending.reason, /未反映の追加指示/);
+        }
+        a.op.click();
+        const disabled = form.querySelectorAll(".rx-menu-item").filter(node => ["G", "C", "I", "X"].includes(node.querySelector("kbd")?.textContent));
+        assert.equal(disabled.length, 4);
+        for (const button of disabled) {assert.ok(button.disabled); button.click();}
+        h.press(form, "Escape");
+        button(grid.instructionPanel, "やめる").click();
+        continue;
+      }
+      if (type === "mix") {
+        apply();
+        assert.match(panel.querySelector(".hc-caution").textContent, /同じ剤/);
+        assert.equal(grid.prep.mixes.length, 0);
+      }
+      click("やめる");
+    }
+    const intent = {type: "group", method: "separate", timings: ["morning"]};
+    const assess = (previous, scope = "page", range = grid.readSelection()) => grid.packagingOperation(range, scope, intent, previous);
+    const initial = assess();
+    assert.ok(initial.allowed);
+    assert.deepEqual(Array.from(initial.targets), [a.dataset.key, b.dataset.key]);
+    assert.ok(assess(initial).allowed);
+    const single = grid.packagingOperation(grid.readSelection(), "origin", intent, null, origin);
+    assert.deepEqual(Array.from(single.targets), [origin.dataset.key]);
+    const wrongTime = grid.packagingOperation(grid.readSelection(), "page", {...intent, timings: ["evening"]});
+    assert.ok(!wrongTime.allowed && !wrongTime.targets.length && wrongTime.plan.excluded.every(row => row.code === "timing"));
+    const all = assess(null, "selected");
+    assert.ok(!all.allowed && all.requiresReview && all.plan.counts.hidden === 1);
+    assert.deepEqual(numbers(all.candidates), [1, 2, 4]);
+    const rejected = old => {
+      const next = assess(old);
+      assert.ok(!next.allowed && !next.targets.length && next.requiresReview);
+    };
+    delete d.dataset.pageAway; b.dataset.pageAway = "";
+    assert.deepEqual(numbers(grid.readSelection().page), [1, 4]);
+    rejected(initial);
+    delete b.dataset.pageAway; d.dataset.pageAway = "1";
+    const sameCount = assess();
+    grid.toggleSelection(b); grid.toggleSelection(origin);
+    rejected(sameCount);
+    grid.toggleSelection(origin); grid.toggleSelection(b);
+    rejected(sameCount);
+    const access = assess();
+    h.model.meta.write_level = "read_only";
+    rejected(access);
+    assert.ok(!grid.prepOperation("group", origin).canOpen);
+    h.model.meta.write_level = "clinical_confirm";
+    const source = grid.viewSource(), edition = assess();
+    source.version++;
+    rejected(edition);
+    source.version--;
+    const before = assess();
+    grid.split(b);
+    rejected(before);
+    button(form, "行の操作を戻す").click();
+    rejected(before);
+    const replace = assess();
+    grid.removeRow(a);
+    const replacement = grid.insertRow(grid.rps()[0], null, b, lines[0]);
+    grid.toggleSelection(replacement);
+    assert.equal(grid.readSelection().page.length, 2);
+    rejected(replace);
+    const old = grid.readSelection();
+    origin.op.click();
+    const prior = form.querySelectorAll(".rx-menu-item").find(node => node.querySelector("kbd")?.textContent === "G");
+    grid.toggleSelection(b); grid.toggleSelection(origin);
+    prior.click();
+    assert.ok(panel.hidden && !old.current());
+    menu(2, "g");
+    assert.ok(members().some(input => input.checked));
+    grid.toggleSelection(origin); grid.toggleSelection(b);
+    apply();
+    assert.equal(grid.prep.groups.length, 0);
+    click("やめる");
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
 }
 
 async function checkFirstDoseScope1719() {
@@ -2691,6 +2876,8 @@ async function checkRpHeadAndComparison1719() {
 
 module.exports = [
   ...require("../rx_prn_interval"),
+  whenPharmacy(collected("1786 checkOperationTargets", checkOperationTargets)),
+  whenPharmacy(collected("1786 checkCalculatedEndDuringPrep", checkCalculatedEndDuringPrep)),
   whenPharmacy(collected("1739 checkInstructionTargets", checkInstructionTargets)),
   whenPharmacy(collected("1739 checkInstructionDiluent", checkInstructionDiluent)),
   whenPharmacy(collected("1739 checkInstructionStaleTargets", checkInstructionStaleTargets)),

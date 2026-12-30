@@ -4,8 +4,8 @@
 function rxDrawDoseView(body, rx, view, jump, context) {
   body.replaceChildren();
   const model = rxDoseProjection(rx);
-  const activate = jump && (ref => {
-    if (model.index.current() && canWriteNonclinical()) jump(ref);
+  const activate = jump && ((ref, button) => {
+    if (model.index.current() && canWriteNonclinical() && body.contains(button)) jump(ref, button, view);
   });
   if (model.missing) body.append(el("p", RX_MISSING_TARGET_NOTICE, "hc-caution"));
   if (rx.pending) body.append(el("p", "編集中の指示はまだ表示に反映されていません。", "hc-caution"));

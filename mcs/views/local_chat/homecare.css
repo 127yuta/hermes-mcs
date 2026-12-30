@@ -2654,7 +2654,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-menu, .rx-do-menu { max-height: min(27em, 55vh); overflow-y: auto; }
 .rx-menu-item { display: flex; justify-content: space-between; gap: var(--space-12); width: 100%; min-height: var(--size-34); padding: 5px var(--space-8); border-radius: var(--radius-5); text-align: start; }
 .rx-menu-item:is(:hover, :focus-visible) { background: var(--accent-soft); outline: 2px solid var(--focus); outline-offset: -2px; }
-.rx-menu-item:disabled { color: var(--muted); }
+.rx-menu-item:is(:disabled, [aria-disabled="true"]) { color: var(--muted); cursor: default; }
 .rx-menu-item kbd { font: inherit; font-size: var(--fs-xs); color: var(--muted-ink); }
 .rx-undo-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6) var(--space-12); padding: var(--space-4) var(--space-10); font-size: var(--fs-sm); background: var(--muted-bg); border-radius: var(--radius-sm); }
 .rx-undo-bar[hidden] { display: none; }
@@ -2698,8 +2698,11 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-period-status { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-8) var(--space-12); }
 .rx-period-status .button[aria-disabled="true"] { cursor: default; color: var(--muted-ink); background: var(--muted-bg); border-color: var(--muted-line); }
 .rx-workspace[data-stage="review"] .rx-next .rx-jump { display: inline-flex; align-self: center; }
-.rx-review-jumps { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); margin-top: var(--space-8); }
-.rx-review-jumps .text-button, .rx-review-jump-select { min-height: var(--size-44); }
+.rx-review-jump, .rx-input-back, .rx-dose-grid td > .text-button {
+  min-height: var(--size-44); min-width: 0; max-width: 100%; text-align: start; white-space: normal;
+  justify-content: start; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: .2em;
+}
+.rx-table .rx-review-jump { grid-column: 2; padding-inline: 0; }
 .rx-rp-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-8); margin-bottom: var(--space-4); font-size: var(--fs-xs); color: var(--muted); }
 .rx-rp-head[hidden] { display: none; }
 .rx-rp-head-title { font-weight: 600; color: var(--ink); }
@@ -2816,6 +2819,14 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-date:has(.rx-period-status) { display: contents; }
   .rx-date:has(.rx-period-status) > * { order: 2; }
   .rx-context .rx-period-status .button, .rx-context .rx-next .button { padding-inline: var(--space-6); }
+  /* A way back wraps its own label beside the one button instead of adding a header row.
+     A shown message or resend still takes the full width. */
+  .rx-next:has(.rx-input-back:not([hidden])):not(:has(p:not([hidden], :empty), .rx-resend:not([hidden]))) {
+    flex: 1 0 calc(4 * var(--size-44)); gap: var(--space-4); justify-content: end;
+  }
+  .rx-next:not(:has(p:not([hidden], :empty), .rx-resend:not([hidden]))) .rx-input-back:not([hidden]) {
+    flex: 1 1 0; padding-inline: 0; line-height: 1.3; word-break: auto-phrase;
+  }
   .rx-table-tools .rx-original-open { min-height: var(--size-44); padding-inline: var(--space-2); }
   .rx-adjustments .rx-prep-legend { gap: var(--space-2) var(--space-4); }
 }

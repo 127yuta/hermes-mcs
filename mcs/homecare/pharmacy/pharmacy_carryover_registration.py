@@ -96,12 +96,16 @@ def from_paper(rx):
     return bool(rx.get("paper_origin")) or rx.get("read_source_kind") == "rx"
 
 
-def _proposals(db, draft, ctx):
+def continuation_of(db, draft, ctx):
     """期間を空にした今回の下書きか保存済みの版に、サーバーの継続判定を適用する。入力済みの日付は提案の根拠にしない。
 
     同じ剤の行が違う日付を持つ下書きは、この前の共通の検査が拒否する。"""
     blank = {**draft, "lines": [{**line, **dict.fromkeys(FIELDS)} for line in draft["lines"]]}
-    return {row["position"]: row for row in continuation.read(db, blank, ctx)["lines"]}
+    return continuation.read(db, blank, ctx)
+
+
+def _proposals(db, draft, ctx):
+    return {row["position"]: row for row in continuation_of(db, draft, ctx)["lines"]}
 
 
 def _adoptable(row, key, dates):
