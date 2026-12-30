@@ -516,13 +516,13 @@ function captureStartDialog() {
   };
 }
 async function checkUnconfirmedStarts() {
-  for (const mode of ["manual", "clerk", "version", "partial", "missing", "changed", "closed", "revised"]) {
+  for (const mode of ["manual", "clerk", "version", "partial", "missing", "changed", "closed", "revised", "endOnly", "lostEnd"]) {
     const h = rxWorkspaceHarness({pharmacist: mode !== "clerk"});
     const modal = captureStartDialog();
     try {
       const end = "2026-01-14";
       const lines = [1, 2].map(i => rxElectronicLine("合成薬" + i, {rp_no: i, days: 14,
-        drug_code: "69000000" + i, started_on: "2026-01-01", ended_on: end}));
+        drug_code: "69000000" + i, started_on: mode === "endOnly" ? null : "2026-01-01", ended_on: end}));
       lines.push(rxElectronicLine("合成頓服薬", {rp_no: 3, drug_code: "690000003", form: "2", days: null,
         times: 5, started_on: null, ended_on: null, timings: []}));
       const previous = rxPreviousRecord({lines, rp_numbers: [1, 2, 3], issued_on: "2026-01-01",
@@ -540,9 +540,10 @@ async function checkUnconfirmedStarts() {
           preselected_rp_nos: [], initial_filled_count: 0, initial_confirm_periods: false, confirm_periods: false};
         if (mode === "revised" && previews > 1) unconfirmed.eligible_rps.pop();
         return rxChecked(body, {regular_starts: {carryover: null, unconfirmed: mode === "missing" ? null : unconfirmed,
-          lines: lines.map(({rp_no}, i) => ({rp_no, position: i + 1, previous_ended_on: i < 2 ? end : null,
+          lines: lines.map(({rp_no, started_on}, i) => ({rp_no, position: i + 1,
+            previous_ended_on: started_on && mode !== "lostEnd" ? end : null,
             decision: i < 2 ? "reference_only" : "excluded", reasons: ["period_unconfirmed"],
-            reference_started_on: i < 2 ? "2026-01-15" : null}))}});
+            reference_started_on: started_on ? "2026-01-15" : null}))}});
       };
       const form = h.run("rxForm")(1, null, () => {});
       await settle();
@@ -561,7 +562,7 @@ async function checkUnconfirmedStarts() {
         assert.ok(grid.rps().every(rp => !rp.inputs.started_on.value));
         continue;
       }
-      if (["version", "partial"].includes(mode)) {
+      if (["version", "partial", "lostEnd"].includes(mode)) {
         assert.ok(!trigger || trigger.hidden && !trigger.getAttribute("aria-haspopup"));
         continue;
       }
@@ -629,16 +630,17 @@ async function checkUnconfirmedStarts() {
 }
 async function checkReferenceDates() {
   const early = "2026-01-12", late = "2026-01-14", start = "2026-01-15";
-  for (const mode of ["switch", "tie", "retry", "reverse", "incomplete", "missing", "digest", "id", "version",
+  for (const mode of ["switch", "tie", "endOnly", "wrongEnd", "retry", "reverse", "incomplete", "missing", "digest", "id", "version",
     "date", "unselected", "members", "dropped", "drug", "period", "patient", "permission", "input", "cleared", "cancel", "retype", "changeDay"]) {
     const h = rxWorkspaceHarness({pharmacist: mode !== "switch"});
     const modal = captureStartDialog();
     let release;
     try {
+      const endOnly = mode === "endOnly" || mode === "wrongEnd";
       const tie = mode === "tie", numbers = tie ? [1, 1, 2, 3] : [1, 1, 2, 3, 4];
       const lines = numbers.map((rp_no, i) => rxElectronicLine("合成薬" + (i + 1), {rp_no, drug_code: "69000000" + (i + 1),
         ...(i === numbers.length - 1 ? {form: "2", times: 3} :
-          {days: 14, started_on: rp_no === 1 ? "2025-12-30" : "2026-01-01", ended_on: rp_no === 1 ? early : late})}));
+          {days: 14, started_on: endOnly ? null : rp_no === 1 ? "2025-12-30" : "2026-01-01", ended_on: rp_no === 1 ? early : late})}));
       const previous = rxPreviousRecord({lines, rp_numbers: numbers, issued_on: "2025-12-30", effective_source_id: 31,
         prep_groups: [], mixes: [], period_confirmed_at: null, period_confirmed_by: null});
       h.answers["hc/pharmacy/prescriptions"] = {items: [previous], previous: [previous], more: false};
@@ -660,7 +662,7 @@ async function checkReferenceDates() {
           else source.excluded_rps.push({rp_no, positions, reasons: [end ? "different_previous_end" : "prn_not_eligible"]});
         }
         const result = rxChecked(body, {regular_starts: {unconfirmed: source, carryover: null,
-          lines: lines.map(({rp_no, ended_on}, i) => ({rp_no, position: i + 1, previous_ended_on: ended_on,
+          lines: lines.map(({rp_no, ended_on}, i) => ({rp_no, position: i + 1, previous_ended_on: endOnly ? null : ended_on,
             decision: ended_on ? "reference_only" : "excluded", reasons: ["period_unconfirmed"]}))}});
         if (mode === "incomplete") groups[0].positions.pop();
         if (!body.reference_ended_on) return result;
@@ -677,6 +679,7 @@ async function checkReferenceDates() {
           case "id": source.reference_prescription_id++; break;
           case "version": source.reference_previous_version++; break;
           case "date": source.reference_previous_ended_on = late; break;
+          case "wrongEnd": source.eligible_rps[0].previous_ended_on = late; break;
           case "unselected": groups[1].ended_on = "2026-01-16"; break;
           case "members": groups[1].rp_nos.pop(); break;
           case "dropped": source.eligible_rps[0].positions.pop(); break;
@@ -748,7 +751,7 @@ async function checkReferenceDates() {
       release?.();
       await settle();
       if (mode === "changeDay") assert.equal(checks().length, 2);
-      if (mode === "switch" || tie) {
+      if (mode === "switch" || tie || mode === "endOnly") {
         assert.ok(!dialog.open && grid.usedStartReference);
         assert.equal(document.activeElement, one.inputs.started_on);
         assert.equal(one.inputs.started_on.value, start);

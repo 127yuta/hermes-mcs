@@ -2672,8 +2672,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!rxCarryDay(day) || !canFill(rp) || rp.inputs.form.value !== "1" || !positions.every(n => {
         const {row} = submitted.sent[n - 1], record = copySource.lines[row.loadedPosition - 1];
         const line = result.lines[n - 1];
-        return line.decision !== "auto_initial" && !line.start_choices && line.previous_ended_on === day &&
-          record?.ended_on === day && !input.lines[n - 1].started_on && !input.lines[n - 1].ended_on;
+        // An end date alone is a manual reference, never a continuation basis.
+        const endOnly = record?.started_on === null && line.previous_ended_on === null;
+        return line.decision !== "auto_initial" && !line.start_choices && record?.ended_on === day &&
+          (endOnly || line.previous_ended_on === day) && !input.lines[n - 1].started_on && !input.lines[n - 1].ended_on;
       })) return;
       candidates.add(rp);
     }
