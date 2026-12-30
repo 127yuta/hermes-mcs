@@ -38,7 +38,7 @@ def summarize(draft, shown, *, unpaired=None):
     for n, (line, rp_no) in enumerate(zip(draft["lines"], draft["rp_numbers"], strict=True), 1):
         period = periods[n - 1] if n <= len(periods) else unpaired.get(n) or {}
         accepted = _accepted(period, line, previous)
-        pending = n in unpaired and not accepted
+        pending = n in unpaired and period.get("origin") == "auto" and not accepted
         offer = {} if pending else proposed.get(n, {})
         origin = period.get("origin")
         day = line.get("started_on")

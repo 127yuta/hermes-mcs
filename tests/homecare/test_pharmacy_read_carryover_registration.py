@@ -324,6 +324,51 @@ class ReadCarryoverApi(TestCase):
         self.assertEqual(before, self.db.total_changes)
         store.consume.assert_not_called()
 
+    def test_pending_notebook_clear_is_individual_before_and_after_pairing(self):
+        body, store = self.pending_book(packing=False)
+        for line in self.values["lines"]:
+            line.update(started_on=None, ended_on=None)
+        del body["carryover"], body["read_carryover"]
+        body.update(period_origins=[{"origin": "cleared"}] * 2, entry_summary=True)
+        shown = self.w.write("prescription.preview", body)
+        before = shown["entry_summary"]["administration"]
+        self.assertEqual((before["individual_count"], before["continuable_count"]), (1, 0))
+        self.assertIsNone(shown["digest"])
+        self.assertNotIn("period_review", shown)
+        body["dispensing_link"]["pairs"] = [{"source_position": i, "prescription_position": i} for i in (1, 2)]
+        paired = self.w.write("prescription.preview", body)
+        self.assertEqual(paired["entry_summary"]["administration"], before)
+        store.consume.assert_not_called()
+
+    def test_pending_previous_revision_does_not_block_the_rest_of_the_preview(self):
+        body, _ = self.pending_book()
+        changed = self.w.update(self.source, note="合成の変更")
+        self.assertTrue(changed["period_confirmed_at"])
+        self.assertGreater(changed["version"], self.source["version"])
+        default = self.w.write("prescription.preview", body)
+        shown = self.w.write("prescription.preview", dict(body, entry_summary=True))
+        dosing = shown.pop("entry_summary")["administration"]
+        self.assertEqual((dosing["continuable_count"], dosing["undecided_count"]), (0, 1))
+        self.assertEqual(shown, default)
+
+    def test_paired_pending_registration_choice_keeps_the_preview_only(self):
+        body, store = self.pending_book()
+        self.w.create("2026-12-29", [_drug("C")], kind="temporary")
+        body["dispensing_link"]["pairs"] = [{"source_position": i, "prescription_position": i} for i in (1, 2)]
+        default = self.w.write("prescription.preview", body)
+        self.assertIn("registration", default)
+        self.assertIsNone(default["digest"])
+        shown = self.w.write("prescription.preview", dict(body, entry_summary=True))
+        dosing = shown.pop("entry_summary")["administration"]
+        # 後から同日の処方が増え、登録時の照合でも採用できなくなった日付は手入力ではない。
+        self.assertEqual((dosing["undecided_count"], dosing["individual_count"]), (1, 0))
+        self.assertEqual(shown, default)
+        selected = dict(action="separate", reason="distinct", review=default["registration"]["review"])
+        with self.assertRaises(InvalidFields) as error:
+            self.w.write("prescription.preview", dict(body, entry_summary=True, registration_choice=selected))
+        self.assertEqual(error.exception.fields, ["carryover"])
+        store.consume.assert_not_called()
+
     def test_same_notebook_read_links_once_with_start_dates_and_packing(self):
         request, store = self.combined("techo", True, dispensed_on="2026-12-30", link=True)
         wrong = dict(request, dispensing_link=dict(request["dispensing_link"], read_id="z" * 24))

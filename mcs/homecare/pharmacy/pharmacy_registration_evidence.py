@@ -1,5 +1,6 @@
 """処方の登録と訂正に付く根拠の受け口。照合は同じ取引で順に行って何も書かず、欄を持つ種類だけが保存の時に書く。"""
 from homecare_records import InvalidFields
+from homecare_store import Conflict
 import pharmacy_carryover_registration as carryover_registration
 import pharmacy_onetime_store as onetime_store
 import pharmacy_period_origins as period_origins
@@ -56,18 +57,20 @@ def unpaired_offers(db, body, draft, read, ctx):
 
 
 def unpaired_periods(db, body, draft, read, ctx):
-    """同じ手帳の対応を選ぶ前に、要約で使う自動採用日だけを再照合する。未証明の行は未決とする。"""
+    """同じ手帳で対応や同日の登録方法を選ぶ前に、要約の自動採用日を再照合する。"""
     origins = body.get("period_origins")
-    if (not read or read.get("source_kind") != "techo" or "pairs" in body["dispensing_link"]
-            or not isinstance(origins, list)):
+    if not read or read.get("source_kind") != "techo" or not isinstance(origins, list):
         return {}
-    pending = {n: None for n, row in enumerate(origins, 1) if isinstance(row, dict) and row.get("origin") == "auto"}
-    if not pending or not draft.get("digest") or not {"read_carryover", "carryover"} <= body.keys():
+    # 明示消去は表示に残す。申告された日付や根拠を照合済みの値として使わない。
+    pending = {n: {"origin": row["origin"]} for n, row in enumerate(origins, 1)
+               if isinstance(row, dict) and row.get("origin") in ("auto", "cleared")}
+    if (not any(row["origin"] == "auto" for row in pending.values())
+            or not draft.get("digest") or not {"read_carryover", "carryover"} <= body.keys()):
         return pending
     # review_combined が同一読取と薬剤師を検証済み。登録時と同じ順に照合し、登録用の値は返さない。
     try:
         _, _, shown = review(db, body, draft, read, ctx, base=draft["digest"])
-    except InvalidFields:
+    except (InvalidFields, Conflict):
         return pending
     period = shown["period_review"]
     if not period["can_register"]:
