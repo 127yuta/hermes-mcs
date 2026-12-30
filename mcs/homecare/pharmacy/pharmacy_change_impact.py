@@ -375,23 +375,24 @@ def audited_prescriptions(db, rx, through, *, version=None, retained_rows=False)
     return audit_batch(db, rx["patient_id"], {key: through}, version=version, retained_rows=retained_rows).get(key, {})
 
 
-def audit_batch(db, patient, limits, *, version=None, retained_rows=False):
+def audit_batch(db, patient, limits, *, version=None, retained_rows=False, prior_positions=False):
     """同じ患者の処方ごとに指定版までの監査を一括取得する。"""
     wanted = [[key, through] for key, through in limits.items() if through > 0]
     if not wanted:
         return {}
     kinds = ["pharmacy.prescription." + name for name in _EVENTS]
     rows = db.execute("""
-        SELECT a.entity_id,a.after_json,a.kind,json_extract(a.after_json,'$.version')
+        SELECT a.entity_id,a.after_json,a.kind,json_extract(a.after_json,'$.version'),
+               CASE WHEN ? THEN a.before_json END
         FROM json_each(?) w JOIN audit_events a ON a.entity_id=json_extract(w.value,'$[0]')
         WHERE a.kind IN (SELECT value FROM json_each(?))
           AND CASE WHEN json_valid(a.after_json) THEN json_extract(a.after_json,'$.patient_id')=?
             AND json_extract(a.after_json,'$.prescription_id')=a.entity_id
             AND json_extract(a.after_json,'$.version')<=json_extract(w.value,'$[1]')
             AND (? IS NULL OR json_extract(a.after_json,'$.version')=?) END""",
-        (json.dumps(wanted), json.dumps(kinds), patient, version, version))
+        (prior_positions, json.dumps(wanted), json.dumps(kinds), patient, version, version))
     result, seen = {}, set()
-    for key, raw, kind, v in rows:
+    for key, raw, kind, v, prior in rows:
         editions = result.setdefault(key, {})
         # 読み取れない記録も同じ版の一意性の判定に含める。
         if type(v) is not int or v < 1:
@@ -410,6 +411,11 @@ def audit_batch(db, patient, limits, *, version=None, retained_rows=False):
             # 明細を差し替えない操作に限り、操作の種類から行の対応が確定する。
             if retained_rows and kind.rsplit(".", 1)[-1] in _RETAINED_COURSE:
                 record["copy_row_ids"] = list(range(1, len(lines) + 1))
+            if prior:
+                before = _audit_record(prior)
+                if (before.get("prescription_id") == key and before.get("patient_id") == patient
+                        and before.get("version") == v - 1 and "instruction_positions" in before):
+                    record["_prior_positions"] = before["instruction_positions"]
             editions[v] = record
     return result
 
@@ -452,6 +458,8 @@ def _saved_prescription(db, rx, version):
     if version == rx["version"]:
         return rx
     saved = archived_prescriptions(db, rx, version).get(version) if version else None
+    if saved:
+        saved.pop("instruction_positions", None)
     if saved and version > 1:
         # 訂正直前の行番号は監査用。変更の詳細には訂正時に返した処方を表示する。
         saved.pop("copy_row_ids", None)

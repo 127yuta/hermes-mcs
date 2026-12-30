@@ -150,17 +150,28 @@ def _companions(old, changed, affected, day, slot, reasons):
             if (spans := list(_spans(old, n, slot, day, day)))}
 
 
+def stored_positions(old):
+    """欠番のまま照合する。位置が一部しか判らないときは裏付けた行だけを残す。"""
+    keys = old.get("_packet_positions", old.get("instruction_positions", [line.get("position") for line in old["lines"]]))
+    if not isinstance(keys, list) or len(keys) != len(old["lines"]):
+        return []
+    known = [key for key in keys if key is not None or "_packet_positions" not in old]
+    if not all(map(positive, known)) or known != sorted(set(known)):
+        return []
+    return keys
+
+
 def _binding(old, row, number):
     """Group and change numbers are ordinals. Only the stored position identifies an observation target."""
     unmapped = any(not t.get("prescription_id") for t in row["targets"])
     targets = [t for t in row["targets"] if t.get("prescription_id") == old["prescription_id"]]
     if not targets:
         return False if row["targets"] and not unmapped else None
-    keys = old.get("instruction_positions", [line.get("position") for line in old["lines"]])
-    if (not isinstance(keys, list) or len(keys) != len(old["lines"]) or number is None or number > len(keys)
-            or not all(map(positive, keys)) or keys != sorted(set(keys))):
+    keys = stored_positions(old)
+    if not positive(number) or number > len(keys):
         return None
-    valid = [t for t in targets if t.get("prescription_version") == old["version"] and t.get("position") in keys]
+    valid = [t for t in targets if t.get("prescription_version") == old["version"] and positive(t.get("position"))
+             and t["position"] in keys]
     for target in valid:
         if target["position"] == keys[number - 1]:
             version = old.get("instruction_version")

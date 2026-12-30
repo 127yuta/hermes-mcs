@@ -188,7 +188,7 @@ def _row(entry, *, visible_visits=None, registry=None):
                    and not (after.get(key) is None and key not in before)]
     fields = []
     for key in sorted(changed):
-        if key in ("version", "updated_at"):
+        if key in ("version", "updated_at", "instruction_positions"):
             continue
         label = field_label(key, registry, kind=entry["kind"])  # 知らない列は落とさず列名のまま
         if key in ("note", "purpose_note", "request_note", "outcome"):
@@ -326,7 +326,7 @@ def _audit_summary(entry, registry=None):
             parts.append(f"連動してログアウトした端末: {after['sessions_revoked']}件")
     if isinstance(before, dict) and isinstance(after, dict):
         changed = [k for k in sorted(set(before) | set(after))
-                   if k not in ("version", "updated_at", "created_at") and before.get(k) != after.get(k)]
+                   if k not in ("version", "updated_at", "created_at", "instruction_positions") and before.get(k) != after.get(k)]
         if changed:
             labels = [field_label(k, registry, kind=entry["kind"]) for k in changed[:8]]
             suffix = f" ほか{len(changed) - 8}項目" if len(changed) > 8 else ""

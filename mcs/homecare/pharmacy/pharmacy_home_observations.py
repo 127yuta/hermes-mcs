@@ -34,6 +34,27 @@ def _identity(target):
     return tuple(target.get(k) for k in _IDS)
 
 
+def _target_digest(row):
+    return hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+
+
+def archived_target(course, line):
+    """観察当時と同じ保存列で照合する。現在の処方や薬名からは補わない。"""
+    bad = []
+    raw = {k: v for k, v in line.items() if k != "position"}
+    clean = pharmacy_prescriptions._clean_line(raw, bad, "line")
+    if bad or clean != raw:
+        return None
+    stored = dict(zip(pharmacy_prescriptions.LINE_FIELDS, pharmacy_prescriptions._stored_values(clean), strict=True))
+    for field in ("one_pack", "mixing"):
+        if stored[field] is True:
+            stored[field] = 1
+    stored.update(patient_id=course["patient_id"], prescription_id=course["prescription_id"],
+                  prescription_version=course["version"], institution=course["institution"],
+                  issued_on=course["issued_on"])
+    return stored
+
+
 def _catalog(db, patients, refs=None):
     """Bind the actual displayed line, not only the drug name or position. Limit history reads to referenced IDs."""
     scope = json.dumps(list(patients))
@@ -60,7 +81,7 @@ def _catalog(db, patients, refs=None):
             row = dict(result)
             # Keep the exact digest of pre-packet observations and open forms.
             edition = row.pop("instruction_version", None)
-            digest = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+            digest = _target_digest(row)
             target = {k: row.get(k) for k in (*_IDS, "drug_name", "dose", "usage", "institution", "issued_on", "storage")}
             target.update(drug_code=row["drug_code"], code_system=row["code_system"])
             if key == "prescription_id":

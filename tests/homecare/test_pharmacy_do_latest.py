@@ -72,7 +72,9 @@ class PreviousPrescription(unittest.TestCase):
                 "AND kind IN ('pharmacy.prescription.create','pharmacy.prescription.update') ORDER BY event_id", (key,))
             expected = [("pharmacy.prescription.create", None, saved)]
             if kind == "previous_do":
-                expected.append(("pharmacy.prescription.update", previous, corrected))
+                expected.append(("pharmacy.prescription.update", dict(previous, instruction_positions=[1]), corrected))
+                self.assertNotIn("instruction_positions", previous)
+                self.assertNotIn("instruction_positions", corrected)
             self.assertEqual([(action, before and json.loads(before), json.loads(after))
                               for action, before, after in events], expected)
             order, = self.db.execute(
