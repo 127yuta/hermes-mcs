@@ -504,7 +504,7 @@ function residualCorrection(row) {
         const current = () => read.current() && guard();
         const preview = (input, proposal, verified) => {
           if (!current()) return;
-          impact = grid.scheduleImpact.proposal(input, field, current, verified);
+          impact = grid.scheduleImpact.proposal(input, field, current, {verified});
           trial.append(impact.box);
           impact.show([{rp, rows: [row]}], proposal);
         };

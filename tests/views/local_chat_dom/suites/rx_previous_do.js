@@ -1800,9 +1800,14 @@ async function checkRegularReasonAtStart() {
     await settle();
     assert.equal(area.querySelector(".rx-regular-copy"), null);
     h.type(form, "2026-12-29", input("start_all"));
+    h.flush();
     await settle();
+    assert.equal(form.grid.rps()[0].inputs.started_on.value, "2026-12-27");
+    assert.ok(button(form, "開始日を反映").disabled);
     finish();
     await settle();
+    await h.applyBatch(button(form, "開始日を反映"));
+    assert.equal(form.grid.rps()[0].inputs.started_on.value, "2026-12-29");
     const updated = content(area);
     await submit();
     assert.equal(h.reviews.length, 1);

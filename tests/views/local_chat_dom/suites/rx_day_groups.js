@@ -639,6 +639,8 @@ async function checkProtectedPeriods(h) {
   assert.equal(cleared.inputs.ended_on.value, "");
   assert.match(content(grid.history.bar), /再入力/);
   h.type(form, "2027-01-03", form.querySelector('[name="start_all"]'));
+  await h.applyBatch(button(form, "開始日を反映"));
+  assert.equal(fixed.inputs.started_on.value, "2027-01-03");
   h.type(form, "21", fixed.inputs.days);
   button(form, "開始日を戻す").click();
   await settle();
@@ -1045,3 +1047,93 @@ async function checkScheduleRecheck(h) {
   assert.equal(h.created().length + h.updated().length, 0);
 }
 module.exports.push(whenPharmacy(collected("1783 反映前だけ試算の根拠を返し、変更後の候補を自動選択しない", () => withDialogs(checkScheduleRecheck))));
+
+async function checkReceptionStart(h) {
+  const form = await copy(h), {grid} = form;
+  button(form, "受付・処方元").click();
+  const band = form.querySelector('[name="start_all"]'), area = band.closest(".rx-recv");
+  const type = date => h.type(form, date, band);
+  const starts = () => Array.from(grid.rps(), rp => rp.inputs.started_on.value);
+  const requests = () => h.posts.flatMap(([, body]) => body.schedule_preview || []);
+  const apply = () => button(area, "開始日を反映");
+  const impact = () => content(area.querySelector(".rx-schedule-impact"));
+  const initial = "2026-12-23", next = "2026-12-25";
+  const rows = grid.rps();
+  h.type(form, "2026-12-26", rows[3].inputs.started_on);
+  h.type(form, "", rows[4].inputs.started_on);
+  h.type(form, "", rows[5].inputs.started_on);
+  type(initial);
+  await settle();
+  const original = [initial, initial, initial, "2026-12-26", "", ""];
+  assert.deepEqual(starts(), original);
+  assert.ok(!grid.bulkStart && !dialog());
+  const proof = {opaque: "synthetic-band"};
+  let mode = "hold", finish;
+  h.writes["pharmacy/prescription.preview"] = body => {
+    const reply = rxChecked(body), result = reply.data.schedule_preview;
+    if (!result) return reply;
+    result.recheck = proof;
+    if (mode === "hold") {
+      result.validation.applicable = false;
+      result.continued_targets = [{positions: [1]}, {positions: [2, 3, 4]}];
+      result.dropped_targets = [{positions: [5, 6, 7]}];
+      result.newly_eligible_lines = [{position: 8}];
+      for (const line of result.lines.slice(4, 7)) Object.assign(line, {decision: "hold", reasons: ["history_unchecked"]});
+    } else if (body.schedule_preview.expected_revision) {
+      if (mode === "delay") return new Promise(resolve => {finish = () => resolve(reply);});
+      if (mode === "stale") {
+        Object.assign(result.validation, {stale: true, stale_reasons: ["basis_changed", "drug_changed"]});
+        result.removed_target_positions = [99, 8];
+      }
+      if (mode === "revision") result.validation.current_revision = "c".repeat(64);
+      if (mode === "proof") result.recheck = {opaque: "other-proof"};
+    }
+    return reply;
+  };
+  type("2026-12-20");
+  band.listeners.change();
+  assert.ok(apply().disabled && band.draftInvalid() && !dialog());
+  assert.ok(h.run("rxProblems")(form).some(issue => issue.input === band && issue.text.includes("反映")));
+  await h.applyBatch(apply());
+  assert.deepEqual(starts(), original);
+  assert.equal(requests().length, 1);
+  assert.match(impact(), /引き続き対象　剤1、剤2.*自動反映の対象外　剤3.*新しい候補（未選択）.*合成錠D1.*履歴を照合できません/s);
+  assert.ok(apply().disabled);
+  button(area, "変更を取り消す").click();
+  assert.ok(document.activeElement === band && !band.draftInvalid());
+  assert.equal(band.value, initial);
+  for (mode of ["stale", "revision", "proof", "delay"]) {
+    type(next);
+    await h.applyBatch(apply(), true);
+    const [shown, checked] = requests().slice(-2);
+    assert.deepEqual(shown.operation, {kind: "started_on", targets: {positions: [1, 2, 3, 4, 5, 6, 7]}});
+    assert.deepEqual(shown.changes, shown.operation.targets.positions.map(position => ({position, started_on: next})));
+    assert.deepEqual(checked, {...shown, expected_revision: "a".repeat(64), expected_recheck: proof});
+    assert.deepEqual(starts(), original);
+    assert.equal(band.value, next);
+    if (mode === "delay") {
+      h.type(form, "2026-12-24", rows[0].inputs.started_on);
+      finish(); await settle();
+      assert.deepEqual(starts(), ["2026-12-24", ...original.slice(1)]);
+    } else {
+      assert.match(impact(), /反映していません/);
+      if (mode === "stale") {
+        assert.match(impact(), /試算の根拠.*薬の入れ替え.*選択から外れた行（変更前）　99行目、8行目/s);
+        assert.doesNotMatch(impact(), /合成錠D1/);
+      }
+    }
+    button(area, "変更を取り消す").click();
+  }
+  mode = "ready";
+  type(next);
+  apply().focus();
+  await h.applyBatch(apply(), true);
+  assert.deepEqual(starts(), ["2026-12-24", next, next, "2026-12-26", "", ""]);
+  assert.ok(document.activeElement === band && !grid.bulkStart && !band.draftInvalid());
+  button(area, "開始日を戻す").click();
+  assert.deepEqual(starts(), ["2026-12-24", ...original.slice(1)]);
+  assert.equal(band.value, initial);
+  assert.ok(h.posts.every(([, body]) => body.schedule_preview || !JSON.stringify(body).includes("synthetic-band")));
+  assert.equal(h.created().length + h.updated().length, 0);
+}
+module.exports.push(whenPharmacy(collected("1783 受付の開始日変更は試算の全対象を照合し、個別入力と消去を保つ", () => withDialogs(checkReceptionStart))));

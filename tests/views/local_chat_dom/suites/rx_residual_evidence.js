@@ -740,7 +740,7 @@ async function checkScheduleEvidence() {
       const shorter = operation.days_input === "effective_days";
       const mismatch = !shorter && Object.keys(activeUse).some(key => changes[0][key] !== activeUse[key]);
       const lines = body.values.lines.map((_, i) => i ? {position: i + 1, decision: "outside_scope"} : {
-        position: 1, before, after: shorter ? after : before, reasons: ["shared_rp"], decision: "hold",
+        position: 1, before, after: shorter ? after : before, reasons: ["shared_rp", "history_unchecked"], decision: "hold",
         input: {after: {days_inputs: {...changes[0], effective_days_confirmed: shorter && confirmed}}},
         diff: {comparison_status: shorter ? "changed" : "same", removed_doses: shorter ? removed : [], added_doses: [], previous_end_diff_days: null},
       });
@@ -779,7 +779,8 @@ async function checkScheduleEvidence() {
     h.answers[route] = data;
     assert.match(await inspect("on_hand_days", 7), /交付案　28日分.*使用記録あり.*14錠.*7日分.*手持ちの使用記録で試算.*服用予定は同じ.*56回/s);
     assert.match(content(row.moreBox), /この薬だけの試算.*同じ剤のほかの薬も確認/s);
-    assert.doesNotMatch(content(row.moreBox), /すべて選んで/);
+    assert.match(content(row.moreBox), /履歴を照合できません。処方履歴を確認/);
+    assert.doesNotMatch(content(row.moreBox), /すべて選んで|服用期間と用法を確認/);
     assert.equal(trial().value, "");
     assert.match(await inspect("on_hand_days", 7, "21"), /手持ち7日分・交付案21日分で試算.*服用予定は同じ.*56回/s);
     assert.equal(plan.days, 28);

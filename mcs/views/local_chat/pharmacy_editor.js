@@ -233,6 +233,7 @@ function rxProblems(form, serverFields = [], order = new Map()) {
   else if (issued.max && issued.value > issued.max) issue(issued, "交付日が調剤日より後です。原本を確認してください。");
   form.regularProblems?.(issue, serverFields);
   if (band.validity?.badInput) issue(band, "一括入力の開始日を最後まで入力してください。");
+  else if (grid.bulkStart) issue(band, "開始日を反映するか、変更を取り消してください。");
   if (received.validity?.valid === false) issue(received, "受付日時を分まで入力してください。");
   const rows = grid.rows(), namedRows = rows.filter(row => row.inputs.drug_name.value.trim());
   if (form.readOriginal && !rows.some(form.readOriginal)) {
