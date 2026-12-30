@@ -7,13 +7,13 @@ from homecare_records import calendar_date
 from pharmacy_instruction_fields import WEEKDAYS, count_weekdays
 
 ALTERNATE_DAY = re.compile(
-    r"(?:隔日|(?<![0-9一二三四五六七八九十])(?:[1一]日(?:おき|置き)|[2二]日(?:ごと|毎|に[1一]回)))"
+    r"(?:隔日|(?<![0-9一二三四五六七八九十])(?:[1一]日(?:おき|置き)|[2二]日(?:ごと|毎|に[1一][回度])))"
     r"(?:に?(?:服用|内服)(?:する)?)?")
 STOP = re.compile(r"中止|服薬休止|服用休止")
 _DAY_KEYS = dict(zip("月火水木金土日", WEEKDAYS, strict=True))
 _DAY = r"[月火水木金土日](?:曜(?:日(?!曜))?)?"
 _WEEKDAYS = re.compile(rf"(?:毎週)?({_DAY}(?:[・、,/と]?{_DAY}){{0,6}})(?:のみ|だけ)?(?:に?(?:服用|内服)(?:する)?)?")
-_DAY_LIST = re.compile(rf"[月火水木金土日]曜|{_DAY}(?:[・、,/と]?{_DAY}){{1,6}}")
+_DAY_LIST = re.compile(rf"毎週|[月火水木金土日]曜|{_DAY}(?:[・、,/と]?{_DAY}){{1,6}}")
 _LIMITED_DAY = re.compile(r"[月火水木金土日](?:のみ|だけ|に(?:限|服用|内服|飲))")
 _DAY_LIMIT = re.compile(
     r"(?:^|[^\w]|毎週|朝|昼|夕|夜|起床時|就寝[前時]?|寝る前|眠前|空腹時|食(?:直?[前後]|事中|間|2時間後)|"
@@ -26,14 +26,18 @@ _WATER = re.compile(r"水(?:だけ|のみ)で(?:服用|内服|飲む)(?:する|�
 _VISIT = re.compile(r"(?:[1-9]|1[0-2])月[0-9]{1,2}回受診")
 _NUMBER = r"[0-9一二三四五六七八九十]{1,3}"
 _RANGE = rf"{_NUMBER}(?:[〜~−・-]|から){_NUMBER}"
+_WEEK_COUNT = re.compile(r"週に?([1-7])回(.+)")
+_INTERVAL = re.compile(r"([1-9][0-9]?)日(?:ごと|毎)(?:に?(?:服用|内服)(?:する)?)?")
+_DOSE_RANGE = re.compile(rf"{_RANGE}回")
+_COUNT_LIST = re.compile(rf"(?:週|月)に?{_NUMBER}、{_NUMBER}[回度]")
 _FREQUENCY = re.compile(
-    r"隔[週月]|毎月|毎週(?! ?[月火水木金土日])|週末|奇数日|偶数日|指定日|透析日|"
-    rf"週間?(?:に|で|当たり|あたり)?{_NUMBER}|"
-    rf"月間?(?:に|で|当たり|あたり)?(?:{_RANGE}|{_NUMBER})(?:回|度)|"
-    rf"{_NUMBER}(?:週|[かカヶケ箇]?月)間?(?:毎|ごと|おき|置き)|{_RANGE}回")
+    r"隔[週月]|毎月|週末|奇数日|偶数日|指定日|透析日|"
+    rf"週間?(?:に|で|当たり|あたり)?(?:{_NUMBER}|数[回度日])|"
+    rf"月間?(?:に|で|当たり|あたり)?(?:{_RANGE}|{_NUMBER}|数)(?:回|度)|"
+    rf"{_NUMBER}(?:週|[かカヶケ箇]?月)間?(?:毎|ごと|おき|置き)")
 _DAY_INTERVAL = re.compile(
     rf"(?:{_RANGE}|{_NUMBER})日(?:おき|置き)|"
-    rf"(?:{_RANGE}|[2-9二三四五六七八九十]|[1-9一二三四五六七八九十][0-9一二三四五六七八九十]{{1,2}})日(?:ごと|毎|に{_NUMBER}回)")
+    rf"(?:{_RANGE}|[2-9二三四五六七八九十]|[1-9一二三四五六七八九十][0-9一二三四五六七八九十]{{1,2}})日(?:ごと|毎|に{_NUMBER}[回度])")
 _DATE_LABEL = re.compile(r"(?:年|交付|処方|調剤|服用)月日(?!曜)")
 _END = re.compile(r"(?:(\d{4})[年/])?(\d{1,2})[月/](\d{1,2})日?まで(?:服用|内服)?")
 _ISO_END = re.compile(r"(\d{4}-\d{2}-\d{2})まで(?:服用|内服)?")
@@ -74,13 +78,24 @@ def clauses(text, daily=None):
     current = next(parts, None)
     for part in parts:
         combined = current + "、" + part
-        if weekday_key(combined) or (daily and daily(combined)):
+        if weekday_key(combined) or _COUNT_LIST.fullmatch(combined) or (daily and daily(combined)):
             current = combined
         else:
             yield current
             current = part
     if current:
         yield current
+
+
+def spacing_key(part):
+    """句全体が示す曜日・回数・間隔を照合用にだけ読む。"""
+    if ALTERNATE_DAY.fullmatch(part):
+        return "alternate_day"
+    if (span := _INTERVAL.fullmatch(part)) and 2 < int(span[1]) <= 31:
+        return ("interval", int(span[1]))
+    if (weekly := _WEEK_COUNT.fullmatch(part)) and (days := weekday_key(weekly[2])):
+        return ("week_count", int(weekly[1]), days)
+    return weekday_key(part)
 
 
 def rule_key(rule):
@@ -147,6 +162,13 @@ def _covers(kind, line, windows):
 
 def matches_spacing(kind, line, rules, slots):
     """原文に時点の限定がない場合は、対象の全時点について期間と間隔を照合する。"""
+    if isinstance(kind, tuple):
+        if kind[0] == "interval":
+            return not rules and line.get("interval_days") == kind[1]
+        if kind[0] == "week_count":
+            if not slots or len(slots) != 1 or kind[1] != len(kind[2]):
+                return False
+            kind = kind[2]
     if not rules:
         return kind == "alternate_day" and line.get("interval_days") == 2
     if slots is None:
@@ -174,10 +196,12 @@ def has_weekdays(text):
     return _DAY_LIST.search(text) or _DAY_LIMIT.search(text) or _DAY_GROUP_TEXT.search(text)
 
 
-def has_frequency(text):
+def has_frequency(text, *, dose_range=True):
     """原本と備考で同じ頻度を拾う。隔日は転記した間隔と別に照合する。"""
     if _VISIT.fullmatch(text):
         return False
+    if _COUNT_LIST.search(text) or (dose_range and _DOSE_RANGE.search(text)):
+        return True
     return bool(_FREQUENCY.search(text)) or any(
         not ALTERNATE_DAY.fullmatch(match[0]) for match in _DAY_INTERVAL.finditer(text))
 

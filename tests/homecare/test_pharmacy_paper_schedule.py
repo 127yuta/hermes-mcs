@@ -158,6 +158,7 @@ def test_weekly_and_monthly_source_notes_only_hold_the_unverified_drug():
 def test_frequency_ranges_and_non_daily_intervals_must_not_default_to_daily():
     for note in ("週1〜2回", "週2〜3日", "月1〜2回", "週１", "週に2", "月２・３回", "月二～三回", "週2-3回",
                  "奇数日", "偶数日", "3日ごと", "三日ごと", "2日おき", "12日ごと", "２〜３日毎", "３日に１回",
+                 "毎週月 朝食後", "毎週日 夕食後", "毎週火 起床時", "週に数回", "月1、2回", "3日に1度",
                  "週末のみ", "透析日のみ", "毎週", "5mg月のみ", "1滴月のみ", "1枚月のみ", "水のみで服用、週1"):
         rx = _rx(note)
         assert day_reasons(rx) == [HOLD, ""], note
@@ -170,6 +171,30 @@ def test_frequency_ranges_and_non_daily_intervals_must_not_default_to_daily():
         rx = _rx(note)
         rx["lines"][0]["interval_days"] = 2
         assert day_reasons(rx)[0] != HOLD, note
+
+
+def test_source_counts_must_match_the_recorded_days_and_slots():
+    for text, days in (("週1回 月曜日に服用", ["mon"]), ("週３回 月水金", ["mon", "wed", "fri"])):
+        rx = _rx(text)
+        row = rx["lines"][0]
+        row.update(timings=["morning"], per_day=1, started_on="2027-01-04")
+        rule = {"kind": "schedule", "status": "confirmed", "targets": [{"scope": "line", "number": 1}],
+                "value": {"pattern": "weekdays", "weekdays": days}}
+        rx["instructions"] = [rule]
+        assert day_reasons(rx) == ["schedule", ""]
+        row.update(timings=["morning", "evening"], per_day=2)
+        assert day_reasons(rx) == [HOLD, ""]
+        row.update(timings=["morning"], per_day=1)
+        rule["value"]["weekdays"] = ["tue"]
+        assert day_reasons(rx) == [HOLD, ""]
+    rx = _rx("3日ごと")
+    rx["lines"][0]["interval_days"] = 3
+    assert day_reasons(rx) == ["schedule", ""]
+    for text, reason in (("１日１～２回　塗布", "quantity"), ("1日3〜4回点眼", "quantity"),
+                         ("週１〜２回塗布", HOLD), ("１日１～２回　塗布、月のみ", HOLD)):
+        rx = _rx(text)
+        rx["lines"][0]["line_kind"] = "topical"
+        assert day_reasons(rx) == [reason, ""]
 
 
 def test_alternate_day_direction_does_not_cover_a_partial_schedule():

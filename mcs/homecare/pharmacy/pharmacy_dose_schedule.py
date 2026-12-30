@@ -308,7 +308,7 @@ def _check_comment(item, slots, phases, reasons, rules, changes):
             if match[3] != marker or (named or item.get(key)) != _SLOT_WORDS[match[2]]:
                 _add(reasons, "free_text_daily_unconfirmed")
             continue
-        kind = "alternate_day" if schedule_text.ALTERNATE_DAY.fullmatch(part) else schedule_text.weekday_key(part)
+        kind = schedule_text.spacing_key(part)
         if kind:
             if not schedule_text.matches_spacing(kind, item, rules, slots):
                 _add(reasons, "free_text_non_daily")
