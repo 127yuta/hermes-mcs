@@ -2228,9 +2228,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     startOptions.append(box);
   };
-  const wantsStarts = ({input, periods, submitted}) => !current && !read && !regularCopy && selectedSource &&
-    periods && !adopted && !startsRemoved && !dispensingLink() && input.prescription_kind === "regular" && input.issued_on &&
-    submitted.sent.some(({rp, row}) => row.loadedPosition && rp.inputs.form.value === "1" && canFill(rp));
+  const canCompareStarts = ({input, periods}) => !current && !read && !regularCopy && selectedSource &&
+    periods && !startsRemoved && !dispensingLink() && input.prescription_kind === "regular" && input.issued_on;
+  const wantsStarts = submission => canCompareStarts(submission) && !adopted &&
+    submission.submitted.sent.some(({rp, row}) => row.loadedPosition && rp.inputs.form.value === "1" && canFill(rp));
   const retireStarts = () => {
     if (!selectedSource && !adopted || !startsRemoved && adopted?.matches()) return;
     if (!adopted && !grid.rps().some(rp => rp.periodOrigin === "auto")) return;
@@ -2338,12 +2339,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   // A position only identifies a line inside this preview. Never widen a partial
   // decision to the other drugs sharing its dates, or to rows added after Do.
-  const applyStarts = (submission, result) => {
-    const {submitted, input} = submission;
-    if (!result) {
-      regularNotice.textContent = "前回の続きは未取得です。開始日は個別に指定できます。";
-      return false;
-    }
+  const startPlan = ({submitted, input}, result, eligible) => {
     const {lines, carryover} = result;
     const invalid = () => {throw new Error("前回の期間を照合できません。処方元と開始日を確認してください。");};
     if (!Array.isArray(lines) || lines.length !== submitted.sent.length ||
@@ -2380,7 +2376,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     const accepted = [], references = [];
     for (const {rp, rows, continueStart} of batchStarts.continuation(row => matches.has(row) || choices.has(row))) {
-      if (!canFill(rp)) continue;
+      if (!eligible(rp)) continue;
       const members = rows.filter(row => row.inputs.drug_name.value.trim());
       const items = members.map(row => matches.get(row)), first = items[0];
       const choice = choices.get(members[0]);
@@ -2406,14 +2402,29 @@ function rxForm(patientId, record, onSaved, options = {}) {
       group.drugs += items.length;
       groups.set(first.on, group);
     }
+    return {accepted, references, targets, groups, notes};
+  };
+  const startScope = submitted => {
+    const owner = rxWriteScope(form, patientId), turn = interruptions, source = copySource;
+    const current = () => turn === interruptions && owner.current() && owner.writable() && submitted.sameRows() &&
+      source === copySource && source?.version === copiedFrom?.version && source?.prescription_id === copiedFrom?.id;
+    return current;
+  };
+  const applyStarts = (submission, result) => {
+    const {submitted, input} = submission;
+    if (!result) {
+      regularNotice.textContent = "前回の続きは未取得です。開始日は個別に指定できます。";
+      return false;
+    }
+    const {lines, carryover} = result;
+    const {accepted, references, targets, groups, notes} = startPlan(submission, result, canFill);
     for (const {rp, first} of accepted) rp.applyRegularStart(first, lines[first.target.number - 1].previous_ended_on);
     regularNotice.textContent = [targets.length && "前回から（期間未確定）", ...notes].filter(Boolean).join("　");
     if (targets.length) {
       grid.usedStartReference = true;
       grid.refreshInstructionReview?.();
     }
-    const owner = rxWriteScope(form, patientId), turn = interruptions, key = courseKey(input);
-    const current = () => turn === interruptions && owner.current() && owner.writable() && submitted.sameRows();
+    const current = startScope(submitted), key = courseKey(input);
     const applied = snapshot();
     const dates = startBasis?.current() && startBasis.key === key ? startBasis.dates : new Map();
     for (const {rp, choice, next} of references) {
@@ -2422,8 +2433,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     startBasis = dates.size ? {dates, current, key, applied} : null;
     if (!targets.length) return false;
-    adopted = {carryover: {...carryover, targets}, matches: () => turn === interruptions && owner.current() &&
-      submitted.sameRows() && applied === snapshot() &&
+    adopted = {carryover: {...carryover, targets}, matches: () => current() && applied === snapshot() &&
       accepted.every(({rp}) => rp.periodOrigin === "auto" && rp.carry().endDerived)};
     const basis = adopted;
     startGroups.replaceChildren(...Array.from(groups, ([date, {count, drugs}]) => {
@@ -2438,6 +2448,39 @@ function rxForm(patientId, record, onSaved, options = {}) {
     toggleStarts.hidden = false;
     changed();
     return true;
+  };
+  // A start typed before the first preview has no basis yet. Ask what the server
+  // would have offered for those blank periods. Never use this preview for saving.
+  const compareManualStarts = async (submission, active) => {
+    const {input, periods, submitted} = submission;
+    if (!canCompareStarts(submission) || !copySource?.period_confirmed_at || !copySource.period_confirmed_by ||
+        copySource.version !== copiedFrom.version || copySource.prescription_id !== copiedFrom.id) return;
+    const manual = new Set();
+    for (const {rp, row} of submitted.sent) {
+      const end = copySource.lines[row.loadedPosition - 1]?.ended_on;
+      if (rp.periodOrigin === "manual" && rp.inputs.form.value === "1" && rxCarryDay(rp.inputs.started_on.value) &&
+          !startBasis?.dates.has(rp) && rxCarryDay(end) && shiftDay(end, 1) < input.issued_on) manual.add(rp);
+    }
+    if (!manual.size) return;
+    const project = (items, blank) => items.map((item, i) => manual.has(submitted.sent[i].rp) ? {...item, ...blank} : item);
+    const probe = {...submission, input: {...input, lines: project(input.lines, {started_on: null, ended_on: null})},
+      periods: {...periods, period_origins: project(periods.period_origins, {origin: "unknown_draft"})}};
+    const current = startScope(submitted), generation = edits;
+    const valid = () => active() && current() && generation === edits && !form.rxComposing && submission.matches();
+    let plan;
+    try {
+      const data = await inspect(probe, {regular_starts: true});
+      if (!valid() || !data.regular_starts || data.period_review?.can_register !== true) return;
+      plan = startPlan(probe, data.regular_starts, rp => manual.has(rp));
+    } catch {
+      if (valid() && !regularNotice.textContent) regularNotice.textContent = "前回の終了日との差を取得できません。";
+      return;
+    }
+    const dates = startBasis?.dates || new Map();
+    for (const {rp, choice} of plan.references) if (choice) dates.set(rp, choice.reference_started_on);
+    if (!dates.size) return;
+    startBasis = {dates, current, key: courseKey(input), applied: submission.before};
+    refreshStartBasis();
   };
   const inspectEntry = async (submission, active) => {
     if (!wantsStarts(submission)) return inspect(submission);
@@ -2592,6 +2635,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       read?.duplicate(data.duplicate);
       showMatches(data);
       drawComparison(data, submission);
+      if (data.period_review?.can_register === true) await compareManualStarts(submission, () => !busy && active());
     } catch (error) {
       if (!active() || !scope.current() || !scope.writable()) return;
       comparisonFailed();

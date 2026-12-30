@@ -203,15 +203,24 @@ async function checkRegularStarts() {
 }
 async function checkStartDifferences() {
   const next = "2026-12-18";
-  for (const mode of ["choose", "manual", "stale", "mixed", "missing", "invalid", "blocked", "unverified", "auto"]) {
+  for (const mode of ["choose", "manual", "stale", "mixed", "missing", "invalid", "blocked", "unverified", "auto",
+    "earlyGap", "earlyOverlap", "earlyClear", "earlyChange", "earlyPatient", "earlyVersion", "earlyUnconfirmed",
+    "earlyExcluded", "earlyFailure", "earlySame", "earlyKey"]) {
     const h = rxWorkspaceHarness({pharmacist: true});
     try {
       const lines = [1, 2].map(i => rxElectronicLine("合成錠" + i, {drug_code: String(690000001 + i),
         started_on: "2026-12-11", ended_on: "2026-12-17"}));
       const source = rxPreviousRecord({lines, rp_numbers: [1, 1], effective_source_id: 31, prep_groups: [], mixes: []});
+      if (mode === "earlyUnconfirmed") source.period_confirmed_at = null;
+      const early = mode.startsWith("early");
+      let release;
       h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
-      h.writes["pharmacy/prescription.preview"] = body => {
+      h.writes["pharmacy/prescription.preview"] = async body => {
         if (!body.regular_starts) return rxChecked(body);
+        if (mode === "earlyFailure") throw new Error("合成の照合失敗");
+        if (!release && ["earlyClear", "earlyChange", "earlyPatient", "earlyVersion", "earlySame", "earlyKey"].includes(mode)) {
+          await new Promise(resolve => {release = resolve;});
+        }
         const auto = mode === "auto";
         const entries = lines.map((line, i) => ({position: i + 1, rp_no: 1, previous_ended_on: line.ended_on,
           reference_started_on: next, decision: auto ? "auto_initial" : "reference_only",
@@ -219,6 +228,7 @@ async function checkStartDifferences() {
           ...(!auto && {before_issued_diff: 1, paper_source_check_required: true, start_choices: [
             {kind: "from_previous_next_day", label: "前回終了翌日から", started_on: next},
             {kind: "specify_start_date", label: "開始日を指定", started_on: null}]})}));
+        if (mode === "earlyExcluded") entries[1].decision = "excluded";
         if (mode === "mixed") entries[1].start_choices[0].started_on = "2026-12-16";
         if (mode === "missing") delete entries[1].start_choices;
         if (mode === "invalid") entries[1].previous_ended_on = "2026-11-31";
@@ -235,6 +245,50 @@ async function checkStartDifferences() {
       const issued = form.querySelector('[name="issued_on"]'), rp = form.grid.rps()[0];
       const {started_on, ended_on} = rp.inputs, band = form.querySelector(".rx-starts");
       h.type(form, mode === "auto" ? next : "2026-12-19", issued);
+      if (early) {
+        const date = mode === "earlyOverlap" ? "2026-12-16" : "2026-12-20";
+        h.type(form, date, started_on);
+        await settle();
+        h.flush();
+        await settle();
+        const probes = () => h.posts.filter(([, body]) => body.regular_starts);
+        assert.equal(probes().length, mode === "earlyUnconfirmed" ? 0 : 1, mode);
+        for (const [, body] of probes()) {
+          assert.ok(body.values.lines.every(line => !line.started_on && !line.ended_on));
+          assert.ok(body.period_origins.every(item => item.origin === "unknown_draft"));
+          assert.equal(body.expected_source_version, 3);
+          assert.equal(body.expected_previous_key, "source:31");
+        }
+        if (mode === "earlySame" || mode === "earlyKey") {
+          if (mode === "earlyKey") h.press(form, "Enter", {ctrlKey: true});
+          else button(form, "同じ内容").click();
+          await settle();
+          assert.equal(h.created().length, 1, mode);
+          const [[, saved]] = h.created();
+          assert.ok(saved.values.lines.every(line => line.started_on === date && line.ended_on === "2026-12-26"));
+          assert.ok(saved.period_origins.every(item => item.origin === "manual"));
+          assert.equal(saved.period_context.auto_used, false);
+          assert.equal(saved.carryover, undefined);
+        }
+        if (mode === "earlyPatient") h.model.patient = 2;
+        if (mode === "earlyVersion") source.version++;
+        if (mode === "earlyClear") h.type(form, "", started_on);
+        if (mode === "earlyChange") h.type(form, "2026-12-16", started_on);
+        release?.();
+        await settle();
+        assert.doesNotMatch(content(band), /前回終了翌日から/);
+        if (mode === "earlyFailure") assert.match(content(band), /差を取得できません/);
+        if (mode === "earlyGap") assert.match(content(rp), /空白2日.*原本で確認/s);
+        else if (mode === "earlyOverlap") assert.match(content(rp), /重複2日.*処方日より3日前/s);
+        else assert.doesNotMatch(content(rp), /空白2日|重複2日/, mode);
+        if (mode === "earlySame" || mode === "earlyKey") continue;
+        assert.equal(started_on.value, mode === "earlyClear" ? "" : mode === "earlyChange" ? "2026-12-16" : date);
+        h.flush();
+        await settle();
+        if (mode === "earlyChange") assert.match(content(rp), /重複2日.*処方日より3日前/s);
+        assert.equal(probes().length, mode === "earlyChange" ? 2 : mode === "earlyUnconfirmed" ? 0 : 1, mode);
+        continue;
+      }
       h.flush();
       await settle();
       assert.equal(started_on.value, mode === "auto" ? next : "", mode);
