@@ -170,7 +170,7 @@ def test_techo_421_counts_each_dispensing_once_across_scanned_documents(db, monk
         check(first, 1)
         # 別資料の同日・同じ調剤番号の2件と、その資料の次の調剤の1件も数える。再撮影で増やさない。
         extra = encode([*example()[:7], *oral_rp(1, days=21), "421,合成１,1", "421,合成２,1",
-                        *example(date="R061202")[2:7], *oral_rp(1), "421,合成３,1"])
+                        *example(date="R061130")[2:7], *oral_rp(1), "421,合成３,1"])
         combined = scan(desk, [extra], scan_id=first["scan_id"])
         check(combined, 4)
         again = scan(desk, [raw], scan_id=combined["scan_id"])
@@ -188,7 +188,7 @@ def test_techo_421_keeps_information_only_dispensings_without_making_drafts(db, 
             assert not instructions["applied_reduction"]
 
         info = [*example()[:4], "421,非転記合成,1"]
-        mixed = [*info, *example(date="R061202")[2:7], *oral_rp(1), "421,非転記合成,1"]
+        mixed = [*info, *example(date="R061130")[2:7], *oral_rp(1), "421,非転記合成,1"]
         for raw, expected in ((encode(info), 1), (encode(mixed), 2)):
             parsed = techo.parse(techo.assemble([techo.read_part(raw)])["documents"][0])
             built = read_draft.build(parsed, {"name": "合成 花子", "birth_date": "1955-01-01"}, "1349000001", {}, {})
