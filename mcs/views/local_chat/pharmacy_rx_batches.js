@@ -385,6 +385,7 @@ function rxInvalidateAutoStart(grid, options = {}) {
 // cannot select its siblings for a write.
 function rxBatchPlan(grid, field, scope = null, range = "search") {
   const facts = field === "days" ? rxBatchInstructionFacts(grid) : null;
+  const prescription = field === "started_on" ? grid.viewSource?.() || grid.record : null;
   const plan = grid.rps().map(rp => {
     const all = grid.rowsOf(rp), input = rp.inputs[field];
     // A pending drug shares the RP's date and days even before collect() can name it.
@@ -397,6 +398,9 @@ function rxBatchPlan(grid, field, scope = null, range = "search") {
     else if (input.validity?.badInput) reason = "入力途中";
     else if (field === "started_on") {
       if (input.value && !rp.startFromBand) reason = "開始日を個別に入力済み";
+      // Topical courses and a new Rp awaiting its form can still follow the common start.
+      else if (["2", "5"].includes(rp.inputs.form.value)) reason = RX_EP_FORMS[rp.inputs.form.value];
+      else if (prescription?.medication_changes?.length) reason = rxDayEvidence(grid, rows, prescription).changeReason;
     } else {
       reason = rxBatchRegularReason(rp, rows);
       if (!reason) {
@@ -488,8 +492,14 @@ function rxDayEvidence(grid, rows, source = grid.viewSource?.() || grid.record) 
   const positions = rows.map(row => row.loadedPosition).filter(Boolean);
   const previous = change => !change.previous?.prescription_id && positions.includes(change.previous?.position);
   const changes = (source?.medication_changes || []).filter(change => positions.includes(change.position) || previous(change));
-  const adjustments = rows.map(row => grid.dayAdjustment?.(row) || null);
-  return {positions, changes, adjustments, previousTarget: changes.some(previous)};
+  const previousTarget = changes.some(previous);
+  let changeReason = "";
+  if (changes.some(c => c.role === "temporary")) changeReason = "臨時";
+  else if (changes.some(c => c.role === "bridge")) changeReason = "つなぎ";
+  else if (changes.some(c => c.evidence === "change_reason")) changeReason = "変更理由のある訂正";
+  else if (previousTarget || changes.some(c => c.relation !== "none" || c.confirmation !== "confirmed" ||
+      !c.starts_on || c.ends_on || c.first_timing || c.last_timing || c.timings?.length)) changeReason = "薬ごとの変更あり";
+  return {positions, changes, previousTarget, changeReason, adjustments: rows.map(row => grid.dayAdjustment?.(row) || null)};
 }
 
 function rxRememberDates(grid, targets, summary, action, restoreBand) {
@@ -922,12 +932,8 @@ function rxDayCandidates(form, plan) {
     const [, endDerived, endCleared] = rp.draftDates();
     let reason = item.reason;
     if (!reason) {
-      if (kind === "temporary" || changes.some(c => c.role === "temporary")) reason = "臨時";
-      else if (changes.some(c => c.role === "bridge")) reason = "つなぎ";
-      else if (changes.some(c => c.evidence === "change_reason")) reason = "変更理由のある訂正";
-      // Confirmed medication records require a start even for an unrestricted continuation.
-      else if (evidence.previousTarget || changes.some(c => c.relation !== "none" || c.confirmation !== "confirmed" ||
-          !c.starts_on || c.ends_on || c.first_timing || c.last_timing || c.timings?.length)) reason = "薬ごとの変更あり";
+      if (kind === "temporary") reason = "臨時";
+      else if (evidence.changeReason) reason = evidence.changeReason;
       else if (adjusted.length) {
         const delivery = adjusted.every(a => a.kind === "dispensing");
         const days = [...new Set(adjusted.map(a => a.days).filter(Number.isInteger))];

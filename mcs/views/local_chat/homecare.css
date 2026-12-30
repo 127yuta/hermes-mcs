@@ -2360,7 +2360,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-starts:empty, .rx-bulk-days:empty { display: none; }
 .rx-start-plan { margin: 0; font-size: var(--fs-xs); flex-basis: 100%; }
 .rx-start-suggestion { min-height: var(--size-44); text-align: start; }
-.rx-batch-body { display: grid; gap: var(--space-8); min-width: 0; }
+.rx-batch-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-8); min-width: 0; }
 .rx-batch-choices { width: 100%; min-width: 0; min-height: var(--size-44); }
 .rx-batch-caption { margin: 0; font-size: var(--fs-sm); color: var(--ink-2); overflow-wrap: anywhere; }
 .rx-batch-check { display: inline-flex; align-items: center; gap: var(--space-4); min-height: var(--size-44); font-size: var(--fs-sm); }
@@ -2485,11 +2485,11 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-prep-editor .rx-field { flex: 1 1 14em; }
 .rx-prep-editor .rx-field > span { white-space: normal; }
 .rx-prep-editor .hc-caution:empty { display: none; }
-.rx-batch-dialog:has(.rx-prep-editor) .lookup-head {
+.rx-batch-dialog .lookup-head {
   display: flex; flex-wrap: wrap; justify-content: space-between; padding: var(--space-8) var(--space-12); overflow-wrap: anywhere;
 }
-.rx-batch-dialog:has(.rx-prep-editor) .lookup-head p { flex: 1 1 auto; }
-.rx-batch-dialog:has(.rx-prep-editor) .lookup-head button { margin-inline-start: auto; }
+.rx-batch-dialog .lookup-head p { flex: 1 1 auto; }
+.rx-batch-dialog .lookup-head button { margin-inline-start: auto; }
 .rx-batch-dialog .rx-prep-editor { border: 0; padding: 0 var(--space-12) var(--space-12); overflow-wrap: anywhere; }
 .rx-batch-dialog .rx-prep-members { font-size: var(--fs-sm); }
 .rx-batch-dialog .rx-prep-members b { display: block; }

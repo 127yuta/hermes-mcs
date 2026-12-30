@@ -1219,6 +1219,61 @@ async function checkCancelledDays() {
   } finally {restore(); h.restore();}
 }
 
+async function checkBatchStartExclusions() {
+  return withFinder(async (h, active) => {
+    const injection = {rp_no: 2, form: "5", mix_no: 1, mixing: true, unit: "mL"};
+    const source = record([line(1, {days: null}), line(2, injection), line(3, injection),
+      line(4, {rp_no: 3}), line(5, {rp_no: 3}), line(6, {rp_no: 4, form: "2"}), line(7, {rp_no: 5, form: "5"})]);
+    source.mixes = [{mix_no: 1, rp_no: 2, ratio_text: "", note: "合成注射混合"}];
+    const volume = {amount: "1", unit: "mL", basis: "product", meaning: "preparation"};
+    source.instructions = [
+      {kind: "injection_mix", status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "mix", number: 1}],
+        value: {prep_mode: "dilute_add", container: "bag", bags: 1, components: [{line_no: 2, role: "active", withdraw_volume: volume}],
+          diluent: {line_no: 3, name: source.lines[2].drug_name, mode: "added", volume}, total_volume: {...volume, amount: "2"}}},
+      {kind: "narcotic_pca", status: "unknown", targets: [{scope: "line", number: 7}]},
+    ];
+    const stop = {position: 5, role: "continue", relation: "stop", evidence: "change_reason",
+      confirmation: "confirmed", starts_on: "2026-12-20"};
+    source.medication_changes = [stop];
+    const form = h.run("rxForm")(1, source, () => assert.fail("no save")), {grid} = form;
+    await settle();
+    const rows = grid.rows(), date = "2026-12-25";
+    const starts = () => Array.from(grid.rps(), rp => rp.inputs.started_on.value);
+    const check = () => {
+      assert.deepEqual(starts(), [date, "", "", "", ""]);
+      assert.equal(grid.mixPlan().changes.size, 0);
+      button(form, "開始日を戻す").click();
+      assert.deepEqual(starts(), ["", "", "", "", ""]);
+    };
+    h.type(form, date, form.querySelector('[name="start_all"]'));
+    check();
+    for (const row of rows) grid.toggleSelection(row);
+    rows[0].dataset.pageAway = "1";
+    const open = () => {
+      form.querySelector(".rx-page-find").click();
+      const range = active().querySelector(".rx-batch-range");
+      range.value = "page"; range.listeners.change();
+      assert.ok(button(active(), "開始日を変更").disabled);
+      range.value = "selected"; range.listeners.change();
+      button(active(), "開始日を変更").click();
+      assert.match(content(active()), /対象 1剤1薬.*対象外4剤.*注射.*変更理由のある訂正.*頓服/);
+      h.type(active(), date, active().querySelector("input"));
+    };
+    open();
+    source.medication_changes.push({...stop, position: 1});
+    button(active(), "開始日を反映").click();
+    assert.match(content(active()), /対象の薬や指示が変わりました/);
+    assert.deepEqual(starts(), ["", "", "", "", ""]);
+    active().close();
+    source.medication_changes.pop();
+    open();
+    button(active(), "開始日を反映").click();
+    check();
+    h.type(form, date, grid.rps()[2].inputs.started_on);
+    assert.deepEqual(starts(), ["", "", date, "", ""]);
+  });
+}
+
 async function checkSelectedBatches() {
   let dialog;
   const h = rxWorkspaceHarness(), restore = batchDialogs(node => {dialog = node;});
@@ -2058,6 +2113,7 @@ async function checkScopedPaperChange() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1788 checkBatchStartExclusions", checkBatchStartExclusions)),
   ...[checkSelectedBatches, checkCalculatedEndDuringBatch, checkCalculatedEndDuringStart, checkRecalculatedInstructions,
     checkCancelledDays, checkDoDaysPermission, checkVoidedHistoryDraft, checkFinderPendingDrug, checkFinderMovedPaperDrug,
     checkFinderSpareRowStarts, checkScopedPaperChange]
