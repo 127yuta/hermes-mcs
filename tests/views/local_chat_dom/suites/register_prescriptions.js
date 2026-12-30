@@ -2,7 +2,7 @@
 // Register reads and writes, patient edits, and the prescription screens every profile has.
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, content, find, findAll, button, settle, reply, lostAnswers} = require("../runtime");
-const {leavingEditors, RX_TEST_AM, RX_TEST_MEALS, rxOfficial, rxElectronicLine, rxChecked, rxWorkspaceHarness,
+const {RX_TEST_AM, RX_TEST_MEALS, rxOfficial, rxElectronicLine, rxChecked, rxWorkspaceHarness,
   rxRps, rxPreviousRecord} = require("../rx_support");
 const {direct, collected, whenPharmacy} = require("../registry");
 
@@ -198,20 +198,10 @@ async function checkPrescriptionEntry() {
   // 60-row editing that never rebuilds rows, and the three-operation copy flow.
   const run = code => vm.runInContext(code, sandbox);
   if (run("typeof rxForm") !== "function") return;
-  const prior = {api: sandbox.api, fetch: sandbox.fetch, reviewAction: sandbox.reviewAction, csrfPost: sandbox.csrfPost,
-    setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout, Event: sandbox.Event, AbortController: sandbox.AbortController};
-  const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf,
-    staff: model.staff, meta: model.meta, scope: model.scope, scopeResolved: model.scopeResolved,
-    patient: model.patient, patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
+  const h = rxWorkspaceHarness();
+  let form;
   const lines = count => Array.from({length: count}, (_, i) => rxElectronicLine(`合成薬${i + 1}`));
-  const leave = leavingEditors();
   try {
-    Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", staff: [], scope: "all", scopeResolved: null,
-      patient: 1, patientIdentity: {patient_id: 1, name: "合成 患者"}, patients: [], people: [],
-      meta: {qualifications: {}, roles: {}, visit_kinds: {}}});
-    sandbox.Event = class {constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles);}};
-    sandbox.AbortController = AbortController;
-
     // ---- 1. Typeahead: candidates appear without the search button, after the 120ms debounce.
     const scheduled = [];
     const pendingTimers = new Map();
@@ -294,14 +284,9 @@ async function checkPrescriptionEntry() {
 
     // ---- 4. #1084: a drug taken out through the row menu goes at once and comes back with its values.
     sandbox.reviewAction = async () => true;
-    const form = run("rxForm")(1, null, () => {});
-    const press = (key, mods = {}) => {
-      const event = {key, target: document.activeElement, altKey: false, shiftKey: false, ctrlKey: false, metaKey: false,
-        isComposing: false, keyCode: 0, defaultPrevented: false, preventDefault() {this.defaultPrevented = true;}, stopPropagation() {}, ...mods};
-      document.activeElement.listeners?.keydown?.(event);
-      form.listeners.keydown(event);
-      return event;
-    };
+    form = run("rxForm")(1, null, () => {});
+    document.body.append(form);
+    const press = (key, mods) => h.press(form, key, mods);
     const drugInputs = () => form.querySelectorAll(".rx-rp").flatMap(rp => rp.querySelectorAll('[name="drug_name"]'));
     const firstName = drugInputs()[0];
     type(firstName, "合成薬い");
@@ -366,9 +351,8 @@ async function checkPrescriptionEntry() {
     assert.equal(doseInputs[0], "1", "the other rows keep the copied dose");
     run("trackEditor")(copyForm, false);
   } finally {
-    leave();
-    Object.assign(sandbox, prior);
-    Object.assign(model, modelBefore);
+    form?.remove();
+    h.restore();
   }
 }
 
