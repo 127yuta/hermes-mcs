@@ -32,7 +32,7 @@ function rxPrepRevision(grid, selecting = false) {
       source?.read_source_version, paper?.trace, rxPrepBasis(grid),
       rows.map((row, i) => [row.dataset.key, row.loadedPosition, lines[i].rp_no, lines[i].direction_master,
         lines[i].unreadable_direction, selecting && row.dataset.selected === "1"]),
-      grid.prep, rps.map(rp => rxBatchInputs(grid, rp)), edits, instruction_state, unreadable_targets]);
+      grid.prep, rps.map(rp => rxBatchInputs(grid, rp, null, {prepUndo: !selecting})), edits, instruction_state, unreadable_targets]);
   };
   const previous = state();
   return () => allowed() && (!unchanged || unchanged()) && rxCanEnter(hc.patient) && (!hc.resident || !!hc.actor) &&
@@ -63,6 +63,7 @@ function rxPrepUndo(grid, focus, summary, processing) {
   const instructions = [...grid.instructions];
   const restoreChoices = grid.onetime?.rememberChoices();
   const restoreCarry = grid.readCarry?.captureUndo();
+  const restoreDefaults = grid.defaultPrep?.captureUndo();
   return () => {
     const current = rxPrepRevision(grid);
     const scope = grid.operationScope();
@@ -77,6 +78,7 @@ function rxPrepUndo(grid, focus, summary, processing) {
       for (const [row, mark] of marks) Object.assign(row.line, mark);
       grid.instructions = instructions;
       restoreCarry?.();
+      restoreDefaults?.();
       grid.checkPrepBindings();
       // prepEdited performs the redraw and comparison together. Returning a
       // focus to the date/row callback as well would request a second comparison.

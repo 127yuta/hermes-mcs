@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "前回Doで薬を外した後も、残った薬の調剤方法を復元",
+  "summary": "前回Doで薬を外してから「いつもの調剤方法」を入れた場合、反映を取り消すと、残った薬の元の組と一包化の印が戻ります。下書きからも同じ内容を復元できます。",
+  "upgrade": "追加設定は不要です。",
+  "details": [
+    "手直しや薬の削除で元の調剤方法に戻したときに20組を超える場合は、その操作を保留し、先に減らす組数を表示します。それまでの手直しは残ります。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_defaults.js", "mcs/views/local_chat/pharmacy_prep.js", "mcs/views/local_chat/pharmacy_rp_table.js", "tests/views/local_chat_dom/suites/rx_defaults.js"]
+}

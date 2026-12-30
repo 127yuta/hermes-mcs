@@ -199,9 +199,12 @@ function rxBatchInstructionFacts(grid) {
 
 // Only the current unsaved prescription owns this operation. A calculated end arriving
 // after the click is not an individual edit. An explicitly entered end is.
-function rxBatchInputs(grid, rp, extra = null) {
-  const {endCleared, startFromBand} = rp.carry();
+function rxBatchInputs(grid, rp, extra = null, {prepUndo = false} = {}) {
+  const {endCleared, startFromBand, periodOrigin} = rp.carry();
   const shared = rp.values();
+  // Preparation undo can span a recalculation of the automatic Do start.
+  // An explicitly cleared start must still differ from an unfilled field.
+  if (prepUndo) shared.started_on = [periodOrigin === "auto" ? null : shared.started_on, periodOrigin === "cleared"];
   shared.ended_on = rp.enteredEnd();
   const rows = grid.rowsOf(rp).map(row => [row.dataset.key, rxDrugValues(row), !!rp.directions.chosenFor(row)]);
   const partial = [...Object.values(rp.inputs), ...grid.rowsOf(rp).flatMap(row => Object.values(row.inputs))]

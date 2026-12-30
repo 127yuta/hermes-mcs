@@ -8153,6 +8153,7 @@
     "rxDefaultPlan",
     "rxDefaultText",
     "rxDefaultsSection",
+    "rxLivePrepGroups",
     "rxPrepChangeNotes",
     "rxPrepWarning",
     "rxReadCarry"
@@ -8189,7 +8190,8 @@
      "RX_PACK_EXCLUSIONS",
      "RX_PREP_KINDS",
      "RX_TIMINGS",
-     "rxEqual"
+     "rxEqual",
+     "rxPrepTimingsOverlap"
     ],
     "pharmacy_rp_table.js": [
      "rxLabeled",

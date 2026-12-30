@@ -934,6 +934,15 @@ function rxPrepEditor(grid, unmark) {
     }
     const plan = rxPrepPlan(rxDoseProjection(selection.rx), {...intent, keys: keys(rows),
       visibleKeys: keys(rows.filter(row => review?.includeHidden || selection.visible.includes(row))), generation: selection.edition}, previous?.plan);
+    if (plan.ready && intent.type === "group") {
+      const limit = grid.defaultPrep?.limit({type: "batch", groups: plan.after.groups.map(entry => entry.group?.source || entry)});
+      if (limit) {
+        plan.problem = {code: "limit", reason: limit, repair: null};
+        plan.ready = false;
+        plan.targets = [];
+        plan.after = plan.before;
+      }
+    }
     const reason = plan.problem?.reason || plan.excluded[0]?.reason || (!plan.ready ? "変更する薬がありません。" : "");
     return {scope, origin, current, plan, allowed: plan.ready, reason, candidates: rows, targets: plan.targets,
       requiresReview: !plan.ready || !!plan.counts.hidden || !!plan.affected.reviewKeys.length};
@@ -1030,6 +1039,8 @@ function rxPrepEditor(grid, unmark) {
     };
     const finish = plan => {
       if (panel.hidden || !panel.contains(controls)) return;
+      const limit = plan && grid.defaultPrep?.limit(plan);
+      if (limit) return warn(limit);
       grid.clearPrepEditor();
       if (plan) {
         const remember = rememberChange(plan);
@@ -2495,6 +2506,7 @@ function rxApplyPrep(grid, plan) {
   const drugs = grid.rows();
   const before = drugs.filter(drug => rxPrepPacked(grid, drug));
   const remember = type !== "defaults" && grid.readCarry?.beforeEdit(drugs, plan);
+  grid.defaultPrep?.editing(plan);
   grid.onetime?.editing(plan);
   if (type === "defaults" || type === "batch") {
     groups = plan.groups;
