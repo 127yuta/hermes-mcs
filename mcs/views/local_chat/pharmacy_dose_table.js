@@ -14,14 +14,15 @@ function rxDrawDoseView(body, rx, view, jump, context) {
     body.append(el("p", ["混合" + mix.mix_no + "　解除の確認が必要です。", mix.change,
       mix.ratio_text && "元の比率 " + mix.ratio_text].filter(Boolean).join("　"), "hc-caution"));
   }
+  let shown;
   if (view === "prep") rxViewGroups(body, model, activate);
   else {
     const schedules = new Map(model.rows.map(row => [row, rxSchedulePeriods(row)]));
     rxViewScheduleDiff(body, model, activate, schedules, context);
-    rxViewTiming(body, model, activate, schedules);
+    shown = rxViewTiming(body, model, activate, schedules);
     rxViewSchedule(body, model, activate, schedules);
   }
-  if (model.instructions.length) body.append(rxViewInstructions(model, activate));
+  if (model.instructions.length > (shown?.size || 0)) body.append(rxViewInstructions(model, activate, shown));
   if (!model.rows.length) body.append(el("p", "薬品名を入力すると、ここに表示します。", "hc-quiet"));
 }
 

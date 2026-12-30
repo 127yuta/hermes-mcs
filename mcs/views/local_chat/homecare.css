@@ -2306,6 +2306,20 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 /* Conditions are spaced phrases; break between them, and inside one only when it cannot fit. */
 .rx-schedule-condition { word-break: keep-all; overflow-wrap: anywhere; }
 .rx-pack-member > .text-button, .rx-view-rule > .text-button { justify-self: start; }
+.rx-injections { margin-block-start: var(--space-8); }
+.rx-injections h4 { padding-block: var(--space-4); font-size: var(--fs); }
+.rx-injections .rx-pack-member { padding-block: var(--space-8); gap: var(--space-6) var(--space-12); }
+.rx-injections span.hc-caution { word-break: keep-all; }
+.rx-injection-source + .rx-injection-source { margin-block-start: var(--space-6); }
+.rx-injection-order, .rx-injection-part { display: grid; gap: var(--space-4); min-width: 0; }
+.rx-injection-order { font-size: var(--fs); }
+.rx-injection-order .hc-caution { color: var(--warn-ink); }
+.rx-injection-facts, .rx-injection-heading { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: var(--space-12); }
+.rx-injection-heading { font-weight: 600; }
+.rx-injection-parts > summary {
+  cursor: pointer; min-height: var(--size-44); padding-block: var(--space-10); color: var(--accent-ink); font-weight: 600;
+}
+.rx-injection-part { justify-items: start; padding-block: var(--space-4); border-block-start: 1px solid var(--line); }
 .rx-rp-head-meta, .rx-prep-cell, .rx-ix-chip { min-width: 0; overflow-wrap: anywhere; }
 @container rx-dose (width >= 34rem) {
   .rx-pack-member, .rx-view-rule { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
@@ -2720,6 +2734,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-ix-targets :is(legend, .rx-ix-counts) { font-weight: 600; font-variant-numeric: tabular-nums; }
 .rx-ix-targets .rx-field { flex: 1 1 auto; }
 .rx-detail-group .rx-ix-diluent { flex-basis: 100%; }
+.rx-detail-group:has(> .rx-ix-diluent) > .rx-field:has([name="ix_extra_mode"]) { flex-basis: max-content; }
 .rx-ix-targets .rx-field > span, .rx-ix-diluent.rx-field > span { white-space: normal; }
 .rx-ix-tools { align-items: end; }
 .rx-ix-tools [aria-pressed="true"] { background: var(--accent-soft); text-decoration: underline; }
@@ -2736,9 +2751,21 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-ix-peers summary { color: var(--accent-ink); }
 .rx-ix-detail-fields { display: flex; flex-wrap: wrap; gap: var(--space-8) var(--space-12); align-items: end; }
 .rx-ix-confirm { width: 100%; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: var(--space-8); background: var(--bg); }
+.rx-infusion-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-12); min-width: 0; }
+.rx-infusion-fields :is(fieldset, details) { min-width: 0; }
+.rx-infusion-fields .rx-field { grid-template-columns: minmax(0, 1fr); flex: 0 1 auto; max-width: 100%; }
+.rx-infusion-fields .rx-field:has([name$="_note"]) { flex-grow: 1; }
+.rx-infusion-fields .rx-field > span { white-space: normal; }
+.rx-infusion-fields :is(.rx-ix-time, .rx-infusion-value) { font-size: var(--fs); color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.rx-infusion-value { display: inline-block; max-width: 100%; padding-inline-start: var(--space-8); }
+.rx-infusion-fields .hc-caution { max-width: 100%; align-self: center; overflow-wrap: anywhere; }
+.rx-infusion-fields summary { cursor: pointer; min-height: var(--control); color: var(--accent-ink); font-weight: 600; }
 .rx-instruction-comparison, .rx-instruction-changes, .rx-visit-instruction-changes, .rx-history-instructions, .rx-report-instruction-changes { display: grid; gap: var(--space-4); padding: var(--space-8) var(--space-12); border: 1px solid var(--warn-line, var(--line)); border-radius: var(--radius-sm); background: var(--bg-soft); font-size: var(--fs-sm); }
 .rx-instruction-comparison[hidden], .rx-visit-instruction-changes[hidden] { display: none; }
 .rx-ix-diff-list, .rx-ix-changes-list, .rx-ix-blocked-list, .rx-ix-summary-list { margin: 0; padding-inline-start: 0; list-style: none; display: grid; gap: var(--space-4); }
+.rx-prior-infusion, .rx-ix-infusion { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.rx-prior-infusion .hc-note, .rx-ix-summary-list .rx-ix-infusion { font-size: var(--fs); white-space: pre-wrap; word-break: keep-all; }
+.rx-ix-summary-list .rx-ix-infusion + li, .rx-ix-summary-list li + .rx-ix-infusion { border-top: 1px solid var(--line); padding-top: var(--space-8); }
 .rx-ix-diff-list li, .rx-ix-changes-list li, .rx-ix-blocked-list li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); }
 @media (max-width: 699px) {
   .rx-register[data-rx-mobile="enabled"] .rx-create-entry { display: inline-flex; }
