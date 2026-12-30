@@ -29,9 +29,10 @@ _DRUG_NO_EXTENSION = "http://jpfhir.jp/fhir/core/Extension/StructureDefinition/J
 _STRENGTH_TYPE_EXTENSION = (
     "http://jpfhir.jp/fhir/core/Extension/StructureDefinition/JP_Medication_IngredientStrength_StrengthType"
 )
-# NamingSystem の preferred URI と注射の解説に掲載された別表記。
+# 出力には NamingSystem の preferred URI を使い、入力では解説本文の表記も受け付ける。
+STRENGTH_TYPE_SYSTEM = "http://jpfhir.jp/fhir/core/mhlw/CodeSystem/MedicationIngredientStrengthStrengthType"
 _STRENGTH_TYPE_SYSTEMS = (
-    "http://jpfhir.jp/fhir/core/mhlw/CodeSystem/MedicationIngredientStrengthStrengthType",
+    STRENGTH_TYPE_SYSTEM,
     "http://jpfhir.jp/fhir/core/mhlw/CodeSystem/MedicationIngredientStrengthType",
 )
 _USAGE_DURATION = "http://jpfhir.jp/fhir/core/Extension/StructureDefinition/JP_MedicationDosage_UsageDuration"
@@ -388,22 +389,25 @@ def _validate_strength_type(strength, errors):
             continue
         if extension.get("url") != _STRENGTH_TYPE_EXTENSION:
             continue
-        concept = extension.get("valueCodeableConcept")
-        if not isinstance(concept, dict):
-            _add(errors, path + ".valueCodeableConcept")
+        _validate_strength_code(extension.get("valueCodeableConcept"), path + ".valueCodeableConcept", errors)
+
+
+def _validate_strength_code(concept, path, errors):
+    if not isinstance(concept, dict):
+        _add(errors, path)
+        return
+    coding = concept.get("coding")
+    if not isinstance(coding, list) or not coding:
+        _add(errors, path + ".coding")
+        return
+    for item in coding:
+        if not isinstance(item, dict):
+            _add(errors, path + ".coding")
             continue
-        coding = concept.get("coding")
-        if not isinstance(coding, list) or not coding:
-            _add(errors, path + ".valueCodeableConcept.coding")
-            continue
-        for item in coding:
-            if not isinstance(item, dict):
-                _add(errors, path + ".valueCodeableConcept.coding")
-                continue
-            if item.get("system") not in _STRENGTH_TYPE_SYSTEMS:
-                _add(errors, path + ".valueCodeableConcept.coding.system")
-            if item.get("code") not in ("1", "2"):
-                _add(errors, path + ".valueCodeableConcept.coding.code")
+        if item.get("system") not in _STRENGTH_TYPE_SYSTEMS:
+            _add(errors, path + ".coding.system")
+        if item.get("code") not in ("1", "2"):
+            _add(errors, path + ".coding.code")
 
 
 def _validate_dosage_instruction(resource, injection, errors):
@@ -432,6 +436,8 @@ def _validate_dosage_instruction(resource, injection, errors):
                 if not isinstance(rate, dict) or not rate:
                     _add(errors, "dosageInstruction.doseAndRate")
                     continue
+                if not injection and "type" in rate:
+                    _validate_strength_code(rate["type"], "dosageInstruction.doseAndRate.type", errors)
                 if "doseRange" in rate:
                     _add(errors, "dosageInstruction.doseAndRate.doseRange")
                 _check_choice(rate, ("rateRatio", "rateRange", "rateQuantity"), "dosageInstruction.doseAndRate.", errors)

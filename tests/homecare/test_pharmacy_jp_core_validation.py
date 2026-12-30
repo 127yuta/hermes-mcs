@@ -426,6 +426,21 @@ class TestJpCoreValidation(unittest.TestCase):
         sample.pop("quantity")
         self.assertHas(sample, "quantity")
 
+    def test_non_injection_dose_strength_coding_when_supplied(self):
+        sample = oral_request()
+        rate = sample["dosageInstruction"][0]["doseAndRate"][0]
+        coding = {"system": STRENGTH_TYPE_SYSTEM, "code": "1"}
+        rate["type"] = {"coding": [coding]}
+        self.assertEqual(validation.validate(sample), [])
+        coding.update(code="2", system="http://jpfhir.jp/fhir/core/mhlw/CodeSystem/MedicationIngredientStrengthType")
+        self.assertEqual(validation.validate(sample), [])
+        coding["code"] = "9"
+        self.assertHas(sample, "dosageInstruction.doseAndRate.type.coding.code")
+        coding["system"] = "urn:synthetic-invalid"
+        self.assertHas(sample, "dosageInstruction.doseAndRate.type.coding.system")
+        rate["type"] = {"coding": []}
+        self.assertHas(sample, "dosageInstruction.doseAndRate.type.coding")
+
     def test_strength_system_alias_duplicate_numbers_and_item_choice(self):
         sample = injection_request()
         ingredient = sample["contained"][0]["ingredient"][0]
