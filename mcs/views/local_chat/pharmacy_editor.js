@@ -3114,11 +3114,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (busy || blocked || form.rxComposing || previewPaused || !scope.writable() || !current && linkage?.problem()) return;
     if (!active()) return;
     retireStarts();
-    if (rxProblems(form).length) {
+    const issues = rxProblems(form);
+    if (issues.length) {
       // A pending day count can be dismissed without another input event.
       previewPaused = !!grid.bulkDays;
       comparisonFailed();
-      outlook.replaceChildren(el("h3", "前回との違い"), el("p", "必要な欄を入力すると、前回との違いが表示されます。", "hc-quiet"));
+      const {corrections, inputs} = readFocus.issueCounts(issues);
+      const hint = corrections ? "確定権限のある薬剤師に訂正を依頼してください。" + (inputs ? "要入力の欄も確認してください。" : "") :
+        "必要な欄を入力すると、前回との違いが表示されます。";
+      outlook.replaceChildren(el("h3", "前回との違い"), el("p", hint, "hc-quiet"));
       return;
     }
     const submission = captureSubmission(values());

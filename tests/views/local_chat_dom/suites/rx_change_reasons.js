@@ -295,6 +295,28 @@ async function medicationCorrectionNotice() {
   } finally {done();}
 }
 
+async function medicationCorrectionPreview() {
+  const request = "確定権限のある薬剤師に訂正を依頼してください。";
+  const ordinary = "必要な欄を入力すると、前回との違いが表示されます。";
+  for (const pharmacist of [false, true]) {
+    const {h, grid, form, done} = medicationCase([medPlan], pharmacist);
+    try {
+      await settle();
+      const hint = () => form.querySelector(".rx-outlook").querySelector("p").textContent;
+      const amount = grid.rows()[1].inputs.amount;
+      const change = async value => {h.type(form, value, amount); h.flush(); await settle();};
+      await change("");
+      assert.equal(hint(), pharmacist ? ordinary : request + "要入力の欄も確認してください。");
+      const compared = () => h.posts.some(([path]) => path.endsWith("prescription.preview"));
+      assert.ok(!compared());
+      await change("1");
+      assert.equal(compared(), pharmacist);
+      if (!pharmacist) assert.equal(hint(), request);
+      assert.equal(h.created().length + h.updated().length + h.reviews.length, 0);
+    } finally {done();}
+  }
+}
+
 async function medicationCorrectionSearch() {
   const hold = {relation: "hold", previous: medPlan.previous, starts_on: medPlan.starts_on,
     evidence: "prescription", confirmation: "confirmed"};
@@ -349,6 +371,8 @@ async function medicationCorrectionFinder() {
     filter.listeners.change();
     assert.equal(statusText(), "2薬 / 全2薬　非表示0薬　薬剤師の訂正が必要　表示1件");
     assert.match(statusText(), /2薬 \/ 全2薬.*表示1件/);
+    const caption = () => dialog.querySelector(".rx-batch-caption");
+    assert.ok(caption().querySelectorAll(".rx-find-count").some(node => node.textContent === "要入力0件"));
     h.type(dialog, "合成薬Ｂ", dialog.querySelector("input"));
     assert.match(content(dialog), /1薬 \/ 全2薬.*表示1件.*合成薬Ｂ/s);
     button(dialog, "移動").click();
@@ -358,10 +382,11 @@ async function medicationCorrectionFinder() {
     assert.ok(document.activeElement === dialog.querySelector(".rx-batch-choices"));
     h.type(form, "3", grid.rows()[0].inputs.amount);
     assert.ok(button(dialog, "移動").disabled);
+    assert.equal(content(caption()), "");
     assert.match(statusText(), /0薬 \/ 全2薬.*表示0件/);
     h.type(form, "", grid.rows()[1].inputs.amount);
     assert.ok(button(dialog, "移動").disabled, "a different matching field must not replace the original selection");
-    assert.deepEqual(dialog.querySelectorAll(".rx-find-count").map(node => node.textContent),
+    assert.deepEqual(dialog.querySelector(".rx-find-status").querySelectorAll(".rx-find-count").map(node => node.textContent),
       ["1薬 / 全2薬", "非表示1薬", "薬剤師の訂正が必要・", "要入力1件", "（明細1件・", "受付とメモ0件）", "表示1件"]);
     assert.equal(statusText(),
       "1薬 / 全2薬　非表示1薬　薬剤師の訂正が必要・要入力1件（明細1件・受付とメモ0件）　表示1件　" +
@@ -1998,6 +2023,7 @@ async function medicationOverlap() {
 
 module.exports = [
   whenPharmacy(collected("1793 薬剤師の訂正と未入力を別に示し、対象と一覧を往復する", medicationCorrectionNotice)),
+  whenPharmacy(collected("1793 前回との比較を保留した理由を訂正権限と未入力に応じて示す", medicationCorrectionPreview)),
   whenPharmacy(collected("1793 訂正が必要な薬を今回の行だけで検索し、並べ替え後も同じ変更を示す", medicationCorrectionSearch)),
   whenPharmacy(collected("1793 同じ処方の新旧2薬から一つの変更を開き、検索結果へ戻る", medicationCorrectionFinder)),
   whenPharmacy(collected("1793 確定権限に応じて確認済みの変更と理由付きの変更を区別する", medicationCorrectionAuthority)),
