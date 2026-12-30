@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "一部だけ観察した旧包で変更薬の見直し漏れを修正",
+  "summary": "旧包で一包化の予定だった薬の一部だけを観察したとき、観察に含まれていない変更薬も未確認のまま見直し範囲に残ります。予定だけで実際に同包だったとは判断しません。",
+  "upgrade": "設定変更は不要です。これまでの処方や観察記録は書き換えません。",
+  "details": [
+    "同じ日付と服用時点の一包化予定で結び付く薬だけを対象にし、別群・包外・別包の既存の除外を維持します。",
+    "実包の内訳が確認されている日は、選択したのに内訳に入らなかった薬を同包の手掛かりにしません。処方の影響一覧で1薬ずつ照合する仮想観察では従来どおり補足しません。"
+  ],
+  "refs": [
+    "#1767",
+    "mcs/homecare/pharmacy/pharmacy_pack_review_scope.py",
+    "tests/homecare/test_pharmacy_pack_review_scope.py",
+    "docs/specs/pharmacy-pack-review-scope.md"
+  ]
+}

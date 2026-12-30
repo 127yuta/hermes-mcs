@@ -126,28 +126,125 @@ def _ranges(old, number, item, row):
                 return
 
 
-def _companions(old, changed, affected, day, slot, reasons):
+def _group_context(old, slot):
     groups = old["prep_groups"]
     excluded = {n for n, line in enumerate(old["lines"], 1) if line.get("pack_exclusion")}
     applicable = [g for g in groups if not g["timings"] or slot in g["timings"]]
     excluded.update(n for g in applicable if g["kind"] == "separate" for n in g["positions"])
     packs = [set(g["positions"]) for g in applicable if g["kind"] == "one_pack"]
+    return packs, excluded
+
+
+def _pack_context(old, day, slot):
+    groups = old["prep_groups"]
+    packs, excluded = _group_context(old, slot)
+    uncertain = []
     for rule in old.get("instructions", ()):
         if (rule["kind"] != "packing" or rule["status"] in ("none", "not_applicable")
                 or rule.get("timings") and slot not in rule["timings"]
                 or not rule.get("starts_on", day) <= day <= rule.get("ends_on", day)):
             continue
         selected = positions(rule["targets"], old["lines"], groups)
-        if rule["status"] != "confirmed" and any(pack & changed and pack & selected for pack in packs):
-            reasons.add("pack_unknown")
+        if rule["status"] != "confirmed":
+            uncertain.append(selected)
         if rule["status"] != "confirmed" or rule["value"]["method"] in ("separate", "excluded"):
             excluded.update(selected)
+    return packs, excluded, uncertain
+
+
+def _companions(old, changed, affected, day, slot, reasons):
+    packs, excluded, uncertain = _pack_context(old, day, slot)
+    if any(pack & changed and pack & selected for selected in uncertain for pack in packs):
+        reasons.add("pack_unknown")
     active = changed - excluded
     members = set().union(*(pack for pack in packs if pack & active)) - excluded
     if changed - members:
         reasons.add("pack_unknown")
     return {n: all(daily for _, _, daily in spans) for n in members - affected
             if (spans := list(_spans(old, n, slot, day, day)))}
+
+
+def _position_numbers(old, refs):
+    """処方版・指示版まで一致した行だけを、旧版の表示順へ戻す。"""
+    keys = stored_positions(old)
+    if not keys:
+        return set()
+    version = old.get("instruction_version")
+    found = set()
+    for ref in refs:
+        if (ref.get("prescription_id") != old["prescription_id"] or ref.get("prescription_version") != old["version"]
+                or not positive(ref.get("position")) or ref["position"] not in keys
+                or ("instruction_version" in old and ref.get("instruction_version", version) != version)):
+            continue
+        found.add(keys.index(ref["position"]) + 1)
+    return found
+
+
+def _packet_positions(old, row, day):
+    packet = row.get("packet")
+    if (not isinstance(packet, dict) or not all(calendar_date(packet.get(k)) for k in ("starts_on", "ends_on"))
+            or not packet["starts_on"] <= day <= packet["ends_on"]):
+        return None
+    return _position_numbers(old, packet.get("members") or ())
+
+
+def _exact_pack_linked(old, row, day, slot, number):
+    observed = _position_numbers(old, row["targets"])
+    if packet := _packet_positions(old, row, day):
+        # 選択したのに実包の内訳へ入らなかった行は、その包の手掛かりにしない。
+        observed &= packet
+    if not observed:
+        return False
+    packs, excluded, _ = _pack_context(old, day, slot)
+    anchors = {n for n in observed - excluded if list(_spans(old, n, slot, day, day))}
+    return number not in excluded and any(number in pack and pack & anchors for pack in packs)
+
+
+def _linked_slots(old, number, item):
+    slots = set((item or {}).get("timings") or SLOTS)
+    line = old["lines"][number - 1] if positive(number) and number <= len(old["lines"]) else None
+    if line and (line_slots := expected.line_timings(line)):
+        slots &= set(line_slots)
+    return [slot for slot in SLOTS if slot in slots]
+
+
+def _bounded_days(old, row, number, item):
+    if not item or not positive(number) or number > len(old["lines"]):
+        return ()
+    line = old["lines"][number - 1]
+    lower = [value for value in (item.get("starts_on"), line.get("started_on"), row.get("starts_on")) if calendar_date(value)]
+    upper = [value for value in (item.get("ends_on"), line.get("ended_on"), row.get("ends_on")) if calendar_date(value)]
+    if not lower or not upper:
+        return None
+    start, end = max(lower), min(upper)
+    return range(date.fromisoformat(start).toordinal(), date.fromisoformat(end).toordinal() + 1) if start <= end else ()
+
+
+def _potential_pack_linked(old, row, number, item):
+    """日付の外枠を作れないとき、日付に依存しない群構成だけで可能性を確かめる。"""
+    observed = _position_numbers(old, row["targets"])
+    if not observed:
+        return False
+    for slot in _linked_slots(old, number, item):
+        packs, excluded = _group_context(old, slot)
+        anchors = observed - excluded
+        if number not in excluded and any(number in pack and pack & anchors for pack in packs):
+            return True
+    return False
+
+
+def _pack_linked(old, row, day, slot, number, item=None):
+    """同じ日時の一包化予定で、観察した行と対象外の行を結び付ける。実包の証拠にはしない。"""
+    if not positive(number):
+        return False
+    if day:
+        slots = [slot] if slot in SLOTS else _linked_slots(old, number, item) if slot == "unknown" else []
+        return any(_exact_pack_linked(old, row, day, linked, number) for linked in slots)
+    days = _bounded_days(old, row, number, item)
+    if days is None:
+        return _potential_pack_linked(old, row, number, item)
+    return any(_exact_pack_linked(old, row, date.fromordinal(ordinal).isoformat(), linked, number)
+               for ordinal in days for linked in _linked_slots(old, number, item))
 
 
 def stored_positions(old):
@@ -179,7 +276,7 @@ def _binding(old, row, number):
     return False if len(valid) == len(targets) and not unmapped else None
 
 
-def _by_day(old, items, resumes, row):
+def _by_day(old, items, resumes, row, *, supplement=True):
     """観察内の全薬で対象日を共有し、どの日にも割り当てられない分だけ日付不明に残す。"""
     dates, periods = set(), []
     for number, item in items:
@@ -188,28 +285,38 @@ def _by_day(old, items, resumes, row):
             periods.append((span, (number, item, bound, daily, tail)))
             if bound is not False and (daily or len(span) == 1):
                 dates.update(span)
+            elif supplement and (daily or len(span) == 1):
+                dates.update(d for d in span if _pack_linked(old, row, date.fromordinal(d).isoformat(), row["timing"], number, item))
     result = {date.fromordinal(day).isoformat(): [entry for span, entry in periods if day in span] for day in dates}
     if rest := [entry for span, entry in periods if not span or not all(day in dates for day in span)]:
         result[None] = rest
     if result:
         for number, item in resumes:
-            if (bound := _binding(old, row, number)) is False:
-                continue
+            bound = _binding(old, row, number)
             for span, daily, _ in _ranges(old, number, item, row):
-                entry = (number, item, bound, daily, True)
                 for key in [date.fromordinal(d).isoformat() for d in span] if span else [None]:
-                    if key is None or key in result:
-                        result.setdefault(key, []).append(entry)
+                    if key is not None and key not in result:
+                        continue
+                    use = bound
+                    if bound is False:
+                        if not supplement or not _pack_linked(old, row, key, row["timing"], number, item):
+                            continue
+                        use = None
+                    result.setdefault(key, []).append((number, item, use, daily, True))
     return result
 
 
-def _review(old, row, ref, by_day, handling, historical):
+def _review(old, row, ref, by_day, handling, historical, *, supplement=True):
     day, slot = ref.moment
     changed, pending, reasons = set(), set(), set()
     confirmed = {n for n, it, b, d, t in by_day[day] if b and d and day and not t and it["confirmation"] == "confirmed" and it["relation"] not in ("unknown", "resume")}
     for number, item, bound, daily, tail in by_day[day]:
-        if bound is False or (tail and item["relation"] != "resume" and number in confirmed):
+        if tail and item["relation"] != "resume" and number in confirmed:
             continue
+        if bound is False:
+            if not supplement or not _pack_linked(old, row, day, slot, number, item):
+                continue
+            bound = None
         if not bound or not daily or not day:
             reasons.add("schedule_unknown" if bound else "target_unknown")
         uncertain = tail or item["confirmation"] != "confirmed" or item["relation"] == "unknown"
@@ -274,12 +381,13 @@ def review_scope(old, changes, observations, *, handling=None, with_change_numbe
             change = numbered_change(change)
         items, resumes = _changes(old, change)
         for row in rows:
-            by_day = _by_day(old, items, resumes, row)
+            supplement = not with_change_numbers
+            by_day = _by_day(old, items, resumes, row, supplement=supplement)
             for day in by_day:
                 ref = Reference(_edition(change), _edition(old), (row["observation_id"], row["version"]),
                                 (day, row["timing"]), (row["place_kind"], row["place"]))
                 if ref not in result:
-                    result[ref] = _review(old, row, ref, by_day, (handling or {}).get(ref, {}), historical)
+                    result[ref] = _review(old, row, ref, by_day, (handling or {}).get(ref, {}), historical, supplement=supplement)
                     if result[ref] and with_change_numbers:
                         changed = {d["position"] for d in result[ref]["changed"]}
                         result[ref]["change_numbers"] = sorted({it["change_no"] for pos, it, bound, daily, tail

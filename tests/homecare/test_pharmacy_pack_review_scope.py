@@ -33,6 +33,10 @@ def _seen(key=1, timing=PM, **fields):
     return dict(dict(patient_id=7, observation_id=key, version=1, place="自宅", place_kind="calendar", source="direct", result="set", witnessed=True, current=True, stale=False, timing=timing, starts_on="2027-01-01", ends_on=END, targets=targets), **fields)
 
 
+def _target(position):
+    return dict(prescription_id=11, prescription_version=3, position=position, stale=False)
+
+
 def _names(row):
     return {key: [drug["drug_name"] for drug in row[key]] for key in ("changed", "pending", "planned_companions")}
 
@@ -204,6 +208,44 @@ class PackReviewScope(TestCase):
         item = _stop(relation="replace", position=2, role="temporary", ends_on=END, last_timing=PM)
         r, = review_scope(old, [_change(item, key=22)], [seen])
         self.assertTrue((_names(r), r["handling"]) == (dict(changed=["A"], pending=[], planned_companions=["B"]), {}) and not ({"packet", "packets_per_dose"} & r.keys() or review_scope(old, [_change(dict(item, relation="add"), key=22)], [seen])))
+
+    def test_partial_observation_keeps_same_pack_changes_unconfirmed(self):
+        old = _old()
+        row_b = _seen(targets=[_target(4)])
+        result = review_scope(old, [_change(_stop())], [row_b])
+        self.assertEqual([r["reference"].moment for r in result], [(d, PM) for d in DAYS])
+        for row in result:
+            self.assertEqual(_names(row), dict(changed=[], pending=["A"], planned_companions=[]))
+            self.assertEqual((row["group"], row["observed_set"]), ("unknown", False))
+            self.assertIn("target_unknown", row["reasons"])
+        row_a = _seen(targets=[_target(2)])
+        both = review_scope(old, [_change(_stop(), _stop(2))], [row_a])
+        self.assertEqual([_names(r) for r in both], [dict(changed=["A"], pending=["B"], planned_companions=[])] * len(DAYS))
+        self.assertFalse(review_scope(old, [_change(_stop())], [row_b], with_change_numbers=True))
+
+    def test_partial_observation_respects_packet_boundaries_and_unknown_dates(self):
+        old = _old()
+        for position in (6, 8, 10):
+            row = _seen(targets=[_target(position)])
+            self.assertFalse(review_scope(old, [_change(_stop())], [row]))
+            self.assertFalse(review_scope(old, [_change(_stop())], [dict(row, starts_on="", ends_on="")]))
+        undated, = review_scope(old, [_change(_stop())], [_seen(starts_on="", ends_on="", targets=[_target(4)])])
+        self.assertEqual((undated["reference"].moment, _names(undated)["pending"]), ((None, PM), ["A"]))
+        self.assertTrue({"date_unknown", "target_unknown"} <= set(undated["reasons"]))
+        unknown_time, = review_scope(old, [_change(_stop())], [_seen(timing="unknown", starts_on=START, ends_on=START, targets=[_target(4)])])
+        self.assertEqual((unknown_time["reference"].moment, _names(unknown_time)["pending"]), ((START, "unknown"), ["A"]))
+        self.assertIn("timing_unknown", unknown_time["reasons"])
+        continuing = _old()
+        continuing["lines"][0]["ended_on"] = None
+        undated_continuing, = review_scope(continuing, [_change(_stop())], [_seen(starts_on="", ends_on="", targets=[_target(4)])])
+        self.assertEqual(_names(undated_continuing)["pending"], ["A"])
+        packed = _seen(targets=[_target(4)], packet=dict(members=[_target(4)], starts_on=START, ends_on=END, packets_per_dose=1))
+        self.assertEqual(len(review_scope(old, [_change(_stop())], [packed])), len(DAYS))
+        outside = _seen(targets=[_target(6), _target(10)], packet=dict(members=[_target(10)], starts_on=START, ends_on=END, packets_per_dose=1))
+        self.assertFalse(review_scope(old, [_change(_stop())], [outside]))
+        morning_only = _old()
+        morning_only["prep_groups"][0]["timings"] = [AM]
+        self.assertFalse(review_scope(morning_only, [_change(_stop())], [_seen(targets=[_target(4)])]))
 
     def test_replay_restoration_withdrawal_and_late_observation_keep_the_original(self):
         old, seen, change = _old(), _seen(starts_on=END), _change(_stop(), _stop(2))
