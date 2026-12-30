@@ -1875,7 +1875,14 @@ function rxGrid(record, options = {}) {
     });
     grid.load(saved, prep_groups, mixes);
     originRecord = keepOrigin(savedRecord);
-    rps().forEach((rp, index) => {rp.adopt({...states[index], review: null}); rp.refreshHead();});
+    rps().forEach((rp, index) => {
+      const state = states[index];
+      // 前回からの自動入力は登録まで。再照合で外せる下書きに戻さず、履歴から開いたときと同じ期間を使う。
+      // 職員が一括入力した開始日とその計算結果は、引き続き同じ画面で変更できる。
+      const period = state.periodOrigin === "auto" ? rp.carry() : state;
+      rp.adopt({...period, direction: state.direction, review: null});
+      rp.refreshHead();
+    });
   }
 
   // ---- Menus.
