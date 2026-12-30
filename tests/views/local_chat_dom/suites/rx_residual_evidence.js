@@ -1063,27 +1063,52 @@ async function checkManualStockOnResume() {
         assert.ok(!trial(a) && !trial(b));
       }
     }
-    // An edition-wide discard ends *all* of its outstanding denial handlers.
-    const pendingA = await open();
+    // Removing a row alone does not supersede a denial for the current edition.
     const loadB = button(b.moreBox, "残薬調整を確認");
+    const active = await open();
     await loadB.onclick(); await flush();
-    let lateA;
-    h.writes[previewRoute] = body => !body.schedule_preview ? success(body) :
-      body.schedule_preview.changes[0].position === 1
-        ? new Promise(resolve => {lateA = () => resolve({ok: false, status: 403, data: {}});})
-        : {ok: false, status: 403, data: {}};
-    await type(pendingA, "22");
-    await type(trial(b), "23");
-    assert.ok(!trial(a) && !trial(b));
+    let denyRemoved;
+    h.writes[previewRoute] = body => body.schedule_preview
+      ? new Promise(resolve => {denyRemoved = () => resolve({ok: false, status: 403, data: {}});}) : success(body);
+    await type(trial(b), "22");
+    grid.removeRow(b);
     h.writes[previewRoute] = success;
-    await loadB.onclick(); await flush();
-    const reopenedB = trial(b);
-    await type(reopenedB, "25");
-    lateA(); await flush();
-    assert.equal(reopenedB.value, "25");
-    assert.equal(trial(b), reopenedB);
-    await type(reopenedB, "");
-    await resume();
+    assert.equal(active.value, "21");
+    denyRemoved(); await flush();
+    assert.equal(active.value, "");
+    assert.ok(!trial(a));
+    grid.undo();
+    await flush();
+    // An edition-wide discard ends *all* of its outstanding denial handlers.
+    for (const remove of [false, true]) {
+      await open();
+      await loadB.onclick(); await flush();
+      const [pending, remaining, reload] = remove ? [b, a, load] : [a, b, loadB];
+      let refuse;
+      h.writes[previewRoute] = body => !body.schedule_preview ? success(body) :
+        body.schedule_preview.changes[0].position === pending.loadedPosition
+          ? new Promise(resolve => {refuse = () => resolve({ok: false, status: 403, data: {}});})
+          : {ok: false, status: 403, data: {}};
+      await type(trial(pending), "22");
+      assert.equal(typeof refuse, "function");
+      // Keep the first row at its saved position so its use can be verified again.
+      if (remove) grid.removeRow(pending);
+      await type(trial(remaining), "23");
+      assert.ok(!trial(a) && !trial(b));
+      h.writes[previewRoute] = success;
+      await reload.onclick(); await flush();
+      const reopened = trial(remaining);
+      reopened.focus();
+      await type(reopened, "25");
+      refuse(); await flush();
+      assert.equal(reopened.value, "25");
+      assert.equal(trial(remaining), reopened);
+      assert.equal(document.activeElement, reopened);
+      assert.match(content(remaining.moreBox), /交付案25日分で試算/);
+      await type(reopened, "");
+      if (remove) grid.undo();
+      await resume();
+    }
     // A new evidence read supersedes a refusal to a previous read.
     const refreshed = await open();
     let lateDenial;

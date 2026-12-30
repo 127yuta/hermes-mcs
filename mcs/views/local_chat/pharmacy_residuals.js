@@ -467,6 +467,7 @@ function residualCorrection(row) {
   row.moreBox.append(area);
   const compare = !legacy && grid.savedComparison?.record() === rx && grid.savedComparison.bind(row, matches, button);
   const trials = grid.residualTrials ??= new Set();
+  const edition = grid.residualTrialEdition ??= sectionRuntime({turn: 0}, "turn");
   let guard, impact, plan, latestRead;
   const retire = () => {
     trials.delete(checkTrial);
@@ -530,13 +531,14 @@ function residualCorrection(row) {
   };
   // Share one read per return across the open rows of this prescription.
   grid.resumeResidualTrials ??= (discard = false) => {
+    // Invalidate outstanding replies even for removed rows, which grid.rows() no longer visits.
+    if (discard) edition.cancel();
     let pending;
     const read = params => pending ??= api("hc/pharmacy/residuals", params, {signal: globalThis.AbortSignal?.timeout?.(15000)});
     for (const drug of grid.rows()) drug.resumeEvidence?.(discard ? null : read);
   };
   row.resumeEvidence = read => {
     if (!read) {
-      latestRead = null;
       const focused = plan && document.activeElement === plan.input;
       clear();
       if (focused && rxShown(button)) button.focus();
@@ -588,7 +590,7 @@ function residualCorrection(row) {
     // Editing a line retires its projection. Only a newer read supersedes a
     // denial of access to the same prescription and edition.
     latestRead = read;
-    const sameEdition = () => latestRead === read && scope.current() && grid.viewSource() === rx && rx.version === version;
+    const sameEdition = edition.follow(() => latestRead === read && scope.current() && grid.viewSource() === rx && rx.version === version);
     const ownsRead = () => read.current() && sameEdition();
     const onError = error => sameEdition() && rejectedSource(error);
     const loading = "残薬調整を確認しています…";
