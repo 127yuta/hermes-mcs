@@ -1126,6 +1126,13 @@ async function checkCorrectionConfirmation() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1882 登録後の指図選択を操作説明に表示", () => {
+    const h = rxWorkspaceHarness();
+    try {
+      assert.match(h.run("RX_KEY_HINTS"), /登録した処方を調剤ボードで開く.*種別と訪問日/);
+      assert.deepEqual(h.posts, []);
+    } finally {h.restore();}
+  })),
   whenPharmacy(collected("1750 根拠の一部が変わったら採用中の全行を再確認して処方全体を確定", checkSavedCarryover)),
   whenPharmacy(collected("1754 訂正で服用期間の確定を維持する場合と外す場合を区別", checkCorrectionConfirmation)),
   whenPharmacy(direct(checkPaperRowIdentity)),

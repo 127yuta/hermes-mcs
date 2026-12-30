@@ -761,6 +761,7 @@ async function checkRegistrationLink() {
     assert.equal(destination.screen, "pharmacy.dispensing");
     assert.equal(destination.prescription, 25);
     assert.equal(destination.workTarget.prescriptionVersion, 1);
+    assert.equal(destination.workTarget.registeredOrder, 25);
     assert.equal(destination.workTarget.visit, 41);
     assert.equal(destination.workTarget.order, null);
     assert.equal(destination.workTarget.sourceOnly, true);
@@ -843,6 +844,66 @@ async function withDispensingDraft(test) {
   }
 }
 
+async function checkRegisteredOrderResolution() {
+  await withDispensingDraft(async ({root, row, model, rx, posts, reviews}) => {
+    model.resident = true;
+    model.staff[0].qualifications = ["core.clerk"];
+    const order = {...row, current_version: 3}, other = {...order, order_id: 9, kind: "partial"};
+    const receipt = {action: "link_receipt", optional: true, patient_id: 17, prescription_id: 23, receipt_ids: [19]};
+    const requests = [];
+    let answer, detail = order;
+    sandbox.api = async (route, params) => {
+      requests.push({...params});
+      if (route.endsWith(".board")) return {items: [order], focus_order_id: 8};
+      if (route.endsWith(".order")) return {record: detail, prescription: rx(23),
+        handoff: {role: "general", has_order: true, order: detail}};
+      if (route.endsWith("/prescriptions") && params.part === "dispensing-handoff") return {handoff: await answer()};
+      throw Error("unexpected request");
+    };
+    const show = async response => {
+      requests.length = 0;
+      answer = typeof response === "function" ? response : () => ({create_new: false, ...response});
+      sandbox.showDispensingBoard({patient: 17, prescription: 23, workTarget: {patient: 17, prescription: 23,
+        prescriptionVersion: 3, registeredOrder: 23, current: sandbox.careScopeGuard()}});
+      await settle();
+      assert.deepEqual(requests[1], {part: "dispensing-handoff", patient: 17, id: 23, version: 3, actor: 1});
+      assert.equal(button(root, "指図を作成"), null);
+      return root.querySelector(".dispensing-detail");
+    };
+    for (const value of [{state: "read_failed"}, {state: "not_found"}, {state: "voided"}, {state: "cancelled"},
+      {state: "incomplete", candidates: [order]}, {state: "resolved", target: {...order, patient_id: 41}},
+      {state: "choose", candidates: [order, order]}, {state: "resolved", target: {...order, status: "cancelled"}},
+      () => {throw Error("合成の取得失敗");}]) {
+      const area = await show(value);
+      assert.ok(button(area, "指図を再読込"));
+      assert.equal(requests.length, 2);
+    }
+    let area = await show({state: "choose", candidates: [order, other]});
+    assert.equal(requests.length, 2);
+    const choices = area.querySelectorAll(".dispensing-entry");
+    assert.equal(choices.length, 2);
+    await choices[0].onclick();
+    await settle();
+    assert.deepEqual(requests[2], {part: "handoff", patient: 17, prescription: 23, prescription_version: 3,
+      id: 8, version: 1, actor: 1});
+    assert.doesNotMatch(content(area), /薬剤師の確認点/);
+    await choices[1].onclick();
+    assert.equal(requests.length, 3);
+    answer = () => ({state: "cancelled", create_new: false});
+    await button(area, "同じ処方の指図を選び直す").onclick();
+    await settle();
+    assert.match(content(area), /指図は取消済み/);
+    assert.equal(button(root, "指図を作成"), null);
+    area = await show({state: "resolved", target: order, receipt_guidance: receipt});
+    assert.ok(button(area, "処方箋の受取を関連付ける（任意）"));
+    detail = {...order, version: 2};
+    area = await show({state: "resolved", target: order});
+    assert.match(content(area), /版が変わりました/);
+    assert.deepEqual(posts, []);
+    assert.deepEqual(reviews, []);
+  });
+}
+
 async function checkPharmacistOrderReview() {
   await withDispensingDraft(async ({root, model, row, rx, posts, reviews}) => {
     model.resident = true;
@@ -860,12 +921,15 @@ async function checkPharmacistOrderReview() {
         inquiries: [{inquiry_id: id + 10, status_kind: "unanswered", unresolved: true}], residual_uses: [use]};
       return {record: {...order, pharmacist_diff}, prescription: {...rx(23), lines: [line]}};
     };
-    let read = response;
+    let read = response, links = [];
     sandbox.api = async (route, params) => {
       calls.push({...params});
       if (route.endsWith(".board")) return {items: orders};
       assert.ok(route.endsWith(".order"));
-      return read(params.id);
+      const result = await read(params.id);
+      if (params.part !== "handoff") return result;
+      const {pharmacist_diff: diff, ...order} = result.record;
+      return {...result, record: order, handoff: {role: "pharmacist", has_order: true, order, diff, links}};
     };
     sandbox.showDispensingBoard();
     await settle();
@@ -875,9 +939,37 @@ async function checkPharmacistOrderReview() {
     assert.equal(calls.length, 1);
     assert.doesNotMatch(content(root), /薬剤師の確認点|照会 18/);
     await open(0);
-    assert.deepEqual(calls.at(-1), {id: 8, patient: 17, prescription: 23, actor: 1, part: "pharmacist-diff"});
+    assert.deepEqual(calls.at(-1), {id: 8, patient: 17, prescription: 23, actor: 1, part: "handoff", version: 1, prescription_version: 3});
     assert.match(content(panel()), /照会 18.*未回答.*合成薬A.*夕.*照会 42.*一部反映.*未取得.*旧包/s);
     assert.equal(button(panel(), "1行目を開く"), null);
+    const target = {patient: 17, prescription: 23, prescriptionVersion: 3};
+    const position = {kind: "on_hand", destination: "line", target, target_key: "line:1", line: 1};
+    const inquiry = {kind: "inquiry", destination: "inquiry", target, inquiry_id: 18, dated_on: "2026-12-01"};
+    links = [position, inquiry];
+    await open(0);
+    assert.match(content(panel()), /照会 18 2026-12-01.*未回答.*確認先を開く/s);
+    assert.match(content(panel()), /手持ちと交付.*合成薬A.*夕.*1行目を開く/s);
+    const saved = sandbox.pharmacyOpenRegister;
+    const destinations = [];
+    try {
+      sandbox.pharmacyOpenRegister = (work, section, line) =>
+        destinations.push([work.order, work.orderVersion, work.orderReference?.inquiry, section, line]);
+      const jump = button(panel(), "1行目を開く");
+      jump.click();
+      button(panel(), "確認先を開く").click();
+      assert.deepEqual(destinations, [[8, 1, undefined, "prescriptions", 1], [8, 1, 18, "prescriptions", null]]);
+      for (const broken of [{...position, target: {...target, prescriptionVersion: 2}}, {...position, target: null},
+        {...position, target_key: "line:2"}, {...position, line: 2}, {...position, target: {...target, patient: 44}}]) {
+        links = [broken];
+        await open(0);
+        assert.equal(button(panel(), "1行目を開く"), null);
+        assert.match(content(panel()), /参照先の版を確認できません/);
+      }
+      jump.click();
+      assert.equal(destinations.length, 2);
+    } finally {sandbox.pharmacyOpenRegister = saved;}
+    links = [];
+    await open(0);
     const source = button(panel(), "処方ID 23 第3版を確認");
     assert.ok(source);
     staff.qualifications = ["core.clerk"];
@@ -2095,7 +2187,7 @@ async function checkChangeImpactDispensingRegression() {
 }
 
 module.exports = [whenPharmacy(direct(checkDispensingBoard)), whenPharmacy(direct(checkRegistrationLink)),
-  ...[checkPharmacistOrderReview, checkMissingInstructionTarget, checkInstructionPrescriptionVersion, checkEpisodeNavigation, checkPharmacyWorkflow,
+  ...[checkRegisteredOrderResolution, checkPharmacistOrderReview, checkMissingInstructionTarget, checkInstructionPrescriptionVersion, checkEpisodeNavigation, checkPharmacyWorkflow,
     checkSelectedVisit, checkOtherOrderVisit, checkResumeOrder, checkAuditDraft, checkOrderDraft, checkSavedOrder,
     checkOlderDispensingPrescriptions, checkDispensingPageChanges, checkChangeImpactDispensingRegression]
     .map(check => whenPharmacy(collected(check.name, check)))];
