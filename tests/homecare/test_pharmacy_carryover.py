@@ -109,7 +109,8 @@ class TestCarryover(TestCase):
     def _windows(self, old, drugs, keys, **fields):
         """#1748 の実際の初日・全期間の応答を、保存前と保存後の両方で照合する。"""
         for saved in (False, True):
-            current = self.w.create("2027-01-01", drugs, **fields) if saved else self.draft(drugs, **fields)
+            current = (self.w.saved_course(self.w.create("2027-01-01", drugs, **fields)) if saved
+                       else self.draft(drugs, **fields))
             full = (review.regular_references(self.db, self.patient, current, through="2027-01-28") if saved
                     else review.preview_references(self.db, current, {"through": "2027-01-28"}))
             for refs in (None, full):
@@ -160,7 +161,7 @@ class TestCarryover(TestCase):
         for issued, saved in product(("2026-12-12", "2026-12-22"), (False, True)):
             with self.subTest(issued=issued, saved=saved):
                 old, drugs = self._overlap_case()
-                current = self.w.create("2027-01-01", drugs) if saved else self.draft(drugs)
+                current = self.w.saved_course(self.w.create("2027-01-01", drugs)) if saved else self.draft(drugs)
                 initial = self.read(old, current, "DBAC")
                 self.assertEqual(_rows(initial)["A"]["period"]["next_start"], "2027-01-01")
                 self.w.create(issued, [_drug("A", days=3)], kind="temporary")
@@ -256,7 +257,7 @@ class TestCarryover(TestCase):
         for saved, uncertain, explicit in product((False, True), repeat=3):
             with self.subTest(saved=saved, uncertain=uncertain, explicit=explicit):
                 old, drugs = self._overlap_case()
-                current = self.w.create("2027-01-01", drugs) if saved else self.draft(drugs)
+                current = self.w.saved_course(self.w.create("2027-01-01", drugs)) if saved else self.draft(drugs)
                 initial = self.read(old, current, "DBAC")
                 self.assertEqual(_rows(initial)["A"]["period"]["next_start"], "2027-01-01")
                 extra = _drug("A", days=3, started_on="2027-01-05", ended_on="2027-01-07")
@@ -867,7 +868,7 @@ class TestCarryover(TestCase):
         stop = _item("stop", start="2027-01-05", previous=_ref(first), timings=["evening"])
         fields = {"lines": _twice_daily("DAB", 28), "prep_groups": [], "mixes": [], "medication_changes": [stop]}
         for saved in (False, True):
-            current = (self.w.update(first, **fields) if saved else
+            current = (self.w.saved_course(self.w.update(first, **fields)) if saved else
                        prescriptions.draft(self.db, fields, prescription_id=first["prescription_id"],
                                            expected_version=first["version"]))
             full = review.regular_references(self.db, self.patient, current, through="2027-01-28")
@@ -981,7 +982,8 @@ class TestCarryover(TestCase):
                         role="unknown", relation="unknown")
         drugs = [_drug("A", slots=("evening",)), _drug("A", 2, amount="2"), _drug("A", 3)]
         for saved in (False, True):
-            current = self.w.create("2027-01-01", drugs, changes=[pending]) if saved else self.draft(drugs, changes=[pending])
+            current = (self.w.saved_course(self.w.create("2027-01-01", drugs, changes=[pending])) if saved
+                       else self.draft(drugs, changes=[pending]))
             rows = _rows(self.read(old, current, "EXM"))
             self.assertIn("pending", rows["M"]["period"]["reasons"])
             self.assertEqual(_pack(rows["M"]), [("2027-01-01", "2027-01-03", True), ("2027-01-04", "2027-01-28", False)])
@@ -1140,7 +1142,7 @@ class TestCarryover(TestCase):
         used = review.preview_references(self.db, draft, {"used": str(old["prescription_id"])})
         self.assertFalse(any(p["eligible"] for r in self.read(old, draft, "AB", refs=used)["rows"] for p in r["packing"]))
         for saved in (False, True):
-            current = self.w.create("2027-01-01", drugs(28), changes=[stop]) if saved else draft
+            current = self.w.saved_course(self.w.create("2027-01-01", drugs(28), changes=[stop])) if saved else draft
             rows = _rows(self.read(old, current, "AB"))
             self.assertIsNone(rows["A"]["source"])
             self.assertEqual(rows["A"]["packing"][0]["source"], dict(_ref(old), stored_position=1))
@@ -1473,9 +1475,21 @@ class TestCarryover(TestCase):
                 self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_prescriptions WHERE patient_id=?",
                                                  (self.w.pid,)).fetchone()[0], 1)
 
+    def test_only_the_verified_empty_instruction_list_allows_saved_daily_carryover(self):
+        old = self.previous([_drug("A", days=14)])
+        record = self.w.create("2027-01-01", [_drug("A")])
+        self.assertNotIn("instructions", record)
+        unread, = self.read(old, record, "A")["rows"]
+        self.assertIsNone(unread["period"]["next_start"])
+        self.assertIn("not_daily", unread["period"]["reasons"])
+        saved = self.w.saved_course(record)
+        self.assertEqual((saved["instruction_state"], saved["instructions"]), ("empty", []))
+        checked, = self.read(old, saved, "A")["rows"]
+        self.assertEqual(checked["period"]["next_start"], "2027-01-01")
+
     def test_saved_revision_rechecks_its_own_inquiry_and_row_keys(self):
         old = self.previous([_drug("A", days=14), _drug("B", 2, days=14)], prep_groups=[_group(1, 1), _group(2, 2)])
-        current = self.w.create("2027-01-01", [_drug("B"), _drug("A", 2)])
+        current = self.w.saved_course(self.w.create("2027-01-01", [_drug("B"), _drug("A", 2)]))
         first = self.read(old, current, "BA", [2, 1])
         self.assertTrue(all(row["period"]["eligible"] for row in first["rows"]))
         self.w.write("inquiry.save", {"values": {"patient_id": self.patient, "prescription_id": current["prescription_id"],
