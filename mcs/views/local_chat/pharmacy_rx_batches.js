@@ -960,7 +960,7 @@ function rxScheduleImpact(form, capture) {
     }
     return details;
   }
-  function proposal(input, field, valid, {verified, onState} = {}) {
+  function proposal(input, field, valid, {verified, onState, onError} = {}) {
     const evidence = field === "effective_days" || field === "on_hand_days";
     const box = el("section", null, "rx-schedule-impact", {"aria-label": "服用予定の変化"});
     const status = el("p", "", "hc-quiet", {role: "status"});
@@ -1105,8 +1105,8 @@ function rxScheduleImpact(form, capture) {
               "まとめて反映できません。対象の剤を個別に確認してください。";
           const details = !prior && !applicable && !manual ? targetDetails(result, sent) : [];
           box.replaceChildren(status, ...details, rxScheduleResult(selected, sent));
-        } catch {
-          if (current()) explain("服用予定を確認できません。日数・開始日・用法を確認してください。");
+        } catch (error) {
+          if (current() && !onError?.(error)) explain("服用予定を確認できません。日数・開始日・用法を確認してください。");
         }
       }
       run.read = read;

@@ -917,6 +917,31 @@ async function checkManualStockOnResume() {
     assert.match(content(b.moreBox), /3錠（変更なし）.*使用記録32/s);
     assert.doesNotMatch(content(b.moreBox), /合成居間|使用記録31/);
     assert.equal(trial(a).value, "21");
+    // Retiring the active preview for another drug must not imply verification.
+    const preview = "pharmacy/prescription.preview", respond = h.writes[preview];
+    rejectSupply = true;
+    await type(input, "22");
+    assert.match(content(a.moreBox), /手入力の試算は未確認/);
+    rejectSupply = false;
+    let release;
+    h.writes[preview] = body => body.schedule_preview
+      ? new Promise(resolve => {release = () => resolve(respond(body));}) : respond(body);
+    await load.onclick();
+    await flush();
+    assert.equal(typeof release, "function");
+    h.writes[preview] = respond;
+    await type(other, "25");
+    release(); await flush();
+    assert.match(content(b.moreBox), /交付案25日分で試算/);
+    assert.equal(trial(a).value, "22");
+    assert.match(content(a.moreBox), /手入力の試算は未確認/);
+    assert.doesNotMatch(content(a.moreBox), /使用記録31|使用記録あり|使用後|服用予定は同じ/);
+    await load.onclick();
+    await flush();
+    assert.match(content(a.moreBox), /使用記録31.*交付案22日分で試算/s);
+    assert.doesNotMatch(content(a.moreBox), /手入力の試算は未確認/);
+    await type(input, "0");
+    assert.match(content(a.moreBox), /交付案0日分で試算/);
     await type(other, "");
     await type(input, "");
     const count = reads().length;
@@ -937,6 +962,36 @@ async function checkManualStockOnResume() {
       assert.equal(trial(a), undefined);
       assert.equal(field.value, "");
     }
+    // The form can still show the old rights while the server already denies access.
+    const previewRoute = "pharmacy/prescription.preview", success = h.writes[previewRoute];
+    for (const [status, error] of [[403], [400, "pharmacist_required"], [409, "version_conflict"],
+      [400, "prescription_voided"], [404, "not_found"]]) {
+      const first = await open();
+      await button(b.moreBox, "残薬調整を確認").onclick(); await flush();
+      const secondField = trial(b);
+      await type(secondField, "23");
+      h.writes[previewRoute] = body => body.schedule_preview ? {ok: false, status, data: {error}} : success(body);
+      first.focus();
+      await type(first, "22");
+      h.writes[previewRoute] = success;
+      assert.equal(first.value, "", error ?? "403");
+      assert.equal(secondField.value, "");
+      assert.ok(!trial(a) && !trial(b));
+      assert.equal(document.activeElement, load);
+      assert.doesNotMatch(content(a.moreBox) + content(b.moreBox), /使用記録あり|交付案2[23]日分|使用後|手入力の試算は未確認/);
+      assert.match(content(a.moreBox), /権限|処方の版/);
+    }
+    const local = await open();
+    h.writes[previewRoute] = body => body.schedule_preview ? {ok: false, status: 503, data: {}} : success(body);
+    await type(local, "0");
+    h.writes[previewRoute] = success;
+    assert.ok(trial(a) === local && local.value === "0");
+    assert.match(content(a.moreBox), /手入力の試算は未確認/);
+    h.answers[route] = () => {throw Object.assign(new Error(), {code: "pharmacist_required"});};
+    await load.onclick();
+    assert.equal(local.value, "");
+    assert.ok(!trial(a));
+    h.answers[route] = both;
     await open();
     const last = reads().length;
     h.answers[history] = {items: [{...rx, version: rx.version + 1}]};

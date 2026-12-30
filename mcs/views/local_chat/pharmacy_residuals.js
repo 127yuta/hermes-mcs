@@ -535,8 +535,14 @@ function residualCorrection(row) {
     for (const drug of grid.rows()) drug.resumeEvidence?.(discard ? null : read);
   };
   row.resumeEvidence = read => {
+    if (!read) {
+      const focused = plan && document.activeElement === plan.input;
+      clear();
+      if (focused && rxShown(button)) button.focus();
+      return;
+    }
     if (!plan?.paused) return;
-    if (!read || !manual() || plan.patient !== patientEdition()) return clear();
+    if (!manual() || plan.patient !== patientEdition()) return clear();
     return load(read);
   };
   area.refreshStaff = area.refreshActorRead = () => {
@@ -553,6 +559,17 @@ function residualCorrection(row) {
     if (compare) compare.refresh();
     split?.refresh();
   };
+  // A denial applies to every open trial for this edition, including other rows.
+  function discardTrials() {
+    grid.resumeResidualTrials(true);
+    result.replaceChildren(el("p", "残薬調整を照合できません。処方の版と権限を確かめ、処方を開き直してください。", "hc-caution"));
+  }
+  function rejectedSource(error) {
+    if (!pharmacyReferenceDenied(error) && error?.status !== 404 &&
+        !["prescription_voided", "version_conflict", "not_found"].includes(error?.code)) return false;
+    discardTrials();
+    return true;
+  }
   button.onclick = () => load();
   async function load(shared) {
     if (!form.entryResume.ready()) return;
@@ -574,8 +591,10 @@ function residualCorrection(row) {
       const params = {patient, prescription, part: "evidence"};
       const data = await (shared ? shared(params) : api("hc/pharmacy/residuals", params, {signal: read.signal}));
       if (!read.current() || !guard()) return;
-      if (previous && (data?.patient_id != null && data.patient_id !== patient ||
-          data?.prescription_id != null && data.prescription_id !== prescription || data?.version != null && data.version !== version)) return clear();
+      const savedRx = data?.reconciliation?.basis?.original_prescription;
+      if (data?.patient_id != null && data.patient_id !== patient || data?.prescription_id != null && data.prescription_id !== prescription ||
+          data?.version != null && data.version !== version || savedRx?.voided === true ||
+          savedRx?.version != null && savedRx.version !== version) return discardTrials();
       if (previous && !sameLine()) return unverified(changedLine);
       const rec = data.reconciliation, basis = rec.basis, original = basis.original_prescription;
       const source = original.lines.filter(l => l.ordinal === ordinal);
@@ -614,7 +633,7 @@ function residualCorrection(row) {
         const current = () => read.current() && guard() && rxShown(button);
         const preview = (input, proposal, verified) => {
           if (!current()) return;
-          impact = grid.scheduleImpact.proposal(input, field, current, {verified});
+          impact = grid.scheduleImpact.proposal(input, field, current, {verified, onError: rejectedSource});
           trial.append(impact.box);
           impact.show([{rp, rows: [row]}], proposal);
         };
@@ -629,7 +648,7 @@ function residualCorrection(row) {
           const {input, label, fields} = plan;
           const basis = {...values, ...change.stock, line: previous?.line};
           const caption = el("p", "処方" + line.days + "日分");
-          plan.update = value => {
+          const update = value => {
             if (!current()) return area.refreshActorRead();
             caption.remove();
             impact?.reset();
@@ -641,6 +660,7 @@ function residualCorrection(row) {
             if (ok) {
               basis.line ??= trialLine();
               trackTrial(basis);
+              plan.update = update;
               if (label.hidden) result.append(...usage);
               else if (plan.rejected) result.replaceChildren(...usage);
               plan.rejected = false;
@@ -663,12 +683,14 @@ function residualCorrection(row) {
             // Do not submit the draft for a calculation on return (another drug may still be in IME).
             const value = input.value.trim();
             if (plan.rejected) {
+              // Another row can retire the shared projection before it answers.
+              unverified("残薬調整を再読み込みしてください。");
               if (!shared && !form.rxComposing && validDays.test(value))
                 preview(input, {...values, dispensing_plan_days: Number(value)}, verified);
-              else unverified("残薬調整を再読み込みしてください。");
               return;
             }
             trackTrial(basis);
+            plan.update = update;
             if (validDays.test(value)) caption.textContent += "・手入力の交付試算 " + value + "日分";
             result.replaceChildren(caption, ...usage);
           } else preview(input, values, verified);
@@ -676,7 +698,7 @@ function residualCorrection(row) {
       }
     } catch (error) {
       if (read.current() && guard()) {
-        if ([401, 403].includes(error?.status)) return clear();
+        if (rejectedSource(error)) return;
         if (previous) unverified("残薬調整を取得・照合できません。再読み込みしてください。");
         else result.replaceChildren(el("p", "残薬調整を照合できません。処方の版を確認し、もう一度読み込んでください。", "hc-caution"));
       }

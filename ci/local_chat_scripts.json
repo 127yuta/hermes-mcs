@@ -9256,6 +9256,7 @@
     ],
     "pharmacy_parts.js": [
      "pharmacyPart",
+     "pharmacyReferenceDenied",
      "rxPatient"
     ],
     "pharmacy_home_observations.js": [
