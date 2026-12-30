@@ -22,9 +22,8 @@ _FORMS = {"1": "1", "2": "3", "3": "5", "4": "2", "5": "4", "6": "9", "9": ""}
 _CODES = {"1": "none", "2": "receipt", "3": "mhlw", "4": "yj", "6": "hot", "7": "generic"}
 _DECIMAL = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,5})?")
 _X = re.compile(r"[A-Za-z0-9.-]*")
-_PHONE = re.compile(r"[A-Za-z0-9.()-]*")
+_PHONE = re.compile(r"[A-Za-z0-9.() -]*")
 _KANA = re.compile(r"[A-Za-z0-9.\uff65-\uff9fァ-ヺー・ 　-]*")
-_NUMERIC_TEXT = re.compile(r"[0-9０-９.．/／]+")
 # 調剤方法の印 → 調剤グループの種類（pharmacy_rp.PREP_KINDS）。表3-33 備考種別・表3-38 用法補足区分・
 # 表3-44 薬品補足区分の番号はそれぞれ違う。分割（備考種別 3）は分割調剤の指示で、調剤グループに当たる欄が無い。
 _PREP_NOTES = {"1": "one_pack", "2": "crush"}
@@ -341,7 +340,7 @@ def _rp(first, rows, number, divided, note_divided, source):
                 _require(not unequal and drug_source["single"] is None and f[2] and (f[3] or usage["frequency"]))
                 count = _count(f[3] or usage["frequency"], 2)
                 dose_counts.add(count)
-                # 下書きの数値欄と同じ幅の違いだけを許す。分母ゼロや日量矛盾を文字扱いで通さない。
+                # 表3-43は文字列を許す。読み切れる数値だけを検算し、ほかは原文を残して確認する。
                 single = f[2].translate(dosage._WIDTH)
                 if re.fullmatch(r"[0-9]+(?:[.][0-9]+|/[0-9]+)?", single):
                     _require("/" not in single or int(single.split("/")[1]) > 0)
@@ -349,8 +348,6 @@ def _rp(first, rows, number, divided, note_divided, source):
                     _require(value > 0)
                     if _DECIMAL.fullmatch(drug["amount"]):
                         _require(value * count == Fraction(drug["amount"]))
-                else:
-                    _require(not _NUMERIC_TEXT.fullmatch(f[2]))
                 drug_source["single"] = f[2]
                 drug_source["single_count"] = count
                 drug["instructions"].append("1回服用量 " + f[2])

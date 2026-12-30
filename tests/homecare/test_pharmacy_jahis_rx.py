@@ -257,13 +257,13 @@ def test_daily_count_on_only_some_drugs_does_not_become_the_rp_frequency():
     item, = paper.build(parsed, PATIENT, KNOWN, {})["drafts"]
     assert all("per_day" not in line for line in item["record"]["lines"])
 
-    # 旧版のキーは、111に同じ回数を明記した処方と一致する。原本と下書きには補わない。
+    # 旧版と同じキーで照合する。原本には241を明記した薬だけに回数を残す。
     for extra in ([], ["221,1,2,1,0.5,1.5,,,,,,,"]):
         partial = paper.parse_rx(raw(rows + extra))
         explicit = paper.parse_rx(raw(HEAD + [RP[0], RP[1][:-1] + "3", *rows[len(HEAD) + 2:], *extra]))
         assert lifecycle.paper_read_keys(partial) == lifecycle.paper_read_keys(explicit)
         assert partial["digest"] == explicit["digest"]
-        assert lifecycle.extract_paper_origin(partial)["lines"][1]["per_day"] is None
+        assert [line["per_day"] for line in lifecycle.extract_paper_origin(partial)["lines"]] == [3, None]
 
     complete = rows + ["241,1,2,1,3"]
     parsed = paper.parse_rx(raw(complete))
@@ -305,6 +305,9 @@ def test_header_character_sets_and_receipt_type_are_checked():
         rows = [f"5,,{doctor},合成 医師" if row.startswith("5,") else
                 f"11,,合成 空,{patient}" if row.startswith("11,") else row for row in HEAD[:-1]]
         paper.parse_rx(raw([*rows, f"31,{receipt}", HEAD[-1], "61,ABC-123,合成住所,(03)-000-0000", *RP]))
+
+    spaced = ["3,00 0000 0000,," if row.startswith("3,") else row for row in HEAD]
+    paper.parse_rx(raw(spaced + ["61,,合成住所,00 0000 0000"] + RP))
 
     bad_rows = [
         [row if not row.startswith("4,") else "4,2,あいう," for row in HEAD] + RP,

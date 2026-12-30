@@ -215,6 +215,30 @@ class PaperQuantities(TestCase):
         self.assertEqual(saved["paper_origin"]["lines"][0]["portions"], ["1.5", "1.5"])
         self.assertEqual(saved["lines"][0]["dosage"]["portions"], ["1.5", "0.5"])
 
+    def test_partial_241_preserves_only_the_declared_count_in_the_original(self):
+        body, _ = self._scan([RP[0], "111,1,1,,合成用法,", RP[2], "241,1,1,1,2",
+                              "201,1,2,1,2,690000002,,2,1,錠"])
+        for line in body["values"]["lines"]:
+            line["per_day"] = 2
+        saved = self._save(body)
+        self.assertEqual([row["per_day"] for row in saved["paper_origin"]["lines"]], [2, None])
+
+    def test_text_241_round_trip_keeps_a_short_decimal_for_confirmation(self):
+        rows = [*RP[:2], "201,1,1,1,2,690000001,,1,1,錠", "241,1,1,.5,2"]
+        body, draft = self._scan(rows)
+        dose = body["values"]["lines"][0]["dosage"]
+        self.assertEqual(dose["single"], "")
+        self.assertTrue(any(c["kind"] == "single" and c["reason"] == "unparsed" and c["read"] == ".5"
+                            for c in draft["checks"]))
+        dose["single"] = "5"
+        self._reject(body, "lines.1.dosage.single")
+        dose["single"] = "0.5"
+        saved = self._save(body)
+        data = encode([*HEAD, *rows], eof=True)
+        again, = self._write("scan", patient_id=self.pid, symbols=[(data, None)])["drafts"]
+        self.assertEqual(again["blocked"], "already_registered")
+        self.assertEqual(again["duplicate"]["prescription_id"], saved["prescription_id"])
+
     def test_partial_241_rescan_matches_the_previously_inferred_frequency(self):
         rows = [*RP, "241,1,1,1,2", "201,1,2,1,2,690000002,,2,1,錠"]
         body, _ = self._scan(rows)

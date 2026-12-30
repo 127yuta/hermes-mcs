@@ -181,7 +181,8 @@ def extract_paper_origin(parsed, index=0):
                 "usage_code": src_rp.get("code") or "",
                 "form": form,
                 "route": "",
-                "per_day": int(usage["frequency"]) if str(usage.get("frequency") or "").isdigit() else None,
+                "per_day": (int(usage["frequency"]) if str(usage.get("frequency") or "").isdigit()
+                            else src_drug.get("single_count")),
                 "days": days,
                 "times": times,
                 "split_current": split_current,
