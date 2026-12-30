@@ -282,9 +282,33 @@ class TestRegularPaper(TestCase):
                 assert screen.request("prescription.update", edit, status=400)["fields"] == [
                     "medication_changes.1.previous"]
 
-    def test_untraced_legacy_paper_does_not_reuse_an_exactly_matched_current_row(self):
+    def test_untraced_paper_adding_codes_to_the_paper_only_keeps_the_current_row(self):
         for relation in ("stop", "hold"):
             with self.subTest(relation=relation):
+                case = trace.TestPaperTrace()
+                self.addCleanup(case.doCleanups)
+                case.setUp()
+                screen = _Routes(case.db, case.actor, case.pid)
+                body = case.request("paper", timed=True, prescription_kind="regular")
+                origin = case.write("preview", body)["paper_origin"]
+                origin.pop("trace")
+                codes = origin["lines"][0].pop("portion_codes")
+                values = dict(body["values"], paper_origin=origin)
+                first = prescriptions.create(case.db, values, actor=case.actor,
+                                             expected_digest=prescriptions.draft(case.db, values)["digest"])
+                assert not first["lines"][0].get("portion_codes")
+                assert not first["paper_origin"]["lines"][0].get("portion_codes")
+                origin["lines"][0]["portion_codes"] = codes
+                change = _item(relation, previous=_ref(first), start=NOW)
+                edit = {"id": first["prescription_id"], "expected_version": 1,
+                        "values": {"paper_origin": origin, "medication_changes": [change]}}
+                assert screen.preview(edit, status=400)["fields"] == ["medication_changes.1.previous"]
+                assert screen.request("prescription.update", edit, status=400)["fields"] == [
+                    "medication_changes.1.previous"]
+
+    def test_untraced_legacy_paper_does_not_reuse_an_exactly_matched_current_row(self):
+        for relation, delete_coded in product(("stop", "hold"), (True, False)):
+            with self.subTest(relation=relation, delete_coded=delete_coded):
                 case = trace.TestPaperTrace()
                 self.addCleanup(case.doCleanups)
                 case.setUp()
@@ -323,9 +347,15 @@ class TestRegularPaper(TestCase):
                     case.db.execute("UPDATE pharmacy_prescription_lines SET position=2,rp_no=2,dosage=? "
                                     "WHERE prescription_id=? AND position=60",
                                     (coded_dosage(60, list(reversed(codes))), key))
+                    if delete_coded:
+                        case.db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=2",
+                                        (key,))
                 current = prescriptions.prescription(case.db, key)
                 assert not current["lines"][0].get("portion_codes")
-                assert current["lines"][1].get("portion_codes") == list(reversed(codes))
+                if delete_coded:
+                    assert len(current["lines"]) == 1
+                else:
+                    assert current["lines"][1].get("portion_codes") == list(reversed(codes))
                 removed = _item(relation, previous=_ref(first, 1), start=NOW)
                 retained = _item(relation, previous=_ref(first, 2), start=NOW)
                 base = {"id": key, "expected_version": noted["version"]}
@@ -341,6 +371,8 @@ class TestRegularPaper(TestCase):
                 with patch.object(impact, "_audit_record", legacy):
                     shown = screen.preview(removed_edit)
                     assert screen.preview(retained_edit, status=400)["fields"] == ["medication_changes.1.previous"]
+                    assert screen.request("prescription.update", retained_edit, status=400)["fields"] == [
+                        "medication_changes.1.previous"]
                     saved = screen.request("prescription.update", dict(removed_edit, expected_digest=shown["digest"]))[
                         "record"]
                     assert saved["medication_changes"][0]["previous"] == _ref(first, 1)

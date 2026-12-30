@@ -193,6 +193,50 @@ def _retained(before, items, lines, withdrawals):
     return retained
 
 
+def _matching_rows(original, revised, origin, current_origin):
+    """各版の全行で重複を判定し、保存値が一致した行は原紙の補完で割り当て直さない。"""
+    matches = {}
+    used = set()
+
+    def match(old, new, *, eligible=None):
+        positions = {key: pos for pos, key in enumerate(instructions.course_line_keys(new), 1)}
+        for pos, key in enumerate(instructions.course_line_keys(old), 1):
+            candidate = positions.get(key)
+            if pos in matches or candidate is None or candidate in used:
+                continue
+            if eligible is not None and not eligible(pos, candidate):
+                continue
+            matches[pos] = candidate
+            used.add(candidate)
+
+    match(original, revised)
+    legacy_old = bool(origin and "trace" not in origin)
+    legacy_new = bool(current_origin and "trace" not in current_origin)
+    if len(matches) == min(len(original), len(revised)) or not (legacy_old or legacy_new):
+        return matches
+
+    def coded(rows, codes):
+        return [{**row, "portion_codes": slots} if any(slots) else row
+                for row, slots in zip(rows, codes, strict=True)]
+
+    def uncoded(rows):
+        return [{k: v for k, v in row.items() if k != "portion_codes"} for row in rows]
+
+    old_codes = registered_codes({"lines": original, "paper_origin": origin})
+    new_codes = registered_codes({"lines": revised, "paper_origin": current_origin})
+    match(coded(original, old_codes), coded(revised, new_codes))
+
+    def missing_legacy_codes(pos, candidate):
+        # 複製で明示的に外したコードは、旧い原紙の欠落として扱わない。
+        missing_old = not any(old_codes[pos - 1])
+        missing_new = not any(new_codes[candidate - 1])
+        return ((missing_old or missing_new) and (not missing_old or legacy_old)
+                and (not missing_new or legacy_new))
+
+    match(uncoded(original), uncoded(revised), eligible=missing_legacy_codes)
+    return matches
+
+
 def _retained_rows(editions, before, lines, prep):
     """自処方の旧行が今回も残るかを、並べ替えやRpの振り直しに依存せず照合する。"""
     if not before:
@@ -201,74 +245,24 @@ def _retained_rows(editions, before, lines, prep):
     def without_origin_positions(rows):
         return [{key: value for key, value in row.items() if key != "origin_position"} for row in rows]
 
-    def without_portion_codes(rows):
-        return [{key: value for key, value in row.items() if key != "portion_codes"} for row in rows]
-
-    def with_registered_codes(rows, origin):
-        codes = registered_codes({"lines": rows, "paper_origin": origin})
-        return [{**row, "portion_codes": slots} if any(slots) and not row.get("portion_codes") else row
-                for row, slots in zip(rows, codes, strict=True)]
-
-    def untraced_paper(origin):
-        return bool(origin and "trace" not in origin)
-
     retained = {}
-    positions = {}
+    current_origin = prep.get("paper_origin")
     for (key, version), rx in editions.items():
         if key != before["prescription_id"]:
             continue
-        source = before if version == before["version"] else rx
-        # 初めて変更を指定する場合も、各版に記録された原行で区別する。
-        # 対応表のない版に、訂正直前の行番号や複製元の番号を補わない。
-        origin = source.get("paper_origin")
-        traced = bool(origin and "trace" in origin)
         immediate = version == before["version"]
-        mode = "paper" if traced else "correction" if immediate else "untraced"
-        if mode not in positions:
-            if traced:
-                revised = traced_lines(lines, prep.get("paper_origin"))
-            elif immediate:
-                revised = lines
-            else:
-                revised = without_origin_positions(lines)
-            revised = with_registered_codes(revised, prep.get("paper_origin"))
-            positions[mode] = {
-                "rows": revised,
-                "exact": {identity: pos for pos, identity in enumerate(instructions.course_line_keys(revised), 1)},
-                "without_codes": {identity: pos for pos, identity in enumerate(
-                    instructions.course_line_keys(without_portion_codes(revised)), 1)},
-            }
-        original = traced_lines(source["lines"], origin)
-        if mode == "untraced":
+        source = before if immediate else rx
+        origin = source.get("paper_origin")
+        original, revised = source["lines"], lines
+        if origin and "trace" in origin:
+            original = traced_lines(original, origin)
+            revised = traced_lines(lines, current_origin)
+        elif not immediate:
+            # 対応表のない版に、訂正直前の行番号や複製元の番号を補わない。
             original = without_origin_positions(original)
-        original = with_registered_codes(original, origin)
-        keys = instructions.course_line_keys(original)
-        uncoded_keys = instructions.course_line_keys(without_portion_codes(original))
-        rows = list(enumerate(zip(original, keys, uncoded_keys, strict=True), 1))
-        current = positions[mode]
-        exact_matches = {}
-        used = set()
-        for pos, (_, identity, _) in rows:
-            kept = current["exact"].get(identity)
-            if kept is not None:
-                exact_matches[pos] = kept
-                used.add(kept)
-        current_paper = untraced_paper(prep.get("paper_origin"))
-        for pos, (row, identity, uncoded) in rows:
-            kept = exact_matches.get(pos)
-            if kept is None and mode == "untraced":
-                candidate = current["without_codes"].get(uncoded)
-                if candidate is not None and candidate not in used:
-                    revised_row = current["rows"][candidate - 1]
-                    missing_old = not any(row.get("portion_codes") or ())
-                    missing_new = not any(revised_row.get("portion_codes") or ())
-                    if ((missing_old or missing_new)
-                            and (not missing_old or untraced_paper(origin))
-                            and (not missing_new or current_paper)):
-                        kept = candidate
-                        used.add(candidate)
-            if kept is not None:
-                retained[key, version, pos] = kept
+            revised = without_origin_positions(lines)
+        for pos, kept in _matching_rows(original, revised, origin, current_origin).items():
+            retained[key, version, pos] = kept
     return retained
 
 
