@@ -1639,12 +1639,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const heading = rxPatientHeading(patientId);
   heading.tabIndex = -1;
   const state = el("span", "", "rx-entry-state");
+  // A draft acknowledgement may arrive before or after the registration result.
+  form.draftSavedNote = el("span");
   let busy = false, blocked = false, pending = null, entryPhase = "";
   const showState = () => {
     let statusCode = current ? (form.dataset.unsaved === "true" ? "unsaved" : "saved") : "unsaved";
     let text = current ? rxPrescriptionEditionLabel(current) +
       (form.dataset.unsaved === "true" ? "・変更は未保存" : "") : "未登録";
-    if (pending) {
+    if (pending || entryPhase === "unknown") {
       statusCode = "unknown";
       text = "登録結果が不明";
     } else if (entryPhase === "saving") {
@@ -1664,6 +1666,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     form.dataset.rxStatus = statusCode;
     if (state.textContent !== text) state.textContent = text;
+    const notice = current || statusCode === "saving" || statusCode === "unknown" ?
+      "下書きを一時保存済み" : "一時保存済み（未登録）";
+    if (form.draftSavedNote.textContent !== notice) form.draftSavedNote.textContent = notice;
   };
   showState();
   heading.append(state);
@@ -1867,7 +1872,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // are deliberately absent from the persisted field list.
   form.draftRestoreBlock = () => grid.prepInput || grid.instructionInput || grid.medication.editing ?
     "前の下書きがあります。入力中の指示を反映するか「やめる」を選んでから、下書きを確認してください。" : "";
-  form.draftRestoredNote = "一時保存した項目を復元しました（未登録）。「今回だけ」の指定、追加指示と薬剤師の確認は下書きに含まれません。薬ごとの変更も対象外です。原本から再確認してください。";
+  form.draftRestoredNote = "一時保存した項目を復元しました。「今回だけ」の指定、追加指示と薬剤師の確認は下書きに含まれません。薬ごとの変更も対象外です。原本から再確認してください。";
   const bindPrescription = () => {
     // The scan owns all unsaved documents in memory. Only a confirmed record
     // can later use the normal correction draft path.
@@ -4292,7 +4297,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return;
     }
     const conflict = error.code === "version_conflict" || (current && error.code === "prescription_voided");
-    entryPhase = conflict ? "conflict" : error.fields?.length ? "invalid" : "";
+    entryPhase = !current && entryPhase === "saving" && error.code === "outcome_unknown" ? "unknown" :
+      conflict ? "conflict" : error.fields?.length ? "invalid" : "";
     showState();
     comparisonFailed();
     outlook.replaceChildren(el("h3", "前回との違い"), el("p", "もう一度確認すると、比較結果を表示します。", "hc-quiet"));
@@ -4413,7 +4419,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       message.dataset.tone = "warn";
       if (["outcome_unknown", "storage_unavailable", "access_log_unavailable"].includes(error.code)) {
         resend.hidden = false;
-        message.textContent = "登録結果が不明です。通信の回復後に再送してください。";
+        message.textContent = "登録結果が不明です。通信が戻ったら同じ受付番号で再送できます。";
       } else stopResending("再送できません。");
       lock(false);
       if (approved.scope.visible() && (canFocusCareTarget() || form.contains(document.activeElement))) focusReadingStart(next);
