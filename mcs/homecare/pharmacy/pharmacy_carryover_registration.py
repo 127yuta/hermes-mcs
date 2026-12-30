@@ -444,7 +444,39 @@ def _with_course_identity(saved, carried):
                 and _drug(lines[number - 1]) == item.get("drug")):
             course = keys[number - 1][0]
         targets.append({**item, "course": course})
-    return {**carried, "targets": targets}
+    return {**carried, "targets": targets, "courses": [key[0] for key in keys]}
+
+
+def _remaining_dates(item, lines):
+    return {n: dates for n, line in lines.items()
+            if (dates := {key: day for key, day in item["values"].items() if day == line.get(key)})}
+
+
+def _retained(item, rows, courses):
+    """同じ内容の行を優先する。別の内容に残る日付には薬剤師の再確認が必要。"""
+    if not rows:
+        raise Conflict("version_conflict")
+    if "course" not in item:
+        # 作成時の明細がない旧形式では、従来どおり薬と行数で照合する。
+        kept = _remaining_dates(item, {n: row for n, row, _ in rows})
+        if kept and len(rows) != item["rows"]:
+            raise Conflict("version_conflict")
+        return kept, False
+    if item["course"] is None:
+        raise Conflict("version_conflict")
+    exact = {n: row for n, row, course in rows if course == item["course"]}
+    if kept := _remaining_dates(item, exact):
+        if len(exact) != 1:
+            raise Conflict("version_conflict")
+        return kept, False
+    # 増量や時点変更で元と違う行になった場合。作成時から別の用法で残る行は対象外。
+    changed = {n: row for n, row, course in rows if course not in courses}
+    if not exact and not changed:
+        raise Conflict("version_conflict")
+    kept = _remaining_dates(item, changed)
+    if len(kept) > 1:
+        raise Conflict("version_conflict")
+    return kept, bool(kept)
 
 
 def _assessment(db, record, ctx, carried):
@@ -453,27 +485,19 @@ def _assessment(db, record, ctx, carried):
         raise RuntimeError("carryover confirmation needs the caller's scope")
     current = record["prescription_id"]
     adopted, kept = [], {}
-    by_course = {}
+    by_drug, courses = {}, set(carried.get("courses", ()))
     for n, key in enumerate(continuation_keys(record["lines"]), 1):
-        by_course.setdefault(key[0], {})[n] = record["lines"][n - 1]
+        row = record["lines"][n - 1]
+        by_drug.setdefault(tuple(_drug(row)), []).append((n, row, key[0]))
+    changed = False
     for item in carried["targets"]:
-        if "course" in item:
-            lines = by_course.get(item["course"])
-        else:
-            # 作成時の明細がない旧形式は、従来どおり薬と行数で照合する。
-            lines = {n: line for n, line in enumerate(record["lines"], 1) if _drug(line) == item["drug"]}
-        if not lines:
-            raise Conflict("version_conflict")
-        dates = {n: {name: day for name, day in item["values"].items() if line.get(name) == day}
-                 for n, line in lines.items()}
-        if any(dates.values()):
-            expected = 1 if "course" in item else item["rows"]
-            if len(lines) != expected:
+        dates, moved = _retained(item, by_drug.get(tuple(item["drug"])), courses)
+        if dates:
+            if kept.keys() & dates.keys():
                 raise Conflict("version_conflict")
             adopted.append(item)
-            for n, found in dates.items():
-                if found:
-                    kept.setdefault(n, {}).update(found)
+            kept.update(dates)
+            changed |= moved
     if not adopted:
         return None
     key = carried["prescription_id"]
@@ -498,7 +522,7 @@ def _assessment(db, record, ctx, carried):
     if "failed" in plan["history"].values():
         raise Conflict("version_conflict")
     proposals = {row["position"]: row for row in plan["lines"]}
-    valid = (carried.get("source_key", effective) == effective
+    valid = (not changed and carried.get("source_key", effective) == effective
              and all(fact == item["proofs"] for fact, item in zip(proofs, adopted, strict=True))
              and all(_adoptable(proposals.get(n), key, dates) for n, dates in kept.items()))
     version = record.get("version", record.get("current_version"))

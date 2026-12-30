@@ -532,16 +532,53 @@ class CarryoverRegistration(TestCase):
                 second = dict(self.line("D", 2, "2026-12-09", "2026-12-15"), **change)
                 lines = [dict(second, rp_no=1), dict(first, rp_no=2)] if reversed_order else [first, second]
                 corrected = self.shifted(record, lines)
-                self.confirm_refused(corrected)
-                writes = self.db.total_changes
-                review = self.period_review(corrected)
-                self.assertEqual(self.db.total_changes, writes)
-                self.assertEqual(review["positions"], [2 if reversed_order else 1])
-                self.assertEqual(review["reason"], "basis_changed")
-                confirmed = self.w.write("prescription.confirm-periods", {
-                    **self.period_request(corrected), "carryover_review_digest": review["digest"]})["record"]
-                self.assertEqual(confirmed["period_confirmed_by"], self.w.actor)
-                self.assertEqual(confirmed["lines"], corrected["lines"])
+                self.assert_reviewable(corrected, [2 if reversed_order else 1])
+
+    def test_changed_course_requires_review_if_an_adopted_date_remains(self):
+        for change in ("dose", "evening", "new_morning", "changed_dates"):
+            with self.subTest(change=change):
+                self.setUp()
+                record = self.create(self.body(self.adopted(lines=(1,)), confirm_periods=True))
+                target = _drug("A", days=7, amount="2", started_on=START, ended_on=END)
+                if change in ("evening", "new_morning"):
+                    target = _drug("A", days=7, slots=("evening",), started_on=START, ended_on=END)
+                if change == "changed_dates":
+                    target.update(started_on="2026-12-09", ended_on="2026-12-15")
+                rows = [target, self.line("B", 2)]
+                if change == "new_morning":
+                    rows.append(self.line("A", 3, "2026-12-09", "2026-12-15"))
+                saved = self.shifted(record, rows)
+                self.assertIsNone(saved["period_confirmed_at"])
+                if change == "changed_dates":
+                    self.assertIsNone(self.period_review(saved))
+                    self.confirm(saved)
+                else:
+                    self.assert_reviewable(saved, [1])
+
+    def assert_reviewable(self, saved, positions):
+        self.confirm_refused(saved)
+        writes = self.db.total_changes
+        review = self.period_review(saved)
+        self.assertEqual(self.db.total_changes, writes)
+        self.assertEqual(review["positions"], positions)
+        self.assertEqual(review["reason"], "basis_changed")
+        confirmed = self.w.write("prescription.confirm-periods", {
+            **self.period_request(saved), "carryover_review_digest": review["digest"]})["record"]
+        self.assertEqual(confirmed["period_confirmed_by"], self.w.actor)
+        self.assertEqual(confirmed["lines"], saved["lines"])
+
+    def test_changed_same_product_courses_do_not_exchange_review_targets(self):
+        record = self.mixed_course(confirm=True)
+        evening = _drug("D", 1, days=7, slots=("evening",), amount="2", started_on=START, ended_on=END)
+        morning = _drug("D", 2, days=7, slots=("morning",), amount="3", started_on=START, ended_on=END)
+        corrected = self.shifted(record, [evening, morning])
+        self.assert_reviewable(corrected, [2])
+        self.setUp()
+        record = self.mixed_course(confirm=True)
+        evening["dosage"]["amount"] = "4"
+        ambiguous = self.shifted(record, [morning | {"rp_no": 1}, evening | {"rp_no": 2}])
+        with self.assertRaises(Conflict):
+            self.period_review(ambiguous)
 
     def test_mixed_course_keeps_adopted_row_protections(self):
         for name in ("dose", "missing", "duplicated"):
@@ -558,7 +595,7 @@ class CarryoverRegistration(TestCase):
                     self.assertTrue(preview["carryover_invalidated"])
                     saved = self.w.write("prescription.update", {**request, "expected_digest": preview["digest"]})["record"]
                     self.assertIsNone(saved["period_confirmed_at"])
-                    self.confirm_refused(saved)
+                    self.assert_reviewable(saved, [1])
                 elif name == "missing":
                     moved = self.shifted(record, [dict(evening, rp_no=1)])
                     self.confirm_refused(moved)
