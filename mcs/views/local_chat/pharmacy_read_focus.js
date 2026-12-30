@@ -1166,10 +1166,11 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   // Keep all validation results, but visit the required field before a
   // confirmation that cannot yet be performed.
   const available = issue => !issue.input.rxPrerequisite?.();
+  const issueFor = ref => issues.find(issue => rxSameReference(issue.ref, ref));
   const destination = reverse => {
     if (cursor?.edition()) {
       for (const ref of reverse ? cursor.before : cursor.after) {
-        const hit = issues.find(issue => rxSameReference(issue.ref, ref));
+        const hit = issueFor(ref);
         if (hit && available(hit)) return hit;
       }
     }
@@ -1181,16 +1182,18 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
       input.getAttribute("aria-label") || prefix || input.closest("label")?.querySelector("span")?.textContent;
     return [name, text].filter(Boolean).join("　");
   };
+  const fieldName = issue => issue && (issue.input.dateName || issue.input.rxFieldName || issue.recheck && "再確認");
+  const fieldBase = issue => issue?.input.rxFieldBase || fieldName(issue);
   const label = () => {
-    // Both directions may lead to the same field, even with two issues.
-    // Distinct fields can have the same label (for example two RP day counts).
     const targets = [destination(true), destination(false)];
     const shared = targets[0] === targets[1];
-    const names = targets.map(issue => issue && (issue.input.dateName || issue.input.rxFieldName || issue.recheck && "再確認"));
-    const bases = targets.map((issue, index) => issue?.input.rxFieldBase || names[index]);
-    const sameFieldName = !shared && bases[0] && bases[0] === bases[1];
-    const numbered = sameFieldName && targets[0].prefix !== targets[1].prefix;
-    const pair = numbered || !shared && names[0] !== names[1] && (sameFieldName || targets.every(issue => issue.recheck));
+    const names = targets.map(fieldName);
+    // With one destination, distinguish it from the current field only while both are actionable.
+    const other = shared ? cursor?.edition() && issueFor(cursor.ref) : targets[0];
+    const base = fieldBase(targets[1]);
+    const sameFieldName = base && other && available(other) && fieldBase(other) === base;
+    const numbered = sameFieldName && other.prefix !== targets[1].prefix;
+    const pair = !shared && (numbered || names[0] !== names[1] && (sameFieldName || targets.every(issue => issue.recheck)));
     bar.classList.toggle("rx-read-pair", Boolean(pair));
     const transfer = shared && targets[1] && document.activeElement === controls[0].button;
     for (const [index, {button, key, short, long}] of controls.entries()) {
