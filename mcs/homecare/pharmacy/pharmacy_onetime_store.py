@@ -133,8 +133,11 @@ def _mark(db, rx, group_nos, previous=None):
         marker = packaging.mark(current, group_nos, normal=normal)
         # 写し元が後から直されていたら、写した時の通常版と同じ内容だと確かめられる場合だけ参照を残す。
         if marker["normal"] and source["version"] != origin["source_version"]:
-            kept = previous and previous["normal"]
-            if not kept or kept["digest"] != marker["normal"]["digest"]:
+            try:
+                kept = previous["normal"]["digest"]
+            except _UNREADABLE:  # 訂正前の印や通常版の参照がない、または読めない。
+                kept = None
+            if kept != marker["normal"]["digest"]:
                 marker = packaging.mark(current, group_nos)
         # 参照を残さない印は、行対応も持たない形で読み直せるようにする。
         if not marker["normal"]:
@@ -194,6 +197,11 @@ def write_tx(db, prescription_id, request, *, before=None, copy_origin=None):
             rx["copy_origin"] = copy_origin
         marker = _mark(db, rx, request["group_nos"], saved)
     elif before:
+        if saved is not None and "clear" not in request:
+            # 失効した印も内容の訂正は止めない。列は書き換えないので、次回の包装は未設定のままになる。
+            if not request or canonical(request["echo"]) != canonical(saved):
+                raise ValueError("stale_client")
+            return
         try:
             current = {"onetime": None} if saved is None else _saved_inputs(db, before)
             marker = packaging.correction(current, echoed=request.get("echo"), clear=request.get("clear", False),
@@ -204,8 +212,6 @@ def write_tx(db, prescription_id, request, *, before=None, copy_origin=None):
             raise _refused(error) from None
         except _UNREADABLE:
             raise _refused("expired") from None
-        if marker is not None:
-            return
     else:
         return
     db.execute("UPDATE pharmacy_prescriptions SET onetime=? WHERE prescription_id=?",

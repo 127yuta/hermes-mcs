@@ -24,7 +24,7 @@
 
 - 新規登録: `{group_nos: [...]}` で指定する。複製（前回Do・履歴からの複製）の写し元に印があるときは、写し元の `onetime.binding` を `source_binding` として必ず送る。指定と併せて送ってもよい。欠落や不一致は `stale_client` で、登録しない。`onetime` を含む登録は再送防止キーと確認ダイジェストが必要。
 - 訂正: `{echo: 保存した印}` で維持し、`{echo, clear: true}` で解除する（列は NULL になり、今回の別包は通常の変更になる）。`{group_nos: [...]}` は作り直し。印のある処方への要求に `onetime` がなければ `stale_client`。
-- 失効した印への `echo` と `clear` は、判定処理が `onetime.expired` として拒否する。群を指定し直す訂正だけが通る。中止・休薬や期間つき指示などで指定し直せない処方は、取消のほかに訂正する方法がない。
+- 失効した印の処方も、`{echo: 保存した印}` を送れば訂正できる。保存処理が保存済みの印との一致を確かめ（不一致は `stale_client`）、列は書き換えないので、次回の包装は未設定のままになる。`{echo, clear: true}` は `onetime.expired` で拒否する。解除すると列が NULL になり、今回だけの別包が通常の変更として引き継がれるためである。
 - 指定できないときは `onetime.protected`、`onetime.use_period`、`onetime.invalid_packaging` などを `invalid_fields` で返す。
 - 前回Doの確認（`prescription.preview`）は `onetime_carry: {action, prep_groups, one_pack}` を返す。`restore` 以外は `action` だけを返す。何も保存しない。
 

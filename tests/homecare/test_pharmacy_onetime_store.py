@@ -12,6 +12,7 @@ import homecare_testkit as kit
 import pharmacy_onetime_store as store
 import pharmacy_prep
 import pharmacy_prescriptions as prescriptions
+import pharmacy_registration_evidence as registration_evidence
 from test_pharmacy_medication_changes import _drug, _item, _ref, _world
 
 FIRST, SECOND, THIRD = "2026-10-01", "2026-11-01", "2026-12-01"
@@ -138,10 +139,17 @@ class OnetimeStore(TestCase):
                               prep_groups=EVENING_APART, mixes=[])
         self.assertEqual(changed["onetime"], second["onetime"])
         self.assertEqual(self.carry(changed, lines=_lines(THIRD, amount="2")), {"action": "unset"})
-        # 失効した印の再提示と解除は判定モジュールが断る。群番号の送り直しだけが作り直せる。
-        for request in ({"echo": second["onetime"]}, {"echo": second["onetime"], "clear": True}):
-            self.refused("onetime.expired", self.update, changed, onetime=request)
-        remade = self.update(changed, onetime={"group_nos": [2, 3]})
+        # 失効した印は残したまま訂正できる。解除は次回が通常の引継ぎになるので断る。
+        noted = self.update(changed, onetime={"echo": second["onetime"]}, note="合成の訂正")
+        self.assertEqual((noted["onetime"], noted["note"]), (second["onetime"], "合成の訂正"))
+        self.assertEqual(self.carry(noted, lines=_lines(THIRD, amount="2")), {"action": "unset"})
+        self.refused("onetime.expired", self.update, noted,
+                     onetime={"echo": second["onetime"], "clear": True})
+        for request in (None, {"echo": {**second["onetime"], "binding": "x"}}, {"echo": None}):
+            self.refused("stale_client", self.update, noted, onetime=request, note="不一致")
+        self.assertEqual(json.loads(self.column(noted)), second["onetime"])
+        self.refused("stale_client", self.register, noted, THIRD, groups=EVENING_APART)
+        remade = self.update(noted, onetime={"group_nos": [2, 3]})
         self.assertNotEqual(remade["onetime"]["binding"], second["onetime"]["binding"])
         # 用量は包装の対応条件ではないので、作り直した印は判定モジュールの条件で通常の包装へ戻せる。
         self.assertEqual(self.carry(remade, lines=_lines(THIRD, amount="2"))["action"], "restore")
@@ -178,7 +186,20 @@ class OnetimeStore(TestCase):
         self.assertEqual(self.carry(second), {"action": "unset"})
         for request in (None, {"source_binding": "x"}):
             self.refused("stale_client", self.register, second, THIRD, onetime=request)
-        self.refused("onetime.expired", self.update, second, onetime={"echo": {}})
+        self.refused("onetime.expired", self.update, second, onetime={"echo": {}, "clear": True})
+        self.update(second, onetime={"echo": {}}, note="合成の訂正")
+        self.assertEqual(self.column(second), "{}")
+
+    def test_remake_over_an_unreadable_mark_drops_the_normal_reference(self):
+        second = self.marked()
+        current = prescriptions.prescription(self.db, self.first["prescription_id"])
+        self.w.write("prescription.confirm-periods",  # 写し元の版だけを進める。
+                     {"id": current["prescription_id"], "expected_version": current["version"]})
+        self.db.execute("""UPDATE pharmacy_prescriptions SET onetime='{"binding":"x"}' WHERE prescription_id=?""",
+                        (second["prescription_id"],))
+        remade = self.update(second, onetime={"group_nos": [2, 3]})
+        self.assertIsNone(remade["onetime"]["normal"])
+        self.assertEqual(self.carry(remade), {"action": "unset"})
 
     def test_hold_in_the_same_prescription_is_protected(self):
         held = _item("hold", start=SECOND, previous={"position": 1}, confirmation="pending", pending_reason="period")
@@ -226,6 +247,25 @@ class OnetimeStore(TestCase):
                       changes=[_item("stop", start="2026-11-10", previous=_ref(second), confirmation="pending",
                                      pending_reason="period")])
         self.assertEqual(self.carry(second), {"action": "unset"})
+        noted = self.update(second, onetime={"echo": second["onetime"]}, note="合成の訂正")
+        self.assertEqual((noted["onetime"], noted["note"]), (second["onetime"], "合成の訂正"))
+        self.assertEqual(self.carry(noted), {"action": "unset"})
+        self.refused("onetime.expired", self.update, noted,
+                     onetime={"echo": second["onetime"], "clear": True})
+
+    def test_evidence_never_overwrites_an_audited_field(self):
+        second = self.marked()
+        rows = self.db.execute("SELECT COUNT(*) FROM pharmacy_prescriptions").fetchone()[0]
+
+        def clash(db, key, evidence, **_):
+            return {"note": "合成の上書き"}
+
+        with patch.object(registration_evidence, "write_tx", clash):
+            with self.assertRaisesRegex(RuntimeError, "evidence overwrites audited field: note"):
+                self.register(self.first, THIRD, history=True)
+            with self.assertRaisesRegex(RuntimeError, "evidence overwrites audited field: note"):
+                self.update(second, onetime={"echo": second["onetime"]})
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM pharmacy_prescriptions").fetchone()[0], rows)
 
     def test_protected_or_unknown_rows_refuse_the_mark(self):
         def make(code="protected", **options):

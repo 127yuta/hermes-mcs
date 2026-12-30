@@ -829,6 +829,13 @@ def _paper_write_basis(values, prep, *, before=None, read=None):
     return "rx_original" if read is not None else "corrected"
 
 
+def _join_evidence(saved, evidence):
+    """根拠を監査の写しに足す。種類の名前が処方の欄と重なる場合は、上書きせず取引ごと止める。"""
+    if taken := (saved.keys() | _PUBLIC_FIELDS) & evidence.keys():
+        raise RuntimeError(f"evidence overwrites audited field: {', '.join(sorted(taken))}")
+    saved.update(evidence)
+
+
 def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
               expected_previous_key=None, expected_allergies_digest=UNREVIEWED, expected_digest=UNREVIEWED, read=None,
               registration_choice=registration.OMITTED, evidence=None):
@@ -886,7 +893,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
         saved["regular_copy"] = prep["regular_copy"]
     elif "copy_row_ids" in prep:
         saved["copy_row_ids"] = prep["copy_row_ids"]
-    saved.update(evidence)
+    _join_evidence(saved, evidence)
     audit(db, actor, "pharmacy.prescription.create", prescription_id, None, saved)
     if selected is not None:
         audit(db, actor, "pharmacy.prescription.separate", prescription_id, None,
@@ -974,7 +981,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
         saved["medication_withdrawals"] = prep["medication_withdrawals"]
     if copy_rows is not None:
         saved["copy_row_ids"] = copy_rows
-    saved.update(evidence)
+    _join_evidence(saved, evidence)
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, saved)
     return after
 
