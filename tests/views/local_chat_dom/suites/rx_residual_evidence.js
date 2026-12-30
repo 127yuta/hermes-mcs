@@ -919,6 +919,28 @@ async function checkManualStockOnResume() {
     assert.equal(trial(a).value, "21");
     // Retiring the active preview for another drug must not imply verification.
     const preview = "pharmacy/prescription.preview", respond = h.writes[preview];
+    // A new proposal on B supersedes even the first recheck on a previously
+    // verified A. The old use must disappear before A's late response.
+    let finishFirst;
+    h.writes[preview] = body => body.schedule_preview
+      ? new Promise(resolve => {finishFirst = () => resolve(trialPreview(body, true));}) : respond(body);
+    await type(input, "22");
+    assert.equal(typeof finishFirst, "function");
+    h.writes[preview] = respond;
+    other.focus();
+    await type(other, "26");
+    const checkFirst = () => {
+      assert.equal(document.activeElement, other);
+      assert.equal(trial(a).value, "22");
+      assert.doesNotMatch(content(a.moreBox), /使用記録31|使用記録あり|使用後|服用予定は同じ/);
+      assert.match(content(a.moreBox), /手入力の試算は未確認/);
+      assert.match(content(b.moreBox), /交付案26日分で試算/);
+    };
+    checkFirst();
+    finishFirst(); await flush();
+    checkFirst();
+    await load.onclick(); await flush();
+    assert.match(content(a.moreBox), /使用記録31.*交付案22日分で試算/s);
     rejectSupply = true;
     await type(input, "22");
     assert.match(content(a.moreBox), /手入力の試算は未確認/);
@@ -981,6 +1003,53 @@ async function checkManualStockOnResume() {
       assert.doesNotMatch(content(a.moreBox) + content(b.moreBox), /使用記録あり|交付案2[23]日分|使用後|手入力の試算は未確認/);
       assert.match(content(a.moreBox), /権限|処方の版/);
     }
+    // The evidence read still belongs to this edition if the proposed days change.
+    for (const [status, error] of [[403, "pharmacist_required"], [409, "version_conflict"]]) {
+      const edited = await open();
+      await button(b.moreBox, "残薬調整を確認").onclick(); await flush();
+      const sibling = trial(b);
+      await type(sibling, "24");
+      rejectSupply = true;
+      await type(edited, "22");
+      rejectSupply = false;
+      let refuse;
+      h.writes[previewRoute] = body => body.schedule_preview
+        ? new Promise(resolve => {refuse = () => resolve({ok: false, status, data: {error}});}) : success(body);
+      await load.onclick();
+      await flush();
+      assert.equal(typeof refuse, "function");
+      edited.focus();
+      await type(edited, "23");
+      assert.match(content(a.moreBox), /手入力の試算は未確認/);
+      h.writes[previewRoute] = success;
+      refuse(); await flush();
+      assert.equal(edited.value, "", "a prescription denial outlives the proposed days");
+      assert.equal(sibling.value, "");
+      assert.equal(document.activeElement, load);
+      assert.match(content(a.moreBox), /処方の版と権限/);
+    }
+    // A new evidence read supersedes a refusal to a previous read.
+    const refreshed = await open();
+    let lateDenial;
+    h.writes[previewRoute] = body => body.schedule_preview
+      ? new Promise(resolve => {lateDenial = () => resolve({ok: false, status: 403, data: {}});}) : success(body);
+    await type(refreshed, "25");
+    assert.equal(typeof lateDenial, "function");
+    h.writes[previewRoute] = success;
+    await load.onclick(); await flush();
+    lateDenial(); await flush();
+    assert.equal(trial(a), refreshed);
+    assert.equal(refreshed.value, "25");
+    assert.match(content(a.moreBox), /使用記録31/);
+    assert.doesNotMatch(content(a.moreBox), /処方の版と権限/);
+    // Repeated input events (including the same text) replace this pending calculation.
+    for (const digits of ["2", "2", "24", "245"]) {
+      refreshed.value = digits;
+      refreshed.dispatchEvent({type: "input", bubbles: true});
+    }
+    await flush();
+    assert.match(content(a.moreBox), /交付案245日分で試算/);
+    assert.doesNotMatch(content(a.moreBox), /手入力の試算は未確認/);
     const local = await open();
     h.writes[previewRoute] = body => body.schedule_preview ? {ok: false, status: 503, data: {}} : success(body);
     await type(local, "0");

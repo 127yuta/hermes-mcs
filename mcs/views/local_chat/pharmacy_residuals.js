@@ -631,9 +631,18 @@ function residualCorrection(row) {
         const visible = guard;
         guard = () => visible() && originalSchedule() && sameLine();
         const current = () => read.current() && guard() && rxShown(button);
+        const onError = error => read.current() && scope.current() && grid.viewSource() === rx &&
+          rx.version === version && rejectedSource(error);
         const preview = (input, proposal, verified) => {
           if (!current()) return;
-          impact = grid.scheduleImpact.proposal(input, field, current, {verified, onError: rejectedSource});
+          const requested = input.value;
+          const onState = (state, prior) => {
+            if (state !== "retired" || prior !== "waiting" && prior !== "loading") return;
+            // Replacing this input starts its own check. Switching rows leaves it unfinished.
+            if (plan?.basis && input === plan.input && input.value === requested && read.current() && guard())
+              verified(false, "残薬調整を再読み込みしてください。");
+          };
+          impact = grid.scheduleImpact.proposal(input, field, current, {verified, onError, onState});
           trial.append(impact.box);
           impact.show([{rp, rows: [row]}], proposal);
         };

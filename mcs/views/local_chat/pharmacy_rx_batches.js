@@ -912,11 +912,12 @@ function rxScheduleResult(lines, sent, {evidence = false} = {}) {
 function rxScheduleImpact(form, capture) {
   const {grid} = form;
   let active, editing;
-  function clear() {
+  function clear(owner) {
     if (!active) return;
     clearTimeout(active.timer);
     active.recheck = null;
-    active.onState?.("retired");
+    // Only an outside interruption can leave an unfinished input behind.
+    active.onState?.("retired", owner === active.box ? undefined : active.state);
     active.box.replaceChildren();
     if (active.direct) active.box.remove();
     active = null;
@@ -964,7 +965,7 @@ function rxScheduleImpact(form, capture) {
     const evidence = field === "effective_days" || field === "on_hand_days";
     const box = el("section", null, "rx-schedule-impact", {"aria-label": "服用予定の変化"});
     const status = el("p", "", "hc-quiet", {role: "status"});
-    const reset = () => {if (active?.box === box) clear();};
+    const reset = () => {if (active?.box === box) clear(box);};
     function show(targets, value, prior = null, retry = false) {
       clear();
       if (!targets.length || !value && !prior) return;
@@ -1062,6 +1063,7 @@ function rxScheduleImpact(form, capture) {
                 field === "effective_days" && days.effective_days_confirmed !== true) {
               return explain("日数と服用予定を照合できません。残薬調整を再読み込みしてください。");
             }
+            state("ready");
             verified?.(true);
             status.textContent = field === "effective_days" ? "照会後の処方日数で試算" :
               value.dispensing_plan_days == null ? "手持ちの使用記録で試算（処方日数は同じ）" :
@@ -1106,7 +1108,8 @@ function rxScheduleImpact(form, capture) {
           const details = !prior && !applicable && !manual ? targetDetails(result, sent) : [];
           box.replaceChildren(status, ...details, rxScheduleResult(selected, sent));
         } catch (error) {
-          if (current() && !onError?.(error)) explain("服用予定を確認できません。日数・開始日・用法を確認してください。");
+          // A denial belongs to the owner of the read, even after the proposed value changes.
+          if (!onError?.(error) && current()) explain("服用予定を確認できません。日数・開始日・用法を確認してください。");
         }
       }
       run.read = read;
