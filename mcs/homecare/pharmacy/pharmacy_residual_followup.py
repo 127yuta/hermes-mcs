@@ -2,6 +2,7 @@
 import json
 
 from homecare_records import calendar_date
+import pharmacy_residual_adjustments as adjustments
 import pharmacy_residuals as residuals
 import pharmacy_visit_report as visit_report
 
@@ -47,19 +48,23 @@ def references(db, rx, basis, items, active):
     """Visit links are explicit. A patient match, date or drug name alone is insufficient."""
     patient, pid = rx["patient_id"], rx["prescription_id"]
     inquiries = {r["inquiry_id"]: dict(r) for r in db.execute("""
-        SELECT inquiry_id,visit_id,residual_item_key FROM pharmacy_inquiries
+        SELECT inquiry_id,kind,visit_id,residual_item_key FROM pharmacy_inquiries
         WHERE patient_id=? AND (prescription_id=? OR reflected_prescription_id=?)
-          AND kind='inquiry' AND category='residual' AND status IN ('reflected','partial')""", (patient, pid, pid))}
-    for inquiry in inquiries.values():
+          AND category='residual' AND status IN ('reflected','partial')""", (patient, pid, pid))}
+    uncertain = {}
+    for evaluation in basis["inquiries"]["items"]:
+        inquiry = inquiries.get(evaluation["inquiry_id"])
+        if not inquiry:
+            continue
         if key := inquiry["residual_item_key"]:
             inquiry["targets"] = set(residuals.matching_lines(items[key], rx)) if key in items else set()
-    # A missing edition cannot establish a reduction. Keep its item as a
-    # reason to hold only the matching use, never as proof of a prior inquiry.
-    unresolved = {i["inquiry_id"] for i in basis["inquiries"]["items"]
-                  if i["resolution"] in ("source_stale", "source_version_unknown")}
-    uncertain_items = {i["residual_item_key"] for i in inquiries.values()
-                       if i["inquiry_id"] in unresolved and i["residual_item_key"]}
-    refs = {"history": _history(db, rx), "inquiries": inquiries, "uncertain_items": uncertain_items}
+        if evaluation["resolution"] != "applied":
+            # A matched pair can still establish supply when a different row failed.
+            # Keep the record id so only its own verified pair clears this uncertainty.
+            targets = inquiry.get("targets") or adjustments.review_ordinals(evaluation, basis["original_prescription"]["lines"])
+            for ordinal in targets:
+                uncertain.setdefault(ordinal, set()).add(inquiry["inquiry_id"])
+    refs = {"history": _history(db, rx), "inquiries": inquiries, "uncertain": uncertain}
     if basis["original_instructions"]["status"] != "reduce_inform":
         return refs
     visits = {r[0] for r in db.execute("""
@@ -71,7 +76,7 @@ def references(db, rx, basis, items, active):
                 AND o.content_digest=? AND e.phase<>'cancelled'""",
         (patient, pid, patient, pid, basis["original_prescription"]["content_digest"]))}
     related = visits | {visit for use in active if (visit := items[use["item_key"]]["visit_id"])}
-    related.update(i["visit_id"] for i in inquiries.values() if i["visit_id"])
+    related.update(i["visit_id"] for i in inquiries.values() if i["kind"] == "inquiry" and i["visit_id"])
     return {**refs, "visits": visits, "records": _records(db, rx, related)}
 
 

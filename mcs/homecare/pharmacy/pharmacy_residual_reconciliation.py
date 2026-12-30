@@ -57,7 +57,7 @@ def _reduced(original, effective, delivered):
             or baseline is not None and delivered is not None and delivered < baseline)
 
 
-def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item):
+def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item, uncertain):
     original = Decimal(eff["original_total_quantity"]) if eff["original_total_quantity"] else None
     total = Decimal(eff["total_quantity"]) if eff["total_quantity"] else None
     use = active or draft
@@ -67,12 +67,12 @@ def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item
                       and total is not None and total < original)
     matched_item = use and use["item_key"] == supply_item
     required = original if reduced_supply and matched_item else total
-    full = bool(use and "medication_change" not in reasons and not eff["conflict"] and not eff["regimen_unconfirmed"]
+    comparable = use and not eff["conflict"] and not eff["regimen_unconfirmed"]
+    full = bool(comparable and "medication_change" not in reasons
                 and required is not None and use["unit"] == line["unit"] and Decimal(str(use["used_quantity"])) >= required)
-    if full and reduced_supply and not matched_item and (not supply_item or delivery):
-        # A smaller supply alone cannot prove which stock was already counted.
+    # A smaller supply alone cannot prove which stock was already counted.
+    if (comparable and uncertain) or (full and reduced_supply and not matched_item):
         reasons.append("residual_item_unconfirmed")
-    if "residual_item_unconfirmed" in reasons:
         full = False
     disp_days = delivery.get("days")
     # The caller has already separated validated positive quantities and explicit zeroes.
@@ -137,12 +137,11 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
         item = by_item[(use or draft)["item_key"]] if use or draft else None
         supply = followup.matched_inquiry(refs, line, eff.get("supply_inquiry_id"))
         supply_item = supply and supply["residual_item_key"]
-        inquiry = supply if (supply and supply["inquiry_id"] == eff["applied_inquiry_id"]
+        inquiry = supply if (supply and supply["kind"] == "inquiry" and supply["inquiry_id"] == eff["applied_inquiry_id"]
                              and (not supply_item or not item or supply_item == item["item_key"])) else None
-        if item and not supply and item["item_key"] in refs["uncertain_items"]:
-            reasons.append("residual_item_unconfirmed")
+        uncertain = refs["uncertain"].get(line["ordinal"], set()) - {eff.get("supply_inquiry_id")}
         comparison = _delivery(line, eff, use, draft, delivery, records[key],
-                               reasons=reasons, supply_item=supply_item)
+                               reasons=reasons, supply_item=supply_item, uncertain=uncertain)
         review = followup.review(refs, basis["original_instructions"]["status"], eff, inquiry=inquiry, item=item,
                                  delivery=delivery, checked=checked, books=records[key], comparison=comparison,
                                  registered=bool(use), reasons=reasons)

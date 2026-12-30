@@ -459,6 +459,14 @@ def _resolve_scope(row, before_rows, *, has_stored_positions):
     return [by_pos[p] for p in sorted(set(positions))], None
 
 
+def review_ordinals(inquiry, lines):
+    """Identify possible rows for review only. A current position cannot prove a sent edition."""
+    scoped, _ = _resolve_scope(inquiry, lines, has_stored_positions=False)
+    if not scoped and inquiry["target_drug"]:
+        scoped, _ = _resolve_scope({**inquiry, "reflected_scope": inquiry["target_drug"]}, lines, has_stored_positions=False)
+    return {line["ordinal"] for line in scoped or ()}
+
+
 def _pair_after(b, before_rows, after_rows, before_meta, after_meta):
     same_b, same_a = [x for x in before_rows if _same_drug(b, x)], [a for a in after_rows if _same_drug(b, a)]
     if not same_a or len(same_b) != len(same_a):
