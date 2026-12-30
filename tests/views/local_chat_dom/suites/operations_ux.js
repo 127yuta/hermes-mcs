@@ -550,6 +550,24 @@ async function checkDailyWorkUx() {
   } finally {sandbox.__realNow = realNow; run("Date.now = __realNow; delete globalThis.__realNow; delete globalThis.__readAt");}
 }
 
+function checkProblemDescriptions() {
+  const form = new Element("form"), input = new Element("input"), problems = sandbox.formProblems(form);
+  form.append(input, problems.summary);
+  input.setAttribute("aria-describedby", "first second");
+  problems.show([{input, text: "入力を確認"}, {input, text: "形式を確認"}], {focus: false});
+  const message = problems.messageFor(input);
+  assert.equal(content(message), "入力を確認 形式を確認");
+  assert.equal(input.getAttribute("aria-describedby"), "first second " + message.id);
+  // Another control replaced one hint while this field was marked.
+  input.setAttribute("aria-describedby", [message.id, "second", message.id, message.id + "-hint", "later"].join("\t"));
+  problems.clear();
+  assert.equal(input.getAttribute("aria-describedby"), "second " + message.id + "-hint later");
+  problems.show([{input, text: "入力を確認"}], {focus: false});
+  input.removeAttribute("aria-describedby");
+  problems.unmark(input);
+  assert.equal(input.getAttribute("aria-describedby"), null);
+}
+
 async function checkNoticeReason() {
   const saved = sandbox.reviewAction;
   try {
@@ -2980,6 +2998,7 @@ async function checkSystemNewsNotices() {
 }
 
 module.exports = [
+  direct(checkProblemDescriptions),
   direct(checkNoticeReason),
   direct(checkReviewKeyboard),
   direct(checkReviewViewport),
