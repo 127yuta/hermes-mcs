@@ -861,6 +861,7 @@ async function checkPrescriptionProblemLinkAndConfirmation() {
     assert.deepEqual(h.reviews.slice(reviewsBefore).map(review => [review.title, review.accept]),
       [["保存済みの服用期間を確認", "服用期間を確定"]], "one review before the confirmation");
     assert.equal(confirms.length, 1, "the acceptance writes the confirmation once");
+    assert.ok(!Object.hasOwn(confirms[0], "carryover_review_digest"));
     assert.deepEqual([confirms[0].id, confirms[0].expected_version], [7, 3]);
     assert.deepEqual([confirms[0].expected_patient_id, confirms[0].expected_patient_version, confirms[0].expected_allergies_digest],
       [1, h.patient.version, h.patient.allergies_digest]);
@@ -1045,7 +1046,83 @@ async function checkPrescriptionConfirmationAccess() {
   } finally {h.restore();}
 }
 
+async function checkSavedCarryover() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const preview = "pharmacy/prescription.preview", confirm = "pharmacy/prescription.confirm-periods";
+  const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+  const basis = {digest: "e".repeat(64), positions: [2], reason: "basis_changed"};
+  const reply = carryover_review => ({ok: true, data: {carryover_review}});
+  try {
+    const form = h.run("rxForm")(1, record, () => {});
+    await settle();
+    const go = button(form, "服用期間を確定する（薬剤師）");
+    const writes = () => h.posts.filter(([path]) => path.endsWith(confirm));
+    for (const invalid of [undefined, {}, {...basis, digest: "bad"}, {...basis, reason: "unknown"},
+      ...[[], [0], [5], [1, 1], ["2"], [2, 1]].map(positions => ({...basis, positions}))]) {
+      h.writes[preview] = () => reply(invalid);
+      await go.onclick();
+      assert.match(content(form.querySelector(".rx-period-status")), /履歴を更新/);
+    }
+    for (const [owner, key, value] of [[record, "version", 4], [h.model, "actor", 2], [h.model, "patient", 2],
+      [h.model.meta, "write_level", "nonclinical_write"], [h.model.staff[0], "qualifications", []],
+      [record.lines[1], "drug_name", "合成の別薬"]]) {
+      const original = owner[key];
+      let release;
+      h.writes[preview] = () => new Promise(resolve => {release = () => resolve(reply(basis));});
+      const pending = go.onclick();
+      await go.onclick();
+      owner[key] = value;
+      release();
+      await pending;
+      owner[key] = original;
+    }
+    assert.equal(h.reviews.length, 0);
+    h.writes[preview] = () => reply(basis);
+    let checked = false;
+    h.review(({controls, accept}) => {
+      const notice = controls[0], box = notice.querySelector('[name="review_carryover"]');
+      assert.match(content(notice), /根拠が変わり.*2行目.*見本錠B 10mg.*2026-11-20〜2026-12-17/s);
+      assert.doesNotMatch(content(notice), /見本錠A/);
+      assert.equal(accept, "処方全体の服用期間を確定");
+      assert.ok(box.required && !box.checked);
+      box.checked = checked;
+      return true;
+    });
+    await go.onclick();
+    assert.equal(writes().length, 0);
+    checked = true;
+    h.writes[confirm] = () => ({ok: true, data: {record: {...record, version: 4, period_confirmed_at: 1, period_confirmed_by: 1}}});
+    await go.onclick();
+    assert.equal(writes().length, 1);
+    const expected = {actor: 1, id: 7, expected_version: 3, expected_patient_id: 1, expected_patient_version: 2,
+      expected_allergies_digest: h.patient.allergies_digest};
+    assert.deepEqual(h.posts.at(-2)[1], {...expected, review_carryover: true});
+    assert.deepEqual(writes()[0][1], {...expected, carryover_review_digest: basis.digest});
+  } finally {h.restore();}
+}
+
+async function checkCorrectionConfirmation() {
+  for (const [kept, invalidated, text] of [[true, false, /確定済みのまま/], [false, false, /^処方全体が確定待ち/],
+    [false, true, /根拠が変わり.*日付は残り.*確定待ち/], [true, true, null]]) {
+    const h = rxWorkspaceHarness();
+    try {
+      const form = h.run("rxForm")(1, rxPreviousRecord(), () => {});
+      await settle();
+      h.writes["pharmacy/prescription.preview"] = body => rxChecked(body,
+        {period_confirmation_kept: kept, carryover_invalidated: invalidated});
+      h.type(form, "合成の訂正", form.querySelector(kept && !invalidated ? '[name="note"]' : '[name="department"]'));
+      h.review(() => false);
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(h.reviews.length, Number(Boolean(text)));
+      if (text) assert.match(h.reviews[0].fields.find(([key]) => key === "訂正後の服用期間")[1], text);
+      assert.equal(h.updated().length, 0);
+    } finally {h.restore();}
+  }
+}
+
 module.exports = [
+  whenPharmacy(collected("1750 保存した日付の根拠が変わった薬だけを再確認して全体を確定", checkSavedCarryover)),
+  whenPharmacy(collected("1754 訂正で服用期間の確定を維持する場合と外す場合を区別", checkCorrectionConfirmation)),
   whenPharmacy(direct(checkPaperRowIdentity)),
   whenPharmacy(direct(checkPortionCodesAtCopy)),
   whenPharmacy(direct(checkReviewTargets)),

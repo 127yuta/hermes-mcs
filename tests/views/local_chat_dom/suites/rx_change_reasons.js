@@ -211,7 +211,8 @@ function medicationCase(items = [medPlan], pharmacist = true, lines, extra = {})
         ref(item.previous.prescription_id ? prior : rx, item.previous.position) : null, after: item.position ? ref(rx, item.position) : null,
       issues: [], timings: {morning: {state: "active", applies: "after"}, evening: {state: "awaiting_resume", applies: "review"}}}))});
   h.answers[prescriptions] = p => p.part ? detail(p.on) : {items: [rx, prior], previous: [prior], more: false};
-  h.writes["pharmacy/prescription.preview"] = request => rxChecked(request, {
+  h.writes["pharmacy/prescription.preview"] = request => request.review_carryover ?
+    {ok: true, data: {carryover_review: null}} : rxChecked(request, {
     paper_origin: request.values.paper_origin,
     medication_changes: request.values.medication_changes, medication_withdrawals: request.values.medication_withdrawals});
   const form = h.run("rxForm")(1, rx, () => {});
@@ -548,7 +549,7 @@ async function medicationPeriodReview() {
     assert.match(content(local.querySelector(".rx-med-note")), /1行目.*合成薬Ｂ.*一時休止・未確認（適用期間）/);
     assert.equal(h.run("rxReadView")({...rx, void_kind: "wrong_patient"}).querySelector(".rx-med-note"), null);
     assert.equal(h.reads.length, requests);
-    assert.deepEqual(h.posts, []);
+    assert.deepEqual(h.posts.map(([path]) => path), ["api/hc/pharmacy/prescription.preview"]);
     assert.deepEqual(rx, original);
   } finally {view.remove(); done();}
 }
@@ -600,7 +601,7 @@ async function medicationPeriodReason() {
       else if (scenario === "changed patient") assert.doesNotMatch(text, /照合しました/);
       else assert.match(text, /変更理由を照合できません/);
     }
-    assert.deepEqual(h.posts, []);
+    assert.ok(h.posts.every(([path, body]) => path.endsWith("prescription.preview") && body.review_carryover));
     assert.deepEqual(rx, original);
     // A separate terminal can withdraw the reason after a successful read.
     h.model.patient = rx.patient_id;
@@ -615,8 +616,7 @@ async function medicationPeriodReason() {
     const message = content(form.querySelector(".rx-period-status"));
     assert.match(message, /薬の変更1.*変更理由.*服用期間.*確定.*訂正/);
     assert.doesNotMatch(message, /患者情報/);
-    assert.equal(h.posts.length, 1);
-    assert.equal(h.posts[0][0], "api/hc/" + operation);
+    assert.deepEqual(h.posts.filter(([path]) => !path.endsWith("prescription.preview")).map(([path]) => path), ["api/hc/" + operation]);
     assert.ok(!h.reads.slice(before).some(([path, p]) =>
       path === "hc/patient" || path === prescriptions && !p.part));
     assert.equal(confirm.disabled, false);
@@ -667,7 +667,7 @@ async function medicationPeriodPrevious() {
         return !accept.disabled;
       });
       await confirm.onclick();
-      assert.equal(h.posts.length, changed ? 0 : 1);
+      assert.equal(h.posts.filter(([path]) => !path.endsWith("prescription.preview")).length, changed ? 0 : 1);
     }
     assert.equal(h.reads.length - before, 4, "one scoped read per dialog, no patient or version reload after conflict");
     const message = content(form.querySelector(".rx-period-status"));
@@ -706,7 +706,7 @@ async function medicationPeriodLocalTiming() {
     const before = h.reads.length;
     await button(form, "服用期間を確定する（薬剤師）").onclick();
     assert.equal(h.reads.length, before + 1);
-    assert.deepEqual(h.posts, []);
+    assert.ok(h.posts.every(([path, body]) => path.endsWith("prescription.preview") && body.review_carryover));
     assert.deepEqual(rx, original);
   } finally {review.remove(); done();}
 }

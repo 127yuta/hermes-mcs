@@ -1511,7 +1511,8 @@ async function checkPrescriptionHistoryConfirmation() {
     const clinical = {...fresh, version: 4, allergies_digest: "c".repeat(64), caution_note: "更新後"};
     h.review(() => {view.querySelector(".rx-allergies").updatePatient(clinical); return true;});
     await confirm.onclick();
-    assert.equal(h.posts.length, 0, "a clinical edit during the review cannot go through silently");
+    assert.deepEqual(h.posts.map(([path]) => path), ["api/hc/pharmacy/prescription.preview"],
+      "a clinical edit during the review cannot go through silently");
     assert.match(content(view), /更新後/);
     assert.doesNotMatch(content(view), /現在の注意/);
     const details = JSON.stringify(h.reviews[0].fields);
@@ -1520,9 +1521,12 @@ async function checkPrescriptionHistoryConfirmation() {
     h.writes["pharmacy/prescription.confirm-periods"] = () => ({ok: true,
       data: {record: {...source, version: 4, period_confirmed_by: 1, period_confirmed_at: 1750000000}}});
     await confirm.onclick();
-    assert.equal(h.posts.length, 1);
-    assert.deepEqual(h.posts[0][1].expected_patient_version, 4);
-    assert.equal(h.posts[0][1].expected_allergies_digest, clinical.allergies_digest);
+    assert.deepEqual(h.posts.slice(1).map(([path]) => path),
+      ["api/hc/pharmacy/prescription.preview", "api/hc/pharmacy/prescription.confirm-periods"]);
+    for (const [, body] of h.posts.slice(1)) {
+      assert.equal(body.expected_patient_version, 4);
+      assert.equal(body.expected_allergies_digest, clinical.allergies_digest);
+    }
   } finally {h.restore();}
 }
 
