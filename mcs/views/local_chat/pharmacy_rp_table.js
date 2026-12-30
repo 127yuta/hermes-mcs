@@ -2259,10 +2259,14 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     }
     const panel = scroller();
     if (impactPosition?.preview !== preview || impactPosition.panel !== panel) {
+      // A resize can switch between the timeline and the page. Only the
+      // user's decision to scroll away belongs to both, not their offsets.
+      const moved = impactPosition?.preview === preview && impactPosition.moved;
       clearImpact();
       const source = panel === document.scrollingElement ? document : panel;
-      impactPosition = {preview, panel, source};
+      impactPosition = {preview, panel, source, moved};
       source.addEventListener("scroll", scrolledFromImpact);
+      if (moved) return;
     } else if (scrolledFromImpact()) return;
     if (summary) {
       summary.scrollIntoView({block: "nearest", inline: "nearest"});

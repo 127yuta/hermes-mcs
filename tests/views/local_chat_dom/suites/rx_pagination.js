@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {Element, StubEvent, document, sandbox, button, settle} = require("../runtime");
+const {Element, StubEvent, document, sandbox, button, settle, listeners} = require("../runtime");
 const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, rxChecked} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -427,6 +427,66 @@ function checkScheduleViewport() {
   });
 }
 
+function checkScheduleScrollSource() {
+  const {scroller, getComputedStyle} = sandbox, {scrollingElement} = document;
+  const initial = (listeners.scroll || []).slice(), positions = [];
+  try {
+    for (const start of [670, 450]) for (const manual of [false, true]) {
+      withPageViewport(1, ({form, grid, focus, api, panel, viewport, frames}) => {
+        // At width 720 the timeline yields to the page at height 600.
+        const page = document.scrollingElement = new Element("html");
+        sandbox.getComputedStyle = () => ({overflowY: viewport.height > 600 ? "auto" : "visible"});
+        sandbox.scroller = () => scroller(panel);
+        viewport.height = start;
+        form.style.getPropertyValue = () => "730px";
+        const input = grid.rps()[1].inputs.days, box = new Element("section"), summary = new Element("summary");
+        const bounds = offset => () => {
+          const bottom = viewport.height + offset - sandbox.scroller().scrollTop;
+          return {top: bottom - 44, bottom, height: 44};
+        };
+        input.getBoundingClientRect = bounds(133);
+        summary.getBoundingClientRect = bounds(187);
+        summary.scrollIntoView = () => {
+          sandbox.scroller().scrollTop += summary.getBoundingClientRect().bottom - viewport.height;
+        };
+        grid.scheduleImpact = {direct: {input, box}};
+        focus(input);
+        frames.shift()();
+        const first = sandbox.scroller();
+        assert.equal(first.scrollTop, 133);
+        if (manual) {
+          first.scrollTop = 0;
+          if (first === page) {
+            for (const handler of listeners.scroll.slice(initial.length)) handler(new StubEvent("scroll"));
+          } else panel.dispatchEvent(new StubEvent("scroll"));
+        }
+        viewport.height = start === 670 ? 450 : 670;
+        viewport.dispatchEvent(new StubEvent("resize"));
+        frames.shift()();
+        const next = sandbox.scroller();
+        assert.ok(next !== first, "the page and timeline must exchange roles");
+        assert.equal(panel.handlers?.scroll?.size || 0, Number(next === panel));
+        assert.equal(listeners.scroll?.length || 0, initial.length + Number(next === page));
+        const resized = next.scrollTop;
+        const result = new Element("div");
+        result.append(summary);
+        box.append(result);
+        api.refresh();
+        positions.push([resized, next.scrollTop]);
+        // A fresh edit in the same field no longer belongs to the earlier scroll.
+        grid.scheduleImpact.direct = {input, box};
+        api.refresh();
+        assert.equal(next.scrollTop, 187);
+      });
+      assert.deepEqual(listeners.scroll || [], initial);
+    }
+    assert.deepEqual(positions, [[133, 187], [0, 0], [133, 187], [0, 0]]);
+  } finally {
+    if (scrollingElement) document.scrollingElement = scrollingElement; else delete document.scrollingElement;
+    if (getComputedStyle) sandbox.getComputedStyle = getComputedStyle; else delete sandbox.getComputedStyle;
+  }
+}
+
 async function checkComparisonDuringSchedule() {
   const bottoms = [];
   for (const [height, manual] of [[0, 0], [48, 0], [101, 0], [48, 30]]) {
@@ -569,4 +629,5 @@ function checkSplitRpHeadCountsAndJump() {
 }
 
 module.exports = [checkRpPages, checkSplitRpPages, checkSameNameAcrossRps, checkCountViewport, checkScheduleViewport,
-  checkComparisonDuringSchedule, checkPortionViewport, checkSplitRpHeadCountsAndJump].map(check => whenPharmacy(collected(check.name, check)));
+  checkScheduleScrollSource, checkComparisonDuringSchedule, checkPortionViewport, checkSplitRpHeadCountsAndJump]
+  .map(check => whenPharmacy(collected(check.name, check)));
