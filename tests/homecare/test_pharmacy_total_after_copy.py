@@ -1,7 +1,8 @@
 """#1760 期限付きの変更後総量の行を複製した後の定期候補。合成処方と公開APIだけを使う。
 
 Aの朝2単位を、Bで1月4日から8日だけ総量1単位にする。合成薬Zは指示のない別の薬。
-番号指定の複製の登録後に、元の行へ届く中止は期待値を定めていない（仕様は継続の指示だけを定める）。
+番号指定の複製を登録した後に、複製元やさらに前の行へ届く指示（後着指示）は、この試験に含めない。
+#1749の変更を統合した版で追試する。継続の指示を使う経路の後着指示は、この試験で確かめる。
 """
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -56,10 +57,18 @@ class TotalAfterCopy(TestCase):
              tuple(sorted({reason for check in row["checks"] for reason in check["reasons"]})))
             for row in source["rows"]]
 
-    def copy_request(self, day, lines, positions):
+    def source_id(self, day):
+        """定期候補の元になった処方。"""
+        source, = self.w.regular(day)
+        return source["prescription_id"]
+
+    def copy_request(self, day, lines, positions, *, issued=None):
+        """day の照会結果から複製する。issued を指定すると処方日だけを変える。"""
         source, = self.w.regular(day)
         request = _copy(self.w, source, day, lines, positions=positions)
         request["expected_previous_key"] = source["source_key"]
+        if issued:
+            request["values"]["issued_on"] = issued
         return request
 
     def copy(self, day, lines, positions=(1, 2)):
@@ -69,30 +78,41 @@ class TotalAfterCopy(TestCase):
         record = self.w.write("prescription.create", self.w.request(**request))["record"]
         return record, {row["position"]: row for row in shown["lines"]}
 
-    def rejected(self, day, lines, positions):
+    def rejected(self, day, lines, positions, *, issued=None):
         with self.assertRaises(InvalidFields) as raised:
-            self.w.write("prescription.preview", self.copy_request(day, lines, positions))
+            self.w.write("prescription.preview", self.copy_request(day, lines, positions, issued=issued))
         self.assertEqual(raised.exception.fields, ["regular_copy.positions"])
 
     def test_two_numbered_copies_never_bring_back_the_old_amount(self):
-        self.orders()
+        _, b = self.orders()
+        self.assertEqual(self.source_id("2027-01-09"), b["prescription_id"])
         self.assertEqual(self.candidates("2027-01-09"), ([2], [("1", "excluded", ("ended",)), ("1", *OK)]))
-        _, shown = self.copy("2027-01-06", _pair("2027-01-06", "2027-01-20"))
+        first, shown = self.copy("2027-01-06", _pair("2027-01-06", "2027-01-20"))
         self.assertEqual((shown[1]["reference_started_on"], shown[1]["previous_ended_on"]),
                          ("2027-01-09", "2027-01-08"))
         self.assertLessEqual({"total", "intervening_change"}, set(shown[1]["reasons"]))
         self.assertFalse({"total", "intervening_change"} & set(shown[2]["reasons"]))
+        self.assertEqual(first["copied_from"], b["prescription_id"])
         for day in ("2027-01-09", "2027-01-21"):
+            self.assertEqual(self.source_id(day), first["prescription_id"])
             self.assertEqual(self.candidates(day), BOTH_OK)
-        _, shown = self.copy("2027-01-21", _pair("2027-01-21", "2027-02-03"))
+        second, shown = self.copy("2027-01-21", _pair("2027-01-21", "2027-02-03"))
         self.assertEqual((shown[1]["reference_started_on"], shown[1]["previous_ended_on"]),
                          ("2027-01-21", "2027-01-20"))
         self.assertNotIn("total", shown[1]["reasons"])
+        self.assertEqual(second["copied_from"], first["prescription_id"])
+        self.assertEqual(self.source_id("2027-02-04"), second["prescription_id"])
         self.assertEqual(self.candidates("2027-02-04"), BOTH_OK)
 
-    def test_a_numbered_copy_cannot_start_after_the_total_ends(self):
-        self.orders()
-        self.rejected("2027-01-06", _pair("2027-01-09", "2027-01-20"), [1, 2])
+    def test_after_the_total_ends_only_the_unrelated_row_is_a_numbered_copy_source(self):
+        # 処方日は1月6日のまま、照会の範囲と版を開始日の1月9日にそろえる。
+        _, b = self.orders()
+        lines = _pair("2027-01-09", "2027-01-20")
+        self.rejected("2027-01-09", lines, [1, 2], issued="2027-01-06")
+        request = self.copy_request("2027-01-09", [dict(lines[1], rp_no=1)], [2], issued="2027-01-06")
+        record = self.w.write("prescription.create", self.w.request(**request))["record"]
+        self.assertEqual((record["issued_on"], record["copied_from"], [row["started_on"] for row in record["lines"]]),
+                         ("2027-01-06", b["prescription_id"], ["2027-01-09"]))
 
     def test_a_temporary_total_row_is_not_a_numbered_copy_source(self):
         self.orders(kind="temporary")
@@ -108,9 +128,10 @@ class TotalAfterCopy(TestCase):
 
     def test_after_an_earlier_resume_the_copied_row_needs_review(self):
         self.orders(old="resumed")
-        self.copy("2027-01-06", _pair("2027-01-06", "2027-01-20"))
+        record, _ = self.copy("2027-01-06", _pair("2027-01-06", "2027-01-20"))
         held = ([2], [("1", "review", ("relation_missing",)), ("1", *OK)])
         for day in ("2027-01-09", "2027-01-21"):
+            self.assertEqual(self.source_id(day), record["prescription_id"])
             self.assertEqual(self.candidates(day), held)
         self.rejected("2027-01-21", _pair("2027-01-21", "2027-02-03"), [1, 2])
 
@@ -126,7 +147,8 @@ class TotalAfterCopy(TestCase):
                 with self.subTest(kind=kind, issued=issued):
                     a, b = self.orders(kind=kind)
                     link = _item("none", previous=_ref(b), role="continue", start="2027-01-09")
-                    self.w.create(issued, [_a("2027-01-09", "2027-01-20")], changes=[link])
+                    first = self.w.create(issued, [_a("2027-01-09", "2027-01-20")], changes=[link])
+                    self.assertEqual(self.source_id("2027-01-12"), first["prescription_id"])
                     self.assertEqual(self.candidates("2027-01-12"), ([1], [("1", *OK)]))
                     self.assertEqual(self.candidates("2027-01-21"), ([], [("1", "review", ("period",))]))
                     for relation, target, reasons in (("stop", a, ("stop",)), ("stop", b, ("stop", "superseded")),
@@ -139,5 +161,7 @@ class TotalAfterCopy(TestCase):
                         self.w.write("prescription.void", {
                             "id": later["prescription_id"], "kind": "entry_error",
                             "expected_version": later["version"]})
-                    self.copy("2027-01-19", [_a("2027-01-19", "2027-02-03")], (1,))
+                    second, _ = self.copy("2027-01-19", [_a("2027-01-19", "2027-02-03")], (1,))
+                    self.assertEqual(second["copied_from"], first["prescription_id"])
+                    self.assertEqual(self.source_id("2027-02-04"), second["prescription_id"])
                     self.assertEqual(self.candidates("2027-02-04"), ([1], [("1", *OK)]))
