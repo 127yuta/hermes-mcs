@@ -131,13 +131,40 @@ def _course(raw, eff, active, assessment, reasons):
             "allocation": None}
 
 
+def _historical_reductions(rx, original, courses, guards, active, refs):
+    """同じ処方の同じ残薬明細を根拠に、使用量と同じだけ減った薬を履歴の照合に回す。"""
+    supplies, candidates = {}, {}
+    for line, assessment in zip(original["lines"], courses, strict=True):
+        key, eff = line["line_key"], assessment.effective
+        supply = followup.matched_inquiry(refs, line, eff.get("supply_inquiry_id"))
+        supplies[key] = supply
+        guarded = guards.get(key, ())
+        if (not supply or key in active or len(guarded) != 1 or line["ordinal"] in refs["pending"]
+                or refs["uncertain"].get(line["ordinal"], set()) - {eff.get("supply_inquiry_id")}
+                or eff["conflict"] or eff["regimen_changed"] or eff["regimen_unconfirmed"]):
+            continue
+        use = guarded[0]
+        sent = supply["sent_prescription_version"]
+        if (use["reasons"] != ["target_changed"] or supply["residual_item_key"] != use["item_key"]
+                or not (supply["prescription_id"] == supply["reflected_prescription_id"] == rx["prescription_id"])
+                or not positive(sent) or sent >= rx["version"] or not positive(use["prescription_version"])
+                or use["prescription_version"] >= rx["version"]):
+            continue
+        if eff["original_total_quantity"] and eff["total_quantity"]:
+            total = Decimal(eff["original_total_quantity"])
+            reduction = total - Decimal(eff["total_quantity"])
+            if 0 < reduction < total and Decimal(str(use["used_quantity"])) == reduction:
+                candidates[key] = use, sent, total
+    return supplies, candidates
+
+
 def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_deliveries=()):
     original = basis["original_prescription"]
     entered = {r["line_key"]: r for r in basis["entered_values"]}
     confirmed = _bound(checks, original["lines"], "checks")
     regimen.check_regimen(courses, original["lines"], entered=entered, checks=confirmed)
     regimen.check_holds(db, rx["patient_id"], courses)
-    registered, historical = allocation.registered(db, rx, original, items)
+    registered, origins = allocation.registered(db, rx, original, items)
     by_item = {row["item_key"]: row for row in items}
     drafts = allocation.drafts(db, rx, original, items, draft_uses, courses=courses)
     active = {u["line_key"]: u for u in registered if u["state"] == "active"}
@@ -157,6 +184,8 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
         if not book["recheck_required"]:
             records[book["line_key"]].append(book)
     refs = followup.references(db, rx, basis, by_item, active.values())
+    supplies, candidates = _historical_reductions(rx, original, courses, guards, active, refs)
+    historical = allocation.historical_targets(db, rx, original, origins, candidates)
     lines = []
     for raw, line, assessment in zip(rx["lines"], original["lines"], courses, strict=True):
         eff = assessment.effective
@@ -170,7 +199,7 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
         reasons += assessment.reasons
         course = _course(raw, eff, use, assessment, reasons)
         item = by_item[(use or draft)["item_key"]] if use or draft else None
-        supply = followup.matched_inquiry(refs, line, eff.get("supply_inquiry_id"))
+        supply = supplies[key]
         supply_item = supply and supply["residual_item_key"]
         inquiry = supply if (supply and supply["kind"] == "inquiry" and supply["inquiry_id"] == eff["applied_inquiry_id"]
                              and (not supply_item or not item or supply_item == item["item_key"])) else None
@@ -178,19 +207,7 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
         # 照会と元の明細が一致しても、旧版の使用は今回の日数や全量残の計算に使わない。
         prior = historical.get(key)
         pending_answer = line["ordinal"] in refs["pending"]
-        original_total = Decimal(eff["original_total_quantity"]) if eff["original_total_quantity"] else None
-        total = Decimal(eff["total_quantity"]) if eff["total_quantity"] else None
-        reduction = original_total - total if original_total is not None and total is not None else None
-        quantity_matches = bool(prior and reduction is not None and reduction > 0
-                                and Decimal(str(prior["used_quantity"])) == reduction)
-        matched = bool(prior and not use and len(guarded) == 1 and supply and not uncertain and not pending_answer
-                       and not eff["conflict"]
-                       and supply_item == prior["item_key"] and not eff["regimen_changed"] and not eff["regimen_unconfirmed"]
-                       and quantity_matches
-                       and positive(supply["sent_prescription_version"])
-                       and supply["prescription_id"] == supply["reflected_prescription_id"] == rx["prescription_id"]
-                       and not allocation.supply_changed_before_inquiry(
-                           db, rx, prior, supply["sent_prescription_version"]))
+        matched = prior is not None
         if matched:
             prior["resolved_line_key"] = key
         comparison = _delivery(line, eff, use, draft, delivery, records[key],

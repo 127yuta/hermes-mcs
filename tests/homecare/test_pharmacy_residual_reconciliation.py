@@ -1300,6 +1300,46 @@ class ResidualReconciliation(TestCase):
         self.assertEqual(use["resolved_line_key"], changed["line_key"])
         self.assertNotIn("residual_item_unconfirmed", changed["reasons"])
 
+    def test_supply_change_after_sending_only_holds_the_drug_whose_total_changed_before_use(self):
+        drugs = [dict(drug_name="合成薬" + name, drug_code=f"69000000{n}") for n, name in enumerate("ABC", 1)]
+
+        def lines(days, *, reversed_order=False):
+            entries = list(zip(drugs, days, strict=True))
+            if reversed_order:
+                entries.reverse()
+            return [drug(rp_no=n, days=count, ended_on=None, **meta)
+                    for n, (meta, count) in enumerate(entries, 1)]
+
+        def edit(rx, rows):
+            return prescriptions.update(self.db, rx["prescription_id"], {"lines": rows, "prep_groups": [], "mixes": []},
+                                        expected_version=rx["version"], actor=self.actor)
+
+        rx = self.issue(*lines([28, 28, 28]))
+        items = [self.count(21, **meta) for meta in drugs]
+        asks = [self.ask(rx, target_drug=meta["drug_name"], residual_item_key=item["item_key"])
+                for meta, item in zip(drugs, items, strict=True)]
+        answers = [self.inquiry("answer", asked, answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
+                   for asked in asks]
+        # Aは使用時に21日分、Bは途中で21日分に減らして28日分に戻す。Cは送信から使用まで28日分のまま。
+        middle = edit(rx, lines([21, 21, 28]))
+        before_use = edit(middle, lines([21, 28, 28]))
+        for n, item in enumerate(items, 1):
+            self.use(before_use, item, line_no=n, used_quantity=21)
+        current = edit(before_use, lines([7, 7, 7], reversed_order=True))
+        for answer in answers:
+            self.inquiry("resolve", answer, status="reflected", reflected_prescription_id=current["prescription_id"])
+
+        result = self.read(current)
+        uses = {use["item_key"]: use for use in result["uses"]}
+        for n, item in enumerate(items):
+            old = uses[item["item_key"]]
+            target = result["lines"][2 - n]
+            self.assertEqual((old["state"], old["line_key"], old["prescription_version"]), ("recheck", None, 3))
+            self.assertIsNone(target["active_days"])
+            self.assertFalse(target["zero_delivery_check"])
+            self.assertEqual(old.get("resolved_line_key"), target["line_key"] if n == 2 else None)
+            self.assertEqual("residual_item_unconfirmed" in target["reasons"], n != 2)
+
     def test_supply_change_between_use_and_inquiry_keeps_the_reduction_unconfirmed(self):
         for case in ("reduction", "restoration"):
             with self.subTest(case=case):

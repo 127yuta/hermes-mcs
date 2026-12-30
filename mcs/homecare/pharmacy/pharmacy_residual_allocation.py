@@ -87,88 +87,62 @@ def _verified_rows(edition):
         if product in result or not all(product) or line.get("unreadable_targets") or line.get("unreadable_direction"):
             result[product] = None
         else:
-            row = dict(row, supply_total=adjustments._total_quantity(line))
+            total = adjustments._total_quantity(line)
+            row = dict(row, supply_total=Decimal(total) if total else None)
             result[product] = row, _historical_dose(line, detail["dose"]), regimen.signature(detail, row)
     return result
 
 
-def supply_changed_before_inquiry(db, rx, use, sent_version):
-    """使用版と送信版の間で対象薬の総量が変わったかを、監査済みの版だけで調べる。"""
-    start = use["prescription_version"]
-    if not positive(start) or not positive(sent_version):
-        return True
-    if start >= sent_version:
-        return False
-    if sent_version > rx["version"]:
-        return True
+def historical_targets(db, rx, original, origins, candidates):
+    """使用時と照会送信時の両方から現行行までを、処方ごとに一度だけたどる。"""
     from pharmacy_change_impact import audited_prescriptions
 
-    editions = audited_prescriptions(db, rx, rx["version"])
-    product = use["drug_system"], use["drug_key"]
-    baseline = None
-    for version in range(start, sent_version + 1):
-        value = _verified_rows(editions.get(version)).get(product)
-        total = value and value[0].get("supply_total")
-        if total is None:
-            return True
-        amount = Decimal(str(total))
-        if baseline is None:
-            baseline = amount
-        elif amount != baseline:
-            return True
-    return False
-
-
-def _historical_targets(db, rx, original, uses, origins):
-    """訂正前の使用先を照合する。薬が途中で消えたり、単位や用量が変われば対応付けない。"""
-    from pharmacy_change_impact import audited_prescriptions
-
-    candidates = [u for u in uses if u["state"] == "recheck" and u["reasons"] == ["target_changed"]
-                  and 0 < u["prescription_version"] < rx["version"]]
     if not candidates or original["voided"]:
         return {}
     editions = audited_prescriptions(db, rx, rx["version"])
     if adjustments._audited_digest(editions.get(rx["version"])) != original["content_digest"]:
         return {}
-    # 版ごとに一度だけ読み、現行行まで一意にたどれる製品を後ろから絞る。
-    current = _verified_rows(rx)
-    resolved = {}
-    by_version = defaultdict(list)
-    for use in candidates:
-        by_version[use["prescription_version"]].append(use)
-    # 最初に確認できた版から後は同じ履歴を通る。訂正前の内容が欠けた版をまたがない。
-    for earliest in sorted(by_version):
+    # 訂正前の内容が欠けた版をまたがない。後の版から照合できる別の薬は保留しない。
+    starts = {min(use["prescription_version"], sent) for use, sent, _ in candidates.values()}
+    for earliest in sorted(starts):
         failure, _ = adjustments._edition_history(db, editions.get(earliest), rx, rx["version"])
         if not failure:
             break
     else:
         return {}
+
+    current = _verified_rows(rx)
+    resolved = {}
+    pending = dict(candidates)
     for version in range(rx["version"] - 1, earliest - 1, -1):
+        if not pending:
+            break
         edition = editions.get(version)
         previous = _verified_rows(edition)
-        tracked = {}
-        for key, value in current.items():
-            earlier = previous.get(key)
-            if not value or not earlier or earlier[1:] != value[1:]:
-                continue
-            before, target = earlier[0], value[0]
-            if adjustments._same_drug(before, target) and not adjustments._comparison_error(before, target):
-                tracked[key] = value
-        current = tracked
-        if not current:
-            break
-        for use in by_version.get(version, ()):
+        for key, (use, sent, total) in list(pending.items()):
             product = use["drug_system"], use["drug_key"]
-            if product not in current:
+            earlier, target = previous.get(product), current.get(product)
+            if not earlier or not target or earlier[1:] != target[1:]:
+                del pending[key]
                 continue
-            origin = previous[product][0]
-            if (origin["ordinal"] != use["line_no"] or origin["rp_no"] != use["rp_no"]
-                    or origin["unit"] != use["unit"]
-                    or origins[use["use_id"]]["prescription_digest"] != adjustments._audited_digest(edition)):
-                continue
-            target = current[product][0]
-            resolved[original["lines"][target["ordinal"] - 1]["line_key"]] = use
+            before, line = earlier[0], target[0]
+            used_at = use["prescription_version"]
+            if (original["lines"][line["ordinal"] - 1]["line_key"] != key
+                    or not adjustments._same_drug(before, line) or adjustments._comparison_error(before, line)
+                    or (version <= max(used_at, sent) and before["supply_total"] != total)
+                    or (version == used_at and not _use_at_origin(use, origins, before, edition))):
+                del pending[key]
+            elif version == min(used_at, sent):
+                resolved[key] = use
+                del pending[key]
     return resolved
+
+
+def _use_at_origin(use, origins, row, edition):
+    """使用を記録した版の行順と剤番号を確認する。訂正後の行順では照合しない。"""
+    return (row["ordinal"] == use["line_no"] and row["rp_no"] == use["rp_no"]
+            and row["unit"] == use["unit"]
+            and origins[use["use_id"]]["prescription_digest"] == adjustments._audited_digest(edition))
 
 
 def registered(db, rx, original, items):
@@ -218,7 +192,7 @@ def registered(db, rx, original, items):
             result.append(dict(fields, item_key=row["item_key"], item_version=origin["item_version"],
                                current_item_version=row["version"], unit=origin["unit"], balance_event_id=origin["event_id"],
                                line_key=target["line_key"] if current else None, state=state, reasons=reasons))
-    return result, _historical_targets(db, rx, original, result, origins)
+    return result, origins
 
 
 def drafts(db, rx, original, items, requests, *, courses):
