@@ -1384,13 +1384,22 @@ async function checkPreviousReason() {
     focused(rows[3].inputs.amount);
     button(form, "調剤別").click();
     const lines = form.querySelector(".rx-lines"), view = lines.querySelector(".rx-view-body");
+    // Hidden tabs report zero and ignore writes, even though their scroll position survives.
+    let top = 0;
+    view.scrollHeight = 137;
+    view.clientHeight = 100;
+    Object.defineProperty(view, "scrollTop", {
+      get: () => form.dataset.stage === "lines" ? top : 0,
+      set: value => {if (form.dataset.stage === "lines") top = Math.min(value, view.scrollHeight - view.clientHeight);},
+    });
     view.scrollTop = 37;
+    view.dispatchEvent(new StubEvent("scroll"));
     tab(form, "差分・確認");
     button(outlook, "用量の変更 2件へ").click();
     focused(rows[1].inputs.amount);
     button(form, "元の位置へ").click();
     assert.equal(lines.dataset.rxView, "prep");
-    assert.equal(view.scrollTop, 37);
+    assert.equal(top, 37);
     focused(button(outlook, "用量の変更 2件へ"));
 
     // The same comparison moves from the side column to the review tab at narrow widths.
@@ -1413,12 +1422,18 @@ async function checkPreviousReason() {
     assert.equal(view.querySelector(".rx-dose-day").value, date.value);
     tab(form, "処方内容");
     button(view.querySelector(".rx-dose-grid"), "朝").click();
+    view.scrollTop = 37;
+    view.dispatchEvent(new StubEvent("scroll"));
     tab(form, "差分・確認");
+    assert.equal(view.scrollTop, 0);
+    view.scrollHeight = 237;
     button(outlook, "用量の変更 2件へ").click();
     focused(rows[1].inputs.amount);
     button(form, "元の位置へ").click();
     focused(button(outlook, "用量の変更 2件へ"));
     assert.match(content(view.querySelector(".rx-dose-status")), /朝のみ.*2026-12-02.*2 \/ 2薬/);
+    tab(form, "処方内容");
+    assert.equal(view.scrollTop, 137);
     assert.equal(h.posts.length, posts);
     assert.equal(h.updated().length, 0);
   } finally {h.restore();}

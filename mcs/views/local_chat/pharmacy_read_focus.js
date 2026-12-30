@@ -295,14 +295,12 @@ function rxChangeNavigation(form, context, navigation) {
         const last = cursors.get(panel);
         const stale = last && (last.edition !== edition || !last.same());
         const start = last?.field === field ? refs.findIndex(ref => match(ref, last.ref)) : 0;
-        const {lines, restoreComparison, position} = context(), view = lines.dataset.rxView;
+        const {lines, views, restoreComparison, position} = context(), view = lines.dataset.rxView;
         const stage = form.dataset.stage, input = !view || view === "order" ? position.field : null;
-        const body = lines.querySelector(".rx-view-body");
-        const doseTable = () => body.querySelector(".rx-dose-grid");
-        const doseFilter = view === "dose" && doseTable()?.captureFilter();
+        const restoreView = view && view !== "order" ? views.bookmark() : null;
         const caret = input?.selectionStart != null && [input.selectionStart, input.selectionEnd, input.selectionDirection];
         const restorePage = navigation.bookmark(), filter = restoreFilter();
-        const ports = new Set([body, grid.table.parentNode]);
+        const ports = new Set([grid.table.parentNode]);
         for (let node = button.parentNode; node; node = node.parentNode) ports.add(node);
         const scroll = [...ports].filter(Boolean).map(node => [node, node.scrollTop, node.scrollLeft]);
         const valid = () => !stale && same() && current() && refs.every(live);
@@ -315,8 +313,7 @@ function rxChangeNavigation(form, context, navigation) {
           if (!unchanged || !valid() || input && (!position.edition() || !form.contains(input) || input.disabled)) return fallback();
           filter();
           if (input) revealEditorField(input);
-          else restoreComparison(stage, view);
-          if (doseFilter && !doseTable()?.restoreFilter(doseFilter)) return fallback();
+          else if (!restoreComparison(stage, view, restoreView)) return fallback();
           const destination = input || (form.contains(button) ? button :
             [...form.querySelectorAll(".rx-change-reasons")].find(node => node.dataset.panel === panel)
               ?.querySelector('[data-reason="' + field + '"]'));

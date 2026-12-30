@@ -1153,6 +1153,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage, navigation) {
       }
     } else {
       body.setAttribute("aria-label", views.find(([id]) => id === key)[1] + "・処方全体");
+      savedScroll = null;
       body.scrollTop = 0;
       const matches = draw(key);
       if (fromRow) (matches.length === 1 ? matches[0] : body).focus({preventScroll: true});
@@ -1184,7 +1185,31 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage, navigation) {
       }
     };
   };
-  return {bar, reset, origin, show: select, captureOrigin, rememberOrigin, isRestoring: target => target === restoring,
+  // A hidden tab reports zero offsets. Keep the last visible position without
+  // revealing the tab, which can itself change the height and clamp the scroll.
+  let savedScroll = null;
+  const rememberScroll = () => {
+    if (body.hidden || lines.closest(".tabbed-panel").hidden) return;
+    const top = body.scrollTop, left = body.scrollLeft;
+    savedScroll = {top, left, bottom: top > 0 && body.scrollHeight - body.clientHeight - top < 1};
+  };
+  body.addEventListener("scroll", rememberScroll);
+  const bookmark = () => {
+    rememberScroll();
+    const scroll = savedScroll;
+    const dose = () => body.querySelector(".rx-dose-grid");
+    const filter = dose()?.captureFilter();
+    return () => {
+      if (filter && !dose()?.restoreFilter(filter)) return false;
+      if (scroll) {
+        body.scrollTop = scroll.bottom ? body.scrollHeight : scroll.top;
+        body.scrollLeft = scroll.left;
+        rememberScroll();
+      }
+      return true;
+    };
+  };
+  return {bar, reset, origin, show: select, bookmark, captureOrigin, rememberOrigin, isRestoring: target => target === restoring,
     refresh: () => {if (!body.hidden) draw(lines.dataset.rxView);}};
 }
 
@@ -1490,7 +1515,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     el("div", null, "rx-grid-scroll", grid.table), grid.missing, grid.undoBar);
   grid.history = rxBatchHistory(grid, lines);
   lines.append(grid.history.bar);
-  const navigation = rxInputNavigation(form, patientId, () => paging.bookmark(), () => ({lines, restoreComparison, position}));
+  const navigation = rxInputNavigation(form, patientId, () => paging.bookmark(), () => ({lines, views, restoreComparison, position}));
   const views = rxEntryViews(form, grid, lines, pages, menu, () => paging.refresh(), navigation);
   const tools = el("div", null, "rx-table-tools", grid.count, views.bar, originalButton, pages);
   const extras = el("div", null, "rx-options", memo,
@@ -2500,14 +2525,17 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     return applyStarts(submission, data.regular_starts) ? null : data;
   };
-  const restoreComparison = (stage, view) => {
+  const restoreComparison = (stage, view, restoreView) => {
     if (view && view !== "order") {
       stages.select("lines");
       views.show(view);
+      // Restore the filter and scroll before the review tab hides the table.
+      if (restoreView && !restoreView()) return false;
     }
     stages.select(stage);
     // Resizing or zooming can hide the side column. The review tab owns the same list.
     if (stage === "lines" && outlook.getClientRects && !outlook.getClientRects().length) stages.select("review");
+    return true;
   };
   const comparisonPosition = ({row, edition, sameEdition}) => {
     const valid = sameEdition() && comparisonList.edition === edition;
