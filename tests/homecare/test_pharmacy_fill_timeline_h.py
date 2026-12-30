@@ -138,7 +138,7 @@ class FillTimelineH(TestCase):
         return self.write("update", values=values, expected_digest=shown["digest"], **target)["record"]
 
     def assert_lines(self, lines, a_days, scenario):
-        """A は指定の日数、Z は正解表のまま。QRの自由文の用法からは服用時点も期間も補わない。"""
+        """A は指定の日数、ほかの薬は元の日数を保ち、明細の timings、開始日、終了日は空で保存する。"""
         expected = [(DRUGS[key][0], a_days if key == "A" else item["days"], float(item["daily"]), USAGE, [],
                      None, None) for key, item in scenario["lines"].items()]
         self.assertEqual([(row["drug_code"], row["days"], row["daily_quantity"], row["usage"], row["timings"],
