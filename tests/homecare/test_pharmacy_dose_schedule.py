@@ -27,6 +27,20 @@ def _inst(kind="schedule", value=None, scope="line", number=1):
 
 
 class PharmacyDoseScheduleTests(TestCase):
+    def test_every_day_and_frequency_per_dosing_day_are_distinct(self):
+        alternate = _inst(value=dict(pattern="every_other_day", calendar_days=28, dose_days=14))
+        for fields in (dict(usage="毎日朝食後"), dict(comment="連日"), dict(free_text="毎日1回"),
+                       dict(direction=_dir(code="0X0XXXXXXXXX0000", supplements=[dict(kind="5", text="毎日")]))):
+            with self.subTest(fields=fields):
+                item = _item(**fields, timings=["morning"])
+                result = dose_schedule.expand_drug_schedule(item, instructions=[alternate])
+                self.assertEqual(result["status"], "unresolved")
+                self.assertIsNone(result["planned_doses"])
+                self.assertEqual(dose_schedule.expand_drug_schedule(item)["planned_doses"], 28)
+        item = _item(usage="1日1回朝食後", timings=["morning"])
+        self.assertEqual(dose_schedule.expand_drug_schedule(item, instructions=[alternate])["planned_doses"], 14)
+        self.assertIsNone(dose_schedule.expand_drug_schedule(dict(item, comment="毎日", interval_days=2))["planned_doses"])
+
     def test_boundaries_and_copacked_and_calendar(self):
         full = dose_schedule.expand_drug_schedule(_item())
         self.assertEqual((full["status"], full["dosing_days"], full["planned_doses"], full["timings"], full["first_dose"], full["last_dose"]),

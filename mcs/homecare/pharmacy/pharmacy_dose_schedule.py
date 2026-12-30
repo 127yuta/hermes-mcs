@@ -254,27 +254,48 @@ def _parse_daily_text(text: str):
     return (count, mentioned) if count is not None or daily or mentioned else None
 
 
-def _check_text(text: str, slots: list[str], reasons: list[str], non_daily_code: str, conflict_code: str, unconfirmed_code: str,
-                *, phases, per_day=None, authoritative=False) -> None:
-    if not text:
-        return
-    # 正式用法だけはマスタの時点判定と同じく、全角空白より後の投与方法を切り離す。
-    compact = _compact_text(text.split("　", 1)[0] if authoritative else text)
-    if parsed := _parse_daily_text(compact):
+class _TextTimings:
+    """同じ薬の記載を相互に照合する。本文から時点や回数を補って登録・計算しない。"""
+
+    def __init__(self, slots, per_day, interval, rules, reasons):
+        self.slots = set(slots)
+        self.count = per_day or len(slots) or None
+        self.phases = {}
+        self.reasons = reasons
+        self.spaced = type(interval) is int and interval > 1 or any(
+            r.get("status") == "confirmed" and isinstance(r.get("value"), dict)
+            and r["value"].get("pattern") != "daily" for r in rules)
+
+    def check(self, text, non_daily_code, conflict_code, unconfirmed_code, *, authoritative=False):
+        if not text:
+            return
+        # 正式用法だけはマスタの時点判定と同じく、全角空白より後の投与方法を切り離す。
+        compact = _compact_text(text.split("　", 1)[0] if authoritative else text)
+        parsed = _parse_daily_text(compact)
+        if not parsed:
+            if not authoritative:
+                conditional = (_KNOWN_NON_DAILY_RE.search(compact) or _HOURLY.search(compact)
+                               or schedule_text.other_condition(schedule_text.compact_note(text), None))
+                _add(self.reasons, non_daily_code if conditional else unconfirmed_code)
+            return
         count, mentioned = parsed
+        if self.spaced and ("毎日" in compact or "連日" in compact):
+            _add(self.reasons, non_daily_code)
         for slot, phase in mentioned.items():
-            if not authoritative and phase in ("事中", "2時間後") and phases.get(slot) != phase:
-                _add(reasons, unconfirmed_code)
-            if phase and phases.setdefault(slot, phase) != phase:
-                _add(reasons, conflict_code)
+            if not authoritative and phase in ("事中", "2時間後") and self.phases.get(slot) != phase:
+                _add(self.reasons, unconfirmed_code)
+            if phase and self.phases.setdefault(slot, phase) != phase:
+                _add(self.reasons, conflict_code)
         if authoritative:
             return
-        counts = ({len(slots)} if slots else set()) | ({per_day} if type(per_day) is int else set()) | ({len(mentioned)} if mentioned else set())
-        if (count is not None and any(count != n for n in counts)) or (slots and mentioned and mentioned.keys() != set(slots)):
-            _add(reasons, conflict_code)
-        return
-    if not authoritative:
-        _add(reasons, non_daily_code if _KNOWN_NON_DAILY_RE.search(compact) or _HOURLY.search(compact) else unconfirmed_code)
+        if mentioned:
+            if self.slots and mentioned.keys() != self.slots:
+                _add(self.reasons, conflict_code)
+            self.slots.update(mentioned)
+        for n in (count, len(mentioned) or None):
+            if n is not None and self.count not in (None, n):
+                _add(self.reasons, conflict_code)
+            self.count = self.count or n
 
 
 def _supplement_instruction(sup: dict) -> str:
@@ -288,7 +309,7 @@ def _supplement_instruction(sup: dict) -> str:
     return "、".join(part for part in re.split(r"[、,。;]", text) if part and not (non_dosing and non_dosing(part)))
 
 
-def _check_comment(item, slots, phases, reasons, rules, changes):
+def _check_comment(item, slots, checks, reasons, rules, changes):
     """備考の連絡事項は除き、服用条件は入力済みの日程と照合する。"""
     comment = item.get("comment")
     if not isinstance(comment, str) or not comment:
@@ -299,8 +320,7 @@ def _check_comment(item, slots, phases, reasons, rules, changes):
     for part in schedule_text.clauses(text, _parse_daily_text):
         timing = re.sub(r"(?:のみ|だけ)$", "", _strip_dose_verb(part))
         if _parse_daily_text(timing):
-            _check_text(timing, slots, reasons, "free_text_non_daily", "usage_free_text_conflict",
-                        "free_text_daily_unconfirmed", phases=phases, per_day=item.get("per_day"))
+            checks.check(timing, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed")
             continue
         if match := re.fullmatch(r"(初日|最終日)は?(朝|昼|夕|起床時|就寝前|眠前)(から|まで)", part):
             key, marker = ("first_timing", "から") if match[1] == "初日" else ("last_timing", "まで")
@@ -353,13 +373,12 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
                       (slots and per_day not in (None, len(slots)), "per_day_timings_conflict")):
         if bad:
             _add(reasons, code)
-    phases = {}
+    checks = _TextTimings(slots, per_day, item.get("interval_days"), rules, reasons)
     usage = usage_text or (entry["name"] if entry else "")
-    _check_text(usage, slots, reasons, "free_text_non_daily", "usage_free_text_conflict", "usage_daily_unconfirmed",
-                phases=phases, per_day=per_day, authoritative=bool(entry and usage == entry["name"]))
-    _check_text(free_text, slots, reasons, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed",
-                phases=phases, per_day=per_day)
-    _check_comment(item, slots, phases, reasons, rules, changes)
+    checks.check(usage, "free_text_non_daily", "usage_free_text_conflict", "usage_daily_unconfirmed",
+                 authoritative=bool(entry and usage == entry["name"]))
+    checks.check(free_text, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed")
+    _check_comment(item, slots, checks, reasons, rules, changes)
     if (interval := item.get("interval_days")) is not None and (type(interval) is not int or not 1 <= interval <= 31):
         _add(reasons, "invalid_interval_days")
     if isinstance(direction, dict) and isinstance(direction.get("supplements"), list):
@@ -367,8 +386,8 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
             if sup["kind"] == "1":
                 _add(reasons, "supplement_titration_unresolved")
             elif sup["kind"] != "3":  # 隔日は構造化日程と照合する
-                _check_text(_supplement_instruction(sup), slots, reasons, "supplement_non_daily_unresolved",
-                            "supplement_conflict", "supplement_daily_unconfirmed", phases=phases, per_day=per_day)
+                checks.check(_supplement_instruction(sup), "supplement_non_daily_unresolved",
+                             "supplement_conflict", "supplement_daily_unconfirmed")
     return slots, source
 
 
@@ -502,13 +521,10 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
         _add(reasons, "schedule_uncertain")
     if item.get("paper_schedule_untranscribed"):
         _add(reasons, "schedule_paper_untranscribed")
-    interval = item.get("interval_days") if "invalid_interval_days" not in reasons else None
-    _, supplemental = pharmacy_directions.spacing({"interval_days": interval, "direction": direction if direction and direction.get("supplements") else None})
-    if supplemental and not _matches_supplements(item, interval, supplemental, rules, slots):
-        _add(reasons, "supplement_spacing_unresolved")
+    interval = _checked_interval(item, direction, rules, slots, reasons)
     if rules or interval and interval > 1 or item.get("interruptions") or item.get("holds"):
         basis["timing_source"] = timing_source
-        return _expand_courses(key, item, basis, slots, rules, reasons, max_days, 2 if supplemental else interval, changes)
+        return _expand_courses(key, item, basis, slots, rules, reasons, max_days, interval, changes)
     starts_on, ends_on, span, start_basis, days_kind, end_derivation, truncated = _resolve_dates(item, reasons, max_days)
     basis.update(start_basis=start_basis, days_kind=days_kind, end_derivation=end_derivation, timing_source=timing_source)
     first_t, last_t = _bounds(item, changes, slots, starts_on, ends_on, reasons)
@@ -710,9 +726,15 @@ def _calendar_parts(course, until):
         yield day, _parts(course, day, offset)
 
 
-def _matches_supplements(line, interval, supplemental, rules, slots):
-    return (interval in (None, 2) and schedule_text.matches_spacing("alternate_day", line, rules, slots)
-            and all(schedule_text.ALTERNATE_DAY.fullmatch(_compact_text(t)) for t in supplemental))
+def _checked_interval(line, direction, rules, slots, reasons):
+    interval = line.get("interval_days") if "invalid_interval_days" not in reasons else None
+    _, supplemental = pharmacy_directions.spacing({"direction": direction if direction and direction.get("supplements") else None})
+    if not supplemental:
+        return interval
+    if (interval not in (None, 2) or not schedule_text.matches_spacing("alternate_day", line, rules, slots)
+            or not all(schedule_text.ALTERNATE_DAY.fullmatch(_compact_text(t)) for t in supplemental)):
+        _add(reasons, "supplement_spacing_unresolved")
+    return 2
 
 
 def fits_calendar_days(line, rules, slots, days):
@@ -725,15 +747,11 @@ def fits_calendar_days(line, rules, slots, days):
     reasons = []
     direction, entry = _direction_and_entry(shortened, reasons)
     _resolve_timings(shortened, direction, entry, reasons, rules, ())
+    interval = _checked_interval(shortened, direction, rules, slots, reasons)
     # 暦日だけの照合では、時点未入力や正式用法がないこと自体は不一致ではない。
     # 補足や備考に残る別の日程、時点や回数の矛盾は通常の服用予定と同じく保留する。
-    if set(reasons) - {"usage_daily_unconfirmed", "timings_unresolved"}:
+    if slots is None or set(reasons) - {"usage_daily_unconfirmed", "timings_unresolved"}:
         return False
-    interval, supplemental = pharmacy_directions.spacing(shortened)
-    if supplemental:
-        if not _matches_supplements(shortened, interval, supplemental, rules, slots):
-            return False
-        interval = 2
     return all(_fits_calendar_rule(shortened, rule, slots, interval) for rule in rules)
 
 

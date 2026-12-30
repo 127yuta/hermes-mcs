@@ -407,6 +407,37 @@ class SplitReview(unittest.TestCase):
                 self.assertEqual(self.db.total_changes, before)
                 self.assertEqual(result["error"], None if fits else "rp_split.instructions")
 
+    def test_text_conditions_cannot_be_lost_during_shortening(self):
+        base = [dict(row, timings=["morning"], per_day=1, usage="朝食後") for row in self.lines]
+        daily = dict(pattern="daily", calendar_days=21, dose_days=21)
+        alternate = dict(pattern="every_other_day", calendar_days=21, dose_days=11)
+
+        def extra(text, kind="5", **fields):
+            return dict(fields, direction=dict(base[0]["direction"], supplements=[dict(kind=kind, text=text)]))
+
+        for fields, rule, fits in [
+            (extra("2日に1回", "3", interval_days=1), alternate, False),
+            (extra("2日に1回", "3", interval_days=2), alternate, True),
+            *((dict(usage=note), daily, False) for note in
+              ("毎月1回朝食後", "隔月", "月2回", "2026-12-28まで", "月 食直後", "初日は夕から")),
+            (dict(usage="毎日朝食後"), alternate, False),
+            (dict(comment="連日"), alternate, False),
+            (extra("毎日1回"), alternate, False),
+            (extra("1日1回"), alternate, True),
+            (dict(timings=[], comment="夕食後"), daily, False),
+            (extra("朝夕食後", timings=[]), daily, False),
+            (extra("夕食後", timings=[]), daily, False),
+            (extra("朝食後", timings=[]), daily, True),
+            (dict(timings=[], comment="1日1回"), daily, True),
+        ]:
+            with self.subTest(fields=fields, rule=rule):
+                self.lines = [dict(row, **fields) for row in base]
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[dict(scope="line", number=2)], value=rule)])
+                before = self.db.total_changes
+                self.assertEqual(self.preview()["error"], None if fits else "rp_split.instructions")
+                self.assertEqual(self.db.total_changes, before)
+
     def test_other_timing_does_not_block_the_selected_drug(self):
         for row in self.lines:
             row.update(timings=["morning"], per_day=1)
