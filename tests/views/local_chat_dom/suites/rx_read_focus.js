@@ -74,14 +74,11 @@ async function checkVisibleInputDestination() {
   try {
     const form = h.run("rxForm")(1, null, () => assert.fail("a field shortcut never registers"));
     await settle();
-    const prev = form.querySelector(".rx-read-prev"), next = form.querySelector(".rx-read-next");
+    const next = form.querySelector(".rx-read-next");
     const name = form.grid.rows()[0].inputs.drug_name, date = form.querySelector('[name="issued_on"]');
     const step = (caption, label) => {
-      assert.ok(prev.hidden && !next.hidden);
-      assert.equal(next.querySelector(".rx-read-short").textContent, caption);
-      assert.equal(next.querySelector(".rx-read-long").textContent, caption);
+      checkSingleDestination(form, caption);
       assert.match(next.getAttribute("aria-label"), label);
-      assert.equal(next.getAttribute("aria-keyshortcuts"), "F8 Shift+F8");
     };
     visit(date);
     assert.equal(status(form), "要入力2件");
@@ -922,6 +919,49 @@ async function checkSupplementDestinations() {
   } finally {h.restore();}
 }
 
+function checkSingleDestination(form, caption) {
+  const next = form.querySelector(".rx-read-next");
+  assert.ok(form.querySelector(".rx-read-prev").hidden && !next.hidden);
+  assert.ok(!form.querySelector(".rx-read-bar").classList.contains("rx-read-pair"));
+  assert.equal(next.querySelector(".rx-read-short").textContent, caption);
+  assert.equal(next.querySelector(".rx-read-long").textContent, caption);
+  assert.ok(next.getAttribute("aria-label").startsWith(caption));
+  assert.ok(next.title.startsWith(caption));
+  assert.equal(next.getAttribute("aria-keyshortcuts"), "F8 Shift+F8");
+}
+
+async function checkTwoReadAmounts() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = [1, 2].map(i => rxElectronicLine("合成薬" + i, {amount: "", drug_code: "69000000" + i}));
+    const record = rxPreviousRecord({lines, rp_numbers: [1, 1], prep_groups: [], mixes: [],
+      direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}});
+    const form = h.run("rxForm")(1, record, () => assert.fail("navigation cannot save"));
+    await settle();
+    const [first, second] = form.grid.rows().map(row => row.inputs.amount);
+    const next = form.querySelector(".rx-read-next");
+    checkNeighbourLabels(form, "剤1 薬剤2 1日量", "剤1 薬剤1 1日量");
+    next.click();
+    focused(first);
+    checkSingleDestination(form, "剤1 薬剤2 1日量へ");
+    visit(next);
+    checkSingleDestination(form, "剤1 薬剤2 1日量へ");
+    next.click();
+    focused(second);
+    checkSingleDestination(form, "剤1 薬剤1 1日量へ");
+    h.press(form, "F8", {shiftKey: true});
+    focused(first);
+    h.press(form, "Escape");
+    focused(next);
+    h.press(form, "F8");
+    focused(second);
+    h.type(form, "1");
+    assert.equal(status(form), "要入力1件");
+    checkSingleDestination(form, "1日量へ");
+    assert.equal(h.created().length + h.updated().length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkTwoReadDays() {
   const h = rxWorkspaceHarness();
   try {
@@ -933,14 +973,14 @@ async function checkTwoReadDays() {
     const before = preserved();
     assert.match(status(form), /^要入力2件/);
     // Same field name, different destinations: retain both directions.
-    const previous = form.querySelector(".rx-read-prev");
     checkNeighbourLabels(form, "剤4 日数", "剤2 日数");
     button.click();
     focused(grid.rps()[1].inputs.days);
-    assert.ok(previous.hidden);
-    assert.match(button.getAttribute("aria-label"), /剤4 日数/);
+    checkSingleDestination(form, "剤4 日数へ");
+    assert.match(button.getAttribute("aria-label"), /剤4 日数へ.*日数を入力/);
     h.type(form, "7");
     assert.match(status(form), /^要入力1件/);
+    checkSingleDestination(form, "日数へ");
     h.press(form, "F8");
     focused(grid.rps()[3].inputs.days);
     h.type(form, "14");
@@ -1878,5 +1918,5 @@ module.exports = [
   checkReadEnteredPotency, checkReadBlankCrushTarget, checkReadCarriedInstructions, checkReadClearedPotency, checkReadFocusFirstTap, checkReadFocusReorder,
   checkReadLastErrorReturn, checkReadCountReturn, checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse,
   checkReadFocusDatesAndStop, checkReadUnresolvedInstructions, checkReadFocusSharedNotes, checkReadMissingAndAdditional,
-  checkPrnDoseDestinations, checkPrnAmounts, checkPortionDestinations, checkSupplementDestinations, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check))),
+  checkPrnDoseDestinations, checkPrnAmounts, checkPortionDestinations, checkSupplementDestinations, checkTwoReadAmounts, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check))),
 ];

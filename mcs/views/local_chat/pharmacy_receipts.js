@@ -37,7 +37,8 @@ function rxPaperAction(label, build) {
 }
 
 function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
-  {preview = null, inline = null, failure = null, guard = null, onReviewChanged = null, draft = null, clock = null} = {}) {
+  {preview = null, reviewInputs = null, inline = null, failure = null, guard = null, onReviewChanged = null,
+    draft = null, clock = null} = {}) {
   const form = el("form", null, "visit-task-form"), actions = recordActions(label, reload);
   const grid = el("div", null, "work-fields", spec.map(s => rxPaperField(s, defaults[s[0]])));
   const submit = el("button", label, "button button-primary", {type: "submit"});
@@ -82,11 +83,13 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
         else input.focus();
         return;
       }
+      if (reviewInputs) continue;
       if (values[key] || key === "residual_instruction" || type === "checkbox") fields.push([name, type === "select" ? options[values[key]] :
         type === "staff" ? staffLabel(values[key]) : type === "checkbox" ? (values[key] ? "はい" : "いいえ") : values[key]]);
     }
     const body = request(values);
     if (typeof body === "string") {actions.message.textContent = body; return;}
+    if (reviewInputs) fields.push(...reviewInputs(values));
     const decision = {op: "pharmacy/" + op, body, clearDraft: reset, saved: "保存しました。",
       onReviewChanged: onReviewChanged ? () => onReviewChanged(reset) : null,
       review: {title: "記録内容の確認", fields, accept: label},

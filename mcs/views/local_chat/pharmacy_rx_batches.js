@@ -602,7 +602,7 @@ function rxBatchMatches(grid, issues, text, unresolved) {
     const rows = row ? [row] : rp ? grid.rowsOf(rp) : input.rxTargets?.() || [];
     if (!rows.length) {
       if (input.closest(".rx-date, .rx-reception, .rx-note")) {reception++; continue;}
-      unbound++;
+      if (!issue.pharmacistTarget) unbound++;
       const label = prefix + text;
       if (rxDrugKey(label).includes(query)) matches.push({issue, label, caption: "対象の薬を確認"});
       continue;
@@ -673,7 +673,9 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
     const dialog = rxBatchDialog(trigger, "剤・薬を探す", patientId, valid, (body, finish) => {
       const query = el("input", null, "", {type: "search", "aria-label": "薬名・剤番号・用法・日数・時点", placeholder: "薬名・剤番号・用法・日数・時点"});
       const unresolved = el("input", null, "", {type: "checkbox"});
-      const status = el("p", "", "state-note", {role: "status"});
+      const filterLabel = el("span");
+      const status = el("p", "", "state-note rx-find-status", {role: "status"});
+      const count = text => el("span", text, "rx-find-count");
       const choices = el("select", null, "rx-batch-choices", {"aria-label": "移動先"});
       const detail = el("p", null, "rx-batch-caption");
       const open = el("button", "移動", "button button-primary", {type: "button"});
@@ -703,7 +705,10 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
       const selected = () => choices.value !== "" && result.matches[Number(choices.value)];
       const describe = () => {
         const current = selected();
-        detail.textContent = current ? current.label + "　" + current.caption + (current.hidden ? "　この剤で非表示" + current.hidden + "薬" : "") : "";
+        if (!current) return detail.replaceChildren();
+        const text = current.label + "　" + current.caption + (current.hidden ? "　この剤で非表示" + current.hidden + "薬" : "");
+        // Preserve the separators in the spoken text. Long names and instructions can still wrap within the dialog.
+        detail.replaceChildren(...text.split(/(　+)/).map(part => part.startsWith("　") ? part : count(part)));
       };
       let cleared = false;
       const render = (problems, restore, background = false) => {
@@ -727,13 +732,19 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
         choices.value = !cleared && matches[index] ? String(index) : "";
         choices.disabled = !matches.length;
         open.disabled = !selected();
-        status.textContent = shown.size + "薬 / 全" + total + "薬　非表示" + (total - shown.size) + "薬";
+        const parts = [count(`${shown.size}薬 / 全${total}薬`), "　", count(`非表示${total - shown.size}薬`)];
+        const counts = readFocus.issueCounts(problems);
+        filterLabel.textContent = counts.corrections ? "要入力・薬剤師の訂正のみ" : "要入力のみ";
         if (unresolved.checked) {
-          const lines = problems.length - reception - unbound;
-          status.textContent += `　要入力${problems.length}件（明細${lines}件・受付とメモ${reception}件` +
-            (unbound ? `・対象未確定${unbound}件` : "") + `）　表示${matches.length}件`;
+          const lines = counts.inputs - reception - unbound;
+          const breakdown = counts.inputs || !counts.corrections ? `（明細${lines}件・受付とメモ${reception}件` +
+            (unbound ? `・対象未確定${unbound}件` : "") + "）" : "";
+          // Keep each label with its count, allowing a wrap before a breakdown or after a separator.
+          const groups = (counts.total + breakdown).split(/(?=（)|(?<=・)/);
+          parts.push("　", ...groups.map(count), "　", count(`表示${matches.length}件`));
         }
-        if (cleared) status.textContent += "　修正した項目は現在の検索結果にありません。";
+        if (cleared) parts.push("　修正した項目は現在の検索結果にありません。");
+        status.replaceChildren(...parts);
         if (selection.selected.length) status.append(el("br"), el("span",
           `このページで選択 ${selection.page.length}薬 ／ 全選択 ${selection.selected.length}薬` +
           (selection.hidden.length ? `（表示外${selection.hidden.length}薬）` : "")));
@@ -795,7 +806,7 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
           if (!open.disabled) open.click();
         }
       });
-      body.append(el("div", null, "hc-inline", query, el("label", null, "rx-batch-check", unresolved, el("span", "要入力のみ"))),
+      body.append(el("div", null, "hc-inline", query, el("label", null, "rx-batch-check", unresolved, filterLabel)),
         status, choices, detail, field, note, el("div", null, "hc-inline", open, bulk, date));
       if (previous) {
         query.value = previous.query;

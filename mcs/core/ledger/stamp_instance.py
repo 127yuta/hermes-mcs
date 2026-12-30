@@ -1,5 +1,5 @@
 """Read the stamp instance shared by snapshot maintenance and stamp operations."""
-from mcs_util import strict_json
+from mcs_values import strict_json
 
 # The instance content binds the operation witnesses. Only its metadata signals a snapshot refresh.
 INSTANCE_KIND = "mcs_stamp_instance_v1"

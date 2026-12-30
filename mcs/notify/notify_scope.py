@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from mcs_util import positive
+from mcs_values import positive
 from notify_outbox_contract import INTERACTIVE_KINDS  # noqa: F401
 
 TRANSPORT_VERSIONS = {"discord": 1, "slack": 2, "lineworks": 3}

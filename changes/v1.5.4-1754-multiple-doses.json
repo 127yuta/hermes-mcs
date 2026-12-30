@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "朝夕ともに増量した場合の服用期間の再確認",
+  "summary": "同じ薬の朝夕の用量を両方直したとき、前回から引き継いだ日付が残る行だけを薬剤師がまとめて再確認できるようにしました。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "対象の行を複製して区別がつかない場合や、必要な行が足りない場合は確定を止めます。"
+  ],
+  "refs": [
+    "#1750",
+    "#1754",
+    "mcs/homecare/pharmacy/pharmacy_carryover_registration.py",
+    "docs/specs/pharmacy-carryover-validation.md"
+  ]
+}

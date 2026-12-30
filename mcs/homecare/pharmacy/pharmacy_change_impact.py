@@ -196,7 +196,7 @@ def _observations(db, rx, gaps):
     import pharmacy_pack_review_input as pack_input
 
     try:
-        entries = home.history(db, rx["patient_id"], include_old=True, include_instruction=True)
+        entries = home.history(db, rx["patient_id"], include_old=True, include_instruction=True, include_packet=True)
     except (sqlite3.OperationalError, KeyError, TypeError, ValueError):
         entries = []
         gaps.update(("home", "pack_review"))
@@ -234,6 +234,7 @@ def _home_rows(rx, entries, reviews):
             values["pack_review"] = pack_review
         row = _row("home", entry["observation_id"], entry["version"], entry["created_at"], saved, reasons, group,
                    **values)
+        entry.pop("packet", None)
         for target in entry["targets"]:
             target.pop("instruction_version", None)
         yield row, entry
