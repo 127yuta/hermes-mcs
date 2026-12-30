@@ -2291,12 +2291,13 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   let editedDrug = null;
   async function fitDrugName() {
     if (waitForRelease) await waitForRelease();
-    if (closed || !port.clientHeight) return;
+    if (closed) return;
     const field = document.activeElement;
-    // Collapsing the row on the way to Next could move the new page's
-    // first drug back to the previous page. Keep it until editing resumes.
+    // Clicking Previous/Next in WebKit can focus the surrounding panel.
+    // Preserve the page breaks until focus reaches another control.
+    const paging = field === previous || field === next || field?.contains(form);
     if (table.contains(field)) editedDrug = field.closest(".rx-drug");
-    else if (!table.contains(editedDrug)) editedDrug = null;
+    else if (!paging || !table.contains(editedDrug)) editedDrug = null;
     grid.fitDrugName(editedDrug);
   }
   function refresh(target = document.activeElement, step = 0) {
@@ -2415,6 +2416,11 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     const target = document.activeElement;
     requestAnimationFrame(() => revealWorkspace(target, true));
   };
+  // WebKit can focus a date input without bubbling focusin. The transition
+  // can also start at a page button, with no focusout from the table.
+  const focusOutside = ({target}) => {
+    if (editedDrug && !table.contains(target)) fitDrugName();
+  };
   const focus = ({target}) => {
     clearImpact();
     refresh(target);
@@ -2464,6 +2470,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     resizeSource?.removeEventListener("resize", resized);
     medicine.remove();
     countRp.remove();
+    form.removeEventListener("focus", focusOutside, true);
     table.removeEventListener("focusin", focus);
     table.removeEventListener("focusout", blur);
     table.removeEventListener("compositionend", fitDrugName);
@@ -2474,6 +2481,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   layout?.observe(port);
   layout?.observe(table);
   changes?.observe(table, {childList: true, subtree: true, attributeFilter: ["hidden", "open"]});
+  form.addEventListener("focus", focusOutside, true);
   table.addEventListener("focusin", focus);
   table.addEventListener("focusout", blur);
   table.addEventListener("compositionend", fitDrugName);
