@@ -1,0 +1,116 @@
+"""次回定期の参考表示と登録後の前回Doの照合。合成処方と一時DBだけを使う。"""
+from copy import deepcopy
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+
+import homecare_testkit as kit
+import pharmacy_next_regular_preview as projection
+import pharmacy_onetime_store as store
+import pharmacy_prescriptions as prescriptions
+from test_pharmacy_medication_changes import _item, _ref, _world
+from test_pharmacy_onetime_store import EVENING_APART, FIRST, ONE_PACK, SECOND, THIRD, _lines
+
+
+class NextRegularPreview(TestCase):
+    def setUp(self):
+        self.enterContext(patch("mcs_util.load_config", return_value={}))
+        self.db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.w = self.enterContext(_world(self.db))
+        self.first = self.w.create(FIRST, _lines(FIRST), prep_groups=ONE_PACK)
+        self.ctx = SimpleNamespace(allowed=None)
+
+    def copy(self, source, day, groups):
+        values = self.w.values(day, _lines(day), copied_from=source["prescription_id"], prep_groups=groups)
+        return dict(values=values, expected_source_version=source["version"],
+                    expected_previous_key=f"source:{source['source_id']}")
+
+    def project(self, body, draft, shown=None):
+        shown = shown or {}
+        inputs = deepcopy((body, draft, shown))
+        count = self.db.total_changes
+        result = projection.preview(self.db, body, draft, shown, self.ctx)
+        self.assertEqual(self.db.total_changes, count)
+        self.assertEqual(inputs, (body, draft, shown))
+        return result
+
+    def opened(self, result):
+        self.assertTrue(result["expanded"], result)
+        self.assertEqual(result["zero_dispense_status"], "not_requested")
+        self.assertEqual(len(result["current"]), len(result["details"]))
+        for row, detail in zip(result["current"], result["details"], strict=True):
+            for key in ("position", "drug_name", "timing", "source_ref"):
+                self.assertEqual(row[key], detail[key])
+        return [row["text"] for row in result["current"] if row["timing"] == "evening"]
+
+    def test_preview_and_registered_do(self):
+        body = self.copy(self.first, SECOND, EVENING_APART)
+        draft = prescriptions.draft(self.db, **body)
+        ordinary = self.project(body, draft)
+        self.assertIn("今回の夕は別包。次回は同じ構成なら別包が候補", self.opened(ordinary))
+        body["onetime"] = {"group_nos": [2, 3]}
+        result = self.project(body, draft)
+        self.assertIn("今回の夕は別包。次回は同じ構成なら一包化が候補", self.opened(result))
+        second = self.w.write("prescription.create", self.w.request(**body))["record"]
+        actual = store.carry_proposal(self.db, prescriptions.draft(self.db, **self.copy(second, THIRD, ONE_PACK)))
+        self.assertEqual(actual["onetime_carry"]["action"], "restore")
+        self.assertEqual(actual["onetime_carry"]["one_pack"], [True, True])
+
+    def test_saved_confirmation_echo_and_clear(self):
+        body = self.copy(self.first, SECOND, EVENING_APART)
+        body.update(onetime={"group_nos": [2, 3]}, confirm_periods=True)
+        second = self.w.write("prescription.create", self.w.request(**body))["record"]
+        self.assertGreater(second["version"], second["onetime"]["version"])
+        values = {"note": "合成の訂正"}
+        draft = prescriptions.draft(self.db, values, prescription_id=second["prescription_id"],
+                                    expected_version=second["version"])
+        request = dict(values=values, onetime={"echo": second["onetime"]})
+        kept = self.project(request, draft)
+        self.assertIn("今回の夕は別包。次回は同じ構成なら一包化が候補", self.opened(kept))
+        self.assertTrue(all(row["period_confirmed"] for row in kept["details"]))
+        request["onetime"]["clear"] = True
+        self.assertIn("今回の夕は別包。次回は同じ構成なら別包が候補", self.opened(self.project(request, draft)))
+        request["onetime"]["echo"] = None
+        self.assertEqual(self.project(request, draft)["status"], "failed")
+        self.assertEqual(self.project(request, {**draft, "current_version": 1})["status"], "expired")
+
+    def test_unconfirmed_and_missing_normal(self):
+        body = self.copy(self.first, SECOND, EVENING_APART)
+        del body["expected_previous_key"]
+        draft = prescriptions.draft(self.db, **body)
+        body.update(onetime={"group_nos": [2, 3]}, confirm_periods=True)
+        shown = {"period_review": {"periods": [{"origin": "auto"} for _ in draft["lines"]]}}
+        result = self.project(body, draft, shown)
+        self.assertIn("今回の夕は別包。次回は要確認", self.opened(result))
+        for detail in result["details"]:
+            self.assertFalse(detail["period_confirmed"])
+            self.assertEqual(detail["period_status"], "unconfirmed")
+            self.assertIn("consecutive_or_missing_normal", detail["reasons"])
+
+    def test_later_change_blocks_restore_without_ending_the_whole_course(self):
+        body = self.copy(self.first, SECOND, EVENING_APART)
+        body["onetime"] = {"group_nos": [2, 3]}
+        second = self.w.write("prescription.create", self.w.request(**body))["record"]
+        day = "2026-11-10"
+        change = _item("unknown", start=day, role="unknown", previous=_ref(second, 2),
+                       confirmation="pending", pending_reason="relation")
+        self.w.create(day, _lines(day, names="C"), kind="temporary", institution="合成別院", changes=[change])
+        draft = prescriptions.draft(self.db, {}, prescription_id=second["prescription_id"])
+        result = self.project({"onetime": {"echo": second["onetime"]}}, draft)
+        self.assertEqual(self.opened(result), ["今回の夕は別包。次回は要確認"] * 2)
+        self.assertTrue(all("onetime_expired" in row["reasons"] for row in result["details"]))
+
+    def test_wrong_patient_stale_source_and_failed_read(self):
+        body = self.copy(self.first, SECOND, ONE_PACK)
+        draft = prescriptions.draft(self.db, **body)
+        with patch.object(store, "_read", return_value={**self.first, "patient_id": self.w.pid + 1}):
+            self.assertEqual(self.project(body, draft)["status"], "denied")
+        with patch.object(store, "_read", return_value={**self.first, "version": self.first["version"] + 1}):
+            self.assertEqual(self.project(body, draft)["status"], "expired")
+        with patch.object(store, "_read", side_effect=sqlite3.OperationalError):
+            result = self.project(body, draft)
+        self.assertEqual((result["status"], result["current"], result["details"]), ("failed", [], None))
