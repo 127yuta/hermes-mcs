@@ -142,10 +142,11 @@ class TestPharmacyReadCarryoverPlan(unittest.TestCase):
 
 
 class TestReadSessionCarryover(unittest.TestCase):
-    def _read(self, kind, blocks, *, sources=None, pending=(), omitted=None):
+    def _read(self, kind, blocks, *, sources=None, pending=(), omitted=None, notes=(), prep=None):
         generation = session.context.Generation(1, 1, 1, None, "test")
         scan = SimpleNamespace(staff_id=1, patient_id=10, allowed=None, generation=generation)
-        rx = {"rps": blocks, "prep": pending, "institution": {}, "department": "", "omitted": omitted or {}}
+        rx = {"rps": blocks, "prep": pending if prep is None else prep, "instructions": notes,
+              "institution": {}, "department": "", "omitted": omitted or {}}
         parsed = {"format": kind, "version": "11" if kind == "rx" else "08", "prescriptions": [rx]}
         if sources:
             parsed["source"] = {"rps": sources, "institution_code": None}
@@ -189,6 +190,21 @@ class TestReadSessionCarryover(unittest.TestCase):
         self.assertEqual(proposal["proposals"]["prep_groups"], [])
         self.assertEqual(proposal["unresolved_checks"][0]["record"], "81")
         self.assertNotIn("carryover_guards", held.origin())
+
+    def test_unknown_paper_note_or_form_blocks_carryover_only(self):
+        prev = _six_drug_base()
+        for notes, prep, form in ((["備考"], [], "1"), (["一包化"], ["one_pack"], "")):
+            with self.subTest(notes=notes):
+                blocks = [self._block(), self._block()]
+                blocks[1]["usage"]["form"] = form
+                held = self._read("rx", blocks, sources=[{"drugs": [{}]}] * 2, notes=notes, prep=prep)
+                read = self._verify(held, [1, 2])
+                proposal = plan.plan_read_carryover(_cur(prev["lines"][:2]), prev, entry_route="paper_qr", read=read)
+                self.assertEqual(proposal["proposals"]["prep_groups"], [])
+                self.assertIn("81", [item["record"] for item in proposal["unresolved_checks"]])
+                session.verify_carryover(read, [])
+                with self.assertRaises(InvalidFields):
+                    session.verify_carryover(read, [{"positions": [2]}])
 
     def test_original_rp_and_drug_follow_reorder_exclusion_and_regrouping(self):
         held = self._read("rx", [self._block(2, prep=["one_pack"]), self._block(), self._block()],

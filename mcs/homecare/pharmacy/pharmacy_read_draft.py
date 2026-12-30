@@ -378,6 +378,10 @@ def _has_special_paper_usage_supplement(source_rp):
 def carryover_guards(rx, source_rps, pending_prep):
     """原本の補足を元行に固定する。本文は残さず、対象不明の指示は処方全体を保護する。"""
     guards = [("81", None, kind) for kind in pending_prep]
+    if source_rps and ("備考" in rx.get("instructions", ())
+                       or rx.get("prep") and any(not (b["usage"] or {}).get("form") for b in rx["rps"])):
+        # 備考の本文や、剤形不明の薬が内服かどうかは分からない。今回の手入力には条件を足さない。
+        guards.append(("81", None, ""))
     if rx.get("omitted", {}).get("281"):
         # 転記対象外の手帳281は件数しか残っていない。
         guards.append(("281", None, ""))
