@@ -18,7 +18,7 @@ PREVIOUS = {"prescription_id": 300, "version": 2}
 
 def _line(position, rp_no, name, **extra):
     return {"position": position, "rp_no": rp_no, "row_key": f"k{position}", "drug_name": name,
-            "line_kind": "regular", "timings": ["morning"], **extra}
+            "line_id": f"A-{position}", "line_kind": "regular", "timings": ["morning"], **extra}
 
 
 def _current(lines):
@@ -122,7 +122,8 @@ class TestPharmacyChangeSummary(unittest.TestCase):
         self.assertTrue(result["change_summary"]["counts_consistent"])
 
     def test_gap_reorder_and_edition_mismatch_use_comparison_numbers_without_inventing_current_edition(self):
-        current = _current([_line(10, 1, "合成薬A"), _line(20, 1, "合成薬B"), _line(30, 2, "合成薬C")])
+        current = _current([_line(10, 1, "合成薬A"), _line(20, 1, "合成薬B", line_id="A-1"),
+                            _line(30, 2, "合成薬C")])
         marks = [_same(1), {"position": 2, "state": "changed", "fields": ["pack_exclusion"]}, _same(3)]
         comparison = _comparison(marks, line_pairs=[[7, 2]])
         grouped = _grouped([
@@ -193,6 +194,178 @@ class TestPharmacyChangeSummary(unittest.TestCase):
         self.assertFalse(result["previous_only"]["asserted_discontinued"])
         self.assertTrue(all("交付なし" not in item["label"] and "中止" not in item["label"]
                             for item in result["previous_only"]["items"]))
+
+    def test_removed_preparation_and_mix_marks_reach_grouping_references_and_navigation(self):
+        for key, kind in (("groups", "separate"), ("mixes", "mix")):
+            with self.subTest(key=key):
+                current = _current([_line(1, 1, "合成薬A")])
+                comparison = _comparison([_same(1)])
+                comparison["marks"][key] = [{"state": "missing", "kind": kind, "positions": [],
+                                             "previous_positions": [1], "number": None, "previous_number": 4,
+                                             "fields": []}]
+                current["selection"] = comparison
+                result = cs.summarize_change_comparison(current, patient_id=10)
+                self.assertEqual(result["dispensing"]["changed_count"], 1)
+                self.assertEqual(result["grouped_changes"]["status"], "ready")
+                reference, = result["change_references"]
+                self.assertEqual((reference["match_status"], reference["current_comparison_position"],
+                                  reference["current_position"]), ("current_line", 1, 1))
+                self.assertEqual(len(result["change_navigation"]["reasons"]), 1)
+                self.assertTrue(result["change_summary"]["counts_consistent"])
+
+    def test_after_position_is_input_order_and_line_id_must_still_exist(self):
+        reordered = _current([_line(2, 1, "合成薬A", line_id="A-1"), _line(1, 1, "合成薬B", line_id="A-2")])
+        comparison = _comparison([_same(1), _same(2)])
+        item = _item(1, after_position=1)
+        result = cs.summarize_change_comparison(reordered, patient_id=10, comparison=comparison,
+                                                grouped_changes=_grouped([item]))
+        reference, = result["change_references"]
+        self.assertEqual((reference["current_comparison_position"], reference["current_position"],
+                          reference["match_status"]), (1, 2, "current_line"))
+
+        sparse = _current([_line(5, 1, "合成薬A", line_id="A-1")])
+        result = cs.summarize_change_comparison(sparse, patient_id=10, comparison=_comparison([_same(1)]),
+                                                grouped_changes=_grouped([_item(1, after_position=5)]))
+        self.assertEqual((result["change_references"][0]["current_position"],
+                          result["change_references"][0]["match_status"]), (None, "conflicting"))
+
+        replaced = _current([_line(1, 1, "合成薬A", line_id="L-NEW")])
+        item = _item(1, after_position=1)
+        item["after_ref"]["line_id"] = "L-OLD"
+        result = cs.summarize_change_comparison(replaced, patient_id=10, comparison=_comparison([_same(1)]),
+                                                grouped_changes=_grouped([item]))
+        self.assertEqual(result["change_references"][0]["match_status"], "conflicting")
+        self.assertEqual(result["change_navigation"], {"reasons": []})
+
+    def test_nested_other_patient_or_denied_grouped_input_is_rejected(self):
+        mutations = (
+            lambda grouped: grouped.update(patient_id=0),
+            lambda grouped: grouped["groups"][0].update(patient_id=99),
+            lambda grouped: grouped["groups"][0]["items"][0].update(authorized=False),
+            lambda grouped: grouped["groups"][0]["items"][0].update(void_kind="wrong_patient"),
+            lambda grouped: grouped["groups"][0]["items"][0]["before_ref"].update(patient_id=99),
+            lambda grouped: grouped["groups"][0]["items"][0]["after_ref"].update(scope="forbidden"),
+            lambda grouped: grouped["uncomparable"].append({"patient_id": 99}),
+        )
+        for mutate in mutations:
+            with self.subTest(mutate=mutate):
+                grouped = _grouped([_item(1, after_position=1)])
+                mutate(grouped)
+                with self.assertRaises(InvalidFields):
+                    cs.summarize_change_comparison(_current([_line(1, 1, "合成薬A")]), patient_id=10,
+                                                   comparison=_comparison([_same(1)]), grouped_changes=grouped)
+
+    def test_current_or_comparison_scope_mismatch_does_not_leak_or_navigate(self):
+        comparison = _comparison([_same(1)])
+        current = dict(_current([_line(1, 1, "合成薬A")]), patient_id=99)
+        with self.assertRaises(InvalidFields):
+            cs.summarize_change_comparison(current, patient_id=10, comparison=comparison,
+                                           grouped_changes=_grouped([]))
+        for extra in ({"patient_id": 99}, {"authorized": False}, {"permitted": False}, {"scope": "forbidden"}):
+            with self.subTest(extra=extra):
+                scoped = dict(comparison, **extra)
+                result = cs.summarize_change_comparison(
+                    dict(_current([_line(1, 1, "合成薬A")]), patient_id=10), patient_id=10, comparison=scoped,
+                    grouped_changes=_grouped([_item(1, after_position=1)]))
+                self.assertEqual(result["status"], "not_fetched")
+                self.assertEqual(result["change_navigation"], {"reasons": []})
+                self.assertIsNone(result["change_summary"]["comparison_fetch_count"])
+
+    def test_current_edition_mismatch_stays_conflicting_without_blocking_a_matching_edition(self):
+        current = dict(_current([_line(1, 1, "合成薬A")]), patient_id=10, prescription_id=500, current_version=1)
+        comparison = _comparison([_same(1)])
+
+        matching = _grouped([_item(1, after_position=1)])
+        matching["groups"][0]["current_edition"] = {"prescription_id": 500, "version": 1}
+        matching["groups"][0]["items"][0]["after_ref"].update(prescription_id=500, version=1)
+        result = cs.summarize_change_comparison(current, patient_id=10, comparison=comparison,
+                                                grouped_changes=matching)
+        self.assertEqual(result["change_references"][0]["match_status"], "current_line")
+
+        wrong_group = _grouped([_item(1, after_position=1)])
+        wrong_group["groups"][0]["current_edition"] = {"prescription_id": 500, "version": 2}
+        result = cs.summarize_change_comparison(current, patient_id=10, comparison=comparison,
+                                                grouped_changes=wrong_group)
+        self.assertEqual(result["change_references"][0]["match_status"], "conflicting")
+
+        wrong_after = _grouped([_item(1, after_position=1)])
+        wrong_after["groups"][0]["current_edition"] = {"prescription_id": 500, "version": 1}
+        wrong_after["groups"][0]["items"][0]["after_ref"].update(prescription_id=500, version=2)
+        result = cs.summarize_change_comparison(current, patient_id=10, comparison=comparison,
+                                                grouped_changes=wrong_after)
+        self.assertEqual(result["change_references"][0]["match_status"], "conflicting")
+        self.assertEqual(result["change_navigation"], {"reasons": []})
+
+    def test_same_drug_confirmed_items_with_distinct_instructions_are_not_deduplicated(self):
+        comparison = _comparison([_same(1)])
+        current = dict(_current([_line(1, 1, "合成薬A")]), source_id=1, department="内科", selection=comparison)
+
+        def change(reason_id):
+            return {"position": 1, "role": "continue", "relation": "replace",
+                    "previous": {"prescription_id": 300, "version": 2, "position": 1},
+                    "timings": ["evening"], "starts_on": "2027-01-10", "ends_on": "2027-01-23",
+                    "evidence": "change_reason", "reason_id": reason_id, "reason_version": 1,
+                    "confirmation": "confirmed"}
+
+        current["medication_changes"] = [change(101), change(102)]
+        result = cs.summarize_change_comparison(current, patient_id=10)
+        summary = result["grouped_changes"]["summary"]
+        self.assertEqual((summary["diff_count"], summary["affected_drug_count"]), (2, 1))
+        self.assertEqual(len(result["change_references"]), 2)
+        self.assertEqual({ref["instruction_ref"]["instruction_id"] for ref in result["change_references"]},
+                         {101, 102})
+
+    def test_generated_timing_change_uses_after_timing_for_navigation(self):
+        line = _line(1, 1, "合成薬A", timings=["evening"])
+        current = _current([line])
+        mark = {"position": 1, "previous_position": 1, "state": "changed",
+                "fields": [{"key": "timings", "before": "朝", "after": "夕"}]}
+        comparison = _comparison([mark])
+        current["selection"] = comparison
+        result = cs.summarize_change_comparison(current, patient_id=10)
+        reference, = result["change_references"]
+        self.assertEqual(reference["timings"], ["evening"])
+        timing_index = {entry["timing"]: entry["reference_ids"] for entry in result["reverse_index"]["timings"]}
+        self.assertEqual(list(timing_index), ["evening"])
+        self.assertEqual(result["change_summary"]["affected_timing_count"], 1)
+        targets = result["change_navigation"]["reasons"][0]["targets"]
+        self.assertTrue(targets)
+        self.assertTrue(all(target["timing"] == "evening" for target in targets))
+
+    def test_unfetched_comparison_does_not_create_destinations_or_zero_fetch_count(self):
+        result = cs.summarize_change_comparison(
+            _current([_line(1, 1, "合成薬A")]), patient_id=10, comparison={"state": "not_fetched"},
+            grouped_changes=_grouped([_item(1, after_position=1)]))
+        self.assertEqual(result["change_navigation"], {"reasons": []})
+        self.assertEqual(result["reverse_index"]["current_lines"], [])
+        self.assertIsNone(result["change_summary"]["comparison_fetch_count"])
+        self.assertNotEqual(result["change_references"][0]["match_status"], "current_line")
+
+    def test_previous_only_source_key_treats_prescription_id_text_and_int_as_same_source(self):
+        current = _current([_line(1, 1, "合成薬A")])
+        omitted = [{"prescription_id": "300", "version": 2, "position": 9, "drug_name": "合成前回薬F"}]
+        comparison = _comparison([_same(1)], omitted=omitted)
+        item = _item(9, before_position=9, after_position=None)
+        result = cs.summarize_change_comparison(current, patient_id=10, comparison=comparison,
+                                                grouped_changes=_grouped([item]))
+        reference, = result["change_references"]
+        self.assertEqual(reference["match_status"], "previous_only")
+        previous_entry, = [entry for entry in result["reverse_index"]["previous_lines"]
+                           if entry["source"]["position"] == 9]
+        self.assertEqual(previous_entry["reference_ids"], [reference["reference_id"]])
+
+    def test_uncomparable_references_do_not_count_as_affected_timings(self):
+        grouped = _grouped([_item(1, timings=("evening",), after_position=1)])
+        uncomparable = dict(_item(1, timings=("morning",), after_position=1),
+                            reason="undecidable", detail_reason="synthetic_uncomparable")
+        grouped["uncomparable"] = [uncomparable]
+        grouped["summary"]["uncomparable_count"] = 1
+        grouped["summary"]["uncomparable_reasons"] = ["undecidable"]
+        result = cs.summarize_change_comparison(_current([_line(1, 1, "合成薬A")]), patient_id=10,
+                                                comparison=_comparison([_same(1)]), grouped_changes=grouped)
+        self.assertEqual([entry["timing"] for entry in result["reverse_index"]["timings"]], ["evening"])
+        self.assertEqual(result["change_summary"]["affected_timing_count"], 1)
+        self.assertTrue(result["change_summary"]["counts_consistent"])
 
     def test_disabled_result_has_complete_null_change_summary(self):
         result = cs.summarize_change_comparison(None, patient_id=10, disabled=True)

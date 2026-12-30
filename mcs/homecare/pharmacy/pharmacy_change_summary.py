@@ -30,6 +30,12 @@ _AXES = {
     "timing": {"timings", "timing", "per_day", "interval_days"},
     "date": {"days", "times", "period", "starts_on", "ends_on", "started_on", "ended_on"},
 }
+_FETCH_STATES = frozenset({"not_fetched", "loading", "failed"})
+_UNIQUE_KEYS = (
+    "position", "change_kind", "status", "relation", "role", "timings", "effective_period",
+    "instruction_id", "instruction_version", "origin_kind", "confirmation", "differences",
+    "before_ref", "after_ref", "drug_code",
+)
 
 
 def _ident(value):
@@ -49,6 +55,19 @@ def _strip_patient(value):
     return deepcopy(value)
 
 
+def _in_scope(value, patient_id):
+    return _is_visible(value, patient_id, None, None, require_patient=False, require_source=False)
+
+
+def _visible_nested(value, patient_id):
+    """集計へ入る前に、入れ子の参照だけでなく権限と患者の印も同じ条件で止める。"""
+    if isinstance(value, dict):
+        return _in_scope(value, patient_id) and all(_visible_nested(item, patient_id) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return all(_visible_nested(item, patient_id) for item in value)
+    return True
+
+
 def _grouping_options(raw):
     if raw is None:
         return {}
@@ -59,9 +78,10 @@ def _grouping_options(raw):
 def _validate_grouped(grouped, patient_id):
     if not isinstance(grouped, dict):
         raise InvalidFields(["grouped_changes"])
-    pid = _ident(grouped.get("patient_id"))
-    if pid is not None and pid != patient_id:
-        raise InvalidFields(["grouped_changes"])
+    if "patient_id" in grouped:
+        pid = _ident(grouped.get("patient_id"))
+        if pid is None or pid != patient_id:
+            raise InvalidFields(["grouped_changes"])
     if (not isinstance(grouped.get("status"), str) or not isinstance(grouped.get("summary"), dict)
             or not isinstance(grouped.get("groups"), list) or not isinstance(grouped.get("uncomparable"), list)):
         raise InvalidFields(["grouped_changes"])
@@ -80,15 +100,29 @@ def _validate_grouped(grouped, patient_id):
         raise InvalidFields(["grouped_changes"])
     if not all(isinstance(item, dict) for item in grouped["uncomparable"]):
         raise InvalidFields(["grouped_changes"])
+    if not _visible_nested(grouped, patient_id):
+        raise InvalidFields(["grouped_changes"])
     return grouped
 
 
 def _positions(item, pairs):
     """削除された指示の対象は、一意に対応する今回行に限る。前回のみの薬は別集計。"""
     current = item.get("current_positions") or item.get("positions")
-    if current is not None:
+    if current:
         return current
     return [pairs[p] for p in item.get("previous_positions", ()) if p in pairs]
+
+
+def _current_mark_timings(mark):
+    """比較項目の after と現在の指定だけを返す。before は移動先にしない。"""
+    values, found = [], False
+    for field in mark.get("fields") or ():
+        if isinstance(field, dict) and field.get("key") == "timings":
+            found = True
+            values.append(field.get("after", field.get("value")))
+    if not found:
+        values.append(mark.get("timings"))
+    return [timing for value in values for timing in _timings(value)]
 
 
 def _change_rows(current, comparison, pairs):
@@ -98,7 +132,8 @@ def _change_rows(current, comparison, pairs):
         state = mark["state"]
         if state == "same":
             continue
-        fields, timings = _mark_meta(mark)
+        fields, _ = _mark_meta(mark)
+        timings = _current_mark_timings(mark)
         if state == "added":
             kind = "added"
         elif fields and fields <= _AXES["timing"]:
@@ -119,13 +154,12 @@ def _change_rows(current, comparison, pairs):
         for mark in marks.get(key, ()):
             if mark["state"] == "same":
                 continue
-            fields, timings = _mark_meta(mark)
+            fields, _ = _mark_meta(mark)
+            timings = _current_mark_timings(mark)
             # 包装の名称・注記だけが変わったときも、指定時点があればその時点に限定する。
-            for course, number in ((current, mark.get("number")), (comparison["previous"], mark.get("previous_number"))):
-                if number and key == "groups":
-                    for group in course.get(collection) or ():
-                        if group["group_no"] == number:
-                            timings.extend(group.get("timings") or ())
+            for group in current.get(collection) or ():
+                if mark.get("number") and key == "groups" and group["group_no"] == mark["number"]:
+                    timings.extend(group.get("timings") or ())
             for pos in _positions(mark, pairs):
                 yield (pos, mark.get("kind") or key, fields, timings, mark["state"] == "uncertain")
 
@@ -167,11 +201,8 @@ def _draft_record(pid, current, row, pos, inverse, edition, kind, fields, timing
 
 
 def _append_unique(records, record):
-    key = canonical({k: record.get(k) for k in (
-        "position", "change_kind", "status", "timings", "differences", "before_ref", "after_ref", "drug_code")})
-    if key not in {canonical({k: old.get(k) for k in (
-        "position", "change_kind", "status", "timings", "differences", "before_ref", "after_ref", "drug_code")})
-                   for old in records}:
+    key = canonical({k: record.get(k) for k in _UNIQUE_KEYS})
+    if key not in {canonical({k: old.get(k) for k in _UNIQUE_KEYS}) for old in records}:
         records.append(record)
 
 
@@ -298,6 +329,40 @@ def _previous_source(ref, previous):
     return source, False
 
 
+def _current_input_edition(current):
+    if not isinstance(current, dict):
+        return None
+    direct = _edition(current.get("current_edition"))
+    if direct is not None:
+        return direct
+    rx_id = current.get("current_prescription_id", current.get("prescription_id"))
+    version = current.get("current_version", current.get("version"))
+    return _edition({"prescription_id": rx_id, "version": version})
+
+
+def _after_edition(after):
+    if not isinstance(after, dict):
+        return None, False
+    if after.get("prescription_id") is None and after.get("version") is None:
+        return None, False
+    edition = _edition(after)
+    return edition, edition is None
+
+
+def _current_ref_mismatch(group, item, current_edition):
+    after = item.get("after_ref") if isinstance(item.get("after_ref"), dict) else None
+    after_edition, bad_after = _after_edition(after)
+    group_edition, bad_group = None, False
+    if group is not None and group.get("current_edition") is not None:
+        group_edition = _edition(group.get("current_edition"))
+        bad_group = group_edition is None
+    editions = [edition for edition in (group_edition, after_edition) if edition is not None]
+    incompatible = len(editions) == 2 and editions[0] != editions[1]
+    wrong_input = (current_edition is not None
+                   and any(edition != current_edition for edition in editions))
+    return bad_after or bad_group or incompatible or wrong_input
+
+
 def _match_current(item, rows, by_position, by_line_id, pairs, *, allow_before):
     after = item.get("after_ref") if isinstance(item.get("after_ref"), dict) else None
     candidates, conflict, has_locator = [], False, False
@@ -308,12 +373,11 @@ def _match_current(item, rows, by_position, by_line_id, pairs, *, allow_before):
             if not _valid_pos(value):
                 conflict = True
             else:
-                ordinal, stored = rows.get(value), by_position.get(value)
-                if ordinal is None and stored is None:
+                ordinal = rows.get(value)
+                if ordinal is None:
                     conflict = True
-                for row in (ordinal, stored):
-                    if row is not None and all(row["idx"] != old["idx"] for old in candidates):
-                        candidates.append(row)
+                elif all(ordinal["idx"] != old["idx"] for old in candidates):
+                    candidates.append(ordinal)
         value = after.get("stored_position")
         if value is not None:
             has_locator = True
@@ -325,7 +389,9 @@ def _match_current(item, rows, by_position, by_line_id, pairs, *, allow_before):
         if after.get("line_id") is not None:
             has_locator = True
             ident = after["line_id"]
-            if ident in by_line_id:
+            if ident not in by_line_id:
+                conflict = True
+            else:
                 row = by_line_id[ident]
                 if row is None:
                     conflict = True
@@ -356,7 +422,8 @@ def _bucket_refs(entry):
 
 
 def _source_key(source):
-    return canonical({key: source[key] for key in ("prescription_id", "version", "position")})
+    return canonical({"prescription_id": str(source["prescription_id"]),
+                      "version": source["version"], "position": source["position"]})
 
 
 def _previous_only_index(entry):
@@ -370,7 +437,7 @@ def _previous_only_index(entry):
     return result
 
 
-def _references(entry, grouped, rows, pairs, comparison):
+def _references(entry, grouped, rows, pairs, comparison, current_edition):
     previous = comparison.get("previous") if isinstance(comparison, dict) else None
     by_position, by_line_id = _indexes(rows)
     current_refs = _bucket_refs(entry)
@@ -381,7 +448,8 @@ def _references(entry, grouped, rows, pairs, comparison):
     for number, (group, item) in enumerate(work, 1):
         before = item.get("before_ref") if isinstance(item.get("before_ref"), dict) else None
         previous_source, edition_mismatch = _previous_source(before, previous)
-        row, status = ((None, "conflicting") if edition_mismatch else _match_current(
+        current_mismatch = _current_ref_mismatch(group, item, current_edition)
+        row, status = ((None, "conflicting") if edition_mismatch or current_mismatch else _match_current(
             item, rows, by_position, by_line_id, pairs, allow_before=previous_source is not None))
         previous_state = None
         old_ref = None
@@ -433,10 +501,11 @@ def _reverse_index(references, previous_only):
                                              "reference_ids": []})
             if ref_id not in slot["reference_ids"]:
                 slot["reference_ids"].append(ref_id)
-        for slot_name in ref["timings"]:
-            timings.setdefault(slot_name, [])
-            if ref_id not in timings[slot_name]:
-                timings[slot_name].append(ref_id)
+        if ref["unit_kind"] != "uncomparable":
+            for slot_name in ref["timings"]:
+                timings.setdefault(slot_name, [])
+                if ref_id not in timings[slot_name]:
+                    timings[slot_name].append(ref_id)
     return {
         "current_lines": [dict(comparison_position=i, position=p, reference_ids=ids)
                           for (i, p), ids in sorted(current.items())],
@@ -489,7 +558,7 @@ def _counts(entry, grouped, references, reverse):
         "instruction_count", "diff_count", "total_change_units", "affected_drug_count")})
     result.update(
         affected_timing_count=len(reverse["timings"]) if known else None,
-        comparison_fetch_count=summary.get("comparison_fetch_count"),
+        comparison_fetch_count=summary.get("comparison_fetch_count") if known else None,
         counts_consistent=_counts_consistent(entry, grouped, references) if known else None,
     )
     return result
@@ -518,10 +587,13 @@ def summarize_change_comparison(current, *, patient_id, comparison=None, continu
     _chk(type(disabled) is bool, "disabled")
     if not isinstance(current, dict) and not (disabled and current is None):
         raise InvalidFields(["current"])
+    if isinstance(current, dict) and not _in_scope(current, pid):
+        raise InvalidFields(["current"])
     if comparison is None:
         comparison = current.get("selection") if isinstance(current, dict) else None
-    if isinstance(comparison, dict) and isinstance(comparison.get("previous"), dict) and not _is_visible(
-            comparison["previous"], pid, None, None, require_patient=False):
+    if isinstance(comparison, dict) and (
+            not _in_scope(comparison, pid)
+            or isinstance(comparison.get("previous"), dict) and not _in_scope(comparison["previous"], pid)):
         comparison = {"state": "not_fetched"}
     entry = summarize_entry(current, comparison=comparison, continuation=continuation, carryover=carryover,
                             missing_inputs=missing_inputs, disabled=disabled)
@@ -533,7 +605,12 @@ def summarize_change_comparison(current, *, patient_id, comparison=None, continu
     pairs, _ = _line_pairs(comparison or {}, rows)
     grouped = _coerce_grouped(pid, current, comparison or {}, entry, rows, pairs,
                               change_records, grouped_changes, grouping_options)
-    refs, previous_only = _references(entry, grouped, rows, pairs, comparison or {})
+    comparison_state = _cmp_state(comparison or {})
+    reference_rows, reference_pairs = rows, pairs
+    if comparison_state in _FETCH_STATES or entry.get("status") in _FETCH_STATES:
+        reference_rows, reference_pairs = {}, {}
+    refs, previous_only = _references(entry, grouped, reference_rows, reference_pairs, comparison or {},
+                                      _current_input_edition(current))
     reverse = _reverse_index(refs, previous_only)
     return dict(entry, grouped_changes=grouped, change_references=refs, reverse_index=reverse,
                 change_navigation=comparison_destinations(refs),
