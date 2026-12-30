@@ -459,18 +459,25 @@ def _resolve_scope(row, before_rows, *, has_stored_positions):
     return [by_pos[p] for p in sorted(set(positions))], None
 
 
-def _review_candidates(line, before, current_products):
-    """保留候補に限り、改名やコード体系の変更を考慮する。反映の確定には使わない。"""
+def _review_candidates(before, current, old_meta, meta):
+    """回答の反映は決めず、送信時の行をどの薬の日数と比べられるかだけを調べる。"""
     relation = paper_lifecycle._product_code_relation
-    same = [r for r in before if _same_drug(line, r) or relation(line, r) is True]
-    if same:
-        return same
-    unknown = [r for r in before if relation(line, r) is None]
-    names = [r for r in unknown if drug_name_key(line["drug_name"]) == drug_name_key(r["drug_name"])]
-    if names:
-        return names
-    # 薬名とコード体系がどちらも変わった場合、他の明細と対応済みの薬は除く。
-    return [r for r in unknown if paper_lifecycle.product_key(*paper_lifecycle._line_product(r)) not in current_products]
+    candidates = {}
+    for line in current:
+        old, _ = _pair_after(line, current, before, meta, old_meta)
+        same = [old] if old else [r for r in before if _same_drug(line, r) or relation(line, r) is True]
+        if not same:
+            # コード体系が変わっても、薬名が残る行は同名の行だけに対応させる。
+            name = drug_name_key(line["drug_name"])
+            same = [r for r in before if name[0] and name == drug_name_key(r["drug_name"]) and relation(line, r) is None]
+        candidates[line["ordinal"]] = same
+    matched = {r["ordinal"] for rows in candidates.values() for r in rows}
+    remaining = [r for r in before if r["ordinal"] not in matched]
+    for line in current:
+        # 薬名とコード体系を両方直した可能性が残る行だけを、保留の候補にする。
+        if not candidates[line["ordinal"]]:
+            candidates[line["ordinal"]] = [r for r in remaining if relation(line, r) is None]
+    return candidates
 
 
 def _answered_reductions(db, inquiry, rx, scoped, targets):
@@ -483,8 +490,7 @@ def _answered_reductions(db, inquiry, rx, scoped, targets):
     before, _, old_meta = _rx_rows({"instructions": [], **sent}, positions=False)
     current, _, meta = _rx_rows(rx, positions=False)
     sent_scope, _ = _resolve_scope(inquiry, before, has_stored_positions=False)
-    current_products = {paper_lifecycle.product_key(*paper_lifecycle._line_product(r)) for r in current}
-    current_products.discard(None)
+    matches = _review_candidates(before, current, old_meta, meta)
     if scoped and not sent_scope:
         targets.update(line["ordinal"] for line in scoped)
     reduced = set()
@@ -493,8 +499,7 @@ def _answered_reductions(db, inquiry, rx, scoped, targets):
             continue
         if not sent_scope and scoped and line["ordinal"] not in targets:
             continue
-        old, _ = _pair_after(line, current, before, meta, old_meta)
-        candidates = [old] if old else _review_candidates(line, before, current_products)
+        candidates = matches[line["ordinal"]]
         if sent_scope and line["ordinal"] not in targets:
             candidates = [row for row in candidates if row in sent_scope]
         if any(type(row["days"]) is int and row["days"] > line["days"] for row in candidates):

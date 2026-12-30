@@ -88,6 +88,27 @@ class ScheduleProposal(TestCase):
         self.assertEqual(result["lines"][0]["after"]["planned_doses"], 56)
         self.assertEqual(result["lines"][0]["decision"], "hold")
 
+    def test_unresolved_reduction_holds_even_an_exact_use_in_the_shortened_edition(self):
+        saved = self.w.create("2027-01-01", self.values["lines"])
+        pid = saved["prescription_id"]
+        inquiry = self.inquiry("save", values={"patient_id": self.w.pid, "prescription_id": pid, "category": "residual",
+                               "target_drug": "合成薬A", "kind": "inquiry", "content": "合成の照会", "rationale": "合成の理由",
+                               "to_whom": "合成医", "channel": "phone"})
+        sent = self.inquiry("send", inquiry, sent_at="2027-01-01T08:00")
+        self.inquiry("answer", sent, answered_at="2027-01-01T09:00", answer="合成回答", answer_source="合成医")
+        self.values = {"lines": [_bid(days=7)], "prep_groups": [], "mixes": []}
+        after = self.w.update(saved, **self.values)
+        stock = dict(patient_id=self.w.pid, drug_name="合成薬A", quantity=42, unit="錠", reuse=True)
+        item = self.w.write("residual.save", {"values": stock})["record"]
+        used = self.w.write("residual.use", dict(item_key=item["item_key"], prescription=pid, expected_version=1,
+                                                 days=21, prescription_version=after["version"]))["record"]
+        request = _request(dict(position=1, on_hand_days=21, dispensing_plan_days=7, use_id=used["uses"][0]["use_id"],
+                                current_item_version=used["version"]), kind="line", mode="on_hand_days")
+        result = self.lookup(request, id=pid, expected_version=after["version"])
+        self.assertEqual(result["validation"]["unverified_supply_positions"], [1])
+        self.assertFalse(result["validation"]["applicable"])
+        self.assertIn("unverified_supply", result["lines"][0]["reasons"])
+
     def test_saved_stock_days_require_the_active_use_of_the_same_drug_and_edition(self):
         saved = self.w.create("2027-01-01", self.values["lines"])
         self.values.pop("patient_id")

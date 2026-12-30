@@ -449,6 +449,24 @@ class ResidualReconciliation(TestCase):
                     self.assertIsNone(row["prior_inquiry_id"])
                     self.assertEqual(result["basis"]["effective_after_inquiry"]["applied_inquiry_ids"], [])
 
+    def test_code_system_change_does_not_link_an_unrelated_new_drug_to_the_answer(self):
+        new = {"drug_code": "690000003", "drug_name": "合成薬C"}
+        for days in (28, 7):
+            with self.subTest(days=days):
+                rx = self.issue(drug(code_system="yj", drug_code="1111001F1020"), institution=f"合成{days}")
+                self.inquiry("answer", self.ask(rx), answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
+                revised = [drug(days=days, ended_on=None), drug(**new, rp_no=2, days=5, ended_on=None)]
+                after = prescriptions.update(self.db, rx["prescription_id"],
+                                             {"lines": revised, "prep_groups": [], "mixes": []},
+                                             expected_version=1, actor=self.actor)
+                a, c = self.evidence(after)["reconciliation"]["lines"]
+                self.assertEqual(a["double_reduction_guard"], days == 7)
+                self.assertFalse(c["double_reduction_guard"])
+                self.use(after, self.count(5, **new), line_no=2, used_quantity=5)
+                a, c = self.evidence(after)["reconciliation"]["lines"]
+                self.assertNotIn("residual_item_unconfirmed", c["reasons"])
+                self.assertEqual((c["route"], c["zero_delivery_check"]), ("prior_inquiry", True))
+
     def test_pending_answer_treats_a_change_of_both_name_and_code_system_as_review_only(self):
         for kept in (False, True):
             with self.subTest(original_still_present=kept):
