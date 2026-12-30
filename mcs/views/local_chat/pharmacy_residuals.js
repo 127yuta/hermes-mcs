@@ -361,7 +361,7 @@ function residualEvidenceText(data, item) {
   }
   parts.push("残り " + item.remaining + item.unit);
   const places = data.places.filter(p => p.current && !p.stale && p.targets.some(t => t.item_key === item.item_key));
-  const lines = [parts.join("、")];
+  const lines = ["この薬の残薬　" + parts.join("、")];
   for (const p of places) {
     const checked = "確認 " + (p.observed_at?.replace("T", " ") || "日時不明");
     const scope = p.source === "direct" && !p.witnessed ? "現物の範囲未確認" : "";
@@ -394,6 +394,11 @@ function residualEvidenceText(data, item) {
   return lines;
 }
 
+function residualLineLabel(line, position) {
+  return [line.rp_no && "Rp." + line.rp_no, position + "行目", line.drug_name, line.usage, line.started_on]
+    .filter(Boolean).join(" ・ ");
+}
+
 function residualEvidence(selection, records, row) {
   const area = el("div", null, "hc-quiet", {id: selection.id + "-evidence", role: "status"});
   const field = selection.closest(".hc-field");
@@ -423,7 +428,9 @@ function residualEvidence(selection, records, row) {
         area.append(el("p", "処方か残薬の数量を照合できません。画面を更新してください。", "hc-caution"));
         return;
       }
-      area.append(...residualEvidenceText(data, item).map(text => el("p", text)));
+      const target = residualLineLabel(records.get(prescription).lines[line - 1], line);
+      area.append(el("p", `処方${prescription}・第${data.version}版　${target}`, "hc-note"),
+        ...residualEvidenceText(data, item).map(text => el("p", text)));
     } catch {
       if (!read.current()) return;
       area.hidden = false;
@@ -448,8 +455,7 @@ async function residualUseForm(row, reload) {
       const reason = Array.isArray(rx.instructions) && Array.isArray(reasonsByLine) && reasonsByLine.length === rx.lines.length ?
         reasonsByLine[index] : null;
       reasons.set(key, unit && unit !== row.unit ? "unit" : reason);
-      options[key] = [label, line.rp_no && "Rp." + line.rp_no,
-        (index + 1) + "行目", line.drug_name, line.usage, line.started_on].filter(Boolean).join(" ・ ");
+      options[key] = [label, residualLineLabel(line, index + 1)].filter(Boolean).join(" ・ ");
     });
   }, {residual: "1"});
   if (Object.keys(choices).length === 1 && !rxChoicePages.has(choices)) return el("p", "処方にこの薬の行が見つかりません。");
