@@ -2246,8 +2246,9 @@ main:has(.rx-workspace) .ledger-index { position: static; }
 main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padding-inline: var(--space-8); }
 .rx-register:has(.rx-workspace), .rx-register .hc-adder:has(.rx-workspace) { padding-inline: var(--space-4); }
 .rx-register .hc-adder:has(.rx-workspace) { background: var(--bg); border: 0; }
+/* Let every stage grow past the available room so wrapped tabs stay above the panel. */
 .rx-workspace { --control: var(--size-34); container: rx-editor / inline-size; display: flex; flex-direction: column;
-  height: var(--rx-room, auto); background: var(--bg); }
+  min-height: var(--rx-room, auto); background: var(--bg); }
 .rx-workspace > :not(.rx-tabs), .rx-lines > :not(.rx-grid-scroll) { flex: none; }
 .rx-workspace > .editor-draft { margin: 0; }
 .rx-context, .rx-next, .rx-date, .rx-table-tools, .rx-context .rx-allergies {
@@ -2903,7 +2904,6 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-read-status { flex-shrink: 0; }
 }
 @media (max-height: 480px) and (max-width: 899px) {
-  .rx-workspace { height: auto; }
   .rx-grid thead th { position: static; }
 }
 @container rx-editor (max-width: 60rem) {
@@ -3187,18 +3187,10 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   }
   .rx-table-tools .rx-page-range { text-wrap: balance; }
 }
-/* Wrapped tabs and tools need their own height even after the last error clears.
-   Shrink only the drug table and let taller controls push following records down. */
-.rx-workspace[data-stage=lines],
-.rx-scan .rx-workspace:has(.rx-read-bar, .rx-read-switch:not([hidden]), .rx-resend:not([hidden]), .rx-next .rx-scan-actions),
-.rx-workspace:has(> .form-problems:not([hidden]), .rx-next .state-note:not(:empty), .rx-date .field-problem, .rx-instruction-editor:not([hidden]), .rx-prep-editor:not([hidden]), .rx-instructions-list:not(:empty):not([hidden])) {
-  height: auto; min-height: var(--rx-room, auto);
-  & .rx-grid-scroll { height: 0; }
-}
+/* Only the drug table shrinks to fit the space left by the tabs and tools. */
+.rx-main-area .rx-grid-scroll { height: 0; }
 @media (max-height: max(600px, 32rem)), (max-width: 16rem) {
   .rx-rail, .rx-grid thead th { position: static; }
-  .rx-workspace { height: auto; min-height: var(--rx-room, auto); }
-  .rx-main-area .rx-grid-scroll { height: 0; }
 }
 
 /* One page has no destination to move to. Search is still available. */
