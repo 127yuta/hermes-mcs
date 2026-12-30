@@ -588,15 +588,17 @@ function residualCorrection(row) {
       plan.paused = false;
     } else clear();
     const scope = rxWriteScope(form, patient, rx);
+    // A read may show just the saved use, without ever creating a trial input.
+    const currentEdition = edition.follow();
     // A different entry stage hides the table, but the form still owns this input.
-    guard = () => scope.visible() && scope.writable() && eligible() &&
+    guard = () => currentEdition() && scope.visible() && scope.writable() && eligible() &&
       rxShown(button, plan?.basis && form.dataset.stage !== "lines" ? grid.table : null);
     if (!guard()) return clear();
     const read = reads.begin();
     // Editing a line retires its projection. Only a newer read supersedes a
     // denial of access to the same prescription and edition.
     latestRead = read;
-    const sameEdition = edition.follow(() => latestRead === read && scope.current() && grid.viewSource() === rx && rx.version === version);
+    const sameEdition = () => currentEdition() && latestRead === read && scope.current() && grid.viewSource() === rx && rx.version === version;
     const ownsRead = () => read.current() && sameEdition();
     const onError = error => sameEdition() && rejectedSource(error);
     const loading = "残薬調整を確認しています…";
@@ -666,8 +668,8 @@ function residualCorrection(row) {
           if (!plan) {
             const allowed = grid.evidenceScope();
             plan = {...planInput(), patient: patientEdition(),
-              owns: edition.follow(() => scope.current() && scope.writable() && allowed() && eligible() &&
-                !grid.rpSplit && grid.rpOf(row) === rp)};
+              owns: () => currentEdition() && scope.current() && scope.writable() && allowed() && eligible() &&
+                !grid.rpSplit && grid.rpOf(row) === rp};
           }
           const {input, label, fields} = plan;
           const basis = {...values, ...change.stock, line: previous?.line};

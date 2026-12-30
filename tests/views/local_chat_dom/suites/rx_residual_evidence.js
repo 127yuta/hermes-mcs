@@ -1080,15 +1080,23 @@ async function checkManualStockOnResume() {
     assert.match(content(a.moreBox), /処方の版と権限を確かめ、処方を開き直してください/);
     grid.undo();
     await flush();
-    // An unverified manual value survives undo only in the same edition.
-    for (const discard of [false, true]) {
+    // Both records alone and unverified manual values can return only in the same edition.
+    const recordOnly = structuredClone(both);
+    recordOnly.reconciliation.basis.dispensing_plan.find(p => p.line_key === second.line_key).recheck_required = true;
+    for (const data of [both, recordOnly]) for (const discard of [false, true]) {
+      h.answers[route] = data;
       const remaining = await open();
       await loadB.onclick(); await flush();
       const unverified = trial(b);
-      h.writes[previewRoute] = body => body.schedule_preview
-        ? {ok: false, status: 503, data: {}} : success(body);
-      await type(unverified, "22");
-      assert.match(content(b.moreBox), /手入力の試算は未確認/);
+      if (data === recordOnly) {
+        assert.ok(!unverified);
+        assert.match(content(b.moreBox), /使用記録32/);
+      } else {
+        h.writes[previewRoute] = body => body.schedule_preview
+          ? {ok: false, status: 503, data: {}} : success(body);
+        await type(unverified, "22");
+        assert.match(content(b.moreBox), /手入力の試算は未確認/);
+      }
       grid.removeRow(b);
       if (discard) {
         h.writes[previewRoute] = body => body.schedule_preview
@@ -1099,15 +1107,18 @@ async function checkManualStockOnResume() {
       h.writes[previewRoute] = success;
       grid.undo(); await flush();
       if (discard) {
-        assert.equal(unverified.value, "");
+        if (unverified) assert.equal(unverified.value, "");
         assert.ok(!trial(b));
-        assert.doesNotMatch(content(b.moreBox), /使用記録あり|手入力の試算は未確認/);
+        assert.doesNotMatch(content(b.moreBox), /使用記録あり|手入力の試算は未確認|使用記録32|訂正元の処方/);
+      } else if (data === recordOnly) {
+        assert.match(content(b.moreBox), /使用記録32/);
       } else {
         assert.equal(trial(b).value, "22");
         assert.match(content(b.moreBox), /手入力の試算は未確認/);
         await type(unverified, "");
       }
     }
+    h.answers[route] = both;
     // An edition-wide discard ends *all* of its outstanding denial handlers.
     for (const remove of [false, true]) {
       await open();
