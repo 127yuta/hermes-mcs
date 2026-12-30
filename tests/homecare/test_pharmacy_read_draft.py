@@ -40,7 +40,8 @@ def kinds(item):
 
 
 def simple(*rps, patient=PATIENT, head="JAHISTC08,1", pharmacy=PHARMACY):
-    return [head, *([patient] if patient else []), "5,R061201,1", pharmacy, INSTITUTION, "55,合成 医師,内科,1",
+    prescribed = [] if pharmacy.split(",")[3] in ("1", "3") else [INSTITUTION, "55,合成 医師,内科,1"]
+    return [head, *([patient] if patient else []), "5,R061201,1", pharmacy, *prescribed,
             *[line for block in rps for line in block]]
 
 
