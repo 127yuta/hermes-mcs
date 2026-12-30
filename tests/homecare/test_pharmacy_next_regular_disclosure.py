@@ -1,11 +1,17 @@
 """#1886 合成処方だけで共有状態と薬・時点別の読取を検証する。"""
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+import homecare_testkit as kit
 import pharmacy_next_regular_disclosure as disclosure
 import pharmacy_onetime_packaging as pack
+import rx_timeline_cases as catalog
 from rx_testkit import line
+from test_pharmacy_medication_changes import _world
+from test_pharmacy_onetime_store import FIRST, SECOND, THIRD, _group, _lines
 
 
 def drug(name, number, **kw):
@@ -232,6 +238,34 @@ class DisclosureTest(unittest.TestCase):
             self.assertIn("夕は包装指定なし", rows[1]["text"])
             self.assertIn("夕は一包化", rows[3]["text"])  # 群のない旧形式の行印。
 
+    def test_explicit_exclusion_shows_only_for_a_line_outside_packing_groups(self):
+        self.draft.update(onetime=None, prep_groups=[])
+        row = self.draft["lines"][0]
+
+        def shown():
+            return [r["text"].split("。")[0] for r in self.read(comparison=None)["current"][:2]]
+
+        for reason in ("preference", "moisture"):
+            row.update(one_pack=None, pack_exclusion=reason)
+            self.assertEqual(shown(), ["今回の朝は包外", "今回の夕は包外"], reason)
+        row["role"] = "temporary"
+        self.assertEqual(shown(), ["今回の朝は臨時・包外", "今回の夕は臨時・包外"])
+        row["role"] = ""
+        # 未指定、未知の理由、行の一包化との競合は包外にしない。
+        for one_pack, reason, label in ((None, "", "包装指定なし"), (None, "unknown", "包装指定なし"),
+                                        (True, "preference", "一包化")):
+            row.update(one_pack=one_pack, pack_exclusion=reason)
+            self.assertEqual(shown(), [f"今回の朝は{label}", f"今回の夕は{label}"], (one_pack, reason))
+        # 群と時点が優先し、群にある薬の指定外の時点も包外にしない。
+        row.update(one_pack=None, pack_exclusion="preference")
+        for kind, label in (("one_pack", "一包化"), ("separate", "別包")):
+            self.draft["prep_groups"] = [group(1, kind, ["morning"], 1)]
+            self.assertEqual(shown(), [f"今回の朝は{label}", "今回の夕は包装指定なし"])
+        self.draft["prep_groups"] = []
+        for change, label in ((dict(stopped=True), "中止"), (dict(stopped=False), "包外")):
+            row.update(change)
+            self.assertEqual(shown(), [f"今回の朝は{label}", f"今回の夕は{label}"])
+
     def test_zero_dispense_status_and_cache_without_comparison(self):
         with patch.object(disclosure.outlook, "evaluate", wraps=disclosure.outlook.evaluate) as calc, patch.object(disclosure.entry, "summarize_entry", wraps=disclosure.entry.summarize_entry) as summary:
             other = disclosure.Disclosure()
@@ -247,3 +281,44 @@ class DisclosureTest(unittest.TestCase):
                     self.assertEqual(view["status"], "failed")
                     self.assertIn("前回非交付", view["reason"])
             self.assertEqual((calc.call_count, summary.call_count), (6, 6))
+
+
+class ExclusionPreviewTest(unittest.TestCase):
+    """I03: 今回だけの包外を、登録確認の公開 API が返す短文で確かめる。"""
+
+    def setUp(self):
+        self.enterContext(patch("mcs_util.load_config", return_value={}))
+        self.db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.w = self.enterContext(_world(self.db))
+
+    def shown(self, values, **params):
+        body = dict(values=values, next_regular_outlook=True, entry_summary=True, **params)
+        before = self.db.total_changes
+        result = self.w.write("prescription.preview", body)["next_regular_outlook"]
+        self.assertEqual(self.db.total_changes, before)
+        return {(row["position"], row["timing"]): row["text"] for row in result["current"]}
+
+    def test_i03_once_only_exclusion_does_not_become_the_usual_packing(self):
+        case = catalog.replay("I03")
+        self.assertEqual((case["entry"]["usual"], case["events"][0]["detail"]["valid_for"]), ("one_pack", "once"))
+        slots = ["evening", "morning"]
+        usual = [_group(1, "one_pack", slots, 1), _group(2, "separate", slots, 2)]
+        first = self.w.create(FIRST, _lines(FIRST), prep_groups=usual)
+        lines = _lines(SECOND)
+        lines[0]["pack_exclusion"] = "preference"
+        source = dict(expected_source_version=first["version"], expected_previous_key=f"source:{first['source_id']}",
+                      onetime={"exclusion_positions": [1]})
+        values = self.w.values(SECOND, lines, copied_from=first["prescription_id"], prep_groups=[_group(1, "separate", slots, 2)])
+        once = self.shown(values, **source)
+        for slot, word in (("morning", "朝"), ("evening", "夕")):
+            self.assertEqual(once[1, slot], f"今回の{word}は包外。次回は同じ構成なら一包化が候補")
+            self.assertEqual(once[2, slot], f"今回の{word}は別包。次回は同じ構成なら別包が候補")
+        second = self.w.write("prescription.create", self.w.request(values, **source))["record"]
+        # 次回の前回Do。写し元の印は1回限りで、通常の一包化を指定した下書きは包外を引き継がない。
+        following = self.shown(
+            self.w.values(THIRD, _lines(THIRD), copied_from=second["prescription_id"], prep_groups=usual),
+            expected_source_version=second["version"], expected_previous_key=f"source:{second['source_id']}",
+            onetime={"source_binding": pack.source_binding(second)})
+        for slot, word in (("morning", "朝"), ("evening", "夕")):
+            self.assertTrue(following[1, slot].startswith(f"今回の{word}は一包化。"), following)
