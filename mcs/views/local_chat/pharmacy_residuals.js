@@ -407,10 +407,11 @@ function residualCorrection(row) {
   if (!saved || !Number.isSafeInteger(ordinal) || grid.viewSource?.() !== rx ||
       ![rx.patient_id, rx.prescription_id, rx.version].every(n => Number.isSafeInteger(n) && n > 0)) return;
   const {patient_id: patient, prescription_id: prescription, version} = rx;
-  // A legacy record can lack both a dosage and an explicit Rp. Only use the
-  // server's grouping for that exact version, and keep its evidence read-only.
-  const unknownUnit = saved.dosage === null && !saved.quantity_unit && !saved.total_unit;
-  const rpNumber = () => saved.rp_no ?? (unknownUnit && rx.rp_numbers?.length === rx.lines.length
+  // Older ledgers have no structured dosage. Their original unit belongs to
+  // the saved evidence, not the blank dosage control in the correction form.
+  const legacy = saved.dosage === null;
+  const originalUnit = legacy ? saved.quantity_unit || saved.total_unit || null : saved.dosage?.unit;
+  const rpNumber = () => saved.rp_no ?? (legacy && rx.rp_numbers?.length === rx.lines.length
     ? rx.rp_numbers[ordinal - 1] : null);
   const product = ["drug_name", "drug_code", "code_system"];
   const same = line => product.every(k => (line[k] || "") === (saved[k] || ""));
@@ -419,7 +420,7 @@ function residualCorrection(row) {
     rx.version === version && row.loadedPosition === ordinal && rx.lines[ordinal - 1] === saved &&
     grid.rows().filter(r => r.loadedPosition === ordinal).length === 1 && !row.editingProduct && !row.amountCheck &&
     same(row.line) && product.every(k => row.inputs[k].value.trim() === (saved[k] || "")) &&
-    row.inputs.unit.value.trim() === (unknownUnit ? "" : saved.dosage?.unit);
+    row.inputs.unit.value.trim() === (legacy ? "" : originalUnit);
   const eligible = () => rxProfession() && matches();
   const reads = sectionRuntime({turn: 0}, "turn");
   const button = el("button", "残薬調整を確認", "text-button", {type: "button"});
@@ -454,12 +455,12 @@ function residualCorrection(row) {
   }
 
   // Evidence follows the last save. The split plan is bound to the edition opened in this grid.
-  const split = !unknownUnit && grid.record === rx ? residualSplit(row, grid, rx, eligible) : null;
+  const split = !legacy && grid.record === rx ? residualSplit(row, grid, rx, eligible) : null;
   const area = el("div", null, "actor-restricted", button, result, trial, split);
   // The last column is the right side on desktop and the only column on a narrow screen.
   area.style.gridColumn = "-2 / -1";
   row.moreBox.append(area);
-  const compare = !unknownUnit && grid.savedComparison?.record() === rx && grid.savedComparison.bind(row, matches, button);
+  const compare = !legacy && grid.savedComparison?.record() === rx && grid.savedComparison.bind(row, matches, button);
   const trials = grid.residualTrials ??= new Set();
   let guard, impact, plan;
   const retire = () => {
@@ -571,7 +572,7 @@ function residualCorrection(row) {
           !Number.isSafeInteger(line.rp_no) || line.rp_no < 1 || line.rp_no !== rpNumber() ||
           !Number.isSafeInteger(line.position) || line.position < 1 || line.line_key !== `rx:${prescription}:pos:${line.position}` ||
           saved.position != null && saved.position !== line.position || original.lines.some(l => l !== line && l.position === line.position) ||
-          line.unit !== (unknownUnit ? null : saved.dosage.unit) || line.days !== saved.days) throw new Error();
+          line.unit !== originalUnit || line.days !== saved.days) throw new Error();
       const facts = residualCorrectionFacts(data, line, previous);
       // Only compare the matched medicine, never the other members of its Rp.
       // Used quantities and actual deliveries are not inputs to the schedule.
@@ -583,7 +584,7 @@ function residualCorrection(row) {
           (values.ended_on === saved.ended_on || !saved.ended_on && !rp.enteredEnd()) &&
           values.timings.length === saved.timings.length && values.timings.every(time => saved.timings.includes(time));
       };
-      const change = !unknownUnit && facts.change && originalSchedule() ? facts.change : null;
+      const change = !legacy && facts.change && originalSchedule() ? facts.change : null;
       const usage = change?.usage;
       if (previous && (!usage || change.values.use_id !== previous.use_id || change.values.on_hand_days !== previous.on_hand_days ||
           change.stock.item_key !== previous.item_key || change.stock.used_quantity !== previous.used_quantity ||

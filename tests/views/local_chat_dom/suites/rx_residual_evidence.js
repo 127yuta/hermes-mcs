@@ -158,21 +158,45 @@ async function checkEvidence() {
     const legacy = rxPreviousRecord({rp_numbers: [1], mixes: [], prep_groups: []});
     legacy.lines = [{drug_name: "合成薬A", dosage: null, direction: null, days: null, timings: [], rp_no: null,
       drug_code: null, code_system: null, quantity_unit: "", total_unit: ""}];
-    const older = h.run("rxForm")(1, legacy, () => assert.fail("read only"));
-    document.body.append(older);
-    await settle();
-    button(older, "処方内容").click();
-    const [line] = older.grid.rows();
-    line.openMore();
-    const read = button(line.moreBox, "残薬調整を確認");
-    assert.ok(read && !read.parentNode.hidden);
-    const legacyData = h.answers[route] = evidence({...legacy, lines: [{...legacy.lines[0], rp_no: 1,
-      drug_code: "", code_system: "", dosage: {unit: null}}]});
-    const reasons = ["name_only", "check_unit"];
-    Object.assign(legacyData.counts[0], {drug_name: "合成薬A", unit: "日分", reasons});
-    Object.assign(legacyData.reconciliation.uses[0], {state: "recheck", unit: "日分", drug_key: "合成薬A", reasons});
-    Object.assign(legacyData.reconciliation.lines[0], {use_id: null, double_reduction_guard: false, reasons});
-    await read.onclick();
+    const inspectLegacy = async (units, unit) => {
+      const stockUnit = unit || "日分";
+      const oldRecord = {...legacy, lines: [{...legacy.lines[0], ...units}]};
+      const older = h.run("rxForm")(1, oldRecord, () => assert.fail("read only"));
+      document.body.append(older);
+      await settle();
+      button(older, "処方内容").click();
+      const [line] = older.grid.rows();
+      line.openMore();
+      const read = button(line.moreBox, "残薬調整を確認");
+      assert.ok(read && !read.parentNode.hidden, "legacy " + stockUnit);
+      const legacyData = h.answers[route] = evidence({...oldRecord, lines: [{...oldRecord.lines[0], rp_no: 1,
+        drug_code: "", code_system: "", dosage: {unit}}]});
+      const reasons = unit ? ["name_only"] : ["name_only", "check_unit"];
+      Object.assign(legacyData.counts[0], {drug_name: "合成薬A", unit: stockUnit, reasons});
+      Object.assign(legacyData.reconciliation.uses[0], {state: "recheck", unit: stockUnit, drug_key: "合成薬A", reasons});
+      Object.assign(legacyData.reconciliation.lines[0], {use_id: null, double_reduction_guard: false, reasons});
+      await read.onclick();
+      assert.ok(content(line.moreBox).includes("使用量　7" + stockUnit + "・服用日数未確認"));
+      assert.doesNotMatch(content(line.moreBox), /手持ち（使用後）|使用記録あり|交付日数を試算|剤を分ける/);
+      return {older, read, line, legacyData, reasons};
+    };
+    for (const [units, unit] of [
+      [{daily_quantity: 1, quantity_unit: "錠"}, "錠"],
+      [{total_quantity: 14, total_unit: "g"}, "g"],
+      [{daily_quantity: 1, quantity_unit: "錠", total_quantity: 14, total_unit: "g"}, "錠"],
+    ]) {
+      const {older, read, line, legacyData} = await inspectLegacy(units, unit);
+      const original = legacyData.reconciliation.basis.original_prescription.lines[0];
+      original.unit = "包";
+      await read.onclick();
+      assert.doesNotMatch(content(line.moreBox), /使用量/);
+      original.unit = unit;
+      line.inputs.unit.value = unit;
+      await read.onclick();
+      assert.doesNotMatch(content(line.moreBox), /使用量/);
+      older.remove();
+    }
+    const {older, read, line, legacyData, reasons} = await inspectLegacy({}, null);
     assert.match(content(line.moreBox), /規格と処方の単位.*使用量　7日分.*服用日数未確認/s);
     assert.doesNotMatch(content(line.moreBox), /手持ち（使用後）|使用記録あり|交付日数を試算/);
     const recCheck = legacyData.reconciliation;
