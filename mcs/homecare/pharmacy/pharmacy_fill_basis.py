@@ -173,6 +173,18 @@ def _overlap(products, peer):
     return overlap, uncertain
 
 
+def same_day_candidates(lines, peers):
+    """別紙の服用期間を照合するため、同名の確認候補も別紙の行ごとに残す。"""
+    def fields(line):
+        return line.get("code_system"), line.get("drug_code"), line.get("drug_name")
+
+    products = {pos: fields(line) for pos, line in lines.items()}
+    for n, peer in enumerate(peers, 1):
+        shared, uncertain = _overlap(products, {n: fields(peer)})
+        if shared or uncertain:
+            yield n, shared + uncertain
+
+
 def _comparable(products, peer):
     """Only comparable, valid codes can establish that the two prescriptions have no product in common."""
     systems = {system if product_key(system, code) else None

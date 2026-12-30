@@ -113,6 +113,38 @@ def test_two_drugs_clear_an_applied_infusion_independently(db, monkeypatch, hist
     assert _save(db, actor, copy, shown)["instructions"] == orders
 
 
+@pytest.mark.parametrize("history", [False, True])
+def test_repeated_injection_rows_require_explicit_corrections_when_copied(db, history):
+    from rx_testkit import line
+
+    actor, pid = staff_and_patient(db)
+    drug = line("合成注射薬", form="5", unit="管", route="continuous_sc")
+    flow = {"route": "continuous_sc", "rate": {"amount": "1", "numerator_unit": "mL", "time_unit": "hour"}}
+    targets = [[{"scope": "line", "number": n}] for n in (1, 2)]
+    orders = [_inst("continuous_infusion", target, dict(flow, applied_at=f"2026-12-20T{time}+09:00"))
+              for target, time in zip(targets, ("18:00:12", "19:30:15"), strict=True)]
+    request = {"values": {"patient_id": pid, "issued_on": "2026-12-20", "institution": "合成医院",
+                          "lines": [drug, dict(drug)], "instructions": orders}}
+    saved = _save(db, actor, request, _preview(db, request))
+    copy = _previous(saved)
+    if history:
+        del copy["expected_previous_key"]
+    copied = copy["values"]["instructions"]
+    for item in copied:
+        item.pop("value")
+        item["status"] = "unknown"
+    with pytest.raises(InvalidFields) as error:
+        _preview(db, copy)
+    assert error.value.fields == ["instructions.1.targets"]
+    for item in copied:
+        item["origin"] = {"kind": "corrected"}
+    shown = _preview(db, copy)
+    created = _save(db, actor, copy, shown)
+    assert created["copied_from"] == saved["prescription_id"]
+    assert created["instructions"] == shown["instructions"] == copied
+    assert saved["instructions"] == orders
+
+
 def test_history_copy_can_keep_or_clear_one_applied_infusion_only_once(db, monkeypatch):
     monkeypatch.setattr(products, "_lookup", x01._lookup)
     actor, pid = staff_and_patient(db)

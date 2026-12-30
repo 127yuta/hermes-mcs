@@ -3,8 +3,8 @@
 // The quantity contract is shared by schedules and preparation instructions.
 // Keep numbers as exact strings. A fixed dimension is shown in the label and
 // is emitted only with an explicitly entered amount.
-function rxPreparationFields({area, kind, value, scope, selected, originalTargets, isOriginal,
-  startsOn, endsOn, warn, patterns, weekdays, confirm}) {
+function rxPreparationFields({area, kind, value, scope, selected, canOmitComponent, isOriginal,
+  startsOn, endsOn, selectedTimings, resetInfusion, warn, patterns, weekdays, confirm, bindPrnMinutes}) {
   const units = "錠 カプセル 包 枚 個 本 袋 mg g μg mL 単位";
   const basis = {product: "製剤量", ingredient: "原薬量", potency: "力価"};
   const meaning = {single: "1回量", day: "1日量", total: "全量", preparation: "1調製分", container: "1容器分"};
@@ -25,13 +25,18 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
     if ((fraction ? rxDoseRatio(amount)[0] : rxDoseUnits(amount)) !== null) return amount;
     reject(label + "は正の数で入力してください。小数は先頭の0を省略せずに入力してください。", input);
   };
+  const readInteger = (input, label, max) => {
+    const n = input.value.trim().normalize("NFKC");
+    if (!/^\d+$/.test(n) || Number(n) < 1 || Number(n) > max) reject(label + "は1～" + max + "の整数で入力してください。", input);
+    return Number(n);
+  };
   function section(parent, title, prefix, source = {}, optional = false) {
     const block = el("fieldset", null, "rx-detail-group", el("legend", title));
     const root = optional ? el("details", null, "", {open: Boolean(Object.keys(source).length)},
       el("summary", title), block) : block;
     if (optional) block.querySelector("legend").className = "sr-only";
     parent.append(root);
-    const readers = new Map(), inputs = {};
+    const readers = new Map(), inputs = {}, drafts = new Map();
     function add(key, label, input, convert = node => node.value.trim()) {
       inputs[key] = input;
       block.append(rxLabeled(label, input));
@@ -44,16 +49,17 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
     const text = (key, label, maxLength = 80, type = "text") => add(key, label,
       el("input", null, "", {name: prefix + key, type, maxLength, value: String(source[key] ?? ""), autocomplete: "off"}));
     const integer = (key, label, max = 999) => add(key, label,
-      el("input", null, "", {name: prefix + key, type: "text", inputMode: "numeric", value: String(source[key] ?? "")}), input => {
-        const n = input.value.trim().normalize("NFKC");
-        if (!/^\d+$/.test(n) || Number(n) < 1 || Number(n) > max) reject(label + "は1～" + max + "の整数で入力してください。", input);
-        return Number(n);
-      });
+      el("input", null, "", {name: prefix + key, type: "text", inputMode: "numeric", value: String(source[key] ?? "")}),
+      input => readInteger(input, label, max));
     const decimal = (key, label, fraction = true) => add(key, label,
       el("input", null, "", {name: prefix + key, type: "text", value: source[key] ?? ""}), input => exact(input, label, fraction));
     const pick = (key, label, labels) => add(key, label, choose(prefix + key, labels, source[key]));
-    const flag = (key, label) => add(key, label,
-      choose(prefix + key, {true: "あり", false: "なし"}, source[key] == null ? "" : String(source[key])), input => input.value === "true");
+    const flag = (key, label) => {
+      const input = choose(prefix + key, {true: "あり", false: "なし"}, source[key]);
+      const checked = () => input.value === "true";
+      drafts.set(key, checked);
+      return add(key, label, input, checked);
+    };
     const required = (obj, key, label) => {
       if (obj[key] == null) reject(label + "を指定してください。", inputs[key]);
     };
@@ -63,10 +69,11 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
       const amount = el("input", null, "", {name: name + "amount", type: "text", value: original.amount ?? ""});
       inputs[key] = amount;
       const fields = el("fieldset", null, "rx-detail-group", el("legend", label), rxLabeled("数量", amount));
-      const options = {};
+      const options = {}, fixed = {};
       const dimension = (field, title, list) => {
         const keys = Object.keys(list);
         if (keys.length === 1) {
+          fixed[field] = keys[0];
           fields.append(el("span", list[keys[0]]));
           return () => keys[0];
         }
@@ -79,6 +86,11 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
       const base = bases && dimension("basis", "量の基準", entries(bases, basis));
       const span = meanings && dimension("meaning", "どの量か", entries(meanings, meaning));
       block.append(fields);
+      drafts.set(key, () => {
+        const q = {...fixed, amount: amount.value.trim()};
+        for (const [field, input] of Object.entries(options)) q[field] = input.value;
+        return q;
+      });
       readers.set(key, () => {
         if (!amount.value.trim() && !Object.values(options).some(input => input.value)) return;
         const q = {amount: exact(amount, label, fraction), unit: unit()};
@@ -96,7 +108,16 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
       }
       return result;
     };
-    return {root, block, text, integer, pick, flag, decimal, quantity, required, read, inputs};
+    // Show the current text, even mid-edit. Reading for submission validates
+    // and may focus an incomplete field, which must never happen in a label.
+    const draft = () => {
+      const out = {};
+      for (const [key, input] of Object.entries(inputs)) {
+        if (input.value.trim()) out[key] = drafts.get(key)?.() ?? input.value.trim();
+      }
+      return out;
+    };
+    return {root, block, text, integer, pick, flag, decimal, quantity, required, read, draft, inputs};
   }
   const optional = (obj, key, group, required = {}) => {
     const data = group.read();
@@ -104,7 +125,7 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
     for (const [name, title] of Object.entries(required)) group.required(data, name, title);
     obj[key] = data;
   };
-  let update = () => {};
+  let update = () => {}, componentText;
   const common = (title, prefix) => section(area, title, prefix, value);
   const checkInjectionRoute = (main, out) => {
     if (kind !== "injection_mix") main.required(out, "route", "投与経路");
@@ -121,7 +142,7 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
   function injection() {
     const main = common("投与方法", "ix_inj_");
     main.pick("route", "投与経路", RX_ROUTES);
-    main.pick("technique", "手技", {single: "単回", intermittent: "間欠", drip: "点滴", continuous: "持続", self_injection: "自己注射"});
+    main.pick("technique", "手技", RX_INJECTION_TECHNIQUES);
     main.pick("device", "器具", {pen: "ペン", cartridge: "カートリッジ", vial: "バイアル", ampoule: "アンプル",
       syringe: "シリンジ", bag: "バッグ", pump: "ポンプ", other: "その他"});
     main.pick("administrator", "投与者", {patient: "本人", family: "家族", nurse: "看護師", physician: "医師", unknown: "不明"});
@@ -185,10 +206,8 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
     const injection = kind === "injection_mix", topical = kind === "topical_mix", mixing = kind === "mixing";
     const main = common(injection ? "調製単位" : "混合方法", injection ? "ix_imix_" : topical ? "ix_top_" : mixing ? "ix_mix_" : "ix_pl_");
     if (injection) {
-      main.pick("prep_mode", "調製方法", {admixture: "混注", reconstitute_partial: "溶解後一部使用", dilute_add: "希釈液追加",
-        dilute_to_volume: "指定の全量に希釈", single_fill: "単独充填", at_use: "用時調製"});
-      main.pick("container", "容器", {bag: "バッグ", syringe: "シリンジ", cassette: "カセット",
-        pump_reservoir: "ポンプ用容器", bottle: "ボトル", other: "その他"});
+      main.pick("prep_mode", "調製方法", RX_INJECTION_MODES);
+      main.pick("container", "容器", RX_INJECTION_CONTAINERS);
       main.integer("bags", "調製個数");
       main.quantity("total_volume", "仕上がり液量", "mL", "product", "preparation container");
     } else {
@@ -209,32 +228,44 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
       injection ? value.diluent : topical ? value.base : value.excipient, true);
     if (extras) extras.text("name", injection ? "希釈液名" : topical ? "基剤名" : "賦形剤名");
     if (extras) extras.pick("mode", "加え方", addition);
-    let updateDiluent, missingDiluent;
+    let updateDiluent, diluentLine;
     if (injection) {
-      extras.quantity("volume", "希釈液量", "mL", "product", "preparation single");
+      const volume = extras.quantity("volume", "希釈液量", "mL", "product", "preparation single");
       const line = extras.pick("line_no", "対象の薬から希釈液を選ぶ（任意）", {});
       line.parentNode.classList.add("rx-ix-diluent");
       const reason = el("p", "", "hc-caution", {role: "status", id: `rx-diluent-${++recordControlId}`});
       area.append(reason);
       line.setAttribute("aria-describedby", reason.id);
-      // These line numbers refer to the editor's fixed row order. An omitted
-      // option must not silently turn a linked diluent into a free-text one.
-      missingDiluent = String(value.diluent?.line_no ?? "");
+      // Row numbers are fixed for this editor. Keep each draft with its row,
+      // including while a removed target is absent from the select.
+      const drafts = new Map(), fields = [extras.inputs.name, extras.inputs.volume, volume.meaning];
+      const originalLine = String(value.diluent?.line_no ?? "");
+      diluentLine = originalLine;
       updateDiluent = rows => {
-        const previous = line.value || missingDiluent;
-        const found = rows.find(row => String(row.number) === previous);
-        missingDiluent = found ? "" : previous;
+        const found = rows.find(row => String(row.number) === diluentLine);
+        const missing = diluentLine && !found;
+        const changed = found && drafts.size && diluentLine !== originalLine;
         line.replaceChildren(el("option", "選択", "", {value: ""}),
           ...rows.map(row => el("option", row.label, "", {value: String(row.number)})));
-        line.value = found ? previous : "";
-        reason.hidden = !previous;
-        reason.className = missingDiluent ? "hc-caution" : "hc-quiet";
-        reason.textContent = missingDiluent ?
-          `希釈液に指定した${missingDiluent}行目が対象外です。対象に戻すか、別の希釈液を選んでください。` :
-          found ? "希釈液　" + found.label : "";
-        if (missingDiluent) extras.root.open = true;
+        line.value = found ? diluentLine : "";
+        reason.hidden = !diluentLine;
+        reason.className = missing || changed ? "hc-caution" : "hc-quiet";
+        reason.textContent = missing ?
+          `希釈液に指定した${diluentLine}行目が対象外です。対象に戻すか、別の希釈液を選んでください。` :
+          found ? "希釈液　" + found.label + (changed ? "。希釈液名と量を原本で確認してください。" : "") : "";
+        if (missing) extras.root.open = true;
       };
-      line.onchange = () => updateDiluent(ordered());
+      line.onchange = () => {
+        if (line.value === diluentLine) return;
+        // A new instruction may have been filled in before its first row selection.
+        if (diluentLine || value.diluent || drafts.size) {
+          drafts.set(diluentLine, fields.map(input => input.value));
+          const draft = drafts.get(line.value);
+          fields.forEach((input, i) => {input.value = draft?.[i] ?? "";});
+        }
+        diluentLine = line.value;
+        updateDiluent(ordered());
+      };
     } else if (!mixing) {
       extras.quantity("quantity", topical ? "基剤の量" : "賦形量", units, topical ? undefined : "product",
         topical ? "preparation total" : undefined);
@@ -263,6 +294,10 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
     }
     main.text("note", "補足", mixing ? 100 : 200);
     const cache = new Map();
+    if (!injection) componentText = number => {
+      const part = cache.get(number)?.draft();
+      return part ? rxInstructionComponentFields(part, value).join(" ") : "";
+    };
     function component({label, number}) {
       const stored = value.components?.find(c => c.line_no === number);
       const group = section(list, label, "ix_line_" + number + "_", stored);
@@ -270,7 +305,7 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
       if (injection) {
         group.pick("role", "役割", {active: "主薬", base_solution: "基本液", additive: "添加剤", diluent: "希釈液"});
         group.quantity("withdraw_volume", "採取量", "mL", "product", "preparation single");
-        group.quantity("ingredient_amount", "成分量", "mg μg g 単位 mEq", "ingredient potency", "preparation single");
+        group.quantity("ingredient_amount", "成分量", RX_INJECTION_INGREDIENT_UNITS.join(" "), "ingredient potency", "preparation single");
         group.integer("dispensed_units_used", "使用本数");
       } else if (mixing) {
         group.integer("order", "混ぜる順番", 20);
@@ -314,12 +349,15 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
         checkInjectionRoute(main, out);
         main.required(out, "prep_mode", "調製方法");
         main.required(out, "bags", "調製個数");
-        if (missingDiluent) reject("希釈液は対象の薬から選んでください。", extras.inputs.line_no);
-        optional(out, "diluent", extras, {volume: "希釈液量", name: "希釈液名", mode: "加え方"});
-        if (out.diluent?.line_no) {
-          out.diluent.line_no = Number(out.diluent.line_no);
-          if (!rows.some(r => r.number === out.diluent.line_no)) reject("希釈液は対象の薬から選んでください。", extras.inputs.line_no);
+        const number = Number(diluentLine);
+        if (extras.inputs.line_no.value !== diluentLine || diluentLine && !rows.some(r => r.number === number)) {
+          reject("希釈液は対象の薬から選んでください。", extras.inputs.line_no);
         }
+        if (diluentLine && Object.keys(cache.get(number).read()).length) {
+          reject("希釈液の処方行は成分と重複して登録できません。", extras.inputs.line_no);
+        }
+        optional(out, "diluent", extras, {volume: "希釈液量", name: "希釈液名", mode: "加え方"});
+        if (diluentLine) out.diluent.line_no = number;
       } else if (mixing) {
         main.required(out, "method", "混合方法");
         const invalid = out.mix_scope === "single_agent" ? rows.length !== 1 :
@@ -339,11 +377,8 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
       out.components = [];
       let omitted;
       for (const row of rows) {
+        if (out.diluent?.line_no === row.number) continue;
         const group = cache.get(row.number), current = group.read();
-        if (out.diluent?.line_no === row.number) {
-          if (Object.keys(current).length) reject("希釈液の処方行は成分と重複して登録できません。", extras.inputs.line_no);
-          continue;
-        }
         // On opening, compare just the fields actually present. A missing component can be
         // supplied on apply, whereas an unrendered stored field must still fail the round trip.
         const missing = !Object.keys(current).length && !value.components?.some(c => c.line_no === row.number);
@@ -351,7 +386,7 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
           if (!missing) out.components.push({line_no: row.number, ...current});
           continue;
         }
-        if (missing && value.components?.length && scope.value !== "line" && originalTargets.includes(row.number)) {
+        if (missing && value.components?.length && canOmitComponent(row.number)) {
           omitted ||= group;
           continue;
         }
@@ -384,10 +419,12 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
   }
 
   const kit = {area, value, kind, section, common, optional, reject, checkInjectionRoute, startsOn, endsOn, patterns, weekdays,
+    readInteger, bindPrnMinutes,
     confirm: initial => confirm(initial, () => checking), checking: () => checking, selected};
   const read = kind === "injection" ? injection() :
     ["mixing", "injection_mix", "topical_mix", "powder_liquid_mix"].includes(kind) ? mixture() :
-    ["continuous_infusion", "narcotic_pca"].includes(kind) ? rxInfusionFields(kit) : rxScheduleFields(kit);
+    rxIsInfusion({kind}) ? rxInfusionFields({...kit, scope, selectedTimings, resetInfusion,
+      onTargetsChanged: sync => {update = sync;}}) : rxScheduleFields(kit);
   // A field introduced by a newer writer must not disappear on a round trip.
   // Check before the first edit, so removing an optional field remains intentional.
   let supported = true;
@@ -399,7 +436,7 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
   }
   const unavailable = "元の指示をすべて表示できません。「やめる」で戻り、原本と対応する入力欄を確認してください。";
   if (!supported) area.prepend(el("p", unavailable, "hc-caution", {role: "alert"}));
-  return {update, supported, read() {
+  return {update, componentText, supported, read() {
     if (!supported) {warn(unavailable); return null;}
     try {
       if (kind === "schedule" && !["line", "rp", "prescription"].includes(scope.value) ||
