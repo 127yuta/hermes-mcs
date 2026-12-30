@@ -1,0 +1,129 @@
+"""合成の処方・照会・手帳を使い、根拠比較の公開範囲と失効を確かめる。"""
+from types import SimpleNamespace
+from unittest import TestCase
+
+import homecare_auth
+from homecare_store import Conflict
+import homecare_testkit as kit
+import pharmacy_prescriptions as prescriptions
+import pharmacy_source_comparison_loader as loader
+import test_pharmacy_residual_dispensing as dispensing
+import test_pharmacy_residual_reconciliation as reconciliation
+
+
+def _days(row):
+    return {entry["role"]: entry["value"] for entry in row["evidence"] if entry["field"] == "days"}
+
+
+class SourceComparisonLoaderTest(TestCase):
+    def setUp(self):
+        case = self.case = dispensing.ResidualDispensing()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        self.ctx = SimpleNamespace(allowed={11}, actor_context={"auth_method": "session", "staff_id": case.actor})
+
+    def read(self, pid, **params):
+        db = self.case.db
+        query = {"part": "source-comparison", "patient": str(self.case.patient), "id": str(pid), "version": "1"}
+        changes = db.total_changes
+        try:
+            with homecare_auth.bounded("read_only"):
+                return loader.read(db, query | params, self.ctx)
+        finally:
+            self.assertEqual(db.total_changes, changes)
+
+    def test_late_notebook_invalidates_revision_without_overwriting_paper_or_saved_days(self):
+        drug = dispensing._drug(days=21)
+        paper = {"residual_instruction": "inquiry", "lines": [
+            {"drug_name": drug["drug_name"], "drug_code": drug["drug_code"], "days": 28, "rp_no": 1,
+             "origin_position": 1, "origin_key": "1:1"}]}
+        pid = self.case.issue(drug, paper_origin=paper, note="合成の非公開備考")
+        first = self.read(pid, actor=str(self.case.actor))
+        self.assertEqual(first, self.read(pid, revision=first["revision"]))
+        self.assertEqual((first["patient_id"], first["prescription_id"], first["version"]), (self.case.patient, pid, 1))
+        self.assertEqual((first["unlisted_status"], first["unlisted"]), ("unfetched", []))
+        self.assertNotIn("合成の非公開備考", str(first))
+        self.assertEqual(_days(first["rows"][0]), {"paper_qr": 28, "original": 28, "saved": 21, "proposal": 21})
+        self.assertIn("実績記録なし", first["rows"][0]["summary"])
+        self.case.link(pid)
+        with self.assertRaises(Conflict):
+            self.read(pid, revision=first["revision"])
+        latest = self.read(pid)
+        self.assertNotEqual(first["revision"], latest["revision"])
+        self.assertEqual(_days(latest["rows"][0]), {**_days(first["rows"][0]), "notebook_actual": 20})
+        self.assertIn("手帳実績20日分", latest["rows"][0]["summary"])
+        self.assertNotIn("read_source_id", str(latest))
+
+    def test_inquiry_text_is_private_and_answer_alone_is_not_effective(self):
+        drug = dispensing._drug()
+        pid = self.case.issue(drug)
+        before = self.read(pid)
+        self.assertEqual(before["rows"][0]["input_path"], "manual_only")
+        answer = self.case.answered(pid, drug["drug_name"])
+        answered = self.read(pid)
+        self.assertNotEqual(before["revision"], answered["revision"])
+        self.assertNotIn("effective", _days(answered["rows"][0]))
+        after = self.case.issue(dispensing._drug(days=21), institution="合成診療所")
+        self.case.inquiry("resolve", answer, status="partial", reflected_prescription_id=after, reflected_scope="pos:1")
+        result = self.read(pid)
+        self.assertNotEqual(answered["revision"], result["revision"])
+        self.assertNotIn("合成の調整理由", str(result))
+        self.assertNotIn("合成の照会", str(result))
+        row, = result["rows"]
+        self.assertEqual(_days(row)["effective"], 21)
+        effective, = [e for e in row["evidence"] if e["role"] == "effective" and e["field"] == "days"]
+        self.assertEqual(effective["prescription_id"], after)
+        self.assertIn("other_prescription", effective["flags"])
+
+    def test_stored_positions_not_ordinals(self):
+        pid = self.case.issue(dispensing._drug(), dispensing._drug(2))
+        self.case.db.execute("UPDATE pharmacy_prescription_lines SET position=5 WHERE prescription_id=? AND position=2",
+                             (pid,))
+        self.case.link(pid, pairs=[{"source_position": 1, "prescription_position": 5},
+                                   {"prescription_position": 1, "unmatched_reason": "partial"}])
+        data = self.read(pid)
+        self.assertEqual(data["positions"], [1, 5])
+        self.assertEqual([row["line_no"] for row in data["rows"]], [1, 5])
+        self.assertNotIn("notebook_actual", _days(data["rows"][0]))
+        self.assertEqual(_days(data["rows"][1])["notebook_actual"], 20)
+
+    def test_rejects_wrong_scope_actor_version_and_void(self):
+        pid = self.case.issue(dispensing._drug())
+        with self.assertRaises(Conflict):
+            self.read(pid, version="2")
+        for params in ({"actor": self.case.actor + 1}, {"revision": 1}, {"draft": "21"}, {"version": True}):
+            with self.subTest(params=params), self.assertRaisesRegex(ValueError, "bad_request"):
+                self.read(pid, **params)
+        session = self.ctx.actor_context
+        for invalid in (None, {"staff_id": self.case.actor}, dict(session, active=False), dict(session, staff_id=99999)):
+            self.ctx.actor_context = invalid
+            with self.assertRaisesRegex(ValueError, "actor_required"):
+                self.read(pid)
+        self.ctx.actor_context = session
+        self.ctx.allowed = {12}
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.read(pid)
+        self.ctx.allowed = None
+        other = kit.patient(self.case.db, self.case.actor)["patient_id"]
+        with self.assertRaisesRegex(ValueError, "not_found"):
+            self.read(pid, patient=other)
+        prescriptions.void(self.case.db, pid, "wrong_patient", "", actor=self.case.actor, expected_version=1)
+        with self.assertRaisesRegex(ValueError, "not_found"):
+            self.read(pid, version=2)
+
+
+class ResidualComparisonTest(TestCase):
+    def test_saved_use_is_not_a_dispensing_result(self):
+        case = reconciliation.ResidualReconciliation()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        rx = case.issue()
+        case.use(rx, case.count(), used_quantity=7)
+        query = dict(part="source-comparison", patient=case.patient, id=rx["prescription_id"], version=rx["version"])
+        ctx = SimpleNamespace(allowed={11}, actor_context=case.ctx)
+        with homecare_auth.bounded("read_only"):
+            result = loader.read(case.db, query, ctx)
+        row, = result["rows"]
+        use, = [e for e in row["evidence"] if e["role"] == "residual_applied"]
+        self.assertEqual((use["field"], use["value"], use["unit"]), ("quantity", 7, "錠"))
+        self.assertFalse({"actual", "notebook_actual", "supply_reduction"} & set(_days(row)))

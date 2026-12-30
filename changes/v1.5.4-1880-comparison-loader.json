@@ -1,0 +1,11 @@
+{
+  "category": "added",
+  "title": "登録済みの処方で薬ごとの比較根拠を読み取れるようにしました",
+  "summary": "紙の原指示、照会後の指示、保存した値、交付案、手帳の実績、残薬の充当を区別して読み取れます。比較しても処方や残薬の記録は変わりません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "職員本人のセッションと患者の閲覧範囲を確認し、取り消した処方や古い版は返しません。照会回答や手帳などの根拠が変わると、開いていた比較は失効します。",
+    "保存位置に欠番があっても薬ごとの対応を保ちます。今回の処方に行がない薬は未取得として扱います。"
+  ],
+  "refs": ["#1880", "#1776", "mcs/homecare/pharmacy/pharmacy_source_comparison_loader.py", "tests/homecare/test_pharmacy_source_comparison_loader.py"]
+}
