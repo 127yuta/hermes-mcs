@@ -1,4 +1,4 @@
-"""L03: 照会反映後に届いた手帳QRが原処方と照会後の値を別々に保つ合成回帰。"""
+"""L03 照会後に電子お薬手帳QRが届いても、原処方・照会後・調剤記録の日数を分けて保つ。"""
 from unittest import TestCase
 
 import homecare_auth
