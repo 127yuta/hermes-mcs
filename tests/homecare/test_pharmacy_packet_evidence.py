@@ -388,7 +388,21 @@ class PacketImpactTest(TestCase):
                 with self.subTest(legacy=legacy, number=number):
                     self._sparse_observation(legacy, number)
 
-    def _sparse_course(self):
+    def test_partial_observation_of_a_contiguous_prescription_keeps_other_targets(self):
+        for number in (2, 3):
+            with self.subTest(number=number):
+                self._sparse_observation(False, number, sparse=False)
+
+    def test_unverified_planned_companion_does_not_make_the_set_complete(self):
+        self.old["_packet_positions"] = [2, None, None, None, None]
+        self.change = self.sample._change(self.sample._stop(timings=[]), key=20)
+        result = self.result()
+        self.assertTrue(result["slots"])
+        self.assertEqual(result["slots"][0]["changes"][0]["planned_companions"], [])
+        self.assertEqual({item["reason"] for item in result["pending"]}, {"target_unknown"})
+        self.assertFalse(result["complete"])
+
+    def _sparse_course(self, *, sparse=True):
         from homecare_store import transaction
 
         db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "synthetic.db")
@@ -401,8 +415,11 @@ class PacketImpactTest(TestCase):
                                        kind="pharmacy.home_visit", visit_date=day), actor=actor)
         lines = [line("合成薬" + name, i, days=5, per_day=1, timings=["evening"], started_on=day,
                       drug_code=f"69000000{i}") for i, name in enumerate("ABC", 1)]
+        groups = [] if sparse else [dict(kind="one_pack", group_no=1, positions=[2, 3], timings=["evening"])]
         key = pharmacy_prescriptions.create(db, dict(patient_id=patient, issued_on=day, institution="合成医院",
-                                                      lines=lines), actor=actor)["prescription_id"]
+                                                      lines=lines, prep_groups=groups), actor=actor)["prescription_id"]
+        if not sparse:
+            return db, key, patient, actor, visit, options
         # 旧版の表示は A, B, C。保存位置は 1, 3, 4。訂正後だけ連番になる。
         with transaction(db):
             for pos in (3, 2):
@@ -452,12 +469,12 @@ class PacketImpactTest(TestCase):
         self.assertEqual(inputs._positions(old, {"_prior_positions": [1, 2, 3]}, [link], {}, False), [])
         self.assertEqual(inputs._positions(old, {}, [], {3: {"unknown"}}, False), [None] * 3)
 
-    def _sparse_observation(self, legacy, number):
+    def _sparse_observation(self, legacy, number, *, sparse=True):
         import homecare_api
         import pharmacy_change_impact as impact
         from unittest.mock import patch
 
-        db, key, patient, actor, visit, options = self._sparse_course()
+        db, key, patient, actor, visit, options = self._sparse_course(sparse=sparse)
         day = visit["visit_date"]
 
         def write(op, **body):
@@ -465,7 +482,7 @@ class PacketImpactTest(TestCase):
 
         order = write("dispensing.create", prescription=key, expected_version=1)
         write("dispensing.step", id=order["order_id"], step="input", action="done", expected_version=order["version"])
-        target, = [t for t in _read(db, patient)["targets"] if t["position"] == 3]
+        target, = [t for t in _read(db, patient)["targets"] if t["position"] == (3 if sparse else 2)]
         _save(db, _obs(actor, patient, visit, [target], packet=_packet(target)))
         stop = self.sample._stop(previous=dict(prescription_id=key, version=1, position=number), starts_on=day)
         values = dict(patient_id=patient, issued_on=day, institution="合成変更医院", medication_changes=[stop],
@@ -499,7 +516,14 @@ class PacketImpactTest(TestCase):
             self.assertFalse(result["slots"])
             self.assertEqual([r["reason"] for r in result["pending"]], ["target_unknown"])
         else:
-            self.assertEqual([slot["changes"][0]["target"]["position"] for slot in result["slots"]], [number + 1] * 5)
+            stored = number + 1 if sparse else number
+            self.assertEqual([slot["changes"][0]["target"]["position"] for slot in result["slots"]], [stored] * 5)
+            if not sparse:
+                self.assertEqual(result["pending"], [])
+                other = 3 if number == 2 else 2
+                for slot in result["slots"]:
+                    companion, = slot["changes"][0]["planned_companions"]
+                    self.assertEqual((companion["prescription_id"], companion["position"]), (key, other))
 
     def test_read_only_scoped_order_and_observation(self):
         import homecare_api

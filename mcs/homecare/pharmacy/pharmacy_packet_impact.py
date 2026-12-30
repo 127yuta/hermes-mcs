@@ -118,11 +118,16 @@ def _plan(old, changes, targets, details, pending, names):
                 pending.append(dict(reason="target_unknown", change=source, prescription_id=origin[0], prescription_version=origin[1]))
                 continue
             target = evidence._line_dict(key(number))
+            incomplete = False
             for moment, companions, ref in _moments(old, change, items, number, target, source, pending):
                 targets[moment].add(key(number))
+                known = [evidence._line_dict(key(d["position"])) for d in companions
+                         if positions[d["position"] - 1] is not None]
+                incomplete |= len(known) != len(companions)
                 details[moment].append(dict(change=ref, target=target, drug_name=old["lines"][number - 1]["drug_name"],
-                                            planned_companions=[evidence._line_dict(key(d["position"])) for d in companions
-                                                                if positions[d["position"] - 1] is not None]))
+                                            planned_companions=known))
+            if incomplete:
+                pending.append(dict(reason="target_unknown", change=source, prescription_id=origin[0], prescription_version=origin[1]))
 
 
 def project(patient, editions, observations, *, incomplete=False, for_order=False):

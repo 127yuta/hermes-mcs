@@ -1595,14 +1595,12 @@ def void(db, prescription_id, kind, note, *, superseded_by=None, expected_versio
 
 
 def _audit_positions(record, positions):
-    """保存時に欠番のある明細だけ、監査用の写しに位置を残す。"""
-    if positions == list(range(1, len(positions) + 1)):
-        return record
+    """連番を確認した版と保存番号の分からない旧版を、監査用の写しで区別する。"""
     return dict(record, instruction_positions=positions)
 
 
 def audit_retained_course(db, actor, action, before, *, reason=None, for_review=False, carryover_review=None):
-    """For a metadata-only revision, preserve the attachment keys of a non-contiguous edition in its audit."""
+    """For a metadata-only revision, preserve the same attachment keys in both audit snapshots."""
     key = before["prescription_id"]
     after = prescription(db, key, for_review=for_review, positions=True)
     positions = [line.pop("position") for line in after["lines"]]
