@@ -201,8 +201,7 @@ def collect(db, rx, *, for_order=False):
         if not old:
             incomplete = True
             continue
-        content = dict(old, lines=[{k: v for k, v in line.items() if k != "position"} for line in old["lines"]])
-        if not impact.matches_order(db, content, order):
+        if not review_input.matches_course(db, old, order):
             incomplete = True
             continue
         selected = changes if origin == key else {key}

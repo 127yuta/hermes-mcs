@@ -1449,6 +1449,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (Object.keys(edition).some(key => copySource[key] != null && copySource[key] !== edition[key])) return null;
     return {...copySource, ...edition};
   };
+  grid.onetimePaused = () => hc.meta?.module_recovery?.pharmacy?.includes("onetime");
   grid.onetime?.start({current, copy: copySource, origin: options.read || options.origin, loaded: true});
   if (current?.onetime) grid.changed();
   grid.viewContext = review => {
@@ -1689,7 +1690,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const rememberPosition = event => {
     const {target} = event;
     if (views.isRestoring(target)) return;
-    const field = isField(target) && !sourcePicker.contains(target);
+    // Applying or cancelling a medication change closes its temporary fields.
+    // The editor returns focus to the exact change button, even for a duplicate drug.
+    const field = isField(target) && !sourcePicker.contains(target) ||
+      rxTag(target) === "button" && grid.medication?.targets().includes(target);
     // Clicking or editing the already focused field does not fire another focusin.
     if (event.type !== "focusin" && !(field && target === document.activeElement && rxByStaff(event))) return;
     if (lines.contains(target)) views.rememberOrigin(target);
@@ -2281,6 +2285,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return base;
   };
   const asRequest = ({input, defaultsUsed}) => {
+    const recovery = grid.onetime?.recoveryProblem();
+    if (recovery) throw new Error(recovery);
     if (rxHasPrnMinutes(input.instructions) || rxHasPrnMinutes(grid.viewSource()?.instructions)) {
       if (!grid.prnMinutes) throw new Error(RX_PRN_READ_ONLY);
       input = {...input, prn_interval_minutes: true};
@@ -2950,6 +2956,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   let referenceError;
   const readError = error => {
+    if (grid.onetime && error.code === "invalid_fields" && error.fields?.includes("onetime.disabled")) {
+      temporaryWarning = "処方を保存していません。" + grid.onetime.stop();
+      return temporaryWarning;
+    }
     const preparation = defaults?.conflict(error);
     if (preparation) return preparation;
     if (carry && !current && !copiedFrom && error.code === "invalid_fields" && error.fields?.includes("read_carryover.disabled")) {

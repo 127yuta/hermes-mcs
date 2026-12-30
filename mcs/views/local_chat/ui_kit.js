@@ -244,6 +244,7 @@ function reviewDate(label, day, {min = "", max = ""} = {}) {
 // before it can cover the reason being typed. Keep the patient's identity when it fits.
 function fitReview(details, header, content) {
   const subject = header.querySelector(".review-subject"), notes = [...content.querySelectorAll("textarea")];
+  const pager = details.querySelector(".review-pages");
   let available;
   function reveal(target) {
     // The tabpanel can take focus between pressing a label and releasing it.
@@ -262,16 +263,21 @@ function fitReview(details, header, content) {
     const height = details.clientHeight;
     const patient = subject && subject.offsetHeight <= height - 96 ? subject.offsetHeight : 0;
     const required = Math.max(96, ...notes.map(note => note.offsetHeight + 14));
-    const keep = header.offsetHeight <= height - required ? header.offsetHeight : patient;
-    available = height - keep - 4;
+    // Keep the existing page controls with the patient while reading an oversized item.
+    // On short screens let the title, then the pager, scroll away before covering a field.
+    const pages = pager && pager.offsetHeight + patient + required <= height ? pager.offsetHeight : 0;
+    const keep = header.offsetHeight <= height - required - pages ? header.offsetHeight : patient;
+    if (pager) pager.style.top = pages ? `${keep}px` : "auto";
+    available = height - keep - pages - 4;
     for (const note of notes) note.style.maxHeight = `${Math.max(44, height - patient - 14)}px`;
     header.style.top = `${keep - header.offsetHeight}px`;
-    details.style.scrollPaddingBlockStart = `${keep + 4}px`;
+    details.style.scrollPaddingBlockStart = `${keep + pages + 4}px`;
     details.tabIndex = details.scrollHeight > details.clientHeight ? 0 : -1;
     reveal(document.activeElement);
   };
   const observer = new ResizeObserver(fit);
   for (const node of [details, header, content]) observer.observe(node);
+  if (pager) observer.observe(pager);
   fit();
   return observer;
 }
@@ -452,11 +458,13 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
   const position = el("span", null, "sr-only", {role: "status"});
   content.id = "review-content-" + seq;
   details.insertBefore(nav, content);
-  let pages = [], current = 0, strip;
-  function select(index) {
+  // Keep the item across intermediate layouts, even when everything fits on one page.
+  let pages = [], current = 0, anchor = 0, strip;
+  function select(index, item = pages[index]?.first) {
     const page = pages[index];
     if (!page) return;
     current = index;
+    anchor = item;
     display(page.first, page.end);
     for (const [i, tab] of [...strip.children].entries()) {
       tab.setAttribute("aria-selected", String(i === current));
@@ -475,7 +483,7 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
   back.onclick = () => select(current - 1);
   next.onclick = () => select(current + 1);
   for (const [i, {row}] of items.entries()) {
-    if (row.querySelector("input, textarea, select, .rx-review-jump")) row.revealField = () => select(pages.findIndex(p => p.end > i));
+    if (row.querySelector("input, textarea, select, .rx-review-jump")) row.revealField = () => select(pages.findIndex(p => p.end > i), i);
   }
   // Bound the number of visible correction actions even on a tall display.
   // Keep a drug and its instructions together when the page changes.
@@ -494,9 +502,10 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
     if (!dialog.open || !details.clientHeight) return;
     // The observer also fires for the size we just measured when opening the dialog.
     if (measured === geometry()) return;
-    const active = document.activeElement, onTab = strip?.contains(active);
+    const active = document.activeElement, onPager = nav.contains(active);
     const field = items.findIndex(item => item.row.contains(active));
-    const anchor = field >= 0 ? field : pages[current]?.first || 0;
+    if (field >= 0) anchor = field;
+    const previous = pages[current], scroll = details.scrollTop;
     pages = [];
     display(0, items.length);
     nav.hidden = true;
@@ -506,7 +515,7 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
     content.removeAttribute("aria-labelledby");
     if ((fits() && pageLimit(0) === items.length) || items.length < 2) {
       measured = geometry();
-      if (onTab || active === back || active === next) details.focus({preventScroll: true});
+      if (onPager || active === content) details.focus({preventScroll: true});
       return;
     }
     dialog.classList.add("review-paged");
@@ -559,12 +568,30 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
     }
     content.setAttribute("role", "tabpanel");
     content.tabIndex = 0;
-    select(current);
+    select(current, anchor);
     measured = geometry();
-    if (onTab) strip.children[current].focus({preventScroll: true});
-    else if (field >= 0) active.focus({preventScroll: true});
+    // A single tall item may have been scrolled while Next still has focus.
+    if (previous?.first === pages[current].first) details.scrollTop = scroll;
+    if (onPager) {
+      const keep = (active === back || active === next) && !active.disabled;
+      const target = keep ? active : strip.children[current];
+      // Space must not activate a page control hidden behind the sticky header.
+      const box = target.getBoundingClientRect();
+      const visible = box.top >= header.getBoundingClientRect().bottom && box.bottom <= details.getBoundingClientRect().bottom;
+      (visible ? target : details).focus({preventScroll: true});
+    } else if (field >= 0 || active === content) active.focus({preventScroll: true});
   }
-  const observer = new ResizeObserver(fit);
+  // Removing the pager can shrink the observed details. Wait until delivery is
+  // complete and measure the latest layout once, before the next paint.
+  let pending = false;
+  const observer = new ResizeObserver(() => {
+    if (pending || measured === geometry()) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      fit();
+    });
+  });
   for (const node of [details, header, summary]) observer.observe(node);
   fit();
   return observer;

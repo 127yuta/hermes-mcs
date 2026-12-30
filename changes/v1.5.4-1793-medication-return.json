@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "比較した薬から、直前に編集した薬の変更へ戻る",
+  "summary": "薬の変更を反映した後や編集をやめた後に、ほかの薬の差を見て「元の位置へ」を押すと、直前に操作した薬の変更に戻れます。",
+  "upgrade": "追加の設定は不要です。処方の登録や確認の条件は変わりません。",
+  "details": [
+    "一時的な編集欄を閉じた後は、その薬の変更ボタンを戻り先として覚えます。処方の版が変わったり、戻り先がなくなったりしたときは、別の薬へ移りません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom/suites/rx_change_reasons.js"
+  ]
+}

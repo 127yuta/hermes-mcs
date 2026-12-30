@@ -10,8 +10,6 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-import pytest
-
 from homecare_records import InvalidFields
 from homecare_store import Conflict
 import homecare_testkit as kit
@@ -134,6 +132,8 @@ def test_dispense_breakdown_vs_post_inquiry_effective_days_without_double_count(
 
 
 def test_exclusions_mixed_rp_isolation_order_timezone_and_immutability():
+    import pytest
+
     cur_h = {"issued_on": "2026-12-28", "prescription_kind": "regular"}
     for kind in ("temporary", "", None):
         assert cont.evaluate_line({"issued_on": "2026-12-28", "prescription_kind": kind}, _entry())["decision"] == cont.EXCLUDED
@@ -220,14 +220,35 @@ class TestContinuationFromLedger(TestCase):
 
     def test_draft_and_saved_prescription_use_the_confirmed_course_of_each_line(self):
         self.confirmed()
-        makers = (self.draft,
-                  lambda: self.w.create("2026-12-28", [_drug("A", 1, days=14), _drug("B", 2, days=14)]))
-        for make in makers:
+
+        def saved():
+            return self.w.saved_course(self.w.create("2026-12-28", [_drug("A", 1, days=14), _drug("B", 2, days=14)]))
+
+        for make in (self.draft, saved):
             result = self.read(make())
             self.assertEqual([(line["auto_started_on"], line["auto_ended_on"]) for line in result["lines"]],
                              [("2027-01-01", "2027-01-14"), ("2027-01-08", "2027-01-21")])
             self.assertEqual([group["aggregated"] for group in result["rp_groups"]], [True, True])
             self.assertEqual((result["approval"], result["actual"], result["disabled"]), (False, False, False))
+
+    def test_entered_date_is_kept_with_the_gap_and_an_independent_rp_still_continues(self):
+        self.confirmed()
+        current = self.w.create("2026-12-28", [_drug("A", days=14, started_on="2027-01-03"), _drug("B", 2, days=14)])
+        a, b = self.read(self.w.saved_course(current))["lines"]
+        self.assertEqual((a["decision"], a["auto_started_on"], a["existing_started_on"], a["reference_started_on"]),
+                         (cont.REFERENCE_ONLY, None, "2027-01-03", "2027-01-01"))
+        self.assertEqual((a["existing_diff"]["direction"], a["existing_diff"]["days"]), ("gap", 2))
+        self.assertEqual(b["auto_started_on"], "2027-01-08")
+
+    def test_different_prior_end_dates_hold_only_the_regrouped_rp(self):
+        self.confirmed([_drug("A", days=14, started_on="2026-12-18"), _drug("B", 2, days=14, started_on="2026-12-25"),
+                        _drug("C", 3, days=14, started_on="2026-12-18")])
+        draft = self.draft([_drug("A"), _drug("B"), _drug("C", 2)])
+        result = self.read(draft)
+        self.assertEqual(self.starts(result), [None, None, "2027-01-01"])
+        self.assertEqual([r["reference_started_on"] for r in result["lines"][:2]], ["2027-01-01", "2027-01-08"])
+        self.assertIn("rp_start_split", result["rp_groups"][0]["reasons"])
+        self.assertTrue(result["rp_groups"][1]["aggregated"])
 
     def test_late_issue_dose_change_and_new_drug_hold_only_their_own_lines(self):
         self.confirmed()

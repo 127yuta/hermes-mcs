@@ -61,6 +61,7 @@ function rxPrepUndo(grid, focus, summary, processing) {
     return [row, {one_pack, pack_exclusion, pack_exclusion_note}];
   });
   const instructions = [...grid.instructions];
+  const restoreChoices = grid.onetime?.rememberChoices();
   const restoreCarry = grid.readCarry?.captureUndo();
   const restoreDefaults = grid.defaultPrep?.captureUndo();
   return () => {
@@ -72,6 +73,7 @@ function rxPrepUndo(grid, focus, summary, processing) {
     const {bar} = grid.history;
     grid.history.remember(summary, processing ? "直前の加工変更" : "直前の包装変更", [], () => {
       if (!current()) return {note: expired()};
+      restoreChoices?.();
       grid.prep.groups = groups.map(([group, before]) => Object.assign(group, before));
       for (const [row, mark] of marks) Object.assign(row.line, mark);
       grid.instructions = instructions;

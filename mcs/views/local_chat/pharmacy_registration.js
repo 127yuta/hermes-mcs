@@ -165,9 +165,10 @@ function rxRegistrationReview(patientId, checked, current, {sourceVersions, pati
   // The review belongs to the submitted rows. A book proposal has no period decision until its pairs are chosen.
   function reviewPeriods() {
     const {input: {lines}, periods: {period_origins: origins, period_context: context}} = submission;
-    const complete = lines.every(line => line.started_on);
+    const missing = lines.filter(line => !line.started_on);
+    const complete = !missing.length;
     const box = pharmacist && complete ? el("input", null, "", {type: "checkbox", name: "confirm_periods"}) : null;
-    const summary = el("p", "", "hc-quiet", {role: "status"});
+    const summary = el("p", "", "hc-quiet rx-period-summary", {role: "status"});
     const node = el("div", null, "", summary);
     const label = box && el("label", null, "rx-confirm-periods", box, el("span", "服用期間も確定する（薬剤師）"));
     if (label) node.append(label);
@@ -190,13 +191,20 @@ function rxRegistrationReview(patientId, checked, current, {sourceVersions, pati
         else if (!review.can_confirm || review.digest !== shown.digest) box.checked = false;
       }
       shown = review;
-      const ends = new Set(review.periods.filter(p => p.previous_end && ["auto", "batch_reference"].includes(p.origin))
-        .map(p => `剤${p.rp_no} 前回${p.previous_end}まで`));
+      const ends = new Map();
+      for (const {previous_end: day, origin, rp_no} of review.periods) {
+        if (!day || !["auto", "batch_reference"].includes(origin)) continue;
+        if (!ends.has(day)) ends.set(day, new Set());
+        ends.get(day).add("剤" + rp_no);
+      }
       const unknown = review.periods.some(p => p.started_on && p.origin === "unknown_draft");
-      const state = !complete ? "開始日が空欄の薬があるため、処方全体の期間は未確定で登録します。" :
+      const state = !complete ? "処方全体の期間は未確定で登録します。" :
         !box || box.disabled ? "服用期間は未確定で登録します。" : "";
-      summary.textContent = [`服用開始日　前回由来 ${review.previous_rps}剤・個別指定 ${review.individual_rps}剤`,
-        ...ends, unknown && "由来が不明な開始日があります。原本で確認してください。", state].filter(Boolean).join("　");
+      summary.textContent = [state,
+        !complete && "開始日が空欄の薬　" + missing.map(line => `剤${line.rp_no} ${line.drug_name}`).join("、"),
+        unknown && "由来が不明な開始日があります。原本で確認してください。",
+        `服用開始日　前回由来 ${review.previous_rps}剤・個別指定 ${review.individual_rps}剤`,
+        ...[...ends].map(([day, rps]) => `前回${day}まで　${[...rps].join("、")}`)].filter(Boolean).join("\n");
     }
     if (checked.digest !== null) apply(checked.period_review);
     else {
