@@ -9333,6 +9333,7 @@
     "rxMedicationOriginals",
     "rxMedicationPair",
     "rxMedicationTerms",
+    "rxPacketScope",
     "rxPeriodReferences",
     "rxPrepDetails",
     "rxPrescriptionDetail",
@@ -9369,8 +9370,10 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindDisclosureEscape",
      "el",
      "fail",
+     "plainRow",
      "readProblem",
      "reviewField",
      "rowTable"
