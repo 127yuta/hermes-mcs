@@ -607,3 +607,55 @@ async function restoredStartDates() {
   }
 }
 module.exports.push(whenPharmacy(collected("1863 restoredStartDates", restoredStartDates)));
+
+async function restoredBatchStart() {
+  const fields = form => ["start_all", "rx_rows"].map(name => form.querySelector('[name="' + name + '"]'));
+  for (const mode of ["copy", "manual", "legacy", "bandOnly", "undo", "clear"]) {
+    const route = mode === "manual" ? "manual" : "copy";
+    let entries;
+    await withRegistration(async ({h, form}) => {
+      const rows = h.run("rxDraftRows")(form, form.grid);
+      for (const rp of form.grid.rps()) h.type(form, "2026-12-22", rp.inputs.started_on);
+      if (route === "manual") h.type(form, "2026-12-18", fields(form)[0]);
+      else form.querySelector(".rx-start-suggestion").click();
+      assert.ok(form.grid.rps().every(rp => rp.inputs.started_on.value === "2026-12-22"));
+      rows.sync();
+      entries = fields(form).map((field, i) => [i, field.value]);
+      if (mode === "bandOnly") entries.pop();
+      if (mode === "legacy") {
+        const [, parts, groups, mixes] = JSON.parse(entries[1][1]);
+        entries[1][1] = JSON.stringify([2, parts, groups, mixes, false]);
+      }
+    }, route, true);
+    await withRegistration(async ({h, form, open}) => {
+      h.run("rxDraftRows")(form, form.grid);
+      // The DOM stub gives every input a select-only options collection.
+      for (const input of fields(form)) Object.defineProperty(input, "options", {value: undefined});
+      const values = h.run("draftRestoreValues")(form, fields(form), entries);
+      assert.ok(values && h.run("applyDraftValues")(form, values, () => true, () => true, () => true));
+      await settle();
+      for (const rp of form.grid.rps()) h.type(form, "2026-12-23", rp.inputs.started_on);
+      if (mode === "clear") h.type(form, "", fields(form)[0]);
+      const row = form.grid.pendingRow();
+      h.type(form, "合成追加錠", row.inputs.drug_name);
+      await rxFillLine(h, form, rxElectronicLine("合成追加錠"), row);
+      const added = form.grid.rpOf(row);
+      if (mode === "undo") {
+        h.type(form, "2026-12-24", fields(form)[0]);
+        button(form, "開始日を戻す").click();
+      }
+      assert.equal(added.inputs.started_on.value, mode === "clear" ? "" : "2026-12-18", mode);
+      if (mode === "clear") h.type(form, "2026-12-23", added.inputs.started_on);
+      const manual = route === "manual";
+      assert.equal(added.periodOrigin, manual || mode === "clear" ? "manual" :
+        ["legacy", "bandOnly"].includes(mode) ? "unknown_draft" : "batch_reference", mode);
+      await settle();
+      const review = await open();
+      assert.equal(review.dialog.querySelector('[name="confirm_periods"]').checked, manual, mode);
+      assert.equal(h.posts.findLast(([path]) => path.endsWith(preview))[1].period_context.auto_used, !manual, mode);
+      review.dialog.close();
+      await review.done;
+    }, route, true);
+  }
+}
+module.exports.push(whenPharmacy(collected("1863 restoredBatchStart", restoredBatchStart)));

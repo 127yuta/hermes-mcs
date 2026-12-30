@@ -790,7 +790,7 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
 function rxBatchStarts(grid, band, input, changed, patientId) {
   const status = el("p", null, "rx-start-plan hc-quiet", {role: "status"});
   band.append(status);
-  let prior = input.value, reference = false, suggesting = false;
+  let prior = input.value, suggesting = false;
   const refresh = () => {
     const {targets, count, excluded} = rxBatchSummary(rxBatchPlan(grid, "started_on"));
     const dates = [...new Set(targets.map(item => item.before || "未入力"))];
@@ -798,13 +798,13 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
     if (status.textContent !== text) status.textContent = text;
   };
   const write = (targets, value, follow) => {
-    const suggested = follow && reference;
-    const changes = targets.filter(item => item.before !== value && !(suggested && item.rp.periodOrigin === "cleared"));
-    if (suggested && changes.length) grid.usedStartReference = true;
+    const origin = follow ? grid.bandOrigin ?? "unknown_draft" : "manual";
+    const changes = targets.filter(item => item.before !== value && !(origin !== "manual" && item.rp.periodOrigin === "cleared"));
+    if (origin !== "manual" && changes.length) grid.usedStartReference = true;
     for (const item of changes) {
       item.original = rxBatchPeriod(item.rp);
       item.input.value = value;
-      item.rp.periodOrigin = suggested ? "batch_reference" : "manual";
+      item.rp.periodOrigin = origin;
       item.rp.startFromBand = follow;
       item.rp.refreshPeriod();
     }
@@ -855,20 +855,24 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
   };
   const apply = (only = null, staff = false) => {
     if (input.validity?.badInput) return;
-    const before = prior, wasReference = reference, value = input.value;
-    if (staff) reference = suggesting;
+    const before = prior, beforeOrigin = grid.bandOrigin, value = input.value;
+    if (staff) {
+      grid.bandOrigin = !value ? undefined : suggesting ? "batch_reference" : "manual";
+      if (suggesting) grid.usedStartReference = true;
+    }
     prior = value;
-    if (!value) return;
+    const originChanged = beforeOrigin !== grid.bandOrigin;
+    if (!value) return originChanged && changed();
     const plan = rxBatchPlan(grid, "started_on");
     const {targets, excluded} = rxBatchSummary(only ? plan.filter(item => item.rp === only) : plan);
     const changes = write(targets, value, true);
-    if (!changes.length) return;
+    if (!changes.length) return originChanged && changed();
     if (staff) {
       const summary = [changes.length + "剤の開始日　" + (before || "未入力") + " → " + value, excluded].filter(Boolean).join("　");
       rxRememberDates(grid, changes, summary, "開始日", () => {
         if (input.value === value) {
           input.value = prior = before;
-          reference = wasReference;
+          grid.bandOrigin = beforeOrigin;
         }
         return input;
       });

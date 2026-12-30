@@ -2190,7 +2190,7 @@ function rxDraftRows(form, grid) {
       group.keys.map(key => keys.get(key)).filter(Boolean)]).filter(group => group[4].length);
     const changes = grid.mixPlan().changes;
     const mixes = grid.prep.mixes.map(mix => [mix.ratio_text || "", mix.note || "", changes.has(mix.mix_no)]);
-    return [2, parts, groups, mixes, Boolean(grid.usedStartReference)];
+    return [3, parts, groups, mixes, Boolean(grid.usedStartReference), grid.bandOrigin ?? "unknown_draft"];
   }
   function reset() {
     original = grid.rps();
@@ -2230,7 +2230,8 @@ function rxDraftRows(form, grid) {
   };
   function valid(data) {
     const legacy = array(data, 4) && data[0] === 1;
-    if (!legacy && !(array(data, 5) && data[0] === 2 && typeof data[4] === "boolean")) return false;
+    const current = array(data, 6) && data[0] === 3 && ["manual", "unknown_draft", "batch_reference"].includes(data[5]);
+    if (!legacy && (!(current || array(data, 5) && data[0] === 2) || typeof data[4] !== "boolean")) return false;
     if (!data.slice(1, 4).every(Array.isArray)) return false;
     const [, parts, groups, mixes] = data;
     if (!parts.length || parts.length > RX_MAX_LINES || groups.length > 20 || mixes.length > 20) return false;
@@ -2297,8 +2298,9 @@ function rxDraftRows(form, grid) {
     rp.checkInstructions();
     rp.restoreDates(dates);
   }
-  function restore([, parts, groups, mixes, usedReference = true]) {
-    if (usedReference) grid.usedStartReference = true;
+  function restore([, parts, groups, mixes, usedReference = true, origin = "unknown_draft"]) {
+    grid.bandOrigin = origin;
+    if (usedReference || origin === "batch_reference") grid.usedStartReference = true;
     grid.restoreRows(parts.map(part => ({
       source: original[part[0] - 1], apply: rp => applyPart(rp, part),
       drugs: part[4].map(line => ({source: drugs[line[0] - 1], apply: row => applyDrug(row, line)})),
