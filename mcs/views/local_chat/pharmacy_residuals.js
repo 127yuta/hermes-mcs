@@ -576,11 +576,13 @@ function residualSplitEvidence(form, rx) {
           (rx.lines[i].position == null || rx.lines[i].position === key))) return;
     return data;
   };
-  let adopted = null, generation = 0;
+  const received = form.querySelector('[name="received_at"]');
+  let adopted = null, generation = 0, resumingAt = null;
   const notice = el("div", null, "rx-undo-bar rx-evidence-status", {role: "status", hidden: true});
   form.querySelector(".rx-entry-return").after(notice);
   const pause = () => {
     generation++;
+    resumingAt = null;
     notice.hidden = true;
     notice.replaceChildren();
   };
@@ -617,8 +619,9 @@ function residualSplitEvidence(form, rx) {
     apply();
     return true;
   };
-  const available = basis => basis && adopted === basis && grid.rpSplit === basis.split &&
-    basis.allowed() && basis.owner.visible() && basis.owner.writable() && rxProfession();
+  const ownsSplit = basis => grid.rpSplit === basis.split && grid.viewSource() === rx &&
+    basis.owner.visible() && basis.owner.writable() && rxProfession();
+  const available = basis => basis && adopted === basis && basis.allowed() && ownsSplit(basis);
   const report = (basis, data, saving) => {
     const rows = data?.targets;
     const axes = ["packaging", "dates", "current_quantity", "old_packet_impact"];
@@ -668,11 +671,18 @@ function residualSplitEvidence(form, rx) {
       return report(null, null, saving);
     }
     if (!available(basis)) return false;
+    if (!saving) resumingAt = received.value;
     const data = await post("compare", {recheck_id: basis.id});
-    return turn === generation && available(basis) && report(basis, data, saving);
+    if (turn !== generation) return false;
+    resumingAt = null;
+    return available(basis) && report(basis, data, saving);
   };
   return {prepare, capture, compare, clear, pause, refresh: () => {
-    if (adopted && (grid.rpSplit !== adopted.split || !adopted.owner.current() || !adopted.allowed())) clear();
+    if (!adopted || grid.rpSplit === adopted.split && adopted.owner.current() && adopted.allowed()) return;
+    // Warn at the edit, not when the superseded comparison eventually settles.
+    const changedReception = resumingAt !== null && received.value !== resumingAt && ownsSplit(adopted) && form.reviewPatient();
+    clear();
+    if (changedReception) report(null, null, false);
   }};
 }
 

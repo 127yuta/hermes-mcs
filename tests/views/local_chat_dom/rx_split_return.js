@@ -32,6 +32,38 @@ async function checkSplitReturn() {
     assert.equal(grid.rpOf(a).inputs.days.value, "21");
     assert.equal(grid.rpOf(b).inputs.days.value, "28");
 
+    const guide = form.querySelector(".rx-entry-return"), back = button(guide, "編集に戻る");
+    const notice = form.querySelector(".rx-evidence-status");
+    const resume = () => {form.entryVisibility(true); return form.entryVisibility(false);};
+    // A successful check still allows an unfinished product search. If the check
+    // fails, the partially entered name cannot identify an independent drug.
+    const name = b.inputs.drug_name;
+    name.focus();
+    h.type(form, "見本錠B編集中", name);
+    assert.ok(b.editingProduct);
+    for (const [status, composing] of [["unchanged", false], ["unchanged", true], ["changed", true], ["uncomparable", false]]) {
+      name.focus();
+      name.setSelectionRange(1, 4);
+      if (composing) form.listeners.compositionstart({target: name});
+      const approval = form.entryResume.approval();
+      h.writes[route] = () => comparison(status);
+      await resume();
+      assert.equal(guide.hidden, status !== "unchanged");
+      assert.equal(approval.current(), status === "unchanged");
+      assert.equal(notice.hidden, status === "unchanged");
+      assert.ok(document.activeElement === name && (form.rxComposing === name) === composing);
+      if (composing) form.listeners.compositionend({target: name});
+      if (status === "unchanged") {
+        document.activeElement = document.body;
+        name.setSelectionRange(0, 0);
+        back.click();
+        assert.ok(document.activeElement === name);
+        assert.deepEqual([name.value, name.selectionStart, name.selectionEnd], ["見本錠B編集中", 1, 4]);
+      }
+    }
+    button(b, "元の薬に戻す").click();
+    assert.equal(name.value, rx.lines[1].drug_name);
+
     const control = name => grid.instructionPanel.querySelector(`[name="ix_${name}"]`);
     const openMemo = () => {
       grid.openInstruction("processing", b);
@@ -42,9 +74,6 @@ async function checkSplitReturn() {
       return h.type(form, "合成の加工メモ", control("proc_note"));
     };
     const memo = openMemo();
-    const guide = form.querySelector(".rx-entry-return"), back = button(guide, "編集に戻る");
-    const notice = form.querySelector(".rx-evidence-status");
-    const resume = () => {form.entryVisibility(true); return form.entryVisibility(false);};
     const leaveField = () => {document.activeElement = document.body; memo.setSelectionRange(0, 0);};
     const state = JSON.stringify(grid.collect());
     for (const status of ["unchanged", "changed", "uncomparable"]) {
@@ -117,15 +146,30 @@ async function checkSplitReturn() {
     assert.equal(h.reviews.length, 1);
     assert.match(content(notice), /保存前の照合.*比較できません/);
 
-    // A reception edit discards the handle before the next interruption.
-    // The warning still belongs with the split, but the old answer does not.
+    // A reception edit during the check discards the handle. Neither a late
+    // success nor a subsequent interruption can restore that answer.
     button(form, "受付・処方元").click();
     const received = form.querySelector('[name="received_at"]');
     assert.equal(received.value, "2026-11-19T10:00");
     const rechecks = () => h.posts.filter(([path]) => path.endsWith(route)).map(([, body]) => body.action);
+    received.focus();
+    let resolveComparison;
+    h.writes[route] = body => body.action === "compare" ? new Promise(resolve => {resolveComparison = resolve;}) :
+      {ok: true, data: {status: "discarded"}};
+    const checking = form.entryResume.approval();
+    const pending = resume();
+    await settle();
     const previous = rechecks();
+    assert.equal(previous.at(-1), "compare");
     h.type(form, "2026-11-19T10:10", received);
     assert.deepEqual(rechecks(), [...previous, "discard"]);
+    assert.ok(!notice.hidden && !notice.querySelector("button"));
+    assert.match(content(notice), /中断後の照合.*比較できません/);
+    resolveComparison(comparison("unchanged"));
+    await pending;
+    assert.ok(!checking.current() && guide.hidden && !notice.hidden);
+    assert.match(content(notice), /中断後の照合.*比較できません/);
+    assert.equal(received.value, "2026-11-19T10:10");
     button(form, "処方内容").click();
     const next = openMemo();
     next.focus();

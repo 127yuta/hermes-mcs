@@ -1272,7 +1272,8 @@ function rxEntryResume(form, capture, {grid, activeField, focusField, resumePrev
     visit.parked = true;
     visit.pending = null;
   };
-  const valid = () => point && !rxEntryCovered() && !check && point.current() && form.contains(point.field) &&
+  const valid = () => point && !rxEntryCovered() && !check && point.canReturn() &&
+    (point.verified || point.otherDrug?.()) && form.contains(point.field) &&
     rxShown(point.field) && !point.field.closest("details:not([open])") && !point.field.matches(":disabled");
   // The prescription read can still be pending when the next interruption
   // captures the updated patient. Retire the old cursor as soon as we know.
@@ -1310,7 +1311,8 @@ function rxEntryResume(form, capture, {grid, activeField, focusField, resumePrev
     const verified = visit.resume(data) !== false;
     if (!verified && decision.current()) invalidate();
     resumePreview?.();
-    if (!valid() || !verified && !point.otherDrug) return clear();
+    if (point) point.verified = verified;
+    if (!valid()) return clear();
     status.textContent = point.note;
     retry.hidden = true;
     back.hidden = guide.hidden = false;
@@ -1384,9 +1386,7 @@ function rxEntryResume(form, capture, {grid, activeField, focusField, resumePrev
     const note = [position, pending ? (label || "指示") + "の入力途中（未反映）" :
       form.dataset.unsaved === "true" ? "処方の変更は未保存" : "処方の入力途中"].filter(Boolean).join("　");
     const {canReturn, blurred} = interrupted;
-    const otherDrug = otherDrugReturn(pending, targets, row);
-    const current = () => canReturn() && (!otherDrug || otherDrug());
-    point = {field, note, current, blurred, otherDrug,
+    point = {field, note, canReturn, blurred, otherDrug: otherDrugReturn(pending, targets, row),
       value: field.value, checked: field.checked,
       start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection};
   };
