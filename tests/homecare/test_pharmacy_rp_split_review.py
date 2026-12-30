@@ -9,6 +9,8 @@ import homecare_api
 import homecare_testkit as kit
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import line
+from test_pharmacy_medication_changes import _World
+from test_pharmacy_onetime_store import EVENING_APART, _lines
 
 
 class SplitReview(unittest.TestCase):
@@ -31,13 +33,13 @@ class SplitReview(unittest.TestCase):
         return prescriptions.create(self.db, dict(patient_id=patient, issued_on="2026-12-01",
                                                   lines=self.lines, **extra), actor=self.actor)
 
-    def write(self, op, *, staff=None, session=True, **body):
+    def write(self, op, *, staff=None, session=True, allowed=None, **body):
         staff = staff or self.actor
         ctx = dict(staff_id=staff if session else None, auth_method="session" if session else "none", resident=session)
         if op != "prescription.preview":
             body.setdefault("actor", staff)
         return homecare_api.write(self.db, "pharmacy/" + op, body, registry=kit.REGISTRY,
-                                  allowed=None, actor_context=ctx)
+                                  allowed=allowed, actor_context=ctx)
 
     def inquiry(self, rx, *, answer=True):
         values = dict(patient_id=rx["patient_id"], prescription_id=rx["prescription_id"], kind="proposal",
@@ -56,11 +58,19 @@ class SplitReview(unittest.TestCase):
     def preview(self, **spec):
         return self.write("prescription.preview", **self.base, rp_split_preview=self.spec | spec)["rp_split"]
 
-    def prepared(self):
+    def select(self, **extra):
+        values = dict(patient_id=self.patient, issued_on="2026-12-01", lines=self.lines, **extra)
+        rx = prescriptions.create(self.db, values, actor=self.actor,
+                                  expected_digest=prescriptions.draft(self.db, values)["digest"])
+        self.base["id"] = rx["prescription_id"]
+        self.spec["inquiry_id"] = self.inquiry(rx)["inquiry_id"]
+        return rx
+
+    def prepared(self, **extra):
         result = self.preview()
         self.assertIsNone(result["error"])
         values = {k: result["plan"][k] for k in ("lines", "prep_groups", "mixes")}
-        body = dict(self.base, values=values, rp_split=self.spec)
+        body = dict(self.base, values=values | extra, rp_split=self.spec)
         return dict(body, expected_digest=self.write("prescription.preview", **body)["digest"])
 
     def test_only_selected_drug_moves_and_audit_maps_all_rows(self):
@@ -95,7 +105,7 @@ class SplitReview(unittest.TestCase):
     def test_only_session_pharmacist_and_exact_correction(self):
         body = self.prepared()
         before = self.db.total_changes
-        for auth in [dict(staff=self.clerk), dict(session=False), dict(actor=self.clerk)]:
+        for auth in [dict(staff=self.clerk), dict(session=False), dict(actor=self.clerk), dict(allowed=set())]:
             with self.assertRaises(ValueError):
                 self.write("prescription.preview", **self.base, rp_split_preview=self.spec, **auth)
             with self.assertRaises(ValueError):
@@ -180,12 +190,7 @@ class SplitReview(unittest.TestCase):
         instruction = dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
                            targets=[dict(scope="line", number=2)], value={"pattern": "daily"})
         group = dict(group_no=1, kind="separate", positions=[2], timings=[])
-        values = dict(patient_id=self.patient, issued_on="2026-12-01", lines=self.lines,
-                      prep_groups=[group], instructions=[instruction])
-        rx = prescriptions.create(self.db, values, actor=self.actor,
-                                  expected_digest=prescriptions.draft(self.db, values)["digest"])
-        self.base["id"] = rx["prescription_id"]
-        self.spec["inquiry_id"] = self.inquiry(rx)["inquiry_id"]
+        self.select(prep_groups=[group], instructions=[instruction])
         plan = self.preview()["plan"]
         self.assertEqual(plan["prep_groups"][0]["positions"], [4])
         corrected = {k: plan[k] for k in ("lines", "prep_groups", "mixes")}
@@ -198,3 +203,90 @@ class SplitReview(unittest.TestCase):
         digest = self.write("prescription.preview", **body)["digest"]
         saved = self.write("prescription.update", expected_digest=digest, **body)["record"]
         self.assertEqual(saved["instructions"], [instruction])
+
+    def test_change_follows_both_local_rows_but_keeps_other_prescription_reference(self):
+        change = dict(position=3, role="temporary", relation="switch", previous=dict(position=4),
+                      confirmation="confirmed", starts_on="2026-12-01", evidence="prescription")
+        external = dict(change, position=1, previous=dict(prescription_id=self.rx["prescription_id"],
+                                                         version=1, position=2))
+        rx = self.select(medication_changes=[change, external])
+        original, prior = rx["medication_changes"]
+        moved = dict(original, position=2, previous=dict(position=3))
+        with self.assertRaises(ValueError):
+            self.prepared(medication_changes=[original, prior])
+        body = self.prepared(medication_changes=[moved, prior])
+        saved = self.write("prescription.update", **body)["record"]
+        self.assertEqual(saved["medication_changes"], [moved, prior])
+        self.assertEqual(prior["previous"], external["previous"])
+
+    def test_shortened_change_or_local_previous_requires_ordinary_correction(self):
+        for current, previous in [(2, 3), (3, 2)]:
+            change = dict(position=current, role="temporary", relation="switch", previous=dict(position=previous),
+                          confirmation="confirmed", starts_on="2026-12-01", evidence="prescription")
+            self.select(medication_changes=[change])
+            before = self.db.total_changes
+            self.assertEqual(self.preview(), dict(plan=None, error="rp_split.medication_changes"))
+            self.assertEqual(self.db.total_changes, before)
+
+    def test_schedule_cannot_override_shortened_days(self):
+        quantity = dict(amount="1", unit="錠", basis="product", meaning="day")
+        for target, value, period in [
+            (dict(scope="line", number=2), dict(pattern="daily"), dict(ends_on="2026-12-28")),
+            (dict(scope="rp", number=1), dict(pattern="daily", calendar_days=28), {}),
+            (dict(scope="prescription"), dict(pattern="daily", dose_days=28), {}),
+            (dict(scope="line", number=2), dict(pattern="specific_dates", dates=["2026-12-01", "2026-12-28"]), {}),
+            (dict(scope="line", number=2), dict(pattern="titration", steps=[
+                dict(quantity=quantity, days=14), dict(quantity=quantity, days=14)]), {}),
+        ]:
+            with self.subTest(value=value):
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[target], value=value, **period)])
+                before = self.db.total_changes
+                self.assertEqual(self.preview(), dict(plan=None, error="rp_split.instructions"))
+                self.assertEqual(self.db.total_changes, before)
+
+    def test_matching_schedule_and_other_drug_keep_their_own_periods(self):
+        def daily(position, days):
+            return dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                        targets=[dict(scope="line", number=position)], starts_on="2026-12-01",
+                        ends_on=f"2026-12-{days}", value=dict(pattern="daily", calendar_days=days, dose_days=days))
+
+        self.select(instructions=[daily(2, 21), daily(3, 28)])
+        orders = [daily(4, 21), daily(2, 28)]
+        saved = self.write("prescription.update", **self.prepared(instructions=orders))["record"]
+        self.assertEqual(saved["instructions"], orders)
+
+    def test_period_confirmation_alone_does_not_expire_onetime_marker(self):
+        world = _World(self.db, staff_and_patient=(self.actor, self.patient))
+        day = "2026-12-01"
+        values = world.values(day, _lines(day), prep_groups=EVENING_APART)
+        body = world.request(values, onetime={"group_nos": [2, 3]})
+        rx = world.write("prescription.create", body)["record"]
+        current = prescriptions.confirm_periods(self.db, rx["prescription_id"], expected_version=1,
+                                                actor=self.actor, registry=kit.REGISTRY)
+        self.base = dict(id=rx["prescription_id"], expected_version=current["version"])
+        self.spec["inquiry_id"] = self.inquiry(current)["inquiry_id"]
+        self.assertGreater(current["version"], rx["onetime"]["version"])
+        plan = self.preview()["plan"]
+        self.assertEqual([row["once_only"] for row in plan["trace"]], [True, True])
+        fields = {key: plan[key] for key in ("lines", "prep_groups", "mixes")}
+        update = world.request(fields, editing=current, rp_split=self.spec, onetime={"echo": rx["onetime"]})
+        changed = world.write("prescription.update", update)["record"]
+        self.base["expected_version"] = changed["version"]
+        self.spec["inquiry_id"] = self.inquiry(changed)["inquiry_id"]
+        self.assertEqual(self.preview()["error"], "rp_split.onetime")
+
+    def test_other_timing_does_not_block_the_selected_drug(self):
+        for row in self.lines:
+            row.update(timings=["morning"], per_day=1)
+        self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                       targets=[dict(scope="rp", number=1)], timings=["evening"],
+                                       value=dict(pattern="daily", calendar_days=28))])
+        self.assertIsNone(self.preview()["error"])
+
+    def test_same_drug_is_shortened_only_at_the_selected_position(self):
+        self.lines[0] = dict(self.lines[1], dosage=dict(self.lines[1]["dosage"], amount="2"))
+        self.select()
+        saved = self.write("prescription.update", **self.prepared())["record"]
+        self.assertEqual([(row["days"], row["dosage"]["amount"]) for row in saved["lines"]
+                          if row["drug_name"] == "合成薬B"], [(28, "2"), (21, "1")])

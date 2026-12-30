@@ -1,9 +1,14 @@
 """薬剤師が回答と照合した処方日数だけを、通常の処方訂正と同じ版に結び付ける。"""
+from copy import deepcopy
+
 from homecare_records import InvalidFields
 from homecare_store import Conflict
 from mcs_util import payload_hash, positive
+import pharmacy_expected as expected
+from pharmacy_instruction_fields import calendar_span
 import pharmacy_instructions as instructions
 import pharmacy_onetime_packaging as packaging
+import pharmacy_onetime_store as onetime_store
 import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_evidence as residual_evidence
@@ -28,13 +33,64 @@ def _targets(request):
     return days
 
 
+def _local_refs(change):
+    if "position" in change:
+        yield change
+    previous = change.get("previous")
+    if previous and "prescription_id" not in previous:
+        yield previous
+
+
+def _fits_schedule(item, line, days):
+    """確定した日程が行の日数より優先されても、短縮後の期間と一致するか。"""
+    value = item["value"]
+    if any(value.get(key, days) != days for key in ("calendar_days", "dose_days")):
+        return False
+    start = item.get("starts_on") or line.get("started_on")
+    if value.get("start_basis") == "unknown":
+        start = None
+    dates = value.get("dates", [])
+    steps = value.get("steps", [])
+    if dates:
+        start = start or dates[0]
+    if steps and all("starts_on" in step for step in steps):
+        start = start or min(step["starts_on"] for step in steps)
+    if item.get("ends_on") and (not start or calendar_span(start, item["ends_on"]) != days):
+        return False
+    if dates and (dates[0] < start or calendar_span(start, dates[-1]) != days):
+        return False
+    if value["pattern"] == "titration":
+        total = sum(step.get("days", 0) for step in steps)
+        if total > days or all("days" in step for step in steps) and total != days:
+            return False
+        for step in steps:
+            for key in ("starts_on", "ends_on"):
+                if key in step and (not start or not 1 <= calendar_span(start, step[key]) <= days):
+                    return False
+        if all("ends_on" in step for step in steps):
+            return calendar_span(start, max(step["ends_on"] for step in steps)) == days
+    return True
+
+
+def _check_shortening(rx, days):
+    if any(ref["position"] in days for change in rx.get("medication_changes", []) for ref in _local_refs(change)):
+        raise InvalidFields(["rp_split.medication_changes"])
+    for pos, line in enumerate(rx["lines"], 1):
+        if pos not in days:
+            continue
+        for _, _, rules in expected.timing_schedules(rx, pos, expected.line_timings(line)):
+            if any(not _fits_schedule(rule, line, days[pos]) for rule in rules):
+                raise InvalidFields(["rp_split.instructions"])
+
+
 def _candidate(db, key, version, request, ctx):
     if (not positive(ctx.staff_id) or (ctx.actor_context or {}).get("auth_method") != "session"
             or ctx.actor is not None and ctx.actor != ctx.staff_id):
         raise ValueError("auth_required")
     pharmacy_staff.require_pharmacist(db, ctx.staff_id, ctx.registry)
     days = _targets(request)
-    rx = prescriptions.prescription(db, key, for_review=True, positions=True, include_empty_instructions=True)
+    rx = prescriptions.prescription(db, key, for_review=True, positions=True, include_empty_instructions=True,
+                                    include_instruction_state=True)
     if not positive(version) or rx["version"] != version or rx["voided_at"] is not None:
         raise Conflict("version_conflict")
     answer = db.execute("""
@@ -50,7 +106,7 @@ def _candidate(db, key, version, request, ctx):
     if "onetime" in rx:
         packaging.source_binding(rx)
         marker = rx["onetime"]
-        if marker["version"] != rx["version"]:
+        if packaging.classify(onetime_store._saved_inputs(db, rx)) != "onetime":
             raise InvalidFields(["rp_split.onetime"])
         rx["once_only"] = sorted({n for group in marker["targets"] for n in group["positions"]}
                                  | {item["position"] for item in marker.get("exclusions", [])})
@@ -58,6 +114,7 @@ def _candidate(db, key, version, request, ctx):
         raise InvalidFields(["rp_split.lines"])
     if any("confirmation" in item.get("value", {}) for item in rx.get("instructions", [])):
         raise InvalidFields(["rp_split.instructions"])
+    _check_shortening(rx, days)
     rx["residual_day_reasons"] = residuals.day_reasons(rx)
     evidence = residual_evidence.read(db, rx["patient_id"], key, allowed=ctx.allowed)
     result = split.plan(rx, {pos: {} for pos in days}, evidence, allowed=True, expected_version=version,
@@ -100,10 +157,16 @@ def _check_sources(rx, plan, draft):
     if draft.get("paper_origin") != origin:
         raise InvalidFields(["rp_split.paper_origin"])
     numbers = {row["old_line"]: row["line_no"] for row in ordered}
-    expected = instructions.ordered_targets(rx["instructions"], numbers)
-    for item, link in zip(expected, plan["review_instructions"], strict=True):
+    changes = deepcopy(rx.get("medication_changes", []))
+    for change in changes:
+        for ref in _local_refs(change):
+            ref["position"] = numbers[ref["position"]]
+    if draft.get("medication_changes", []) != changes or draft.get("medication_withdrawals"):
+        raise InvalidFields(["rp_split.medication_changes"])
+    orders = instructions.ordered_targets(rx["instructions"], numbers)
+    for item, link in zip(orders, plan["review_instructions"], strict=True):
         item["targets"] = link["targets"]
-    if draft.get("instructions", []) != expected:
+    if draft.get("instructions", []) != orders:
         raise InvalidFields(["rp_split.instructions"])
 
 
@@ -113,9 +176,7 @@ def review(db, draft, version, request, ctx, *, onetime):
     if onetime != ({"echo": rx["onetime"]} if "onetime" in rx else None):
         raise InvalidFields(["rp_split.onetime"])
     if (any(draft[key] != rx[key] for key in prescriptions.HEADER_FIELDS)
-            or any(draft[key] != plan[key] for key in ("lines", "prep_groups", "mixes"))
-            or draft.get("medication_changes", []) != rx.get("medication_changes", [])
-            or draft.get("medication_withdrawals")):
+            or any(draft[key] != plan[key] for key in ("lines", "prep_groups", "mixes"))):
         raise InvalidFields(["rp_split.lines"])
     _check_sources(rx, plan, draft)
     recorded = dict(request, prescription_version=version, trace=plan["trace"])
