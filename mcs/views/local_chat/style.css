@@ -345,10 +345,13 @@ button.chip:hover { filter: brightness(.96); }
 }
 .review-actions > .review-actions { align-self: end; }
 .action-review:has(.review-pages) form { container: review-form / inline-size; }
+.action-review:has(.review-pages) .rx-field > span { white-space: normal; }
 .action-review.review-paged form { height: var(--review-space); }
+.review-paged .review-header { z-index: 2; }
+.action-review .rx-period-summary { white-space: pre-line; word-break: keep-all; }
 .review-paged .review-content { position: relative; }
 .review-pages {
-  position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  position: sticky; z-index: 1; background: var(--bg); display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: start; gap: var(--space-8); min-width: 0;
 }
 .review-pages .button { min-height: var(--size-44); }

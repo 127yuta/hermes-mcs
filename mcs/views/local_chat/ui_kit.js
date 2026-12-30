@@ -244,6 +244,7 @@ function reviewDate(label, day, {min = "", max = ""} = {}) {
 // before it can cover the reason being typed. Keep the patient's identity when it fits.
 function fitReview(details, header, content) {
   const subject = header.querySelector(".review-subject"), notes = [...content.querySelectorAll("textarea")];
+  const pager = details.querySelector(".review-pages");
   let available;
   function reveal(target) {
     // The tabpanel can take focus between pressing a label and releasing it.
@@ -262,16 +263,21 @@ function fitReview(details, header, content) {
     const height = details.clientHeight;
     const patient = subject && subject.offsetHeight <= height - 96 ? subject.offsetHeight : 0;
     const required = Math.max(96, ...notes.map(note => note.offsetHeight + 14));
-    const keep = header.offsetHeight <= height - required ? header.offsetHeight : patient;
-    available = height - keep - 4;
+    // Keep the existing page controls with the patient while reading an oversized item.
+    // On short screens let the title, then the pager, scroll away before covering a field.
+    const pages = pager && pager.offsetHeight + patient + required <= height ? pager.offsetHeight : 0;
+    const keep = header.offsetHeight <= height - required - pages ? header.offsetHeight : patient;
+    if (pager) pager.style.top = pages ? `${keep}px` : "auto";
+    available = height - keep - pages - 4;
     for (const note of notes) note.style.maxHeight = `${Math.max(44, height - patient - 14)}px`;
     header.style.top = `${keep - header.offsetHeight}px`;
-    details.style.scrollPaddingBlockStart = `${keep + 4}px`;
+    details.style.scrollPaddingBlockStart = `${keep + pages + 4}px`;
     details.tabIndex = details.scrollHeight > details.clientHeight ? 0 : -1;
     reveal(document.activeElement);
   };
   const observer = new ResizeObserver(fit);
   for (const node of [details, header, content]) observer.observe(node);
+  if (pager) observer.observe(pager);
   fit();
   return observer;
 }
