@@ -674,7 +674,7 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
       const query = el("input", null, "", {type: "search", "aria-label": "薬名・剤番号・用法・日数・時点", placeholder: "薬名・剤番号・用法・日数・時点"});
       const unresolved = el("input", null, "", {type: "checkbox"});
       const filterLabel = el("span");
-      const status = el("p", "", "state-note", {role: "status"});
+      const status = el("p", "", "state-note rx-find-status", {role: "status"});
       const choices = el("select", null, "rx-batch-choices", {"aria-label": "移動先"});
       const detail = el("p", null, "rx-batch-caption");
       const open = el("button", "移動", "button button-primary", {type: "button"});

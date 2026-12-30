@@ -340,9 +340,13 @@ async function medicationCorrectionFinder() {
     };
     await settle();
     form.querySelector(".rx-page-find").click();
+    const status = dialog.querySelector(".rx-find-status");
+    assert.equal(status.getAttribute("role"), "status");
+    assert.equal(status.textContent, "2薬 / 全2薬　非表示0薬");
     const filter = dialog.querySelector(".rx-batch-check").querySelector("input");
     filter.checked = true;
     filter.listeners.change();
+    assert.equal(status.textContent, "2薬 / 全2薬　非表示0薬　薬剤師の訂正が必要　表示1件");
     assert.match(content(dialog), /2薬 \/ 全2薬.*表示1件/);
     h.type(dialog, "合成薬Ｂ", dialog.querySelector("input"));
     assert.match(content(dialog), /1薬 \/ 全2薬.*表示1件.*合成薬Ｂ/s);
@@ -354,6 +358,11 @@ async function medicationCorrectionFinder() {
     h.type(form, "3", grid.rows()[0].inputs.amount);
     assert.ok(button(dialog, "移動").disabled);
     assert.match(content(dialog), /0薬 \/ 全2薬.*表示0件/);
+    h.type(form, "", grid.rows()[1].inputs.amount);
+    assert.ok(button(dialog, "移動").disabled, "a different matching field must not replace the original selection");
+    assert.equal(dialog.querySelector(".rx-find-status").textContent,
+      "1薬 / 全2薬　非表示1薬　薬剤師の訂正が必要・要入力1件（明細1件・受付とメモ0件）　表示1件　" +
+      "修正した項目は現在の検索結果にありません。");
     assert.equal(h.created().length + h.updated().length, 0);
   } finally {
     if (dialog?.open) dialog.close();

@@ -2397,6 +2397,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-start-suggestion { min-height: var(--size-44); text-align: start; }
 .rx-batch-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-8); min-width: 0; }
 .rx-batch-choices { width: 100%; min-width: 0; min-height: var(--size-44); }
+.rx-find-status { word-break: keep-all; text-wrap: balance; }
 .rx-batch-caption { margin: 0; font-size: var(--fs-sm); color: var(--ink-2); overflow-wrap: anywhere; }
 .rx-batch-check { display: inline-flex; align-items: center; gap: var(--space-4); min-height: var(--size-44); font-size: var(--fs-sm); }
 .rx-day-choices { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-8); }
