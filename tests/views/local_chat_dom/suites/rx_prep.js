@@ -1,10 +1,14 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {document, button, settle} = require("../runtime");
-const {rxReviewLinks, rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked} = require("../rx_support");
+const {rxReviewLinks, rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, rxBindSecondPeriod} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 const {checkPrepServerCases, checkPrepSelection, checkPrepGroupsAndLimits, checkLivePrepPlan,
   checkPrepRenumbering} = require("../rx_prep_plan");
+const {checkPrepBatchEntry, checkPrepBatchRange, checkPrepBatchBindings, checkPrepBatchCell, checkPrepBatchStale,
+  checkPrepEmptyMix, checkPrepPendingPeriod, checkPrepResumedPeriod, checkPrepRestoredPeriod, checkPrepRowPeriod,
+  checkPrepOtherPeriod, checkPrepMixPeriod, checkPrepMovePeriod, checkPrepUndoNumbering, checkPrepBusyUndo, checkPrepUnchanged,
+  checkPrepBatchConfirmation, checkPrepBatchRegister} = require("../rx_prep_batch");
 const {checkInstructionTargets, checkInstructionDiluent, checkInstructionStaleTargets} = require("../rx_instruction_targets");
 
 function workspace(h, record, options = {}) {
@@ -887,8 +891,20 @@ async function checkInstructionFields() {
     set("confirm_status", "confirmed");
     set("evidence_version", "合成版");
     set("evidence_date", "2026-11-19");
+    assert.equal(field("confirm_status").value, "unconfirmed");
+    assert.equal(field("delivery_prescriber_order_confirmed").value, "");
+    apply(/ボーラス量/);
+    set("pca_bolus_amount", "0.2");
+    set("pca_bolus_unit", "mL");
+    set("pca_bolus_basis", "product");
+    set("pca_lockout_minutes", "15");
+    set("limit_window_hours", "2");
+    set("limit_max_boluses", "6");
+    set("confirm_status", "confirmed");
     apply(/本人依頼と医師指示/);
     set("delivery_patient_request_confirmed", "true");
+    apply(/本人依頼と医師指示/);
+    set("delivery_prescriber_order_confirmed", "true");
     apply();
     assert.equal(collect()[0].value.confirmation.confirmed_by, 1);
     grid.loadInstructions(collect(), {mode: "copy", source: {id: 7, version: 3}});
@@ -938,12 +954,12 @@ async function checkPcaReconfirmation() {
     const field = name => editor.querySelector('[name="ix_' + name + '"]');
     const set = (name, value) => {field(name).value = value; field(name).onchange?.();};
     const edit = index => grid.openInstruction(grid.instructions[index].kind, null, grid.instructions[index]);
-    const apply = expected => {
+    const apply = (expected, focus = "confirm_status") => {
       button(editor, "指示を反映").click();
       if (!expected) return assert.ok(editor.hidden, content(editor).slice(-150));
       assert.ok(!editor.hidden);
       assert.match(content(editor), expected);
-      assert.equal(document.activeElement, field("confirm_status"));
+      assert.equal(document.activeElement, field(focus));
     };
     const collect = () => JSON.parse(JSON.stringify(grid.collectInstructions()));
     const item = (kind, value, number = 1) => ({kind, origin: {kind: "dispensing", id: 9, version: 4}, status: "confirmed",
@@ -1035,6 +1051,10 @@ async function checkPcaReconfirmation() {
       set(name, amount);
       apply(/確認状態を選び直し/);
       set("confirm_status", "confirmed");
+      if (name === "conc_numerator_amount") {
+        apply(/医師指示/, "delivery_prescriber_order_confirmed");
+        set("delivery_prescriber_order_confirmed", "true");
+      }
       apply(/「未確認」で一度保存/);
       assert.deepEqual(collect(), [pca]);
       set("confirm_status", "unconfirmed");
@@ -1054,6 +1074,19 @@ async function checkPcaReconfirmation() {
       apply();
       stale(false);
     }
+    const reenterPca = () => {
+      for (const key of ["pca_applied_at", "pca_device_kind", "basal_amount", "conc_numerator_amount", "pca_pca_status",
+        "delivery_recipient", "delivery_prescriber_order_confirmed", "evidence_version", "evidence_date"]) {
+        assert.equal(field(key).value, "", key);
+      }
+      for (const [key, input] of Object.entries({
+        pca_applied_at: "2026-12-20T18:00", pca_device_kind: "合成交換ポンプ", pca_pca_status: "disabled",
+        basal_amount: "0.35", basal_numerator_unit: "mL", basal_time_unit: "hour",
+        conc_numerator_amount: "1.25", conc_numerator_unit: "mg", conc_denominator_amount: "5",
+        delivery_recipient: "pharmacy_to_nurse", delivery_container: "bag", delivery_prescriber_order_confirmed: "true",
+        evidence_date: proof.evidence_date,
+      })) set(key, input);
+    };
     load(pca, flow);
     edit(1);
     set("rate_amount", "0.35");
@@ -1070,6 +1103,8 @@ async function checkPcaReconfirmation() {
     assert.match(content(editor), /「未確認」で一度保存/);
     assert.equal(collect()[1].value.rate.amount, "0.35");
     assert.equal(h.updated().length, updates);
+    reenterPca();
+    set("evidence_version", proof.evidence_version);
     set("confirm_status", "confirmed");
     apply(/「未確認」で一度保存/);
     button(editor, "やめる").click();
@@ -1084,9 +1119,12 @@ async function checkPcaReconfirmation() {
     stale(true);
     edit(0);
     assert.equal(document.activeElement, field("confirm_status"));
+    reenterPca();
     set("confirm_status", "confirmed");
     set("evidence_version", "合成第3版");
     apply();
+    assert.equal(collect()[0].value.device_kind, "合成交換ポンプ");
+    assert.equal(collect()[0].value.basal_rate.amount, "0.35");
     assert.equal(collect()[0].value.confirmation.evidence_version, "合成第3版");
     assert.match(grid.instructionReviewFields()[0][1], /薬剤師確認済み/);
 
@@ -1180,6 +1218,190 @@ async function checkPreparationTargetChanges() {
     grid.rps()[0].querySelector('[name="timing-evening"]').checked = true;
     assert.ok(problem(), "a change in the prescribed timing invalidates the same approval");
   } finally {form.remove(); h.restore();}
+}
+
+async function checkCalculatedEndDuringPrep() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const lines = [1, 2, 3].map(i => rxElectronicLine("合成薬" + i, {
+      rp_no: i === 3 ? 2 : 1, drug_code: String(690000000 + i)}));
+    const source = rxPreviousRecord({lines, rp_numbers: [1, 1, 2], mixes: [], prep_groups: [], instructions: []});
+    const open = async (key, duringMenu, kind = "") => {
+      const extra = rxElectronicLine("合成薬4", {rp_no: 2, drug_code: "690000004"});
+      const controls = workspace(h, kind ? {...source, lines: [...lines, extra], rp_numbers: [1, 1, 2, 2]} : source);
+      const {form, grid} = controls;
+      await settle();
+      const [row, peer] = grid.rows(), second = grid.rps()[1];
+      const recalculate = kind && await rxBindSecondPeriod(h, form, kind);
+      if (key === "c") grid.toggleSelection(peer);
+      if (kind) recalculate();
+      else h.type(form, "2026-12-23", second.inputs.started_on);
+      row.inputs.drug_name.focus();
+      h.press(form, "ContextMenu");
+      assert.equal(second.inputs.ended_on.value, "");
+      if (duringMenu) await second.periodRead;
+      h.press(form, key);
+      if (key === "g") controls.field("label").value = "合成の組";
+      if (key === "x") controls.field("reason").value = "moisture";
+      if (key === "i") {
+        const status = grid.instructionPanel.querySelector('[name="ix_status"]');
+        status.value = "unknown"; status.onchange();
+      }
+      if (!duringMenu) await second.periodRead;
+      assert.equal(second.inputs.ended_on.value, "2026-12-29");
+      return controls;
+    };
+    const {grid: selected} = await open(" ", true);
+    assert.equal(selected.rows()[0].getAttribute("aria-selected"), "true");
+    const [origin, , other] = selected.rows();
+    selected.toggleSelection(other);
+    h.type(selected.table.closest("form"), "2026-12-24", selected.rps()[1].inputs.started_on);
+    const group = selected.prepOperation("group", origin), exclude = selected.prepOperation("exclude", origin);
+    await selected.rps()[1].periodRead;
+    assert.ok(!group.current() && exclude.current(), "the selected second Rp belongs to G but not X");
+    for (const kind of ["", "mix", "instruction"]) {
+      if (kind) assert.equal((await open(" ", true, kind)).grid.rows()[0].getAttribute("aria-selected"), "true", kind);
+      for (const key of ["g", "c", "i", "x"]) for (const duringMenu of [true, false]) {
+        const {grid, apply} = await open(key, duringMenu, kind);
+        const [row, peer] = grid.rows();
+        if (key === "i") button(grid.instructionPanel, "指示を反映").click();
+        else apply();
+        assert.ok(!grid.prepInput && !grid.instructionInput, kind + key);
+        assert.equal(grid.prep.mixes.length, Number(kind === "mix") + Number(key === "c"));
+        assert.equal(grid.instructions.length, Number(kind === "instruction") + Number(key === "i"));
+        if (key === "g") assert.deepEqual([...grid.prep.groups[0].keys], [row.dataset.key]);
+        if (key === "c") assert.deepEqual(Array.from(grid.prep.mixes.at(-1).members, m => m.key), [row.dataset.key, peer.dataset.key]);
+        if (key === "i") assert.deepEqual([...grid.instructions.at(-1)._keys], [row.dataset.key]);
+        if (key === "x") assert.equal(row.line.pack_exclusion, "moisture");
+        assert.equal(grid.rps()[1].inputs.ended_on.value, "2026-12-29");
+        if (kind === "mix") assert.equal(grid.collect().mixes[0].ratio_text, "1:2");
+        if (kind === "instruction") assert.equal(grid.displayRx().instructions[0].value.weekdays[0], "mon");
+      }
+    }
+    for (const change of ["include", "manual", "without-event", "permission"]) {
+      const {grid, form, members, apply, panel} = await open("g", false);
+      if (change === "include") members()[2].checked = true;
+      if (change === "manual") h.type(form, "2026-12-29", grid.rps()[1].inputs.ended_on);
+      if (change === "without-event") grid.rps()[1].inputs.ended_on.value = "2026-12-28";
+      if (change === "permission") h.model.meta.write_level = "read_only";
+      apply();
+      assert.equal(grid.prep.groups.length, 0, change);
+      assert.match(panel.querySelector(".hc-caution").textContent, /変わりました/);
+    }
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
+async function checkOperationTargets() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const lines = Array.from({length: 5}, (_, i) => rxElectronicLine("合成薬" + (i + 1), {
+      rp_no: i < 3 ? 1 : 2, timings: ["morning"], drug_code: String(690000001 + i)}));
+    const {form, grid, menu, members, panel, click, apply} = workspace(h, rxPreviousRecord({
+      lines, rp_numbers: [1, 1, 1, 2, 2], mixes: [], prep_groups: [], instructions: []}));
+    await settle();
+    const [a, b, origin, d, e] = grid.rows();
+    const numbers = rows => Array.from(rows, row => grid.rows().indexOf(row) + 1);
+    for (const row of [a, b, d]) grid.toggleSelection(row);
+    d.dataset.pageAway = "1";
+    e.inputs.amount.focus();
+    const selection = grid.readSelection();
+    assert.deepEqual(numbers(selection.page), [1, 2]);
+    assert.deepEqual(numbers(selection.selected), [1, 2, 4]);
+    assert.deepEqual(numbers(selection.hidden), [4]);
+    for (const [key, type, expected] of [["G", "group", [1, 2, 3, 4]], ["C", "mix", [1, 2, 3, 4]],
+      ["I", "instruction", [3]], ["X", "exclude", [3]]]) {
+      const action = grid.prepOperation(type, origin);
+      assert.ok(action.origin === origin && action.canOpen);
+      assert.deepEqual(numbers(action.candidates), expected);
+      if (type === "mix") {
+        assert.ok(!action.allowed && action.requiresReview);
+        assert.match(action.reason, /同じ剤/);
+      }
+      menu(2, key);
+      const field = grid.instructionInput || grid.prepInput;
+      assert.deepEqual(numbers(field.rxTargets()), expected);
+      if (type === "instruction") {
+        for (const kind of ["group", "mix", "instruction", "exclude"]) {
+          const pending = grid.prepOperation(kind, a);
+          assert.ok(!pending.canOpen && !pending.allowed);
+          assert.match(pending.reason, /未反映の追加指示/);
+        }
+        a.op.click();
+        const disabled = form.querySelectorAll(".rx-menu-item").filter(node => ["G", "C", "I", "X"].includes(node.querySelector("kbd")?.textContent));
+        assert.equal(disabled.length, 4);
+        for (const button of disabled) {assert.ok(button.disabled); button.click();}
+        h.press(form, "Escape");
+        button(grid.instructionPanel, "やめる").click();
+        continue;
+      }
+      if (type === "mix") {
+        apply();
+        assert.match(panel.querySelector(".hc-caution").textContent, /同じ剤/);
+        assert.equal(grid.prep.mixes.length, 0);
+      }
+      click("やめる");
+    }
+    const intent = {type: "group", method: "separate", timings: ["morning"]};
+    const assess = (previous, scope = "page", range = grid.readSelection()) => grid.packagingOperation(range, scope, intent, previous);
+    const initial = assess();
+    assert.ok(initial.allowed);
+    assert.deepEqual(Array.from(initial.targets), [a.dataset.key, b.dataset.key]);
+    assert.ok(assess(initial).allowed);
+    const single = grid.packagingOperation(grid.readSelection(), "origin", intent, null, origin);
+    assert.deepEqual(Array.from(single.targets), [origin.dataset.key]);
+    const wrongTime = grid.packagingOperation(grid.readSelection(), "page", {...intent, timings: ["evening"]});
+    assert.ok(!wrongTime.allowed && !wrongTime.targets.length && wrongTime.plan.excluded.every(row => row.code === "timing"));
+    const all = assess(null, "selected");
+    assert.ok(!all.allowed && all.requiresReview && all.plan.counts.hidden === 1);
+    assert.deepEqual(numbers(all.candidates), [1, 2, 4]);
+    const rejected = old => {
+      const next = assess(old);
+      assert.ok(!next.allowed && !next.targets.length && next.requiresReview);
+    };
+    delete d.dataset.pageAway; b.dataset.pageAway = "";
+    assert.deepEqual(numbers(grid.readSelection().page), [1, 4]);
+    rejected(initial);
+    delete b.dataset.pageAway; d.dataset.pageAway = "1";
+    const sameCount = assess();
+    grid.toggleSelection(b); grid.toggleSelection(origin);
+    rejected(sameCount);
+    grid.toggleSelection(origin); grid.toggleSelection(b);
+    rejected(sameCount);
+    const access = assess();
+    h.model.meta.write_level = "read_only";
+    rejected(access);
+    assert.ok(!grid.prepOperation("group", origin).canOpen);
+    h.model.meta.write_level = "clinical_confirm";
+    const source = grid.viewSource(), edition = assess();
+    source.version++;
+    rejected(edition);
+    source.version--;
+    const before = assess();
+    grid.split(b);
+    rejected(before);
+    button(form, "行の操作を戻す").click();
+    rejected(before);
+    const replace = assess();
+    grid.removeRow(a);
+    const replacement = grid.insertRow(grid.rps()[0], null, b, lines[0]);
+    grid.toggleSelection(replacement);
+    assert.equal(grid.readSelection().page.length, 2);
+    rejected(replace);
+    const old = grid.readSelection();
+    origin.op.click();
+    const prior = form.querySelectorAll(".rx-menu-item").find(node => node.querySelector("kbd")?.textContent === "G");
+    grid.toggleSelection(b); grid.toggleSelection(origin);
+    prior.click();
+    assert.ok(panel.hidden && !old.current());
+    menu(2, "g");
+    assert.ok(members().some(input => input.checked));
+    grid.toggleSelection(origin); grid.toggleSelection(b);
+    apply();
+    assert.equal(grid.prep.groups.length, 0);
+    click("やめる");
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
 }
 
 async function checkFirstDoseScope1719() {
@@ -2657,6 +2879,27 @@ async function checkRpHeadAndComparison1719() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1724 checkPrepBatchEntry", checkPrepBatchEntry)),
+  whenPharmacy(collected("1724 checkPrepBatchRange", checkPrepBatchRange)),
+  whenPharmacy(collected("1724 checkPrepBatchBindings", checkPrepBatchBindings)),
+  whenPharmacy(collected("1724 一括加工後の時点別の包装変更だけを戻す", checkPrepBatchCell)),
+  whenPharmacy(collected("1724 中断後の終了日を一度だけ再計算し、失敗時は一括と時点別の変更を止める", checkPrepResumedPeriod)),
+  whenPharmacy(collected("1724 checkPrepBatchStale", checkPrepBatchStale)),
+  whenPharmacy(collected("1724 checkPrepEmptyMix", checkPrepEmptyMix)),
+  whenPharmacy(collected("1724 checkPrepPendingPeriod", checkPrepPendingPeriod)),
+  whenPharmacy(collected("1724 checkPrepRestoredPeriod", checkPrepRestoredPeriod)),
+  whenPharmacy(collected("1724 checkPrepMovePeriod", checkPrepMovePeriod)),
+  whenPharmacy(collected("1724 checkPrepUndoNumbering", checkPrepUndoNumbering)),
+  whenPharmacy(collected("1724 checkPrepRowPeriod", checkPrepRowPeriod)),
+  whenPharmacy(collected("1724 checkPrepOtherPeriod", checkPrepOtherPeriod)),
+  whenPharmacy(collected("1724 checkPrepMixPeriod", checkPrepMixPeriod)),
+  whenPharmacy(collected("1724 checkPrepBusyUndo", checkPrepBusyUndo)),
+  whenPharmacy(collected("1724 checkPrepUnchanged", checkPrepUnchanged)),
+  whenPharmacy(collected("1724 checkPrepBatchConfirmation", checkPrepBatchConfirmation)),
+  whenPharmacy(collected("1724 checkPrepBatchRegister", checkPrepBatchRegister)),
+  ...require("../rx_prn_interval"),
+  whenPharmacy(collected("1786 checkOperationTargets", checkOperationTargets)),
+  whenPharmacy(collected("1786 checkCalculatedEndDuringPrep", checkCalculatedEndDuringPrep)),
   whenPharmacy(collected("1739 checkInstructionTargets", checkInstructionTargets)),
   whenPharmacy(collected("1739 checkInstructionDiluent", checkInstructionDiluent)),
   whenPharmacy(collected("1739 checkInstructionStaleTargets", checkInstructionStaleTargets)),

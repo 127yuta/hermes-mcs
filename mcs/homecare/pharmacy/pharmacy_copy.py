@@ -17,6 +17,7 @@ import pharmacy_directions as directions
 import pharmacy_dosage
 from pharmacy_dosage import with_unit
 import pharmacy_instruction_diff as instruction_diff
+from pharmacy_medication_changes import product as medication_product
 import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
@@ -739,7 +740,58 @@ def _instruction_pairs(before, after, same_fold, exact):
     return {i + 1: j + 1 for i, j in pairs.items() if comparable(before[i]) and comparable(after[j])}
 
 
-def _course_details(previous, current, generics, ignored=(), *, include_line_pairs=False):
+def _preparation_members(course, lines, field):
+    """Return known members whose line mark comes from a preparation, or None when unread."""
+    if course.get("unreadable_targets"):
+        return None
+    if field == "one_pack":
+        groups = course.get("prep_groups")
+        if not isinstance(groups, (list, tuple)):
+            return None
+        return {pos for group in groups if group["kind"] == "one_pack" for pos in group["positions"]}
+    mixes = course.get("mixes")
+    if not isinstance(mixes, (list, tuple)):
+        return None
+    numbers = {mix["mix_no"] for mix in mixes}
+    if any(line.get("mix_no") is not None and line["mix_no"] not in numbers for line in lines):
+        return None
+    return {pos for pos, line in enumerate(lines, 1) if line.get("mix_no") in numbers}
+
+
+def _standalone_preparation_comparison(previous, current, before, after, pairs, partner):
+    """Expose standalone marks only on proved row pairs, without adding synthetic groups."""
+    patient_id = previous.get("patient_id")
+    if (type(patient_id) is not int or patient_id <= 0 or type(current.get("patient_id")) is not int
+            or current["patient_id"] != patient_id):
+        return {}
+    inverse = {new: old for old, new in pairs.items()}
+    items, unavailable = [], []
+    for field, collection in (("one_pack", "prep_groups"), ("mixing", "mixes")):
+        old_members = _preparation_members(previous, before, field)
+        new_members = _preparation_members(current, after, field)
+        unread = old_members is None or new_members is None
+        if unread:
+            unavailable.append(collection)
+        for j, new_line in enumerate(after, 1):
+            old_pos = inverse.get(j)
+            visual_pos = partner[j - 1]
+            if old_pos is None and visual_pos is None:
+                continue
+            old_line = before[old_pos - 1] if old_pos is not None else before[visual_pos]
+            old_mark, new_mark = bool(old_line.get(field)), bool(new_line.get(field))
+            if unread or (old_pos is None and (old_mark or new_mark)):
+                items.append({"kind": field, "status": "uncomparable",
+                              "reason": "preparation_not_loaded" if unread else "line_correspondence_unproven",
+                              "previous_positions": [old_pos] if old_pos else [], "current_positions": [j]})
+            elif old_pos is None:
+                continue
+            elif old_pos not in old_members and j not in new_members and old_mark != new_mark:
+                items.append({"kind": field, "status": "different", "before": old_mark, "after": new_mark,
+                              "previous_positions": [old_pos], "current_positions": [j]})
+    return {"items": items, "unavailable_collections": unavailable} if items or unavailable else {}
+
+
+def _course_details(previous, current, generics, ignored=(), *, include_line_pairs=False, include_instruction_numbers=False):
     """Line-level difference: added / not written this time / changed (before → after).
 
     ``ignored`` names compared fields (keys of ``_COMPARED``) a caller reads elsewhere — the drug timeline draws
@@ -754,8 +806,8 @@ def _course_details(previous, current, generics, ignored=(), *, include_line_pai
     strength variant first would invent a false change. For electronic rows, prefer unique matching
     instructions within a stage. Show the unresolved alternatives instead of guessing a change."""
     before, after = list(registered_lines(previous)), list(registered_lines(current))
-    previous_mixes, current_mixes = previous.get("mixes", ()), current.get("mixes", ())
-    previous_groups, current_groups = previous.get("prep_groups", ()), current.get("prep_groups", ())
+    previous_mixes, current_mixes = previous.get("mixes") or (), current.get("mixes") or ()
+    previous_groups, current_groups = previous.get("prep_groups") or (), current.get("prep_groups") or ()
     with_instructions = (previous.get("patient_id") == current.get("patient_id")
                          and (previous.get("instructions") or current.get("instructions")))
     surfaces = {}
@@ -954,8 +1006,15 @@ def _course_details(previous, current, generics, ignored=(), *, include_line_pai
         pairs = _instruction_pairs(before, after, same_fold, exact)
         if include_line_pairs:
             result["line_pairs"] = pairs
+            # Additional read-only context; keep legacy review text and marks unchanged.
+            standalone = _standalone_preparation_comparison(previous, current, before, after, pairs, partner)
+            if standalone:
+                result["standalone_preparation_comparison"] = standalone
         if with_instructions:
-            result["instruction_comparison"] = instruction_diff.compare_prior_instructions(previous, current, pairs)
+            result["instruction_comparison"] = instruction_diff.compare_prior_instructions(
+                {**previous, "prep_groups": previous_groups, "mixes": previous_mixes},
+                {**current, "prep_groups": current_groups, "mixes": current_mixes},
+                pairs, include_numbers=include_instruction_numbers)
 
     # Both marks include interchangeable members. Preserve the original wording for the review digest.
     left = {i + 1 for i in member_uncertain_before}
@@ -966,11 +1025,11 @@ def _course_details(previous, current, generics, ignored=(), *, include_line_pai
             marks[bucket].append(_prep_mark(old, new, fields, left, right, ambiguous))
         return add
 
-    if previous_groups or current_groups:
+    if (previous_groups or current_groups) and all(c.get("prep_groups", ()) is not None for c in (previous, current)):
         prior_groups = _prep_diff_groups(before, previous_groups, range(len(before)), member_uncertain_before)
         present_groups = _prep_diff_groups(after, current_groups, identities, member_uncertain_after)
         out.extend(_prep_changes(prior_groups, present_groups, record("groups")))
-    if previous_mixes or current_mixes:
+    if (previous_mixes or current_mixes) and all(c.get("mixes", ()) is not None for c in (previous, current)):
         prior = _mix_groups(before, previous_mixes, range(len(before)), uncertain_before)
         present = _mix_groups(after, current_mixes, identities, uncertain_after)
         out.extend(_mix_changes(prior, present, record("mixes")))
@@ -991,22 +1050,26 @@ def display_differences(comparison):
 _UNSET = object()
 
 
-def course_details(previous, current, *, generics=_UNSET, include_line_pairs=False):
+def course_details(previous, current, *, generics=_UNSET, include_line_pairs=False,
+                   include_instruction_numbers=False):
     """Use the same matching and wording for review and display."""
     if not previous:
         return {"differences": [], "marks": {"lines": [], "missing": [], "groups": [], "mixes": []}}
     if generics is _UNSET:
         generics = generic_resolver()
-    return _course_details(previous, current, generics, include_line_pairs=include_line_pairs)
+    return _course_details(previous, current, generics, include_line_pairs=include_line_pairs,
+                           include_instruction_numbers=include_instruction_numbers)
 
 
-def _previous(db, rx, key, skip=()):
+def _previous(db, rx, key, skip=(), *, regular_only=False):
     """The patient's effective non-temporary prescription issued just before this one.
 
     ``key`` limits the candidates to one surviving source id and the sources merged into it;
     None looks at every source. A temporary prescription never replaces the regular course,
     so it is never a comparison partner. ``skip`` names prescriptions a caller left out (the
     visit report's 「載せない処方」); the partner is then the next older one."""
+    current = rx["prescription_id"] or 2 ** 62  # New drafts follow saved entries on the same day.
+    kind = "prescription_kind='regular'" if regular_only else "prescription_kind<>'temporary'"
     source = (" AND (source_id=? OR source_id IN (SELECT source_id FROM pharmacy_rx_sources WHERE merged_into=?))"
               if key is not None else "")
     skip = tuple(skip)
@@ -1014,11 +1077,26 @@ def _previous(db, rx, key, skip=()):
     return db.execute(
         "SELECT prescription_id, issued_on, institution, department, version FROM pharmacy_prescriptions "
         f"WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
-        "AND prescription_kind<>'temporary' "
+        f"AND {kind} "
         f"AND prescription_id<>? AND (issued_on<? OR (issued_on=? AND prescription_id<?)){source} "
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
-        (rx["patient_id"], rx["prescription_id"], rx["issued_on"], rx["issued_on"], rx["prescription_id"],
+        (rx["patient_id"], current, rx["issued_on"], rx["issued_on"], current,
          *((key, key) if key is not None else ()), *skip)).fetchone()
+
+
+def medication_previous(db, draft):
+    """臨時処方の同薬照合に限り、同じ処方元の直近の明示定期を参照する。差分や複製には使わない。"""
+    if draft["prescription_kind"] != "temporary" or not draft["source_id"]:
+        return None
+    # A validated draft already carries the surviving source id.
+    found = _previous(db, draft, draft["source_id"], regular_only=True)
+    if not found:
+        return None
+    prior = prescriptions.prescription(db, found["prescription_id"], for_review=True)
+    drugs = {medication_product(line) for line in draft["lines"]} - {None}
+    if comparison_problem(prior) or not any(medication_product(line) in drugs for line in prior["lines"]):
+        return None
+    return reference(prior)
 
 
 def partner_id(db, rx, skip=()):

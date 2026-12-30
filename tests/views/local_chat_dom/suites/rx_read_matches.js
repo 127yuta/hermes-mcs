@@ -212,6 +212,47 @@ async function previewDuringMatch() {
   });
 }
 
+async function interruptedMatch() {
+  for (const order of ["before", "after", "alreadyShown"]) {
+    await withScannedMatch("rx", async ({h, panel, shown}) => {
+      const form = panel.querySelector(".rx-workspace"), hidden = document.hidden;
+      const trigger = form.querySelector(".rx-match-button");
+      let finish;
+      h.answers[route] = () => new Promise(resolve => {finish = () => resolve({items: [saved]});});
+      h.writes["pharmacy/prescription.preview"] = body => {
+        const result = rxChecked(body, {matches: [{...match, version: 4}]});
+        result.data.header.issued_on_basis = "rx_51";
+        return result;
+      };
+      try {
+        trigger.click();
+        const old = shown();
+        assert.match(content(row(old)), /第3版/);
+        row(old).click();
+        if (order === "alreadyShown") {finish(); await settle(); assert.ok(old.querySelector(".rx-read"));}
+        document.hidden = true;
+        form.entryVisibility(true);
+        if (order === "before") {finish(); await settle();}
+        document.hidden = false;
+        form.entryVisibility(false);
+        await settle();
+        if (order === "after") {finish(); await settle();}
+        assert.ok(!old.open && !old.isConnected);
+        if (order !== "alreadyShown") assert.equal(old.querySelector(".rx-read"), null);
+        assert.ok(!trigger.hidden);
+        trigger.click();
+        assert.match(content(row(shown())), /第4版/);
+        h.answers[route] = {items: [{...saved, version: 4, note: "合成の新版"}]};
+        row(shown()).click();
+        await settle();
+        assert.match(content(shown().querySelector(".rx-read")), /合成の新版/);
+        assert.equal(form.grid.rows()[0].inputs.drug_name.value, "合成の読取薬");
+        assert.equal(h.created().length, 0);
+      } finally {document.hidden = hidden;}
+    });
+  }
+}
+
 async function matchScopeChanged() {
   for (const change of [{actor: 2}, {staff: [{staff_id: 1, active: false}]}, {patient: 2}, {patient: null},
     {scope: "limited", scopeResolved: {patients: []}}, null]) {
@@ -372,6 +413,132 @@ async function bookScanMatch() {
     choose.click();
     assert.ok(!shown().open);
     assert.equal(h.created().length, 0);
+  });
+}
+
+async function bookCautionWhileLoading(result) {
+  await withScannedMatch("techo", async ({h, panel, shown}) => {
+    const known = {...h.patient, caution_note: "合成の既知の注意"};
+    Object.assign(h.model.patientIdentity, known);
+    let finish;
+    h.answers["hc/patient"] = () => new Promise(resolve => {finish = resolve;});
+    button(panel, "新しい処方として入力する").click();
+    await settle();
+    const form = panel.querySelector(".rx-workspace");
+    if (result === "failed") {finish(null); await settle();}
+    form.querySelector(".rx-match-button").click();
+    row(shown()).click();
+    await settle();
+    const detail = shown().querySelector(".rx-read");
+    assert.match(content(form), /合成の既知の注意/);
+    assert.match(content(detail), /合成の既知の注意/);
+    assert.equal(form.reviewPatient(), null, "a note alone never authorizes a write");
+    if (result === "failed") {
+      shown().close();
+      h.answers["hc/patient"] = {patient: known};
+      await button(form.querySelector(".rx-allergies"), "更新する").onclick();
+      assert.equal(form.reviewPatient().expected_patient_version, known.version);
+    } else {
+      const fresh = {...known, version: 5, caution_note: result === "cleared" ? "" : "合成の新しい注意"};
+      finish({patient: fresh});
+      await settle();
+      assert.equal(form.reviewPatient().expected_patient_version, 5);
+      assert.ok(shown().open && shown().contains(detail));
+      for (const owner of [form, detail]) {
+        assert.doesNotMatch(content(owner), /合成の既知の注意/);
+        if (fresh.caution_note) assert.match(content(owner), /合成の新しい注意/);
+        else assert.doesNotMatch(content(owner), /患者の注意事項/);
+      }
+    }
+    assert.equal(h.created().length, 0);
+  });
+}
+
+async function bookCautionAfterRetry(result) {
+  await withScannedMatch("techo", async ({h, card, panel, shown}) => {
+    Object.assign(h.model.patientIdentity, h.patient, {caution_note: result === "added" ? "" : "合成の既知の注意"});
+    h.answers["hc/patient"] = null;
+    button(panel, "新しい処方として入力する").click();
+    await settle();
+    const form = panel.querySelector(".rx-workspace");
+    const inspect = async owner => {
+      owner.querySelector(".rx-match-button").click();
+      row(shown()).click();
+      await settle();
+      return shown().querySelector(".rx-read");
+    };
+    const caution = owner => owner.querySelector(".rx-patient-caution")?.textContent || "";
+    const before = caution(form);
+    const item = card.querySelector(".rx-history").querySelector(".rx-record");
+    if (result === "retry") {
+      item.open = true;
+      item.ontoggle();
+      await settle();
+      assert.equal(caution(item.querySelector(".rx-read")), before);
+    }
+    let finish;
+    h.answers["hc/patient"] = () => new Promise(resolve => {finish = resolve;});
+    const retry = result === "retry" || result === "failed";
+    if (retry) await form.onsubmit({preventDefault() {}});
+    const loading = (retry ? form.querySelector(".rx-reload-person") : button(form.querySelector(".rx-allergies"), "更新する")).onclick();
+    const detail = await inspect(form);
+    assert.equal(caution(form), before);
+    assert.equal(caution(detail), before);
+    assert.equal(form.reviewPatient(), null);
+    const cleared = result === "cleared", failed = result === "failed";
+    finish(failed ? null : {patient: {...h.patient, version: 5, caution_note: cleared ? "" : "合成の更新後の注意"}});
+    await loading;
+    const expected = failed ? before : cleared ? "" : "患者の注意事項　合成の更新後の注意";
+    assert.equal(caution(form), expected);
+    assert.equal(caution(detail), expected);
+    assert.equal(form.reviewPatient()?.expected_patient_version, failed ? undefined : 5);
+    shown().close();
+    button(form, "お薬手帳に戻る").click();
+    const returned = await inspect(panel.querySelector(".rx-read-queue"));
+    assert.equal(caution(returned), expected);
+    shown().close();
+    button(panel, "既存の処方を確認する").click();
+    item.open = true;
+    item.ontoggle();
+    await settle();
+    assert.equal(caution(item.querySelector(".rx-read")), expected);
+    button(panel, "既存の処方を確認する").click();
+    assert.equal(item.querySelector(".rx-read").querySelectorAll(".rx-patient-caution").length, 1);
+    assert.equal(h.model.patientIdentity.version, h.patient.version, "the chart heading owns its own edition");
+    assert.equal(h.created().length, 0);
+  });
+}
+
+async function interruptedQueueMatch(order) {
+  await withScannedMatch("techo", async ({h, panel, shown}) => {
+    const trigger = panel.querySelector(".rx-match-button"), list = panel.querySelector(".rx-read-queue");
+    const hidden = document.hidden;
+    let finish;
+    h.answers[route] = () => new Promise(resolve => {finish = () => resolve({items: [saved]});});
+    try {
+      trigger.click();
+      const old = shown();
+      row(old).click();
+      if (order === "shown") {finish(); await settle(); assert.ok(old.querySelector(".rx-read"));}
+      if (order === "park") assert.ok(panel.park());
+      else {
+        document.hidden = true;
+        list.entryVisibility?.(true);
+        document.hidden = false;
+        list.entryVisibility?.(false);
+      }
+      assert.ok(!old.open && !old.isConnected);
+      if (order !== "shown") {finish(); await settle(); assert.equal(old.querySelector(".rx-read"), null);}
+      assert.equal(panel.querySelector(".rx-workspace"), null);
+      assert.equal(h.created().length, 0);
+      if (order === "park") return;
+      h.answers[route] = {items: [{...saved, version: 4}]};
+      trigger.click();
+      row(shown()).click();
+      await settle();
+      assert.match(content(shown()), /最新の処方歴/);
+      assert.equal(shown().querySelector(".rx-read"), null);
+    } finally {document.hidden = hidden;}
   });
 }
 
@@ -1095,12 +1262,18 @@ function checkBookComparisonReferences() {
   } finally {h.restore();}
 }
 
-module.exports = [matchSummaries, matchReadOnly, matchRejected, lateMatch, previewDuringMatch, matchScopeChanged,
+module.exports = [matchSummaries, matchReadOnly, matchRejected, lateMatch, previewDuringMatch, interruptedMatch, matchScopeChanged,
   invalidMatchSummary, prescriptionScanMatch, bookScanMatch, switchedChartDuringMatch,
   reconcileHoldRequiresReviewAndKeepsRequestKey, reconcileLinkManyToManyCompareAndReview,
   reconcileLinkRequiresCompleteCurrentComparison, reconcileSourcesPanelHistoryAndReasonChoice, staleDispensingSourceHistory,
   linkedDispensingPrescription, dispensingLinkCombinedReviewHelper]
-  .map(test => whenPharmacy(collected("1609 " + test.name, test)));
+  .map(test => whenPharmacy(collected("1609 " + test.name, test))).concat(
+    ["pending", "cleared", "failed"].map(result =>
+      whenPharmacy(collected("1720 book caution " + result, () => bookCautionWhileLoading(result)))),
+    ["retry", "failed", "changed", "cleared", "added"].map(result =>
+      whenPharmacy(collected("1720 book retry " + result, () => bookCautionAfterRetry(result)))),
+    ["late", "shown", "park"].map(order =>
+      whenPharmacy(collected("1720 queue match " + order, () => interruptedQueueMatch(order)))));
 module.exports.push(whenPharmacy(collected("1730 checkBookComparisonReferences", checkBookComparisonReferences)));
 for (const phase of ["shown", "late", "removed", "reverse", "foreign"]) {
   module.exports.push(whenPharmacy(collected("1730 linkedPrescriptionVersions " + phase, () => linkedPrescriptionVersions(phase))));

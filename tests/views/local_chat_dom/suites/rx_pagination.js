@@ -152,6 +152,25 @@ function checkSplitRpPages() {
     measure();
     api.refresh(huge);
     assert.equal(port.dataset.rxPages, "fit");
+    // A changed 221 slot can be at the bottom of a long breakdown.
+    huge.openMore();
+    huge.amountRow.querySelector(".rx-portions").revealField();
+    measure(huge.amountRow);
+    const slot = huge.portions[2], label = slot.parentNode, note = label.querySelector(".rx-portion-note");
+    note.hidden = false;
+    const bounds = (top, bottom) => () => ({top: top - port.scrollTop, bottom: bottom - port.scrollTop, height: bottom - top});
+    slot.getBoundingClientRect = bounds(260, 304);
+    note.getBoundingClientRect = bounds(306, 328);
+    label.getBoundingClientRect = bounds(240, 350);
+    focus(slot);
+    assert.equal(port.scrollTop, 170, "keep the slot, original amount and error together when they fit");
+    port.clientHeight = 110;
+    api.refresh(slot);
+    assert.equal(port.scrollTop, 218, "keep the original amount below the field when the full label is too tall");
+    note.getBoundingClientRect = bounds(306, 380);
+    port.scrollTop = 120;
+    api.refresh(slot);
+    assert.equal(port.scrollTop, 194, "never push the focused field out of view");
   });
 }
 

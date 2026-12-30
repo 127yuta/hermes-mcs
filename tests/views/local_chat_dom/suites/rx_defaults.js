@@ -166,8 +166,11 @@ async function checkRxDefaults() {
           value: {route: "continuous_sc", applied_at: "2026-12-01T12:00:05+09:00"}}]});
       select(injection);
       const recalled = await open(empty);
-      assert.match(content(recalled), /適用日時 2026-12-01 12:00:05/);
-      assert.equal(recalled.grid.instructions[0].value.applied_at, undefined);
+      assert.match(content(recalled), /前回の指示（参考）.*適用日時 2026-12-01 12:00:05\+09:00/s);
+      assert.equal(recalled.grid.instructions[0].status, "unknown");
+      assert.equal(recalled.grid.instructions[0].value, undefined);
+      assert.equal(recalled.grid.collectInstructions()[0].value, undefined);
+      assert.equal(injection.instructions[0].value.applied_at, "2026-12-01T12:00:05+09:00");
       assert.equal(recalled.grid.instructions[0]._needsReconfirm, true);
     }
     const limited = rxPreviousRecord({note: "今回のみ別包。照会で7日減。臨時3日。",

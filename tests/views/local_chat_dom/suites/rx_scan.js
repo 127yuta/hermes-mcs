@@ -1033,7 +1033,10 @@ async function manualComparison(h, card) {
   h.flush(); await settle();
   button(form, "差分・確認").click();
   assert.match(content(form.querySelector(".rx-outlook")), /資料ID 81 第4版/);
-  return {form, ...book};
+  // Parking the form retires its comparison, so keep the button shown before the scan.
+  const jump = form.querySelector(".rx-compare-jump");
+  assert.match(content(jump.parentNode), /手帳の調剤1行目/);
+  return {form, jump, ...book};
 }
 
 async function checkBookUsedByOtherPaper(held = false, manualFirst = false) {
@@ -1045,9 +1048,10 @@ async function checkBookUsedByOtherPaper(held = false, manualFirst = false) {
     if (!manual) await selectBook(first, key);
     h.flush(); await settle();
     button(first, "差分・確認").click();
-    const outlook = first.querySelector(".rx-outlook"), jump = outlook.querySelector(".rx-compare-jump");
-    assert.match(content(jump.parentNode), /手帳の調剤1行目/);
-    if (held) assert.match(content(outlook), /資料ID 81 第4版/);
+    const outlook = first.querySelector(".rx-outlook"), jump = manual?.jump || outlook.querySelector(".rx-compare-jump");
+    if (manual) assert.equal(outlook.querySelector(".rx-compare-jump"), null);
+    else assert.match(content(jump.parentNode), /手帳の調剤1行目/);
+    if (held && !manual) assert.match(content(outlook), /資料ID 81 第4版/);
     if (!manual) first.querySelector(".rx-read-switch").onclick();
     const other = manual ? panel.querySelector(".rx-workspace") : await open("B");
     await selectBook(other, key);
@@ -1063,8 +1067,11 @@ async function checkBookUsedByOtherPaper(held = false, manualFirst = false) {
     assert.match(content(first), /選んだ手帳は登録済み/);
     assert.equal(outlook.querySelector(".rx-compare-jump"), null);
     assert.doesNotMatch(content(outlook), /手帳の調剤結果|計算し直しています/);
+    // Returning to a parked manual form may first go back to the field being entered.
+    const stage = first.dataset.stage;
+    if (!manual) assert.equal(stage, "review");
     jump.click();
-    assert.equal(first.dataset.stage, "review");
+    assert.equal(first.dataset.stage, stage, "a retired comparison button does nothing");
     await submitRead(first);
     h.flush(); await settle();
     assert.deepEqual([h.reads.length, h.posts.length], before);
@@ -1157,7 +1164,14 @@ async function checkBookHistory(inQueue) {
     toggle.click(); await settle();
     const change = bookHistoryChanges(h, history, source);
     let complete = await change("void", "wrong_patient");
-    assert.equal(outlook.querySelector(".rx-compare-jump"), jump, "a pending write cannot retire the source");
+    // A parked draft drops its comparison until it returns; the pending write itself retires nothing.
+    if (inQueue) {
+      assert.ok(!outlook.querySelector(".rx-compare-jump"));
+      assert.doesNotMatch(content(outlook), /取り消されました/);
+      const choice = first.querySelector(".rx-dispensing-choice");
+      assert.equal(choice.value, "held-81");
+      assert.ok(!choice.options.find(option => option.value === "held-81").disabled);
+    } else assert.ok(outlook.querySelector(".rx-compare-jump") === jump, "a pending write cannot retire the source");
     let rejectOld, checking;
     if (!inQueue) {
       // A confirmed write may finish after closing history, during a check of the old choice.
@@ -1196,8 +1210,19 @@ async function checkBookHistory(inQueue) {
     complete = await change("restore", "voided_in_error");
     complete(); await settle();
     assert.equal(source.version, 6);
-    assert.equal(second.querySelector(".rx-outlook").querySelector(".rx-compare-jump"), other);
-    assert.ok(!second.querySelector(".rx-dispensing-choice").options.find(option => option.value === "load").disabled);
+    assert.ok(!second.querySelector(".rx-outlook").querySelector(".rx-compare-jump"), "the parked draft compares again on return");
+    assert.doesNotMatch(content(second.querySelector(".rx-outlook")), /取り消されました/);
+    const choice = second.querySelector(".rx-dispensing-choice");
+    assert.equal(choice.value, "held-82", "restoring another book keeps this selection");
+    assert.ok(!choice.options.find(option => option.value === "held-82").disabled);
+    assert.ok(!choice.options.find(option => option.value === "load").disabled);
+    assert.equal(await open("B"), second);
+    h.flush(); await settle();
+    assert.equal(choice.value, "held-82");
+    assert.ok(second.querySelector(".rx-outlook").querySelector(".rx-compare-jump"), "the returned draft compares again");
+    assert.match(content(second.querySelector(".rx-outlook")), /資料ID 82/);
+    assert.doesNotMatch(content(second.querySelector(".rx-outlook")), /取り消されました/);
+    second.querySelector(".rx-read-switch").click();
     assert.equal(await open("A"), first);
     assert.equal(outlook.querySelector(".rx-compare-jump"), null, "restoring must not relink the old selection");
     await selectBook(first);
@@ -1646,12 +1671,13 @@ async function checkCancelledCorrectionBook() {
     Object.assign(source, {state: "linked", prescription_id: 7, prescription_version: 3});
     const trace = {row_ids: [1, 2, 3, 4], excluded: []};
     const record = rxPreviousRecord({has_linked_dispensing: true, paper_origin: {version: 1, basis: "rx_original", trace}});
-    h.answers["hc/pharmacy/prescriptions"] = ({id}) => ({
-      items: [id ? prescriptionWithBook(record, source, pair, source.version) : record], previous: [], more: false,
-    });
     const linked = {...source, layer: {header: {...source}}, pairs: [pair, ...[2, 3, 4].map(prescription_position =>
       ({prescription_position, unmatched_reason: "missing"}))], comparisons: [{...pair, fields: {
       daily: {status: "different", prescription: "1", source: "2"}, unit: {status: "same", prescription: "錠", source: "錠"}}}]};
+    // Opening a linked correction rereads that edition, which comes back with its comparison.
+    h.answers["hc/pharmacy/prescriptions"] = params => ({items: [params.id ? {...record,
+      three_layer: {layers: {registered: {header: record, trace}}, dispensing_sources: [linked]}} : record],
+      previous: [], more: false});
     const card = h.run("rxHistory")(1, () => true);
     document.body.append(card);
     try {

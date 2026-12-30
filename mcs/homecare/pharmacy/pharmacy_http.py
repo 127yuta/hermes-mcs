@@ -4,6 +4,9 @@ from homecare_http import HttpRoutes
 _UNLINKED = "cooperation/events/unlinked"
 
 ROUTES = HttpRoutes(
+    part_fields={
+        "prescriptions": {"medication-changes": frozenset({"patient", "part", "id", "version", "on", "timing"})},
+    },
     read_fields={
         "discharge": frozenset({"patient", "sources", "observations", "history", "post", "version", "actor", "scope",
                                 "part", "prescription", "position", "through", "current", "current_version", "revision"}),

@@ -255,6 +255,11 @@ async function checkReviewWriteLevel() {
       const requests = h.posts.length;
       await send();
       assert.equal(h.posts.length, requests, "read-only cannot start another review");
+      // A screen that never received a write level sends nothing either.
+      delete h.model.meta.write_level;
+      await send();
+      assert.equal(h.posts.length, requests);
+      assert.equal(h.reviews.length, 2, "an unreported write level cannot start a review");
     } finally {h.restore();}
   }
 }
@@ -488,6 +493,12 @@ async function checkPrescriptionAmountDetails() {
     h.type(form, "2", rp.inputs.per_day);
     assert.equal(two.portions[2].parentNode.hidden, false);
     assert.equal(h.run("rxProblems")(form)[0].input, two.portions[2]);
+    const matches = (issues, text = "") => h.run("rxBatchMatches")(grid, issues, text, true).matches;
+    const excess = h.run("rxProblems")(form);
+    assert.ok(matches(excess).some(hit => hit.row === two && hit.issue.input === two.portions[2]),
+      "the extra amount belongs to the second drug, not the first row of the prescription group");
+    assert.equal(matches(excess, "合成薬A").length, 0);
+    assert.equal(matches(excess, "合成薬B").length, 1);
     h.type(form, "3", rp.inputs.per_day);
     assert.match(content(two), /0.5錠・1錠・1.5錠/);
     change.onclick();
@@ -497,7 +508,10 @@ async function checkPrescriptionAmountDetails() {
     assert.ok(two.amountRow.hidden);
     const field = h.run("rxProblems")(form, ["lines.2.dosage.portions"])[0].input;
     h.run("revealEditorField")(field);
-    assert.equal(field, two.portions[0]);
+    assert.ok(field === two.portionTotal, "an error without a slot number targets the whole breakdown");
+    assert.ok(!field.closest("[hidden]"));
+    const server = h.run("rxProblems")(form, ["lines.2.dosage.portions"]);
+    assert.ok(matches(server).some(hit => hit.row === two && hit.issue.input === field));
     assert.ok(!two.amountRow.hidden && one.amountRow.hidden && rp.detail.hidden);
     rp.expand(true);
     grid.split(two); adjacent();
@@ -515,6 +529,17 @@ async function checkPrescriptionAmountDetails() {
     assert.equal(grid.rpOf(two).number, 2);
     assert.deepEqual(Array.from(grid.collect().lines[1].dosage.portions), ["0.5", "1", "1.5"]);
     assert.ok(!two.amountRow.querySelector(".rx-units").open);
+    for (const input of two.portions) h.type(form, "", input);
+    change.onclick();
+    assert.ok(divided.hidden && !two.more.single.parentNode.hidden);
+    if (!two.amountRow.hidden) two.parts.detail.onclick();
+    const snapshot = JSON.stringify(grid.collect());
+    const target = h.run("rxProblems")(form, ["lines.2.dosage.portions"])[0].input;
+    h.run("revealEditorField")(target);
+    assert.ok(target === two.portionTotal && !target.closest("[hidden]"));
+    target.focus();
+    assert.ok(document.activeElement === two.portionTotal);
+    assert.equal(JSON.stringify(grid.collect()), snapshot);
     grid.leave();
     assert.ok(form.querySelector(".rx-note").open);
     assert.equal(document.activeElement.name, "note");
@@ -871,6 +896,13 @@ async function checkPrescriptionProblemLinkAndConfirmation() {
       await pending; await settle();
       h.model[key] = previous;
       assert.equal(h.reviews.length, before + 1, "no stale conflict dialog after changing " + key);
+      await retry.onclick();
+      assert.equal(h.reviews.length, before + 1, "restoring the scope alone cannot revive the refused edition");
+      assert.equal(retry.getAttribute("aria-disabled"), "true");
+      h.answers["hc/pharmacy/prescriptions"] = {items: [waiting]};
+      stale.entryVisibility(true);
+      await stale.entryVisibility(false);
+      assert.equal(retry.getAttribute("aria-disabled"), null, "the same edition has been verified on return");
     }
     h.answers["hc/pharmacy/prescriptions"] = {items: [latest]};
     h.writes["pharmacy/prescription.update"] = rejected;

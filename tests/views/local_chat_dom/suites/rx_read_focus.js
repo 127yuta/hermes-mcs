@@ -267,6 +267,7 @@ async function checkSupplementUnitDependencies() {
   for (const read of [false, true]) {
     for (const [text, unit, converted] of [
       ["2錠", "錠", false], ["１回量： ２／１ 錠", "錠", false],
+      ["１回量：２錠。", "錠", false], ["1 回につき 2錠", "錠", false], ["1回2mg。", "g", true],
       ["2mg", "g", true], ["2mg", "錠", true], ["2 10mL", "10mL", false],
     ]) {
       const h = rxWorkspaceHarness({readBasis: "rx_51"});

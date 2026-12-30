@@ -564,7 +564,8 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
 }
 
 function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null,
-  owner = reviewOwner(), prescriptionPages = false, decision = null}) {
+  owner = reviewOwner(), prescriptionPages = false, decision = null, signal = null}) {
+  if (signal?.aborted) return Promise.resolve(null);
   const seq = ++reviewSequence;
   const dialog = el("dialog", null, "action-review"), form = el("form");
   // The dialog names refused fields in its own summary, never in the browser's bubble.
@@ -624,7 +625,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
     };
     form.onsubmit = event => {
       event.preventDefault();
-      if (send.disabled) return;
+      if (send.disabled || signal?.aborted) return;
       if (input) input.oninput();
       // One problem per radio group: every radio of an unanswered group reports itself.
       const refused = [...form.querySelectorAll("input, textarea, select")]
@@ -649,13 +650,16 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
       returning.focus({preventScroll: true});
       returning.scrollIntoView({block: "nearest"});
     }
+    const dismiss = () => {if (dialog.open) dialog.close();};
+    signal?.addEventListener("abort", dismiss, {once: true});
     dialog.onclose = () => {
+      signal?.removeEventListener("abort", dismiss);
       watch?.disconnect();
       viewport?.abort();
       if (pages) pages.disconnect();
       observer.disconnect();
       dialog.remove();
-      resolve(choice);
+      resolve(signal?.aborted ? null : choice);
     };
   });
 }

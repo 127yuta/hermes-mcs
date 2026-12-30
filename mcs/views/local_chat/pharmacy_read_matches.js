@@ -84,20 +84,31 @@ function rxMatchScope(patientId, trigger, current) {
     hc.patient === patientId && scopeAllowsPatient(patientId) && hc.staff.some(row => row.staff_id === hc.actor && row.active);
 }
 
-function rxMatchButton(patientId, data, current) {
+function rxMatchButton(patientId, data, current, patientCaution) {
   if (!Array.isArray(data?.matches) || !data.matches.length) return null;
   const trigger = el("button", null, "text-button rx-match-button", {type: "button", "aria-haspopup": "dialog"});
+  // An interruption retires the viewer as well as its in-flight detail. A
+  // delayed close event must not restore focus into the resumed editor.
+  let viewer = null;
+  trigger.dismissMatches = () => {
+    const dialog = viewer;
+    viewer = null;
+    if (dialog?.open) dialog.close();
+  };
   // A preview may arrive while the operator is reading. Keep the owner and the open
   // comparison intact. Only the next click uses the new candidates and their scope.
   trigger.updateMatches = next => {
     const matches = Array.isArray(next?.matches) ? next.matches : [];
-    const comparison = {matches, more: next?.more_matches, reading: Boolean(next?.record),
+    const comparison = {matches, more: next?.more_matches, reading: Boolean(next?.record), patientCaution,
       issued: next?.record?.issued_on || next?.header?.issued_on};
     trigger.hidden = !matches.length;
     trigger.textContent = matches.some(match => match?.conflict) ? "候補を確認" : "候補を見る";
     const valid = rxMatchScope(patientId, trigger, current);
     trigger.onclick = () => {
-      if (!trigger.hidden && valid()) rxMatchDialog(patientId, comparison, trigger, valid);
+      if (trigger.hidden || viewer?.open || !valid()) return;
+      const dialog = rxMatchDialog(patientId, comparison, trigger, () => viewer === dialog && valid());
+      viewer = dialog;
+      dialog.addEventListener("close", () => {if (viewer === dialog) viewer = null;}, {once: true});
     };
   };
   trigger.updateMatches(data);
@@ -125,7 +136,7 @@ function rxLinkedPrescriptionMatch(rx, source, reviewedVersion) {
   return {version: header.version, issued_on: header.issued_on, dispensed_on: dates.prescription};
 }
 
-function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, onMismatch, source, sourceVersions}, trigger, valid) {
+function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, onMismatch, source, sourceVersions, patientCaution}, trigger, valid) {
   // Registration review and dispensing history already list their targets.
   const title = target ? "既存の処方" : reading ? "読み取り時の内容と比較" : "入力内容と比較";
   const dialog = el("dialog", null, "action-review patient-lookup rx-match-dialog", {"aria-label": title});
@@ -180,7 +191,7 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
             `現在の処方は第${rx.version}版（照合時は第${match.version}版）`, "hc-quiet"));
         }
         const details = source ? rxHistoryDetails(rx, {current: fresh, versions: sourceVersions, reload: load}) : undefined;
-        view.replaceChildren(rxReadView(rx, {details}));
+        view.replaceChildren(rxReadView(rx, {details, cautionNode: patientCaution?.(signal)}));
         if (match.read_source_kind === "techo") view.prepend(el("p",
           "同じ処方なら新規登録は不要です。訂正する場合は入力を閉じ、処方履歴の「直す」を選んでください。", "hc-caution"));
       } catch {
@@ -448,8 +459,9 @@ function rxPaperComparison(view, rows, extra, kinds) {
     for (const row of rows) row.push("紙と比較不能（対応不明）");
     return "元の版と行の対応を確認してください。";
   };
-  if (!registered?.present || !diff || !Array.isArray(diff.header_changes) ||
-      diff.original_version !== paper.header.version || diff.revised_version !== registered.header.version) return unknown();
+  const versions = [paper?.header?.version, registered?.header?.version];
+  if (!registered?.present || !diff || !Array.isArray(diff.header_changes) || !versions.every(Number.isSafeInteger) ||
+      diff.original_version !== versions[0] || diff.revised_version !== versions[1]) return unknown();
   const reception = {issued_on: "交付日", expires_on: "使用期限", institution: "医療機関", department: "診療科",
     prescriber: "処方医", prescription_kind: "定期・臨時", received_at: "受付日時"};
   const header = diff.header_changes.filter(change => Object.hasOwn(reception, change.field));
@@ -579,6 +591,19 @@ function rxSavedDispensingRows(source, {current, loadedPositions}, lines, rows) 
   return mapped;
 }
 
+function rxRegularComparison(data) {
+  const {matches, unresolved} = data.regular_references;
+  const shared = new Set(unresolved.map(issue => issue.reason));
+  const rows = matches.map(({position, source, reasons}) => {
+    const result = source ? `${rxSourceEdition(source)}・元の${source.position}行目` :
+      reasons.filter(reason => !shared.has(reason)).map(rxRegularReason).join("・") || "照合を保留";
+    return el("li", `${position}行目　${data.lines[position - 1].drug_name}　${result}`);
+  });
+  return el("details", null, "rx-regular-references", {open: matches.some(row => row.reasons.includes("conflict"))},
+    el("summary", "前回の定期との照合（服用日は変えません）"),
+    ...rxRegularUnresolved(unresolved), el("ul", null, "rx-differences", ...rows));
+}
+
 function rxPrescriptionComparison(data, options) {
   const {reviewing, copy, defaults, current, kinds} = options;
   const {previous, comparison_state: state, three_layer: view, dispensing_link: link} = data;
@@ -589,13 +614,14 @@ function rxPrescriptionComparison(data, options) {
     parts.push(el("p", "今回の入力　" + rxComparisonSource(data.header)));
   }
   if (previous) {
-    parts.push(heading("前回との違い", rxComparisonSource(previous)));
+    parts.push(heading("前回との違い", "比較元　" + rxComparisonSource(previous)));
     // The final review keeps the complete server wording, in the digest's order.
     if (!reviewing && data.marks) parts.push(el("p", rxPriorDrugNotes(data, rows, extra)));
     else if (data.differences?.length) parts.push(list(data.differences));
     else if (!data.instruction_comparison) parts.push(el("p", "薬剤・調製欄に変更なし", "hc-quiet"));
-  } else if (!reviewing || ["unreadable_direction", "unreadable_targets"].includes(state)) {
-    parts.push(el("h3", "前回との違い"), el("p", rxComparisonLabel(null, state), "hc-quiet"));
+  } else if (!reviewing || data.regular_references || ["unreadable_direction", "unreadable_targets"].includes(state)) {
+    parts.push(el("h3", "前回との違い"), el("p", data.medication_previous ?
+      "臨時の処方です。前回の定期とは同じ薬の指示だけを照合します。" : rxComparisonLabel(null, state), "hc-quiet"));
     if (data.unchosen?.prescription_id) {
       parts.push(el("p", "比較対象外　" + rxComparisonSource(data.unchosen), "hc-quiet"));
     }
@@ -608,10 +634,11 @@ function rxPrescriptionComparison(data, options) {
       el("small", rxComparisonSource(copy) + (copy.dispensed_on ? "　手帳の調剤日 " + dayLabel(copy.dispensed_on) : ""),
         differs ? "hc-caution" : "hc-quiet")));
   }
+  if (data.regular_references) parts.push(rxRegularComparison(data));
   if (reviewing) return parts;
   if (defaults) parts.push(el("p", "患者の初期値　" + defaults));
   if (view?.layers?.paper_origin?.present) {
-    parts.push(heading("紙の原指示と今回の入力", rxComparisonSource(view.layers.paper_origin.header)),
+    parts.push(heading("紙の原指示と今回の入力", rxComparisonSource(view.layers.paper_origin.header || {})),
       el("p", rxPaperComparison(view, rows, extra, kinds)));
   }
   rxChangeReferences(data, rows, extra);
@@ -726,6 +753,8 @@ function rxDispensingInstructionItems(comparison, diffItems, sameItems) {
       changed.push(`${name} ${status === "different" ? "相違" : "比較不能"}（${why(reason)}）`);
     }
     if (!changed.length && item.status !== "same") changed.push(`要確認（${why(item.reason)}）`);
+    const interval = rxPrnIntervalComparison(item, "処方", "調剤");
+    if (interval) (changed.length ? changed : same).push(interval);
     if (changed.length) diffItems.push(row(changed));
     if (same.length || !changed.length) sameItems.push(row([same.length ? same.join("・") + " 一致" : "一致"]));
   }
