@@ -129,6 +129,36 @@ async function checkOnetimePackaging() {
     await settle();
     assert.ok(h.run("rxProblems")(copied.form).some(issue => issue.text.includes("写し元に「今回だけ」")));
     assert.equal(JSON.stringify(copied.grid.onetime.request()), "{}");
+    const exclude = async (reason, extra = {}) => {
+      const w = workspace(h, {...record, ...extra});
+      await settle();
+      w.menu(1, "x");
+      w.field("reason").value = reason;
+      w.apply();
+      return w.grid;
+    };
+    for (const reason of ["light", "moisture"]) assert.equal(get(await exclude(reason)), null);
+    assert.equal(get(await exclude("preference", {entry_method: "read"})), null);
+    const outside = await exclude("preference");
+    const unchanged = JSON.stringify(outside.collect());
+    get(outside).click();
+    assert.match(content(outside.legend), /見本錠B.*朝は包外。次回はこの変更を引き継ぎません/);
+    const asked = outside.onetime.request().onetime;
+    assert.equal(JSON.stringify(asked), '{"exclusion_positions":[2]}');
+    get(outside).click();
+    assert.equal(JSON.stringify(outside.collect()), unchanged);
+    assert.equal(JSON.stringify(outside.onetime.request()), "{}");
+    const exclusion = {position: 2, timings: ["morning"], reason: "preference", source: "line", instruction: null};
+    const marked = {...record, ...outside.collect(), onetime: {...saved.onetime, prescription_id: 7, version: 3,
+      targets: [], exclusions: [exclusion]}};
+    assert.ok(outside.onetime.matches(marked, asked));
+    assert.ok(!outside.onetime.matches(marked, {exclusion_positions: [1]}));
+    assert.match(content(h.run("rxSummary")(marked)), /今回だけ（第3版）.*2行目の朝は包外/);
+    const higher = workspace(h, {...marked, version: 4});
+    await settle();
+    button(higher.grid.legend, clearLabel).click();
+    assert.equal(higher.grid.onetime.request().onetime.clear, true);
+    assert.equal(higher.grid.collect().lines[1].pack_exclusion, "preference");
     const split = workspace(h, {...record, lines: record.lines.map(line => ({...line, timings: ["morning", "evening"], per_day: 2})),
       prep_groups: [{...record.prep_groups[0], timings: ["evening", "morning"]}]});
     await settle();
