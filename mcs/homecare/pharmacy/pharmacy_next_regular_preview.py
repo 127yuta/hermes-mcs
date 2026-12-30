@@ -39,7 +39,7 @@ def _marker(db, body, rx, before, source):
             rx["prescription_id"] = db.execute(
                 "SELECT COALESCE(MAX(prescription_id),0)+1 FROM pharmacy_prescriptions WHERE patient_id=?",
                 (rx["patient_id"],)).fetchone()[0]
-        return store._mark(db, rx, request, saved)
+        return store._mark(db, rx, request, before)
     if before and request.get("clear"):
         current = store._saved_inputs(db, before) if saved is not None else {"onetime": None}
         return packaging.correction(current, echoed=request["echo"], clear=True, supported=True)
@@ -141,6 +141,8 @@ def preview(db, body, draft, shown, ctx):
     try:
         if ctx.allowed is not None:
             homecare_links.require_patient_scope(db, draft["patient_id"], ctx.allowed)
+        if store.RECOVERY:
+            return _unavailable("disabled")
         return _project(db, body, draft, shown)
     except PermissionError:
         return _unavailable("denied")

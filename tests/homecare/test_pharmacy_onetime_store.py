@@ -371,6 +371,77 @@ class OnetimeStore(TestCase):
         self.assertEqual(self.audited(remade, "update")["onetime"], remade["onetime"])
         self.assertEqual(self.carry(remade)["action"], "restore")
 
+    def test_remake_cannot_move_or_drop_an_existing_target(self):
+        second = self.marked()
+        for groups in ([1], [2], [1, 2, 3]):
+            with self.subTest(groups=groups):
+                self.refused("stale_client", self.update, second, onetime={"group_nos": groups})
+        self.refused("stale_client", self.update, second, onetime={"group_nos": [2, 3]},
+                     lines=_lines(SECOND, names="AC"), prep_groups=EVENING_APART, mixes=[])
+        self.assertEqual(self.carry(second)["action"], "restore")
+        changed = self.update(second, onetime={"echo": second["onetime"]}, lines=_lines(SECOND, names="AC"),
+                              prep_groups=EVENING_APART, mixes=[])
+        self.refused("stale_client", self.update, changed, onetime={"group_nos": [2, 3]})
+        self.refused("stale_client", self.update, changed, onetime={"group_nos": [1]})
+        self.assertEqual(self.carry(changed), {"action": "unset"})
+
+    def test_remake_keeps_the_mark_for_every_excluded_drug(self):
+        groups = [_group(1, "separate", ["evening", "morning"], 2)]
+        lines = _lines(SECOND)
+        lines[0]["pack_exclusion"] = "preference"
+        selection = {"group_nos": [1], "exclusion_positions": [1]}
+        second = self.register(self.first, SECOND, lines=lines, groups=groups, onetime=selection)
+        for field in selection:
+            self.refused("stale_client", self.update, second, onetime={field: selection[field]})
+        self.assertEqual(json.loads(self.column(second)), second["onetime"])
+
+    def test_recovery_disables_marks_and_restoration_but_preserves_saved_entries(self):
+        with patch.object(store, "RECOVERY", True):
+            self.assertEqual(self.carry(self.first, SECOND), {"action": "carry"})
+        second = self.marked()
+        with patch.object(store, "RECOVERY", True):
+            self.refused("onetime.disabled", self.register, second, THIRD, groups=EVENING_APART,
+                         onetime={"source_binding": second["onetime"]["binding"], "group_nos": [2, 3]})
+            self.refused("onetime.disabled", self.update, second, onetime={"group_nos": [2, 3]})
+            self.refused("stale_client", self.update, second, note="印のない旧画面")
+            kept = self.update(second, onetime={"echo": second["onetime"]}, note="合成の訂正")
+            self.assertEqual(self.carry(kept), {"action": "unset"})
+            self.assertEqual(self.audited(kept, "update")["onetime"], second["onetime"])
+            self.assertEqual(self.audited(second)["onetime"], second["onetime"])
+        self.assertEqual(self.carry(kept)["action"], "restore")
+
+    def test_first_mark_on_correction_after_source_period_confirmation(self):
+        second = self.register(self.first, SECOND, groups=EVENING_APART)
+        self.w.write("prescription.confirm-periods",
+                     {"id": self.first["prescription_id"], "expected_version": self.first["version"]})
+        marked = self.update(second, onetime={"group_nos": [2, 3]})
+        self.assertEqual(self.carry(marked)["action"], "restore")
+        self.assertEqual(marked["onetime"]["normal"]["version"], self.first["version"])
+
+    def test_first_mark_must_not_use_revised_source_packaging(self):
+        second = self.register(self.first, SECOND, groups=EVENING_APART)
+        self.update(self.first, lines=_lines(FIRST), prep_groups=EVENING_APART, mixes=[])
+        marked = self.update(second, onetime={"group_nos": [2, 3]})
+        self.assertIsNone(marked["onetime"]["normal"])
+        self.assertEqual(self.carry(marked), {"action": "unset"})
+
+    def test_restored_backup_preserves_the_mark_and_audit(self):
+        second = self.marked(confirm=True)
+        proposal = self.carry(second)
+        self.assertEqual(proposal["action"], "restore")
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        with closing(kit.connect(folder / "backup.db")) as backup:
+            self.assertFalse(self.db.in_transaction)
+            self.db.backup(backup)
+            with closing(kit.connect(folder / "restored.db")) as restored:
+                backup.backup(restored)
+        with closing(kit.connect(folder / "restored.db")) as db, patch.object(self.w, "db", db), patch.object(self, "db", db):
+            count = db.total_changes
+            self.assertEqual(json.loads(self.column(second)), second["onetime"])
+            self.assertEqual(self.audited(second)["onetime"], second["onetime"])
+            self.assertEqual(self.carry(second), proposal)
+            self.assertEqual(db.total_changes, count)
+
     def test_changed_dose_expires_and_never_becomes_an_ordinary_copy(self):
         second = self.marked()
         changed = self.update(second, onetime={"echo": second["onetime"]}, lines=_lines(SECOND, amount="2"),
