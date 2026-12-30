@@ -6,10 +6,12 @@ from homecare_records import InvalidFields, calendar_date
 from mcs_util import payload_hash, positive
 import pharmacy_dispensing_sources as sources
 import pharmacy_regular_continuation as continuation
+import pharmacy_residual_adjustments as adjustments
 import pharmacy_residual_dispensing as dispensing
 import pharmacy_residual_reconciliation as reconciliation
 import pharmacy_rp as rp
 import pharmacy_schedule_preview as schedules
+from pharmacy_schedule_recheck import recheck
 import pharmacy_staff
 
 
@@ -25,7 +27,8 @@ def _require(valid):
 
 def _changes(request, count):
     """行の変更は明示選択と一対一にする。根拠・担当者・承認フラグを入力値から受け取らない。"""
-    _require(isinstance(request, dict) and not request.keys() - {"operation", "changes", "expected_revision", "protected_positions"})
+    fields = {"operation", "changes", "expected_revision", "expected_recheck", "protected_positions"}
+    _require(isinstance(request, dict) and not request.keys() - fields)
     if "expected_revision" in request:
         revision = request["expected_revision"]
         _require(isinstance(revision, str) and re.fullmatch("[0-9a-f]{64}", revision))
@@ -148,16 +151,35 @@ def _snapshot(db, draft, ctx, lines, *, revision, protected):
                 medication_changes=draft.get("medication_changes") or [])
 
 
-def _inquiry_revision(db, draft):
-    """前回に対応する行がない訂正も、試算後の照会更新を見落とさない。"""
+def _inquiry_revisions(db, draft):
+    """照会の回答で古い案を止める。対象を限定できないときは全剤を再検討する。"""
     pid = draft.get("prescription_id")
+    by_line = [[] for _ in draft["lines"]]
     if not pid:
-        return None
+        return by_line
     rows = db.execute(
-        "SELECT inquiry_id,version FROM pharmacy_inquiries WHERE patient_id=? AND "
+        "SELECT inquiry_id,version,prescription_id,sent_prescription_version,reflected_prescription_id,"
+        "reflected_version,target_drug,reflected_scope,status FROM pharmacy_inquiries WHERE patient_id=? AND "
         "(prescription_id=? OR reflected_prescription_id=?) AND status!='draft' ORDER BY inquiry_id",
-        (draft["patient_id"], pid, pid))
-    return payload_hash([tuple(row) for row in rows])
+        (draft["patient_id"], pid, pid)).fetchall()
+    if not rows:
+        return by_line
+    stored = [dict(row, line_key=row["position"], ordinal=i) for i, row in enumerate(db.execute(
+        "SELECT position,drug_name,drug_code,code_system FROM pharmacy_prescription_lines "
+        "WHERE prescription_id=? ORDER BY position", (pid,)))]
+    for inquiry in rows:
+        # 回答の本文や数量から対象を推測しない。照会の版だけを比較し、反映を確定しない。
+        targets = range(len(by_line))
+        if inquiry["prescription_id"] == pid and inquiry["sent_prescription_version"] == draft["current_version"]:
+            scope, error = adjustments._resolve_scope(dict(inquiry), stored, has_stored_positions=True)
+            if not error and scope and all(
+                    row["ordinal"] < len(by_line) and all(row[k] == draft["lines"][row["ordinal"]].get(k)
+                                                          for k in ("drug_name", "drug_code", "code_system"))
+                    for row in scope):
+                targets = [row["ordinal"] for row in scope]
+        for index in targets:
+            by_line[index].append((inquiry["inquiry_id"], inquiry["version"]))
+    return by_line
 
 
 def preview(db, draft, request, ctx):
@@ -167,7 +189,7 @@ def preview(db, draft, request, ctx):
     if supply or operation.get("days_input") == "effective_days":
         revision, confirmed = _verified_days(db, draft, ctx, changes, supply=bool(supply))
     else:
-        revision, confirmed = _inquiry_revision(db, draft), set()
+        revision, confirmed = None, set()
     before = _snapshot(db, draft, ctx, draft["lines"], revision=revision, protected=protected)
     proposed = []
     for n, line in enumerate(draft["lines"], 1):
@@ -179,15 +201,14 @@ def preview(db, draft, request, ctx):
         proposed.append(row)
     after = _snapshot(db, draft, ctx, proposed, revision=revision, protected=protected)
     result = schedules.build_schedule_preview(before, after, operation=operation)
-    # 内部の照合用スナップショットをクライアントに渡さず、同じ読取りの版だけで旧案を失効させる。
-    current = payload_hash([draft.get("digest"), ctx.staff_id, before["revision"], after["revision"],
-                            sorted(protected), result["revision"]])
-    stale = request.get("expected_revision", current) != current
+    before["inquiry_revisions"] = _inquiry_revisions(db, draft)
+    current, reasons = recheck(draft, ctx, before, after, result, request)
+    stale = bool(reasons)
     eligible = {row["position"] for row in result["lines"] if row["decision"] == "eligible"}
     unverified = sorted(supply - confirmed)
     applicable = not stale and not unverified and result["auto_applicable"] and changes.keys() <= eligible
-    validation = {"current_revision": current, "stale": stale, "stale_reasons": ["revision_changed"] if stale else [],
+    validation = {"current_revision": current, "stale": stale, "stale_reasons": reasons,
                   "applicable": applicable, "partial_allowed": False, "unverified_supply_positions": unverified}
     return {**{k: v for k, v in result.items() if k != "snapshot"}, "revision": current,
-            "status": "hold" if unverified else result["status"], "auto_applicable": applicable,
+            "status": "hold" if stale or unverified else result["status"], "auto_applicable": applicable,
             "requires_review": stale or result["requires_review"], "validation": validation}
