@@ -162,6 +162,18 @@ def _text(item):
     return _STATES.get(item["state"]) or f"{item['value']}{item['unit'] or ''}"
 
 
+def _dispensing_text(evidence, field):
+    """同じ項目の調剤記録を並べる。電子お薬手帳の調剤日や量から交付は判断しない。"""
+    records = [item for item in evidence if item["field"] == field and _usable(item)]
+    actual = [_text(item) for item in records if item["role"] == "actual"]
+    notebook = [_text(item) for item in records if item["role"] == "notebook_actual"]
+    if not notebook:
+        return "・".join(f"実績{value}" for value in actual) or "実績記録なし"
+    details = [f"調剤実績{value}" for value in actual]
+    details.extend(f"電子お薬手帳の調剤記録{value}" for value in notebook)
+    return "・".join([*details, "交付実績は未確認"])
+
+
 def _summary(evidence, reflected):
     """変更した項目を単位付きで1行にし、比較できなかった項目と分ける。実績がない量を交付済みとは表さない。"""
     changes, held, compared = [], [], 0
@@ -186,11 +198,9 @@ def _summary(evidence, reflected):
         compared += 1
         if (base["value"], base["unit"]) == (now["value"], now["unit"]):
             continue
-        actual = [f"{name}{_text(item)}" for role, name in (("actual", "実績"), ("notebook_actual", "手帳実績"))
-                  for item in evidence if item["role"] == role and item["field"] == field and _usable(item)]
         changes.append(f"{_LABELS.get(field, field)} {'照会後指示' if base['role'] == 'effective' else '原指示'}"
                        f"{_text(base)}→{'入力' if now['role'] == 'draft' else '保存版'}{_text(now)}"
-                       f"（{'・'.join(actual) or '実績記録なし'}）")
+                       f"（{_dispensing_text(evidence, field)}）")
     status = "changed" if changes else "not_compared" if held or not compared else "unchanged"
     return "／".join(changes) or None, status, held
 
