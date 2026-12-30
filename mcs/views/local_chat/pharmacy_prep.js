@@ -244,7 +244,7 @@ function rxPrepEditor(grid, unmark) {
   const once = grid.onetime = (() => {
     let saved, copying, manual, initial, stored, cleared, problem;
     const chosen = new Map(), controls = new Map();
-    const displayedDraft = new Set(), decisions = new Map();
+    const displayedDraft = new Set(), decisions = new Set();
     let manualEdits, appliedBase, draft;
     const target = ({group_no, kind, timings, positions}) => ({group_no, kind, timings, positions});
     const shape = group => JSON.stringify([group.kind, [...group.keys].sort(), [...(group.timings || [])].sort()]);
@@ -256,14 +256,13 @@ function rxPrepEditor(grid, unmark) {
       if (!saved) drugs.sort(([a], [b]) => a.localeCompare(b));
       return JSON.stringify([shape(group), group.label || "", group.note || "", drugs]);
     }
-    // Splits, defaults and copy plans can rebuild every group. A restored
-    // change follows the surviving drug/time cells, never a group object.
-    const cells = group => group.keys.flatMap(key => (group.timings || []).map(time =>
-      JSON.stringify([key, time, group.kind])));
+    // Packaging survives a change of schedule, even if no time is set yet.
+    // Track the restored rows by method. Only the decision needs exact times.
+    const subjects = group => group.keys.map(key => JSON.stringify([key, group.kind]));
     function entries(rows = named()) {
       const list = [];
       function add(owner, group, members, position) {
-        const restored = draft ? cells(group).filter(cell => draft.cells.has(cell)) : [];
+        const restored = draft && subjects(group).some(subject => draft.targets.has(subject));
         const text = members.map(row => row.drugLabel + " " + row.inputs.drug_name.value).join("・") +
           "の" + rxTimings(group.timings) + "は" + (position ? "包外" : RX_PREP_KINDS[group.kind]);
         list.push({owner, group, members, position, restored, text, key: binding(group, members)});
@@ -328,36 +327,32 @@ function rxPrepEditor(grid, unmark) {
       // Compare every restore with the source, even after applying a copy
       // plan that also contained the user's own changes.
       const changed = entries(grid.rows()).filter(({group}) => !initial?.has(shape(group)));
-      const targets = new Set(changed.flatMap(({group}) => cells(group)));
+      const targets = new Set(changed.flatMap(({group}) => subjects(group)));
       if (!targets.size) return;
       const sameEdition = grid.editionScope(), actor = grid.actorInfo();
-      draft = {cells: targets, current: () => sameEdition() && rxEqual(actor, grid.actorInfo())};
+      draft = {targets, current: () => sameEdition() && rxEqual(actor, grid.actorInfo())};
     }
     // A decision is valid only for the complete current bag, products and
     // timings. Several bags can require independent decisions after a split.
-    const undecided = ({restored, key}) => restored.some(cell => decisions.get(cell) !== key);
-    function decide({restored, key}) {
-      for (const cell of restored) decisions.set(cell, key);
-    }
+    const undecided = ({restored, key}) => restored && !decisions.has(key);
     function rememberChoices() {
       if (!manual || saved) return;
       const marks = new Map(chosen);
-      const previous = new Map(decisions);
-      const before = new Map(entries().map(({owner, key, restored}) =>
-        [key, {owner, binding: manualEdits.get(owner), restored}]));
+      const previous = new Set(decisions);
+      const before = new Map(entries().map(({owner, key}) =>
+        [key, {owner, binding: manualEdits.get(owner)}]));
       // Run after the revision check, while the edited groups are still live.
       // Decisions made on unrelated drugs since this edit stay in place.
       return () => {
         for (const {key} of entries()) {
-          if (!before.delete(key) && !marks.has(key)) chosen.delete(key);
+          if (before.delete(key)) continue;
+          if (!marks.has(key)) chosen.delete(key);
+          decisions.delete(key);
         }
-        for (const [key, {owner, binding, restored}] of before) {
+        for (const [key, {owner, binding}] of before) {
           if (binding) manualEdits.set(owner, binding);
           else manualEdits.delete(owner);
-          for (const cell of restored) {
-            if (previous.has(cell)) decisions.set(cell, previous.get(cell));
-            else decisions.delete(cell);
-          }
+          if (previous.has(key)) decisions.add(key);
           if (marks.has(key)) chosen.set(key, marks.get(key));
         }
       };
@@ -393,7 +388,7 @@ function rxPrepEditor(grid, unmark) {
     function currentEligibility() {
       const blocked = protectedRows(named());
       const changed = ({group, key, owner, restored}) => {
-        if (restored.length) return !initial?.has(shape(group));
+        if (restored) return !initial?.has(shape(group));
         return manualEdits.get(owner) === key && !(appliedBase || initial)?.has(shape(group));
       };
       return item => {
@@ -415,6 +410,12 @@ function rxPrepEditor(grid, unmark) {
     }
     function choices(list = entries()) {
       const live = list.filter(currentEligibility());
+      // Expire choices as soon as the bag changes or becomes ineligible.
+      // Only the explicit undo operation can restore the previous choice.
+      if (decisions.size) {
+        const current = new Set(live.map(item => item.key));
+        for (const key of decisions) if (!current.has(key)) decisions.delete(key);
+      }
       const pending = live.filter(undecided);
       // Offer a joint decision only for an unambiguous one-row reduction.
       // Both controls name the outcome for the remaining group.
@@ -540,10 +541,10 @@ function rxPrepEditor(grid, unmark) {
           if (!stale) {
             const current = choices().find(item => item.owner === owner && item.key === key);
             if (!current || current.bag?.key !== bag?.key || current.bag?.owner !== bag?.owner) return;
-            if (bag) decide(current.bag);
-            decide(current);
+            if (bag) decisions.add(bag.key);
+            if (current.restored) decisions.add(key);
           } else {
-            for (const [cell, decision] of decisions) if (decision === key) decisions.delete(cell);
+            decisions.delete(key);
           }
           if (selected || regular) chosen.delete(key);
           else chosen.set(key, text);
@@ -562,10 +563,13 @@ function rxPrepEditor(grid, unmark) {
         const edit = grid.prepTarget(position ? "exclusions" : groups, position || i + 1);
         const at = buttons.indexOf(edit);
         if (at < 0) continue;
-        if (missing.delete(key)) chosen.set(key, text);
+        if (missing.delete(key)) {
+          if (undecided(item)) chosen.delete(key);
+          else chosen.set(key, text);
+        }
         const control = toggle(item);
         const pair = el("div", null, "rx-prep-fields", edit);
-        if (item.restored.length) displayedDraft.add(key);
+        if (item.restored) displayedDraft.add(key);
         if (undecided(item)) {
           control.rxTargets = edit.rxTargets;
           pair.append(el("span", "下書きの変更　" + text, "hc-note"));
@@ -573,7 +577,7 @@ function rxPrepEditor(grid, unmark) {
           pair.append(el("div", null, "rx-prep-fields", control, toggle(item, true)));
         } else {
           pair.append(control);
-          if (item.restored.length && !chosen.has(key)) pair.append(el("span", "通常の変更", "hc-note"));
+          if (item.restored && !chosen.has(key)) pair.append(el("span", "通常の変更", "hc-note"));
         }
         buttons.splice(at, 1, pair);
         if (chosen.has(key)) buttons.splice(at + 1, 0, el("span", "今回だけ　" + text + " → 次回はこの変更を引き継ぎません", "hc-note"));
@@ -594,16 +598,20 @@ function rxPrepEditor(grid, unmark) {
         if (plan.type === "batch" && !plan.packaging) return;
         const edited = plan.type === "exclude" ? plan.row : plan.type === "cell" ? plan.values : plan.item || grid.prep.groups.at(-1);
         const item = entries().find(entry => entry.group === edited || entry.owner === edited);
-        if (item && !item.restored.length) manualEdits.set(item.owner, item.key);
+        if (item && !item.restored) manualEdits.set(item.owner, item.key);
       },
       validate(issue, fields) {
         if (draft && !draft.current()) {
+          if (decisions.size) {
+            decisions.clear();
+            displayedDraft.clear();
+          }
           issue(grid.rows()[0]?.op, "復元した包装の処方か入力権限が変わりました。処方を開き直してください。");
         }
         if (draft && (!copying || copying.binding())) {
           // Product selection and timing edits need not redraw the legend.
           // Validate the live targets, refreshing controls only when they changed.
-          const live = choices().filter(item => item.restored.length);
+          const live = choices().filter(item => item.restored);
           if (live.length !== displayedDraft.size || live.some(item => !displayedDraft.has(item.key))) {
             const {changes, numbers} = grid.mixPlan();
             grid.drawPrepLegend(changes, numbers);

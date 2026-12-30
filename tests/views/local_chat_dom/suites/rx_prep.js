@@ -784,6 +784,101 @@ async function checkRestoredCells(copy, remove = false) {
   } finally {h.restore();}
 }
 
+async function checkRestoredSchedule(excluded) {
+  const h = rxWorkspaceHarness();
+  const record = rxPreviousRecord({prescription_id: null, instructions: [], mixes: [], rp_numbers: [1, 1],
+    lines: rxPreviousRecord().lines.slice(0, 2)});
+  if (excluded) {
+    record.prep_groups[0].positions = [2];
+    record.lines[0].one_pack = null;
+  }
+  try {
+    const first = await draftWorkspace(h, record);
+    if (excluded) first.menu(1, "x");
+    else first.edit("包A");
+    first.field(excluded ? "reason" : "kind").value = excluded ? "preference" : "separate";
+    first.apply();
+    button(first.grid.legend, "今回だけ").click();
+    const value = first.snapshot();
+    const w = await draftWorkspace(h, record), {form, grid} = w;
+    const issues = () => h.run("rxProblems")(form).filter(issue => issue.text.includes("通常の変更"));
+    const change = time => {
+      for (const box of grid.rps()[0].timingBoxes) box.checked = box.name === "timing-" + time;
+      if (!excluded) {
+        grid.prepTarget("prep_groups", 1).click();
+        for (const box of w.panel.querySelectorAll('[name="prep_timing"]')) box.checked = box.value === time;
+        w.apply();
+      }
+      return issues();
+    };
+    const pending = () => {
+      assert.equal(issues().length, 1);
+      assert.equal(issues()[0].input, draftChoice(grid, excluded));
+      assert.match(issues()[0].input.getAttribute("aria-label"), excluded ? /夕は包外/ : /夕は別包/);
+      assert.equal(JSON.stringify(grid.onetime.request()), "{}");
+    };
+    await w.restore(value);
+    assert.equal(issues().length, 1);
+    const stale = draftChoice(grid, excluded, true);
+    change("evening");
+    stale.click();
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.created().length + h.reviews.length, 0);
+    pending();
+    draftChoice(grid, excluded, true).click();
+    assert.equal(issues().length, 0);
+    assert.equal(change("").length, 0);
+    assert.equal(draftChoice(grid, excluded), undefined);
+    change("evening");
+    pending();
+    draftChoice(grid, excluded).click();
+    assert.deepEqual(JSON.parse(JSON.stringify(grid.onetime.request())),
+      {onetime: excluded ? {exclusion_positions: [2]} : {group_nos: [1]}});
+    change("morning");
+    assert.equal(JSON.stringify(grid.onetime.request()), '{"onetime":{"group_nos":[]}}');
+    button(grid.legend, "指定を外す").click();
+    assert.equal(issues().length, 1);
+    draftChoice(grid, excluded, true).click();
+    assert.equal(issues().length, 0);
+    if (excluded) {
+      const reason = value => {
+        grid.prepTarget("exclusions", 2).click();
+        w.field("reason").value = value;
+        w.apply();
+      };
+      for (const protection of ["physician", "light", "moisture"]) {
+        reason(protection);
+        assert.equal(draftChoice(grid, true), undefined);
+        assert.equal(issues().length, 0);
+        reason("preference");
+        assert.equal(issues().length, 1);
+        draftChoice(grid, true, true).click();
+      }
+      grid.prepTarget("exclusions", 2).click();
+      w.click("包外を解除");
+      assert.equal(issues().length, 0);
+      button(grid.history.bar, "直前の包装変更を戻す").click();
+      assert.equal(issues().length, 0);
+      assert.ok(draftChoice(grid, true));
+    }
+    change("");
+    const incomplete = w.snapshot();
+    await w.restore(incomplete);
+    change("evening");
+    pending();
+    draftChoice(grid, excluded, true).click();
+    assert.equal(issues().length, 0);
+    const viewSource = grid.viewSource;
+    grid.viewSource = () => ({...record, version: record.version + 1});
+    draftChoice(grid, excluded).click();
+    assert.ok(h.run("rxProblems")(form).some(issue => issue.text.includes("開き直し")));
+    assert.equal(JSON.stringify(grid.onetime.request()), "{}");
+    grid.viewSource = viewSource;
+    pending();
+  } finally {h.restore();}
+}
+
 async function checkRestoredTimes() {
   const h = rxWorkspaceHarness();
   const source = rxPreviousRecord({prescription_id: null, instructions: [], mixes: [], rp_numbers: [1, 1],
@@ -813,6 +908,21 @@ async function checkRestoredTimes() {
     button(grid.history.bar, "直前の包装変更を戻す").click();
     assert.equal(issues().length, 1);
     assert.equal(JSON.stringify(grid.onetime.request()), "{}");
+    // Rebuilding the same bag by hand differs from undoing a split.
+    draftChoice(grid, false, true).click();
+    grid.prepTarget("prep_groups", 1).openCell(row, {key: row.dataset.key, timing: "morning"});
+    w.field("kind").value = "one_pack";
+    w.apply();
+    assert.equal(issues().length, 2);
+    for (const number of [3, 2]) {
+      grid.prepTarget("prep_groups", number).click();
+      w.click("まとめを外す");
+    }
+    grid.prepTarget("prep_groups", 1).click();
+    w.field("timing").checked = true;
+    w.apply();
+    assert.equal(issues().length, 1);
+    assert.match(issues()[0].input.getAttribute("aria-label"), /見本錠A.*見本錠B.*朝.*夕.*別包/);
   } finally {h.restore();}
 }
 
@@ -3868,6 +3978,8 @@ module.exports = [
   whenPharmacy(collected("1867 服用・投与で分けた後も残る別包を選び直す", () => checkRestoredCells(false))),
   whenPharmacy(collected("1867 写し元の印を外した後も別包を選び直す", () => checkRestoredCells(true))),
   whenPharmacy(collected("1867 印のある行を外して復元しても別包を選び直す", () => checkRestoredCells(true, true))),
+  whenPharmacy(collected("1867 復元後の時点変更と希望包外の選び直し", () => checkRestoredSchedule(true))),
+  whenPharmacy(collected("1867 復元後の時点変更と別包の選び直し", () => checkRestoredSchedule(false))),
   whenPharmacy(collected("1867 服用・投与で分けた朝と夕の別包を独立して選ぶ", checkRestoredTimes)),
   whenPharmacy(collected("1867 復元後に行を外して残った別包を選び直す", () => checkRestoredMembers())),
   ...["physician", "light", "moisture", "preference"].map(reason =>
