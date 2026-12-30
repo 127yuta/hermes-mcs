@@ -23,30 +23,33 @@ def _accepted(period, line, previous):
             and _same_source(previous, basis.get("previous_prescription_id"), basis.get("previous_version")))
 
 
-def summarize(draft, shown):
+def summarize(draft, shown, *, unpaired=None):
     """新しい取得を行わず、比較・採用済みの開始日・未採用の案を同じ入力順で集計する。"""
     comparison = draft["selection"]
     previous = comparison["previous"]
     starts, review = shown.get("regular_starts", {}), shown.get("period_review", {})
     periods = review.get("periods") or ()
+    unpaired = unpaired or {}
     offered = _offered(starts, previous)
     proposed = {row["position"]: row for row in starts.get("lines", ())}
     allowed = not review or review["can_register"]
     roles = _roles(draft)
     lines, decisions = [], []
     for n, (line, rp_no) in enumerate(zip(draft["lines"], draft["rp_numbers"], strict=True), 1):
-        period = periods[n - 1] if n <= len(periods) else {}
-        offer = proposed.get(n, {})
+        period = periods[n - 1] if n <= len(periods) else unpaired.get(n) or {}
+        accepted = _accepted(period, line, previous)
+        pending = n in unpaired and period.get("origin") == "auto" and not accepted
+        offer = {} if pending else proposed.get(n, {})
         origin = period.get("origin")
         day = line.get("started_on")
         automatic = None
-        if allowed and day and _accepted(period, line, previous):
+        if allowed and day and accepted:
             automatic = day
         elif (allowed and not day and not line.get("ended_on") and origin in (None, "unknown_draft")
               and offer.get("decision") == "auto_initial" and offer.get("reference_started_on") == offered.get(n)):
             automatic = offered.get(n)
-        manual = not automatic and (day or line.get("ended_on") or origin in ("manual", "manual_retype_auto",
-                                                                            "cleared", "batch_reference"))
+        manual = not (automatic or pending) and (day or line.get("ended_on") or origin in (
+            "manual", "manual_retype_auto", "cleared", "batch_reference"))
         lines.append(dict(line, position=n, rp_no=rp_no, role=roles.get(n), manual_override=bool(manual)))
         if automatic or offer:
             decisions.append(dict(position=n, decision="auto_initial" if automatic else "reference_only",
