@@ -321,6 +321,73 @@ const prepPage = (label, version = 3) => {
     previous: [{patient_id: rx.patient_id, prescription_id: rx.prescription_id, version}], more: false, history_revision: String(version)};
 };
 
+async function checkDefaultUndo() {
+  const h = rxWorkspaceHarness();
+  try {
+    const version = {revision: 2, effective_on: "2026-12-01"};
+    const values = {packs: [{label: "朝の薬", timings: ["morning"]}], print: [], drugs: [
+      {kind: "exclude", code_system: "mhlw_medicine", drug_code: "690000001", reason: "preference", note: "本人希望", drug_name: "合成薬A"},
+      {kind: "crush", code_system: "mhlw_medicine", drug_code: "690000002", reason: "個別", drug_name: "合成薬B"},
+    ]};
+    h.answers[prepRoute] = {items: [{...version, values}]};
+    for (const mode of ["keep", "undo", "auto", "retype", "clear", "timing", "source"]) {
+      const source = rxPreviousRecord();
+      h.answers[historyRoute] = {items: [source], previous: [source], more: false};
+      const form = h.run("rxForm")(1, null, () => {});
+      await settle();
+      await form.querySelector(".rx-do").onclick();
+      await settle();
+      const grid = form.grid, rp = grid.rps()[0], start = rp.inputs.started_on;
+      h.type(form, "2026-12-18", form.querySelector('[name="issued_on"]'));
+      const manual = mode === "keep" || mode === "undo";
+      if (manual) h.type(form, "2026-12-19", start);
+      await settle();
+      const snapshot = () => structuredClone(grid.collect());
+      const proof = () => structuredClone(grid.defaultPrep.request()?.prep_default);
+      const prior = snapshot();
+      await button(form, "いつもの調剤方法を入れる").onclick();
+      const adopted = snapshot(), expected = {...version, group_nos: [1, 2], exclusion_positions: [1]};
+      assert.deepEqual(proof(), expected);
+      grid.prepTarget("prep_groups", 1).click();
+      grid.prepPanel.querySelector('[name="prep_label"]').value = "変更後";
+      button(grid.prepPanel, "入力に反映").click();
+      assert.deepEqual(proof(), {...expected, group_nos: [2]});
+      const undo = button(grid.history.bar, "直前の包装変更を戻す");
+      if (!manual) {
+        const selecting = h.run("rxPrepRevision")(grid, true);
+        assert.equal(selecting(), true);
+        rp.applyRegularStart({on: "2026-12-18", through: "2027-01-14"}, "2026-12-17");
+        assert.equal(selecting(), false, "a pending batch selection must still check the dates");
+        if (mode === "retype" || mode === "clear") h.type(form, mode === "clear" ? "" : start.value, start);
+        if (mode === "timing") rp.timingBoxes[0].checked = !rp.timingBoxes[0].checked;
+        if (mode === "source") source.version++;
+        if (mode !== "auto") {
+          const edited = snapshot();
+          undo.click();
+          assert.deepEqual(snapshot(), edited, mode);
+          assert.deepEqual(proof(), {...expected, group_nos: [2]});
+          continue;
+        }
+      }
+      // Undo fills omitted label and timing fields on the crush group.
+      if (mode !== "keep") {
+        undo.click();
+        assert.deepEqual(snapshot(), adopted);
+        assert.deepEqual(proof(), expected);
+      }
+      button(form, mode === "keep" ? "反映分を外す" : "前回の調剤方法に戻す").click();
+      const result = snapshot();
+      assert.equal(proof(), undefined);
+      assert.equal(result.lines[0].pack_exclusion, "");
+      if (mode !== "keep") assert.deepEqual(result, prior);
+      else {
+        assert.equal(result.lines[0].started_on, "2026-12-19");
+        assert.deepEqual(result.prep_groups, [{...adopted.prep_groups[0], label: "変更後"}]);
+      }
+    }
+  } finally {h.restore();}
+}
+
 async function checkAppliedDefaults() {
   const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
   const preview = "pharmacy/prescription.preview", create = "pharmacy/prescription.create";
@@ -1061,6 +1128,7 @@ module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryRes
   checkPrepRegisterChangesActor, checkPrepRegisterPendingActorChange]
   .map(test => whenPharmacy(collected("1426 " + test.name, test)));
 
+module.exports.push(whenPharmacy(collected("1750 checkDefaultUndo", checkDefaultUndo)));
 module.exports.push(whenPharmacy(collected("1750 checkDefaultMembership", checkDefaultMembership)));
 module.exports.push(whenPharmacy(collected("1750 checkAppliedDefaults", checkAppliedDefaults)));
 module.exports.push(whenPharmacy(collected("1874 continuation manual", () => require("../rx_carryover").checkCarryover("manual"))));

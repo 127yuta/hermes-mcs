@@ -32,7 +32,7 @@ function rxPrepRevision(grid, selecting = false) {
       source?.read_source_version, paper?.trace, rxPrepBasis(grid),
       rows.map((row, i) => [row.dataset.key, row.loadedPosition, lines[i].rp_no, lines[i].direction_master,
         lines[i].unreadable_direction, selecting && row.dataset.selected === "1"]),
-      grid.prep, rps.map(rp => rxBatchInputs(grid, rp)), edits, instruction_state, unreadable_targets]);
+      grid.prep, rps.map(rp => rxBatchInputs(grid, rp, null, {prepUndo: !selecting})), edits, instruction_state, unreadable_targets]);
   };
   const previous = state();
   return () => allowed() && (!unchanged || unchanged()) && rxCanEnter(hc.patient) && (!hc.resident || !!hc.actor) &&

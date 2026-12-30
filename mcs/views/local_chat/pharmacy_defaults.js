@@ -106,7 +106,11 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
   const bar = el("div", null, "rx-default-bar", {role: "status"});
   const action = (label, onclick) => el("button", label, "button", {type: "button", onclick});
   const enter = action("いつもの調剤方法を入れる", () => bar.apply());
-  const protectedState = () => JSON.stringify([grid.prep.groups, grid.prep.mixes, grid.collectInstructions?.(),
+  // Packaging undo fills omitted fields with their empty defaults. Compare
+  // the same group values for undo, edit protection and adoption tracking.
+  const signature = group => JSON.stringify([group.kind, group.label || "", group.note || "",
+    [...(group.timings || [])].sort(), [...group.keys].sort()]);
+  const protectedState = () => JSON.stringify([grid.prep.groups.map(signature), grid.prep.mixes, grid.collectInstructions?.(),
     grid.rows().filter(row => row.line.one_pack || row.line.pack_exclusion || row.line.pack_exclusion_note)
       .map(row => [row.dataset.key, grid.mixMember(row), row.line.one_pack, row.line.pack_exclusion, row.line.pack_exclusion_note])]);
   const rowState = input => JSON.stringify([input, grid.rows().map(row => row.dataset.key), protectedState()]);
@@ -153,8 +157,6 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
   // A number is only meaningful inside one submission. Filter and renumber
   // the same live groups and named rows as grid.collect, including after undo.
   grid.defaultPrep = bar;
-  const signature = group => JSON.stringify([group.kind, group.label || "", group.note || "",
-    [...(group.timings || [])].sort(), [...group.keys].sort()]);
   const retained = (group, keys) => applied.groups.get(group) === signature(group) && group.keys.every(key => keys.has(key));
   const excluded = row => {
     const mark = applied?.marks.get(row);
