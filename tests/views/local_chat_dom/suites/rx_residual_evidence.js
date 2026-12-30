@@ -41,6 +41,27 @@ async function checkEvidence() {
     assert.deepEqual(h.reads.filter(([r]) => r === route), [[route, {patient: 1, prescription: 7, part: "evidence"}]]);
     assert.match(content(area), /処方　28日分.*交付案　28日分.*手持ち（使用後）　0錠.*使用記録あり　7錠/s);
     assert.doesNotMatch(content(area), /交付実績|7日分/);
+    const byName = () => {
+      const d = evidence(rx), match = d.reconciliation;
+      Object.assign(d.counts[0], {drug_name: rx.lines[0].drug_name, drug_code: "", code_system: "", reasons: ["name_only", "in_use"]});
+      Object.assign(match.uses[0], {state: "recheck", reasons: ["name_only"], suggested_days: 7});
+      Object.assign(match.lines[0], {use_id: null, active_days: null, reasons: ["name_only"]});
+      return d;
+    };
+    h.answers[route] = byName();
+    await load.onclick();
+    assert.match(content(area), /規格を確認.*使用量　7錠/s);
+    assert.doesNotMatch(content(area), /手持ち（使用後）|使用記録あり|7日分|交付日数を試算/);
+    for (const alter of [d => d.reconciliation.uses[0].cancelled_at = 123,
+      d => d.reconciliation.uses[0].line_no++, d => d.reconciliation.uses[0].current_version++,
+      d => d.reconciliation.uses[0].line_key = null, d => d.reconciliation.uses[0].drug_key = "690000099",
+      d => d.counts[0].version++, d => d.counts[0].drug_name += "別", d => d.counts[0].drug_code = "690000099",
+      d => d.reconciliation.uses.push({...d.reconciliation.uses[0], use_id: 32})]) {
+      const data = h.answers[route] = byName();
+      alter(data);
+      await load.onclick();
+      assert.doesNotMatch(content(area), /7錠|7日分|手持ち（使用後）/);
+    }
     // Competing 28→21 and 28→14 day answers leave the original 28 days in force.
     const conflict = h.answers[route] = evidence(rx);
     const {basis, lines} = conflict.reconciliation;

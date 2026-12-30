@@ -1,0 +1,21 @@
+{
+  "category": "fixed",
+  "title": "薬剤名だけが一致する残薬は数量で記録",
+  "summary": "薬剤名だけが一致したときは、残薬と同じ単位で使った数量を入力します。確認画面で差し引く数量と反映先を照合でき、処方の訂正時にも対応する使用量が分かります。",
+  "upgrade": "以前の下書きに「日分」が残っていたら、規格を確認し、入力単位を「錠」などに変えて数量を入れ直してください。",
+  "details": [
+    "薬剤名だけが一致した場合は日数に換算せず、過去の服用期間案を「記録時の案」として区別します。日数から数量への切り替え時に以前の数字は使いません。",
+    "残薬と処方の薬をコードで照合できた場合は、服用日程や単位などの条件を満たせば日数で入力できます。確認画面では日数と差し引く数量を並べます。",
+    "入力した数量と確認時の数量が違うときは記録を止めます。処方の訂正時に薬と使用記録を照合できなければ、以前の使用量を別の薬には表示しません。"
+  ],
+  "refs": [
+    "#1757",
+    "#1759",
+    "mcs/views/local_chat/pharmacy_residuals.js",
+    "mcs/views/local_chat/pharmacy_receipts.js",
+    "mcs/views/local_chat/homecare.css",
+    "docs/specs/pharmacy-prescription-entry.md",
+    "docs/guides/manual/prescriptions.md",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

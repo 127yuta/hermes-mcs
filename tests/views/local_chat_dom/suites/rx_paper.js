@@ -298,11 +298,17 @@ module.exports.push(whenPharmacy(collected("436 residual counts", residualCounts
 
 function residualUseDetails() {
   assert.match(sandbox.residualPeriod({suggested_days: null}), /計算できません/);
-  assert.match(sandbox.residualPeriod({suggested_days: 7, started_on: "2026-12-10", suggested_end: "2026-12-16"}), /7日分.*12-16/);
+  const period = sandbox.residualPeriod({suggested_days: 7, started_on: "2026-12-10", suggested_end: "2026-12-16"});
+  assert.equal(content(period).replaceAll("\n", ""), "7日分（2026-12-10〜2026-12-16）");
+  assert.deepEqual([...period.querySelectorAll("time")].map(date => date.getAttribute("datetime")),
+    ["2026-12-10", "2026-12-16"]);
+  assert.equal(sandbox.residualPeriod({suggested_days: 7, suggested_end: "2026-12-16"}), "7日分");
   const row = {patient_id: 1, item_key: 1, version: 2, quantity: 14, remaining: 0, unit: "錠", drug_name: "合成薬A",
     reuse: 1, uses: [{used_quantity: 14, prescription_id: 1, suggested_days: 7}]};
   const node = sandbox.residualEntry(row, () => {});
   assert.match(content(node), /残り 0錠/);
+  assert.match(content(node), /記録時の案.*7日分.*規格未確認/s);
+  assert.doesNotMatch(content(node), /残薬分の服用期間案　7日分/);
   assert.equal(button(node, "使った残薬を記録"), null);
   assert.ok(button(node, "処方と服用期間を確認"));
   const older = sandbox.residualEntry({...row, remaining: 4, recounted_on: "2026-12-08"}, () => {});
@@ -322,9 +328,10 @@ async function residualSchedule() {
   document.body.append(host);
   try {
     hc.actor = 1;
-    const row = {patient_id: 7, drug_name: "合成薬A", item_key: 1, version: 1, remaining: 6, unit: "錠"};
+    const drug = {drug_name: "合成薬A", code_system: "mhlw_medicine", drug_code: "690000001"};
+    const row = {...drug, patient_id: 7, item_key: 1, version: 1, remaining: 6, unit: "錠"};
     const rx = {patient_id: 7, prescription_id: 2, version: 3, issued_on: "2027-01-04",
-      instructions: [], lines: [{drug_name: row.drug_name, quantity_unit: "錠"}], residual_day_reasons: [""]};
+      instructions: [], lines: [{...drug, quantity_unit: "錠"}], residual_day_reasons: [""]};
     sandbox.api = async (path, params) => {
       assert.equal(path, "hc/pharmacy/prescriptions");
       assert.equal(params.residual, "1");
@@ -337,7 +344,7 @@ async function residualSchedule() {
       return {plan: {used_quantity: 6}};
     };
     sandbox.reviewAction = async () => false;
-    const form = await sandbox.residualUseForm(row, () => {});
+    let form = await sandbox.residualUseForm(row, () => {});
     host.append(form);
     const input = name => form.querySelector('[name="' + name + '"]');
     const set = (name, value) => {
@@ -402,6 +409,74 @@ async function residualSchedule() {
     assert.equal(input("amount").value, "8");
     set("measure", "quantity");
     assert.equal(input("amount").value, "");
+
+    form.remove();
+    posts.length = 0;
+    sandbox.hcPost = async (op, body) => {
+      posts.push([op, body]);
+      return {plan: {used_quantity: 6, suggested_days: 3}};
+    };
+    const reviews = [];
+    sandbox.reviewAction = async ({fields}) => {reviews.push(fields); return false;};
+    form = await sandbox.residualUseForm({...row, drug_code: "", code_system: ""}, () => {});
+    host.append(form);
+    const measure = input("measure"), amount = input("amount");
+    // Initial options must match the signature saved before the unit became fixed.
+    assert.equal(measure.draftDynamicOption.disabled, false);
+    assert.equal(measure.closest(".hc-field").hidden, true);
+    assert.match(content(amount.closest(".hc-field")), /使った量.*錠/);
+    assert.match(content(form), /規格.*日数に換算できません/);
+    set("prescription", "2:1");
+    assert.equal(measure.draftDynamicOption.disabled, true);
+    set("amount", "6");
+    await submit();
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0][1].used_quantity, 6);
+    assert.equal(posts[0][1].days, undefined);
+    assert.equal(reviews.length, 1);
+    const checked = Object.fromEntries(reviews[0]);
+    assert.equal(checked["差し引く数量"], "6錠");
+    assert.equal(checked["残薬分の服用期間案"], "規格未確認（薬剤名のみ一致）");
+    assert.match(checked["反映先"], /合成薬A/);
+    assert.ok(!("入力単位" in checked));
+    set("prescription", "2:2");
+    assert.match(content(form), /服用日程が未転記/);
+    // Never interpret a restored day count as a quantity, even if the names match.
+    set("prescription", "");
+    const fields = [input("prescription"), measure, amount];
+    // The small DOM stub exposes options even on inputs and has no :enabled selector.
+    Object.defineProperty(amount, "options", {value: undefined});
+    for (const option of form.querySelectorAll("option")) {
+      const matches = option.matches.bind(option);
+      option.matches = selector => selector === ":enabled" ? !option.disabled : matches(selector);
+    }
+    const draft = [[0, "2:1"], [1, "days"], [2, "3"]];
+    const values = sandbox.draftRestoreValues(form, fields, draft);
+    assert.ok(values);
+    assert.ok(sandbox.applyDraftValues(form, values, () => true,
+      () => sandbox.draftRestoreValues(form, fields, draft), action => action === "restore"));
+    assert.equal(measure.closest(".hc-field").hidden, false);
+    assert.equal(measure.getAttribute("aria-invalid"), "true");
+    assert.equal(amount.value, "3");
+    await submit();
+    assert.equal(posts.length, 1);
+    assert.equal(content(form).split("入力単位を「錠」").length, 2);
+    set("measure", "quantity");
+    assert.doesNotMatch(content(form), /入力単位を「錠」/);
+    assert.equal(amount.value, "");
+    assert.equal(measure.closest(".hc-field").hidden, true);
+    assert.equal(measure.draftDynamicOption.disabled, true);
+    assert.equal(document.activeElement, amount);
+
+    // A different amount in the preview must not reach confirmation or registration.
+    set("amount", "5");
+    await submit();
+    assert.equal(posts.length, 2);
+    assert.equal(posts[1][0], "pharmacy/residual.preview");
+    assert.equal(posts[1][1].used_quantity, 5);
+    assert.equal(reviews.length, 1);
+    assert.match(content(form), /差し引く数量が入力と一致しません/);
+    assert.equal(amount.value, "5");
   } finally {
     host.remove();
     Object.assign(sandbox, saved);
