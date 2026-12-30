@@ -460,6 +460,113 @@ async function checkStartDifferences() {
     } finally {h.restore();}
   }
 }
-module.exports = [whenPharmacy(collected("1423 checkRxStarts", checkRxStarts)),
+async function checkUnconfirmedStarts() {
+  for (const mode of ["manual", "clerk", "version", "partial", "missing", "changed", "closed"]) {
+    const h = rxWorkspaceHarness({pharmacist: mode !== "clerk"});
+    const {showModal, close} = Element.prototype;
+    let dialog;
+    Element.prototype.showModal = function() {dialog = this; this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    try {
+      const end = "2026-01-14";
+      const lines = [1, 2].map(i => rxElectronicLine("合成薬" + i, {rp_no: i, days: 14,
+        drug_code: "69000000" + i, started_on: "2026-01-01", ended_on: end}));
+      lines.push(rxElectronicLine("合成頓服薬", {rp_no: 3, drug_code: "690000003", form: "2", days: null,
+        times: 5, started_on: null, ended_on: null, timings: []}));
+      const previous = rxPreviousRecord({lines, rp_numbers: [1, 2, 3], issued_on: "2026-01-01",
+        effective_source_id: 31, prep_groups: [], mixes: [], period_confirmed_at: null, period_confirmed_by: null});
+      h.answers["hc/pharmacy/prescriptions"] = {items: [previous], previous: [previous], more: false};
+      h.writes["pharmacy/prescription.preview"] = body => {
+        if (!body.regular_starts) return rxChecked(body);
+        const unconfirmed = {reference_prescription_id: 7, reference_previous_version: mode === "version" ? 2 : 3,
+          reference_previous_ended_on: end, unconfirmed_reason: {code: "non_regular_mixed", has_non_regular_mix: true},
+          eligible_rps: [1, 2].map(i => ({rp_no: i, positions: mode === "partial" ? [3] : [i], days: 14,
+            previous_ended_on: end, previous_prescription_id: 7, previous_version: 3, selected: false})),
+          excluded_rps: [{rp_no: 3, positions: [3], reasons: ["direction", "prn_not_eligible"]}],
+          preselected_rp_nos: [], initial_filled_count: 0, initial_confirm_periods: false, confirm_periods: false};
+        return rxChecked(body, {regular_starts: {carryover: null, unconfirmed: mode === "missing" ? null : unconfirmed,
+          lines: lines.map(({rp_no}, i) => ({rp_no, position: i + 1, previous_ended_on: i < 2 ? end : null,
+            decision: i < 2 ? "reference_only" : "excluded", reasons: ["period_unconfirmed"],
+            reference_started_on: i < 2 ? "2026-01-15" : null}))}});
+      };
+      const form = h.run("rxForm")(1, null, () => {});
+      await settle();
+      await form.querySelector(".rx-do").onclick();
+      h.type(form, "2026-01-15", form.querySelector('[name="issued_on"]'));
+      h.flush();
+      await settle();
+      const {grid} = form, [one, two, prn] = grid.rps();
+      const trigger = form.querySelector(".rx-start-manual");
+      assert.ok(grid.rps().every(rp => !rp.inputs.started_on.value));
+      assert.doesNotMatch(content(form.querySelector(".rx-starts")), /参考 2026-01-15から/);
+      if (mode === "missing") {
+        assert.ok(!trigger.hidden && !trigger.getAttribute("aria-haspopup"));
+        trigger.click();
+        assert.equal(document.activeElement, form.querySelector('[name="start_all"]'));
+        assert.ok(grid.rps().every(rp => !rp.inputs.started_on.value));
+        continue;
+      }
+      if (["version", "partial"].includes(mode)) {
+        assert.ok(!trigger || trigger.hidden && !trigger.getAttribute("aria-haspopup"));
+        continue;
+      }
+      assert.ok(!trigger.hidden);
+      assert.match(content(trigger), /開始日を指定.*2剤/);
+      trigger.click();
+      assert.match(content(dialog), /2026-01-14まで.*第3版.*期間未確定.*対象外.*頓服/s);
+      const inputs = [...dialog.querySelectorAll("input")];
+      const checks = inputs.filter(node => node.type === "checkbox"), date = inputs.find(node => node.type === "date");
+      assert.equal(checks.length, 2);
+      assert.ok([...checks].every(check => !check.checked));
+      assert.ok(!date.value);
+      const apply = button(dialog, "選んだ剤に反映");
+      assert.ok(apply.disabled);
+      if (mode === "closed") {
+        dialog.close();
+        assert.equal(document.activeElement, trigger);
+        assert.ok(!grid.usedStartReference);
+        continue;
+      }
+      for (const check of checks) {
+        check.checked = true;
+        check.dispatchEvent(new StubEvent("change", {bubbles: true}));
+      }
+      date.value = "2026-01-15";
+      date.dispatchEvent(new StubEvent("input", {bubbles: true}));
+      if (mode === "changed") h.type(form, "2026-01-16", one.inputs.started_on);
+      apply.click();
+      if (mode === "changed") {
+        assert.equal(one.inputs.started_on.value, "2026-01-16");
+        assert.equal(two.inputs.started_on.value, "");
+        continue;
+      }
+      await settle();
+      for (const rp of [one, two]) {
+        assert.equal(rp.inputs.started_on.value, "2026-01-15");
+        assert.equal(rp.periodOrigin, "manual");
+      }
+      assert.equal(prn.inputs.started_on.value, "");
+      assert.equal(grid.usedStartReference, true);
+      assert.match(content(grid.history.bar), /剤1・剤2.*前回第3版/);
+      const period = h.run("rxConfirmation")(1, {...previous, lines: grid.collect().lines}, () => {}, form);
+      assert.match(content(period), /未確定.*開始日未入力　1薬/);
+      assert.doesNotMatch(content(period), /入力して保存/);
+      h.type(form, "2026-01-17", one.inputs.started_on);
+      button(form, "開始日を戻す").click();
+      await settle();
+      assert.equal(one.inputs.started_on.value, "2026-01-17");
+      assert.equal(two.inputs.started_on.value, "");
+      assert.equal(prn.inputs.started_on.value, "");
+      assert.equal(h.created().length, 0);
+    } finally {
+      if (dialog?.open) dialog.close();
+      if (showModal) Element.prototype.showModal = showModal; else delete Element.prototype.showModal;
+      if (close) Element.prototype.close = close; else delete Element.prototype.close;
+      h.restore();
+    }
+  }
+}
+module.exports = [whenPharmacy(collected("1869 explicit manual date for unconfirmed regular courses", checkUnconfirmedStarts)),
+  whenPharmacy(collected("1423 checkRxStarts", checkRxStarts)),
   whenPharmacy(collected("1878 checkRegularStarts", checkRegularStarts)),
   whenPharmacy(collected("1878 checkStartDifferences", checkStartDifferences))];

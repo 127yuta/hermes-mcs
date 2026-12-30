@@ -14,6 +14,7 @@ const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・
   " 夕だけを変えるときは「服用・投与」の夕の欄を開きます。X はこの薬を全時点で一包化から外す操作です。" +
   " 照会の回答で剤を分けた後は、作業に戻ったときと保存直前に回答を照合します。変更があれば対象の薬から日数欄へ移れます。入力した日数は残ります。" +
   " 一包化・別包や、本人や家族の希望による包外は、調剤の指示で「今回だけ」を選べます。もう一度押すと印だけが外れます。いつもの調剤方法は変わりません。" +
+  " 前回の期間が未確定なら「開始日を指定」で定期の剤を選び、今回の開始日を入力します。" +
   " F8 次の要入力　Shift+F8 前の要入力。差分・確認で変更理由を選ぶと該当欄へ移り、「元の位置へ」で入力を再開できます。" +
   " 薬品を選び、用量・単位・力価区分、剤形・用法、日数か回数の順に入力します。Enter で空行を追加せず、次の剤へ進みます。" +
   " 同じ剤に続けて入力するには、力価区分で Shift+Enter を押すか「＋ 薬品を追加」を選びます。" +
@@ -585,8 +586,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
   }
   const missing = record.lines.filter(line => !line.started_on).length;
   if (missing) {
-    area.append(el("p", canWriteNonclinical() ? `開始日を入力して保存してください（残り${missing}件）。` :
-      `開始日が未入力の薬剤が${missing}件あります。`, "hc-caution"));
+    area.append(el("p", `服用期間　未確定（開始日未入力　${missing}薬）`, "hc-quiet"));
     return area;
   }
   const history = !form.reviewPatient && rxSafetyBand(form, patientId);
@@ -1897,6 +1897,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
       (!read || patient === ledgerPatient(patientId) && patient.version === patientVersion) &&
       options.receipt?.receipt_id === receipt_id && options.receipt?.version === receiptVersion;
   };
+  let manualReference;
+  const clearManualReference = () => {
+    if (!manualReference) return;
+    const {trigger} = manualReference;
+    trigger.removeAttribute("aria-haspopup");
+    trigger.hidden = true;
+    trigger.textContent = "服用開始日（まとめて）へ";
+    manualReference = null;
+  };
   const resume = rxEntryResume(form, (previousOwner, replacement) => {
     const source = current, copy = copiedFrom, choice = replacement?.choice || (current ? null : selectedSource);
     const version = current?.version ?? copy?.version;
@@ -1915,6 +1924,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     let revision = edits;
     const suggestion = starts.querySelector(".rx-start-manual");
     if (suggestion) suggestion.hidden = suggestion.disabled = true;
+    clearManualReference();
     // Retire the shared read too: the first comparison after unlock needs a fresh response.
     checking = null;
     interruptions++;
@@ -2229,6 +2239,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const courseKey = input => snapshot({...input, lines: input.lines.map(({started_on, ended_on, ...line}) => line)});
   const daysBetween = (from, to) => (Date.parse(to) - Date.parse(from)) / 86400000;
   const refreshStartBasis = () => {
+    if (manualReference && !manualReference.current()) clearManualReference();
     if (!startBasis) return;
     const {dates, current, key, applied} = startBasis;
     const input = values();
@@ -2442,7 +2453,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!continueStart.eligible || !first || !items.every(item => item?.on === first.on && item.through === first.through)) {
         for (const line of lines.filter(line => line.rp_no === rp.number)) {
           const reason = line.reasons.includes("paper_schedule_untranscribed") ? "紙の原文で服用日を確認" :
-            line.decision === "reference_only" && rxCarryDay(line.reference_started_on) ?
+            line.decision === "reference_only" && copySource?.period_confirmed_at && rxCarryDay(line.reference_started_on) ?
               "参考 " + line.reference_started_on + "から。原本で確認" : "";
           if (reason) notes.push("剤" + rp.number + " " + input.lines[line.position - 1].drug_name + "　" + reason);
         }
@@ -2463,6 +2474,48 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const current = () => turn === interruptions && owner.current() && owner.writable() && submitted.sameRows() &&
       source === copySource && source?.version === copiedFrom?.version && source?.prescription_id === copiedFrom?.id;
     return current;
+  };
+  const offerManualReference = (submission, result) => {
+    const source = result.unconfirmed, trigger = starts.querySelector(".rx-start-manual");
+    if (source && trigger && !copySource?.period_confirmed_at) trigger.hidden = true;
+    if (!source || !trigger || !copySource || copySource.period_confirmed_at || copySource.voided_at ||
+        source.reference_prescription_id !== copiedFrom?.id || source.reference_previous_version !== copiedFrom?.version ||
+        !rxCarryDay(source.reference_previous_ended_on) || !source.unconfirmed_reason ||
+        !Array.isArray(source.eligible_rps) || !Array.isArray(source.excluded_rps) ||
+        source.excluded_rps.some(row => !row || !Number.isInteger(row.rp_no) || !Array.isArray(row.reasons)) ||
+        source.initial_filled_count !== 0 || source.preselected_rp_nos?.length !== 0 ||
+        source.initial_confirm_periods !== false || source.confirm_periods !== false) return;
+    const {submitted, input} = submission;
+    const eligible = new Set();
+    for (const group of source.eligible_rps) {
+      if (!group) return;
+      const {positions, rp_no: number, previous_ended_on: end} = group;
+      const members = submitted.sent.map(({rp}, i) => rp.number === number ? i + 1 : null).filter(Boolean);
+      if (!members.length || !rxEqual(members, positions) || group.selected !== false ||
+          group.previous_prescription_id !== copiedFrom.id || group.previous_version !== copiedFrom.version ||
+          end !== source.reference_previous_ended_on || source.excluded_rps.some(row => row.rp_no === number)) continue;
+      const {rp} = submitted.sent[members[0] - 1];
+      if (!canFill(rp) || rp.inputs.form.value !== "1" || !members.every(n => {
+        const {row} = submitted.sent[n - 1], record = copySource.lines[row.loadedPosition - 1];
+        const line = result.lines[n - 1];
+        return line.decision !== "auto_initial" && line.previous_ended_on === end && record?.ended_on === end &&
+          group.days === input.lines[n - 1].days && !input.lines[n - 1].started_on && !input.lines[n - 1].ended_on;
+      })) continue;
+      eligible.add(rp);
+    }
+    if (!eligible.size) return;
+    const owns = startScope(submitted);
+    const current = () => owns() && submission.matches() && starts.contains(trigger) &&
+      [...eligible].every(canFill) && !startsRemoved;
+    if (!current()) return;
+    trigger.hidden = false;
+    trigger.textContent = "開始日を指定（未確定・定期" + eligible.size + "剤）";
+    trigger.setAttribute("aria-haspopup", "dialog");
+    manualReference = {trigger, current, open: () => batchStarts.reference(trigger, source, eligible,
+      () => manualReference?.current === current && current() && resume.ready() && canWriteEntry(), field => {
+        revealEditorField(field);
+        field.focus();
+      })};
   };
   const applyStarts = (submission, result) => {
     const {submitted, input} = submission;
@@ -2486,6 +2539,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (choice) offerStart(rp, choice, () => current() && applied === snapshot());
     }
     startBasis = dates.size ? {dates, current, key, applied} : null;
+    if (!targets.length) offerManualReference(submission, result);
     if (!targets.length) return false;
     adopted = {carryover: {...carryover, targets}, matches: () => current() && applied === snapshot() &&
       accepted.every(({rp}) => rp.periodOrigin === "auto" && rp.carry().endDerived)};
@@ -2539,6 +2593,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const inspectEntry = async (submission, active) => {
     if (!wantsStarts(submission)) return inspect(submission);
+    clearManualReference();
     startOptions.replaceChildren();
     if (startBasis) {
       for (const rp of startBasis.dates.keys()) if (canFill(rp)) startBasis.dates.delete(rp);
@@ -2988,12 +3043,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     ];
     const ends = new Set(previous.lines.filter(line => line.line_kind === "regular" && line.ended_on).map(line => line.ended_on));
     if (ends.size) {
-      const hint = ends.size === 1 ? "（前回内服 " + dayLabel([...ends][0]) + "まで）" : "（前回は終了日が異なります）";
+      const hint = !previous.period_confirmed_at ? "" : ends.size === 1 ? "（前回内服 " + dayLabel([...ends][0]) + "まで）" : "（前回は終了日が異なります）";
       const manual = el("button", "開始日を指定" + hint, "text-button rx-start-manual", {type: "button", onclick: () => {
-        if (manual.disabled || !starts.contains(manual) || form.refreshActorRead() ||
+        if (manual.hidden || manual.disabled || !starts.contains(manual) || form.refreshActorRead() ||
             !canWriteEntry() || !resume.ready() || !grid.changeScope()()) return;
+        if (manualReference?.trigger === manual) return manualReference.open();
         focusField(startAll);
       }});
+      if (!previous.period_confirmed_at) manual.textContent = "服用開始日（まとめて）へ";
       items.push(manual);
     }
     startsRemoved = false;
