@@ -185,7 +185,7 @@ def _collect_changes(draft, sources):
         same = positive(draft.get("prescription_id")) and pid == draft["prescription_id"] and prev.get("version") in (None, draft.get("version") or 1)
         if pid is None or same:
             prev_map[pp].append(c) if positive(pp) and pp <= n else (oob := True)
-        elif c.get("relation") in ("stop", "hold", "switch"):
+        elif onetime.blocks_previous(c, restoring=True):
             targets = _referred_lines(draft, sources, pid, pp, prev.get("version"))
             if targets is None:
                 oob = True
@@ -224,7 +224,7 @@ def _eval_period(draft, origins, context, checked, source):
     except (KeyError, TypeError, ValueError, IndexError, AttributeError):
         return "invalid", None, None
 
-def _restore_block(draft, work, normal, history_latest, eff_defaults, void_ids, excluded_pos, draft_stopped):
+def _restore_block(draft, work, normal, history_latest, eff_defaults, void_ids, draft_stopped):
     """今回限りの包装を復元してはいけない理由。無ければ None。"""
     cur_h = history_latest.get(draft.get("prescription_id")) if positive(draft.get("prescription_id")) else None
     if draft_stopped or cur_h is not None and (cur_h["version"] != (draft.get("version") or 1) or cur_h.get("stopped") is True):
@@ -240,7 +240,7 @@ def _restore_block(draft, work, normal, history_latest, eff_defaults, void_ids, 
         return "normal_superseded_or_voided"
     if eff_defaults is not None and eff_defaults != work.get("defaults_revision"):
         return "defaults_revision_changed"
-    return "onetime_restore_blocked" if excluded_pos else None
+    return None
 
 def _protected_packaging(rx, rows):
     """保存時に原本や確認の対象になる行は、同包相手でも自動で戻さない。"""
@@ -258,7 +258,7 @@ def _protected_packaging(rx, rows):
 
 
 def _history_blocks_restore(history, void_ids, work, normal, rows):
-    """有効な処方が今回または通常版の対象薬を中止・休薬・切替元にしていないか。"""
+    """有効な処方で今回または通常版の対象薬に中止・休薬・切替・置換や未確認の参照がないか。"""
     affected = {normal["prescription_id"]: (normal["version"], {work["copy_row_ids"][p - 1] for p in rows})}
     if positive(work.get("prescription_id")):
         affected[work["prescription_id"]] = (work["version"], rows)
@@ -271,7 +271,7 @@ def _history_blocks_restore(history, void_ids, work, normal, rows):
         for change in changes:
             if not isinstance(change, dict):
                 return True
-            if change.get("relation") not in ("stop", "hold", "switch"):
+            if not onetime.blocks_previous(change, restoring=True):
                 continue
             prev = change.get("previous")
             if not isinstance(prev, dict):
@@ -322,7 +322,7 @@ def _eval_packaging(draft, normal, history_latest, eff_defaults, void_ids, exclu
         return _unset("onetime_expired", "expired", set(range(1, len(work["lines"]) + 1)))
     marker = work["onetime"]
     mk = onetime_store._targets(marker)
-    reason = _restore_block(draft, work, normal, history_latest, eff_defaults, void_ids, excluded_pos, draft_stopped)
+    reason = _restore_block(draft, work, normal, history_latest, eff_defaults, void_ids, draft_stopped)
     if reason:
         return _unset(reason, "onetime", mk)
     # 次回の仮の明細だけから今回限りの指示を外す。行の包外は共通判定が解除の可否を決める。
@@ -343,10 +343,15 @@ def _eval_packaging(draft, normal, history_latest, eff_defaults, void_ids, exclu
     peers = {p for g in res["prep_groups"] if g["kind"] == "one_pack"
              and any((q, t) in cells for q in g["positions"] for t in g["timings"]) for p in g["positions"]}
     rows = mk | peers
-    if (_protected_packaging(work, rows) or _protected_packaging(normal, {work["copy_row_ids"][p - 1] for p in rows})
+    if (rows & excluded_pos or _protected_packaging(work, rows)
+            or _protected_packaging(normal, {work["copy_row_ids"][p - 1] for p in rows})
             or _history_blocks_restore(history_latest, void_ids, work, normal, rows)):
         return blocked
-    return {**res, "reasons": ["onetime_restore_if_same_composition"], "state": "onetime", "marked": mk}
+    # 復元する組とは別の組で離脱があっても、その組を次回の候補に含めない。
+    groups = [g for g in res["prep_groups"] if excluded_pos.isdisjoint(g["positions"])]
+    packed = {p for g in groups if g["kind"] == "one_pack" for p in g["positions"]}
+    return {**res, "prep_groups": groups, "one_pack": [True if p in packed else None for p in range(1, len(work["lines"]) + 1)],
+            "reasons": ["onetime_restore_if_same_composition"], "state": "onetime", "marked": mk, "restored": rows}
 
 def _eval_zero_dispense(draft, history, zd_inputs):
     if zd_inputs is None or not isinstance(zd_inputs, dict):
@@ -394,9 +399,9 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
     issued_ok, pre, excluded = calendar_date(draft.get("issued_on")), [], set()
     for pos, (line, name, prod) in enumerate(zip(draft["lines"], names, prods, strict=True), 1):
         orders, ev_k, ev_rc, cur_c, prev_c = _line_orders(draft, pos), ev_kinds[pos], ev_rechecks[pos], cur_chgs[pos], prev_chgs[pos]
-        temp = draft.get("prescription_kind") == "temporary" or line.get("role") in ("temporary", "bridge") or line.get("temporary") is True or any(c.get("role") in ("temporary", "bridge") for c in cur_c)
+        temp = onetime.temporary_line(draft, line, cur_c)
         chg_ends = any(c.get("relation") in ("stop", "transfer") for c in (*cur_c, *prev_c)) or any(c.get("relation") == "switch" and c.get("confirmation") not in ("pending", "conflict") for c in prev_c)
-        chg_recheck = (chg_oob or pos in external_chgs or any(c.get("confirmation") in ("pending", "conflict") or c.get("relation") in ("hold", "switch", "replace", "unknown") or c.get("role") == "unknown" for c in cur_c)
+        chg_recheck = (chg_oob or pos in external_chgs or any(map(onetime.needs_change_review, cur_c))
                        or any(c.get("confirmation") in ("pending", "conflict") or c.get("relation") in ("hold", "replace", "total", "none", "unknown") for c in prev_c))
         ends = bool(ev_k & {"stop", "transfer"}) or draft_stopped or line.get("stopped") is True or temp or chg_ends
         crush = draft.get("crush_restricted") is True or line.get("crush_restricted") is True or any(line.get(k) is not None for k in ("crush_feasible", "crush_confirmed", "crush_judgment")) or any(g.get("kind") == "crush" and pos in (g.get("positions") or ()) for g in draft.get("prep_groups") or ()) or any(o.get("kind") == "processing" for o in orders)
@@ -431,12 +436,12 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
             pkg = _pkg("none", reasons=["ends_this_time"])
         elif bad or date_bad or "strength_change" in ev_k or bool(ev_rc) or crush or narc or line.get("original_specified") is True or (line.get("pack_exclusion") and pos not in pkg_plan.get("clear_exclusion_positions", ())):
             pkg = _pkg("unset", reasons=["packaging_blocked"])
-        elif pkg_plan["action"] == "restore":
+        elif pos in broken:
+            pkg = _pkg("unset", reasons=["copack_member_departed"])
+        elif pkg_plan["action"] == "restore" and pos in pkg_plan["restored"]:
             pkg = _pkg("restore", "packaging_only" if leftover else "normal", pos in pkg_plan["marked"], [deepcopy(g) for g in pkg_plan["prep_groups"] if pos in g["positions"]], pkg_plan["reasons"])
         elif pkg_plan["action"] == "unset" and (pos in pkg_plan["marked"] or pkg_plan["state"] in ("expired", "onetime")):
             pkg = _pkg("unset", reasons=pkg_plan["reasons"])
-        elif pos in broken:
-            pkg = _pkg("unset", reasons=["copack_member_departed"])
         else:
             pkg = _pkg("carry", "packaging_only" if leftover else "normal", False, (), ["packaging_only_with_leftover" if leftover else "ordinary_carry"])
         if pkg["action"] == "unset" and not ends and not (bad or date_bad):

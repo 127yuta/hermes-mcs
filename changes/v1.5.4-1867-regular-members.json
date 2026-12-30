@@ -1,0 +1,22 @@
+{
+  "category": "fixed",
+  "title": "「今回だけ」の包装を元に戻す薬の確認",
+  "summary": "臨時の処方や、戻す組に臨時薬・つなぎの薬・期間限定の置換があるときは、前回Doで元の包装を提案しません。別の薬だけが臨時なら、定期薬の案は残ります。",
+  "upgrade": "設定の変更は不要です。登録済みの包装と「今回だけ」の印は変わりません。",
+  "details": [
+    "本人や家族の希望による包外を戻す際は、元の同包薬も確認します。下書きから組を外している場合は、印のない薬の組を復活させません。",
+    "別の薬から変更の対象として参照され、関係が未確認の薬も元に戻しません。通常の包装を決めた時点で切替が確定した新しい薬は、引き続き対象にできます。次回の試算では、中止や臨時の薬が外れた組の同包薬を再確認の対象にします。"
+  ],
+  "refs": [
+    "#1867",
+    "#1753",
+    "#1760",
+    "#1784",
+    "docs/specs/pharmacy-onetime-packaging.md",
+    "mcs/homecare/pharmacy/pharmacy_onetime_packaging.py",
+    "mcs/homecare/pharmacy/pharmacy_onetime_store.py",
+    "mcs/homecare/pharmacy/pharmacy_next_regular_outlook.py",
+    "tests/homecare/test_pharmacy_onetime_store.py",
+    "tests/homecare/test_pharmacy_next_regular_outlook.py"
+  ]
+}
