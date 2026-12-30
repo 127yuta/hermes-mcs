@@ -268,7 +268,7 @@ function rxProblems(form, serverFields, order = new Map()) {
         if (!code_system.value) problem(code_system, "コード種別を選んでください。");
         if (!drug_code.value.trim()) problem(drug_code, "薬品コードを入力してください。");
       }
-      if (!amount.value.trim()) problem(amount, RX_EP_BASIS(get("form").value) + "を入力してください。");
+      if (!amount.value.trim()) problem(amount, amount.rxFieldName + "を入力してください。");
       if (!unit.value.trim()) problem(unit, "単位を入力してください。");
       if (!potency.value) problem(potency, RX_EP_ERRORS["dosage.potency"], {recheck: row.potencyCleared});
       if (row.amountCheck) problem(row.amountCheck, "変更後の薬品と用量を確認してください。", {recheck: true});
