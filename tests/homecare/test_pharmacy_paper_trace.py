@@ -112,9 +112,14 @@ class TestPaperTrace(TestCase):
         return record
 
     def test_schedule_preview_checks_each_drug_of_an_untranscribed_paper_rp(self):
+        for text in ("3,隔日", "5,月水金", "5,1/20で中止"):
+            with self.subTest(supplement=text):
+                self._check_untranscribed_paper_rp(text)
+
+    def _check_untranscribed_paper_rp(self, text):
         seed = self.cases["repeated_paper"]
         (raw, _), = seed.symbols
-        modified = raw.replace(b"201,1,1,", "181,1,1,3,隔日,,\r\n201,1,1,".encode("shift_jis"))
+        modified = raw.replace(b"201,1,1,", f"181,1,1,{text},,\r\n201,1,1,".encode("shift_jis"))
         self.cases["alternate"] = replace(seed, symbols=((modified, None),))
         body = self.request("alternate", row_ids=(1, 2, 3), prescription_kind="regular", prep_groups=[], mixes=[])
         for row, rp in zip(body["values"]["lines"], [1, 1, 2], strict=True):

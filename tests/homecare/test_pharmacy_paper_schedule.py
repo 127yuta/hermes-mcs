@@ -95,6 +95,23 @@ def test_only_applicable_confirmed_schedule_counts():
             assert day_reasons(rx)[0] == HOLD
 
 
+def test_days_of_the_week_must_match_each_timing_of_the_source_drug():
+    rx = _rx("月・水・金")
+    rx["lines"][0].update(started_on="2027-01-01", timings=["morning", "evening"], per_day=2)
+    rule = {"kind": "schedule", "status": "confirmed", "targets": [{"scope": "line", "number": 1}],
+            "value": {"pattern": "weekdays", "weekdays": ["mon", "wed"]}}
+    rx["instructions"] = [rule]
+    assert day_reasons(rx) == [HOLD, ""]
+    rule["value"]["weekdays"].append("fri")
+    rule["timings"] = ["morning"]
+    assert day_reasons(rx) == [HOLD, ""]
+    del rule["timings"]
+    assert day_reasons(rx) == ["schedule", ""]
+    original = rx["paper_origin"]["lines"][0]["usage_supplements"][0]
+    original["text"] = "1/20で中止"
+    assert day_reasons(rx) == [HOLD, ""]
+
+
 def test_current_or_previous_paper_holds_period_only():
     for side in ("previous", "current", None):
         previous, current = _rx(), _rx()

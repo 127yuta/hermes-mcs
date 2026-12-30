@@ -513,6 +513,34 @@ class CourseScheduleTests(TestCase):
         self.assertIn("schedule_overlap", conflict["unresolved_reasons"])
         self.assertIsNone(conflict["planned_doses"])
 
+    def test_comments_compare_timing_phrases_without_inferring_a_schedule(self):
+        fields = dict(timings=["morning", "evening"])
+        for comment in ("朝のみ", "朝食後、遮光", "初日は夕から", "1/8まで", "服薬休止", "月水金",
+                        "週３回", "疼痛時頓服", "薬袋に曜日を印字、月・水・金のみ服用"):
+            with self.subTest(comment=comment):
+                plan = _plan(comment=comment, **fields)
+                self.assertIsNone(plan["planned_doses"])
+                self.assertIsNone(plan["first_dose"])
+        for comment in ("来週受診", "曜日印字", "生年月日確認", "頓服と別包", "朝１錠、夕１錠、一包化",
+                        "朝、夕食後、遮光", "1/10まで", "日付・曜日を印字"):
+            with self.subTest(comment=comment):
+                self.assertEqual(_plan(comment=comment, **fields)["planned_doses"], 14)
+        self.assertEqual(_plan(comment="朝食後、遮光")["planned_doses"], 7)
+        self.assertEqual(_plan(comment="初日は夕から", first_timing="evening", **fields)["planned_doses"], 13)
+        self.assertIsNone(_plan(comment="1/10まで", ends_on=None, calendar_days=7)["planned_doses"])
+
+    def test_comment_spacing_requires_the_same_rule_for_every_timing(self):
+        fields = dict(timings=["morning", "evening"])
+        alt = _inst(value={"pattern": "every_other_day"})
+        mwf = _inst(value={"pattern": "weekdays", "weekdays": ["mon", "wed", "fri"]})
+        for comment, rule, count in (("隔日", alt, 8), ("１日おき", alt, 8), ("月、水、金", mwf, 6),
+                                     ("月水金のみ服用", mwf, 6), ("毎週月曜・水曜・金曜", mwf, 6)):
+            with self.subTest(comment=comment):
+                self.assertEqual(_plan(rule, comment=comment, **fields)["planned_doses"], count)
+                for mismatch in (dict(rule, timings=["morning"]), dict(rule, status="pending"),
+                                 _inst(value={"pattern": "weekdays", "weekdays": ["mon", "wed"]})):
+                    self.assertIsNone(_plan(mismatch, comment=comment, **fields)["planned_doses"])
+
     def test_registered_course_limits_and_explicit_spacing_are_preserved(self):
         event = {"position": 3, "confirmation": "confirmed", "starts_on": _day(4), "ends_on": _day(10),
                  "first_timing": "evening", "last_timing": "morning"}

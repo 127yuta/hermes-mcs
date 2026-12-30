@@ -18,6 +18,7 @@ import pharmacy_directions as directions
 from pharmacy_read_context import PaperRow
 import pharmacy_read_sources as read_sources
 from pharmacy_rx_products import excluded_medicines, product_key
+import pharmacy_schedule_text as schedule_text
 import pharmacy_usage_master as usage_master
 
 # R06: 調剤作業・再監査に影響する項目と、受付・期間確認・資料関連・参考表示のみの項目を分離する。
@@ -944,7 +945,7 @@ def _paper_targets(current, lines):
 PAPER_SCHEDULE_UNTRANSCRIBED = "paper_schedule_untranscribed"
 _PAPER_USAGE_SCHEDULE_KINDS = {"1": "taper", "3": "alternate_day"}
 _PAPER_SCHEDULE_TEXT = (
-    ("alternate_day", re.compile(r"隔日|(?<![0-9一二三四五六七八九十])(?:[1一]日(?:おき|置き)|[2二]日(?:ごと|毎|に[1一]回))")),
+    ("alternate_day", schedule_text.ALTERNATE_DAY),
     ("drug_holiday", re.compile(r"休薬|服薬休止|服用休止")),
     ("taper", re.compile(r"漸減")),
     ("alternating", re.compile(r"交互")),
@@ -956,7 +957,14 @@ def _paper_schedule_text_kinds(text):
     if not isinstance(text, str):
         return set()
     compact = "".join(unicodedata.normalize("NFKC", text).split())
-    return {kind for kind, pattern in _PAPER_SCHEDULE_TEXT if pattern.search(compact)}
+    kinds = {kind for kind, pattern in _PAPER_SCHEDULE_TEXT if pattern.search(compact)}
+    if schedule_text.STOP.search(compact):
+        kinds.add(("stop", compact))
+    if days := schedule_text.weekday_key(compact):
+        kinds.add(days)
+    elif schedule_text.has_weekdays(compact):
+        kinds.add(("weekday_text", compact))
+    return kinds
 
 
 def _paper_schedule_kinds(target):
@@ -1003,18 +1011,17 @@ def _confirmed_schedule_kind(rule):
     pattern = value.get("pattern")
     if pattern == "titration" and value.get("direction") == "increase":
         return None
-    return {"every_other_day": "alternate_day", "cycle": "drug_holiday",
-            "alternating": "alternating", "titration": "taper"}.get(pattern)
+    return {"cycle": "drug_holiday", "alternating": "alternating", "titration": "taper"}.get(pattern)
 
 
-def has_untranscribed_special_schedule(target, line, schedules):
+def has_untranscribed_special_schedule(target, line, schedules, *, slots):
     """登録行とその対象期間・時点に絞った追加指示を照合する。原本から日程は生成しない。"""
     needed = _paper_schedule_kinds(target)
     if not needed:
         return False
     needed -= _transcribed_schedule_kinds(line)
     needed.difference_update(map(_confirmed_schedule_kind, schedules))
-    return bool(needed)
+    return any(not schedule_text.matches_spacing(kind, line, schedules, slots) for kind in needed)
 
 
 def _legacy_codes(target, line):

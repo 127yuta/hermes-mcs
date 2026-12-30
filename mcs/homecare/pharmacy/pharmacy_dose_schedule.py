@@ -18,6 +18,7 @@ from pharmacy_instruction_fields import calendar_span
 import pharmacy_instructions as instructions_model
 from pharmacy_instructions import SCHEDULE_PATTERNS, START_BASES, positions as target_positions
 from pharmacy_medication_changes import SLOTS
+import pharmacy_schedule_text as schedule_text
 import pharmacy_usage
 import pharmacy_usage_master as usage_master
 
@@ -31,7 +32,7 @@ _HOURLY = re.compile(r"[0-9]+時間(?:毎|ごと|おき|置き)")
 _PRINT_TARGET = r"(?:曜日|日付|服用日|患者名|氏名|服用量|薬品名)"
 _PACKAGING_ONLY = re.compile(
     r"(?:^|(?<=[、,。;]))(?:一包化|粉砕|分包|粉砕して一包化|半錠に分割|"
-    rf"(?:(?:薬袋|袋|分包紙)に)?{_PRINT_TARGET}(?:(?:と|及び|並びに|・|、|,){_PRINT_TARGET})*を印(?:字|刷))"
+    rf"(?:(?:薬袋|袋|分包紙)に)?{_PRINT_TARGET}(?:(?:と|及び|並びに|・|、|,){_PRINT_TARGET})*を?印(?:字|刷))"
     r"(?:する|してください)?(?=$|[、,。;])")
 _SITE_ONLY = re.compile(r"[左右両](?:側)?|(?:[左右両](?:側)?)?(?:上腕|前腕|腕|肩|眼|耳|鼻|手|足|下肢|腹部|背部|胸部|患部)")
 _MEAL_SUFFIX = re.compile(r"直?[前後]|事中|2時間後")
@@ -287,7 +288,39 @@ def _supplement_instruction(sup: dict) -> str:
     return "、".join(part for part in re.split(r"[、,。;]", text) if part and not (non_dosing and non_dosing(part)))
 
 
-def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, reasons: list[str]):
+def _check_comment(item, slots, phases, reasons, rules, changes):
+    """備考の連絡事項は除き、服用条件は入力済みの日程と照合する。"""
+    comment = item.get("comment")
+    if not isinstance(comment, str) or not comment:
+        return
+    text = _PACKAGING_ONLY.sub("", _compact_text(comment)).strip("、,。;")
+    if not text:
+        return
+    # 「朝、夕食後」「月、水、金」は、句を分ける前に一つの指示として読む。
+    parts = [p for p in re.split("[、,。;]", text) if p]
+    while parts:
+        part = parts.pop(0)
+        while parts and (_parse_daily_text(part + "、" + parts[0]) or schedule_text.weekday_key(part + "、" + parts[0])):
+            part += "、" + parts.pop(0)
+        timing = re.sub(r"(?:のみ|だけ)$", "", _strip_dose_verb(part))
+        if _parse_daily_text(timing):
+            _check_text(timing, slots, reasons, "free_text_non_daily", "usage_free_text_conflict",
+                        "free_text_daily_unconfirmed", phases=phases, per_day=item.get("per_day"))
+            continue
+        if match := re.fullmatch(r"初日(?:は)?(朝|昼|夕|起床時|就寝前|眠前)から", part):
+            first = changes[0].get("first_timing") if len(changes) == 1 else None
+            if (first or item.get("first_timing")) != _SLOT_WORDS[match[1]]:
+                _add(reasons, "free_text_daily_unconfirmed")
+            continue
+        kind = "alternate_day" if schedule_text.ALTERNATE_DAY.fullmatch(part) else schedule_text.weekday_key(part)
+        if kind:
+            if not schedule_text.matches_spacing(kind, item, rules, slots):
+                _add(reasons, "free_text_non_daily")
+        elif _HOURLY.search(part) or schedule_text.other_condition(part, item.get("ended_on") or item.get("ends_on")):
+            _add(reasons, "free_text_non_daily")
+
+
+def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, reasons: list[str], rules, changes):
     explicit = _decode_timings(item.get("timings"), reasons)
     raw_usage, raw_free = item.get("usage"), item.get("free_text")
     usage_text = raw_usage if isinstance(raw_usage, str) else ("" if raw_usage is None else (_add(reasons, "invalid_usage") or ""))
@@ -330,16 +363,7 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
                 phases=phases, per_day=per_day, authoritative=bool(entry and usage == entry["name"]))
     _check_text(free_text, slots, reasons, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed",
                 phases=phases, per_day=per_day)
-    # 備考には包装や連絡事項も入る。日程に関係する記述だけを正式用法と照合する。
-    comment = item.get("comment")
-    if isinstance(comment, str) and comment:
-        compact = _PACKAGING_ONLY.sub("", _compact_text(comment)).strip("、,。;")
-        if _parse_daily_text(compact):
-            _check_text(compact, slots, reasons, "free_text_non_daily", "usage_free_text_conflict",
-                        "free_text_daily_unconfirmed", phases=phases, per_day=per_day)
-        elif (_KNOWN_NON_DAILY_RE.search(compact) or _HOURLY.search(compact)) and not (
-                compact == "隔日" and item.get("interval_days") == 2):
-            _add(reasons, "free_text_non_daily")
+    _check_comment(item, slots, phases, reasons, rules, changes)
     if (interval := item.get("interval_days")) is not None and (type(interval) is not int or not 1 <= interval <= 31):
         _add(reasons, "invalid_interval_days")
     if isinstance(direction, dict) and isinstance(direction.get("supplements"), list):
@@ -467,8 +491,8 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
         raw_s, raw_e = item.get("starts_on") or item.get("started_on"), item.get("ends_on") or item.get("ended_on")
         return _result(key, item, "excluded", basis, exclusion_reason=exclusion, starts_on=raw_s if isinstance(raw_s, str) and calendar_date(raw_s) else None, ends_on=raw_e if isinstance(raw_e, str) and calendar_date(raw_e) else None)
 
-    slots, timing_source = _resolve_timings(item, direction, entry, reasons)
     rules = [r for r in matched if r.get("kind") == "schedule"]
+    slots, timing_source = _resolve_timings(item, direction, entry, reasons, rules, changes)
     if (pat := item.get("schedule_pattern")) not in (None, "daily"):
         _add(reasons, f"non_daily_schedule:{pat}" if isinstance(pat, str) and pat in _NON_DAILY else "non_daily_schedule:unknown")
     if item.get("steps"):
