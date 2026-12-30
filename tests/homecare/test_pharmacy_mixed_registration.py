@@ -136,10 +136,15 @@ class MixedRegistration(TestCase):
             self.assertEqual("pharmacist_diff" in current, actor == self.w.actor)
         next_regular = next(row for row in self.w.regular("2027-02-07")
                             if row["prescription_id"] == saved["prescription_id"])
-        keys = [_NOW[n - 1] for n in next_regular["positions"]]
-        self.assertNotIn("C", keys)
-        self.assertNotIn("F", keys)
-        self.assertIn("D", keys)
+        rows = next_regular["rows"]
+        eligible = [row["position"] for row in rows if row["status"] == "eligible"]
+        self.assertEqual(next_regular["positions"], eligible)
+        by_position = {row["position"]: row["line"]["drug_name"] for row in rows}
+        self.assertEqual(len(by_position), len(rows))
+        names = [by_position[position] for position in next_regular["positions"]]
+        self.assertNotIn("合成薬C", names)
+        self.assertNotIn("合成薬F", by_position.values())
+        self.assertIn("合成薬D", names)
         self.assertEqual(self.db.total_changes, before)
 
     def test_l04_count_changed_while_away_invalidates_only_the_adopted_target(self):
