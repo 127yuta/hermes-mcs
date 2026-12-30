@@ -1,0 +1,15 @@
+{
+  "category": "added",
+  "title": "処方を変える前に服用予定の増減を確認",
+  "summary": "日数や開始日を変えると、いつの服用が増え、いつの服用がなくなるかを試算できます。手持ちや交付案だけで服用期間を短くしません。",
+  "upgrade": "追加の操作は不要です。保存済みの処方と期間確定は変わりません。",
+  "details": [
+    "照会後の日数は、薬剤師が確認できる同じ薬の反映記録と照合します。",
+    "試算後に対象や根拠が変わった場合は、古い案を一部だけ適用せず、改めて判定します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_schedule_proposal.py",
+    "tests/homecare/test_pharmacy_schedule_proposal.py",
+    "docs/specs/pharmacy-schedule-preview.md"
+  ]
+}
