@@ -26,6 +26,7 @@ from test_pharmacy_schedule_proposal import _bid, _request
 from test_pharmacy_schedule_period import ISSUED, _course, _schedule
 
 FIRST, EARLY, LAST, NEXT = "2028-03-01", "2028-03-02", "2028-03-07", "2028-03-08"
+_SUPPER = {"code": "1011040000000000", "usage": "１日１回夕食後　服用"}
 
 
 def _daily(timing, start, end):
@@ -345,9 +346,9 @@ class StoredScheduleSpans(TestCase):
                                             started_on="2027-01-01", ended_on="2027-01-28")])
         return w, old
 
-    def _planned_and_reasons(self, w, target):
+    def _planned_and_reasons(self, w, target, trial=None):
         preview = w.write("prescription.preview", dict(
-            values=w.values("2027-01-10", [_bid(start="2027-01-10")]),
+            values=w.values("2027-01-10", [trial or _bid(start="2027-01-10")]),
             schedule_preview=_request(dict(position=1, days=14))))
         row, = preview["schedule_preview"]["lines"]
         source = next(item for item in w.regular("2027-01-10")
@@ -603,6 +604,16 @@ class StoredScheduleSpans(TestCase):
                              changes=[_item("stop", previous=_ref(old), start="2027-01-08")])
                 _, reasons = self._planned_and_reasons(w, target)
                 self.assertNotIn("superseded", reasons)
+            with self.subTest(shape="total_only", stopped=stopped):
+                w, old = self._new_patient_with_morning_evening_course()
+                # 総量変更が試算の期間を覆う間は、元の行に戻らない。
+                target = w.create("2027-01-03", [_bid(start="2027-01-03", ended_on="2027-02-28")], changes=[
+                    _item("total", previous=_ref(old), role="continue", start="2027-01-06", ends_on="2027-02-28")])
+                if stopped:
+                    w.create("2027-01-08", [_drug("C")], kind="temporary",
+                             changes=[_item("stop", previous=_ref(old), start="2027-01-08")])
+                planned, reasons = self._planned_and_reasons(w, target)
+                self.assertEqual((planned, reasons), (28, []))
             with self.subTest(shape="expired_restart_then_total", stopped=stopped):
                 w, old = self._new_patient_with_morning_evening_course()
                 second = w.create("2027-01-01", [_bid(start="2027-01-01", ended_on="2027-01-28")])
@@ -616,6 +627,74 @@ class StoredScheduleSpans(TestCase):
                              changes=[_item("stop", previous=_ref(old), start="2027-01-06")])
                 _, reasons = self._planned_and_reasons(w, target)
                 self.assertNotIn("stop", reasons)
+
+    def _evening_trial(self):
+        # 移した先と用法まで同じ夕だけの行。用法が違うと前回の行に対応づかず、中止を照合できない。
+        return _drug("A", slots=("evening",), started_on="2027-01-10", **_SUPPER)
+
+    def _moved_to_evening(self, shape):
+        """朝だけの旧行 old から、夕の行へ移して続けた処方を作る。other は無関係な旧行。"""
+        w = _World(self.db, staff_and_patient=(self.actor, patient(self.db, self.actor)["patient_id"]))
+        period = dict(started_on="2027-01-01", ended_on="2027-01-28")
+        old = w.create("2027-01-01", [_drug("A", **period)])
+        other = w.create("2027-01-01", [_drug("D", **period)], kind="temporary")
+
+        def evening(day, *changes):
+            return w.create(day, [_drug("A", slots=("evening",), started_on=day, ended_on="2027-01-28", **_SUPPER)],
+                            changes=list(changes))
+
+        if shape == "continuation":
+            moved = evening("2027-01-02", _item("stop", previous=_ref(old), start="2027-01-02"),
+                            _item("resume", previous=_ref(old), role="continue", start="2027-01-03"))
+            target = evening("2027-01-04", _item(previous=_ref(moved), role="continue", start="2027-01-04"))
+        else:
+            target = evening("2027-01-04", _item("total", previous=_ref(old), role="continue", start="2027-01-04",
+                                                 ends_on="2027-01-05"))
+            if shape == "total_continued":
+                target = evening("2027-01-05", _item(previous=_ref(target), role="continue", start="2027-01-05"))
+        return w, old, other, target
+
+    def test_a_later_instruction_on_the_old_row_reaches_rows_moved_to_another_slot(self):
+        for shape in ("continuation", "total", "total_continued"):
+            for relation in ("switch", "replace", "resume"):
+                for where in ("evening", "morning", "other"):
+                    if relation == "resume" and shape != "continuation":
+                        continue
+                    with self.subTest(shape=shape, relation=relation, where=where):
+                        w, old, other, target = self._moved_to_evening(shape)
+                        prior = other if where == "other" else old
+                        drug = "A" if relation == "resume" else "B"
+                        if where == "other" and relation == "resume":
+                            drug = "D"
+                        item = _item(relation, previous=_ref(prior), role="continue", start="2027-01-06",
+                                     **({} if relation == "switch" else {"ends_on": "2027-01-07"}))
+                        slot = "morning" if where == "morning" else "evening"
+                        w.create("2027-01-06", [_drug(drug, slots=(slot,))], kind="temporary", changes=[item])
+                        planned, reasons = self._planned_and_reasons(w, target, self._evening_trial())
+                        source = next(found for found in w.regular("2027-01-10")
+                                      if found["prescription_id"] == target["prescription_id"])
+                        hit = where == "evening"
+                        # 期間が終わった総量変更の行は、判断がなくても定期候補にしない。
+                        self.assertEqual(source["positions"], [] if hit or shape == "total" else [1], reasons)
+                        if not hit:
+                            self.assertEqual(planned, 14)
+                        else:
+                            # 再開で置き換えられた継続行は候補から外すが、試算は保留しない。
+                            self.assertEqual(planned, 14 if relation == "resume" else None)
+
+    def test_a_restart_moved_to_another_slot_releases_an_earlier_pending_decision(self):
+        for restarted in (False, True):
+            with self.subTest(restarted=restarted):
+                w, old, _, target = self._moved_to_evening("total")
+                pending = _item("switch", previous=_ref(old), role="continue", start="2027-01-06",
+                                confirmation="pending", pending_reason="evidence")
+                w.create("2027-01-06", [_drug("B", slots=("evening",))], kind="temporary", changes=[pending])
+                if restarted:
+                    resume = _item("resume", previous=_ref(old), role="continue", start="2027-01-08")
+                    w.create("2027-01-08", [_drug("A", slots=("evening",))], kind="temporary", changes=[resume])
+                planned, reasons = self._planned_and_reasons(w, target, self._evening_trial())
+                self.assertEqual("pending" in reasons, not restarted, reasons)
+                self.assertEqual(planned, 14 if restarted else None)
 
     def save(self, instructions, *lines, issued=FIRST):
         self.pid = patient(self.db, self.actor)["patient_id"]

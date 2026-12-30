@@ -452,8 +452,10 @@ def _line_states(events, states, on, slot):
         if (relation == "total" and before and (state == "ended" or state in _UNCERTAIN
                                                and _period(event, on, slot) == "ended")):
             ended_totals.append(index)
-        if not _at_slot(event, "before", slot):
+        if not before:
             continue
+        # 旧行の服用時点で絞らない。別の時点へ移した指示も旧行の履歴で、その時点の派生した行へ判断を伝える。
+        # 指示が及ばない時点は state が unaffected になる。
         row = lines[before]
         if relation == "resume" and state in ("active", "ended", "superseded"):
             row.restarted = max(row.restarted, _start(event))
