@@ -181,7 +181,7 @@ class NextRegularPreview(TestCase):
     def test_unmarked_line_stays_held_when_product_dose_or_strength_is_ambiguous(self):
         day = "2026-11-10"
         cases = ("same_product", "same_name_different_system", "dose_changed", "strength_changed",
-                 "out_of_range", "unknown_status", "invalid_version", "same_name_folded")
+                 "out_of_range", "unknown_status", "invalid_version", "same_name_folded", "same_name_lowercase")
         for case in cases:
             with self.subTest(case=case):
                 self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
@@ -191,8 +191,9 @@ class NextRegularPreview(TestCase):
                 elif case == "same_name_different_system":
                     first_lines[1].update(drug_name=first_lines[0]["drug_name"], code_system="yj",
                                           drug_code="1234567A1234")
-                elif case == "same_name_folded":
-                    first_lines[1].update(drug_name="合成薬　Ａ", code_system="yj", drug_code="1234567A1234")
+                elif case in ("same_name_folded", "same_name_lowercase"):
+                    name = "合成薬　Ａ" if case == "same_name_folded" else "合成薬a"
+                    first_lines[1].update(drug_name=name, code_system="yj", drug_code="1234567A1234")
                 first = self.w.create(FIRST, first_lines, prep_groups=ONE_PACK)
                 change = self.w.create(day, _lines(day, names="C"), kind="temporary", institution="合成別院",
                                        changes=[_item("stop", start=day, previous=_ref(first, 2))])
