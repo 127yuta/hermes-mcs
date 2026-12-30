@@ -2031,7 +2031,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const scope = rxWriteScope(form, patientId), version = edits;
     return () => scope.visible() && edits === version;
   };
-  const snapshot = (input = values()) => JSON.stringify([input, grid.onetime?.request(), read?.terms(), dispensingLink(), grid.medication.canSubmit()]);
+  const snapshot = (input = values()) => JSON.stringify([input, grid.rpSplit, grid.onetime?.request(), read?.terms(), dispensingLink(), grid.medication.canSubmit()]);
+  grid.canSplit = () => current && !grid.rpSplit && !rxBatchPendingInput(grid) && !grid.medication.editing &&
+    !grid.hasIncompleteInput() && snapshot() === baseline;
   const markUnsaved = () => {
     if (!ready) return;
     if (!draft && form.dataset.unsaved === "true") return showState();
@@ -2155,6 +2157,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     const packaging = grid.onetime?.request();
     if (current) return {id: current.prescription_id, expected_version: current.version, values: input, ...packaging,
+      ...(grid.rpSplit && {rp_split: grid.rpSplit}),
       ...(hc.actor ? {actor: hc.actor} : {})};
     const link = linkOverride || dispensingLink();
     return {
@@ -3530,6 +3533,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (periodLabel) {
       periodLabel.textContent = "";
       message.textContent = "服用期間を確定できませんでした。患者情報を更新して、内容を確認してください。";
+    } else if (current && grid.rpSplit) {
+      message.textContent = "訂正は保存していません。患者情報を更新し、訂正元の処方と照会の回答を読み直してください。";
     } else if (current) message.textContent = "訂正は保存していません。患者情報を更新して、入力内容を確認してください。";
     else if (copiedFrom) {
       message.textContent = "患者情報または写し元の処方が変わったため、登録していません。入力は残っています。";

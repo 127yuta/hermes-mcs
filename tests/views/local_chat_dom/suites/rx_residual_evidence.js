@@ -155,4 +155,212 @@ async function checkEvidence() {
     h.restore();
   }
 }
-module.exports = [whenPharmacy(collected("訂正元の薬だけに残薬調整と根拠を表示し、取消・別版・遅延で旧値を残さない", checkEvidence))];
+function splitResponse(rx) {
+  const lines = rx.lines.map((line, i) => ({...line, rp_no: i < 2 ? i + 1 : 3, ...(i === 0 && {days: 21, ended_on: null})}));
+  return {ok: true, data: {rp_split: {plan: {lines, prep_groups: rx.prep_groups, mixes: [{...rx.mixes[0], rp_no: 3}],
+    review: ["lines.1.period"], review_instructions: [], trace: lines.map((line, i) => ({old_line: i + 1, old_rp: rx.lines[i].rp_no,
+      original_line: i + 1, original_rp: rx.lines[i].rp_no, rp_no: line.rp_no, line_no: i + 1}))}, error: null}}};
+}
+const inquiry = {patient_id: 1, prescription_id: 7, inquiry_id: 14, version: 5, sent_prescription_version: 3,
+  kind: "inquiry", status: "sent", sent_at: "2026-11-19T09:10", answered_at: "2026-11-19T11:20",
+  content: "見本錠Aの日数を短縮しますか", answer: "見本錠Aだけ21日分に変更", answer_source: "合成の回答記録"};
+
+async function checkSplit() {
+  const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
+  const rx = rxPreviousRecord(), form = h.run("rxForm")(1, rx, () => {}), grid = form.grid;
+  try {
+    document.body.append(form);
+    await settle();
+    button(form, "処方内容").click();
+    const rows = grid.rows(), first = rows[0], area = first.moreBox, before = grid.collect();
+    first.openMore();
+    const load = button(area, "照会の回答から処方日数を訂正");
+    const route = "hc/pharmacy/inquiries.of-prescription", preview = "pharmacy/prescription.preview";
+    h.answers[route] = {items: [inquiry, {...inquiry, inquiry_id: 15, sent_prescription_version: 2},
+      {...inquiry, inquiry_id: 16, answered_at: null}, {...inquiry, inquiry_id: 17, status: "withdrawn"}]};
+    const start = async () => {
+      await load.onclick();
+      assert.match(content(area), /見本錠Aだけ21日分/);
+      assert.doesNotMatch(content(area), /照会1[567]/);
+      button(area, "疑義照会14で日数を入力").click();
+      const input = document.activeElement;
+      const compare = button(area, "変更前後を比較");
+      assert.equal(input.value, "");
+      await compare.onclick();
+      assert.match(content(area), /同じ剤で/);
+      assert.ok(input.maxLength == null || input.maxLength === -1);
+      h.type(form, " 210", input);
+      const calls = h.posts.length;
+      await compare.onclick();
+      assert.match(content(area), /1〜27の整数/);
+      assert.equal(h.posts.length, calls);
+      h.type(form, "21", input);
+      return {input, compare};
+    };
+    const {input, compare} = await start();
+    const blocked = error => ({ok: true, data: {rp_split: {plan: null, error}}});
+    h.writes[preview] = () => blocked("mixes.1.rp_no");
+    await compare.onclick();
+    assert.match(content(area), /混合1の薬が別の剤/);
+    assert.deepEqual(grid.collect(), before);
+    h.writes[preview] = () => blocked("version_conflict");
+    await compare.onclick();
+    assert.match(content(area), /版が変わりました/);
+    h.writes[preview] = () => splitResponse(rx);
+    await compare.onclick();
+    const action = "変更した薬を別の剤に分ける";
+    assert.ok(button(area, action), content(area));
+    assert.doesNotMatch(content(area), /原本の剤/);
+    assert.match(content(area), /剤1・2行目 → 剤2・2行目/);
+    const request = {inquiry_id: 14, expected_version: 5, days_by_line: [{position: 1, days: 21}]};
+    assert.deepEqual(h.posts.at(-1)[1].rp_split_preview, request);
+    assert.deepEqual(grid.collect(), before);
+    h.type(form, "20", input);
+    assert.ok(!button(area, action));
+    h.type(form, "21", input);
+    await compare.onclick();
+    button(area, action).click();
+    const result = grid.collect();
+    assert.deepEqual([...result.lines.map(l => [l.rp_no, l.days].join("/"))], ["1/21", "2/28", "3/", "3/"]);
+    assert.equal(result.lines[0].ended_on, null);
+    assert.equal(result.mixes[0].rp_no, 3);
+    assert.deepEqual(result.prep_groups, before.prep_groups);
+    assert.ok(grid.rows().every((row, i) => row === rows[i]));
+    const note = form.querySelector('[name="note"]');
+    h.type(form, "後の編集", note);
+    button(form, "剤の分離を戻す").click();
+    assert.deepEqual(grid.collect(), before);
+    assert.equal(note.value, "後の編集");
+    assert.equal(document.activeElement, load);
+    assert.ok(!grid.rpSplit);
+    h.type(form, rx.note, note);
+    const next = await start();
+    await next.compare.onclick();
+    button(area, action).click();
+    delete h.writes[preview];
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.deepEqual(h.posts.find(([, body]) => body.values && body.rp_split)?.[1].rp_split, request);
+    assert.deepEqual(h.updated()[0]?.[1].rp_split, request);
+    assert.ok(!grid.rpSplit);
+    assert.ok(!h.posts.some(([path]) => /residual|inquiry/.test(path)));
+  } finally {
+    form.remove();
+    document.activeElement = prior;
+    h.restore();
+  }
+}
+
+async function checkSplitPartialDate() {
+  const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
+  const rx = rxPreviousRecord();
+  for (const line of rx.lines.slice(0, 2)) Object.assign(line, {started_on: null, ended_on: null});
+  const form = h.run("rxForm")(1, rx, () => {}), grid = form.grid;
+  try {
+    document.body.append(form);
+    await settle();
+    button(form, "処方内容").click();
+    const row = grid.rows()[0], area = row.moreBox, original = grid.rpOf(row);
+    row.openMore();
+    h.answers["hc/pharmacy/inquiries.of-prescription"] = {items: [inquiry]};
+    await button(area, "照会の回答から処方日数を訂正").onclick();
+    button(area, "疑義照会14で日数を入力").click();
+    h.type(form, "21", document.activeElement);
+    const compare = button(area, "変更前後を比較"), action = "変更した薬を別の剤に分ける";
+    const date = original.inputs.ended_on;
+    assert.equal(date.value, "");
+    // A year alone leaves the serialized date empty, even without an input event.
+    date.validity = {badInput: true};
+    const count = h.posts.length;
+    await compare.onclick();
+    assert.equal(h.posts.length, count);
+    assert.match(content(area), /訂正元と入力が異なります/);
+    date.validity = {badInput: false};
+    h.writes["pharmacy/prescription.preview"] = () => splitResponse(rx);
+    const pending = compare.onclick();
+    assert.equal(h.posts.length, count + 1);
+    date.validity = {badInput: true};
+    await pending;
+    assert.ok(!button(area, action));
+    assert.match(content(area), /訂正元と入力が異なります/);
+    date.validity = {badInput: false};
+    await compare.onclick();
+    date.validity = {badInput: true};
+    button(area, action).click();
+    assert.ok(!grid.rpSplit && date.isConnected && grid.rpOf(row) === original);
+    assert.match(content(area), /訂正元と入力が異なります/);
+    date.validity = {badInput: false};
+    await compare.onclick();
+    button(area, action).click();
+    const child = grid.rpOf(row);
+    assert.ok(grid.rpSplit && child !== original);
+    child.inputs.started_on.validity = {badInput: true};
+    button(form, "剤の分離を戻す").click();
+    assert.ok(grid.rpSplit && grid.rpOf(row) === child && child.inputs.started_on.isConnected);
+    assert.match(content(grid.history.bar), /入力を残しています/);
+  } finally {
+    form.remove();
+    document.activeElement = prior;
+    h.restore();
+  }
+}
+
+async function checkSplitOrder() {
+  const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
+  const rx = rxPreviousRecord(), order = [1, 3, 4, 2];
+  rx.lines = ["A", "B", "C", "D"].map((name, i) => ({...rx.lines[0], drug_name: "合成錠" + name,
+    drug_code: "69000000" + (i + 1), ...(i >= 2 && {mix_no: 1, mixing: true})}));
+  rx.rp_numbers = [1, 1, 1, 1];
+  rx.mixes[0].rp_no = 1;
+  rx.medication_changes = [{position: 4, role: "temporary", relation: "replace", previous: {position: 3},
+    timings: ["morning"], starts_on: "2026-11-20", ends_on: "2026-11-22", evidence: "prescription", confirmation: "confirmed"}];
+  const form = h.run("rxForm")(1, rx, () => {}), grid = form.grid;
+  try {
+    document.body.append(form);
+    await settle();
+    button(form, "処方内容").click();
+    const rows = grid.rows(), before = grid.collect(), area = rows[1].moreBox;
+    rows[1].openMore();
+    h.answers["hc/pharmacy/inquiries.of-prescription"] = {items: [{...inquiry, kind: "proposal", answer: "合成錠Bを21日分に変更"}]};
+    await button(area, "照会の回答から処方日数を訂正").onclick();
+    button(area, "処方提案14で日数を入力").click();
+    const inputs = [...area.querySelectorAll("input")].filter(input => input.inputMode === "numeric" && input.autocomplete === "off");
+    h.type(form, "21", inputs[1]);
+    const plan = {lines: order.map(n => ({...rx.lines[n - 1], ...(n === 2 && {days: 21, rp_no: 2, ended_on: null})})),
+      prep_groups: [{...rx.prep_groups[0], positions: [1, 4]}], mixes: rx.mixes, review_instructions: [], review: ["lines.4.period"],
+      trace: order.map((n, i) => ({original_rp: 1, original_line: n, old_rp: 1, old_line: n, rp_no: n === 2 ? 2 : 1, line_no: i + 1}))};
+    const compare = button(area, "変更前後を比較"), action = "変更した薬を別の剤に分ける";
+    const preview = "pharmacy/prescription.preview";
+    let finish;
+    h.writes[preview] = () => new Promise(resolve => {finish = resolve;});
+    const pending = compare.onclick();
+    h.type(form, "20", inputs[1]);
+    finish({ok: true, data: {rp_split: {plan, error: null}}});
+    await pending;
+    assert.ok(!button(area, action));
+    h.type(form, "21", inputs[1]);
+    h.writes[preview] = () => ({ok: true, data: {rp_split: {plan, error: null}}});
+    await compare.onclick();
+    assert.ok(button(area, action), content(area));
+    button(area, action).click();
+    assert.ok(grid.rows().every((row, i) => row === rows[order[i] - 1]));
+    assert.deepEqual([...grid.collect().prep_groups[0].positions], [1, 4]);
+    assert.deepEqual(grid.collect().mixes, before.mixes);
+    const [change] = grid.medication.collect().medication_changes;
+    assert.equal(change.position, 3);
+    assert.equal(change.previous.position, 2);
+    button(form, "剤の分離を戻す").click();
+    assert.deepEqual(grid.collect(), before);
+    assert.deepEqual(grid.medication.collect().medication_changes[0].position, 4);
+    assert.ok(grid.rows().every((row, i) => row === rows[i]));
+  } finally {
+    form.remove();
+    document.activeElement = prior;
+    h.restore();
+  }
+}
+
+module.exports = [whenPharmacy(collected("剤を分けるとき、混合と薬の変更の両端を元の行に結び付ける", checkSplitOrder)),
+  whenPharmacy(collected("剤の比較・分離・取消で入力途中の日付を残す", checkSplitPartialDate)),
+  whenPharmacy(collected("回答と薬別の日数を比較した後だけ剤を分け、取消と訂正で版を保持", checkSplit)),
+  whenPharmacy(collected("訂正元の薬だけに残薬調整と根拠を表示し、取消・別版・遅延で旧値を残さない", checkEvidence))];
