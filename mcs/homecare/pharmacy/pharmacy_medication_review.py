@@ -232,23 +232,35 @@ def _confirmed_period(line, on):
     return bool(line.get("started_on") and line.get("ended_on") and _within_line_period(line, on))
 
 
-def _needs_continuation(events, index, states, on, slot):
-    """同じ版に旧行が残っている場合だけ、別の期間指定なしで継続を確認できる。"""
+def _created_by_successor(events, target, slot):
+    """その時点の行が再開・継続で作られたものかを、指示の対象時点まで照合する。"""
+    return any(_successor(event) and _key(event["after"]) == target
+               and _at_slot(event, "after", slot) and slot in _affected(event)
+               for event in events)
+
+
+def _continuation_basis(events, index, states, on, slot):
+    """期限切れの総量変更が隠していた行と、継続根拠の不足を返す。"""
     event = events[index]
-    item, before = event["item"], event["before"]
-    if item["relation"] != "total" or not before or _key(before)[:2] == (event["prescription_id"], event["version"]):
-        return False
-    if not _confirmed_period(before["line"], on):
-        return True
+    before = event["before"]
+    if event["item"]["relation"] != "total" or not before:
+        return None
     target = _key(before)
-    # 再開・継続で作られた行を直接置き換えた場合は、その行だけを根拠に自動復帰しない。
-    if any(_successor(other) and _key(other["after"]) == target for other in events):
-        return True
-    # 期限切れの総量変更を履歴から外したときに現れる直前の再開・継続だけを復帰候補にする。
     restored = next((i for i in range(index - 1, -1, -1)
                      if states[i] == "active" and _successor(events[i])
                      and _key(events[i]["before"]) == target and _at_slot(events[i], "after", slot)), None)
-    return restored is not None and not _confirmed_period(events[restored]["after"]["line"], on)
+    actual = events[restored]["after"] if restored is not None else before
+    same_version = _key(before)[:2] == (event["prescription_id"], event["version"])
+    derived = restored is not None or _created_by_successor(events, target, slot)
+    unknown = ((not same_version and not _confirmed_period(before["line"], on))
+               or (derived and not _confirmed_period(actual["line"], on)))
+    return _key(actual), unknown
+
+
+def _needs_continuation(events, index, states, on, slot):
+    """同じ版の元行だけを例外に、実際に戻る行の期間まで継続を確認できる。"""
+    continuation = _continuation_basis(events, index, states, on, slot)
+    return bool(continuation and continuation[1])
 
 
 @dataclass(slots=True)
@@ -300,6 +312,10 @@ def _line_states(events, states, on, slot):
                 lines[after].pending[index] = state
         if before and state in _UNCERTAIN:
             lines[before].pending[index] = state
+        if state == "ended":
+            continuation = _continuation_basis(events, index, states, on, slot)
+            if continuation and continuation[1]:
+                lines[continuation[0]].pending[index] = "continuation_unknown"
         if not _at_slot(event, "before", slot):
             continue
         row = lines[before]
@@ -307,8 +323,6 @@ def _line_states(events, states, on, slot):
             row.blocked[index] = state
         elif (state == "active" and relation != "add") or (state == "ended" and _successor(event)):
             row.blocked[index] = "superseded" if relation == "none" else relation
-        elif state == "ended" and _needs_continuation(events, index, states, on, slot):
-            row.pending[index] = "continuation_unknown"
 
     for key, indices in definitions.items():
         _define_row(lines[key], indices, events, states, on, slot)
