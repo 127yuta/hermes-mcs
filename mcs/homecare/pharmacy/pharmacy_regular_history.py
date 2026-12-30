@@ -525,8 +525,10 @@ def _pairs(previous, current):
 
 
 def _drug_shape(line):
-    """製品コードと剤形等。用量・日数・用法は比べず、薬名だけでは同じ薬にしない。"""
-    return medication.product(line), line.get("line_kind"), line.get("route"), (line.get("direction") or {}).get("form")
+    """製品コードと剤形等。用量・日数・用法は比べず、薬名や製品を特定できないコードでは同じ薬にしない。"""
+    code = medication.product(line)
+    code = code if code and valid_product_code(*code) else None
+    return code, line.get("line_kind"), line.get("route"), (line.get("direction") or {}).get("form")
 
 
 def _stop_positions(previous, lines):

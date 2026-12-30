@@ -79,8 +79,22 @@ class SameProductStop(TestCase):
         self.assertIsNone(again["lines"][0]["after"]["planned_doses"])
 
     def test_same_day_regular_papers_with_two_rows_are_all_checked(self):
-        self.scenario([_row(), _row(2, days=7)], [_new()], stop=2,
-                      other=[_drug("D", days=3)])
+        # 後に登録した処方は通常の前回、先の処方は同日の別紙として照合する。両方の経路を通す。
+        pair, single = [_row(), _row(2, days=7)], [_row(key="D")]
+        for later in (False, True):
+            for stop, expected in ((2, (None, None)), (None, (28, 14))):
+                with self.subTest(later=later, stop=stop):
+                    self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
+                    created = [self.w.create("2026-12-18", rows) for rows in ((single, pair) if later else (pair, single))]
+                    self.values = self.w.values("2027-01-01", [_new()])
+                    if stop:
+                        self.w.create("2026-12-30", [_drug("C", days=1)], kind="temporary",
+                                      changes=[_item("stop", previous=_ref(created[later], stop), start="2027-01-01")])
+                    self.assertEqual(self.planned(), expected)
+
+    def test_rows_with_the_same_general_name_code_are_also_checked(self):
+        code = {"code_system": "general_name", "drug_code": "1124017F1ZZZ"}
+        self.scenario([dict(_row(), **code), dict(_row(2, days=7), **code)], [dict(_new(), **code)], stop=2)
         self.assertEqual(self.planned(), (None, None))
 
     def test_an_evening_course_ignores_the_stopped_morning_row(self):
