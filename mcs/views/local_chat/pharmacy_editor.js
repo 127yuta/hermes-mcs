@@ -1928,6 +1928,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // Retire the shared read too: the first comparison after unlock needs a fresh response.
     checking = null;
     interruptions++;
+    grid.readCarry?.withdrawOffer();
     grid.splitEvidence?.pause();
     for (const row of grid.rows()) row.pauseEvidence?.();
     // A pending copy cannot bring a clinical response across an interruption,
@@ -2261,6 +2262,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (toggleStarts.disabled || !starts.contains(toggleStarts) || form.refreshActorRead() ||
           !resume.ready() || !grid.operationScope()() || !adopted && !startsRemoved) return;
       startsRemoved = !startsRemoved;
+      if (!startsRemoved) carry?.restoreDates();
       toggleStarts.textContent = startsRemoved ? "前回の続きに戻す" : "前回からの開始日を外す";
       changed();
       if (!startsRemoved) focusField(issued);
@@ -2300,12 +2302,23 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const retireStarts = () => {
     if (!selectedSource && !adopted || !startsRemoved && adopted?.matches()) return;
     if (!adopted && !grid.rps().some(rp => rp.periodOrigin === "auto")) return;
+    if (adopted && !startsRemoved && !selectedSource && grid.rps().some(rp => rp.periodOrigin === "auto")) {
+      carry?.restoreDates();
+    }
     adopted = null;
     startGroups.replaceChildren();
     toggleStarts.hidden = !startsRemoved;
     regularNotice.textContent = "";
     for (const rp of grid.rps()) if (rp.previousEnd || rp.periodOrigin === "auto") rp.retireRegularStart();
     grid.refreshInstructionReview?.();
+  };
+  const carryRoute = () => {
+    if (current || copiedFrom || !canUseRead() || blocked) return null;
+    const link = dispensingLink();
+    if (link && (!read || options.read?.source_kind !== "techo" || !link.read_id ||
+        link.read_id !== options.read.read_id)) return null;
+    if (!read) return options.read || options.origin ? null : "manual";
+    return {rx: "paper_qr", techo: "techo_qr"}[options.read?.source_kind];
   };
   const captureSubmission = input => {
     const before = snapshot(input), submitted = rxSubmittedPositions(grid);
@@ -2316,6 +2329,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const periods = patient && hc.actor ? {
       actor: hc.actor, expected_patient_version: patient.expected_patient_version, period_origins: origins(),
       ...(adopted && {carryover: adopted.carryover}),
+      ...(carry?.request(adopted) && {read_carryover: carry.request(adopted)}),
       period_context: {generation: periodGeneration + edits + interruptions, auto_used: !!grid.usedStartReference},
     } : null;
     return {input, before, submitted, positions, rows, periods, matches: () => submitted.sameRows() && before === snapshot() &&
@@ -2404,15 +2418,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   // A position only identifies a line inside this preview. Never widen a partial
   // decision to the other drugs sharing its dates, or to rows added after Do.
-  const startPlan = ({submitted, input}, result, eligible) => {
+  const startPlan = ({submitted, input}, result, eligible, previous = null) => {
     const {lines, carryover} = result;
     const invalid = () => {throw new Error("前回の期間を照合できません。処方元と開始日を確認してください。");};
     if (!Array.isArray(lines) || lines.length !== submitted.sent.length ||
         lines.some((item, i) => item?.position !== i + 1 || item.rp_no !== input.lines[i].rp_no ||
           !["auto_initial", "reference_only", "excluded"].includes(item.decision) || !Array.isArray(item.reasons))) invalid();
     if (carryover !== null && (!Array.isArray(carryover?.targets) || carryover.patient_id !== patientId ||
-        carryover.prescription_id !== copiedFrom.id || carryover.version !== copiedFrom.version ||
-        carryover.source_key !== rxDoSourceKey(selectedSource))) invalid();
+        carryover.prescription_id !== (previous?.prescription_id ?? copiedFrom?.id) ||
+        carryover.version !== (previous?.version ?? copiedFrom?.version) ||
+        !carryover.source_key || !previous && carryover.source_key !== rxDoSourceKey(selectedSource))) invalid();
     const matches = new Map(), positions = new Set(), targets = [], groups = new Map(), notes = [];
     for (const item of carryover?.targets || []) {
       const n = item?.target?.number, row = submitted.sent[n - 1]?.row;
@@ -2421,7 +2436,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
           !rxEqual(item.fields, ["started_on", "ended_on"]) || !rxEqual(item.manual, []) ||
           !rxCarryDay(item.on) || !rxCarryDay(item.through) || item.through < item.on) invalid();
       positions.add(n);
-      if (lines[n - 1].decision === "auto_initial" && !lines[n - 1].reasons.length && row.loadedPosition === item.source.number &&
+      if (lines[n - 1].decision === "auto_initial" && !lines[n - 1].reasons.length &&
+          (previous ? previous.positions.get(n) : row.loadedPosition) === item.source.number &&
           rxCarryDay(lines[n - 1].previous_ended_on) && shiftDay(lines[n - 1].previous_ended_on, 1) === item.on &&
           item.on >= input.issued_on && shiftDay(item.on, input.lines[n - 1].days - 1) === item.through) matches.set(row, item);
     }
@@ -2517,31 +2533,34 @@ function rxForm(patientId, record, onSaved, options = {}) {
         field.focus();
       })};
   };
-  const applyStarts = (submission, result) => {
+  const applyStarts = (submission, result, previous = null) => {
     const {submitted, input} = submission;
     if (!result) {
       regularNotice.textContent = "前回の続きは未取得です。開始日は個別に指定できます。";
       return false;
     }
     const {lines, carryover} = result;
-    const {accepted, references, targets, groups, notes} = startPlan(submission, result, canFill);
+    const {accepted, references, targets, groups, notes} = startPlan(submission, result, canFill, previous);
     for (const {rp, first} of accepted) rp.applyRegularStart(first, lines[first.target.number - 1].previous_ended_on);
     regularNotice.textContent = [targets.length && "前回から（期間未確定）", ...notes].filter(Boolean).join("　");
     if (targets.length) {
       grid.usedStartReference = true;
       grid.refreshInstructionReview?.();
     }
+    if (previous && targets.length) starts.replaceChildren(regularNotice, startOptions, startGroups, toggleStarts);
     const current = startScope(submitted), key = courseKey(input);
-    const applied = snapshot();
+    let applied = snapshot();
     const dates = startBasis?.current() && startBasis.key === key ? startBasis.dates : new Map();
     for (const {rp, choice, next} of references) {
       dates.set(rp, next);
       if (choice) offerStart(rp, choice, () => current() && applied === snapshot());
     }
     startBasis = dates.size ? {dates, current, key, applied} : null;
-    if (!targets.length) offerManualReference(submission, result);
+    if (!targets.length && !previous) offerManualReference(submission, result);
     if (!targets.length) return false;
-    adopted = {carryover: {...carryover, targets}, matches: () => current() && applied === snapshot() &&
+    adopted = {carryover: {...carryover, targets},
+      keepDates: () => {if (previous && current()) applied = snapshot();},
+      matches: () => current() && applied === snapshot() &&
       accepted.every(({rp}) => rp.periodOrigin === "auto" && rp.carry().endDerived)};
     const basis = adopted;
     startGroups.replaceChildren(...Array.from(groups, ([date, {count, drugs}]) => {
@@ -2592,7 +2611,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     refreshStartBasis();
   };
   const inspectEntry = async (submission, active) => {
-    if (!wantsStarts(submission)) return inspect(submission);
+    if (!wantsStarts(submission)) {
+      if (carry) await carry.renew(submission, inspect, active);
+      const data = await inspect(submission);
+      if (carry && await carry.compare(submission, data, inspect, active, startsRemoved || adopted ? null : applyStarts)) return null;
+      return data;
+    }
     clearManualReference();
     startOptions.replaceChildren();
     if (startBasis) {
@@ -2718,6 +2742,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (error.fields?.some(key => key.endsWith(".selection_digest"))) return "薬を検索し、候補から選び直してください。";
     if (Object.hasOwn(reasons, error.code) && error.code !== "read_rows") {
       blocked = true;
+      grid.readCarry?.withdrawOffer();
       showMatches(null);
       options.onReadState?.(error.code);
     }
@@ -2794,6 +2819,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!ready) return;
     grid.splitEvidence?.refresh();
     retireStarts();
+    carry?.refresh(values);
     refreshStartBasis();
     if (!adopted) regularNotice.textContent = startsRemoved ? "前回からの開始日を外しました。" : "";
     if (entryPhase === "invalid" || entryPhase === "conflict" || entryPhase === "saved_history_failed") {
@@ -3007,21 +3033,28 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (message.textContent === readingPrevious) message.textContent = "";
     if (!current) showSources();
   };
-  const formOpen = () => !read && !doReading && !busy && !blocked && !current && form.isConnected &&
+  const entryOpen = () => !doReading && !busy && !blocked && !current && form.isConnected &&
     hc.patient === patientId;
+  const formOpen = () => !read && entryOpen();
   const canCopy = () => formOpen() && rxCanEnter(patientId);
   // Same conditions, but tell the staff when only the permission is missing.
   const canStartDo = () => formOpen() && checkDoPermission();
   const receipt = !record && options.receipt?.patient_id === patientId && !options.doFrom && !options.origin ?
     rxReceiptReference(options.receipt, {institution, department, prescriber, issued}, () => canCopy() && !copiedFrom, () => edits) : null;
   if (receipt) reception.insertBefore(receipt, sheet);
-  const defaults = current || read ? null : rxDefaultBar(grid, patientId, issued, {
+  const defaults = current ? null : rxDefaultBar(grid, patientId, issued, {
+    continuation: !copiedFrom && {kind, note: kindNote, route: carryRoute,
+      available: () => entryOpen() && canUseRead() && rxCanEnter(patientId) && resume.ready() && !grid.prepInput && !grid.instructionInput},
+    readOnly: !!read,
     active: canCopy, edits: () => edits, scope: () => rxWriteScope(form, patientId), identity,
   });
+  const carry = grid.readCarry;
+  if (carry) carry.keepDates = () => adopted?.keepDates();
   // A history copy can be present before the defaults bar supplies the comparison.
   if (copySource?.onetime) grid.changed();
   const priorNotes = el("details", null, "rx-keys", {hidden: true});
   if (defaults) shortcuts.append(defaults, priorNotes);
+  if (carry) shortcuts.append(carry.bar);
   const showStarts = (previous, same = true) => {
     const action = (label, onclick) => el("button", label, "button", {type: "button", onclick});
     batchDays.close();
@@ -3253,6 +3286,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const lines = projection?.lines || rxStoredLines(previous).map(line => ({...line, started_on: null, ended_on: null}));
     const priorStarts = replacement && copiedStarts();
     grid.onetime?.start({copy: previous, previousDo: true});
+    carry?.reset();
     grid.load(lines, copied.prep_groups, copied.mixes, copied.rp_numbers, projection && latest.positions);
     if (replacement) {
       for (const rp of grid.rps()) {
@@ -3416,6 +3450,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const changed = operator !== hc.actor;
     if (!changed && activeOperator()) return false;
     operator = hc.actor;
+    grid.readCarry?.withdrawOffer();
     // A submitted write still owns its receipt when the same staff ID is deactivated.
     if (changed || !busy && !pending) form.actorTurn++;
     refreshStartBasis();
@@ -4161,6 +4196,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     counter?.stop();
     receipt?.remove();
+    carry?.reset();
     defaults?.remove();
     priorNotes.remove();
     applicable = null;

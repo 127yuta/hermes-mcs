@@ -1333,3 +1333,5 @@ module.exports.push(whenPharmacy(collected("1730 historyDraftCandidateVersions",
 for (const from of ["queue", "editor"]) for (const phase of ["shown", "late", "reverse", "foreign"]) {
   module.exports.push(whenPharmacy(collected(`1730 candidateVersions ${from} ${phase}`, () => linkedPrescriptionVersions(phase, from))));
 }
+
+module.exports.push(whenPharmacy(collected("1874 continuation foreign", () => require("../rx_carryover").checkCarryover("foreign"))));

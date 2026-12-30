@@ -2264,7 +2264,7 @@ function rxDraftRows(form, grid) {
         const raw = values(row);
         // Only editable codes are recoverable. A catalog selection must be made again for a changed drug.
         if (!row.manualEntry()) raw[1] = raw[2] = "";
-        const line = row.line;
+        const line = grid.readCarry?.draft(row) || row.line;
         return [drugs.indexOf(row) + 1, raw, line.pack_exclusion || "", line.pack_exclusion_note || "",
           line.mix_no || 0, Boolean(line.one_pack), Boolean(line.mixing), Boolean(row.amountCheck),
           products.has(row) && products.get(row) !== product(row)];
@@ -2273,7 +2273,8 @@ function rxDraftRows(form, grid) {
       return [original.indexOf(rp) + 1, values(rp), rp.values().timings, supplements, rows,
         [...rp.draftDates(), rp.periodOrigin === "cleared"], directions.has(rp) && directions.get(rp) !== direction(rp), rp.pendingInstructions()];
     });
-    const groups = grid.prep.groups.map(group => [group.kind, group.label || "", group.note || "", group.timings || [],
+    const automatic = grid.readCarry?.retained();
+    const groups = grid.prep.groups.filter(group => !automatic?.has(group)).map(group => [group.kind, group.label || "", group.note || "", group.timings || [],
       group.keys.map(key => keys.get(key)).filter(Boolean)]).filter(group => group[4].length);
     const changes = grid.mixPlan().changes;
     const mixes = grid.prep.mixes.map(mix => [mix.ratio_text || "", mix.note || "", changes.has(mix.mix_no)]);

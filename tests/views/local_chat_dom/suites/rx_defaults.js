@@ -823,3 +823,5 @@ module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryRes
   checkPrepRegisterPaginationDuringRefresh, checkPrepRegisterScope, checkPrepRegisterProfileFallback,
   checkPrepRegisterChangesActor, checkPrepRegisterPendingActorChange]
   .map(test => whenPharmacy(collected("1426 " + test.name, test)));
+
+module.exports.push(whenPharmacy(collected("1874 continuation manual", () => require("../rx_carryover").checkCarryover("manual"))));

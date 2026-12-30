@@ -1041,3 +1041,5 @@ module.exports = [whenPharmacy(collected("1600 checkReadOriginLines", checkReadO
   whenPharmacy(collected("1429 checkReadRegister", checkReadRegister)),
   whenPharmacy(collected("1429 checkReadFailure", checkReadFailure)),
   whenPharmacy(collected("1429 checkReadRows", checkReadRows))];
+
+module.exports.push(whenPharmacy(collected("1874 continuation late", () => require("../rx_carryover").checkCarryover("late"))));
