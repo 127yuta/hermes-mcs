@@ -319,6 +319,20 @@ class RealEvidence(TestCase):
         self.assertIn("packaging_origin", changed["unavailable_sources"])
         self.assertTrue(all(target["packaging_origin"] == "basis_unrecorded" for target in changed["targets"]))
 
+    def test_stop_without_a_matching_old_order_keeps_the_change_unavailable(self):
+        # 調剤指図が作られるようになる前の台帳を再現する。
+        with patch("pharmacy_dispensing.from_registration_tx"):
+            old = self.w.create("2026-12-01", [_drug("A", started_on="2026-12-01")])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_dispensing_orders").fetchone()[0], 0)
+        stop = _item("stop", previous=_ref(old), start="2026-12-08")
+        current = self.w.create("2026-12-08", [_drug("B")], changes=[stop])
+        before = self.db.total_changes
+        diff = self.diff(current)
+        self.assertEqual(self.db.total_changes, before)
+        self.assertIn("old_pack_review", diff["unavailable_sources"])
+        self.assertEqual([row["target_key"] for row in diff["targets"]], ["line:1", "change:1"])
+        self.assertTrue(all(row["old_pack_scope"] is None for row in diff["targets"]))
+
     def test_old_packet_scope_uses_same_version_real_packets_and_voiding_holds_it(self):
         group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning"]}
         old_lines = [_drug("A", days=14, started_on="2026-12-01", ended_on="2026-12-14"),

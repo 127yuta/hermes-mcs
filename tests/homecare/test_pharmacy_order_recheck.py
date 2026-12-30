@@ -6,9 +6,11 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import homecare_api
+from homecare_store import transaction
 import homecare_testkit as kit
 import pharmacy_dispensing as dispensing
 import pharmacy_order_recheck as recheck
+import pharmacy_prescriptions as prescriptions
 from test_pharmacy_medication_changes import _drug, _world
 
 
@@ -22,7 +24,12 @@ class OrderRecheck(TestCase):
         origin = {"lines": [{"drug_name": drug["drug_name"], "drug_code": drug["drug_code"],
                              "code_type": "receipt", "code_system": drug["code_system"],
                              "days": 28, "rp_no": 1, "origin_position": 1, "origin_key": "1:1"}]}
-        self.rx = w.create("2026-12-05", [drug], paper_origin=origin, note="合成の備考")
+        saved = w.create("2026-12-05", [drug], note="合成の備考")
+        self.origin = origin
+        with transaction(self.db):
+            recheck.paper.save_paper_origin_tx(self.db, saved["prescription_id"], 1, w.pid, w.actor, origin,
+                                               basis="rx_original")
+        self.rx = prescriptions.prescription(self.db, saved["prescription_id"])
         self.order = dict(self.db.execute("SELECT * FROM pharmacy_dispensing_orders").fetchone())
         self.order.update(current_version=self.rx["version"], current_digest=dispensing.content_digest(self.rx))
         self.w = w
@@ -46,6 +53,20 @@ class OrderRecheck(TestCase):
         self.assertEqual(changes["original_version"], 1)
         self.assertEqual(set(changes), {"fields", "original_version"})
         self.assertNotIn("合成の備考", str(changes))
+
+    def test_manual_origin_and_later_first_record_are_not_originals(self):
+        manual = self.w.create("2026-12-06", [_drug("A", days=21)], paper_origin=self.origin)
+        other = self.w.create("2026-12-07", [_drug("A", days=21)])
+        later = self.w.update(other, paper_origin=self.origin)
+        for version, rx in enumerate((manual, later), 1):
+            with self.subTest(version=version):
+                original = recheck.paper.original_paper_origin(self.db, rx["prescription_id"])
+                self.assertEqual((original["version"], original["basis"]), (version, "corrected"))
+                order = dict(self.order, prescription_id=rx["prescription_id"], current_version=rx["version"],
+                             current_digest=dispensing.content_digest(rx))
+                view = self.evidence(orders=order, rx=rx)
+                self.assertIn("original_diff", view["unavailable_sources"])
+                self.assertNotIn("original_diff", view["targets"][0])
 
     def test_replaced_drug_cannot_inherit_the_removed_rows_difference(self):
         rx = {**self.rx, "lines": [_drug("B")]}

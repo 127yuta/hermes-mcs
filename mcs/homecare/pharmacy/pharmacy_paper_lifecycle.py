@@ -2127,7 +2127,7 @@ def attach_paper_origins(db, records):
 
 
 def original_paper_origin(db, prescription_id):
-    """処方の第1版（読取時の紙原指示）を返す。未保存または旧スキーマでは None。"""
+    """保存した紙原指示の最古の版を返す。読取原本は version=1 かつ basis=rx_original に限る。"""
     return load_paper_origins(db, [prescription_id], first=True).get(prescription_id)
 
 

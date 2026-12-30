@@ -182,7 +182,7 @@ def _packet_scopes(db, rx):
     if rx.get("voided_at") is not None:
         return {}, True
     try:
-        projection = packet_impact.collect(db, rx)
+        projection = packet_impact.collect(db, rx, for_order=True)
         lines = rx.get("lines") if isinstance(rx.get("lines"), list) else []
         positions = _line_positions(db, rx.get("prescription_id"), len(lines))
         if positions is None:
@@ -252,14 +252,16 @@ def assemble_evidence(db, order, rx, *, ctx):
                         "date_origin": _date_origin(period), "non_dispensed": False,
                         "old_pack_scope": packet_scopes.get(target_key), "recheck_points": [], "allowed_references": [],
                         "basis_recorded": isinstance(period, dict)})
-    change_keys = sorted((key for key in packet_scopes if key.startswith("change:")),
-                         key=lambda key: int(key.split(":", 1)[1]))
-    for target_key in change_keys:
+    # 中止・休薬は今回の明細に載らない。旧指図を照合できなくても確認先の変更番号は残す。
+    for number, change in enumerate(rx.get("medication_changes") or (), 1):
+        if change.get("relation") not in ("stop", "hold") or change.get("confirmation") != "confirmed":
+            continue
+        target_key = f"change:{number}"
         targets.append({"target_key": target_key, "patient_id": patient, "prescription_id": prescription,
                         "prescription_version": rx.get("version"), "line_no": None,
                         "effective_instruction": None, "packaging_origin": None,
                         "date_origin": _date_origin(None), "non_dispensed": False,
-                        "old_pack_scope": packet_scopes[target_key], "recheck_points": [], "allowed_references": [],
+                        "old_pack_scope": packet_scopes.get(target_key), "recheck_points": [], "allowed_references": [],
                         "basis_recorded": False})
     unavailable = list(_INITIAL_UNAVAILABLE)
     if registered is None:

@@ -12,7 +12,8 @@ def _paper_changes(db, rx, targets):
     if not rx.get("paper_origin") or rx.get("unreadable_targets"):
         return False
     original = paper.original_paper_origin(db, rx["prescription_id"])
-    if not original or not original.get("lines"):
+    if (not original or original.get("version") != 1 or original.get("basis") != "rx_original"
+            or not original.get("lines")):
         return False
     # recheck_targets の出力位置を表示順に統一する。欠番のある保存位置はここでは使わない。
     lines = [dict(line, position=n) for n, line in enumerate(rx["lines"], 1)]

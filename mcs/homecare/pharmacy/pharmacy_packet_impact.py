@@ -148,20 +148,38 @@ def project(patient, editions, observations, *, incomplete=False):
     return dict(result, pending=pending, incomplete_history=incomplete, handling={}, companion_names=labels)
 
 
-def collect(db, rx):
+def _order_origins(rx):
+    """指図の差分では、今回の変更が参照する処方だけを照合する。同じ処方内の参照は調剤した版で解決する。"""
+    required = set()
+    for item in rx.get("medication_changes") or ():
+        if item.get("relation") not in scope._CHANGE_RELS or not (prior := item.get("previous")):
+            continue
+        required.add((prior.get("prescription_id", rx["prescription_id"]), prior.get("version")))
+    return required
+
+
+def collect(db, rx, *, for_order=False):
     """認可済み処方と明示参照で結ばれ、調剤時の内容を検証できる版だけを使う。"""
     patient, key = rx["patient_id"], rx["prescription_id"]
-    origins, changes = review_input._related(db, patient, key)
+    required = _order_origins(rx) if for_order else set()
+    if for_order:
+        origins, changes = {pid for pid, _ in required}, {key}
+        if not origins:
+            return project(patient, [], [])
+    else:
+        origins, changes = review_input._related(db, patient, key)
     courses = review_input.load_courses(db, patient, origins | changes)
     origins &= courses.keys()
     if not origins:
-        return project(patient, [], [])
+        return project(patient, [], [], incomplete=bool(required))
     archives = impact.audit_batch(db, patient, {k: courses[k]["version"] - 1 for k in origins})
     editions, incomplete = [], False
     for order in review_input._orders(db, patient, origins):
         if order["cancelled"]:
             continue
         origin = order["prescription_id"]
+        if for_order and (origin, order["content_version"]) not in required and (origin, None) not in required:
+            continue
         live = courses[origin]
         if live.get("voided_at"):
             continue
@@ -177,4 +195,5 @@ def collect(db, rx):
         editions.append((dict(old, instruction_version=order["instruction_version"]),
                          [courses[k] for k in sorted(selected & courses.keys())]))
     rows = home._rows(db, "o.patient_id=?", (patient,), include_packet=True) if editions else []
-    return project(patient, editions, rows, incomplete=incomplete)
+    verified = {(old["prescription_id"], v) for old, _ in editions for v in (old["version"], None)}
+    return project(patient, editions, rows, incomplete=incomplete or not required <= verified)
