@@ -250,7 +250,9 @@ async function legacyProjectionRegistration() {
   await withRegistration(async ({h, form, open, dialogs}) => {
     const legacy = {...match, reason: "legacy_projection_only", issued_on: "2026-12-15", read_source_kind: "rx"};
     const checked = {header: {issued_on: day}, ...conflict, matches: [legacy]};
-    const reviewOf = data => h.run("rxRegistrationReview")(1, data, () => true);
+    const submission = {input: {lines: []}, periods: {period_origins: [], period_context: {auto_used: false}}};
+    const reviewOf = data => h.run("rxRegistrationReview")(1, {...data, digest: null}, () => true,
+      {submission, pharmacist: false}).decision;
     for (const change of [{issued_on: ""}, {issued_on: "2026-02-30"}, {reason: "same_institution"},
       {reason: "same_scan_legacy_projection"}, {conflict: false}, {date_basis: "dispensed"}]) {
       assert.throws(() => reviewOf({...checked, matches: [{...legacy, ...change}]}), /照合できません/);
@@ -550,3 +552,58 @@ async function periodRegistration() {
   }
 }
 module.exports.push(whenPharmacy(collected("1863 periodRegistration", periodRegistration)));
+
+async function restoredStartDates() {
+  let saved;
+  await withRegistration(async ({h, form}) => {
+    const rows = h.run("rxDraftRows")(form, form.grid);
+    const field = form.querySelector('[name="rx_rows"]');
+    const initial = field.value;
+    assert.equal(JSON.parse(initial)[0], 1, "keep the existing key for recovery");
+    form.querySelector(".rx-start-suggestion").click();
+    await settle();
+    for (const rp of form.grid.rps()) {
+      assert.equal(rp.inputs.started_on.value, "2026-12-18");
+      h.type(form, "", rp.inputs.started_on);
+    }
+    await settle();
+    rows.sync();
+    assert.notEqual(field.value, initial, "retain the edit even after clearing all dates");
+    h.type(form, "21", form.grid.rps()[0].inputs.days);
+    await settle();
+    rows.sync();
+    saved = field.value;
+    const bad = JSON.parse(saved);
+    bad[4] = null;
+    assert.equal(field.draftAccept(JSON.stringify(bad)), false);
+    bad[4] = true;
+    bad[1][0][5][3] = "false";
+    assert.equal(field.draftAccept(JSON.stringify(bad)), false);
+  }, "copy", true);
+
+  for (const mode of ["suggest", "manual", "legacy"]) {
+    await withRegistration(async ({h, form, open}) => {
+      h.run("rxDraftRows")(form, form.grid);
+      const field = form.querySelector('[name="rx_rows"]');
+      const [, parts, groups, mixes] = JSON.parse(saved);
+      for (const part of parts) part[5] = part[5].slice(0, 3);
+      field.value = mode === "legacy" ? JSON.stringify([1, parts, groups, mixes]) : saved;
+      assert.ok(field.draftAccept(field.value));
+      field.dispatchEvent({type: "input", bubbles: true, rxFilled: true, draftRestored: true});
+      await settle();
+      assert.equal(form.grid.rps()[0].inputs.days.value, "21");
+      if (mode !== "manual") form.querySelector(".rx-start-suggestion").click();
+      for (const rp of form.grid.rps()) {
+        assert.equal(rp.inputs.started_on.value, "", mode);
+        h.type(form, "2026-12-22", rp.inputs.started_on);
+      }
+      await settle();
+      const review = await open();
+      assert.equal(review.dialog.querySelector('[name="confirm_periods"]').checked, false, mode);
+      assert.equal(h.posts.findLast(([path]) => path.endsWith(preview))[1].period_context.auto_used, true);
+      review.dialog.close();
+      await review.done;
+    }, "copy", true);
+  }
+}
+module.exports.push(whenPharmacy(collected("1863 restoredStartDates", restoredStartDates)));

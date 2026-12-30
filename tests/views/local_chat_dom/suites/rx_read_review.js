@@ -795,7 +795,8 @@ async function checkJoinedQuantityEquivalent() {
       const data = {lines: [line], unverified_products, three_layer: {layers: {registered, dispensed: {present: true, lines: [book]}}},
         dispensing_link: {source: {lines: [book]}, pairs: [{source_position: 1, prescription_position: 1}], comparisons: []}};
       const periods = {period_origins: [{origin: "unknown_draft"}], period_context: {generation: 1, auto_used: false}};
-      const period = h.run("rxRegistrationPeriods")({input: data, periods}, {digest: null}, true);
+      const {periods: period} = h.run("rxRegistrationReview")(1, {digest: null}, () => true,
+        {submission: {input: data, periods}, pharmacist: true});
       const {digest, period_review} = rxChecked({values: data, ...periods}).data;
       const chosen = {...data, digest, period_review};
       const joined = h.run("rxJoinedDecision")(1, data, {read_id: "book"}, null, period, () => true, async () => chosen, h.run("rxEqual"));

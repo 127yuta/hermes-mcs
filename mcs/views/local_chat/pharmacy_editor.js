@@ -3379,10 +3379,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
       });
       const removed = removedInstructions(rows, input);
       details.push(...removed);
-      const periods = !current && rxRegistrationPeriods(submission, checked, canConfirmNew());
+      const {periods, decision} = current ? {} : rxRegistrationReview(patientId, checked, () =>
+        reviewCurrent() && canSendChoice(box?.checked, false), {
+          sourceVersions: dispensingReads, patientCaution: form.patientCaution, submission, pharmacist: canConfirmNew(),
+        });
       const box = periods?.box;
-      const decision = current ? null : rxRegistrationReview(patientId, checked, () =>
-        reviewCurrent() && canSendChoice(box?.checked, false), {sourceVersions: dispensingReads, patientCaution: form.patientCaution});
       const accept = () => {
         if (decision) return (removed.length ? "項目を外して" : "") + "別処方として登録" + (box?.checked ? "・期間確定" : "");
         if (removed.length) return current ? "項目を外して保存" : box?.checked ? "項目を外して登録・期間確定" : "項目を外して登録";

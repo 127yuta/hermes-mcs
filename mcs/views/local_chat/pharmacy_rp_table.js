@@ -1329,10 +1329,9 @@ function rxGrid(record, options = {}) {
     });
     rp.draftDates = () => [Boolean(rp.startFromBand), isCalculated(), endCleared];
     rp.enteredEnd = () => isCalculated() ? null : ended.value || null;
-    rp.restoreDates = ([band, calculated, cleared]) => {
-      // The persisted draft predates origin tracking. Retyping cannot prove it never used a suggestion.
-      if (started.value) grid.usedStartReference = true;
-      rp.periodOrigin = "unknown_draft";
+    rp.restoreDates = ([band, calculated, cleared, startCleared = true]) => {
+      // An empty date in a legacy draft may have been deliberately cleared.
+      rp.periodOrigin = !started.value && startCleared ? "cleared" : "unknown_draft";
       rp.startFromBand = band;
       rp.startFromCarried = false;
       calculatedEnd = "";
@@ -2165,7 +2164,7 @@ function rxDraftRows(form, grid) {
   grid.table.dataset.noDraft = "true";
   if (grid.prepPanel) grid.prepPanel.dataset.noDraft = "true";
   form.append(field);
-  let original, drugs, products, directions, applying = false;
+  let original, drugs, products, directions, initial, initialValue, applying = false;
   const controls = row => [...Object.values(row.inputs), ...Object.values(row.more || {})];
   const values = row => controls(row).map(input => input.value);
   const product = row => JSON.stringify([row.dataset.system, row.dataset.code]);
@@ -2185,24 +2184,30 @@ function rxDraftRows(form, grid) {
       });
       const supplements = rp.directions.supplements.fields.map(({kind, input}) => [kind.value, input.value]);
       return [original.indexOf(rp) + 1, values(rp), rp.values().timings, supplements, rows,
-        rp.draftDates(), directions.has(rp) && directions.get(rp) !== direction(rp), rp.pendingInstructions()];
+        [...rp.draftDates(), rp.periodOrigin === "cleared"], directions.has(rp) && directions.get(rp) !== direction(rp), rp.pendingInstructions()];
     });
     const groups = grid.prep.groups.map(group => [group.kind, group.label || "", group.note || "", group.timings || [],
       group.keys.map(key => keys.get(key)).filter(Boolean)]).filter(group => group[4].length);
     const changes = grid.mixPlan().changes;
     const mixes = grid.prep.mixes.map(mix => [mix.ratio_text || "", mix.note || "", changes.has(mix.mix_no)]);
-    return JSON.stringify([1, parts, groups, mixes]);
+    return [2, parts, groups, mixes, Boolean(grid.usedStartReference)];
   }
   function reset() {
     original = grid.rps();
     drugs = grid.rows();
     products = new Map(drugs.map(row => [row, product(row)]));
     directions = new Map(original.map(rp => [rp, direction(rp)]));
-    field.value = snapshot();
+    // The editor includes the pristine field value in the draft key. Keep that key stable.
+    const data = snapshot();
+    initial = JSON.stringify(data);
+    const [, parts, groups, mixes] = data;
+    for (const part of parts) part[5].pop();
+    initialValue = field.value = JSON.stringify([1, parts, groups, mixes]);
   }
   function sync(notify) {
     if (applying) return;
-    const value = snapshot();
+    const saved = JSON.stringify(snapshot());
+    const value = saved === initial ? initialValue : saved;
     if (field.value === value) return;
     field.value = value;
     if (notify) rxNotify(field);
@@ -2224,14 +2229,16 @@ function rxDraftRows(form, grid) {
     });
   };
   function valid(data) {
-    if (!array(data, 4) || data[0] !== 1 || !data.slice(1).every(Array.isArray)) return false;
+    const legacy = array(data, 4) && data[0] === 1;
+    if (!legacy && !(array(data, 5) && data[0] === 2 && typeof data[4] === "boolean")) return false;
+    if (!data.slice(1, 4).every(Array.isArray)) return false;
     const [, parts, groups, mixes] = data;
     if (!parts.length || parts.length > RX_MAX_LINES || groups.length > 20 || mixes.length > 20) return false;
     const rps = new Set(), rows = new Set();
     const take = (id, base, used) => id === 0 || Number.isInteger(id) && id > 0 && id <= base.length && !used.has(id) && used.add(id);
     let count = 0;
     for (const part of parts) {
-      if (!array(part, 8) || !array(part[5], 3) || ![...part[5], part[6], part[7]].every(flag => typeof flag === "boolean")) return false;
+      if (!array(part, 8) || !array(part[5], legacy ? 3 : 4) || ![...part[5], part[6], part[7]].every(flag => typeof flag === "boolean")) return false;
       const [source, input, times, extra, lines] = part;
       if (!take(source, original, rps) || !validFields(input, original[0]) || !timings(times) ||
           !Array.isArray(extra) || extra.length > 99 || !extra.every(s => array(s, 2) &&
@@ -2290,7 +2297,8 @@ function rxDraftRows(form, grid) {
     rp.checkInstructions();
     rp.restoreDates(dates);
   }
-  function restore([, parts, groups, mixes]) {
+  function restore([, parts, groups, mixes, usedReference = true]) {
+    if (usedReference) grid.usedStartReference = true;
     grid.restoreRows(parts.map(part => ({
       source: original[part[0] - 1], apply: rp => applyPart(rp, part),
       drugs: part[4].map(line => ({source: drugs[line[0] - 1], apply: row => applyDrug(row, line)})),
