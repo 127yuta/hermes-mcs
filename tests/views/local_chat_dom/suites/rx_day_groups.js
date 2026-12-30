@@ -82,7 +82,12 @@ async function checkMixedDays(h) {
   open(form);
   assert.deepEqual(radios().map(r => r.value), ["7", "14", "28"]);
   assert.ok(radios().every(r => !r.checked) && !boxes().length && accept().disabled);
-  assert.match(content(dialog()), /14日分　4剤・10薬/);
+  assert.equal(content(radios()[1].parentNode).replaceAll("\n", ""), "14日分　4剤・10薬");
+  const contents = dialog().querySelector(".rx-batch-body");
+  const daysInput = contents.querySelector(".rx-day-value");
+  assert.ok(daysInput.contains(grid.bulkDays));
+  assert.equal(contents.querySelector(".rx-day-choices").nextElementSibling, daysInput);
+  assert.equal(daysInput.nextElementSibling.nextElementSibling, contents.querySelector(".rx-day-rows"));
   select();
   for (const row of before.slice(1, 11)) assert.ok(content(dialog()).includes(row.drug_name));
   assert.match(content(dialog()), /剤2.*2027-01-01開始.*剤3.*2027-01-08開始/s);
@@ -130,6 +135,32 @@ async function checkMixedDays(h) {
   entry.ontoggle();
   await settle();
   assert.match(content(entry), /合成錠D1.*21日/s);
+}
+
+async function checkLongSelection(h) {
+  const lines = Array.from({length: 60}, (_, i) => rxElectronicLine("合成徐放錠" + (i + 1) + " 100mg",
+    {rp_no: Math.floor(i / 3) + 1, days: i < 3 ? 7 : i < 54 ? 14 : 28, drug_code: String(690000100 + i)}));
+  const form = await copy(h, record(lines)), {grid} = form;
+  open(form);
+  select();
+  assert.equal(boxes().length, 17);
+  enter(h, "21");
+  assert.equal(grid.rps()[1].inputs.days.value, "14");
+  button(dialog(), "個別に直す").click();
+  h.type(form, "18", grid.rps()[1].inputs.days);
+  button(form, "日数の変更に戻る").click();
+  const outside = dialog().querySelector(".rx-day-excluded");
+  assert.match(content(outside.querySelector("summary")), /対象外 4剤.*剤2 日数を変更済み（14日 → 18日）/);
+  assert.equal(outside.querySelectorAll("p").length, 4);
+  assert.equal(grid.bulkDays.value, "21");
+  assert.equal(document.activeElement, grid.bulkDays);
+  assert.match(content(dialog()), /16剤48薬　14日 → 21日/);
+  assert.deepEqual(checks(), Array(16).fill(true));
+  accept().click();
+  assert.deepEqual(days(form), ["7", "18", ...Array(16).fill("21"), "28", "28"]);
+  button(form, "日数を戻す").click();
+  assert.deepEqual(days(form), ["7", "18", ...Array(16).fill("14"), "28", "28"]);
+  assert.equal(h.created().length + h.updated().length, 0);
 }
 
 async function checkChoiceAndBounds(h) {
@@ -188,6 +219,8 @@ async function checkResumeDays(h) {
   button(form, "日数の変更に戻る").click();
   assert.equal(grid.bulkDays.value, "28");
   assert.deepEqual(boxes().map(box => box.checked), [true, true, false]);
+  assert.match(content(dialog().querySelector(".rx-day-excluded").querySelector("summary")),
+    /剤2 日数を変更済み（14日 → 21日）/);
   assert.match(content(dialog()), /2剤5薬　14日 → 28日/);
   obsolete.click();
   assert.deepEqual(days(form), ["7", "21", "14", "14", "14", "28"]);
@@ -379,7 +412,11 @@ async function checkContinuationBasis(h) {
   open(form);
   select();
   assert.deepEqual(checks(), [true, false, false, true]);
-  assert.match(content(dialog()), /剤2.*新規薬あり.*剤3.*定期継続を確認できず.*剤5.*薬ごとの変更あり/s);
+  const outside = dialog().querySelector(".rx-day-excluded");
+  assert.equal(outside.nextElementSibling, dialog().querySelector(".rx-day-rows"));
+  assert.match(content(outside.querySelector("summary")), /対象外 1剤.*剤5.*薬ごとの変更あり/s);
+  assert.match(content(outside.querySelector("p")), /剤5.*合成薬5.*薬ごとの変更あり/s);
+  assert.match(content(dialog().querySelector(".rx-day-rows")), /剤2.*新規薬あり.*剤3.*定期継続を確認できず/s);
   mark(1);
   enter(h);
   button(dialog(), "個別に直す").click();
@@ -742,7 +779,7 @@ async function checkSelectionAfterEditing(h) {
   }
 }
 
-module.exports = [checkSelectionAfterEditing, checkMixedDays, checkChoiceAndBounds, checkResumeDays, checkBlockedResume, checkReplacedDuringResume,
+module.exports = [checkSelectionAfterEditing, checkMixedDays, checkLongSelection, checkChoiceAndBounds, checkResumeDays, checkBlockedResume, checkReplacedDuringResume,
   checkSplitAndRestoredDays, checkAddedDrugSplit, checkNewDrugSelection, checkContinuationBasis, checkUniformDrugSelection,
   checkRepeatedBulkDays,
   checkDayExclusions, checkMedicationLimits, checkUndoDayAdjustments,
