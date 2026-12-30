@@ -23,9 +23,20 @@ def _check(condition, reason="invalid_packaging"):
 def _effective(rx):
     return isinstance(rx, dict) and rx.get("voided_at") is None and rx.get("status") != "cancelled"
 
+def _instructions_readable(rx):
+    """明示された読取状態を検査する。旧入力の状態欠落から完全性を推定しない。"""
+    if not isinstance(rx, dict) or rx.get("unreadable_targets", []) != []:
+        return False
+    if "instruction_state" not in rx:
+        return True
+    state, items = rx["instruction_state"], rx.get("instructions", [])
+    return isinstance(items, list) and ((state == "present" and bool(items))
+                                       or (state in ("empty", "cleared") and not items))
+
 def _packaging(rx):
     """保存側と同じ群の検査を、印を付けてもよい作業用の行だけで行う。"""
     _check(_effective(rx) and "voided_at" in rx and rx.get("content_changed") is False)
+    _check(_instructions_readable(rx))
     _check(rx.get("period_applicable") is False, "use_period")
     _check(all(rx.get(key) is False for key in _GUARDS), "protected")
     _check(positive(rx["patient_id"]) and positive(rx["source_key"]) and calendar_date(rx["issued_on"]))
@@ -99,6 +110,9 @@ def _schedules(rx, ids):
         rows = sorted(ids[p - 1] for p in positions if not slots or not slots.isdisjoint(rx["lines"][p - 1]["timings"]))
         if rows:
             _check(order["status"] in ("confirmed", "none", "not_applicable"))
+            if order["status"] == "confirmed":
+                value = order["value"]
+                _check(all(k not in value or positive(value[k]) for k in ("calendar_days", "dose_days", "per_day")))
             body = {k: v for k, v in order.items() if k not in ("origin", "targets")}
             yield canonical([refs[0]["scope"], rows, body])
 
@@ -132,7 +146,11 @@ def _mapping(source, dest, groups):
     _check(isinstance(ids, list) and all(positive(i) for i in ids) and sorted(ids) == list(positions))
     _check(len({(r["code_system"], r["drug_code"]) for r in lines}) == len(lines) == len({r["drug_name"] for r in lines}))
     for old, line in zip(ids, dest["lines"], strict=True):
-        _check(all(line.get(k) == lines[old - 1].get(k) for k in _LINE_FIELDS))
+        prior = lines[old - 1]
+        # 真偽値や1.0を整数の回数・間隔と同一視しない。既存の未入力は維持する。
+        _check(all(row.get(k) is None or positive(row[k]) for row in (prior, line)
+                   for k in ("days", "times", "per_day", "interval_days")))
+        _check(all(line.get(k) == prior.get(k) for k in _LINE_FIELDS))
     _check(sorted(_schedules(source, positions)) == sorted(_schedules(dest, ids)))
     mapping = {old: new for new, old in enumerate(ids, 1)}
     for group in (g for g in groups if g["kind"] == "one_pack"):
@@ -205,7 +223,7 @@ def mark(rx, group_nos, *, normal=None, recovery=False):
     return _marker(rx, selected, reference)
 
 def _read(rx):
-    if not _effective(rx) or rx.get("content_changed", False) is not False:
+    if not _effective(rx) or rx.get("content_changed", False) is not False or not _instructions_readable(rx):
         return "expired", None
     if (saved := rx.get("onetime")) is None:
         return "normal", None
@@ -251,7 +269,7 @@ def carry_over(previous, current, *, normal=None, recovery=False, supported=Fals
     """印なしは従来の前回Doへ渡す。今回限りなら包装の案だけを返し、競合時は未設定とする。"""
     state, selection = _read(previous)
     if state == "normal":
-        return {"action": "carry"}
+        return {"action": "carry" if _instructions_readable(current) else "unset"}
     try:
         _check(state == "onetime" and recovery is False and supported is True and normal is not None)
         groups, numbers, cells = selection

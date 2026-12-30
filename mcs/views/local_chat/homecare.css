@@ -2298,11 +2298,13 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8);
   padding-inline: var(--space-6); background: var(--bg-soft); border-block-end: 1px solid var(--line-strong);
 }
-.rx-pack-member, .rx-view-rule, .rx-dose-outside li {
+.rx-pack-member, .rx-mix-finish, .rx-view-rule, .rx-dose-outside li {
   display: grid; gap: var(--space-2) var(--space-8); align-items: baseline;
   padding: var(--space-4) var(--space-6); border-block-end: 1px solid var(--line);
 }
 .rx-pack-method:empty { display: none; }
+/* The finished amounts read as one more row under the materials. */
+.rx-mix-finish.hc-note { margin: 0; font-size: inherit; }
 /* Conditions are spaced phrases; break between them, and inside one only when it cannot fit. */
 .rx-schedule-condition { word-break: keep-all; overflow-wrap: anywhere; }
 .rx-pack-member > .text-button, .rx-view-rule > .text-button { justify-self: start; }
@@ -2322,7 +2324,9 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-injection-part { justify-items: start; padding-block: var(--space-4); border-block-start: 1px solid var(--line); }
 .rx-rp-head-meta, .rx-prep-cell, .rx-ix-chip { min-width: 0; overflow-wrap: anywhere; }
 @container rx-dose (width >= 34rem) {
-  .rx-pack-member, .rx-view-rule { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .rx-pack-member, .rx-mix-finish, .rx-view-rule { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .rx-mix-finish > span { grid-column: 2 / -1; }
+  .rx-pack-set:has(.rx-mix-finish):has(.rx-pack-method:not(:empty)) > :is(.rx-pack-member, .rx-mix-finish),
   .rx-pack-member:has(.rx-pack-method:not(:empty)) { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) minmax(0, 2fr); }
 }
 .rx-reception, .rx-rail { display: grid; gap: var(--space-10); padding-top: var(--space-8); min-width: 0; }
@@ -2748,7 +2752,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 }
 .rx-ix-option:hover { background: var(--bg-hover); }
 .rx-ix-option:has(:checked) { background: var(--accent-soft); }
-.rx-ix-option input { flex: none; margin: 0; }
+.rx-ix-option input { flex: none; margin: 0; position: sticky; top: var(--space-6); }
 .rx-ix-content { display: grid; gap: var(--space-4); min-width: 0; }
 .rx-ix-drug { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-12); }
 .rx-ix-peers summary { color: var(--accent-ink); }

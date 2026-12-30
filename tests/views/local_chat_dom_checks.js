@@ -16,7 +16,7 @@ const SUITES = [
   "stamps_requests", "register_prescriptions", "today_notifications", "cooperation", "coordination", "professional_review",
   "patient_board", "patient_records", "operations_ux", "rx_paper", "rx_reception", "rx_copy_usage", "rx_periods_rows",
   "rx_prep", "rx_preparation_routes", "rx_read_review", "rx_scan", "rx_defaults", "rx_entry_stats", "rx_marks",
-  "rx_upcoming", "rx_starts", "rx_dose_table", "rx_injection_view",
+  "rx_upcoming", "rx_starts", "rx_dose_table", "rx_mixture_view", "rx_injection_view",
   "rx_pagination", "rx_confirmation_pages", "rx_stages", "rx_drug_picker", "rx_usage_flow", "rx_keyboard",
   "rx_visit_comparison", "rx_issue_history", "rx_read_matches", "rx_registration", "rx_read_focus",
   "rx_batches", "rx_day_groups", "rx_previous_do", "rx_u09_u12", "rx_pca_fields",

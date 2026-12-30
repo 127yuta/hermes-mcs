@@ -989,13 +989,15 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage, navigation) {
     const top = body.scrollTop, found = pressed ? targets(ref) : [], at = found.indexOf(pressed);
     return {label: views.find(([id]) => id === key)[1], heading: body, restore: same => {
       lines.closest(".tabbed-panel").reveal();
+      const drug = ref.component && grid.table.contains(ref.component) && ref.component;
+      if (drug) setOrigin(drug, drug.inputs.drug_name);
       select(key);
       body.scrollTop = top;
       if (!same) return {heading: body, reason: "処方の版が変わりました。最新の表で対象を確認してください。"};
       // Several views can offer the same target; keep the pressed one while the list is unchanged.
       const matches = targets(ref);
-      return {field: at >= 0 && matches.length === found.length ? matches[at] : matches.length === 1 && matches[0],
-        heading: body};
+      return {field: at >= 0 && matches.length === found.length ? matches[at] : matches.length === 1 && matches[0] ||
+        drug && [...body.querySelectorAll(".rx-view-drug")].find(button => button.rxSource === drug), heading: body};
     }};
   };
   function draw(key) {
@@ -3176,8 +3178,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return;
     }
     const samePatient = () => JSON.stringify(review) === JSON.stringify(form.reviewPatient());
+    const sameEdition = rxEditionScope(grid.viewSource);
     const approval = resume.approval();
-    const mayReview = () => canSend(scope) && scope.writable() && resume.ready();
+    const mayReview = () => canSend(scope) && scope.writable() && sameEdition() && resume.ready();
     const stillReviewing = () => approval.current() && mayReview() && samePatient() && (current || !linkage?.expired());
     const endReview = reason => {
       entryPhase = "";
@@ -3283,6 +3286,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       };
       const displayLines = checked.lines.map((line, index) => ({
         ...line, selectedIngredient: rows[index].selectedIngredient, selectedProduct: rows[index].selectedProduct,
+        // collect() already removed the proposed releases from the submitted lines.
+        pendingMixRelease: plan.changes.has(rows[index].line.mix_no),
       }));
       const reviewed = {...input, ...checked, lines: displayLines, instruction_state: instructionState};
       const inspection = rxDoseTable(() => reviewed, corrections.inspect, grid.viewContext(true));
@@ -3360,6 +3365,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!choice || !unchanged || !patientUnchanged) {
         endReview(choice && (!patientUnchanged ? "患者情報が変わりました。もう一度確かめてください。" :
           !accepted ? "処方は送信していません。もう一度内容を確認してください。" :
+          !sameEdition() ? "処方の版か編集権限が変わりました。処方を開き直してください。" :
           "入力内容か操作者が変わりました。もう一度確かめてください。"));
         if (scope.visible() && scope.writable() && canUseRead() && navigation.ready()) {
           if (!choice && patientUnchanged && linkage?.expired()) {

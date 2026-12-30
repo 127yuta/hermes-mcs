@@ -27,6 +27,17 @@ const rxPublicDrugCode = line => ["yj", "general_name"].includes(line.code_syste
 const RX_EP_BASIS = form => form === "1" ? "1日量" : form === "2" ? "1回量" : form ? "全量" : "分量";
 const RX_TIMINGS = {morning: "朝", noon: "昼", evening: "夕", bedtime: "眠前", waking: "起床時"};
 const rxTimings = timings => Object.keys(RX_TIMINGS).filter(key => timings?.includes(key)).map(key => RX_TIMINGS[key]).join("・");
+
+// The endpoints are inclusive. An omitted date or time does not restrict the instruction.
+function rxPeriodsOverlap(a, b) {
+  return !(a.ends_on && b.starts_on && a.ends_on < b.starts_on || b.ends_on && a.starts_on && b.ends_on < a.starts_on);
+}
+
+function rxPrepTimingsOverlap(...items) {
+  const ranges = items.map(item => item.timings).filter(times => times?.length);
+  return !ranges.length || ranges[0].some(t => ranges.every(times => times.includes(t)));
+}
+
 // The lists of pharmacy_rp.py (the routes owner-decided, #1097): codes are stored, names are shown.
 const RX_ROUTES = {subcutaneous: "皮下", intravenous: "静脈", intramuscular: "筋肉", continuous_sc: "持続皮下", central_venous: "中心静脈", peripheral_iv_drip: "点滴静注（末梢）", continuous_iv: "持続静注", epidural: "硬膜外", other: "その他"};
 
@@ -137,18 +148,34 @@ function rxInstructionEdition(rx) {
 }
 const rxInstructionFlag = (label, value) => typeof value === "boolean" ? label + (value ? "あり" : "なし") : "";
 
+// Live IDs survive undo. Saved records and the final review already use the displayed numbers.
+function rxMixLabel(original, numbers) {
+  const current = numbers ? numbers.get(original) : original;
+  return current ? `混合${current}` : `元の混合${original}`;
+}
+
+// A view action keeps its reference, so the table can find the same button again.
+function rxViewAction(text, jump, ref, cls = "text-button") {
+  if (!jump) return el("span", text);
+  const button = el("button", text, cls, {type: "button", onclick: () => jump(ref, button)});
+  button.rxViewRef = ref;
+  return button;
+}
+
 // Read the stored line references in this revision. Neither a repeated name nor a
 // component's array index identifies its prescription line.
-function rxTargetLines(targets, {lines = [], prep_groups = [], rp_numbers}) {
+function rxTargetLines(targets, {lines = [], prep_groups = [], rp_numbers, rows, mixNumbers}) {
   const labels = [], positions = new Set();
   for (const {scope, number} of targets) {
     if (scope === "line") {positions.add(number); continue;}
-    labels.push(({rp: "剤" + number, group: "調製グループ" + number, mix: "混合" + number, prescription: "処方全体"})[scope]);
+    labels.push(({rp: "剤" + number, group: "調製グループ" + number, mix: rxMixLabel(number, mixNumbers), prescription: "処方全体"})[scope]);
     if (scope === "group") {
       const group = prep_groups.find(g => g.group_no === number);
       for (const n of group?.positions || []) positions.add(n);
     } else {
       lines.forEach((line, index) => {
+        // Keep the display position. An unfinished or cleared drug is not a spare row.
+        if ((scope === "prescription" || scope === "rp") && rows && line.spare) return;
         if (scope === "prescription" || scope === "rp" && (line.rp_no ?? rp_numbers?.[index]) === number ||
             scope === "mix" && line.mix_no === number) positions.add(index + 1);
       });

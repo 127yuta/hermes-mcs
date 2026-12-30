@@ -36,7 +36,7 @@ function rxPreparationFields({area, kind, value, scope, selected, canOmitCompone
       el("summary", title), block) : block;
     if (optional) block.querySelector("legend").className = "sr-only";
     parent.append(root);
-    const readers = new Map(), inputs = {};
+    const readers = new Map(), inputs = {}, drafts = new Map();
     function add(key, label, input, convert = node => node.value.trim()) {
       inputs[key] = input;
       block.append(rxLabeled(label, input));
@@ -54,8 +54,12 @@ function rxPreparationFields({area, kind, value, scope, selected, canOmitCompone
     const decimal = (key, label, fraction = true) => add(key, label,
       el("input", null, "", {name: prefix + key, type: "text", value: source[key] ?? ""}), input => exact(input, label, fraction));
     const pick = (key, label, labels) => add(key, label, choose(prefix + key, labels, source[key]));
-    const flag = (key, label) => add(key, label,
-      choose(prefix + key, {true: "あり", false: "なし"}, source[key] == null ? "" : String(source[key])), input => input.value === "true");
+    const flag = (key, label) => {
+      const input = choose(prefix + key, {true: "あり", false: "なし"}, source[key]);
+      const checked = () => input.value === "true";
+      drafts.set(key, checked);
+      return add(key, label, input, checked);
+    };
     const required = (obj, key, label) => {
       if (obj[key] == null) reject(label + "を指定してください。", inputs[key]);
     };
@@ -65,10 +69,11 @@ function rxPreparationFields({area, kind, value, scope, selected, canOmitCompone
       const amount = el("input", null, "", {name: name + "amount", type: "text", value: original.amount ?? ""});
       inputs[key] = amount;
       const fields = el("fieldset", null, "rx-detail-group", el("legend", label), rxLabeled("数量", amount));
-      const options = {};
+      const options = {}, fixed = {};
       const dimension = (field, title, list) => {
         const keys = Object.keys(list);
         if (keys.length === 1) {
+          fixed[field] = keys[0];
           fields.append(el("span", list[keys[0]]));
           return () => keys[0];
         }
@@ -81,6 +86,11 @@ function rxPreparationFields({area, kind, value, scope, selected, canOmitCompone
       const base = bases && dimension("basis", "量の基準", entries(bases, basis));
       const span = meanings && dimension("meaning", "どの量か", entries(meanings, meaning));
       block.append(fields);
+      drafts.set(key, () => {
+        const q = {...fixed, amount: amount.value.trim()};
+        for (const [field, input] of Object.entries(options)) q[field] = input.value;
+        return q;
+      });
       readers.set(key, () => {
         if (!amount.value.trim() && !Object.values(options).some(input => input.value)) return;
         const q = {amount: exact(amount, label, fraction), unit: unit()};
@@ -98,7 +108,16 @@ function rxPreparationFields({area, kind, value, scope, selected, canOmitCompone
       }
       return result;
     };
-    return {root, block, text, integer, pick, flag, decimal, quantity, required, read, inputs};
+    // Show the current text, even mid-edit. Reading for submission validates
+    // and may focus an incomplete field, which must never happen in a label.
+    const draft = () => {
+      const out = {};
+      for (const [key, input] of Object.entries(inputs)) {
+        if (input.value.trim()) out[key] = drafts.get(key)?.() ?? input.value.trim();
+      }
+      return out;
+    };
+    return {root, block, text, integer, pick, flag, decimal, quantity, required, read, draft, inputs};
   }
   const optional = (obj, key, group, required = {}) => {
     const data = group.read();
@@ -106,7 +125,7 @@ function rxPreparationFields({area, kind, value, scope, selected, canOmitCompone
     for (const [name, title] of Object.entries(required)) group.required(data, name, title);
     obj[key] = data;
   };
-  let update = () => {};
+  let update = () => {}, componentText;
   const common = (title, prefix) => section(area, title, prefix, value);
   const checkInjectionRoute = (main, out) => {
     if (kind !== "injection_mix") main.required(out, "route", "投与経路");
@@ -275,6 +294,10 @@ function rxPreparationFields({area, kind, value, scope, selected, canOmitCompone
     }
     main.text("note", "補足", mixing ? 100 : 200);
     const cache = new Map();
+    if (!injection) componentText = number => {
+      const part = cache.get(number)?.draft();
+      return part ? rxInstructionComponentFields(part, value).join(" ") : "";
+    };
     function component({label, number}) {
       const stored = value.components?.find(c => c.line_no === number);
       const group = section(list, label, "ix_line_" + number + "_", stored);
@@ -413,7 +436,7 @@ function rxPreparationFields({area, kind, value, scope, selected, canOmitCompone
   }
   const unavailable = "元の指示をすべて表示できません。「やめる」で戻り、原本と対応する入力欄を確認してください。";
   if (!supported) area.prepend(el("p", unavailable, "hc-caution", {role: "alert"}));
-  return {update, supported, read() {
+  return {update, componentText, supported, read() {
     if (!supported) {warn(unavailable); return null;}
     try {
       if (kind === "schedule" && !["line", "rp", "prescription"].includes(scope.value) ||
