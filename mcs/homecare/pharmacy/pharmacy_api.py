@@ -24,6 +24,7 @@ import pharmacy_drug_search as drug_search
 import pharmacy_rx_products as rx_products
 import pharmacy_instructions
 import pharmacy_prescriptions as prescriptions
+import pharmacy_rp_split_review as split_review
 import pharmacy_read_mappings as read_mappings
 import pharmacy_read_session as read_session
 import pharmacy_read_matches as read_matches
@@ -1520,6 +1521,8 @@ def _allergies_review(body):
 
 def _write_prescription_create(db, body, op, ctx):
     """Recheck the caller on every attempt. Never replay a subsequently edited or voided record."""
+    if "rp_split" in body or "rp_split_preview" in body:
+        raise InvalidFields(["rp_split"])
     # The stored retry digest must not link a sample to an identified registration.
     body = dict(body)
     sample = body.pop("entry_stats", None)
@@ -1639,6 +1642,10 @@ def _write_prescription_preview(db, body, op, ctx):
     edited = body.get("id")
     prescription_id = None if edited in (None, "") else _id(edited)
     homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", prescription_id, ctx.allowed)
+    if "rp_split_preview" in body:
+        return {"rp_split": split_review.preview(db, prescription_id, body, ctx)}
+    if "rp_split" in body and (prescription_id is None or "review_carryover" in body):
+        raise InvalidFields(["rp_split"])
     if "review_carryover" in body:
         if body["review_carryover"] is not True or prescription_id is None or "values" in body:
             raise InvalidFields(["review_carryover"])
@@ -1664,6 +1671,8 @@ def _write_prescription_preview(db, body, op, ctx):
                                 expected_version=body.get("expected_version", prescriptions.UNREVIEWED),
                                 expected_source_version=body.get("expected_source_version"),
                                 expected_previous_key=body.get("expected_previous_key"), read=read, documents=documents)
+    if "rp_split" in body:
+        split_review.review(db, draft, body.get("expected_version"), body["rp_split"], ctx, onetime=body.get("onetime"))
     combined = dispensing_api.review_combined(db, body, draft, read, ctx, saving=False)
     selection = draft["selection"]
     previous = selection["previous"]
@@ -1720,6 +1729,8 @@ def _prescription_review(body):
 
 
 def _write_prescription_update(db, body, op, ctx):
+    if "rp_split_preview" in body:
+        raise InvalidFields(["rp_split_preview"])
     if "registration_choice" in body:
         raise InvalidFields(["registration_choice"])
     if body.get("dispensing_link") is not None:
@@ -1735,6 +1746,7 @@ def _write_prescription_update(db, body, op, ctx):
         record = prescriptions.update_tx(db, before["prescription_id"], body.get("values"), ctx=ctx,
                                          expected_digest=body.get("expected_digest", prescriptions.UNREVIEWED),
                                          evidence=registration_evidence.columns(body),
+                                         rp_split=body.get("rp_split", prescriptions.UNREVIEWED),
                                          expected_allergies_digest=_allergies_review(body),
                                          actor=ctx.actor, **_prescription_review(body))
         pharmacy_prep.reason_tx(db, record, body, ctx.actor, before)

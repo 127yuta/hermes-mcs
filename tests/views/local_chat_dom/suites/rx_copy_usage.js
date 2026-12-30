@@ -318,8 +318,11 @@ async function checkPrescriptionDoPrevious() {
     assert.equal(form.querySelector('[name="prescriber"]').value, "合成 四郎");
     assert.match(content(form), /前回 (2026\/)?11\/19\(.\) から作成/);
     assert.match(content(form), /写した/, "a copied comment says it was copied");
-    assert.match(content(form.querySelector(".rx-start-suggestion")), /12\/18.*12\/17/);
-    form.querySelector('[name="issued_on"]').value = "2026-12-19"; count++;
+    assert.equal(previous.lines[0].ended_on, "2026-12-17");
+    assert.equal(form.querySelector(".rx-start-suggestion"), null);
+    assert.equal(form.querySelector('[name="start_all"]').value, "");
+    assert.ok(rxRps(form).every(rp => !rp.inputs.started_on.value && !rp.inputs.ended_on.value));
+    h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]')); count++;
     form.querySelector('[name="issued_on"]').focus();
     h.press(form, "Enter", {ctrlKey: true}); count++;
     await settle();
@@ -343,9 +346,9 @@ async function checkPrescriptionDoPrevious() {
         assert.ok(!Object.hasOwn(line, key), "calculated display values never become inputs: " + key);
       }
     }
-    // The start suggestion is explicit (#1655): leaving it unclicked keeps started_on and ended_on empty.
-    assert.equal(body.values.lines[0].started_on, null);
-    assert.equal(body.values.lines[0].ended_on, null);
+    // The issue date is later than the day after the regular course. Neither RP inherits it.
+    assert.deepEqual(body.values.lines.map(line => [line.started_on, line.ended_on]),
+      [[null, null], [null, null], [null, null], [null, null]]);
     assert.equal(body.values.received_at, "2026-12-19T10:42", "the reception is now, never the previous one's");
 
     // Entered rows are replaced only after asking.

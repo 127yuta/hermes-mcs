@@ -1049,6 +1049,12 @@ function rxGrid(record, options = {}) {
     const countWarning = el("p", "", "rx-direction-warning hc-caution", {role: "status"});
     const splitHint = el("p", "用法が異なる薬は、その薬の操作から「ここから下を新しい剤に分ける」を選んでください。", "hc-quiet");
     const periodNote = el("p", "", "rx-period-note hc-quiet", {role: "status"});
+    const startDifference = el("p", "", "rx-period-note hc-caution", {role: "status"});
+    rp.showStartDifference = text => {
+      if (startDifference.textContent === text) return;
+      startDifference.textContent = text;
+      rp.refreshHead();
+    };
     rp.periodWarning = el("p", "", "rx-period-note hc-caution", {role: "status"});
     const op = rxMenuButton("剤の操作");
     const addDrug = el("button", "＋ 薬品を追加", "text-button rx-add-drug", {type: "button",
@@ -1083,7 +1089,7 @@ function rxGrid(record, options = {}) {
       el("div", null, "rx-detail-body", formNameBox,
         el("fieldset", null, "rx-detail-group rx-timings", el("legend", "服用時点"), ...timings,
           el("div", null, "rx-frequency", rxLabeled("1日の回数", perDay), rxLabeled("間隔（日）", interval)), directions.code),
-        el("fieldset", null, "rx-detail-group rx-period", el("legend", "服用期間"), rxLabeled("開始日", started), rxLabeled("終了日", ended), periodNote),
+        el("fieldset", null, "rx-detail-group rx-period", el("legend", "服用期間"), rxLabeled("開始日", started), rxLabeled("終了日", ended), periodNote, startDifference),
         routeBox), splitHint));
     detail.hidden = true;
     detail.id = "rx-rp-details-" + serial;
@@ -1157,7 +1163,7 @@ function rxGrid(record, options = {}) {
       }
       const missing = (requiredByRp.get(rp) || 0) + (grid.instructionUnconfirmedForRp?.(rp, requiredInputs) || 0);
       const cmp = comparisonByRp.get(rp) || null;
-      const period = shortPeriod(started.value, ended.value);
+      const period = [shortPeriod(started.value, ended.value), rp.previousEnd && "前回" + rp.previousEnd + "まで", startDifference.textContent].filter(Boolean).join("　");
       const daysUnit = form.value && form.value !== "1" && form.value !== "2" ? "日間" : "日分";
       if (usage.value.trim()) retireLegacy(drugs);
       const daysText = rpDaysText(drugs, days.value, daysUnit, addNote);
@@ -1309,6 +1315,25 @@ function rxGrid(record, options = {}) {
         }
       })();
     };
+    // The checked window already includes the end. Keep it derived for edits and undo.
+    rp.applyRegularStart = (target, previousEnd) => {
+      rp.cancelPeriod();
+      rp.periodOrigin = "auto";
+      rp.previousEnd = previousEnd;
+      started.value = target.on;
+      calculatedEnd = ended.value = target.through;
+      periodText.textContent = rxPeriodText(started.value, ended.value);
+      periodNote.textContent = "前回の続き・期間未確定";
+      setPeriodWarning();
+      rp.refreshHead();
+    };
+    rp.retireRegularStart = () => {
+      rp.previousEnd = null;
+      if (rp.periodOrigin !== "auto") {rp.refreshHead(); return;}
+      rp.periodOrigin = "unknown_draft";
+      started.value = "";
+      rp.refreshPeriod();
+    };
     // Only a typed end stops following.
     ended.addEventListener("input", event => {
       if (event?.rxFilled) return;
@@ -1322,8 +1347,8 @@ function rxGrid(record, options = {}) {
     rp.periodOrigin = "unknown_draft";
     started.addEventListener("input", event => {
       if (event.rxFilled || event.draftRestored) return;
-      const previous = rp.startFromCarried || ["batch_reference", "manual_retype_auto"].includes(rp.periodOrigin);
-      rp.periodOrigin = !started.value ? "cleared" : previous ? "manual_retype_auto" : "manual";
+      const previous = rp.startFromCarried || ["auto", "batch_reference", "manual_retype_auto"].includes(rp.periodOrigin);
+      rp.periodOrigin = !started.value ? "cleared" : event.rxPreviousStart ? "batch_reference" : previous ? "manual_retype_auto" : "manual";
       rp.startFromBand = false;
       rp.startFromCarried = false;
       rp.startOrigin = "";
@@ -1372,8 +1397,9 @@ function rxGrid(record, options = {}) {
       const fixedStart = started.value && Boolean(rp.startFromBand) !== Boolean(other.startFromBand);
       const fixedEnd = ended.value && isCalculated() !== other.endDerived;
       if (fixedStart) rp.startFromBand = false;
-      if (other.periodOrigin === "cleared" || other.periodOrigin === "batch_reference" ||
-          rp.periodOrigin === "manual" && other.periodOrigin !== "manual") rp.periodOrigin = other.periodOrigin;
+      if (rp.periodOrigin === "auto" && other.periodOrigin !== "auto") rp.periodOrigin = other.periodOrigin;
+      else if (other.periodOrigin === "cleared" || other.periodOrigin === "batch_reference" ||
+          rp.periodOrigin === "manual" && !["manual", "auto"].includes(other.periodOrigin)) rp.periodOrigin = other.periodOrigin;
       if (fixedEnd) {
         calculatedEnd = "";
         periodNote.textContent = "個別に入力した終了日";

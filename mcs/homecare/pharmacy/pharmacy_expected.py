@@ -11,7 +11,7 @@ import statistics
 
 import pharmacy_directions
 import pharmacy_dosage
-from pharmacy_instruction_fields import calendar_span, count_weekdays
+from pharmacy_instruction_fields import WEEKDAYS, calendar_span, count_weekdays
 import pharmacy_instruction_store as instruction_store
 from pharmacy_instructions import positions as instruction_positions
 from pharmacy_prescriptions import EFFECTIVE
@@ -323,6 +323,11 @@ def timing_schedules(rx, position, slots):
     """薬品行に適用する確定指示と未確認の区間を、服用時点ごとに分ける。"""
     line = rx["lines"][position - 1]
     rules = line_schedules(rx.get("instructions"), position, line.get("rp_no"))
+    yield from split_timing_schedules(rules, slots)
+
+
+def split_timing_schedules(rules, slots):
+    """対象薬を照合済みの指示を、時点ごとに確定分と要確認分に分ける。"""
     # A morning exception must not replace the evening's own dates. Inside
     # each slot only its applicable instructions cover the whole selection.
     split = slots and any(rule.get("timings") for rule in rules)
@@ -443,6 +448,17 @@ def schedule_bounds(line, issued_on, rule):
     scoped = dict(line, days=None, ended_on=None, schedule_instructions=[rule])
     period, last = course_bounds(scoped, issued_on)
     return period.get("start") or start, last.isoformat() if last else end
+
+
+def schedule_due(day, start, weekdays=(), interval=None, dates=()):
+    """適用期間内の指定日・曜日・起点からの間隔を照合する。"""
+    if dates:
+        return day in dates
+    if weekdays:
+        return WEEKDAYS[datetime.date.fromisoformat(day).weekday()] in weekdays
+    if interval:
+        return (datetime.date.fromisoformat(day) - datetime.date.fromisoformat(start)).days % interval == 0
+    return True
 
 
 def schedule_interval(line, issued_on, rule, *, slots=None):

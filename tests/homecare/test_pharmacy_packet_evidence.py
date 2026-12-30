@@ -1,8 +1,10 @@
 """#1777 の現物観察・実包契約に基づく実包根拠照合・未確認分離・重複排除の一時DB合成試験。"""
 import time
 import uuid
-
-import pytest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
 
 import homecare_links
 from homecare_records import InvalidFields
@@ -164,6 +166,8 @@ def test_place_overlap_conflicts_coexistence_prn_and_unknowns(db):
 
 
 def test_same_drug_different_prescription_stale_and_patient_scope(db):
+    import pytest
+
     actor, patient, visit, rx1, (b1, e1) = _setup(db, names=("B", "E"), institution="合成医院A")
     rx2 = pharmacy_prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-01-09", "institution": "合成医院B", "lines": [line("合成薬B", 1, days=7, started_on="2026-01-10")]}, actor=actor)
     b2, = [t for t in _read(db, patient)["targets"] if t["prescription_id"] == rx2["prescription_id"]]
@@ -241,3 +245,164 @@ def test_copacked_conflict_via_non_target_and_deferred_periodless_union(db):
     assert r_fwd["unconfirmed"] == r_rev["unconfirmed"] and len(r_fwd["unconfirmed"]) == 3
     assert {u["observations"][0]["observation_id"] for u in r_fwd["unconfirmed"]} >= {o_fac["observation_id"], o_stale["observation_id"]}
     assert all(u["target_lines"] == [_member(y)] for u in r_fwd["unconfirmed"])
+
+
+class PacketImpactTest(TestCase):
+    def setUp(self):
+        import test_pharmacy_pack_review_scope as sample
+        import pharmacy_packet_impact as packets
+
+        self.sample = sample
+        self.project = packets.project
+        self.old = sample._old()
+        self.change = sample._change(sample._stop(timings=[]), sample._stop(2, starts_on=sample.DAYS[2]), key=20)
+        self.a, self.b = [dict(prescription_id=11, prescription_version=3, position=n, instruction_version=2)
+                          for n in (2, 4)]
+
+    def seen(self, timing="evening", count=1, **fields):
+        s = self.sample
+        packet = dict(_packet(self.a, self.b, packets_per_dose=count, starts_on=s.START, ends_on=s.END), packet_id="test")
+        return s._seen(1 if timing == "evening" else 2, timing, **(dict(targets=[self.a, self.b], packet=packet,
+                       visit_id=1, observed_at=s.START, starts_on=s.START) | fields))
+
+    def result(self, *rows):
+        return self.project(7, [(self.old, [self.change])], rows)
+
+    def test_schedule_independent_of_observations_and_grouped_targets(self):
+        for rows, count in [((), None), ((self.seen(packet=None),), None), ((self.seen(),), 5),
+                            ((self.seen(), self.seen("morning")), 9), ((self.seen(count=2), self.seen("morning", 2)), 18)]:
+            result = self.result(*rows)
+            self.assertEqual((result["scheduled_dose_count"], result["candidate_packet_count"]), (9, count))
+            self.assertEqual(result["slots"][0]["target_lines"], [self.a])
+            self.assertEqual(result["slots"][-1]["target_lines"], [self.a, self.b])
+            self.assertEqual(result["slots"][0]["changes"][0]["planned_companions"], [self.b])
+        self.assertEqual(self.result(self.seen())["unconfirmed_slot_count"], 4)
+        overlap = self.seen(place="施設", ends_on=self.sample.DAYS[2], packet=None)
+        overlap["observation_id"] = 3
+        result = self.result(self.seen(), self.seen("morning"), overlap)
+        self.assertEqual((result["candidate_packet_count"], result["unconfirmed_slot_count"]), (6, 3))
+
+    def test_unverified_and_inactive_records(self):
+        for fields in [dict(stale=True), dict(cancelled=True), dict(current=False), dict(patient_id=8),
+                       dict(result="empty", packet=None), dict(timing="unknown"), dict(starts_on="", ends_on="")]:
+            result = self.result(self.seen(**fields))
+            self.assertIsNone(result["candidate_packet_count"])
+            self.assertEqual(result["handling"], {})
+        self.old["instruction_version"] = 3
+        self.assertIsNone(self.result(self.seen())["candidate_packet_count"])
+        self.change["voided_at"] = 1
+        self.assertEqual(self.result()["scheduled_dose_count"], 0)
+
+    def test_periodless_observation_covers_distinct_groups_once(self):
+        row = self.seen("unknown", starts_on="", ends_on="", packet=None)
+        other = dict(row, observation_id=8, targets=[self.a], place="施設")
+        result = self.result(row, other)
+        self.assertEqual(result["unconfirmed_slot_count"], 9)
+        self.assertIsNone(result["candidate_packet_count"])
+        self.assertEqual(len(result["unconfirmed"]), 2)
+        self.assertEqual({u["place"]: u["target_lines"] for u in result["unconfirmed"]},
+                         {"自宅": [self.a, self.b], "施設": [self.a]})
+        for place in result["places"]:
+            self.assertEqual(len(place["unconfirmed"]), 1)
+            self.assertEqual(place["unconfirmed"][0]["target_lines"], place["target_lines"])
+
+    def test_pending_skips_prn_and_keeps_partial_period_unconfirmed(self):
+        s = self.sample
+        self.change = s._change(s._stop(timings=[], relation="hold", ends_on=s.DAYS[2], last_timing="morning"))
+        for end in ("", None):
+            with self.subTest(end=end):
+                row = self.seen("unknown", ends_on=end, packet=None)
+                later = dict(row, observation_id=3, starts_on="2027-02-01")
+                result = self.result(row, later)
+                self.assertTrue(result["pending"])
+                self.assertTrue(all(p["observations"] == [evidence._obs_ref(row)] for p in result["pending"]))
+                self.assertIsNone(result["candidate_packet_count"])
+        self.old["lines"][0]["timings"] = []
+        result = self.result(self.seen("prn", packet=None))
+        self.assertTrue(result["pending"])
+        self.assertTrue(all(p["observations"] == [] for p in result["pending"]))
+
+    def test_sparse_and_unknown_dates(self):
+        s = self.sample
+        self.change = s._change(s._stop(), key=20)
+        for value, days in [(dict(pattern="weekdays", weekdays=["mon"]), [s.DAYS[1]]),
+                            (dict(pattern="cycle", on_days=1, off_days=1, phase="on"), s.DAYS[::2]),
+                            (dict(pattern="specific_dates", dates=s.DAYS[1::2]), s.DAYS[1::2])]:
+            self.old = s._old(dict(s.DAILY, starts_on=s.START, ends_on=s.END, value=value))
+            result = self.result(self.seen())
+            self.assertEqual([r["day"] for r in result["slots"]], days)
+            self.assertEqual(result["candidate_packet_count"], len(days))
+        for value in [dict(pattern="daily", start_basis="unknown"), dict(pattern="every_other_day")]:
+            self.old = s._old(dict(s.DAILY, value=value))
+            result = self.result(self.seen())
+            self.assertIsNone(result["scheduled_dose_count"])
+            self.assertIsNone(result["candidate_packet_count"])
+            self.assertTrue(result["pending"])
+
+    def test_cross_prescription_packet_and_explicit_end(self):
+        s = self.sample
+        other = dict(self.old, prescription_id=12)
+        b = dict(self.b, prescription_id=12)
+        stop = s._stop(previous=dict(prescription_id=12, version=3, position=2))
+        change = s._change(s._stop(), stop, key=20)
+        row = self.seen(targets=[self.a, b])
+        row["packet"]["members"] = [self.a, b]
+        result = self.project(7, [(self.old, [change]), (other, [change])], [row, row])
+        self.assertEqual(result["candidate_packet_count"], 5)
+        self.assertEqual(result["places"][0]["candidates"][0]["matched_targets"], [self.a, b])
+        self.assertEqual(self.project(7, [(other, [self.change])], [row])["slots"], [])
+        self.change = s._change(s._stop(timings=[], relation="hold", ends_on=s.DAYS[2], last_timing="morning"))
+        result = self.result(self.seen(), self.seen("morning"))
+        self.assertEqual(len(result["slots"]), 4)
+        self.assertEqual(result["candidate_packet_count"], 4)
+        self.assertEqual(len(result["pending"]), 5)
+        self.assertTrue(all(r["observations"] for r in result["pending"]))
+
+    def test_read_only_scoped_order_and_observation(self):
+        import homecare_api
+        import pharmacy_change_impact as impact
+
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        db = kit.connect(Path(folder.name) / "synthetic.db")
+        self.addCleanup(db.close)
+        actor, patient = kit.staff_and_patient(db)
+        homecare_links.link(db, patient, 11, actor=actor)
+        options = dict(registry=kit.REGISTRY, allowed={11}, actor_context=dict(resident=True, auth_method="session", staff_id=actor))
+        day = "2026-01-10"
+        visit = homecare_visits.create(db, kit.REGISTRY, dict(patient_id=patient, staff_id=actor,
+                                       kind="pharmacy.home_visit", visit_date=day), actor=actor)
+        old = pharmacy_prescriptions.create(db, dict(patient_id=patient, issued_on=day, institution="合成医院",
+            lines=[line("合成薬A", days=5, per_day=1, timings=["evening"], started_on=day)]), actor=actor)
+        key = old["prescription_id"]
+
+        def write(op, **body):
+            return homecare_api.write(db, "pharmacy/" + op, dict(actor=actor, **body), **options)["record"]
+
+        order = write("dispensing.create", prescription=key, expected_version=1)
+        write("dispensing.step", id=order["order_id"], step="input", action="done", expected_version=order["version"])
+        target, = _read(db, patient)["targets"]
+        stop = self.sample._stop(previous=dict(prescription_id=key, version=1, position=1), starts_on=day)
+        values = dict(patient_id=patient, issued_on=day, institution="合成変更医院", medication_changes=[stop],
+                      lines=[line("合成薬C", days=7, started_on=day, drug_code="690000003")])
+        change = pharmacy_prescriptions.create(db, values, actor=actor, expected_digest=pharmacy_prescriptions.draft(db, values)["digest"])
+        params = dict(patient=patient, prescription=change["prescription_id"], version=1)
+        ctx = SimpleNamespace(**options)
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            impact.packet_impact(db, params, SimpleNamespace(**(options | dict(allowed=set()))))
+        before = db.total_changes
+        result = impact.packet_impact(db, params, ctx)
+        self.assertEqual(db.total_changes, before)
+        self.assertEqual(result["scheduled_dose_count"], 5)
+        self.assertIsNone(result["candidate_packet_count"])
+        saved = _save(db, _obs(actor, patient, visit, [target], packet=_packet(target)))
+        before = db.total_changes
+        result = impact.packet_impact(db, params, ctx)
+        self.assertEqual(db.total_changes, before)
+        self.assertEqual(result["candidate_packet_count"], 5)
+        _save(db, dict(actor=actor, request_key=_key(), supersedes=saved["observation_id"], expected_version=1,
+                       cancelled=True, reason="合成の取消", values=dict(patient_id=patient, visit_id=visit["visit_id"],
+                                                               visit_version=visit["version"])))
+        result = impact.packet_impact(db, params, ctx)
+        self.assertEqual(result["scheduled_dose_count"], 5)
+        self.assertIsNone(result["candidate_packet_count"])

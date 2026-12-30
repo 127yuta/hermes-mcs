@@ -79,6 +79,61 @@ class NextRegularOutlookTest(unittest.TestCase):
         self.assertNotIn("clear_exclusion_positions", ordinary["summary"]["packaging_plan"])
         self.assertEqual(ordinary["items"][0]["axes"]["packaging"]["action"], "unset")
 
+    def test_only_members_of_the_restored_pack_can_block_it_as_temporary(self):
+        third = regular_line("合成薬C錠1mg", "690000003", rp_no=2)
+        normal = dict(self.normal, lines=[*self.normal["lines"], third])
+        rx = self.preference()
+        rx.update(lines=[*rx["lines"], third], copy_row_ids=[1, 2, 3], onetime_exclusion_positions=[1])
+        for role in ("temporary", "bridge"):
+            for pos in (1, 2, 3):
+                with self.subTest(role=role, pos=pos):
+                    change = shaped(dict(role=role, position=pos, relation="none", confirmation="confirmed",
+                                         evidence="prescription", starts_on="2026-02-01", ends_on="2026-02-10"))
+                    result = self.run_eval(dict(rx, medication_changes=[change]), normal=normal)
+                    plan = result["summary"]["packaging_plan"]
+                    self.assertEqual(plan["action"], "restore" if pos == 3 else "unset")
+                    if pos == 3:
+                        self.assertEqual(plan["clear_exclusion_positions"], [1])
+                        self.assertEqual(plan["prep_groups"][0]["positions"], [1, 2])
+                        self.assertEqual(result["items"][2]["axes"]["packaging"]["action"], "none")
+
+    def test_protect_the_referenced_drug_but_keep_a_confirmed_switch_destination(self):
+        old = {"prescription_id": 5, "version": 1, "position": 1}
+        switch = shaped(dict(role="new", position=2, relation="switch", previous=old, confirmation="confirmed",
+                             evidence="prescription", starts_on="2026-01-01"))
+        normal = dict(self.normal, medication_changes=[switch])
+        pending = shaped(dict(role="unknown", position=1, relation="unknown", confirmation="pending",
+                              evidence="prescription", pending_reason="relation", starts_on="2026-02-10",
+                              previous={"prescription_id": 2, "version": 1, "position": 2}))
+        other = rx_course(3, "2026-02-10", [regular_line("合成薬C", "690000003")], medication_changes=[pending])
+        for history, expected in (([normal], "restore"), ([normal, other], "unset")):
+            result = self.run_eval(self.marked, normal=normal, history=history)
+            self.assertEqual(result["summary"]["packaging_plan"]["action"], expected)
+
+    def test_departure_in_an_independent_pack_never_restores_its_partner(self):
+        other = [regular_line("合成薬" + s, "69000000" + str(n), rp_no=2, one_pack=True)
+                 for n, s in enumerate("CD", 3)]
+        group = grp(2, "one_pack", ["morning", "evening"], 3, 4)
+        normal = dict(self.normal, lines=[*self.normal["lines"], *other],
+                      prep_groups=[*self.normal["prep_groups"], group])
+        rx = self.preference()
+        rx.update(lines=[*rx["lines"], *other], copy_row_ids=[1, 2, 3, 4],
+                  prep_groups=[*rx["prep_groups"], group], onetime_exclusion_positions=[1])
+        temp = shaped(dict(role="temporary", position=3, relation="none", confirmation="confirmed",
+                           evidence="prescription", starts_on="2026-02-01"))
+        for changes, events in (([temp], []), ([], [dict(ACCESS, kind="stop", position=3)])):
+            with self.subTest(changes=changes):
+                result = self.run_eval(dict(rx, medication_changes=changes), normal=normal, latest_events=events)
+                plan = result["summary"]["packaging_plan"]
+                self.assertEqual(plan["action"], "restore")
+                self.assertEqual([g["positions"] for g in plan["prep_groups"]], [[1, 2]])
+                self.assertEqual(plan["one_pack"], [True, True, None, None])
+                self.assertEqual([i["axes"]["packaging"]["action"] for i in result["items"]],
+                                 ["restore", "restore", "none", "unset"])
+                partner = result["items"][3]
+                self.assertEqual(partner["classification"], outlook.NEEDS_RECHECK)
+                self.assertIn("copack_member_departed", partner["axes"]["packaging"]["reasons"])
+
     def test_exclusion_and_separate_group_can_be_marked_together(self):
         rx = self.preference()
         rx["lines"][1] = dict(rx["lines"][1], one_pack=None)
@@ -126,7 +181,7 @@ class NextRegularOutlookTest(unittest.TestCase):
 
     def test_exclusion_checks_stops_on_both_members_in_draft_and_history(self):
         rx = dict(self.preference(), onetime_exclusion_positions=[1])
-        for rel in ("stop", "hold", "switch"):
+        for rel in ("stop", "hold", "switch", "replace"):
             for p in (1, 2):
                 change = dict(relation=rel, previous=dict(position=p), confirmation="pending")
                 self.assert_no_exclusion_restore(dict(rx, medication_changes=[change]))

@@ -106,6 +106,8 @@ class Read:
     paper_rows: tuple[PaperRow, ...] = ()  # 除外前の原行順。原文を書き換えずに読取時の判断を固定する。
     # 読取時にコードで特定した品目だけ。原コードの種別・値、レセプトコード、辞書の薬名。
     price_links: tuple[tuple[str, str, str, str], ...] = ()
+    # 原本のレコード番号、元行（処方全体なら None）、調剤の種別。保存・送信しない。
+    carryover_guards: tuple[tuple[str, int | None, str], ...] = ()
 
     @property
     def patient_version(self):

@@ -57,8 +57,8 @@ def _stop_reaches(source, position, rx, rows):
         return True
 
 
-def _stopped(db, rx, rows, changes):
-    """対象行が中止・休薬・切替元になったか。確認待ちも含む。
+def _previous_blocked(db, rx, rows, changes, restoring):
+    """対象行が中止・休薬・切替元になったか。復元時は置換元や未確認の参照先も守る。
 
     ``previous`` に処方がない指定は、その中止を持つ処方自身の行を指す。``changes`` は保存前の今回の下書きで、
     他の処方を指す指定だけを見る。版が違う指定は指定された版の行と照合し、同じ行かどうか分からないときは
@@ -71,7 +71,7 @@ def _stopped(db, rx, rows, changes):
     referenced = []
     for owner, item in items:
         previous = item.get("previous")
-        if item.get("relation") not in ("stop", "hold", "switch") or not previous:
+        if not previous or not packaging.blocks_previous(item, restoring=restoring):
             continue
         if "prescription_id" not in previous:
             if owner == rx.get("prescription_id") and previous["position"] in rows:
@@ -98,7 +98,7 @@ def _stopped(db, rx, rows, changes):
     return False
 
 
-def _inputs(db, rx, rows, *, version, row_ids, changes=()):
+def _inputs(db, rx, rows, *, version, row_ids, changes=(), restoring=False):
     """判定モジュールの入力。``rows`` は印の対象行（この版の表示順）。"""
     orders = rx.get("instructions", [])
     lines = [{key: value for key, value in line.items() if key != "position"} for line in rx["lines"]]
@@ -123,7 +123,8 @@ def _inputs(db, rx, rows, *, version, row_ids, changes=()):
         "crush_restricted": ("4" in supplements or "crushed_separate" in reasons
                              or any(order["kind"] == "processing" for order in applied)
                              or any(g["kind"] == "crush" and rows & set(g["positions"]) for g in rx["prep_groups"])),
-        "stopped": _stopped(db, rx, rows, changes),
+        "stopped": _previous_blocked(db, rx, rows, changes, restoring),
+        "prescription_kind": rx.get("prescription_kind"), "medication_changes": rx.get("medication_changes", ()),
         "period_applicable": any(order["kind"] in _ORDERS and (order.get("starts_on") or order.get("ends_on"))
                                  for order in applied),
         "onetime": rx.get("onetime"), "copied_from": rx.get("copied_from"), "copy_origin": rx.get("copy_origin"),
@@ -143,14 +144,14 @@ def _row_ids(source, rx):
     return [old.index(key) + 1 for key in new]
 
 
-def _saved_inputs(db, rx, *, changes=(), peers=()):
+def _saved_inputs(db, rx, *, changes=(), peers=(), restoring=False):
     """保存した印を読む入力。版と行対応は印を作った時の値を使い、内容の変化は印のダイジェストが見つける。
 
     期間確定や取消の戻しは版だけを進めるので、印を失効させない。"""
     saved = rx["onetime"]
     normal = saved["normal"]
     return _inputs(db, rx, _targets(saved).union(peers), version=saved["version"], row_ids=normal["positions"] if normal else None,
-                   changes=changes)
+                   changes=changes, restoring=restoring)
 
 
 def _mark(db, rx, request, previous=None):
@@ -302,11 +303,11 @@ def _restoration(db, previous, draft):
                    for p in group["positions"]}
         targets.update(n for n, old in enumerate(positions, 1) if old in members)
         normal = _inputs(db, source, {positions[p - 1] for p in targets},
-                         version=reference["version"], row_ids=None, changes=changes)
-    before = _saved_inputs(db, previous, changes=changes, peers=targets)
+                         version=reference["version"], row_ids=None, changes=changes, restoring=True)
+    before = _saved_inputs(db, previous, changes=changes, peers=targets, restoring=True)
     rows = {n for n, old in enumerate(ids or (), 1) if old in targets}
     current = _inputs(db, {**draft, "voided_at": None, "entry_method": "copy", "onetime": None}, rows,
-                      version=None, row_ids=ids)
+                      version=None, row_ids=ids, restoring=True)
     # 写し元の現行版は下書き作成時に確認済み。群は明示的な変更の照合に使う。
     current["copy_origin"] = {**origin, "source_version": saved["version"]}
     return packaging.carry_over(before, current, normal=normal, supported=True, draft=True)

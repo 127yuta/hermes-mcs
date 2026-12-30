@@ -397,6 +397,44 @@ def _group_slots(groups, mapping):
                   for g in groups for slot in g["timings"] or [""])
 
 
+def temporary_line(rx, line, changes):
+    """処方全体の臨時と、明細ごとの臨時・つなぎを区別する。"""
+    roles = ("temporary", "bridge")
+    return (rx.get("prescription_kind") == "temporary" or line.get("role") in roles
+            or line.get("temporary") is True or any(change.get("role") in roles for change in changes))
+
+
+def _uncertain(change):
+    return (change.get("confirmation") in ("pending", "conflict") or change.get("role") == "unknown"
+            or change.get("relation") == "unknown")
+
+
+def blocks_previous(change, *, restoring):
+    """変更の参照先を保護する。印を付けるときと外すときには復元の条件を足さない。"""
+    return (change.get("relation") in ("stop", "hold", "switch")
+            or restoring and (change.get("relation") == "replace" or "previous" in change and _uncertain(change)))
+
+
+def needs_change_review(change, *, normal=False):
+    """通常版で既に確定していた切替先は、その後の包装を戻す妨げにならない。"""
+    return (_uncertain(change) or change.get("relation") in ("hold", "replace")
+            or change.get("relation") == "switch" and not (normal and change.get("confirmation") == "confirmed"))
+
+
+def _check_members(rx, rows, *, normal=False):
+    """印の指定とは別に、元の組に戻す薬だけを各版の行番号で確かめる。"""
+    changes = rx.get("medication_changes") or ()
+    for change in changes:
+        previous = change.get("previous")
+        if previous and "prescription_id" not in previous and previous["position"] in rows:
+            _check(not blocks_previous(change, restoring=True))
+    for p in rows:
+        current = [change for change in changes if change.get("position") == p]
+        _check(not temporary_line(rx, rx["lines"][p - 1], current))
+        _check(rx["lines"][p - 1].get("role") != "unknown")
+        _check(not any(needs_change_review(change, normal=normal) for change in current))
+
+
 def carry_over(previous, current, *, normal=None, recovery=False, supported=False, draft=False):
     """印なしは従来の前回Doへ渡す。今回限りなら包装の案だけを返し、競合時は未設定とする。"""
     state, selection = _read(previous)
@@ -424,6 +462,9 @@ def carry_over(previous, current, *, normal=None, recovery=False, supported=Fals
         mapping = _mapping(normal, previous, before, temporary_dest=line_rows)
         unmarked = [g for g in groups if g["group_no"] not in numbers]
         restored, covered = _restore(before, cells, mapping, unmarked, excluded)
+        members = {p for p, _ in covered}
+        _check_members(previous, members)
+        _check_members(normal, {ids[p - 1] for p in members}, normal=True)
         _protect(normal, before, {(ids[p - 1], t) for p, t in covered})
         _protect(previous, groups, covered, temporary=exclusions)
         plan, retained = _combine(groups, numbers, restored, covered)
@@ -433,9 +474,11 @@ def carry_over(previous, current, *, normal=None, recovery=False, supported=Fals
             index = ref["number"] - 1
             _check(0 <= index < len(plan) and plan[index] is groups[index])
         new = _mapping(previous, current, plan, temporary_source=line_rows)
+        _check_members(current, {new[p] for p in members})
         if draft and not proposed:
             # 空の下書きでは、印のない薬の群を意図して外した可能性を排除できない。
-            _check(all(set(g["positions"]) <= {p for p, _ in covered} for g in retained))
+            marked = {p for p, _ in cells | excluded}
+            _check(all(set(g["positions"]) <= marked for g in unmarked))
         if proposed:
             identity = {p: p for p in new}
             _check(_group_slots(proposed, identity) in (_group_slots(groups, new), _group_slots(plan, new)))
