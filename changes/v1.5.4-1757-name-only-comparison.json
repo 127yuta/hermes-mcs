@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "薬名だけで照合した残薬の使用量を比較に残す",
+  "summary": "照会後に処方が短くなり、薬名だけでは残薬の明細と照合できない場合は、その薬の交付案を未確認とし、記録した使用量を残します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "処方の行と使用記録の対応が確かなときだけ、使用量を未確認の記録として示します。取消済みの使用量や、訂正で別の製品になった行の使用量は含めません。",
+    "使用量から交付や服用の実績を推定しません。"
+  ],
+  "refs": [
+    "#1757",
+    "#1795",
+    "#1879",
+    "mcs/homecare/pharmacy/pharmacy_residual_reconciliation.py",
+    "mcs/homecare/pharmacy/pharmacy_source_comparison_loader.py",
+    "tests/homecare/test_pharmacy_source_comparison_loader.py",
+    "tests/homecare/test_pharmacy_schedule_proposal.py"
+  ]
+}

@@ -71,7 +71,8 @@ def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item
     comparable = use and not eff["conflict"] and not eff["regimen_unconfirmed"] and "medication_change" not in reasons
     full = bool(comparable and required is not None and use["unit"] == line["unit"] and Decimal(str(use["used_quantity"])) >= required)
     # A smaller supply alone cannot prove which stock was already counted.
-    if pending_answer or (comparable and (uncertain or reduced_supply and not matched_item)):
+    if (pending_answer or registered_guard and (uncertain or reduced_supply)
+            or comparable and (uncertain or reduced_supply and not matched_item)):
         reasons.append("residual_item_unconfirmed")
         full = False
     disp_days = delivery.get("days")
