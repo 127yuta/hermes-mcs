@@ -158,8 +158,9 @@ def _matches(line, plan, targets):
 
 def _prepare_state(state, name, operation, max_days):
     _require(isinstance(state, dict) and isinstance(state.get("lines"), (list, tuple)), name)
-    for key in ("instructions", "groups"):
+    for key in ("instructions", "groups", "medication_changes"):
         _require(state.get(key) is None or isinstance(state[key], (list, tuple)), f"{name}.{key}")
+    _require(all(isinstance(item, dict) for item in state.get("medication_changes") or ()), f"{name}.medication_changes")
     lines = [_validate_line(line, i) for i, line in enumerate(state["lines"], 1)]
     _require(len({line["position"] for line in lines}) == len(lines), "lines.position")
     inputs = [_days_inputs(line) for line in lines]
@@ -174,9 +175,14 @@ def _prepare_state(state, name, operation, max_days):
         _require(key not in by_key, "lines.row_uid")
         # 保持するのは日付と時点の組だけ。辞書への変換はレスポンス作成時に一度だけ行う。
         doses = {(day["date"], timing) for day in plan["schedule"] for timing in day["timings"]}
+        overlaps = _overlapping_findings(line, doses)
+        if ("schedule_change_unconfirmed" in (line.get("reasons") or ())
+                or any(_BLOCKING_CHANGES.intersection(finding.get("reasons") or ()) for finding in overlaps)):
+            plan = dose_schedule.withhold_schedule(plan)
+            doses = set()
         by_key[key] = {
             "key": key, "line": line, "plan": plan, "doses": doses, "days_inputs": days, "schedule_days": row["days"],
-            "targeted": _matches(line, plan, operation["targets"]), "overlaps": _overlap_keys(line, doses),
+            "targeted": _matches(line, plan, operation["targets"]), "overlaps": {_finding_key(finding) for finding in overlaps},
             "basis": _comparison_basis(line, plan),
         }
     return by_key
@@ -252,15 +258,19 @@ def _finding_key(finding):
                     finding.get("starts_on"), end], "lines.extension.findings")
 
 
-def _overlap_keys(line, doses):
-    found = set()
+_BLOCKING_CHANGES = frozenset({"stop", "hold", "switch", "replace", "awaiting_resume", "previous_changed",
+                               "pending", "conflict", "continuation_unknown"})
+
+
+def _overlapping_findings(line, doses):
+    found = []
     for finding in (line.get("extension") or {}).get("findings", ()):
         start, end = finding.get("starts_on"), finding.get("ends_on")
         timing = finding.get("timing")
         # 中止などの片側だけの日付は、その日限りの指示とは限らない。
         if any((not start or start <= day) and (not end or day <= end)
                and (timing not in SLOTS or timing == slot) for day, slot in doses):
-            found.add(_finding_key(finding))
+            found.append(finding)
     return found
 
 
@@ -423,6 +433,8 @@ def _evaluate_pair(before, after, operation):
             decision = "hold" if reasons else "eligible"
     old = before["doses"] if before else set()
     new = after["doses"] if after else set()
+    if status == "unresolved":
+        old = new = set()  # 不明な側を服用なしと解釈して、反対側の予定を全て増減にしない。
     return {
         **refs,
         "drug_key_before": before and _digest(before["plan"]["drug_key"]),

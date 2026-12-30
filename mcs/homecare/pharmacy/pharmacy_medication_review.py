@@ -656,7 +656,7 @@ def _period_decisions(courses, recorded, referenced, days):
         yield day, events, decisions
 
 
-def blocked_courses(db, patient, periods):
+def blocked_courses(db, patient, periods, *, draft=None):
     """処方IDと表示順ごとに、予定期間の一部でも中止・休止や判断待ちがある行を返す。"""
     if not periods:
         return set()
@@ -667,6 +667,8 @@ def blocked_courses(db, patient, periods):
         courses.update(load_courses(db, patient, {pid for pid, _ in periods} - courses.keys()))
         if not history.readable_changes(courses):
             return set(periods)
+        if draft is not None:
+            _include_draft(courses, {}, draft)
         recorded, referenced = _events(db, patient, courses)
     except (json.JSONDecodeError, RecursionError):
         return set(periods)

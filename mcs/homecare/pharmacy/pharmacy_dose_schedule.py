@@ -432,7 +432,7 @@ def _boundary(raw, slots: list[str], reasons: list[str], prefix: str) -> str | N
 def _bounds(item, changes, slots, start, end, reasons):
     """変更の対象薬と期間を照合してから、初回と最終の時点を使う。"""
     first, last = item.get("first_timing"), item.get("last_timing")
-    if any(event.get("first_timing") or event.get("last_timing") for event in changes):
+    if changes:
         event = changes[0]
         if (len(changes) != 1 or event.get("confirmation") != "confirmed"
                 or not start or event.get("starts_on") != start
@@ -515,19 +515,47 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
                    first_dose={"date": starts_on, "timing": day0[0]} if day0 else None, truncated=truncated, unresolved_reasons=reasons)
 
 
+def withhold_schedule(plan):
+    """旧行への中止や未解決の変更を連日扱いせず、照合できた期間だけを残す。"""
+    if plan["status"] == "excluded":
+        return plan
+    reasons = list(plan["unresolved_reasons"])
+    _add(reasons, "schedule_change_unconfirmed")
+    return dict(plan, status="unresolved", first_dose=None, last_dose=None, dosing_days=None,
+                planned_doses=None, schedule=[], unresolved_reasons=reasons)
+
+
+def _affects_previous(event, plan):
+    """終了後の変更と確定した併用は、元の薬の予定を妨げない。休薬終了だけで再開は推定しない。"""
+    if event.get("relation") == "add" and event.get("confirmation") == "confirmed":
+        return False
+    first = event.get("first_timing")
+    start = (event.get("starts_on") or "", SLOTS.index(first) if first in SLOTS else -1)
+    return any((day["date"], SLOTS.index(slot)) >= start and (not event.get("timings") or slot in event["timings"])
+               for day in plan["schedule"] for slot in day["timings"])
+
+
 def expand_prescription_schedules(lines, *, instructions=None, groups=None, medication_changes=None, max_days: int = MAX_PLAN_DAYS) -> list[dict]:
     """処方内の複数薬（同包を含む）を1薬ごとに独立展開して返す。入力や保存状態は変更しない。"""
-    events = {}
+    events, previous = {}, {}
     for change in medication_changes or ():
-        if isinstance(change, dict) and (pos := change.get("position")) is not None:
+        if not isinstance(change, dict):
+            continue
+        if (pos := change.get("position")) is not None:
             events.setdefault(pos, []).append(change)
+        source = change.get("previous")
+        if isinstance(source, dict) and "prescription_id" not in source and (pos := source.get("position")) is not None:
+            previous.setdefault(pos, []).append(change)
     plans = []
     for index, line in enumerate(lines, 1):
         position = line.get("position") if isinstance(line, dict) else None
         if position is None:
             position = index
-        plans.append(expand_drug_schedule(line, instructions=instructions, lines=lines, groups=groups, max_days=max_days,
-                                          position=position, changes=events.get(position, ())))
+        plan = expand_drug_schedule(line, instructions=instructions, lines=lines, groups=groups, max_days=max_days,
+                                    position=position, changes=events.get(position, ()))
+        if any(_affects_previous(event, plan) for event in previous.get(position, ())):
+            plan = withhold_schedule(plan)
+        plans.append(plan)
     return plans
 
 

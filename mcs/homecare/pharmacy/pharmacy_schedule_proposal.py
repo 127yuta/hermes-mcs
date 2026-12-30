@@ -5,6 +5,7 @@ import re
 from homecare_records import InvalidFields, calendar_date
 from mcs_util import payload_hash, positive
 import pharmacy_dispensing_sources as sources
+from pharmacy_medication_review import blocked_courses
 from pharmacy_paper_lifecycle import PAPER_SCHEDULE_UNTRANSCRIBED
 import pharmacy_regular_continuation as continuation
 from pharmacy_residuals import continuation_day_reasons
@@ -137,6 +138,15 @@ def _snapshot(db, draft, ctx, lines, *, revision, protected):
     courses = [schedules.schedule_line(line) for line in lines]
     current = dict(draft, lines=courses)
     plan = continuation.read(db, current, ctx)
+    # 前回の処方がなくても、訂正対象そのものに後から届いた中止等を見落とさない。
+    key = current.get("prescription_id")
+    periods = {}
+    if key:
+        for row in plan["lines"]:
+            ext = row["extension"]
+            if ext["starts_on"] and ext["ends_on"]:
+                periods[key, row["position"]] = (ext["starts_on"], ext["ends_on"])
+    blocked = blocked_courses(db, current["patient_id"], periods, draft=current)
     # 前回の未転記は引継ぎだけを止める。今回の予定には今回の原本だけを照合する。
     holds = continuation_day_reasons(current) if current.get("paper_origin") else [None] * len(lines)
     unchecked = any(status in ("failed", "unknown") for status in plan["history"].values())
@@ -148,6 +158,8 @@ def _snapshot(db, draft, ctx, lines, *, revision, protected):
         reasons = set(facts["reasons"])
         if unchecked:
             reasons.add("history_unchecked")
+        if (key, n) in blocked:
+            reasons.add("schedule_change_unconfirmed")
         ext = {"fixed_end": line.get("ended_on"), "findings": facts["extension"]["findings"]}
         rows.append(dict(line, position=n, rp_no=draft["rp_numbers"][n - 1], role=roles.get(n),
                          basis=facts["basis"], reasons=sorted(reasons), extension=ext, manual_override=n in protected))
