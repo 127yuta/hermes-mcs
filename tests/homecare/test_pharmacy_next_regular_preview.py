@@ -181,7 +181,7 @@ class NextRegularPreview(TestCase):
     def test_unmarked_line_stays_held_when_product_dose_or_strength_is_ambiguous(self):
         day = "2026-11-10"
         cases = ("same_product", "same_name_different_system", "dose_changed", "strength_changed",
-                 "out_of_range", "unknown_status", "invalid_version")
+                 "out_of_range", "unknown_status", "invalid_version", "same_name_folded")
         for case in cases:
             with self.subTest(case=case):
                 self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
@@ -191,6 +191,8 @@ class NextRegularPreview(TestCase):
                 elif case == "same_name_different_system":
                     first_lines[1].update(drug_name=first_lines[0]["drug_name"], code_system="yj",
                                           drug_code="1234567A1234")
+                elif case == "same_name_folded":
+                    first_lines[1].update(drug_name="合成薬　Ａ", code_system="yj", drug_code="1234567A1234")
                 first = self.w.create(FIRST, first_lines, prep_groups=ONE_PACK)
                 change = self.w.create(day, _lines(day, names="C"), kind="temporary", institution="合成別院",
                                        changes=[_item("stop", start=day, previous=_ref(first, 2))])
@@ -235,6 +237,20 @@ class NextRegularPreview(TestCase):
                 result = self.project(copied, prescriptions.draft(self.db, **copied))
                 self.assertTrue(result["details"])
                 self.assertTrue(all("medication_change_recheck" in row["reasons"] for row in result["details"]))
+
+    def test_two_archived_editions_use_one_history_read(self):
+        first = self.first
+        for number in (1, 2):
+            day = f"2026-11-0{number}"
+            self.w.create(day, _lines(day, names="C"), kind="temporary", institution=f"合成別院{number}",
+                          changes=[_item("stop", start=day, previous=_ref(first, number))])
+            first = self.w.update(first, note=f"合成の訂正{number}")
+        before = self.db.total_changes
+        with patch.object(impact, "audit_batch", wraps=impact.audit_batch) as reads:
+            blocked, protected, invalid = store._previous_impact(self.db, first, (), True)
+        self.assertEqual((blocked, protected, invalid), ({1, 2}, set(), False))
+        self.assertEqual(reads.call_count, 1)
+        self.assertEqual(self.db.total_changes, before)
 
     def test_missing_prior_edition_holds_every_line(self):
         day = "2026-11-10"

@@ -5,7 +5,7 @@ import json
 from collections import Counter
 
 from homecare_records import InvalidFields
-from mcs_util import canonical, payload_hash, positive
+from mcs_util import canonical, payload_hash, positive, search_fold
 import pharmacy_carryover_registration as carryover_registration
 import pharmacy_instructions as instructions
 import pharmacy_onetime_packaging as packaging
@@ -53,7 +53,7 @@ def _course_index(rx):
         raise ValueError("unreadable_lines")
     courses = [entry[0] for entry in keys]
     products = [product(line) for line in lines]
-    names = [line.get("drug_name") for line in lines]
+    names = [search_fold(line.get("drug_name")) for line in lines]
     product_rows = {}
     for position, item in enumerate(products, 1):
         product_rows.setdefault(item, set()).add(position)
