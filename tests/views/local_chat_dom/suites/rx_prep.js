@@ -127,8 +127,22 @@ async function checkOnetimePackaging() {
     assert.doesNotMatch(content(reopened.grid.legend), /今回だけ/);
     const copied = workspace(h, saved, {copiedFrom: {id: 50, version: 1, issued_on: saved.issued_on}});
     await settle();
-    assert.ok(h.run("rxProblems")(copied.form).some(issue => issue.text.includes("写し元に「今回だけ」")));
+    assert.match(copied.grid.onetime.copyProblem(), /写し元に「今回だけ」/);
     assert.equal(JSON.stringify(copied.grid.onetime.request()), "{}");
+    const compare = copied.grid.prepDifferences;
+    const remove = button(copied.grid.legend, "前回だけの包装を外す");
+    copied.grid.prepDifferences = null;
+    remove.click();
+    copied.grid.changed();
+    assert.doesNotMatch(content(copied.grid.legend), /前回だけの包装を外す/);
+    assert.equal(JSON.stringify(copied.grid.onetime.request()), "{}");
+    copied.grid.prepDifferences = compare;
+    copied.grid.changed();
+    button(copied.grid.legend, "前回だけの包装を外す").click();
+    assert.equal(copied.grid.collect().prep_groups.length, 0);
+    assert.equal(copied.grid.onetime.request().onetime.source_binding, saved.onetime.binding);
+    assert.equal(copied.grid.onetime.copyProblem(), "");
+    assert.equal(saved.prep_groups.length, 1);
     const exclude = async (reason, extra = {}) => {
       const w = workspace(h, {...record, ...extra});
       await settle();
@@ -159,6 +173,118 @@ async function checkOnetimePackaging() {
     button(higher.grid.legend, clearLabel).click();
     assert.equal(higher.grid.onetime.request().onetime.clear, true);
     assert.equal(higher.grid.collect().lines[1].pack_exclusion, "preference");
+    const source = {...marked, version: 4, onetime: {...marked.onetime, normal: {prescription_id: 3, version: 1,
+      digest: "c".repeat(64), positions: [1, 2]}}};
+    for (const extra of [{entry_method: "read"}, {paper_origin: {lines: source.lines}},
+      {lines: [source.lines[0], {...source.lines[1], pack_exclusion: "moisture"}]}]) {
+      const protectedCopy = workspace(h, {...source, ...extra}, {copiedFrom: {id: 7, version: 4, issued_on: source.issued_on}});
+      await settle();
+      assert.doesNotMatch(content(protectedCopy.grid.legend), /前回だけの包装を外す/);
+      assert.equal(JSON.stringify(protectedCopy.grid.onetime.request()), "{}");
+    }
+    const draft = workspace(h, source, {copiedFrom: {id: 7, version: 4, issued_on: source.issued_on}});
+    await settle();
+    const copy = draft.grid.onetime, carry = {action: "restore", prep_groups: record.prep_groups,
+      clear_exclusion_positions: [2], one_pack: [true, true]};
+    copy.start({copy: source, previousDo: true, loaded: true});
+    const same = {matches: () => true};
+    for (const bad of [null, {action: "unset"}, {...carry, clear_exclusion_positions: [1]}, {...carry, clear_exclusion_positions: []},
+      {...carry, prep_groups: [{...record.prep_groups[0], label: "別の薬の包を変更"}]}]) {
+      copy.proposal(bad, same);
+      assert.doesNotMatch(content(draft.grid.legend), /通常の包装案を反映/);
+      assert.ok(copy.copyProblem(bad));
+    }
+    let valid = true;
+    copy.proposal(carry, {matches: () => valid});
+    const prior = draft.grid.collect();
+    assert.equal(prior.lines[1].pack_exclusion, "preference");
+    valid = false;
+    button(draft.grid.legend, "通常の包装案を反映").click();
+    assert.equal(draft.grid.collect().lines[1].pack_exclusion, "preference");
+    copy.proposal(carry, same);
+    button(draft.grid.legend, "通常の包装案を反映").click();
+    const restored = draft.grid.collect();
+    assert.equal(restored.lines[1].pack_exclusion, "");
+    assert.equal(restored.lines[1].one_pack, true);
+    assert.equal(JSON.stringify(restored.prep_groups), JSON.stringify(record.prep_groups));
+    assert.deepEqual(restored.lines.map(l => [l.days, l.started_on]), prior.lines.map(l => [l.days, l.started_on]));
+    assert.equal(copy.request().onetime.source_binding, source.onetime.binding);
+    assert.ok(copy.copyProblem({action: "unset"}));
+    assert.ok(copy.copyProblem({...carry, clear_exclusion_positions: undefined}));
+    assert.ok(copy.copyProblem({...carry, clear_exclusion_positions: [2]}));
+    assert.equal(copy.copyProblem({...carry, clear_exclusion_positions: []}), "");
+    assert.equal(marked.lines[1].pack_exclusion, "preference");
+    button(draft.grid.legend, "通常の包装案を取り消す").click();
+    assert.equal(draft.grid.collect().lines[1].one_pack, null);
+    assert.equal(draft.grid.collect().lines[0].one_pack, true);
+    for (const reason of ["light", "moisture", null, "other", "release", "readd", "split"]) {
+      const w = workspace(h, source, {copiedFrom: {id: 7, version: 4, issued_on: source.issued_on}});
+      await settle();
+      const {onetime, legend} = w.grid;
+      onetime.start({copy: source, previousDo: true, loaded: true});
+      onetime.proposal(carry, same);
+      button(legend, "通常の包装案を反映").click();
+      if (["other", "release", "readd", "split"].includes(reason)) {
+        const row = w.grid.rows()[0];
+        if (reason === "split") {
+          w.grid.prepTarget("prep_groups", 1).openCell(row, {key: row.dataset.key, timing: "morning"});
+          w.field("kind").value = "separate";
+          w.apply();
+        } else if (reason === "readd") {
+          for (const checked of [false, true]) {
+            w.edit("包A");
+            w.members()[1].checked = checked;
+            w.apply();
+          }
+        } else {
+          w.menu(0, "x");
+          w.field("reason").value = "light";
+          w.apply();
+          if (reason === "release") {w.menu(0, "x"); w.click("包外を解除");}
+        }
+        button(legend, "通常の包装案を取り消す").click();
+        const {lines, prep_groups} = w.grid.collect();
+        assert.equal(onetime.copyProblem(), "");
+        assert.equal(lines[0].pack_exclusion, reason === "other" ? "light" : "");
+        assert.equal(lines[1].one_pack, reason === "readd" ? true : null);
+        assert.equal(JSON.stringify(prep_groups.map(g => g.positions)), reason === "readd" ? "[[1,2]]" : reason === "split" ? "[[1]]" : "[]");
+        continue;
+      }
+      if (reason) {
+        w.menu(1, "x");
+        w.field("reason").value = reason;
+        w.field("note").value = "今回の指示";
+      } else {
+        w.edit("包A");
+        w.field("kind").value = "separate";
+        w.field("note").value = "今回の別包";
+      }
+      w.apply();
+      const edited = w.grid.collect();
+      if (reason) {
+        assert.equal(edited.lines[1].pack_exclusion, reason);
+        assert.equal(edited.lines[1].pack_exclusion_note, "今回の指示");
+      } else assert.equal(edited.prep_groups[0].note, "今回の別包");
+      assert.match(onetime.copyProblem({...carry, clear_exclusion_positions: []}), /取り消し/);
+      const cancel = button(legend, "通常の包装案を取り消す");
+      const target = w.grid.rows()[1], code = target.inputs.drug_code.value;
+      for (const value of ["", "690000009"]) {
+        target.inputs.drug_code.value = value;
+        cancel.click();
+        assert.match(onetime.copyProblem(), /照合できません/);
+      }
+      target.inputs.drug_code.value = code;
+      const key = target.dataset.key;
+      target.dataset.key = "replacement";
+      cancel.click();
+      assert.match(onetime.copyProblem(), /照合できません/);
+      target.dataset.key = key;
+      cancel.click();
+      assert.equal(onetime.copyProblem(), "");
+      assert.equal(w.grid.history.bar.querySelector("button"), null);
+      assert.equal(JSON.stringify(w.grid.collect()), JSON.stringify(edited));
+      assert.equal(onetime.request().onetime.source_binding, source.onetime.binding);
+    }
     const split = workspace(h, {...record, lines: record.lines.map(line => ({...line, timings: ["morning", "evening"], per_day: 2})),
       prep_groups: [{...record.prep_groups[0], timings: ["evening", "morning"]}]});
     await settle();

@@ -1402,7 +1402,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return {...copySource, ...edition};
   };
   grid.onetime?.start({current, copy: copySource, origin: options.read || options.origin, loaded: true});
-  if (record?.onetime) grid.changed();
+  if (current?.onetime) grid.changed();
   grid.viewContext = review => {
     const stage = review ? (current ? "保存前の確認" : "登録前の確認") : "編集中";
     const source = rxPrescriptionEditionLabel(grid.viewSource());
@@ -2310,6 +2310,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }});
   };
   const drawComparison = (data, submission) => {
+    grid.onetime?.proposal(data?.onetime_carry, submission);
     comparisonList.links = null;
     if (current && data) {
       comparedBooks = data.three_layer?.dispensing_sources;
@@ -2651,6 +2652,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const defaults = current || read ? null : rxDefaultBar(grid, patientId, issued, {
     active: canCopy, edits: () => edits, scope: () => rxWriteScope(form, patientId), identity,
   });
+  // A history copy can be present before the defaults bar supplies the comparison.
+  if (copySource?.onetime) grid.changed();
   const priorNotes = el("details", null, "rx-keys", {hidden: true});
   if (defaults) shortcuts.append(defaults, priorNotes);
   const showStarts = (suggestedStart = "", lastEnd = "", same = true) => {
@@ -2876,7 +2879,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const copied = projection || previous;
     const lines = projection?.lines || rxStoredLines(previous).map(line => ({...line, started_on: null, ended_on: null}));
     const priorStarts = replacement && copiedStarts();
-    grid.onetime?.start({copy: previous});
+    grid.onetime?.start({copy: previous, previousDo: true});
     grid.load(lines, copied.prep_groups, copied.mixes, copied.rp_numbers, projection && latest.positions);
     if (replacement) {
       for (const rp of grid.rps()) {
@@ -3406,6 +3409,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
       read?.duplicate(checked.duplicate);
       showMatches(checked);
       drawComparison(checked, submission);
+      const packagingProblem = grid.onetime?.copyProblem(checked.onetime_carry);
+      if (packagingProblem) {
+        temporaryWarning = packagingProblem;
+        return endReview(packagingProblem);
+      }
       const method = current ? current.entry_method : copiedFrom ? "copy" : options.origin?.kind || "manual";
       const rpTotal = new Set(input.lines.map(line => line.rp_no)).size;
       const dated = read ? options.read : current?.entry_method === "read" || current?.dispensed_on ? current : null;
@@ -3527,8 +3535,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ...medicationTargets.map((target, i) => corrections.jump(`薬の変更${i + 1}を直す`,
           {input: target, open: () => target.click()}))));
       const sample = !current && counter?.review();
+      const recheck = async selected => {
+        const fresh = await inspect(submission, selected);
+        const problem = grid.onetime?.copyProblem(fresh.onetime_carry);
+        if (problem) throw new Error(problem);
+        return fresh;
+      };
       const joined = link && rxJoinedDecision(patientId, checked, link, decision, periods,
-        () => reviewCurrent() && canSendChoice(box?.checked, true), selected => inspect(submission, selected), rxEqual);
+        () => reviewCurrent() && canSendChoice(box?.checked, true), recheck, rxEqual);
       activeReview = joined || (current && {invalidate: () => inspection.closest("dialog")?.close()});
       choice = await approval.review({
         prescriptionPages: true,
@@ -3583,7 +3597,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         Object.assign(body, choice.registration);
         if (!joined) {
           // The separate-reason digest predates period evidence. Bind both in the same review.
-          const fresh = await approval.prepare(() => inspect(submission, {registration_choice: body.registration_choice}));
+          const fresh = await approval.prepare(() => recheck({registration_choice: body.registration_choice}));
           if (!reviewCurrent() || !canSendChoice(choice.confirm, false) ||
               !rxEqual(fresh.period_review, periods.review) || !rxEqual(fresh.registration, checked.registration) ||
               !rxEqual(fresh.regular_copy, checked.regular_copy)) {

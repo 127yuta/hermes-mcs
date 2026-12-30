@@ -5,6 +5,230 @@ function rxPrepPacked(grid, row) {
   return grid.prep.groups.some(group => group.kind === "one_pack" && group.keys.includes(row.dataset.key));
 }
 
+// A copy starts with the previous edition for comparison. Do not acknowledge
+// its marker until the operator has removed or replaced the temporary fields.
+function rxOnetimeCopy(grid, source, previousDo) {
+  const mark = source.onetime;
+  const pending = "写し元に「今回だけ」の包装があります。「処方内容」で今回の包装を選んでください。";
+  const stale = "通常の包装を照合できません。原本を確認し、今回の包装を手入力してください。";
+  const changed = "包装が変わりました。「処方内容」で通常の包装案を取り消し、今回の包装を確認してください。";
+  let offer, applied, notice, appliedState;
+  // Object spread preserves these cells in preparation history, JSON never sends them.
+  const proposed = Symbol("proposal cells");
+  const rows = () => grid.rows().filter(row => row.inputs.drug_name.value.trim());
+  const state = () => {
+    const {lines, prep_groups} = grid.collect();
+    const drugs = rows();
+    return {prep_groups, lines: lines.map(({drug_code, code_system, drug_name, timings, one_pack, pack_exclusion, pack_exclusion_note}, i) =>
+      ({identity: [drugs[i]?.dataset.key, drugs[i]?.loadedPosition, drug_code, code_system, drug_name, timings],
+        one_pack, pack_exclusion, pack_exclusion_note}))};
+  };
+  const sameSource = () => {
+    const live = grid.viewSource();
+    return live && live.prescription_id === mark.prescription_id && Number.isSafeInteger(mark.version) && mark.version > 0 &&
+      live.version >= mark.version && live.onetime === mark && /^[a-f0-9]{64}$/.test(mark.binding);
+  };
+  function original() {
+    if (!sameSource() || !["manual", "copy"].includes(source.entry_method) || source.paper_origin || source.read_source_kind ||
+        !["present", "empty", "cleared"].includes(grid.instructionState()) || !Array.isArray(mark.targets) || !Array.isArray(mark.exclusions ?? []) ||
+        !(mark.targets.length || mark.exclusions?.length)) return null;
+    const drugs = rows(), {lines, prep_groups} = grid.collect();
+    const positions = drugs.map(row => row.loadedPosition);
+    const removed = new Set(), clear = [];
+    const sameDrug = i => {
+      const old = source.lines[positions[i] - 1];
+      return old && ["drug_name", "code_system", "drug_code"].every(k => old[k] && old[k] === lines[i][k]);
+    };
+    if (!drugs.length || !drugs.every((row, i) => sameDrug(i)) || new Set(positions).size !== drugs.length) return null;
+    for (const t of mark.targets) {
+      const old = source.prep_groups?.[t?.group_no - 1];
+      if (!old || !Array.isArray(t.positions) || !t.positions.length || !Array.isArray(t.timings) || !t.timings.length ||
+          !["one_pack", "separate"].includes(t.kind) || old.kind !== t.kind ||
+          !rxEqual(t.positions, old.positions) || !rxEqual(t.timings, old.timings)) return null;
+      const members = old.positions.map(p => positions.indexOf(p) + 1);
+      if (!members.some(Boolean)) continue;
+      const index = prep_groups.findIndex(g => rxEqual(g, {...old, group_no: g.group_no, positions: members}));
+      if (index < 0) return null;
+      removed.add(index);
+    }
+    for (const e of mark.exclusions || []) {
+      const old = source.lines[e?.position - 1];
+      if (e?.source !== "line" || e.reason !== "preference" || old?.pack_exclusion !== "preference" ||
+          !Array.isArray(old.timings) || !rxEqual(e.timings, [...old.timings].sort())) return null;
+      const i = positions.indexOf(e.position);
+      if (i < 0) continue;
+      if (lines[i].pack_exclusion !== "preference" || lines[i].pack_exclusion_note !== old.pack_exclusion_note ||
+          !rxEqual([...lines[i].timings].sort(), e.timings)) return null;
+      clear.push(i + 1);
+    }
+    const affected = new Set([...clear, ...[...removed].flatMap(i => prep_groups[i].positions)]);
+    const members = drugs.filter((row, i) => affected.has(i + 1));
+    const marked = (n, t) => clear.includes(n) || [...removed].some(i =>
+      prep_groups[i].positions.includes(n) && prep_groups[i].timings.includes(t));
+    if (members.some(row => row.line.mix_no || row.line.mixing || row.line.unreadable_direction ||
+        row.line.pack_exclusion && !clear.includes(drugs.indexOf(row) + 1) ||
+        grid.prep.groups.some(g => g.kind === "crush" && g.keys.includes(row.dataset.key)) ||
+        grid.rpOf(row).values().direction?.supplements?.some(s => ["2", "4"].includes(s.kind))) ||
+        grid.instructions.some(item => ["processing", "mixing", "powder_liquid_mix", "topical_mix", "injection_mix", "packing"].includes(item.kind) &&
+          grid.instructionRows(item, members).some(row => !item.timings?.length ||
+            item.timings.some(t => marked(drugs.indexOf(row) + 1, t))))) return null;
+    return {drugs, lines, prep_groups, removed, clear, affected, marked, positions};
+  }
+  // Remove only the marked drug/time pairs. Keep edits to the other members of each bag.
+  function withoutMarked(list, marked) {
+    return list.flatMap(g => {
+      if (g.kind === "crush" || !g.timings.length) return [g];
+      const parts = [];
+      for (const t of g.timings) {
+        const positions = g.positions.filter(n => !marked(n, t, g));
+        if (!positions.length) continue;
+        const part = parts.find(p => rxEqual(p.positions, positions));
+        if (part) part.timings.push(t);
+        else parts.push({...g, positions, timings: [t]});
+      }
+      return parts;
+    });
+  }
+  function plan(carry) {
+    const base = original();
+    if (!base) return null;
+    const {drugs, lines, prep_groups, removed, clear, affected, marked, positions} = base;
+    let next = prep_groups.filter((g, i) => !removed.has(i));
+    if (carry) {
+      if (!previousDo || carry.action !== "restore" || !mark.normal || !Array.isArray(carry.prep_groups) ||
+          !rxEqual(carry.clear_exclusion_positions ?? [], clear) || !Array.isArray(carry.one_pack) ||
+          carry.one_pack.length !== drugs.length || drugs.length !== source.lines.length) return null;
+      const stops = grid.medication.collect().medication_changes || [];
+      if (stops.some(({previous, relation}) => previous && ["stop", "hold", "switch"].includes(relation) &&
+          (!previous.prescription_id || previous.prescription_id === mark.prescription_id) &&
+          affected.has(previous.prescription_id ? positions.indexOf(previous.position) + 1 : previous.position))) return null;
+      const retained = next;
+      next = carry.prep_groups;
+      if (next.some((g, i) => g?.group_no !== i + 1 || !["one_pack", "separate"].includes(g.kind) ||
+          !Array.isArray(g.positions) || !g.positions.length || !Array.isArray(g.timings) ||
+          g.positions.some(n => !Number.isInteger(n) || !lines[n - 1] ||
+            lines[n - 1].pack_exclusion && !clear.includes(n) || !g.timings.every(t => lines[n - 1].timings.includes(t))))) return null;
+      if (clear.some(n => carry.one_pack[n - 1] !== true)) return null;
+      // Strip only the marked cells from the plan. Every other bag, including
+      // the remaining members of an exclusion, must still have the same contents.
+      for (const n of affected) for (const t of lines[n - 1].timings) {
+        if (marked(n, t) && next.filter(g => g.positions.includes(n) && g.timings.includes(t)).length !== 1) return null;
+      }
+      const slots = list => withoutMarked(list, marked).flatMap(g => (g.timings.length ? g.timings : [""]).map(t =>
+        JSON.stringify([g.kind, g.label, g.note, t, g.positions]))).sort();
+      if (!rxEqual(slots(next), slots(retained))) return null;
+    }
+    return build(next, base, carry);
+  }
+  function build(next, {drugs, lines, clear, affected, marked, currentGroups}, carry) {
+    if (next.length > 20) return null;
+    const groups = next.map((g, i) => {
+      // Keep the identity of unrelated edits, including any new “今回だけ” selection.
+      if (currentGroups && rxEqual(g, currentGroups[g.group_no - 1])) return grid.prep.groups[g.group_no - 1];
+      const group = {...g, group_no: i + 1, keys: g.positions.map(n => drugs[n - 1].dataset.key)};
+      if (carry) group[proposed] = g.positions.flatMap((n, j) =>
+        g.timings.filter(t => marked(n, t)).map(t => [group.keys[j], t]));
+      return group;
+    });
+    if (grid.losesPrepTargets(groups)) return null;
+    const marks = new Map();
+    for (const [i, row] of drugs.entries()) {
+      const one_pack = groups.some(g => g.kind === "one_pack" && g.keys.includes(row.dataset.key)) || null;
+      if (carry && carry.one_pack[i] !== one_pack) return null;
+      if (clear.includes(i + 1)) marks.set(row, {one_pack, pack_exclusion: "", pack_exclusion_note: ""});
+      else if (affected.has(i + 1)) marks.set(row, {one_pack});
+      else if (one_pack !== (lines[i].one_pack || null)) return null;
+    }
+    return {type: "defaults", groups, marks, affected};
+  }
+  function editing({type, item, values, groups, rows, remove}) {
+    if (!item?.[proposed] || remove) return;
+    const retain = group => item[proposed].filter(([key, t]) =>
+      item.keys.includes(key) && group.keys.includes(key) && group.timings.includes(t));
+    if (type === "cell") {
+      // The split creates one explicit edit and zero or more untouched rectangles.
+      for (const group of groups) if (group !== values && !grid.prep.groups.includes(group)) group[proposed] = retain(group);
+    } else if (type === "group") {
+      item[proposed] = ["kind", "label", "note"].every(k => (item[k] ?? "") === values[k]) ?
+        retain({...values, keys: rows.map(row => row.dataset.key)}) : [];
+    }
+  }
+  function undo(live) {
+    const {affected} = applied, drugs = rows();
+    if (!appliedState || grid.prep.groups.length !== live.prep_groups.length ||
+        [...affected].some(n => !rxEqual(live.lines[n - 1]?.identity, appliedState.lines[n - 1].identity))) return null;
+    const removed = new Set();
+    const next = withoutMarked(live.prep_groups, (n, t, group) => {
+      const cells = grid.prep.groups[group.group_no - 1][proposed];
+      if (!cells?.some(([key, time]) => key === drugs[n - 1].dataset.key && time === t)) return false;
+      removed.add(n);
+      return true;
+    });
+    return build(next, {drugs, lines: live.lines, affected: removed, clear: [], currentGroups: live.prep_groups});
+  }
+  function copyProblem(carry) {
+    if (!sameSource()) return stale;
+    if (!applied) return pending;
+    if (applied === "manual") return "";
+    const live = state();
+    if (!rxEqual(live, appliedState)) return undo(live) ? changed : stale;
+    if (carry?.action !== "restore") return stale;
+    // After restoring an exclusion, the server must explicitly confirm none remain to clear.
+    const clear = carry.clear_exclusion_positions;
+    if (applied.clear_exclusion_positions?.length && !Array.isArray(clear)) return stale;
+    return rxEqual(carry.prep_groups, applied.prep_groups) && rxEqual(carry.one_pack, applied.one_pack) &&
+      rxEqual(clear ?? [], []) ? "" : stale;
+  }
+  function draw(buttons, canToggle, controls, accept) {
+    const status = el("span", notice || pending, applied ? "hc-note" : "hc-caution", {tabIndex: -1});
+    controls.set("copyStatus", status);
+    buttons.push(status);
+    if (applied === "manual" || !grid.prepDifferences) return;
+    const add = (label, proposal, restore) => {
+      const differences = grid.prepDifferences(proposal);
+      const button = el("button", label, "chip rx-prep-edit", {type: "button", onclick() {
+        if (!canToggle(label, button) || !sameSource() || restore && !offer?.submission.matches()) return;
+        const live = applied ? undo(state()) : plan(restore && offer.carry);
+        if (!live || !rxEqual(differences, grid.prepDifferences?.(live))) return;
+        const undoing = !!applied;
+        applied = restore ? {...offer.carry, affected: live.affected} : "manual";
+        notice = restore ? "通常の包装案を反映しました。登録前にもう一度照合します。" :
+          (undoing ? "通常の包装案を取り消しました。" : "前回だけの包装を外しました。") + "今回の包装を原本で確認してください。";
+        offer = null;
+        accept(live, undoing);
+        appliedState = state();
+        if (restore) redraw();
+        controls.get("copyStatus")?.focus();
+      }});
+      controls.set(label, button);
+      buttons.push(...differences.map(([drug, change]) => el("span", drug + "　" + change, "hc-note")), button);
+    };
+    if (applied) {
+      const live = state(), reset = undo(live);
+      if (!rxEqual(live, appliedState)) status.textContent = reset ? changed : stale;
+      if (reset) add("通常の包装案を取り消す", reset, false);
+      return;
+    }
+    const manual = plan(null);
+    if (!manual) {status.textContent = stale; return;}
+    const restore = offer?.submission.matches() && plan(offer.carry);
+    if (restore) add("通常の包装案を反映", restore, true);
+    else status.textContent = "前回だけの包装は保留中です。前回の指定を外し、今回の包装を原本で確認してください。";
+    add("前回だけの包装を外す", manual, false);
+  }
+  function redraw() {
+    const {changes, numbers} = grid.mixPlan();
+    grid.drawPrepLegend(changes, numbers);
+  }
+  return {draw, editing, copyProblem, get notice() {return notice || pending;},
+    binding: () => applied && sameSource() ? mark.binding : null,
+    proposal(carry, submission) {
+      if (applied || !previousDo) return;
+      const next = carry?.action === "restore" && submission?.matches() ? {carry, submission} : null;
+      if (offer || next) {offer = next; redraw();}
+    }};
+}
+
 // Keep the editing controls outside the legend: recalculating a period redraws the legend.
 function rxPrepEditor(grid, unmark) {
   const panel = el("fieldset", null, "rx-prep-editor");
@@ -17,7 +241,7 @@ function rxPrepEditor(grid, unmark) {
   // Keep the choice outside prep_groups. A displayed number alone can point to a
   // different bag after a removal, and a row key alone survives product changes.
   const once = grid.onetime = (() => {
-    let saved, sourceBlocked, manual, initial, stored, cleared, problem;
+    let saved, copying, manual, initial, stored, cleared, problem;
     const chosen = new Map(), controls = new Map(), changed = new WeakMap();
     const target = ({group_no, kind, timings, positions}) => ({group_no, kind, timings, positions});
     const shape = group => JSON.stringify([group.kind, [...group.keys].sort(), [...(group.timings || [])].sort()]);
@@ -45,11 +269,11 @@ function rxPrepEditor(grid, unmark) {
     function exclusion(line, position) {
       return {position, timings: [...line.timings].sort(), reason: "preference", source: "line", instruction: null};
     }
-    function start({current, copy, origin, loaded = false}) {
+    function start({current, copy, origin, loaded = false, previousDo = false}) {
       saved = current?.onetime;
-      sourceBlocked = !!copy?.onetime;
+      copying = copy?.onetime && rxOnetimeCopy(grid, copy, previousDo);
       const source = current || copy;
-      manual = !sourceBlocked && !origin && !source?.paper_origin && !source?.read_source_kind &&
+      manual = !origin && !source?.paper_origin && !source?.read_source_kind &&
         (!source || ["manual", "copy"].includes(source.entry_method));
       chosen.clear();
       initial = loaded && !saved ? new Set(entries().map(item => shape(item.group))) : null;
@@ -73,7 +297,6 @@ function rxPrepEditor(grid, unmark) {
       }
       if (items.length && items.every(Boolean)) stored = items;
     }
-    const blocked = "写し元に「今回だけ」の包装があります。通常の包装を照合できないため、手入力で処方を作成してください。";
     const detached = "「今回だけ」の対象が変わりました。指定を外して、包装を確認してください。";
     function syncStored(list) {
       if (stored) {
@@ -87,20 +310,22 @@ function rxPrepEditor(grid, unmark) {
       // The server checks clear against the previous edition. Recheck the live rows even before redraw.
       if (cleared) syncStored(entries());
       if (saved) return {onetime: {echo: saved, ...(cleared && {clear: true})}};
-      if (!chosen.size) return {};
+      const source_binding = copying?.binding();
+      const source = source_binding ? {source_binding} : {};
+      if (!chosen.size) return source_binding ? {onetime: source} : {};
       const numbers = [], positions = [];
       entries().forEach(({key, owner, position}, i) => {
-        if (chosen.has(key) && changed.get(owner) === key) {
-          if (position) positions.push(position);
-          else numbers.push(i + 1);
-        }
+        if (chosen.has(key) && changed.get(owner) === key) (position ? positions : numbers).push(position || i + 1);
       });
       // Never submit a surviving subset if a member disappeared before the redraw.
       if (numbers.length + positions.length !== chosen.size) return {onetime: {group_nos: []}};
-      return {onetime: {...(numbers.length && {group_nos: numbers}), ...(positions.length && {exclusion_positions: positions})}};
+      return {onetime: {...source, ...(numbers.length && {group_nos: numbers}), ...(positions.length && {exclusion_positions: positions})}};
     }
     function matches(record, asked) {
       if (!asked || asked.clear) return record.onetime == null;
+      if (asked.source_binding && (asked.source_binding !== copying?.binding() ||
+          record.copied_from !== grid.viewSource()?.prescription_id)) return false;
+      if (asked.source_binding && !asked.group_nos && !asked.exclusion_positions) return record.onetime == null;
       if (asked.echo) return rxEqual(record.onetime, asked.echo);
       const mark = record.onetime;
       return mark?.prescription_id === record.prescription_id && mark.version === record.version &&
@@ -119,7 +344,7 @@ function rxPrepEditor(grid, unmark) {
             `第${saved.version}版の${(t.positions || [t.position]).join("・")}行目　${rxTimings(t.timings)}は${t.position ? "包外" : RX_PREP_KINDS[t.kind]}`);
         return "保存済みの指定を保持します（" + descriptions.join("。") + "）。";
       }
-      return chosen.size ? [...chosen.values()].join("。") + "。次回はこの変更を引き継ぎません。" : "";
+      return [copying?.notice, chosen.size ? [...chosen.values()].join("。") + "。次回はこの変更を引き継ぎません。" : ""].filter(Boolean).join(" ");
     }
     function refresh(key) {
       // A limit on reuse changes no preparation fields or row undo data.
@@ -136,10 +361,14 @@ function rxPrepEditor(grid, unmark) {
     function draw(buttons) {
       controls.clear();
       problem = null;
-      if (sourceBlocked) {
-        problem = el("p", blocked, "hc-caution", {tabIndex: -1});
-        buttons.push(problem);
-        return;
+      if (copying) {
+        copying.draw(buttons, canToggle, controls, (plan, undoing) => {
+          if (!undoing) initial = new Set(plan.groups.map(shape));
+          grid.history.clear();
+          grid.prepStarted();
+          rxApplyPrep(grid, plan);
+        });
+        if (!copying.binding()) return;
       }
       if (!manual && !saved) return;
       if (initial && !saved && !chosen.size && !grid.prep.groups.some(group => changed.has(group)) &&
@@ -208,6 +437,9 @@ function rxPrepEditor(grid, unmark) {
       } else if (chosen.size) buttons.push(el("span", "今回だけ　" + review(), "hc-note"));
     }
     return {start, request, matches, review, draw,
+      proposal: (carry, submission) => copying?.proposal(carry, submission),
+      copyProblem: carry => copying?.copyProblem(carry),
+      editing: plan => copying?.editing(plan),
       applied(plan) {
         if (!manual || saved || plan.remove || !["group", "cell", "batch", "exclude"].includes(plan.type)) return;
         if (plan.type === "batch" && !plan.packaging) return;
@@ -216,7 +448,7 @@ function rxPrepEditor(grid, unmark) {
         if (item) changed.set(edited, item.key);
       },
       validate(issue, fields) {
-        if (problem) issue(problem, sourceBlocked ? blocked : detached);
+        if (problem) issue(problem, detached);
         else if (chosen.size && request().onetime.group_nos?.length === 0) issue(grid.rows()[0]?.op, detached);
         if (fields.some(field => field === "onetime" || field.startsWith("onetime."))) {
           issue(controls.values().next().value || grid.rows()[0]?.op, "「今回だけ」を保存できません。対象の薬、原本の指示、期間と包装を確認してください。");
@@ -485,7 +717,7 @@ function rxPrepEditor(grid, unmark) {
           kind: kind.value, label: label.value.trim(), note: memo, unresolvedPaper: grid.unresolvedPaperPrep?.(),
         });
         if (error) return warn(error);
-        return finish(plan);
+        return finish(plan && {...plan, item});
       }
       if (reason) {
         if (!reason.value) return warn("包外の理由を選んでください。", reason);
@@ -1907,6 +2139,7 @@ function rxApplyPrep(grid, plan) {
   let {groups, mixes} = grid.prep;
   const drugs = grid.rows();
   const before = drugs.filter(drug => rxPrepPacked(grid, drug));
+  grid.onetime?.editing(plan);
   if (type === "defaults" || type === "batch") {
     groups = plan.groups;
     for (const [target, mark] of plan.marks) Object.assign(target.line, mark);
