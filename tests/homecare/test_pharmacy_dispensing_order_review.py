@@ -54,6 +54,21 @@ def _order():
 
 
 class Evidence(TestCase):
+    def test_invalid_history_never_supplies_packaging_for_another_line(self):
+        evidence = {"prescription_id": 10, "version": 2, "line_matches": [{"position": 1, "previous_position": 2}],
+                    "adopted": {"prep_groups": [{"positions": [[]]}]}}
+        self.assertIsNone(review._packaging_origins(_rx(), evidence))
+        exclusion = {"position": 1, "previous_position": 1, "pack_exclusion": "preference",
+                     "origin": "previous_carryover_proposal"}
+        rx = _rx()
+        rx["lines"][0]["pack_exclusion"] = exclusion["pack_exclusion"]
+        evidence["adopted"] = {"pack_exclusions": [exclusion]}
+        self.assertIsNone(review._packaging_origins(rx, evidence))
+        exclusion["previous_position"] = 2
+        self.assertEqual(review._packaging_origins(rx, evidence)[1]["previous"]["position"], 2)
+        evidence["line_matches"].append({"position": 2, "previous_position": 2})
+        self.assertIsNone(review._packaging_origins(rx, evidence))
+
     def test_viewer_uses_server_session_and_live_staff_rows(self):
         db = _db()
         self.addCleanup(db.close)

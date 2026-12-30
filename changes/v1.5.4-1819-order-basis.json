@@ -1,0 +1,16 @@
+{
+  "category": "added",
+  "title": "調剤指図を開いたときに原本からの変更と後から届いた情報を確認",
+  "summary": "薬剤師が調剤指図の詳細で、原本と違う項目や、指図の作成後に更新された照会・残薬の使用と取消を確認できます。",
+  "upgrade": "追加の操作は不要です。指図の作業状態や監査記録は変わりません。",
+  "details": [
+    "原本にある自由記載やメモは表示せず、照合できない行は未確認のまま残します。",
+    "過去の残薬使用を、同じ行番号の別の薬に結び付けません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_dispensing_order_review.py",
+    "mcs/homecare/pharmacy/pharmacy_order_recheck.py",
+    "tests/homecare/test_pharmacy_order_recheck.py",
+    "docs/specs/pharmacy-dispensing-order-review.md"
+  ]
+}

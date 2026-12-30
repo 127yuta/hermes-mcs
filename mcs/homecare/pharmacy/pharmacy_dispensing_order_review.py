@@ -10,12 +10,12 @@ import pharmacy_change_impact as impact
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_diff_view as diff_view
 import pharmacy_order_packet_evidence as order_packets
+import pharmacy_order_recheck as order_recheck
 import pharmacy_packet_impact as packet_impact
 from pharmacy_staff import PHARMACIST
 
-# 所有者が接続しないと決めた確認済み非交付 (#1856)、採用スナップショットの保存先がない再照合 (#1789)、
-# 原本差を現行 DB だけから確定できない区分。空欄を解決済みに読み替えない。
-_ALWAYS_UNAVAILABLE = ("original_diff", "evidence_recheck", "zero_dispense_confirmations")
+# 原本差は全行の照合後に外す。前回非交付と画面で採用した根拠の再照合は未取得のまま残す。
+_INITIAL_UNAVAILABLE = ("original_diff", "evidence_recheck", "zero_dispense_confirmations")
 _LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days", "times", "started_on", "ended_on",
                 "line_kind", "timings", "per_day", "daily_quantity", "quantity_unit", "interval_days", "route",
                 "administration", "one_pack", "mixing", "rp_no", "mix_no", "pack_exclusion", "pack_exclusion_note")
@@ -107,7 +107,7 @@ def _line_matches(rows):
         if not positive(row["position"]) or not positive(row["previous_position"]) or row["position"] in matches:
             return None
         matches[row["position"]] = row["previous_position"]
-    return matches
+    return matches if len(set(matches.values())) == len(matches) else None
 
 
 def _packaging_origins(rx, evidence):
@@ -127,9 +127,10 @@ def _packaging_origins(rx, evidence):
     for group in groups:
         positions = group.get("positions") if isinstance(group, dict) else None
         timings = group.get("timings") if isinstance(group, dict) else None
-        if (not isinstance(positions, list) or not positions or len(set(positions)) != len(positions)
+        if (not isinstance(positions, list) or not positions
                 or any(not positive(position) or position > len(lines) for position in positions)
-                or group.get("kind") not in ("one_pack", "separate") or not isinstance(timings, list)
+                or len(set(positions)) != len(positions)
+                or group.get("kind") not in ("one_pack", "separate") or not isinstance(timings, list) or not timings
                 or any(not isinstance(timing, str) or not timing for timing in timings)
                 or group.get("origin") != "previous_carryover_proposal"
                 or not positive(group.get("previous_group_no"))):
@@ -142,7 +143,7 @@ def _packaging_origins(rx, evidence):
         position = exclusion.get("position") if isinstance(exclusion, dict) else None
         if (not positive(position) or position > len(lines)
                 or exclusion.get("origin") != "previous_carryover_proposal"
-                or not positive(exclusion.get("previous_position"))):
+                or not positive(exclusion.get("previous_position")) or exclusion["previous_position"] != matches.get(position)):
             return None
         line = lines[position - 1]
         if (exclusion.get("pack_exclusion") != line.get("pack_exclusion")
@@ -260,7 +261,7 @@ def assemble_evidence(db, order, rx, *, ctx):
                         "date_origin": _date_origin(None), "non_dispensed": False,
                         "old_pack_scope": packet_scopes[target_key], "recheck_points": [], "allowed_references": [],
                         "basis_recorded": False})
-    unavailable = list(_ALWAYS_UNAVAILABLE)
+    unavailable = list(_INITIAL_UNAVAILABLE)
     if registered is None:
         unavailable.append("registered_prescription")
     if periods is None:
@@ -269,13 +270,10 @@ def assemble_evidence(db, order, rx, *, ctx):
         unavailable.append("packaging_origin")
     if packet_incomplete:
         unavailable.append("old_pack_review")
-    uses = _use_rows(db, patient, prescription)
-    for use in uses:
-        if use.get("prescription_version") != rx.get("version"):
-            use.update(line_no=None, unavailable=True)
-    evidence = {"residual_uses": uses,
+    evidence = {"residual_uses": _use_rows(db, patient, prescription),
                 "inquiries": _inquiry_rows(db, patient, prescription),
                 "targets": targets, "unavailable_sources": unavailable}
+    order_recheck.attach(db, order, rx, evidence)
     return evidence, registered
 
 
