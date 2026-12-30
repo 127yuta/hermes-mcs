@@ -37,7 +37,7 @@ def test_untranscribed_only_on_original_line():
         assert day_reasons(rx) == ["", HOLD]
         trace.update(row_ids=[2, None], excluded=[1])
         assert day_reasons(rx) == ["", ""]
-    for text in ("１日に１回", "毎日", "一包化", "12日ごと"):
+    for text in ("１日に１回", "毎日", "一包化", "1日ごと"):
         assert day_reasons(_rx(text)) == ["", ""]
     rx = _rx()
     del rx["paper_origin"]["trace"]
@@ -153,6 +153,23 @@ def test_weekly_and_monthly_source_notes_only_hold_the_unverified_drug():
     assert day_reasons(rx) == [HOLD, ""]
     extra["text"] = "週に1回服用"
     assert day_reasons(rx) == ["unconfirmed", ""]
+
+
+def test_frequency_ranges_and_non_daily_intervals_must_not_default_to_daily():
+    for note in ("週1〜2回", "週2〜3日", "月1〜2回", "週１", "週に2", "月２・３回", "月二～三回", "週2-3回",
+                 "奇数日", "偶数日", "3日ごと", "三日ごと", "2日おき", "12日ごと", "２〜３日毎", "３日に１回",
+                 "週末のみ", "透析日のみ", "毎週", "5mg月のみ", "1滴月のみ", "1枚月のみ", "水のみで服用、週1"):
+        rx = _rx(note)
+        assert day_reasons(rx) == [HOLD, ""], note
+        # 12日ごと等を「2日ごと」の転記済みとして扱わない。
+        rx["lines"][0]["interval_days"] = 2
+        assert day_reasons(rx) == [HOLD, ""], note
+    for note in ("1日に1回", "1日毎", "1週間分", "分包紙に平日を印字", "水のみで服用してください", "12月1回受診"):
+        assert day_reasons(_rx(note)) == ["", ""], note
+    for note in ("1日おき", "2日に1回", "2日ごと", "二日毎"):
+        rx = _rx(note)
+        rx["lines"][0]["interval_days"] = 2
+        assert day_reasons(rx)[0] != HOLD, note
 
 
 def test_alternate_day_direction_does_not_cover_a_partial_schedule():

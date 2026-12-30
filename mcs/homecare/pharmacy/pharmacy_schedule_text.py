@@ -17,23 +17,29 @@ _DAY_LIST = re.compile(rf"[月火水木金土日]曜|{_DAY}(?:[・、,/と]?{_DA
 _LIMITED_DAY = re.compile(r"[月火水木金土日](?:のみ|だけ|に(?:限|服用|内服|飲))")
 _DAY_LIMIT = re.compile(
     r"(?:^|[^\w]|毎週|朝|昼|夕|夜|起床時|就寝[前時]?|寝る前|眠前|空腹時|食(?:直?[前後]|事中|間|2時間後)|"
-    r"分[0-9一二三四五六七八九十]{1,2}|回|錠|包|カプセル|(?:服用|内服)(?!日)|は)"
+    r"分[0-9一二三四五六七八九十]{1,2}|回|錠|包|カプセル|滴|枚|本|個|(?i:mg|g|ml|μg)|(?:服用|内服)(?!日)|は)"
     + _LIMITED_DAY.pattern)
 _DAY_GROUP = rf"(?:平日|祝日|休日|{_DAY}(?:から|[〜~−-]){_DAY})"
 _DAY_GROUP_TEXT = re.compile(_DAY_GROUP)
-_PRINT_GROUP = re.compile(rf"(?:袋に|薬袋に|ラベルに)?{_DAY_GROUP}を?印[字刷]")
-_WATER = re.compile(r"水(?:だけ|のみ)で(?:服用|内服|飲む)(?:する)?")
+_PRINT_GROUP = re.compile(rf"(?:(?:袋|薬袋|ラベル|分包紙)に)?{_DAY_GROUP}を?印[字刷](?:してください)?")
+_WATER = re.compile(r"水(?:だけ|のみ)で(?:服用|内服|飲む)(?:する|してください)?")
+_VISIT = re.compile(r"(?:[1-9]|1[0-2])月[0-9]{1,2}回受診")
+_NUMBER = r"[0-9一二三四五六七八九十]{1,3}"
+_RANGE = rf"{_NUMBER}(?:[〜~−・-]|から){_NUMBER}"
 _FREQUENCY = re.compile(
-    r"隔[週月]|毎月|週間?(?:に|で|当たり|あたり)?[0-9一二三四五六七八九十]{1,3}(?:回|度|日)|"
-    r"月間?(?:に|で|当たり|あたり)?[0-9一二三四五六七八九十]{1,3}(?:回|度)|"
-    r"[0-9一二三四五六七八九十]{1,3}(?:週|[かカヶケ箇]?月)間?(?:毎|ごと|おき|置き)")
+    r"隔[週月]|毎月|毎週(?! ?[月火水木金土日])|週末|奇数日|偶数日|指定日|透析日|"
+    rf"週間?(?:に|で|当たり|あたり)?{_NUMBER}|"
+    rf"月間?(?:に|で|当たり|あたり)?(?:{_RANGE}|{_NUMBER})(?:回|度)|"
+    rf"{_NUMBER}(?:週|[かカヶケ箇]?月)間?(?:毎|ごと|おき|置き)|{_RANGE}回")
+_DAY_INTERVAL = re.compile(
+    rf"(?:{_RANGE}|{_NUMBER})日(?:おき|置き)|"
+    rf"(?:{_RANGE}|[2-9二三四五六七八九十]|[1-9一二三四五六七八九十][0-9一二三四五六七八九十]{{1,2}})日(?:ごと|毎|に{_NUMBER}回)")
 _DATE_LABEL = re.compile(r"(?:年|交付|処方|調剤|服用)月日(?!曜)")
 _END = re.compile(r"(?:(\d{4})[年/])?(\d{1,2})[月/](\d{1,2})日?まで(?:服用|内服)?")
+_ISO_END = re.compile(r"(\d{4}-\d{2}-\d{2})まで(?:服用|内服)?")
 _SCHEDULE_CUE = re.compile(
-    r"毎週|週[0-9一二三四五六七八九十]|"
-    r"初日|最終日|[0-9]+(?:月|/)[0-9]+日?(?:から|まで)|(?:服用|内服)休止|"
-    r"奇数日|偶数日|(?:[2-9]|[1-9][0-9]+)日(?:ごと|毎|に[0-9]+回)|[0-9一二三四五六七八九十]+日(?:おき|置き)|"
-    r"漸減|漸増|休薬|再開|交互|指定日|必要時|適宜|透析日|疼痛時|頓[服用](?!と別包)|[0-9]+[～〜~-][0-9]+回")
+    r"初日|最終日|[0-9]+(?:月|/|-)[0-9]+日?(?:から|まで)|(?:服用|内服)休止|"
+    r"漸減|漸増|休薬|再開|交互|必要時|適宜|疼痛時|頓[服用](?!と別包)")
 
 
 def compact_note(text):
@@ -169,12 +175,17 @@ def has_weekdays(text):
 
 
 def has_frequency(text):
-    """週・月単位の間隔や回数から服用日は推定しない。"""
-    return bool(_FREQUENCY.search(text))
+    """原本と備考で同じ頻度を拾う。隔日は転記した間隔と別に照合する。"""
+    if _VISIT.fullmatch(text):
+        return False
+    return bool(_FREQUENCY.search(text)) or any(
+        not ALTERNATE_DAY.fullmatch(match[0]) for match in _DAY_INTERVAL.finditer(text))
 
 
 def other_condition(text, end):
     """明記された終了日だけを照合する。日付欄の印字や受診の連絡は日程とみなさない。"""
+    if match := _ISO_END.fullmatch(text):
+        return match[1] != end
     if match := _END.fullmatch(text):
         year, month, day = match.groups()
         return not (isinstance(end, str) and (not year or end.startswith(year + "-"))
