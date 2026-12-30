@@ -75,7 +75,7 @@ class EvidenceSnapshot(TestCase):
                 self.assertEqual(len(result["targets"]), size)
                 self.assertEqual((counts.call_count, basis.call_count), (1, 1))
 
-    def test_count_and_cancelled_use(self):
+    def _use_first_line(self):
         drug = self.rx["lines"][0]
         values = {k: drug[k] for k in ("drug_name", "code_system", "drug_code")}
         values.update(patient_id=self.w.pid, quantity=7, unit="錠", reuse=True)
@@ -84,6 +84,25 @@ class EvidenceSnapshot(TestCase):
         body = dict(item_key=count["item_key"], expected_version=count["version"], prescription=self.pid)
         used = self.w.write("residual.use", dict(body, prescription_version=self.rx["version"], line_no=1,
                                                  used_quantity=3))["record"]
+        return old, body, used
+
+    def test_old_use_does_not_follow_reassigned_line_number(self):
+        self._use_first_line()
+        old = self.read()
+        self.assertIsNotNone(old)
+        self.w.update(self.rx, lines=[_drug("B")], prep_groups=[], mixes=[])
+        current = self.read()
+        self.assertIsNone(current)
+        self.assertEqual(snapshot.compare(old, current), snapshot.compare(old, None))
+
+    def test_cancelled_use_still_belongs_to_its_original_edition(self):
+        _, body, used = self._use_first_line()
+        self.w.write("residual.cancel-use", dict(body, expected_version=used["version"], reason="合成取消"))
+        self.w.update(self.rx, lines=[_drug("B"), _drug("A", 2)], prep_groups=[], mixes=[])
+        self.assertIsNone(self.read())
+
+    def test_count_and_cancelled_use(self):
+        old, body, used = self._use_first_line()
         current = self.read()
         result = snapshot.compare(old, current)["targets"]
         self.assertEqual(result[1]["invalidated_axes"], ["current_quantity"])
@@ -153,6 +172,12 @@ class EvidenceSnapshot(TestCase):
         self.assertEqual(snapshot.compare(new, self.read(pid=other["prescription_id"]))["targets"], {})
 
     def test_packet_correction(self):
+        self._check_packet_correction_and_stop(self.rx["institution"])
+
+    def test_packet_stop_from_another_institution(self):
+        self._check_packet_correction_and_stop("別の合成医院")
+
+    def _check_packet_correction_and_stop(self, institution):
         visit = homecare_visits.create(self.db, kit.REGISTRY, dict(patient_id=self.w.pid, staff_id=self.w.actor,
                                        kind="pharmacy.home_visit", visit_date="2026-01-10"), actor=self.w.actor)
         options = api.read(self.db, "home-observations", {"patient": self.w.pid}, registry=kit.REGISTRY)["targets"]
@@ -172,13 +197,18 @@ class EvidenceSnapshot(TestCase):
         old = self.read()
         packet["packets_per_dose"] = 2
         save(expected_version=row["version"], supersedes=row["observation_id"], reason="合成訂正")
-        result = snapshot.compare(old, self.read())["targets"]
+        corrected = self.read()
+        result = snapshot.compare(old, corrected)["targets"]
         self.assertEqual(result[1]["invalidated_axes"], ["old_packet_impact"])
         self.assertEqual(result[2]["status"], "unchanged")
 
-        self.w.create("2026-01-10", [_drug("C")], kind="temporary",
+        self.w.create("2026-01-10", [_drug("C")], kind="temporary", institution=institution,
                       changes=[_item("stop", previous=_ref(self.rx), start="2026-01-10")])
         with patch.object(snapshot.packets, "evaluate", wraps=snapshot.packets.evaluate) as evaluate:
             revised = self.read()
             self.assertIsNotNone(revised)
             self.assertTrue(evaluate.called)
+        result = snapshot.compare(corrected, revised)["targets"]
+        for axis in ("packaging", "old_packet_impact"):
+            self.assertIn("new_discontinuation", result[1]["axes"][axis]["reasons"])
+            self.assertEqual(result[2]["axes"][axis]["status"], "unchanged")

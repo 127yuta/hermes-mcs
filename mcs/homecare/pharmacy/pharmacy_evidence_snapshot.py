@@ -43,6 +43,9 @@ def _counts(data, targets):
             if use["scope"] == "unknown":
                 raise ValueError
             if use["scope"] == "selected":
+                # A display ordinal belongs to the edition recorded at use.
+                if use["prescription_version"] != data["version"]:
+                    raise ValueError
                 lines.add(use["line_no"])
             uses.append(dict(use_id=use["use_id"], cancelled_at=use["cancelled_at"], digest=payload_hash(use)))
         if not lines or any(not positive(n) or n > len(targets) for n in lines):
@@ -168,7 +171,8 @@ def _read(db, patient, pid, ctx):
              if history.series_key(h["source_key"], h["institution"], h["department"]) == series}
     if pid not in scope:
         raise ValueError
-    courses = {k: r for k, r in review._active(db, patient, {pid}).items() if k in scope}
+    # A different institution can discontinue a line of this prescription.
+    courses = review._active(db, patient, {pid})
     if not history.readable_changes(courses):
         raise ValueError
     receipts = [tuple(r) for r in db.execute(
