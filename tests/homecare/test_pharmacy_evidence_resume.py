@@ -38,7 +38,7 @@ class ResumeTest(TestCase):
 
     def prepare(self):
         reply = self.send("prepare")
-        self.assertEqual(set(reply), {"status", "revision"})
+        self.assertEqual(set(reply), {"status", "revision", "positions"})
         self.assertEqual(reply["status"], "prepared")
         return reply["revision"]
 
@@ -81,6 +81,19 @@ class ResumeTest(TestCase):
         self.assertFalse(self.store._entries)
         key = self.capture()
         self.assertEqual(self.send("compare", recheck_id=key)["status"], "unchanged")
+
+    def test_sparse_positions_in_original_line_order_only_on_valid_prepare(self):
+        self.db.execute("UPDATE pharmacy_prescription_lines SET position=7 WHERE prescription_id=? AND position=2",
+                        (self.base["id"],))
+        result = self.send("prepare")
+        self.assertEqual(result["positions"], [1, 7])
+        self.closed(self.send("prepare", expected_version=self.base["expected_version"] + 1))
+        self.closed(self.send("prepare", patient_id=self.w.pid + 1))
+        self.closed(self.send("prepare", ctx=dict(self.session, auth_method="none")))
+        fields = dict(expected_revision=result["revision"])
+        self.closed(self.send("capture", targets=[dict(position=2, sources=["counts"])], **fields))
+        reply = self.send("capture", targets=[dict(position=7, sources=["counts"])], **fields)
+        self.assertEqual(set(self.send("compare", recheck_id=reply["recheck_id"])["targets"]), {7})
 
     def test_propagation_to_unselected_peer_only_in_shared_rp(self):
         rx = self.w.create("2026-01-12", [_drug("A"), _drug("B"), _drug("C", 2)])

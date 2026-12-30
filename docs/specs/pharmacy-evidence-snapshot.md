@@ -14,7 +14,7 @@
 
 `pharmacy/prescription.recheck` に POST する。どの操作でも `patient_id`、保存済み処方の `id`、採用時の処方版 `expected_version` を指定する。
 
-1. 根拠を表示するために読み込む直前に `action: "prepare"` を送り、照合値 `revision` を受け取る。すでに表示した値に後から照合値を付けない。先に照合値を取れなかったときは、根拠を読み直す。
+1. 根拠を表示するために読み込む直前に `action: "prepare"` を送り、照合値 `revision` と保存位置の配列 `positions` を受け取る。保存済み処方の元の並びで先頭から数えて n 行目なら、保存位置は `positions[n-1]`。並べ替えや剤の分離後の表示順を使わない。すでに表示した値に後から照合値を付けない。先に照合値を取れなかったときは、根拠を読み直す。
 2. 採用するときに `action: "capture"`、先ほどの照合値 `expected_revision` と `targets` を送る。対象ごとに薬の保存位置 `position` と採用した資料の区分 `sources` を指定する。区分は処方 `prescriptions`、残薬 `counts`、現物の観察 `observations`、照会 `inquiries`、変更 `changes`、訪問 `visits`、供給 `supply` から選ぶ。対象の位置と区分は重複させない。処方版が同じでも資料が変わっていれば比較できないため、採用を保留する。一致したときは `status: "captured"` と照合用の番号 `recheck_id` が返る。
 3. 復帰時は `action: "compare"` と `recheck_id` を送る。サーバーは最新の資料をまとめて読み、採用した対象と資料を比較する。保存位置ごとの結果は `targets`、同じ調剤群と剤への影響は `groups` と `shared_rps` に返す。選ばなかった薬も、採用した薬と調剤群や剤を共有する場合は影響の伝わる範囲に含む。根拠の本文や資料番号は返さない。画面では中断前の要求への応答を破棄する。
 4. 作業を終えるときは `action: "discard"` と `recheck_id` を送る。照合用の番号を下書きに保存しない。

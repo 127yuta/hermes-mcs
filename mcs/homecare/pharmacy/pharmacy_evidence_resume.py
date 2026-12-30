@@ -145,7 +145,7 @@ def _basis(db, ctx, owner, body):
             return snapshot.compare(None, None)
         revision = payload_hash([owner.session, None if owner.allowed is None else sorted(owner.allowed), data])
         if selected is None:
-            return dict(status="prepared", revision=revision)
+            return dict(status="prepared", revision=revision, positions=[t["position"] for t in data["targets"]])
         if body["expected_revision"] != revision:
             return snapshot.compare(None, None)
         data["targets"] = _targets(data["targets"], selected)
