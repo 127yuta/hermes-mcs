@@ -2269,13 +2269,25 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-main-area > .tabbed-panel { grid-column: 1 / -1; min-width: 0; min-height: 0; align-content: start; }
 .rx-main-area > .tabbed-panel:has(.rx-lines) { display: flex; flex-direction: column; min-height: 0; }
 .rx-lines { display: flex; flex-direction: column; gap: var(--space-4); flex: 1 1 auto; min-height: 0; min-width: 0; }
+.rx-entry-summary {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline;
+  gap: var(--space-2) var(--space-12); font-size: var(--fs-sm); font-variant-numeric: tabular-nums;
+  padding-block: var(--space-4); border-bottom: 1px solid var(--line); overflow-wrap: anywhere;
+}
+.rx-entry-summary:empty { display: none; }
+.rx-entry-summary > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-12); }
+.rx-entry-summary .rx-review-jump { padding-inline: 0; text-decoration: underline; }
+.rx-entry-basis {
+  padding: var(--space-8); border-inline-start: var(--space-4) solid var(--accent);
+  font-size: var(--fs-sm); overflow-wrap: anywhere; white-space: normal; background: var(--accent-soft);
+}
 .rx-shortcuts { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-4) var(--space-12); }
 .rx-shortcuts:not(:has(> :not(:empty))) { display: none; }
 .rx-shortcuts .rx-starts:not(:empty) { flex-basis: auto; }
 .rx-table-tools { justify-content: end; align-self: start; }
 .rx-table-tools .rx-count { margin-inline-end: auto; }
 /* A view changes only the projection of the live grid. Keep the original and the patient in place. */
-.rx-lines:is([data-rx-view=prep], [data-rx-view=dose]) > :not(.rx-view-body, .rx-original) { display: none; }
+.rx-lines:is([data-rx-view=prep], [data-rx-view=dose]) > :not(.rx-view-body, .rx-original, .rx-entry-summary) { display: none; }
 .rx-lines > .rx-view-body {
   flex: 1 1 auto; height: 0; min-height: calc(3 * var(--size-44)); overflow: auto; overflow-anchor: none;
 }
@@ -2757,6 +2769,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   }
   .rx-lines { container: rx-main / inline-size; }
   .rx-lines + .rx-comparison { display: grid; min-height: 0; overflow: auto; }
+  .rx-lines .rx-entry-basis { display: none; }
 }
 .rx-evidence-host, .rx-evidence { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-sm); }
 .rx-evidence-host, .rx-evidence-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-6); }

@@ -8,6 +8,7 @@ const RX_FORM = [["issued_on", "処方日（必須）", "date"], ["received_at",
   ["prescription_kind", "定期・臨時", "select", RX_KINDS], ["institution", "医療機関"], ["department", "診療科"],
   ["prescriber", "処方医"], ["note", "メモ", "textarea"]];
 const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・Shift+Tab 次・前の操作　Alt+Enter 行の操作　Esc 候補や詳細を閉じる（編集中の指示は残ります）　Ctrl+Enter（⌘+Enter）確認へ。" +
+  " 処方内容の調剤は薬数、服用は剤数です。変更の薬数を押すと根拠が開き、「元の位置へ」で入力に戻ります。" +
   " Shift+F10 またはメニューキーでも行や剤の操作を開けます。Esc で元の欄に戻ります。" +
   " 行のメニューの先頭で Space を押すと、その薬の選択を切り替えます。ほかの項目で Space を押すと、その操作を実行します。G（調剤）と C（混合）はこの薬と選択中の薬、I（追加指示）と X（包外）はこの薬だけが対象です。" +
   " 日数や開始日は「探す」で変更範囲を選びます。「選択済み全体」には別のページの薬も含みます。包装・加工は2薬以上を選んで行のメニューから開き、表示外の薬も含めるか確認します。" +
@@ -916,11 +917,20 @@ function rxDrawMarks(grid, data) {
   for (const mark of marks.missing) show(grid.missing, mark.state, "前回" + mark.position + "行目　" + mark.text);
   for (const [kind, items] of [["prep_groups", marks.groups], ["mixes", marks.mixes]]) {
     for (const mark of items) {
-      const label = (kind === "mixes" ? "混合" : "調剤グループ") + (mark.number || mark.previous_number);
-      const text = [label, states[mark.state], ...mark.fields.map(describe)].join("　");
-      if (!mark.number) show(grid.missing, mark.state, "前回" + mark.previous_positions.join("・") + "行目　" + text);
-      else {
-        show(grid.prepTarget(kind, mark.number), mark.state, text);
+      const number = mark.number || mark.previous_number;
+      const label = kind === "mixes" ? "混合" + number : rxGroupName({kind: mark.kind, group_no: number});
+      const state = states[mark.state];
+      const fields = mark.fields.filter(field => field.before !== field.after).map(field => {
+        if (!mark.number) return field.label + " " + field.before;
+        if (!mark.previous_number) return field.label + " " + field.after;
+        return describe(field);
+      });
+      if (!mark.number) {
+        show(grid.missing, mark.state, rxInstructionLine("前回" + mark.previous_positions.join("・") + "行目", label, state, ...fields));
+      } else {
+        // The edit button already names the group and lists its current settings.
+        show(grid.prepTarget(kind, mark.number), mark.state, mark.previous_number ? rxInstructionLine(state, ...fields) : state);
+        const text = rxInstructionLine(label, state, ...fields);
         for (const pos of mark.positions) show(rows[pos - 1]?.parts.prep, mark.state, text);
       }
     }
@@ -1523,11 +1533,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const shortcuts = el("div", null, "rx-shortcuts", starts);
   const instructions = el("div", null, "rx-adjustments", grid.legend, grid.prepPanel,
     ...(grid.instructionPanel ? [grid.instructionPanel] : []));
-  const lines = el("div", null, "rx-lines", shortcuts, instructions, original,
+  const entrySummary = el("div", null, "rx-entry-summary");
+  const lines = el("div", null, "rx-lines", entrySummary, shortcuts, instructions, original,
     el("div", null, "rx-grid-scroll", grid.table), grid.missing, grid.undoBar);
   grid.history = rxBatchHistory(grid, lines);
   lines.append(grid.history.bar);
-  const navigation = rxInputNavigation(form, patientId, () => paging.bookmark(), () => ({lines, views, restoreComparison, position}));
+  const navigation = rxInputNavigation(form, patientId, () => paging.bookmark(), () => ({
+    lines, views, restoreComparison, position, comparisonList,
+  }));
   const views = rxEntryViews(form, grid, lines, pages, menu, () => paging.refresh(), navigation);
   const tools = el("div", null, "rx-table-tools", grid.count, views.bar, originalButton, pages);
   const extras = el("div", null, "rx-options", memo,
@@ -1887,6 +1900,33 @@ function rxForm(patientId, record, onSaved, options = {}) {
       options.receipt?.receipt_id === receipt_id && options.receipt?.version === receiptVersion;
   };
   let previewTimer = null, previewTurn = 0, previewPaused = false, canResumePreview = null;
+  // A late preview can move a row between pointerdown and click. This guard
+  // lasts for the gesture only, including a release outside the form.
+  let press = null;
+  const waitForRelease = async () => {while (press) await press.done;};
+  form.addEventListener("pointerdown", event => {
+    if (event.isPrimary === false || event.button !== 0 || !globalThis.AbortController) return;
+    press?.finish();
+    const {pointerId} = event, controller = new AbortController();
+    const options = {capture: true, signal: controller.signal};
+    const held = {};
+    held.done = new Promise(resolve => {
+      held.finish = () => {
+        controller.abort();
+        if (press === held) press = null;
+        resolve();
+      };
+    });
+    press = held;
+    const release = e => {
+      if (e.pointerId != null && e.pointerId !== pointerId) return;
+      if (e.type === "pointercancel") held.finish();
+      else setTimeout(held.finish, e.type === "pointerup" && e.pointerType === "touch" ? 400 : 0);
+    };
+    for (const type of ["pointerup", "pointercancel", "click"]) document.addEventListener(type, release, options);
+    // A press on a different field blurs the previous input before mouseup.
+    globalThis.addEventListener?.("blur", held.finish, {signal: controller.signal});
+  });
   let checking = null, interruptions = 0, doReading = null, returningPatient = null;
   // A previous prescription can start loading before this form is first visible.
   let openingPrevious = Boolean(options.doFrom);
@@ -2272,12 +2312,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!valid) startBasis = null;
   };
   const startGroups = el("div", null, "rx-starts");
-  const toggleStarts = el("button", "前回からの開始日を外す", "text-button", {type: "button", hidden: true,
+  const toggleStarts = el("button", "開始日の自動分を外す", "text-button", {type: "button", hidden: true,
     onclick: () => {
       if (toggleStarts.disabled || !starts.contains(toggleStarts) || form.refreshActorRead() ||
           !resume.ready() || !grid.operationScope()() || !adopted && !startsRemoved) return;
       startsRemoved = !startsRemoved;
-      toggleStarts.textContent = startsRemoved ? "前回の続きに戻す" : "前回からの開始日を外す";
+      toggleStarts.textContent = startsRemoved ? "前回の続きに戻す" : "開始日の自動分を外す";
       changed();
       if (!startsRemoved) focusField(issued);
     }});
@@ -2376,7 +2416,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       // 訂正では保存済みの版を照合し、後続の受付で使った行を混ぜない。
       body.regular_references = input.regular_copy ? {} : {on: days[0], through: days.at(-1), ...(!current && {used: regularUsed()})};
     }
-    const key = JSON.stringify([edits, body]);
+    // The optional read projection changes neither the digest nor the registration.
+    const key = JSON.stringify([edits, {...body, entry_summary: undefined}]);
     if (checking?.key === key && checking.scope.current() && checking.scope.writable()) return checking.result;
     // Reading an optional explanation must not replace the ordinary review or consume its conflict.
     const request = selected.next_regular_outlook ? null : dispensingReads?.beginRequest(body);
@@ -2605,9 +2646,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     let plan;
     try {
       const data = await inspect(probe, {regular_starts: true});
+      await waitForRelease();
       if (!valid() || !data.regular_starts || data.period_review?.can_register !== true) return;
       plan = startPlan(probe, data.regular_starts, rp => explicit.has(rp));
     } catch {
+      await waitForRelease();
       if (valid() && !regularNotice.textContent) regularNotice.textContent = "前回の終了日との差を取得できません。";
       return;
     }
@@ -2618,14 +2661,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
     refreshStartBasis();
   };
   const inspectEntry = async (submission, active) => {
-    if (!wantsStarts(submission)) return inspect(submission);
+    if (!wantsStarts(submission)) return inspect(submission, {entry_summary: true});
     clearManualReference();
     startOptions.replaceChildren();
     if (startBasis) {
       for (const rp of startBasis.dates.keys()) if (canFill(rp)) startBasis.dates.delete(rp);
     }
     const generation = edits, scope = rxWriteScope(form, patientId);
-    const data = await inspect(submission, {regular_starts: true});
+    const data = await inspect(submission, {regular_starts: true, entry_summary: true});
+    await waitForRelease();
     if (!active() || generation !== edits || form.rxComposing || !scope.current() || !scope.writable() ||
         !submission.matches() || !wantsStarts(submission)) throw new Error("入力が変わりました。もう一度確認してください。");
     if (data.regular_starts && (data.period_review?.can_register !== true || data.digest === null)) {
@@ -2654,7 +2698,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         !form.contains(row) ? "修正した薬は今回の処方から外れています。" :
         link ? "この薬の差は解消し、現在の絞り込みには表示されません。" : "最新の比較結果を確認してください。"};
   };
-  const comparisonParts = (data, {rows, matches}, reviewing = false) => {
+  const comparisonParts = (data, {rows, matches}, {reviewing = false, standalone = standaloneMarks(data)} = {}) => {
     const source = grid.viewSource();
     const copy = !current && copiedFrom && source ? {...source, issued_on: copiedFrom.issued_on,
       label: selectedSource ? "前回Doの写し元" : "写し元の処方"} : null;
@@ -2672,7 +2716,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return false;
     };
     return rxPrescriptionComparison(data, {reviewing, copy, kinds: RX_KINDS, defaults: !current && defaults?.review,
-      current, loadedPositions: current && rows.map(row => row.loadedPosition), list: comparisonList, sources: rows,
+      standalone, current, loadedPositions: current && rows.map(row => row.loadedPosition), list: comparisonList, sources: rows,
       changeNavigation: !reviewing && ((entries, restoreFilter) => navigation.changes.buttons("previous_diff", entries, {
         edition, restoreFilter, heading: () => outlook.querySelector("h3") || outlook,
         current: () => turn === previewTurn && comparisonList.edition === edition && matches(),
@@ -2694,7 +2738,100 @@ function rxForm(patientId, record, onSaved, options = {}) {
         }});
       }});
   };
+  const entryTarget = (data, {position, source}) => {
+    // Previous-only targets use the same one-to-one row correspondence as the
+    // summary. A reused row or group number is not evidence of a match.
+    const prior = source?.position;
+    const pairs = data.line_pairs || [];
+    const sameSource = source && data.previous && source.prescription_id === data.previous.prescription_id &&
+      source.version === data.previous.version;
+    // Display marks can contradict a pair but cannot establish one on their own.
+    const conflict = (p, c) => p === prior ? c !== position : c === position;
+    const paired = sameSource && Number.isSafeInteger(prior) && prior > 0 &&
+      pairs.some(([p, c]) => p === prior && c === position) && !pairs.some(([p, c]) => conflict(p, c)) &&
+      !data.marks?.lines.some(m => m.previous_position && conflict(m.previous_position, m.position));
+    const applies = (current, previous) => current?.length ? current.includes(position) : paired && previous?.includes(prior);
+    return {sameSource, paired, applies};
+  };
+  const standaloneMarks = data => {
+    const summary = data.entry_summary, result = [], items = data.standalone_preparation_comparison?.items;
+    if (!items?.length || summary?.status !== "ready" || summary.disabled || !summary.dispensing?.show_comparison) return result;
+    for (const bucket of ["dispensing_changed", "dispensing_uncomparable"]) {
+      const refs = summary.references?.[bucket];
+      if (!Array.isArray(refs)) continue;
+      for (const ref of refs) {
+        const position = ref?.position, line = data.lines[position - 1];
+        if (!line || !Number.isSafeInteger(position) || ref.bucket !== bucket || ref.drug_name !== line.drug_name ||
+            ref.rp_no !== line.rp_no || !Array.isArray(ref.basis_kinds)) continue;
+        const {paired} = entryTarget(data, ref);
+        for (const [kind, label] of [["one_pack", "一包化"], ["mixing", "混合"]]) {
+          // A group or an extra instruction can share the basis code. Only the
+          // standalone comparison establishes whether the mark itself changed.
+          if (!ref.basis_kinds.includes(kind) && !ref.basis_kinds.includes(kind + "_uncomparable")) continue;
+          const item = items.find(item => item.kind === kind &&
+            item.current_positions?.length === 1 && item.current_positions[0] === position);
+          if (!item) continue;
+          const {before, after, previous_positions: prior} = item;
+          const uncertain = item.status !== "different" || !paired || prior?.length !== 1 ||
+            prior[0] !== ref.source.position || typeof before !== "boolean" || typeof after !== "boolean" ||
+            before === after || !Object.hasOwn(line, kind) || after !== Boolean(line[kind]);
+          const change = uncertain ? "比較不能" : after ? "前回なし → 今回あり" : "前回あり → 今回なし";
+          result.push({position, text: label + "の印　" + change, uncertain});
+        }
+      }
+    }
+    return result;
+  };
+  const entryBasis = (data, ref, standalone) => {
+    const {position, source, bucket} = ref, marks = data.marks;
+    const line = data.lines[position - 1];
+    const methods = rxPrepDetails({...line, drug_code: null, comment: ""}, position, data);
+    const notes = [];
+    const {sameSource, paired, applies} = entryTarget(data, ref);
+    if (bucket === "new_only") notes.push("前回の対応行なし");
+    else if (bucket === "dispensing_uncomparable") notes.push("前回の方法と照合できません");
+    else if (sameSource) notes.push("前回　" + data.previous.issued_on + "　" + source.position + "行目");
+    for (const mark of standalone) notes.push(mark.text);
+    const exclusion = paired && line.pack_exclusion === "" && marks?.lines.find(mark =>
+      mark.state === "changed" && mark.position === position && mark.previous_position === source.position)
+      ?.fields.find(field => field.key === "pack_exclusion" && field.after === "（空）" && field.before && field.before !== "（空）");
+    if (exclusion) notes.push("包外　前回 " + exclusion.before + " → 今回 指定なし");
+    let priorOnly = false;
+    for (const entry of data.instruction_comparison?.items || []) {
+      if (entry.status === "same" || !applies(entry.current_positions, entry.previous_positions)) continue;
+      // The number indexes the submitted instructions, not the editor's buttons
+      // (which may also include instructions without a resolved target).
+      const number = entry.current_number;
+      const item = Number.isSafeInteger(number) && number > 0 && data.instructions?.[number - 1];
+      if (entry.current_positions?.length && item?.kind === entry.kind &&
+          ["packing", "processing", "mixing", "topical_mix", "powder_liquid_mix", "injection_mix"].includes(entry.kind) &&
+          rxTargetLines(item.targets || [], data).positions.has(position)) {
+        methods.push(rxInstructionLine("追加指示" + number, rxInstructionSummary(item, data)));
+      }
+      const {kind, status, axes, interval, where} = rxPriorInstructionLabel(entry);
+      const previous = !entry.current_positions?.length;
+      notes.push(rxInstructionLine(previous && where, kind, status + axes, interval, previous && "今回の指示に対応する行なし"));
+      priorOnly ||= previous;
+    }
+    if (marks) {
+      const start = marks.lines.length + marks.missing.length;
+      [...marks.groups, ...marks.mixes].forEach((mark, i) => {
+        const text = data.differences?.[start + i];
+        if (!text || !applies(mark.positions, mark.previous_positions)) return;
+        if (mark.positions.length) notes.push(text);
+        else {
+          priorOnly = true;
+          notes.push(rxInstructionLine(text, mark.state === "missing" ? "今回の処方に記載なし" : "対応未確定"));
+        }
+      });
+    }
+    if (methods.length) notes.unshift("今回　" + methods.join("、"));
+    else if (!priorOnly && !standalone.length && !exclusion) notes.unshift("今回　包装・加工の欄を確認");
+    return notes;
+  };
   const drawComparison = (data, submission) => {
+    navigation.changes.clearSummary();
+    entrySummary.replaceChildren();
     nextRegular.sync(data);
     grid.onetime?.proposal(data?.onetime_carry, submission);
     comparisonList.links = null;
@@ -2710,7 +2847,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const turn = previewTurn, scope = prior && rxWriteScope(form, patientId);
     grid.medication.compare(prior, records,
       () => turn === previewTurn && scope.current() && canUseRead() && canWriteNonclinical());
-    if (data) outlook.replaceChildren(...comparisonParts(data, submission));
+    if (data) {
+      const standalone = standaloneMarks(data);
+      outlook.replaceChildren(...comparisonParts(data, submission, {standalone}));
+      navigation.changes.entry(entrySummary, data, submission, comparison,
+        ref => entryBasis(data, ref, standalone.filter(mark => mark.position === ref.position)));
+    }
     if (comparisonReturn && data && document.activeElement === outlook && navigation.ready()) {
       navigation.land(comparisonPosition(comparisonReturn));
     }
@@ -2765,6 +2907,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
       canResumePreview = () => turn === previewTurn && canCompare();
       return false;
     };
+    // The debounce can expire during a press even when validation needs no request.
+    if (press) {
+      await waitForRelease();
+      if (turn !== previewTurn || !scope.current()) return;
+    }
     canResumePreview = null;
     previewPaused = !canUseRead() || !resume.ready() || busy && entryPhase === "reviewing";
     if (busy || blocked || form.rxComposing || previewPaused || !scope.writable() || !current && linkage?.problem()) return;
@@ -2781,15 +2928,19 @@ function rxForm(patientId, record, onSaved, options = {}) {
     try {
       const data = await inspectEntry(submission, () => !busy && active());
       if (!data) return;
-      if (!active() || !scope.current() || !scope.writable() || retireComparison(data.three_layer?.dispensing_sources)) return;
+      await waitForRelease();
+      if (!active() || form.rxComposing || !scope.current() || !scope.writable() ||
+          retireComparison(data.three_layer?.dispensing_sources)) return;
       receiveIssues();
       read?.duplicate(data.duplicate);
       showMatches(data);
       drawComparison(data, submission);
       if (data.period_review?.can_register === true) await compareExplicitStarts(submission, () => !busy && active());
     } catch (error) {
-      if (!active() || !scope.current() || !scope.writable()) return;
+      await waitForRelease();
+      if (!active() || form.rxComposing || !scope.current() || !scope.writable()) return;
       comparisonFailed();
+      if (!error.fields?.length) entrySummary.append(el("strong", "調剤・服用"), el("span", "照合できません", "hc-quiet"));
       const reason = readError(error);
       if (!blocked && error.fields?.length) receiveIssues(error.positions, error.fields);
       if (reason) {
@@ -2845,12 +2996,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (regularCopy && !doReading && canUseRead()) regular.sync();
     refreshNext();
     if (!form.rxComposing) refreshProblems();
+    const issue = !current && linkage?.problem();
+    const hadSummary = entrySummary.firstChild && !form.rxComposing && !issue;
     drawComparison(null);
+    if (hadSummary) entrySummary.append(el("strong", "調剤・服用"), el("span", "照合中", "hc-quiet"));
     views.refresh();
     // An answer for the input before never stands for this one: the older comparison waits for the new answer.
     previewTurn++;
     if (previewTimer) clearTimeout(previewTimer);
-    const issue = !current && linkage?.problem();
     outlook.replaceChildren(el("h3", "前回との違い"),
       el("p", issue?.text || "入力に合わせて計算し直しています…", "hc-quiet", {role: "status"}));
     const canCompare = comparisonScope();
@@ -3045,7 +3198,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     rxReceiptReference(options.receipt, {institution, department, prescriber, issued}, () => canCopy() && !copiedFrom, () => edits) : null;
   if (receipt) reception.insertBefore(receipt, sheet);
   const defaults = current || read ? null : rxDefaultBar(grid, patientId, issued, {
-    active: canCopy, edits: () => edits, scope: () => rxWriteScope(form, patientId), identity, invalidateOutlook: nextRegular.clear,
+    active: canCopy, edits: () => edits, scope: () => rxWriteScope(form, patientId), identity, waitForRelease, invalidateOutlook: nextRegular.clear,
   });
   // A history copy can be present before the defaults bar supplies the comparison.
   if (copySource?.onetime) grid.changed();
@@ -3084,7 +3237,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     startsRemoved = false;
     toggleStarts.hidden = true;
-    toggleStarts.textContent = "前回からの開始日を外す";
+    toggleStarts.textContent = "開始日の自動分を外す";
     items.push(regularNotice, startOptions, startGroups, toggleStarts);
     starts.replaceChildren(...(same ? items : items.slice(1)));
   };
@@ -3809,7 +3962,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         if (!stillReviewing() || !adopted?.matches()) return endReview("入力が変わりました。もう一度確認してください。");
         if (missing()) {entryPhase = "invalid"; showState(); if (busy) lock(false); return;}
         entry = capture();
-        checked = await approval.prepare(() => inspect(entry.submission));
+        checked = await approval.prepare(() => inspect(entry.submission, {entry_summary: true}));
       }
       const {plan, submission, reviewCurrent} = entry;
       // A validated preview can omit an empty list. Keep the editor's distinction
@@ -3907,7 +4060,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }));
       const reviewed = {...input, ...checked, lines: displayLines, instruction_state: instructionState};
       const inspection = rxDoseTable(() => reviewed, corrections.inspect, grid.viewContext(true));
-      const controls = [rxTable(displayLines, reviewed, "", corrections.edit), inspection, ...comparisonParts(checked, submission, true)];
+      const controls = [rxTable(displayLines, reviewed, "", corrections.edit), inspection,
+        ...comparisonParts(checked, submission, {reviewing: true})];
       details.push(...corrections.overflow);
       if (!link && checked.three_layer) {
         controls.unshift(rxThreeLayerView(checked.three_layer, true, checked));

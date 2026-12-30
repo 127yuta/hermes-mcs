@@ -68,10 +68,13 @@ async function checkCorrectionStages() {
     for (const panel of form.querySelectorAll(".tabbed-panel")) panel.classList.add("tabbed-panel");
     const tabs = checkStage(form, "lines", 1);
     const data = JSON.stringify(form.grid.collect());
+    const summary = form.querySelector(".rx-entry-summary"), requests = h.posts.length;
     tabs.children[2].click();
     tabs.children[0].click();
     checkStage(form, "reception", 0);
     assert.equal(JSON.stringify(form.grid.collect()), data);
+    assert.ok(form.querySelector(".rx-entry-summary") === summary);
+    assert.equal(h.posts.length, requests);
     const amount = form.grid.rows()[0].inputs.amount;
     h.type(form, "", amount);
     form.querySelector('[data-rx-view="dose"]').click();

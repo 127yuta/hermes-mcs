@@ -2779,3 +2779,33 @@ async function checkOnetimeDo(restore, edit) {
 for (const [label, restore, edit] of [["反映", true, false], ["取消", false, false], ["別の薬の編集後に取消", false, true]]) {
   module.exports.push(whenPharmacy(collected("1867 前回Doの通常案を" + label, () => checkOnetimeDo(restore, edit))));
 }
+
+async function checkPriorPacking() {
+  for (const limited of [true, false]) {
+    const h = rxWorkspaceHarness();
+    try {
+      const source = rxPreviousRecord({effective_source_id: 20, prep_groups: [], instructions: [{
+        kind: "packing", status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "line", number: 2}],
+        timings: ["morning"], value: {method: "separate", group_label: "合成別包"},
+        ...(limited && {starts_on: "2026-11-20", ends_on: "2026-11-27"}),
+      }]});
+      const previous = [sourceOf(source)];
+      h.answers[route] = () => ({previous, items: [source], more: false});
+      const form = h.run("rxForm")(1, null, () => {}, {doFrom: previous[0]});
+      await settle();
+      const grid = form.grid;
+      grid.instructionTarget(1).click();
+      const editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+      const note = content(editor.querySelector(".rx-prior-infusion"));
+      assert.match(note, /前回の指示（参考）.*第3版.*見本錠B 10mg.*合成別包.*朝.*原本/s);
+      if (limited) assert.match(note, /適用開始 2026-11-20.*適用終了 2026-11-27/s);
+      assert.equal(editor.querySelector('[name="ix_status"]').value, "");
+      assert.ok(grid.instructions[0]._needsReconfirm);
+      assert.doesNotMatch(JSON.stringify(grid.collectInstructions()), /priorPacking|2026-11-27/);
+      button(editor, "やめる").click();
+      assert.ok(h.run("rxProblems")(form).some(issue => issue.text.includes("前回Doから引き継いだ指示")));
+      assert.equal(h.created().length + h.reviews.length, 0);
+    } finally {h.restore();}
+  }
+}
+module.exports.push(whenPharmacy(collected("1876 前回の包装対象と期間を原本と再確認", checkPriorPacking)));
