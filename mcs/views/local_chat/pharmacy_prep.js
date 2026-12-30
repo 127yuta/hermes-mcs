@@ -581,13 +581,13 @@ function rxPrepEditor(grid, unmark) {
     // The dialog can narrow the selection, never extend it to a different row.
     const rows = review ? candidates.filter(row => review.included.has(row.dataset.key)) : candidates;
     const keys = drugs => drugs.map(row => row.dataset.key);
-    const current = () => selection.current({checkPage: true});
+    const current = () => selection.current({checkPage: !review?.includeHidden});
     if (!current() || review && rows.length !== review.included.size || previous && (previous.scope !== scope || !previous.allowed || !previous.current())) {
       return {scope, origin, current, plan: null, allowed: false, reason: selection.reason || "薬や選択範囲が変わりました。",
         candidates: rows, targets: [], requiresReview: true};
     }
     const plan = rxPrepPlan(rxDoseProjection(selection.rx), {...intent, keys: keys(rows),
-      visibleKeys: keys(review?.includeHidden ? candidates : selection.visible), generation: selection.edition}, previous?.plan);
+      visibleKeys: keys(rows.filter(row => review?.includeHidden || selection.visible.includes(row))), generation: selection.edition}, previous?.plan);
     const reason = plan.problem?.reason || plan.excluded[0]?.reason || (!plan.ready ? "変更する薬がありません。" : "");
     return {scope, origin, current, plan, allowed: plan.ready, reason, candidates: rows, targets: plan.targets,
       requiresReview: !plan.ready || !!plan.counts.hidden || !!plan.affected.reviewKeys.length};
