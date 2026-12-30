@@ -285,6 +285,13 @@ def _assessment(db, record, ctx, carried):
     if any(not positive(item["source"]) or item["source"] > len(source["lines"]) for item in adopted):
         raise Conflict("version_conflict")
     proofs = [_proofs(source, residual, events, [item["source"]], item) for item in adopted]
+    if "version" in record and "instructions" not in record:
+        # 通常の表示・監査用の処方では空の指示欄を省く。未読を空と決めず、同じ版で確認する。
+        complete = _source(db, current)
+        if (complete["patient_id"] != record["patient_id"] or complete["version"] != record["version"]
+                or complete.get("instruction_state") not in ("empty", "cleared") or complete.get("instructions") != []):
+            raise Conflict("version_conflict")
+        record = {**record, "instructions": []}
     plan = continuation_of(db, record, ctx)
     if "failed" in plan["history"].values():
         raise Conflict("version_conflict")

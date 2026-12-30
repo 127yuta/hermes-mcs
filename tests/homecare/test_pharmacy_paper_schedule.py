@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 from homecare_store import Conflict
 from pharmacy_carryover_evidence import Evidence
 import pharmacy_regular_continuation as continuation
+from pharmacy_residual_adjustments import conversion_courses
 from pharmacy_residuals import _plan, day_reasons
 from pharmacy_rp_split_plan import _amount
 
@@ -152,15 +153,18 @@ def test_residual_quantity_preserved_without_days_or_end():
     line.update(started_on="2027-01-01", drug_name="合成薬A")
     count = dict(item_key=1, reuse=True, removed=False, taken_at=None, taken_quantity=None, visit_id=None,
                  quantity=7, unit="錠", drug_code=line["drug_code"], code_system=line["code_system"])
+    rx["inquiry_count"] = 0
+    rx["lines"][1]["started_on"] = None
     db = Mock()
+    courses = conversion_courses(db, rx)
     db.execute.return_value.fetchone.side_effect = [(0,), None, (0,), None]
     try:
-        _plan(db, count, rx, {"days": 7}, [])
+        _plan(db, count, rx, {"days": 7}, [], courses=courses)
     except Conflict as error:
         assert str(error) == "residual_days_unavailable"
     else:
         raise AssertionError("未転記の薬で日数を受け付けた")
-    plan = _plan(db, count, rx, {"used_quantity": 7}, [])
+    plan = _plan(db, count, rx, {"used_quantity": 7}, [], courses=courses)
     assert plan["used_quantity"] == 7 and plan["suggested_days"] is plan["suggested_end"] is None
     assert _amount(count, rx, 1, True) == {"quantity": 7, "unit": "錠", "days": None}
     assert _amount(count, rx, 2, True)["days"] == 7
