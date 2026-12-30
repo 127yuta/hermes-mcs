@@ -56,7 +56,7 @@
 | 薬局の訪問の報告書の項目・宛先・値の起こし方を確認する | [訪問の報告書の様式と作り手](specs/pharmacy-visit-report.md) |
 | 訪問地図の資材の利用条件・通信先・試験表を確認する | [訪問地図の資材と通信先](specs/visit-map-materials.md) |
 | 薬局で処方に使う数量の決め方を確認する | [処方の入力と残薬の活用](specs/pharmacy-prescription-entry.md) |
-| 処方箋とお薬手帳を読み取り、処方・調剤を端末内で変換する | [JAHIS の読取と JP Core 変換](specs/pharmacy-jp-core.md) |
+| 処方箋とお薬手帳の読取条件、処方・調剤の変換条件を確認する | [JAHIS の読取と JP Core 変換](specs/pharmacy-jp-core.md) |
 | 薬と追加指示の対応や履歴の取得状態を確認する | [処方の表で薬と指示を照合する](specs/pharmacy-instruction-display.md) |
 | リリースやREADMEを更新する | [変更記録の書き方](../changes/README.md) · [リリースノート規則](development/RELEASE_NOTES.md) · [README運用](development/README_MAINTENANCE.md) · [体験版とマニュアルの公開](development/RELEASE_SITES.md) |
 | ローカルモデルの比較を実機で受け入れる | [Strata の比較の受入（検証表・手順・記入欄）](development/STRATA_ACCEPTANCE.md) · [比較の使い方](guides/INKLING_SWITCH.md) |
