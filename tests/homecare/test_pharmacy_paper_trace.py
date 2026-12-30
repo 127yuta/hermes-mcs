@@ -111,6 +111,24 @@ class TestPaperTrace(TestCase):
                                                    "auth_method": "session"})["items"]
         return record
 
+    def test_schedule_preview_checks_each_drug_of_an_untranscribed_paper_rp(self):
+        seed = self.cases["repeated_paper"]
+        (raw, _), = seed.symbols
+        modified = raw.replace(b"201,1,1,", "181,1,1,3,隔日,,\r\n201,1,1,".encode("shift_jis"))
+        self.cases["alternate"] = replace(seed, symbols=((modified, None),))
+        body = self.request("alternate", row_ids=(1, 2, 3), prescription_kind="regular", prep_groups=[], mixes=[])
+        for row, rp in zip(body["values"]["lines"], [1, 1, 2], strict=True):
+            row.update(rp_no=rp, started_on="2026-12-18")
+        body["schedule_preview"] = {"operation": {"kind": "days", "targets": {"positions": [3]}},
+                                    "changes": [{"position": 3, "days": 28}]}
+        original, count = deepcopy(body), self.db.total_changes
+        a, b, other = self.write("preview", body)["schedule_preview"]["lines"]
+        for held in (a, b):
+            self.assertEqual(held["before"]["status"], "unresolved")
+            self.assertIsNone(held["after"]["planned_doses"])
+        self.assertEqual((other["before"]["planned_doses"], other["after"]["planned_doses"]), (7, 28))
+        self.assertEqual((body, self.db.total_changes), (original, count))
+
     def test_r04_three_refills_keep_one_prescription_and_one_order(self):
         body = self.request("refill")
         preview = self.write("preview", body)

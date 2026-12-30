@@ -25,7 +25,7 @@ _META_CHANGE_KEYS = ("issued_on", "changed_on", "change_date")
 _USAGE_KEYS = (
     "drug_name", "code_system", "drug_code", "drug_key", "usage_read", "line_kind", "direction", "timings", "usage", "free_text", "per_day",
     "interval_days", "times", "schedule_pattern", "steps", "instructions", "schedule_instructions", "holds", "interruptions",
-    "route", "administration", "infusion", "continuous", "unreadable_direction", "unreadable_instructions",
+    "comment", "paper_schedule_untranscribed", "route", "administration", "infusion", "continuous", "unreadable_direction", "unreadable_instructions",
 )
 _PERIOD_KEYS = (
     "issued_on", "ended_on", "ends_on", "days", "calendar_days", "consecutive_days", "dose_days", "days_kind", "started_on", "starts_on", "first_timing",
@@ -165,7 +165,8 @@ def _prepare_state(state, name, operation, max_days):
     inputs = [_days_inputs(line) for line in lines]
     expanded = [schedule_line(line) for line in lines]
     plans = dose_schedule.expand_prescription_schedules(
-        expanded, instructions=state.get("instructions"), groups=list(state.get("groups") or ()), max_days=max_days)
+        expanded, instructions=state.get("instructions"), groups=list(state.get("groups") or ()),
+        medication_changes=state.get("medication_changes"), max_days=max_days)
     by_key = {}
     for line, days, row, plan in zip(lines, inputs, expanded, plans, strict=True):
         uid = line.get("row_uid")

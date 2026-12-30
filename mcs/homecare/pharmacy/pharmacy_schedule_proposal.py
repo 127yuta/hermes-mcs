@@ -5,7 +5,9 @@ import re
 from homecare_records import InvalidFields, calendar_date
 from mcs_util import payload_hash, positive
 import pharmacy_dispensing_sources as sources
+from pharmacy_paper_lifecycle import PAPER_SCHEDULE_UNTRANSCRIBED
 import pharmacy_regular_continuation as continuation
+from pharmacy_residuals import continuation_day_reasons
 import pharmacy_residual_adjustments as adjustments
 import pharmacy_residual_dispensing as dispensing
 import pharmacy_residual_reconciliation as reconciliation
@@ -133,11 +135,16 @@ def _snapshot(db, draft, ctx, lines, *, revision, protected):
     roles = continuation._roles(draft)
     # 原処方の日数は表示用に残し、履歴は服用予定と同じ日数まで調べる。
     courses = [schedules.schedule_line(line) for line in lines]
-    plan = continuation.read(db, dict(draft, lines=courses), ctx)
+    current = dict(draft, lines=courses)
+    plan = continuation.read(db, current, ctx)
+    # 前回の未転記は引継ぎだけを止める。今回の予定には今回の原本だけを照合する。
+    holds = continuation_day_reasons(current) if current.get("paper_origin") else [None] * len(lines)
     unchecked = any(status in ("failed", "unknown") for status in plan["history"].values())
     rows = []
     for n, (line, facts) in enumerate(zip(lines, plan["lines"], strict=True), 1):
         _require(facts["position"] == n)
+        if holds[n - 1] == PAPER_SCHEDULE_UNTRANSCRIBED:
+            line = {**line, PAPER_SCHEDULE_UNTRANSCRIBED: True}
         reasons = set(facts["reasons"])
         if unchecked:
             reasons.add("history_unchecked")

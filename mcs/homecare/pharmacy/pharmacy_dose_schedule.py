@@ -330,6 +330,16 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
                 phases=phases, per_day=per_day, authoritative=bool(entry and usage == entry["name"]))
     _check_text(free_text, slots, reasons, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed",
                 phases=phases, per_day=per_day)
+    # 備考には包装や連絡事項も入る。日程に関係する記述だけを正式用法と照合する。
+    comment = item.get("comment")
+    if isinstance(comment, str) and comment:
+        compact = _PACKAGING_ONLY.sub("", _compact_text(comment)).strip("、,。;")
+        if _parse_daily_text(compact):
+            _check_text(compact, slots, reasons, "free_text_non_daily", "usage_free_text_conflict",
+                        "free_text_daily_unconfirmed", phases=phases, per_day=per_day)
+        elif (_KNOWN_NON_DAILY_RE.search(compact) or _HOURLY.search(compact)) and not (
+                compact == "隔日" and item.get("interval_days") == 2):
+            _add(reasons, "free_text_non_daily")
     if (interval := item.get("interval_days")) is not None and (type(interval) is not int or not 1 <= interval <= 31):
         _add(reasons, "invalid_interval_days")
     if isinstance(direction, dict) and isinstance(direction.get("supplements"), list):
@@ -419,7 +429,25 @@ def _boundary(raw, slots: list[str], reasons: list[str], prefix: str) -> str | N
     return _add(reasons, f"{prefix}_timing_out_of_slots") if slots and raw not in slots else raw
 
 
-def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=None,
+def _bounds(item, changes, slots, start, end, reasons):
+    """変更の対象薬と期間を照合してから、初回と最終の時点を使う。"""
+    first, last = item.get("first_timing"), item.get("last_timing")
+    if any(event.get("first_timing") or event.get("last_timing") for event in changes):
+        event = changes[0]
+        if (len(changes) != 1 or event.get("confirmation") != "confirmed"
+                or not start or event.get("starts_on") != start
+                or event.get("ends_on") is not None and event["ends_on"] != end
+                or event.get("timings") and set(event["timings"]) != set(slots)
+                or first and event.get("first_timing") not in (None, first)
+                or last and event.get("last_timing") not in (None, last)):
+            _add(reasons, "schedule_boundary_unconfirmed")
+            return None, None
+        first = event.get("first_timing") or first
+        last = event.get("last_timing") or last
+    return _boundary(first, slots, reasons, "first"), _boundary(last, slots, reasons, "last")
+
+
+def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=None, changes=(),
                          position=None, max_days: int = MAX_PLAN_DAYS) -> dict:
     """1薬の服用予定を副作用なしで展開する。根拠不足・対象外・上限超過は確定値や0回で補わない。"""
     if not isinstance(item, dict) or type(max_days) is not int or not 1 <= max_days <= _MAX_PLAN_DAYS_HARD:
@@ -447,6 +475,8 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
         _add(reasons, "non_daily_schedule:steps")
     if item.get("unreadable_instructions"):
         _add(reasons, "schedule_uncertain")
+    if item.get("paper_schedule_untranscribed"):
+        _add(reasons, "schedule_paper_untranscribed")
     interval = item.get("interval_days") if "invalid_interval_days" not in reasons else None
     _, supplemental = pharmacy_directions.spacing({"interval_days": interval, "direction": direction if direction and direction.get("supplements") else None})
     if supplemental:
@@ -461,10 +491,10 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
             _add(reasons, "supplement_spacing_unresolved")
     if rules or interval and interval > 1 or item.get("interruptions") or item.get("holds"):
         basis["timing_source"] = timing_source
-        return _expand_courses(key, item, basis, slots, rules, reasons, max_days, 2 if supplemental else interval)
+        return _expand_courses(key, item, basis, slots, rules, reasons, max_days, 2 if supplemental else interval, changes)
     starts_on, ends_on, span, start_basis, days_kind, end_derivation, truncated = _resolve_dates(item, reasons, max_days)
     basis.update(start_basis=start_basis, days_kind=days_kind, end_derivation=end_derivation, timing_source=timing_source)
-    first_t, last_t = _boundary(item.get("first_timing"), slots, reasons, "first"), _boundary(item.get("last_timing"), slots, reasons, "last")
+    first_t, last_t = _bounds(item, changes, slots, starts_on, ends_on, reasons)
     if first_t and last_t and starts_on and starts_on == ends_on and SLOTS.index(first_t) > SLOTS.index(last_t):
         _add(reasons, "same_day_timing_reversed")
     only_limit = reasons == ["period_limit_exceeded"] and bool(starts_on and slots and span)
@@ -485,9 +515,20 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
                    first_dose={"date": starts_on, "timing": day0[0]} if day0 else None, truncated=truncated, unresolved_reasons=reasons)
 
 
-def expand_prescription_schedules(lines, *, instructions=None, groups=None, max_days: int = MAX_PLAN_DAYS) -> list[dict]:
+def expand_prescription_schedules(lines, *, instructions=None, groups=None, medication_changes=None, max_days: int = MAX_PLAN_DAYS) -> list[dict]:
     """処方内の複数薬（同包を含む）を1薬ごとに独立展開して返す。入力や保存状態は変更しない。"""
-    return [expand_drug_schedule(line, instructions=instructions, lines=lines, groups=groups, max_days=max_days, position=(line.get("position") if isinstance(line, dict) and line.get("position") is not None else idx)) for idx, line in enumerate(lines, 1)]
+    events = {}
+    for change in medication_changes or ():
+        if isinstance(change, dict) and (pos := change.get("position")) is not None:
+            events.setdefault(pos, []).append(change)
+    plans = []
+    for index, line in enumerate(lines, 1):
+        position = line.get("position") if isinstance(line, dict) else None
+        if position is None:
+            position = index
+        plans.append(expand_drug_schedule(line, instructions=instructions, lines=lines, groups=groups, max_days=max_days,
+                                          position=position, changes=events.get(position, ())))
+    return plans
 
 
 def _validated_value(rule, reasons):
@@ -722,7 +763,7 @@ def _daily_evidence(days, slots, pending, rests, first, last, first_t, last_t, r
     return schedule
 
 
-def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval):
+def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval, changes):
     # 行の服用日数は全時点を合わせた日付集合と照合する。交付日数は期間に変換しない。
     counts = [item.get("dose_days")]
     if item.get("days_kind") == "dose_days":
@@ -736,8 +777,6 @@ def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval):
         if code not in ("start_missing", "issue_day_not_start", "end_missing", "period_limit_exceeded") or (
                 code == "issue_day_not_start" and item.get("start_basis") in ("issued_on", "issue_date", "issue_day_substituted")):
             _add(reasons, code)
-    first_t = _boundary(item.get("first_timing"), slots, reasons, "first")
-    last_t = _boundary(item.get("last_timing"), slots, reasons, "last")
     for rule in rules:
         times = rule.get("timings")
         if times is not None and (not isinstance(times, list) or not times or
@@ -777,6 +816,9 @@ def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval):
         return result
     first = min(c["start"] for c in courses)
     last = max(c["end"] for c in courses)
+    first_t, last_t = _bounds(item, changes, slots, first, last, reasons)
+    if "schedule_boundary_unconfirmed" in reasons:
+        return result
     if first == last and first_t and last_t and SLOTS.index(first_t) > SLOTS.index(last_t):
         _add(reasons, "same_day_timing_reversed")
         return result

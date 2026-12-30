@@ -513,6 +513,16 @@ class CourseScheduleTests(TestCase):
         self.assertIn("schedule_overlap", conflict["unresolved_reasons"])
         self.assertIsNone(conflict["planned_doses"])
 
+    def test_registered_course_limits_and_explicit_spacing_are_preserved(self):
+        event = {"position": 3, "confirmation": "confirmed", "starts_on": _day(4), "ends_on": _day(10),
+                 "first_timing": "evening", "last_timing": "morning"}
+        line = _item(position=3, starts_on=_day(4), ends_on=_day(10), interval_days=2, comment="隔日")
+        result, = dose_schedule.expand_prescription_schedules([line], medication_changes=[event])
+        self.assertEqual((result["planned_doses"], result["dosing_days"]), (6, 4))
+        mismatched, = dose_schedule.expand_prescription_schedules([line], medication_changes=[dict(event, ends_on=_day(8))])
+        self.assertIsNone(mismatched["planned_doses"])
+        self.assertIn("schedule_boundary_unconfirmed", mismatched["unresolved_reasons"])
+
     def test_limits_and_boundary_timings(self):
         dates = [f"2028-{month:02}-{day:02}" for month in (1, 3) for day in range(1, 32)]
         for size, count in ((60, 60), (61, None)):

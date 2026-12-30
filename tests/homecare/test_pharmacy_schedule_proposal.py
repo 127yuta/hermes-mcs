@@ -64,6 +64,58 @@ class ScheduleProposal(TestCase):
         self.assertFalse(changed["validation"]["applicable"])
         self.assertFalse(changed["validation"]["partial_allowed"])
 
+    def test_registered_changes_limit_first_and_last_doses_only_on_the_matching_row(self):
+        first = _item(role="new", start="2027-01-10", first_timing="evening")
+        other = _bid("B", 2, start="2027-01-10")
+        for event, count in ((first, 55), (dict(first, ends_on="2027-02-06", last_timing="morning"), 54)):
+            with self.subTest(count=count):
+                self.values = self.w.values("2027-01-09", [_bid(start="2027-01-10"), other], changes=[event])
+                result = self.lookup(_request(dict(position=2, days=14)))
+                a, b = result["lines"]
+                self.assertEqual((a["before"]["planned_doses"], a["after"]["planned_doses"]), (count, count))
+                self.assertEqual(a["before"]["first_dose"], {"date": "2027-01-10", "timing": "evening"})
+                self.assertEqual((b["before"]["planned_doses"], b["after"]["planned_doses"]), (56, 28))
+
+    def test_daily_usage_does_not_override_a_stop_in_the_registered_comment(self):
+        self.values["lines"] = [_bid(comment="1/20で中止"), _bid("B", 2, comment="粉砕して一包化")]
+        a, b = self.lookup(self.changes)["lines"]
+        self.assertIsNone(a["before"]["planned_doses"])
+        self.assertIsNone(a["after"]["planned_doses"])
+        self.assertEqual(a["diff"]["comparison_status"], "unresolved")
+        self.assertEqual(b["after"]["planned_doses"], 56)
+
+    def test_changes_in_a_dosing_comment_make_a_previous_preview_stale(self):
+        checked = self.lookup(self.changes)
+        self.values["lines"][0]["comment"] = "月水金"
+        result = self.lookup(dict(self.changes, expected_revision=checked["revision"], expected_recheck=checked["recheck"]))
+        self.assertTrue(result["validation"]["stale"])
+        self.assertIn("usage_mismatch", result["validation"]["stale_reasons"])
+        self.assertFalse(result["validation"]["applicable"])
+        self.assertIsNone(result["lines"][0]["after"]["planned_doses"])
+
+    def test_pending_boundary_and_ambiguous_changes_do_not_truncate_a_course(self):
+        confirmed = _item(role="new", start="2027-01-01", first_timing="evening")
+        for events in ([dict(confirmed, confirmation="pending", pending_reason="timing")],
+                       [dict(confirmed, timings=["evening"])],
+                       [confirmed, _item(start="2027-01-03", role="temporary")]):
+            with self.subTest(events=events):
+                self.values["medication_changes"] = events
+                result = self.lookup(self.changes)
+                self.assertFalse(result["validation"]["applicable"])
+                self.assertIsNone(result["lines"][0]["before"]["planned_doses"])
+
+    def test_changed_date_cannot_relocate_confirmed_first_or_last_timing(self):
+        event = _item(role="new", start="2027-01-01", first_timing="evening",
+                      ends_on="2027-01-28", last_timing="morning")
+        self.values["medication_changes"] = [event]
+        for edit in (dict(days=14), dict(started_on="2027-01-02")):
+            with self.subTest(edit=edit):
+                result = self.lookup(_request(dict(position=1, **edit), kind="line"))
+                self.assertFalse(result["validation"]["applicable"])
+                line, = result["lines"]
+                self.assertEqual(line["before"]["planned_doses"], 54)
+                self.assertIsNone(line["after"]["planned_doses"])
+
     def test_select_fourteen_day_rp_only_and_do_not_fill_empty_starts(self):
         self.values["lines"] = [_bid("A", 1, 7), _bid("B", 2, 14), _bid("C", 3, 28)]
         request = _request(dict(position=2, days=21))
