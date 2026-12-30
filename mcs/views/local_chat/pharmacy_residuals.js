@@ -467,7 +467,7 @@ function residualCorrection(row) {
   row.moreBox.append(area);
   const compare = !legacy && grid.savedComparison?.record() === rx && grid.savedComparison.bind(row, matches, button);
   const trials = grid.residualTrials ??= new Set();
-  let guard, impact, plan;
+  let guard, impact, plan, latestRead;
   const retire = () => {
     trials.delete(checkTrial);
     reads.cancel();
@@ -584,9 +584,12 @@ function residualCorrection(row) {
       rxShown(button, plan?.basis && form.dataset.stage !== "lines" ? grid.table : null);
     if (!guard()) return clear();
     const read = reads.begin();
-    // A hidden stage still owns a denial for this edition, but never a superseded read.
-    const ownsRead = () => read.current() && scope.current() && grid.viewSource() === rx && rx.version === version;
-    const onError = error => ownsRead() && rejectedSource(error);
+    // Editing a line retires its projection. Only a newer read supersedes a
+    // denial of access to the same prescription and edition.
+    latestRead = read;
+    const sameEdition = () => latestRead === read && scope.current() && grid.viewSource() === rx && rx.version === version;
+    const ownsRead = () => read.current() && sameEdition();
+    const onError = error => sameEdition() && rejectedSource(error);
     const loading = "残薬調整を確認しています…";
     if (previous) unverified(loading);
     else result.replaceChildren(el("p", loading));
@@ -634,7 +637,7 @@ function residualCorrection(row) {
         const {field, values} = change;
         const visible = guard;
         guard = () => visible() && originalSchedule() && sameLine();
-        const current = () => read.current() && guard() && rxShown(button);
+        const current = () => read.current() && guard();
         const preview = (input, proposal, verified) => {
           if (!current()) return;
           const requested = input.value;
@@ -708,7 +711,7 @@ function residualCorrection(row) {
         }
       }
     } catch (error) {
-      if (ownsRead() && !rejectedSource(error) && guard()) {
+      if (!onError(error) && ownsRead() && guard()) {
         if (previous) unverified("残薬調整を取得・照合できません。再読み込みしてください。");
         else result.replaceChildren(el("p", "残薬調整を照合できません。処方の版を確認し、もう一度読み込んでください。", "hc-caution"));
       }

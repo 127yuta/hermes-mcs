@@ -1028,6 +1028,41 @@ async function checkManualStockOnResume() {
       assert.equal(document.activeElement, load);
       assert.match(content(a.moreBox), /処方の版と権限/);
     }
+    // Hiding this row cannot leave a failed trial busy. Editing the row can retire
+    // the calculation, but cannot turn an edition-wide denial into a local error.
+    for (const [status, field] of [[403, a.inputs.amount], [409, a.more.comment], [503, null]]) {
+      const first = await open();
+      await button(b.moreBox, "残薬調整を確認").onclick(); await flush();
+      const sibling = trial(b);
+      await type(sibling, "25");
+      let finish;
+      h.writes[previewRoute] = body => body.schedule_preview
+        ? new Promise(resolve => {finish = () => resolve({ok: false, status,
+          data: status === 409 ? {error: "version_conflict"} : {}});}) : success(body);
+      await type(first, "22");
+      assert.equal(typeof finish, "function");
+      const original = field?.value;
+      if (field) await type(field, status === 403 ? "2" : "合成変更");
+      else button(form, "受付・処方元").click();
+      h.writes[previewRoute] = success;
+      finish(); await flush();
+      if (field) {
+        assert.equal(first.value, "");
+        assert.equal(sibling.value, "");
+        assert.match(content(a.moreBox), /処方の版と権限/);
+        await type(field, original);
+      } else {
+        button(form, "処方内容").click(); await flush();
+        assert.equal(first.value, "22");
+        assert.equal(sibling.value, "25");
+        assert.match(content(a.moreBox), /手入力の試算は未確認/);
+        assert.doesNotMatch(content(a.moreBox), /計算しています|使用記録31/);
+        await type(first, "");
+        await type(sibling, "");
+        await resume();
+        assert.ok(!trial(a) && !trial(b));
+      }
+    }
     // A new evidence read supersedes a refusal to a previous read.
     const refreshed = await open();
     let lateDenial;

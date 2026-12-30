@@ -1109,7 +1109,9 @@ function rxScheduleImpact(form, capture) {
           box.replaceChildren(status, ...details, rxScheduleResult(selected, sent));
         } catch (error) {
           // A denial belongs to the owner of the read, even after the proposed value changes.
-          if (!onError?.(error) && current()) explain("服用予定を確認できません。日数・開始日・用法を確認してください。");
+          if (onError?.(error)) return;
+          if (current()) explain("服用予定を確認できません。日数・開始日・用法を確認してください。");
+          else if (active === run && evidence) clear();
         }
       }
       run.read = read;
