@@ -858,6 +858,21 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
         ...slots.map(input => el("label", null, "", input, RX_TIMINGS[input.value]))),
       fields(evidenceField, reasonField, rxLabeled("確認状態", confirmation), pendingField),
       el("p", "薬ごとの変更は下書きに保存されません。", "hc-quiet"), actions);
+    if (entry?.number && current?.patient_id === patient && rxProfession() && hc.resident) {
+      const back = () => {
+        impact.open = false;
+        if (valid()) focus(first);
+      };
+      const impact = rxImpactPanel(patient, current.prescription_id, current.version, null, null, back);
+      impact.addEventListener("keydown", event => {
+        if (event.key === "Escape" && impact.open && !rxEditingKey(event)) {
+          event.preventDefault();
+          event.stopPropagation();
+          back();
+        }
+      });
+      pair.after(rxChartReference(impact, patient, valid, editor.closest("form") || editor));
+    }
     editor.hidden = false;
     showPair();
     refresh();

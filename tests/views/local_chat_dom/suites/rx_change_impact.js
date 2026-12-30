@@ -226,7 +226,35 @@ async function deniedParent(kind, code, switchTo = "", embedded = false) {
   }
 }
 
+async function packReview() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const previous = {prescription_id: 31, version: 2, position: 1};
+  const change = {previous, relation: "stop", starts_on: "2027-01-10", first_timing: "evening", confirmation: "confirmed"};
+  const rx = rxPreviousRecord({...ref, medication_changes: [change]});
+  const form = sandbox.rxForm(1, rx, () => assert.fail("read only")), med = form.grid.medication;
+  document.body.append(form);
+  try {
+    const location = {place: "自宅", place_kind: "calendar", timing: "evening"};
+    const review = {reference: {...location, date: change.starts_on, origin: previous, change: ref, observation: {observation_id: 8, version: 2}},
+      group: "unknown", changed: [{position: 1, drug_name: "合成薬B"}], planned_companions: [{position: 2, drug_name: "合成薬E"}],
+      pending: [], medication_changes: [{...change, drug_name: "合成薬B"}], observed_set: true};
+    const home = {...item, ...location, kind: "home", pack_review: [review], current: true, result: "set", source: "direct"};
+    h.answers[route] = {...page, items: [home], unavailable: ["pack_review"]};
+    med.targets()[0].click();
+    const panel = med.panel.querySelector(".actor-restricted");
+    await open(panel);
+    assert.match(content(panel), /範囲未確認.*自宅.*夕.*2027-01-10.*中止.*変更対象　合成薬B.*予定上の同包　合成薬E.*セット記録あり.*回収.*未確認/s);
+    assert.match(content(panel), /旧包の見直し範囲の根拠を照合できません/);
+    assert.doesNotMatch(content(panel), /変更対象　合成薬E|回収済み|undefined|null/);
+    button(panel, "薬の変更に戻る").click();
+    assert.equal(document.activeElement, med.editing);
+    assert.equal(panel.open, false);
+    assert.deepEqual(h.posts, []);
+  } finally {form.remove(); h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("1860 distinguish planned companions and return to the open medication", packReview)),
   ...["history", "timeline", "changes"].map(kind => whenPharmacy(collected("1586 patient scope denial in " + kind,
     () => deniedParent(kind, kind === "changes" ? "bad_scope" : "project_not_allowed")))),
   whenPharmacy(collected("1586 distinguish connection loss, operator and patient changes", async () => {
