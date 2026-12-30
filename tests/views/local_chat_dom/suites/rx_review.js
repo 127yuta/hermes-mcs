@@ -1133,9 +1133,16 @@ async function checkNextRegularDisclosure() {
     assert.ok(!node.open);
     const reads = () => h.posts.filter(([, body]) => body.next_regular_outlook);
     assert.equal(reads().length, 0);
-    h.writes["pharmacy/prescription.preview"] = body => rxChecked(body,
-      body.next_regular_outlook ? {next_regular_outlook: rxOutlookReply(body)} : {});
+    h.writes["pharmacy/prescription.preview"] = body => rxChecked(body, {
+      instruction_comparison: {status: "uncomparable", items: [{kind: "packing", status: "uncomparable",
+        changed_axes: [], uncomparable_axes: ["presence"], previous_positions: [1], current_positions: [],
+        ...(body.entry_summary && {previous_number: 1, current_number: null})}]},
+      ...(body.next_regular_outlook && {next_regular_outlook: rxOutlookReply(body)}),
+    });
+    h.flush();
+    await settle();
     await open();
+    assert.doesNotMatch(content(node), /比較元が変わりました/);
     assert.equal(reads()[0][1].onetime, undefined);
     toggle();
     assert.ok(!node.open && !content(node).includes("候補"));
@@ -1164,8 +1171,8 @@ async function checkNextRegularDisclosure() {
     const {next_regular_outlook, ...sent} = reads()[1][1];
     const checked = h.posts.filter(([path, body]) => path.endsWith(".preview") && !body.next_regular_outlook).at(-1)[1];
     assert.equal(next_regular_outlook, true);
-    assert.ok(!Object.hasOwn(sent, "entry_summary"));
-    assert.deepEqual(checked, {...sent, entry_summary: true});
+    assert.equal(sent.entry_summary, true);
+    assert.deepEqual(checked, sent);
     toggle();
     assert.ok(!node.open);
     assert.equal(JSON.stringify(grid.onetime.request()), "{}");
@@ -1245,6 +1252,7 @@ async function checkNextRegularReasons() {
       return view;
     };
     await open();
+    assert.doesNotMatch(content(node), /次回は要確認/);
     assert.match(content(node), /次回要確認.*中止で同包.*「今回だけ」が続いた.*期間確定済み.*今回で終了.*今回の夕は中止/s);
     projection = view => {
       view.current[0].text = "今回の夕は臨時・別包。次回の追加なし";

@@ -94,10 +94,11 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
       // never a stored position or an ordinal inferred from the timing groups.
       const target = Number.isInteger(entry.position) && sent[entry.position - 1];
       const location = repeated.has(entry.drug_name) && target?.drug?.drug_name === entry.drug_name && target.row.drugLabel;
+      const repeatsLabel = entry.label === "次回要確認" && next === "次回は要確認";
       body.append(plainRow([
         el("div", null, "", el("strong", entry.drug_name), location ? el("p", location, "hc-quiet") : null, el("span", entry.label)),
         el("div", null, "rx-now", ...instructions.map(item => el("span", item.text))),
-        el("div", null, "", next && el("p", next), notes.length ? el("p", notes.join("。") + "。") : null,
+        el("div", null, "", next && !repeatsLabel ? el("p", next) : null, notes.length ? el("p", notes.join("。") + "。") : null,
           el("p", flags.filter(Boolean).join("・"), "hc-quiet"), source && el("p", source, "hc-quiet")),
       ], {rowHeader: true}));
     }
@@ -135,7 +136,7 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
       }
       attempt.current = request.current;
       attempt.basis = compared;
-      const result = await inspect(request.submission, {next_regular_outlook: true});
+      const result = await inspect(request.submission, {entry_summary: true, next_regular_outlook: true});
       if (attempt !== active || attempt.mismatch || !node.open) return;
       if (!attempt.current() || review && !review.current()) return clear();
       attempt.basis = basis(result);
