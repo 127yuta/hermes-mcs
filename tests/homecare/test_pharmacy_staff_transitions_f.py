@@ -66,13 +66,15 @@ class Staff(_World):
         for name, value in headers.items():
             handler.headers[name] = value
         answers = []
-        handler._send = lambda status, data=b"", *args, **kwargs: answers.append(
-            (status, json.loads(data) if data[:1] == b"{" else None))
-        handler._json = lambda status, payload, *args, **kwargs: answers.append((status, payload))
-        handler._error = lambda status, code: answers.append((status, {"error": code}))
+        handler._send = lambda status, data=b"", mime=None, headers=(): answers.append(
+            (status, json.loads(data) if data[:1] == b"{" else None, headers))
+        handler._json = lambda status, payload, headers=(), **kwargs: answers.append((status, payload, headers))
+        handler._error = lambda status, code: answers.append((status, {"error": code}, ()))
         getattr(handler, "do_" + method)()
-        answer, = answers
-        return answer
+        (status, payload, headers), = answers
+        # 画面の再読込（refresh）と再サインイン（required）を分ける応答の見出し。
+        self.session_header = dict(headers).get("X-MCS-Session")
+        return status, payload
 
     def post(self, route, body, **options):
         status, payload = self.send("POST", route, body={"actor": self.actor, **body}, **options)
@@ -113,7 +115,11 @@ class ResidentStaffTransitions(TestCase):
         return {name: self.db.execute(f"SELECT count(*) FROM {name}").fetchone()[0] for name in TABLES}
 
     def refused(self, staff, route, body, status, code, **options):
-        """拒否された要求は、どの接続からも何も確定していない。"""
+        """拒否された要求で、業務データと監査が書かれていないことを確かめる。
+
+        数える表の件数と、他の接続の確定を示す data_version を比べる。セッションの最終利用時刻などは、
+        この確認が保証する範囲に含めない。
+        """
         before = self.db.execute("PRAGMA data_version").fetchone()[0], self.rows()
         got, payload = staff.send("POST", route, body={"actor": staff.actor, **body}, **options)
         self.assertEqual((got, (payload or {}).get("error")), (status, code), (route, payload))
@@ -147,6 +153,16 @@ class ResidentStaffTransitions(TestCase):
         self.assertEqual(status, 200, payload)
         self.assertEqual(self.db.execute("PRAGMA data_version").fetchone()[0], before)
         return payload
+
+    def discharge_record(self):
+        """事務と薬剤師が同じ退院時の薬の記録（1行）と、未確認の件数を読む。"""
+        query = urlencode({"patient": self.patient})
+        status, result = self.clerk.send("GET", "pharmacy/discharge", query)
+        self.assertEqual((status, result), self.pharmacist.send("GET", "pharmacy/discharge", query))
+        self.assertEqual(status, 200, result)
+        row, = [item for item in result["items"] if item["transition_id"]]
+        record = {"root_id": row["original_id"] or row["entry_id"], "version": row["version"]}
+        return {**row, "record": {**row, **record}}, result["counts"]["pending"]
 
     def items(self, rx, reason=None, **fields):
         """事務と薬剤師が同じ確認候補を読む。"""
@@ -232,6 +248,15 @@ class ResidentStaffTransitions(TestCase):
         self.assertEqual(self.items(rx, "hospital")[0]["positions"], [affected])
         self.assertTrue(self.items(rx, "use_unknown"))
         self.assertEqual(self.items(rx, position=untouched), [])
+        # ここまでは未確認。薬剤師が判断すると、事務と薬剤師が読む記録が確認済みに変わる。
+        unchecked = self.discharge_record()
+        self.assertEqual((unchecked[0]["state"], unchecked[1]), ("unchecked", 1))
+        judged = self.pharmacist.post("pharmacy/discharge.save", self.medicine_body(
+            actual, rx, affected, unchecked[0]["record"], before=brought, **self.confirmation()))["record"]
+        row, pending = self.discharge_record()
+        self.assertEqual((row["record"]["entry_id"], row["state"], bool(row["stale"]), pending),
+                         (judged["entry_id"], "confirmed", False, 0))
+        self.assertEqual(self.items(rx, "use_unknown"), [])
         self.no_residual_use()
 
     def test_f02_clerk_keeps_the_plan_apart_from_the_actual_discharge(self):
@@ -262,6 +287,8 @@ class ResidentStaffTransitions(TestCase):
         header = self.header(self.clerk, discharged_on=event["effective"][:10])
         visit = self.visit()
         pack = self.observation_body(self.pharmacist, visit, rx)
+        # この拒否は訪問の担当者でないためで、資格の差ではない（事務も後任の薬剤師も同じ version_conflict）。
+        # 資格の差は、後の判断の保存と引き下げの pharmacist_required。
         for staff in (self.clerk, self.successor):
             self.refused(staff, "pharmacy/home-observation.save", pack, 409, "version_conflict")
         observed = self.pharmacist.write("home-observation.save", pack)["record"]
@@ -284,6 +311,7 @@ class ResidentStaffTransitions(TestCase):
         self.refused(self.successor, "pharmacy/home-observation.save", cancel, 409, "version_conflict")
         moved = self.clerk.post("visit.update", {"id": visit["visit_id"], "expected_version": visit["version"],
                                                  "values": {"staff_id": self.successor.actor}})["record"]
+        # 交代後の前任薬剤師と事務も、資格ではなく担当者でないための拒否。
         for staff in (self.pharmacist, self.clerk):
             body = self.observation_body(staff, moved, rx, previous=observed, cancelled=True)
             self.refused(staff, "pharmacy/home-observation.save", body, 409, "version_conflict")
@@ -355,6 +383,7 @@ class ResidentStaffTransitions(TestCase):
     def test_a_page_left_from_the_previous_staff_member_writes_nothing(self):
         _, rx = self.scenario("F01")
         header = self.header(self.clerk)
+        self.assertIsNone(self.clerk.session_header)
         writes = (
             ("pharmacy/discharge.save", self.medicine_body(header, rx, **self.confirmation())),
             ("absence.start", {"values": {"patient_id": self.patient, "kind": "hospital",
@@ -369,16 +398,20 @@ class ResidentStaffTransitions(TestCase):
             with self.subTest(route=route):
                 # 事務の画面に残った薬剤師の番号は、事務の操作にも薬剤師の操作にもならない。
                 self.refused(self.clerk, route, {**body, "actor": self.pharmacist.actor}, 403, "actor_mismatch")
+                self.assertIsNone(self.clerk.session_header)
         # 同じ端末で事務に替わった後、前の薬剤師の画面の CSRF は使えない。
         stale = hc.browser_csrf(CSRF, self.pharmacist.cookie, {"staff_id": self.pharmacist.actor, "admin": False})
         route, body = writes[0]
         self.refused(self.clerk, route, body, 403, "screen_changed", csrf=stale)
+        self.assertEqual(self.clerk.session_header, "refresh")
         # 失効したセッションは、その職員の番号を名乗っても書けない。
         with transaction(self.db):
             homecare_sessions.revoke_staff(self.db, self.pharmacist.actor)
         self.refused(self.pharmacist, route, body, 403, None)
+        self.assertEqual(self.pharmacist.session_header, "required")
         self.pharmacist.sign_in()
         self.pharmacist.post(route, body)
+        self.assertIsNone(self.pharmacist.session_header)
 
     def test_a_launch_limited_to_one_room_refuses_the_other_patient_for_every_staff_member(self):
         _, rx = self.scenario("F01")
