@@ -567,7 +567,13 @@ async function checkReadRechecks() {
     h.type(form, "14", days);
     assert.deepEqual(counts(), [0, 2]);
     assert.equal(status(form), "要入力2件（不足0件・再確認2件）・差を確認2薬");
-    assert.ok(!form.querySelector(".rx-read-next").hidden);
+    for (const [direction, name] of [["prev", "用量確認へ"], ["next", "力価区分へ"]]) {
+      const button = form.querySelector(".rx-read-" + direction);
+      assert.ok(!button.hidden);
+      assert.equal(button.querySelector(".rx-read-short").textContent, name);
+      assert.ok(button.querySelector(".rx-read-long").textContent.includes(name));
+      assert.ok(button.getAttribute("aria-label").includes(name));
+    }
     h.type(form, "", days);
     assert.deepEqual(counts(), [1, 2]);
     assert.equal(status(form), "要入力3件（不足1件・再確認2件）・差を確認2薬");

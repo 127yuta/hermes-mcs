@@ -835,9 +835,10 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     // Distinct fields can have the same label (for example two RP day counts).
     const targets = [destination(true), destination(false)];
     const shared = targets[0] === targets[1];
-    const names = targets.map(issue => issue && (issue.input.dateName || (issue.recheck ? "再確認" : issue.input.rxFieldName)));
-    const duplicate = !shared && names[0] && names[0] === names[1];
-    bar.classList.toggle("rx-read-same-field", Boolean(duplicate));
+    const names = targets.map(issue => issue && (issue.input.dateName || issue.input.rxFieldName || issue.recheck && "再確認"));
+    const duplicate = !shared && names[0] && names[0] === names[1] && targets[0].prefix !== targets[1].prefix;
+    const checks = !shared && names[0] !== names[1] && targets.every(issue => issue.recheck);
+    bar.classList.toggle("rx-read-pair", Boolean(duplicate || checks));
     const transfer = shared && targets[1] && document.activeElement === controls[0].button;
     for (const [index, {button, key, short, long}] of controls.entries()) {
       const issue = targets[index];
@@ -845,8 +846,8 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
       if (button.hidden) continue;
       const name = names[index], where = duplicate && issue.prefix?.trim();
       const compact = where ? where + " " + name + "へ" :
-        !index ? "前へ" : name ? name + "へ" : shared ? "未入力へ" : "次へ";
-      const caption = where ? (index ? "次の欄　" : "前の欄　") + compact :
+        !index && !checks ? "前へ" : name ? name + "へ" : shared ? "未入力へ" : "次へ";
+      const caption = where || checks ? (index ? "次の欄　" : "前の欄　") + compact :
         index && name && !shared ? "次は" + compact : compact;
       const shortcuts = shared ? "F8 Shift+F8" : key;
       if (short.textContent !== compact) short.textContent = compact;

@@ -7184,16 +7184,16 @@ body:has(> .visit-audio-band:not([hidden])) .workspace { padding-block-end: var(
   }
   .rx-table-tools .rx-read-status { margin-inline-end: auto; min-block-size: 0; }
   /* Keep both targets together when repeated field names need row labels. */
-  .rx-read-bar.rx-read-same-field {
+  .rx-read-bar.rx-read-pair {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: var(--space-4);
     flex-basis: 100%; padding-block: var(--space-4);
   }
-  .rx-read-same-field .rx-read-status { grid-column: 2; }
-  .rx-next .rx-read-same-field .rx-read-status { grid-area: 1 / 1 / 2 / -1; }
-  .rx-read-bar.rx-read-same-field .text-button {
+  .rx-read-pair .rx-read-status { grid-column: 2; }
+  .rx-next .rx-read-pair .rx-read-status { grid-area: 1 / 1 / 2 / -1; }
+  .rx-read-bar.rx-read-pair .text-button {
     grid-area: 2 / auto; align-self: stretch; overflow-wrap: anywhere; word-break: keep-all;
   }
-  .rx-read-same-field .rx-read-prev { border: 1px solid var(--line-strong); background: var(--bg); }
+  .rx-read-pair .rx-read-prev { border: 1px solid var(--line-strong); background: var(--bg); }
   .rx-table-tools .rx-read-bar:not(:has(button:not([hidden]))) { padding-block: var(--space-4); }
   .rx-context > .rx-field-wide:has(.rx-dispensing-choice) { flex-basis: 100%; }
   .rx-context > .rx-field-wide > label:has(.rx-dispensing-choice) {

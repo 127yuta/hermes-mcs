@@ -1496,6 +1496,7 @@ function rxLineRow(line = {}) {
   const changed = el("span", "", "", {id: id + "-amount-change"});
   amount.setAttribute("aria-describedby", changed.id + " " + id + "-summary");
   const confirm = el("button", "用量を確認", "text-button", {type: "button"});
+  confirm.rxFieldName = "用量確認";
   const check = el("div", null, "rx-review-note", changed, confirm);
   check.hidden = true;
   const portions = Array.from({length: 5}, (_, n) =>
