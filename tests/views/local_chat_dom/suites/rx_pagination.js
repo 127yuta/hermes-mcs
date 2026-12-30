@@ -167,6 +167,7 @@ function checkSplitRpPages() {
     const slot = huge.portions[2], label = slot.parentNode, note = label.querySelector(".rx-portion-note");
     note.hidden = false;
     const bounds = (top, bottom) => () => ({top: top - port.scrollTop, bottom: bottom - port.scrollTop, height: bottom - top});
+    huge.moreLabel.getBoundingClientRect = bounds(190, 210);
     slot.getBoundingClientRect = bounds(260, 304);
     note.getBoundingClientRect = bounds(306, 328);
     label.getBoundingClientRect = bounds(240, 350);
@@ -180,6 +181,15 @@ function checkSplitRpPages() {
     api.refresh(slot);
     assert.equal(port.scrollTop, 220, "the caption and input take priority over the original amount");
     port.clientHeight = 110;
+    // Even a multi-line name must leave the slot and drug number visible.
+    const identification = label.querySelector(".rx-portion-drug");
+    huge.moreLabel.textContent = "薬剤3　" + "合成錠".repeat(10);
+    label.getBoundingClientRect = () => bounds(identification.lastChild.style.display === "none" ? 240 : 180, 350)();
+    api.refresh(slot);
+    assert.equal(identification.firstChild.style.display, "");
+    assert.equal(identification.firstChild.textContent, huge.drugLabel);
+    assert.equal(identification.lastChild.style.display, "none");
+    assert.equal(identification.lastChild.textContent, huge.moreLabel.textContent);
     note.getBoundingClientRect = bounds(306, 380);
     port.scrollTop = 120;
     api.refresh(slot);
@@ -213,18 +223,25 @@ function checkPortionViewport() {
         const offset = port.getBoundingClientRect().top - port.scrollTop;
         return {top: offset + top, bottom: offset + bottom, height: bottom - top};
       };
+      row.moreLabel.getBoundingClientRect = bounds(200, 220);
       field.getBoundingClientRect = bounds(240, 350);
+      const repeated = () => field.querySelector(".rx-portion-drug");
       slot.getBoundingClientRect = bounds(260, 304);
       note.getBoundingClientRect = bounds(306, 328);
       focus(slot);
       frames.shift()();
       assert.equal(field.getBoundingClientRect().bottom, 340);
+      assert.equal(repeated(), null, "use the original heading when it fits");
       // The visual viewport alone shrinks. Leave the caption below the patient heading.
       viewport.height = 160;
       viewport.dispatchEvent(new StubEvent("resize"));
       frames.shift()();
       assert.equal(slot.getBoundingClientRect().bottom, 160);
       assert.ok(field.getBoundingClientRect().top >= 87);
+      assert.equal(repeated().lastChild.textContent, "薬剤3　合成錠3");
+      assert.equal(repeated().lastChild.style.display, "");
+      assert.equal(repeated().getAttribute("aria-hidden"), "true");
+      assert.match(slot.getAttribute("aria-label"), /薬剤3 2回目の量/);
       panel.scrollTop += 46;
       viewport.dispatchEvent(new StubEvent("scroll"));
       assert.equal(frames.length, 0, "do not fight a manual scroll");
@@ -232,7 +249,9 @@ function checkPortionViewport() {
       viewport.height = 340;
       viewport.dispatchEvent(new StubEvent("resize"));
       frames.shift()();
-      assert.equal(field.getBoundingClientRect().top, 87);
+      assert.equal(repeated(), null);
+      assert.equal(row.moreLabel.getBoundingClientRect().top, 87);
+      assert.ok(field.getBoundingClientRect().top >= 87);
       assert.ok(field.getBoundingClientRect().bottom <= 340);
       viewport.dispatchEvent(new StubEvent("resize"));
       slot.dispatchEvent(new StubEvent("focusout", {bubbles: true}));

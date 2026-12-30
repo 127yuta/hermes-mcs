@@ -2110,7 +2110,7 @@ function rxTableBreaks(groups, room) {
 
 // Leave the original rows, fields and tab order intact. Clipping changes only
 // presentation: Enter, validation and draft restore can still focus any row.
-function rxTablePages(form, grid, controls, placeBack) {
+function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   const table = grid.table, port = table.parentElement;
   const button = (key, label) => el("button", label, "text-button rx-page-" + key,
     {type: "button", "aria-label": "処方の" + label + "のページ"});
@@ -2127,15 +2127,44 @@ function rxTablePages(form, grid, controls, placeBack) {
   // A tall breakdown can scroll both inside the current page and under the
   // patient heading. Keep the caption with the input before adding context.
   let pageRoom = 0;
+  // A jump can land on the same dose slot in several different medicines.
+  // Use the detail heading when possible, otherwise repeat its current text
+  // beside this slot only. The input already has its own accessible name.
+  const drugNumber = el("span"), fullName = el("span");
+  const medicine = el("span", null, "rx-more-name rx-portion-drug", {"aria-hidden": "true"}, drugNumber, fullName);
+  medicine.style.display = "inline-block";
+  medicine.style.maxWidth = "100%";
+  medicine.style.paddingInlineStart = "var(--space-6)";
+  function identifyPortion(target, field, room) {
+    const row = target.closest(".rx-amount-row")?.drug;
+    if (!row || document.activeElement !== target) return;
+    const heading = row.moreLabel, top = heading.getBoundingClientRect().top;
+    if (field.getBoundingClientRect().bottom - top <= room) {
+      medicine.remove();
+      return {top, bottom: field.getBoundingClientRect().bottom};
+    }
+    if (fullName.textContent !== heading.textContent) fullName.textContent = heading.textContent;
+    if (drugNumber.textContent !== row.drugLabel) drugNumber.textContent = row.drugLabel;
+    if (medicine.parentNode !== field.firstElementChild) field.firstElementChild.append(medicine);
+    // Never let a long name push the slot itself out of view. The full name
+    // stays in the original heading, with the Rp and drug numbers at the slot.
+    drugNumber.style.display = "none";
+    fullName.style.display = "";
+    if (target.getBoundingClientRect().bottom - field.getBoundingClientRect().top > room) {
+      fullName.style.display = "none";
+      drugNumber.style.display = "";
+    }
+  }
   function focusBox(target, outer) {
-    const input = target.getBoundingClientRect();
     const field = target.closest(".rx-field");
-    if (!field) return input;
-    const note = field.querySelector(".rx-portion-note");
-    if (!note && !field.querySelector(".field-problem")) return input;
+    const note = field?.querySelector(".rx-portion-note");
+    if (!note && !field?.querySelector(".field-problem")) return target.getBoundingClientRect();
     const room = outer ? Math.min(pageRoom, outer.bottom - outer.top) : pageRoom;
+    const identified = note && identifyPortion(target, field, room);
+    if (identified) return identified;
     const box = field.getBoundingClientRect();
     if (box.height <= room) return box;
+    const input = target.getBoundingClientRect();
     const top = input.bottom - box.top <= room ? box.top : input.top;
     const bottom = note && !note.hidden && note.getBoundingClientRect().bottom;
     return {top, bottom: bottom > input.bottom && bottom - top <= room ? bottom : input.bottom};
@@ -2276,7 +2305,15 @@ function rxTablePages(form, grid, controls, placeBack) {
     // Navigation can scroll and reflow the rows after focus in this turn.
     requestAnimationFrame(() => revealWorkspace(target));
   };
-  const blur = () => resizeSource?.removeEventListener("resize", resized);
+  const blur = async ({target}) => {
+    resizeSource?.removeEventListener("resize", resized);
+    const field = target.closest(".rx-field");
+    if (!field?.contains(medicine)) return;
+    // Removing a wrapped name between pointerdown and click moves the button
+    // being pressed. A later focus may already have reused this label.
+    await waitForRelease?.();
+    if (document.activeElement !== target && field.contains(medicine)) medicine.remove();
+  };
   // From the page controls, Tab should enter the page just selected. Once in
   // the grid, ordinary Tab and Shift+Tab still follow every row in DOM order.
   const enter = event => {
@@ -2303,7 +2340,8 @@ function rxTablePages(form, grid, controls, placeBack) {
     closed = true;
     layout?.disconnect();
     changes?.disconnect();
-    blur();
+    resizeSource?.removeEventListener("resize", resized);
+    medicine.remove();
     table.removeEventListener("focusin", focus);
     table.removeEventListener("focusout", blur);
     next.removeEventListener("keydown", enter);
