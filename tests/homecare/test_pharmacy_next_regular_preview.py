@@ -113,6 +113,20 @@ class NextRegularPreview(TestCase):
         self.assertEqual(self.opened(result), ["今回の夕は別包。次回は要確認"] * 2)
         self.assertTrue(all("onetime_expired" in row["reasons"] for row in result["details"]))
 
+    def test_later_stop_without_marker_on_edit_and_copy(self):
+        second = self.w.write("prescription.create", self.w.request(**self.copy(self.first, SECOND, ONE_PACK)))["record"]
+        day = "2026-11-10"
+        self.w.create(day, _lines(day, names="C"), kind="temporary", institution="合成別院",
+                      changes=[_item("stop", start=day, previous=_ref(second, 2))])
+        copied = self.copy(second, THIRD, ONE_PACK)
+        for body, draft in (({}, prescriptions.draft(self.db, {}, prescription_id=second["prescription_id"])),
+                            (copied, prescriptions.draft(self.db, **copied))):
+            result = self.project(body, draft)
+            self.assertTrue(self.opened(result))
+            self.assertTrue(all("次回は要確認" in r["text"] for r in result["current"] if r["position"] == 2))
+            self.assertTrue(any("medication_change_recheck" in r["reasons"] and r["position"] == 2
+                                for r in result["details"]))
+
     def test_wrong_patient_stale_source_and_failed_read(self):
         body = self.copy(self.first, SECOND, ONE_PACK)
         draft = prescriptions.draft(self.db, **body)

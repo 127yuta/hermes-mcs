@@ -74,6 +74,23 @@ def _packaging(db, rx, source):
     return {**rx, **current}, normal
 
 
+def _check_later_changes(db, rx, before, source):
+    """訂正前と写し元のどちらも対象。薬を一意に対応できない場合は候補を保留する。"""
+    held = set()
+    for record in (before, source):
+        if not record:
+            continue
+        rows = set(range(1, len(record["lines"]) + 1))
+        if not store._previous_blocked(db, record, rows, (), True):
+            continue
+        blocked = {p for p in rows if store._previous_blocked(db, record, {p}, (), True)}
+        held.update(p for p in range(1, len(rx["lines"]) + 1)
+                    if any(store._stop_reaches(record, old, rx, {p}) for old in blocked))
+    if held:
+        rx["lines"] = [{**line, "later_change_recheck": p in held}
+                       for p, line in enumerate(rx["lines"], 1)]
+
+
 def _project(db, body, draft, shown):
     patient, key = draft["patient_id"], draft["prescription_id"]
     comparison = draft["selection"]
@@ -103,6 +120,8 @@ def _project(db, body, draft, shown):
         rx, normal = _packaging(db, rx, source)
         revision = db.execute("SELECT MAX(revision) FROM pharmacy_patient_prep_defaults WHERE patient_id=?",
                               (patient,)).fetchone()[0]
+    if rx["onetime"] is None or not rx.get("content_changed"):
+        _check_later_changes(db, rx, before, source)
     refs = {ref["prescription_id"] for item in rx.get("medication_changes", ())
             if "prescription_id" in (ref := item.get("previous", {}))}
     history = list(medication.load_courses(db, patient, refs).values())
