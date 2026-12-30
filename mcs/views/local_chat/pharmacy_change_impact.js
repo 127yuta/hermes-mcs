@@ -221,7 +221,12 @@ function rxImpactEvidence(result, reload, current, renderRx) {
 
 function rxPackReview(row, prescription) {
   const area = el("div", null, "rx-change-entry", el("strong", "旧包の見直し"),
-    actionHelp("旧包の見直し", "登録済みの変更と現物記録を照合しています。同じ版の予定の比較とは別です。予定上の同包だけでは、実際に同じ包に入っていたかは分かりません。"));
+    el("p", "登録済みの変更と現物記録を照合しています。同じ版の予定の比較とは別です。予定上の同包だけでは、実際の中身は分かりません。", "hc-note"));
+  const timing = {morning: "朝", noon: "昼", evening: "夕", bedtime: "眠前", waking: "起床時"};
+  const relation = {stop: "中止", hold: "一時休止", replace: "期間限定の置換", switch: "恒久切替", total: "変更後の総量", resume: "明示再開"};
+  const role = {continue: "継続", new: "新規", temporary: "臨時", bridge: "つなぎ", unknown: "指示不明"};
+  const pending = {relation: "旧指示との関係", evidence: "根拠", period: "適用期間", timing: "服用時点", target: "対象薬", conflict: "指示の矛盾"};
+  const confirmation = {confirmed: "確認済み", conflict: "矛盾", pending: "未確認"};
   const groups = new Map();
   for (const item of row.pack_review) {
     const {reference: {date, ...ref}, ...facts} = item;
@@ -238,12 +243,13 @@ function rxPackReview(row, prescription) {
   for (const {ref, facts, dates} of groups.values()) {
     const names = drugs => drugs.map(d => `${d.drug_name}（旧処方${d.position}行目）`).join("、");
     const state = facts.group === "history" ? "履歴" : facts.group === "unknown" ? "範囲未確認" : "見直し対象";
-    area.append(el("p", [state, ref.place || "場所不明", homeTiming(ref.timing), dates.join("、")].join("　")),
+    area.append(el("p", [state, homeObservationText(row), "見直す日　" + dates.join("、")].join("　")),
       el("p", "変更指示　" + edition(ref.change) + "　旧包の元　" + edition(ref.origin), "hc-note"));
     for (const change of facts.medication_changes) {
-      const start = change.starts_on ? change.starts_on + (RX_TIMINGS[change.first_timing] || "") + "から" : "開始日未確認";
-      area.append(el("p", [change.drug_name || "対象薬未確認", rxMedicationLabel(change), start,
-        change.ends_on && change.ends_on + (RX_TIMINGS[change.last_timing] || "") + "まで"].filter(Boolean).join("　")));
+      const start = change.starts_on ? change.starts_on + (timing[change.first_timing] || "") + "から" : "開始日未確認";
+      area.append(el("p", [change.drug_name || "対象薬未確認", role[change.role], relation[change.relation] || "関係不明",
+        confirmation[change.confirmation] || "未確認", pending[change.pending_reason], start,
+        change.ends_on && change.ends_on + (timing[change.last_timing] || "") + "まで"].filter(Boolean).join("　")));
     }
     if (facts.changed.length) area.append(el("p", "変更対象　" + names(facts.changed)));
     if (facts.pending.length) area.append(el("p", "変更・対応が未確認　" + names(facts.pending)));
@@ -255,7 +261,8 @@ function rxPackReview(row, prescription) {
   return area;
 }
 
-function rxImpactPanel(patient, prescription, version, renderRx, place = null, returnToEdit = null) {
+function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
+  const returnToEdit = place?.returnToEdit;
   const label = returnToEdit ? "登録済みの処方の影響一覧を開く" : "処方の変更で見直す箇所";
   const restore = () => place?.patient === patient && place.prescription === prescription && place.version === version && place.current();
   const panel = rxChangePanel(patient, prescription, version, "change-impact", label, async (read, reload, current, summary, invalidate) => {
@@ -335,11 +342,12 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null, r
       };
       area.append(more);
     }
-    if (returnToEdit) area.append(el("button", "薬の変更に戻る", "text-button", {type: "button", onclick: returnToEdit}));
+    if (returnToEdit) area.append(el("button", "薬の変更に戻る", "text-button", {type: "button", onclick: () => {panel.open = false; returnToEdit();}}));
     return area;
   });
   const reset = panel.refreshActorRead;
   panel.refreshActor = panel.refreshActorRead = () => {place = null; reset();};
+  if (returnToEdit) return rxChartReference(panel, patient, place.current, place.owner);
   if (restore()) panel.open = true;
   return panel;
 }

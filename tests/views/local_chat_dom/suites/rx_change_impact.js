@@ -243,7 +243,7 @@ async function packReview() {
     med.targets()[0].click();
     const panel = med.panel.querySelector(".actor-restricted");
     await open(panel);
-    assert.match(content(panel), /範囲未確認.*自宅.*夕.*2027-01-10.*中止.*変更対象　合成薬B.*予定上の同包　合成薬E.*セット記録あり.*回収.*未確認/s);
+    assert.match(content(panel), /範囲未確認.*自宅.*カレンダー.*夕.*2027-01-10.*中止.*変更対象　合成薬B.*予定上の同包　合成薬E.*セット記録あり.*回収.*未確認/s);
     assert.match(content(panel), /旧包の見直し範囲の根拠を照合できません/);
     assert.doesNotMatch(content(panel), /変更対象　合成薬E|回収済み|undefined|null/);
     button(panel, "薬の変更に戻る").click();
