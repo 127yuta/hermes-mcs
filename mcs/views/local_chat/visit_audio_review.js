@@ -2137,8 +2137,9 @@ function transcriptTriageBar({
       operation_id: audioReviewOpId("corr"),
     };
 
+    if (onSavingChange?.(true) === false) return;
     savingSegN = sentSegN;
-    onSavingChange?.(true);
+    let saveError = null;
     syncActionFields();
     corrFeedback.setAttribute("role", "status");
     corrFeedback.textContent = "";
@@ -2175,6 +2176,7 @@ function transcriptTriageBar({
       if (!moved) renderComparison();
       await onCorrected?.(saved);
     } catch (error) {
+      saveError = error;
       corrFeedback.setAttribute("role", "alert");
       const problem = error?.code === "version_conflict"
         ? "他の操作で訂正が更新されました。最新状態を確認してからやり直してください。"
@@ -2184,7 +2186,7 @@ function transcriptTriageBar({
       corrFeedback.textContent = currentSegN === sentSegN ? problem : `発言 #${sentSegN} の訂正：${problem}`;
     } finally {
       savingSegN = null;
-      onSavingChange?.(false);
+      onSavingChange?.(false, saveError);
       syncActionFields();
     }
   }

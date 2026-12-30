@@ -856,11 +856,12 @@ async function checkCorrectionStaysWithItsStatementAndAssignedSpeakers() {
 }
 
 async function checkFailedCorrectionAfterJump() {
-  let rejectSave;
+  let rejectSave, allowed = false;
   const bar = sandbox.transcriptTriageBar({
     visit: VISIT, patient: PATIENT, audioId: 5, version: 2,
     segments: [{n: 0, text: "合成の発言"}, {n: 1, text: "合成の返答"}],
     marks: [{segment_n: 1}],
+    onSavingChange: busy => !busy || allowed,
     onCorrectionSave: () => new Promise((resolve, reject) => {rejectSave = reject;}),
   });
   document.body.append(bar);
@@ -868,6 +869,10 @@ async function checkFailedCorrectionAfterJump() {
     const text = find(bar, n => n.getAttribute?.("aria-label") === "訂正後の文");
     const save = button(bar, "訂正を保存");
     text.value = "合成の訂正";
+    await save.onclick();
+    assert.equal(rejectSave, undefined, "an obsolete editor cannot submit");
+    assert.equal(save.disabled, false);
+    allowed = true;
     const pending = save.onclick();
     find(bar, n => n.tagName === "button" && n.textContent.startsWith("発言 #1")).onclick();
     assert.equal(bar.getCurrentSegment(), 1);

@@ -967,7 +967,149 @@ async function checkReviewSaveReload() {
   }
 }
 
+async function checkCorrectionRefreshOrder() {
+  const saved = keep(), reads = [];
+  try {
+    run("visitTranscriptMarks = null");
+    let delayed, complete, reject, latest, otherCalls = 0, denied, unavailable;
+    sandbox.api = async (path, query) => {
+      if (path === "hc/transcript") {
+        if (query.visit !== 41 || query.patient !== 7) {otherCalls++; return {recordings: []};}
+        if (delayed) {
+          const wait = delayed;
+          delayed = null;
+          await wait;
+        }
+        if (denied) throw {code: denied};
+        if (unavailable) throw new Error("合成の取得失敗");
+        return {recordings: [recording(), recording({audio_id: 6})]};
+      }
+      if (path === "hc/transcript-segments") return {items: [{...SEGMENTS[0], correction_version: +latest,
+        is_corrected: latest && query.audio === 5, confirmed_text: latest && query.audio === 5 ? "合成の訂正" : SEGMENTS[0].text}], next: null};
+      if (path === "hc/transcript-marks") return {marks: []};
+      if (path === "hc/transcript-speakers") return {diarization_visible: false, segments: []};
+      throw new Error(path);
+    };
+    sandbox.hcPost = () => new Promise((resolve, fail) => {
+      complete = () => {latest = true; resolve({version: 1});};
+      reject = fail;
+    });
+    const mount = async () => {
+      const {box} = await shown(saved);
+      const panel = box.querySelector(".transcript-review-tools");
+      panel.open = true;
+      await panel.ontoggle();
+      const input = find(panel, n => n.getAttribute?.("aria-label") === "訂正後の文");
+      input.value = "合成の訂正";
+      return {box, input, save: button(panel, "訂正を保存"), refresh: button(box, "会話の文字を更新する")};
+    };
+    for (const start of ["manual", "auto", "during"]) {
+      for (const first of ["read", "write"]) for (const success of [true, false]) {
+        const label = [start, first, success].join("/");
+        latest = false;
+        const {box, input, save, refresh} = await mount();
+        let reply;
+        delayed = new Promise(resolve => {reply = resolve;});
+        const update = () => start === "manual" ? refresh.onclick() : sandbox.visitTranscriptRefresh(41);
+        if (start !== "during") update();
+        const saving = save.onclick();
+        if (start === "during") update();
+        if (first === "read") {
+          reply();
+          await settle();
+          assert.ok(box.querySelector(".transcript-review-tools").contains(input), label);
+        }
+        if (success) complete(); else reject(new Error("合成の保存失敗"));
+        await saving;
+        reply();
+        await settle();
+        if (!success) {
+          assert.ok(box.querySelector(".transcript-review-tools").contains(input), label);
+          assert.equal(input.value, "合成の訂正");
+          assert.equal(save.disabled, false);
+          assert.match(content(box), /合成の保存失敗/);
+          const retry = save.onclick();
+          complete();
+          await retry;
+        }
+        assert.equal(content(box.querySelector(".transcript-text")).trim(), "合成の訂正", label);
+        assert.equal(box.querySelector(".transcript-review-tools").contains(input), false);
+        assert.equal(refresh.disabled, false);
+        box.remove();
+      }
+    }
+    for (const code of ["auth_required", "actor_required"]) {
+      latest = false;
+      const {box, save} = await mount();
+      const saving = save.onclick();
+      denied = code;
+      sandbox.visitTranscriptRefresh(41);
+      await settle();
+      denied = null;
+      complete();
+      await saving;
+      assert.match(content(box), /職員認証/);
+      assert.equal(box.querySelector(".transcript-recording"), null);
+      box.remove();
+    }
+    latest = false;
+    const forbidden = await mount();
+    const refused = forbidden.save.onclick();
+    reject({code: "actor_required"});
+    await refused;
+    assert.match(content(forbidden.box), /職員認証/);
+    assert.equal(forbidden.box.querySelector(".transcript-review-tools"), null);
+    forbidden.box.remove();
+    const old = await mount();
+    const saving = old.save.onclick();
+    old.box.remove();
+    sandbox.audioForget();
+    const current = await mount();
+    for (const extra of [{visit_id: 42}, {patient_id: 8}]) {
+      const {box} = sandbox.visitTranscript({...VISIT, ...extra}, PATIENT);
+      document.body.append(saved.parts.keep(box));
+    }
+    await settle();
+    otherCalls = 0;
+    complete();
+    await saving;
+    await settle();
+    assert.equal(content(current.box.querySelector(".transcript-text")).trim(), "合成の訂正");
+    assert.equal(otherCalls, 0);
+    current.box.remove();
+    latest = false;
+    const overlap = await mount();
+    const committed = overlap.save.onclick();
+    let finishRead;
+    delayed = new Promise(resolve => {finishRead = resolve;});
+    complete();
+    await settle();
+    await sandbox.visitTranscriptRefresh(41);
+    finishRead();
+    await committed;
+    assert.equal(content(overlap.box.querySelector(".transcript-text")).trim(), "合成の訂正");
+    assert.doesNotMatch(content(overlap.box), /更新しています/);
+    assert.equal(overlap.refresh.disabled, false);
+    overlap.box.remove();
+    latest = false;
+    const stale = await mount();
+    const pending = stale.save.onclick();
+    unavailable = true;
+    complete();
+    await pending;
+    assert.equal(stale.box.querySelector(".transcript-text"), null);
+    assert.match(content(stale.box), /保存しました.*更新/);
+    unavailable = false;
+    stale.refresh.onclick();
+    await settle();
+    assert.equal(content(stale.box.querySelector(".transcript-text")).trim(), "合成の訂正");
+  } finally {
+    restore(saved, reads);
+  }
+}
+
 module.exports = [
+  collected("corrections survive concurrent manual and automatic refreshes", checkCorrectionRefreshOrder),
   collected("correction locks all recording editors until the list reloads", checkReviewSaveReload),
   collected("V6-6 checkTranscriptLeavesWithVisit", checkTranscriptLeavesWithVisit),
   collected("V6-1 checkStatesSayWhatIsKnown", checkStatesSayWhatIsKnown),

@@ -143,15 +143,18 @@ function transcriptWaitCancelable(ms, turn) {
 }
 
 // Every transcript on screen, so a withdrawn consent or a finished recording can draw them again.
-function visitTranscriptRefresh(visitId = null, {meetingId = null} = {}) {
+function visitTranscriptRefresh(visitId = null, {meetingId = null, correctedPatient = null} = {}) {
   audioForget();
+  const pending = [];
   for (const item of [...transcriptBoxes]) {
+    if (correctedPatient != null && item.patientId !== correctedPatient) continue;
     if (meetingId != null) {
-      if (item.meetingId === meetingId) item.reload();
+      if (item.meetingId === meetingId) pending.push(item.reload());
     } else if (visitId == null || item.visitId === visitId) {
-      item.reload();
+      pending.push(item.reload(correctedPatient != null));
     }
   }
+  return Promise.all(pending);
 }
 // The consent was taken back: no sound plays on, and every list is read again (its text stays).
 function visitTranscriptStop() {
@@ -225,7 +228,10 @@ function createTranscript(target, patient, isMeeting) {
     box.append(audioContextBanner({...target, context_kind: isMeeting ? "meeting" : "visit"}, patient));
   }
   box.append(head, message, list);
-  const reads = panelReads();
+  // Keep the displayed pages usable until a replacement list is accepted.
+  const reads = panelReads(), pages = panelReads();
+  let opening = 0;
+  let displayed = null, saveTurn = 0, posting = false, needsCorrectionRead = false;
   let loaded = null; // Promise of the drawn recordings: [{row, items, next, rows: Map(n → li), marks}]
 
   // 訂正後は録音一覧全体を読み直す。応答待ちの間にほかの録音で入力を始めさせない。
@@ -246,37 +252,67 @@ function createTranscript(target, patient, isMeeting) {
   const params = extra => ({patient: patientId, ...targetParam, ...extra});
   const say = text => {message.textContent = text;};
 
-  async function reload() {
-    const {signal, current} = reads.begin(() => box.isConnected);
+  function clearList() {
+    ++opening;
+    if (transcriptPlayer.owner && box.contains(transcriptPlayer.owner)) transcriptPlayer.stop();
+    pages.cancel();
+    displayed = null;
+    list.replaceChildren();
+  }
+  function signIn() {
+    reads.cancel();
+    clearList();
+    loaded = Promise.resolve(null);
+    needsCorrectionRead = false;
+    head.replaceChildren(el("h4", "会話の文字"));
+    say(TRANSCRIPT_SIGN_IN);
+    box.hidden = false;
+  }
+  async function reload(corrected = false) {
+    if (corrected) {
+      if (posting || message.textContent === TRANSCRIPT_SIGN_IN) return null;
+      clearList();
+      needsCorrectionRead = true;
+      head.replaceChildren(el("h4", "会話の文字"), refresh);
+      box.hidden = false;
+      say("訂正を保存しました。会話の文字を更新しています…");
+    }
+    const turn = saveTurn, duringSave = posting;
+    const request = reads.begin(() => box.isConnected);
     loaded = (async () => {
       let data, refused = null;
       try {
-        data = await api("hc/transcript", params(), {signal});
+        data = await api("hc/transcript", params(), {signal: request.signal});
       } catch (error) {
         data = null; refused = error?.code;
       }
-      if (!current()) return null;
+      if (!request.current()) return null;
       if (refused === "auth_required" || refused === "actor_required") {
         // This target has a recording, but this device may not see it: one line says where it can be seen.
-        list.replaceChildren();
-        head.replaceChildren(el("h4", "会話の文字"));
-        say(TRANSCRIPT_SIGN_IN);
-        box.hidden = false;
+        signIn();
         return null;
       }
+      // A read that overlapped a write can revoke access, but cannot replace its editor,
+      // even if the write has already failed by the time this response arrives.
+      if (duringSave || turn !== saveTurn) return displayed;
       if (!Array.isArray(data?.recordings)) {
         // A failed read keeps what is on screen; a first read that fails shows nothing.
-        if (!list.children.length) box.hidden = true;
+        if (needsCorrectionRead) say("訂正を保存しました。最新の会話を取得できませんでした。「会話の文字を更新する」を押してください。");
+        else if (!list.children.length) box.hidden = true;
         return null;
       }
       if (transcriptPlayer.owner && box.contains(transcriptPlayer.owner)) transcriptPlayer.stop();
+      if (needsCorrectionRead || message.textContent === TRANSCRIPT_SIGN_IN) say("");
+      needsCorrectionRead = false;
+      const {signal, current} = pages.begin(() => box.isConnected);
       const drawn = data.recordings.map((row, index) => ({row, index, items: [], next: null, rows: new Map(), marks: null, signal, current}));
+      displayed = drawn;
       list.replaceChildren(...drawn.map(drawRecording));
       box.hidden = !drawn.length;
       // A text still being made, or one that changed under a pointer, is read again from here.
       head.replaceChildren(el("h4", "会話の文字"), refresh);
       await Promise.all(drawn.filter(item => item.row.state === "ready").map(item => more(item)));
-      return drawn;
+      return current() ? drawn : null;
     })().catch(() => null);
     return loaded;
   }
@@ -309,6 +345,7 @@ function createTranscript(target, patient, isMeeting) {
         tools.ontoggle = async () => {
           if (!tools.open || mounted) return;
           mounted = true;
+          const turn = saveTurn;
           const nodes = [];
           const playSegment = n => {
             reveal(item, n);
@@ -338,6 +375,8 @@ function createTranscript(target, patient, isMeeting) {
             })),
           ]);
           if (!item.current() || !tools.isConnected) return;
+          // Retrying the review data also replaces the editor. A failed save must keep it.
+          if (item.triageBar && (savingBar || turn !== saveTurn)) return;
           const marksFailed = marksRes === null;
           let correctionsFailed = false;
           const corrections = {};
@@ -381,11 +420,22 @@ function createTranscript(target, patient, isMeeting) {
                 seg?.focus?.();
                 seg?.scrollIntoView?.({block: "nearest"});
               },
-              onSavingChange: busy => {
-                if (busy) setSavingBar(review);
-                else if (savingBar === review) setSavingBar(null);
+              onSavingChange: (busy, error) => {
+                if (busy) {
+                  if (savingBar || !item.current() || item.triageBar !== review) return false;
+                  ++saveTurn;
+                  posting = true;
+                  setSavingBar(review);
+                } else if (savingBar === review) {
+                  posting = false;
+                  if (error?.code === "auth_required" || error?.code === "actor_required") signIn();
+                  setSavingBar(null);
+                }
               },
-              onCorrected: () => list.contains(review) ? reload() : null,
+              onCorrected: () => {
+                posting = false;
+                return visitTranscriptRefresh(targetId, {correctedPatient: patientId});
+              },
               playbackControl: {
                 playSegment,
                 seekBack: seconds => {
@@ -457,6 +507,10 @@ function createTranscript(target, patient, isMeeting) {
     if (!current()) return false;
     const failed = error => {
       if (!current()) return false;
+      if (error?.code === "auth_required" || error?.code === "actor_required") {
+        signIn();
+        return false;
+      }
       item.pageProblem = error?.code === "not_found" ? TRANSCRIPT_CHANGED : "会話の文字を読めませんでした。「会話の文字を更新する」を押してください。";
       if (item.more) item.more.disabled = false;
       say(item.pageProblem);
@@ -691,7 +745,6 @@ function createTranscript(target, patient, isMeeting) {
   // Opens one statement: ref is {audio_id, version, segment, start, end}; without a position the whole statement is
   // marked. Without a statement the first one of the recording opens. False when it is not there any more. Only the latest ref draws and moves the focus: one that was still
   // being read when a newer came is dropped.
-  let opening = 0;
   async function open(ref, active = () => true) {
     const turn = ++opening;
     const back = document.activeElement;
@@ -792,11 +845,12 @@ function createTranscript(target, patient, isMeeting) {
   }
   const handle = {box, open, forDraft};
   box.visitTranscript = handle;
-  audioObserve(transcriptBoxes, {box, visitId: isMeeting ? null : targetId, meetingId: isMeeting ? targetId : null,
+  audioObserve(transcriptBoxes, {box, patientId, visitId: isMeeting ? null : targetId, meetingId: isMeeting ? targetId : null,
     reload, api: handle, cancel() {
       ++opening;
       reads.cancel();
-      loaded = null;
+      pages.cancel();
+      loaded = displayed = null;
     }});
   reload();
   return handle;
