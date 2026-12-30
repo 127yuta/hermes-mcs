@@ -35,9 +35,9 @@ function rxPrnSource({item, number, positions}, member, jump) {
     el("span", rxInstructionLine(target, rxTimings(item.timings), period, "根拠 " + (source || "不明") + edition)));
 }
 
-function rxPrnRecord(model) {
+function rxPrnRecord(model, row) {
   const state = model.index.state;
-  if (state === "unreadable" || model.instructions.some(ref => ref.stale && ref.item.kind === "schedule")) {
+  if (state === "unreadable" || row.staleSchedule) {
     return "対象や期間を特定できない追加指示があります。原本を確認してください。";
   }
   if (state === "unavailable") return "追加指示の有無は不明です。原本を確認してください。";
@@ -103,7 +103,7 @@ function rxViewPrn(entry, row, model, jump) {
   const blocks = [];
   const unselected = (row.retypedUsage || !unreadable_direction && usage) && line.direction && !line.direction.code;
   const mismatch = !unreadable_direction && line.direction?.code && row.formConflict;
-  const usageWarning = mismatch ? "用法と剤形が一致しません。" + (row.source ? "用法か剤形を選び直してください。" : "原本を確認してください。") :
+  const usageWarning = mismatch ? rxDirectionFormWarning(row.source) :
     unselected && (row.source ? "用法を候補から選んでください。" : "用法を原本で確認してください。");
   // No individual period's condition represents the full set of instructions.
   let heading = mismatch ? "頓服・用法要確認" : unselected ? "頓服・用法未選択" :
@@ -135,7 +135,7 @@ function rxViewPrn(entry, row, model, jump) {
   const facts = rxPrnDose(row, rules, times, caption, usageWarning);
   const usageLabel = usageWarning && row.source ? "入力中の用法" : heading && "用法";
   rxPrnCaption(row, caption, reason, times, usageLabel);
-  if (!blocks.length) blocks.push(el("div", rxPrnRecord(model), "rx-prn-limits"));
+  if (!blocks.length) blocks.push(el("div", rxPrnRecord(model, row), "rx-prn-limits"));
   entry.className = [entry.className, "rx-prn"].filter(Boolean).join(" ");
   entry.replaceChildren(label, facts, ...blocks, caption, ...marks);
 }

@@ -861,9 +861,22 @@ def prn_interval_review(entry):
     return {"prn_intervals": intervals} if any("min_interval_minutes" in i for i in intervals.values()) else {}
 
 
-def compare_prior_instructions(previous, current, pairs):
-    """Keep review values separate from the axis/position-only notices used outside the editor."""
-    items = [{**item, **prn_interval_review(entry)} for item, entry in _prior_rows(previous, current, pairs)]
+def compare_prior_instructions(previous, current, pairs, *, include_numbers=False):
+    """Only edition detail needs instruction numbers. Never include values or confirmation evidence."""
+    if include_numbers:
+        # Pairing keeps the original objects, even when two orders share every drug row.
+        def numbers(course):
+            return {id(item): number for number, item in enumerate(course["instructions"], 1)}
+
+        old, new = numbers(previous), numbers(current)
+    items = []
+    for item, entry in _prior_rows(previous, current, pairs):
+        item = {**item, **prn_interval_review(entry)}
+        if include_numbers:
+            item.update(previous_number=old.get(id(entry["prescribed"])), current_number=new.get(id(entry["dispensed"])))
+        items.append(item)
+    if include_numbers:
+        items.sort(key=lambda item: item["current_number"] or len(new) + item["previous_number"])
     states = {item["status"] for item in items}
     status = "different" if "different" in states else "uncomparable" if "uncomparable" in states else "same"
     return {"status": status, "items": items}

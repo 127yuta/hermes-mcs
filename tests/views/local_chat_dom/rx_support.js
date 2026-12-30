@@ -18,6 +18,7 @@ function leavingEditors() {
 }
 // Synthetic prescriptions use official usage codes with fully invented products.
 const RX_TEST_AM = {code: "1011000400000000", name: "１日１回朝食後　服用", forms: ["1", "4", "6", "9"], per_day: 1, site: 0};
+const RX_TEST_12H = {code: "1022000000000000", name: "１日２回　１２時間毎　服用", forms: ["1", "4", "6", "9"], per_day: 2, site: 0, timings: []};
 const RX_TEST_MEALS = {code: "1013044400000000", name: "１日３回朝昼夕食後　服用", forms: ["1", "4", "6", "9"], per_day: 3, site: 0};
 const RX_TEST_PRN = {code: "1050110000000000", name: "疼痛時　服用", forms: ["2", "4", "6", "9"], per_day: null, as_needed: true, site: 0};
 const RX_TEST_SKIN = {code: "2B72000000000000", name: "１日２回　塗布", forms: ["3", "6", "9"], per_day: 2, site: 3};
@@ -185,5 +186,5 @@ function rxReviewLinks({fields, controls}) {
   return [...values, ...controls.flatMap(node => node.querySelectorAll(".rx-review-jump"))];
 }
 
-module.exports = {rxReviewLinks, leavingEditors, RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine,
+module.exports = {rxReviewLinks, leavingEditors, RX_TEST_AM, RX_TEST_12H, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine,
   rxFillLine, rxChecked, rxWorkspaceHarness, rxRps, rxPreviousRecord, rxSplitFill};

@@ -131,7 +131,7 @@ function rxReadPositions(form, values, equal, submitted = rxSubmittedPositions(f
 // Convert a view reference while its projection is current, before leaving the
 // view. Retain the actual object for the way back, never a position or a label.
 function rxViewReference(grid, ref, submitted) {
-  const {row, group, mix, number, section, timing, member} = ref;
+  const {row, group, mix, number, section, timing, member, cell, starts_on, ends_on} = ref;
   const source = line => submitted ? submitted.sent[line.position - 1]?.row : line.source;
   if (row) {
     const target = source(row);
@@ -139,16 +139,19 @@ function rxViewReference(grid, ref, submitted) {
     return {row: target, key: target?.dataset.key, period: ref.period && submitted.sent[row.position - 1]?.rp, section: owner?.item};
   }
   if (ref.exclusion) return {kind: "exclusions", item: submitted.prep.get("exclusions." + ref.exclusion)?.item};
+  // A time narrows the target only together with its medicine.
+  const at = member && {timing, member: source(member)};
   if (number) return {item: (submitted ? submitted.references : grid.instructions)[number - 1],
-    kind: "instructions", rule: ref.rule, timing, member: member && source(member)};
+    kind: "instructions", rule: ref.rule, ...at};
   const kind = group ? "prep_groups" : "mixes";
   const index = group?.group_no ?? mix?.mix_no;
-  return {kind, item: submitted ? submitted.prep.get(kind + "." + index)?.item : (group || mix)?.source};
+  return {kind, item: submitted ? submitted.prep.get(kind + "." + index)?.item : (group || mix)?.source,
+    ...at, ...(cell && {cell, starts_on, ends_on})};
 }
 
 // A drug has one input even if several sections of the preparation view show it.
 function rxSameInput(a, b) {
-  return a && b && ["row", "key", "period", "item", "rule", "timing", "member", "input"].every(key => a[key] === b[key]);
+  return a && b && ["row", "key", "period", "item", "rule", "timing", "member", "cell", "input"].every(key => a[key] === b[key]);
 }
 
 // Keep the reviewed texts intact. The same renderer supplies corrections in
@@ -215,6 +218,11 @@ function rxInputTarget(grid, ref) {
   const key = grid.prepPositions().get(item);
   if (!key || !key.startsWith(kind + ".")) return null;
   const input = grid.prepTarget(...key.split("."));
+  if (ref.cell) {
+    const {member, timing, starts_on, ends_on} = ref;
+    if (!input || !grid.table.contains(member) || !item.keys.includes(member.dataset.key)) return null;
+    return {input, open: () => input.openCell(member, {key: member.dataset.key, timing, starts_on, ends_on})};
+  }
   const part = {prep_groups: "label", mixes: "ratio_text", exclusions: "pack_exclusion"}[kind];
   return input && {input, open: () => input.openProblem(part)};
 }
