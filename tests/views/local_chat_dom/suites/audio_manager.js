@@ -237,9 +237,11 @@ async function checkAudioManagerPanelAndLocalSummaryFlow() {
         unavailable_reason: "この台帳には文字起こしの本文がないため、要約を作成できません。", fields: []},
     };
 
+    let holdList, holdDetail;
     const apiFn = async (route, query) => {
       apiCalls.push({route, query: {...query}});
       if (route === "hc/audio-recordings") {
+        if (holdList) return holdList(query);
         let items = [...listItems];
         if (query.context) items = items.filter(i => i.context_kind === query.context);
         if (query.q) items = items.filter(i => i.patient_name.includes(query.q));
@@ -250,6 +252,7 @@ async function checkAudioManagerPanelAndLocalSummaryFlow() {
         };
       }
       if (route === "hc/audio-recording") {
+        if (holdDetail) return holdDetail();
         if (query.audio === 101) return detail101();
         if (query.audio === 102) return detail102;
         throw new Error("not_found");
@@ -371,6 +374,60 @@ async function checkAudioManagerPanelAndLocalSummaryFlow() {
     await ctxSelect.onchange();
     await settle();
     assert.equal(panel.querySelectorAll(".audio-manager-item").length, 1);
+
+    stacked.matches = true;
+    const search = find(panel, node => node.getAttribute?.("aria-label") === "患者検索");
+    const typeSearch = value => {
+      search.focus();
+      search.value = value;
+      search.dispatchEvent(new sandbox.Event("input"));
+    };
+    const cleared = () => {
+      assert.equal(panel.getSelectedAudioId(), null);
+      assert.equal(panel.getActiveDetail(), null);
+      assert.equal(panel.querySelectorAll(".audio-manager-item").length, 0);
+      assert.equal(panel.querySelector(".audio-manager-detail-pane").querySelectorAll("button").length, 0);
+      assert.equal(document.activeElement, search);
+    };
+    ctxSelect.value = "";
+    await ctxSelect.onchange();
+    await panel.selectRecording(102);
+    refresh.focus();
+    await refresh.onclick();
+    assert.equal(panel.getSelectedAudioId(), 102);
+    assert.equal(document.activeElement, refresh);
+    const reads = [];
+    holdList = query => new Promise((resolve, reject) => reads.push({query, resolve, reject}));
+    typeSearch("花子");
+    cleared();
+    await runTimers();
+    assert.equal(reads[0].query.q, "花子");
+    reads[0].reject(new Error("network"));
+    await settle();
+    cleared();
+    assert.match(content(panel), /録音の一覧を読み込めませんでした/);
+
+    typeSearch("太郎");
+    await runTimers();
+    typeSearch("花子");
+    await runTimers();
+    reads[2].resolve({items: [listItems[0]]});
+    await settle();
+    reads[1].resolve({items: [listItems[1]]});
+    await settle();
+    assert.equal(panel.getSelectedAudioId(), 101);
+    assert.equal(document.activeElement, search);
+    let finishDetail;
+    holdDetail = () => new Promise(resolve => {finishDetail = resolve;});
+    const delayed = panel.querySelector(".audio-manager-item").onclick();
+    typeSearch("該当なし");
+    await runTimers();
+    reads[3].resolve({items: []});
+    await settle();
+    finishDetail(detail101());
+    await delayed;
+    cleared();
+    assert.match(content(panel), /条件に合う録音がありません/);
 
     // Filter empty state
     const prevCalls = apiCalls.length;

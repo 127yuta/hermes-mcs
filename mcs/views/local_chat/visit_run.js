@@ -639,7 +639,7 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
       // A reopened run has new controls while the previous ones may still be sending the last piece.
       const recording = audioRecordingState(row.visit_id);
       if (recording === "starting") return "録音の準備が終わるまでお待ちください。";
-      if (recording === "stopping") return "録音を止めています。停止後にもう一度「実施として記録」を押してください。";
+      if (recording === "stopping") return "Macに録音を保存できたか確認しています。確認が終わったら、もう一度「実施として記録」を押してください。";
       if (recording) return "画面の下の帯で録音を止めてから、実施として記録してください。";
       if (root.querySelector('[aria-busy="true"]') || editingControls(root).some(editor => editor !== form))
         return "ほかの入力を先に保存してください。";

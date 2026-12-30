@@ -3,5 +3,9 @@
   "title": "録音を止めた後の表示と、狭い画面での録音一覧の操作を改善",
   "summary": "マイクを切った後、Macへの録音の保存を確認中のときと、停止や保存の結果が分からないとき、録音に欠けがあるときを区別します。訪問記録の保存は別の操作です。幅899px以下の録音管理では、録音を選ぶと詳細の見出しに移り、「録音一覧に戻る」で選んだ録音に戻れます。",
   "upgrade": "追加操作は不要です。録音の既定設定、同意の条件、送信方法、停止時の待ち時間は変わりません。",
-  "refs": ["mcs/views/local_chat/visit_audio.js", "mcs/views/local_chat/audio_manager.js"]
+  "details": [
+    "録音管理で検索条件を変えると、前の患者の一覧と詳細を閉じます。読み込みに失敗した場合も、前の録音は操作できません。",
+    "録音の保存確認中に「実施として記録」を押すと、確認が終わってからもう一度押すよう案内します。"
+  ],
+  "refs": ["mcs/views/local_chat/visit_run.js", "mcs/views/local_chat/visit_audio.js", "mcs/views/local_chat/audio_manager.js"]
 }

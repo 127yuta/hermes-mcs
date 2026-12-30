@@ -434,7 +434,7 @@ async function checkVisitCompletionWaitsForRecorder() {
     const stopped = button(band(), "録音を止める").onclick();
     await settle();
     await complete();
-    assert.match(content(form), /停止後にもう一度/);
+    assert.match(content(form), /Macに録音を保存できたか確認しています。確認が終わったら、もう一度「実施として記録」/);
     assert.doesNotMatch(content(band()), /会話を録音中/);
     assert.deepEqual(reviews, []);
     release();
@@ -495,7 +495,7 @@ async function checkReopenedVisitWaitsForRecorder() {
       assert.equal(box.recordingState(), "stopping");
       assert.doesNotMatch(content(box), /別の端末/);
       await complete();
-      assert.match(content(form), /停止後にもう一度/);
+      assert.match(content(form), /Macに録音を保存できたか確認しています。確認が終わったら、もう一度「実施として記録」/);
       assert.deepEqual(reviews, ["結果を待たずに閉じる"]);
       release();
       await settle();
