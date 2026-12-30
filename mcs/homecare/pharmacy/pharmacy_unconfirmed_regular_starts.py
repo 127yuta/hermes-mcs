@@ -148,7 +148,7 @@ def _line_snapshot(cur_line, prev_rx, prev_end_str, *, batch_current=False):
         start, end, origin = None, None, ORIGIN_CLEARED
     elif manual:
         start, end, origin = raw_s, raw_e, raw_o if raw_o in _MANUAL_ORIGINS else ORIGIN_MANUAL
-    elif orig_start or orig_end:
+    elif orig_start or orig_end or (raw_o and raw_o in _ORIG_IN_ORIGINS):
         start, end, origin = eff_s, eff_e, ORIGIN_ORIGINAL
     elif eff_s is not None or eff_e is not None:
         start, end, origin = eff_s, eff_e, raw_o
@@ -288,9 +288,19 @@ def plan_candidates(current, entries, *, reference_ended_on=None, disabled=False
         rs = sorted(set([r for _, rl, _, _ in items for r in rl] + [c for cond, c in ((len(prev_ends) > 1, "different_previous_end"),
                     (len(items) > 1 and ((any(c for _, _, _, c in items) and any(rl for _, rl, _, _ in items)) or len(days_set) > 1), "mixed_rp")) if cond]))
         (candidates.append((rp_no, next(iter(prev_ends)), items)) if not rs and len(prev_ends) == 1 else excluded.append(_excluded_rp(rp_no, items, rs)))
-    counts = Counter(pe for _, pe, _ in candidates)
-    winners = [d for d, c in counts.items() if c == max(counts.values())] if counts else []
-    common_end, eligible = reference_ended_on if reference_ended_on is not None else (winners[0] if len(winners) == 1 else None), []
+    by_end = {}
+    for rp_no, day, items in candidates:
+        group = by_end.setdefault(day, {"ended_on": day, "rp_nos": [], "positions": []})
+        group["rp_nos"].append(rp_no)
+        group["positions"].extend(row["position"] for row, _, _, _ in items)
+    if len(by_end) > 1:
+        base["reference_end_groups"] = [by_end[day] for day in sorted(by_end)]
+        for group in base["reference_end_groups"]:
+            group["positions"].sort()
+    most = max((len(group["rp_nos"]) for group in by_end.values()), default=0)
+    winners = [day for day, group in by_end.items() if len(group["rp_nos"]) == most]
+    common_end = reference_ended_on if reference_ended_on is not None else (winners[0] if len(winners) == 1 else None)
+    eligible = []
     for rp_no, prev_end, items in candidates:
         (eligible.append({"rp_no": rp_no, "positions": [s["position"] for s, _, _, _ in items], "days": items[0][0]["days"],
                           "previous_ended_on": prev_end, "previous_prescription_id": ref_rx_id, "previous_version": ref_ver, "selected": False, "lines": [dict(s) for s, _, _, _ in items]})
