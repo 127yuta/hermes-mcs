@@ -1138,7 +1138,7 @@ async function savedEvidenceScope() {
     const form = make(1, rx, () => {}), [row] = form.grid.rows();
     await settle();
     row.openMore();
-    assert.ok(button(row.moreBox, "根拠を比較"));
+    assert.ok(button(row.moreBox, "保存版を比較"));
     assert.match(content(row.moreBox), /保存版を照合中/);
     h.model.staff[0].active = false;
     form.refreshActorRead();

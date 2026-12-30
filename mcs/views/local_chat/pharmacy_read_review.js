@@ -680,7 +680,7 @@ function rxSavedComparison(grid, rail, record) {
   };
   const bind = (row, eligible, residual) => {
     const rx = record(), ordinal = row.loadedPosition, saved = rx.lines[ordinal - 1];
-    const button = el("button", "根拠を比較", "text-button", {type: "button", "aria-expanded": "false"});
+    const button = el("button", "保存版を比較", "text-button", {type: "button", "aria-expanded": "false"});
     const summary = el("span", "", "", {role: "status"});
     const host = el("div", null, "rx-evidence-host", summary, button);
     row.moreLabel.after(host);
@@ -708,12 +708,12 @@ function rxSavedComparison(grid, rail, record) {
       back(button);
     });
     async function load(expand) {
-      const revision = active?.panel === panel && active.revision;
-      clear();
       const scope = grid.operationScope();
       const live = () => scope() && allowed() && record() === rx && rxShown(button) && grid.table.contains(row) &&
         row.closest("form")?.entryResume.ready();
       if (!live()) return;
+      const revision = active?.panel === panel && active.revision;
+      clear();
       active = {host, panel, summary, button, live};
       const read = reads.begin();
       summary.textContent = "保存版を照合中…";
@@ -756,7 +756,7 @@ function rxSavedComparison(grid, rail, record) {
     button.onclick = () => panel.parentNode ? back(button) : load(true);
     return () => {
       host.hidden = !allowed() || record() !== rx;
-      button.setAttribute("aria-label", row.drugLabel + " " + saved.drug_name + "の根拠を比較");
+      button.setAttribute("aria-label", row.drugLabel + " " + saved.drug_name + "の保存版を比較");
       if (!host.hidden && !shown && rxShown(button)) load(false);
       shown = !host.hidden;
       check();

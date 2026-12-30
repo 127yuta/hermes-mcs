@@ -403,17 +403,18 @@ function residualCorrection(row) {
   const {patient_id: patient, prescription_id: prescription, version} = rx;
   const product = ["drug_name", "drug_code", "code_system"];
   const same = line => product.every(k => (line[k] || "") === (saved[k] || ""));
-  const matches = () => !row.amountRow.hidden && hc.patient === patient && scopeAllowsPatient(patient) &&
+  const matches = () => grid.table.contains(row) && !row.amountRow.hidden && hc.patient === patient && scopeAllowsPatient(patient) &&
     grid.viewSource() === rx && !rx.voided_at && rx.patient_id === patient && rx.prescription_id === prescription &&
     rx.version === version && row.loadedPosition === ordinal && rx.lines[ordinal - 1] === saved &&
     grid.rows().filter(r => r.loadedPosition === ordinal).length === 1 && !row.editingProduct && !row.amountCheck &&
     same(row.line) && product.every(k => row.inputs[k].value.trim() === (saved[k] || "")) &&
     row.inputs.unit.value.trim() === saved.dosage?.unit;
-  const eligible = () => grid.record === rx && rxProfession() && matches();
+  const eligible = () => rxProfession() && matches();
   const reads = sectionRuntime({turn: 0}, "turn");
   const button = el("button", "残薬調整を確認", "text-button", {type: "button"});
   const result = el("div", null, "", {role: "status", "aria-atomic": "true"});
-  const split = residualSplit(row, grid, rx, eligible);
+  // Evidence follows the last save. The split plan is bound to the edition opened in this grid.
+  const split = grid.record === rx ? residualSplit(row, grid, rx, eligible) : null;
   const area = el("div", null, "actor-restricted", button, result, split);
   // The last column is the right side on desktop and the only column on a narrow screen.
   area.style.gridColumn = "-2 / -1";
@@ -495,6 +496,7 @@ function residualSplit(row, grid, rx, eligible) {
   const stale = "回答または処方の版が変わりました。回答を再読み込みし、訂正元と照合してください。";
   load.onclick = async () => {
     reset();
+    if (!active()) return;
     const valid = grid.operationScope(), id = turn;
     sameScope = rxWriteScope(row.closest("form"), rx.patient_id, rx).current;
     const current = () => id === turn && sameScope() && valid() && active();

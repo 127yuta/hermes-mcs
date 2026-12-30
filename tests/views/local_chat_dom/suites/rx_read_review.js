@@ -1045,7 +1045,7 @@ async function checkSavedComparison() {
     await settle();
     assert.deepEqual(reads(), [{part: "source-comparison", patient: 1, id: 7, version: 3}]);
     assert.match(content(row.moreBox), /原指示28日分→保存版21日分（実績記録なし）/);
-    const open = button(row.moreBox, "根拠を比較"), comparison = () => form.querySelector(".rx-evidence");
+    const open = button(row.moreBox, "保存版を比較"), comparison = () => form.querySelector(".rx-evidence");
     assert.equal(comparison(), null);
     open.focus();
     await open.onclick();
@@ -1107,7 +1107,7 @@ async function checkSavedComparison() {
     reply = () => data;
     other.openMore();
     await settle();
-    await button(other.moreBox, "根拠を比較").onclick();
+    await button(other.moreBox, "保存版を比較").onclick();
     finish(data);
     await pending;
     assert.equal(other.moreBox.contains(comparison()), true);
