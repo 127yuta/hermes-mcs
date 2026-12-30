@@ -321,6 +321,84 @@ function checkRxScheduleStages() {
   } finally {h.restore();}
 }
 
+async function checkRxScheduleRecordedDates() {
+  const h = rxWorkspaceHarness(), a = "2027-01-04", b = "2027-01-05";
+  const q = quantity("1", "single"), dates = {pattern: "specific_dates", dates: [a], per_day: 1, quantity: q};
+  const steps = [a, b].map((date, i) => ({starts_on: date, ends_on: date, per_day: 1,
+    quantity: i ? quantity("1/2", "single") : q, timings: i ? ["morning"] : []}));
+  const values = [{...dates, start_basis: "unknown"}, dates, {pattern: "titration", direction: "decrease", steps},
+    {pattern: "specific_dates", dates: [b]}, dates];
+  const lines = ["", "透析日", "漸減", "月のみ", ""].map((text, i) => drug({rp_no: i + 1,
+    drug_code: "69000000" + (i + 1), started_on: a, ended_on: b, days: 2, single: "1",
+    supplements: text ? [{kind: i === 2 ? "1" : "5", text}] : []}));
+  const instructions = values.map((v, i) => instruction(v, {targets: [{scope: "line", number: i + 1}]}));
+  const record = rxPreviousRecord({issued_on: a, lines, instructions, rp_numbers: [1, 2, 3, 4, 5], prep_groups: [], mixes: []});
+  const saved = structuredClone(record), form = h.run("rxForm")(1, record, () => assert.fail("view must not save"));
+  document.body.append(form);
+  try {
+    await settle();
+    const snapshot = () => JSON.stringify([form.grid.collect(), form.grid.collectInstructions(), h.posts, h.reads]);
+    const before = snapshot(), jumps = [];
+    const history = h.run("rxReadView")(record).querySelector(".rx-dose-table");
+    const review = h.run("rxDoseTable")(() => record, ref => jumps.push(ref.number), "登録前の確認");
+    form.querySelector('[data-rx-view="dose"]').click();
+    for (const root of [history, review, form.querySelector(".rx-view-body")]) {
+      if (root === history || root === review) {root.open = true; root.ontoggle();}
+      const view = root.querySelector(".rx-schedule-view"), details = view.querySelectorAll(".rx-schedule-days");
+      assert.equal(details.length, 5);
+      for (const [i, detail] of details.entries()) {
+        const row = detail.parentNode;
+        if (i === 4) {
+          assert.match(content(row), /朝.*1日1回.*1回 製剤量 1錠/s);
+          continue;
+        }
+        assert.match(content(row), /回数.*時点.*確認/);
+        detail.open = true; detail.ontoggle();
+        const date = i === 3 ? b : a;
+        detail.querySelector('[data-date="' + date + '"]').click();
+        const selected = detail.querySelector(".rx-schedule-selection");
+        assert.match(content(selected), /選択日.*追加指示.*回数.*時点.*確認/s);
+        assert.doesNotMatch(content(row), /1日1回|処方行の記載/);
+        if (i !== 2) assert.doesNotMatch(content(row), /朝/);
+        if (i !== 3) assert.match(content(selected), /指示の記載.*1回 製剤量 1錠/s);
+        if (i === 2) {
+          assert.doesNotMatch(content(selected), /朝/);
+          button(detail, "第2段階").click();
+          assert.match(content(selected), /第2段階.*指示の記載.*朝.*1回 製剤量 1\/2錠/s);
+        }
+        if (root === history) assert.equal(selected.querySelector("button"), null);
+        if (root === review) button(selected, "追加指示" + (i + 1)).click();
+      }
+      assert.match(content(root.querySelector(".rx-view-rule")), /1日1回/);
+    }
+    assert.deepEqual(jumps, [1, 2, 3, 4]);
+    assert.equal(snapshot(), before);
+    assert.deepEqual(record, saved);
+    const read = scheduleReader(h);
+    for (const text of ["朝食後", "月のみ"]) {
+      const plan = read([instruction(dates, {timings: ["morning"]})], {supplements: [{kind: "5", text}]});
+      const [day] = plan.byDate.get(a);
+      assert.equal(day.perDay, undefined);
+      assert.equal(day.quantity, undefined);
+      assert.match(h.run("rxScheduleDayText")(day), /指示の記載.*朝.*1回 製剤量 1錠/);
+    }
+    const pending = instruction(undefined, {status: "unknown", timings: ["morning"], starts_on: a, ends_on: a});
+    const pair = instruction({...dates, per_day: 2, start_basis: "unknown"});
+    const split = read([pair, pending], {timings: ["morning", "evening"], per_day: 2});
+    const [check, remaining] = split.byDate.get(a);
+    assert.equal(check.kind, "check");
+    assert.equal(check.check.number, 2);
+    assert.equal(remaining.perDay, undefined);
+    assert.equal(remaining.quantity, undefined);
+    assert.doesNotMatch(h.run("rxScheduleDayText")(remaining), /夕|1日2回/);
+    const master = {...RX_TEST_AM, timings: ["morning"]};
+    const coded = read([instructions[0]], {timings: []}, {direction_masters: {[master.code]: master}});
+    assert.equal(coded.fromCode, false);
+    assert.doesNotMatch(h.run("rxScheduleDayText")(coded.byDate.get(a)[0]), /朝|1日1回/);
+    assert.equal(read([instruction(dates)], {supplements: [{kind: "2", text: "一包化"}]}).byDate.get(a)[0].perDay, 1);
+  } finally {form.remove(); h.restore();}
+}
+
 function checkRxScheduleAllocation() {
   const h = rxWorkspaceHarness();
   try {
@@ -885,6 +963,7 @@ module.exports = [
   whenPharmacy(collected("1727 用法マスターと服用時点の矛盾を直すまで間隔や指定日から日別の量を表示しない", checkRxScheduleTimingConflict)),
   whenPharmacy(collected("1727 再確認が必要な指示の薬は理由を残し、毎日薬の日付を展開しない", checkRxScheduleRecheck)),
   whenPharmacy(collected("1727 段階と時点の重なり・空白・数量基準を保つ", checkRxScheduleStages)),
+  whenPharmacy(collected("1727 起点不明や用法補足があるときは指定日・段階の記載と薬別の回数を区別する", checkRxScheduleRecordedDates)),
   whenPharmacy(collected("1727 共有指示を薬と段階の時点に絞り、共通の指示量と回数を割り当てない", checkRxScheduleAllocation)),
   whenPharmacy(collected("1727 朝だけの指定日を処方全体に追加しても夕の隔日指示を保つ", checkRxScheduleUncoveredInterval)),
   whenPharmacy(collected("1727 矛盾する日と時点だけを期間要確認にし、他の指示量を保つ", checkRxSchedulePeriodConflict)),

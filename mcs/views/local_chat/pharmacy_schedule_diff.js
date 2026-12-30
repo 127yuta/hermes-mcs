@@ -57,6 +57,13 @@ function rxChangeDose(row, timing, date, {periods, active, plan}) {
   }
   const {entry, pattern, starts_on, ends_on, timings, check} = active[0];
   const course = active.length === 1 ? plan?.courses.find(c => c.entry === entry) : null;
+  if (course?.allocationCheck) {
+    state.allocationCheck = true;
+    const recorded = (plan.byDate.get(date) || []).filter(d => d.entry === entry && d.recorded != null &&
+      (!d.timings.length || d.timings.includes(timing))).map(d => rxInstructionLine(
+        pattern === "specific_dates" && "指定日", d.step && "第" + d.step + "段階", d.recorded)).filter(Boolean);
+    if (recorded.length) state.fields["指示の記載"] = recorded;
+  }
   // Calendar checks can already explain a missing time. A period check is
   // also in course.reasons, so report it only once, with its original number.
   if (!check && course?.reasons.length) {
@@ -64,7 +71,7 @@ function rxChangeDose(row, timing, date, {periods, active, plan}) {
   } else if (!timing) warn("服用時点不明");
   for (const p of active) {
     if (p.entry) state.sources.add(p.entry);
-    if (p.entry?.item.value?.start_basis === "unknown") state.warnings.push("起点不明");
+    if (!course?.allocationCheck && p.entry?.item.value?.start_basis === "unknown") state.warnings.push("起点不明");
     if (p.check) {
       const scope = !timing && p.pending && rxTimings(p.timings);
       warn(rxInstructionLine(scope && scope + "の指示", rxScheduleReason(p.entry, p.check)));
@@ -398,7 +405,10 @@ function rxViewScheduleDiff(body, model, jump, schedules, context) {
       list.replaceChildren();
       for (const change of visible) {
         const {row, timing, before, after, axes} = change;
-        const label = rxInstructionLine(RX_TIMINGS[timing] || "時点不明", axes.length ? axes.join("・") : "変更なし");
+        const held = before.allocationCheck || after.allocationCheck;
+        const time = RX_TIMINGS[timing];
+        const label = rxInstructionLine(time && held ? "照合する時点　" + time : time || "時点不明",
+          axes.length ? axes.join("・") : "変更なし");
         const title = el("div", null, "", el("strong", label, axes.includes("前後不明") ? "hc-caution" : ""),
           el("div", null, "", rxViewDrug(row, jump)), rxDrugCaption(row, model.rx));
         list.append(el("div", null, "rx-change-row", title,

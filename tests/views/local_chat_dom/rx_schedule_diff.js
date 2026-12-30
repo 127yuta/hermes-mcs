@@ -45,6 +45,44 @@ function select(panel, day) {
 const axes = result => Array.from(result, item => [item.row.position, item.timing, ...item.axes]);
 const visible = panel => panel.querySelectorAll(".rx-change-row");
 
+function checkRecordedScheduleChanges() {
+  const h = rxWorkspaceHarness();
+  try {
+    const dates = {pattern: "specific_dates", dates: [change], quantity: quantity("1"), per_day: 1};
+    const steps = [first, change].map((starts_on, i) => ({starts_on, ends_on: i ? last : seventh,
+      quantity: quantity(i ? "1/2" : "1"), per_day: 1}));
+    for (const [value, supplements] of [
+      [{...dates, start_basis: "unknown"}, []],
+      [dates, [{kind: "5", text: "透析日"}]],
+      [{pattern: "titration", steps, direction: "decrease"}, [{kind: "1", text: "漸減"}]],
+      [{pattern: "specific_dates", dates: [change]}, [{kind: "5", text: "月のみ"}]],
+    ]) {
+      const lines = [drug(1, "A", {supplements, single: "1"}), drug(2, "B", {started_on: change})];
+      const rx = {lines, instructions: [instruction("schedule", value, undefined, undefined, [])]};
+      const [held, normal] = compare(h, rx).compare(change);
+      assert.deepEqual([...held.axes], ["前後不明"]);
+      assert.deepEqual([...normal.axes], ["期間開始"]);
+      assert.match(held.after.warnings.join(), /回数.*時点.*確認/);
+      assert.equal(held.after.fields["回数"], undefined);
+      assert.equal(held.after.fields["用量"], undefined);
+      if (value.steps) {
+        assert.match(held.before.fields["指示の記載"][0], /第1段階.*1回 製剤量 1錠/);
+        assert.match(held.after.fields["指示の記載"][0], /第2段階.*1回 製剤量 1\/2錠/);
+      }
+      const root = document.createElement("div");
+      h.run("rxDrawDoseView")(root, rx, "dose");
+      const panel = open(root.querySelector(".rx-change"));
+      select(panel, change);
+      const [row] = visible(panel);
+      assert.match(content(row), /前後不明.*選択日 2028-01-08.*追加指示1/s);
+      assert.doesNotMatch(content(row.querySelector("strong")), /^朝/);
+      for (const side of row.querySelectorAll(".rx-change-side")) {
+        assert.doesNotMatch(content(side), /1日1回|服用指定の対象外|用量　/);
+      }
+    }
+  } finally {h.restore();}
+}
+
 function checkScheduleChanges() {
   const h = rxWorkspaceHarness();
   try {
@@ -853,6 +891,7 @@ async function checkDraftChangeView() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1740 起点や補足の照合が必要な薬だけ日別の回数と時点の比較を保留する", checkRecordedScheduleChanges)),
   whenPharmacy(collected("1740 同じ版の薬・剤・時点ごとに包装と期間開始、組の対象を分ける", checkScheduleChanges)),
   whenPharmacy(collected("1740 夕だけの別包と粉砕の解除は朝に適用せず、以前の包装を再開しない", checkEveningOnly)),
   whenPharmacy(collected("1740 重なり、空白、起点や時点不明を残し、補足を指示に変換しない", checkScheduleBoundaries)),
