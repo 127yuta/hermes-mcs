@@ -2300,7 +2300,8 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     else if (!paging || !table.contains(editedDrug)) editedDrug = null;
     grid.fitDrugName(editedDrug);
   }
-  function refresh(target = document.activeElement, step = 0) {
+  let lastReveal = null;
+  function refresh(target = document.activeElement, step = 0, measured = null) {
     if (closed || !port.clientHeight) return;
     fitDrugName();
     // Clearing the error can make the page fit without another focusBox call.
@@ -2362,6 +2363,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     if (step) port.scrollTop = lower;
     align();
     pageRoom = room;
+    lastReveal = null;
     if (wanted && !target.closest(".rx-menu") && upper > lower) {
       // A static column header scrolls away on short screens. This extra
       // space is usable within a long row, without changing page breaks.
@@ -2374,8 +2376,15 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
       const notice = (wanted.querySelector(".rx-c-name")?.querySelector(".rx-diff") ||
         wanted.querySelector(".rx-rp-head"))?.getBoundingClientRect();
       const start = notice && notice.top < box.top && box.bottom - notice.top <= pageRoom ? notice.top : box.top;
-      reveal(port, {top: start, bottom: box.bottom}, bottom - pageRoom, bottom);
-      align();
+      // A second observer can run after the reader has scrolled within the row.
+      // Compare the scroll limits that show the field, independent of scrollTop.
+      const offset = port.scrollTop - bottom;
+      const min = box.bottom + offset, max = start + offset + pageRoom;
+      lastReveal = {target, min, max};
+      if (measured?.target !== target || measured.min !== min || measured.max !== max) {
+        reveal(port, {top: start, bottom: box.bottom}, bottom - pageRoom, bottom);
+        align();
+      }
     }
     revealImpact(preview, summary, target);
     const span = (a, b) => a === b ? a : a + "〜" + b;
@@ -2432,6 +2441,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   const blur = async ({target}) => {
     resizeSource?.removeEventListener("resize", resized);
     clearImpact();
+    lastReveal = null;
     const field = focusField(target);
     const label = field?.contains(medicine) ? medicine : countRp;
     if (!field?.contains(label)) return;
@@ -2448,9 +2458,10 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
       !node.closest("tr")?.dataset.pageAway && node.tabIndex >= 0 && rxShown(node, table) && node.getClientRects().length);
     if (field) {event.preventDefault(); field.focus({preventScroll: true});}
   };
+  const remeasure = () => refresh(document.activeElement, 0, lastReveal);
   const resize = () => {
     if (!form.isConnected) {disconnect(); return;}
-    refresh();
+    remeasure();
   };
   // Reflow can change the height of the table and the number of page buttons.
   // Measure after the observer has finished delivering the current layout.
@@ -2460,7 +2471,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   });
   // A replacement or a different expanded row can keep exactly the same
   // total height. Only observe changes that pagination itself never writes.
-  const changes = globalThis.MutationObserver && new MutationObserver(() => refresh());
+  const changes = globalThis.MutationObserver && new MutationObserver(remeasure);
   function disconnect() {
     if (closed) return;
     closed = true;
