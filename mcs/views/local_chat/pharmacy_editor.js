@@ -182,7 +182,7 @@ function rxServerProblem(row, rp, name) {
     RX_EP_ERRORS[name] || RX_EP_ERRORS[group + "." + part] || "入力を確認してください。";
   return {target, text};
 }
-function rxProblems(form, serverFields = [], order = new Map()) {
+function rxProblems(form, serverFields, order = new Map()) {
   const grid = form.grid, issues = new Map();
   // Keep the place of a corrected field in the current prescription. Only
   // references survive the next edit, never these temporary display offsets.
@@ -224,7 +224,7 @@ function rxProblems(form, serverFields = [], order = new Map()) {
   if (grid.bulkDays) issue(grid.bulkDays, "日数を反映するか、一括入力をやめてください。");
   // An editor shares the item's position. Only an unsaved new item needs its own slot.
   place(...grid.legend.querySelectorAll(".rx-prep-edit"), grid.prepInput);
-  grid.prepProblems?.(issue, serverFields || []);
+  grid.prepProblems?.(issue, serverFields);
   if (grid.instructions) place(...grid.instructions.map((_, i) => grid.instructionTarget(i + 1)), grid.instructionInput);
   grid.instructionProblems?.(issue, serverFields || []);
   grid.medication?.problems(issue, serverFields || []);
@@ -877,7 +877,8 @@ function rxDrawMarks(grid, data) {
   for (const node of grid.diffNodes || []) node.remove();
   grid.diffNodes = [];
   const marks = data?.previous && data.marks;
-  if (!marks) {grid.setComparison?.(data); return;}
+  const warnings = new Set();
+  if (!marks) {grid.setPrepWarnings?.(warnings); grid.setComparison?.(data); return;}
   const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
   const seen = new Map();
   const show = (target, state, text) => {
@@ -889,7 +890,7 @@ function rxDrawMarks(grid, data) {
     const warning = state === "uncertain" || state === "missing";
     const node = el("span", text, "rx-diff chip chip-" + (warning ? "warn" : "info"));
     target.append(node);
-    if (warning && target.prepItem) target.closest(".rx-prep-list")?.showPrepTarget(target);
+    if (warning && target.prepItem) warnings.add(target.prepItem);
     grid.diffNodes.push(node);
   };
   const states = {changed: "変更", added: "追加", uncertain: "対応未確定", missing: "今回の処方に記載なし"};
@@ -939,6 +940,7 @@ function rxDrawMarks(grid, data) {
       }
     }
   }
+  grid.setPrepWarnings?.(warnings);
   grid.setComparison?.(data);
 }
 
@@ -1815,7 +1817,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return {issues: rxProblems(form, fields, order), order};
   };
   const refreshProblems = (jump = false, checked = null) => {
-    const fields = applicable?.();
+    const fields = applicable?.() || [];
     // A locally blocked retry still needs any unrelated server errors.
     const {issues, order} = checked && !fields?.length ? checked : validate(fields);
     invalidDates = new Set(issues.map(issue => issue.input).filter(invalidDate));

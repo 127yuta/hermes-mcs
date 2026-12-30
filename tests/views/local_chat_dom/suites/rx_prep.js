@@ -56,6 +56,32 @@ async function checkPrepList() {
     assert.equal(boundary.grid.legend.querySelector("details"), null);
     assert.ok(boundary.grid.legend.contains(boundary.grid.prepTarget("exclusions", 4)));
     assert.ok(document.activeElement === boundary.grid.prepTarget("exclusions", 4));
+    h.run("rxProblems")(boundary.form); // Local preview preflight has no new server result.
+    assert.ok(!boundary.grid.legend.querySelector("details"));
+    h.run("rxProblems")(boundary.form, []);
+    assert.ok(boundary.grid.legend.querySelector("details").open);
+    assert.ok(document.activeElement === boundary.grid.prepTarget("exclusions", 4));
+
+    // A date edit clears a comparison without redrawing the rows or buttons.
+    const many = workspace(h, sample(20));
+    await settle();
+    const uncertain = Array.from({length: 17}, (_, i) =>
+      ({kind: "one_pack", number: i + 1, positions: [i + 1], state: "uncertain", fields: []}));
+    const comparison = groups => ({previous: {issued_on: "2026-11-01"}, marks: {groups, lines: [], missing: [], mixes: []}});
+    const draw = h.run("rxDrawMarks");
+    draw(many.grid, comparison(uncertain));
+    assert.equal(many.grid.legend.querySelector("summary"), null);
+    const date = many.form.querySelector('[name="issued_on"]');
+    date.focus();
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, comparison([]));
+    h.type(many.form, "2026-11-18", date);
+    assert.match(content(many.grid.legend.querySelector("summary")), /一包化 20件/);
+    h.flush(); await settle();
+    delete h.writes["pharmacy/prescription.preview"];
+    const compact = many.grid.legend.querySelector("details");
+    assert.ok(!compact.open && document.activeElement === date);
+    assert.deepEqual(compact.querySelectorAll("button").map(node => node.prepItem.group_no),
+      Array.from({length: 20}, (_, i) => i + 1));
 
     const four = workspace(h, sample(4));
     await settle();
@@ -153,6 +179,17 @@ async function checkPrepList() {
     legend.querySelector(".rx-prep-list").open = true;
     legend.querySelector(".rx-prep-list").lastElementChild.scrollTop = 86;
     restored.grid.prepTarget("prep_groups", 6).focus();
+    draw(restored.grid, comparison([uncertain[5]]));
+    assert.ok(outside(document.activeElement) && document.activeElement === restored.grid.prepTarget("prep_groups", 6));
+    h.model.meta.module_recovery = {pharmacy: ["onetime"]};
+    restored.grid.refreshProblems();
+    assert.ok(outside(document.activeElement) && document.activeElement === restored.grid.prepTarget("prep_groups", 6));
+    assert.match(content(document.activeElement), /対応未確定/);
+    assert.match(content(legend.querySelector("summary")), /一包化 4件/);
+    draw(restored.grid, comparison([]));
+    assert.ok(legend.querySelector(".rx-prep-list").contains(document.activeElement));
+    h.model.meta.module_recovery = {};
+    restored.grid.refreshProblems();
     h.model.meta.module_recovery = {pharmacy: ["onetime"]};
     restored.grid.refreshProblems();
     assert.ok(legend.querySelector(".rx-prep-list").open);
