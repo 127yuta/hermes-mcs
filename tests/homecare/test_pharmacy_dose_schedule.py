@@ -152,6 +152,18 @@ class PharmacyDoseScheduleTests(TestCase):
             out = dose_schedule.expand_drug_schedule({**am, "usage": a, "free_text": b})
             self.assertEqual(out["planned_doses"], 14)
 
+    def test_master_meal_phase_is_independent_of_administration_route(self):
+        for code, slots, text in (("1112040400000000", ["morning", "evening"], "朝夕食前"),
+                                  ("1311000400000000", ["morning"], "朝食前"),
+                                  ("1011000500000000", ["morning"], "朝食前"),
+                                  ("1011000600000000", ["morning"], "朝食直後")):
+            with self.subTest(code=code):
+                item = _item(direction=_dir(code=code), timings=slots, per_day=len(slots))
+                self.assertEqual(dose_schedule.expand_drug_schedule(item)["planned_doses"], 28 * len(slots))
+                conflict = dose_schedule.expand_drug_schedule({**item, "free_text": text})
+                self.assertIsNone(conflict["planned_doses"])
+                self.assertIn("usage_free_text_conflict", conflict["unresolved_reasons"])
+
     def test_an_hour_interval_is_not_a_fixed_morning_and_evening(self):
         out = dose_schedule.expand_drug_schedule(_item(direction=_dir(code="1022000000000000"),
                                                        ends_on=None, consecutive_days=14))

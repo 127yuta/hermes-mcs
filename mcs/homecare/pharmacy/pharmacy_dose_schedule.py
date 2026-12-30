@@ -30,7 +30,7 @@ _PACKAGING_ONLY = re.compile(
     r"(?:(?:薬袋|袋|分包紙)に)?(?:曜日|日付|服用日|患者名|氏名|服用量|薬品名)を印(?:字|刷))(?:する|してください)?")
 _SITE_ONLY = re.compile(r"[左右両](?:側)?|(?:[左右両](?:側)?)?(?:上腕|前腕|腕|肩|眼|耳|鼻|手|足|下肢|腹部|背部|胸部|患部)")
 _AMOUNT_ONLY = re.compile(r"(?:1回(?:につき|量)?:?)?[0-9]+(?:[./][0-9]+)?(?:錠|カプセル|包|粒|個|枚|本|滴|単位|mg|g|μg|mL|ml)")
-_MEAL_SUFFIX = re.compile(r"直?[前後]")
+_MEAL_SUFFIX = re.compile(r"直?[前後]|事中|2時間後")
 _KNOWN_NON_DAILY_RE = re.compile(
     r"隔日|隔週|奇数日|偶数日|(?:[2-9]|[1-9][0-9]+)日(?:ごと|毎|に[0-9]+回)|[0-9一二三四五六七八九十]+日(?:おき|置き)|"
     r"週|曜|(?:[月火水木金土日][・、/]?){2,7}|[(【\[][月火水木金土日][)】\]]|"
@@ -247,7 +247,8 @@ def _check_text(text: str, slots: list[str], reasons: list[str], non_daily_code:
                 *, phases, per_day=None, authoritative=False) -> None:
     if not text:
         return
-    compact = _compact_text(text)
+    # 正式用法だけはマスタの時点判定と同じく、全角空白より後の投与方法を切り離す。
+    compact = _compact_text(text.split("　", 1)[0] if authoritative else text)
     if parsed := _parse_daily_text(compact):
         count, mentioned = parsed
         for slot, phase in mentioned.items():
@@ -255,6 +256,8 @@ def _check_text(text: str, slots: list[str], reasons: list[str], non_daily_code:
                 _add(reasons, conflict_code)
         if authoritative:
             return
+        if any(phase in ("事中", "2時間後") for phase in mentioned.values()):
+            return _add(reasons, unconfirmed_code)
         counts = ({len(slots)} if slots else set()) | ({per_day} if type(per_day) is int else set()) | ({len(mentioned)} if mentioned else set())
         if (count is not None and any(count != n for n in counts)) or (slots and mentioned and mentioned.keys() != set(slots)):
             _add(reasons, conflict_code)
