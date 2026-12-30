@@ -396,6 +396,19 @@ class CourseScheduleTests(TestCase):
         plan = _plan(alt, timings=["morning", "evening"])
         self.assertEqual([d["timings"] for d in plan["schedule"]], [["morning"], ["evening"]] * 3 + [["morning"]])
 
+    def test_explicit_daily_is_checked_against_the_expanded_days(self):
+        alternate = _inst(value={"pattern": "every_other_day"})
+        for fields in (dict(comment="毎日服用してください"), dict(usage="【分１ 毎日朝食後服用】")):
+            result = _plan(alternate, **fields)
+            self.assertIn("free_text_non_daily", result["unresolved_reasons"])
+            self.assertEqual(result["schedule"], [])
+            self.assertIsNone(result["planned_doses"])
+        self.assertEqual(_plan(alternate, comment="毎日体温測定")["planned_doses"], 4)
+        amount = _step(4, 6)["quantity"]
+        for value in (dict(pattern="alternating", steps=[dict(quantity=amount), dict(quantity=dict(amount, amount="2"))]),
+                      dict(pattern="titration", steps=[_step(4, 6), _step(7, 10)])):
+            self.assertEqual(_plan(_inst(value=value), usage="毎日朝食後")["planned_doses"], 7)
+
     def test_every_step_must_fit_the_instruction_slots(self):
         for pattern in ("alternating", "titration"):
             for invalid in (["noon"], ["morning", "noon"]):

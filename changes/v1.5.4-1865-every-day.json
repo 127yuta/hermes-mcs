@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "毎日服用する指示の照合",
+  "summary": "服用量を交互に変えたり段階的に減らしたりする場合も、毎日服用する指示と日程が合えば、服用予定の計算と剤の分離を進められます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "「分1 毎日朝食後」などの表記も照合します。12時間ごとに1日2回などの正式用法では、時刻が未入力でも時点に依存しない日程と暦日数を照合できます。"
+  ],
+  "refs": [
+    "#1865",
+    "#1781",
+    "mcs/homecare/pharmacy/pharmacy_dose_schedule.py",
+    "docs/specs/pharmacy-rp-split-plan.md"
+  ]
+}

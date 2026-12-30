@@ -28,7 +28,7 @@ _EXCLUDED_KINDS = frozenset({"prn", "topical", "injection", "other"})
 _EXCLUDED_FORMS = frozenset({"2", "3", "4", "5", "6", "9"})
 _EXCLUDED_INST_KINDS = frozenset({"injection", "injection_mix", "continuous_infusion", "narcotic_pca", "topical_mix"})
 _NON_DAILY = frozenset(p for p in SCHEDULE_PATTERNS if p not in ("daily", "prn_conditional"))
-_HOURLY = re.compile(r"[0-9]+時間(?:毎|ごと|おき|置き)")
+_HOURLY = re.compile(r"([0-9]+)時間(?:毎|ごと|おき|置き)")
 _PRINT_TARGET = r"(?:曜日|日付|服用日|患者名|氏名|服用量|薬品名)"
 _PACKAGING_ONLY = re.compile(
     r"(?:^|(?<=[、,。;]))(?:一包化|粉砕|分包|粉砕して一包化|半錠に分割|"
@@ -43,7 +43,7 @@ _KNOWN_NON_DAILY_RE = re.compile(
     r"漸減|漸増|休薬|中止|再開|交互|指定日|頓服|頓用|必要時|適宜|透析日|疼痛時|"
     r"[0-9]+[～〜~-][0-9]+回")
 _DAILY_COUNT_PREFIX = re.compile(r"(?:(?:1|一)日に?|毎日)([0-9]{1,2}|[一二三四五六七八九十]{1,3})回")
-_DOSE_VERBS = ("を服用する", "服用する", "を内服する", "内服する", "を飲用する", "飲用する", "を服用", "を内服", "を飲用", "服用", "内服", "飲用")
+_DOSE_VERBS = ("を服用してください", "服用してください", "を内服してください", "内服してください", "を服用する", "服用する", "を内服する", "内服する", "を飲用する", "飲用する", "を服用", "を内服", "を飲用", "服用", "内服", "飲用")
 _TEXT_CONNECTORS = ("及び", "並びに", "、", "・", "と", "に")
 _MEAL_SLOTS = {"朝": "morning", "昼": "noon", "夕": "evening"}
 _SLOT_WORDS = {**_MEAL_SLOTS, "起床時": "waking", "就寝前": "bedtime", "寝る前": "bedtime", "眠前": "bedtime", "就寝": "bedtime"}
@@ -229,7 +229,12 @@ def _slot_timing(text: str, pos: int):
 
 
 def _parse_daily_text(text: str):
-    rest = _strip_dose_verb(_compact_text(text))
+    rest = _compact_text(text)
+    if rest.startswith("【") and rest.endswith("】"):
+        rest = rest[1:-1]
+    rest = _strip_dose_verb(rest)
+    # 「分1」は服用日の回数を表す。「毎日」とは区別する。
+    rest = re.sub(r"^分([0-9]{1,2})(?![0-9])", r"1日\1回", rest)
     pos, count, mentioned, daily = 0, None, {}, False
     while pos < len(rest):
         pos = _consume_connectors(rest, pos)
@@ -257,14 +262,12 @@ def _parse_daily_text(text: str):
 class _TextTimings:
     """同じ薬の記載を相互に照合する。本文から時点や回数を補って登録・計算しない。"""
 
-    def __init__(self, slots, per_day, interval, rules, reasons):
+    def __init__(self, slots, per_day, reasons):
         self.slots = set(slots)
         self.count = per_day or len(slots) or None
         self.phases = {}
         self.reasons = reasons
-        self.spaced = type(interval) is int and interval > 1 or any(
-            r.get("status") == "confirmed" and isinstance(r.get("value"), dict)
-            and r["value"].get("pattern") != "daily" for r in rules)
+        self.daily = None
 
     def check(self, text, non_daily_code, conflict_code, unconfirmed_code, *, authoritative=False):
         if not text:
@@ -279,8 +282,8 @@ class _TextTimings:
                 _add(self.reasons, non_daily_code if conditional else unconfirmed_code)
             return
         count, mentioned = parsed
-        if self.spaced and ("毎日" in compact or "連日" in compact):
-            _add(self.reasons, non_daily_code)
+        if "毎日" in compact or "連日" in compact:
+            self.daily = non_daily_code
         for slot, phase in mentioned.items():
             if not authoritative and phase in ("事中", "2時間後") and self.phases.get(slot) != phase:
                 _add(self.reasons, unconfirmed_code)
@@ -336,6 +339,10 @@ def _check_comment(item, slots, checks, reasons, rules, changes):
             _add(reasons, "free_text_non_daily")
 
 
+def _variable_direction(entry):
+    return any(entry.get(k) for k in ("variable", "interval", "condition", "specify_count"))
+
+
 def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, reasons: list[str], rules, changes):
     explicit = _decode_timings(item.get("timings"), reasons)
     raw_usage, raw_free = item.get("usage"), item.get("free_text")
@@ -350,8 +357,7 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
             (usage_text and usage_text != entry["name"], "usage_direction_conflict"),
             (entry["per_day"] is not None and per_day not in (None, entry["per_day"]), "per_day_direction_conflict"),
             (explicit and master_slots and set(explicit) != set(master_slots), "timings_direction_conflict"),
-            (any(entry.get(k) for k in ("variable", "interval", "condition", "specify_count"))
-             or _HOURLY.search(_compact_text(entry["name"])), "usage_direction_unresolved"),
+            (_variable_direction(entry) or _HOURLY.search(_compact_text(entry["name"])), "usage_direction_unresolved"),
         ):
             if bad:
                 _add(reasons, code)
@@ -373,7 +379,7 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
                       (slots and per_day not in (None, len(slots)), "per_day_timings_conflict")):
         if bad:
             _add(reasons, code)
-    checks = _TextTimings(slots, per_day, item.get("interval_days"), rules, reasons)
+    checks = _TextTimings(slots, per_day, reasons)
     usage = usage_text or (entry["name"] if entry else "")
     checks.check(usage, "free_text_non_daily", "usage_free_text_conflict", "usage_daily_unconfirmed",
                  authoritative=bool(entry and usage == entry["name"]))
@@ -388,7 +394,7 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
             elif sup["kind"] != "3":  # 隔日は構造化日程と照合する
                 checks.check(_supplement_instruction(sup), "supplement_non_daily_unresolved",
                              "supplement_conflict", "supplement_daily_unconfirmed")
-    return slots, source
+    return slots, source, checks.daily
 
 
 def _resolve_dates(item: dict, reasons: list[str], max_days: int):
@@ -512,7 +518,7 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
         return _result(key, item, "excluded", basis, exclusion_reason=exclusion, starts_on=raw_s if isinstance(raw_s, str) and calendar_date(raw_s) else None, ends_on=raw_e if isinstance(raw_e, str) and calendar_date(raw_e) else None)
 
     rules = [r for r in matched if r.get("kind") == "schedule"]
-    slots, timing_source = _resolve_timings(item, direction, entry, reasons, rules, changes)
+    slots, timing_source, daily = _resolve_timings(item, direction, entry, reasons, rules, changes)
     if (pat := item.get("schedule_pattern")) not in (None, "daily"):
         _add(reasons, f"non_daily_schedule:{pat}" if isinstance(pat, str) and pat in _NON_DAILY else "non_daily_schedule:unknown")
     if item.get("steps"):
@@ -524,7 +530,7 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
     interval = _checked_interval(item, direction, rules, slots, reasons)
     if rules or interval and interval > 1 or item.get("interruptions") or item.get("holds"):
         basis["timing_source"] = timing_source
-        return _expand_courses(key, item, basis, slots, rules, reasons, max_days, interval, changes)
+        return _expand_courses(key, item, basis, slots, rules, reasons, max_days, interval, changes, daily)
     starts_on, ends_on, span, start_basis, days_kind, end_derivation, truncated = _resolve_dates(item, reasons, max_days)
     basis.update(start_basis=start_basis, days_kind=days_kind, end_derivation=end_derivation, timing_source=timing_source)
     first_t, last_t = _bounds(item, changes, slots, starts_on, ends_on, reasons)
@@ -746,16 +752,22 @@ def fits_calendar_days(line, rules, slots, days):
     shortened = dict(line, days=days, ended_on=None, derived_end=None)
     reasons = []
     direction, entry = _direction_and_entry(shortened, reasons)
-    _resolve_timings(shortened, direction, entry, reasons, rules, ())
+    _, _, daily = _resolve_timings(shortened, direction, entry, reasons, rules, ())
     interval = _checked_interval(shortened, direction, rules, slots, reasons)
     # 暦日だけの照合では、時点未入力や正式用法がないこと自体は不一致ではない。
     # 補足や備考に残る別の日程、時点や回数の矛盾は通常の服用予定と同じく保留する。
-    if slots is None or set(reasons) - {"usage_daily_unconfirmed", "timings_unresolved"}:
+    tolerated = {"usage_daily_unconfirmed", "timings_unresolved"}
+    if not slots and entry and not _variable_direction(entry):
+        # 「1日2回 12時間毎」などの正式用法なら、何時からかは決めず日付だけを比べる。
+        hours = _HOURLY.search(_compact_text(entry["name"]))
+        if hours and entry.get("per_day") and int(hours[1]) * entry["per_day"] == 24:
+            tolerated.add("usage_direction_unresolved")
+    if slots is None or set(reasons) - tolerated:
         return False
-    return all(_fits_calendar_rule(shortened, rule, slots, interval) for rule in rules)
+    return all(_fits_calendar_rule(shortened, rule, slots, interval, daily) for rule in rules)
 
 
-def _fits_calendar_rule(line, rule, slots, interval):
+def _fits_calendar_rule(line, rule, slots, interval, daily):
     value, days = rule["value"], line["days"]
     if (value.get("start_basis") and not rule.get("starts_on")
             or value.get("calendar_days", days) != days or value["pattern"] == "prn_conditional"):
@@ -775,7 +787,7 @@ def _fits_calendar_rule(line, rule, slots, interval):
         if len(parts) != 1 or parts[0][0] == "gap":
             return False
         count += parts[0][0] == "dose"
-    return (count > 0 or value["pattern"] == "cycle") and value.get("dose_days", count) == count
+    return (not daily or count == days) and (count > 0 or value["pattern"] == "cycle") and value.get("dose_days", count) == count
 
 
 def _course_days(course, until, reasons):
@@ -885,7 +897,7 @@ def _daily_evidence(days, slots, pending, rests, first, last, first_t, last_t, r
     return schedule
 
 
-def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval, changes):
+def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval, changes, daily):
     # 行の服用日数は全時点を合わせた日付集合と照合する。交付日数は期間に変換しない。
     counts = [item.get("dose_days")]
     if item.get("days_kind") == "dose_days":
@@ -958,6 +970,9 @@ def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval, ch
             days.setdefault(day, []).append(part)
     _course_gaps(courses, slots, days, until)
     schedule = _daily_evidence(days, slots, pending, rests, first, last, first_t, last_t, reasons)
+    if daily and len(schedule) != calendar_span(first, until):
+        _add(reasons, daily)
+        schedule = []
     if truncated and any(n is not None for n in counts):
         schedule = []
     if not reasons and any(n not in (None, len(schedule)) for n in counts):
