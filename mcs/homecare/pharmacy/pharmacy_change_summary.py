@@ -239,7 +239,8 @@ def _medication_records(pid, current, rows, edition):
         record = {
             "patient_id": pid, "source_key": current.get("source_id"),
             "department": current.get("department"), "base_edition": edition, "before_ref": before_ref,
-            "after_ref": after_ref, "position": pos if row is not None else None, "rp_no": item.get("rp_no"),
+            "after_ref": after_ref, "position": pos if row is not None else None,
+            "rp_no": row["rp_no"] if row is not None else None,
             "change_kind": None, "relation": item.get("relation"), "role": item.get("role"),
             "timings": _timings(item.get("timings") or (row and row["line"].get("timings"))),
             "effective_period": {k: item.get(k) for k in ("starts_on", "first_timing", "ends_on", "last_timing")
