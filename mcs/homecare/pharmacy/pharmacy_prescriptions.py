@@ -827,11 +827,12 @@ def _paper_write_basis(values, prep, *, before=None, read=None):
 
 def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
               expected_previous_key=None, expected_allergies_digest=UNREVIEWED, expected_digest=UNREVIEWED, read=None,
-              registration_choice=registration.OMITTED):
+              registration_choice=registration.OMITTED, carryover=None):
     """The checked prescription creation inside a caller's transaction.
 
     Only ``pharmacy_read_session.verify`` supplies ``read``. Its origin and the prescription are acquired together,
-    so a second registration of the same block is refused even for a different patient (``read_registered``)."""
+    so a second registration of the same block is refused even for a different patient (``read_registered``).
+    ``carryover`` is the server's checked evidence of adopted periods; only the creation audit keeps it."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     if not isinstance(values, dict):
@@ -878,6 +879,8 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
         saved["regular_copy"] = prep["regular_copy"]
     elif "copy_row_ids" in prep:
         saved["copy_row_ids"] = prep["copy_row_ids"]
+    if carryover is not None:
+        saved["carryover"] = carryover
     audit(db, actor, "pharmacy.prescription.create", prescription_id, None, saved)
     if selected is not None:
         audit(db, actor, "pharmacy.prescription.separate", prescription_id, None,
@@ -1571,7 +1574,8 @@ def restore(db, prescription_id, note, *, expected_version, actor,
 
 
 def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry,
-                       expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
+                       expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
+                       ctx=None):
     """The checked period confirmation inside a caller's transaction; pharmacists only, office staff stop at drafts.
 
     The version is the one the pharmacist looked at, so periods edited since then are never confirmed unseen."""
@@ -1590,6 +1594,8 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
     if before.get("medication_changes"):
         from pharmacy_medication_review import check_period_references
         check_period_references(db, before)
+    from pharmacy_carryover_registration import recheck_periods
+    recheck_periods(db, before, ctx)
     now = time.time()
     db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=?, period_confirmed_at=?, version=version+1, "
                "updated_at=? WHERE prescription_id=? AND version=?", (actor, now, now, prescription_id, expected_version))
@@ -1597,9 +1603,10 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
 
 
 def confirm_periods(db, prescription_id, *, expected_version, actor, registry,
-                    expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
+                    expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
+                    ctx=None):
     """Confirm the dosing periods of one prescription as checked by a pharmacist."""
     with transaction(db):
         return confirm_periods_tx(db, prescription_id, expected_version=expected_version, actor=actor, registry=registry,
                                   expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version,
-                                  expected_allergies_digest=expected_allergies_digest)
+                                  expected_allergies_digest=expected_allergies_digest, ctx=ctx)

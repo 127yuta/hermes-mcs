@@ -38,6 +38,7 @@ import pharmacy_supply_observations as supply_observations
 import pharmacy_receipts as receipts
 import pharmacy_residuals as residuals
 import pharmacy_residual_evidence
+import pharmacy_carryover_registration as carryover_registration
 import pharmacy_inquiries as inquiries
 from pharmacy_contact_topics import inquiries_for_contacts as inquiries_for_contacts
 import pharmacy_change_impact
@@ -1520,7 +1521,7 @@ def _write_prescription_create(db, body, op, ctx):
         # A read can expire before we know whether its registration committed.
         # Only the dated receipt can establish that outcome without a second write.
         values = body.get("values")
-        if (body.get("read") is not None or body.get("dispensing_link") is not None
+        if (body.get("read") is not None or body.get("dispensing_link") is not None or "carryover" in body
                 or isinstance(values, dict) and (values.get("medication_changes") or "regular_copy" in values)):
             raise InvalidFields(["request_key"])
         return _register_prescription(db, body, ctx, sample)
@@ -1565,7 +1566,8 @@ def _register_prescription(db, body, ctx, sample):
         # お薬手帳のコードからの登録（#1429）は、撮った時の条件をこの取引の中で確かめ直す。
         read = _verified_read(db, body, body.get("values"), ctx)
         expected_digest = body.get("expected_digest", prescriptions.UNREVIEWED)
-        if body.get("dispensing_link") is not None:
+        carried = None
+        if body.get("dispensing_link") is not None or "carryover" in body:
             values = body.get("values")
             docs = (read_matches.documents_for(db, values["patient_id"], (read,), actor=ctx.actor, allowed=ctx.allowed)
                     if read and isinstance(values, dict) and values.get("patient_id") else ())
@@ -1574,7 +1576,13 @@ def _register_prescription(db, body, ctx, sample):
                                         expected_source_version=body.get("expected_source_version"),
                                         expected_previous_key=body.get("expected_previous_key"),
                                         read=read, documents=docs)
-            dispensing_api.review_combined(db, body, draft, read, ctx, saving=True)
+            combined = dispensing_api.review_combined(db, body, draft, read, ctx, saving=True,
+                                                      verify_digest="carryover" not in body)
+            if "carryover" in body:
+                digest, carried = carryover_registration.review_registration(
+                    db, body, draft, read, ctx, base=combined["digest"] if combined else draft["digest"])
+                if digest != body.get("expected_digest"):
+                    raise InvalidFields(["expected_digest"])
             expected_digest = draft["digest"]
         record = prescriptions.create_tx(db, body.get("values"), actor=ctx.actor,
                                          registration_choice=body.get("registration_choice", registration.OMITTED),
@@ -1582,12 +1590,13 @@ def _register_prescription(db, body, ctx, sample):
                                          expected_source_version=body.get("expected_source_version"),
                                          expected_previous_key=body.get("expected_previous_key"),
                                          expected_allergies_digest=_allergies_review(body),
-                                         expected_patient_version=body.get("expected_patient_version"), read=read)
+                                         expected_patient_version=body.get("expected_patient_version"), read=read,
+                                         carryover=carried)
         if read and read["remember"]:
             read_mappings.remember_many_tx(db, read["remember"], actor=ctx.actor)
         if confirm:
             record = prescriptions.confirm_periods_tx(db, record["prescription_id"], expected_version=record["version"],
-                                                      actor=ctx.actor, registry=ctx.registry)
+                                                      actor=ctx.actor, registry=ctx.registry, ctx=ctx)
         pharmacy_prep.reason_tx(db, record, body, ctx.actor)
         dispensing.from_registration_tx(db, record, ctx.actor)
         linked_source = dispensing_api.link_combined_tx(db, body, record, read, ctx)
@@ -1633,6 +1642,8 @@ def _write_prescription_preview(db, body, op, ctx):
         raise InvalidFields(["read"])
     if body.get("dispensing_link") is not None and prescription_id is not None:
         raise InvalidFields(["dispensing_link"])
+    if "carryover" in body and prescription_id is not None:
+        raise InvalidFields(["carryover"])
     read = _verified_read(db, body, values, ctx)
     documents = (read_matches.documents_for(db, values["patient_id"], (read,), actor=ctx.actor, allowed=ctx.allowed)
                  if read else ())
@@ -1666,9 +1677,12 @@ def _write_prescription_preview(db, body, op, ctx):
         shown["regular_references"] = pharmacy_medication_review.preview_references(db, draft, body["regular_references"])
     if ref := copying.medication_previous(db, draft):
         shown["medication_previous"] = ref
+    digest = combined["digest"] if combined is not None else draft["digest"]
+    if "carryover" in body and digest is not None:
+        digest, _ = carryover_registration.review_registration(db, body, draft, read, ctx, base=digest)
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in (*prescriptions.HEADER_FIELDS, "issued_on_basis")
-                       if field in draft}, "digest": combined["digest"] if combined is not None else draft["digest"],
+                       if field in draft}, "digest": digest,
             "rp_numbers": draft["rp_numbers"], "unverified_products": draft["unverified_products"],
             "expected_next": None if draft["prescription_kind"] == "temporary"
             else pharmacy_expected.expected_after(draft["lines"], draft["issued_on"], instructions=draft.get("instructions")),
@@ -1691,6 +1705,8 @@ def _write_prescription_update(db, body, op, ctx):
         raise InvalidFields(["registration_choice"])
     if body.get("dispensing_link") is not None:
         raise InvalidFields(["dispensing_link"])
+    if "carryover" in body:
+        raise InvalidFields(["carryover"])  # 引継ぎは新しい登録だけに付く
     if "read" in body:
         raise InvalidFields(["read"])  # 読み取りは新しい登録だけに付く
     _use_dispensed_on(body)
@@ -1793,7 +1809,8 @@ def _write_chart_copy_reverse(db, body, op, ctx):
 def _write_prescription_confirm_periods(db, body, op, ctx):
     return {"record": prescriptions.confirm_periods(db, _id(body.get("id")),
                                                     expected_allergies_digest=_allergies_review(body),
-                                                    actor=ctx.actor, registry=ctx.registry, **_prescription_review(body))}
+                                                    actor=ctx.actor, registry=ctx.registry, ctx=ctx,
+                                                    **_prescription_review(body))}
 
 
 def _write_residual_use(db, body, op, ctx):
