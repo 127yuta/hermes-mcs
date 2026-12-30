@@ -31,12 +31,7 @@ function rxPatientHeading(patientId) {
 function rxSafetyBand(form, patientId, initial, area = form) {
   const opened = ledgerPatient(patientId);
   const range = careRangeGuard();
-  // The register replaces its heading on a basic edit. A clinical edit can
-  // change just the allergy digest, without advancing the patient version.
-  const heading = () => {
-    const patient = ledgerPatient(patientId);
-    return [patient?.version, patient?.allergies_digest];
-  };
+  const heading = () => rxPatientEdition(patientId);
   let seen = heading();
   let reviewed = initial, caution = "";
   // A candidate and multiple history rows can be open while this read settles.
@@ -1645,6 +1640,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   grid.medication = rxMedicationEditor(grid, patientId, current, kind);
   instructions.append(grid.medication.panel);
+  const {dispensingReads} = options;
   let matchButton = null, matched = null;
   const showMatches = data => {
     if (matched === data) return;
@@ -1652,7 +1648,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (matchButton) matchButton.updateMatches(data);
     else if (data?.matches?.length) {
       matchButton = rxMatchButton(patientId, data, () =>
-        !blocked && !busy && !pending && !current && canUseRead() && rxShown(form), form.patientCaution);
+        !blocked && !busy && !pending && !current && canUseRead() && rxShown(form),
+        {sourceVersions: dispensingReads, patientCaution: form.patientCaution});
       if (matchButton) context.append(matchButton);
     }
   };
@@ -1847,6 +1844,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }
       const signal = globalThis.AbortSignal?.timeout?.(15000);
       const prescription = id && (choice ? readSources(id, signal) :
+        source && dispensingReads ? rxPrescriptionDetail(patientId, id, (path, params) => api(path, params, {signal})) :
         api("hc/pharmacy/prescriptions", {patient: patientId, id}, {signal})).catch(() => null);
       const regularRead = replacement?.terms
         ? rxReadRegular(patientId, replacement.terms.issued_on, replacement.terms.used,
@@ -1868,9 +1866,17 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // replacement just as on first selection, using the newly read rows.
     return {canCompare, patientChanged, discardPosition, replacementOwner: replacement && owner,
       verify: id || checkPatient ? verify : null,
-      editionProblem: data => id && !replacement && rxEditionProblem(data, patientId, id, version,
-        {choice, copySource: copy && copySource, copying: !source,
-          refresh: choice && (staffHold || refusal?.active()) ? refreshSources : null}),
+      editionProblem: data => {
+        if (!id || replacement) return;
+        const problem = rxEditionProblem(data, patientId, id, version, {choice, copySource: copy && copySource, copying: !source,
+          refresh: choice && (staffHold || refusal?.active()) ? refreshSources : null});
+        if (problem || !source || !dispensingReads || !form.reviewPatient()) return problem;
+        const latest = data.items[0];
+        if (!dispensingReads.observePrescription(latest)) return "処方と調剤資料を照合できません。処方履歴を更新してください。";
+        // Unlinking can remove the book from this prescription without returning its new edition.
+        const links = latest.three_layer?.dispensing_sources || [];
+        if (comparedBooks?.some(old => !links.some(book => book.read_source_id === old.read_source_id))) comparisonFailed();
+      },
       patientProblem: () => {
         if (!needsPatient() || form.reviewPatient()) return;
         // Retire only the proposal that was waiting for this patient check.
@@ -2024,16 +2030,17 @@ function rxForm(patientId, record, onSaved, options = {}) {
 
   // ---- The outlook: the difference from the prescription a save would be compared with (design 3.15).
   let activeReview = null;
-  const {dispensingReads} = options;
   const linkage = !current && !copiedFrom && !options.dispensingLink
     ? rxDispensingChoice(patientId, options.read, dispensingReads, issued, () => changed(true)) : null;
   if (linkage) (read ? context : sheet).append(linkage.container);
-  let comparedBooks, comparisonList = {}, comparisonReturn = null, reviewReturn = null;
+  // A saved day count can remain visible while an edit awaits its first preview.
+  let comparedBooks = current?.three_layer?.dispensing_sources;
+  let comparisonList = {}, comparisonReturn = null, reviewReturn = null;
   // A correction has no picker. Its comparison depends on the editions returned by the server.
   function retireComparison(books) {
     if (!current || !dispensingReads?.superseded(books)) return false;
     previewTurn++;
-    drawComparison(null);
+    comparisonFailed();
     outlookFailed("調剤資料が更新されました。もう一度計算して、最新の内容を確認してください。");
     activeReview?.invalidate();
     return true;
@@ -2208,7 +2215,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const drawComparison = (data, submission) => {
     comparisonList.links = null;
-    comparedBooks = data?.three_layer?.dispensing_sources;
+    if (current && data) {
+      comparedBooks = data.three_layer?.dispensing_sources;
+      if (dispensingReads && !dispensingReads.observePrescription(current, data)) {
+        throw new Error("処方と調剤資料を照合できません。処方履歴を更新してください。");
+      }
+    }
     rxDrawMarks(grid, data);
     grid.renderInstructionComparison?.(data?.instruction_comparison);
     const prior = data?.previous || data?.medication_previous;
@@ -2224,6 +2236,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // A failed check invalidates dispensing for the entire prescription. Simply
   // opening a legacy record or waiting for the next check does not.
   const comparisonFailed = () => {
+    comparedBooks = null;
     grid.clearDispensingDays();
     drawComparison(null);
   };
@@ -3333,7 +3346,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         input.lines.length > 0 && input.lines.every(line => line.started_on);
       const box = confirmable ? el("input", null, "", {type: "checkbox", name: "confirm_periods", checked: true}) : null;
       const decision = current ? null : rxRegistrationReview(patientId, checked, () =>
-        reviewCurrent() && canSendChoice(box?.checked, false), form.patientCaution);
+        reviewCurrent() && canSendChoice(box?.checked, false), {sourceVersions: dispensingReads, patientCaution: form.patientCaution});
       const accept = () => {
         if (decision) return (removed.length ? "項目を外して" : "") + "別処方として登録" + (box?.checked ? "・期間確定" : "");
         if (removed.length) return current ? "項目を外して保存" : box?.checked ? "項目を外して登録・期間確定" : "項目を外して登録";
@@ -3612,6 +3625,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     priorNotes.remove();
     applicable = null;
     readFocus.reset();
+    comparedBooks = current.three_layer?.dispensing_sources;
     drawComparison(null);
     grid.saved(current);
     grid.loadInstructions?.(current.instructions, {mode: "edit"});

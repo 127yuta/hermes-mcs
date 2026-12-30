@@ -1665,6 +1665,137 @@ async function checkBookRestoredDuringSearch() {
   }, true);
 }
 
+function changeBookScope(h, change) {
+  if (change === "qualification") h.model.staff[0].qualifications = [];
+  if (change === "inactive") h.model.staff[0].active = false;
+  if (change === "missing") h.model.staff = [];
+  if (change === "permission") h.model.meta.write_level = "nonclinical_write";
+  if (change === "read_only") h.model.meta.write_level = "read_only";
+  if (change === "session") h.model.readOnly = true;
+  if (change === "patient") h.model.patientIdentity.version = 3;
+  if (change === "allergy") h.model.patientIdentity.allergies_digest = "f".repeat(64);
+}
+
+async function checkQueueLinkScope(phase, change) {
+  await withReads([scanDraft("A"), scanDraft("B")], async ({h, panel}) => {
+    h.model.patientIdentity = {...h.patient};
+    const {source, pair} = comparisonBook(h);
+    const rx = rxPreviousRecord({lines: [rxElectronicLine("合成A錠", {position: 1})]});
+    h.answers["hc/pharmacy/prescriptions"] = {items: [rx], more: false};
+    let finish;
+    const delay = data => new Promise(resolve => {finish = () => resolve(data);});
+    h.writes["pharmacy/prescription.reconcile-preview"] = body => {
+      const result = {ok: true, data: bookComparison(source, pair, rx, body.pairs)};
+      return phase === (body.pairs ? "comparison" : "opening") ? delay(result) : result;
+    };
+    h.review(() => phase === "approval" ? delay(true) : true);
+    panel.querySelector(".rx-dispensing-history-toggle").click(); await settle();
+    const item = panel.querySelector(".rx-dispensing-item");
+    item.querySelector(".rx-dispensing-open").click(); await settle();
+    const open = item.querySelector(".rx-reconcile-link");
+    open.click(); await settle();
+    const confirm = item.querySelector(".rx-reconcile-link-confirm");
+    if (phase !== "opening") {
+      assert.ok(item.querySelector(".rx-reconcile-diffs"));
+      confirm.click(); await settle();
+    }
+    assert.ok(finish);
+    changeBookScope(h, change);
+    finish(); await settle();
+    assert.equal(h.reviews.length, Number(phase === "approval"));
+    assert.equal(h.posts.filter(([op]) => op.endsWith("prescription.reconcile")).length, 0);
+    assert.equal(item.querySelector(".rx-reconcile-diffs"), null);
+    assert.match(content(item.querySelector(".rx-reconcile-status")), /もう一度照合/);
+    assert.equal(open.disabled, false);
+    if (phase === "opening") assert.equal(item.querySelector(".rx-reconcile-compare"), null);
+    else {
+      assert.equal(item.querySelector('[name="pair-1-1"]').checked, true);
+      assert.equal(confirm.disabled, false);
+    }
+  }, true);
+}
+
+async function openBookCorrection(h, card) {
+  const {source, pair} = comparisonBook(h);
+  source.state = "linked";
+  const rx = rxPreviousRecord({has_linked_dispensing: true, lines: [rxElectronicLine("合成A錠", {position: 1, days: 21})],
+    rp_numbers: [1], prep_groups: [], mixes: []});
+  const projection = (version, days) => {
+    const {three_layer: view} = prescriptionWithBook(rx, source, pair, version);
+    const [book] = view.dispensing_sources;
+    Object.assign(book.comparisons[0].fields, {brand: {status: "same"}, days: {status: "different", prescription: 21, source: days}});
+    book.layer.lines = [{...rx.lines[0], days}];
+    view.layers.dispensed = book.layer;
+    view.comparisons = {registered_vs_dispensed: {rows: [{...pair, status: "different", changed_fields: ["days"]}]}};
+    return view;
+  };
+  h.answers["hc/pharmacy/prescriptions"] = ({id}) => ({items: [id ?
+    {...rx, three_layer: projection(4, 14)} : rx], more: false, previous: []});
+  await card.rxStart.refreshHistory();
+  const row = card.querySelector(".rx-record");
+  row.open = true; row.ontoggle(); await settle();
+  await button(row, "直す").onclick(); await settle();
+  const form = row.querySelector(".rx-workspace");
+  const head = () => content(form.grid.rps()[0].head);
+  assert.match(head(), /処方21日分／今回交付14日分/);
+  const reply = (body, version) => {
+    const view = projection(version, 12);
+    // An unsaved correction has no version of its own. The link refers to the saved prescription.
+    view.layers.registered.header = {prescription_id: rx.prescription_id, version: null};
+    return rxChecked(body, {three_layer: view});
+  };
+  return {form, head, source, reply};
+}
+
+async function checkInitialCorrectionDays(phase) {
+  await withRegistration(true, async h => {
+    h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+    const card = h.run("rxHistory")(1, () => true);
+    document.body.append(card);
+    try {
+      await card.registerReady;
+      const {form, source, head, reply} = await openBookCorrection(h, card);
+      if (phase === "parked") button(card, "別の処方をQRで撮る").click();
+      if (phase === "editing") h.type(form, "合成メモ訂正", form.querySelector('[name="note"]'));
+      const versions = card.rxStart.dispensingVersions;
+      versions.observe([{...source, patient_id: 2, version: 6}, {...source, patient_id: 1, read_source_id: 90, version: 6}]);
+      assert.match(head(), /今回交付14日分/);
+      if (phase === "updated") {
+        h.writes["pharmacy/prescription.preview"] = body => reply(body, 5);
+        h.review(() => false);
+        await submitRead(form);
+        assert.match(head(), /処方21日分／今回交付12日分/);
+        assert.ok(versions.newer(source));
+        versions.observe([{...source, patient_id: 1, version: 6, state: "voided"}]);
+      } else {
+        const toggle = card.querySelector(".rx-open-dispensing-sources");
+        toggle.click(); await settle();
+        const cancel = await bookHistoryChanges(h, card.querySelector(".rx-dispensing-entry"), source)("void", "wrong_patient");
+        cancel(); await settle();
+        toggle.click();
+        if (phase === "parked") {
+          h.writes["pharmacy/prescription.preview"] = body => reply(body, 4);
+          card.querySelector(".rx-parked-resume").click();
+          await settle();
+        }
+      }
+      assert.equal(card.querySelector(".rx-workspace"), form);
+      assert.ok(!form.hidden);
+      assert.doesNotMatch(head(), /今回交付|交付差/);
+      assert.equal(form.grid.rps()[0].inputs.days.value, "21");
+      assert.match(content(form.querySelector(".rx-outlook")), /調剤資料が更新/);
+      if (phase === "editing") assert.equal(form.querySelector('[name="note"]').value, "合成メモ訂正");
+      const checks = Number(phase === "parked" || phase === "updated");
+      assert.equal(h.posts.filter(([path]) => path.endsWith("prescription.preview")).length, checks);
+      h.writes["pharmacy/prescription.preview"] = body => rxChecked(body);
+      await button(form, "もう一度計算する").onclick();
+      assert.equal(h.posts.filter(([path]) => path.endsWith("prescription.preview")).length, checks + 1);
+      assert.doesNotMatch(head(), /今回交付|交付差/);
+      assert.equal(h.created().length + h.updated().length, 0);
+    } finally {card.querySelector(".rx-scan")?.leave(); card.remove();}
+  });
+}
+
 async function checkCancelledCorrectionBook() {
   for (const mode of ["returned", "preview", "submit", "review"]) await withRegistration(true, async h => {
     const {source, pair} = comparisonBook(h);
@@ -1977,3 +2108,12 @@ module.exports = [whenPharmacy(collected("1628 joinedReadReview", joinedReadRevi
   whenPharmacy(collected("1604 checkScanQueueLifetime", checkScanQueueLifetime)),
   whenPharmacy(collected("1604 checkScanQueueOrigins", checkScanQueueOrigins)),
   whenPharmacy(collected("1617 checkScanTechoOneScreenSelectionAndHistory", checkScanTechoOneScreenSelectionAndHistory))];
+
+for (const phase of ["opening", "comparison", "approval"]) {
+  for (const change of ["qualification", "inactive", "missing", "permission", "read_only", "session", "patient", "allergy"]) {
+    module.exports.push(whenPharmacy(collected(`1730 checkQueueLinkScope ${phase} ${change}`, () => checkQueueLinkScope(phase, change))));
+  }
+}
+for (const phase of ["initial", "editing", "parked", "updated"]) {
+  module.exports.push(whenPharmacy(collected("1730 checkInitialCorrectionDays " + phase, () => checkInitialCorrectionDays(phase))));
+}

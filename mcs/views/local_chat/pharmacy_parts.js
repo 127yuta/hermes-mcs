@@ -9,6 +9,11 @@ function rxPatient(patientId) {
   const person = ledgerPatient(patientId);
   return person ? patientRef(person) : ["患者", `患者ID ${patientId}`];
 }
+// A clinical edit can change just the allergy digest without advancing the patient version.
+function rxPatientEdition(patientId) {
+  const patient = ledgerPatient(patientId);
+  return [patient?.version, patient?.allergies_digest];
+}
 const rxSourceName = source => [source.institution || "処方元未登録", source.department].filter(Boolean).join(" ");
 
 const INQUIRY_STATE = {draft: "下書き", sent: "提案済", reflected: "反映", partial: "一部反映",

@@ -478,7 +478,7 @@ function openScan(patientId, onDraft, current, onClose) {
 // Retain only the newest edition and its availability, never the contents of a book.
 function rxDispensingVersions(patientId, owner) {
   const latest = new Map(), writes = new Set(), requests = new Set();
-  // Linked prescriptions open under document.body, outside the patient's register.
+  // Prescription dialogs open under document.body, outside the patient's register.
   const roots = new Set([owner]);
   function watchDialog(dialog) {
     roots.add(dialog);
@@ -539,26 +539,35 @@ function rxDispensingVersions(patientId, owner) {
   }
   // The prescription projects linked editions only. The patient belongs to the
   // prescription, not to the projected rows. A same-content link can predate it.
-  function observePrescription(rx) {
-    const books = rx.three_layer?.dispensing_sources;
-    if (!books?.length) return true;
-    const header = rx.three_layer.layers?.registered?.header;
+  function observePrescription(rx, preview = null) {
+    const view = (preview || rx).three_layer, books = view?.dispensing_sources;
+    if (books == null) return true;
+    if (!Array.isArray(books)) return false;
+    if (!books.length) return true;
+    // A correction has no version of its own. Check every link against the saved prescription
+    // before publishing any of the editions, including links that need a new line comparison.
+    const header = view.layers?.registered?.header;
+    // Older history entries may omit references. A preview has to identify its source.
+    const matches = (value, expected) => value === expected || (!preview && value == null);
+    const sameSource = (source, book) => (source?.patient_id == null || source.patient_id === patientId) &&
+      matches(source?.read_source_id, book.read_source_id) && matches(source?.version, book.version);
     if (rx.patient_id !== patientId || hc.patient !== patientId ||
+        !matches(header?.prescription_id, rx.prescription_id) ||
         (header?.patient_id != null && header.patient_id !== patientId) ||
-        (header?.prescription_id != null && header.prescription_id !== rx.prescription_id) ||
         (header?.version != null && header.version !== rx.version) ||
-        !Array.isArray(books) || books.some(book => {
-          const source = book?.layer?.header;
-          return !Number.isSafeInteger(book?.read_source_id) || book.read_source_id < 1 ||
-            !Number.isSafeInteger(book.version) || book.version < 1 ||
-            (book.prescription_id != null && book.prescription_id !== rx.prescription_id) ||
-            (book.prescription_version != null && (!Number.isSafeInteger(book.prescription_version) ||
-              book.prescription_version < 1 || book.prescription_version > rx.version)) ||
-            (book.patient_id != null && book.patient_id !== patientId) ||
-            (source?.patient_id != null && source.patient_id !== patientId) ||
-            (source?.read_source_id != null && source.read_source_id !== book.read_source_id) ||
-            (source?.version != null && source.version !== book.version);
-        })) return false;
+        new Set(books.map(book => book?.read_source_id)).size !== books.length ||
+        books.some(book => !Number.isSafeInteger(book?.read_source_id) || book.read_source_id < 1 ||
+          !Number.isSafeInteger(book.version) || book.version < 1 ||
+          !matches(book.prescription_id, rx.prescription_id) ||
+          ((preview || book.prescription_version != null) && (!Number.isSafeInteger(book.prescription_version) ||
+            book.prescription_version < 1 || book.prescription_version > rx.version)) ||
+          (book.patient_id != null && book.patient_id !== patientId) ||
+          !sameSource(book.layer?.header, book))) return false;
+    // The days shown on the prescription come from the single dispensed layer.
+    const dispensed = view.layers?.dispensed;
+    if (dispensed?.present && (books.length !== 1 || !sameSource(dispensed.header, books[0]))) return false;
+    // Let the caller retire an obsolete view without publishing part of that same response.
+    if (books.some(newer)) return true;
     observe(books.map(({read_source_id, version}) => ({patient_id: patientId, read_source_id, version, state: "linked"})));
     return true;
   }
@@ -755,7 +764,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
       if (available(entry)) {
         const matches = rxMatchButton(patientId, entry.draft, () =>
           live(entry) && !list.closest("[hidden]") && !current && !deciding && available(entry) && !entry.uncertain,
-        form?.patientCaution);
+          {sourceVersions: versions, patientCaution: form?.patientCaution});
         if (matches) {
           matches.setAttribute("aria-label", matches.textContent + "　" + title);
           actions.append(matches);
