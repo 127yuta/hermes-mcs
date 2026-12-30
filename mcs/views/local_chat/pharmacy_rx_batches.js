@@ -397,7 +397,8 @@ function rxBatchPlan(grid, field, scope = null, range = "search") {
     else if (scope && !rows.every(row => scope.has(row))) reason = range === "search" ? "同じ剤に非表示の薬あり" : "同じ剤に対象外の薬あり";
     else if (input.validity?.badInput) reason = "入力途中";
     else if (field === "started_on") {
-      if (input.value && !rp.startFromBand && !(range === "continuation" && rp.periodOrigin === "auto")) {
+      if (rp.periodOrigin === "cleared") reason = "開始日を消去済み";
+      else if (input.value && !rp.startFromBand && !(range === "continuation" && rp.periodOrigin === "auto")) {
         reason = rp.periodOrigin === "auto" ? "前回から開始日を自動入力済み" :
           rp.periodOrigin === "batch_reference" ? "前回終了翌日を選択済み" : "開始日を個別に入力済み";
       }
@@ -800,15 +801,358 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
   };
 }
 
+const RX_SCHEDULE_HISTORY_WARNING = "履歴を照合できません。処方履歴を確認してください";
+
+// Display the server's dates and set differences. Days and dispensed quantities are not dose counts.
+function rxScheduleResult(lines, sent, {evidence = false} = {}) {
+  const warnings = {
+    comparison_unresolved: "開始日・日数・用法を確認してください", schedule_excluded: "定期の服用予定の対象外です",
+    drug_changed: "薬が変わりました", shared_scope_changed: "同じ日程の薬が変わりました", basis_changed: "根拠が変わりました",
+    fixed_end_moved: "入力した終了日が変わります", fixed_end_exceeded: "入力した終了日を超えます",
+    earlier_start_adds_dose: "初回の服用が変更前より早くなります", manual_input_conflict: "手入力した期間と一致しません",
+    unconfirmed_shortening_basis: "日数を短くする根拠が未確認です", schedule_intersection_new: "別の指示や予定と重なります",
+    target_missing_after: "変更後の対象がありません", added_after_selection: "選択後に追加された薬です",
+    shared_rp: evidence ? "この薬だけの試算です。処方内容で同じ剤のほかの薬も確認してください" : "同じ剤の薬をすべて選んでください",
+    history_unchecked: RX_SCHEDULE_HISTORY_WARNING,
+    effective_days_unconfirmed: "照会後の日数が未確認です",
+  };
+  const dose = (point, year) => {
+    const label = RX_TIMINGS[point?.timing];
+    if (!label || !/^\d{4}-\d\d-\d\d$/.test(point?.date)) return "時点不明";
+    const [y, m, d] = point.date.split("-");
+    return (year ? y + "/" : "") + Number(m) + "/" + Number(d) + label;
+  };
+  const span = (first, last, year) => {
+    const a = dose(first, year), b = dose(last, year);
+    return a === b ? a : a + "〜" + b;
+  };
+  const block = el("div", null, "rx-schedule-impact-list");
+  // Compare all evidence, including the actual added and removed slots, not just their counts.
+  const shared = new Map();
+  for (const {position, ...facts} of lines) {
+    const {row, rp, drug} = sent[position - 1];
+    const key = JSON.stringify([facts.before, facts.after, facts.diff, facts.decision, facts.reasons]);
+    const name = row.drugLabel + "　" + drug.drug_name;
+    if (!shared.has(key)) shared.set(key, {rps: new Set(), facts, names: []});
+    const group = shared.get(key);
+    group.names.push(name);
+    group.rps.add(rp.number);
+  }
+  const priority = ({facts: f}) => f.decision !== "eligible" ? 0 :
+    f.diff.previous_end_diff_days != null && f.diff.previous_end_diff_days !== 1 ? 1 : f.diff.comparison_status !== "same" ? 2 : 3;
+  const entries = [...shared.values()].sort((a, b) => priority(a) - priority(b)).map(({rps, names, facts}) => {
+    const {before, after, diff, reasons} = facts;
+    const {added_doses: added, removed_doses: removed, previous_end_diff_days: gap} = diff;
+    const year = new Set([before, after].flatMap(item => [item.first_dose, item.last_dose])
+      .filter(Boolean).map(point => point.date.slice(0, 4))).size > 1;
+    const range = item => item.status === "resolved" && Number.isInteger(item.planned_doses) ?
+      span(item.first_dose, item.last_dose, year) + "　" + item.planned_doses + "回" : "未確定";
+    const comparable = ["same", "changed"].includes(diff.comparison_status) && before.status === "resolved" && after.status === "resolved";
+    const shifts = [];
+    if (comparable) {
+      if (removed.length) shifts.push("減る " + removed.length + "回");
+      if (added.length) shifts.push("増える " + added.length + "回");
+      if (!shifts.length) shifts.push(diff.comparison_status === "same" ? "服用予定は同じ" : "服用時点を確認");
+    } else shifts.push(diff.comparison_status === "excluded" ? "予定の対象外" : "比較できません");
+    if (gap > 1) shifts.push("前回との空白 " + (gap - 1) + "日");
+    if (gap === 0) shifts.push("初回が前回の終了日と同日");
+    if (gap < 0) shifts.push("初回が前回の終了日より" + -gap + "日前");
+    const scope = rps.size === 1 ? "剤" + [...rps][0] : rps.size + "剤";
+    const head = names.length === 1 ? names[0] : scope + "・" + names.length + "薬" + (comparable ? "（1薬あたり）" : "");
+    const root = el("div", null, "rx-schedule-impact-item", el("strong", head),
+      el("span", shifts.join("　"), priority({facts}) < 2 || !comparable ? "hc-caution" : ""));
+    if (added.length || removed.length || !comparable && (before.first_dose || after.first_dose)) {
+      root.append(el("div", null, "rx-schedule-impact-range", el("span", "変更前　" + range(before)), el("span", "変更後　" + range(after))));
+    }
+    const issues = new Set(reasons.map(code => code === "comparison_unresolved" && !before.starts_on ?
+      "変更前の開始日が未入力です" : Object.hasOwn(warnings, code) ? warnings[code] : "服用期間と用法を確認してください"));
+    if (issues.size) root.append(el("p", [...issues].join("。") + "。", "hc-caution"));
+    const detail = el("details", null, "", el("summary", names.length > 1 ? "対象の薬と服用時点" : "服用時点"));
+
+    if (comparable) for (const [title, points] of [["減る予定", removed], ["増える予定", added]]) {
+      if (!points.length) continue;
+      detail.append(el("p", title + "　" + span(points[0], points.at(-1), true)));
+      if (points.length > 2) detail.append(el("details", null, "", el("summary", title + "をすべて見る（" + points.length + "回）"),
+        el("p", points.map(item => dose(item, year)).join("、"))));
+    }
+    if (comparable && !added.length && !removed.length) detail.append(el("p", range(after)));
+    if (names.length > 1) for (const name of names) detail.append(el("p", name));
+    if (detail.children.length > 1) root.append(detail);
+    return root;
+  });
+  const shown = Math.max(1, [...shared.values()].filter(group => priority(group) < 2).length);
+  block.append(...entries.slice(0, shown));
+  if (entries.length > shown) block.append(el("details", null, "", el("summary", "ほかの服用予定（" + (entries.length - shown) + "件）"), ...entries.slice(shown)));
+  return block;
+}
+
+// One active read per form. Replacing the selection retires its timer, its answer and any pending recheck.
+function rxScheduleImpact(form, capture) {
+  const {grid} = form;
+  let active, editing;
+  function clear() {
+    if (!active) return;
+    clearTimeout(active.timer);
+    active.recheck = null;
+    active.onState?.("retired");
+    active.box.replaceChildren();
+    if (active.direct) active.box.remove();
+    active = null;
+  }
+  function refresh() {
+    if (active && !active.live()) clear();
+  }
+  function targetDetails(result, sent) {
+    const labels = {
+      operation_mismatch: "変更内容", scope_mismatch: "対象・閲覧範囲", drug_changed: "薬の入れ替え", versions_mismatch: "記録の版",
+      usage_mismatch: "薬・用法", change_date_mismatch: "変更日", shared_mismatch: "剤・調剤方法",
+      exclusions_mismatch: "対象外の条件", period_mismatch: "服用期間", supply_mismatch: "処方日数・残薬・交付案",
+      basis_mismatch: "試算の根拠", basis_changed: "試算の根拠", preview_mismatch: "前回の試算", revision_changed: "試算の版",
+    };
+    const reasons = result?.validation?.stale_reasons;
+    const changes = new Set(Array.isArray(reasons) ? reasons.filter(code => Object.hasOwn(labels, code)).map(code => labels[code]) : []);
+    const details = [];
+    if (changes.size) details.push(el("p", "変更点　" + [...changes].join("、")));
+    // Removed positions refer only to the previous selection. Never look them up in the current grid.
+    const removed = result?.removed_target_positions;
+    if (Array.isArray(removed)) {
+      const rows = removed.filter(n => Number.isSafeInteger(n) && n > 0);
+      if (rows.length) details.push(el("p", "選択から外れた行（変更前）　" + rows.map(n => n + "行目").join("、")));
+    }
+    // These are the server's current candidates, never a replacement for the operator's selection.
+    for (const [label, groups] of [["引き続き対象", result?.continued_targets], ["自動反映の対象外", result?.dropped_targets],
+      ["新しい候補（未選択）", result?.newly_eligible_lines]]) {
+      if (!Array.isArray(groups) || !groups.length) continue;
+      const names = new Set();
+      for (const group of groups) {
+        const positions = Array.isArray(group?.positions) ? group.positions : [group?.position];
+        for (const n of positions) {
+          const item = Number.isSafeInteger(n) && sent[n - 1];
+          if (item) names.add(group.positions ? "剤" + item.rp.number : item.row.drugLabel + "　" + item.drug.drug_name);
+        }
+      }
+      if (!names.size) continue;
+      const items = [...names].join("、");
+      details.push(names.size > 4 ? el("details", null, "", el("summary", label + "（" + names.size + (groups[0]?.positions ? "剤" : "薬") + "）"),
+        el("p", items)) : el("p", label + "　" + items));
+    }
+    return details;
+  }
+  function proposal(input, field, valid, {verified, onState} = {}) {
+    const evidence = field === "effective_days" || field === "on_hand_days";
+    const box = el("section", null, "rx-schedule-impact", {"aria-label": "服用予定の変化"});
+    const status = el("p", "", "hc-quiet", {role: "status"});
+    const reset = () => {if (active?.box === box) clear();};
+    function show(targets, value, prior = null, retry = false) {
+      clear();
+      if (!targets.length || !value && !prior) return;
+      const requested = input.value;
+      const keys = targets.flatMap(item => item.rows.map(row => [row, row.dataset.key, item.rp]));
+      const plan = new Set(keys.map(([row]) => row));
+      const sameRows = () => keys.every(([row, key, rp]) => row.dataset.key === key && grid.rpOf(row) === rp);
+      const live = () => box.isConnected && input.value === requested && sameRows() && valid() &&
+        (!box.closest("dialog") || box.closest("dialog").open);
+      const run = active = {input, box, live, onState, direct: Boolean(prior || evidence)};
+      const state = value => {run.state = value; onState?.(value);};
+      state("waiting");
+      const current = () => active === run && run.live();
+      function explain(text, details = []) {
+        state("blocked");
+        run.recheck = null;
+        if (verified) {
+          reset();
+          verified(false, text);
+          return;
+        }
+        status.textContent = text;
+        box.replaceChildren(status, ...details);
+        if (!run.direct) box.append(el("button", "現在の内容で再試算", "text-button", {type: "button", onclick: () => {
+          if (active !== run || !live()) return;
+          input.focus();
+          show(targets, value, null, true);
+        }}));
+      }
+      async function read(accept) {
+        if (!current()) return;
+        state("loading");
+        status.textContent = accept ? "反映前に服用予定を照合しています…" : "服用予定を計算しています…";
+        if (!accept) box.replaceChildren(status);
+        try {
+          const request = capture();
+          if (!request) throw new Error();
+          const {sent, lines} = request;
+          const positions = [], changes = [], baseline = [...lines];
+          sent.forEach(({rp, row}, i) => {
+            if (!plan.has(row)) return;
+            const position = i + 1;
+            if (evidence && row.loadedPosition !== position) throw new Error();
+            if (prior) baseline[i] = {...lines[i], ...prior.get(rp)};
+            if (rxEqual(baseline[i][field], value)) return;
+            positions.push(position);
+            changes.push(evidence ? {position, ...value} : {position, [field]: value});
+          });
+          if (!positions.length) return explain("変更する薬がありません。対象を選び直してください。");
+          if (keys.some(([row]) => row.inputs.drug_name.value.trim() && !sent.some(item => item.row === row))) throw new Error();
+          const kind = field === "days" || field === "started_on" ? field : "line";
+          const operation = {kind, targets: {positions}};
+          if (kind === "days" || evidence) operation.days_input = evidence ? field : "prescription_days";
+          const query = {operation, changes};
+          if (accept) {
+            query.expected_revision = run.revision;
+            if (run.recheck) query.expected_recheck = run.recheck;
+          }
+          run.live = () => live() && request.current();
+          if (!current()) {reset(); return;}
+          const result = await request.read(baseline, query);
+          if (!current()) {if (active === run) clear(); return;}
+          const validation = result?.validation;
+          // A stale projection cannot supply dose comparisons. Keep the reason for the hold.
+          const explainChange = text => {
+            const unchecked = item => Array.isArray(item?.reasons) && item.reasons.includes("history_unchecked");
+            if (Array.isArray(result?.dropped_targets) && result.dropped_targets.some(unchecked) ||
+                Array.isArray(result?.lines) && result.lines.some(line => positions.includes(line?.position) && unchecked(line))) {
+              text += RX_SCHEDULE_HISTORY_WARNING + "。";
+            }
+            return explain(text, targetDetails(result, sent));
+          };
+          if (field === "on_hand_days" && (validation?.stale || !Array.isArray(validation?.unverified_supply_positions) ||
+              validation.unverified_supply_positions.length)) {
+            return explain("手持ちの使用記録を確認できません。残薬調整を再読み込みしてください。");
+          }
+          if (validation?.stale || accept && (result?.revision !== run.revision || run.recheck && !rxEqual(result?.recheck, run.recheck)) ||
+              validation?.current_revision !== undefined && validation.current_revision !== result?.revision) {
+            return explainChange("根拠が変わりました。変更は反映していません。");
+          }
+          if (!/^[a-f0-9]{64}$/.test(result?.revision) || !Array.isArray(result.lines) || validation?.partial_allowed !== false ||
+              validation.stale !== false || typeof validation.applicable !== "boolean" || result.lines.length !== lines.length ||
+              (result.operation && (result.operation.kind !== kind || operation.days_input && result.operation.days_input !== operation.days_input ||
+                !rxEqual([...result.operation.targets.positions].sort((a, b) => a - b), positions))) ||
+              result.lines.some((line, i) => line?.position !== i + 1 ||
+                !positions.includes(i + 1) && line.decision !== "outside_scope")) throw new Error();
+          const selected = positions.map(n => result.lines[n - 1]);
+          if (selected.some(line => !Array.isArray(line.reasons) || !["eligible", "hold", "excluded"].includes(line.decision) ||
+              ![line.before, line.after].every(period => ["resolved", "unresolved", "excluded"].includes(period?.status)) ||
+              !["same", "changed", "unresolved", "excluded", "added", "removed"].includes(line.diff?.comparison_status) ||
+              !Array.isArray(line.diff?.added_doses) || !Array.isArray(line.diff?.removed_doses))) throw new Error();
+          if (evidence) {
+            const line = selected[0], days = line.input?.after?.days_inputs;
+            if (days?.[field] !== value[field] || (days.dispensing_plan_days ?? null) !== (value.dispensing_plan_days ?? null) ||
+                field === "effective_days" && days.effective_days_confirmed !== true) {
+              return explain("日数と服用予定を照合できません。残薬調整を再読み込みしてください。");
+            }
+            verified?.(true);
+            status.textContent = field === "effective_days" ? "照会後の処方日数で試算" :
+              value.dispensing_plan_days == null ? "手持ちの使用記録で試算（処方日数は同じ）" :
+                `手持ち${value.on_hand_days}日分・交付案${value.dispensing_plan_days}日分で試算（処方日数は同じ）`;
+            box.replaceChildren(status, rxScheduleResult(selected, sent, {evidence}));
+            return;
+          }
+          const eligible = line => line.decision === "eligible" && !line.reasons.length &&
+            ["same", "changed"].includes(line.diff.comparison_status) && line.before.status === "resolved" && line.after.status === "resolved";
+          const applicable = validation.applicable && selected.every(eligible);
+          // Only a missing start can leave a row for manual entry. Recheck the
+          // whole selection, including dated medicines, against the same revision.
+          const undated = selected.filter(line => line.decision === "hold");
+          const missingStart = (period, reasons) => period.status === "unresolved" && !period.starts_on &&
+            Array.isArray(reasons) && reasons.length && reasons.every(code => ["start_unknown", "start_missing", "issue_day_not_start"].includes(code));
+          const manual = !prior && !validation.applicable && undated.length && selected.every(line => eligible(line) ||
+            line.decision === "hold" && !baseline[line.position - 1].started_on && line.diff.comparison_status === "unresolved" &&
+            line.reasons.length === 1 && line.reasons[0] === "comparison_unresolved" &&
+            missingStart(line.before, line.input?.before?.unresolved_reasons) &&
+            (field === "started_on" ? line.after.status === "resolved" && line.after.starts_on === value :
+              missingStart(line.after, line.input?.after?.unresolved_reasons)));
+          const manualPositions = undated.map(line => line.position);
+          if (accept) {
+            if (!(applicable || manual) || !rxEqual(manualPositions, run.manualPositions))
+              return explainChange("服用予定が変わりました。変更は反映していません。");
+            clear();
+            accept();
+            return;
+          }
+          // Only this proposal can return the opaque evidence. Older servers provide just a revision.
+          if (!run.direct && result.recheck !== undefined) {
+            if (!result.recheck || typeof result.recheck !== "object" || Array.isArray(result.recheck)) throw new Error();
+            if (applicable || manual) run.recheck = result.recheck;
+          }
+          run.revision = result.revision;
+          run.manualPositions = manualPositions;
+          state(applicable || manual ? "ready" : "blocked");
+          status.textContent = prior ? "服用予定の変化（未保存）" : applicable ? "服用予定の試算" :
+            manual && undated.length < selected.length ? "開始日が未入力の薬は服用予定が未確定です。" :
+            manual ? "服用予定は未確定。" + (field === "days" ? "日数" : "開始日") + "だけを入力します。" :
+              "まとめて反映できません。対象の剤を個別に確認してください。";
+          const details = !prior && !applicable && !manual ? targetDetails(result, sent) : [];
+          box.replaceChildren(status, ...details, rxScheduleResult(selected, sent));
+        } catch {
+          if (current()) explain("服用予定を確認できません。日数・開始日・用法を確認してください。");
+        }
+      }
+      run.read = read;
+      if (retry) read();
+      else run.timer = setTimeout(() => read(), 320);
+    }
+    function apply(accept) {
+      const run = active;
+      if (run?.box !== box) {
+        status.textContent = "処方が変わりました。対象を選び直してください。";
+        box.replaceChildren(status);
+        return;
+      }
+      if (!run.live()) {reset(); return;}
+      if (run.state === "ready") return run.read(accept);
+      if (run.state === "waiting") {
+        clearTimeout(run.timer);
+        run.read();
+      }
+      box.scrollIntoView?.({block: "nearest"});
+    }
+    return {box, show, apply, reset};
+  }
+
+  // Keep the old values only while editing this field. The input itself follows the usual undo and save paths.
+  form.addEventListener("focusin", ({target}) => {
+    if (editing?.input === target) return;
+    const previous = editing;
+    editing = null;
+    const field = target?.name?.startsWith("timing-") ? "timings" : target?.name;
+    if (!["days", "started_on", "ended_on", "timings"].includes(field)) return;
+    const rp = grid.rpOf(target);
+    if (!rp || field !== "timings" && rp.inputs[field] !== target) return;
+    if (field === "timings" && previous?.rp === rp && previous.field === field) {
+      editing = {...previous, input: target};
+      return;
+    }
+    const before = rp.values();
+    editing = {input: target, rp, field, value: before[field], rows: grid.rowsOf(rp),
+      prior: new Map([[rp, {[field]: field === "ended_on" ? rp.enteredEnd() : before[field]}]])};
+  });
+  form.addEventListener("input", event => {
+    const edit = editing;
+    if (!edit || event.target !== edit.input || event.rxFilled || event.draftRestored || grid.applyingDays) return;
+    const {input, rp, field, rows, prior} = edit;
+    clear();
+    const value = rp.values()[field];
+    if (event.isComposing || !value || rxEqual(value, edit.value) || input.validity?.valid === false) return;
+    const current = () => grid.rpOf(input) === rp && rows.every(row => grid.rpOf(row) === rp);
+    const panel = proposal(input, field, current);
+    const host = input.closest(field === "days" ? ".rx-instructions" : ".rx-detail-group");
+    host?.append(panel.box);
+    panel.show([edit], value, prior);
+  });
+  return {proposal, clear, refresh, get direct() {return active?.direct ? active : null;}};
+}
+
 // Only manually entered band dates follow onto a new Rp.
 function rxBatchStarts(grid, band, input, changed, patientId) {
   const status = el("p", null, "rx-start-plan hc-quiet", {role: "status"});
   band.append(status);
   let prior = input.value;
   const refresh = () => {
+    if (grid.bulkStart && !input.validity?.badInput && input.value !== grid.bulkStart.value) dismiss();
+    if (!grid.bulkStart && !input.validity?.badInput) prior = input.value;
     const {targets, count, excluded} = rxBatchSummary(rxBatchPlan(grid, "started_on"));
     const dates = [...new Set(targets.map(item => item.before || "未入力"))];
-    const text = [count, dates.length === 1 && dates[0], excluded].filter(Boolean).join("　");
+    const text = [count, dates.length === 1 && dates[0], grid.bulkStart && "→ " + grid.bulkStart.value + "（未反映）", excluded].filter(Boolean).join("　");
     if (status.textContent !== text) status.textContent = text;
   };
   const changesStart = (item, value, follow) => item.before !== value || !follow && item.rp.periodOrigin === "auto";
@@ -830,6 +1174,7 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
     const valid = grid.operationScope();
     const plan = operation.plan;
     const {targets, count, excluded} = rxBatchSummary(plan);
+    let impact;
     rxBatchDialog(trigger, "開始日を変更", patientId, valid, (body, done) => {
       const date = el("input", null, "", {type: "date", "aria-label": "変更後の開始日"});
       const status = el("p", "", "state-note", {role: "status"});
@@ -838,9 +1183,11 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
         (item.before || "未入力") + "　" + item.rows.length + "薬"));
       before.hidden = !targets.length;
       const accept = el("button", "開始日を反映", "button button-primary", {type: "button"});
+      impact = grid.scheduleImpact.proposal(date, "started_on", () => valid() && operation.current());
       const show = () => {
         const same = date.value && !targets.some(item => changesStart(item, date.value, false));
         accept.disabled = !date.value || same;
+        impact.show(targets, accept.disabled ? null : date.value);
         const dates = [...new Set(targets.map(item => item.before || "未入力"))];
         const from = dates.length === 1 ? dates[0] : "剤ごとの開始日";
         status.textContent = !targets.length ? "対象の剤がありません。" : same ? "開始日は同じです。" :
@@ -856,33 +1203,38 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
           status.textContent = "対象の薬や指示が変わりました。閉じて対象を選び直してください。";
           return;
         }
-        done(() => {
+        impact.apply(() => done(() => {
           // A chosen subset must not change the default for newly added medicines.
           const changes = write(targets, date.value, false);
           if (!changes.length) return;
           rxRememberDates(grid, changes, changes.length + "剤の開始日 → " + date.value, "開始日");
           grid.edited();
-        });
+        }));
       };
       date.addEventListener("input", show);
       body.append(el("p", ["対象 " + count, operation.outside, excluded].filter(Boolean).join("　")), before, status,
-        rxLabeled("対象の全剤に入れる開始日", date), accept);
+        rxLabeled("対象の全剤に入れる開始日", date), impact.box, accept);
       show();
       return targets.length ? date : body.closest("dialog").querySelector("button");
-    });
+    }, {dismiss: () => impact.reset()});
   };
-  const apply = (only = null, staff = false) => {
-    if (input.validity?.badInput) return;
-    const before = prior, beforeOrigin = grid.bandOrigin, value = input.value;
-    if (staff) grid.bandOrigin = value ? "manual" : undefined;
+  // The draft and newly promoted RPs must never inherit an unverified change.
+  input.draftInvalid = () => Boolean(grid.bulkStart);
+  const dismiss = () => {
+    const pending = grid.bulkStart;
+    if (!pending) return;
+    grid.bulkStart = null;
+    pending.impact.reset();
+    pending.panel.remove();
+    if (pending.undo && grid.history.bar.contains(pending.undo)) grid.history.bar.hidden = false;
+  };
+  const commit = (targets, value, excluded) => {
+    const before = prior, beforeOrigin = grid.bandOrigin;
+    dismiss();
     prior = value;
-    const originChanged = beforeOrigin !== grid.bandOrigin;
-    if (!value) return originChanged && changed();
-    const plan = rxBatchPlan(grid, "started_on");
-    const {targets, excluded} = rxBatchSummary(only ? plan.filter(item => item.rp === only) : plan);
-    const changes = write(targets, value, true);
-    if (!changes.length) return originChanged && changed();
-    if (staff) {
+    grid.bandOrigin = value ? "manual" : undefined;
+    const changes = value ? write(targets, value, true) : [];
+    if (changes.length) {
       const summary = [changes.length + "剤の開始日　" + (before || "未入力") + " → " + value, excluded].filter(Boolean).join("　");
       rxRememberDates(grid, changes, summary, "開始日", () => {
         if (input.value === value) {
@@ -895,15 +1247,86 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
     }
     changed();
   };
+  const propose = (retry = false) => {
+    dismiss();
+    const value = input.value;
+    const plan = rxBatchPlan(grid, "started_on");
+    const {targets, excluded} = rxBatchSummary(plan);
+    const edits = targets.filter(item => item.before !== value);
+    // Entering a first date has no earlier schedule to compare. It remains a manual entry.
+    if (!retry && (!value || !edits.some(item => item.before && item.rows.some(row => row.inputs.drug_name.value.trim())))) {
+      commit(targets, value, excluded);
+      return;
+    }
+    const valid = grid.operationScope(), stale = rxBatchStale(grid, "started_on", plan);
+    const apply = el("button", "開始日を反映", "button", {type: "button", disabled: true});
+    const cancel = el("button", "変更を取り消す", "text-button", {type: "button"});
+    let retired = false;
+    const current = () => valid() && !stale() && !input.validity?.badInput && grid.bulkStart?.impact === impact;
+    const impact = grid.scheduleImpact.proposal(input, "started_on", current, {onState: state => {
+      retired = state === "retired";
+      apply.disabled = state !== "ready" && !retired;
+      apply.textContent = retired ? "現在の内容で再試算" : "開始日を反映";
+    }});
+    const panel = el("div", null, "rx-starts", impact.box, apply, cancel);
+    const undo = !grid.history.bar.hidden && grid.history.bar.querySelector("button");
+    if (undo) grid.history.bar.hidden = true;
+    grid.bulkStart = {impact, panel, value, undo};
+    band.append(panel);
+    apply.onclick = async () => {
+      if (apply.disabled || grid.bulkStart?.impact !== impact || !valid() || input.value !== value) return;
+      if (!current() || retired) {
+        input.focus();
+        propose(true);
+        return;
+      }
+      const ownsFocus = () => document.activeElement === apply || document.activeElement === document.body;
+      await impact.apply(() => {
+        const restore = ownsFocus();
+        commit(edits, value, excluded);
+        rxNotify(input, {byStaff: true});
+        if (restore) input.focus();
+      });
+      if (grid.bulkStart?.impact === impact && ownsFocus()) impact.box.querySelector("button")?.focus();
+    };
+    cancel.onclick = () => {
+      if (grid.bulkStart?.impact !== impact) return;
+      dismiss();
+      input.value = prior;
+      changed();
+      rxNotify(input);
+      input.focus();
+    };
+    if (!edits.length) impact.box.append(el("p", "変更する剤がありません。変更を取り消してください。", "hc-quiet"));
+    else if (edits.some(item => item.rows.some(row => !row.inputs.drug_name.value.trim()))) {
+      impact.box.append(el("p", "変更を取り消し、処方内容で薬品名を入力してください。", "hc-caution"));
+    } else impact.show(edits, value);
+    changed();
+  };
+  const apply = only => {
+    if (only) {
+      const value = grid.bulkStart ? prior : input.value;
+      if (!value || input.validity?.badInput) return;
+      const targets = rxBatchPlan(grid, "started_on").filter(item => item.rp === only && !item.reason);
+      if (write(targets, value, true).length) changed();
+      return;
+    }
+    if (input.validity?.badInput) {grid.bulkStart?.impact.reset(); return;}
+    propose();
+  };
   input.addEventListener("input", event => {
-    if (event.draftRestored) prior = input.value;
-    else apply(null, true);
+    if (event.draftRestored) {
+      dismiss();
+      prior = input.value;
+    } else if (!event.rxFilled) apply();
     // Row restoration can supply the band origin later in the same draft dispatch.
     if (event.draftRestored && prior) Promise.resolve().then(() => {
       if (grid.bandOrigin !== "manual") grid.usedStartReference = true;
     });
   });
-  input.addEventListener("change", () => apply(null, true));
+  input.addEventListener("change", () => {
+    if (input.value !== (grid.bulkStart?.value ?? prior)) apply();
+  });
   const continuation = previousMatch => rxBatchCourseAssessment(grid, {previousMatch}).items;
   const changeGroup = (trigger, date, current) => {
     const scope = new Set(grid.rows().filter(row => {
@@ -929,6 +1352,7 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
       new_or_added_line: "新規・追加薬", duplicate: "重複あり", existing_period_preserved: "期間を入力済み",
       explicitly_cleared: "日付を消去済み", manual_edited: "手入力済み", original_start_specified: "原本指定あり",
     };
+    let impact;
     rxBatchDialog(trigger, "定期の開始日を指定", patientId, valid, (body, done) => {
       const label = source.unconfirmed_reason.has_non_regular_mix ? "頓服などを含む・期間未確定" : "期間未確定";
       const choices = el("div", null, "rx-prep-members", {role: "group", "aria-label": "開始日を入れる剤"});
@@ -937,10 +1361,16 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
       const status = el("span", "", "hc-quiet", {role: "status"});
       const checks = new Map();
       const selected = () => items.filter(item => checks.get(item).checked);
+      let requested = [];
+      impact = grid.scheduleImpact.proposal(date, "started_on", () =>
+        valid() && current() && !stale() && requested.length === selected().length &&
+        selected().every((target, i) => target === requested[i]));
       const update = () => {
         const count = selected().length;
         status.textContent = count + " / " + items.length + "剤";
         apply.disabled = !count || !date.value || date.validity?.valid === false;
+        requested = selected();
+        impact.show(requested, apply.disabled ? null : date.value);
       };
       for (const item of items) {
         const check = el("input", null, "", {type: "checkbox"});
@@ -958,19 +1388,18 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
         el("p", "処方" + source.reference_prescription_id + "・第" + source.reference_previous_version + "版　" + label, "hc-quiet"),
         choices);
       if (excluded.length) body.append(el("p", "対象外　" + excluded.join(" ／ "), "hc-quiet"));
-      body.append(rxLabeled("今回の開始日", date), el("div", null, "hc-inline", status, apply));
+      body.append(rxLabeled("今回の開始日", date), impact.box, el("div", null, "hc-inline", status, apply));
       date.addEventListener("input", update);
       date.addEventListener("change", update);
       apply.onclick = () => {
-        update();
-        if (apply.disabled) return;
+        if (apply.disabled || !date.value || date.validity?.valid === false || !selected().length) return;
         if (!valid() || !current() || stale()) {
           status.textContent = "対象が変わりました。閉じて選び直してください。";
           apply.disabled = true;
           return;
         }
         const targets = selected();
-        done(() => {
+        impact.apply(() => done(() => {
           const changes = write(targets, date.value, false);
           if (!changes.length) return;
           // This is a manual choice, but the operator consulted an unconfirmed record.
@@ -980,11 +1409,11 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
           rxRememberDates(grid, changes, summary, "開始日");
           grid.edited();
           reveal(changes[0].input);
-        });
+        }));
       };
       update();
       return checks.get(items[0]);
-    });
+    }, {dismiss: () => impact.reset()});
   };
   return {refresh, apply, choose, continuation, changeGroup, reference};
 }
@@ -1066,7 +1495,7 @@ function rxDayCandidates(form, plan) {
 
 // A proposal remembers row identities as well as values. Reopening it can only
 // shrink the original set, even if a new drug has exactly the old name and dose.
-function rxDaySelection(candidates, prior, {input, accept, edit}) {
+function rxDaySelection(candidates, prior, {input, accept, edit, impact}) {
   const {items, groups} = candidates;
   let from = prior?.from || "";
   const omitted = prior?.omitted || new Set(items.filter(item => !item.preselect).map(item => item.rp));
@@ -1094,6 +1523,7 @@ function rxDaySelection(candidates, prior, {input, accept, edit}) {
     preview = {targets, count, from, value};
     status.textContent = [from && count, from && from + "日" + (error ? "" : " → " + value + "日"), error].filter(Boolean).join("　");
     accept.disabled = Boolean(error);
+    impact.show(targets, error ? null : Number(value));
     input.disabled = !from || !radios.length;
   };
   const choose = () => {
@@ -1159,7 +1589,7 @@ function rxDaySelection(candidates, prior, {input, accept, edit}) {
     show(body) {
       if (prior) body.append(el("p", "変更した剤と新しい薬は対象外です。", "hc-caution", {role: "alert"}));
       body.append(el("strong", "現在の処方日数"), choices,
-        rxLabeled("変更後の日数", input, "rx-field rx-day-value"), status);
+        rxLabeled("変更後の日数", input, "rx-field rx-day-value"), el("div", null, "", status, impact.box));
       if (excluded.length) body.append(outside);
       body.append(rows);
       return !radios.length ? body.closest("dialog").querySelector("button") : from ? input : radios[0];
@@ -1177,6 +1607,8 @@ function rxDaySelection(candidates, prior, {input, accept, edit}) {
 
 function rxBatchDays(form, bulk, {counter, unmark, changed, resume, message, focusField, patientId}) {
   const grid = form.grid;
+  // The reception panel shares the layout class but disappears when its date is cancelled.
+  const dayHost = form.querySelector(".rx-shortcuts").querySelector(".rx-starts");
   let draft = null, dialog = null, reception = 0;
   const context = () => {
     const {patient_id, prescription_id, version} = grid.viewSource?.() || {};
@@ -1193,6 +1625,7 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, resume, message, foc
   });
   const close = () => {
     const current = dialog;
+    grid.scheduleImpact.clear();
     dialog = draft = null;
     if (grid.bulkDays) unmark(grid.bulkDays);
     grid.bulkDays = null;
@@ -1354,6 +1787,10 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, resume, message, foc
       describe();
       return choices;
     };
+    const impact = grid.scheduleImpact.proposal(input, "days", () =>
+      grid.bulkDays === input && canApply() && !stale() && (!selection || Boolean(selection.read())));
+    if (!grouped) input.addEventListener("input", () => impact.show(targets,
+      input.value !== original && /^[1-9][0-9]{0,2}$/.test(input.value) && !input.validity?.badInput ? Number(input.value) : null));
     list.onclick = () => current() && rxBatchDialog(list, "日数を変更する剤", patientId, valid, breakdown);
     cancel.onclick = () => finish();
     accept.onclick = () => {
@@ -1385,8 +1822,13 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, resume, message, foc
         input.focus();
         return;
       }
-      applied = true;
-      if (input.value !== original) {
+      if (input.value === original) {
+        message.textContent = "日数は同じです。";
+        finish();
+        return;
+      }
+      impact.apply(() => {
+        applied = true;
         const chosen = choice?.targets || targets;
         grid.applyingDays = true;
         try {
@@ -1400,9 +1842,9 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, resume, message, foc
           for (const item of chosen) rxNotify(item.input, {byStaff: true});
         } finally {grid.applyingDays = false;}
         rxRememberDates(grid, chosen, (choice?.count || count) + "　" + original + "日 → " + input.value + "日", "日数");
-      }
-      message.textContent = input.value === original ? "日数は同じです。" : "服用期間を確認してください。";
-      finish();
+        message.textContent = "服用期間を確認してください。";
+        finish();
+      });
     };
     // A pending choice or instruction must leave the resume and cancel controls usable.
     if (draft) close();
@@ -1418,12 +1860,12 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, resume, message, foc
         cancel.onclick = () => finish(reopen);
         grid.bulkDays = reopen;
         bulk.append(reopen, cancel);
-        form.querySelector(".rx-starts").append(bulk);
+        dayHost.append(bulk);
         revealEditorField(entry.input);
         focusField(entry.input);
         entry.input.select();
       };
-      selection = rxDaySelection(candidates, prior, {input, accept, edit});
+      selection = rxDaySelection(candidates, prior, {input, accept, edit, impact});
       dialog = rxBatchDialog(back, "処方日数を変更", patientId, valid, body => {
         const field = selection.show(body);
         body.append(notice);
@@ -1439,14 +1881,14 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, resume, message, foc
       dialog = rxBatchDialog(back, "日数を変更", patientId, valid, (body, done) => {
         body.append(el("p", [title + "　対象 " + count, excluded].filter(Boolean).join("　")));
         breakdown(body, done);
-        body.append(field, notice, el("div", null, "hc-inline", accept, cancel));
+        body.append(field, impact.box, notice, el("div", null, "hc-inline", accept, cancel));
         return input;
       }, {dismiss: finish});
       input.select();
       return;
     }
-    if (!bulk.parentNode) form.querySelector(".rx-starts").append(bulk);
-    bulk.append(list, field, accept, cancel);
+    if (!bulk.parentNode) dayHost.append(bulk);
+    bulk.append(list, field, accept, cancel, impact.box);
     if (excluded) bulk.append(el("span", excluded, "hc-quiet"));
     input.focus();
     input.select();

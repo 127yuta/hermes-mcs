@@ -57,7 +57,29 @@ async function rxFillLine(h, form, line = rxElectronicLine(), row = form.grid.ro
   for (const key of ["days", "times"]) if (line[key] != null) h.type(form, String(line[key]), rp.inputs[key]);
   return row;
 }
-function rxChecked({values, read, use_dispensed_on, period_origins, period_context, registration_choice}, fields = {}) {
+// Ordinary batch exercises wait for the same two reads as the UI. Cases that
+// test the schedule itself supply their own conflicts, revisions and dose sets.
+function rxBatchProjection(values, {operation, changes}) {
+  const lines = values.lines.map(({started_on}, i) => {
+    const position = i + 1;
+    if (!operation.targets.positions.includes(position)) return {position, decision: "outside_scope"};
+    const period = started_on ? {status: "resolved", starts_on: started_on} : {status: "unresolved", starts_on: null};
+    const start = changes.find(change => change.position === position)?.started_on;
+    const after = start ? {status: "resolved", starts_on: start} : period;
+    const input = {before: {unresolved_reasons: started_on ? [] : ["start_missing"]},
+      after: {unresolved_reasons: after.starts_on ? [] : ["start_missing"]}};
+    return {position, before: period, after, decision: started_on ? "eligible" : "hold",
+      reasons: started_on ? [] : ["comparison_unresolved"], input,
+      diff: {comparison_status: started_on ? "same" : "unresolved", added_doses: [], removed_doses: []}};
+  });
+  return {operation, lines, revision: "a".repeat(64),
+    validation: {applicable: !lines.some(line => line.decision === "hold"), stale: false, partial_allowed: false}};
+}
+function rxChecked({values, schedule_preview, read, use_dispensed_on, period_origins, period_context, registration_choice}, fields = {}) {
+  if (schedule_preview && !Object.hasOwn(fields, "schedule_preview")) fields = {
+    medication_changes: values.medication_changes, medication_withdrawals: values.medication_withdrawals,
+    ...fields, schedule_preview: rxBatchProjection(values, schedule_preview),
+  };
   if (period_origins && fields.digest !== null) {
     const periods = values.lines.map(({rp_no, started_on, ended_on}, i) =>
       ({rp_no, started_on, ended_on, origin: period_origins[i].origin, previous_end: null, basis: {revision: 1}}));
@@ -157,9 +179,17 @@ function rxWorkspaceHarness({pharmacist = false, readBasis} = {}) {
     root.listeners?.input?.(event);
     return input;
   };
+  const applyBatch = async (control, double = false) => {
+    await settle();
+    flush();
+    await settle();
+    control.click();
+    if (double) control.click();
+    await settle();
+  };
   const leave = leavingEditors();
   const restore = () => {leave(); Object.assign(sandbox, before.sandbox); Object.assign(model, before.model);};
-  return {run, model, patient, reads, posts, reviews, answers, writes, flush, press, type, restore,
+  return {run, model, patient, reads, posts, reviews, answers, writes, flush, applyBatch, press, type, restore,
     review: next => {answer = next;}, created: () => posts.filter(([path]) => path.endsWith("prescription.create")),
     updated: () => posts.filter(([path]) => path.endsWith("prescription.update"))};
 }

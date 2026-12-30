@@ -234,6 +234,7 @@ function rxProblems(form, serverFields = [], order = new Map()) {
   else if (issued.max && issued.value > issued.max) issue(issued, issued.dateName + "が調剤日より後です。原本を確認してください。");
   form.regularProblems?.(issue, serverFields);
   if (band.validity?.badInput) issue(band, "一括入力の開始日を最後まで入力してください。");
+  else if (grid.bulkStart) issue(band, "開始日を反映するか、変更を取り消してください。");
   if (received.validity?.valid === false) issue(received, "受付日時を分まで入力してください。");
   const rows = grid.rows(), namedRows = rows.filter(row => row.inputs.drug_name.value.trim());
   if (form.readOriginal && !rows.some(form.readOriginal)) {
@@ -1980,6 +1981,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     checking = null;
     interruptions++;
     nextRegular.clear();
+    grid.scheduleImpact?.clear();
     grid.savedComparison.clear();
     grid.splitEvidence?.pause();
     for (const row of grid.rows()) row.pauseEvidence?.();
@@ -2108,6 +2110,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const clearResume = (owner, replacement) => {
     nextRegular.clear();
+    grid.scheduleImpact?.clear();
     grid.splitEvidence?.clear();
     navigation.clear();
     readFocus.reset();
@@ -2208,6 +2211,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   if (options.origin) markReviews();
 
   // ---- The start of every rp left empty (design 3.6). A start the band filled follows the band; a typed one stays.
+  grid.scheduleImpact = rxScheduleImpact(form, captureSchedule);
   const batchStarts = rxBatchStarts(grid, band, startAll, () => changed(), patientId);
   // A native date segment can change validity while value stays "" and
   // no input fires. Delegate to include RPs added or split during editing.
@@ -2246,6 +2250,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   }
   form.refreshDispensing = restored => {
     nextRegular.clear();
+    grid.scheduleImpact?.clear();
     grid.savedComparison.clear();
     if (current) return retireComparison(comparedBooks);
     linkage?.refresh(restored);
@@ -2377,6 +2382,27 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return {input, before, submitted, positions, rows, periods, matches: () => submitted.sameRows() && before === snapshot() &&
       (!periods || rxEqual(periods.period_origins, origins()) && periods.period_context.auto_used === !!grid.usedStartReference)};
   };
+  // Project an edit against the submitted draft without touching the form, its history or the
+  // usual comparison. Only an explicitly entered end is fixed; a calculated end follows the edit.
+  function captureSchedule() {
+    const scope = rxWriteScope(form, patientId), valid = grid.operationScope(), turn = interruptions;
+    const patient = form.reviewPatient();
+    const allowed = () => valid() && turn === interruptions && canSend(scope) && scope.writable() &&
+      resume.ready() && !form.rxComposing && !linkage?.problem() && rxEqual(patient, form.reviewPatient());
+    if (!allowed()) return null;
+    const submission = captureSubmission(values()), {submitted} = submission;
+    const normalized = input => ({...input, lines: input.lines.map((line, i) =>
+      ({...line, ended_on: submitted.sent[i].rp.enteredEnd()}))});
+    const input = normalized(submission.input), key = snapshot(input);
+    return {
+      sent: submitted.sent, lines: input.lines,
+      current: () => allowed() && submitted.sameRows() && key === snapshot(normalized(values())),
+      async read(lines, schedule_preview) {
+        const result = await inspect({...submission, input: {...input, lines}}, {schedule_preview});
+        return result.schedule_preview;
+      },
+    };
+  }
   function captureOutlook(reviewed) {
     if (!reviewed && (busy || form.rxComposing || rxProblems(form).length)) return null;
     const submission = reviewed || captureSubmission(values());
@@ -2420,13 +2446,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const key = JSON.stringify([edits, {...body, entry_summary: undefined}]);
     if (checking?.key === key && checking.scope.current() && checking.scope.writable()) return checking.result;
     // Reading an optional explanation must not replace the ordinary review or consume its conflict.
-    const request = selected.next_regular_outlook ? null : dispensingReads?.beginRequest(body);
+    const optional = selected.next_regular_outlook || selected.schedule_preview;
+    const request = optional ? null : dispensingReads?.beginRequest(body);
     const scope = rxWriteScope(form, patientId), started = interruptions;
     const result = requestPreview(body, scope, positions).then(async ({ok, data, status, candidate}) => {
       const link = body.dispensing_link;
       if (started !== interruptions) {
         // The queue still owns the read ID. It may have expired while another draft was open.
-        if (!ok && body.read && !selected.next_regular_outlook) options.onReadState?.(data?.error, {interrupted: true});
+        if (!ok && body.read && !optional) options.onReadState?.(data?.error, {interrupted: true});
         throw new Error("画面を開き直したため、もう一度処方を確認してください。");
       }
       if (!ok) {
@@ -2466,7 +2493,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       request?.finish();
       if (checking?.result === result) checking = null;
     });
-    if (!selected.next_regular_outlook) checking = {key, result, scope};
+    if (!optional) checking = {key, result, scope};
     return result;
   };
   // A position only identifies a line inside this preview. Never widen a partial
@@ -2971,6 +2998,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // A notification from the grid already invalidated the display. A calculated end is not another edit.
   function refreshForm(checked = false, initial = false) {
     if (!ready) return;
+    grid.scheduleImpact?.refresh();
     grid.savedComparison.check();
     grid.splitEvidence?.refresh();
     retireStarts();
@@ -3594,6 +3622,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // even when the same person is chosen again before their request completes.
   let operator = hc.actor;
   form.refreshActorRead = () => {
+    grid.scheduleImpact?.refresh();
     grid.savedComparison.check();
     grid.splitEvidence?.refresh();
     const changed = operator !== hc.actor;

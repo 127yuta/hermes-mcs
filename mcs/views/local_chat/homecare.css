@@ -2393,6 +2393,24 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-day-row .text-button { margin-inline-start: auto; min-height: var(--size-44); }
 .rx-day-row .rx-batch-caption { min-width: 0; }
 .rx-day-row strong { color: var(--ink); }
+.rx-main-area .rx-grid-scroll:has(.rx-schedule-impact:not(:empty)) {
+  min-height: max(var(--rx-unit-min, calc(3 * var(--size-44))), min(100svh, var(--rx-impact-height, var(--size-44)) + var(--space-12)));
+}
+.rx-schedule-impact:empty { display: none; }
+.rx-schedule-impact {
+  flex-basis: 100%; grid-column: 1 / -1; min-width: 0; max-width: 100%; overflow-wrap: anywhere; white-space: normal;
+  color: var(--ink); font-size: var(--fs-sm); font-weight: normal; font-variant-numeric: tabular-nums;
+}
+.rx-schedule-impact p { margin: 0; }
+.rx-schedule-impact :is(summary,button) { min-height: var(--size-44); align-content: center; color: var(--accent-ink); }
+.rx-schedule-impact-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-4) var(--space-12); padding-block: var(--space-6); }
+.rx-schedule-impact-item + .rx-schedule-impact-item { border-top: 1px solid var(--line); }
+.rx-schedule-impact-item > span { font-weight: 600; }
+.rx-schedule-impact-item > :is(details, p) { flex-basis: 100%; min-width: 0; }
+.rx-schedule-impact-range { display: flex; flex-wrap: wrap; flex-basis: 100%; gap: var(--space-2) var(--space-12); }
+.rx-schedule-impact-range span:last-child { color: var(--accent-ink); font-weight: 600; }
+.rx-schedule-impact details p { padding-block: var(--space-2); }
+
 .rx-change-undo { margin-top: var(--space-4); }
 .rx-recv { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-6) var(--space-14); padding: var(--space-8) var(--space-10); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); position: relative; }
 .rx-field { display: grid; gap: var(--space-2); min-width: 0; font-size: var(--fs-sm); color: var(--ink-2); }
