@@ -12,14 +12,14 @@ async function checkCarryover(mode) {
     const record = {issued_on: day, institution: previous.institution, department: previous.department,
       prescriber: previous.prescriber, prescription_kind: "", lines, prep_groups: [], product_units: {"1": "錠", "2": "錠"},
       direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}};
-    const book = mode === "same" || mode === "foreign";
+    const book = ["same", "foreign", "book-dates"].includes(mode);
     const read = {record, read_id: "scan-A", source_kind: book ? "techo" : "rx", source_version: book ? "08" : "11",
       date_basis: book ? "dispensed" : "issued", dispensed_on: book ? day : null, checks: []};
     const options = mode === "manual" ? {} : {read, canEnterRead: () => true,
       ...(book && {dispensingLink: {read_id: mode === "foreign" ? "scan-B" : read.read_id}})};
     const calls = [];
     const item = {kind: "one_pack", positions: [1, 2], timings: ["morning"], previous_group_no: 1};
-    const withDates = ["exclude-dates", "undo-dates", "change-kind", "change-course"].includes(mode);
+    const withDates = ["exclude-dates", "undo-dates", "change-kind", "change-course", "book-dates"].includes(mode);
     const automatic = mode === "auto-exclusion";
     const edits = [["other", "合成", "a"], ["other", "補足を修正", "b"], ["light", "補足を修正", "c"]];
     let release;
@@ -40,6 +40,7 @@ async function checkCarryover(mode) {
           read_source_kind: "techo", dispensed_on: day, lines: lines.map((v, i) => ({...v, position: i + 1}))},
           pairs: [], unmatched: [], comparisons: [], proposals: []}})});
       if (withDates && body.regular_starts) {
+        if (book) delete reply.data.period_review;
         reply.data.regular_starts = {
           lines: lines.map(({rp_no}, i) => ({position: i + 1, rp_no, previous_ended_on: "2026-12-17",
             decision: "auto_initial", reasons: []})),
@@ -121,6 +122,25 @@ async function checkCarryover(mode) {
       if (withDates) {
         checkDates();
         assert.equal(grid.readCarry.retained().size, 1);
+      }
+      if (mode === "book-dates") {
+        const note = form.querySelector(".rx-kind-note");
+        assert.match(note.textContent, /手帳と処方の対応/);
+        assert.match(content(form), /前回から（期間未確定）/);
+        button(form, "開始日の自動分を外す").click();
+        await tick();
+        assert.equal(rp.inputs.started_on.value, "");
+        assert.doesNotMatch(note.textContent, /仮の案/);
+        h.type(form, "2026-12-17", form.querySelector('[name="issued_on"]'));
+        await tick();
+        h.type(form, day, rp.inputs.started_on);
+        await tick();
+        assert.equal(rp.inputs.started_on.value, day);
+        assert.equal(grid.readCarry.request(true), undefined);
+        assert.match(note.textContent, /手帳と処方の対応/);
+        assert.doesNotMatch(note.textContent, /仮の案/);
+        assert.equal(h.created().length, 0);
+        return;
       }
       if (mode === "change-kind" || mode === "change-course") {
         button(form, "開始日の自動分を外す").click();

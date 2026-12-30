@@ -792,7 +792,7 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
         .map(row => [row.position, row.previous_position]));
       dates = {key: comparisonKey(probe.input), request: {...request, adopted: {}, candidate_digest: result.candidate_digest}};
       if (applyStarts(submission, checked.regular_starts, {...request.previous, positions})) {
-        if (unpaired) note.textContent = "開始日は仮の案です。登録前に手帳と処方の対応を確認してください。";
+        if (unpaired) note.textContent = "登録前に手帳と処方の対応を確認してください。";
         return true;
       }
       dates = null;
