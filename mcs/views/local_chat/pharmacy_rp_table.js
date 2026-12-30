@@ -2161,19 +2161,39 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     showNumberOnly(false);
     return full;
   }
+  // Days and as-needed counts belong to the whole Rp. Keep its number
+  // with the unit if the full heading would displace the correction.
+  const countRp = el("span", "", "rx-rp-head-title rx-count-rp", {"aria-hidden": "true"});
+  countRp.style.paddingInlineStart = "var(--space-6)";
+  const focusField = target => target.closest(".rx-field, .rx-days, .rx-times");
   function focusBox(target, outer) {
-    const field = target.closest(".rx-field");
+    const field = focusField(target);
     const note = field?.querySelector(".rx-portion-note");
-    if (!note && !field?.querySelector(".field-problem")) return target.getBoundingClientRect();
+    const problem = field?.querySelector(".field-problem");
+    if (!note && !problem) return target.getBoundingClientRect();
     const room = outer ? Math.min(pageRoom, outer.bottom - outer.top) : pageRoom;
+    const unit = problem && field.querySelector(".rx-unit");
+    if (unit && document.activeElement === target) {
+      const rp = target.closest("tbody"), top = rp.head.getBoundingClientRect().top;
+      const bottom = problem.getBoundingClientRect().bottom;
+      if (bottom - top <= room) {
+        countRp.remove();
+        return {top, bottom};
+      }
+      const number = rp.getAttribute("aria-label");
+      if (countRp.textContent !== number) countRp.textContent = number;
+      if (countRp.parentNode !== unit) unit.append(countRp);
+    }
     // Compare the last visible element with each label at the same height.
     const measure = () => {
-      const {top, bottom} = field.getBoundingClientRect();
+      const box = field.getBoundingClientRect(), top = box.top;
+      const bottom = unit ? problem.getBoundingClientRect().bottom : box.bottom;
       if (bottom - top <= room) return {top, bottom, through: field};
       const input = target.getBoundingClientRect();
       if (input.bottom - top > room) return input;
-      const end = note && !note.hidden && note.getBoundingClientRect().bottom;
-      if (end > input.bottom && end - top <= room) return {top, bottom: end, through: note};
+      const detail = unit || note;
+      const end = detail && !detail.hidden && detail.getBoundingClientRect().bottom;
+      if (end > input.bottom && end - top <= room) return {top, bottom: end, through: detail};
       return {top, bottom: input.bottom, through: target};
     };
     return (note && identifyPortion(target, field, room, measure)) || measure();
@@ -2194,6 +2214,8 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   }
   function refresh(target = document.activeElement, step = 0) {
     if (closed || !port.clientHeight) return;
+    // Clearing the error can make the page fit without another focusBox call.
+    if (countRp.parentNode && !countRp.closest("label")?.querySelector(".field-problem")) countRp.remove();
     const wanted = table.contains(target) ? target.closest("tr") : null;
     const rows = [], groups = [];
     let first, number = 0;
@@ -2316,12 +2338,13 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   };
   const blur = async ({target}) => {
     resizeSource?.removeEventListener("resize", resized);
-    const field = target.closest(".rx-field");
-    if (!field?.contains(medicine)) return;
+    const field = focusField(target);
+    const label = field?.contains(medicine) ? medicine : countRp;
+    if (!field?.contains(label)) return;
     // Removing a wrapped name between pointerdown and click moves the button
     // being pressed. A later focus may already have reused this label.
     await waitForRelease?.();
-    if (document.activeElement !== target && field.contains(medicine)) medicine.remove();
+    if (document.activeElement !== target && field.contains(label)) label.remove();
   };
   // From the page controls, Tab should enter the page just selected. Once in
   // the grid, ordinary Tab and Shift+Tab still follow every row in DOM order.
@@ -2351,6 +2374,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     changes?.disconnect();
     resizeSource?.removeEventListener("resize", resized);
     medicine.remove();
+    countRp.remove();
     table.removeEventListener("focusin", focus);
     table.removeEventListener("focusout", blur);
     next.removeEventListener("keydown", enter);
