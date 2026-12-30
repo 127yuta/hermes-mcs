@@ -2323,6 +2323,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
       changed();
       if (!startsRemoved) focusField(issued);
     }});
+  const resetStarts = () => {
+    startsRemoved = false;
+    toggleStarts.hidden = true;
+    toggleStarts.textContent = "開始日の自動分を外す";
+    regularNotice.textContent = "";
+  };
   const canFill = rp => {
     const {started_on, ended_on} = rp.inputs;
     return rp.periodOrigin === "unknown_draft" && !started_on.value && !ended_on.value &&
@@ -3230,7 +3236,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     rxReceiptReference(options.receipt, {institution, department, prescriber, issued}, () => canCopy() && !copiedFrom, () => edits) : null;
   if (receipt) reception.insertBefore(receipt, sheet);
   const defaults = current ? null : rxDefaultBar(grid, patientId, issued, {
-    continuation: !copiedFrom && {kind, note: kindNote, route: carryRoute,
+    continuation: !copiedFrom && {kind, note: kindNote, route: carryRoute, resetStarts,
       available: () => entryOpen() && canUseRead() && rxCanEnter(patientId) && resume.ready() && !grid.prepInput && !grid.instructionInput},
     readOnly: !!read,
     active: canCopy, edits: () => edits, scope: () => rxWriteScope(form, patientId), identity, waitForRelease, invalidateOutlook: nextRegular.clear,
@@ -3279,9 +3285,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!previous.period_confirmed_at) manual.textContent = "服用開始日（まとめて）へ";
       items.push(manual);
     }
-    startsRemoved = false;
-    toggleStarts.hidden = true;
-    toggleStarts.textContent = "開始日の自動分を外す";
+    resetStarts();
     items.push(regularNotice, startOptions, startGroups, toggleStarts);
     starts.replaceChildren(...(same ? items : items.slice(1)));
   };

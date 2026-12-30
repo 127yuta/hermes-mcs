@@ -472,7 +472,7 @@ function rxDefaultsSection(patientId, current, readPart, patient = null) {
 
 // A read or manual entry stays independent of a previous Do. Only a proposal
 // verified for this draft can modify empty preparation cells.
-function rxReadCarry(grid, {kind, note, route, available}) {
+function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
   const bar = el("div", null, "rx-default-bar rx-read-carry", {role: "status"});
   let offer, selected, applied, dates, changing = false;
   // A proposal is an action, never a new saved prescription kind or draft option.
@@ -493,9 +493,15 @@ function rxReadCarry(grid, {kind, note, route, available}) {
     continueHere.remove();
     offer = null;
   };
+  // The restore action belongs to the selected continuation, even when its dates are blank.
+  const releaseDates = () => {
+    if (dates) resetStarts();
+    dates = null;
+  };
   const reset = () => {
     hide();
-    selected = applied = dates = null;
+    releaseDates();
+    selected = applied = null;
     bar.replaceChildren();
   };
   const scope = input => JSON.stringify([input.institution, input.department, input.prescriber, input.issued_on,
@@ -558,7 +564,7 @@ function rxReadCarry(grid, {kind, note, route, available}) {
       selected.rows.length === rows.length && selected.rows.every((row, i) => rows[i] === row);
     if (sameCourse && (!applied || applied.added.every(unchanged) &&
         [...applied.marks].every(([row, mark]) => sameMark(row, mark)))) return;
-    if (!sameCourse) dates = null;
+    if (!sameCourse) releaseDates();
     if (applied) remove("入力が変わったため、調剤の自動分を外しました。");
     else reset();
   }

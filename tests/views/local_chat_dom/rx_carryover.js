@@ -19,7 +19,7 @@ async function checkCarryover(mode) {
       ...(book && {dispensingLink: {read_id: mode === "foreign" ? "scan-B" : read.read_id}})};
     const calls = [];
     const item = {kind: "one_pack", positions: [1, 2], timings: ["morning"], previous_group_no: 1};
-    const withDates = mode === "exclude-dates" || mode === "undo-dates";
+    const withDates = ["exclude-dates", "undo-dates", "change-kind", "change-course"].includes(mode);
     const automatic = mode === "auto-exclusion";
     const edits = [["other", "合成", "a"], ["other", "補足を修正", "b"], ["light", "補足を修正", "c"]];
     let release;
@@ -121,6 +121,25 @@ async function checkCarryover(mode) {
       if (withDates) {
         checkDates();
         assert.equal(grid.readCarry.retained().size, 1);
+      }
+      if (mode === "change-kind" || mode === "change-course") {
+        button(form, "開始日の自動分を外す").click();
+        await tick();
+        const restore = button(form, "前回の続きに戻す");
+        assert.ok(!restore.hidden && form.contains(restore));
+        assert.equal(rp.inputs.started_on.value, "");
+        if (mode === "change-kind") h.type(form, "temporary", kind);
+        else h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
+        await tick();
+        assert.ok(restore.hidden || !form.contains(restore));
+        assert.doesNotMatch(content(form), /前回からの開始日を外しました/);
+        assert.equal(grid.readCarry.request(true), undefined);
+        assert.equal(grid.prep.groups.length, 0);
+        restore.click();
+        await tick();
+        assert.equal(rp.inputs.started_on.value, "");
+        assert.equal(h.created().length, 0);
+        return;
       }
       if (mode === "undo-dates") {
         button(form, "調剤の自動分を外す").click();
