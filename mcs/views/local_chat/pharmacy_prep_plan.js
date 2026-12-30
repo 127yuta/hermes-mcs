@@ -50,13 +50,21 @@ function rxPrepPlanProblem(model, state, intent, selected, target) {
   const broken = groups.find(({keys, group}) => !keys.length || !group.keys ||
     keys.length !== group.keys.length || !keys.every(key => group.keys.includes(key)));
   if (broken) return problem("members", "調剤グループの対象を確認してください。", {group: broken.group});
-  const mixed = mixes.find(({mix, keys}) => mix.change || !keys.length);
+  // A changed mix is absent from the display index. Check both the original
+  // members and the live rows, without guessing the scope of an unknown mix.
+  const unrelated = new Set(mixes.filter(({mix}) => mix.change && mix.members?.length &&
+    !mix.members.some(member => selected.has(member.key)) &&
+    !model.rows.some(row => row.line.mix_no === mix.mix_no && selected.has(row.key))).map(({mix}) => mix.mix_no));
+  const mixed = mixes.find(({mix, keys}) => !unrelated.has(mix.mix_no) && (mix.change || !keys.length));
   if (mixed) return problem("members", "混合の対象を確認してください。", {mix: mixed.mix});
   if (model.missing || !["empty", "cleared", "present"].includes(index.state)) {
     return problem("missing", "指示と対象の薬を原本で確認してください。");
   }
   for (const rule of instructions) {
     const preparation = ["packing", "processing"].includes(rule.kind);
+    const targets = rx.instructions[rule.number - 1].targets;
+    if (rule.stale === "target" && ["mixing", "injection_mix"].includes(rule.kind) &&
+        targets?.length && targets.every(t => t.scope === "mix" && unrelated.has(t.number))) continue;
     if (rule.stale || !rule.keys.length || preparation && (rule.scope === "mix" ||
         rule.status === "confirmed" && (!rule.value?.method || rule.groups.some(g => g?.kind !== rule.value.method)))) {
       return problem("instruction", "元の追加指示の対象を確認してください。", {number: rule.number});
@@ -154,6 +162,7 @@ function rxPrepChanges(model, intent, {previous, cell}) {
     if (problem) return {...problem, key, hidden, state: "excluded"};
     if (!row.line.drug_name.trim()) return exclude("empty", "薬品名が未入力です。");
     const {line} = row;
+    if (rxInjectionLine(line)) return exclude("injection", "注射薬と希釈液は包装・加工の対象外です。");
     const inRow = item => item.keys.includes(key);
     const own = groups.filter(inRow), rules = instructions.filter(rule => inRow(rule) && applies(rule, key));
     const same = {key, hidden, state: "same"};
@@ -294,7 +303,8 @@ function rxPrepCellPlan(model, source, {key, timing, starts_on, ends_on}, {kind,
   }
   if (other.length + remaining.length + 1 > 20) return {error: "分けると調剤グループが20組を超えます。元の組を確認してください。"};
   for (const part of remaining) part.timings.sort();
-  const [first, ...rest] = [...remaining, result.after.groups.at(-1)];
+  const values = result.after.groups.at(-1);
+  const [first, ...rest] = [...remaining, values];
   const groups = model.groups.map(g => g === group ? first : g.source);
-  return {plan: {type: "cell", groups: groups.concat(rest)}};
+  return {plan: {type: "cell", groups: groups.concat(rest), values}};
 }
