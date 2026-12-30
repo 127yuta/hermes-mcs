@@ -248,8 +248,13 @@ function rxPrepEditor(grid, unmark) {
     const target = ({group_no, kind, timings, positions}) => ({group_no, kind, timings, positions});
     const shape = group => JSON.stringify([group.kind, [...group.keys].sort(), [...(group.timings || [])].sort()]);
     const baseline = groups => new Map(groups.map(group => [shape(group), {...group, keys: [...group.keys]}]));
-    const binding = (group, members) => JSON.stringify([shape(group), group.label || "", group.note || "",
-      members.map(row => [row.dataset.key, ...["drug_name", "drug_code", "code_system"].map(k => row.inputs[k].value.trim())])]);
+    function binding(group, members) {
+      const drugs = members.map(row => [row.dataset.key,
+        ...["drug_name", "drug_code", "code_system"].map(k => row.inputs[k].value.trim())]);
+      // Draft decisions follow the same drugs across row moves. A saved mark refers to its edition's row order.
+      if (!saved) drugs.sort(([a], [b]) => a.localeCompare(b));
+      return JSON.stringify([shape(group), group.label || "", group.note || "", drugs]);
+    }
     function entries() {
       const rows = named();
       const list = grid.prep.groups.flatMap(group => {

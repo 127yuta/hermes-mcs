@@ -95,6 +95,15 @@ async function checkOnetimePackaging() {
     assert.ok(!grid.onetime.matches({...saved, onetime: {...saved.onetime, targets: []}}, created.onetime));
     assert.match(content(h.run("rxSummary")(saved)), /今回だけ（第1版）.*1・2行目の朝は別包/);
     const clearLabel = "「今回だけ」をすべて解除";
+    // A saved mark refers to positions in its original edition, even within the same bag.
+    const reordered = workspace(h, saved).grid;
+    await settle();
+    button(reordered.legend, clearLabel).click();
+    assert.equal(reordered.onetime.request().onetime.clear, true);
+    reordered.moveRow(reordered.rows()[0], null);
+    assert.ok(reordered.joinPrevious(reordered.rps()[1]));
+    assert.equal(JSON.stringify(reordered.onetime.request()), JSON.stringify({onetime: {echo: saved.onetime}}));
+    assert.equal(button(reordered.legend, clearLabel), null);
     for (const clearFirst of [false, true]) {
       const correction = workspace(h, saved);
       await settle();
@@ -523,6 +532,68 @@ async function checkRestoredChoices() {
     assert.equal(JSON.stringify(grid.onetime.request()), "{}");
     assert.equal(decisions().length, 0);
   } finally {h.restore();}
+}
+
+async function checkRestoredPackagingOrder() {
+  const {sandbox} = require("../runtime");
+  const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
+  const record = rxPreviousRecord({prescription_id: null, instructions: [], mixes: [], rp_numbers: [1, 1],
+    lines: rxPreviousRecord().lines.slice(0, 2)});
+  try {
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000001753"};
+    const first = await draftWorkspace(h, record);
+    first.edit("包A");
+    first.field("kind").value = "separate";
+    first.apply();
+    button(first.grid.legend, "今回だけ").click();
+    const w = await draftWorkspace(h, record), {grid, form} = w;
+    await w.restore(first.snapshot());
+    const errors = () => h.run("rxProblems")(form).filter(issue => issue.text.includes("通常の変更"));
+    const reorder = async () => {
+      const [a, b] = grid.rows();
+      w.menu(0, "m");
+      h.press(form, "n");
+      await settle();
+      assert.equal(grid.rps().length, 2);
+      w.menu(1, "j");
+      await settle();
+      assert.equal(grid.rps().length, 1);
+      assert.ok(grid.rows()[0] === b && grid.rows()[1] === a);
+      assert.equal(grid.collect().prep_groups[0].kind, "separate");
+    };
+    assert.equal(errors().length, 1);
+    await reorder();
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.created().length, 0, "reordering must not accept an unresolved change");
+    assert.equal(h.reviews.length, 0);
+    assert.equal(errors().length, 1);
+    assert.match(errors()[0].input.getAttribute("aria-label"), /見本錠B.*見本錠A.*朝は別包/);
+    const normal = button(grid.legend, "通常の変更にする");
+    h.model.meta.write_level = "read_only";
+    normal.click();
+    h.model.meta.write_level = "clinical_confirm";
+    assert.equal(errors().length, 1);
+    normal.click();
+    await reorder();
+    assert.equal(errors().length, 0);
+    assert.equal(JSON.stringify(grid.onetime.request()), "{}");
+    button(grid.legend, "今回だけ").click();
+    await reorder();
+    assert.equal(JSON.stringify(grid.onetime.request()), '{"onetime":{"group_nos":[1]}}');
+    assert.match(grid.onetime.review(), /見本錠B.*見本錠A.*朝は別包/);
+    button(grid.legend, "印を外す").click();
+    assert.equal(JSON.stringify(grid.onetime.request()), "{}");
+    assert.equal(errors().length, 0);
+    button(grid.legend, "今回だけ").click();
+    grid.removeRow(grid.rows()[0]);
+    assert.ok(button(grid.legend, "指定を外す"));
+    assert.ok(h.run("rxProblems")(form).some(issue => issue.text.includes("対象が変わりました")));
+    assert.equal(JSON.stringify(grid.onetime.request()), '{"onetime":{"group_nos":[]}}');
+  } finally {
+    if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
+    h.restore();
+  }
 }
 
 async function checkPrepEntry() {
@@ -3430,6 +3501,7 @@ module.exports = [
   whenPharmacy(collected("1867 復元した別包の再指定と取消", () => checkRestoredPackaging(false))),
   whenPharmacy(collected("1867 復元した本人希望の包外の再指定と取消", () => checkRestoredPackaging(true))),
   whenPharmacy(collected("1867 下書きの変更ごとに包装の引継ぎを選ぶ", checkRestoredChoices)),
+  whenPharmacy(collected("1867 復元後に行を並べ替えても包装の選択状態を保つ", checkRestoredPackagingOrder)),
   whenPharmacy(collected("1426 checkPrepEntry", checkPrepEntry)),
   whenPharmacy(collected("1426 checkPrepUndoAndSupplement", checkPrepUndoAndSupplement)),
   whenPharmacy(collected("x06 checkMixDoseAndCourse", checkMixDoseAndCourse)),
