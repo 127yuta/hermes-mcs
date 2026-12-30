@@ -244,9 +244,13 @@ function reviewDate(label, day, {min = "", max = ""} = {}) {
 // before it can cover the reason being typed. Keep the patient's identity when it fits.
 function fitReview(details, header, content) {
   const subject = header.querySelector(".review-subject"), notes = [...content.querySelectorAll("textarea")];
+  let available;
   function reveal(target) {
-    if (target && content.contains(target) && target.closest("dialog") === details.closest("dialog"))
-      target.scrollIntoView({block: "nearest", inline: "nearest"});
+    if (!target || !content.contains(target) || target.closest("dialog") !== details.closest("dialog")) return;
+    // A centered checkbox can be visible while the last line of its label is still below the actions.
+    const label = target.closest(".rx-confirm-periods");
+    const field = label && label.offsetHeight <= available ? label : target;
+    field.scrollIntoView({block: "nearest", inline: "nearest"});
   }
   // Native date controls can focus an internal segment while leaving the bottom of the field clipped.
   details.addEventListener("focusin", event => {
@@ -257,6 +261,7 @@ function fitReview(details, header, content) {
     const patient = subject && subject.offsetHeight <= height - 96 ? subject.offsetHeight : 0;
     const required = Math.max(96, ...notes.map(note => note.offsetHeight + 14));
     const keep = header.offsetHeight <= height - required ? header.offsetHeight : patient;
+    available = height - keep - 4;
     for (const note of notes) note.style.maxHeight = `${Math.max(44, height - patient - 14)}px`;
     header.style.top = `${keep - header.offsetHeight}px`;
     details.style.scrollPaddingBlockStart = `${keep + 4}px`;

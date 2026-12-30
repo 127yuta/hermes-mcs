@@ -328,6 +328,15 @@ button.chip:hover { filter: brightness(.96); }
 .review-reason .field-problem { color: var(--danger); }
 .review-actions { display: flex; justify-content: end; gap: var(--space-10); flex-wrap: wrap; }
 .review-actions button { min-height: var(--size-44); white-space: normal; text-wrap: balance; }
+/* A decision adds a reason or a live comparison beside the buttons. Size both
+   columns by the full status line, independent of the current verb and progress. */
+.review-actions:has(> .review-actions) {
+  min-width: 0;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  font-size: var(--fs-sm);
+}
+.review-actions > .review-actions { align-self: end; }
+.action-review:has(.review-pages) form { container: review-form / inline-size; }
 .action-review.review-paged form { height: var(--review-space); }
 .review-paged .review-content { position: relative; }
 .review-pages {
@@ -344,11 +353,16 @@ button.chip:hover { filter: brightness(.96); }
   .review-pages { gap: var(--space-4); }
   .review-pages .button, .review-compact-tabs .tab { min-width: var(--size-44); padding: var(--space-4); }
   .review-compact-tabs .tab { white-space: normal; }
+}
+@container review-form (width < 17rem) {
+  .review-actions [role="status"] { display: block; min-height: 2lh; }
+}
+@container review-form (max-width: 470px) or (width < 17rem) {
   /* Reserve two lines for either verb so checking the box cannot move the page breaks. */
-  .action-review form:has([name="confirm_periods"]) > .review-actions:has(> .button-primary) {
+  .action-review form:has([name="confirm_periods"]) .review-actions:has(> .button-primary) {
     display: grid; grid-template-columns: max-content minmax(0, 1fr);
   }
-  .action-review form:has([name="confirm_periods"]) > .review-actions > .button {
+  .action-review form:has([name="confirm_periods"]) .review-actions > .button {
     min-width: var(--size-44); min-height: max(var(--size-44), calc(2lh + var(--space-6)));
     padding: var(--space-2) var(--space-6);
   }

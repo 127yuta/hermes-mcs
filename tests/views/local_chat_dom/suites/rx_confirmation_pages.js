@@ -10,6 +10,25 @@ function visible(node) {
   return true;
 }
 
+function checkPeriodFocus() {
+  const {el, fitReview} = sandbox;
+  const box = el("input", null, "", {type: "checkbox", name: "confirm_periods"});
+  const label = el("label", null, "rx-confirm-periods", box, el("span", "服用期間も確定する（薬剤師）"));
+  const header = el("div"), panel = el("div", null, "review-content", label);
+  const details = el("div", null, "review-details", header, panel);
+  Object.assign(details, {clientHeight: 260, scrollHeight: 330});
+  header.offsetHeight = 90;
+  label.offsetHeight = 93;
+  const observer = fitReview(details, header, panel);
+  box.dispatchEvent({type: "focusin", bubbles: true});
+  assert.equal(label.scrollOptions.block, "nearest", "reveal the entire wrapped confirmation");
+  assert.equal(box.scrollOptions, undefined);
+  label.offsetHeight = 180;
+  box.dispatchEvent({type: "focusin", bubbles: true});
+  assert.equal(box.scrollOptions.block, "nearest", "prioritize the checkbox if the label cannot fit");
+  observer.disconnect();
+}
+
 async function checkPrescriptionReviewPages() {
   const {el, reviewAction, rxTable, ResizeObserver} = sandbox, focused = document.activeElement;
   const {showModal, close} = Element.prototype, observers = new Set();
@@ -25,6 +44,7 @@ async function checkPrescriptionReviewPages() {
       observe() {observers.add(this.run);}
       disconnect() {observers.delete(this.run);}
     };
+    checkPeriodFocus();
     Element.prototype.showModal = function() {
       dialog = this;
       dialog.open = true;
@@ -176,9 +196,13 @@ function checkNarrowReview() {
   const css = fs.readFileSync(path.join(path.dirname(process.argv[2]), "style.css"), "utf8");
   const narrow = css.split("@media (max-width: 470px) {").slice(1).map(block => block.split("\n}")[0]).join("\n");
   assert.match(narrow, /\.review-compact-tabs \.tab\s*\{[^}]*white-space:\s*normal/, "allow the entire page count to wrap");
-  assert.match(narrow, /form:has\(\[name="confirm_periods"\]\)[^{]*\.review-actions[^{]*\{[^}]*grid-template-columns:/,
-    "keep both actions on the same row when the period choice changes");
-  assert.match(narrow, /\.review-actions > \.button\s*\{[^}]*min-height:[^;]*2lh/, "reserve both lines of the longer verb");
+  const actions = css.split("@container review-form (max-width: 470px) or (width < 17rem) {")[1].split("\n}")[0];
+  assert.match(actions, /form:has\(\[name="confirm_periods"\]\)\s+\.review-actions:has\(> \.button-primary\)\s*\{[^}]*grid-template-columns:/,
+    "keep direct and nested registration buttons together when the period choice changes");
+  assert.match(actions, /\)\s+\.review-actions > \.button\s*\{[^}]*min-height:[^;]*2lh/, "reserve both lines of the longer verb");
+  assert.match(css, /\.review-actions:has\(> \.review-actions\)\s*\{[^}]*min-width:\s*0;[^}]*grid-template-columns:\s*repeat\(auto-fit/,
+    "a registration reason and the changing comparison status must fit the dialog");
+  assert.match(css, /\.review-actions \[role="status"\]\s*\{[^}]*min-height:\s*2lh/, "reserve the wrapped status while matching");
 }
 
 module.exports = [
