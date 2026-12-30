@@ -39,6 +39,7 @@ import pharmacy_receipts as receipts
 import pharmacy_residuals as residuals
 import pharmacy_residual_evidence
 import pharmacy_registration_evidence as registration_evidence
+import pharmacy_carryover_registration as carryover_registration
 import pharmacy_inquiries as inquiries
 from pharmacy_contact_topics import inquiries_for_contacts as inquiries_for_contacts
 import pharmacy_change_impact
@@ -1685,6 +1686,10 @@ def _write_prescription_preview(db, body, op, ctx):
         review = shown["dispensing_link"] = combined["dispensing_link"]
         shown["three_layer"] = paper_lifecycle.three_layer_view(
             draft.get("paper_origin"), draft, review["source"], review=review, creating=True)
+    if "regular_starts" in body:
+        if body["regular_starts"] is not True or prescription_id is not None:
+            raise InvalidFields(["regular_starts"])
+        shown["regular_starts"] = carryover_registration.start_preview(db, body, draft, ctx)
     if "regular_references" in body:
         shown["regular_references"] = pharmacy_medication_review.preview_references(db, draft, body["regular_references"])
     if ref := copying.medication_previous(db, draft):

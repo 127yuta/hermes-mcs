@@ -401,10 +401,11 @@ def _previous_products(db, current, history):
                      for row in item.get("rows", ())) - {None}
 
 
-def read(db, current, ctx, *, revision=None, disabled=False):
+def read(db, current, ctx, *, revision=None, disabled=False, planner=plan_continuation):
     """今回の入力または登録済みの版を、同じ読取りで照合して継続案を返す。何も保存しない。
 
     ``disabled`` は復旧用で、DBを読まず継続案を返さない。日付の入力と日数からの終了日計算には関与しない。
+    ``planner`` は通常の継続判定か、同じ照合結果から画面の初期値を求める処理。
     ``revision`` は以前の戻り値と根拠が変わっていないことを確かめる。"""
     if disabled:
         return {"disabled": True, "lines": [], "rp_groups": [], "approval": False, "actual": False}
@@ -443,7 +444,7 @@ def read(db, current, ctx, *, revision=None, disabled=False):
                 products = _previous_products(db, current, history)
             entry["match_status"] = _match_status(match, source, history, line, products or ())
             entries.append(entry)
-        result = plan_continuation(current, entries)
+        result = planner(current, entries)
         for line in result["lines"]:
             pos = line["position"]
             line["extension"] = _extension(line, rows[pos]["evidence"], current["lines"][pos - 1])
