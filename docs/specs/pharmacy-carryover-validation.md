@@ -66,7 +66,7 @@
 確認時に `body.expected_patient_version` を指定した場合は、照合した患者版を確認ダイジェストに含める。保存時に指定を省いた場合も、患者版が変わった場合も保存を止める。初めから指定していない場合は、患者版の更新だけで引継ぎを失効させない。
 
 今回の `entry_method` は登録経路の検査結果か保存済みの記録から渡す。前回Doと履歴は `copy` とし、`copied_from` と `copy_origin.source_version` を前回の処方ID・版に合わせる。`copy_origin.kind` はそれぞれ `previous_do` と `history` を使う。
-紙QRと手帳QRは `read` とし、検証済みの `read_source_kind`（`rx` または `techo`）と規格版 `read_source_version` を渡す。手入力は `manual` とする。読取原文を今回の調剤案に写さない。
+処方せんQRと電子お薬手帳QRは `read` とし、検証済みの `read_source_kind`（`rx` または `techo`）と規格版 `read_source_version` を渡す。手入力は `manual` とする。読取原文を今回の調剤案に写さない。
 
 出所を前回の処方として記録できないQRと手入力では、前回の追加指示の番号を `reference_only` に返す。未確認の指示に `value` は付けられない。複製では対象と出所を再照合し、前回の薬剤師の承認や適用実績の流用を拒む。
 前回の追加指示を取得できなければ採用を止める。初めから指示がなかった `empty` と、取り消して空になった `cleared` も区別する。
