@@ -2,7 +2,7 @@
 import hashlib
 import re
 
-from mcs_util import payload_hash
+from mcs_values import payload_hash
 
 PER_PAGE = 10
 _FIELDS = {"v", "scope", "phase", "digest", "prior", "last", "mismatches"}

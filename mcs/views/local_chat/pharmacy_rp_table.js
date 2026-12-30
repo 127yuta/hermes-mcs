@@ -2212,6 +2212,68 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     const bottom = Math.min(edge + room, viewport ? viewport.offsetTop + viewport.height : Infinity);
     return {panel, edge, room, top, bottom};
   }
+  // Track the outer page from the start of the edit, including the wait for
+  // the comparison. A late result or reflow must not undo a scroll away.
+  let impactPosition = null;
+  // The shell also restores focus on window resize. Only this live comparison
+  // already handles that field through the viewport listener.
+  form.managesReadingFocus = target => !closed && form.fitWorkspace && port.clientHeight &&
+    impactPosition?.preview.input === target && impactPosition.preview === grid.scheduleImpact?.direct && table.contains(target);
+  function rememberImpact() {
+    const {panel} = impactPosition;
+    impactPosition.top = panel.scrollTop;
+    impactPosition.height = panel.scrollHeight;
+  }
+  function scrolledFromImpact() {
+    const position = impactPosition;
+    if (!position || position.moved) return position?.moved;
+    const {panel, top, height} = position, current = panel.scrollTop;
+    if (current === top) return false;
+    // The browser can clamp to the new maximum before or after the table
+    // reflows. A scroll observed earlier stays intentional, even at zero.
+    const limit = total => Math.max(0, total - panel.clientHeight);
+    if (current < top && (current === limit(height) || current === limit(panel.scrollHeight))) {
+      position.top = current;
+      return false;
+    }
+    position.moved = true;
+    return true;
+  }
+  // Check for a user scroll before the editor changes the layout, even if
+  // its scroll event is still queued. Only the same live preview can follow.
+  function beforeAdjustment(panel, field) {
+    const position = impactPosition;
+    if (!position || position.panel !== panel || position.preview.input !== field || scrolledFromImpact()) return;
+    return () => {
+      if (position === impactPosition && position.preview === grid.scheduleImpact?.direct) rememberImpact();
+    };
+  }
+  function clearImpact() {
+    impactPosition?.source.removeEventListener("scroll", scrolledFromImpact);
+    impactPosition = null;
+  }
+  function revealImpact(preview, summary, target) {
+    if (!preview || preview.input !== target || document.activeElement !== target) {
+      clearImpact();
+      return;
+    }
+    const panel = scroller();
+    if (impactPosition?.preview !== preview || impactPosition.panel !== panel) {
+      // A resize can switch between the timeline and the page. Only the
+      // user's decision to scroll away belongs to both, not their offsets.
+      const moved = impactPosition?.preview === preview && impactPosition.moved;
+      clearImpact();
+      const source = panel === document.scrollingElement ? document : panel;
+      impactPosition = {preview, panel, source, moved};
+      source.addEventListener("scroll", scrolledFromImpact);
+      if (moved) return;
+    } else if (scrolledFromImpact()) return;
+    if (summary) {
+      summary.scrollIntoView({block: "nearest", inline: "nearest"});
+      target.scrollIntoView({block: "nearest", inline: "nearest"});
+    }
+    rememberImpact();
+  }
   function refresh(target = document.activeElement, step = 0) {
     if (closed || !port.clientHeight) return;
     // Clearing the error can make the page fit without another focusBox call.
@@ -2288,11 +2350,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
       reveal(port, {top: start, bottom: box.bottom}, bottom - pageRoom, bottom);
       align();
     }
-    // On small screens the page itself may scroll too. Keep the input visible at high zoom.
-    if (summary && preview.input === target && document.activeElement === target) {
-      summary.scrollIntoView({block: "nearest", inline: "nearest"});
-      target.scrollIntoView({block: "nearest", inline: "nearest"});
-    }
+    revealImpact(preview, summary, target);
     const span = (a, b) => a === b ? a : a + "〜" + b;
     const drugs = page.filter(item => item.drug);
     const label = drugs.length ? "薬" + span(drugs[0].drug, drugs.at(-1).drug) + " / " + number :
@@ -2313,15 +2371,17 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
       refresh(target);
     }
     const outer = workspace();
-    if (!outer || outer.bottom <= outer.top) return;
+    if (!outer || outer.bottom <= outer.top || scrolledFromImpact()) return;
     const {panel, edge, room, top, bottom} = outer;
     if (form.scrollHeight > room + 1 || top > edge || bottom < edge + room) {
       reveal(panel, focusBox(target, outer), top, bottom);
-      return;
+    } else {
+      // When the entire workspace fits, keep the patient in view.
+      const moved = form.getBoundingClientRect().top - edge;
+      if (Math.abs(moved) >= 1) panel.scrollTop += moved;
     }
-    // When the entire workspace fits, keep the patient in view.
-    const moved = form.getBoundingClientRect().top - edge;
-    if (Math.abs(moved) >= 1) panel.scrollTop += moved;
+    // A keyboard resize can move the input while its comparison is pending.
+    if (impactPosition?.panel === panel) rememberImpact();
   }
   // The keyboard may change only the visual viewport. Follow the focused
   // field on resize, never on a scroll or an unrelated validation refresh.
@@ -2330,6 +2390,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     requestAnimationFrame(() => revealWorkspace(target, true));
   };
   const focus = ({target}) => {
+    clearImpact();
     refresh(target);
     if (!form.fitWorkspace) return;
     resizeSource?.addEventListener("resize", resized);
@@ -2338,6 +2399,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   };
   const blur = async ({target}) => {
     resizeSource?.removeEventListener("resize", resized);
+    clearImpact();
     const field = focusField(target);
     const label = field?.contains(medicine) ? medicine : countRp;
     if (!field?.contains(label)) return;
@@ -2370,6 +2432,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   function disconnect() {
     if (closed) return;
     closed = true;
+    clearImpact();
     layout?.disconnect();
     changes?.disconnect();
     resizeSource?.removeEventListener("resize", resized);
@@ -2401,7 +2464,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
       refresh(row);
     };
   };
-  return {refresh, disconnect, bookmark};
+  return {refresh, disconnect, bookmark, beforeAdjustment};
 }
 
 // The draft retains incomplete rows. grid.collect() intentionally leaves unnamed drugs out of a prescription.

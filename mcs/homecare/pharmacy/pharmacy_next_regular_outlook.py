@@ -434,7 +434,9 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
         elif line.get("later_change_recheck") and pkg_plan["action"] != "unset":
             pkg = _pkg("unset", reasons=["medication_change_recheck"])
         elif pos in broken:
-            pkg = _pkg("unset", reasons=["copack_member_departed"])
+            # 同包薬の離脱と、印がある薬を通常の包装に戻せない理由は両方残す。
+            blocked = pkg_plan["reasons"] if pkg_plan["action"] == "unset" and pos in pkg_plan["marked"] else []
+            pkg = _pkg("unset", reasons=["copack_member_departed", *blocked])
         elif pkg_plan["action"] == "restore" and pos in pkg_plan["restored"]:
             pkg = _pkg("restore", "packaging_only" if leftover else "normal", pos in pkg_plan["marked"], [deepcopy(g) for g in pkg_plan["prep_groups"] if pos in g["positions"]], pkg_plan["reasons"])
         elif pkg_plan["action"] == "unset" and (pos in pkg_plan["marked"] or pkg_plan["state"] in ("expired", "onetime")):

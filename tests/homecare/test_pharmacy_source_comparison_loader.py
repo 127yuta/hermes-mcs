@@ -193,6 +193,60 @@ class ResidualComparisonTest(TestCase):
         self.assertIn("residual_item_unconfirmed", changed["reasons"])
         self.assertIn("name_only", changed["reasons"])
 
+    def test_reordered_reduction_keeps_a_coded_use_with_the_same_product(self):
+        case = reconciliation.ResidualReconciliation()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        other = reconciliation.drug(drug_code="690000002", drug_name="合成薬B")
+        rx = case.issue(reconciliation.drug(), dict(other, rp_no=2))
+        item = case.count()
+        case.use(rx, item, used_quantity=7, line_no=1)
+        asked = case.ask(rx, residual_item_key=item["item_key"])
+        answer = case.inquiry("answer", asked, answered_at=reconciliation.DAY + "T09:00",
+                              answer="合成回答", answer_source="合成先")
+        edit = {"lines": [other, reconciliation.drug(days=21, ended_on=None, rp_no=2)], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(case.db, rx["prescription_id"], edit, expected_version=rx["version"],
+                                       actor=case.actor)
+        case.inquiry("resolve", answer, status="reflected", reflected_prescription_id=rx["prescription_id"])
+        query = dict(part="source-comparison", patient=case.patient, id=rx["prescription_id"], version=revised["version"])
+        ctx = SimpleNamespace(allowed={11}, actor_context=case.ctx)
+        before = case.db.total_changes
+        with homecare_auth.bounded("read_only"):
+            first, second = loader.read(case.db, query, ctx)["rows"]
+        self.assertEqual(case.db.total_changes, before)
+        self.assertFalse(any(e["role"] == "residual_applied" for e in first["evidence"]))
+        proposal, = [e for e in second["evidence"] if e["role"] == "proposal" and e["field"] == "days"]
+        self.assertEqual(proposal["state"], "recorded")
+        use, = [e for e in second["evidence"] if e["role"] == "residual_applied"]
+        self.assertEqual((use["state"], use["value"], use["unit"]), ("recorded", 7, "錠"))
+
+    def test_repeated_product_lines_keep_the_reordered_proposal_unconfirmed(self):
+        case = reconciliation.ResidualReconciliation()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        morning = reconciliation.drug(timings=["morning"])
+        evening = reconciliation.drug(drug_name="合成薬A夕方", timings=["evening"], rp_no=2)
+        rx = case.issue(morning, evening)
+        item = case.count()
+        case.use(rx, item, used_quantity=7, line_no=1)
+        asked = case.ask(rx, residual_item_key=item["item_key"])
+        answer = case.inquiry("answer", asked, answered_at=reconciliation.DAY + "T09:00",
+                              answer="合成回答", answer_source="合成先")
+        edit = {"lines": [reconciliation.drug(drug_name="合成薬A夕方", timings=["evening"]),
+                          reconciliation.drug(days=21, ended_on=None, timings=["morning"], rp_no=2)],
+                "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(case.db, rx["prescription_id"], edit, expected_version=rx["version"],
+                                       actor=case.actor)
+        case.inquiry("resolve", answer, status="reflected", reflected_prescription_id=rx["prescription_id"])
+        query = dict(part="source-comparison", patient=case.patient, id=rx["prescription_id"], version=revised["version"])
+        ctx = SimpleNamespace(allowed={11}, actor_context=case.ctx)
+        with homecare_auth.bounded("read_only"):
+            evening_row, morning_row = loader.read(case.db, query, ctx)["rows"]
+        proposal, = [e for e in morning_row["evidence"] if e["role"] == "proposal" and e["field"] == "days"]
+        self.assertEqual(proposal["state"], "unconfirmed")
+        for row in (evening_row, morning_row):
+            self.assertFalse(any(e["role"] == "residual_applied" for e in row["evidence"]))
+
     def test_same_name_does_not_move_the_quantity_to_a_new_product_after_correction(self):
         case = reconciliation.ResidualReconciliation()
         self.addCleanup(case.doCleanups)

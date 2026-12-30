@@ -227,7 +227,8 @@ def map_key(tag):
     """Calculate the same key before restoring a cache, without importing the selected application."""
     with tempfile.TemporaryDirectory(prefix="careboard-key-") as temporary:
         root = Path(temporary)
-        release(root, tag, sources=map_cache.SOURCES)
+        # The split value reader is absent from older tags. Extract both variants with a single pathspec.
+        release(root, tag, sources=(*map_cache.SOURCES, "mcs/core/mcs_[uv]*.py"))
         return map_cache.key(root, *area(), map_input.pinned())
 
 

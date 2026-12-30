@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "次回定期の見通しで中止などの記録を処方ごとに照合",
+  "summary": "次回定期の見通しを開くとき、中止・休薬・切替の記録を処方ごとにまとめて照合します。参照先の版や行を確認できない場合は、次回要確認のままにします。",
+  "upgrade": "追加の操作や設定変更は不要です。",
+  "details": [
+    "中止・休薬・切替が確定した薬が今回の案から外れても、ほかの薬を一意に照合できれば、その変更だけでは保留しません。全角と半角、大文字と小文字、空白の違いを除くと薬名が同じ場合、製品が重複する場合、用量や規格が変わった場合、今回だけの印がある場合、期間を限った置換や未確認の変更がある場合は、保留を続けます。",
+    "同包薬が外れて通常の包装に戻せないときは、同包薬の変更と復元を保留した理由の両方を示します。"
+  ],
+  "refs": ["#1871", "#1784", "#1734", "mcs/homecare/pharmacy/pharmacy_next_regular_preview.py", "mcs/homecare/pharmacy/pharmacy_next_regular_outlook.py", "mcs/homecare/pharmacy/pharmacy_onetime_store.py", "tests/homecare/test_pharmacy_next_regular_preview.py", "tests/homecare/test_pharmacy_bulk_reads.py", "mcs/homecare/pharmacy/pharmacy_medication_changes.py", "tests/homecare/test_pharmacy_next_regular_disclosure.py"]
+}
