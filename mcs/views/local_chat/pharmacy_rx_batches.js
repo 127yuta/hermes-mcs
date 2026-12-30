@@ -265,7 +265,13 @@ function rxBatchPendingInput(grid) {
 function rxBatchHistory(grid, home = null) {
   const bar = el("div", null, "rx-undo-bar rx-change-undo", {role: "status", hidden: true});
   const hint = el("span");
-  const clear = () => {bar.hidden = true; bar.replaceChildren();};
+  const clear = ({prepEdited = false} = {}) => {
+    // Keep the preparation recovery message until another operation replaces it.
+    const undo = bar.querySelector("button");
+    if (prepEdited && undo?.checkPrepUndo) return undo.checkPrepUndo();
+    bar.hidden = true;
+    bar.replaceChildren();
+  };
   const warn = text => bar.replaceChildren(el("span", text));
   const remember = (summary, operation, groups, apply) => {
     if (home && bar.parentNode !== home) home.append(bar);
@@ -432,10 +438,12 @@ function rxBatchOperation(grid, field, selection, range) {
   // A finder result shows pending drugs too; a page or table selection cannot include them.
   const candidates = selection.targets(range), scope = new Set(range === "search" ? [...candidates, ...selection.unnamed] : candidates);
   const plan = rxBatchPlan(grid, field, scope, range);
-  const {targets, count, excluded, common} = rxBatchSummary(plan);
+  // Keep the original plan for stale checks and the uniform-days restriction.
+  const days = field === "days";
+  const {targets, count, excluded} = rxBatchSummary(days ? rxDayCandidates(grid.table.closest("form"), plan).items : plan);
   const reason = selection.reason || selection.pending || plan.blocked?.reason ||
     (!targets.length ? excluded || "対象の剤がありません。" :
-      field === "days" && !common ? "日数がそろっていません。" : "");
+      days && !rxBatchSummary(plan).common ? "日数がそろっていません。" : "");
   // Day counts already follow the entered end in rxBatchState. For a start
   // change keep the periods of the whole Rps that will actually be changed.
   const periodRows = field === "days" ? [] : targets.flatMap(item => item.rows);

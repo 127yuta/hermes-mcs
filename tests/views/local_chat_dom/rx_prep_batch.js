@@ -149,6 +149,34 @@ async function checkPrepBatchEntry() {
 }
 
 async function checkPrepBatchRange() {
+  const injections = [3, 4].map(n => drug(n, {rp_no: 2, form: "5", line_kind: "injection", mix_no: 1,
+    mixing: true, days: null, timings: [], per_day: null, unit: "mL", usage: "静脈内点滴"}));
+  for (const method of ["group.one_pack", "group.crush"]) await withEditor([drug(1), drug(2), ...injections],
+    {mixes: [{mix_no: 1, rp_no: 2, ratio_text: "1:2", note: ""}]}, async ({open, toggle, state, bar}) => {
+      toggle(2); toggle(3);
+      const before = state(), edit = open(method, "all");
+      assert.ok(edit.accept.disabled);
+      assert.match(content(edit.panel), /注射薬と希釈液/);
+      button(edit.panel, "変更できる2薬だけを選ぶ").click();
+      edit.apply();
+      assert.deepEqual(state()[0].prep_groups[0].positions, [1, 2]);
+      assert.deepEqual(state()[0].lines.slice(2), before[0].lines.slice(2));
+      bar.querySelector("button").click();
+      assert.deepEqual(state(), before);
+    });
+  const medication_changes = [{position: 1, role: "continue", relation: "stop", evidence: "change_reason",
+    confirmation: "confirmed", starts_on: "2026-12-20"}];
+  await withEditor([drug(1), drug(2, {rp_no: 2})], {medication_changes}, async ({form, toggle}) => {
+    toggle(1);
+    form.querySelector(".rx-page-find").click();
+    const dialog = document.body.querySelector("dialog"), range = dialog.querySelector(".rx-batch-range");
+    for (const scope of ["page", "selected"]) {
+      range.value = scope;
+      range.listeners.change();
+      assert.ok(button(dialog, "該当する剤の日数を変更").disabled);
+      assert.match(content(dialog), /変更理由のある訂正/);
+    }
+  });
   const lines = [drug(1), drug(2), drug(3), drug(4, {rp_no: 2, form: "2"}), drug(5, {rp_no: 3})];
   await withEditor(lines, {prep_groups: [group(1, [3], "evening", "separate")]},
     async ({grid, rows, open, toggle, bar, state}) => {
@@ -775,12 +803,48 @@ async function checkPrepMixPeriod() {
     assert.equal(grid.prep.mixes[0], mix);
     assert.equal(grid.instructions[0], item);
     assert.ok(grid.mixPlan().changes.has(1));
+    if (edit === "none") {
+      open("group.crush", "all").apply();
+      assert.deepEqual(plain(grid.prep.groups[0].keys), plain(rows.slice(0, 2).map(row => row.dataset.key)));
+      button(bar, "直前の加工変更を戻す").click();
+      assert.ok(grid.mixPlan().changes.has(1));
+      ctx.toggle(2);
+      const related = open("group.crush", "all");
+      assert.ok(related.accept.disabled);
+      assert.match(content(related.panel), /混合の対象を確認/);
+    }
     assert.match(content(grid.instructionTarget(1)), /対象を再確認/);
     assert.equal(h.posts.length, 0);
   });
 }
 
 async function checkPrepBusyUndo() {
+  for (const edit of ["date", "delete", "mix"]) await withEditor([drug(1), drug(2),
+    ...[3, 4].map(n => drug(n, {rp_no: 2, mix_no: 1, mixing: true}))],
+  {mixes: [{mix_no: 1, rp_no: 2, ratio_text: "1:2", note: ""}]}, async ({h, grid, form, open, bar, state}) => {
+    open("instruction.crush").apply();
+    const undo = button(bar, "直前の加工変更を戻す");
+    if (edit === "mix") {
+      grid.prepTarget("mixes", 1).click();
+      h.type(form, "1:3", grid.prepPanel.querySelector('[name="prep_ratio"]'));
+      button(grid.prepPanel, "入力に反映").click();
+      assert.equal(grid.prep.mixes[0].ratio_text, "1:3");
+    } else {
+      grid.instructionTarget(1).click();
+      if (edit === "delete") button(grid.instructionPanel, "この指示を外す").click();
+      else {
+        h.type(form, "2026-12-05", grid.instructionPanel.querySelector('[name="ix_starts_on"]'));
+        button(grid.instructionPanel, "指示を反映").click();
+        assert.equal(grid.instructions[0].starts_on, "2026-12-05");
+      }
+    }
+    assert.equal(grid.instructions.length, edit === "delete" ? 0 : 1);
+    assert.ok(!bar.hidden && !bar.querySelector("button"));
+    assert.match(content(bar), /変わったため戻せません.*調剤欄.*追加指示/);
+    const after = state();
+    undo.click();
+    assert.deepEqual(state(), after);
+  });
   await withEditor([drug(1), drug(2, {rp_no: 2})], {}, async ({h, grid, form, days, open, bar}) => {
     open("group.separate").apply();
     const obsolete = button(bar, "直前の包装変更を戻す"), owner = days();
