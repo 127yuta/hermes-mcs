@@ -2,7 +2,8 @@
 // 前回Do chooses a current source. A copy from history binds only the selected version.
 const assert = require("node:assert/strict");
 const {StubEvent, button, content, document, sandbox, settle} = require("../runtime");
-const {rxChecked, rxElectronicLine, rxFillLine, rxPreviousRecord, rxSplitFill, rxWorkspaceHarness} = require("../rx_support");
+const {RX_TEST_PRN, rxChecked, rxElectronicLine, rxFillLine, rxPreviousRecord, rxSplitFill,
+  rxWorkspaceHarness} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 const route = "hc/pharmacy/prescriptions";
@@ -248,6 +249,120 @@ async function checkOmittedSourceRequiresChoice() {
       assert.equal(form.grid.collect().lines.length, 4);
     }
     assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+function minuteRecord(minutes) {
+  return rxPreviousRecord({effective_source_id: 17, lines: [rxElectronicLine("合成頓用薬", {form: "2"})],
+    rp_numbers: [1], prep_groups: [], mixes: [], direction_masters: {[RX_TEST_PRN.code]: RX_TEST_PRN},
+    instructions: [{kind: "schedule", status: "confirmed",
+      origin: {kind: "manual"}, targets: [{scope: "line", number: 1}],
+      value: {pattern: "prn_conditional", condition: "合成条件", min_interval_minutes: minutes}}]});
+}
+
+async function checkMinuteCopyRecovery(revokeAt = null) {
+  const h = rxWorkspaceHarness(), previous = minuteRecord(30), source = "hc/pharmacy/sources";
+  const page = params => ({items: params.id ? [previous] : [], previous: [sourceOf(previous)], more: false});
+  h.answers[route] = page;
+  h.answers[source] = () => {throw new Error("合成の取得失敗");};
+  const form = h.run("rxForm")(1, null, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    const copy = form.querySelector(".rx-do"), issued = form.querySelector('[name="issued_on"]');
+    await copy.onclick();
+    assert.match(content(form), /分指定の最短間隔を保存できません.*写していません/s);
+    h.type(form, "2026-12-20", issued);
+    const note = h.type(form, "合成の入力メモ", form.querySelector('[name="note"]'));
+    const revoke = () => {h.model.meta.write_level = "read_only";};
+    const notice = () => content(form.querySelector(".rx-next"));
+    const reads = () => h.reads.filter(([path, params]) => path === route && params.id).length;
+    h.answers[source] = {prn_interval_minutes: true};
+    const loading = button(form.querySelector(".rx-source-picker"), "もう一度読み込む").onclick();
+    if (revokeAt === "sources") {issued.focus(); revoke();}
+    await loading;
+    assert.doesNotMatch(content(form), /分指定の最短間隔を保存できません/);
+    if (revokeAt === "sources") {
+      assert.doesNotMatch(notice(), /もう一度/);
+      assert.match(notice(), /入力権限/);
+      assert.equal(copy.disabled, true);
+    } else assert.match(notice(), /写していません.*もう一度.*前回Do/s);
+    assert.equal(issued.value, "2026-12-20");
+    assert.equal(note.value, "合成の入力メモ");
+    assert.equal(form.grid.collect().lines.length, 0);
+    assert.equal(h.reviews.length, 0);
+    assert.equal(reads(), 1);
+    if (revokeAt !== "sources") copy.focus();
+    if (revokeAt === "start") revoke();
+    if (revokeAt === "review") h.review(() => {revoke(); return true;});
+    if (revokeAt === "read") h.answers[route] = params => {revoke(); return page(params);};
+    await copy.onclick();
+    if (revokeAt) {
+      assert.equal(h.run("rxCanEnter")(1), false);
+      assert.equal(issued.value, "2026-12-20");
+      assert.equal(note.value, "合成の入力メモ");
+      assert.equal(form.grid.collect().lines.length, 0);
+      assert.equal(form.grid.viewSource(), null);
+      assert.ok(h.run("hasEditors")(form));
+      assert.equal(copy.disabled, true);
+      assert.ok(document.activeElement === (revokeAt === "sources" ? issued : form.querySelector(".rx-next")));
+      assert.equal(h.reviews.length, ["review", "read"].includes(revokeAt) ? 1 : 0);
+      assert.equal(reads(), revokeAt === "read" ? 2 : 1);
+      assert.equal(h.posts.length, 0);
+      assert.match(notice(), /権限|閲覧専用/);
+      assert.doesNotMatch(notice(), /もう一度/);
+      return;
+    }
+    assert.equal(h.reviews.length, 1);
+    assert.equal(issued.value, "");
+    assert.equal(note.value, "");
+    assert.match(content(form.grid.instructionTarget(1)), /前回の最短間隔 30分/);
+    assert.doesNotMatch(content(form.querySelector(".rx-next")), /写していません/);
+    assert.equal(h.posts.length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkMinuteCopy() {
+  const h = rxWorkspaceHarness();
+  try {
+    const previous = minuteRecord(60);
+    h.answers[route] = params => ({items: params.id ? [previous] : [], previous: [sourceOf(previous)], more: false});
+    for (const enabled of [false, true]) {
+      h.answers["hc/pharmacy/sources"] = {prn_interval_minutes: enabled};
+      const form = h.run("rxForm")(1, null, () => {});
+      document.body.append(form);
+      await settle();
+      await form.querySelector(".rx-do").onclick();
+      const grid = form.grid;
+      if (!enabled) {
+        assert.equal(grid.collect().lines.length, 0);
+        assert.match(content(form), /分指定の最短間隔を保存できません.*写していません/s);
+      } else {
+        assert.match(content(grid.instructionTarget(1)), /前回の最短間隔 60分/);
+        assert.ok(h.run("rxProblems")(form).some(p => p.text.includes("前回Doから引き継いだ指示")));
+        grid.instructionTarget(1).click();
+        const state = form.querySelector('[name="ix_status"]');
+        assert.equal(state.value, "");
+        state.value = "confirmed";
+        state.onchange();
+        const field = form.querySelector('[name="ix_min_interval_minutes"]');
+        assert.equal(field.value, "60");
+        field.value = "";
+        button(grid.instructionPanel, "指示を反映").click();
+        const [current] = grid.collectInstructions();
+        assert.ok(!Object.hasOwn(current.value, "min_interval_minutes") && !Object.hasOwn(current.value, "min_interval_hours"));
+        assert.match(content(grid.instructionTarget(1)), /最短間隔 未記載/);
+        assert.equal(previous.instructions[0].value.min_interval_minutes, 60);
+        h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+        await form.onsubmit({preventDefault() {}});
+        await settle();
+        const [[, body]] = h.created();
+        assert.equal(body.values.prn_interval_minutes, true);
+        assert.deepEqual(body.values.instructions[0].value, {pattern: "prn_conditional", condition: "合成条件"});
+        assert.equal(body.expected_source_version, previous.version);
+      }
+      form.remove();
+    }
   } finally {h.restore();}
 }
 
@@ -1596,6 +1711,70 @@ function regularScenario(h, change) {
   return {form, area, input, choose, date, submit, regular};
 }
 
+// 定期薬だけの写しで行番号が繰り上がっても、持続注射・麻薬PCAは参考を示し、不明か新しい確定入力で送る。
+async function checkRegularInfusions(entered) {
+  const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
+  try {
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000001"};
+    const {form, area, date, choose, submit, regular} = regularScenario(h, item => {
+      if (!item.rows) return;
+      item.positions = [2, 3];
+      item.review_count = 0;
+      item.rows[2] = {...item.rows[2], status: "eligible", checks: [{status: "eligible", timing: "morning", reasons: []}]};
+    });
+    const order = (kind, number, value) => ({kind, status: "confirmed", targets: [{scope: "line", number}],
+      origin: {kind: "manual"}, value: {route: "continuous_sc", applied_at: "2026-12-01T09:00", ...value}});
+    for (const [index, key] of [[1, "A"], [2, "B"]]) regular.lines[index] = rxElectronicLine("合成薬" + key, {
+      rp_no: index + 1, form: "5", drug_code: String(690000001 + index), amount: "8", unit: "管", route: "continuous_sc",
+      administration: "合成指示", entry: {name: "合成注射用法", code: "3071000000000011", per_day: 1}, started_on: "2026-12-01"});
+    const rate = {amount: "0.5", numerator_unit: "mL", time_unit: "hour"};
+    regular.instructions = [order("continuous_infusion", 2, {rate}), order("narcotic_pca", 3,
+      {narcotic_status: "narcotic", basal_rate: rate, confirmation: {status: "unconfirmed"}})];
+    await date();
+    await choose();
+    assert.ok(area.isConnected);
+    const grid = form.grid, editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+    const field = name => editor.querySelector('[name="ix_' + name + '"]');
+    const set = (name, value) => {
+      field(name).value = value;
+      field(name).onchange?.();
+    };
+    assert.match(content(form), /前回の指示（参考）.*持続注射.*前回の指示（参考）.*PCA/s);
+    for (const number of [1, 2]) {
+      grid.instructionTarget(number).click();
+      const prior = content(editor.querySelector(".rx-prior-infusion"));
+      assert.match(prior, number === 1 ? /合成薬A/ : /合成薬B/);
+      assert.doesNotMatch(prior, /合成薬C/);
+      assert.equal(field("status").value, "", "the pharmacist chooses the status again");
+      set("status", entered && number === 1 ? "confirmed" : "unknown");
+      if (entered && number === 1) {
+        assert.equal(field("rate_amount").value, "");
+        assert.equal(field("cont_applied_at").value, "");
+        set("cont_route", "continuous_sc");
+        set("rate_amount", "2");
+        set("rate_numerator_unit", "mL");
+        set("rate_time_unit", "hour");
+        set("cont_applied_at", "2026-12-26T09:00");
+      }
+      button(editor, "指示を反映").click();
+      assert.ok(editor.hidden, content(editor).slice(-200));
+    }
+    await submit();
+    const [[, body]] = h.created();
+    assert.deepEqual(body.values.regular_copy.positions, [2, 3]);
+    const unknown = (kind, number) => ({kind, status: "unknown", targets: [{scope: "line", number}],
+      origin: {kind: "prescription", id: 7, version: 3}});
+    const [first, second] = JSON.parse(JSON.stringify(body.values.instructions));
+    assert.deepEqual(second, unknown("narcotic_pca", 2));
+    if (!entered) return assert.deepEqual(first, unknown("continuous_infusion", 1));
+    assert.deepEqual(first.origin, {kind: "corrected"});
+    assert.deepEqual(first.targets, [{scope: "line", number: 1}]);
+    assert.equal(first.status, "confirmed");
+    assert.equal(first.value.rate.amount, "2");
+    assert.match(first.value.applied_at, /^2026-12-26T09:00/);
+  } finally {sandbox.crypto = crypto; h.restore();}
+}
+
 async function checkRegularReasonAtStart() {
   const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
   try {
@@ -2514,7 +2693,7 @@ const pendingTargets = ["initial", "check", "scope", "bulk"].map(change =>
   whenPharmacy(collected("1720 pending targets " + change, () => checkPendingTargets(change))));
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
   checkUnreadableTargets, checkFillChoice, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy, checkRecheckAfterInterruption,
-  checkCopyApprovalAfterUnlock, checkCopyWhileParked, checkInterruptedReplacement].map(test =>
+  checkCopyApprovalAfterUnlock, checkCopyWhileParked, checkInterruptedReplacement, checkMinuteCopy, checkMinuteCopyRecovery].map(test =>
   whenPharmacy(collected("1655 " + test.name, test))).concat(
   [checkDatedRegularSave, checkMixedAndExplicitCopies, checkRegularMedicationChanges, checkRegularReadGuards, checkRegularDraftGuards,
     checkRegularReasonAtStart, checkRegularReselection, checkRegularBridgeEnd, checkRegularUnresolvedReview,
@@ -2523,6 +2702,12 @@ module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, c
     checkInterruptedRegularReplacement, checkTemporaryRegularContinuation].map(test =>
     whenPharmacy(collected("1748 " + test.name, test))),
   pendingCopies, retainedCopies, unverifiedCopies, newerChoices, pendingTargets,
+  [false, true].map(entered => whenPharmacy(collected("1728 regular infusions " + (entered ? "entered" : "unknown"),
+    () => checkRegularInfusions(entered)))),
   replacementStaff, recovery, staffSources, whenPharmacy(collected("1720 recovery draft", checkStaffDraft)), interruptedPatients, interruptedLists,
   ["retry", "failed", "replace"].map(step =>
     whenPharmacy(collected("1720 before detail " + step, () => checkPreviousBeforeDetail(step)))));
+for (const phase of ["sources", "start", "review", "read"]) {
+  module.exports.push(whenPharmacy(collected("1733 前回Doの入力権限を失っても編集中の処方を保つ " + phase,
+    () => checkMinuteCopyRecovery(phase))));
+}

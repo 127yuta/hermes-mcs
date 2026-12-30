@@ -113,18 +113,18 @@ function rxEntryInfo(rx) {
 function rxChangeImpact(patient, prescription, version, place) {
   return rxImpactPanel(patient, prescription, version, rxSummary, place);
 }
-function rxSummary(rx) {
+function rxSummary(rx, comparison) {
   rx = rxCheckedTargets(rx);
   const box = el("div", null, "rx-summary"), head = el("div", null, "rx-head");
   head.append(el("b", dayLabel(rx.issued_on)), el("span", [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" · ") || "医療機関・処方医は未登録", "hc-quiet"));
   if (rx.voided_at) head.append(el("span", `取消し（${rxVoidKinds()[rx.void_kind] || rx.void_kind}）`, "hc-caution"));
   box.append(head, rxEntryInfo(rx), rxTable(rx.lines, rx));
-  rxAppendInstructions(box, rx);
+  rxAppendInstructions(box, rx, comparison);
   if (rx.note) box.append(el("p", rx.note, "hc-note"));
   return box;
 }
 
-function rxAppendInstructions(box, rx) {
+function rxAppendInstructions(box, rx, comparison) {
   // A surviving row number cannot identify the drug that the original instruction referred to.
   const problem = rxHistoryProblem(rx);
   if (problem) {
@@ -140,7 +140,9 @@ function rxAppendInstructions(box, rx) {
   }
   const changes = rx?.instruction_changes;
   const timeline = changes?.drug_timeline || changes;
-  const changeItems = Array.isArray(timeline?.items) ? timeline.items : [];
+  const changeItems = Array.isArray(comparison?.items)
+    ? comparison.items.filter(entry => rxIsInfusion(entry) && entry.status !== "same")
+    : Array.isArray(timeline?.items) ? timeline.items : [];
   const blocked = Array.isArray(rx?.blocked_reasons) ? rx.blocked_reasons
     : Array.isArray(changes?.dispensing_board?.blocking_reasons) ? changes.dispensing_board.blocking_reasons
     : Array.isArray(changes?.unconfirmed_items) ? changes.unconfirmed_items : [];
@@ -149,15 +151,35 @@ function rxAppendInstructions(box, rx) {
     if (rx.voided_at) ixBox.append(el("strong", "取消し済みの処方です。", "hc-caution"));
     if (ixItems.length) {
       const ul = el("ul", null, "rx-ix-summary-list",
-        ixItems.map(item => el("li", rxInstructionSummary(item, rx), "hc-note")));
-      ixBox.append(el("h4", "追加指示"), ul);
+        ixItems.map((item, i) => {
+          const summary = rxInstructionSummary(item, rx);
+          return rxIsInfusion(item) ? el("li", comparison ? rxInstructionLine("追加指示" + (i + 1), summary) : summary,
+            "hc-note rx-ix-infusion") : el("li", summary, "hc-note");
+        }));
+      const edition = ixItems.some(rxIsInfusion) && (rxInstructionEdition(rx) || "処方の版は不明");
+      ixBox.append(el("h4", rxInstructionLine("追加指示", edition)), ul);
     }
     if (changeItems.length || blocked.length) {
       const tag = (text, tone) => el("span", text, `chip chip-${tone}`);
       const ul = el("ul", null, "rx-ix-changes-list",
-        ...changeItems.map(entry => el("li", null, "",
-          tag(entry.unconfirmed ? "要確認" : entry.status === "same" ? "変更なし" : "変更あり", entry.status === "same" && !entry.unconfirmed ? "muted" : "warn"),
-          el("span", entry.summary || `${entry.label || entry.kind}`))),
+        ...changeItems.map(entry => {
+          const {kind, status, axes, where} = rxPriorInstructionLabel(entry, "比較元",
+            {previous: comparison?.previous, current: ixItems});
+          const state = entry.status === "uncomparable" ? "比較不可" : status;
+          if (entry.previous_positions && entry.current_positions) {
+            const unresolved = rxInstructionAxes(entry.uncomparable_axes);
+            return el("li", null, "", tag(state, "warn"), el("span", rxInstructionLine(kind,
+              rxInstructionAxes(entry.changed_axes), unresolved && (entry.status === "different" ? "比較不可 " : "") + unresolved,
+              where)));
+          }
+          const message = entry.status === "different" && axes && !entry.unconfirmed ?
+            (entry.label || kind) + axes : entry.summary || entry.label || kind;
+          const side = entry.before_present && entry.after_present === false ? "比較元の指示" :
+            entry.after_present && entry.before_present === false ? "今回の指示" : "";
+          return el("li", null, "", tag(rxInstructionLine(state, entry.unconfirmed && "要確認"),
+            entry.status === "same" && !entry.unconfirmed ? "muted" : "warn"),
+            el("span", rxInstructionLine(side, message)));
+        }),
         ...blocked.map(entry => el("li", null, "hc-caution",
           tag("確認待ち", "warn"),
           el("span", typeof entry === "string" ? entry : (entry.summary || `${entry.label || entry.kind || "追加指示"}：${entry.reason || "要確認"}`)))));
@@ -362,7 +384,9 @@ function rxDraftFrom(rx, reload) {
   }
   const note = el("p", "", "state-note", {role: "status"});
   const go = el("button", "下書きを作る", "button", {type: "button"});
-  box.append(el("p", `履歴で選んだ処方ID ${rx.prescription_id}・第${rx.version}版の全行を写します。臨時薬、調剤の指示、コメントも対象です。処方日と服用期間は空欄になり、元の処方は変わりません。`, "hc-quiet"));
+  const infusion = rx.instructions?.some(rxIsInfusion) ? "持続注射と麻薬PCAの設定は写さず、前回の指示を参考に表示します。" : "";
+  box.append(el("p", `履歴で選んだ処方ID ${rx.prescription_id}・第${rx.version}版の全行を写します。臨時薬、調剤の指示、コメントも対象です。処方日と服用期間は空欄になり、` +
+    infusion + "元の処方は変わりません。", "hc-quiet"));
   go.onclick = async () => {
     if (go.disabled) return;
     const start = box.closest(".rx-register")?.rxStart;
@@ -755,11 +779,13 @@ function rxSavedDoseTables(read, {history = false} = {}) {
   return tables;
 }
 
-function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarningShown = false, cautionNode} = {}) {
+function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarningShown = false, cautionNode, numbered = true} = {}) {
   rx = rxCheckedTargets(rx);
   const info = rxEntryInfo(rx);
-  const header = dispense ? el("div", null, "rx-dispense", el("div", null, "",
-    el("strong", "処方ID " + rx.prescription_id), info), dispense) : info;
+  // The patient sheet names a prescription by its date and origin, not an internal number.
+  const edition = numbered ? rxPrescriptionEditionLabel(rx) : "";
+  const heading = [edition ? el("strong", edition) : null, info];
+  const header = dispense ? el("div", null, "rx-dispense", el("div", null, "", heading), dispense) : heading;
   const tables = rxSavedDoseTables(() => rx, {history: true});
   const view = el("div", null, "rx-read", header, ...tables);
   if (!targetWarningShown) rxAppendInstructions(view, rx);
@@ -790,7 +816,7 @@ function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarning
   return view;
 }
 function rxSheetEntry(rx, expanded) {
-  const entry = el("details", null, "rx-record", rxHeadline(rx), rxReadView(rx));
+  const entry = el("details", null, "rx-record", rxHeadline(rx), rxReadView(rx, {numbered: false}));
   entry.open = expanded;
   return entry;
 }

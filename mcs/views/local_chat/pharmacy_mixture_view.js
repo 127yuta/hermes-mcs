@@ -77,7 +77,7 @@ function rxMixtureComponent(row, part, entry, jump, multiple) {
   const {item, number} = entry;
   const field = rxMixtureField(part);
   const label = (multiple ? "追加指示" + number + "の" : "") + "原料";
-  const text = part && rxInstructionComponent(part, item.value);
+  const text = part && rxInstructionComponentFields(part, item.value).join(" ");
   const detail = el("span", null, "rx-mix-detail");
   if (jump) {
     const missing = item.kind === "powder_liquid_mix" ? "product_quantity_amount" : "quantity_amount";

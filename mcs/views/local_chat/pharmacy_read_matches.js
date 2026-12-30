@@ -412,6 +412,8 @@ function rxDispensingInstructionItems(comparison, diffItems, sameItems) {
       changed.push(`${name} ${status === "different" ? "相違" : "比較不能"}（${why(reason)}）`);
     }
     if (!changed.length && item.status !== "same") changed.push(`要確認（${why(item.reason)}）`);
+    const interval = rxPrnIntervalComparison(item, "処方", "調剤");
+    if (interval) (changed.length ? changed : same).push(interval);
     if (changed.length) diffItems.push(row(changed));
     if (same.length || !changed.length) sameItems.push(row([same.length ? same.join("・") + " 一致" : "一致"]));
   }
