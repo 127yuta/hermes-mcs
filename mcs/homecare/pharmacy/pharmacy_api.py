@@ -1704,7 +1704,6 @@ def _write_prescription_preview(db, body, op, ctx):
     if "regular_starts" in body:
         if body["regular_starts"] is not True or prescription_id is not None:
             raise InvalidFields(["regular_starts"])
-        shown["regular_starts"] = carryover_registration.start_preview(db, body, draft, ctx)
     if "regular_references" in body:
         shown["regular_references"] = pharmacy_medication_review.preview_references(db, draft, body["regular_references"])
     if ref := copying.medication_previous(db, draft):
@@ -1713,6 +1712,9 @@ def _write_prescription_preview(db, body, op, ctx):
     if registration_evidence.requested(body) and digest is not None:
         digest, _, evidence_shown = registration_evidence.review(db, body, draft, read, ctx, base=digest)
         shown.update(evidence_shown)
+    if "regular_starts" in body:
+        shown["regular_starts"] = carryover_registration.start_preview(
+            db, body, draft, ctx, read=read, offer=shown.get("read_carryover"))
     if "next_regular_outlook" in body:
         if body["next_regular_outlook"] is not True:
             raise InvalidFields(["next_regular_outlook"])

@@ -17,6 +17,18 @@
 2. 採用する候補を下書きに反映し、同じ照合値と `adopted` を付けて再度照会する。`proposals` の `prep_groups`・`pack_exclusions`・`processing_candidates` から、採用分だけを同名の配列にそのまま入れる。加工は前回の群全体と時点をそろえ、今回の適否判断と承認を省かない。
 3. 採用時は期間の由来を `period_origins` と `period_context` に、患者の版を `expected_patient_version` に指定する。通常の確認値 `expected_digest` と受付キー `request_key` で登録する。採用しないときは `read_carryover` を外して通常の手順を使える。
 
+## 開始日と調剤方法を別々に選ぶ
+
+新しい定期処方で前回の続きから始める場合は、候補の照会に `regular_starts: true` を加える。応答の `regular_starts.lines` に剤ごとの理由、`regular_starts.carryover` に採用できる期間が入る。手帳の調剤日だけでは開始日を決めない。
+
+| 採用する内容 | 登録前の確認と登録に渡す値 |
+| --- | --- |
+| 調剤方法だけ | `read_carryover` に照合値と採用分の `adopted` を指定する |
+| 日付だけ | 同じ照合値に `adopted: {}` を組み合わせ、採用する `carryover` を添える |
+| 両方 | 調剤方法の採用分と日付の `carryover` を一緒に渡す |
+
+日付を採用するときは、対象行の開始日と終了日を下書きに入れ、`period_origins` の由来を `auto` にする。照合した自動の日付だけを調剤案の比較から外す。手直しや明示消去の後に調剤案を残す場合は、改めて照合する。採用の確認では `preview` を外す。期間確定の初期値はオフで、採用しても前回Doには切り替わらない。
+
 ## 登録時の照合
 
 `pharmacy_read_carryover_registration.py` は登録と同じ取引で、患者、処方元、前回の版、薬と時点、指示、原本、保護範囲を再照合する。前回だけの包装や包外、今回の未解決の原指示は自動で引き継がない。包外は、反映された理由と備考の一致を確認してから、計算用の複製で反映前の候補を求め直す。

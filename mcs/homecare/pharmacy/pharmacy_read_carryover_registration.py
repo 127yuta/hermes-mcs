@@ -113,7 +113,28 @@ def _previous(db, prior):
     return _course(prior, sources.key_of(db, prior))
 
 
-def _plan_and_signature(db, req, draft, read, adopted):
+def _period_targets(body, draft, req):
+    """先に期間照合を通過した開始日と終了日だけを、調剤案を照会した空欄に戻して比べる。"""
+    if "carryover" not in body:
+        return {}
+    carried = body["carryover"]
+    _req(req.get("candidate_digest") and not req.get("preview")
+         and all(carried.get(k) == v for k, v in req["previous"].items()))
+    origins = body.get("period_origins")
+    _req(isinstance(origins, list) and len(origins) == len(draft["lines"]))
+    selected = {}
+    for item in carried["targets"]:
+        n = item["target"]["number"]
+        _req(1 <= n <= len(origins) and isinstance(origins[n - 1], dict)
+             and origins[n - 1].get("origin") == "auto"
+             and set(item["fields"]) == {"started_on", "ended_on"} and not item.get("manual"))
+        line = draft["lines"][n - 1]
+        _req((line.get("started_on"), line.get("ended_on")) == (item["on"], item["through"]))
+        selected[n] = item["source"]["number"]
+    return selected
+
+
+def _plan_and_signature(db, req, draft, read, adopted, periods):
     # 登録と同じ取引で選んだ比較元だけを使う。要求された任意の処方番号を読まない。
     selection = draft["selection"]
     prior = selection["previous"]
@@ -147,6 +168,11 @@ def _plan_and_signature(db, req, draft, read, adopted):
     groups = {g["group_no"]: g for g in prior["prep_groups"]}
     for item in planned["proposals"]["processing_candidates"]:
         item["timings"] = groups[item["previous_group_no"]]["timings"]
+    if periods:
+        possible = {row["position"]: row["previous_position"] for row in planned["continuation"] if row["eligible"]}
+        _req(all(pos in possible and possible[pos] == old for pos, old in periods.items()))
+        for pos in periods:
+            current["lines"][pos - 1].update(started_on=None, ended_on=None)
     binding = {
         "patient_id": draft.get("patient_id"), "institution": draft.get("institution"), "department": draft.get("department"),
         "prescriber": draft.get("prescriber"), "previous": [prior["prescription_id"], prior["version"]],
@@ -179,7 +205,8 @@ def review(db, body, draft, read, ctx, *, base):
     if read is not None:
         _req((route, read.get("source_kind")) in (("paper_qr", "rx"), ("techo_qr", "techo")))
     homecare_links.require_patient_scope(db, draft["patient_id"], ctx.allowed)
-    planned, signature, previous = _plan_and_signature(db, req, draft, read, adopted)
+    periods = _period_targets(body, draft, req)
+    planned, signature, previous = _plan_and_signature(db, req, draft, read, adopted, periods)
     if req.get("candidate_digest") is not None:
         _req(req["candidate_digest"] == signature)
     offered = {name: {payload_hash(item) for item in planned["proposals"][name]} for name in _ADOPTED}

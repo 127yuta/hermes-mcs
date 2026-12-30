@@ -8,6 +8,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from homecare_records import InvalidFields
+from homecare_store import Conflict
 import homecare_testkit as kit
 import pharmacy_read_carryover_registration as registration
 from test_pharmacy_medication_changes import _drug, _world
@@ -123,7 +124,7 @@ class ReadCarryoverApi(TestCase):
         return self.w.request(self.values, read_carryover=request, period_origins=[{"origin": "manual"}] * 2,
                               period_context={"generation": 1, "auto_used": True}, expected_patient_version=version, **extra)
 
-    def from_scan(self, kind, route):
+    def scan(self, kind):
         from dataclasses import replace
         import pharmacy_rx_products as products
         import test_pharmacy_read_carryover_plan as scan
@@ -141,6 +142,10 @@ class ReadCarryoverApi(TestCase):
             line["selection_digest"] = products.selection_digest(line["code_system"], line["drug_code"], item)
         self.enterContext(patch.object(products, "_lookup", return_value=known))
         read = {"id": "a" * 24, "row_ids": [1, 2]}
+        return read, store
+
+    def from_scan(self, kind, route):
+        read, store = self.scan(kind)
         request = dict(self.request(), entry_route=route)
         result = self.w.write("prescription.preview", dict(values=self.values, read=read, read_carryover=request))
         offer = result["read_carryover"]
@@ -158,6 +163,121 @@ class ReadCarryoverApi(TestCase):
 
     def test_from_notebook_scan(self):
         self.from_scan("techo", "techo_qr")
+
+    def confirm_source(self):
+        old = [_drug(key, one_pack=True, started_on="2026-12-01", ended_on="2026-12-28") for key in "AB"]
+        edited = self.w.update(self.source, lines=old, prep_groups=[self.group], mixes=[])
+        self.source = self.w.write("prescription.confirm-periods",
+                                   {"id": edited["prescription_id"], "expected_version": edited["version"]})["record"]
+
+    def combined(self, kind, take_packing):
+        self.confirm_source()
+        routes = {"rx": "paper_qr", "techo": "techo_qr", None: "manual"}
+        body = dict(values=self.values, read_carryover=dict(self.request(), entry_route=routes[kind]))
+        if kind:
+            body["read"], store = self.scan(kind)
+        before = deepcopy(body), self.db.total_changes
+        shown = self.w.write("prescription.preview", dict(body, regular_starts=True))
+        self.assertEqual(before, (body, self.db.total_changes))
+        plan = shown["regular_starts"]
+        self.assertIsNotNone(plan["carryover"], plan)
+        self.assertEqual(len(plan["carryover"]["targets"]), 2)
+        offer = shown["read_carryover"]
+        if take_packing:
+            self.assertEqual(offer["proposals"]["prep_groups"][0]["positions"], [1, 2])
+            self.values["prep_groups"] = [self.group]
+        for target in plan["carryover"]["targets"]:
+            self.assertEqual((target["on"], target["through"]), ("2026-12-29", "2027-01-25"))
+            self.values["lines"][target["target"]["number"] - 1].update(started_on=target["on"], ended_on=target["through"])
+        body["read_carryover"].update(adopted=offer["proposals"] if take_packing else {},
+                                      candidate_digest=offer["candidate_digest"])
+        version = self.db.execute("SELECT version FROM patients WHERE patient_id=?", (self.w.pid,)).fetchone()[0]
+        body.update(carryover=plan["carryover"], period_origins=[{"origin": "auto"}] * 2,
+                    period_context={"generation": 1, "auto_used": True}, expected_patient_version=version)
+        reviewed = self.w.write("prescription.preview", body)
+        self.assertEqual(reviewed["read_carryover"]["candidate_digest"], offer["candidate_digest"])
+        self.assertTrue(reviewed["period_review"]["can_register"])
+        self.assertFalse(reviewed["period_review"]["initial_checked"])
+        request = self.w.request(**body, expected_period_digest=reviewed["period_review"]["digest"])
+        return request, store if kind else None
+
+    def save_dates(self, kind, packing):
+        request, store = self.combined(kind, packing)
+        saved = self.w.write("prescription.create", request)["record"]
+        self.assertEqual(saved, self.w.write("prescription.create", request)["record"])
+        self.assertFalse(saved.get("copied_from"))
+        self.assertEqual(saved["entry_method"], "read" if kind else "manual")
+        self.assertEqual(bool(saved["prep_groups"]), packing)
+        self.assertIsNone(saved["period_confirmed_at"])
+        self.assertEqual([line["started_on"] for line in saved["lines"]], ["2026-12-29"] * 2)
+        if kind:
+            store.consume.assert_called_once_with(request["read"]["id"])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_residual_uses").fetchone()[0], 0)
+
+    def test_manual_periods_without_packing(self):
+        self.save_dates(None, False)
+
+    def test_paper_periods_and_packing(self):
+        self.save_dates("rx", True)
+
+    def test_notebook_periods_without_packing(self):
+        self.save_dates("techo", False)
+
+    def test_explicit_clear_holds_the_rp_without_changing_packing(self):
+        self.confirm_source()
+        version = self.db.execute("SELECT version FROM patients WHERE patient_id=?", (self.w.pid,)).fetchone()[0]
+        shown = self.w.write("prescription.preview", dict(
+            values=self.values, regular_starts=True, read_carryover=self.request(), expected_patient_version=version,
+            period_origins=[{"origin": "cleared"}, {"origin": "unknown_draft"}],
+            period_context={"generation": 2, "auto_used": False}))
+        self.assertIsNone(shown["regular_starts"]["carryover"])
+        self.assertTrue(shown["read_carryover"]["proposals"]["prep_groups"])
+
+    def test_paper_requires_verified_offer_and_same_scan(self):
+        from dataclasses import replace
+        request, store = self.combined("rx", False)
+        before = self.db.total_changes
+        for field in ("read_carryover", "read"):
+            with self.subTest(field=field), self.assertRaises(InvalidFields):
+                self.w.write("prescription.create", {k: v for k, v in request.items() if k != field})
+        for field, value in (("candidate_digest", None), ("preview", True)):
+            with self.subTest(field=field), self.assertRaises(InvalidFields):
+                self.w.write("prescription.create", dict(request, read_carryover={
+                    **request["read_carryover"], field: value}))
+        held = store.read.return_value
+        store.read.return_value = replace(held, carryover_guards=(("281", 2, "one_pack"),))
+        with self.assertRaises(InvalidFields):
+            self.w.write("prescription.create", request)
+        self.assertEqual(self.db.total_changes, before)
+        store.consume.assert_not_called()
+
+    def test_manual_edited_or_stale_basis_is_not_an_auto_period(self):
+        request, _ = self.combined(None, False)
+        for origin in ("manual", "cleared", "manual_retype_auto"):
+            edited = deepcopy(request)
+            edited["period_origins"][0]["origin"] = origin
+            with self.subTest(origin=origin), self.assertRaises(InvalidFields):
+                self.w.write("prescription.create", edited)
+        self.w.update(self.source, note="合成の更新")
+        before = self.db.total_changes
+        with self.assertRaises((Conflict, InvalidFields)):
+            self.w.write("prescription.create", request)
+        self.assertEqual(self.db.total_changes, before)
+
+    def test_unresolved_paper_holds_the_whole_rp_and_preserves_manual_entries(self):
+        from dataclasses import replace
+        self.confirm_source()
+        read, store = self.scan("rx")
+        store.read.return_value = replace(store.read.return_value, carryover_guards=(("281", 2, "one_pack"),))
+        body = dict(values=self.values, read=read, regular_starts=True,
+                    read_carryover=dict(self.request(), entry_route="paper_qr"))
+        initial = deepcopy(body)
+        preview = self.w.write("prescription.preview", body)
+        self.assertEqual(body, initial)
+        self.assertIsNone(preview["regular_starts"]["carryover"])
+        self.assertEqual(preview["read_carryover"]["proposals"]["prep_groups"], [])
+        self.assertTrue(preview["read_carryover"]["unresolved_checks"])
+        store.consume.assert_not_called()
 
     def test_preview_register_once_and_reject_correction_input(self):
         before = self.db.total_changes
