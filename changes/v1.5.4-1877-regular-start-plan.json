@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "定期処方の開始日を剤ごとに提案する計算処理を追加",
+  "summary": "前回の処方を引き継ぐときに、確定した期間から開始日を提案し、開始日ごとに剤数と薬数を集計する処理を追加しました。画面・保存処理・既定値・承認条件は変わりません。",
+  "upgrade": "追加の操作や設定変更は不要です。",
+  "details": ["手入力や原本の日付、明示的な消去、出所不明の値を保護します。追加行には自動案の使用履歴を移しません。日数を変更すると自動終了日だけを更新し、未来の休止や変更と重なる場合は更新を止めます。"],
+  "refs": ["#1877", "mcs/homecare/pharmacy/pharmacy_regular_start_plan.py", "tests/homecare/test_pharmacy_regular_start_plan.py", "docs/specs/pharmacy-regular-start-plan.md"]
+}
