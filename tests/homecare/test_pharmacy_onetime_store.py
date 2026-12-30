@@ -56,6 +56,14 @@ class OnetimeStore(TestCase):
         values, params = self.copy(source, day, **options)
         return self.w.write("prescription.create", self.w.request(values, **params))["record"]
 
+    def preview_draft(self, source, day=THIRD, **options):
+        source = prescriptions.prescription(self.db, source["prescription_id"])
+        values, params = self.copy(source, day, **options)
+        checked = {"expected_source_version": params["expected_source_version"]}
+        if "expected_previous_key" in params:
+            checked["expected_previous_key"] = params["expected_previous_key"]
+        return prescriptions.draft(self.db, values, **checked)
+
     def marked(self, **options):
         return self.register(self.first, SECOND, groups=EVENING_APART, onetime={"group_nos": [2, 3]}, **options)
 
@@ -145,6 +153,82 @@ class OnetimeStore(TestCase):
         self.assertNotIn("onetime", self.audited(second))
         self.assertIsNone(self.column(second))
         self.assertEqual(self.carry(second), {"action": "carry"})
+
+    def test_unmarked_carry_unsets_explicitly_bad_read_states(self):
+        second = self.register(self.first, SECOND, groups=EVENING_APART)
+        read = store._read
+        order = {"kind": "schedule", "status": "confirmed", "targets": [{"scope": "prescription"}],
+                 "value": {"pattern": "daily"}}
+        changes = tuple({"instruction_state": state}
+                        for state in ("present", "unknown", "unreadable", "unavailable", None, "")) + (
+            {"unreadable_targets": ["instructions.1.targets"]},
+            {"instruction_state": "empty", "unreadable_targets": False},
+            {"instruction_state": "empty", "instructions": [order]},
+            {"instruction_state": "cleared", "instructions": [order]})
+        for change in changes:
+            with self.subTest(change=change):
+                def patched(db, key, change=change):
+                    rx = read(db, key)
+                    return {**rx, **change} if key == second["prescription_id"] else rx
+
+                with patch.object(store, "_read", patched):
+                    self.assertEqual(self.carry(second), {"action": "unset"})
+        draft = self.preview_draft(second)
+        for change in changes:
+            with self.subTest(change=change):
+                self.assertEqual(store.carry_proposal(self.db, {**draft, **change}),
+                                 {"onetime_carry": {"action": "unset"}})
+
+    def test_unknown_read_state_refuses_a_new_mark(self):
+        read = store._read
+
+        def patched(db, key):
+            rx = read(db, key)
+            return rx if key == self.first["prescription_id"] else {**rx, "instruction_state": "unknown"}
+
+        with patch.object(store, "_read", patched):
+            self.refused("onetime.invalid_packaging", self.register, self.first, SECOND,
+                         groups=EVENING_APART, onetime={"group_nos": [2, 3]})
+
+    def test_unknown_normal_state_leaves_no_reference(self):
+        read = store._read
+
+        def patched(db, key):
+            rx = read(db, key)
+            return {**rx, "instruction_state": "unknown"} if key == self.first["prescription_id"] else rx
+
+        with patch.object(store, "_read", patched):
+            second = self.register(self.first, SECOND, groups=EVENING_APART, onetime={"group_nos": [2, 3]})
+        self.assertIsNone(second["onetime"]["normal"])
+        self.assertEqual(self.carry(second), {"action": "unset"})
+
+    def test_unknown_read_state_unsets_restore(self):
+        second = self.marked()
+        read = store._read
+
+        def patched(db, key):
+            rx = read(db, key)
+            return {**rx, "instruction_state": "unknown"} if key == second["prescription_id"] else rx
+
+        with patch.object(store, "_read", patched):
+            self.assertEqual(self.carry(second), {"action": "unset"})
+        draft = self.preview_draft(second)
+        self.assertEqual(store.carry_proposal(self.db, {**draft, "instruction_state": "unknown"}),
+                         {"onetime_carry": {"action": "unset"}})
+
+    def test_legacy_missing_read_state_remains_compatible(self):
+        second = self.marked()
+        read = store._read
+        ids = {self.first["prescription_id"], second["prescription_id"]}
+
+        def patched(db, key):
+            rx = read(db, key)
+            if key in ids:
+                rx = {k: v for k, v in rx.items() if k not in ("instruction_state", "unreadable_targets")}
+            return rx
+
+        with patch.object(store, "_read", patched):
+            self.assertEqual(self.carry(second)["action"], "restore")
 
     def test_version_only_operations_keep_the_mark(self):
         second = self.marked(confirm=True)  # 同時登録で第2版へ進む。

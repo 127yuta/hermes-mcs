@@ -65,12 +65,11 @@ def _stopped(db, rx, rows, changes):
 
 def _inputs(db, rx, rows, *, version, row_ids, changes=()):
     """判定モジュールの入力。``rows`` は印の対象行（この版の表示順）。"""
-    unread = rx.get("instruction_state") in ("unreadable", "unavailable") or rx.get("unreadable_targets")
-    orders = [] if unread else rx.get("instructions", [])
+    orders = rx.get("instructions", [])
     lines = [{key: value for key, value in line.items() if key != "position"} for line in rx["lines"]]
     targeted = [line for n, line in enumerate(lines, 1) if n in rows]
     supplements = {s["kind"] for line in targeted for s in (line.get("direction") or {}).get("supplements", ())}
-    applied = [order for order in orders if _on(rx, order, rows)]
+    applied = [order for order in orders if _on(rx, order, rows)] if isinstance(orders, list) else []
     reasons = {order.get("value", {}).get(key) for order in applied for key in ("reason", "exclusion_reason")}
     # 原本を機械で読んでいない処方（手入力・前回Do）は、構造化された指定がなければ原本に指定なしと読む。
     # 紙とお薬手帳の読取りは、その扱いが決まっていないので守る側に倒す。
@@ -78,11 +77,11 @@ def _inputs(db, rx, rows, *, version, row_ids, changes=()):
                 or any(line.get("unreadable_direction") for line in targeted) or bool(supplements & {"2", "4"}))
     revision = db.execute("SELECT COALESCE(MAX(revision),0) FROM pharmacy_patient_prep_defaults "
                           "WHERE patient_id=? AND effective_on<=?", (rx["patient_id"], rx["issued_on"])).fetchone()[0]
-    return {
+    result = {
         "patient_id": rx["patient_id"], "source_key": sources.key_of(db, rx), "issued_on": rx["issued_on"],
         "prescription_id": rx.get("prescription_id"), "version": version, "voided_at": rx.get("voided_at"),
         "lines": lines, "prep_groups": rx["prep_groups"], "mixes": rx["mixes"],
-        "instructions": None if unread else orders, "content_changed": False, "defaults_revision": revision,
+        "instructions": orders, "content_changed": False, "defaults_revision": revision,
         "original_specified": original,
         "pharmacist_confirmation": any(order.get("value", {}).get("confirmation", {}).get("confirmed_by")
                                        for order in applied),
@@ -95,6 +94,10 @@ def _inputs(db, rx, rows, *, version, row_ids, changes=()):
         "onetime": rx.get("onetime"), "copied_from": rx.get("copied_from"), "copy_origin": rx.get("copy_origin"),
         "copy_row_ids": row_ids,
     }
+    for key in ("instruction_state", "unreadable_targets"):
+        if key in rx:
+            result[key] = rx[key]
+    return result
 
 
 def _row_ids(source, rx):
@@ -226,7 +229,8 @@ def carry_proposal(db, draft):
     previous = _read(db, draft["copied_from"])
     saved = previous.get("onetime")
     if saved is None:
-        return {"onetime_carry": {"action": "carry"}}
+        readable = packaging._instructions_readable(previous) and packaging._instructions_readable(draft)
+        return {"onetime_carry": {"action": "carry" if readable else "unset"}}
     try:
         packaging.source_binding(previous)
     except ValueError:
