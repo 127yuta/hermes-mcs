@@ -27,6 +27,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_rp_split_review as split_review
 import pharmacy_read_mappings as read_mappings
 import pharmacy_read_session as read_session
+import pharmacy_evidence_resume as evidence_resume
 import pharmacy_read_matches as read_matches
 import pharmacy_registration as registration
 import pharmacy_sources as sources
@@ -2240,6 +2241,9 @@ WRITES = {
     "prescription.preview": homecare_registry.write(
         _write_prescription_preview, actor="none", transactional=False, idempotent=True, level="nonclinical_write",
         snapshot=True),
+    "prescription.recheck": homecare_registry.write(
+        evidence_resume.review, actor="none", transactional=False, level="nonclinical_write",
+        row_refs=_PRESCRIPTION, snapshot=True),
     "prescription.reconcile-preview": homecare_registry.write(
         dispensing_api.preview, transactional=False, idempotent=True, level="nonclinical_write",
         row_refs=_RECONCILE_REFS, snapshot=True),
