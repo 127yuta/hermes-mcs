@@ -538,6 +538,30 @@ async function checkSplitReturn() {
       assert.deepEqual(rechecks(), checks);
     }
 
+    // The validation message and the drug name can arrive and leave in either order.
+    const description = () => count.getAttribute("aria-describedby");
+    const issue = () => count.closest(".rx-days").querySelector(".field-problem");
+    count.setAttribute("aria-describedby", "days-hint");
+    h.type(form, "", count);
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(description(), "days-hint " + issue().id);
+    link().click();
+    assert.equal(description(), "days-hint " + issue().id + " " + drug().id);
+    h.type(form, "21", count);
+    assert.equal(description(), "days-hint " + drug().id);
+    assert.ok(!issue() && !count.getAttribute("aria-invalid"));
+    button(rp.head, "照合結果に戻る").click();
+    assert.equal(description(), "days-hint");
+
+    link().click();
+    h.type(form, "", count);
+    assert.equal(description(), "days-hint " + drug().id + " " + issue().id);
+    button(rp.head, "照合結果に戻る").click();
+    assert.equal(description(), "days-hint " + issue().id);
+    h.type(form, "21", count);
+    assert.equal(description(), "days-hint");
+    assert.ok(!issue() && !drug());
+
     b.inputs.amount.focus();
     h.answers["hc/pharmacy/prescriptions"] = {items: [{...rx, version: 4}]};
     await resume();

@@ -602,9 +602,11 @@ function formProblems(form, jump = null) {
   }
   function unmark(input) {
     if (!marked.has(input)) return;
-    const {box, item, message, original} = marked.get(input);
+    const {box, item, message} = marked.get(input);
     box.classList.remove("invalid"); input.removeAttribute("aria-invalid");
-    if (original) input.setAttribute("aria-describedby", original);
+    // Other descriptions may have appeared or disappeared since validation.
+    const other = (input.getAttribute("aria-describedby") || "").split(/[ \t\n\f\r]+/).filter(id => id && id !== message.id);
+    if (other.length) input.setAttribute("aria-describedby", other.join(" "));
     else input.removeAttribute("aria-describedby");
     item.remove(); message.remove(); marked.delete(input); count();
   }
@@ -684,7 +686,7 @@ function formProblems(form, jump = null) {
         target.scrollIntoView({block: "center"});
       };
       const item = el("li", null, "", link);
-      list.append(item); marked.set(input, {box, item, message, original, link});
+      list.append(item); marked.set(input, {box, item, message, link});
     }
     count();
     if (focus) {summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});}
