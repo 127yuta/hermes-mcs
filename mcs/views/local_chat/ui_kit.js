@@ -568,7 +568,11 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
     if (previous?.first === pages[current].first) details.scrollTop = scroll;
     if (onPager) {
       const keep = (active === back || active === next) && !active.disabled;
-      (keep ? active : strip.children[current]).focus({preventScroll: true});
+      const target = keep ? active : strip.children[current];
+      // Space must not activate a page control hidden behind the sticky header.
+      const box = target.getBoundingClientRect();
+      const visible = box.top >= header.getBoundingClientRect().bottom && box.bottom <= details.getBoundingClientRect().bottom;
+      (visible ? target : details).focus({preventScroll: true});
     } else if (field >= 0 || active === content) active.focus({preventScroll: true});
   }
   // Removing the pager can shrink the observed details. Wait until delivery is

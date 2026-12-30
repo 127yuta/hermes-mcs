@@ -33,7 +33,7 @@ function checkPeriodFocus() {
 
 async function checkPrescriptionReviewPages() {
   const {el, reviewAction, rxTable, ResizeObserver, requestAnimationFrame} = sandbox, focused = document.activeElement;
-  const {showModal, close} = Element.prototype, observers = new Set(), frames = [];
+  const {showModal, close, getBoundingClientRect} = Element.prototype, observers = new Set(), frames = [];
   let dialog, capacity = 5, collected = 0, measurements = 0;
   const notify = size => {
     capacity = size;
@@ -99,6 +99,13 @@ async function checkPrescriptionReviewPages() {
     document.activeElement.click();
     assert.equal(selected(), tabs()[1]);
     const details = dialog.querySelector(".review-details"), second = selected();
+    // The pager scrolls under the sticky header. Include replacement tabs after a resize.
+    details.getBoundingClientRect = () => ({bottom: 272});
+    details.querySelector(".review-header").getBoundingClientRect = () => ({bottom: 99});
+    Element.prototype.getBoundingClientRect = function() {
+      assert.ok(nav.contains(this));
+      return {top: 105 - details.scrollTop, bottom: 154 - details.scrollTop};
+    };
     next.focus();
     notify(6);
     notify(100);
@@ -123,6 +130,15 @@ async function checkPrescriptionReviewPages() {
     resize(4);
     assert.equal(details.scrollTop, 2, "preserve reading position even when the pager has focus");
     assert.equal(document.activeElement, next);
+    details.scrollTop = 68;
+    resize(5);
+    assert.equal(document.activeElement, details, "Space must not activate Next behind the patient header");
+    assert.equal(details.scrollTop, 68);
+    selected().focus();
+    resize(4);
+    assert.equal(document.activeElement, details, "a replacement tab can be obscured too");
+    assert.equal(selected(), tabs()[0]);
+    details.scrollTop = 0;
     resize(5);
     const drugs = [], diffs = [];
     for (const tab of tabs()) {
@@ -219,6 +235,8 @@ async function checkPrescriptionReviewPages() {
   } finally {
     if (dialog?.open) dialog.close();
     Object.assign(Element.prototype, {showModal, close});
+    if (getBoundingClientRect === undefined) delete Element.prototype.getBoundingClientRect;
+    else Element.prototype.getBoundingClientRect = getBoundingClientRect;
     sandbox.ResizeObserver = ResizeObserver;
     if (requestAnimationFrame === undefined) delete sandbox.requestAnimationFrame;
     else sandbox.requestAnimationFrame = requestAnimationFrame;
