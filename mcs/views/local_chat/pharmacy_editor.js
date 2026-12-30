@@ -2334,7 +2334,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
       changed();
       if (!startsRemoved) focusField(issued);
     }});
-  const resetStarts = () => {
+  const resetStarts = (withdraw = false) => {
+    if (withdraw) {
+      startsRemoved = true;
+      retireStarts();
+      refreshStartBasis();
+    }
     startsRemoved = false;
     toggleStarts.hidden = true;
     toggleStarts.textContent = "開始日の自動分を外す";
@@ -2936,6 +2941,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   let referenceError;
   const readError = error => {
+    if (carry && !current && !copiedFrom && error.code === "invalid_fields" && error.fields?.includes("read_carryover.disabled")) {
+      return "処方は未登録です。" + carry.stop();
+    }
     if (error.regularChanged) return error.message;
     const ref = rxMedicationConflict(error);
     if (ref && grid.medication.targets()[Number(ref[1]) - 1]) {

@@ -475,14 +475,21 @@ function rxDefaultsSection(patientId, current, readPart, patient = null) {
 function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
   const bar = el("div", null, "rx-default-bar rx-read-carry", {role: "status"});
   let offer, selected, applied, dates, changing = false;
+  let stopped = false;
+  const paused = () => stopped || hc.meta?.module_recovery?.pharmacy?.includes("read_carryover");
+  const hint = el("span", "前回からの自動入力は一時停止中です。", "hc-quiet");
+  const pausedText = "前回の調剤方法と服用開始日の自動入力は一時停止中です。";
+  const manual = el("span", pausedText + "手入力できます。");
   // A proposal is an action, never a new saved prescription kind or draft option.
   const choose = focus => {
     if (!available() || kind.value || !offer?.matches()) return;
-    selected = offer;
-    hide();
-    bar.replaceChildren(el("span", "前回の続き（未反映）"));
-    kind.value = "regular";
-    kind.dispatchEvent(new Event("input", {bubbles: true}));
+    if (!recovery()) {
+      selected = offer;
+      hide();
+      bar.replaceChildren(el("span", "前回の続き（未反映）"));
+      kind.value = "regular";
+      kind.dispatchEvent(new Event("input", {bubbles: true}));
+    }
     if (focus === bar) bar.tabIndex = -1;
     focus.focus({preventScroll: true});
   };
@@ -494,12 +501,13 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
     offer = null;
   };
   // The restore action belongs to the selected continuation, even when its dates are blank.
-  const releaseDates = () => {
-    if (dates) resetStarts();
+  const releaseDates = (withdraw = false) => {
+    if (dates) resetStarts(withdraw);
     dates = null;
   };
   const reset = () => {
     hide();
+    hint.remove();
     releaseDates();
     selected = applied = null;
     bar.replaceChildren();
@@ -537,7 +545,7 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
     const automatic = retained();
     const groups = grid.prep.groups.filter(group => !automatic.has(group));
     if (grid.losesPrepTargets(groups)) {
-      warn("調剤の指示で参照している組を確認してください。");
+      warn((paused() ? "自動分を外せません。" : "") + "調剤の指示で参照している組を確認してください。");
       return false;
     }
     const marks = new Map();
@@ -555,8 +563,45 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
     bar.replaceChildren(el("span", message));
     return true;
   };
+  // A server refusal can reach an open editor before its next metadata refresh.
+  // Keep the evidence until the linked-instruction guard permits withdrawal.
+  function recovery() {
+    if (!paused() || !route()) {
+      hint.remove();
+      manual.remove();
+      return false;
+    }
+    const hadDates = dates && grid.rps().some(rp => rp.periodOrigin === "auto");
+    if (applied || hadDates) manual.textContent = pausedText + "自動分を外しました。手入力できます。";
+    if (offer) hide();
+    releaseDates(true);
+    if (applied) {
+      if (!remove("調剤の自動分を外しました。")) {
+        if (!hint.parentNode) note.after(hint);
+        if (hadDates) grid.changed();
+        return true;
+      }
+    } else if (selected) {
+      reset();
+      if (hadDates) grid.changed();
+    }
+    if (kind.value === "temporary") {
+      hint.remove();
+      manual.remove();
+    } else if (!bar.contains(manual)) {
+      note.after(hint);
+      bar.replaceChildren(manual);
+    }
+    return true;
+  }
+  function stop() {
+    stopped = true;
+    recovery();
+    return applied ? "前回からの自動入力は停止中です。調剤の指示で参照している組を確認してください。" :
+      "前回からの自動入力は停止中です。今回の入力を確認してください。";
+  }
   function refresh(input) {
-    if (changing || !offer && !selected) return;
+    if (changing || recovery() || !offer && !selected) return;
     if (offer && (kind.value || !offer.matches())) hide();
     if (!selected) return;
     const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
@@ -712,6 +757,7 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
     if (!evidence?.read_carryover) return;
     const used = applied || dates;
     if (!used) return;
+    if (paused()) throw new Error(stop());
     const {carryover, read_carryover, ...periods} = evidence;
     const automatic = new Map(carryover?.targets.map(item => [item.target.number, item.source.number]));
     const original = withoutAutomaticExclusions(submission, applied);
@@ -724,6 +770,7 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
     const data = await inspect({...submission, input: probe, periods}, {read_carryover: {...basis, preview: true}});
     const result = data?.read_carryover;
     if (!active() || !submission.matches() || used !== (applied || dates)) throw new Error("入力が変わりました。もう一度確認してください。");
+    if (result?.disabled || paused()) throw new Error(stop());
     verifyGroups(result, adopted);
     for (const [position, previous] of automatic) {
       if (!result.continuation?.some(item => item.position === position && item.previous_position === previous && item.eligible)) {
@@ -736,8 +783,9 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
   async function compare(submission, data, inspect, active, applyStarts) {
     const {input, rows, matches} = submission;
     const restore = selected?.restore && applyStarts;
-    if (!route() || !restore && (applied || selected?.removed) || submission.periods?.carryover || !submission.periods ||
-        input.prescription_kind && !selected || !input.issued_on || !rows.length || !active() || !matches()) return false;
+    if (!route() || !active() || !matches() || recovery()) return false;
+    if (!restore && (applied || selected?.removed) || submission.periods?.carryover || !submission.periods ||
+        input.prescription_kind && !selected || !input.issued_on || !rows.length) return false;
     if (!data?.previous || data.comparison_state !== "ok") {
       if (selected) warn("前回と照合できません。今回の処方を確認してください。");
       return false;
@@ -754,13 +802,18 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
     let checked;
     try {checked = await inspect(probe, {read_carryover: {...request, preview: true},
       ...(selected && applyStarts && {regular_starts: true})});}
-    catch {
+    catch (error) {
+      if (error.fields?.includes("read_carryover.disabled")) throw error;
       if (restore && applied) throw new Error("前回の開始日を照合できません。");
       if (selected && active() && matches()) bar.replaceChildren(el("span", "前回と照合できません。今回の内容を入力してください。"));
       return false;
     }
     if (!active() || !matches() || !route() || grid.prepInput || grid.instructionInput || grid.pendingChoice()) return false;
     const result = checked.read_carryover;
+    if (result?.disabled || paused()) {
+      stop();
+      return false;
+    }
     if (restore && applied) verifyGroups(result, applied.request.adopted);
     if (!result?.candidate_digest || !result.continuation?.some(row => row.eligible === true) ||
         checked.previous?.prescription_id !== prescription_id || checked.previous?.version !== version) {
@@ -818,6 +871,6 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
     };
   };
   const restoreDates = () => {if (selected) selected.restore = true;};
-  return {bar, refresh, compare, draft, retained, reset, renew, beforeEdit, captureUndo, restoreDates, withdrawOffer: hide,
+  return {bar, refresh, compare, draft, retained, reset, renew, beforeEdit, captureUndo, restoreDates, stop, withdrawOffer: hide,
     request: auto => applied?.request || (auto ? dates?.request : null)};
 }
