@@ -11,6 +11,77 @@ const item = {id: 8, version: 2, kind: "order", saved_version: 1, reasons: ["cha
 const page = {...ref, items: [item], revision: "a", origin: {kind: "update", at: 1797000000}};
 async function open(panel) {panel.open = true; await panel.ontoggle();}
 
+async function orderReference() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const saved = sandbox.pharmacyDispensingTarget;
+  try {
+    for (const [destination, edition, permitted, related] of [["inquiry", 3, true], ["change_history", 3, true],
+      ["residual", 3, true], ["residual", 3, true, true], ["pack_review", 2, false], ["inquiry", 3, false]]) {
+      h.model.resident = permitted || edition !== 3;
+      const target = {patient: 1, prescription: related ? 90 : 2, prescriptionVersion: related ? 4 : edition,
+        order: 13, orderVersion: 5, current: sandbox.careScopeGuard(),
+        orderReference: {destination, inquiry: 11, prescription: 2, version: edition, current: sandbox.careScopeGuard()}};
+      const current = Object.assign(() => true, {workTarget: target});
+      const entry = sandbox.rxEntry(rxPreviousRecord(ref), () => {}, "read", null, current);
+      document.body.append(entry);
+      await open(entry);
+      const panel = destination === "change_history" ? entry.querySelector(".rx-med-details") :
+        entry.querySelectorAll("details").find(node => node.querySelector("summary")?.textContent === "処方の変更で見直す箇所");
+      assert.equal(Boolean(panel.open), permitted);
+      if (permitted) {
+        assert.equal(target.orderReference, undefined);
+        let next;
+        sandbox.pharmacyDispensingTarget = work => {next = work;};
+        const back = button(entry, "指図 13 に戻る");
+        assert.ok(back);
+        assert.equal(button(entry, "この処方で調剤"), null);
+        back.click();
+        assert.deepEqual([next.order, next.orderVersion, next.prescription, next.prescriptionVersion],
+          related ? [13, 5, 90, 4] : [13, 5, 2, 3]);
+        next = null;
+        current.workTarget = {...target, order: 99};
+        back.click();
+        assert.equal(next, null);
+      }
+      entry.remove();
+    }
+    assert.deepEqual(h.posts, []);
+  } finally {sandbox.pharmacyDispensingTarget = saved; h.restore();}
+}
+
+async function returnFromOrderLine() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const saved = sandbox.pharmacyDispensingTarget;
+  let next = null;
+  sandbox.pharmacyDispensingTarget = work => {next = work;};
+  try {
+    const work = {patient: 1, prescription: 2, prescriptionVersion: 3, order: 13, orderVersion: 5,
+      section: "prescriptions", current: sandbox.careScopeGuard()};
+    for (const patch of [{}, {prescription: 4}, {prescriptionVersion: 4}, {order: null}, {orderVersion: null}]) {
+      const target = {...work, ...patch};
+      const current = Object.assign(() => true, {workTarget: target});
+      const entry = sandbox.rxEntry(rxPreviousRecord(ref), () => {}, "read", null, current);
+      document.body.append(entry);
+      if (!Object.keys(patch).length) {
+        assert.ok(entry.openRegisterLine(target, 1));
+        const back = button(entry, "指図 13 に戻る");
+        assert.ok(back);
+        back.click();
+        assert.deepEqual([next.order, next.orderVersion, next.prescription, next.prescriptionVersion], [13, 5, 2, 3]);
+        next = null;
+        current.workTarget = {...target, order: 99};
+        back.click();
+        assert.equal(next, null);
+      } else {
+        await open(entry);
+        assert.equal(button(entry, "指図 13 に戻る"), null);
+      }
+      entry.remove();
+    }
+    assert.deepEqual(h.posts, []);
+  } finally {sandbox.pharmacyDispensingTarget = saved; h.restore();}
+}
+
 async function orderEvidence() {
   const h = rxWorkspaceHarness({pharmacist: true});
   const panel = sandbox.rxImpactPanel(1, 2, 3, rx => sandbox.el("p", rx.name));
@@ -389,6 +460,8 @@ async function packetBoundaries() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1882 指図の番号を示し、処方行から同じ版の指図だけに戻る", returnFromOrderLine)),
+  whenPharmacy(collected("1882 指図から指定した版の確認先を開き、同じ指図へ戻る", orderReference)),
   whenPharmacy(collected("1780 retain unlocated targets at the same dose time", partialPackets)),
   whenPharmacy(collected("1780 no extra regular read or inferred physical status", packetBoundaries)),
   whenPharmacy(collected("1780 packet candidates, shared drugs and return after correction", packetHistory)),

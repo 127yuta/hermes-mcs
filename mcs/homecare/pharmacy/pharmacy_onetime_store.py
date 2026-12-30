@@ -10,6 +10,9 @@ import pharmacy_instructions as instructions
 import pharmacy_onetime_packaging as packaging
 import pharmacy_sources as sources
 
+# 復旧用の版でだけ有効にする。クライアントから指定させず、読取りと旧版の保護は維持する。
+RECOVERY = False
+
 # 保存した印が読めない形のときに出る例外。
 _UNREADABLE = (KeyError, TypeError, AttributeError, IndexError)
 _ORDERS = ("packing", "processing", "mixing", "powder_liquid_mix", "topical_mix", "injection_mix")
@@ -154,8 +157,43 @@ def _saved_inputs(db, rx, *, changes=(), peers=(), restoring=False):
                    changes=changes, restoring=restoring)
 
 
-def _mark(db, rx, request, previous=None):
-    """登録・訂正した版に印を作る。``previous`` は訂正前の印。"""
+def _same_normal(db, source, version):
+    """写した版の監査と照合する。期間確定などで版だけ進んでも、別の版を写し元にしない。"""
+    from pharmacy_change_impact import archived_prescriptions
+
+    old = archived_prescriptions(db, source, version).get(version)
+    if not old or old.get("onetime") is not None or old.get("voided_at") is not None:
+        return False
+    fields = ("source_id", "institution", "department", "issued_on", "prescription_kind", "prep_groups", "mixes")
+    lines = [{k: v for k, v in line.items() if k != "position"} for line in source["lines"]]
+    return (all(old.get(k) == source.get(k) for k in fields) and old["lines"] == lines
+            and all(old.get(k, []) == source.get(k, []) for k in ("instructions", "medication_changes")))
+
+
+def _check_remake(db, before, rx, marker):
+    """既存の対象を落としたり、同じ番号に来た別の薬へ印を移したりしない。"""
+    from pharmacy_change_impact import audited_prescriptions
+
+    saved = before["onetime"]
+    version = saved.get("version") if isinstance(saved, dict) else None
+    if not positive(version):
+        version = before["version"]
+    original = audited_prescriptions(db, before, before["version"], version=version).get(version)
+    previous = original and original.get("onetime")
+    if not isinstance(previous, dict) or any(canonical(previous.get(k)) != canonical(marker.get(k))
+                                             for k in ("targets", "exclusions")):
+        raise ValueError("stale_client")
+    for pos in _targets(marker):
+        if pos > len(original["lines"]):
+            raise ValueError("stale_client")
+        old, current = original["lines"][pos - 1], rx["lines"][pos - 1]
+        if any(old.get(k) != current.get(k) for k in ("code_system", "drug_code", "drug_name")):
+            raise ValueError("stale_client")
+
+
+def _mark(db, rx, request, before=None):
+    """登録・訂正した版に印を作る。試算も同じ訂正前の版と照合する。"""
+    previous = before.get("onetime") if before else None
     source = _read(db, rx["copied_from"]) if rx.get("copied_from") else None
     origin = rx.get("copy_origin") or {}
     groups = {group["group_no"]: group["positions"] for group in rx["prep_groups"]}
@@ -172,14 +210,15 @@ def _mark(db, rx, request, previous=None):
         current["original_specified"] = True
     current["onetime"] = None
     try:
-        marker = packaging.mark(current, **selection, normal=normal)
+        marker = packaging.mark(current, **selection, normal=normal, recovery=RECOVERY)
         # 写し元が後から直されていたら、写した時の通常版と同じ内容だと確かめられる場合だけ参照を残す。
         if marker["normal"] and source["version"] != origin["source_version"]:
             try:
                 kept = previous["normal"]["digest"]
             except _UNREADABLE:  # 訂正前の印や通常版の参照がない、または読めない。
                 kept = None
-            if kept != marker["normal"]["digest"]:
+            if kept != marker["normal"]["digest"] and not (
+                    previous is None and _same_normal(db, source, origin["source_version"])):
                 marker = packaging.mark(current, **selection)
         # 参照を残さない印は、行対応も持たない形で読み直せるようにする。
         if not marker["normal"]:
@@ -187,6 +226,8 @@ def _mark(db, rx, request, previous=None):
             marker = packaging.mark(current, **selection)
     except ValueError as error:
         raise _refused(error) from None
+    if previous is not None:
+        _check_remake(db, before, rx, marker)
     return marker
 
 
@@ -245,7 +286,7 @@ def write_tx(db, prescription_id, request, *, before=None, copy_origin=None):
         rx = _read(db, prescription_id)
         if not before:
             rx["copy_origin"] = copy_origin
-        marker = _mark(db, rx, request, saved)
+        marker = _mark(db, rx, request, before)
     elif before:
         if saved is not None and "clear" not in request:
             # 失効した印も内容の訂正は止めない。列は書き換えないので、次回の包装は未設定のままになる。
@@ -310,4 +351,4 @@ def _restoration(db, previous, draft):
                       version=None, row_ids=ids, restoring=True)
     # 写し元の現行版は下書き作成時に確認済み。群は明示的な変更の照合に使う。
     current["copy_origin"] = {**origin, "source_version": saved["version"]}
-    return packaging.carry_over(before, current, normal=normal, supported=True, draft=True)
+    return packaging.carry_over(before, current, normal=normal, supported=True, draft=True, recovery=RECOVERY)

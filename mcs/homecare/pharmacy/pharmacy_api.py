@@ -43,6 +43,7 @@ import pharmacy_receipts as receipts
 import pharmacy_residuals as residuals
 import pharmacy_residual_evidence
 import pharmacy_registration_evidence as registration_evidence
+from pharmacy_registration_evidence import recovery_features as recovery_features
 import pharmacy_carryover_registration as carryover_registration
 import pharmacy_inquiries as inquiries
 from pharmacy_contact_topics import inquiries_for_contacts as inquiries_for_contacts
@@ -1603,6 +1604,7 @@ def _register_prescription(db, body, ctx, sample):
                                         expected_source_version=body.get("expected_source_version"),
                                         expected_previous_key=body.get("expected_previous_key"),
                                         read=read, documents=docs)
+            registration_evidence.check_recovery(body, draft)
             combined = dispensing_api.review_combined(db, body, draft, read, ctx, saving=True,
                                                       verify_digest=not evidenced)
             if evidenced:
@@ -1649,6 +1651,8 @@ def _verified_read(db, body, values, ctx):
     read = body.get("read")
     if read is None:
         return None
+    if "prep_default" in body:
+        raise InvalidFields(["prep_default"])
     verified = read_session.verify(db, ctx.registry, read, values, staff_id=ctx.staff_id, allowed=ctx.allowed)
     return {**verified, "use_dispensed_on": same}
 
@@ -1659,6 +1663,12 @@ def _write_prescription_preview(db, body, op, ctx):
     edited = body.get("id")
     prescription_id = None if edited in (None, "") else _id(edited)
     homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", prescription_id, ctx.allowed)
+    if "packet_references" in body and (
+            body["packet_references"] is not True or body.get("entry_summary") is not True
+            or "rp_split_preview" in body or "review_carryover" in body):
+        raise InvalidFields(["packet_references"])
+    if "prep_default" in body and (prescription_id is not None or "rp_split_preview" in body or "review_carryover" in body):
+        raise InvalidFields(["prep_default"])
     if "rp_split_preview" in body:
         return {"rp_split": split_review.preview(db, prescription_id, body, ctx)}
     if "rp_split" in body and (prescription_id is None or "review_carryover" in body):
@@ -1691,6 +1701,7 @@ def _write_prescription_preview(db, body, op, ctx):
                                 include_instruction_numbers=body.get("entry_summary") is True)
     if "rp_split" in body:
         split_review.review(db, draft, body.get("expected_version"), body["rp_split"], ctx, onetime=body.get("onetime"))
+    registration_evidence.check_recovery(body, draft)
     combined = dispensing_api.review_combined(db, body, draft, read, ctx, saving=False)
     selection = draft["selection"]
     previous = selection["previous"]
@@ -1741,7 +1752,12 @@ def _write_prescription_preview(db, body, op, ctx):
     if "entry_summary" in body:
         if body["entry_summary"] is not True:
             raise InvalidFields(["entry_summary"])
-        shown["entry_summary"] = entry_preview.summarize(draft, shown)
+        unpaired = (registration_evidence.unpaired_periods(db, body, draft, read, ctx)
+                    if combined is not None and digest is None else {})
+        shown["entry_summary"] = entry_preview.summarize(draft, shown, unpaired=unpaired)
+        if body.get("packet_references"):
+            import pharmacy_entry_packets
+            pharmacy_entry_packets.attach(db, ctx, draft, shown["entry_summary"])
         standalone = selection.get("standalone_preparation_comparison")
         if standalone and (standalone["items"] or standalone["unavailable_collections"]):
             shown["standalone_preparation_comparison"] = standalone

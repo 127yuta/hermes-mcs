@@ -29,6 +29,14 @@ class EntryPreview(TestCase):
         self.assertEqual(body, original)
         self.assertEqual(count, self.case.db.total_changes)
         self.assertEqual(summary["dispensing"]["same_count"], 2)
+        for key in ("grouped_changes", "change_summary", "change_references", "reverse_index"):
+            self.assertIn(key, summary)
+        self.assertNotIn("patient_id", summary["grouped_changes"])
+        self.assertEqual(set(summary["change_summary"]), {
+            "total_drugs", "same_count", "changed_count", "new_only_count", "uncomparable_count",
+            "previous_only_total_count", "previous_only_omitted_count", "previous_only_uncertain_count",
+            "instruction_count", "diff_count", "total_change_units", "affected_drug_count",
+            "affected_timing_count", "comparison_fetch_count", "counts_consistent"})
         dosing = summary["administration"]
         self.assertEqual((dosing["total_rps"], dosing["continuable_count"]), (1, 1))
         first, = dosing["start_date_groups"]

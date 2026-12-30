@@ -97,7 +97,9 @@ function rxDefaultDifferences(grid, plan) {
   return fields;
 }
 
-function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, waitForRelease, invalidateOutlook}) {
+function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, waitForRelease, invalidateOutlook, continuation, readOnly}) {
+  if (continuation) grid.readCarry = rxReadCarry(grid, continuation);
+  if (readOnly) return null;
   grid.prepDifferences = plan => rxDefaultDifferences(grid, plan);
   const bar = el("div", null, "rx-default-bar", {role: "status"});
   const action = (label, onclick) => el("button", label, "button", {type: "button", onclick});
@@ -466,4 +468,409 @@ function rxDefaultsSection(patientId, current, readPart, patient = null) {
     copy?.refresh();
   };
   return section;
+}
+
+// A read or manual entry stays independent of a previous Do. Only a proposal
+// verified for this draft can modify empty preparation cells.
+function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
+  const bar = el("div", null, "rx-default-bar rx-read-carry", {role: "status"});
+  let offer, selected, applied, dates, changing = false;
+  let stopped = false;
+  const paused = () => stopped || hc.meta?.module_recovery?.pharmacy?.includes("read_carryover");
+  const hint = el("span", "前回からの自動入力は一時停止中です。", "hc-quiet");
+  const pausedText = "前回の調剤方法と服用開始日の自動入力は一時停止中です。";
+  const manual = el("span", pausedText + "手入力できます。");
+  // A proposal is an action, never a new saved prescription kind or draft option.
+  const choose = focus => {
+    if (!available() || kind.value || !offer?.matches()) return;
+    if (!recovery()) {
+      selected = offer;
+      hide();
+      bar.replaceChildren(el("span", "前回の続き（未反映）"));
+      kind.value = "regular";
+      kind.dispatchEvent(new Event("input", {bubbles: true}));
+    }
+    if (focus === bar) bar.tabIndex = -1;
+    focus.focus({preventScroll: true});
+  };
+  const option = el("button", "定期（前回の続き）", "text-button rx-continue", {type: "button", onclick: () => choose(kind)});
+  const continueHere = el("button", "定期（前回の続き）にする", "text-button", {type: "button", onclick: () => choose(bar)});
+  const hide = () => {
+    option.remove();
+    continueHere.remove();
+    offer = null;
+  };
+  // The restore action belongs to the selected continuation, even when its dates are blank.
+  const releaseDates = (withdraw = false) => {
+    if (dates) resetStarts(withdraw);
+    dates = null;
+  };
+  const reset = () => {
+    hide();
+    hint.remove();
+    releaseDates();
+    selected = applied = null;
+    bar.replaceChildren();
+  };
+  const scope = input => JSON.stringify([input.institution, input.department, input.prescriber, input.issued_on,
+    input.lines.map(({one_pack, pack_exclusion, pack_exclusion_note, started_on, ended_on, ...line}) => line),
+    input.mixes, input.medication_changes]);
+  // Registration includes manual exclusions even when only the dates were adopted.
+  const comparisonKey = input => JSON.stringify([input.instructions,
+    input.lines.map(line => [line.started_on, line.ended_on, line.pack_exclusion, line.pack_exclusion_note])]);
+  const unchanged = item => grid.prep.groups.includes(item.group) && item.key === signature(item.group);
+  const signature = g => JSON.stringify([g.kind, g.keys, g.timings, g.label || "", g.note || ""]);
+  const sameMark = (row, mark) => row.line.pack_exclusion === mark.pack_exclusion &&
+    (row.line.pack_exclusion_note || "") === mark.pack_exclusion_note;
+  const retained = () => new Set(applied?.added.filter(unchanged).map(item => item.group));
+  const draft = row => {
+    if (!applied) return row.line;
+    const mark = applied.marks.get(row);
+    if (mark && sameMark(row, mark)) return applied.before.get(row);
+    if (!applied.packed.has(row)) return row.line;
+    const automatic = retained();
+    return {...row.line, one_pack: grid.prep.groups.some(g =>
+      !automatic.has(g) && g.kind === "one_pack" && g.keys.includes(row.dataset.key)) || null};
+  };
+  const warn = message => {
+    // A linked instruction can prevent removal. Keep the original undo available after correction.
+    const warning = el("span", message, "hc-caution");
+    if (!applied) bar.replaceChildren(warning);
+    else {
+      bar.querySelector(".hc-caution")?.remove();
+      bar.append(warning);
+    }
+  };
+  const remove = message => {
+    const automatic = retained();
+    const groups = grid.prep.groups.filter(group => !automatic.has(group));
+    if (grid.losesPrepTargets(groups)) {
+      warn((paused() ? "自動分を外せません。" : "") + "調剤の指示で参照している組を確認してください。");
+      return false;
+    }
+    const marks = new Map();
+    for (const row of grid.rows()) {
+      const mark = draft(row);
+      if (mark !== row.line) marks.set(row, {one_pack: mark.one_pack, pack_exclusion: mark.pack_exclusion,
+        pack_exclusion_note: mark.pack_exclusion_note});
+    }
+    applied = null;
+    if (dates) selected.removed = true;
+    else reset();
+    changing = true;
+    try {rxApplyPrep(grid, {type: "defaults", groups, marks, onApplied: grid.readCarry.keepDates});}
+    finally {changing = false;}
+    bar.replaceChildren(el("span", message));
+    return true;
+  };
+  // A server refusal can reach an open editor before its next metadata refresh.
+  // Keep the evidence until the linked-instruction guard permits withdrawal.
+  function recovery() {
+    if (!paused() || !route()) {
+      hint.remove();
+      manual.remove();
+      return false;
+    }
+    const hadDates = dates && grid.rps().some(rp => rp.periodOrigin === "auto");
+    if (applied || hadDates) manual.textContent = pausedText + "自動分を外しました。手入力できます。";
+    if (offer) hide();
+    releaseDates(true);
+    if (applied) {
+      if (!remove("調剤の自動分を外しました。")) {
+        if (!hint.parentNode) note.after(hint);
+        if (hadDates) grid.changed();
+        return true;
+      }
+    } else if (selected) {
+      reset();
+      if (hadDates) grid.changed();
+    }
+    if (kind.value === "temporary") {
+      hint.remove();
+      manual.remove();
+    } else if (!bar.contains(manual)) {
+      note.after(hint);
+      bar.replaceChildren(manual);
+    }
+    return true;
+  }
+  function stop() {
+    stopped = true;
+    recovery();
+    return applied ? "前回からの自動入力は停止中です。調剤の指示で参照している組を確認してください。" :
+      "前回からの自動入力は停止中です。今回の入力を確認してください。";
+  }
+  function refresh(input) {
+    if (changing || recovery() || !offer && !selected) return;
+    if (offer && (kind.value || !offer.matches())) hide();
+    if (!selected) return;
+    const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
+    const sameCourse = route() && kind.value === "regular" && selected.scope === scope(input()) &&
+      selected.rows.length === rows.length && selected.rows.every((row, i) => rows[i] === row);
+    if (sameCourse && (!applied || applied.added.every(unchanged) &&
+        [...applied.marks].every(([row, mark]) => sameMark(row, mark)))) return;
+    if (!sameCourse) releaseDates();
+    if (applied) remove("入力が変わったため、調剤の自動分を外しました。");
+    else reset();
+  }
+  // A cleared time stays empty even if the operator later selects continuation.
+  // Match the row itself: removing or reordering another drug changes its position.
+  const cleared = new WeakMap();
+  const packing = group => group.kind === "one_pack" || group.kind === "separate";
+  const beforeEdit = (drugs, plan) => {
+    // A cell split produces a manual replacement and untouched pieces of the
+    // original group. Only the complete original group can be revalidated.
+    const keepDates = dates && (plan.type === "cell" || plan.type === "exclude" ||
+      plan.type === "group" && packing(plan.values || plan.item)) ? grid.readCarry.beforePacking() : null;
+    const split = plan.type === "cell" && applied?.added.some(item => item.group === plan.item && unchanged(item));
+    const remnants = split ? plan.groups.filter(group => group !== plan.values && !grid.prep.groups.includes(group)) : [];
+    if (plan.type === "exclude" && !plan.remove) {
+      for (const item of applied?.added || []) {
+        if (item.group.kind === "one_pack" && item.group.keys.includes(plan.row.dataset.key)) remnants.push(item.group);
+      }
+    }
+    const prior = grid.prep.groups.map(group => ({...group, keys: [...group.keys], timings: [...(group.timings || [])]}));
+    const excluded = drugs.filter(row => row.line.pack_exclusion);
+    return () => {
+      keepDates?.();
+      if (applied && remnants.length) applied.added = [...applied.added, ...remnants.map(group => ({group, key: signature(group)}))];
+      for (const row of drugs) {
+        const times = cleared.get(row) || new Set();
+        for (const group of prior) {
+          if (!packing(group) || !group.keys.includes(row.dataset.key)) continue;
+          for (const time of group.timings.length ? group.timings : grid.rpOf(row).values().timings) {
+            if (!grid.prep.groups.some(g => packing(g) && g.keys.includes(row.dataset.key) &&
+                (!g.timings?.length || g.timings.includes(time)))) times.add(time);
+          }
+        }
+        if (excluded.includes(row) && !row.line.pack_exclusion) times.add("*");
+        if (times.size) cleared.set(row, times);
+      }
+    };
+  };
+  const protectedRows = ({input, rows}) => {
+    const result = {};
+    for (const [i, line] of input.lines.entries()) {
+      const fields = {}, times = {};
+      const removed = cleared.get(rows[i]);
+      for (const time of removed || []) if (time !== "*") times[time] = "cleared";
+      for (const g of input.prep_groups || []) if (g.positions.includes(i + 1)) {
+        if (!packing(g)) fields.processing = "manual";
+        else if (!g.timings?.length) fields.packing = "manual";
+        else for (const time of g.timings) times[time] = "manual";
+      }
+      if (line.pack_exclusion || line.one_pack === false) fields.packing = "original";
+      else if (removed?.has("*")) fields.packing = "cleared";
+      else if (Object.keys(times).length) fields.packing ??= times;
+      else if (line.one_pack) fields.packing ??= "original";
+      if (fields.packing) fields.pack_exclusion = typeof fields.packing === "string" ? fields.packing :
+        Object.values(times).includes("manual") ? "manual" : "cleared";
+      if (Object.keys(fields).length) result[i + 1] = fields;
+    }
+    return result;
+  };
+  function showExceptions({input}, result) {
+    const reasons = {
+      group_member_missing: "前回の薬が一部ない", group_member_added: "同じ時点に薬が追加",
+      group_days_mismatch: "薬の日数が異なる", same_name_different_strength: "同名で規格が異なる",
+      onetime_or_period_limited_excluded: "前回だけの指示", ambiguous_previous_match: "前回の対応薬が複数",
+      unread_or_unknown: "用量・用法を確認", split_origin_ambiguous: "剤の分け方を確認",
+    };
+    const rows = new Set();
+    const add = (item, reason) => {
+      const line = input.lines[item.position - 1];
+      const name = line ? "薬" + item.position + " " + line.drug_name :
+        item.previous_group_no ? "前回の組" + item.previous_group_no : "処方全体";
+      rows.add([name, RX_TIMINGS[item.timing], reason].filter(Boolean).join("　"));
+    };
+    for (const row of result.conflicts || []) add(row, row.current_origin === "cleared" ? "消去済み" : "今回の指示を優先");
+    for (const row of [...result.comparisons || [], ...result.holds || []]) {
+      if (row.reason !== "initial_no_previous") add(row, reasons[row.reason] || "対応を確認");
+    }
+    for (const row of result.proposals.processing_candidates || []) add(row, (RX_PREP_KINDS[row.kind] || "加工") + "は今回の指示を確認");
+    if (rows.size) bar.append(el("details", null, "", el("summary", "引き継がない内容 " + rows.size + "件"),
+      ...[...rows].map(text => el("p", text))));
+  }
+  function apply(submission, request, result) {
+    const {rows} = submission, {prep_groups, pack_exclusions} = result.proposals;
+    const groups = [...grid.prep.groups], added = [], marks = new Map(), before = new Map(), packed = new Set();
+    const slots = new Map();
+    const adopted = {prep_groups: [], pack_exclusions: [], processing_candidates: []};
+    for (const item of prep_groups) {
+      const {kind, positions, timings} = item;
+      if (!["one_pack", "separate"].includes(kind) || !positions.length || !timings.length ||
+          positions.some(n => {
+            const known = request.protected[n]?.packing;
+            return !Number.isSafeInteger(n) || !rows[n - 1] || typeof known === "string" || timings.some(t => known?.[t]);
+          }) ||
+          timings.some(t => !Object.hasOwn(RX_TIMINGS, t))) return false;
+      const key = JSON.stringify([kind, positions, item.previous_group_no]);
+      if (!slots.has(key)) slots.set(key, {kind, keys: positions.map(n => rows[n - 1].dataset.key), timings: []});
+      slots.get(key).timings.push(...timings);
+      if (kind === "one_pack") for (const n of positions) packed.add(rows[n - 1]);
+      adopted.prep_groups.push(item);
+    }
+    for (const group of slots.values()) {
+      groups.push(group);
+      added.push({group, key: signature(group)});
+    }
+    for (const item of pack_exclusions) {
+      const row = rows[item.position - 1];
+      if (!row || request.protected[item.position]?.pack_exclusion || row.line.pack_exclusion ||
+          !Object.hasOwn(RX_PACK_EXCLUSIONS, item.pack_exclusion) || packed.has(row)) return false;
+      before.set(row, {...row.line});
+      marks.set(row, {one_pack: null, pack_exclusion: item.pack_exclusion, pack_exclusion_note: item.pack_exclusion_note || ""});
+      adopted.pack_exclusions.push(item);
+    }
+    if ((!added.length && !marks.size) || groups.length > 20 || grid.losesPrepTargets(groups)) return false;
+    const source = request.previous;
+    applied = {added, marks, before, packed, key: comparisonKey(submission.input), request: {...request, adopted, candidate_digest: result.candidate_digest}};
+    changing = true;
+    try {rxApplyPrep(grid, {type: "defaults", groups, marks});}
+    finally {changing = false;}
+    const summary = [...added.map(({group}) => group.timings.map(t => RX_TIMINGS[t]).join("・") + " " + RX_PREP_KINDS[group.kind] + group.keys.length + "薬"),
+      ...(marks.size ? ["包外" + marks.size + "薬"] : [])].join("・");
+    const undo = el("button", "調剤の自動分を外す", "text-button", {type: "button", onclick: () => {
+      if (!available() || !bar.contains(undo) || !applied || !remove("調剤の自動分を外しました。")) return;
+      bar.tabIndex = -1;
+      bar.focus();
+    }});
+    bar.replaceChildren(el("span", "前回第" + source.version + "版から　" + summary), undo);
+    return true;
+  }
+  function withoutAutomaticExclusions({input, rows}, used) {
+    if (!used?.marks.size) return input;
+    return {...input, lines: input.lines.map((line, i) => {
+      const row = rows[i], before = used.before.get(row);
+      return before && sameMark(row, used.marks.get(row)) ?
+        {...line, pack_exclusion: before.pack_exclusion || "", pack_exclusion_note: before.pack_exclusion_note || ""} : line;
+    })};
+  }
+  function verifyGroups(result, adopted) {
+    if (!result?.candidate_digest || !Object.entries(adopted).every(([key, items]) => items.every(item =>
+        result.proposals?.[key]?.some(candidate => rxEqual(candidate, item))))) {
+      throw new Error("前回の調剤方法が変わりました。調剤の自動分を外して確認してください。");
+    }
+  }
+  async function renew(submission, inspect, active) {
+    const {input, periods: evidence} = submission;
+    if (!evidence?.read_carryover) return;
+    const used = applied || dates;
+    if (!used) return;
+    if (paused()) throw new Error(stop());
+    const {carryover, read_carryover, ...periods} = evidence;
+    const automatic = new Map(carryover?.targets.map(item => [item.target.number, item.source.number]));
+    const original = withoutAutomaticExclusions(submission, applied);
+    const probe = {...original, lines: original.lines.map((line, i) => automatic.has(i + 1) ?
+      {...line, started_on: null, ended_on: null} : line)};
+    const key = comparisonKey(probe);
+    if (used.key === key) return;
+    periods.period_origins = periods.period_origins.map((origin, i) => automatic.has(i + 1) ? {origin: "unknown_draft"} : origin);
+    const {candidate_digest, adopted, ...basis} = read_carryover;
+    const data = await inspect({...submission, input: probe, periods}, {read_carryover: {...basis, preview: true}});
+    const result = data?.read_carryover;
+    if (!active() || !submission.matches() || used !== (applied || dates)) throw new Error("入力が変わりました。もう一度確認してください。");
+    if (result?.disabled || paused()) throw new Error(stop());
+    verifyGroups(result, adopted);
+    for (const [position, previous] of automatic) {
+      if (!result.continuation?.some(item => item.position === position && item.previous_position === previous && item.eligible)) {
+        throw new Error("前回の開始日を照合できません。開始日を確認してください。");
+      }
+    }
+    used.key = key;
+    evidence.read_carryover = used.request = {...basis, adopted, candidate_digest: result.candidate_digest};
+  }
+  async function compare(submission, data, inspect, active, applyStarts) {
+    const {input, rows, matches} = submission;
+    const restore = selected?.restore && applyStarts;
+    if (!route() || !active() || !matches() || recovery()) return false;
+    if (!restore && (applied || selected?.removed) || submission.periods?.carryover || !submission.periods ||
+        input.prescription_kind && !selected || !input.issued_on || !rows.length) return false;
+    if (!data?.previous || data.comparison_state !== "ok") {
+      if (selected) warn("前回と照合できません。今回の処方を確認してください。");
+      return false;
+    }
+    const {prescription_id, version} = data.previous;
+    const request = {entry_route: route(), previous: {prescription_id, version}, protected: applied?.request.protected || protectedRows(submission)};
+    if (selected && !rxEqual(selected.previous, request.previous)) {
+      if (applied && !remove("前回の処方が変わりました。")) return false;
+      reset();
+      bar.replaceChildren(el("span", "前回の処方が変わりました。定期の区分を選び直してください。"));
+      return false;
+    }
+    const probe = {...submission, input: {...withoutAutomaticExclusions(submission, applied), prescription_kind: "regular"}};
+    let checked;
+    try {checked = await inspect(probe, {read_carryover: {...request, preview: true},
+      ...(selected && applyStarts && {regular_starts: true})});}
+    catch (error) {
+      if (error.fields?.includes("read_carryover.disabled")) throw error;
+      if (restore && applied) throw new Error("前回の開始日を照合できません。");
+      if (selected && active() && matches()) bar.replaceChildren(el("span", "前回と照合できません。今回の内容を入力してください。"));
+      return false;
+    }
+    if (!active() || !matches() || !route() || grid.prepInput || grid.instructionInput || grid.pendingChoice()) return false;
+    const result = checked.read_carryover;
+    if (result?.disabled || paused()) {
+      stop();
+      return false;
+    }
+    if (restore && applied) verifyGroups(result, applied.request.adopted);
+    if (!result?.candidate_digest || !result.continuation?.some(row => row.eligible === true) ||
+        checked.previous?.prescription_id !== prescription_id || checked.previous?.version !== version) {
+      if (selected) warn("前回から引き継げる内容がありません。");
+      return false;
+    }
+    if (!selected) {
+      if (!kind.value && !offer) {
+        offer = {previous: request.previous, rows, scope: scope(input), matches};
+        note.after(option);
+        bar.replaceChildren(continueHere);
+      }
+      return false;
+    }
+    note.textContent = "";
+    let packing = false;
+    if (restore) selected.restore = false;
+    else {
+      bar.replaceChildren();
+      packing = apply(submission, request, result);
+      showExceptions(submission, result);
+    }
+    // The same booklet can offer dates before the pharmacist pairs the lines.
+    // Only the subsequent paired review can supply the registration digest.
+    const unpaired = request.entry_route === "techo_qr" && checked.dispensing_link &&
+      checked.digest === null && !checked.period_review;
+    if (applyStarts && checked.regular_starts?.carryover && (unpaired || checked.period_review?.can_register === true)) {
+      const positions = new Map(result.continuation.filter(row => row.eligible === true)
+        .map(row => [row.position, row.previous_position]));
+      dates = {key: comparisonKey(probe.input), request: {...request, adopted: {}, candidate_digest: result.candidate_digest}};
+      if (applyStarts(submission, checked.regular_starts, {...request.previous, positions})) {
+        if (unpaired) note.textContent = "登録前に手帳と処方の対応を確認してください。";
+        return true;
+      }
+      dates = null;
+    }
+    if (!packing && !bar.children.length) bar.append(el("span", "自動で入る調剤方法と開始日はありません。"));
+    return packing;
+  }
+  // Called only by the existing single-step undo after its row, revision and role checks.
+  const captureUndo = () => {
+    const prior = applied && {...applied, key: null};
+    const selection = selected && {...selected}, priorDates = dates;
+    const children = [...bar.children];
+    const old = grid.rows().map(row => [row, new Set(cleared.get(row))]);
+    return () => {
+      for (const [row, times] of old) cleared.set(row, times);
+      if (!prior && !priorDates || !route() || kind.value !== "regular") return;
+      if (prior && !prior.added.every(unchanged)) return;
+      selected = selection;
+      applied = prior;
+      dates = priorDates;
+      if (dates) grid.readCarry.keepDates();
+      bar.replaceChildren(...children);
+    };
+  };
+  const restoreDates = () => {if (selected) selected.restore = true;};
+  return {bar, refresh, compare, draft, retained, reset, renew, beforeEdit, captureUndo, restoreDates, stop, withdrawOffer: hide,
+    request: auto => applied?.request || (auto ? dates?.request : null)};
 }

@@ -86,6 +86,7 @@ def _rows(db, rx, source, result):
     ref = _reference(rx, source)
     effective = {line["line_key"]: line for line in basis["effective_after_inquiry"]["lines"]}
     plans = {line["line_key"]: line for line in basis["dispensing_plan"]}
+    pending = {line["line_key"] for line in result["lines"] if "residual_item_unconfirmed" in line["reasons"]}
     by_key = {}
     # 照会後は剤順が変わり得る。保存位置を持つ元の処方順で組み立てる。
     for line in basis["original_prescription"]["lines"]:
@@ -107,7 +108,7 @@ def _rows(db, rx, source, result):
                 _values(row, "supply_reduction", after, {"days": eff["original_days"] - eff["days"]})
         _values(row, "saved", ref, line)
         if paper or eff["applied_inquiry_id"] or eff["conflict"]:
-            _values(row, "proposal", ref, plans[key], confirmed=not plans[key]["recheck_required"])
+            _values(row, "proposal", ref, plans[key], confirmed=key not in pending and not plans[key]["recheck_required"])
     for book in basis["dispensing_records"]:
         if book["line_key"] in by_key and book["source"] and not book["recheck_required"]:
             _values(by_key[book["line_key"]], "notebook_actual", dict(ref, issued_on=book["dispensed_on"]),

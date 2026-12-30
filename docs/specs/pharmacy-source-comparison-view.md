@@ -22,6 +22,7 @@
 - 各行の `evidence` は上の順に並び、値と単位を種別ごとに残す。`state` は空欄 `blank`、未取得 `unfetched`（`fetched=False`）、未確認 `unconfirmed`（`confirmed=False`）、明示ゼロ `explicit_zero`、記録あり `recorded` の区別を示す。照会後指示は `inquiry_status=reflected` のときだけ確定値とし、状態がない場合やほかの値では未確認とする。
 - `flags` は取消 `cancelled`、今回と同じ日の取消 `same_day_cancelled`、別の処方元 `other_source`、今回と違う処方IDか版 `other_prescription`、Do 元より新しい別の臨時がある `latest_is_other_temporary` を示す。同じ日の取消は、両方に発行日があって一致するときだけとする。Do 元か臨時の発行日がなく、新しい臨時があるとも言えないときは `temporary_order_unknown` とする。
 - `other_prescription` は、処方せんQR、今回原本、照会後指示、編集中、保存版、交付案、調剤実績、手帳の実績に付ける。同じ種別で処方IDか版を省いた根拠と、根拠に `source_key` があるのに `context.source_key` がない根拠には、今回分と確かめられない `unidentified` を付ける。`other_prescription`、`other_source`、`unidentified` のいずれかが付いた根拠は一覧に残すが、要約には使わない。
+- 残薬の照会後に処方日数が減り、残薬の明細と照合できないときは、該当する薬の交付案を `unconfirmed` とする。保存版の日数や残薬を使った記録は残す。
 - `summary` は、原指示（照会後指示があればそれ）と入力（なければ保存版）が違う項目だけを1行にする。例は `日数 原指示28日→入力21日（実績記録なし）`。交付案は実績に数えず、手帳の実績は「手帳実績」と表示して原指示へ書き戻さない。取消した根拠も使わない。
 - `summary_status` は、違う項目がある `changed`、比較した項目がすべて一致する `unchanged`、違いは見つからないが比較できない項目があるか比較する項目がない `not_compared`。`summary` がないだけでは「変更なし」と扱わない。
 - `not_compared` は比較できなかった項目と理由を示す。`value_conflict`（同じ種別の値か単位が食い違う。並び順では選ばない）、`no_base`（使える原指示がない。`inquiry_status=reflected` で、取消・別の処方や版・別の処方元でない照会後指示があるのに使える値がない場合も、原指示で代用せず `no_base` にする）、`type_mismatch`（基準と入力の一方が文字列で他方が数）、`no_input`（使える入力がない。編集中の根拠が未取得や未確認なら、保存版で代用しない）。`changed` の行にも入ることがある。

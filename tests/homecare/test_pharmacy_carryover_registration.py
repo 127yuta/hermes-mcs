@@ -405,7 +405,7 @@ class CarryoverRegistration(TestCase):
         self.refused((InvalidFields, Conflict), request)
         self.assertIsNone(self.start_preview(body)["carryover"])
 
-    def test_previous_do_keeps_its_route(self):
+    def _check_previous_do(self):
         body = self.w.request(self.values(copied_from=self.old["prescription_id"]), **self.declared(self.adopted()),
                               expected_source_version=self.old["version"],
                               expected_previous_key=f"source:{self.source_id()}")
@@ -413,6 +413,13 @@ class CarryoverRegistration(TestCase):
         self.assertEqual(record["entry_method"], "copy")
         self.assertIsNotNone(self.saved(record))
         self.confirm(record)
+
+    def test_previous_do_keeps_its_route(self):
+        self._check_previous_do()
+
+    @patch("pharmacy_read_carryover_registration.RECOVERY", True)
+    def test_previous_do_during_read_recovery(self):
+        self._check_previous_do()
 
     def test_dispensing_link_binds_the_combined_review_before_carryover(self):
         """手帳の照合そのものは差し替え、同時登録の確認値を引継ぎ側が包んで照合する接続だけを確かめる。"""

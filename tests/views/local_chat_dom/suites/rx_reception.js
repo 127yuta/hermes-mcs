@@ -1,7 +1,7 @@
 "use strict";
 // Prescription entry (pharmacy): drug search, keys, reception, patient review and copy safety.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, find, findAll, button, settle} = require("../runtime");
+const {StubEvent, document, sandbox, content, find, findAll, button, settle} = require("../runtime");
 const {RX_TEST_AM, rxOfficial, rxElectronicLine, rxFillLine, rxWorkspaceHarness, rxRps, rxPreviousRecord
 } = require("../rx_support");
 const {collected, whenPharmacy} = require("../registry");
@@ -958,20 +958,38 @@ async function checkPrescriptionPendingRegistration() {
     } finally {h.restore();}
   }
 
-  for (const change of ["none", "actor", "patient", "range", "level", "value", "cancelled", "denied", "noKey",
+  for (const change of ["none", "actor", "patient", "range", "level", "value", "cancelled", "denied", "noKey", "lateDraft",
       "missingActor", "wrongActor", "missingTime", "zeroTime", "storage_unavailable", "access_log_unavailable"]) {
     const h = rxWorkspaceHarness({pharmacist: true}), crypto = sandbox.crypto;
+    const {editorDrafts} = h.model;
     try {
       const key = "00000000-0000-4000-8000-000000000001";
-      sandbox.crypto = change === "noKey" ? undefined : {randomUUID: () => key};
+      sandbox.crypto = {subtle: {digest: async () => new Uint8Array(32)}};
+      if (change !== "noKey") sandbox.crypto.randomUUID = () => key;
+      h.model.editorDrafts = true;
       const saved = [];
       const form = h.run("rxForm")(1, null, record => saved.push(record));
+      // The stub DOM needs an explicit draft selector and attribute-presence checks.
+      const day = form.querySelector('[name="issued_on"]'), query = form.querySelectorAll.bind(form), matches = form.matches.bind(form);
+      form.querySelectorAll = selector => selector.includes("select:not([multiple])") ? [day] : query(selector);
+      form.matches = selector => selector === "[data-draft-bound]" ? Boolean(form.dataset.draftBound) : matches(selector);
+      day.hasAttribute = name => day.getAttribute(name) !== null;
+      let acknowledge;
+      h.writes["editor-draft"] = async ({op, value}) => {
+        if (change === "lateDraft" && op === "save") await new Promise(resolve => {acknowledge = resolve;});
+        return {ok: true, data: {value: value ?? null, version: "a".repeat(64)}};
+      };
+      day.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
       await start(h, form, "合成薬一");
       h.type(form, "2026-12-19", form.querySelector('[name="start_all"]'));
+      h.flush();
       await settle();
+      const notice = () => content(form.querySelector(".editor-draft"));
+      assert.match(notice(), change === "lateDraft" ? /保存中/ : /一時保存済み（未登録）/);
       let finish;
       h.writes["pharmacy/prescription.create"] = async sent => {
         if (h.created().length === 1) {
+          assert.doesNotMatch(notice(), /未登録/);
           if (["missingActor", "wrongActor", "missingTime", "zeroTime"].includes(change)) {
             return {ok: true, data: {record: {...sent.values, prescription_id: 50, version: 1,
               period_confirmed_by: change === "missingActor" ? undefined : change === "wrongActor" ? 9 : 1,
@@ -989,8 +1007,13 @@ async function checkPrescriptionPendingRegistration() {
       };
       const submit = () => form.onsubmit({preventDefault() {}});
       await submit(); await settle();
+      if (change === "lateDraft") {acknowledge(); await settle();}
+      assert.match(notice(), /下書きを一時保存済み/);
+      assert.doesNotMatch(notice(), /未登録/);
+      assert.match(content(form.querySelector(".rx-entry-state")), /登録結果が不明/);
       const retry = form.querySelector(".rx-resend");
       assert.equal(retry.hidden, change === "noKey");
+      if (!retry.hidden) assert.match(content(form.querySelector(".rx-next")), /同じ受付番号で再送/);
       const save = form.querySelector(".rx-next").querySelector(".button-primary");
       assert.ok(save.disabled);
       await submit();
@@ -1010,6 +1033,8 @@ async function checkPrescriptionPendingRegistration() {
         assert.equal(h.created().length, 1, change + " must prevent resending");
         await retrying;
         assert.ok(retry.hidden && save.disabled);
+        assert.doesNotMatch(notice(), /未登録/);
+        assert.match(content(form.querySelector(".rx-next")), /再登録せず、処方履歴を確認/);
         assert.equal(h.created().length, 1);
         if (change === "range") {
           Object.assign(h.model, {scope: "all", scopeResolved: null});
@@ -1039,11 +1064,14 @@ async function checkPrescriptionPendingRegistration() {
       assert.equal(saved.length, succeeds ? 1 : 0);
       assert.equal(save.disabled, change === "cancelled", "only a definite rollback lets the user edit an unregistered draft");
       assert.ok(retry.hidden);
+      if (succeeds) assert.equal(form.querySelector(".editor-draft"), null);
+      else if (change === "denied") assert.match(notice(), /一時保存済み（未登録）/);
+      else assert.doesNotMatch(notice(), /未登録/);
       if (change === "none") {
         assert.equal(form.querySelector(".rx-main-area").inert, false);
         assert.equal(save.textContent, "保存前に確認");
       }
-    } finally {sandbox.crypto = crypto; h.restore();}
+    } finally {h.model.editorDrafts = editorDrafts; sandbox.crypto = crypto; h.restore();}
   }
 
   for (const lines of [undefined, [], [null], [{drug_name: "合成薬二"}], [{drug_name: "合成薬一"}], [rxElectronicLine("合成薬一", {amount: "5"})]]) {

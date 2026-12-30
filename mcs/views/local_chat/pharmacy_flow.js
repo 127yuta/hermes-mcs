@@ -35,8 +35,11 @@ function pharmacyOpenRegister(target, section, line = null) {
     return setScreen("patients", options);
   };
   if (section === "prescriptions" && prescription) {
-    return openRegisterSearchHit({source: "prescriptions", patient_id: patient, prescription_id: prescription},
-      section, {caption: "選んだ処方", workTarget, expectedVersion: target.prescriptionVersion, line, navigate});
+    // A related prescription is only a read destination. The dispensing step keeps its original order.
+    const ref = target.orderReference;
+    if (ref && (!ref.current() || line != null)) return;
+    return openRegisterSearchHit({source: "prescriptions", patient_id: patient, prescription_id: ref?.prescription ?? prescription},
+      section, {caption: ref ? "指図の確認先" : "選んだ処方", workTarget, expectedVersion: ref?.version ?? target.prescriptionVersion, line, navigate});
   }
   return navigate({patient, tab: "edit", section, workTarget});
 }

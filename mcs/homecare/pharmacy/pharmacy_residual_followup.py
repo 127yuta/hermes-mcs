@@ -49,7 +49,7 @@ def references(db, rx, basis, items, active):
     patient, pid = rx["patient_id"], rx["prescription_id"]
     rows = {r["inquiry_id"]: r for r in adjustments._inquiry_rows(db, patient, pid)
             if r["category"] == "residual"}
-    inquiries, uncertain = {}, {}
+    inquiries, uncertain, pending = {}, {}, set()
     for evaluation in basis["inquiries"]["items"]:
         inquiry = rows.get(evaluation["inquiry_id"])
         if not inquiry:
@@ -64,9 +64,12 @@ def references(db, rx, basis, items, active):
             # A matched pair can still establish supply when a different row failed.
             # Keep the record id so only its own verified pair clears this uncertainty.
             targets = adjustments.review_ordinals(db, inquiry, rx, basis["original_prescription"]["lines"])
-            for ordinal in targets:
-                uncertain.setdefault(ordinal, set()).add(inquiry["inquiry_id"])
-    refs = {"history": _history(db, rx), "inquiries": inquiries, "uncertain": uncertain}
+            if inquiry["status"] == "sent":
+                pending.update(targets)
+            else:
+                for ordinal in targets:
+                    uncertain.setdefault(ordinal, set()).add(inquiry["inquiry_id"])
+    refs = {"history": _history(db, rx), "inquiries": inquiries, "uncertain": uncertain, "pending": pending}
     if basis["original_instructions"]["status"] != "reduce_inform":
         return refs
     visits = {r[0] for r in db.execute("""

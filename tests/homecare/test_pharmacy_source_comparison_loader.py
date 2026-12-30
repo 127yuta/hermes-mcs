@@ -56,6 +56,26 @@ class SourceComparisonLoaderTest(TestCase):
         self.assertIn("手帳実績20日分", latest["rows"][0]["summary"])
         self.assertNotIn("read_source_id", str(latest))
 
+    def test_unresolved_answer_keeps_the_proposal_unconfirmed_but_retains_the_record(self):
+        a, b = dispensing._drug(), dispensing._drug(2, rp=2)
+        paper = {"residual_instruction": "inquiry", "lines": [
+            {"drug_name": drug["drug_name"], "drug_code": drug["drug_code"], "days": 28, "rp_no": n,
+             "origin_position": n, "origin_key": f"{n}:1"} for n, drug in enumerate((a, b), 1)]}
+        pid = self.case.issue(a, b, paper_origin=paper)
+        self.case.answered(pid, a["drug_name"])
+        edit = {"lines": [dispensing._drug(days=7), b], "paper_origin": paper, "prep_groups": [], "mixes": []}
+        preview = prescriptions.draft(self.case.db, edit, prescription_id=pid, expected_version=1)
+        updated = prescriptions.update(self.case.db, pid, edit, expected_version=1, actor=self.case.actor,
+                                       expected_digest=preview["digest"])
+        rows = self.read(pid, version=str(updated["version"]))["rows"]
+        for row, state in zip(rows, ("unconfirmed", "recorded"), strict=True):
+            by_role = {e["role"]: e for e in row["evidence"] if e["field"] == "days"}
+            self.assertEqual(by_role["proposal"]["state"], state)
+            self.assertEqual(by_role["saved"]["state"], "recorded")
+            self.assertNotIn("effective", by_role)
+            self.assertNotIn("actual", by_role)
+        self.assertEqual(_days(rows[0])["saved"], 7)
+
     def test_inquiry_text_is_private_and_answer_alone_is_not_effective(self):
         drug = dispensing._drug()
         pid = self.case.issue(drug)

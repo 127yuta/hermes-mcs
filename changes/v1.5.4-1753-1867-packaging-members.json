@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "下書きで一包化や別包に残った薬の引継ぎを確認",
+  "summary": "下書きの復元後に薬の行を外した場合や、一包化の組を変更してほかの薬を包外にした場合に、残った薬の包装を通常の変更として登録できてしまう問題を修正しました。残った組でも「今回だけ」か「通常の変更にする」を選び直せます。",
+  "upgrade": "設定変更は不要です。下書きの保存形式や登録済みの印は変わりません。",
+  "details": [
+    "本人や家族の希望で包外にした薬と残りの一包化が一対一で対応するときは、包外の欄で両方の扱いを選べます。一包化に印を付けるときは、先に組の「今回だけ」を押します。",
+    "医師の指示や遮光・吸湿による包外には印を付けられません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "tests/views/local_chat_dom/suites/rx_prep.js",
+    "docs/specs/pharmacy-onetime-packaging.md",
+    "docs/guides/manual/prescriptions.md"
+  ]
+}

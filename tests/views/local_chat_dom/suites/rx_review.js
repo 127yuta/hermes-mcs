@@ -1332,6 +1332,8 @@ async function checkNextRegularComparisonRace() {
       await reopened;
       assert.doesNotMatch(content(node), /次回に照合する/);
       const retry = button(node, "前回ともう一度比較する").onclick();
+      await settle(); // The retry can first renew the read and carry-over choices.
+      assert.equal(requests.length, 4, first);
       requests[3](2);
       await retry;
       assert.match(content(outlook), /第2版/);
@@ -1372,6 +1374,13 @@ async function savedEvidenceScope() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1882 登録後の指図選択を操作説明に表示", () => {
+    const h = rxWorkspaceHarness();
+    try {
+      assert.match(h.run("RX_KEY_HINTS"), /登録した処方を調剤ボードで開く.*種別と訪問日/);
+      assert.deepEqual(h.posts, []);
+    } finally {h.restore();}
+  })),
   whenPharmacy(collected("1887 checkNextRegularComparisonRace", checkNextRegularComparisonRace)),
   whenPharmacy(collected("1887 checkNextRegularDisclosure", checkNextRegularDisclosure)),
   whenPharmacy(collected("1887 checkNextRegularTimings", checkNextRegularTimings)),

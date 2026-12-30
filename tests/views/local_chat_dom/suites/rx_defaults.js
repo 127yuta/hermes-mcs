@@ -885,4 +885,11 @@ module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryRes
   checkPrepRegisterPaginationDuringRefresh, checkPrepRegisterScope, checkPrepRegisterProfileFallback,
   checkPrepRegisterChangesActor, checkPrepRegisterPendingActorChange]
   .map(test => whenPharmacy(collected("1426 " + test.name, test)));
+
+module.exports.push(whenPharmacy(collected("1874 continuation manual", () => require("../rx_carryover").checkCarryover("manual"))));
 module.exports.push(whenPharmacy(collected("1887 checkNextRegularRetirement", checkNextRegularRetirement)));
+for (const mode of ["blank", "split", "exclude", "instructions", "exclude-dates", "auto-exclusion", "undo-dates", "change-kind", "change-course", "book-dates",
+  "paused-paper", "paused-book", "paused-manual", "paused-do", "disabled", "refused-preview", "refused-renew", "refused-dates",
+  "refused-mark", "refused-linked", "refused-create"]) {
+  module.exports.push(whenPharmacy(collected("1874 continuation " + mode, () => require("../rx_carryover").checkCarryover(mode))));
+}

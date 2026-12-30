@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "電子お薬手帳QRの開始日案を手入力と区別",
+  "summary": "処方と調剤資料を一緒に登録するとき、薬の対応や同じ日の処方の登録方法を選ぶ前でも、前回から引き継いだ開始日を手入力に数えないようにしました。",
+  "upgrade": "追加の操作は不要です。薬の対応を選んだ後の登録と期間確定の条件は変わりません。",
+  "details": [
+    "前回の版、薬、日付、調剤案を照合できた場合だけ、開始日を引き継げる剤に数えます。自動採用の根拠を確認できない場合は未決とします。",
+    "日付を消した場合や前回の終了日の翌日を手で入力した場合は、個別に指定した剤に数えます。"
+  ],
+  "refs": [
+    "#1874",
+    "#1876",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_registration_evidence.py",
+    "mcs/homecare/pharmacy/pharmacy_entry_preview.py",
+    "tests/homecare/test_pharmacy_read_carryover_registration.py",
+    "docs/specs/pharmacy-entry-summary.md",
+    "docs/specs/pharmacy-read-carryover-registration.md"
+  ]
+}

@@ -105,7 +105,7 @@ def _rows(db, where, args, *, include_old=False, include_packet=False, include_i
 
 
 def history(db, patient, *, start=None, end=None, visit=None, prescription=None, include_old=False,
-            include_instruction=False):
+            include_instruction=False, include_packet=False):
     """範囲内の患者に限る。期間は両端を含む。時点・日不詳を任意の日へ割り当てない。"""
     clauses, args = ["o.patient_id=?"], [records.record_id(patient)]
     if start or end:
@@ -123,7 +123,7 @@ def history(db, patient, *, start=None, end=None, visit=None, prescription=None,
         clauses.append("EXISTS(SELECT 1 FROM json_each(o.targets) WHERE json_extract(value,'$.prescription_id')=?)")
         args.append(records.record_id(prescription))
     return _rows(db, " AND ".join(clauses), args, include_old=include_old,
-                 include_instruction=include_instruction)
+                 include_instruction=include_instruction, include_packet=include_packet)
 
 
 def current(db, patient, observation_id, version):
