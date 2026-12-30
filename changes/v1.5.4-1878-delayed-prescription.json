@@ -1,0 +1,13 @@
+{
+  "category": "added",
+  "title": "今回の処方日が前回の終了翌日を過ぎたときの照合",
+  "summary": "前回の終了翌日が今回の処方日より前になるとき、日数の差と原本で確認する日付の選択肢を剤ごとに返します。処方日まで自動で日付をずらしません。",
+  "upgrade": "設定変更は不要です。日付が異なるときは原本と服用状況を確認してください。",
+  "details": ["前回の終了日が同じ剤の中で分かれているときや、ほかに照合できない条件があるときは、一括で選ぶ候補を出しません。"],
+  "refs": [
+    "#1878",
+    "#1751",
+    "mcs/homecare/pharmacy/pharmacy_carryover_registration.py",
+    "tests/homecare/test_pharmacy_carryover_registration.py"
+  ]
+}

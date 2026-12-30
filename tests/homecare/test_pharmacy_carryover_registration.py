@@ -314,6 +314,42 @@ class CarryoverRegistration(TestCase):
                 self.assertEqual([i["position"] for i in shown["lines"] if i["decision"] == "auto_initial"],
                                  [i[0] for i in expected])
 
+    def test_late_start_choices_need_an_unchanged_confirmed_source_and_entire_rp(self):
+        body = self.start_request()
+        body["values"]["issued_on"] = "2026-12-09"
+        before = self.db.total_changes
+        proposal = self.start_preview(body)
+        self.assertIsNone(proposal["carryover"])
+        self.assertEqual(len(proposal["lines"]), 2)
+        for row in proposal["lines"]:
+            self.assertEqual(row["decision"], "reference_only")
+            self.assertEqual(row["before_issued_diff"], 1)
+            self.assertTrue(row["paper_source_check_required"])
+            self.assertEqual([(c["kind"], c["started_on"]) for c in row["start_choices"]],
+                             [("from_previous_next_day", START), ("specify_start_date", None)])
+        self.assertEqual(before, self.db.total_changes)
+        manual = self.declared(self.adopted())
+        manual.pop("carryover")
+        manual["period_context"]["auto_used"] = False
+        manual["period_origins"] = [{"origin": "cleared"}, {"origin": "unknown_draft"}]
+        held = self.start_preview({**body, **manual})
+        self.assertFalse(any("start_choices" in row for row in held["lines"]))
+        self.admission()
+        blocked = self.start_preview(body)
+        self.assertIsNone(blocked["carryover"])
+        self.assertFalse(any("start_choices" in row for row in blocked["lines"]))
+
+    def test_shared_rp_with_different_previous_ends_has_no_common_late_start(self):
+        a = _drug("A", 1, days=7, started_on="2026-12-01", ended_on="2026-12-07")
+        b = _drug("B", 2, days=7, started_on="2026-12-04", ended_on="2026-12-10")
+        self.old = self.confirm(self.w.update(self.old, lines=[a, b], prep_groups=[], mixes=[]))
+        body = self.start_request()
+        body["values"]["issued_on"] = "2026-12-12"
+        result = self.start_preview(body)
+        self.assertIsNone(result["carryover"])
+        self.assertEqual([r["reference_started_on"] for r in result["lines"]], [START, "2026-12-11"])
+        self.assertFalse(any("start_choices" in r for r in result["lines"]))
+
     def test_start_preview_is_only_for_checked_do_and_same_edition(self):
         body = self.start_request()
         for fields in ({"values": self.values(None, None)}, {k: v for k, v in body.items() if k != "expected_previous_key"}):
