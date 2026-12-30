@@ -2239,6 +2239,15 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     position.moved = true;
     return true;
   }
+  // Check for a user scroll before the editor changes the layout, even if
+  // its scroll event is still queued. Only the same live preview can follow.
+  function beforeAdjustment(panel, field) {
+    const position = impactPosition;
+    if (!position || position.panel !== panel || position.preview.input !== field || scrolledFromImpact()) return;
+    return () => {
+      if (position === impactPosition && position.preview === grid.scheduleImpact?.direct) rememberImpact();
+    };
+  }
   function clearImpact() {
     impactPosition?.source.removeEventListener("scroll", scrolledFromImpact);
     impactPosition = null;
@@ -2451,7 +2460,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
       refresh(row);
     };
   };
-  return {refresh, disconnect, bookmark};
+  return {refresh, disconnect, bookmark, beforeAdjustment};
 }
 
 // The draft retains incomplete rows. grid.collect() intentionally leaves unnamed drugs out of a prescription.

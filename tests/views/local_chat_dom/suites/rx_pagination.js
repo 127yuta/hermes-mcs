@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {Element, StubEvent, document, sandbox} = require("../runtime");
-const {rxWorkspaceHarness, rxElectronicLine} = require("../rx_support");
+const {Element, StubEvent, document, sandbox, button, settle} = require("../runtime");
+const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, rxChecked} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 // Lay out real grid nodes in the DOM stub. Coordinates are viewport-relative,
@@ -427,6 +427,64 @@ function checkScheduleViewport() {
   });
 }
 
+async function checkComparisonDuringSchedule() {
+  const bottoms = [];
+  for (const [height, manual] of [[0, 0], [48, 0], [101, 0], [48, 30]]) {
+    const h = rxWorkspaceHarness(), active = document.activeElement;
+    const {visualViewport, scroller, readingEdge, requestAnimationFrame} = sandbox;
+    const viewport = Object.assign(new Element("viewport"), {height: 340, offsetTop: 0});
+    const panel = Object.assign(new Element("div"), {clientHeight: 340, scrollHeight: 900});
+    try {
+      sandbox.visualViewport = viewport;
+      const form = h.run("rxForm")(1, rxPreviousRecord(), () => assert.fail("preview only"));
+      await settle();
+      button(form, "処方内容").click();
+      sandbox.scroller = () => panel;
+      sandbox.readingEdge = () => 87;
+      sandbox.requestAnimationFrame = fn => fn();
+      const {grid} = form, input = grid.rps()[0].inputs.days, summary = form.querySelector(".rx-entry-summary");
+      const offset = () => (summary.firstChild ? height : 0) - panel.scrollTop;
+      const bounds = bottom => () => ({top: bottom - 44 + offset(), bottom: bottom + offset(), height: 44});
+      form.fitWorkspace = () => {};
+      form.style.getPropertyValue = () => "481px";
+      form.scrollHeight = 900;
+      grid.table.parentElement.clientHeight = 500;
+      grid.table.getBoundingClientRect = bounds(44);
+      for (const row of grid.table.querySelectorAll("tr")) row.getBoundingClientRect = bounds(64);
+      input.getBoundingClientRect = bounds(304);
+      input.focus();
+      input.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+      let finish;
+      h.writes["pharmacy/prescription.preview"] = sent => {
+        if (sent.schedule_preview) return new Promise(resolve => {finish = () => resolve(rxChecked(sent));});
+        if (height === 101) throw new Error("offline");
+        return rxChecked(sent, {entry_summary: {status: "ready", dispensing: {show_comparison: true, same_count: 2}}});
+      };
+      h.type(form, "21", input);
+      viewport.dispatchEvent(new StubEvent("resize"));
+      assert.ok(form.managesReadingFocus(input));
+      panel.scrollTop = manual;
+      h.flush();
+      await settle();
+      assert.equal(panel.scrollTop, height + manual, "keep the field in place when the comparison appears");
+      finish();
+      await settle();
+      const result = grid.scheduleImpact.direct.box.querySelector("summary");
+      result.getBoundingClientRect = bounds(434);
+      result.scrollIntoView = () => {panel.scrollTop += result.getBoundingClientRect().bottom - viewport.height;};
+      viewport.height = panel.clientHeight = 280;
+      viewport.dispatchEvent(new StubEvent("resize"));
+      bottoms.push([input, result].map(node => node.getBoundingClientRect().bottom));
+    } finally {
+      Object.assign(sandbox, {visualViewport, scroller, readingEdge, requestAnimationFrame});
+      document.activeElement = active;
+      h.restore();
+    }
+  }
+  assert.deepEqual(bottoms, [[150, 280], [150, 280], [150, 280], [274, 404]],
+    "follow the input after automatic compensation, but preserve an earlier manual scroll");
+}
+
 function checkPortionViewport() {
   withPageViewport(60, ({grid, port, measure, focus, next, panel, viewport, bounds, frames}) => {
     const row = grid.rows()[2];
@@ -511,4 +569,4 @@ function checkSplitRpHeadCountsAndJump() {
 }
 
 module.exports = [checkRpPages, checkSplitRpPages, checkSameNameAcrossRps, checkCountViewport, checkScheduleViewport,
-  checkPortionViewport, checkSplitRpHeadCountsAndJump].map(check => whenPharmacy(collected(check.name, check)));
+  checkComparisonDuringSchedule, checkPortionViewport, checkSplitRpHeadCountsAndJump].map(check => whenPharmacy(collected(check.name, check)));
