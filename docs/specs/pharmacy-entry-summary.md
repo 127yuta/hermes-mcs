@@ -54,6 +54,14 @@
 
 `prescription.preview` で `values` と同じ階層に `entry_summary: true` を付けると、応答の `entry_summary` に上記の集計が入る。指定しなければ従来の応答を返す。指定する場合は真偽値の `true` だけを受け付ける。要約の取得による追加の台帳照会や書込みはなく、登録の確認値も変わらない。
 
+同じ要約を求めたときは、応答の次の項目で「混合」などの印と追加指示を区別する。同じ薬に両方の変更があっても、調剤方法を変更した薬は1件と数える。
+
+| 確認する内容 | 見る項目 |
+| --- | --- |
+| 行ごとの一包化・混合の印 | `standalone_preparation_comparison.items` の `before` と `after`。比較できない行では印の有無を補わない。差も未取得もなければこの項目を省く |
+| 追加指示 | `instruction_comparison.items` の `previous_number` と `current_number`。各処方の追加指示の先頭を1とし、片側にしかないときは反対側を `null` とする |
+| 包外の解除 | `marks.lines[].fields` で `key` が `pack_exclusion` の変更前後の値。`line_pairs` で対応を確認できる前回と今回の行を使う |
+
 | 確認すること | 根拠 |
 | --- | --- |
 | 調剤方法が変わった薬 | 同じ下書きで比較した薬・調製群・単独の印・追加指示。移動先は `references.dispensing_changed` の今回の行番号と `basis_kinds` |
