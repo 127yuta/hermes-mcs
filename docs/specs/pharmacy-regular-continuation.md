@@ -1,6 +1,6 @@
 # 定期内服の前回確定終了日の翌日と剤単位集約（#1806・#1807 / #1749-1）
 
-`mcs/homecare/pharmacy/pharmacy_regular_continuation.py` は、対応する前回行・今回行の定期内服継続判定と剤単位集約を DB・現在時刻・タイムゾーンに依存しない純粋計算で返し（`#1806`）、`read` で一時点の DB を読んで `#1748`・`#1764` の結果につなぐ（`#1807`）。画面への接続は後続が担う。
+`mcs/homecare/pharmacy/pharmacy_regular_continuation.py` は、対応する前回行・今回行の定期内服継続判定と剤単位集約を DB・現在時刻・タイムゾーンに依存しない純粋計算で返し（`#1806`）、`read` で一時点の DB を読んで `#1748`・`#1764` の結果につなぐ（`#1807`）。[前回Doの開始日案](pharmacy-regular-start-plan.md)には、同じ照合結果を `planner=plan_regular_starts` に渡す。
 
 ## 公開関数と判定区分
 
@@ -21,9 +21,11 @@
 - 開始時点が部分日で特定不能（`partial_start_uncertain`）、分割・リフィルで今回分不明（`split_refill_unknown`、前回行を含む）、読取不能（`unreadable_direction`、`direction` 欠損・壊れた補足を含む）、`#1764` 由来の途中変更・残薬競合・退院後旧包残存（`assessment`）は該当剤だけ `reference_only` に保留し、独立した通常剤は進める。
 - 同一剤内で開始日が割れる（`rp_start_split`）または対象外・参考行が混在する（`rp_mixed_eligibility`）場合は、剤を無断分割せず、その剤内の自動初期値をすべて `reference_only` へ落として行別に理由を返す。入力の順序・タイムゾーンによらず結果は決定的で、入力オブジェクトは変更しない。
 
+紙の原文に隔日、休薬、漸減、交互などの指示があり、対象の薬に転記されていない場合は、その薬だけを参考にとどめる（`paper_schedule_untranscribed`）。原文から日程を作らない。未転記の行と日付を共有する剤は一括で自動入力しない。
+
 ## 実DBの照合（`read`）
 
-`read(db, current, ctx, *, revision=None, disabled=False)` は、今回の入力（未登録の下書き）または登録済みの版を受け取り、同じ読取りの中で次を行う。何も保存しないため、原処方・見込み・残薬・手元の薬・予定・調剤作業は変わらない。
+`read(db, current, ctx, *, revision=None, disabled=False, planner=plan_continuation)` は、今回の入力（未登録の下書き）または登録済みの版を受け取り、同じ読取りの中で次を行う。何も保存しないため、原処方・見込み・残薬・手元の薬・予定・調剤作業は変わらない。
 
 1. 閲覧範囲を確かめ、`#1748` の元行照合（`regular_references`）と `#1764` の引継ぎ判定（`pharmacy_carryover.read`）を読む。
 2. `#1764` の期間の保留理由を、行ごとの `assessment` として純粋計算へ渡す。用量変更、日程の変化、当日途中の置換、臨時つなぎ、退院後の旧包、残薬の使用と調整、未反映の照会は、関係する行だけを保留する。

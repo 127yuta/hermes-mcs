@@ -167,6 +167,17 @@ def review_registration(db, body, draft, read, ctx, *, base):
                                "targets": targets} if targets else None
 
 
+def _late_start_options(rows):
+    """同じ前回末を確認でき、処方日だけが遅れた剤に、本人が選ぶ日付を示す。"""
+    if len({row["reference_started_on"] for row in rows}) != 1:
+        return False
+    # 共有する剤では、一行の保留理由も全行に伝わる。どの行にも別の保留理由がないことを確かめる。
+    allowed = {"issued_on_after_next_day", "period_conflict", "shared_period"}
+    return all(row["start_choices"] and row["before_issued_diff"] > 0 and row["paper_source_check_required"]
+               and row["basis"]["previous_position"] and not row["provisional"]
+               and not set(row["reasons"]).difference(allowed) for row in rows)
+
+
 def start_preview(db, body, draft, ctx):
     """前回Doで確認済みの写し元と同じ処方に限り、採用できる剤の期間を返す。
 
@@ -197,12 +208,17 @@ def start_preview(db, body, draft, ctx):
                                   ("position", "rp_no", "decision", "reasons", "reference_started_on")},
                                "previous_ended_on": row["basis"].get("previous_ended_on")})
     for group in plan["rp_groups"]:
-        if group["decision"] != continuation.AUTO_INITIAL:
-            continue
         rows = [plan["lines"][n - 1] for n in group["positions"]]
         if not all(row["basis"]["previous_prescription_id"] == key and row["basis"]["previous_version"] == version
-                   and row["start_origin"] == row["end_origin"] == start_plan.ORIGIN_AUTO
                    and not row["extension"]["findings"] for row in rows):
+            continue
+        if group["decision"] == continuation.REFERENCE_ONLY and _late_start_options(rows):
+            for row in rows:
+                shown["lines"][row["position"] - 1].update(
+                    {name: row[name] for name in ("start_choices", "before_issued_diff", "paper_source_check_required")})
+            continue
+        if group["decision"] != continuation.AUTO_INITIAL or not all(
+                row["start_origin"] == row["end_origin"] == start_plan.ORIGIN_AUTO for row in rows):
             continue
         for row in rows:
             n = row["position"]
