@@ -1226,6 +1226,19 @@ async function checkNextRegularTimings() {
     assert.equal(duplicate.length, 2);
     assert.match(content(duplicate[0]), /見本錠A.*剤1 薬剤1/s);
     assert.match(content(duplicate[1]), /見本錠A.*剤1 薬剤2/s);
+    const namesWithSpaces = ["見本錠A 5mg", "見本錠A  5mg"];
+    [a, b].forEach((row, i) => {row.inputs.drug_name.value = namesWithSpaces[i];});
+    const before = JSON.stringify(grid.collect());
+    await open();
+    const sameDisplay = headers("rowheader");
+    assert.deepEqual(sameDisplay.map(cell => cell.querySelector("strong").textContent), namesWithSpaces);
+    assert.match(content(sameDisplay[0]), /剤1 薬剤1/);
+    assert.match(content(sameDisplay[1]), /剤1 薬剤2/);
+    assert.equal(JSON.stringify(grid.collect()), before);
+    // A matching display name alone cannot identify the submitted line.
+    override = {drug_name: namesWithSpaces[1]};
+    await open();
+    assert.doesNotMatch(content(headers("rowheader")[1]), /薬剤[12]/);
     override = {position: null, source_ref: ref, text: "朝は前回非交付。次回は自動追加せず確認"};
     await open();
     const previous = headers("rowheader")[1];
@@ -1233,6 +1246,59 @@ async function checkNextRegularTimings() {
     assert.match(content(previous.parentNode), /処方ID 18 第2版 1行目/);
     assert.equal(h.created().length + h.updated().length, 0);
   } finally {h.restore();}
+}
+
+async function checkNextRegularReviewScroll() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const {getBoundingClientRect} = Element.prototype;
+  try {
+    const {form, node, open, toggle} = await rxOutlookEditor(h);
+    toggle();
+    toggle();
+    const panel = new Element("div"), summary = node.querySelector("summary");
+    panel.className = "review-details";
+    panel.getBoundingClientRect = () => ({bottom: 467});
+    const rows = node.lastElementChild;
+    rows.replaceChildren = (...children) => {
+      Element.prototype.replaceChildren.apply(rows, children);
+      if (children.length) panel.scrollTop = 0; // WebKit can reset the offset on reflow.
+    };
+    summary.offsetHeight = 80;
+    let bottom = 587;
+    Element.prototype.getBoundingClientRect = () => ({bottom});
+    h.writes["pharmacy/prescription.preview"] = body => rxChecked(body,
+      body.next_regular_outlook ? {next_regular_outlook: rxOutlookReply(body)} : {});
+    const observed = [];
+    h.review(async options => {
+      panel.append(options.fields.find(([name]) => name === "次回の定期")[2]());
+      for (const action of ["clipped", "fits", "scroll", "focus", "page"]) {
+        node.open = false;
+        await node.ontoggle();
+        panel.scrollTop = 0;
+        summary.scrollOptions = null;
+        summary.focus();
+        bottom = action === "fits" ? 450 : 587;
+        const pending = open();
+        if (action === "scroll") panel.scrollTop += 50;
+        if (action === "focus") panel.focus();
+        if (action === "page") summary.offsetHeight = 0;
+        await pending;
+        observed.push([action, summary.scrollOptions?.block, document.activeElement === summary, panel.scrollTop, content(node)]);
+      }
+      return false;
+    });
+    await form.onsubmit({preventDefault() {}});
+    assert.deepEqual(observed.map(row => row.slice(0, 4)), [
+      ["clipped", "start", true, 0], ["fits", undefined, true, 0], ["scroll", undefined, true, 50],
+      ["focus", undefined, false, 0], ["page", undefined, true, 0],
+    ]);
+    for (const row of observed) assert.match(row.at(-1), /次回に照合する/);
+    assert.equal(h.created().length, 0);
+  } finally {
+    if (getBoundingClientRect) Element.prototype.getBoundingClientRect = getBoundingClientRect;
+    else delete Element.prototype.getBoundingClientRect;
+    h.restore();
+  }
 }
 
 async function checkNextRegularReasons() {
@@ -1384,6 +1450,7 @@ module.exports = [
   whenPharmacy(collected("1887 checkNextRegularComparisonRace", checkNextRegularComparisonRace)),
   whenPharmacy(collected("1887 checkNextRegularDisclosure", checkNextRegularDisclosure)),
   whenPharmacy(collected("1887 checkNextRegularTimings", checkNextRegularTimings)),
+  whenPharmacy(collected("1887 checkNextRegularReviewScroll", checkNextRegularReviewScroll)),
   whenPharmacy(collected("1887 checkNextRegularReasons", checkNextRegularReasons)),
   whenPharmacy(collected("1880 複製元は照会せず職員の失効後は遅延応答を破棄", savedEvidenceScope)),
   whenPharmacy(collected("1750 根拠の一部が変わったら採用中の全行を再確認して処方全体を確定", checkSavedCarryover)),

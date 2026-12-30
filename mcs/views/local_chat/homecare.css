@@ -2846,7 +2846,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-forecast tbody :is(th,td) { min-width: 0; width: auto; padding: 0; border: none; }
   .rx-forecast tbody th { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4) var(--space-12); flex-wrap: wrap; }
 }
-.rx-adjustments > .rx-next-regular[open] { flex-basis: 100%; }
+.rx-adjustments > .rx-next-regular { flex-basis: 100%; }
 .rx-lines + .rx-comparison { display: none; }
 @container rx-editor (min-width: 70rem) {
   .rx-main-area > .tabbed-panel:has(.rx-lines) {
