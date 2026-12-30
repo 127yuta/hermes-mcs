@@ -3,9 +3,12 @@ from __future__ import annotations
 
 from copy import deepcopy
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from homecare_records import InvalidFields
 import pharmacy_read_carryover_plan as plan
+import pharmacy_read_session as session
 
 def _line(pos, rp_no, code, name, *, timings=("morning",), amount="1", unit="錠", usage="1日1回朝食後", days=28, line_kind="regular", form="1", direction_code=None, **extra):
     return {"position": pos, "rp_no": rp_no, "line_kind": line_kind, "code_system": "mhlw_medicine", "drug_code": code, "drug_name": name, "usage": usage,
@@ -136,3 +139,101 @@ class TestPharmacyReadCarryoverPlan(unittest.TestCase):
             plan.plan_read_carryover(cur_inq, {**prev, "institution": 1}, entry_route="manual")
         with self.assertRaises(InvalidFields):
             plan.plan_read_carryover(cur_inq, "bad", entry_route="manual")
+
+
+class TestReadSessionCarryover(unittest.TestCase):
+    def _read(self, kind, blocks, *, sources=None, pending=(), omitted=None):
+        generation = session.context.Generation(1, 1, 1, None, "test")
+        scan = SimpleNamespace(staff_id=1, patient_id=10, allowed=None, generation=generation)
+        rx = {"rps": blocks, "prep": pending, "institution": {}, "department": "", "omitted": omitted or {}}
+        parsed = {"format": kind, "version": "11" if kind == "rx" else "08", "prescriptions": [rx]}
+        if sources:
+            parsed["source"] = {"rps": sources, "institution_code": None}
+        lines = [{"rp_no": i} for i, block in enumerate(blocks, 1) for _ in block["drugs"]]
+        checks = [{"kind": "prep", "scope": "rx", "prep_kind": k} for k in pending]
+        draft = {"record": {"lines": lines}, "checks": checks, "dispensed_on": None}
+        return session._read_of("scan", scan, parsed, 0, draft, "match", {}, "key", 100)
+
+    def _block(self, count=1, **extra):
+        return {"usage": {"form": "1", "name": "朝", "unit": "日分", "quantity": 28},
+                "drugs": [{"name": "合成薬", "code_type": "receipt", "code": "", "amount": "1",
+                           "unit": "錠", "supplements": []} for _ in range(count)], **extra}
+
+    def _verify(self, held, ids, groups=(), excluded=(), generation=None):
+        store = Mock()
+        store.read.return_value = held
+        values = {"patient_id": 10, "lines": [{"direction": {"form": "1"}} for _ in ids],
+                  "prep_groups": list(groups)}
+        with patch.object(session, "gate", return_value=(None, generation or held.generation)):
+            return session.verify(None, None, {"id": "a" * 24, "row_ids": ids, "excluded": list(excluded)},
+                                  values, staff_id=1, allowed=None, store=store)
+
+    def test_81_only_explicit_current_group_can_resolve_and_generation_is_checked(self):
+        held = self._read("rx", [self._block(), self._block()], sources=[{"drugs": [{}]}] * 2,
+                          pending=("one_pack",))
+        group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2]}
+        with self.assertRaises(InvalidFields):
+            self._verify(held, [2, 1])
+        with self.assertRaises(InvalidFields):
+            self._verify(held, [None, 1], [{**group, "positions": [1]}], excluded=[2])
+        with self.assertRaises(session.Conflict):
+            self._verify(held, [2, 1], [group], generation=session.context.Generation(2, 1, 1, None, "test"))
+        read = self._verify(held, [2, 1], [group])
+        session.verify_carryover(read, [])
+        with self.assertRaises(InvalidFields):
+            session.verify_carryover(read, [group])
+        prev = _six_drug_base()
+        cur = _cur(prev["lines"][:2], unresolved_records=[{"resolved": True, "resolution_kind": "staff_resolved",
+                                                         "resolved_by": "test"}])
+        proposal = plan.plan_read_carryover(cur, prev, entry_route="paper_qr", read=read)
+        self.assertEqual(proposal["proposals"]["prep_groups"], [])
+        self.assertEqual(proposal["unresolved_checks"][0]["record"], "81")
+        self.assertNotIn("carryover_guards", held.origin())
+
+    def test_original_rp_and_drug_follow_reorder_exclusion_and_regrouping(self):
+        held = self._read("rx", [self._block(2, prep=["one_pack"]), self._block(), self._block()],
+                          sources=[{"drugs": [{}, {}]}, {"drugs": [{"supplements": [{"kind": "9"}]}]},
+                                   {"drugs": [{}]}])
+        read = self._verify(held, [3, 4, 1], excluded=[2])
+        self.assertEqual([(r["record"], r["position"]) for r in read["terms"]["unresolved_records"]],
+                         [("181", 3), ("281", 1)])
+        prev = _six_drug_base()
+        cur = _cur([{**prev["lines"][i], "position": n, "rp_no": 1} for n, i in enumerate((0, 2, 1), 1)])
+        result = plan.plan_read_carryover(cur, prev, entry_route="paper_qr", read=read)
+        self.assertEqual([g["positions"] for g in result["proposals"]["prep_groups"]], [[2]])
+        session.verify_carryover(read, result["proposals"]["prep_groups"])
+        with self.assertRaises(InvalidFields):
+            session.verify_carryover(read, [{"positions": [2, 3]}])
+        with self.assertRaises(InvalidFields):
+            session.verify_carryover(read, [], [{"position": 1}])
+        with self.assertRaises(InvalidFields):
+            plan.plan_read_carryover(cur, prev, entry_route="techo_qr", read=read)
+
+    def test_techo_notes_and_unknown_target_do_not_leak_text_or_accept_carryover(self):
+        block = self._block(2)
+        block["drugs"][0]["supplements"] = ["合成補足"]
+        blocks = [block, self._block(2, has_usage_supplement=True)]
+        read = self._verify(self._read("techo", blocks), [4, 3, 2, 1])
+        records = read["terms"]["unresolved_records"]
+        self.assertEqual([(r["record"], r["position"]) for r in records], [("281", 4), ("311", 2), ("311", 1)])
+        self.assertNotIn("合成補足", repr(records))
+        session.verify_carryover(read, [{"positions": [3]}])
+        for position in (1, 2, 4, True, 0, 5):
+            with self.assertRaises(InvalidFields):
+                session.verify_carryover(read, [{"positions": [position]}])
+        other = self._verify(self._read("techo", blocks, omitted={"281": 1}), [4, 3, 2, 1])
+        with self.assertRaises(InvalidFields):
+            session.verify_carryover(other, [{"positions": [3]}])
+
+    def test_current_split_quantity_and_expired_onetime_remain_protected(self):
+        held = self._read("rx", [self._block(divided_total="28"), self._block()], sources=[{"drugs": [{}]}] * 2)
+        read = self._verify(held, [1, 2])
+        prev = _six_drug_base()
+        cur = _cur(prev["lines"][:2])
+        result = plan.plan_read_carryover(cur, prev, entry_route="paper_qr", read=read)
+        self.assertEqual(result["unresolved_checks"][0]["reason"], "split_dispensing_quantity_unknown")
+        self.assertEqual(result["proposals"]["prep_groups"], [])
+        clean = self._verify(self._read("techo", [self._block(2)]), [1, 2])
+        expired = {**prev, "onetime": {"targets": [{"group_no": "bad"}]}}
+        result = plan.plan_read_carryover(cur, expired, entry_route="techo_qr", read=clean)
+        self.assertFalse(any(result["proposals"].values()))

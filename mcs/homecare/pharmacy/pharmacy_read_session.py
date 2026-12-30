@@ -422,7 +422,8 @@ def _read_of(scan_id, scan, parsed, index, draft, match, versions, key, expires,
                 line_rps=tuple(line["rp_no"] for line in lines), usages=usages, usage_rules=rules,
                 mapping_versions=MappingProxyType({text: versions.get(text) for text in usages if text}), expires=expires,
                 read_key_version=read_key_version, legacy_read_key=legacy_read_key, paper_origin_json=origin_json,
-                pending_prep=pending_prep, paper_rows=paper_rows, price_links=price_links)
+                pending_prep=pending_prep, paper_rows=paper_rows, price_links=price_links,
+                carryover_guards=read_draft.carryover_guards(rx, sources, pending_prep))
 
 
 def _parts(scan, symbols, result, failures):
@@ -996,6 +997,34 @@ def _paper_dose_errors(src, scanned, line, direction, dose):
     return errors
 
 
+def _carryover_records(held, row_ids):
+    """採用した元行だけを現在位置に写す。職員が振り直した剤番号から原本の範囲を推定しない。"""
+    positions = {source: pos for pos, source in enumerate(row_ids, 1) if source is not None}
+    source = "paper" if held.source_kind == "rx" else "techo"
+    return [{"source": source, "record": code, "kind": kind,
+             "scope": "prescription" if original is None else "line", "position": positions.get(original)}
+            for code, original, kind in held.carryover_guards if original is None or original in positions]
+
+
+def verify_carryover(read, groups, exclusions=()):
+    """今回の明示入力とは別に、採用する前回案の全対象を照合する。交差した群は丸ごと断る。"""
+    if read is None:
+        return
+    terms = read["terms"]
+    blocked = {item["position"] for item in terms["unresolved_records"]}
+    count = len(terms["row_ids"])
+
+    def check(positions):
+        if (not isinstance(positions, list) or not positions or None in blocked
+                or any(type(pos) is not int or not 1 <= pos <= count or pos in blocked for pos in positions)):
+            raise InvalidFields(["carryover"])
+
+    for group in groups:
+        check(group.get("positions") if isinstance(group, dict) else None)
+    for line in exclusions:
+        check([line.get("position")] if isinstance(line, dict) else None)
+
+
 def _verify_paper_unresolved(held, lines, row_ids, prep_groups):
     """元行の未解決項目や備考の対象を、入力欄の消去だけで解除させない。"""
     if held.source_kind != "rx" or not held.source_lines:
@@ -1104,7 +1133,7 @@ def verify(db, registry, read, values, *, staff_id, allowed, store=None):
                 if selected and scope is None and pharmacy_staff.can_edit_master(db, staff_id) else [])
     terms = {"row_ids": row_ids, "excluded": sorted(excluded), "dispensed_on": held.dispensed_on,
              # 同じ確認の内容でも、別の初期値（別のコード・処方）の確認として使い回させない。
-             "read_key": held.read_key}
+             "read_key": held.read_key, "unresolved_records": _carryover_records(held, row_ids)}
     if held.source_kind == "rx":
         # 別撮影で旧キーだけが一致しても、原本の異なる処方には確認結果を使い回さない。
         terms.update(institution_code=held.source_institution_code,

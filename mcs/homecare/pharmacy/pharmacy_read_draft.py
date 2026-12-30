@@ -375,6 +375,34 @@ def _has_special_paper_usage_supplement(source_rp):
                for item in drug.get("supplements") or ())
 
 
+def carryover_guards(rx, source_rps, pending_prep):
+    """原本の補足を元行に固定する。本文は残さず、対象不明の指示は処方全体を保護する。"""
+    guards = [("81", None, kind) for kind in pending_prep]
+    if rx.get("omitted", {}).get("281"):
+        # 転記対象外の手帳281は件数しか残っていない。
+        guards.append(("281", None, ""))
+    position = 0
+    for index, block in enumerate(rx["rps"]):
+        scope = []
+        if source_rps:
+            source = source_rps[index]
+            if (block["usage"] or {}).get("form") == "1":
+                scope.extend(("81", kind) for kind in rx.get("prep", ()) if kind not in pending_prep)
+            if source.get("usage_supplements") or block.get("prep"):
+                scope.extend(("181", kind) for kind in (block.get("prep") or [""]))
+            if "divided_total" in block or (block.get("unresolved_amount") and source.get("split_current") is not None):
+                scope.append(("63", "split_dispensing"))
+        elif block.get("has_usage_supplement") or (block["usage"] or {}).get("supplements"):
+            scope.append(("311", ""))
+        for offset, drug in enumerate(block["drugs"]):
+            position += 1
+            guards.extend((code, position, kind) for code, kind in scope)
+            original = source["drugs"][offset] if source_rps else drug
+            if original.get("supplements") or drug.get("prep"):
+                guards.extend(("281", position, kind) for kind in (drug.get("prep") or [""]))
+    return tuple(guards)
+
+
 def _draft(rx, known, excluded, mappings, notes, candidates=None, *, source_rps=()):
     lines, checks = [], [*notes]
     units = {}
