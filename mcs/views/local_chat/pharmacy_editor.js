@@ -2192,16 +2192,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
       refusal = {active, periodLabel};
     }
   };
+  // Keep the focused control visible even when its context cannot fit at high zoom.
+  const showTogether = (context, field) => {
+    context.scrollIntoView?.({block: "nearest", inline: "nearest"});
+    field.scrollIntoView?.({block: "nearest", inline: "nearest"});
+  };
   form.entryResume = {...resume, beginEdition, deferConflict,
     refreshEvidence: navigation.refreshOrigin,
     toEvidence: (input, button, drugName, valid) => {
       if (press?.jump === button && form.rxComposing) button.focus({preventScroll: true});
       if (!form.contains(button) || !resume.ready() || !valid()) return;
-      // Keep the focused control visible even when its context cannot fit at high zoom.
-      const showTogether = (context, field) => {
-        context.scrollIntoView?.({block: "nearest", inline: "nearest"});
-        field.scrollIntoView?.({block: "nearest", inline: "nearest"});
-      };
       // Keep the return link with the Rp identity, above the fields and
       // independent of how many lines the other actions wrap onto.
       const actions = input.closest(".rx-usage")?.querySelector(".rx-rp-head");
@@ -3283,9 +3283,19 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const headerInputs = new Set(RX_FORM.map(([key]) => rxInput(form, key)));
   const entryInput = event => {
     const target = event?.target;
-    if (!event.isComposing && !form.rxComposing) startNext(target);
+    const composing = event.isComposing || form.rxComposing;
+    if (!composing) startNext(target);
     if (target === startAll) checkDate(event);
-    else if (headerInputs.has(target) || target?.closest?.(".rx-grid-scroll")) changed(true);
+    else if (headerInputs.has(target) || target?.closest?.(".rx-grid-scroll")) {
+      changed(true);
+      // A new error grows the list above the grid. Align its page first,
+      // then reveal the field only for this edit, never for a late redraw.
+      const issue = problems.messageFor(target);
+      if (issue && !composing && rxByStaff(event) && document.activeElement === target && grid.table.contains(target)) {
+        paging.refresh(target);
+        showTogether(issue, target);
+      }
+    }
   };
   // A long conversion can outlast the preview timer. Some IMEs send no input after commit.
   form.addEventListener("compositionstart", event => {form.rxComposing = event.target;});
