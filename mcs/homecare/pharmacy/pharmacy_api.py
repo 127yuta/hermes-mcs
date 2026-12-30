@@ -1713,6 +1713,11 @@ def _write_prescription_preview(db, body, op, ctx):
     if registration_evidence.requested(body) and digest is not None:
         digest, _, evidence_shown = registration_evidence.review(db, body, draft, read, ctx, base=digest)
         shown.update(evidence_shown)
+    if "next_regular_outlook" in body:
+        if body["next_regular_outlook"] is not True:
+            raise InvalidFields(["next_regular_outlook"])
+        import pharmacy_next_regular_preview
+        shown["next_regular_outlook"] = pharmacy_next_regular_preview.preview(db, body, draft, shown, ctx)
     shown.update(registration_evidence.proposals(db, draft))
     if "entry_summary" in body:
         if body["entry_summary"] is not True:
