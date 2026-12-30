@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import datetime
+from fractions import Fraction
 import json
 import re
 import unicodedata
@@ -379,6 +380,68 @@ def _variable_direction(entry):
     return any(entry.get(k) for k in ("variable", "interval", "condition", "specify_count"))
 
 
+def _matches_taper(item, rules, slots):
+    """「漸減」の補足だけでは日程を決めない。単位や時点を換算せずに確認できる段階に限る。"""
+    if not slots or len(rules) != 1:
+        return False
+    rule, reasons = rules[0], []
+    if rule.get("status") != "confirmed" or rule.get("_needsReconfirm"):
+        return False
+    try:
+        value = _validated_value(rule, reasons)
+        if reasons or value["pattern"] != "titration" or value.get("direction") not in (None, "decrease"):
+            return False
+        steps = value["steps"]
+        start, end = _resolve_dates(item, [], _MAX_PLAN_DAYS_HARD)[:2]
+        if not start or not end or steps[0]["starts_on"] != start or steps[-1]["ends_on"] != end:
+            return False
+        if set(rule.get("timings", slots)) != set(slots):
+            return False
+        last = None
+        for step in steps:
+            dose = step["quantity"]
+            if dose["meaning"] not in ("single", "day") or set(step.get("timings", slots)) != set(slots):
+                return False
+            if last:
+                prior = last["quantity"]
+                if (calendar_span(last["ends_on"], step["starts_on"]) != 2
+                        or any(prior[k] != dose[k] for k in ("unit", "basis", "meaning"))
+                        or Fraction(prior["amount"]) <= Fraction(dose["amount"])):
+                    return False
+            last = step
+        return True
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def _check_supplements(item, direction, checks, reasons, rules, slots):
+    for sup in direction.get("supplements") or ():
+        if sup["kind"] == "1":
+            if _compact_text(sup["text"]) != "漸減" or not _matches_taper(item, rules, slots):
+                _add(reasons, "supplement_titration_unresolved")
+        elif sup["kind"] != "3":  # 隔日は構造化日程と照合する
+            text = _supplement_instruction(sup)
+            if sup["kind"] == "5" and rules:
+                # 全期間・全時点を照合できた曜日などだけを外し、併記された時点・回数も確認する。
+                parts = list(schedule_text.clauses(schedule_text.compact_note(text), _parse_daily_text))
+                rest = [part for part in parts if not (
+                    (key := schedule_text.spacing_key(part)) and schedule_text.matches_spacing(key, item, rules, slots))]
+                if len(rest) < len(parts):
+                    text = "、".join(rest)
+            checks.check(text, "supplement_non_daily_unresolved", "supplement_conflict", "supplement_daily_unconfirmed")
+
+
+def _other_time(rule, slots):
+    """処方・剤に共通の指示のうち、この薬にない時点だけを指定したものを判別する。"""
+    targets, times = rule.get("targets"), rule.get("timings")
+    if not slots or not targets or not isinstance(times, list) or not times:
+        return False
+    return (rule.get("status") == "confirmed" and not rule.get("_needsReconfirm")
+            and all(t.get("scope") in ("prescription", "rp") for t in targets)
+            and all(t in SLOTS for t in times) and len(set(times)) == len(times)
+            and set(slots).isdisjoint(times))
+
+
 def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, reasons: list[str], rules, changes):
     explicit = _decode_timings(item.get("timings"), reasons)
     raw_usage, raw_free = item.get("usage"), item.get("free_text")
@@ -420,17 +483,13 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
     checks.check(usage, "free_text_non_daily", "usage_free_text_conflict", "usage_daily_unconfirmed",
                  authoritative=bool(entry and usage == entry["name"]))
     checks.check(free_text, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed")
+    rules = [rule for rule in rules if not _other_time(rule, slots)]
     _check_comment(item, slots, checks, reasons, rules, changes)
     if (interval := item.get("interval_days")) is not None and (type(interval) is not int or not 1 <= interval <= 31):
         _add(reasons, "invalid_interval_days")
     if isinstance(direction, dict) and isinstance(direction.get("supplements"), list):
-        for sup in direction["supplements"]:
-            if sup["kind"] == "1":
-                _add(reasons, "supplement_titration_unresolved")
-            elif sup["kind"] != "3":  # 隔日は構造化日程と照合する
-                checks.check(_supplement_instruction(sup), "supplement_non_daily_unresolved",
-                             "supplement_conflict", "supplement_daily_unconfirmed")
-    return slots, source, checks.daily
+        _check_supplements(item, direction, checks, reasons, rules, slots)
+    return slots, source, checks.daily, rules
 
 
 def _resolve_dates(item: dict, reasons: list[str], max_days: int):
@@ -553,8 +612,8 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
         raw_s, raw_e = item.get("starts_on") or item.get("started_on"), item.get("ends_on") or item.get("ended_on")
         return _result(key, item, "excluded", basis, exclusion_reason=exclusion, starts_on=raw_s if isinstance(raw_s, str) and calendar_date(raw_s) else None, ends_on=raw_e if isinstance(raw_e, str) and calendar_date(raw_e) else None)
 
-    rules = [r for r in matched if r.get("kind") == "schedule"]
-    slots, timing_source, daily = _resolve_timings(item, direction, entry, reasons, rules, changes)
+    matched_rules = [r for r in matched if r.get("kind") == "schedule"]
+    slots, timing_source, daily, rules = _resolve_timings(item, direction, entry, reasons, matched_rules, changes)
     if (pat := item.get("schedule_pattern")) not in (None, "daily"):
         _add(reasons, f"non_daily_schedule:{pat}" if isinstance(pat, str) and pat in _NON_DAILY else "non_daily_schedule:unknown")
     if item.get("steps"):
@@ -566,7 +625,8 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
     interval = _checked_interval(item, direction, rules, slots, reasons)
     if rules or interval and interval > 1 or item.get("interruptions") or item.get("holds"):
         basis["timing_source"] = timing_source
-        return _expand_courses(key, item, basis, slots, rules, reasons, max_days, interval, changes, daily)
+        # 時点の範囲で除いた指示があっても、根拠を示す指示番号は付け直さない。
+        return _expand_courses(key, item, basis, slots, matched_rules, reasons, max_days, interval, changes, daily)
     starts_on, ends_on, span, start_basis, days_kind, end_derivation, truncated = _resolve_dates(item, reasons, max_days)
     basis.update(start_basis=start_basis, days_kind=days_kind, end_derivation=end_derivation, timing_source=timing_source)
     first_t, last_t = _bounds(item, changes, slots, starts_on, ends_on, reasons)
@@ -790,7 +850,7 @@ def fits_calendar_days(line, rules, slots, days):
     direction, entry = _direction_and_entry(shortened, reasons)
     # 備考の終了日だけを短縮後の期間と照合する。確定済みの日程や登録する終了日は変えない。
     end = _resolve_dates(shortened, [], _MAX_PLAN_DAYS_HARD)[1]
-    _, _, daily = _resolve_timings(dict(shortened, ended_on=end), direction, entry, reasons, rules, ())
+    _, _, daily, rules = _resolve_timings(dict(shortened, ended_on=end), direction, entry, reasons, rules, ())
     interval = _checked_interval(shortened, direction, rules, slots, reasons)
     # 暦日だけの照合では、時点未入力や正式用法がないこと自体は不一致ではない。
     # 補足や備考に残る別の日程、時点や回数の矛盾は通常の服用予定と同じく保留する。
@@ -959,6 +1019,8 @@ def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval, ch
                 code == "issue_day_not_start" and item.get("start_basis") in ("issued_on", "issue_date", "issue_day_substituted")):
             _add(reasons, code)
     for rule in rules:
+        if _other_time(rule, slots):  # 実際の展開時は split_timing_schedules が対象を絞る。
+            continue
         times = rule.get("timings")
         if times is not None and (not isinstance(times, list) or not times or
                                   any(t not in slots for t in times) or len(set(times)) != len(times)):
