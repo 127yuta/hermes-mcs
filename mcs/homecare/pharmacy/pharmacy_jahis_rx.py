@@ -160,7 +160,8 @@ def _header(rows, source):
             kind = str(_count(f[1], 2)) if f[1] else ""
             _require(seq not in notes and f[2])
             notes.add(seq)
-            rx["instructions"].append({"1": "一包化", "2": "粉砕", "3": "分割"}.get(kind, "備考"))
+            note_text = {"1": "一包化", "2": "粉砕", "3": "分割"}.get(kind, "備考")
+            rx["instructions"].append(note_text)
             prep_kind = _PREP_NOTES.get(kind)
             _mark(rx["prep"], prep_kind)
             if prep_kind:
@@ -699,11 +700,17 @@ def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=Non
     if source.get("refill_count") is not None:
         checks.append({"kind": "refill", "count": source["refill_count"],
                        "read": f"リフィル 総使用回数 {source['refill_count']}回"})
+    def _sup_text(s):
+        return s["text"] if s["text"] == s["label"] else f"{s['label']}：{s['text']}"
+    free_instructions = [{"text": text} for text in rx.get("instructions", ())
+                         if text in ("一包化", "粉砕", "分割", "備考")]
     position = 0
     for number, block in enumerate(rx["rps"], 1):
         source_rp = source_rps[number - 1] if number - 1 < len(source_rps) else {}
         source_drugs = source_rp.get("drugs", ())
         _instructions(checks, block, rp=number)
+        free_instructions.extend({"rp": number, "text": _sup_text(item)}
+                                 for item in source_rp.get("usage_supplements", ()))
         divided_total = block.get("divided_total")
         unit = block["usage"]["unit"]
         if divided_total and unit != "調剤":
@@ -724,5 +731,8 @@ def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=Non
             _apply_conversion(drug, drug_source, line, record, checks, position, known, excluded, candidates)
             _apply_portions_and_single(drug_source, line, checks, position, record=record)
             _instructions(checks, drug, line=position)
-    result["drafts"].append({"record": record, "dispensed_on": None, "checks": checks, "blocked": None})
+            free_instructions.extend({"line": position, "text": _sup_text(item)}
+                                     for item in drug_source.get("supplements", ()))
+    result["drafts"].append({"record": record, "dispensed_on": None, "checks": checks,
+                             "free_instructions": free_instructions, "blocked": None})
     return result

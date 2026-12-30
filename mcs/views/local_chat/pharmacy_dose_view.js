@@ -157,7 +157,9 @@ function rxDoseSlots(line, master, {dailyOnly = true} = {}) {
 
 const RX_MISSING_TARGET_NOTICE = "指示の対象の薬を特定できません。原本を確認してください。";
 
-function rxViewTargets(item, rx, rows, groups, mixes) {
+// Resolve positions in the referenced revision. A scan keeps its original
+// positions even when a product still needs to be selected in the editor.
+function rxViewTargets(item, rx, groups, mixes, lineAt, hasLine) {
   const targets = item.targets || [], scope = targets[0]?.scope;
   const injection = item.status === "confirmed" && (item.kind === "injection" || item.kind === "injection_mix");
   if (injection && !["line", "rp"].includes(scope) && !(scope === "mix" && item.kind === "injection_mix")) return null;
@@ -170,8 +172,8 @@ function rxViewTargets(item, rx, rows, groups, mixes) {
     // their display positions but do not join a prescription or RP instruction.
     let matched = false;
     for (const n of rxTargetLines([target], rx).positions) {
-      const line = rows[n - 1]?.line;
-      if (!line?.drug_name?.trim()) {
+      const line = lineAt(n);
+      if (!line || !hasLine(n)) {
         if (rx.rows && (scope === "prescription" || scope === "rp") && line?.spare) continue;
         return null;
       }
@@ -295,11 +297,12 @@ function rxDoseProjection(rx, {dailyOnly = true, paper = null} = {}) {
       groups: [], instructions: [], ...rxDoseSlots(line, master, {dailyOnly})};
   });
   const groups = rx.unreadable_targets ? [] : rx.prep_groups || [];
+  const named = n => rows[n - 1]?.line.drug_name?.trim();
   const usable = groups.filter(group => {
     const numbers = group.positions || [];
     const known = Array.isArray(numbers) && numbers.length && new Set(numbers).size === numbers.length &&
       Number.isInteger(group.group_no) && group.group_no > 0 && Object.hasOwn(RX_PREP_KINDS, group.kind) &&
-      numbers.every(n => Number.isInteger(n) && rows[n - 1]?.line.drug_name?.trim()) &&
+      numbers.every(n => Number.isInteger(n) && named(n)) &&
       groups.filter(g => g.group_no === group.group_no).length === 1 &&
       (!group.keys || group.keys.length === numbers.length) && rxKnownTimings(group.timings ?? []);
     if (known) for (const n of numbers) rows[n - 1].groups.push(group);
@@ -319,7 +322,7 @@ function rxDoseProjection(rx, {dailyOnly = true, paper = null} = {}) {
     return true;
   });
   const instructions = (rx.unreadable_targets ? [] : rx.instructions || []).map((item, i) => {
-    const positions = (!item.stale || item.stale === "course") && rxViewTargets(item, rx, rows, usable, mixed);
+    const positions = (!item.stale || item.stale === "course") && rxViewTargets(item, rx, usable, mixed, n => rows[n - 1]?.line, named);
     const stale = item.stale || (!positions ? "target" : !rxViewScopeMatches(item, usable) ? "course" : "");
     // A changed course retains the drug identities for warnings only. Never
     // attach the stale instruction or guess a scope after a target was lost.

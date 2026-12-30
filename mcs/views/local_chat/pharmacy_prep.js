@@ -730,6 +730,23 @@ function rxPrepEditor(grid, unmark) {
   };
   const itemMatchesRp = (item, rp) => itemRowsInRp(item, rp).length > 0;
 
+  // A dose in a note belongs to the entire selection, even when this Rp
+  // contains just one of its drugs. Never narrow a lost target to a survivor.
+  grid.instructionsForRp = rp => {
+    if (!grid.instructions.length) return [];
+    const rows = namedRows(), keys = new Set(grid.rowsOf(rp).map(row => row.dataset.key));
+    const result = [];
+    for (const instruction of grid.instructions) {
+      const bound = instruction._binding?.drugs;
+      if (instruction._scope && !itemMatchesRp(instruction, rp) && !bound?.some(drug => keys.has(drug.key))) continue;
+      const targets = targetRows(instruction, rows);
+      const current = new Set(targets.map(row => row.dataset.key));
+      const lost = instruction._missingTarget || bound && (bound.length !== current.size || bound.some(drug => !current.has(drug.key)));
+      result.push({instruction, targets: lost ? [] : targets, groups: instruction._scope === "group" ? instruction._preps : []});
+    }
+    return result;
+  };
+
   // A line change identifies one drug. An instruction change identifies a set
   // of drugs. Neither identifies a timing by order. Keep the bindings that
   // were compared: editing or replacing an instruction creates a new binding.
