@@ -246,6 +246,34 @@ function checkEntryMarks() {
       change(data);
       assert.equal(unit(data).items.length, 0, String(change));
     }
+    const missing = () => {
+      const data = sample();
+      data.prep_groups = [];
+      data.line_pairs = [[1, 1], [2, 2]];
+      data.marks.lines = [{position: 1, previous_position: 1}, {position: 2, previous_position: 2}];
+      data.marks.groups[0] = {kind: "one_pack", number: null, previous_number: 1, state: "missing",
+        positions: [], previous_positions: [1, 2], fields: [{key: "timings", before: "朝", after: "（空）"}]};
+      const summary = data.entry_summary;
+      for (const ref of [...summary.grouped_changes.groups[0].items, ...summary.change_references]) {
+        ref.before_timings = ["morning"];
+      }
+      return data;
+    };
+    assert.equal(unit(missing()).items.length, 2);
+    for (const change of [
+      d => d.marks.groups[0].fields[0].before = "夕",
+      d => d.marks.groups[0].fields[0].after = "朝",
+      d => d.marks.groups[0].fields = [],
+      d => d.line_pairs = [[2, 2]],
+      d => d.line_pairs = [[2, 1], [1, 2]],
+      d => d.line_pairs.push([1, 2]),
+      d => d.marks.lines[1].previous_position = 1,
+      d => d.marks.groups[0].previous_positions = [1],
+    ]) {
+      const data = missing();
+      change(data);
+      assert.equal(unit(data).items.length, 0, String(change));
+    }
     const label = h.run("rxEntryReasonTitle");
     const mix = {change_kind: "mix", timings: [], comparison_item: {collection: "mixes", number: 1}};
     assert.equal(label(mix, {state: "added", number: 1}), "混合を追加");

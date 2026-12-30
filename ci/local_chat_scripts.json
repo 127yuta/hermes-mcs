@@ -8429,6 +8429,7 @@
     "rxEntryChanges",
     "rxEntryPositions",
     "rxEntryReasonTitle",
+    "rxEntryTarget",
     "rxInputNavigation",
     "rxInputTarget",
     "rxReadComparison",
@@ -8758,6 +8759,7 @@
     ],
     "pharmacy_read_focus.js": [
      "rxEntryPositions",
+     "rxEntryTarget",
      "rxInputNavigation",
      "rxInputTarget",
      "rxReadFocus",

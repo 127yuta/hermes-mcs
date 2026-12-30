@@ -2809,21 +2809,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
         }});
       }});
   };
-  const entryTarget = (data, {position, source}) => {
-    // Previous-only targets use the same one-to-one row correspondence as the
-    // summary. A reused row or group number is not evidence of a match.
-    const prior = source?.position;
-    const pairs = data.line_pairs || [];
-    const sameSource = source && data.previous && source.prescription_id === data.previous.prescription_id &&
-      source.version === data.previous.version;
-    // Display marks can contradict a pair but cannot establish one on their own.
-    const conflict = (p, c) => p === prior ? c !== position : c === position;
-    const paired = sameSource && Number.isSafeInteger(prior) && prior > 0 &&
-      pairs.some(([p, c]) => p === prior && c === position) && !pairs.some(([p, c]) => conflict(p, c)) &&
-      !data.marks?.lines.some(m => m.previous_position && conflict(m.previous_position, m.position));
-    const applies = (current, previous) => current?.length ? current.includes(position) : paired && previous?.includes(prior);
-    return {sameSource, paired, applies};
-  };
   const standaloneMarks = data => {
     const summary = data.entry_summary, result = [], items = data.standalone_preparation_comparison?.items;
     if (!items?.length || summary?.status !== "ready" || summary.disabled || !summary.dispensing?.show_comparison) return result;
@@ -2835,7 +2820,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         const position = ordinals.get(ref?.position), line = data.lines[position - 1];
         if (!line || !Number.isSafeInteger(position) || ref.bucket !== bucket || ref.drug_name !== line.drug_name ||
             ref.rp_no !== line.rp_no || !Array.isArray(ref.basis_kinds)) continue;
-        const {paired} = entryTarget(data, {...ref, position});
+        const {paired} = rxEntryTarget(data, {...ref, position});
         for (const [kind, label] of [["one_pack", "一包化"], ["mixing", "混合"]]) {
           // A group or an extra instruction can share the basis code. Only the
           // standalone comparison establishes whether the mark itself changed.
@@ -2859,7 +2844,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const line = data.lines[position - 1];
     const methods = rxPrepDetails({...line, drug_code: null, comment: ""}, position, data);
     const notes = [];
-    const {sameSource, paired, applies} = entryTarget(data, ref);
+    const {sameSource, paired, applies} = rxEntryTarget(data, ref);
     if (bucket === "new_only") notes.push("前回の対応行なし");
     else if (bucket === "dispensing_uncomparable") notes.push("前回の方法と照合できません");
     else if (sameSource) notes.push("前回　" + data.previous.issued_on + "　" + source.position + "行目");

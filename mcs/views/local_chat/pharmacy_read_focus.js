@@ -249,6 +249,22 @@ function rxEntryPositions(lines) {
   return ordinals;
 }
 
+function rxEntryTarget(data, {position, source}) {
+  // Previous-only targets use the same one-to-one row correspondence as the
+  // summary. A reused row or group number is not evidence of a match.
+  const prior = source?.position;
+  const pairs = data.line_pairs || [];
+  const sameSource = source && data.previous && source.prescription_id === data.previous.prescription_id &&
+    source.version === data.previous.version;
+  // Display marks can contradict a pair but cannot establish one on their own.
+  const conflict = (p, c) => p === prior ? c !== position : c === position;
+  const paired = sameSource && Number.isSafeInteger(prior) && prior > 0 &&
+    pairs.some(([p, c]) => p === prior && c === position) && !pairs.some(([p, c]) => conflict(p, c)) &&
+    !data.marks?.lines?.some(m => m.previous_position && conflict(m.previous_position, m.position));
+  const applies = (current, previous) => current?.length ? current.includes(position) : paired && previous?.includes(prior);
+  return {sameSource, paired, applies};
+}
+
 function rxEntryChanges(data, rows, ordinals) {
   const {change_summary: counts, grouped_changes: grouped, change_references: references,
     change_navigation: navigation, reverse_index: index, dispensing} = data.entry_summary;
@@ -304,18 +320,29 @@ function rxEntryChanges(data, rows, ordinals) {
   // A displayed change can cover more times than any one member. Compare the
   // mark with its group first, then intersect the group's slots with each row.
   const matchesMark = (group, detail, items) => {
-    if (group.comparison_item?.collection !== "groups" || detail.state === "missing") return true;
-    const entries = data.prep_groups?.filter(item => item.group_no === detail.number);
-    if (entries?.length !== 1) return false;
-    const [prep] = entries;
-    if (prep.kind !== group.change_kind || !sameSlots(prep.positions, detail.positions) ||
-        !Array.isArray(prep.timings) || prep.timings.some(slot => !Object.hasOwn(RX_TIMINGS, slot))) return false;
+    if (group.comparison_item?.collection !== "groups") return true;
     const field = detail.fields?.find(f => f.key === "timings");
-    if (field && (field.after !== (rxTimings(prep.timings) || "（空）") ||
-        group.items.some(item => item.before_timings && rxTimings(item.before_timings) !== field.before))) return false;
+    const missing = detail.state === "missing";
+    // A removed group has no current instruction. Only its checked prior
+    // time slots can explain why it appears in this row's comparison.
+    let slots;
+    if (missing) {
+      if (!field || field.after !== "（空）" || detail.positions?.length) return false;
+      slots = group.items[0].before_timings || [];
+    } else {
+      const entries = data.prep_groups?.filter(item => item.group_no === detail.number);
+      if (entries?.length !== 1) return false;
+      const [prep] = entries;
+      if (prep.kind !== group.change_kind || !sameSlots(prep.positions, detail.positions) ||
+          field && field.after !== (rxTimings(prep.timings) || "（空）")) return false;
+      slots = prep.timings;
+    }
+    if (!Array.isArray(slots) || slots.some(slot => !Object.hasOwn(RX_TIMINGS, slot))) return false;
+    if (field && group.items.some(item => (missing || item.before_timings) &&
+        (rxTimings(item.before_timings) || "（空）") !== field.before)) return false;
     return items.every(item => {
       const times = data.lines[item.info.position - 1].timings || [];
-      return sameSlots(group.timings, prep.timings.filter(slot => times.includes(slot)));
+      return sameSlots(group.timings, slots.filter(slot => times.includes(slot)));
     });
   };
   const resolve = (group, target, members, reached) => {
@@ -377,8 +404,7 @@ function rxEntryChanges(data, rows, ordinals) {
     const number = pointer?.number ?? items[0]?.info.position;
     const current = detail?.positions || detail?.current_positions;
     const prior = detail?.previous_positions;
-    const belongs = item => item && (!detail || (current?.length ? current.includes(item.info.position) :
-      prior?.includes(item.info.source?.position)));
+    const belongs = item => item && (!detail || rxEntryTarget(data, item.info).applies(current, prior));
     // A conflict may have removed an entire member from the server's tour.
     // Keep the affected count separate from the number we can actually visit.
     const missed = new Set(group.items.filter(item => !reached.has(item.stable_key)).map(item => item.drug_key));
