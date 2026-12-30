@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pharmacy_instructions as instructions
 import pharmacy_onetime_packaging as pack
+import pharmacy_prescriptions as prescriptions
 from rx_testkit import line
 
 def group(number, kind, timings, *positions):
@@ -225,6 +226,97 @@ class OnetimePackaging(unittest.TestCase):
         self.assertIsNone(third["onetime"]["normal"])
         for source in (self.marked, self.first):
             self.unset(previous=third, current=course(4, []), normal=source)
+
+    def test_read_state_contradictions_do_not_become_empty_or_normal(self):
+        invalid = ({"instruction_state": state} for state in ("present", "unknown", "unreadable", "unavailable", None, ""))
+        bad = (*invalid, {"unreadable_targets": ["instructions.1.targets"]},
+               {"instruction_state": "cleared", "unreadable_targets": ["instructions.1.targets"]},
+               {"instruction_state": "empty", "unreadable_targets": False})
+        for change in bad:
+            with self.subTest(change=change):
+                normal, second, current, previous = (rx | change for rx in (self.first, self.second, self.third, self.marked))
+                self.assertRaises(ValueError, pack.mark, second, [2, 3], normal=self.first)
+                self.assertIsNone(pack.mark(self.second, [2, 3], normal=normal)["normal"])
+                self.assertEqual(pack.classify(previous), "expired")
+                self.assertEqual(pack.classify(second), "expired")
+                self.unset(normal=normal)
+                self.unset(previous=previous)
+                self.unset(current=current)
+                self.unset(previous=second)
+                self.unset(previous=self.second, current=current)
+        # 取得済みの空でない指示を、空・消去として扱わない。
+        order = dict(kind="schedule", status="confirmed", targets=[dict(scope="prescription")], value=dict(pattern="daily"))
+        for state in ("empty", "cleared"):
+            with self.subTest(state=state):
+                self.reject({"instruction_state": state, "instructions": [order]}, [2, 3], "invalid_packaging")
+
+    def test_known_read_states_and_old_marker_remain_compatible(self):
+        order = dict(kind="schedule", status="confirmed", targets=[dict(scope="prescription")],
+                     value=dict(pattern="daily", calendar_days=28, dose_days=28))
+        for state, orders in (("empty", []), ("cleared", []), ("present", [order])):
+            with self.subTest(state=state):
+                first, second, third = (dict(rx, instruction_state=state, instructions=orders, unreadable_targets=[])
+                                       for rx in (self.first, self.second, self.third))
+                before = deepcopy((first, second, third))
+                marker = pack.mark(second, [2, 3], normal=first)
+                previous = dict(second, onetime=marker)
+                self.assertEqual(self.plan(previous=previous, current=third, normal=first), self.plan())
+                self.assertEqual(pack.classify(second), "normal")
+                self.assertEqual(self.plan(previous=second, current=third), {"action": "carry"})
+                self.assertEqual(before, (first, second, third))
+                if not orders:
+                    self.assertEqual(marker, self.mark)
+                    self.assertEqual(pack.correction(previous, supported=True, echoed=self.mark), self.mark)
+        # 既知空の読取では旧providerが空リストを省くことがある。印なしの通常扱いは維持する。
+        normal = dict(self.second, instruction_state="empty")
+        del normal["instructions"]
+        self.assertEqual(self.plan(previous=normal), {"action": "carry"})
+
+    def test_reader_lost_targets_are_not_restored_by_empty_default(self):
+        current = deepcopy(self.third)
+        current["instructions"] = [dict(kind="packing", status="confirmed", targets=[dict(scope="line", number=99)],
+                                        value=dict(method="separate"))]
+        for pos, row in enumerate(current["lines"], 1):
+            row["position"] = pos
+        prescriptions.bind_course_members(current, current["lines"], current["prep_groups"], for_review=True)
+        prescriptions._attach_instruction_state(current, "empty", include_empty=True)
+        self.assertEqual(current["instruction_state"], "unreadable")
+        self.assertEqual(current["unreadable_targets"], ["instructions.1.targets"])
+        self.assertNotIn("instructions", current)
+        self.unset(current=current)
+        self.unset(current={"instructions": [], **current})
+
+    def test_number_types_are_not_coerced_when_reusing_packaging(self):
+        for field in ("days", "times", "per_day", "interval_days"):
+            for value in (True, False, 1.0, 0, -1):
+                with self.subTest(field=field, value=value):
+                    first, second, third = deepcopy((self.first, self.second, self.third))
+                    for rx in (first, second, third):
+                        rx["lines"][0][field] = value
+                    marker = pack.mark(second, [2, 3], normal=first)
+                    self.assertIsNone(marker["normal"])
+                    self.unset(previous=dict(second, onetime=marker), normal=first, current=third)
+        # 正規の整数1と1日分。日付と前回の包装は書き換えない。
+        first, second, third = deepcopy((self.first, self.second, self.third))
+        for rx in (first, second, third):
+            for row in rx["lines"]:
+                row.update(days=1, interval_days=1)
+            rx["instructions"] = [dict(kind="schedule", status="confirmed", targets=[dict(scope="prescription")],
+                                       value=dict(pattern="daily", calendar_days=1, dose_days=1))]
+            rx["instruction_state"] = "present"
+        marker = pack.mark(second, [2, 3], normal=first)
+        previous = dict(second, onetime=marker)
+        self.assertEqual(self.plan(previous=previous, normal=first, current=third)["action"], "restore")
+        for field in ("calendar_days", "dose_days", "per_day"):
+            for value in (True, False, 1.0, 0, -1):
+                cases = deepcopy((first, second, third))
+                for rx in cases:
+                    rx["instructions"][0]["value"][field] = value
+                with self.subTest(field=field, value=value):
+                    old, marked, current = cases
+                    invalid = pack.mark(marked, [2, 3], normal=old)
+                    self.assertIsNone(invalid["normal"])
+                    self.unset(previous=dict(marked, onetime=invalid), normal=old, current=current)
 
     @patch.object(pack, "direction_masters", side_effect=OSError)
     def test_unreadable_master_keeps_previous_unset(self, _masters):

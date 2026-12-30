@@ -450,7 +450,7 @@ def _combined_access(db, body, patient_id, ctx):
     return {"actor": ctx.actor, "allowed": ctx.allowed, "expected_patient_version": body["expected_patient_version"]}
 
 
-def review_combined(db, body, draft, read, ctx, *, saving=False):
+def review_combined(db, body, draft, read, ctx, *, saving=False, verify_digest=True):
     """Compare one dispensing source against a new prescription draft and bind both into one digest."""
     link = validate_combined(body, saving=saving)
     if link is None:
@@ -528,7 +528,8 @@ def review_combined(db, body, draft, read, ctx, *, saving=False):
              "unmatched": _compact(unmatched), "comparisons": comparisons}
     ready = "pairs" in link and ("registration" not in draft or "registration_choice" in body)
     digest = payload_hash([draft["digest"], shown, evidence]) if ready else None
-    if saving and digest != body.get("expected_digest"):
+    # 前回からの引継ぎがある要求は、このダイジェストを含む引継ぎ側の値を呼出元が照合する。
+    if saving and verify_digest and digest != body.get("expected_digest"):
         raise InvalidFields(["expected_digest"])
     return {"dispensing_link": shown, "digest": digest}
 

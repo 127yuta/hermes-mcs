@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {document, Element, content, button, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, rxOfficial, RX_TEST_AM} = require("../rx_support");
+const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, rxOfficial, RX_TEST_AM, rxBindSecondPeriod} = require("../rx_support");
 const {collected, whenPharmacy} = require("../registry");
 
 const record = lines => rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: []});
@@ -105,6 +105,9 @@ async function checkStructure() {
     const form = h.run("rxForm")(1, source, () => {});
     await settle();
     const grid = form.grid, [first, target] = grid.rps(), rows = grid.rows(), before = values(grid);
+    const mix = grid.prep.mixes[0];
+    assert.deepEqual(Array.from(grid.readSelection().targets("mix", null, mix), row => rows.indexOf(row)), [0, 1, 2]);
+    assert.equal(grid.readSelection().targets("mix", null, {...mix}).length, 0);
     assert.match(content(first.head), /混合あり/);
     assert.equal(first.head.querySelector(".chip-warn"), null);
     assert.match(content(rows[4].parts.prep), /包外（吸湿）・全時点/);
@@ -191,11 +194,9 @@ async function checkChosenInstructions() {
 
 async function checkNavigationAndOrigin() {
   const h = rxWorkspaceHarness(), area = document.createElement("div");
-  const active = document.activeElement, show = Element.prototype.showModal, close = Element.prototype.close;
   let dialog;
+  const active = document.activeElement, restore = batchDialogs(node => {dialog = node;});
   try {
-    Element.prototype.showModal = function() {dialog = this; this.open = true;};
-    Element.prototype.close = function() {this.open = false; this.onclose?.();};
     const lines = Array.from({length: 60}, (_, i) => line(i + 1));
     lines[59].dosage.amount = "";
     const source = {read_id: "synthetic", source_kind: "rx", source_version: "07", date_basis: "issued",
@@ -219,7 +220,19 @@ async function checkNavigationAndOrigin() {
     assert.equal(values(grid), original);
     h.type(form, "1", rows[59].inputs.amount);
     const changed = values(grid);
+    button(form, "検索結果に戻る").click();
+    assert.ok(dialog.open && dialog.querySelector(".rx-batch-check").querySelector("input").checked);
+    assert.match(content(dialog), /検索結果にありません/);
+    assert.equal(dialog.querySelector(".rx-batch-choices").value, "");
+    assert.ok(button(dialog, "移動").disabled);
+    dialog.close();
     find();
+    const options = dialog.querySelector(".rx-batch-choices");
+    options.value = "";
+    options.listeners.change();
+    assert.ok(button(dialog, "移動").disabled);
+    button(dialog, "移動").onclick();
+    assert.ok(dialog.open, "an empty selection is not the first match");
     const search = dialog.querySelector("input");
     h.type(dialog, "合成錠60", search);
     assert.match(content(dialog), /この剤で非表示1薬/);
@@ -282,20 +295,16 @@ async function checkNavigationAndOrigin() {
     assert.deepEqual(sent().row_ids, Array.from({length: 60}, (_, i) => i + 1));
     assert.equal(h.created().length, 0);
   } finally {
-    if (dialog?.open) dialog.close();
-    if (show) Element.prototype.showModal = show; else delete Element.prototype.showModal;
-    if (close) Element.prototype.close = close; else delete Element.prototype.close;
+    restore();
     document.activeElement = active;
     h.restore();
   }
 }
 
 async function checkInstructionRules() {
-  const h = rxWorkspaceHarness(), show = Element.prototype.showModal, close = Element.prototype.close;
   let dialog;
+  const h = rxWorkspaceHarness(), restore = batchDialogs(node => {dialog = node;});
   try {
-    Element.prototype.showModal = function() {dialog = this; this.open = true;};
-    Element.prototype.close = function() {this.open = false; this.onclose?.();};
     const mk = (extra = {}) => ({kind: "schedule", status: "confirmed", origin: {kind: "manual"}, timings: ["morning"], ...extra});
     const reasons = grid => Array.from(h.run("rxBatchPlan")(grid, "days"), p => p.reason);
     const old = record([line(1, {rp_no: 1}), line(2, {rp_no: 1}), line(3, {rp_no: 1}), line(4, {rp_no: 2}),
@@ -470,7 +479,23 @@ async function checkInstructionRules() {
     h.type(form3, "7", u1.inputs.days); h.type(form3, "7", u2.inputs.days);
     g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
     h.type(form3, "14", u1.inputs.days); h.type(form3, "14", u2.inputs.days);
-    setDays(h, form3, "7");
+    // Explicitly reselect both manually edited RPs. Neither may start checked, even at the same number.
+    const editedDays = (from, to) => {
+      button(form3, "日数だけ違う").click();
+      assert.ok(dialog.open);
+      const radios = dialog.querySelectorAll('[name="day_group"]');
+      assert.deepEqual(radios.map(r => r.value), [from]);
+      radios[0].checked = true;
+      radios[0].listeners.change();
+      const boxes = dialog.querySelector(".rx-day-rows").querySelectorAll("input");
+      assert.deepEqual(boxes.map(b => b.checked), [false, false]);
+      for (const box of boxes) {box.checked = true; box.listeners.change();}
+      h.type(dialog, to, g3.bulkDays);
+      const apply = button(dialog, "日数を反映");
+      assert.ok(!apply.disabled);
+      return apply;
+    };
+    editedDays("14", "7").click();
     h.type(form3, "2", row2.inputs.amount);
     button(form3, "日数を戻す").click();
     assert.equal(u1.inputs.days.value, "14");
@@ -480,32 +505,484 @@ async function checkInstructionRules() {
     h.type(form3, "7", u1.inputs.days); h.type(form3, "7", u2.inputs.days);
     h.type(form3, "1", row2.inputs.amount);
     g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
-    setDays(h, form3, "14");
+    editedDays("7", "14").click();
     g3.loadInstructions([pk([{scope: "prescription"}], {timings: ["morning"], value: {method: "one_pack"}})]);
     button(form3, "日数を戻す").click();
     assert.ok(u1.inputs.days.value === "14" && u2.inputs.days.value === "14");
     h.type(form3, "7", u1.inputs.days); h.type(form3, "7", u2.inputs.days);
     g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
-    button(form3, "日数だけ違う").click();
+    const applyEdited = editedDays("7", "14");
     h.type(form3, "2", row2.inputs.amount);
-    h.type(form3, "14", g3.bulkDays);
-    button(form3, "日数を反映").click();
-    assert.ok(u1.inputs.days.value === "7" && /対象の薬や指示が変わりました/.test(content(form3)));
-    button(form3, "一括入力をやめる").click();
+    applyEdited.click();
+    assert.deepEqual([u1.inputs.days.value, u2.inputs.days.value], ["7", "7"]);
+    assert.ok(!dialog.open && !g3.bulkDays && /対象不明の追加指示/.test(content(form3)));
     // Re-confirming (re-saving) the same instruction after bulk days also updates _binding and blocks undo on RP1.
     h.type(form3, "1", row2.inputs.amount);
     g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
-    setDays(h, form3, "14");
+    editedDays("7", "14").click();
     g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
     button(form3, "日数を戻す").click();
     assert.ok(u1.inputs.days.value === "14" && u2.inputs.days.value === "14");
+    // The unchanged source still uses the direct input. A dose change invalidates its proposal too.
+    const direct = h.run("rxForm")(1, null, () => {});
+    await settle();
+    await direct.querySelector(".rx-do").onclick();
+    button(direct, "日数だけ違う").click();
+    h.type(direct, "2", direct.grid.rows()[1].inputs.amount);
+    h.type(direct, "14", direct.grid.bulkDays);
+    button(direct, "日数を反映").click();
+    assert.equal(direct.grid.rps()[0].inputs.days.value, "7");
+    assert.match(content(direct), /対象の薬や指示が変わりました/);
+    button(direct, "一括入力をやめる").click();
     assert.equal(h.created().length + h.updated().length, 0);
-  } finally {
+  } finally {restore(); h.restore();}
+}
+
+async function checkDoDaysPermission() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await copy(h), grid = form.grid, before = values(grid);
+    button(form, "日数だけ違う").click();
+    h.type(form, "14", grid.bulkDays);
+    h.model.meta.write_level = "read_only";
+    button(form, "日数を反映").click();
+    assert.equal(values(grid), before);
+    assert.match(content(form), /処方の編集権限と受付/);
+    assert.ok(grid.history.bar.hidden);
+    button(form, "一括入力をやめる").click();
+    button(form, "日数だけ違う").click();
+    assert.ok(!grid.bulkDays);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
+function batchDialogs(opened) {
+  const show = Element.prototype.showModal, close = Element.prototype.close;
+  let dialog;
+  Element.prototype.showModal = function() {dialog = this; this.open = true; opened(this);};
+  Element.prototype.close = function() {this.open = false; this.onclose?.();};
+  return () => {
     if (dialog?.open) dialog.close();
     if (show) Element.prototype.showModal = show; else delete Element.prototype.showModal;
     if (close) Element.prototype.close = close; else delete Element.prototype.close;
-    h.restore();
-  }
+  };
+}
+
+async function checkVoidedHistoryDraft() {
+  let dialog;
+  const h = rxWorkspaceHarness(), restore = batchDialogs(node => {dialog = node;});
+  try {
+    const source = {...record([line(1), line(2)]), voided_at: 1797900000, void_kind: "entry_error"};
+    const saved = JSON.stringify(source);
+    for (const void_kind of ["entry_error", "reissued", "duplicate", "other"]) {
+      const draft = h.run("rxDraftFrom")({...source, void_kind}, () => assert.fail("no save"));
+      await button(draft, "下書きを作る").onclick();
+      await settle();
+      const form = draft.querySelector("form"), {grid} = form, [row, peer] = grid.rows();
+      const select = key => {
+        row.inputs.drug_name.focus();
+        h.press(form, "F10", {shiftKey: true});
+        h.press(form, key);
+      };
+      select(" ");
+      assert.equal(row.getAttribute("aria-selected"), "true", void_kind);
+      select(" ");
+      for (const key of ["g", "c", "i", "x"]) {
+        if (key === "c") grid.toggleSelection(peer);
+        select(key);
+        const input = key === "i" ? grid.instructionInput : grid.prepInput;
+        assert.ok(input, void_kind + key);
+        assert.deepEqual(Array.from(input.rxTargets(), drug => drug.dataset.key),
+          key === "c" ? [row.dataset.key, peer.dataset.key] : [row.dataset.key]);
+        button(key === "i" ? grid.instructionPanel : grid.prepPanel, "やめる").click();
+        if (key === "c") grid.toggleSelection(peer);
+      }
+      const {days, started_on} = grid.rps()[0].inputs;
+      form.querySelector(".rx-page-find").click();
+      button(dialog, "該当する剤の日数を変更").click();
+      h.type(form, "14", grid.bulkDays);
+      button(form, "日数を反映").click();
+      assert.equal(days.value, "14");
+      button(form, "日数を戻す").click();
+      assert.equal(days.value, "7");
+      form.querySelector(".rx-page-find").click();
+      button(dialog, "開始日を変更").click();
+      h.type(dialog, "2026-12-25", dialog.querySelector("input"));
+      button(dialog, "開始日を反映").click();
+      assert.equal(started_on.value, "2026-12-25");
+      await grid.rps()[0].periodRead;
+      button(form, "開始日を戻す").click();
+      assert.equal(started_on.value, "");
+      const selection = grid.readSelection();
+      h.model.readOnly = true;
+      assert.ok(!selection.current());
+      grid.toggleSelection(row);
+      assert.equal(grid.readSelection().selected.length, 0);
+      h.model.readOnly = false;
+    }
+    assert.equal(JSON.stringify(source), saved);
+    const copiedFrom = {id: 7, version: 3, patient: h.patient};
+    for (const [record, options] of [[source, {}], [{...source, void_kind: "wrong_patient"}, {copiedFrom}],
+      [{...source, void_kind: null}, {copiedFrom}], [{...source, void_kind: "unknown"}, {copiedFrom}],
+      [source, {copiedFrom: {...copiedFrom, patient: {patient_id: 2}}}],
+      [{...source, patient_id: 2}, {copiedFrom}], [{...source, version: 4}, {copiedFrom}],
+      [{...source, prescription_id: 8}, {copiedFrom}], [source, {copiedFrom, receipt: {patient_id: 2}}]]) {
+      const {grid} = h.run("rxForm")(1, record, () => assert.fail("no save"), options);
+      assert.ok(!grid.readSelection().current());
+      grid.toggleSelection(grid.rows()[0]);
+      assert.equal(grid.readSelection().selected.length, 0);
+    }
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {restore(); h.restore();}
+}
+
+function readForm(h, lines) {
+  const read = {read_id: "synthetic", source_kind: "rx", source_version: "07", date_basis: "issued", checks: [],
+    record: {issued_on: "2026-12-20", institution: "合成医院", lines, rp_numbers: lines.map(item => item.rp_no),
+      direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}, prep_groups: [], mixes: []}};
+  return h.run("rxForm")(1, read.record, () => {}, {origin: {kind: "read", label: "処方箋のコード"}, read});
+}
+
+async function checkCalculatedEndDuringBatch() {
+  let dialog;
+  const h = rxWorkspaceHarness({readBasis: "rx_51"}), restore = batchDialogs(node => {dialog = node;});
+  try {
+    const form = readForm(h, [line(1), line(2, {rp_no: 2})]), {grid} = form;
+    const [first, second] = grid.rps();
+    const days = () => [first.inputs.days.value, second.inputs.days.value];
+    const open = async day => {
+      h.type(form, "2026-12-" + day, second.inputs.started_on);
+      form.querySelector(".rx-page-find").click();
+      h.type(dialog, "合成錠1", dialog.querySelector("input"));
+      button(dialog, "該当する剤の日数を変更").click();
+      h.type(form, "14", grid.bulkDays);
+      assert.match(content(form.querySelector(".rx-bulk-days")), /対象外1剤（絞り込み外）/);
+      const view = grid.readSelection();
+      assert.equal(second.inputs.ended_on.value, "");
+      await second.periodRead;
+      assert.equal(second.inputs.ended_on.value, "2026-12-" + (day + 6));
+      assert.ok(!view.current(), "a calculated end still invalidates an ordinary selection snapshot");
+    };
+    const reject = reason => {
+      button(form, "日数を反映").click();
+      assert.deepEqual(days(), ["7", "7"]);
+      assert.match(content(form), reason);
+      button(form, "一括入力をやめる").click();
+    };
+    await settle();
+    await open(23);
+    button(form, "日数を反映").click();
+    assert.deepEqual(days(), ["14", "7"]);
+    assert.equal(second.inputs.ended_on.value, "2026-12-29");
+    button(form, "日数を戻す").click();
+    assert.deepEqual(days(), ["7", "7"]);
+    await open(24);
+    h.model.meta.write_level = "read_only";
+    reject(/処方の編集権限と受付/);
+    h.model.meta.write_level = "clinical_confirm";
+    await open(25);
+    grid.toggleSelection(grid.rows()[1]);
+    reject(/対象の薬や指示が変わりました/);
+    grid.toggleSelection(grid.rows()[1]);
+    await open(22);
+    h.type(form, "2026-12-28", second.inputs.ended_on);
+    reject(/対象の薬や指示が変わりました/);
+    assert.equal(second.inputs.ended_on.value, "2026-12-28", "the same end date entered by hand must be preserved");
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {restore(); h.restore();}
+}
+
+async function checkCalculatedEndDuringStart() {
+  let dialog;
+  const h = rxWorkspaceHarness({readBasis: "rx_51"}), restore = batchDialogs(node => {dialog = node;});
+  try {
+    const form = readForm(h, [line(1), line(2, {rp_no: 2})]), {grid} = form;
+    const [first, second] = grid.rps();
+    await settle();
+    grid.toggleSelection(grid.rows()[0]);
+    // The second Rp matches the search, but its individual start excludes it
+    // from the start change. Day counts still follow their calculated ends.
+    h.type(form, "2026-12-23", second.inputs.started_on);
+    h.type(form, "2026-12-22", form.querySelector('[name="start_all"]'));
+    const plans = field => h.run("rxBatchOperation")(grid, field, grid.readSelection(), "search");
+    const days = plans("days"), starts = plans("started_on");
+    assert.equal(days.targets.length, 2);
+    assert.equal(starts.targets.length, 1);
+    await Promise.all([first.periodRead, second.periodRead]);
+    assert.ok(days.current() && !starts.current(), "the target start period changed");
+    button(form, "開始日を戻す").click();
+    assert.equal(first.inputs.started_on.value, "");
+    const open = async (scope, inFinder) => {
+      h.type(form, "2026-12-23", second.inputs.started_on);
+      form.querySelector(".rx-page-find").click();
+      h.type(dialog, scope === "search" ? "合成錠" : "合成錠1", dialog.querySelector("input"));
+      const range = dialog.querySelector(".rx-batch-range");
+      range.value = scope; range.listeners.change();
+      assert.equal(second.inputs.ended_on.value, "");
+      if (inFinder) await second.periodRead;
+      button(dialog, "開始日を変更").click();
+      assert.ok(button(dialog, "開始日を反映"), scope);
+      h.type(dialog, "2026-12-25", dialog.querySelector("input"));
+      if (!inFinder) await second.periodRead;
+      assert.equal(second.inputs.ended_on.value, "2026-12-29");
+    };
+    for (const scope of ["page", "selected", "search"]) for (const inFinder of [true, false]) {
+      await open(scope, inFinder);
+      button(dialog, "開始日を反映").click();
+      assert.equal(first.inputs.started_on.value, "2026-12-25");
+      await first.periodRead;
+      assert.equal(first.inputs.ended_on.value, "2026-12-31");
+      button(form, "開始日を戻す").click();
+      assert.equal(first.inputs.started_on.value, "");
+      assert.equal(second.inputs.started_on.value, "2026-12-23");
+      assert.equal(second.inputs.ended_on.value, "2026-12-29");
+    }
+    await open("selected", false);
+    h.type(form, "2026-12-29", second.inputs.ended_on);
+    button(dialog, "開始日を反映").click();
+    assert.equal(first.inputs.started_on.value, "");
+    assert.match(content(dialog), /対象の薬や指示が変わりました/);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {restore(); h.restore();}
+}
+
+async function checkRecalculatedInstructions() {
+  let dialog;
+  const h = rxWorkspaceHarness({readBasis: "rx_51"}), restore = batchDialogs(node => {dialog = node;});
+  try {
+    for (const kind of ["mix", "instruction"]) {
+      const form = readForm(h, [line(1), line(2), line(3), line(4)]), {grid} = form;
+      const [first, second] = grid.rps();
+      await settle();
+      const recalculate = await rxBindSecondPeriod(h, form, kind);
+      for (const row of grid.rowsOf(first)) grid.toggleSelection(row);
+      for (const field of ["days", "started_on"]) for (const inFinder of [true, false]) {
+        recalculate();
+        form.querySelector(".rx-page-find").click();
+        const range = dialog.querySelector(".rx-batch-range");
+        range.value = "selected"; range.listeners.change();
+        if (inFinder) await second.periodRead;
+        const days = field === "days", label = days ? "日数" : "開始日", value = days ? "14" : "2026-12-25";
+        button(dialog, days ? "該当する剤の日数を変更" : "開始日を変更").click();
+        assert.ok(button(dialog, label + "を反映"), kind + label + "を開く");
+        h.type(dialog, value, days ? grid.bulkDays : dialog.querySelector("input"));
+        if (!inFinder) await second.periodRead;
+        button(dialog, label + "を反映").click();
+        assert.equal(first.inputs[field].value, value, kind + label);
+        assert.equal(second.inputs.ended_on.value, "2026-12-29");
+        await first.periodRead;
+        button(form, label + "を戻す").click();
+        assert.equal(first.inputs[field].value, days ? "7" : "");
+      }
+      if (kind === "instruction") {
+        // Both Rps match the search. The second remains excluded, first for
+        // review and then for its weekday schedule. Only the first may change.
+        const days = () => h.run("rxBatchOperation")(grid, "days", grid.readSelection(), "search");
+        recalculate();
+        const weekdays = days();
+        assert.equal(weekdays.plan[1].reason, "用法・期間を再確認");
+        await second.periodRead;
+        assert.equal(days().plan[1].reason, "曜日指定");
+        assert.ok(weekdays.current());
+        grid.instructions[0].value = {pattern: "daily"};
+        recalculate();
+        const daily = days();
+        assert.equal(daily.targets.length, 1);
+        await second.periodRead;
+        assert.equal(days().targets.length, 2);
+        assert.ok(!daily.current(), "do not add a newly eligible Rp to an open proposal");
+      }
+      recalculate();
+      const selection = grid.readSelection(), periodRows = grid.rowsOf(first);
+      assert.ok(selection.current({periodRows}));
+      if (kind === "mix") {
+        const row = grid.rows()[2], code = row.dataset.code;
+        row.dataset.code = "690000009";
+        assert.ok(!selection.current({periodRows}), "the product bound to the mixture changed");
+        row.dataset.code = code;
+        grid.prep.mixes[0].ratio_text = "2:1";
+      } else grid.instructions[0].value.pattern = "cycle";
+      assert.ok(!selection.current({periodRows}), "check the original value even while its warning hides it");
+      await second.periodRead;
+      assert.ok(!selection.current({periodRows}), "a calculated end cannot mask a changed ratio or instruction");
+    }
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {restore(); h.restore();}
+}
+
+async function checkCancelledDays() {
+  let dialog;
+  const h = rxWorkspaceHarness({readBasis: "rx_51"}), restore = batchDialogs(node => {dialog = node;});
+  try {
+    const form = readForm(h, [line(1)]);
+    const {grid} = form, [rp] = grid.rps();
+    const previews = () => h.posts.filter(([path]) => path.endsWith("prescription.preview"));
+    const open = () => {
+      form.querySelector(".rx-page-find").click();
+      const range = dialog.querySelector(".rx-batch-range");
+      range.value = "selected"; range.listeners.change();
+      button(dialog, "該当する剤の日数を変更").click();
+      h.type(dialog, "14", grid.bulkDays);
+    };
+    await settle(); h.flush(); await settle();
+    grid.toggleSelection(grid.rows()[0]);
+    const initial = previews().length;
+    open();
+    dialog.close();
+    h.flush(); await settle();
+    assert.equal(previews().length, initial, "closing without a prescription edit needs no comparison");
+    for (const [day, dismiss] of [[23, () => dialog.close()], [24, () => button(dialog, "一括入力をやめる").click()]]) {
+      const before = previews().length;
+      h.type(form, "2026-12-" + day, rp.inputs.started_on);
+      open();
+      await settle(); h.flush(); await settle();
+      assert.equal(rp.inputs.ended_on.value, "2026-12-" + (day + 6));
+      assert.equal(previews().length, before);
+      dismiss();
+      assert.equal(h.run("rxProblems")(form).length, 0);
+      assert.match(form.querySelector(".rx-read-status").getAttribute("aria-label"), /^要入力0件/);
+      assert.ok(form.querySelector(".rx-read-next").hidden);
+      h.flush(); await settle();
+      assert.equal(previews().length, before + 1);
+      assert.match(content(form.querySelector(".rx-outlook")), /比べる前回の処方はありません/);
+      const [sent] = previews().at(-1)[1].values.lines;
+      assert.equal(sent.ended_on, rp.inputs.ended_on.value);
+      assert.equal(sent.days, 7);
+    }
+    h.type(form, "", rp.inputs.days);
+    h.press(form, "F8");
+    assert.ok(document.activeElement === rp.inputs.days);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {restore(); h.restore();}
+}
+
+async function checkSelectedBatches() {
+  let dialog;
+  const h = rxWorkspaceHarness(), restore = batchDialogs(node => {dialog = node;});
+  try {
+    const source = record([1, 2, 3, 4, 5, 6].map(i => line(i, {drug_name: (i === 3 ? "別名" : "対象") + i}))
+      .concat(line(7, {rp_no: 4}), line(8, {rp_no: 5, form: "3"}), line(9, {rp_no: 6, form: "5"})));
+    source.prep_groups = [{group_no: 1, kind: "crush", positions: [1, 2]}];
+    source.instructions = [
+      {kind: "schedule", status: "confirmed", targets: [{scope: "rp", number: 4}], value: {pattern: "weekdays", weekdays: ["mon"]}},
+      {kind: "narcotic_pca", status: "unknown", targets: [{scope: "line", number: 9}]},
+    ];
+    const receipt = {patient_id: 1, receipt_id: 10, version: 2};
+    const form = h.run("rxForm")(1, source, () => {}, {receipt}), {grid} = form;
+    await settle();
+    const rows = grid.rows(), [a, b, c, peer, d, e] = rows;
+    for (const row of [a, b, c, d, e]) grid.toggleSelection(row);
+    d.dataset.pageAway = e.dataset.pageAway = "1";
+    d.amountRow.hidden = false;
+    peer.inputs.drug_name.focus();
+    const read = () => grid.readSelection(h.run("rxBatchMatches")(grid, [], "対象", false).shown);
+    const numbers = list => Array.from(list, row => rows.indexOf(row) + 1);
+    const assess = range => h.run("rxBatchOperation")(grid, "days", read(), range);
+    const page = assess("page"), all = assess("selected");
+    assert.deepEqual(numbers(page.candidates), [1, 2]);
+    assert.deepEqual(numbers(all.candidates), [1, 2, 3, 5, 6]);
+    assert.deepEqual(numbers(read().hidden), [3, 5, 6]);
+    assert.ok(page.allowed && all.allowed && all.requiresReview);
+    assert.deepEqual(Array.from(all.targets, item => item.rp.number), [1, 3]);
+    assert.match(all.plan[1].reason, /同じ剤に対象外/);
+    assert.deepEqual(numbers(read().targets("group", null, grid.prep.groups[0])), [1, 2]);
+    assert.deepEqual(numbers(read().targets("group", null, {...grid.prep.groups[0]})), []);
+    const stale = assess("page");
+    receipt.version++;
+    assert.ok(!stale.current());
+    const beforeInstruction = assess("page");
+    grid.instructions[0] = {...grid.instructions[0]};
+    assert.ok(!beforeInstruction.current());
+    const group = grid.prep.groups[0];
+    const replaced = assess("page");
+    grid.prep.groups[0] = {...group};
+    assert.ok(!replaced.current());
+    const changed = assess("page");
+    grid.prep.groups[0].keys = [a.dataset.key, peer.dataset.key];
+    assert.ok(!changed.current());
+    grid.prep.groups[0] = group;
+    const search = () => {
+      form.querySelector(".rx-page-find").click();
+      h.type(dialog, "対象", dialog.querySelector("input"));
+      return dialog.querySelector(".rx-batch-range");
+    };
+    const choose = range => {
+      const field = dialog.querySelector(".rx-batch-range");
+      field.value = range; field.listeners.change();
+    };
+    const days = () => button(dialog, "該当する剤の日数を変更");
+    const initial = values(grid);
+    const range = search();
+    assert.match(content(dialog), /このページで選択 2薬.*全選択 5薬/);
+    assert.ok(days().disabled);
+    choose("page");
+    assert.ok(!days().disabled);
+    h.type(dialog, "", dialog.querySelector("input"));
+    assert.ok(days().disabled && !range.value, "clearing the query must not silently extend the chosen scope");
+    h.type(dialog, "対象", dialog.querySelector("input"));
+    choose("page");
+    b.dataset.pageAway = "1"; delete d.dataset.pageAway;
+    days().click();
+    assert.ok(dialog.open && !grid.bulkDays);
+    assert.match(content(dialog), /選び直してください/);
+    delete b.dataset.pageAway; d.dataset.pageAway = "1";
+    dialog.close();
+    const openDays = scope => {
+      search(); choose(scope); days().click();
+      assert.ok(dialog.open && dialog.contains(grid.bulkDays));
+      h.type(dialog, "14", grid.bulkDays);
+      assert.match(content(dialog), /7日 → 14日/);
+    };
+    openDays("page");
+    dialog.close();
+    assert.ok(!grid.bulkDays && values(grid) === initial);
+    for (const change of [
+      () => {b.dataset.pageAway = "1"; delete d.dataset.pageAway;},
+      () => {grid.toggleSelection(c); grid.toggleSelection(peer);},
+      () => {h.model.readOnly = true;},
+    ]) {
+      openDays("page");
+      change();
+      button(dialog, "日数を反映").click();
+      assert.equal(values(grid), initial);
+      h.model.readOnly = false;
+      button(dialog, "一括入力をやめる").click();
+      delete b.dataset.pageAway; d.dataset.pageAway = "1";
+      if (peer.dataset.selected === "1") {grid.toggleSelection(peer); grid.toggleSelection(c);}
+    }
+    openDays("page");
+    button(dialog, "日数を反映").click();
+    assert.deepEqual(Array.from(grid.collect().lines.slice(0, 6), drug => drug.days), [14, 14, 7, 7, 7, 7]);
+    h.model.meta.write_level = "read_only";
+    button(form, "日数を戻す").click();
+    assert.deepEqual(Array.from(grid.collect().lines.slice(0, 6), drug => drug.days), [14, 14, 7, 7, 7, 7]);
+    h.model.meta.write_level = "clinical_confirm";
+    button(form, "日数を戻す").click();
+    assert.equal(values(grid), initial);
+    search(); choose("page");
+    button(dialog, "開始日を変更").click();
+    h.type(dialog, "2026-12-25", dialog.querySelector("input"));
+    grid.toggleSelection(a); grid.toggleSelection(peer);
+    button(dialog, "開始日を反映").click();
+    assert.ok(dialog.open && values(grid) === initial);
+    dialog.close();
+    grid.toggleSelection(peer); grid.toggleSelection(a);
+    openDays("selected");
+    button(dialog, "日数を反映").click();
+    assert.deepEqual(Array.from(grid.collect().lines.slice(0, 6), drug => drug.days), [14, 14, 7, 7, 14, 14]);
+    button(form, "日数を戻す").click();
+    for (const row of rows.slice(6)) grid.toggleSelection(row);
+    const rules = assess("selected");
+    assert.deepEqual(Array.from(rules.plan.slice(3), item => item.reason), ["曜日指定", "外用", "注射"]);
+    assert.equal(grid.instructions[1].kind, "narcotic_pca");
+    grid.openInstruction("schedule", rows[6]);
+    for (const field of ["days", "started_on"]) {
+      const pending = h.run("rxBatchOperation")(grid, field, read(), "selected");
+      assert.ok(!pending.allowed && !pending.targets.length);
+      assert.match(pending.reason, /未反映の追加指示/);
+    }
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {restore(); h.restore();}
 }
 
 async function checkRenumberedUndo() {
@@ -953,7 +1430,7 @@ async function checkSpareRowScopes() {
     assert.ok(grid.displayRx().rows.includes(spare));
     assert.deepEqual([...plan().facts.model.instructions[0].positions], [1]);
     assert.doesNotMatch(content(grid.instructionTarget(1)), /対象を再確認/);
-    const stale = h.run("rxBatchStale")(grid, "days", rows, plan(rows));
+    const stale = h.run("rxBatchStale")(grid, "days", plan(rows), rows);
     h.type(form, "1", spare.inputs.amount);
     assert.deepEqual(Array.from(plan(rows), p => p.reason), ["同じ剤に非表示の薬あり", "", ""]);
     assert.ok(stale());
@@ -1108,10 +1585,124 @@ async function checkChangedPrepDetails() {
   } finally {h.restore();}
 }
 
-module.exports = [checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin,
-  checkInstructionRules, checkRenumberedUndo, checkRemainingPackMember, checkLostPackTarget, checkPackDestination,
-  checkProcessingConflicts, checkRowUndoAfterDelete, checkRpOrderOnUndo, checkStartUndoAfterCancel, checkPackingScopes, checkBlankPackMember,
-  checkProcessingTargets, checkChangedPrepDetails, checkPaperSchedules, checkSpareRowScopes, checkCopiedPackingConflict,
-  checkHiddenPendingDrug, checkMovedPaperDrug, checkLostPaperTargetUndo, checkUntimedPackingConflict,
-  checkPackingAtDoseTime, checkPackingWithoutDoseTime, checkPackingTimeScopes, checkCrushGroupConflict]
-  .map(check => whenPharmacy(collected("1654 " + check.name, check)));
+// A medicine awaiting its name is part of its rp in the finder too; an added blank row never is.
+async function checkFinderPendingDrug() {
+  const paper = alternatePaper([line(1)]);
+  paper.checks = [];
+  paper.record.instruction_drafts = [];
+  addPendingDrug(paper);
+  await withPaperBatch(paper, async (h, form, begin, dialog) => {
+    const grid = form.grid, [rp] = grid.rps(), [first, pending] = grid.rows();
+    assert.ok(grid.needsName(pending));
+    begin();
+    button(form, "日数を反映").click();
+    assert.equal(rp.inputs.days.value, "14");
+    button(form, "日数を戻す").click();
+    form.querySelector(".rx-page-find").click();
+    assert.ok(!button(dialog(), "開始日を変更").disabled);
+    button(dialog(), "開始日を変更").click();
+    h.type(dialog(), "2026-12-25", dialog().querySelector("input"));
+    button(dialog(), "開始日を反映").click();
+    assert.equal(rp.inputs.started_on.value, "2026-12-25");
+    button(form, "開始日を戻す").click();
+    // A table selection cannot name the pending medicine, so its rp stays whole and untouched.
+    grid.toggleSelection(first);
+    form.querySelector(".rx-page-find").click();
+    const range = dialog().querySelector(".rx-batch-range");
+    for (const scope of ["page", "selected"]) {
+      range.value = scope; range.listeners.change();
+      assert.match(content(dialog()), /同じ剤に対象外の薬あり/);
+      assert.ok(button(dialog(), "開始日を変更").disabled);
+    }
+    range.value = "search"; range.listeners.change();
+    assert.ok(!button(dialog(), "開始日を変更").disabled);
+    assert.ok(!button(dialog(), "該当する剤の日数を変更").disabled);
+  });
+}
+
+async function checkFinderMovedPaperDrug() {
+  const paper = alternatePaper();
+  addPendingDrug(paper);
+  await withPaperBatch(paper, async (h, form, begin, dialog) => {
+    const grid = form.grid, pending = grid.rows()[1], [, target] = grid.rps();
+    grid.moveRow(pending, target);
+    begin();
+    button(form, "1剤1薬の内訳").click();
+    assert.match(content(dialog()), /剤2　隔日/);
+    assert.doesNotMatch(content(dialog()), /非表示の薬あり/);
+    const choices = dialog().querySelector("select");
+    choices.value = "1"; choices.listeners.change();
+    assert.match(content(dialog()), /対象外: 隔日（紙の原本）/);
+    assert.equal(h.run("rxBatchPlan")(grid, "days")[1].source, "紙の原本");
+  });
+}
+
+async function checkFinderSpareRowStarts() {
+  let dialog;
+  const h = rxWorkspaceHarness(), restore = batchDialogs(node => {dialog = node;});
+  try {
+    const form = await copy(h, three()), grid = form.grid, [rp] = grid.rps();
+    const named = grid.rows();
+    grid.appendDrug(rp);
+    const open = scope => {
+      form.querySelector(".rx-page-find").click();
+      if (scope) {
+        const range = dialog.querySelector(".rx-batch-range");
+        range.value = scope; range.listeners.change();
+      }
+      button(dialog, "開始日を変更").click();
+      assert.match(content(dialog), /対象 3剤3薬/);
+      h.type(dialog, "2026-12-25", dialog.querySelector("input"));
+    };
+    for (const scope of ["", "search", "selected", "page"]) {
+      if (scope === "search") for (const row of named) grid.toggleSelection(row);
+      open(scope);
+      button(dialog, "開始日を反映").click();
+      assert.equal(rp.inputs.started_on.value, "2026-12-25", scope);
+      await settle();
+      button(form, "開始日を戻す").click();
+      assert.equal(rp.inputs.started_on.value, "", scope);
+    }
+    open("selected");
+    h.model.readOnly = true;
+    button(dialog, "開始日を反映").click();
+    assert.match(content(dialog), /処方の編集権限と受付を確認してください/);
+    assert.equal(rp.inputs.started_on.value, "");
+    h.model.readOnly = false;
+  } finally {restore(); h.restore();}
+}
+
+async function checkScopedPaperChange() {
+  for (const change of [draft => {draft.record.instruction_drafts[0].timings = ["morning"];},
+    draft => {draft.checks.push({kind: "instruction", rp: 2, read: "合成の追記"});}]) {
+    for (const scope of ["page", "selected"]) {
+      await withPaperBatch(alternatePaper(), async (h, form, begin, dialog) => {
+        const grid = form.grid, before = values(grid);
+        for (const row of grid.rows().slice(1)) grid.toggleSelection(row);
+        form.querySelector(".rx-page-find").click();
+        const range = dialog().querySelector(".rx-batch-range");
+        range.value = scope; range.listeners.change();
+        button(dialog(), "該当する剤の日数を変更").click();
+        h.type(dialog(), "14", grid.bulkDays);
+        change(grid.paperSource().draft);
+        button(dialog(), "日数を反映").click();
+        assert.match(content(dialog()), /対象の薬や指示が変わりました/, scope);
+        assert.equal(values(grid), before);
+        button(dialog(), "一括入力をやめる").click();
+      });
+    }
+  }
+}
+
+module.exports = [
+  ...[checkSelectedBatches, checkCalculatedEndDuringBatch, checkCalculatedEndDuringStart, checkRecalculatedInstructions,
+    checkCancelledDays, checkDoDaysPermission, checkVoidedHistoryDraft, checkFinderPendingDrug, checkFinderMovedPaperDrug,
+    checkFinderSpareRowStarts, checkScopedPaperChange]
+    .map(check => whenPharmacy(collected("1786 " + check.name, check))),
+  ...[checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin,
+    checkInstructionRules, checkRenumberedUndo, checkRemainingPackMember, checkLostPackTarget, checkPackDestination,
+    checkProcessingConflicts, checkRowUndoAfterDelete, checkRpOrderOnUndo, checkStartUndoAfterCancel, checkPackingScopes, checkBlankPackMember,
+    checkProcessingTargets, checkChangedPrepDetails, checkPaperSchedules, checkSpareRowScopes, checkCopiedPackingConflict,
+    checkHiddenPendingDrug, checkMovedPaperDrug, checkLostPaperTargetUndo, checkUntimedPackingConflict,
+    checkPackingAtDoseTime, checkPackingWithoutDoseTime, checkPackingTimeScopes, checkCrushGroupConflict]
+    .map(check => whenPharmacy(collected("1654 " + check.name, check)))];

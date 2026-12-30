@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "服用時点の表で回数や期間に矛盾があるときに量や包装を誤って表示する問題を修正",
+  "summary": "朝夕の薬に時点の指定がなく「1日1回」とある場合、朝夕の両方に量や包装を表示せず、確認を促します。朝の指示に矛盾がある期間は「全件に戻す」を押しても、夕の欄に朝夕を合わせた1日量や全量を表示しません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "処方全体に朝だけの指定日があっても、夕だけ服用する薬を夕の組から別包にできます。朝の指示やほかの薬の包装、一括変更の条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_dose_view.js",
+    "mcs/views/local_chat/pharmacy_schedule_view.js",
+    "mcs/views/local_chat/pharmacy_prep_plan.js"
+  ]
+}

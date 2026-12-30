@@ -52,7 +52,7 @@ function trackEditor(control, dirty, label) {
 function revealEditorField(input) {
   for (let parent = input.parentElement; parent; parent = parent.parentElement) {
     if (parent.tagName === "DETAILS") parent.open = true;
-    if (parent.classList.contains("tabbed-panel")) parent.reveal?.();
+    if (parent.matches(".tabbed-panel")) parent.reveal?.();
     // A part that hides its own fields (a closed rp detail row) opens itself.
     parent.revealField?.();
   }
@@ -688,7 +688,7 @@ function formProblems(form, jump = null) {
     if (focus) {summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});}
     return true;
   }
-  return {summary, clear, unmark, show};
+  return {summary, clear, unmark, show, linkFor: input => marked.get(input)?.link};
 }
 
 function recordProblems(form, spec, error, keypersons) {

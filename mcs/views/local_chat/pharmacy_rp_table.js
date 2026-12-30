@@ -6,16 +6,10 @@
 const RX_MAX_LINES = 60;
 const RX_ROW_ACTIONS = [];
 const RX_PREP = {};
-// Row menu item: {keys, label, disabled(row, grid), run(row, grid)}.
+// Row menu items read their targets together and recheck them before opening an editor.
 function rxRowAction(action) {RX_ROW_ACTIONS.push(action);}
 // Preparation hooks: init(grid, unmark), cell(row, grid), legend(node, grid, changes, numbers).
 function rxPrepHooks(hooks) {Object.assign(RX_PREP, hooks);}
-
-// Only mixtures kept in the review have a current number. Keep the original ID for editing and undo.
-function rxMixLabel(original, numbers) {
-  const current = numbers.get(original);
-  return current ? `混合${current}` : `元の混合${original}`;
-}
 
 function rxShown(node, root) {
   for (let at = node; at && at !== root; at = at.parentNode) if (at.hidden) return false;
@@ -67,16 +61,18 @@ function rxMenu(form) {
       const button = el("button", null, "rx-menu-item", {type: "button", role: "menuitem", tabIndex: -1});
       button.append(el("span", item.label));
       if (item.hint) button.append(el("kbd", item.hint));
-      button.disabled = Boolean(item.disabled);
+      // Keep the selection shortcut in focus on an empty row. Otherwise Space would insert a row.
+      if (item.disabled && item.keepFocus) button.setAttribute("aria-disabled", "true");
+      else button.disabled = Boolean(item.disabled);
       button.onmousedown = event => event.preventDefault();
-      button.onclick = () => {if (!button.disabled) {close(false); return item.run();}};
+      button.onclick = () => {if (!item.disabled && !button.disabled) {close(false); return item.run();}};
       node.append(button);
       return {...item, button};
     });
     place.append(node);
     anchor?.setAttribute("aria-expanded", "true");
     open = {node, back, anchor, entries};
-    (entries.find(entry => !entry.disabled) || entries[0])?.button.focus();
+    (entries.find(entry => !entry.button.disabled) || entries[0])?.button.focus();
     return node;
   };
   // Keys while a menu is open; true when the key belonged to the menu.
@@ -693,19 +689,104 @@ function rxGrid(record, options = {}) {
     for (const rp of rps()) rp.refreshHead();
   };
   grid.prep = prep;
-  // The display index is a snapshot. A control can change without a row
-  // operation, and an asynchronously filled end date has no input event.
-  let generation = 0;
-  grid.invalidateDisplay = () => {generation++;};
+  // A calculated end changes the display without changing the inputs to the calculation.
+  let generation = 0, lastEdit = 0;
+  grid.invalidateDisplay = () => {lastEdit = ++generation;};
   for (const type of ["input", "change"]) table.addEventListener(type, grid.invalidateDisplay, true);
-  grid.displayScope = () => {
-    const snapshot = generation, available = grid.changeScope?.();
+  grid.sameEdition = () => {
     const {prescription_id, patient_id, version} = grid.viewSource?.() || {};
     return () => {
-      if (snapshot !== generation || available && !available()) return false;
       const source = grid.viewSource?.();
       return source?.prescription_id === prescription_id && source?.patient_id === patient_id && source?.version === version;
     };
+  };
+  grid.displayRevision = () => {
+    const snapshot = generation, same = grid.sameEdition();
+    return ({allowCalculatedEnd = false} = {}) =>
+      snapshot >= (allowCalculatedEnd ? lastEdit : generation) && same();
+  };
+  grid.displayScope = () => {
+    // The view also expires with the reader and the permissions, not only the edition.
+    const current = grid.displayRevision(), available = grid.changeScope?.();
+    const sameReader = rxEditionScope(() => grid.viewSource?.());
+    return options => current(options) && sameReader() && (!available || available());
+  };
+  // Selection is local to the table. It never invalidates a prescription view, a Do source or undo.
+  let selectionGeneration = 0;
+  const marked = row => row.dataset.selected === "1";
+  const selectable = row => row.inputs.drug_name.value.trim() && row.dataset.key;
+  const onPage = row => row.dataset.pageAway === undefined && rxShown(row, table);
+  const drawCount = () => {
+    const lines = grid.lineCount, selected = allRows().filter(row => marked(row) && selectable(row)).length;
+    const total = lines > RX_MAX_LINES ? `薬剤 ${lines} / ${RX_MAX_LINES}　${rxOverLimit(lines)}` :
+      lines >= RX_MAX_LINES ? `薬剤 ${lines} / ${RX_MAX_LINES}　上限の${RX_MAX_LINES}行です。追加や復元には空きが必要です。` :
+        `薬剤 ${lines} / ${RX_MAX_LINES}`;
+    count.textContent = total + (selected ? `　選択 ${selected}薬` : "");
+  };
+  grid.operationScope = grid.displayScope;
+  grid.toggleSelection = row => {
+    if (!table.contains(row) || !grid.rpOf(row) || !marked(row) && !selectable(row) || !grid.operationScope()()) return;
+    const on = !marked(row);
+    row.dataset.selected = on ? "1" : "";
+    row.setAttribute("aria-selected", String(on));
+    selectionGeneration++;
+    drawCount();
+  };
+  // The finder filters its own list, not the table. A continuation row is never a second medicine.
+  grid.readSelection = (matches = null) => {
+    const rx = grid.displayRx(), all = rx.rows, keys = all.map(row => row.dataset.key);
+    const rows = all.filter(selectable), selected = rows.filter(marked);
+    const found = row => !matches || matches.has(row);
+    const search = rows.filter(found), visible = search.filter(onPage);
+    // A medicine still awaiting its name cannot be selected, yet it shares its rp's date and days.
+    const unnamed = all.filter(row => found(row) && grid.needsName(row));
+    const page = visible.filter(marked), hidden = selected.filter(row => !page.includes(row));
+    const valid = grid.operationScope(), revision = selectionGeneration, edition = generation;
+    const pending = grid.instructionInput ? "未反映の追加指示があります。" : grid.prepInput ? "未反映の調剤方法があります。" : "";
+    const reason = !valid() ? "処方の編集権限と受付を確認してください。" :
+      keys.some(key => !key) || new Set(keys).size !== keys.length ? "薬の行を特定できません。" : "";
+    // References catch replacement under a reused number. Values catch a change without an input event.
+    const sources = () => [...rps(), ...allRows(), ...prep.groups, ...prep.mixes, ...grid.instructions];
+    // A calculated end can change a mixture warning and hide or reveal an
+    // instruction's value. Compare the inputs, including the original bindings.
+    // The display resolves DOM and preparation references to their live targets.
+    const values = data => JSON.stringify([data.lines, prep.groups, prep.mixes,
+      data.rows.filter(row => row.line.mix_no).map(grid.mixMember),
+      grid.instructions.map(({_rps, _preps, ...item}, i) => [item, data.instructions[i].targets]),
+      data.instruction_state, data.unreadable_targets, grid.paperSource?.()?.draft?.record?.instruction_drafts,
+      grid.paperSource?.()?.draft?.checks]);
+    const refs = sources(), before = values(rx);
+    const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
+    // Ordinary views need the exact snapshot. An operation names the rows whose
+    // periods it relies on. Elsewhere only a newly calculated end may differ.
+    const samePrescription = (periodRows = null) => {
+      const scope = {allowCalculatedEnd: periodRows !== null};
+      if (reason || !valid(scope) || !rx.displayCurrent(scope) ||
+          !same(refs, sources()) || !same(keys, all.map(row => row.dataset.key))) return false;
+      const data = grid.displayRx();
+      if (periodRows && edition !== generation) data.lines.forEach((line, i) => {
+        if (!rx.lines[i].ended_on && line.ended_on && !periodRows.includes(all[i])) {
+          line.ended_on = grid.rpOf(all[i]).enteredEnd();
+        }
+      });
+      return before === values(data);
+    };
+    const sameMarked = () => revision === selectionGeneration && same(selected, rows.filter(marked));
+    const samePage = () => same(page, rows.filter(row => marked(row) && onPage(row) && found(row)));
+    const current = ({selection = true, checkPage = false, periodRows = null} = {}) =>
+      rx.pending === (grid.prepInput || grid.instructionInput) &&
+      (!selection || sameMarked()) && (!checkPage || samePage()) && samePrescription(periodRows);
+    const targets = (scope, origin = null, item = null) => {
+      if (scope === "origin") return rows.filter(row => row === origin);
+      if (scope === "withOrigin") return rows.filter(row => row === origin || selected.includes(row));
+      if (scope === "group" && prep.groups.includes(item)) return rows.filter(row => item.keys.includes(row.dataset.key));
+      if (scope === "mix" && prep.mixes.includes(item)) return rows.filter(row => row.line.mix_no === item.mix_no);
+      if (scope === "selected") return selected;
+      if (scope === "page") return page;
+      if (scope === "search") return search;
+      return [];
+    };
+    return {rx, rows, selected, search, unnamed, visible, page, hidden, revision, edition, pending, reason, current, sameSelection: sameMarked, samePrescription, targets};
   };
   const notify = () => {grid.invalidateDisplay(); draw(); options.changed?.();};
   grid.changed = notify;
@@ -739,7 +820,7 @@ function rxGrid(record, options = {}) {
   // Each end has its own validation mark. Recompute the form and its outlook once for the batch.
   let periodUpdate = null;
   function periodFilled(ended) {
-    grid.invalidateDisplay();
+    generation++;
     options.unmark?.(ended);
     periodUpdate ??= Promise.resolve().then(() => {
       periodUpdate = null;
@@ -829,9 +910,7 @@ function rxGrid(record, options = {}) {
       rp.addDrug.disabled = lines >= RX_MAX_LINES;
       if (rp.addDrug.disabled) for (const row of rowsOf(rp)) row.showKeyHint(false);
     }
-    count.textContent = lines > RX_MAX_LINES ? `薬剤 ${lines} / ${RX_MAX_LINES}　${rxOverLimit(lines)}` :
-      lines >= RX_MAX_LINES ? `薬剤 ${lines} / ${RX_MAX_LINES}　上限の${RX_MAX_LINES}行です。追加や復元には空きが必要です。` :
-        `薬剤 ${lines} / ${RX_MAX_LINES}`;
+    drawCount();
     if (pending) for (const input of Object.values(pending.inputs)) input.disabled = lines >= RX_MAX_LINES && !input.value;
     drawPreparation();
     for (const rp of list) rp.refreshHead();
@@ -907,6 +986,7 @@ function rxGrid(record, options = {}) {
     row.drugChanged = () => {
       const wasNamed = named;
       named = Boolean(name.value.trim());
+      if (marked(row) && !named) grid.toggleSelection(row);
       if (named) row.wasNamed = true;
       if (row.line.mix_no || named !== wasNamed && prep.groups.some(g => g.keys.includes(row.dataset.key))) drawPreparation();
       grid.rpOf(row)?.checkInstructions();
@@ -1152,7 +1232,9 @@ function rxGrid(record, options = {}) {
     });
     rp.hasSpacing = () => Number(interval.value) > 1 || supplements.fields.some(field => field.kind.value === "3");
     // ---- The period: the end follows the start and the days unless it was typed (the server keeps the same rule).
-    let derived = false, endCleared = false, periodRequest, periodPaused = false;
+    let calculatedEnd = "", endCleared = false, periodRequest, periodPaused = false;
+    // A value can be replaced without an input event. Only the actual result follows the start and days.
+    const isCalculated = () => !!calculatedEnd && ended.value === calculatedEnd;
     rp.cancelPeriod = () => {
       periodRequest?.cancel();
       periodRequest = null;
@@ -1174,9 +1256,9 @@ function rxGrid(record, options = {}) {
           periodRequest.asked.started_on === started.value && periodRequest.asked.days === String(count)) return;
       rp.cancelPeriod();
       const show = () => {periodText.textContent = rxPeriodText(started.value, ended.value); rp.refreshHead();};
-      if (ended.validity?.badInput || (onlyDerived && ended.value && !derived)) {show(); return;}
-      if (derived) ended.value = "";
-      derived = false;
+      if (ended.validity?.badInput || (onlyDerived && ended.value && !isCalculated())) {show(); return;}
+      if (isCalculated()) ended.value = "";
+      calculatedEnd = "";
       periodNote.textContent = "";
       rp.periodWarning.textContent = "";
       show();
@@ -1197,7 +1279,7 @@ function rxGrid(record, options = {}) {
               started.value !== asked.started_on || rxNumber(days.value) !== count) return;
           if (!data.ended_on) throw new Error();
           ended.value = data.ended_on;
-          derived = true;
+          calculatedEnd = ended.value;
           periodNote.textContent = "開始日から計算";
           show();
           await periodFilled(ended);
@@ -1216,34 +1298,35 @@ function rxGrid(record, options = {}) {
       if (event?.rxFilled) return;
       rp.cancelPeriod();
       endCleared = !ended.value && !ended.validity?.badInput;
-      derived = false; periodNote.textContent = ""; rp.periodWarning.textContent = "";
+      calculatedEnd = ""; periodNote.textContent = ""; rp.periodWarning.textContent = "";
       periodText.textContent = rxPeriodText(started.value, ended.value);
       rp.refreshHead();
     });
     for (const control of [started, days, interval]) control.addEventListener("input", () => rp.refreshPeriod());
     started.addEventListener("input", () => {rp.startFromBand = false; rp.startFromCarried = false;});
-    rp.draftDates = () => [Boolean(rp.startFromBand), derived, endCleared];
+    rp.draftDates = () => [Boolean(rp.startFromBand), isCalculated(), endCleared];
+    rp.enteredEnd = () => isCalculated() ? null : ended.value || null;
     rp.restoreDates = ([band, calculated, cleared]) => {
       rp.startFromBand = band;
       rp.startFromCarried = false;
-      derived = false;
+      calculatedEnd = "";
       endCleared = cleared;
       rp.refreshPeriod();
       if (calculated && ended.value) {
-        derived = true;
+        calculatedEnd = ended.value;
         periodNote.textContent = "開始日から計算";
         rp.periodWarning.textContent = "";
       }
     };
-    rp.carry = () => ({startFromBand: rp.startFromBand, startFromCarried: Boolean(rp.startFromCarried), endDerived: derived, endCleared,
+    rp.carry = () => ({startFromBand: rp.startFromBand, startFromCarried: Boolean(rp.startFromCarried), endDerived: isCalculated(), endCleared,
       calculating: Boolean(periodRequest && !ended.value), warning: rp.periodWarning.textContent,
       direction: directions.save(), review: rp.reviewState()});
     rp.adopt = (state, {keepDirection = false} = {}) => {
       rp.startFromBand = state.startFromBand;
       rp.startFromCarried = Boolean(state.startFromCarried);
       endCleared = state.endCleared;
-      derived = Boolean(state.endDerived && ended.value);
-      periodNote.textContent = derived ? "開始日から計算" : "";
+      calculatedEnd = state.endDerived ? ended.value : "";
+      periodNote.textContent = calculatedEnd ? "開始日から計算" : "";
       rp.periodWarning.textContent = state.warning;
       if (!keepDirection && state.direction.selected?.name === usage.value) directions.restore(state.direction);
       rp.restoreReview(state.review);
@@ -1263,10 +1346,10 @@ function rxGrid(record, options = {}) {
     // course must survive a later change of the common start or day count.
     rp.keepEnteredDates = other => {
       const fixedStart = started.value && Boolean(rp.startFromBand) !== Boolean(other.startFromBand);
-      const fixedEnd = ended.value && derived !== other.endDerived;
+      const fixedEnd = ended.value && isCalculated() !== other.endDerived;
       if (fixedStart) rp.startFromBand = false;
       if (fixedEnd) {
-        derived = false;
+        calculatedEnd = "";
         periodNote.textContent = "個別に入力した終了日";
       }
       if (!ended.value && other.endCleared) endCleared = true;
@@ -1278,7 +1361,7 @@ function rxGrid(record, options = {}) {
     rp.hasInstructions = () => [form, formName, usage, days, times, perDay, interval, route, administration]
       .some(input => input.value.trim() || input.validity?.badInput) || timingBoxes.some(box => box.checked) ||
       supplements.fields.length || started.validity?.badInput || ended.validity?.badInput ||
-      (started.value && !rp.startFromBand) || (ended.value && !derived);
+      (started.value && !rp.startFromBand) || (ended.value && !isCalculated());
     rp.settleReads = async () => {
       directions.close();
       for (const row of rowsOf(rp)) row.closeDrugPicker?.();
@@ -1413,11 +1496,14 @@ function rxGrid(record, options = {}) {
   };
   grid.pendingRow = () => fresh.querySelector(".rx-drug");
   // Settle neither a highlighted choice nor an in-flight re-selection by submitting the old value.
-  grid.pendingChoice = () => {
+  grid.pendingChoice = ({resuming = false} = {}) => {
+    // An unfocused debounce is not a visible picker when resuming a parked
+    // form. It still blocks submission until the product choice is settled.
+    const blocks = input => !resuming || input === document.activeElement || input.getAttribute("aria-expanded") === "true";
     for (const rp of rps()) {
-      const drug = rowsOf(rp).find(row => row.choosingDrug());
+      const drug = rowsOf(rp).find(row => row.choosingDrug() && blocks(row.inputs.drug_name));
       if (drug) return drug.inputs.drug_name;
-      if (rp.directions.choosing()) return rp.inputs.usage;
+      if (rp.directions.choosing() && blocks(rp.inputs.usage)) return rp.inputs.usage;
     }
     return null;
   };
@@ -1668,14 +1754,22 @@ function rxGrid(record, options = {}) {
   function openRowMenu(row, back) {
     const rp = grid.rpOf(row);
     if (!rp || !grid.menu) return;
+    // Leaving a dose field fires change. Commit it before reading the menu's targets.
+    row.op.focus({preventScroll: true});
+    if (!table.contains(row) || grid.rpOf(row) !== rp) return;
     const list = rps(), at = list.indexOf(rp), rows = rowsOf(rp), index = rows.indexOf(row);
+    const selection = grid.readSelection();
+    const run = (action, current = () => selection.current({periodRows: [row]})) => {
+      if (current()) return action();
+      options.message?.("薬や選択範囲が変わりました。対象を確認して操作を開き直してください。");
+      if (back.isConnected) back.focus();
+    };
     const items = [
-      {label: "この行を選ぶ", hint: "Space", keys: [" "], run: () => {
-        const on = row.dataset.selected !== "1";
-        row.dataset.selected = on ? "1" : "";
-        row.setAttribute("aria-selected", String(on));
-        back.focus();
-      }},
+      {label: marked(row) ? "この行の選択を解除" : "この行を選ぶ", hint: "Space", keys: [" "], keepFocus: true,
+        disabled: !!selection.reason || !selection.rows.includes(row), run: () => run(() => {
+          grid.toggleSelection(row);
+          back.focus();
+        })},
       row.dataset.code && {label: "薬品を選び直す", run: row.reselectDrug},
       {label: "上に薬剤を挿入", hint: "Shift+O", keys: ["O"], disabled: grid.full(), run: () => grid.insertRow(rp, null, row)?.inputs.drug_name.focus()},
       {label: "下に薬剤を挿入", hint: "O", keys: ["o"], disabled: grid.full(), run: () => grid.insertRow(rp, row)?.inputs.drug_name.focus()},
@@ -1690,9 +1784,11 @@ function rxGrid(record, options = {}) {
       {label: "詳細を開く", hint: "D", keys: ["d", "D"], run: () => {row.openMore();}},
       grid.viewDrug && {label: "この薬を調剤別で見る", run: () => grid.viewDrug("prep", row, back)},
       grid.viewDrug && {label: "この薬の服用・投与を見る", run: () => grid.viewDrug("dose", row, back)},
-      ...RX_ROW_ACTIONS.map(action => ({label: action.label, hint: action.hint || action.key,
-        keys: action.keys || (action.key ? [action.key] : []), disabled: action.disabled?.(row, grid),
-        run: () => action.run(row, grid)})),
+      ...RX_ROW_ACTIONS.map(action => {
+        const plan = grid.prepOperation(action.type, row, null, selection);
+        return {label: action.label + plan.caption, hint: action.hint, keys: action.keys,
+          disabled: !plan.canOpen, run: () => run(() => action.run(row, grid), plan.current)};
+      }),
     ];
     grid.menu.show(row.querySelector(".rx-c-op"), "rx-menu", `${rp.getAttribute("aria-label")}の薬剤の操作`, items, back, row.op);
   }
@@ -1989,7 +2085,17 @@ function rxTablePages(form, grid, controls) {
   previous.onclick = () => {if (previous.getAttribute("aria-disabled") !== "true") refresh(null, -1);};
   next.onclick = () => {if (next.getAttribute("aria-disabled") !== "true") refresh(null, 1);};
   refresh();
-  return {refresh, disconnect};
+  // The origin may be in a different tab. Retain the row until layout is
+  // available again, even when the number of pages changes in the meantime.
+  const bookmark = () => {
+    const row = anchor;
+    return () => {
+      if (!row || !table.contains(row)) return;
+      anchor = row;
+      refresh(row);
+    };
+  };
+  return {refresh, disconnect, bookmark};
 }
 
 // The draft retains incomplete rows. grid.collect() intentionally leaves unnamed drugs out of a prescription.
@@ -2114,6 +2220,7 @@ function rxDraftRows(form, grid) {
     const before = rp.inputs.usage.value;
     controls(rp).forEach((input, i) => {input.value = raw[i];});
     if (usageChanged) rp.directions.restore({selected: null, fixed: false});
+    else rp.directions.checkForm();
     if (before !== rp.inputs.usage.value) {
       rxNotify(rp.inputs.usage);
       rp.inputs.per_day.value = raw[5];
