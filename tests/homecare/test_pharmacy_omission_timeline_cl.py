@@ -1,40 +1,54 @@
-"""#1735 C05・L02。前回交付しなかった薬の欠落を、明示記録がある場合とない場合に分ける。すべて合成。
+"""#1735 C05・L02。前回交付しなかった薬を、理由を推測せず自動で戻さないこと。すべて合成。
 
 二つの経路は別物で、片方の結果をもう片方の実測にしない。
-- 明示記録あり: 純粋判定 `pharmacy_zero_dispense_followups.evaluate` に合成の調整記録を渡すだけ。
-  調整記録の保存とAPI接続（#1856）は製品にないため、製品全体では測っていない。
-- 明示記録なし: 製品の `prescription.preview`。直前の処方版との記載の差だけを示し、理由は持たない。
+- 純粋判定 `pharmacy_zero_dispense_followups.evaluate`: 合成の調整記録を辞書で渡すだけ。
+  調整記録の保存とAPI接続（#1856）は製品にない。
+- 製品のAPI: 調整記録なしで、次回見通し・保存・再読・前回Doを通す。
 
-C05の正解表は12/7の前回より前の処方を持たない。純粋判定は元処方・調整した回・今回の順に発行日が進むことを
-求めるため、候補の検査では11/9の元処方をここで補い、補わない形は保留になることも確かめる。
-純粋判定の結果は根拠のIDだけで、正解表の「前々回28日と前回0」という表示は検査しない。
+次の二つは現在できないことで、正しい動作として固定しない。
+- 調整記録がない製品の経路は欠落理由を示せない。L02は直前版にAがないため、欠落自体も出ない。
+- C05の定期候補（`regular_copy`）はAも候補に含み、Zだけを指定した保存を受け付けない。
+- C05の正解表は12/7より前の処方を持たない。12/7の処方そのものを元処方にすると、純粋判定は候補にできない。
+  候補の検査では11/9の元処方をここで補う。
+
+純粋判定は根拠のIDを返すだけで、正解表の「前々回28日と前回0」という表示は検査しない。
 """
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 from unittest import TestCase
 from unittest.mock import patch
 
 import homecare_testkit as kit
 from pharmacy_zero_dispense_followups import evaluate
+from rx_separate_testkit import separate_decision
 from rx_testkit import line
 from rx_timeline_cases import replay
-from test_pharmacy_medication_changes import _world
+from test_pharmacy_medication_changes import _copy, _drug, _world
 
 CODES = {"test-A-1": "690000101", "test-Z-1": "690000791"}
 SOURCE_DAY = "2026-11-09"  # L02の継続指示の日。C05では補った元処方の日。
 ACCESS = dict(patient_id=7, authorized=True)
 REF = dict(source_prescription_id=31, source_prescription_version=1, source_position=1)
+BUCKETS = ("candidates", "references", "excluded", "unresolved")
 
 
-def _drugs(case, *keys):
+def _drugs(case, *keys, dated=False):
     rows = []
     for number, key in enumerate(keys, 1):
         spec = case["lines"][key]
+        period = {k: case["previous"][k] for k in ("started_on", "ended_on")} if dated else {}
         rows.append(line(spec["name"], number, drug_code=CODES[spec["product"]], amount=spec["daily"],
                          unit=spec["unit"], days=spec["days"], timings=spec["timings"], per_day=1,
-                         usage="1日1回朝食後"))
+                         one_pack=True if spec["pack"] == "one_pack" else None, usage="1日1回朝食後", **period))
     return rows
+
+
+def _groups(case, *keys):
+    """正解表の包装指定。Aは一包化、Zは別包。"""
+    return [dict(group_no=number, kind=case["lines"][key]["pack"], positions=[number],
+                 timings=case["lines"][key]["timings"]) for number, key in enumerate(keys, 1)]
 
 
 def _paper(case, ident, day, lines, version=1):
@@ -60,55 +74,76 @@ class OmissionFollowupPureRule(TestCase):
         self.assertEqual(result["status"], "ok")
         return result
 
-    def only_candidate(self, result, record):
+    def only_candidate(self, papers, record):
+        result = self.judge(papers, [record])
         candidate, = result["candidates"]
+        revision = candidate["revision"]
+        self.assertIsInstance(revision, str)
+        self.assertTrue(revision)
         # 元の行と根拠だけを返す。日数・開始日・追加する行は持たない。
-        self.assertEqual(candidate, dict(REF, revision=candidate["revision"], evidence=[{
+        self.assertEqual(candidate, dict(REF, revision=revision, evidence=[{
             key: record[key] for key in ("adjustment_id", "version", "prescription_id", "prescription_version",
                                          "outcome")}]))
-        self.assertEqual([result[key] for key in ("references", "excluded", "unresolved")], [[], [], []])
+        self.assertEqual([result[key] for key in BUCKETS[1:]], [[], [], []])
+        self.assertEqual(self.judge(papers, [record])["candidates"], [candidate])
+        # 今回の版が進むと、以前の確認対象とは別になる。
+        newer = [dict(p, version=p["version"] + 1) if p["prescription_id"] == 35 else p for p in papers]
+        self.assertNotEqual(self.judge(newer, [record])["candidates"][0]["revision"], revision)
 
-    def nothing(self, result):
-        self.assertEqual([result[key] for key in ("candidates", "references", "excluded", "unresolved")],
-                         [[], [], [], []])
+    def nothing(self, papers, records):
+        result = self.judge(papers, records)
+        self.assertEqual([result[key] for key in BUCKETS], [[], [], [], []])
 
-    def test_c05_undelivered_full_amount_needs_an_explicit_record(self):
+    def test_c05_candidate_needs_an_explicit_record_and_an_absent_drug(self):
         case = replay("C05")
         event, = case["events"]
-        self.assertEqual((event["detail"]["prescribed"], event["detail"]["delivered"]), (28, 0))
-        self.assertIsNone(case["entry"]["reason"])
+        self.assertEqual({k: event["detail"][k] for k in ("prescribed", "delivered", "reason")},
+                         {"prescribed": 28, "delivered": 0, "reason": "sufficient_stock"})
+        self.assertEqual([(lot["amount"], lot["unit"]) for lot in case["stock"]], [(28, "日分")])
+        self.assertEqual((case["entry"]["absent"], case["entry"]["reason"]), (["A"], None))
+        self.assertEqual((case["expected"]["targets"], case["expected"]["untouched"]), (["A"], ["Z"]))
         both = _drugs(case, "A", "Z")
         source = _paper(case, 31, SOURCE_DAY, both)
         previous = _paper(case, 32, case["previous"]["issued_on"], both)
         current = _paper(case, 35, case["entry"]["issued_on"], _drugs(case, "Z"))
         record = _record(previous, "not_dispensed")
 
-        self.only_candidate(self.judge([source, previous, current], [record]), record)
-        self.nothing(self.judge([source, previous, current], []))
+        self.only_candidate([source, previous, current], record)
+        self.nothing([source, previous, current], [])
+        listed = self.judge([source, previous, dict(current, lines=both)], [record])
+        self.assertEqual((listed["candidates"], listed["excluded"]), ([], [dict(REF, reason="listed")]))
 
-        # 正解表のままの「前回の処方そのものを減数した」形は、元処方と調整した回が同じ日になり保留する。
-        same = dict(record, source_prescription_id=32)
-        result = self.judge([previous, current], [same])
-        self.assertEqual(result["unresolved"], [dict(REF, source_prescription_id=32, reason="period_unknown")])
-        self.assertEqual(result["candidates"], [])
+        # 前回の処方そのものを減数した形。候補にできないことは固定せず、黙って落とさないことだけを見る。
+        same = self.judge([previous, current], [dict(record, source_prescription_id=32)])
+        self.assertEqual(same["excluded"], [])
+        self.assertTrue(same["candidates"] or same["unresolved"])
 
-    def test_l02_omission_in_the_previous_edition_is_found_only_from_its_record(self):
+    def test_l02_record_is_not_taken_from_another_patient_or_an_old_edition(self):
         case = replay("L02")
-        edition = case["previous"]["version"]
-        self.assertEqual(case["events"][1]["detail"], {"edition": 2, "reason": "residual", "delivered": 0})
+        first, omitted = case["events"]
+        self.assertEqual((first["effective"][:10], first["detail"]), (SOURCE_DAY, {"edition": 1, "days": 28}))
+        self.assertEqual(omitted["detail"], {"edition": 2, "reason": "residual", "delivered": 0})
+        self.assertEqual((case["previous"]["absent"], case["entry"]["absent"]), (["A"], ["A"]))
         source = _paper(case, 31, SOURCE_DAY, _drugs(case, "A", "Z"))
         old = _paper(case, 32, case["previous"]["issued_on"], _drugs(case, "A", "Z"))
-        previous = _paper(case, 32, case["previous"]["issued_on"], _drugs(case, "Z"), version=edition)
+        previous = _paper(case, 32, case["previous"]["issued_on"], _drugs(case, "Z"),
+                          version=case["previous"]["version"])
         current = _paper(case, 35, case["entry"]["issued_on"], _drugs(case, "Z"), version=case["entry"]["version"])
         papers = [source, old, previous, current]
         record = _record(previous, "removed")
 
-        self.only_candidate(self.judge(papers, [record]), record)
-        self.nothing(self.judge(papers, []))
-        # 別の患者の同じ記録は使わない。旧版に付いた記録は現在の版の根拠にしない。
-        self.nothing(self.judge(papers, [dict(record, patient_id=8)]))
-        stale = self.judge(papers, [dict(record, prescription_version=1)])
-        self.assertEqual((stale["candidates"], stale["unresolved"]), ([], [dict(REF, reason="previous_changed")]))
+        self.only_candidate(papers, record)
+        self.nothing(papers, [])
+        self.nothing(papers, [dict(record, patient_id=8)])
+        for denied in (dict(patient_id=8), dict(authorized=False), dict(void_kind="wrong_patient", voided_at=1)):
+            self.nothing([dict(source, version=2, **denied) if "void_kind" in denied else dict(source, **denied),
+                          old, previous, current], [record])
+        for changed, records, reason in (
+                (papers, [dict(record, prescription_version=1)], "previous_changed"),
+                (papers + [dict(source, version=2, voided_at=1)], [record], "source_changed"),
+                ([source, old, previous, dict(current, department="合成外科")], [record], "source_changed")):
+            result = self.judge(changed, records)
+            self.assertEqual((result["candidates"], result["unresolved"]), ([], [dict(REF, reason=reason)]))
 
 
 class OmissionWithoutRecordProductRoute(TestCase):
@@ -120,42 +155,114 @@ class OmissionWithoutRecordProductRoute(TestCase):
         self.addCleanup(self.db.close)
         self.w = self.enterContext(_world(self.db))
 
-    def create(self, case, day, *keys):
-        entry = case["entry"]
-        return self.w.create(day, _drugs(case, *keys), institution=entry["institution"],
-                             department=entry["department"])
+    def site(self, case):
+        return {key: case["entry"][key] for key in ("institution", "department")}
+
+    def create_previous(self, case, day):
+        return self.w.create(day, _drugs(case, "A", "Z", dated=True), prep_groups=_groups(case, "A", "Z"),
+                             **self.site(case))
+
+    def current_values(self, case):
+        return self.w.values(case["entry"]["issued_on"], _drugs(case, "Z"), prep_groups=_groups(case, "Z"),
+                             **self.site(case))
+
+    def assert_only_z(self, case, rows):
+        """Zの製品・量・日数・時点はそのままで、期間や一包化は付かない。"""
+        spec = case["lines"]["Z"]
+        row, = rows
+        self.assertEqual((row["drug_name"], row["drug_code"], row["dosage"]["amount"], row["days"], row["timings"]),
+                         (spec["name"], CODES[spec["product"]], spec["daily"], spec["days"], spec["timings"]))
+        self.assertEqual((row["started_on"], row["ended_on"], row["one_pack"] or False), (None, None, False))
 
     def preview_current(self, case):
-        entry = case["entry"]
-        values = self.w.values(entry["issued_on"], _drugs(case, "Z"), institution=entry["institution"],
-                               department=entry["department"])
+        """試算は何も書かず、Aを行にも次回見通しにも足さない。"""
+        values = self.current_values(case)
         sent, before = deepcopy(values), self.db.total_changes
-        shown = self.w.write("prescription.preview", {"values": values})
+        shown = self.w.write("prescription.preview", {"values": values, "next_regular_outlook": True})
         self.assertEqual((self.db.total_changes, values), (before, sent))
-        self.assertEqual([row["drug_name"] for row in shown["lines"]], ["合成薬Z"])
+        self.assert_only_z(case, shown["lines"])
+        outlook = shown["next_regular_outlook"]
+        # #1856は未接続。交付0を確かめたことにはしない。接続したらこの値は変わる。
+        self.assertEqual((outlook["status"], outlook["zero_dispense_status"]), ("ready", "not_requested"))
+        self.assertEqual({item["drug_name"] for item in outlook["current"] + outlook["details"]},
+                         {case["lines"]["Z"]["name"]})
+        self.assertEqual(shown["marks"]["lines"], [])
+        self.assertNotIn("合成薬Z", str(shown["differences"]))
+        self.assertNotIn("残薬", str(shown["differences"]))
         return shown
 
-    def test_c05_previous_listing_shows_the_missing_drug_without_a_reason(self):
+    def save_and_reread(self, case, body):
+        preview = self.w.write("prescription.preview", body)
+        body.update(separate_decision(preview) if "registration" in preview else {"expected_digest": preview["digest"]})
+        body["request_key"] = f"{int(time.time() * 1000)}-synthetic-omission-{self.db.total_changes:06}"
+        saved = self.w.saved_course(self.w.write("prescription.create", body)["record"])
+        self.assert_only_z(case, saved["lines"])
+        self.assertEqual([(g["kind"], g["positions"]) for g in saved["prep_groups"]], [("separate", [1])])
+        return saved
+
+    def regular_copy(self, case, previous):
+        """定期候補からの前回Do。候補の行をすべて指定する形。"""
+        day = case["entry"]["issued_on"]
+        source, = self.w.regular(day)
+        self.assertEqual(source["prescription_id"], previous["prescription_id"])
+        return _copy(self.w, source, day, _drugs(case, "Z"), positions=source["positions"],
+                     prep_groups=_groups(case, "Z"), **self.site(case))
+
+    def assert_saved_routes(self, case, previous, others, *, regular=False):
+        """手入力と前回Do（copied_from）でZだけを保存し、再読しても以前の版が変わらない。"""
+        day = case["entry"]["issued_on"]
+        stored = [self.w.saved_course(rx) for rx in (previous, *others)]
+        routes = {"manual": lambda: {"values": self.current_values(case)},
+                  "do": lambda: _copy(self.w, previous, day, _drugs(case, "Z"), prep_groups=_groups(case, "Z"),
+                                      **self.site(case))}
+        if regular:
+            routes["regular"] = lambda: self.regular_copy(case, previous)
+        for name, body in routes.items():
+            with self.subTest(route=name):
+                saved = self.save_and_reread(case, body())
+                if name != "manual":
+                    self.assertEqual((saved["entry_method"], saved["copied_from"]),
+                                     ("copy", previous["prescription_id"]))
+                self.assertEqual([self.w.saved_course(rx) for rx in (previous, *others)], stored)
+                # 次の経路が同じ前回版を使えるように、保存した分は取り消す。
+                self.void(saved)
+
+    def void(self, rx):
+        self.w.write("prescription.void", {"id": rx["prescription_id"], "expected_version": rx["version"],
+                                           "kind": "entry_error", "note": "合成"})
+
+    def test_c05_previous_listing_shows_only_the_missing_drug_and_never_revives_it(self):
         case = replay("C05")
-        previous = self.create(case, case["previous"]["issued_on"], "A", "Z")
-        stored = self.w.saved_course(previous)
+        previous = self.create_previous(case, case["previous"]["issued_on"])
+        # 別患者・別診療科・取消済みの新しい処方は比較元にしない。
+        others = []
+        for day, extra in (("2026-12-21", dict(patient_id=kit.patient(self.db, self.w.actor)["patient_id"])),
+                           ("2026-12-22", {}), ("2026-12-23", dict(department="合成外科"))):
+            values = self.w.values(day, [_drug("B")], **{**self.site(case), **extra})
+            others.append(self.w.write("prescription.create", self.w.request(values))["record"])
+        self.void(others.pop(1))
+
         shown = self.preview_current(case)
         self.assertEqual(shown["previous"]["prescription_id"], previous["prescription_id"])
+        self.assertEqual(shown["line_pairs"], [[2, 1]])
         self.assertEqual([(row["position"], row["state"]) for row in shown["marks"]["missing"]], [(1, "missing")])
-        self.assertIn("合成薬A", shown["marks"]["missing"][0]["text"])
-        self.assertNotIn("残薬", str(shown["differences"]))
-        self.assertEqual(self.w.saved_course(previous), stored)
+        self.assertEqual([(g["kind"], g["state"], g["previous_positions"]) for g in shown["marks"]["groups"]],
+                         [("one_pack", "missing", [1])])
+        # 差はAの記載なしと、Aの一包化がなくなったことの二つだけ。
+        self.assertEqual(len(shown["differences"]), 2)
+        self.assertTrue(all("合成薬A" in text and "合成薬B" not in text for text in shown["differences"]))
+        self.assert_saved_routes(case, previous, others)
 
-    def test_l02_previous_edition_without_the_drug_leaves_nothing_to_flag(self):
+    def test_l02_missing_drug_is_not_restored_from_an_older_prescription(self):
         case = replay("L02")
-        source = self.create(case, SOURCE_DAY, "A", "Z")
-        previous = self.create(case, case["previous"]["issued_on"], "A", "Z")
-        previous = self.w.update(previous, lines=_drugs(case, "Z"), prep_groups=[], mixes=[])
+        source = self.create_previous(case, SOURCE_DAY)
+        previous = self.create_previous(case, case["previous"]["issued_on"])
+        previous = self.w.update(previous, lines=_drugs(case, "Z", dated=True), prep_groups=_groups(case, "Z"),
+                                 mixes=[])
         self.assertEqual(previous["version"], case["previous"]["version"])
-        stored = [self.w.saved_course(rx) for rx in (source, previous)]
 
         shown = self.preview_current(case)
-        # 直前版との差にはAが出ない。欠落を理由から追うには明示記録（未接続）が要る。
         self.assertEqual(shown["previous"]["prescription_id"], previous["prescription_id"])
-        self.assertEqual((shown["marks"]["missing"], shown["differences"]), ([], []))
-        self.assertEqual([self.w.saved_course(rx) for rx in (source, previous)], stored)
+        offered, = self.w.regular(case["entry"]["issued_on"])
+        self.assertEqual([row["line"]["drug_name"] for row in offered["rows"]], [case["lines"]["Z"]["name"]])
+        self.assert_saved_routes(case, previous, [source], regular=True)
