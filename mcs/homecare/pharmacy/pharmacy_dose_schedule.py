@@ -25,7 +25,9 @@ _EXCLUDED_FORMS = frozenset({"2", "3", "4", "5", "6", "9"})
 _EXCLUDED_INST_KINDS = frozenset({"injection", "injection_mix", "continuous_infusion", "narcotic_pca", "topical_mix"})
 _NON_DAILY = frozenset(p for p in SCHEDULE_PATTERNS if p not in ("daily", "prn_conditional"))
 _HOURLY = re.compile(r"[0-9]+時間(?:毎|ごと|おき|置き)")
-_PRINT_WEEKDAY = re.compile(r"(?:(?:薬袋|袋|分包紙)に)?曜日を印(?:字|刷)(?:する|してください)?")
+_PACKAGING_ONLY = re.compile(
+    r"(?:(?:一包化|粉砕)|(?:(?:薬袋|袋|分包紙)に)?(?:曜日|日付|患者名|氏名|服用量|薬品名)を印(?:字|刷))(?:する|してください)?")
+_DOSING_HINT = re.compile(r"月|朝|昼|夕|夜|食|就寝|起床|眠前|毎|日[に常]|[0-9]時|服用|内服|飲む|限り|のみ")
 _MEAL_SUFFIX = re.compile(r"直?[前後]")
 _KNOWN_NON_DAILY_RE = re.compile(
     r"隔日|隔週|奇数日|偶数日|(?:[2-9]|[1-9][0-9]+)日(?:ごと|毎|に[0-9]+回)|[0-9一二三四五六七八九十]+日(?:おき|置き)|"
@@ -248,7 +250,19 @@ def _check_text(text: str, slots: list[str], reasons: list[str], non_daily_code:
         if (count is not None and any(count != n for n in counts)) or (slots and mentioned and mentioned != set(slots)):
             _add(reasons, conflict_code)
         return
-    _add(reasons, non_daily_code if _KNOWN_NON_DAILY_RE.search(compact) else unconfirmed_code)
+    _add(reasons, non_daily_code if _KNOWN_NON_DAILY_RE.search(compact) or _HOURLY.search(compact) else unconfirmed_code)
+
+
+def _supplement_instruction(sup: dict) -> str:
+    """包装の説明と併記された服用条件も、用法の続きと同じ経路で照合する。"""
+    if sup["kind"] == "5":
+        return sup["text"]
+    clauses = re.split(r"[、,。;]", _compact_text(sup["text"]))
+    text = "、".join(part for part in clauses if part and not _PACKAGING_ONLY.fullmatch(part))
+    if sup["kind"] in ("6", "7"):  # 部位・1回量だけなら時点を変えない
+        if not (_DOSING_HINT.search(text) or _KNOWN_NON_DAILY_RE.search(text) or _DAILY_COUNT_PREFIX.search(text)):
+            return ""
+    return text
 
 
 def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, reasons: list[str]):
@@ -300,14 +314,9 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
         for sup in direction["supplements"]:
             if sup["kind"] == "1":
                 _add(reasons, "supplement_titration_unresolved")
-            elif sup["kind"] == "5":
-                _check_text(sup["text"], slots, reasons, "supplement_non_daily_unresolved", "supplement_conflict", "supplement_daily_unconfirmed", per_day=per_day)
-            else:
-                # 包装などの補足にも、用法と両立しない服用条件が書かれる。
-                clauses = re.split(r"[、,。;]", _compact_text(sup["text"]))
-                text = "、".join(part for part in clauses if not _PRINT_WEEKDAY.fullmatch(part))
-                if _KNOWN_NON_DAILY_RE.search(text) or _HOURLY.search(text):
-                    _add(reasons, "supplement_non_daily_unresolved")
+            elif sup["kind"] != "3":  # 隔日は上のspacingで保留済み
+                _check_text(_supplement_instruction(sup), slots, reasons, "supplement_non_daily_unresolved",
+                            "supplement_conflict", "supplement_daily_unconfirmed", per_day=per_day)
     return slots, source
 
 

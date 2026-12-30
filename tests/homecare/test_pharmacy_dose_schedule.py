@@ -76,6 +76,20 @@ class PharmacyDoseScheduleTests(TestCase):
             mixed = _dir(supplements=[{"kind": "2", "text": text}])
             self.assertIsNone(dose_schedule.expand_drug_schedule(_item(direction=mixed))["planned_doses"], text)
 
+    def test_non_usage_supplements_with_dosing_conditions(self):
+        for kind, text in (("2", "一包化、月に1回"), ("2", "袋に曜日を印字、月1回"),
+                           ("2", "一包化、月を服用"), ("2", "一包化、月朝のみ"), ("2", "一包化、〈月〉のみ"),
+                           ("2", "一包化、月（朝）"), ("2", "一包化、朝食のみ"), ("4", "粉砕、1日1回"),
+                           ("6", "右腕、毎月1回"), ("7", "1錠、朝食後")):
+            with self.subTest(kind=kind, text=text):
+                direction = _dir(supplements=[{"kind": kind, "text": text}])
+                out = dose_schedule.expand_drug_schedule(_item(direction=direction, ends_on=None, consecutive_days=14))
+                self.assertEqual((out["status"], out["planned_doses"], out["ends_on"]), ("unresolved", None, None))
+        for kind, text in (("2", "一包化、朝夕食後"), ("2", "薬袋に日付を印字"), ("4", "粉砕"),
+                           ("6", "右上腕"), ("7", "1回1/2錠")):
+            direction = _dir(supplements=[{"kind": kind, "text": text}])
+            self.assertEqual(dose_schedule.expand_drug_schedule(_item(direction=direction))["planned_doses"], 56, text)
+
     def test_daily_immediately_before_meals_with_known_slots(self):
         daily = _item(ends_on=None, consecutive_days=14, per_day=3, timings=["morning", "noon", "evening"])
         for text in ("1日3回 毎食直前", "１日３回朝昼夕食直後", "毎食直前に服用"):
