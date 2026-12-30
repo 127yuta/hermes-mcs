@@ -1951,6 +1951,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const {pointerId} = event, controller = new AbortController();
     const options = {capture: true, signal: controller.signal};
     const held = {};
+    // Blurring a composing field can scroll it into view before mouseup,
+    // moving the evidence link away from the pointer. Leave focus in the
+    // editor until a real click passes the link's ownership checks.
+    const jump = form.rxComposing && event.target?.closest("button");
+    if (jump?.closest(".rx-evidence-status")) {
+      held.jump = jump;
+      event.preventDefault();
+    }
     held.done = new Promise(resolve => {
       held.finish = () => {
         controller.abort();
@@ -2185,8 +2193,36 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
   };
   form.entryResume = {...resume, beginEdition, deferConflict,
-    toEvidence: (input, button) => navigation.move({input}, {label: "照合結果", heading: message,
-      restore: same => ({field: same && button, heading: message})})};
+    refreshEvidence: navigation.refreshOrigin,
+    toEvidence: (input, button, drugName, valid) => {
+      if (press?.jump === button && form.rxComposing) button.focus({preventScroll: true});
+      if (!form.contains(button) || !resume.ready() || !valid()) return;
+      // Keep the focused control visible even when its context cannot fit at high zoom.
+      const showTogether = (context, field) => {
+        context.scrollIntoView?.({block: "nearest", inline: "nearest"});
+        field.scrollIntoView?.({block: "nearest", inline: "nearest"});
+      };
+      // Keep the return link with the Rp identity, above the fields and
+      // independent of how many lines the other actions wrap onto.
+      const actions = input.closest(".rx-usage")?.querySelector(".rx-rp-head");
+      // Only the checked source row identifies the drug. A days field can
+      // belong to several drugs, and the open instruction can name another.
+      const visit = () => {
+        const name = el("strong", drugName, "rx-evidence-drug rx-batch-caption", {id: "rx-evidence-" + ++recordControlId});
+        actions.querySelector(".rx-rp-head-meta").after(name);
+        input.setAttribute("aria-describedby", [input.getAttribute("aria-describedby"), name.id].filter(Boolean).join(" "));
+        return () => {
+          name.remove();
+          const other = (input.getAttribute("aria-describedby") || "").split(" ").filter(id => id && id !== name.id);
+          if (other.length) input.setAttribute("aria-describedby", other.join(" "));
+          else input.removeAttribute("aria-describedby");
+        };
+      };
+      const restore = same => ({field: same && button, heading: message,
+        afterFocus: () => showTogether(button.closest(".rx-evidence-status"), button)});
+      if (actions && navigation.move({input}, {label: "照合結果", heading: message, actions, restore, valid, visit}) &&
+          actions.contains(navigation.back)) showTogether(actions, input);
+    }};
   form.usageSearchScope = () => rxWriteScope(form, patientId).visible;
   form.drugSearchScope = () => {
     const scope = rxWriteScope(form, patientId), version = edits;
@@ -3090,6 +3126,17 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     return Object.hasOwn(reasons, error.code) ? reasons[error.code] : "";
   };
+  // A delayed comparison can add or remove a summary above the table after
+  // navigation. Preserve the position at paint time, not when the request began.
+  const paintPreview = draw => {
+    const field = document.activeElement;
+    if (!grid.table.contains(field)) return draw();
+    const panel = scroller(), top = postStart(panel, field);
+    draw();
+    if (top != null && top >= 0 && top < panel.clientHeight && document.activeElement === field && field.isConnected) {
+      panel.scrollTop += postStart(panel, field) - top;
+    }
+  };
   const preview = async (canCompare = comparisonScope()) => {
     const turn = ++previewTurn, scope = rxWriteScope(form, patientId);
     // Either the editor or minute support can become unavailable while a comparison is in flight.
@@ -3132,16 +3179,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
       await waitForRelease();
       if (!active() || form.rxComposing || !scope.current() || !scope.writable() ||
           retireComparison(data.three_layer?.dispensing_sources)) return;
-      receiveIssues();
-      read?.duplicate(data.duplicate);
-      showMatches(data);
-      drawComparison(data, submission);
+      paintPreview(() => {
+        receiveIssues();
+        read?.duplicate(data.duplicate);
+        showMatches(data);
+        drawComparison(data, submission);
+      });
       if (data.period_review?.can_register === true) await compareExplicitStarts(submission, () => !busy && active());
     } catch (error) {
       await waitForRelease();
       if (!active() || form.rxComposing || !scope.current() || !scope.writable()) return;
-      comparisonFailed();
-      if (!error.fields?.length) entrySummary.append(el("strong", "調剤・服用"), el("span", "照合できません", "hc-quiet"));
+      paintPreview(() => {
+        comparisonFailed();
+        if (!error.fields?.length) entrySummary.append(el("strong", "調剤・服用"), el("span", "照合できません", "hc-quiet"));
+      });
       const reason = readError(error);
       if (!blocked && error.fields?.length) receiveIssues(error.positions, error.fields);
       if (reason) {

@@ -2391,6 +2391,10 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   --rx-unit-min: min(var(--rx-unit-height, var(--size-44)) + var(--space-4), 100svh);
   min-height: calc(3 * var(--size-44)); flex: 1 1 auto; min-width: 0;
 }
+/* Keep the medicine name above the days field clear of the sticky column headings. */
+.rx-main-area .rx-grid-scroll:has(.rx-evidence-drug) {
+  min-height: max(calc(3 * var(--size-44)), var(--rx-unit-min));
+}
 .rx-grid-scroll .rx-grid thead th { top: 0; }
 .rx-grid-scroll .rx-grid thead .rx-c-op { width: calc(var(--control) + 2 * var(--space-6)); }
 .rx-page-tools { display: flex; gap: var(--space-6); align-items: center; justify-content: end; min-width: 0; }
