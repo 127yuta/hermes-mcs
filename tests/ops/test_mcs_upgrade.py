@@ -91,6 +91,7 @@ def test_reconciliation_launcher_runs_verified_target_helper_without_fetch(
 def test_reconciliation_launcher_extracts_the_real_helper_and_dependencies(tmp_path, monkeypatch, capfd):
     repo, bare = _make_repo(tmp_path)
     files = ('mcs/_mcs_path.py', 'mcs/core/safe_io.py', 'mcs/core/mcs_util.py',
+             'mcs/core/mcs_values.py',
              'mcs/core/error_codes.py', 'mcs/core/provider_settings.py',
              'mcs/core/provider_settings_files.py', 'mcs/core/provider_settings_model.py',
              'mcs/core/provider_settings_read.py', 'mcs/core/provider_settings_write.py',

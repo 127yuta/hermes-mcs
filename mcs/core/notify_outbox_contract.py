@@ -3,7 +3,7 @@ import json
 import re
 import time
 
-from mcs_util import payload_hash, positive, strict_json
+from mcs_values import payload_hash, positive, strict_json
 
 INTERACTIVE_KINDS = frozenset({"new_messages", "signal", "daily_digest", "urgent_notice", "patient_history"})
 _KEY_RE = re.compile(r"[0-9a-f]{64}\Z")

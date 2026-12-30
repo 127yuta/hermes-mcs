@@ -5,7 +5,7 @@ import json
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from mcs_util import valid_hash
+from mcs_values import valid_hash
 
 
 class _Proof(NamedTuple):
