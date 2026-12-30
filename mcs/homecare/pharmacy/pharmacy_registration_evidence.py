@@ -1,4 +1,5 @@
 """処方の登録と訂正に付く根拠の受け口。照合は同じ取引で順に行って何も書かず、欄を持つ種類だけが保存の時に書く。"""
+from homecare_records import InvalidFields
 import pharmacy_carryover_registration as carryover_registration
 import pharmacy_onetime_store as onetime_store
 import pharmacy_period_origins as period_origins
@@ -44,6 +45,8 @@ def review(db, body, draft, read, ctx, *, base):
 
 def columns(body):
     """訂正の要求から、処方の欄に書く種類の値だけを取り出す。"""
+    if "read_carryover" in body:
+        raise InvalidFields(["read_carryover"])
     return {kind: body[kind] for kind in COLUMNS if kind in body}
 
 

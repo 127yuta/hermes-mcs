@@ -1,11 +1,16 @@
-"""#1874 読取り・手入力の前回調剤案採用を登録取引で再照合する合成試験。実行は親の統合検証に委ねる。"""
+"""#1874 読取り・手入力の前回調剤案採用を登録取引で再照合する合成試験。"""
 from copy import deepcopy
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 from homecare_records import InvalidFields
+import homecare_testkit as kit
 import pharmacy_read_carryover_registration as registration
+from test_pharmacy_medication_changes import _drug, _world
 
 
 def _line(pos, code, *, rp_no=1, timings=("morning",), usage="1日1回朝食後", days=28):
@@ -37,14 +42,22 @@ class ReadCarryoverRegistration(TestCase):
         self.ctx = SimpleNamespace(allowed=None)
 
     def review(self, body, draft):
-        with patch.object(registration.prescriptions, "prescription", return_value=deepcopy(self.previous)), \
-             patch.object(registration.sources, "key_of", return_value=20), \
+        selection = dict(state="ok", previous=deepcopy(self.previous), line_pairs={1: 1, 2: 2})
+        with patch.object(registration.sources, "key_of", return_value=20), \
              patch.object(registration.homecare_links, "require_patient_scope"):
-            return registration.review(None, body, draft, None, self.ctx, base="base")
+            return registration.review(None, dict(body, period_origins=[]), dict(draft, selection=selection),
+                                       None, self.ctx, base="base")
+
+    def offered(self):
+        request = {k: self.req[k] for k in ("entry_route", "previous")}
+        return self.review({"read_carryover": request}, _draft(self.lines))[2]["read_carryover"]["candidate_digest"]
 
     def test_adopted_group_is_matched_to_fresh_candidate_and_draft(self):
         draft = _draft(self.lines, prep_groups=[{"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning"], "label": "", "note": ""}])
-        digest, evidence, shown = self.review({"read_carryover": self.req, "request_key": "合成"}, draft)
+        with self.assertRaises(InvalidFields):
+            self.review({"read_carryover": self.req, "request_key": "合成"}, draft)
+        req = dict(self.req, candidate_digest=self.offered())
+        digest, evidence, shown = self.review({"read_carryover": req, "request_key": "合成"}, draft)
         self.assertTrue(digest and evidence["prescription_id"] == 100 and evidence["adopted"]["prep_groups"] == [self.group])
         self.assertEqual(shown["read_carryover"]["proposals"]["prep_groups"], [self.group])
 
@@ -64,6 +77,7 @@ class ReadCarryoverRegistration(TestCase):
         self.review({"read_carryover": good, "request_key": "合成"}, draft)
 
     def test_unoffered_or_unwritten_adoption_copy_conversion_and_non_regular_are_refused(self):
+        self.req["candidate_digest"] = self.offered()
         written = _draft(self.lines, prep_groups=[{"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning"], "label": "", "note": ""}])
         for mutate in (
                 lambda req: req["adopted"]["prep_groups"][0].update(positions=[1]),
@@ -78,3 +92,171 @@ class ReadCarryoverRegistration(TestCase):
         copied = _draft(self.lines, copied_from=100, prep_groups=written["prep_groups"])
         with self.assertRaises(InvalidFields):
             self.review({"read_carryover": deepcopy(self.req), "request_key": "合成"}, copied)
+        with self.assertRaises(InvalidFields):
+            self.review({"read_carryover": deepcopy(self.req)}, dict(written, prescription_kind="temporary"))
+
+
+class ReadCarryoverApi(TestCase):
+    def setUp(self):
+        self.enterContext(patch("mcs_util.load_config", return_value={}))
+        self.db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.w = self.enterContext(_world(self.db))
+        self.group = dict(group_no=1, kind="one_pack", positions=[1, 2], timings=["morning"])
+        self.lines = [_drug("A"), _drug("B")]
+        self.source = self.w.create("2026-12-01", self.lines, prep_groups=[self.group])
+        self.values = self.w.values("2026-12-29", self.lines)
+
+    def request(self):
+        return {"entry_route": "manual", "previous": {k: self.source[k] for k in ("prescription_id", "version")}}
+
+    def preview(self, **extra):
+        request = {**self.request(), **extra}
+        return self.w.write("prescription.preview", dict(values=self.values, read_carryover=request))["read_carryover"]
+
+    def adoption(self):
+        result = self.preview()
+        return dict(self.request(), adopted=result["proposals"], candidate_digest=result["candidate_digest"])
+
+    def reviewed(self, request, **extra):
+        version = self.db.execute("SELECT version FROM patients WHERE patient_id=?", (self.w.pid,)).fetchone()[0]
+        return self.w.request(self.values, read_carryover=request, period_origins=[{"origin": "manual"}] * 2,
+                              period_context={"generation": 1, "auto_used": True}, expected_patient_version=version, **extra)
+
+    def from_scan(self, kind, route):
+        from dataclasses import replace
+        import pharmacy_rx_products as products
+        import test_pharmacy_read_carryover_plan as scan
+        fixture = scan.TestReadSessionCarryover()
+        source = [{"drugs": [{}, {}]}] if kind == "rx" else None
+        held = replace(fixture._read(kind, [fixture._block(2)], sources=source), patient_id=self.w.pid, staff_id=self.w.actor,
+                       read_key="b" * 64, source_issued_on="2026-12-29" if kind == "rx" else None,
+                       dispensed_on="2026-12-29" if kind == "techo" else None)
+        store = self.enterContext(patch.object(registration.read_session, "STORE"))
+        store.read.return_value = held
+        self.enterContext(patch.object(registration.read_session, "gate", return_value=(None, held.generation)))
+        known = {}
+        for line in self.values["lines"]:
+            item = known[line["drug_code"]] = dict(name=line["drug_name"], unit="錠", form_code="1", generic=False)
+            line["selection_digest"] = products.selection_digest(line["code_system"], line["drug_code"], item)
+        self.enterContext(patch.object(products, "_lookup", return_value=known))
+        read = {"id": "a" * 24, "row_ids": [1, 2]}
+        request = dict(self.request(), entry_route=route)
+        result = self.w.write("prescription.preview", dict(values=self.values, read=read, read_carryover=request))
+        offer = result["read_carryover"]
+        self.assertEqual(offer["proposals"]["prep_groups"][0]["positions"], [1, 2])
+        self.values["prep_groups"] = [self.group]
+        request.update(adopted=offer["proposals"], candidate_digest=offer["candidate_digest"])
+        body = self.reviewed(request, read=read)
+        saved = self.w.write("prescription.create", body)["record"]
+        self.assertEqual(saved["entry_method"], "read")
+        self.assertEqual(saved["prep_groups"][0]["positions"], [1, 2])
+        store.consume.assert_called_once_with(read["id"])
+
+    def test_from_paper_scan(self):
+        self.from_scan("rx", "paper_qr")
+
+    def test_from_notebook_scan(self):
+        self.from_scan("techo", "techo_qr")
+
+    def test_preview_register_once_and_reject_correction_input(self):
+        before = self.db.total_changes
+        request = self.adoption()
+        self.assertEqual(self.db.total_changes, before)
+        self.assertEqual(request["adopted"]["prep_groups"][0]["positions"], [1, 2])
+        self.values["prep_groups"] = [self.group]
+        with self.assertRaises(InvalidFields):
+            self.w.request(self.values, read_carryover=request)
+        body = self.reviewed(request)
+        created = self.w.write("prescription.create", body)["record"]
+        self.assertFalse(created.get("copied_from"))
+        self.assertIsNone(created["period_confirmed_at"])
+        self.assertEqual(self.w.write("prescription.create", body)["record"], created)
+        key = created["prescription_id"]
+        audits = list(self.db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.create' "
+                                      "AND entity_id=?", (key,)))
+        self.assertEqual(len(audits), 1)
+        self.assertEqual(json.loads(audits[0][0])["read_carryover"]["adopted"], request["adopted"])
+        with self.assertRaises(InvalidFields):
+            self.w.write("prescription.update", dict(id=key, values={"note": "合成"}, expected_version=created["version"],
+                                                      read_carryover=request))
+
+    def test_applied_exclusion_is_verified_against_unmodified_offer(self):
+        self.source = self.w.create("2026-12-02", [_drug("A", pack_exclusion="preference"), _drug("B")])
+        request = self.adoption()
+        self.assertEqual(len(request["adopted"]["pack_exclusions"]), 1)
+        self.values["lines"][0]["pack_exclusion"] = "preference"
+        body = self.reviewed(request)
+        record = self.w.write("prescription.create", body)["record"]
+        self.assertEqual(record["lines"][0]["pack_exclusion"], "preference")
+
+    def test_earlier_or_stale_partner_cannot_replace_actual_comparison(self):
+        request = self.adoption()
+        self.values["prep_groups"] = [self.group]
+        body = self.reviewed(request)
+        self.w.create("2026-12-02", self.lines, prep_groups=[self.group])
+        before = self.db.execute("SELECT COUNT(*) FROM pharmacy_prescriptions").fetchone()[0]
+        with self.assertRaises(InvalidFields):
+            self.w.write("prescription.create", body)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM pharmacy_prescriptions").fetchone()[0], before)
+        with self.assertRaises(InvalidFields):
+            self.preview()
+
+    def test_manual_protection_json_keys_and_mismatched_claim(self):
+        result = self.preview(protected={"1": {"packing": {"morning": "cleared"}}})
+        self.assertFalse(result["proposals"]["prep_groups"])
+        self.assertTrue(result["conflicts"])
+        with self.assertRaises(InvalidFields):
+            self.preview(line_matches=[{"position": 2, "previous_position": 1}])
+        with self.assertRaises(InvalidFields):
+            self.preview(entry_route=[])
+        with self.assertRaises(InvalidFields):
+            self.preview(preview=1)
+
+    def test_only_temporary_cells_are_held_and_a_temporary_exclusion_is_not_reused(self):
+        import test_pharmacy_onetime_store as fixture
+        case = fixture.OnetimeStore()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        self.w = case.w
+        self.source = case.marked()
+        self.values = self.w.values(fixture.THIRD, fixture._lines(fixture.THIRD))
+        result = self.preview()
+        self.assertEqual([g["timings"] for g in result["proposals"]["prep_groups"]], [["morning"]])
+        lines = fixture._lines(fixture.SECOND)
+        lines[0]["pack_exclusion"] = "preference"
+        groups = [fixture._group(1, "one_pack", ["evening", "morning"], 2)]
+        self.source = case.register(case.first, "2026-11-02", lines=lines, groups=groups, history=True,
+                                    onetime={"exclusion_positions": [1]})
+        result = self.preview()
+        self.assertFalse(result["proposals"]["pack_exclusions"])
+
+    def test_no_partner_holds_and_explicit_packing_blocks_the_whole_group(self):
+        from test_pharmacy_medication_changes import _packing
+        self.values["instructions"] = [_packing(1)]
+        result = self.preview()
+        self.assertFalse(result["proposals"]["prep_groups"])
+        self.assertTrue(result["conflicts"])
+        self.values["institution"] = "合成の別施設"
+        result = self.preview()
+        self.assertIsNone(result["candidate_digest"])
+        self.assertTrue(result["holds"])
+
+    def test_processing_requires_the_whole_previous_group_and_exact_times(self):
+        self.lines = [_drug(k, slots=("morning", "evening")) for k in "AB"]
+        self.values = self.w.values("2026-12-29", self.lines)
+        group = dict(self.group, kind="crush")
+        self.source = self.w.create("2026-12-03", self.lines, prep_groups=[group])
+        request = self.adoption()
+        self.assertEqual(len(request["adopted"]["processing_candidates"]), 2)
+        for slots in (["evening"], []):
+            self.values["prep_groups"] = [dict(group, timings=slots)]
+            with self.assertRaises(InvalidFields):
+                self.reviewed(request)
+        self.values["prep_groups"] = [group]
+        only_one = deepcopy(request)
+        only_one["adopted"]["processing_candidates"].pop()
+        with self.assertRaises(InvalidFields):
+            self.reviewed(only_one)
+        created = self.w.write("prescription.create", self.reviewed(request))["record"]
+        self.assertEqual(created["prep_groups"][0]["positions"], [1, 2])

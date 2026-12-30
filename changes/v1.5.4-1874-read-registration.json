@@ -1,12 +1,19 @@
 {
   "category": "added",
-  "title": "読取りと手入力の前回調剤案採用を登録取引で再照合",
-  "summary": "紙QR・手帳QR・手入力の新規定期で前回の包装や包外の案を採用するとき、サーバーが登録と同じ取引で前回候補・患者・処方元・版・行対応・原本の条件を再照合する根拠を追加しました。候補にない値や下書きへ反映されていない採用は登録できません。既存の期間引継ぎ、手入力、案を採用しない登録の扱いは変わりません。",
-  "upgrade": "追加操作は不要です。画面とAPIの接続は別途行い、未接続の画面操作は変わりません。",
+  "title": "新規の定期処方で前回の調剤案を採用する際の照合",
+  "summary": "紙QR・お薬手帳QR・手入力で前回の調剤案を採用するとき、比較元の処方や今回の入力が変わっていれば登録を止めます。",
+  "upgrade": "追加操作は不要です。画面への接続は別の変更で行います。",
   "details": [
-    "previewでは前回調剤構成の候補と候補照合値を返し、実採用では同じ候補照合値・採用内容・今回の下書きを再照合します。照合には患者、処方元系列、前回処方の版、行対応、服用時点、包装・追加指示の署名相当、原本と検証済み読取条件を含めます。",
-    "pharmacy_read_carryover_plan.plan_read_carryover には検証済みreadを渡し、pharmacy_read_session.verify_carryover は採用した群と包外だけで行います。保護対象を含む採用、候補にない採用、前回Doへの転換、訂正、定期以外の登録は拒否します。",
-    "この変更はサーバー側の根拠モジュールと登録証跡の接続だけです。#1856には接続せず、pharmacy_api.py・pharmacy_carryover_registration.py・pharmacy_read_session.py・画面JSは変更していません。"
+    "採用した薬の組み合わせと服用時点を、今回の原指示や職員の入力、同じ患者・処方元の前回処方と照合します。",
+    "期間と出所は通常の登録と同じ手順で確かめます。粉砕の適否や承認を前回から引き継ぐことはありません。",
+    "採用しない場合の登録方法、通知、既読化、承認条件は変わりません。"
   ],
-  "refs": ["#1874", "mcs/homecare/pharmacy/pharmacy_read_carryover_registration.py", "mcs/homecare/pharmacy/pharmacy_registration_evidence.py", "tests/homecare/test_pharmacy_read_carryover_registration.py", "docs/specs/pharmacy-read-carryover-registration.md"]
+  "refs": [
+    "#1874",
+    "mcs/homecare/pharmacy/pharmacy_read_carryover_registration.py",
+    "mcs/homecare/pharmacy/pharmacy_registration_evidence.py",
+    "tests/homecare/test_pharmacy_read_carryover_registration.py",
+    "docs/specs/pharmacy-read-carryover-registration.md",
+    "mcs/homecare/pharmacy/pharmacy_read_carryover_plan.py"
+  ]
 }
