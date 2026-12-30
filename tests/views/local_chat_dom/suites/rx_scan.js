@@ -893,6 +893,13 @@ async function checkScanQueueLifetime() {
 }
 
 async function checkScanQueueOrigins() {
+  await withReads([scanDraft("A", "rx")], async ({h, panel}) => {
+    const form = panel.querySelector(".rx-workspace");
+    h.type(form, "", form.querySelector('[name="issued_on"]'));
+    const name = form.querySelector(".rx-read-next").getAttribute("aria-label");
+    assert.match(name, /^交付日へ.*原本の交付日を入力/);
+    assert.doesNotMatch(name, /処方日/);
+  });
   await withReads([scanDraft("A", "techo"), scanDraft("B")], async ({h, panel, action}) => {
     const form = panel.querySelector(".rx-workspace");
     assert.equal(form.querySelector('[name="institution"]').value, "合成B医院");

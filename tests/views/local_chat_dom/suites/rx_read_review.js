@@ -67,7 +67,7 @@ async function checkReadRegister() {
     assert.doesNotMatch(content(form), /以前に登録して/);
     // The handbook has no issue date. Only an explicit choice can reuse the dispensing day.
     assert.equal(issued.value, "");
-    assert.match(content(day), /調剤日 12\/20 を使う/);
+    assert.match(content(day), /原本で同日と確認したら[\s\S]*調剤日 12\/20 を使う/);
     h.type(form, "2026-12-19", issued);
     assert.equal(button(day, "調剤日 12/20 を使う").getAttribute("aria-pressed"), "false");
 
@@ -658,7 +658,7 @@ async function checkPrescriptionCode() {
     h.run("rxReadQueue")(area, [item], () => {closed = true;}, () => true, 1);
     await settle();
     const form = area.querySelector("form"), row = form.grid.rows()[0];
-    assert.match(content(form), /処方せんQRから作成/);
+    assert.equal(form.querySelector(".rx-origin-note").textContent, "処方せんQR");
     assert.doesNotMatch(content(form), /調剤日を入れています/);
     assert.doesNotMatch(content(usageOf(form)), /読取/);
     assert.match(content(row.querySelector(".rx-c-name")), /読取 合成錠B[\s\S]*読取 一包化/);

@@ -229,8 +229,8 @@ function rxProblems(form, serverFields = [], order = new Map()) {
   const issued = rxInput(form, "issued_on");
   const band = rxInput(form, "start_all"), received = rxInput(form, "received_at");
   place(issued, band, received, ...RX_FORM.slice(2).map(([key]) => rxInput(form, key)));
-  if (!issued.value) issue(issued, issued.max ? "原本の交付日を入力してください。" : "処方日を入力してください。");
-  else if (issued.max && issued.value > issued.max) issue(issued, "交付日が調剤日より後です。原本を確認してください。");
+  if (!issued.value) issue(issued, issued.dateName === "交付日" ? "原本の交付日を入力してください。" : "処方日を入力してください。");
+  else if (issued.max && issued.value > issued.max) issue(issued, issued.dateName + "が調剤日より後です。原本を確認してください。");
   form.regularProblems?.(issue, serverFields);
   if (band.validity?.badInput) issue(band, "一括入力の開始日を最後まで入力してください。");
   if (received.validity?.valid === false) issue(received, "受付日時を分まで入力してください。");
@@ -1469,9 +1469,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     input.setAttribute("aria-label", label);
     return input;
   };
-  const dateLabel = options.read ? "交付日（必須）" : "処方日（必須）";
+  const dateName = options.read ? "交付日" : "処方日";
+  const dateLabel = dateName + "（必須）";
   const book = options.read?.source_kind === "techo";
   const issued = rxEnter(control("issued_on", book ? "" : record?.issued_on, dateLabel, {type: "date", required: true}));
+  issued.dateName = dateName;
   if (current?.dispensed_on) issued.max = current.dispensed_on;
   const institution = rxEnter(control("institution", record?.institution, "医療機関", {maxLength: 100, id: `rx-institution-${++recordControlId}`}));
   const department = rxEnter(control("department", record?.department, "診療科", {maxLength: 60}));
@@ -1507,7 +1509,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const band = el("div", null, "rx-recv", {role: "group", "aria-label": "受付"},
     rxLabeled("受付日時（日本時間）", received), rxLabeled("開始日を一括入力", startAll), doButton);
   if (current || copiedFrom || options.origin) doButton.hidden = true;
-  if (options.origin) origin.textContent = `${options.origin.label}から作成`;
+  if (options.origin) origin.textContent = options.read ? options.origin.label : `${options.origin.label}から作成`;
   if (copiedFrom) origin.textContent = `履歴指定　${copiedFrom.issued_on ? dayLabel(copiedFrom.issued_on) + "の" : ""}処方から作成（第${copiedFrom.version}版）`;
 
   const note = el("textarea", null, "", {name: "note", rows: 2, maxLength: 500, value: record?.note || ""});
@@ -1540,7 +1542,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const nextText = el("p", "", "rx-next-text hc-caution", {id: `rx-next-text-${++recordControlId}`});
   const outlook = el("section", null, "rx-outlook", {"aria-label": "前回との違い"},
     el("h3", "前回との違い"), el("p", current ? "訂正すると、同じ処方元の前回と比べます。" :
-      "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
+      "必要な欄を入力すると、前回との違いが表示されます。", "hc-quiet"));
   const after = el("div", null, "rx-after");
   const toInputs = el("button", "入力に戻る", "text-button rx-jump", {type: "button"});
   const next = el("section", null, "rx-next", {tabIndex: -1, "aria-label": "処方の登録・保存"},
@@ -2772,7 +2774,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       // A pending day count can be dismissed without another input event.
       previewPaused = !!grid.bulkDays;
       comparisonFailed();
-      outlook.replaceChildren(el("h3", "前回との違い"), el("p", "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
+      outlook.replaceChildren(el("h3", "前回との違い"), el("p", "必要な欄を入力すると、前回との違いが表示されます。", "hc-quiet"));
       return;
     }
     const submission = captureSubmission(values());

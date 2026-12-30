@@ -462,6 +462,9 @@ async function checkReadFocusCounts() {
     row.amountCheck.onclick();
     assert.deepEqual(headCounts(grid), [0, 0, 0, 1, 0]);
     assert.equal(status(form), "要入力1件・差を確認2薬");
+    assert.ok(form.querySelector(".rx-read-prev").hidden);
+    assert.equal(jump.querySelector(".rx-read-short").textContent, "未入力へ");
+    assert.match(jump.getAttribute("aria-label"), /^未入力へ.*日数/);
     jump.click();
     focused(days);
     h.type(form, "14", days);
@@ -738,6 +741,8 @@ async function checkReadCountReturn() {
         Object.assign(item, {source_kind: "techo", source_version: "08", date_basis: "dispensed", dispensed_on: "2026-12-20"});
         item.record.issued_on = "";
         const form = await open(h, item), issued = form.querySelector('[name="issued_on"]');
+        assert.equal(form.querySelector(".rx-read-next").querySelector(".rx-read-short").textContent, "交付日へ");
+        assert.ok(form.querySelector(".rx-read-prev").hidden);
         tab(form, stage);
         h.press(form, "F8");
         focused(issued);

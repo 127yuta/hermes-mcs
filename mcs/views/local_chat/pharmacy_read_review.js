@@ -128,7 +128,8 @@ function rxIssueChoice(form, draft) {
     type: "button", "aria-pressed": "false", title: "交付日が調剤日と同じ場合だけ使います（" + date + "）"});
   const box = el("div", null, "rx-kind-field rx-issue-choice");
   field.parentNode.insertBefore(box, field);
-  box.append(field, pick);
+  box.append(field, el("div", null, "rx-issue-source",
+    el("span", "原本で同日と確認したら", "hc-quiet"), pick));
   issued.max = date;
   let chosen = false;
   const sync = selected => {
