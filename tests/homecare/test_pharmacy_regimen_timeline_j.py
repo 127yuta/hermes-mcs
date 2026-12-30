@@ -1,4 +1,4 @@
-"""J01・J04・J06 の時系列入力を、登録・訂正・再読の現行経路で確かめる。すべて合成。"""
+"""J01・J02・J04・J06 の時系列入力を、登録・訂正・再読の現行経路で確かめる。すべて合成。"""
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,6 +11,7 @@ from homecare_store import transaction
 import homecare_api
 import homecare_settings
 import homecare_testkit as kit
+import pharmacy_instructions as instructions
 import pharmacy_read_session as read_session
 import pharmacy_rx_products as products
 import pharmacy_unconfirmed_regular_starts as starts
@@ -24,6 +25,8 @@ DROP_USAGE = "１日１回　点眼"
 TEA_CODE = "690000301"
 PRODUCTS = {
     "690000101": {"name": "合成薬A", "unit": "錠", "form_code": "1", "generic_name": "合成成分A", "generic": False},
+    "690000102": {"name": "合成薬B", "unit": "錠", "form_code": "2", "generic_name": "合成成分B", "generic": False},
+    "690000116": {"name": "合成頓用F", "unit": "錠", "form_code": "2", "generic_name": "合成成分F", "generic": False},
     "690000791": {"name": "合成薬Z", "unit": "錠", "form_code": "1", "generic_name": "合成成分Z", "generic": False},
     "690000201": {"name": "合成drop", "unit": "本", "form_code": "6", "generic_name": "合成点眼成分", "generic": False},
     TEA_CODE: {"name": "合成湯薬", "unit": "包", "form_code": "", "generic_name": "合成湯薬成分", "generic": False},
@@ -139,6 +142,57 @@ class RegimenTimelineJ(TestCase):
         self.assertEqual(saved[1]["drug_name"], saved[0]["drug_name"])
         reread = self.read_back(record)
         self.assertEqual(reread["lines"], saved)
+
+    def test_j02_prn_intervals_keep_their_units_and_survive_an_older_editor(self):
+        case = catalog.replay("J02")
+        a, b = [event["detail"] for event in case["events"]]
+        regular = case["lines"]["Z"]
+        rows = [
+            chosen(line("合成頓用F", 1, form="2", drug_code="690000116", times=a["times"], usage=a["condition"])),
+            chosen(line("合成薬B", 2, form="2", drug_code="690000102", times=b["times"], usage=b["condition"])),
+            chosen(line(regular["name"], 3, drug_code="690000791", days=regular["days"],
+                        timings=regular["timings"], per_day=len(regular["timings"]))),
+        ]
+
+        def condition(number, name, **interval):
+            return {"kind": "schedule", "status": "confirmed", "origin": {"kind": "manual"},
+                    "targets": [{"scope": "line", "number": number}],
+                    "value": {"pattern": "prn_conditional", "condition": name, **interval}}
+
+        first = condition(1, a["condition"], min_interval_minutes=a["minutes"])
+        second = condition(2, b["condition"], min_interval_hours=b["hours"])
+        mixed = self.values(rows, instructions=[first, second])
+        self.assertFalse(instructions.PRN_INTERVAL_MINUTES_ENABLED)
+        with self.assertRaises(InvalidFields) as rejected:
+            self.preview(mixed)
+        self.assertEqual(rejected.exception.fields, ["instructions.1.min_interval_minutes"])
+
+        # 時間のみの対照。Aの90分を換算せず、別に指定した2時間を登録する。
+        hours = [condition(1, a["condition"], min_interval_hours=2), second]
+        control = self.create(self.values(rows, instructions=hours))
+        self.assertEqual(self.read_back(control)["instructions"], hours)
+
+        # 一時DBに分指定を含む版を用意し、以後は既定のまま読み取る。
+        with patch.object(instructions, "PRN_INTERVAL_MINUTES_ENABLED", True):
+            saved = self.update(control, {"instructions": [first, second], "prn_interval_minutes": True})
+        reread = self.read_back(saved)
+        self.assertEqual([reread["lines"][i]["times"] for i in (0, 1)], [3, 2])
+        self.assertEqual(reread["lines"][2], control["lines"][2])
+        self.assertEqual(reread["instructions"], [
+            condition(1, "条件A", min_interval_minutes=90), condition(2, "条件B", min_interval_hours=3)])
+        for prn in reread["lines"][:2]:
+            self.assertEqual((prn["days"], prn["started_on"], prn["ended_on"]), (None, None, None))
+
+        original = self.db.total_changes
+        for replacement in ([], hours):
+            with self.assertRaisesRegex(ValueError, "^stale_client$"):
+                self.write("prescription.update", {"id": saved["prescription_id"],
+                                                    "expected_version": saved["version"],
+                                                    "values": {"instructions": replacement},
+                                                    "expected_digest": "0" * 64})
+        self.assertEqual(self.db.total_changes, original)
+        edited = self.update(saved, {"note": "合成メモ"})
+        self.assertEqual(self.read_back(edited)["instructions"], reread["instructions"])
 
     def test_j04_eye_drop_sites_survive_a_left_only_correction_and_missing_site_is_refused(self):
         scenario = catalog.replay("J04")
