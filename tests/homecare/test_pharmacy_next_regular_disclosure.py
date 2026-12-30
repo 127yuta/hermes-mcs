@@ -1,0 +1,142 @@
+"""#1886 合成処方だけで共有状態と薬・時点別の読取を検証する。"""
+from copy import deepcopy
+import unittest
+from unittest.mock import patch
+
+import pharmacy_next_regular_disclosure as disclosure
+import pharmacy_onetime_packaging as pack
+from rx_testkit import line
+
+
+def drug(name, number, **kw):
+    return line(name, drug_code=f"69000000{number}", usage="１日２回朝夕食後　服用", code="1012040400000000",
+                timings=["morning", "evening"], days=28, pack_exclusion="", one_pack=True, **kw)
+
+
+def group(no, kind, slots, *positions):
+    return dict(group_no=no, kind=kind, timings=slots, positions=list(positions), label="", note="")
+
+
+def course(number, lines, groups, **kw):
+    return dict(patient_id=7, source_key=8, institution="合成医院", department="合成科", prescription_id=number,
+                version=1, issued_on=f"2026-{number:02d}-01", prescription_kind="regular", voided_at=None,
+                original_read=True, authorized=True, content_changed=False, defaults_revision=2, period_applicable=False,
+                original_specified=False, pharmacist_confirmation=False, crush_restricted=False, stopped=False,
+                lines=lines, prep_groups=groups, mixes=[], instructions=[], **kw)
+
+
+class DisclosureTest(unittest.TestCase):
+    def setUp(self):
+        lines = [drug("合成A", 1, started_on="2026-02-01"), drug("合成B", 2, started_on="2026-02-01")]
+        self.normal = course(1, deepcopy(lines), [group(1, "one_pack", ["morning", "evening"], 1, 2)])
+        self.draft = course(2, lines, [group(1, "one_pack", ["morning"], 1, 2), group(2, "separate", ["evening"], 1),
+                                     group(3, "separate", ["evening"], 2)], copied_from=1,
+                            copy_origin=dict(kind="previous_do", source_version=1), copy_row_ids=[1, 2])
+        self.draft["onetime"] = pack.mark(self.draft, [2, 3], normal=self.normal)
+        self.args = dict(patient_id=7, authorized=True, valid=True, inquiry_revision=1, tab_revision=1,
+                         comparison=dict(comparison_state="ok", previous=dict(prescription_id=1, version=1),
+                                         marks=dict(lines=[dict(position=p, state="same") for p in (1, 2)])),
+                         history=[self.normal], normal=self.normal)
+        self.slot = disclosure.Disclosure()
+
+    def read(self, site="edit", **kw):
+        return self.slot.read(site, self.draft, **{**self.args, **kw})
+
+    def opened(self, **kw):
+        self.assertFalse(self.read(**kw)["expanded"])
+        result = self.read(expanded=True, **kw)
+        self.assertTrue(result["expanded"], result)
+        self.assertNotRegex(str(result), r"\d{4}-\d\d-\d\d")
+        self.assertTrue(all(row["recheck_required"] for row in result["details"]))
+        return result
+
+    def test_shared(self):
+        before = deepcopy((self.draft, self.args))
+        with patch.object(disclosure.outlook, "evaluate", wraps=disclosure.outlook.evaluate) as calc, \
+                patch.object(disclosure.entry, "summarize_entry", wraps=disclosure.entry.summarize_entry) as summary:
+            initial = self.read(expanded=True)
+            self.assertIsNone(initial["details"])
+            self.assertIsNone(self.slot._details)
+            self.assertIn("夕は別包。次回は同じ構成なら一包化が候補", initial["current"][1]["text"])
+            self.assertIn("朝は一包化", initial["current"][0]["text"])
+            opened = self.opened()
+            self.assertEqual(opened["details"][1]["label"], "次回に照合する")
+            cached = self.slot._details
+            for site in ("registration", "edit"):
+                view = self.read(site)
+                self.assertEqual((view["owner"], view["details"]), (site, opened["details"]))
+                self.assertIs(self.slot._details, cached)
+                view["details"].clear()
+            self.read("registration", expanded=False)
+            self.assertEqual(initial, self.read())
+            self.assertEqual((calc.call_count, summary.call_count), (1, 1))
+        self.assertEqual(before, (self.draft, self.args))
+
+    def test_invalidation(self):
+        self.opened()
+        for obj, key, value in [(self.draft, "onetime", None), (self.draft["prep_groups"][1], "positions", [2]),
+                                (self.args, "inquiry_revision", 2), (self.args, "tab_revision", 2),
+                                (self.draft, "version", 2), (self.args["comparison"]["previous"], "version", 3)]:
+            obj[key] = value
+            self.assertFalse(self.read()["expanded"])
+            self.assertTrue(self.read(expanded=True)["expanded"])
+        self.assertEqual(self.read(valid=False)["status"], "expired")
+        self.assertFalse(self.read()["expanded"])
+
+    def test_not_empty_and_clear(self):
+        for state, expected in [("failed", "failed"), ("first", "new_patient"), ("temporary", "temporary_only"),
+                                ("loading", "loading"), ("unlinked", "no_comparison"), (None, "not_fetched")]:
+            self.opened()
+            view = self.read(comparison=dict(state=state) if state else None)
+            self.assertEqual(view["status"], expected)
+            self.assertTrue(view["reason"])
+            self.assertIn("夕は別包", view["current"][1]["text"])
+            self.assertIsNone(view["details"])
+        unknown = self.opened(comparison=dict(previous=dict(prescription_id=1, version=1), comparison_state="ok"))
+        self.assertEqual(unknown["status"], "unknown")
+        self.assertIn("comparison_unknown", unknown["details"][0]["reasons"])
+        for change in (dict(patient_id=8), dict(authorized=False), dict(normal=dict(self.normal, authorized=False))):
+            self.opened()
+            view = self.read(**change)
+            self.assertEqual(view["status"], "denied")
+            self.assertNotIn("合成", str(view))
+            self.assertEqual(vars(self.slot), vars(disclosure.Disclosure()))
+
+    def test_blocked(self):
+        stopped = self.opened(latest_events=[dict(patient_id=7, authorized=True, kind="stop", position=2)])
+        self.assertIn("onetime_restore_blocked", stopped["details"][1]["reasons"])
+        self.assertIn("composition_changed_by_stop", stopped["details"][1]["reasons"])
+        self.assertIn("latest_stop", stopped["details"][3]["reasons"])
+        self.assertEqual(stopped["details"][3]["label"], "今回で終了")
+        prior = self.draft
+        self.draft = dict(prior, prescription_id=3, copied_from=2, issued_on="2026-03-01", onetime=None)
+        self.draft["onetime"] = pack.mark(self.draft, [2, 3], normal=prior)
+        blocked = self.opened(normal=prior, history=[self.normal, prior])
+        self.assertIn("consecutive_or_missing_normal", blocked["details"][1]["reasons"])
+        self.assertEqual(blocked["details"][1]["label"], "次回要確認")
+
+    def test_normal_and_mixed(self):
+        self.draft = deepcopy(self.normal)
+        self.draft["lines"][0].update(position=8, confirmed_period_saved=True)
+        normal = self.opened()
+        self.assertEqual(normal["details"][0]["position"], 8)
+        self.assertTrue(normal["details"][0]["period_confirmed"])
+        self.assertEqual(normal["details"][0]["reference"], "dispensing_same")
+        b = self.draft["lines"][1]
+        self.draft = course(4, [drug("合成C", 3, role="temporary"), drug("合成D", 4, started_on=None)], [])
+        f = drug("合成F", 6, started_on="2026-02-01", ended_on="2026-02-28")
+        src, prev = course(10, [f, b], []), course(11, [b], [])
+        src["issued_on"], prev["issued_on"] = "2026-02-01", "2026-03-01"
+        zd = dict(prescriptions=[src, prev], adjustments=[dict(patient_id=7, authorized=True, source_prescription_id=10,
+                  source_prescription_version=1, source_position=1, prescription_id=11, prescription_version=1,
+                  adjustment_id=4, version=1, category="residual", outcome="not_dispensed", role="continue",
+                  scope="linked", cancelled_at=None)])
+        view = self.opened(previous=prev, zero_dispense_inputs=zd)
+        c, d, follow = view["details"][::2]
+        self.assertEqual((c["label"], d["label"], follow["label"]), ("今回で終了", "次回要確認", "次回要確認"))
+        self.assertIn("temporary_addition", c["reasons"])
+        self.assertIn("period_unconfirmed", d["reasons"])
+        self.assertFalse(d["period_confirmed"])
+        self.assertTrue(follow["confirmation_only"])
+        self.assertEqual((follow["drug_name"], follow["timing"]), ("合成F", "morning"))
+        self.assertIn("前回非交付", view["current"][-1]["text"])
