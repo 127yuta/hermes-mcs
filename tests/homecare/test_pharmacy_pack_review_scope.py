@@ -221,7 +221,10 @@ class PackReviewScope(TestCase):
         row_a = _seen(targets=[_target(2)])
         both = review_scope(old, [_change(_stop(), _stop(2))], [row_a])
         self.assertEqual([_names(r) for r in both], [dict(changed=["A"], pending=["B"], planned_companions=[])] * len(DAYS))
-        self.assertFalse(review_scope(old, [_change(_stop())], [row_b], with_change_numbers=True))
+        numbered = review_scope(old, [_change(_stop())], [row_b], with_change_numbers=True)
+        self.assertEqual(numbered, [dict(r, change_numbers=[]) for r in result])
+        virtual = dict(row_b, observation_id=0, version=0, result="unclear", witnessed=False)
+        self.assertFalse(review_scope(old, [_change(_stop())], [virtual], with_change_numbers=True))
 
     def test_partial_observation_respects_packet_boundaries_and_unknown_dates(self):
         old = _old()
@@ -240,12 +243,51 @@ class PackReviewScope(TestCase):
         undated_continuing, = review_scope(continuing, [_change(_stop())], [_seen(starts_on="", ends_on="", targets=[_target(4)])])
         self.assertEqual(_names(undated_continuing)["pending"], ["A"])
         packed = _seen(targets=[_target(4)], packet=dict(members=[_target(4)], starts_on=START, ends_on=END, packets_per_dose=1))
-        self.assertEqual(len(review_scope(old, [_change(_stop())], [packed])), len(DAYS))
+        self.assertFalse(review_scope(old, [_change(_stop())], [packed]))
         outside = _seen(targets=[_target(6), _target(10)], packet=dict(members=[_target(10)], starts_on=START, ends_on=END, packets_per_dose=1))
         self.assertFalse(review_scope(old, [_change(_stop())], [outside]))
         morning_only = _old()
         morning_only["prep_groups"][0]["timings"] = [AM]
         self.assertFalse(review_scope(morning_only, [_change(_stop())], [_seen(targets=[_target(4)])]))
+
+    def test_unconfirmed_peer_uses_only_possible_dates_and_slots(self):
+        observed = _seen(targets=[_target(4)])
+        def moments(old, row=observed, change=None):
+            results = review_scope(old, [_change(change or _stop())], [row])
+            for result in results:
+                self.assertEqual(_names(result), dict(changed=[], pending=["A"], planned_companions=[]))
+                self.assertFalse(result["observed_set"])
+            return [r["reference"].moment for r in results]
+
+        rule = dict(kind="packing", status="confirmed", value={"method": "separate"},
+                    targets=[dict(scope="line", number=2)])
+        for old in (_old(dict(rule, starts_on=DAYS[2])), _old()):
+            old["lines"][1]["ended_on"] = DAYS[1] if not old["instructions"] else END
+            self.assertEqual(moments(old), [(day, PM) for day in DAYS[:2]])
+        for number in (1, 2):
+            unknown = dict(rule, status="pending", targets=[dict(scope="line", number=number)])
+            self.assertEqual(moments(_old(unknown)), [(day, PM) for day in DAYS])
+            self.assertFalse(moments(_old(dict(unknown, status="confirmed"))))
+        for result in ("empty", "unclear"):
+            self.assertFalse(moments(_old(), dict(observed, result=result)))
+        packet = dict(members=[_target(4)], starts_on=DAYS[1], ends_on=DAYS[3])
+        self.assertEqual(moments(_old(), dict(observed, packet=packet)), [(START, PM), (END, PM)])
+        at_start = _seen(timing="unknown", starts_on=START, ends_on=START, targets=[_target(8)])
+        self.assertFalse(moments(_old(), at_start, _stop(timings=[])))
+        self.assertEqual(moments(_old(), dict(at_start, starts_on=END, ends_on=END), _stop(timings=[])),
+                         [(END, "unknown")])
+        unknown = dict(observed, starts_on="", ends_on="")
+        morning = _old()
+        morning["prep_groups"][0]["timings"] = [AM]
+        for timing in (PM, "prn"):
+            self.assertFalse(moments(morning, dict(unknown, timing=timing), _stop(timings=[])))
+        for old in (_old(rule), _old()):
+            old["lines"][0]["ended_on"] = None
+            targets = [_target(4 if old["instructions"] else 8)]
+            self.assertFalse(moments(old, dict(unknown, targets=targets)))
+        disjoint = _old()
+        disjoint["lines"][1]["ended_on"] = "2027-01-09"
+        self.assertFalse(moments(disjoint, unknown))
 
     def test_replay_restoration_withdrawal_and_late_observation_keep_the_original(self):
         old, seen, change = _old(), _seen(starts_on=END), _change(_stop(), _stop(2))

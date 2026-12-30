@@ -1,5 +1,6 @@
 """旧版の予定と現物記録から、一包化後の変更で見直す範囲だけを返す。"""
 from datetime import date
+from itertools import pairwise
 from operator import itemgetter
 from typing import NamedTuple
 
@@ -147,7 +148,7 @@ def _pack_context(old, day, slot):
         selected = positions(rule["targets"], old["lines"], groups)
         if rule["status"] != "confirmed":
             uncertain.append(selected)
-        if rule["status"] != "confirmed" or rule["value"]["method"] in ("separate", "excluded"):
+        elif rule["value"]["method"] in ("separate", "excluded"):
             excluded.update(selected)
     return packs, excluded, uncertain
 
@@ -156,6 +157,7 @@ def _companions(old, changed, affected, day, slot, reasons):
     packs, excluded, uncertain = _pack_context(old, day, slot)
     if any(pack & changed and pack & selected for selected in uncertain for pack in packs):
         reasons.add("pack_unknown")
+    excluded.update(n for selected in uncertain for n in selected)
     active = changed - excluded
     members = set().union(*(pack for pack in packs if pack & active)) - excluded
     if changed - members:
@@ -180,71 +182,68 @@ def _position_numbers(old, refs):
     return found
 
 
-def _packet_positions(old, row, day):
+def _unverified_ranges(old, row, number, anchor, span, slot):
+    """包の内訳・包装指示が変わる日だけで区切る。日付不明の観察でも全日を展開しない。"""
     packet = row.get("packet")
-    if (not isinstance(packet, dict) or not all(calendar_date(packet.get(k)) for k in ("starts_on", "ends_on"))
-            or not packet["starts_on"] <= day <= packet["ends_on"]):
-        return None
-    return _position_numbers(old, packet.get("members") or ())
+    if (not isinstance(packet, dict) or not packet.get("members")
+            or not all(calendar_date(packet.get(k)) for k in ("starts_on", "ends_on"))):
+        packet = None
+    bounds = {span.start, span.stop}
+    for record in [packet, *(r for r in old.get("instructions", ()) if r["kind"] == "packing")]:
+        if not record:
+            continue
+        for field, offset in (("starts_on", 0), ("ends_on", 1)):
+            if calendar_date(value := record.get(field)):
+                boundary = date.fromisoformat(value).toordinal() + offset
+                if boundary in span:
+                    bounds.add(boundary)
+    for start, end in pairwise(sorted(bounds)):
+        day = date.fromordinal(start).isoformat()
+        if packet and packet["starts_on"] <= day <= packet["ends_on"]:
+            continue
+        _, excluded, _ = _pack_context(old, day, slot)
+        if number not in excluded and anchor not in excluded:
+            yield range(start, end)
 
 
-def _exact_pack_linked(old, row, day, slot, number):
-    observed = _position_numbers(old, row["targets"])
-    if packet := _packet_positions(old, row, day):
-        # 選択したのに実包の内訳へ入らなかった行は、その包の手掛かりにしない。
-        observed &= packet
-    if not observed:
-        return False
-    packs, excluded, _ = _pack_context(old, day, slot)
-    anchors = {n for n in observed - excluded if list(_spans(old, n, slot, day, day))}
-    return number not in excluded and any(number in pack and pack & anchors for pack in packs)
+def _shared_spans(old, number, slot, observed, start, end):
+    packs, excluded = _group_context(old, slot)
+    anchors = set().union(*(pack & observed for pack in packs if number in pack)) - excluded
+    if not anchors or number in excluded:
+        return
+    for first, last, daily in _spans(old, number, slot, start, end):
+        for anchor in anchors:
+            for lower, upper, peer_daily in _spans(old, anchor, slot, first, last):
+                yield anchor, lower, upper, daily and peer_daily
 
 
-def _linked_slots(old, number, item):
-    slots = set((item or {}).get("timings") or SLOTS)
-    line = old["lines"][number - 1] if positive(number) and number <= len(old["lines"]) else None
-    if line and (line_slots := expected.line_timings(line)):
-        slots &= set(line_slots)
-    return [slot for slot in SLOTS if slot in slots]
-
-
-def _bounded_days(old, row, number, item):
-    if not item or not positive(number) or number > len(old["lines"]):
-        return ()
-    line = old["lines"][number - 1]
-    lower = [value for value in (item.get("starts_on"), line.get("started_on"), row.get("starts_on")) if calendar_date(value)]
-    upper = [value for value in (item.get("ends_on"), line.get("ended_on"), row.get("ends_on")) if calendar_date(value)]
-    if not lower or not upper:
-        return None
-    start, end = max(lower), min(upper)
-    return range(date.fromisoformat(start).toordinal(), date.fromisoformat(end).toordinal() + 1) if start <= end else ()
-
-
-def _potential_pack_linked(old, row, number, item):
-    """日付の外枠を作れないとき、日付に依存しない群構成だけで可能性を確かめる。"""
+def _peer_periods(old, number, item, row):
+    """同包予定の別の行しか見ていなければ、重なる範囲だけを対象未確認に残す。"""
+    if row["result"] != "set" or not positive(number) or number > len(old["lines"]):
+        return
     observed = _position_numbers(old, row["targets"])
     if not observed:
-        return False
-    for slot in _linked_slots(old, number, item):
-        packs, excluded = _group_context(old, slot)
-        anchors = observed - excluded
-        if number not in excluded and any(number in pack and pack & anchors for pack in packs):
-            return True
-    return False
+        return
+    dated = row["starts_on"] and row["ends_on"] and item.get("starts_on")
+    start, end = row["starts_on"] or date.min.isoformat(), row["ends_on"] or date.max.isoformat()
+    change = item if item.get("starts_on") else dict(item, starts_on=date.min.isoformat())
+    for slot in item.get("timings") or SLOTS:
+        if row["timing"] not in (slot, "unknown"):
+            continue
+        for anchor, first, last, daily in _shared_spans(old, number, slot, observed, start, end):
+            known = daily and row["timing"] == slot
+            for span, certain, tail in _emit_span(first, last, change, known, SLOTS.index(slot)):
+                for days in _unverified_ranges(old, row, number, anchor, span, slot):
+                    yield days if dated else (), (number, item, None, bool(dated and certain), tail)
 
 
-def _pack_linked(old, row, day, slot, number, item=None):
-    """同じ日時の一包化予定で、観察した行と対象外の行を結び付ける。実包の証拠にはしない。"""
-    if not positive(number):
-        return False
-    if day:
-        slots = [slot] if slot in SLOTS else _linked_slots(old, number, item) if slot == "unknown" else []
-        return any(_exact_pack_linked(old, row, day, linked, number) for linked in slots)
-    days = _bounded_days(old, row, number, item)
-    if days is None:
-        return _potential_pack_linked(old, row, number, item)
-    return any(_exact_pack_linked(old, row, date.fromordinal(ordinal).isoformat(), linked, number)
-               for ordinal in days for linked in _linked_slots(old, number, item))
+def _periods(old, items, row):
+    for number, item in items:
+        bound = _binding(old, row, number)
+        for span, daily, tail in _ranges(old, number, item, row):
+            yield span, (number, item, bound, daily, tail)
+        if bound is False:
+            yield from _peer_periods(old, number, item, row)
 
 
 def stored_positions(old):
@@ -276,47 +275,31 @@ def _binding(old, row, number):
     return False if len(valid) == len(targets) and not unmapped else None
 
 
-def _by_day(old, items, resumes, row, *, supplement=True):
+def _by_day(old, items, resumes, row):
     """観察内の全薬で対象日を共有し、どの日にも割り当てられない分だけ日付不明に残す。"""
-    dates, periods = set(), []
-    for number, item in items:
-        bound = _binding(old, row, number)
-        for span, daily, tail in _ranges(old, number, item, row):
-            periods.append((span, (number, item, bound, daily, tail)))
-            if bound is not False and (daily or len(span) == 1):
-                dates.update(span)
-            elif supplement and (daily or len(span) == 1):
-                dates.update(d for d in span if _pack_linked(old, row, date.fromordinal(d).isoformat(), row["timing"], number, item))
+    periods = list(_periods(old, items, row))
+    dates = {d for span, (_, _, bound, daily, _) in periods if bound is not False and (daily or len(span) == 1)
+             for d in span}
     result = {date.fromordinal(day).isoformat(): [entry for span, entry in periods if day in span] for day in dates}
     if rest := [entry for span, entry in periods if not span or not all(day in dates for day in span)]:
         result[None] = rest
     if result:
-        for number, item in resumes:
-            bound = _binding(old, row, number)
-            for span, daily, _ in _ranges(old, number, item, row):
-                for key in [date.fromordinal(d).isoformat() for d in span] if span else [None]:
-                    if key is not None and key not in result:
-                        continue
-                    use = bound
-                    if bound is False:
-                        if not supplement or not _pack_linked(old, row, key, row["timing"], number, item):
-                            continue
-                        use = None
-                    result.setdefault(key, []).append((number, item, use, daily, True))
+        for span, (number, item, bound, daily, _) in _periods(old, resumes, row):
+            if bound is False:
+                continue
+            for key in [date.fromordinal(d).isoformat() for d in span] if span else [None]:
+                if key is None or key in result:
+                    result.setdefault(key, []).append((number, item, bound, daily, True))
     return result
 
 
-def _review(old, row, ref, by_day, handling, historical, *, supplement=True):
+def _review(old, row, ref, by_day, handling, historical):
     day, slot = ref.moment
     changed, pending, reasons = set(), set(), set()
     confirmed = {n for n, it, b, d, t in by_day[day] if b and d and day and not t and it["confirmation"] == "confirmed" and it["relation"] not in ("unknown", "resume")}
     for number, item, bound, daily, tail in by_day[day]:
-        if tail and item["relation"] != "resume" and number in confirmed:
+        if bound is False or (tail and item["relation"] != "resume" and number in confirmed):
             continue
-        if bound is False:
-            if not supplement or not _pack_linked(old, row, day, slot, number, item):
-                continue
-            bound = None
         if not bound or not daily or not day:
             reasons.add("schedule_unknown" if bound else "target_unknown")
         uncertain = tail or item["confirmation"] != "confirmed" or item["relation"] == "unknown"
@@ -381,13 +364,12 @@ def review_scope(old, changes, observations, *, handling=None, with_change_numbe
             change = numbered_change(change)
         items, resumes = _changes(old, change)
         for row in rows:
-            supplement = not with_change_numbers
-            by_day = _by_day(old, items, resumes, row, supplement=supplement)
+            by_day = _by_day(old, items, resumes, row)
             for day in by_day:
                 ref = Reference(_edition(change), _edition(old), (row["observation_id"], row["version"]),
                                 (day, row["timing"]), (row["place_kind"], row["place"]))
                 if ref not in result:
-                    result[ref] = _review(old, row, ref, by_day, (handling or {}).get(ref, {}), historical, supplement=supplement)
+                    result[ref] = _review(old, row, ref, by_day, (handling or {}).get(ref, {}), historical)
                     if result[ref] and with_change_numbers:
                         changed = {d["position"] for d in result[ref]["changed"]}
                         result[ref]["change_numbers"] = sorted({it["change_no"] for pos, it, bound, daily, tail

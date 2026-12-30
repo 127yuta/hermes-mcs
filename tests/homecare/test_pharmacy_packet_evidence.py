@@ -469,7 +469,10 @@ class PacketImpactTest(TestCase):
         self.assertEqual(inputs._positions(old, {"_prior_positions": [1, 2, 3]}, [link], {}, False), [])
         self.assertEqual(inputs._positions(old, {}, [], {3: {"unknown"}}, False), [None] * 3)
 
-    def _sparse_observation(self, legacy, number, *, sparse=True):
+    def test_partial_set_without_a_packet_retains_unseen_change_details(self):
+        self._sparse_observation(False, 3, sparse=False, observed_packet=False)
+
+    def _sparse_observation(self, legacy, number, *, sparse=True, observed_packet=True):
         import homecare_api
         import pharmacy_change_impact as impact
         from unittest.mock import patch
@@ -483,7 +486,7 @@ class PacketImpactTest(TestCase):
         order = write("dispensing.create", prescription=key, expected_version=1)
         write("dispensing.step", id=order["order_id"], step="input", action="done", expected_version=order["version"])
         target, = [t for t in _read(db, patient)["targets"] if t["position"] == (3 if sparse else 2)]
-        _save(db, _obs(actor, patient, visit, [target], packet=_packet(target)))
+        _save(db, _obs(actor, patient, visit, [target], packet=_packet(target) if observed_packet else None))
         stop = self.sample._stop(previous=dict(prescription_id=key, version=1, position=number), starts_on=day)
         values = dict(patient_id=patient, issued_on=day, institution="合成変更医院", medication_changes=[stop],
                       lines=[line("合成薬D", days=7, started_on=day, drug_code="690000004")])
@@ -500,7 +503,9 @@ class PacketImpactTest(TestCase):
         self.assertNotIn("instruction_positions", corrected)
         params = dict(patient=patient, prescription=change["prescription_id"], version=1)
         before, gaps = db.total_changes, set()
-        reviews = [review for row, _ in impact._observations(db, change, gaps) for review in row.get("pack_review", [])]
+        observations = list(impact._observations(db, change, gaps))
+        self.assertTrue(all("packet" not in entry for _, entry in observations))
+        reviews = [review for row, _ in observations for review in row.get("pack_review", [])]
         self.assertFalse(gaps)
         result = impact.packet_impact(db, params, SimpleNamespace(**options))
         self.assertEqual(db.total_changes, before)
@@ -510,8 +515,16 @@ class PacketImpactTest(TestCase):
             for review in reviews:
                 self.assertEqual(review["changed"], [dict(position=2, drug_name="合成薬B")])
                 self.assertTrue(review["stale"] and not review["observed_set"])
-        else:
+        elif observed_packet:
             self.assertEqual(reviews, [])
+        else:
+            self.assertEqual(len(reviews), 5)
+            for review in reviews:
+                self.assertEqual(review["pending"], [dict(position=3, drug_name="合成薬C")])
+                self.assertFalse(review["changed"] or review["observed_set"])
+                self.assertIn("target_unknown", review["reasons"])
+                detail, = review["medication_changes"]
+                self.assertEqual((detail["origin_position"], detail["relation"]), (3, "stop"))
         if legacy and number == 3:
             self.assertFalse(result["slots"])
             self.assertEqual([r["reason"] for r in result["pending"]], ["target_unknown"])
