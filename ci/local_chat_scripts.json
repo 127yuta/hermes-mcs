@@ -8544,6 +8544,9 @@
     ],
     "pharmacy_read_review.js": [
      "rxThreeLayerView"
+    ],
+    "pharmacy_history.js": [
+     "rxSourceFold"
     ]
    },
    "needs_at_load": {}
