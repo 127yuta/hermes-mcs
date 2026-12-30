@@ -82,13 +82,15 @@ class RegularStartPlanTest(TestCase):
             saved = dict(started_on=start, start_origin=source, ended_on=end, end_origin=origin)
             st = p.plan_regular_starts(CUR, [entry(1)], row_states={1: saved})
             self.fields(st["lines"][0], **dict(saved, start_origin=expected, end_origin=origin or ("unknown_draft" if end else None), decision=REF, auto_used=False))
-            if origin:
-                self.assertIn("existing_end_preserved", st["lines"][0]["reasons"])
+            self.assertEqual("existing_end_preserved" in st["lines"][0]["reasons"], bool(end))
             self.fields(p.change_days(st, [1], 28, future_events=[dict(kind="stop", day="2027-01-10")]), auto_recalc_stopped=False, intersecting_events=[])
-        self.base["lines"][0].update(ended_on="2027-01-12", end_origin="manual")
-        self.base["lines"][1].update(ended_on=None, end_origin="explicit_clear")
-        self.assertEqual(values(p.change_days(self.base, [1, 2], 28)["state"], "ended_on"), [("2027-01-12",), (None,)])
-        self.assertRaises(InvalidFields, p.edit_start_date, self.base, [1], "2027-01-15")
+        for origin in ("manual", "paper_source", "unknown_draft", "explicit_clear", "batch"):
+            end = None if origin == "explicit_clear" else "2027-01-12"
+            self.base["lines"][0].update(ended_on=end, end_origin=origin)
+            edited = p.edit_start_date(self.base, [1], SECOND)["state"]
+            self.fields(p.change_days(edited, [1], 28)["state"]["lines"][0], ended_on=end, end_origin=origin)
+            if end:
+                self.assertRaises(InvalidFields, p.edit_start_date, self.base, [1], "2027-01-15")
 
     def test_changes(self):
         for day, gap, overlap in (("2027-01-04", 3, 0), ("2026-12-30", 0, 2)):
@@ -102,8 +104,20 @@ class RegularStartPlanTest(TestCase):
             self.fields(block, auto_recalc_stopped=True, intersecting_events=[event])
             self.assertIn("future_event_intersection", block["state"]["rp_groups"][0]["reasons"])
             self.fields(block["state"]["lines"][0], ended_on=END)
-            moved = p.edit_start_date(self.base, [1], "2027-01-05", future_events=[dict(kind=kind, day="2027-01-10")])
-            self.fields(moved["state"]["lines"][0], ended_on=None, end_origin=None)
+            day = dict(kind=kind, day="2027-01-10")
+            moved = p.edit_start_date(self.base, [1], "2027-01-05", future_events=[day])["state"]
+            self.fields(moved["lines"][0], ended_on=None, end_origin=None)
+            for result, end in ((p.edit_start_date(moved, [1], "2027-01-12", future_events=[day]), "2027-01-25"),
+                                (p.change_days(moved, [1], 5, future_events=[day]), "2027-01-09"),
+                                (p.change_days(moved, [1], 14, future_events=[dict(day, status="cancelled")]), "2027-01-18")):
+                self.fields(result["state"]["lines"][0], ended_on=end, end_origin="auto")
+                self.assertNotIn("future_event_intersection", result["state"]["rp_groups"][0]["reasons"])
+
+    def test_open_stop(self):
+        event = dict(kind="stop", starts_on="2027-01-05", cancelled_at="", voided_at="")
+        for extra in ({}, dict(ends_on=""), dict(ends_on=None), dict(cancelled_at=1), dict(voided_at=1)):
+            row = p.plan_regular_starts(CUR, [entry(1, later=True)], future_events=[dict(event, **extra)])["lines"][0]
+            self.assertEqual((row["started_on"], row["ended_on"]), ("2027-01-08", "2027-01-21") if "cancelled_at" in extra or "voided_at" in extra else (None, None))
 
     def test_identity(self):
         dup = [entry(1), entry(2, uid=1)]
@@ -126,9 +140,8 @@ class RegularStartPlanTest(TestCase):
         added["current_line"].update(auto_used=True)
         def add(*entries, ids=()):
             return p.reconcile_row_operation(self.manual, CUR, entries, operation="add_row", added_uids=ids)["state"]
-        self.assertRaises(InvalidFields, add, added, entry(2, uid="fresh"))
-        for ids in ([True], [2], []):
-            self.assertRaises(InvalidFields, add, added, ids=ids)
+        for ids, others in (([], [entry(2, uid="fresh")]), ([True], []), ([2], []), ([], [])):
+            self.assertRaises(InvalidFields, add, added, *others, ids=ids)
         added["current_line"]["row_uid"] = "new"
         for ids in ([], ["new"]):
             st = add(added, ids=ids)
@@ -148,6 +161,7 @@ class RegularStartPlanTest(TestCase):
         self.assertTrue(self.base["auto_used"] and values(self.base, "row_uid", "auto_used") == [(1, True), (2, True)])
         removed = p.remove_auto_starts(self.manual, expected=CTX)["state"]
         self.assertEqual(values(removed, "started_on", "decision"), [(None, REF), (SECOND, REF)])
+        self.fields(p.edit_start_date(removed, [1], SECOND)["state"]["lines"][0], ended_on="2027-01-15", end_origin="auto")
         group = removed["rp_groups"][0]
         self.assertTrue(group["decision"] == REF and group["line_bases"][0]["started_on"] is None and "auto_removed" in group["reasons"])
         restored = p.restore_previous_continuation(removed, CUR, self.entries, context=CTX, expected=CTX)["state"]

@@ -10,7 +10,7 @@ VALID_ORIGINS = frozenset({ORIGIN_AUTO, ORIGIN_PAPER_SOURCE, ORIGIN_MANUAL, ORIG
 SPLIT_PLAN_CONTRACT = "pharmacy_rp_split_plan"
 _FORBIDDEN = {*cont._FORBIDDEN_DATE_KEYS, "longest_ended_on", "max_ended_on", "common_started_on"}
 _PERIOD = (("started_on", "start_origin"), ("ended_on", "end_origin"))
-_FUTURE_KINDS = frozenset({"stop", "change", "suspension", "admission", "temporary"})
+_FUTURE_KINDS = frozenset({"stop", "switch", "change", "suspension", "admission", "temporary"})
 _ROW_OPS = frozenset({"add_row", "move_row", "split_rp", "merge_rp", "undo_delete"})
 _CTX_KEYS = (("generation", "generation_mismatch"), ("patient_id", "patient_mismatch"), ("source_key", "source_mismatch"))
 def _md(iso, with_year=False):
@@ -18,7 +18,6 @@ def _md(iso, with_year=False):
     return f"{day.year}/{day.month}/{day.day}" if with_year else f"{day.month}/{day.day}"
 def normalize_origin(raw):
     return raw if isinstance(raw, str) and raw in VALID_ORIGINS else ORIGIN_UNKNOWN_DRAFT
-
 def is_protected_origin(origin):
     return origin != ORIGIN_AUTO
 def _valid_uid(value):
@@ -27,9 +26,8 @@ def _line_uid(line):
     return line.get("position") if line.get("row_uid") is None else line["row_uid"]
 def _validate_identities(lines):
     _require(all(isinstance(line, dict) for line in lines), "lines")
-    positions, uids = [line.get("position") for line in lines], [_line_uid(line) for line in lines]
-    _require(all(cont._pos_int(position) for position in positions) and len(positions) == len(set(positions)), "position")
-    _require(all(map(_valid_uid, uids)) and len(uids) == len(set(uids)), "row_uid")
+    for key, valid, values in (("position", cont._pos_int, [r.get("position") for r in lines]), ("row_uid", _valid_uid, list(map(_line_uid, lines)))):
+        _require(all(map(valid, values)) and len(values) == len(set(values)), key)
 def _auto_used(row):
     used = row.get("auto_used", False)
     _require(type(used) is bool, "auto_used")
@@ -46,7 +44,6 @@ def check_context_match(context, expected):
     ctx, exp = _context(context), _context(expected, "expected")
     reasons = [reason for key, reason in _CTX_KEYS if exp.get(key) is not None and ctx.get(key) != exp[key]]
     return not reasons, reasons, ctx
-
 def _guard(state, expected, context=None):
     _require(isinstance(state, dict) and isinstance(state.get("lines"), list), "plan_state")
     _validate_identities(state["lines"])
@@ -55,24 +52,22 @@ def _guard(state, expected, context=None):
     if stored is not None and context is not None:
         reasons += check_context_match(stored, ctx)[1] + check_context_match(ctx, stored)[1]
     return ctx, sorted(set(reasons))
-
 def _result(state, reasons=(), **extra):
     return dict(applied=not reasons, stale=bool(reasons), discard_reasons=list(reasons), state=state, **extra)
 
 def _future_hits(start, end, future_events):
-    events = () if future_events is None else future_events
-    _require(isinstance(events, (list, tuple)), "future_events")
+    _require(future_events is None or isinstance(future_events, (list, tuple)), "future_events")
     hits = []
-    _require(all(isinstance(event, dict) for event in events), "future_events")
-    active = (event for event in events if event.get("status") != "cancelled" and event.get("cancelled_at") is None and event.get("kind") in _FUTURE_KINDS)
-    for event in active:
+    for event in future_events or ():
+        _require(isinstance(event, dict), "future_events")
+        if event.get("kind") not in _FUTURE_KINDS or event.get("status") == "cancelled" or event.get("cancelled_at") or event.get("voided_at"):
+            continue
         first = event.get("starts_on") or event.get("day")
-        last = first if event.get("ends_on", "") == "" else event["ends_on"]
-        _require(calendar_date(first) and (last is None or calendar_date(last)) and (last is None or last >= first), "future_events")
-        if first <= end and (last is None or last >= start):
+        last = event.get("ends_on") if event.get("starts_on") else event.get("ends_on") or first
+        _require(calendar_date(first) and (last in (None, "") or calendar_date(last) and last >= first), "future_events")
+        if first <= end and (not last or last >= start):
             hits.append(deepcopy(event))
     return hits
-
 def _reset_auto(row, reason):
     row.update(started_on=None, start_origin=None, decision=cont.REFERENCE_ONLY, reasons=sorted({*row["reasons"], reason}))
     if row["end_origin"] == ORIGIN_AUTO:
@@ -96,20 +91,17 @@ def _prepare(line, saved, added):
     _require(not row["started_on"] or not row["ended_on"] or row["started_on"] <= row["ended_on"], "period")
     line["manual_override"] = bool(line.get("manual_override") or row["start_origin"] and not row["started_on"])
     return row
-
 def _before(row, issued, start):
     first, day = cont._parse_date(start), cont._parse_date(issued)
     diff = max(0, (day - first).days) if day and first else 0
     row.update(before_issued_diff=diff, paper_source_check_required=bool(diff))
-
 def _undecided(data):
     return data.get("correspondence_decided") is not None and data["correspondence_decided"] is not True
 
 def _resolve(row, entry, state, current, events):
     line, reasons = entry["current_line"], set(row["reasons"])
     start, end = row.pop("auto_started_on"), row.pop("auto_ended_on")
-    for key in ("existing_started_on", "existing_diff", "issued_gap"):
-        row.pop(key)
+    del row["existing_started_on"], row["existing_diff"], row["issued_gap"]
     row.update(entry["saved"], **{key: line.get(key) for key in ("days", "direction", "prep_method")})
     origin = row["start_origin"]
     row["auto_removed"] |= state["auto_removed"] and origin is None
@@ -169,13 +161,11 @@ def _summarize(state, entries=None):
 
 def _date_groups(state, lines):
     buckets = {}
-    for row in lines:
-        if not row["deleted"] and row["started_on"]:
-            buckets.setdefault(row["started_on"], []).append(row)
+    for row in (r for r in lines if not r["deleted"] and r["started_on"]):
+        buckets.setdefault(row["started_on"], []).append(row)
     years = {d[:4] for d in (*buckets, state["issued_on"]) if calendar_date(d)}
     groups = []
-    for iso in sorted(buckets):
-        rows = buckets[iso]
+    for iso, rows in sorted(buckets.items()):
         rps = sorted({r["rp_no"] for r in rows if r["rp_no"]})
         ungrouped = [r["position"] for r in rows if not r["rp_no"]]
         rp_count = len(rps) + len(ungrouped)
@@ -193,7 +183,6 @@ def plan_regular_starts(current, entries, *, context=None, expected=None, row_st
     _require(row_states is None or isinstance(row_states, dict) and all(_valid_uid(k) and isinstance(v, dict) for k, v in row_states.items()), "row_states")
     _require(type(auto_removed) is bool, "auto_removed")
     return _build(current, entries, ctx, row_states or {}, auto_removed, future_events)
-
 def _build(current, entries, ctx, saved, removed, events, operation=None, added=()):
     _require(isinstance(current, dict) and isinstance(entries, (list, tuple)), "entries")
     copied = deepcopy(entries)
@@ -227,7 +216,6 @@ def _rebuild(state, current, entries, context, expected, events, operation=None,
 
 def restore_previous_continuation(plan_state, current, entries, *, context=None, expected=None, future_events=None):
     return _rebuild(plan_state, current, entries, context, expected, future_events)
-
 def reconcile_row_operation(plan_state, current, entries, *, operation, added_uids=(), context=None, expected=None, future_events=None):
     _require(operation in _ROW_OPS, "operation")
     return _rebuild(plan_state, current, entries, context, expected, future_events, operation, added_uids)
@@ -246,11 +234,12 @@ def _edit(state, expected, targets, apply, **extra):
         elif apply and not row["deleted"] and row["position"] in positions:
             apply(row, extra)
     return _result(_summarize(result), **extra)
-
+def _auto_end(row):
+    return row["end_origin"] == ORIGIN_AUTO or (row["end_origin"] is None and row["auto_used"] and not row["ended_on"])
 def _calculate(row, events, changed=False):
     end = prescriptions.period_end(row["started_on"], row["days"]) if cont._valid_days(row["days"]) else None
     hits = _future_hits(row["started_on"], end, events) if end else []
-    reasons = set(row["reasons"]) - {"future_event_intersection", "date_out_of_range"}
+    reasons = set(row["reasons"]) - {"future_event_intersection", "date_out_of_range", "auto_removed"}
     if hits or not end:
         reasons.add("future_event_intersection" if hits else "date_out_of_range")
         if changed:
@@ -273,7 +262,7 @@ def edit_start_date(plan_state, target_positions, new_started_on, *, origin=ORIG
         if row["decision"] == cont.AUTO_INITIAL:
             row["decision"] = cont.REFERENCE_ONLY
         _before(row, plan_state["issued_on"], start)
-        if row["end_origin"] != ORIGIN_AUTO:
+        if not _auto_end(row):
             _require(not start or not row["ended_on"] or start <= row["ended_on"], "new_started_on")
         elif start:
             _calculate(row, future_events, changed)
@@ -292,12 +281,11 @@ def change_days(plan_state, target_positions, new_days, *, future_events=None, d
     _require(type(dispense_only_shortening) is bool, "dispense_only_shortening")
     def edit(row, extra):
         row["days"] = new_days
-        if row["started_on"] and row["end_origin"] == ORIGIN_AUTO and row["decision"] != cont.EXCLUDED:
+        if row["started_on"] and _auto_end(row) and row["decision"] != cont.EXCLUDED:
             stopped, hits = _calculate(row, future_events)
             extra["auto_recalc_stopped"] |= stopped
             extra["intersecting_events"].extend(hits)
     return _edit(plan_state, expected, () if dispense_only_shortening else target_positions, edit, dispense_only_preserved=dispense_only_shortening,
                  auto_recalc_stopped=False, intersecting_events=[])
-
 def remove_auto_starts(plan_state, *, expected=None):
     return _edit(plan_state, expected, (), None)
