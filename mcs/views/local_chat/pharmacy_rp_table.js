@@ -2215,13 +2215,18 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   // Track the outer page from the start of the edit, including the wait for
   // the comparison. A late result or reflow must not undo a scroll away.
   let impactPosition = null;
+  // The shell also restores focus on window resize. Only this live comparison
+  // already handles that field through the viewport listener.
+  form.managesReadingFocus = target => !closed && form.fitWorkspace && port.clientHeight &&
+    impactPosition?.preview.input === target && impactPosition.preview === grid.scheduleImpact?.direct && table.contains(target);
+  const scrolledFromImpact = panel => impactPosition?.panel === panel && impactPosition.top !== panel.scrollTop;
   function revealImpact(preview, summary, target) {
     if (!preview || preview.input !== target || document.activeElement !== target) {
       impactPosition = null;
       return;
     }
     const panel = scroller();
-    if (impactPosition?.preview === preview && impactPosition.panel === panel && impactPosition.top !== panel.scrollTop) return;
+    if (impactPosition?.preview === preview && scrolledFromImpact(panel)) return;
     if (summary) {
       summary.scrollIntoView({block: "nearest", inline: "nearest"});
       target.scrollIntoView({block: "nearest", inline: "nearest"});
@@ -2325,15 +2330,17 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
       refresh(target);
     }
     const outer = workspace();
-    if (!outer || outer.bottom <= outer.top) return;
+    if (!outer || outer.bottom <= outer.top || scrolledFromImpact(outer.panel)) return;
     const {panel, edge, room, top, bottom} = outer;
     if (form.scrollHeight > room + 1 || top > edge || bottom < edge + room) {
       reveal(panel, focusBox(target, outer), top, bottom);
-      return;
+    } else {
+      // When the entire workspace fits, keep the patient in view.
+      const moved = form.getBoundingClientRect().top - edge;
+      if (Math.abs(moved) >= 1) panel.scrollTop += moved;
     }
-    // When the entire workspace fits, keep the patient in view.
-    const moved = form.getBoundingClientRect().top - edge;
-    if (Math.abs(moved) >= 1) panel.scrollTop += moved;
+    // A keyboard resize can move the input while its comparison is pending.
+    if (impactPosition?.panel === panel) impactPosition.top = panel.scrollTop;
   }
   // The keyboard may change only the visual viewport. Follow the focused
   // field on resize, never on a scroll or an unrelated validation refresh.

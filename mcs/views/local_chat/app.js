@@ -818,7 +818,10 @@ function restoreReadingAnchor(anchor) {
   if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
   const focus = document.activeElement;
   if (focus?.matches('input, select, textarea, [contenteditable], [data-reading-row="true"]')) {
-    if ($("timeline-panel").contains(focus)) focus.scrollIntoView({block: "nearest", inline: "nearest"});
+    if (!$("timeline-panel").contains(focus)) return;
+    const form = focus.closest("form");
+    if (typeof form?.managesReadingFocus === "function" && form.managesReadingFocus(focus)) return;
+    focus.scrollIntoView({block: "nearest", inline: "nearest"});
     return;
   }
   if (!anchor || anchor.request !== state.mainRequest) return;

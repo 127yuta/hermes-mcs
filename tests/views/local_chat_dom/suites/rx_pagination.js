@@ -328,7 +328,7 @@ function checkCountViewport() {
 }
 
 function checkScheduleViewport() {
-  withPageViewport(1, ({grid, focus, api, panel, bounds, frames, resize, viewport}) => {
+  withPageViewport(1, ({h, form, grid, focus, api, panel, bounds, frames, resize, viewport}) => {
     const input = grid.rps()[1].inputs.days, box = new Element("section");
     input.getBoundingClientRect = bounds(250, 294);
     focus(input);
@@ -345,10 +345,33 @@ function checkScheduleViewport() {
     };
     grid.scheduleImpact = {direct: {input, box}};
     api.refresh();
+    // Resizing the whole window also triggers the shell's reading position restore.
+    const restore = () => {
+      const original = document.querySelector;
+      document.getElementById("timeline-panel").append(form);
+      document.querySelector = () => null;
+      try {
+        h.run("restoreReadingAnchor")(null);
+      } finally {
+        form.remove();
+        form.isConnected = true;
+        if (original) document.querySelector = original; else delete document.querySelector;
+      }
+    };
+    const shrink = height => {
+      viewport.height = height;
+      viewport.dispatchEvent(new StubEvent("resize"));
+      frames.shift()();
+      restore();
+    };
+    // The keyboard shrinks the viewport before the first comparison arrives.
+    shrink(280);
+    assert.equal(input.getBoundingClientRect().bottom, viewport.height);
     box.append(status);
     api.refresh();
     box.append(result);
     api.refresh();
+    assert.equal(summary.getBoundingClientRect().bottom, viewport.height, "follow the automatic adjustment to the input");
     assert.deepEqual(shown, ["p", "input", "summary", "input"]);
     assert.ok(input.getBoundingClientRect().top >= 87 && summary.getBoundingClientRect().bottom <= viewport.height);
     panel.scrollTop = 0;
@@ -359,11 +382,26 @@ function checkScheduleViewport() {
     grid.scheduleImpact.direct = {input, box: new Element("section")};
     api.refresh();
     panel.scrollTop = 15;
+    shrink(260);
     grid.scheduleImpact.direct.box.append(result);
     api.refresh();
     assert.equal(panel.scrollTop, 15, "respect a scroll while the next comparison is still pending");
     focus(input);
     assert.deepEqual(shown.slice(4), ["summary", "input"], "explicit focus reveals the comparison again");
+    const other = grid.rps()[0].inputs.days;
+    other.focus();
+    restore();
+    assert.equal(other.scrollOptions.block, "nearest", "the shell still reveals another field in this prescription");
+    input.focus();
+    shown.length = 0;
+    const current = grid.scheduleImpact.direct;
+    grid.scheduleImpact.direct = {...current};
+    restore();
+    assert.deepEqual(shown, ["input"], "an earlier comparison for the same field cannot take over");
+    grid.scheduleImpact.direct = current;
+    api.disconnect();
+    restore();
+    assert.deepEqual(shown, ["input", "input"], "a disconnected table no longer handles resize");
   });
 }
 

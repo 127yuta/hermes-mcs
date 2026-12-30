@@ -1012,7 +1012,14 @@ async function checkReviewFixes() {
   field.scrollIntoView = opts => reveals.push(["editor", opts.block, opts.inline]);
   restore(); assert.equal(page.scrollTop, 330, "keep an active editor visible");
   assert.deepEqual(reveals.pop(), ["editor", "nearest", "nearest"]);
-  field.remove();
+  const editor = new Element("form");
+  panel.append(editor);
+  editor.append(field);
+  // A named form control can appear as a property on the form.
+  editor.managesReadingFocus = field;
+  restore();
+  assert.deepEqual(reveals.pop(), ["editor", "nearest", "nearest"]);
+  editor.remove();
   const order = new Element("button");
   order.setAttribute("data-reading-row", "true");
   panel.append(order);
