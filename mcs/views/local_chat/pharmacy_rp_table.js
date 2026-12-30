@@ -957,7 +957,7 @@ function rxGrid(record, options = {}) {
     const row = rxLineRow(line);
     if (!line.direction && !line.unreadable_direction && line.usage?.trim()) legacyUsage.set(row, line.usage.trim());
     const showName = () => {
-      row.moreLabel.textContent = "薬剤" + row.number + "　" + (row.inputs.drug_name.value.trim() || "未入力");
+      row.moreLabel.textContent = row.drugLabel + " " + (row.inputs.drug_name.value.trim() || "未入力");
     };
     row.relabel = (rpLabel, index) => {
       row.number = index;
@@ -2135,7 +2135,11 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   medicine.style.display = "inline-block";
   medicine.style.maxWidth = "100%";
   medicine.style.paddingInlineStart = "var(--space-6)";
-  function identifyPortion(target, field, room) {
+  function showNumberOnly(short) {
+    drugNumber.style.display = short ? "" : "none";
+    fullName.style.display = short ? "none" : "";
+  }
+  function identifyPortion(target, field, room, measure) {
     const row = target.closest(".rx-amount-row")?.drug;
     if (!row || document.activeElement !== target) return;
     const heading = row.moreLabel, top = heading.getBoundingClientRect().top;
@@ -2146,28 +2150,33 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     if (fullName.textContent !== heading.textContent) fullName.textContent = heading.textContent;
     if (drugNumber.textContent !== row.drugLabel) drugNumber.textContent = row.drugLabel;
     if (medicine.parentNode !== field.firstElementChild) field.firstElementChild.append(medicine);
-    // Never let a long name push the slot itself out of view. The full name
-    // stays in the original heading, with the Rp and drug numbers at the slot.
-    drugNumber.style.display = "none";
-    fullName.style.display = "";
-    if (target.getBoundingClientRect().bottom - field.getBoundingClientRect().top > room) {
-      fullName.style.display = "none";
-      drugNumber.style.display = "";
-    }
+    // Keep the name unless its wrapping costs the caption, amount or reason.
+    // Both versions include the Rp and drug numbers, even for identical names.
+    showNumberOnly(false);
+    const full = measure();
+    if (full.through === field) return full;
+    showNumberOnly(true);
+    const short = measure();
+    if (!full.through || short.through !== full.through) return short;
+    showNumberOnly(false);
+    return full;
   }
   function focusBox(target, outer) {
     const field = target.closest(".rx-field");
     const note = field?.querySelector(".rx-portion-note");
     if (!note && !field?.querySelector(".field-problem")) return target.getBoundingClientRect();
     const room = outer ? Math.min(pageRoom, outer.bottom - outer.top) : pageRoom;
-    const identified = note && identifyPortion(target, field, room);
-    if (identified) return identified;
-    const box = field.getBoundingClientRect();
-    if (box.height <= room) return box;
-    const input = target.getBoundingClientRect();
-    const top = input.bottom - box.top <= room ? box.top : input.top;
-    const bottom = note && !note.hidden && note.getBoundingClientRect().bottom;
-    return {top, bottom: bottom > input.bottom && bottom - top <= room ? bottom : input.bottom};
+    // Compare the last visible element with each label at the same height.
+    const measure = () => {
+      const {top, bottom} = field.getBoundingClientRect();
+      if (bottom - top <= room) return {top, bottom, through: field};
+      const input = target.getBoundingClientRect();
+      if (input.bottom - top > room) return input;
+      const end = note && !note.hidden && note.getBoundingClientRect().bottom;
+      if (end > input.bottom && end - top <= room) return {top, bottom: end, through: note};
+      return {top, bottom: input.bottom, through: target};
+    };
+    return (note && identifyPortion(target, field, room, measure)) || measure();
   }
   function reveal(area, box, top, bottom) {
     if (box.top < top) area.scrollTop += Math.floor(box.top - top);

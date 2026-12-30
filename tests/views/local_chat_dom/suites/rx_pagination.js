@@ -183,17 +183,56 @@ function checkSplitRpPages() {
     port.clientHeight = 110;
     // Even a multi-line name must leave the slot and drug number visible.
     const identification = label.querySelector(".rx-portion-drug");
-    huge.moreLabel.textContent = "薬剤3　" + "合成錠".repeat(10);
+    huge.moreLabel.textContent = huge.drugLabel + " " + "合成錠".repeat(10);
     label.getBoundingClientRect = () => bounds(identification.lastChild.style.display === "none" ? 240 : 180, 350)();
     api.refresh(slot);
     assert.equal(identification.firstChild.style.display, "");
     assert.equal(identification.firstChild.textContent, huge.drugLabel);
     assert.equal(identification.lastChild.style.display, "none");
     assert.equal(identification.lastChild.textContent, huge.moreLabel.textContent);
+    // The input and original amount already fit with the name, but not the error.
+    port.clientHeight = 140;
+    label.getBoundingClientRect = () => bounds(identification.lastChild.style.display === "none" ? 240 : 210, 350)();
+    api.refresh(slot);
+    assert.equal(identification.firstChild.style.display, "", "use the numbers to fit the error as well");
+    assert.equal(identification.lastChild.style.display, "none");
+    assert.ok(label.getBoundingClientRect().bottom <= port.clientHeight);
+    // Keep the full name if shortening it cannot reveal anything else.
+    port.clientHeight = 110;
+    label.getBoundingClientRect = bounds(240, 350);
+    api.refresh(slot);
+    assert.equal(identification.lastChild.style.display, "");
     note.getBoundingClientRect = bounds(306, 380);
     port.scrollTop = 120;
     api.refresh(slot);
     assert.equal(port.scrollTop, 194, "never push the focused field out of view");
+  });
+}
+
+function checkSameNameAcrossRps() {
+  withPages(1, ({grid, port, measure, focus}) => {
+    const rows = grid.rows().slice(0, 3);
+    for (const row of rows) {
+      row.inputs.drug_name.value = "合成錠";
+      row.inputs.drug_name.dispatchEvent(new StubEvent("input", {bubbles: true}));
+      row.openMore();
+      row.amountRow.querySelector(".rx-portions").revealField();
+    }
+    port.clientHeight = 140;
+    for (const index of [0, 1, 2, 1, 0]) {
+      const row = rows[index], slot = row.portions[1], field = slot.parentNode;
+      const expected = "剤" + (index + 1) + " 薬剤1";
+      assert.equal(row.moreLabel.textContent, expected + " 合成錠");
+      measure(row.amountRow);
+      row.moreLabel.getBoundingClientRect = () => ({top: 0});
+      field.getBoundingClientRect = () => ({top: 180, bottom: 290});
+      focus(slot);
+      const copy = field.querySelector(".rx-portion-drug");
+      assert.equal(copy.lastChild.textContent, row.moreLabel.textContent);
+      assert.equal(copy.lastChild.style.display, "");
+      assert.equal(copy.firstChild.textContent, expected);
+      assert.equal(slot.getAttribute("aria-label"), expected + " 2回目の量");
+    }
   });
 }
 
@@ -238,7 +277,7 @@ function checkPortionViewport() {
       frames.shift()();
       assert.equal(slot.getBoundingClientRect().bottom, 160);
       assert.ok(field.getBoundingClientRect().top >= 87);
-      assert.equal(repeated().lastChild.textContent, "薬剤3　合成錠3");
+      assert.equal(repeated().lastChild.textContent, "剤1 薬剤3 合成錠3");
       assert.equal(repeated().lastChild.style.display, "");
       assert.equal(repeated().getAttribute("aria-hidden"), "true");
       assert.match(slot.getAttribute("aria-label"), /薬剤3 2回目の量/);
@@ -299,4 +338,4 @@ function checkSplitRpHeadCountsAndJump() {
   });
 }
 
-module.exports = [checkRpPages, checkSplitRpPages, checkPortionViewport, checkSplitRpHeadCountsAndJump].map(check => whenPharmacy(collected(check.name, check)));
+module.exports = [checkRpPages, checkSplitRpPages, checkSameNameAcrossRps, checkPortionViewport, checkSplitRpHeadCountsAndJump].map(check => whenPharmacy(collected(check.name, check)));
