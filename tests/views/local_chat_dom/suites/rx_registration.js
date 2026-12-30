@@ -486,23 +486,37 @@ for (const route of ["manual", "copy", "read"]) {
 module.exports.push(whenPharmacy(collected("1730 registrationCandidateVersions", registrationCandidateVersions)));
 
 async function periodRegistration() {
-  for (const mode of ["reference", "confirm", "retype", "clear", "undo", "manual", "declined", "missing", "changed"]) {
+  for (const mode of ["unconfirmed", "confirm", "retype", "clear", "undo", "manual", "declined", "missing", "changed"]) {
     await withRegistration(async ({h, form, open}) => {
       const [first, second] = form.grid.rps();
-      const day = "2026-12-18", suggest = form.querySelector(".rx-start-suggestion");
+      const day = "2026-12-18", band = form.querySelector('[name="start_all"]');
+      assert.equal(form.querySelector(".rx-start-suggestion"), null);
+      form.querySelector(".rx-start-manual").click();
+      assert.ok(document.activeElement === band);
+      assert.equal(band.value, "");
+      assert.equal(first.inputs.started_on.value, "");
+      assert.equal(second.inputs.started_on.value, "");
       const type = (value, input = first.inputs.started_on) => h.type(form, value, input);
       if (mode === "clear" || mode === "manual") {
         type(day);
         type("");
       }
-      suggest.click();
+      type(day, band);
+      assert.equal(first.inputs.started_on.value, day);
+      assert.equal(second.inputs.started_on.value, day, "explicit batch entry includes the topical mixture");
+      if (mode === "clear") type("");
       if (mode === "retype" || mode === "undo") type(day);
       if (mode === "undo") {
         button(form, "開始日を戻す").click();
         assert.equal(first.inputs.started_on.value, day);
         assert.equal(second.inputs.started_on.value, "");
       }
-      if (mode === "manual") type("2026-12-22", form.querySelector('[name="start_all"]'));
+      if (mode === "manual") type("2026-12-22", band);
+      if (mode === "retype") {
+        type("2026-12-22", band);
+        assert.equal(first.inputs.started_on.value, day, "retyping the same day fixes the individual start");
+        assert.equal(second.inputs.started_on.value, "2026-12-22");
+      }
       await settle();
       h.writes[preview] = body => {
         const result = rxChecked(body, conflict);
@@ -524,7 +538,9 @@ async function periodRegistration() {
         assert.ok(!box);
         assert.match(content(review.dialog), /未確定で登録/);
       } else {
-        assert.equal(box.checked, false);
+        assert.equal(box.checked, true, "all dates were entered manually");
+        box.checked = false;
+        box.onchange();
         if (mode === "confirm") {box.checked = true; box.onchange();}
       }
       const release = review.dialog.querySelector('[name="release_mixes"]');
@@ -542,12 +558,13 @@ async function periodRegistration() {
       const body = h.created()[0][1];
       assert.equal(body.confirm_periods, mode === "confirm" ? true : undefined);
       assert.equal(body.expected_period_digest, "9".repeat(64));
-      assert.equal(body.period_context.auto_used, true);
-      const a = {retype: "manual_retype_auto", undo: "manual_retype_auto", clear: "cleared", manual: "manual"}[mode] || "batch_reference";
-      const b = {undo: "unknown_draft", manual: "manual"}[mode] || "batch_reference";
+      assert.equal(body.period_context.auto_used, false);
+      const a = mode === "clear" ? "cleared" : "manual";
+      const b = mode === "undo" ? "unknown_draft" : "manual";
       assert.deepEqual(body.period_origins.map(item => item.origin), [a, a, b, b]);
-      if (mode === "clear") assert.equal(body.values.lines[0].started_on, null);
-      if (mode === "manual") assert.ok(body.values.lines.every(line => line.started_on === "2026-12-22"));
+      const oral = mode === "clear" ? null : mode === "manual" ? "2026-12-22" : day;
+      const topical = mode === "undo" ? null : ["manual", "retype"].includes(mode) ? "2026-12-22" : day;
+      assert.deepEqual(body.values.lines.map(line => line.started_on), [oral, oral, topical, topical]);
     }, "copy", true);
   }
 }
@@ -560,7 +577,7 @@ async function restoredStartDates() {
     const field = form.querySelector('[name="rx_rows"]');
     const initial = field.value;
     assert.equal(JSON.parse(initial)[0], 1, "keep the existing key for recovery");
-    form.querySelector(".rx-start-suggestion").click();
+    h.type(form, "2026-12-18", form.querySelector('[name="start_all"]'));
     await settle();
     for (const rp of form.grid.rps()) {
       assert.equal(rp.inputs.started_on.value, "2026-12-18");
@@ -581,26 +598,32 @@ async function restoredStartDates() {
     assert.equal(field.draftAccept(JSON.stringify(bad)), false);
   }, "copy", true);
 
-  for (const mode of ["suggest", "manual", "legacy"]) {
+  for (const mode of ["reference", "manual", "legacy"]) {
     await withRegistration(async ({h, form, open}) => {
       h.run("rxDraftRows")(form, form.grid);
       const field = form.querySelector('[name="rx_rows"]');
       const [, parts, groups, mixes] = JSON.parse(saved);
-      for (const part of parts) part[5] = part[5].slice(0, 3);
-      field.value = mode === "legacy" ? JSON.stringify([1, parts, groups, mixes]) : saved;
+      if (mode === "legacy") for (const part of parts) part[5] = part[5].slice(0, 3);
+      // Older clients could save a cleared draft after using the previous-date shortcut.
+      field.value = mode === "legacy" ? JSON.stringify([1, parts, groups, mixes]) :
+        mode === "reference" ? JSON.stringify([3, parts, groups, mixes, true, "batch_reference"]) : saved;
       assert.ok(field.draftAccept(field.value));
       field.dispatchEvent({type: "input", bubbles: true, rxFilled: true, draftRestored: true});
       await settle();
       assert.equal(form.grid.rps()[0].inputs.days.value, "21");
-      if (mode !== "manual") form.querySelector(".rx-start-suggestion").click();
+      if (mode !== "manual") {
+        h.type(form, "2026-12-18", form.querySelector('[name="issued_on"]'));
+        await settle();
+        assert.equal(form.querySelector(".rx-start-suggestion"), null);
+      }
       for (const rp of form.grid.rps()) {
         assert.equal(rp.inputs.started_on.value, "", mode);
         h.type(form, "2026-12-22", rp.inputs.started_on);
       }
       await settle();
       const review = await open();
-      assert.equal(review.dialog.querySelector('[name="confirm_periods"]').checked, false, mode);
-      assert.equal(h.posts.findLast(([path]) => path.endsWith(preview))[1].period_context.auto_used, true);
+      assert.equal(review.dialog.querySelector('[name="confirm_periods"]').checked, mode === "manual", mode);
+      assert.equal(h.posts.findLast(([path]) => path.endsWith(preview))[1].period_context.auto_used, mode !== "manual");
       review.dialog.close();
       await review.done;
     }, "copy", true);
@@ -610,17 +633,20 @@ module.exports.push(whenPharmacy(collected("1863 restoredStartDates", restoredSt
 
 async function restoredBatchStart() {
   const fields = form => ["start_all", "rx_rows"].map(name => form.querySelector('[name="' + name + '"]'));
-  for (const mode of ["copy", "manual", "legacy", "bandOnly", "undo", "clear"]) {
+  for (const mode of ["copy", "manual", "reference", "confirm", "legacy", "bandOnly", "undo", "clear"]) {
     const route = mode === "manual" ? "manual" : "copy";
     let entries;
     await withRegistration(async ({h, form}) => {
       const rows = h.run("rxDraftRows")(form, form.grid);
       for (const rp of form.grid.rps()) h.type(form, "2026-12-22", rp.inputs.started_on);
-      if (route === "manual") h.type(form, "2026-12-18", fields(form)[0]);
-      else form.querySelector(".rx-start-suggestion").click();
+      h.type(form, "2026-12-18", fields(form)[0]);
       assert.ok(form.grid.rps().every(rp => rp.inputs.started_on.value === "2026-12-22"));
       rows.sync();
       entries = fields(form).map((field, i) => [i, field.value]);
+      if (["reference", "confirm", "undo", "clear"].includes(mode)) {
+        const [, parts, groups, mixes] = JSON.parse(entries[1][1]);
+        entries[1][1] = JSON.stringify([3, parts, groups, mixes, true, "batch_reference"]);
+      }
       if (mode === "bandOnly") entries.pop();
       if (mode === "legacy") {
         const [, parts, groups, mixes] = JSON.parse(entries[1][1]);
@@ -636,7 +662,7 @@ async function restoredBatchStart() {
       await settle();
       for (const rp of form.grid.rps()) h.type(form, "2026-12-23", rp.inputs.started_on);
       if (mode === "clear") h.type(form, "", fields(form)[0]);
-      const manual = route === "manual";
+      const manual = mode === "manual" || mode === "copy";
       const check = async () => {
         await settle();
         const review = await open();
@@ -659,6 +685,27 @@ async function restoredBatchStart() {
       assert.equal(added.periodOrigin, manual || mode === "clear" ? "manual" :
         ["legacy", "bandOnly"].includes(mode) ? "unknown_draft" : "batch_reference", mode);
       await check();
+      if (mode === "reference") {
+        h.type(form, "2026-12-18", added.inputs.started_on);
+        assert.equal(added.periodOrigin, "manual_retype_auto");
+      }
+      if (mode === "reference" || mode === "confirm") {
+        const review = await open();
+        const box = review.dialog.querySelector('[name="confirm_periods"]');
+        assert.equal(box.checked, false);
+        if (mode === "confirm") {box.checked = true; box.onchange();}
+        const release = review.dialog.querySelector('[name="release_mixes"]');
+        if (release) release.checked = true;
+        review.choose("additional");
+        review.confirm();
+        assert.ok(!review.dialog.open);
+        await review.done;
+        assert.equal(h.created().length, 1);
+        const body = h.created()[0][1];
+        assert.equal(body.period_context.auto_used, true);
+        assert.equal(body.period_origins.at(-1).origin, mode === "reference" ? "manual_retype_auto" : "batch_reference");
+        assert.equal(body.confirm_periods, mode === "confirm" ? true : undefined);
+      }
     }, route, true);
   }
 }
