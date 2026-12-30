@@ -132,7 +132,7 @@ class PaperQuantities(TestCase):
         self.assertEqual(self._save(body)["lines"][0]["dosage"]["single"], "2/2")
 
     def test_valid_241_cannot_be_cleared_rounded_or_recounted(self):
-        body, _ = self._scan([RP[0], "111,1,1,,合成用法,", RP[2], "241,1,1,２／３,3"], code=THRICE)
+        body, _ = self._scan([RP[0], "111,1,1,,合成用法,", RP[2], "241,1,1,2/3,3"], code=THRICE)
         line, = body["values"]["lines"]
         self.assertEqual((line["dosage"]["single"], line["per_day"]), ("2/3", 3))
         digest = self._write("preview", **body)["digest"]
@@ -151,7 +151,7 @@ class PaperQuantities(TestCase):
         self._reject(change, "lines.1.per_day", digest)
         saved = self._save(body)
         self.assertEqual(saved["lines"][0]["dosage"]["single"], "2/3")
-        self.assertEqual(saved["paper_origin"]["lines"][0]["single"], "２／３")
+        self.assertEqual(saved["paper_origin"]["lines"][0]["single"], "2/3")
 
     def test_221_follows_the_source_row_and_keeps_the_order_and_timing(self):
         body, draft = self._scan([RP[0], f"111,1,1,,{origin.USAGE},2", RP[2],
@@ -215,6 +215,58 @@ class PaperQuantities(TestCase):
         self.assertEqual(saved["paper_origin"]["lines"][0]["portions"], ["1.5", "1.5"])
         self.assertEqual(saved["lines"][0]["dosage"]["portions"], ["1.5", "0.5"])
 
+    def test_partial_241_preserves_only_the_declared_count_in_the_original(self):
+        body, _ = self._scan([RP[0], "111,1,1,,合成用法,", RP[2], "241,1,1,1,2",
+                              "201,1,2,1,2,690000002,,2,1,錠"])
+        for line in body["values"]["lines"]:
+            line["per_day"] = 2
+        saved = self._save(body)
+        self.assertEqual([row["per_day"] for row in saved["paper_origin"]["lines"]], [2, None])
+
+    def test_text_241_round_trip_keeps_a_short_decimal_for_confirmation(self):
+        rows = [*RP[:2], "201,1,1,1,2,690000001,,1,1,錠", "241,1,1,.5,2"]
+        body, draft = self._scan(rows)
+        dose = body["values"]["lines"][0]["dosage"]
+        self.assertEqual(dose["single"], "")
+        self.assertTrue(any(c["kind"] == "single" and c["reason"] == "unparsed" and c["read"] == ".5"
+                            for c in draft["checks"]))
+        dose["single"] = "5"
+        self._reject(body, "lines.1.dosage.single")
+        dose["single"] = "0.5"
+        saved = self._save(body)
+        data = encode([*HEAD, *rows], eof=True)
+        again, = self._write("scan", patient_id=self.pid, symbols=[(data, None)])["drafts"]
+        self.assertEqual(again["blocked"], "already_registered")
+        self.assertEqual(again["duplicate"]["prescription_id"], saved["prescription_id"])
+
+    def test_partial_241_rescan_matches_the_previously_inferred_frequency(self):
+        rows = [*RP, "241,1,1,1,2", "201,1,2,1,2,690000002,,2,1,錠"]
+        body, _ = self._scan(rows)
+        saved = self._save(body)
+        rows[1] = "111,1,1,,合成用法,"
+        data = encode([*HEAD, *rows], eof=True)
+        draft, = self._write("scan", patient_id=self.pid, symbols=[(data, None)])["drafts"]
+        self.assertEqual(draft["blocked"], "already_registered")
+        self.assertIsNone(draft["read_id"])
+        self.assertEqual(draft["duplicate"]["prescription_id"], saved["prescription_id"])
+
+    def test_padded_201_keeps_the_numeric_amount_through_registration(self):
+        body, _ = self._scan([RP[0], RP[1], "201,1,1,1,2,690000001,,1.50,1,錠"])
+        dose = body["values"]["lines"][0]["dosage"]
+        self.assertEqual(dose["amount"], "1.5")
+        self.assertEqual(self._save(body)["lines"][0]["dosage"]["amount"], "1.5")
+
+    def test_padded_221_preserves_order_through_registration(self):
+        body, draft = self._scan([*RP, "221,1,1,1.50,0.50,,,,,,,,"])
+        dose = body["values"]["lines"][0]["dosage"]
+        self.assertEqual(dose["portions"], ["1.5", "0.5"])
+        dose["portions"] = ["0.5", "1.5"]
+        self.assertTrue(any(c["kind"] == "portions" and "reason" not in c and c["read"] == "1.50、0.50"
+                            for c in draft["checks"]))
+        self._reject(body, "lines.1.dosage.portions")
+        dose["portions"] = ["1.5", "0.5"]
+        self.assertEqual(self._save(body)["lines"][0]["dosage"]["portions"], ["1.5", "0.5"])
+
     def test_81_needs_each_kind_on_a_retained_target_and_preserves_pending_instructions(self):
         body, draft = self._scan(["81,1,1,PRIVATE81", "81,2,2,PRIVATE81", *RP, *RP2])
         self.assertNotIn("PRIVATE81", repr(draft))
@@ -261,6 +313,17 @@ class PaperQuantities(TestCase):
         self.assertEqual([(g["kind"], g["positions"]) for g in saved["prep_groups"]],
                          [("one_pack", [1]), ("one_pack", [2])])
         self.assertEqual(saved["paper_origin"]["note_prep"], [{"seq": 1, "kind": "one_pack"}])
+
+    def test_fullwidth_241_needs_manual_confirmation_before_registration(self):
+        body, draft = self._scan([RP[0], "111,1,1,,合成用法,", RP[2], "241,1,1,２／３,3"], code=THRICE)
+        dose = body["values"]["lines"][0]["dosage"]
+        self.assertEqual(dose["single"], "")
+        self.assertTrue(any(c["kind"] == "single" and c["reason"] == "unparsed" for c in draft["checks"]))
+        self._reject(body, "lines.1.dosage.single")
+        dose["single"] = "2/3"
+        saved = self._save(body)
+        self.assertEqual(saved["lines"][0]["dosage"]["single"], "2/3")
+        self.assertEqual(saved["paper_origin"]["lines"][0]["single"], "２／３")
 
     def test_241_width_and_221_counts_without_a_declared_frequency(self):
         for row in ("241,1,1,１／０,2", "241,1,1,０．９９,2"):

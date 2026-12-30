@@ -297,6 +297,24 @@ def comparison_lines(rx, positions, originals):
     return entered, prescribed, dispensed
 
 
+def recorded_dose_fields(prescribed, dispensed, original):
+    """Compare only the written dose. The count-unit default used for entry is not recorded potency."""
+    right = {**dispensed, "potency": original["potency"]}
+    unknown = set(original["unknown_reasons"])
+    if unknown.intersection(("amount_basis", "form")):
+        right["amount_basis"] = "unknown"
+    fields = _differences(prescribed, right)
+    result = {key: fields[key] for key in ("days", "times", "unit", "potency", "amount_basis")}
+    basis = fields["amount_basis"]["status"]
+    if basis == "same" and "amount" not in unknown:
+        result["amount"] = fields[right["amount_basis"]]
+    else:
+        reason = "unverified_amount" if "amount" in unknown else (
+            "different_basis" if basis == "different" else "unknown_basis")
+        result["amount"] = _field(prescribed.get(prescribed["amount_basis"]), original["amount"], reason=reason)
+    return result
+
+
 def compare_instructions(db, rx, document, pairs):
     """Compare the loaded editions in line order. A missing target must never look like an empty edition."""
     if rx.get("unreadable_targets"):

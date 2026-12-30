@@ -7035,6 +7035,7 @@
     "rxCheckedTargets",
     "rxControl",
     "rxConversionDetails",
+    "rxDoseMatchesTotal",
     "rxDoseProblems",
     "rxDoseRatio",
     "rxDoseSupplementIssues",
@@ -7262,6 +7263,7 @@
    "provides": [
     "RX_EP_DUMMY",
     "RX_EP_EDITION",
+    "RX_USAGE_PREPARATIONS",
     "rxDirectionCountConflict",
     "rxDirectionFields",
     "rxDirectionFormConflict",
@@ -7269,10 +7271,14 @@
     "rxDirectionMasterMatches",
     "rxExtraLabels",
     "rxSupplementFields",
+    "rxUsageHasSchedule",
     "rxUsageHints",
+    "rxUsageInstructionConflict",
     "rxUsageKey",
     "rxUsageNumber",
-    "rxUsageSearch"
+    "rxUsagePreparationConflict",
+    "rxUsageSearch",
+    "rxUsageTimingConflict"
    ],
    "needs": {
     "ui_kit.js": [
@@ -7285,17 +7291,22 @@
      "revealEditorField"
     ],
     "pharmacy_lines.js": [
+     "RX_COUNTED_UNITS",
      "RX_EP_ERRORS",
      "RX_EP_FORMS",
      "RX_EP_SUPPLEMENTS",
      "rxControl",
+     "rxDoseMatchesTotal",
+     "rxDoseUnits",
      "rxEnter",
      "rxNotify",
+     "rxPortions",
      "rxSupplementText"
     ],
     "pharmacy_rp_table.js": [
      "rxEditingKey",
-     "rxSelect"
+     "rxSelect",
+     "rxUnreadableTiming"
     ]
    },
    "needs_at_load": {}
@@ -8334,6 +8345,7 @@
     "rxReadDates",
     "rxReadDrug",
     "rxReadMappings",
+    "rxReadNeedsDrugSelection",
     "rxReadNotes",
     "rxReadText",
     "rxThreeLayerView"
@@ -8359,10 +8371,20 @@
      "rxInput",
      "rxNotify",
      "rxPortionText",
+     "rxPortions",
+     "rxReadDoseCounts",
      "rxRecordedQuantity"
     ],
     "pharmacy_drugs.js": [
      "rxDrugKey"
+    ],
+    "pharmacy_directions.js": [
+     "RX_USAGE_PREPARATIONS",
+     "rxUsageHasSchedule",
+     "rxUsageInstructionConflict"
+    ],
+    "pharmacy_dose_view.js": [
+     "rxViewTargets"
     ],
     "pharmacy_read_matches.js": [
      "rxDispensingDifferences"
@@ -8529,6 +8551,7 @@
      "el",
      "fail",
      "fmt",
+     "icon",
      "readProblem",
      "reviewAction",
      "reviewField",
@@ -8675,6 +8698,7 @@
     ],
     "pharmacy_read_review.js": [
      "rxReadDates",
+     "rxReadNeedsDrugSelection",
      "rxReadNotes",
      "rxThreeLayerView"
     ],

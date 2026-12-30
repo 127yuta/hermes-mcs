@@ -235,6 +235,7 @@ class Draft:
         record = draft["record"]
         shown = {"record": {**record, "prescriber": ""} if record is not None else None,
                  "checks": draft.get("checks", []), "blocked": draft["blocked"],
+                 **({"free_instructions": draft["free_instructions"]} if "free_instructions" in draft else {}),
                  "dispensed_on": draft.get("dispensed_on"), "source_kind": kind, "source_version": version,
                  "date_basis": date_basis(kind), "patient": match, "rp_count": len(rx["rps"]),
                  "line_count": sum(len(block["drugs"]) for block in rx["rps"])}
@@ -257,3 +258,4 @@ class Document:
     patient: str
     blocked: str | None
     drafts: tuple[Draft, ...]
+    information_only_421: int = 0
