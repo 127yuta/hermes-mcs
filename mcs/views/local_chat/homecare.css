@@ -2723,7 +2723,24 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-next-regular > summary { width: fit-content; max-width: 100%; min-height: var(--size-44); align-content: center; color: var(--accent-ink); font-weight: 600; }
 .rx-next-regular p { margin: 0; }
 .rx-next-regular > p { padding-block: var(--space-8); }
-.rx-next-regular > div > div { padding-block: var(--space-8); border-top: 1px solid var(--line); }
+.action-review .kv > div:has(.rx-next-regular) { display: grid; grid-column: 1 / -1; gap: var(--space-4); min-width: 0; }
+.action-review .kv > div:has(.rx-next-regular) dt { max-width: none; }
+.rx-next-regular > div { position: relative; container: rx-outlook / inline-size; }
+.rx-forecast { table-layout: fixed; font-size: var(--fs-sm); }
+.rx-forecast th { white-space: normal; }
+.rx-forecast tbody th { vertical-align: top; border-color: var(--line); background: none; color: var(--ink); }
+.rx-forecast th strong { font-size: var(--fs); }
+.rx-forecast th span { display: block; color: var(--accent-ink); }
+.rx-forecast thead th:first-child { width: 26%; }
+.rx-forecast thead th:last-child { width: 42%; }
+.rx-forecast .rx-now { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-12); }
+@container rx-outlook (max-width: 32em) {
+  .rx-forecast, .rx-forecast tbody { display: block; }
+  .rx-forecast thead { position: absolute; inset: 0; clip-path: inset(50%); overflow: hidden; }
+  .rx-forecast tbody tr { display: grid; gap: var(--space-4); padding-block: var(--space-12); border-top: 1px solid var(--line); }
+  .rx-forecast tbody :is(th,td) { min-width: 0; width: auto; padding: 0; border: none; }
+  .rx-forecast tbody th { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4) var(--space-12); flex-wrap: wrap; }
+}
 .rx-adjustments > .rx-next-regular[open] { flex-basis: 100%; }
 .rx-lines + .rx-comparison { display: none; }
 @container rx-editor (min-width: 70rem) {
