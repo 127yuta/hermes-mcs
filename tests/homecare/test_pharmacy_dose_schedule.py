@@ -419,6 +419,19 @@ class CourseScheduleTests(TestCase):
                     {"date": _day(n), "timings": ["evening"] if n in blocked else ["morning", "evening"]}
                     for n in range(1, 21)])
 
+    def test_reversed_derived_bound_preserves_explicit_start_and_unrelated_timings(self):
+        daily = dict(_inst(value={"pattern": "daily"}), starts_on=_day(1), ends_on=_day(20))
+        for value, reason in [
+                ({"pattern": "titration", "steps": [_step(4, 6), _step(8, 10)]}, "step_outside_period"),
+                ({"pattern": "specific_dates", "dates": [_day(5), _day(8)]}, "non_daily_schedule:specific_dates")]:
+            with self.subTest(pattern=value["pattern"]):
+                rule = dict(_inst(value=value), starts_on=_day(12), timings=["morning"])
+                plan = _plan(daily, rule, ends_on=None, timings=["morning", "evening"])
+                self.assertIn(reason, plan["unresolved_reasons"])
+                self.assertIsNone(plan["planned_doses"])
+                self.assertEqual([d["timings"] for d in plan["schedule"]],
+                                 [["morning", "evening"]] * 11 + [["evening"]] * 9)
+
     def test_hold_prevents_only_consecutive_end_inference(self):
         holds = [{"starts_on": _day(6), "ends_on": _day(7)}]
         for fields in ({"consecutive_days": 7}, {"days_kind": "consecutive_days", "days": 7}):

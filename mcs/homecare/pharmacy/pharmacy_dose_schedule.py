@@ -529,12 +529,12 @@ def _course(line, rule, timings, number, interval, reasons, pending):
         if reason:
             _add(reasons, reason)
         if number:
-            pending.append((start, end, timings))
+            # 行や段階から補った日付で期間が逆転したら、指示に明記された境界だけを使う。
+            bounds = (rule.get("starts_on"), rule.get("ends_on")) if start and end and start > end else (start, end)
+            pending.append((*bounds, timings))
         return None
 
     if start and end and start > end:
-        # 行から補った日付が指示と矛盾するときは、指示に明記された側だけで保留する。
-        start, end = rule.get("starts_on"), rule.get("ends_on")
         return defer("end_before_start")
 
     try:
