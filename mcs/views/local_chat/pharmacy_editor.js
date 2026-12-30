@@ -2696,7 +2696,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         !form.contains(row) ? "修正した薬は今回の処方から外れています。" :
         link ? "この薬の差は解消し、現在の絞り込みには表示されません。" : "最新の比較結果を確認してください。"};
   };
-  const comparisonParts = (data, {rows, matches}, reviewing = false) => {
+  const comparisonParts = (data, {rows, matches}, {reviewing = false, standalone = standaloneMarks(data)} = {}) => {
     const source = grid.viewSource();
     const copy = !current && copiedFrom && source ? {...source, issued_on: copiedFrom.issued_on,
       label: selectedSource ? "前回Doの写し元" : "写し元の処方"} : null;
@@ -2714,7 +2714,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return false;
     };
     return rxPrescriptionComparison(data, {reviewing, copy, kinds: RX_KINDS, defaults: !current && defaults?.review,
-      current, loadedPositions: current && rows.map(row => row.loadedPosition), list: comparisonList, sources: rows,
+      standalone, current, loadedPositions: current && rows.map(row => row.loadedPosition), list: comparisonList, sources: rows,
       changeNavigation: !reviewing && ((entries, restoreFilter) => navigation.changes.buttons("previous_diff", entries, {
         edition, restoreFilter, heading: () => outlook.querySelector("h3") || outlook,
         current: () => turn === previewTurn && comparisonList.edition === edition && matches(),
@@ -2736,22 +2736,56 @@ function rxForm(patientId, record, onSaved, options = {}) {
         }});
       }});
   };
-  const entryBasis = (data, {position, source, bucket}) => {
+  const entryTarget = (data, {position, source}) => {
+    // Previous-only targets use the same one-to-one row correspondence as the
+    // summary. A reused row or group number is not evidence of a match.
+    const prior = source?.position;
+    const marked = (data.marks?.lines || []).filter(m => m.previous_position).map(m => [m.previous_position, m.position]);
+    const pairs = [...(data.line_pairs || []), ...marked].filter(([p, c]) => p === prior || c === position);
+    const sameSource = source && data.previous && source.prescription_id === data.previous.prescription_id &&
+      source.version === data.previous.version;
+    const paired = sameSource && Number.isSafeInteger(prior) && prior > 0 && pairs.length &&
+      pairs.every(([p, c]) => p === prior && c === position);
+    const applies = (current, previous) => current?.length ? current.includes(position) : paired && previous?.includes(prior);
+    return {sameSource, paired, applies};
+  };
+  const standaloneMarks = data => {
+    const summary = data.entry_summary, result = [];
+    if (summary?.status !== "ready" || summary.disabled || !summary.dispensing?.show_comparison) return result;
+    for (const bucket of ["dispensing_changed", "dispensing_uncomparable"]) {
+      const refs = summary.references?.[bucket];
+      if (!Array.isArray(refs)) continue;
+      for (const ref of refs) {
+        const position = ref?.position, line = data.lines[position - 1];
+        if (!line || !Number.isSafeInteger(position) || ref.bucket !== bucket || ref.drug_name !== line.drug_name ||
+            ref.rp_no !== line.rp_no || !Array.isArray(ref.basis_kinds)) continue;
+        const {paired, applies} = entryTarget(data, ref);
+        for (const [kind, label] of [["one_pack", "一包化"], ["mixing", "混合"]]) {
+          const unknown = ref.basis_kinds.includes(kind + "_uncomparable");
+          if (!unknown && !ref.basis_kinds.includes(kind)) continue;
+          // Groups and additional mixing instructions share these basis codes.
+          if (kind === "one_pack" && data.marks?.groups.some(group =>
+            group.kind === kind && applies(group.positions, group.previous_positions))) continue;
+          if (kind === "mixing" && data.instruction_comparison?.items.some(item =>
+            item.kind === kind && item.status !== "same" && applies(item.current_positions, item.previous_positions))) continue;
+          const uncertain = unknown || !paired || !Object.hasOwn(line, kind);
+          const change = uncertain ? "比較不能" : line[kind] ? "前回なし → 今回あり" : "前回あり → 今回なし";
+          result.push({position, text: label + "の印　" + change, uncertain});
+        }
+      }
+    }
+    return result;
+  };
+  const entryBasis = (data, ref, standalone) => {
+    const {position, source, bucket} = ref, marks = data.marks;
     const line = data.lines[position - 1];
     const methods = rxPrepDetails({...line, drug_code: null, comment: ""}, position, data);
     const notes = [];
+    const {sameSource, applies} = entryTarget(data, ref);
     if (bucket === "new_only") notes.push("前回の対応行なし");
     else if (bucket === "dispensing_uncomparable") notes.push("前回の方法と照合できません");
-    else if (source && data.previous) notes.push("前回　" + data.previous.issued_on + "　" + source.position + "行目");
-    // Previous-only targets use the same one-to-one row correspondence as the
-    // summary. A reused row or group number is not evidence of a match.
-    const marks = data.marks;
-    const prior = source?.position;
-    const marked = (marks?.lines || []).filter(m => m.previous_position).map(m => [m.previous_position, m.position]);
-    const pairs = [...(data.line_pairs || []), ...marked].filter(([p, c]) => p === prior || c === position);
-    const paired = source && data.previous && source.prescription_id === data.previous.prescription_id &&
-      source.version === data.previous.version && pairs.length && pairs.every(([p, c]) => p === prior && c === position);
-    const applies = (current, previous) => current?.length ? current.includes(position) : paired && previous?.includes(prior);
+    else if (sameSource) notes.push("前回　" + data.previous.issued_on + "　" + source.position + "行目");
+    for (const mark of standalone) notes.push(mark.text);
     let priorOnly = false;
     for (const entry of data.instruction_comparison?.items || []) {
       if (!applies(entry.current_positions, entry.previous_positions)) continue;
@@ -2775,7 +2809,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         }
       });
     }
-    if (methods.length || !priorOnly) notes.unshift("今回　" + (methods.join("、") || "包装・加工の欄を確認"));
+    if (methods.length || !priorOnly && !standalone.length) notes.unshift("今回　" + (methods.join("、") || "包装・加工の欄を確認"));
     return notes;
   };
   const drawComparison = (data, submission) => {
@@ -2797,8 +2831,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     grid.medication.compare(prior, records,
       () => turn === previewTurn && scope.current() && canUseRead() && canWriteNonclinical());
     if (data) {
-      outlook.replaceChildren(...comparisonParts(data, submission));
-      navigation.changes.entry(entrySummary, data, submission, comparison, ref => entryBasis(data, ref));
+      const standalone = standaloneMarks(data);
+      outlook.replaceChildren(...comparisonParts(data, submission, {standalone}));
+      navigation.changes.entry(entrySummary, data, submission, comparison,
+        ref => entryBasis(data, ref, standalone.filter(mark => mark.position === ref.position)));
     }
     if (comparisonReturn && data && document.activeElement === outlook && navigation.ready()) {
       navigation.land(comparisonPosition(comparisonReturn));
@@ -2943,14 +2979,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (regularCopy && !doReading && canUseRead()) regular.sync();
     refreshNext();
     if (!form.rxComposing) refreshProblems();
-    const hadSummary = entrySummary.firstChild && !form.rxComposing;
+    const issue = !current && linkage?.problem();
+    const hadSummary = entrySummary.firstChild && !form.rxComposing && !issue;
     drawComparison(null);
     if (hadSummary) entrySummary.append(el("strong", "調剤・服用"), el("span", "照合中", "hc-quiet"));
     views.refresh();
     // An answer for the input before never stands for this one: the older comparison waits for the new answer.
     previewTurn++;
     if (previewTimer) clearTimeout(previewTimer);
-    const issue = !current && linkage?.problem();
     outlook.replaceChildren(el("h3", "前回との違い"),
       el("p", issue?.text || "入力に合わせて計算し直しています…", "hc-quiet", {role: "status"}));
     const canCompare = comparisonScope();
@@ -3909,7 +3945,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         if (!stillReviewing() || !adopted?.matches()) return endReview("入力が変わりました。もう一度確認してください。");
         if (missing()) {entryPhase = "invalid"; showState(); if (busy) lock(false); return;}
         entry = capture();
-        checked = await approval.prepare(() => inspect(entry.submission));
+        checked = await approval.prepare(() => inspect(entry.submission, {entry_summary: true}));
       }
       const {plan, submission, reviewCurrent} = entry;
       // A validated preview can omit an empty list. Keep the editor's distinction
@@ -4007,7 +4043,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }));
       const reviewed = {...input, ...checked, lines: displayLines, instruction_state: instructionState};
       const inspection = rxDoseTable(() => reviewed, corrections.inspect, grid.viewContext(true));
-      const controls = [rxTable(displayLines, reviewed, "", corrections.edit), inspection, ...comparisonParts(checked, submission, true)];
+      const controls = [rxTable(displayLines, reviewed, "", corrections.edit), inspection,
+        ...comparisonParts(checked, submission, {reviewing: true})];
       details.push(...corrections.overflow);
       if (!link && checked.three_layer) {
         controls.unshift(rxThreeLayerView(checked.three_layer, true, checked));
