@@ -14,6 +14,7 @@ import homecare_visits
 from local_chat_homecare import _read_params
 import pharmacy_dispensing as dispensing
 import pharmacy_episodes
+import pharmacy_prescriptions as prescriptions
 from rx_separate_testkit import separate_decision
 from test_pharmacy_bulk_reads import measure, processing
 from test_pharmacy_medication_changes import _World
@@ -30,6 +31,12 @@ def legacy_digest(rx):
     if rx.get("instructions"):
         content.append(rx["instructions"])
     return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def packing_items(row):
+    """作業時の一包化指示と現行の指示を、薬の行どうしで照合した結果。"""
+    return [(item["status"], item["changed_axes"]) for item in row["instruction_summary"]["items"]
+            if item["kind"] == "packing"]
 
 
 class LegacyOrderListing(TestCase):
@@ -88,9 +95,10 @@ class LegacyOrderListing(TestCase):
                                              "episode_id": episode["episode_id"], "due_on": DAY})
         return visit["visit_id"]
 
-    def start(self, order_id, *, legacy):
+    def start(self, order_id, *, legacy, digest=None):
         row = self.row(order_id)
-        with patch.object(dispensing, "content_digest", legacy_digest if legacy else dispensing.content_digest):
+        digest = digest or (legacy_digest if legacy else dispensing.content_digest)
+        with patch.object(dispensing, "content_digest", digest):
             self.w.write("dispensing.step", {"id": order_id, "expected_version": row["version"],
                                              "step": row["step"], "action": "start"})
 
@@ -187,3 +195,82 @@ class LegacyOrderListing(TestCase):
             blind, _, _ = self.listing(visits)
         for key in board:
             self.assertNotEqual(blind[key]["instruction_summary"], board[key]["instruction_summary"])
+
+    def corrected_after_start(self, order, *, legacy, digest=None):
+        """着手してから、同じ薬の行の指示を一包化から別包へ訂正する。"""
+        order["visit"] = self.schedule(order["id"], order["patient"])
+        self.start(order["id"], legacy=legacy, digest=digest)
+        self.correct(order, order["rx"], [trace._packing("separate")])
+        return order
+
+    def test_only_a_provable_work_version_compares_its_drug_rows(self):
+        """作業版を証明できた指図だけが薬の行で照合できる。証明できない指図が同じ一覧にあっても変わらない。"""
+        write_audit = prescriptions.audit
+
+        def partial_audit(db, actor, kind, key, before, after):
+            if kind == "pharmacy.prescription.create":
+                after = {name: value for name, value in after.items() if name != "prescriber"}
+            write_audit(db, actor, kind, key, before, after)
+
+        selects = {}
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                self.open()
+                proven = self.corrected_after_start(self.register(self.paper.pid), legacy=legacy)
+
+                # 作業版の監査が2件あり、どちらで着手したか決められない。監査は追記だけができる。
+                ambiguous = self.corrected_after_start(self.register(self.new_patient()), legacy=legacy)
+                self.assertEqual(self.db.execute(
+                    "INSERT INTO audit_events(at,actor_staff_id,kind,entity_id,before_json,after_json) "
+                    "SELECT at,actor_staff_id,kind,entity_id,before_json,after_json FROM audit_events "
+                    "WHERE kind='pharmacy.prescription.create' AND entity_id=?",
+                    (ambiguous["rx"]["prescription_id"],)).rowcount, 1)
+                self.db.commit()
+
+                # 当時の監査に項目が欠けていて、指紋を計算できない。
+                with patch.object(prescriptions, "audit", partial_audit):
+                    partial = self.register(self.new_patient())
+                self.corrected_after_start(partial, legacy=legacy)
+
+                # 指図の指紋が、作業版の監査とは別の内容を指す。
+                base = legacy_digest if legacy else dispensing.content_digest
+                mismatched = self.corrected_after_start(
+                    self.register(self.new_patient()), legacy=legacy,
+                    digest=lambda rx: base({**rx, "prescriber": "合成 別医師"}))
+
+                broken = (ambiguous, partial, mismatched)
+                board, grouped, selects[legacy] = self.listing([proven, *broken])
+                self.assertEqual(packing_items(board[proven["id"]]), [("different", ["method"])])
+                self.assertTrue(board[proven["id"]]["instruction_summary"]["changed"])
+                for order in broken:
+                    self.assertEqual(packing_items(board[order["id"]]), [("uncomparable", [])] * 2)
+                    self.assertFalse(board[order["id"]]["instruction_summary"]["changed"])
+                for key, row in board.items():
+                    self.assertTrue(row["changed"])
+                    self.assertEqual(row["instruction_summary"], grouped[key]["instruction_summary"])
+                print(f"指図一覧 証明可1・不可3 {'旧形式' if legacy else '現行'}指紋: "
+                      f"board {selects[legacy][0]}件 by-visits {selects[legacy][1]}件")
+
+    def test_each_legacy_order_compares_against_its_own_drug_rows(self):
+        """同じ処方を一包化の版と別包の版で着手し、現行は一包化に粉砕の指示を足した版。"""
+        rows = {}
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                self.open()
+                order = self.register(self.paper.pid)
+                first_visit = self.schedule(order["id"], order["patient"])
+                self.start(order["id"], legacy=legacy)
+                second_rx = self.correct(order, order["rx"], [trace._packing("separate")])
+                second = self.w.write("dispensing.create", {
+                    "prescription": second_rx["prescription_id"], "expected_version": second_rx["version"],
+                    "kind": "partial"})["record"]
+                second_visit = self.schedule(second["order_id"], order["patient"])
+                self.start(second["order_id"], legacy=legacy)
+                self.correct(order, second_rx, [trace._packing("one_pack"), processing(1, confirmed=False)])
+
+                board, _, _ = self.listing([{"visit": first_visit}, {"visit": second_visit}])
+                # 一包化で着手した指図に指示の違いは無い。別包で着手した指図だけが方法の違いになる。
+                self.assertEqual(packing_items(board[order["id"]]), [])
+                self.assertEqual(packing_items(board[second["order_id"]]), [("different", ["method"])])
+                rows[legacy] = [board[key]["instruction_summary"] for key in (order["id"], second["order_id"])]
+        self.assertEqual(rows[True], rows[False])
