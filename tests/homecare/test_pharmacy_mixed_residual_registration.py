@@ -1,4 +1,5 @@
 """#1735 L01派生。残薬・途中変更・臨時の有無を合成処方の登録前後で照合する。"""
+from datetime import datetime
 from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,6 +8,10 @@ from unittest.mock import patch
 
 from homecare_records import InvalidFields
 import homecare_testkit as kit
+import homecare_visits
+import pharmacy_dose_schedule as schedule
+import pharmacy_packet_evidence as evidence
+import test_pharmacy_packet_evidence as packet
 import pharmacy_pack_review_scope as packs
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_reconciliation as reconciliation
@@ -15,6 +20,7 @@ from test_pharmacy_medication_changes import _drug, _item, _ref, _world
 AM, PM = "morning", "evening"
 FIRST, TENTH, END = "2027-01-01", "2027-01-10", "2027-01-28"
 OLD_END, NEXT = "2027-01-14", "2027-01-15"
+BID = dict(code="1012040400000000", usage="１日２回朝夕食後　服用", slots=(AM, PM), amount="2")
 
 
 def _groups(shared, slot):
@@ -32,7 +38,7 @@ class MixedResidualRegistration(TestCase):
 
     def previous(self, shared, *, evening_set=False):
         self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
-        lines = [_drug("A", slots=(AM, PM), amount="2", one_pack=True),
+        lines = [_drug("A", **BID, one_pack=True),
                  _drug("B", 2, one_pack=True), _drug("D", 3)]
         if evening_set:
             lines[1] = _drug("B", 2, slots=(AM, PM), amount="2", one_pack=True)
@@ -43,7 +49,7 @@ class MixedResidualRegistration(TestCase):
 
     def register(self, old, shared, change, temporary):
         slot = PM if change else AM
-        lines = [_drug("A", slots=(AM, PM), amount="2", started_on=FIRST, ended_on=END, one_pack=True),
+        lines = [_drug("A", **BID, started_on=FIRST, ended_on=END, one_pack=True),
                  _drug("B", 2, slots=(slot,), one_pack=True, started_on=TENTH if change else NEXT,
                        ended_on="2027-02-06" if change else "2027-02-11"), _drug("D", 3, days=14)]
         changes = []
@@ -76,6 +82,8 @@ class MixedResidualRegistration(TestCase):
             return reconciliation.read(self.db, self.w.pid, rx["prescription_id"], actor=self.w.actor,
                                        allowed=None, registry=kit.REGISTRY, expected_version=rx["version"], **options)
 
+        first = schedule.expand_prescription_schedules(rx["lines"])[0]
+        self.assertEqual((first["status"], first["planned_doses"]), ("resolved", 56))
         plain = read()
         self.assertEqual(plain["basis"]["dispensing_records"], [])
         self.assertTrue(all(row["disp_days"] is None for row in plain["lines"]))
@@ -106,7 +114,9 @@ class MixedResidualRegistration(TestCase):
         self.assertEqual([r["reference"].moment for r in scope],
                          [(f"2027-01-{day}", slot) for day in days] if change else [])
         for row in scope:
-            self.assertFalse({"packets", "packet_count", "packets_per_dose"} & row.keys())
+            self.assertTrue(row["observed_set"])
+            self.assertEqual((row["group"], row["handling"]), ("unknown", {}))
+            self.assertIn("collection_unknown", row["reasons"])
             self.assertEqual([d["drug_name"] for d in row["changed"]], ["合成薬B"])
             self.assertEqual([d["drug_name"] for d in row["planned_companions"]], ["合成薬A"] if shared else [])
         if change:
@@ -118,6 +128,32 @@ class MixedResidualRegistration(TestCase):
         saved = self.register(old, shared=True, change=True, temporary=False)
         rx = prescriptions.prescription(self.db, saved["prescription_id"])
         self.check_change(old, rx, shared=True, change=True, slot=PM)
+        patient, actor = self.w.pid, self.w.actor
+        visit = homecare_visits.create(self.db, kit.REGISTRY, dict(
+            patient_id=patient, staff_id=actor, kind="pharmacy.home_visit", visit_date=TENTH), actor=actor)
+        targets = sorted((t for t in packet._read(self.db, patient)["targets"]
+                          if t["prescription_id"] == old["prescription_id"]), key=lambda t: t["position"])
+        a, b = targets[:2]
+        slots = [(f"2027-01-{day}", PM) for day in range(10, 15)]
+
+        def count(actual):
+            request = packet._obs(actor, patient, visit, [a, b], starts_on=TENTH, ends_on=OLD_END, packet=actual)
+            request["values"]["observed_at"] = TENTH + "T10:00"
+            with patch("pharmacy_home_observations.datetime", wraps=datetime) as clock:
+                clock.now.return_value = datetime.fromisoformat(TENTH + "T12:00+09:00")
+                packet._save(self.db, request)
+            before = self.db.total_changes
+            result = evidence.collect(self.db, patient, [packet._member(b)], slots)
+            self.assertEqual(self.db.total_changes, before)
+            self.assertEqual(result["scheduled_dose_count"], 5)
+            return result
+
+        legacy = count(None)
+        self.assertIsNone(legacy["candidate_packet_count"])
+        self.assertEqual(legacy["confirmed_slot_count"], 0)
+        actual = count(packet._packet(a, b, starts_on=TENTH, ends_on=OLD_END))
+        self.assertEqual((actual["candidate_packet_count"], actual["confirmed_slot_count"]), (5, 5))
+        self.assertEqual(actual["confirmed_copacked_lines"], [packet._member(a)])
 
     def test_l01_combinations(self):
         for residual, change, temporary, shared in product((False, True), repeat=4):
@@ -167,6 +203,9 @@ class MixedResidualRegistration(TestCase):
         before = self.db.total_changes
         plan = self.w.write("prescription.preview", dict(body, regular_starts=True))["regular_starts"]
         self.assertIsNone(plan["carryover"])
+        self.assertEqual([r["reference_started_on"] for r in plan["lines"]], [FIRST, NEXT, NEXT])
+        self.assertEqual([r["decision"] for r in plan["lines"]], ["reference_only"] * 3)
+        self.assertFalse(any("start_choices" in r for r in plan["lines"]))
         lines.append(_drug("C", days=3))
         values["medication_changes"] = [_item(position=4, start=TENTH, ends_on="2027-01-12")]
         with self.assertRaises(InvalidFields) as caught:
