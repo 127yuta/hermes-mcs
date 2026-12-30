@@ -8,16 +8,23 @@ tone_instructions: "指摘も返信も日本語で書く（相手が英語でも
 reviews:
   profile: assertive
   poem: false
+  in_progress_fortune: false
+  suggested_labels: false      # 領域ラベルは labeler.yml、版・対応のラベルは人が付ける
+  suggested_reviewers: false
+  merge_risk_instructions: |
+    次のどれかにつながる変更は高リスクとする: 患者情報・投稿本文・秘密値の漏洩、医療・介護の実チャットへの誤った書き込み（既読化・スタンプ・投稿）、本番DBの破壊、安全ゲートや人承認経路の迂回。
+    文書・テスト・changes/*.json だけの変更は、実行時の挙動や安全条件の説明を誤らせない限り低リスクとする。
   auto_review:
     enabled: true
     drafts: false
     auto_incremental_review: true
-    auto_pause_after_reviewed_commits: 20  # 既定5。Autofix の往復で自動レビューが止まらないように
-    base_branches:                         # 既定ブランチに加えて、実装グループ宛ての作業 PR もレビューする
+    base_branches:                         # 既定ブランチに加えて、実装グループ宛てと版ブランチ宛ての作業 PR もレビューする
       - "^group/.*$"
+      - "^release/.*$"
 
   path_filters:
     - "!adapters/sdc/contracts/**"   # CSDC契約のbyte一致固定コピー(手修正不可)
+    - "!changes/archive/**"          # 公開済みの版の変更記録
 
   path_instructions:
     # 全ファイル共通。PR でのやり取り（#320・#332・#345・#372・#384）で合意した扱い
@@ -57,16 +64,38 @@ reviews:
           Exception: the repair job (agent-claude-repair.yml) may fetch the PR branch after its eligibility check passes. Ordinary pull_request CI with read-only permissions may check out PR code.
         - permissions must be explicit and minimal; actions pinned by full SHA; respect vars.AUTOMATION_ENABLED.
 
-  # 修正の書き手は CodeRabbit。PR ごとの継続 Autofix は coderabbit-autofix.yml がコメントで有効にする。
+  pre_merge_checks:
+    title:
+      mode: warning
+      requirements: "先頭に版の表記 [vX.Y.Z] があってもよい。その後は feat / fix / refactor / docs / chore / test のいずれかとコロンで始め、利用者に見える変化を日本語で書く。リリース準備の PR と依存更新の bot の PR は対象外。"
+    custom_checks:
+      - name: "患者情報・秘密値の出力"
+        mode: warning
+        uses_linked_issues: false
+        instructions: |
+          この PR の変更が、ログ・エラー・例外・標準出力に患者情報、投稿本文、秘密値（トークン・パスワード等）を新しく出す場合は失敗。該当するファイルと行を示す。該当がなければ合格。
+      - name: "既読化と人承認の条件"
+        mode: warning
+        uses_linked_issues: false
+        instructions: |
+          この PR の変更で、snapshot timestamp なしに既読化できる経路、または --confirm-human・reason・receipt のどれかを欠いて人承認操作を実行できる経路が増える場合は失敗。該当するファイルと行を示す。これらの経路に触れない PR は合格。
+      - name: "テストデータと外部接続"
+        mode: warning
+        uses_linked_issues: false
+        instructions: |
+          追加・変更されたテスト、fixture、ベンチ、few-shot に、実在の患者データや実投稿（匿名化したものを含む）、または実 MCS・Discord・Slack・LINE WORKS・Keychain・原本DB・ローカルLLM・Jev への接続がある場合は失敗。
+          例外は fresh-install.yml が使い捨ての macOS ランナーのキーチェーンで合成の値を扱うことだけ。該当がなければ合格。
+
+  # CodeRabbit はレビューだけを行い、PR のコードを書き換えない。
   finishing_touches:
     autofix:
-      enabled: true
+      enabled: false
     fix_ci:
-      enabled: true
+      enabled: false
     unit_tests:
-      enabled: true
+      enabled: false
     resolve_merge_conflict:
-      enabled: true
+      enabled: false
     simplify:
       enabled: false
 
@@ -76,8 +105,15 @@ knowledge_base:
     filePatterns:
       - "AGENTS.md"
       - "CLAUDE.md"
+      - "REVIEW.md"
       - "SECURITY.md"
       - "docs/development/AUTOMATION.md"
 
 chat:
   auto_reply: true
+  art: false
+
+issue_enrichment:
+  planning:
+    auto_planning:
+      enabled: false  # Issue の計画と実装は AUTOMATION.md の担当が行う
