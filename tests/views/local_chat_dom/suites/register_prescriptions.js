@@ -198,7 +198,7 @@ async function checkPrescriptionEntry() {
   // 60-row editing that never rebuilds rows, and the three-operation copy flow.
   const run = code => vm.runInContext(code, sandbox);
   if (run("typeof rxForm") !== "function") return;
-  const h = rxWorkspaceHarness();
+  const h = rxWorkspaceHarness(), previousFocus = document.activeElement;
   let form;
   const lines = count => Array.from({length: count}, (_, i) => rxElectronicLine(`合成薬${i + 1}`));
   try {
@@ -352,6 +352,7 @@ async function checkPrescriptionEntry() {
     run("trackEditor")(copyForm, false);
   } finally {
     form?.remove();
+    document.activeElement = previousFocus;
     h.restore();
   }
 }
