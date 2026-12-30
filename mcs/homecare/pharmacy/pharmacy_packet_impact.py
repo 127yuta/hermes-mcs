@@ -71,7 +71,7 @@ def _moments(old, change, items, number, target, source, pending):
                 pending.append(dict(reason="schedule_unknown", change=source, target=target, timing=timing))
                 continue
             course, window = _window(old, number, period, timing, target)
-            for review in scope.review_scope(course, [change], [window]):
+            for review in scope.review_scope(course, [change], [window], with_change_numbers=True):
                 day, slot = review["reference"].moment
                 if review["group"] == "history" or (day and not active(day)):
                     continue
@@ -79,10 +79,16 @@ def _moments(old, change, items, number, target, source, pending):
                     reason = "schedule_unknown" if "schedule_unknown" in review["reasons"] else "change_unknown"
                     pending.append(dict(reason=reason, change=source, target=target, day=day, timing=slot))
                     continue
-                yield (day, slot), review["planned_companions"]
+                for index in review["change_numbers"]:
+                    item = change["medication_changes"][index - 1]
+                    n, lines = item.get("position"), change.get("lines", ())
+                    current = lines[n - 1] if positive(n) and n <= len(lines) else {}
+                    ref = dict(source, number=index, relation=item["relation"], current_position=current.get("position"),
+                               current_drug_name=current.get("drug_name") if positive(current.get("position")) else None)
+                    yield (day, slot), review["planned_companions"], ref
 
 
-def _plan(old, changes, targets, details, pending):
+def _plan(old, changes, targets, details, pending, names):
     positions = old.get("instruction_positions", [line.get("position") for line in old["lines"]])
     origin = old["prescription_id"], old["version"], old["instruction_version"]
     if (not isinstance(positions, list) or len(positions) != len(old["lines"])
@@ -93,6 +99,8 @@ def _plan(old, changes, targets, details, pending):
     def key(n):
         return origin[0], origin[1], positions[n - 1], origin[2]
 
+    for n, line in enumerate(old["lines"], 1):
+        names[key(n)].add(line["drug_name"])
     for change in changes:
         if change["patient_id"] != old["patient_id"] or change.get("voided_at") or change.get("void_kind") == "wrong_patient":
             continue
@@ -103,18 +111,19 @@ def _plan(old, changes, targets, details, pending):
                 pending.append(dict(reason="target_unknown", change=source, prescription_id=origin[0], prescription_version=origin[1]))
                 continue
             target = evidence._line_dict(key(number))
-            for moment, companions in _moments(old, change, items, number, target, source, pending):
+            for moment, companions, ref in _moments(old, change, items, number, target, source, pending):
                 targets[moment].add(key(number))
-                details[moment].append(dict(change=source, target=target, drug_name=old["lines"][number - 1]["drug_name"],
+                details[moment].append(dict(change=ref, target=target, drug_name=old["lines"][number - 1]["drug_name"],
                                             planned_companions=[evidence._line_dict(key(d["position"])) for d in companions]))
 
 
 def project(patient, editions, observations, *, incomplete=False):
     """同時点の変更を処方横断でまとめる。回収、再セット、服用の事実は補わない。"""
     targets, details, pending = defaultdict(set), defaultdict(list), []
+    names = defaultdict(set)
     for old, changes in editions:
         if old["patient_id"] == patient and not old.get("voided_at") and old.get("void_kind") != "wrong_patient":
-            _plan(old, changes, targets, details, pending)
+            _plan(old, changes, targets, details, pending, names)
     for item in pending:
         if "target" in item:
             item["observations"] = evidence.pending_observations(patient, observations, item)
@@ -131,7 +140,12 @@ def project(patient, editions, observations, *, incomplete=False):
     if incomplete or pending:
         result["complete"] = False
         result["scheduled_dose_count"] = None
-    return dict(result, pending=pending, incomplete_history=incomplete, handling={})
+    companions = {evidence._try_line_key(line) for line in result["confirmed_copacked_lines"]}
+    companions.update(evidence._try_line_key(line) for entries in details.values()
+                      for entry in entries for line in entry["planned_companions"])
+    labels = [dict(evidence._line_dict(key), drug_name=next(iter(names[key])))
+              for key in sorted(companions & names.keys(), key=evidence._line_sort) if len(names[key]) == 1]
+    return dict(result, pending=pending, incomplete_history=incomplete, handling={}, companion_names=labels)
 
 
 def collect(db, rx):
