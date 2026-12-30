@@ -404,19 +404,35 @@ def temporary_line(rx, line, changes):
             or line.get("temporary") is True or any(change.get("role") in roles for change in changes))
 
 
-def needs_change_review(change):
-    """現在の薬の役割や変更の根拠を再確認する必要があるか。"""
+def _uncertain(change):
     return (change.get("confirmation") in ("pending", "conflict") or change.get("role") == "unknown"
-            or change.get("relation") in ("hold", "switch", "replace", "unknown"))
+            or change.get("relation") == "unknown")
 
 
-def _check_members(rx, rows):
+def blocks_previous(change, *, restoring):
+    """変更の参照先を保護する。印を付けるときと外すときには復元の条件を足さない。"""
+    return (change.get("relation") in ("stop", "hold", "switch")
+            or restoring and (change.get("relation") == "replace" or "previous" in change and _uncertain(change)))
+
+
+def needs_change_review(change, *, normal=False):
+    """通常版で既に確定していた切替先は、その後の包装を戻す妨げにならない。"""
+    return (_uncertain(change) or change.get("relation") in ("hold", "replace")
+            or change.get("relation") == "switch" and not (normal and change.get("confirmation") == "confirmed"))
+
+
+def _check_members(rx, rows, *, normal=False):
     """印の指定とは別に、元の組に戻す薬だけを各版の行番号で確かめる。"""
     changes = rx.get("medication_changes") or ()
+    for change in changes:
+        previous = change.get("previous")
+        if previous and "prescription_id" not in previous and previous["position"] in rows:
+            _check(not blocks_previous(change, restoring=True))
     for p in rows:
         current = [change for change in changes if change.get("position") == p]
         _check(not temporary_line(rx, rx["lines"][p - 1], current))
-        _check(rx["lines"][p - 1].get("role") != "unknown" and not any(map(needs_change_review, current)))
+        _check(rx["lines"][p - 1].get("role") != "unknown")
+        _check(not any(needs_change_review(change, normal=normal) for change in current))
 
 
 def carry_over(previous, current, *, normal=None, recovery=False, supported=False, draft=False):
@@ -448,7 +464,7 @@ def carry_over(previous, current, *, normal=None, recovery=False, supported=Fals
         restored, covered = _restore(before, cells, mapping, unmarked, excluded)
         members = {p for p, _ in covered}
         _check_members(previous, members)
-        _check_members(normal, {ids[p - 1] for p in members})
+        _check_members(normal, {ids[p - 1] for p in members}, normal=True)
         _protect(normal, before, {(ids[p - 1], t) for p, t in covered})
         _protect(previous, groups, covered, temporary=exclusions)
         plan, retained = _combine(groups, numbers, restored, covered)

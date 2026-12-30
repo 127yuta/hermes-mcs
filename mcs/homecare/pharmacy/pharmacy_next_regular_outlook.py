@@ -185,7 +185,7 @@ def _collect_changes(draft, sources):
         same = positive(draft.get("prescription_id")) and pid == draft["prescription_id"] and prev.get("version") in (None, draft.get("version") or 1)
         if pid is None or same:
             prev_map[pp].append(c) if positive(pp) and pp <= n else (oob := True)
-        elif c.get("relation") in ("stop", "hold", "switch", "replace"):
+        elif onetime.blocks_previous(c, restoring=True):
             targets = _referred_lines(draft, sources, pid, pp, prev.get("version"))
             if targets is None:
                 oob = True
@@ -258,7 +258,7 @@ def _protected_packaging(rx, rows):
 
 
 def _history_blocks_restore(history, void_ids, work, normal, rows):
-    """有効な処方が今回または通常版の対象薬を中止・休薬・切替元・置換元にしていないか。"""
+    """有効な処方で今回または通常版の対象薬に中止・休薬・切替・置換や未確認の参照がないか。"""
     affected = {normal["prescription_id"]: (normal["version"], {work["copy_row_ids"][p - 1] for p in rows})}
     if positive(work.get("prescription_id")):
         affected[work["prescription_id"]] = (work["version"], rows)
@@ -271,7 +271,7 @@ def _history_blocks_restore(history, void_ids, work, normal, rows):
         for change in changes:
             if not isinstance(change, dict):
                 return True
-            if change.get("relation") not in ("stop", "hold", "switch", "replace"):
+            if not onetime.blocks_previous(change, restoring=True):
                 continue
             prev = change.get("previous")
             if not isinstance(prev, dict):

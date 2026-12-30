@@ -58,7 +58,7 @@ def _stop_reaches(source, position, rx, rows):
 
 
 def _previous_blocked(db, rx, rows, changes, restoring):
-    """対象行が中止・休薬・切替元になったか。復元時だけ期間限定の置換元も守る。
+    """対象行が中止・休薬・切替元になったか。復元時は置換元や未確認の参照先も守る。
 
     ``previous`` に処方がない指定は、その中止を持つ処方自身の行を指す。``changes`` は保存前の今回の下書きで、
     他の処方を指す指定だけを見る。版が違う指定は指定された版の行と照合し、同じ行かどうか分からないときは
@@ -69,10 +69,9 @@ def _previous_blocked(db, rx, rows, changes, restoring):
     items += [(rx.get("prescription_id"), item) for item in rx.get("medication_changes", ())]
     items += [(None, item) for item in changes if "prescription_id" in item.get("previous", {})]
     referenced = []
-    blocked = ("stop", "hold", "switch", "replace") if restoring else ("stop", "hold", "switch")
     for owner, item in items:
         previous = item.get("previous")
-        if item.get("relation") not in blocked or not previous:
+        if not previous or not packaging.blocks_previous(item, restoring=restoring):
             continue
         if "prescription_id" not in previous:
             if owner == rx.get("prescription_id") and previous["position"] in rows:

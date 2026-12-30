@@ -97,6 +97,19 @@ class NextRegularOutlookTest(unittest.TestCase):
                         self.assertEqual(plan["prep_groups"][0]["positions"], [1, 2])
                         self.assertEqual(result["items"][2]["axes"]["packaging"]["action"], "none")
 
+    def test_protect_the_referenced_drug_but_keep_a_confirmed_switch_destination(self):
+        old = {"prescription_id": 5, "version": 1, "position": 1}
+        switch = shaped(dict(role="new", position=2, relation="switch", previous=old, confirmation="confirmed",
+                             evidence="prescription", starts_on="2026-01-01"))
+        normal = dict(self.normal, medication_changes=[switch])
+        pending = shaped(dict(role="unknown", position=1, relation="unknown", confirmation="pending",
+                              evidence="prescription", pending_reason="relation", starts_on="2026-02-10",
+                              previous={"prescription_id": 2, "version": 1, "position": 2}))
+        other = rx_course(3, "2026-02-10", [regular_line("合成薬C", "690000003")], medication_changes=[pending])
+        for history, expected in (([normal], "restore"), ([normal, other], "unset")):
+            result = self.run_eval(self.marked, normal=normal, history=history)
+            self.assertEqual(result["summary"]["packaging_plan"]["action"], expected)
+
     def test_departure_in_an_independent_pack_never_restores_its_partner(self):
         other = [regular_line("合成薬" + s, "69000000" + str(n), rp_no=2, one_pack=True)
                  for n, s in enumerate("CD", 3)]

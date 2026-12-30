@@ -163,6 +163,28 @@ class OnetimeStore(TestCase):
         self.update(second, onetime={"echo": second["onetime"], "clear": True})
         self.assertIsNone(self.column(second))
 
+    def test_pending_reference_to_partner_blocks_the_restoration(self):
+        first = self.update(self.first, lines=_lines(FIRST, names="ABC"), prep_groups=ONE_PACK, mixes=[])
+        values, params = self.copy(first, SECOND, lines=_lines(SECOND, names="ABC"), groups=EVENING_APART,
+                                   onetime={"group_nos": [2, 3]})
+        values["medication_changes"] = [_item("unknown", position=3, previous={"position": 2}, start=SECOND,
+                                               role="unknown", confirmation="pending", pending_reason="relation")]
+        second = self.w.write("prescription.create", self.w.request(values, **params))["record"]
+        self.assertEqual(self.carry(second, lines=_lines(THIRD, names="ABC")), {"action": "unset"})
+
+    def test_pending_reference_from_another_prescription_blocks_the_restoration(self):
+        second = self.marked()
+        self.w.create("2026-11-10", _lines("2026-11-10", names="C"), kind="temporary", institution="合成別院",
+                      changes=[_item("unknown", start="2026-11-10", role="unknown", previous=_ref(second, 2),
+                                     confirmation="pending", pending_reason="relation")])
+        self.assertEqual(self.carry(second), {"action": "unset"})
+
+    def test_confirmed_switch_into_the_normal_group_does_not_block_restoration(self):
+        old = self.w.create("2026-09-01", _lines("2026-09-01", names="X"), kind="temporary", institution="合成別院")
+        change = _item("switch", start=FIRST, role="new", position=2, previous=_ref(old))
+        self.first = self.update(self.first, medication_changes=[change])
+        self.assertEqual(self.carry(self.marked())["action"], "restore")
+
     def test_temporary_prescription_cannot_restore_a_group(self):
         values, params = self.copy(self.first, SECOND, groups=EVENING_APART, onetime={"group_nos": [2, 3]})
         values["prescription_kind"] = "temporary"
