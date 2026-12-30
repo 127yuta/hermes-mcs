@@ -1,5 +1,6 @@
 """処方の版と調剤グループに「今回だけ」の印を結び、次回に提案できる包装だけを判定する。"""
 from copy import deepcopy
+import re
 
 from homecare_records import calendar_date
 from mcs_util import canonical, payload_hash, positive
@@ -141,10 +142,53 @@ def _mapping(source, dest, groups):
             _check(len({(_dosing(source, p, slot), _dosing(dest, mapping[p], slot)) for p in members}) == 1)
     return mapping
 
+def _binding(marker, rx, ids):
+    return payload_hash([marker, rx.get("copied_from"), rx.get("copy_origin"), ids])
+
+
+def _check_reference(ref):
+    _check(positive(ref["prescription_id"]) and positive(ref["version"])
+           and re.fullmatch("[0-9a-f]{64}", ref["digest"]))
+
+
+def source_binding(rx):
+    """保存時の印と不変の複製元だけを照合する。現行の用量や群が変わっても印の破損とは限らない。"""
+    try:
+        marker = dict(rx["onetime"])
+        binding = marker.pop("binding")
+        _check(set(marker) == {"prescription_id", "version", "digest", "targets", "normal"})
+        _check_reference(marker)
+        _check(marker["prescription_id"] == rx["prescription_id"] and marker["version"] <= rx["version"])
+        ids = None
+        if (normal := marker["normal"]) is not None:
+            _check(set(normal) == {"prescription_id", "version", "digest", "positions"})
+            _check_reference(normal)
+            _check(normal["prescription_id"] == rx["copied_from"] != rx["prescription_id"]
+                   and rx["copy_origin"] == {"kind": "previous_do", "source_version": normal["version"]})
+            ids = normal["positions"]
+            _check(isinstance(ids, list) and ids and all(positive(p) for p in ids)
+                   and sorted(ids) == list(range(1, len(ids) + 1)))
+        targets = marker["targets"]
+        _check(isinstance(targets, list) and targets)
+        last = 0
+        for group in targets:
+            _check(set(group) == {"group_no", "kind", "positions", "timings"})
+            number, rows, slots = group["group_no"], group["positions"], group["timings"]
+            _check(positive(number) and last < number <= rp.MAX_GROUPS and group["kind"] in ("one_pack", "separate"))
+            _check(isinstance(rows, list) and rows and all(positive(p) for p in rows)
+                   and rows == sorted(set(rows)) and (ids is None or rows[-1] <= len(ids)))
+            _check(slots and rp.clean_timings(slots, []) == slots)
+            last = number
+        _check(binding == _binding(marker, rx, ids))
+        return binding
+    except _INVALID:
+        raise ValueError("stale_client") from None
+
+
 def _marker(rx, selected, normal):
     targets = [{k: g[k] for k in ("group_no", "kind", "positions", "timings")} for g in selected]
     marker = {**_reference(rx), "targets": targets, "normal": deepcopy(normal)}
-    marker["binding"] = payload_hash([marker, rx.get("copied_from"), rx.get("copy_origin"), rx.get("copy_row_ids")])
+    marker["binding"] = _binding(marker, rx, rx.get("copy_row_ids"))
     return marker
 
 def mark(rx, group_nos, *, normal=None, recovery=False):

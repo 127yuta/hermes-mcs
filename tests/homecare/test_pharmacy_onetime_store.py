@@ -9,6 +9,7 @@ from unittest.mock import patch
 from homecare_records import InvalidFields
 import homecare_store
 import homecare_testkit as kit
+import pharmacy_onetime_packaging as packaging
 import pharmacy_onetime_store as store
 import pharmacy_prep
 import pharmacy_prescriptions as prescriptions
@@ -234,6 +235,55 @@ class OnetimeStore(TestCase):
         self.update(second, onetime={"echo": {}}, note="合成の訂正")
         self.assertEqual(self.column(second), "{}")
 
+    def test_corrupt_marker_cannot_authorize_any_copy_even_with_its_own_binding(self):
+        second = self.marked()
+        saved = second["onetime"]
+        for broken in ({"binding": "x"}, {"binding": saved["binding"]}, dict(saved, binding="0" * 64),
+                       dict(saved, prescription_id=self.first["prescription_id"]), dict(saved, targets=[]),
+                       dict(saved, version=True), dict(saved, digest="1" * 64),
+                       dict(saved, normal=dict(saved["normal"], positions=[2, 1]))):
+            self.db.execute("UPDATE pharmacy_prescriptions SET onetime=? WHERE prescription_id=?",
+                            (json.dumps(broken), second["prescription_id"]))
+            self.assertEqual(self.carry(second), {"action": "unset"})
+            for history in (False, True):
+                values, params = self.copy(second, THIRD, history=history, onetime={"source_binding": broken["binding"]})
+                body = self.w.request(values, **params)
+                self.refused("stale_client", self.w.write, "prescription.create", body)
+                self.assertFalse(self.db.execute("SELECT 1 FROM write_requests WHERE request_key=?",
+                                                 (body["request_key"],)).fetchone())
+                self.assertEqual(self.db.execute("SELECT COUNT(*) FROM pharmacy_prescriptions").fetchone()[0], 2)
+
+    def test_binding_cannot_replace_structure_or_immutable_origin(self):
+        second = self.marked()
+        marker = second["onetime"].copy()
+        binding = marker.pop("binding")
+        ids = marker["normal"]["positions"]
+        for record in (dict(second, copied_from=999), dict(second, copy_origin={"kind": "history", "source_version": 1})):
+            with self.assertRaisesRegex(ValueError, "stale_client"):
+                packaging.source_binding(record)
+        for malformed in (dict(marker, targets=[]), dict(marker, prescription_id=self.first["prescription_id"]),
+                          dict(marker, normal=dict(marker["normal"], positions=[1, 1]))):
+            proof = packaging._binding(malformed, second, malformed["normal"]["positions"])
+            with self.assertRaisesRegex(ValueError, "stale_client"):
+                packaging.source_binding(dict(second, onetime=dict(malformed, binding=proof)))
+        self.assertEqual(packaging._binding(marker, second, ids), binding)
+
+    def test_expired_marker_still_authorizes_reviewed_copy_and_replay(self):
+        second = self.marked()
+        changed = self.update(second, onetime={"echo": second["onetime"]}, lines=_lines(SECOND, amount="2"),
+                              prep_groups=EVENING_APART, mixes=[])
+        self.assertEqual(self.carry(changed), {"action": "unset"})
+        for history in (False, True):
+            values, params = self.copy(changed, THIRD if not history else "2026-12-29", history=history,
+                                       onetime={"source_binding": second["onetime"]["binding"]})
+            body = self.w.request(values, **params)
+            third = self.w.write("prescription.create", body)["record"]
+            self.assertNotIn("onetime", third)
+            self.assertNotIn("onetime", self.audited(third))
+            count = self.db.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0]
+            self.assertEqual(self.w.write("prescription.create", body)["record"], third)
+            self.assertEqual(self.db.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0], count)
+
     def test_remake_over_an_unreadable_mark_drops_the_normal_reference(self):
         second = self.marked()
         current = prescriptions.prescription(self.db, self.first["prescription_id"])
@@ -264,6 +314,7 @@ class OnetimeStore(TestCase):
         second = self.register(self.first, SECOND, groups=EVENING_APART, onetime={"group_nos": [2, 3]}, history=True)
         self.assertIsNone(second["onetime"]["normal"])
         self.assertEqual(self.carry(second), {"action": "unset"})
+        self.assertNotIn("onetime", self.register(second, THIRD, onetime={"source_binding": second["onetime"]["binding"]}))
 
     def test_later_changes_leave_the_next_packaging_unset(self):
         second = self.marked()
@@ -345,12 +396,14 @@ class OnetimeStore(TestCase):
         self.assertEqual(self.w.write("prescription.create", body)["record"], record)
 
 
-def test_existing_prescriptions_stay_unmarked_after_migration(tmp_path):
-    core, pharmacy = kit.REGISTRY.modules
-    prior = kit.through(pharmacy, "onetime_packaging", tmp_path / "previous", before=True)
-    path = tmp_path / "synthetic.db"
-    with closing(homecare_store.connect(path, [core, prior])) as db, _world(db) as w:
-        old = w.create("2026-12-07", [_drug("A")])
-    with closing(kit.connect(path)) as db:
-        assert prescriptions.prescription(db, old["prescription_id"]) == old
-        assert db.execute("SELECT onetime FROM pharmacy_prescriptions").fetchone()[0] is None
+class OnetimeMigration(TestCase):
+    def test_existing_prescriptions_stay_unmarked_after_migration(self):
+        tmp_path = Path(self.enterContext(TemporaryDirectory()))
+        core, pharmacy = kit.REGISTRY.modules
+        prior = kit.through(pharmacy, "onetime_packaging", tmp_path / "previous", before=True)
+        path = tmp_path / "synthetic.db"
+        with closing(homecare_store.connect(path, [core, prior])) as db, _world(db) as w:
+            old = w.create("2026-12-07", [_drug("A")])
+        with closing(kit.connect(path)) as db:
+            assert prescriptions.prescription(db, old["prescription_id"]) == old
+            assert db.execute("SELECT onetime FROM pharmacy_prescriptions").fetchone()[0] is None

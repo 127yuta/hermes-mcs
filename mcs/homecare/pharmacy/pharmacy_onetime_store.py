@@ -4,7 +4,7 @@
 import json
 
 from homecare_records import InvalidFields
-from mcs_util import canonical, loads_dict, payload_hash, positive
+from mcs_util import canonical, payload_hash, positive
 import pharmacy_carryover_registration as carryover_registration
 import pharmacy_instructions as instructions
 import pharmacy_onetime_packaging as packaging
@@ -174,8 +174,8 @@ def _check_source_binding(db, prescription_id, echoed):
     source = db.execute("SELECT s.* FROM pharmacy_prescriptions p JOIN pharmacy_prescriptions s "
                         "ON s.prescription_id=p.copied_from WHERE p.prescription_id=?", (prescription_id,)).fetchone()
     raw = dict(source).get("onetime") if source else None
-    binding = (loads_dict(raw) or {}).get("binding") if raw is not None else None
-    if raw is not None and not binding or echoed != binding:
+    binding = packaging.source_binding(_read(db, source["prescription_id"])) if raw is not None else None
+    if echoed != binding:
         raise ValueError("stale_client")
 
 
@@ -227,6 +227,10 @@ def carry_proposal(db, draft):
     saved = previous.get("onetime")
     if saved is None:
         return {"onetime_carry": {"action": "carry"}}
+    try:
+        packaging.source_binding(previous)
+    except ValueError:
+        return {"onetime_carry": {"action": "unset"}}
     try:
         return {"onetime_carry": _restoration(db, previous, draft)}
     except _UNREADABLE:

@@ -24,7 +24,7 @@
 
 印は `pharmacy_prescriptions.onetime`（移行0088、NULL は印なし）に保存し、作成と訂正の監査にも同じ値を残す。画面は群番号などを要求の本文直下の `onetime` で送る。
 
-- 新規登録: `{group_nos: [...]}` で指定する。複製（前回Do・履歴からの複製）の写し元に印があるときは、写し元の `onetime.binding` を `source_binding` として必ず送る。指定と併せて送ってもよい。欠落や不一致は `stale_client` で、登録しない。`onetime` を含む登録は再送防止キーと確認ダイジェストが必要。
+- 新規登録: `{group_nos: [...]}` で指定する。複製（前回Do・履歴からの複製）の写し元に印があるときは、写し元の `onetime.binding` を `source_binding` として必ず送る。指定と併せて送ってもよい。保存時の版・処方ID・対象群・通常版の参照・作成時の複製元情報から印を照合する。証明の欠落や不一致、保存した印の破損は `stale_client` で、登録しない。用量の訂正などで失効しても、印自体が正しければ確認後に複製できる。失効時の復元案は `unset` とする。`onetime` を含む登録は再送防止キーと確認ダイジェストが必要。
 - 訂正: `{echo: 保存した印}` で維持し、`{echo, clear: true}` で解除する（列は NULL になり、今回の別包は通常の変更になる）。`{group_nos: [...]}` は作り直し。印のある処方への要求に `onetime` がなければ `stale_client`。
 - 失効した印の処方も、`{echo: 保存した印}` を送れば訂正できる。保存処理が保存済みの印との一致を確かめ（不一致は `stale_client`）、列は書き換えないので、次回の包装は未設定のままになる。`{echo, clear: true}` は `onetime.expired` で拒否する。解除すると列が NULL になり、今回だけの別包が通常の変更として引き継がれるためである。
 - 指定できないときは `onetime.protected`、`onetime.use_period`、`onetime.invalid_packaging` などを `invalid_fields` で返す。
