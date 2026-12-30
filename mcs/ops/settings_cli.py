@@ -338,7 +338,7 @@ def _print_screen(cfg, local):
     policy = local["tailscale_derp_tokyo_only"]
     declared = ("on" if policy["value"] else "off") if policy["declared"] else "未宣言"
     _tell(f"  tailscale_derp_tokyo_only: {declared}")
-    _tell("  中継地域を東京だけに使う方針の宣言です。on のときだけ mcs doctor --probe services で確認し、\n"
+    _tell("  中継先を東京に限る方針を示します。on のときだけ mcs doctor --probe services で確認し、\n"
           "    Tailscaleの設定は変えません。")
     if selected and "remote_access" not in cfg:
         _tell("  固定URLとテナント管理者の初回設定\n    mcs setup accounts")

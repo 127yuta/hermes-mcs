@@ -10,6 +10,10 @@ import tailscale_derp_diagnostics as derp
 
 
 def _region(region_id, code, nodes):
+    if isinstance(nodes, list):
+        nodes = [{"Name": f"synthetic-{region_id}-{i}", "RegionID": region_id,
+                  "HostName": "synthetic.invalid", **node} if isinstance(node, dict) else node
+                 for i, node in enumerate(nodes)]
     return {"RegionID": region_id, "RegionCode": code, "Nodes": nodes}
 
 
@@ -81,6 +85,12 @@ def test_omitted_stun_only_is_the_schema_default_false():
     _map(_region(7, "tok", [None])),
     _map(_region(7, "tok", [{"STUNOnly": "false"}])),
     _map(_region(7, "", [{"STUNOnly": False}])),
+    _map(_region(901, "tok", [{"STUNOnly": False}])),
+    _map(_region(7, "other", [{"STUNOnly": False}])),
+    _map(_region(7, "tok", [{"RegionID": 8}])),
+    _map(_region(7, "tok", [{"HostName": " "}])),
+    _map(_region(7, "tok", [{"Name": None}])),
+    _map({"RegionID": 7, "RegionCode": "tok", "Nodes": [{}]}),
 ])
 def test_malformed_missing_zero_or_indeterminate_maps_are_unknown(value):
     assert derp.relay_scope(value) == derp.UNKNOWN

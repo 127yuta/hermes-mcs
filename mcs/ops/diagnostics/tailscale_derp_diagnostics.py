@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import tailnet_client
 
+# 公式マップの番号とコードを対で確認する。独自中継の同名コードだけでは判定しない。
+TOKYO_REGION_ID = 7
 TOKYO_REGION_CODE = "tok"
 MAX_REGION_ID = 2**53 - 1
 TOKYO_ONLY = "tokyo_only"
@@ -21,15 +23,19 @@ def _relay_region_codes(derp_map) -> list[str] | None:
             return None
         region_id = region.get("RegionID")
         code = region.get("RegionCode")
-        if type(region_id) is not int or not 0 < region_id <= MAX_REGION_ID or str(region_id) != key \
-                or not isinstance(code, str) or not code or "Nodes" not in region:
+        if (type(region_id) is not int or not 0 < region_id <= MAX_REGION_ID or str(region_id) != key
+                or not isinstance(code, str) or not code.strip() or "Nodes" not in region):
+            return None
+        if (region_id == TOKYO_REGION_ID) != (code == TOKYO_REGION_CODE):
             return None
         nodes = [] if region["Nodes"] is None else region["Nodes"]
         if not isinstance(nodes, list):
             return None
         relay_capable = False
         for node in nodes:
-            if not isinstance(node, dict):
+            if (not isinstance(node, dict) or type(node.get("RegionID")) is not int or node["RegionID"] != region_id
+                    or not isinstance(node.get("Name"), str) or not node["Name"].strip()
+                    or not isinstance(node.get("HostName"), str) or not node["HostName"].strip()):
                 return None
             stun_only = node.get("STUNOnly", False)
             if type(stun_only) is not bool:
