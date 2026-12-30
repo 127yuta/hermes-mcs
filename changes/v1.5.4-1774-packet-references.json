@@ -1,0 +1,15 @@
+{
+  "category": "added",
+  "title": "前回の薬の変更と旧包のセット記録を照合",
+  "summary": "薬剤師が処方の変更を確認するときに、同じ薬と服用時点に対応する旧包のセット記録を参照できるようにしました。",
+  "upgrade": "追加の操作は不要です。処方や調剤の記録は変わりません。",
+  "details": [
+    "薬の順番が変わっても、同じ処方の版と薬だと確認できる記録だけを示します。",
+    "記録から回収の有無や残りの包数は推定しません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_entry_packets.py",
+    "tests/homecare/test_pharmacy_entry_packets.py",
+    "docs/specs/pharmacy-entry-summary.md"
+  ]
+}
