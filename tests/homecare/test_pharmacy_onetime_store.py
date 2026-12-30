@@ -162,6 +162,39 @@ class OnetimeStore(TestCase):
         self.assertNotIn("onetime", third)
         self.assertEqual(self.carry(third, "2026-12-29"), {"action": "carry"})
 
+    def test_every_copy_route_needs_proof_of_a_marked_source(self):
+        second = self.marked()
+        self.refused("stale_client", self.register, second, THIRD, history=True)
+        values, params = self.copy(second, THIRD, history=True)
+        del params["expected_source_version"]
+        self.refused("stale_client", lambda: self.w.write("prescription.create", self.w.request(values, **params)))
+        proof = {"source_binding": second["onetime"]["binding"]}
+        self.assertNotIn("onetime", self.register(second, THIRD, history=True, onetime=proof))
+
+    def test_unreadable_saved_mark_is_never_an_ordinary_copy(self):
+        second = self.marked()
+        self.db.execute("UPDATE pharmacy_prescriptions SET onetime='{}' WHERE prescription_id=?",
+                        (second["prescription_id"],))
+        self.assertEqual(self.carry(second), {"action": "unset"})
+        for request in (None, {"source_binding": "x"}):
+            self.refused("stale_client", self.register, second, THIRD, onetime=request)
+        self.refused("onetime.expired", self.update, second, onetime={"echo": {}})
+
+    def test_hold_in_the_same_prescription_is_protected(self):
+        held = _item("hold", start=SECOND, previous={"position": 1}, confirmation="pending", pending_reason="period")
+        values, params = self.copy(self.first, SECOND, groups=EVENING_APART, onetime={"group_nos": [2, 3]})
+        values["medication_changes"] = [held]
+        self.refused("onetime.protected", lambda: self.w.write(
+            "prescription.create", self.w.request(values, **params)))
+
+    def test_paper_on_this_or_the_source_prescription_is_protected(self):
+        read = store._read
+        for paper in (1, 2):
+            with patch.object(store, "_read", lambda db, key: {
+                    **read(db, key), **({"read_source_kind": "rx"} if key == paper else {})}):
+                self.refused("onetime.protected", self.register, self.first, SECOND, groups=EVENING_APART,
+                             onetime={"group_nos": [2, 3]})
+
     def test_history_copy_has_no_normal_edition(self):
         second = self.register(self.first, SECOND, groups=EVENING_APART, onetime={"group_nos": [2, 3]}, history=True)
         self.assertIsNone(second["onetime"]["normal"])
@@ -232,7 +265,7 @@ def test_existing_prescriptions_stay_unmarked_after_migration(tmp_path):
     core, pharmacy = kit.REGISTRY.modules
     prior = kit.through(pharmacy, "onetime_packaging", tmp_path / "previous", before=True)
     path = tmp_path / "synthetic.db"
-    with patch.object(store, "write_tx"), closing(homecare_store.connect(path, [core, prior])) as db, _world(db) as w:
+    with closing(homecare_store.connect(path, [core, prior])) as db, _world(db) as w:
         old = w.create("2026-12-07", [_drug("A")])
     with closing(kit.connect(path)) as db:
         assert prescriptions.prescription(db, old["prescription_id"]) == old

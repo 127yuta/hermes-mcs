@@ -4,12 +4,14 @@
 import json
 
 from homecare_records import InvalidFields
-from mcs_util import canonical, payload_hash, positive
+from mcs_util import canonical, loads_dict, payload_hash, positive
 import pharmacy_carryover_registration as carryover_registration
 import pharmacy_instructions as instructions
 import pharmacy_onetime_packaging as packaging
 import pharmacy_sources as sources
 
+# 保存した印が読めない形のときに出る例外。
+_UNREADABLE = (KeyError, TypeError, AttributeError, IndexError)
 _ORDERS = ("packing", "processing", "mixing", "powder_liquid_mix", "topical_mix", "injection_mix")
 
 
@@ -36,13 +38,29 @@ def _on(rx, order, rows):
 
 
 def _stopped(db, rx, rows, changes):
-    """同じ患者の有効な処方と今回の下書きに、対象行の中止・休薬があるか。確認待ちも含む。"""
-    stored = db.execute("SELECT medication_changes FROM pharmacy_prescriptions WHERE patient_id=? AND voided_at IS NULL "
-                        "AND medication_changes IS NOT NULL", (rx["patient_id"],))
-    items = [*changes, *(item for row in stored for item in json.loads(row[0]))]
-    return any(item.get("relation") in ("stop", "hold")
-               and item.get("previous", {}).get("prescription_id") == rx["prescription_id"]
-               and item["previous"]["position"] in rows for item in items)
+    """対象行を指す中止・休薬があるか。確認待ちも含む。
+
+    ``previous`` に処方がない指定は、その中止を持つ処方自身の行を指す。``changes`` は保存前の今回の下書きで、
+    他の処方を指す指定だけを見る。版が違う指定は行順が変わり得るので、対象行と同じに扱う。"""
+    stored = db.execute("SELECT prescription_id,medication_changes FROM pharmacy_prescriptions "
+                        "WHERE patient_id=? AND voided_at IS NULL AND medication_changes IS NOT NULL", (rx["patient_id"],))
+    items = [(row[0], item) for row in stored for item in json.loads(row[1])]
+    items += [(rx.get("prescription_id"), item) for item in rx.get("medication_changes", ())]
+    items += [(None, item) for item in changes if "prescription_id" in item.get("previous", {})]
+    live = None
+    for owner, item in items:
+        previous = item.get("previous")
+        if item.get("relation") not in ("stop", "hold") or not previous:
+            continue
+        if "prescription_id" not in previous:
+            if owner == rx.get("prescription_id") and previous["position"] in rows:
+                return True
+        elif previous["prescription_id"] == rx.get("prescription_id"):
+            live = live or db.execute("SELECT version FROM pharmacy_prescriptions WHERE prescription_id=?",
+                                      (rx["prescription_id"],)).fetchone()[0]
+            if previous["version"] != live or previous["position"] in rows:
+                return True
+    return False
 
 
 def _inputs(db, rx, rows, *, version, row_ids, changes=()):
@@ -87,13 +105,14 @@ def _row_ids(source, rx):
     return [old.index(key) + 1 for key in new]
 
 
-def _saved_inputs(db, rx):
+def _saved_inputs(db, rx, *, changes=()):
     """保存した印を読む入力。版と行対応は印を作った時の値を使い、内容の変化は印のダイジェストが見つける。
 
     期間確定や取消の戻しは版だけを進めるので、印を失効させない。"""
     saved = rx["onetime"]
     normal = saved["normal"]
-    return _inputs(db, rx, _targets(saved), version=saved["version"], row_ids=normal["positions"] if normal else None)
+    return _inputs(db, rx, _targets(saved), version=saved["version"], row_ids=normal["positions"] if normal else None,
+                   changes=changes)
 
 
 def _mark(db, rx, group_nos, previous=None):
@@ -145,6 +164,18 @@ def review(db, body, draft, read, ctx, *, base):
     return payload_hash([base, "onetime", body["onetime"]]), body["onetime"], {}
 
 
+def _check_source_binding(db, prescription_id, echoed):
+    """写し元の印を知らない画面は、今回限りの別包を通常の変更として写してしまう。複製の経路は問わない。
+
+    印の欄があって読めない写し元は、どの要求でも断る。"""
+    source = db.execute("SELECT s.* FROM pharmacy_prescriptions p JOIN pharmacy_prescriptions s "
+                        "ON s.prescription_id=p.copied_from WHERE p.prescription_id=?", (prescription_id,)).fetchone()
+    raw = dict(source).get("onetime") if source else None
+    binding = (loads_dict(raw) or {}).get("binding") if raw is not None else None
+    if raw is not None and not binding or echoed != binding:
+        raise ValueError("stale_client")
+
+
 def write_tx(db, prescription_id, request, *, before=None, copy_origin=None):
     """処方を書いた取引で印の欄を決める。``before`` は訂正前の版。新規登録は作成監査の前なので写し元を受け取る。"""
     if not db.in_transaction:
@@ -156,14 +187,7 @@ def write_tx(db, prescription_id, request, *, before=None, copy_origin=None):
             return
     else:
         request = _creation_request(request)
-        binding = None
-        if (copy_origin or {}).get("kind") == "previous_do":
-            key = db.execute("SELECT copied_from FROM pharmacy_prescriptions WHERE prescription_id=?",
-                             (prescription_id,)).fetchone()[0]
-            binding = (_read(db, key).get("onetime") or {}).get("binding")
-        # 写し元の印を知らない画面は、今回限りの別包を通常の変更として写してしまう。
-        if request.get("source_binding") != binding:
-            raise ValueError("stale_client")
+        _check_source_binding(db, prescription_id, request.get("source_binding"))
     if "group_nos" in request:
         rx = _read(db, prescription_id)
         if not before:
@@ -171,13 +195,15 @@ def write_tx(db, prescription_id, request, *, before=None, copy_origin=None):
         marker = _mark(db, rx, request["group_nos"], saved)
     elif before:
         try:
-            current = _saved_inputs(db, before) if saved else {"onetime": None}
+            current = {"onetime": None} if saved is None else _saved_inputs(db, before)
             marker = packaging.correction(current, echoed=request.get("echo"), clear=request.get("clear", False),
                                           supported=bool(request))
         except ValueError as error:
             if str(error) == "stale_client":
                 raise
             raise _refused(error) from None
+        except _UNREADABLE:
+            raise _refused("expired") from None
         if marker is not None:
             return
     else:
@@ -195,16 +221,25 @@ def carry_proposal(db, draft):
     saved = previous.get("onetime")
     if saved is None:
         return {"onetime_carry": {"action": "carry"}}
-    before = _saved_inputs(db, previous)
+    try:
+        return {"onetime_carry": _restoration(db, previous, draft)}
+    except _UNREADABLE:
+        return {"onetime_carry": {"action": "unset"}}
+
+
+def _restoration(db, previous, draft):
+    saved, origin = previous["onetime"], draft["copy_origin"]
+    changes = draft.get("medication_changes", ())
+    before = _saved_inputs(db, previous, changes=changes)
     normal, ids = None, _row_ids(previous, draft)
     if reference := saved["normal"]:
         source = _read(db, reference["prescription_id"])
         normal = _inputs(db, source, {reference["positions"][p - 1] for p in _targets(saved)},
-                         version=reference["version"], row_ids=None)
+                         version=reference["version"], row_ids=None, changes=changes)
     rows = {n for n, old in enumerate(ids or (), 1) if old in _targets(saved)}
     current = _inputs(db, {**draft, "voided_at": None, "entry_method": "copy", "onetime": None}, rows,
-                      version=None, row_ids=ids, changes=draft.get("medication_changes", ()))
+                      version=None, row_ids=ids)
     # 判定は包装を入れる前の明細を受け取る。版の違いは、下書き時に写し元の現行版を確かめてから合わせる。
     current.update(prep_groups=[], lines=[{**line, "one_pack": None} for line in current["lines"]],
                    copy_origin={**origin, "source_version": saved["version"]})
-    return {"onetime_carry": packaging.carry_over(before, current, normal=normal, supported=True)}
+    return packaging.carry_over(before, current, normal=normal, supported=True)
