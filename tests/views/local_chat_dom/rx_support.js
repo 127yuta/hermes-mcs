@@ -190,11 +190,42 @@ function rxPreviousRecord(extra = {}) {
     mixes: [{mix_no: 1, rp_no: 2, ratio_text: "1:1", note: ""}], ...extra};
 }
 
+// #1887: the optional result belongs to the ordinary preview, never to a write.
+function rxOutlookReply(body, overrides = {}) {
+  const refs = body.values.lines.map((line, i) => ({position: i + 1, drug_name: line.drug_name,
+    timing: line.timings[0], source_ref: null}));
+  return {status: "ready", reason: null, owner: "edit", expanded: true, zero_dispense_status: "not_requested",
+    current: refs.map(ref => ({...ref, text: "今回の夕は別包。次回は同じ構成なら一包化が候補"})),
+    details: refs.map(ref => ({...ref, label: "次回に照合する", classification: "candidate_if_same_composition",
+      reference: "dispensing_changed", reasons: ["onetime_restore_if_same_composition"], period_status: "unconfirmed",
+      period_confirmed: false, recheck_required: true, confirmation_only: false})), ...overrides};
+}
+async function rxOutlookEditor(h) {
+  const record = rxPreviousRecord({prescription_id: null, period_confirmed_at: null, instructions: [], mixes: [],
+    rp_numbers: [1, 1], lines: rxPreviousRecord().lines.slice(0, 2)});
+  for (const line of record.lines) {
+    line.timings = ["evening"];
+    line.usage = "１日１回夕食後　服用";
+    line.direction.code = "1011000004000000";
+  }
+  record.prep_groups[0].timings = ["evening"];
+  const form = h.run("rxForm")(1, record, () => {});
+  await settle();
+  const grid = form.grid;
+  grid.prepTarget("prep_groups", 1).click();
+  grid.prepPanel.querySelector('[name="prep_kind"]').value = "separate";
+  button(grid.prepPanel, "入力に反映").click();
+  const node = form.querySelector(".rx-next-regular");
+  const toggle = () => grid.legend.querySelector("[aria-pressed]").click();
+  const open = () => {node.open = true; return node.ontoggle();};
+  return {form, grid, node, toggle, open};
+}
+
 // reviewAction renders the field values alongside the table. Preserve the raw
 // values for checks that verify the evidence or the outgoing prescription.
 function rxReviewLinks({fields, controls}) {
   const values = fields.flatMap(([, , render]) => typeof render === "function" ? [render()] : []);
-  return [...values, ...controls.flatMap(node => node.querySelectorAll(".rx-review-jump"))];
+  return [...values.filter(node => node.matches?.(".rx-review-jump")), ...controls.flatMap(node => node.querySelectorAll(".rx-review-jump"))];
 }
 
 // Bind the mixture or instruction to the completed period. Re-entering the same
@@ -225,5 +256,5 @@ async function rxBindSecondPeriod(h, form, kind) {
   };
 }
 
-module.exports = {rxReviewLinks, leavingEditors, RX_TEST_AM, RX_TEST_12H, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine, rxBindSecondPeriod,
+module.exports = {rxOutlookEditor, rxOutlookReply, rxReviewLinks, leavingEditors, RX_TEST_AM, RX_TEST_12H, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine, rxBindSecondPeriod,
   rxFillLine, rxChecked, rxWorkspaceHarness, rxRps, rxPreviousRecord, rxSplitFill};

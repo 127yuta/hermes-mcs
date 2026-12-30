@@ -116,7 +116,7 @@ const fetch = (() => {
     }
     if (!supported.qr) {
       versionNote.textContent += example.qr_practice_unavailable === "qr_reader_unavailable"
-        ? "　処方箋とお薬手帳の両方のQRを読み取れる版で試せます。"
+        ? "　処方せんQRと電子お薬手帳QRの両方を読み取れる版で試せます。"
         : "　合成QR解析と文書ドラフトの見本に対応していません。";
     }
     byId("demo-map").textContent = `「訪問マップ・ルート」で地図を表示（${size(mapBytes)}）`;

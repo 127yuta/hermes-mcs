@@ -13,7 +13,9 @@ const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・
   " 日数や開始日は「探す」で変更範囲を選びます。「選択済み全体」には別のページの薬も含みます。包装・加工は2薬以上を選んで行のメニューから開き、表示外の薬も含めるか確認します。" +
   " 夕だけを変えるときは「服用・投与」の夕の欄を開きます。X はこの薬を全時点で一包化から外す操作です。" +
   " 照会の回答で剤を分けた後は、作業に戻ったときと保存直前に回答を照合します。変更があれば対象の薬から日数欄へ移れます。入力した日数は残ります。" +
-  " 時点を指定して一包化や別包を変えたら、調剤の指示で「今回だけ」を選べます。もう一度押すと指定を外せます。いつもの調剤方法は変わりません。" +
+  " 一包化・別包や、本人や家族の希望による包外は、調剤の指示で「今回だけ」を選べます。もう一度押すと印だけが外れます。いつもの調剤方法は変わりません。" +
+  " 「次回の定期に何が残る？」は「今回だけ」のそば、差分・確認、登録前の確認で開けます。次回の候補を見ても、今回の入力や確定状態は変わりません。" +
+  " 前回の期間が未確定なら「開始日を指定」で定期の剤を選び、今回の開始日を入力します。" +
   " 登録後は「登録した処方を調剤ボードで開く」で指図を確認できます。候補が複数なら種別と訪問日で選びます。" +
   " F8 次の要入力　Shift+F8 前の要入力。差分・確認で変更理由を選ぶと該当欄へ移り、「元の位置へ」で入力を再開できます。" +
   " 薬品を選び、用量・単位・力価区分、剤形・用法、日数か回数の順に入力します。Enter で空行を追加せず、次の剤へ進みます。" +
@@ -97,6 +99,7 @@ function rxSafetyBand(form, patientId, initial, area = form) {
     ...(caution ? [["患者の注意事項", caution]] : []),
   ];
   form.invalidatePatient = (offerReload = false) => {
+    form.grid?.savedComparison?.clear();
     reviewed = null;
     allergies.clear(offerReload);
     showCaution(null);
@@ -227,8 +230,8 @@ function rxProblems(form, serverFields = [], order = new Map()) {
   const issued = rxInput(form, "issued_on");
   const band = rxInput(form, "start_all"), received = rxInput(form, "received_at");
   place(issued, band, received, ...RX_FORM.slice(2).map(([key]) => rxInput(form, key)));
-  if (!issued.value) issue(issued, issued.max ? "原本の交付日を入力してください。" : "処方日を入力してください。");
-  else if (issued.max && issued.value > issued.max) issue(issued, "交付日が調剤日より後です。原本を確認してください。");
+  if (!issued.value) issue(issued, issued.dateName === "交付日" ? "原本の交付日を入力してください。" : "処方日を入力してください。");
+  else if (issued.max && issued.value > issued.max) issue(issued, issued.dateName + "が調剤日より後です。原本を確認してください。");
   form.regularProblems?.(issue, serverFields);
   if (band.validity?.badInput) issue(band, "一括入力の開始日を最後まで入力してください。");
   if (received.validity?.valid === false) issue(received, "受付日時を分まで入力してください。");
@@ -586,8 +589,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
   }
   const missing = record.lines.filter(line => !line.started_on).length;
   if (missing) {
-    area.append(el("p", canWriteNonclinical() ? `開始日を入力して保存してください（残り${missing}件）。` :
-      `開始日が未入力の薬剤が${missing}件あります。`, "hc-caution"));
+    area.append(el("p", `服用期間　未確定（開始日未入力　${missing}薬）`, "hc-quiet"));
     return area;
   }
   const history = !form.reviewPatient && rxSafetyBand(form, patientId);
@@ -1039,6 +1041,7 @@ function rxFitWorkspace(form) {
       panel = scroll;
       observer.observe(panel);
     }
+    form.grid?.savedComparison?.place();
     const bottom = scroll === $("timeline-panel") ? scroll.getBoundingClientRect().bottom : scroll.clientHeight;
     const space = bottom - readingEdge(scroll) - (parseFloat(getComputedStyle(scroll).scrollPaddingBottom) || 0);
     if (space > 0) form.style.setProperty("--rx-room", Math.floor(space) + "px");
@@ -1141,6 +1144,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage, navigation) {
     }
     clearNotice();
     menu.close(false);
+    if (!editing) grid.savedComparison?.clear();
     lines.dataset.rxView = key;
     bar.show(key);
     body.hidden = editing;
@@ -1466,9 +1470,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     input.setAttribute("aria-label", label);
     return input;
   };
-  const dateLabel = options.read ? "交付日（必須）" : "処方日（必須）";
+  const dateName = options.read ? "交付日" : "処方日";
+  const dateLabel = dateName + "（必須）";
   const book = options.read?.source_kind === "techo";
   const issued = rxEnter(control("issued_on", book ? "" : record?.issued_on, dateLabel, {type: "date", required: true}));
+  issued.dateName = dateName;
   if (current?.dispensed_on) issued.max = current.dispensed_on;
   const institution = rxEnter(control("institution", record?.institution, "医療機関", {maxLength: 100, id: `rx-institution-${++recordControlId}`}));
   const department = rxEnter(control("department", record?.department, "診療科", {maxLength: 60}));
@@ -1504,7 +1510,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const band = el("div", null, "rx-recv", {role: "group", "aria-label": "受付"},
     rxLabeled("受付日時（日本時間）", received), rxLabeled("開始日を一括入力", startAll), doButton);
   if (current || copiedFrom || options.origin) doButton.hidden = true;
-  if (options.origin) origin.textContent = `${options.origin.label}から作成`;
+  if (options.origin) origin.textContent = options.read ? options.origin.label : `${options.origin.label}から作成`;
   if (copiedFrom) origin.textContent = `履歴指定　${copiedFrom.issued_on ? dayLabel(copiedFrom.issued_on) + "の" : ""}処方から作成（第${copiedFrom.version}版）`;
 
   const note = el("textarea", null, "", {name: "note", rows: 2, maxLength: 500, value: record?.note || ""});
@@ -1527,6 +1533,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const tools = el("div", null, "rx-table-tools", grid.count, views.bar, originalButton, pages);
   const extras = el("div", null, "rx-options", memo,
       el("details", null, "rx-keys hc-quiet", el("summary", "キー操作", "", icon("help")), el("p", RX_KEY_HINTS),
+        el("p", "訂正時は薬の「内訳」で保存版と原指示を比較できます。Escで薬に戻ります。"),
         ...[kind, grid.rps()[0].inputs.form, grid.rows()[0].inputs.potency].map(select => el("p", select.title))));
 
   // ---- The rail: the next step with the one green button, what will change, and what comes after.
@@ -1536,7 +1543,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const nextText = el("p", "", "rx-next-text hc-caution", {id: `rx-next-text-${++recordControlId}`});
   const outlook = el("section", null, "rx-outlook", {"aria-label": "前回との違い"},
     el("h3", "前回との違い"), el("p", current ? "訂正すると、同じ処方元の前回と比べます。" :
-      "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
+      "必要な欄を入力すると、前回との違いが表示されます。", "hc-quiet"));
   const after = el("div", null, "rx-after");
   const toInputs = el("button", "入力に戻る", "text-button rx-jump", {type: "button"});
   const next = el("section", null, "rx-next", {tabIndex: -1, "aria-label": "処方の登録・保存"},
@@ -1546,12 +1553,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
   toInputs.onclick = () => form.focusEntry();
   band.append(toReview);
   const comparison = el("div", null, "rx-comparison", outlook, grid.instructionComparisonBox);
+  grid.savedComparison = rxSavedComparison(grid, comparison, () => current);
   const rail = el("div", null, "rx-rail", extras, comparison, after);
+  const nextRegular = rxNextRegularOutlook(form, comparison, captureOutlook, (...args) => inspect(...args), () => retryPreview());
   // Share the live result across stages. Container queries handle resizing without moving focus.
   const placeComparison = stage => {
     if (stage === "lines") lines.parentNode.append(comparison);
     // The period button can move 'after' into the patient band during correction.
     else if (comparison.parentNode !== rail) extras.after(comparison);
+    nextRegular.place();
   };
   let initialInstructions = record?.instructions;
   const paperCrush = !initialInstructions && !current && !copiedFrom && options.read?.source_kind === "rx";
@@ -1585,6 +1595,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (form.dataset.stage === stage) return;
     menu.close(false);
     form.dataset.stage = stage;
+    grid.savedComparison.clear();
     placeComparison(stage);
     tools.hidden = stage !== "lines";
     readFocus?.place();
@@ -1898,6 +1909,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
       (!read || patient === ledgerPatient(patientId) && patient.version === patientVersion) &&
       options.receipt?.receipt_id === receipt_id && options.receipt?.version === receiptVersion;
   };
+  let manualReference;
+  const clearManualReference = () => {
+    if (!manualReference) return;
+    const {trigger} = manualReference;
+    trigger.removeAttribute("aria-haspopup");
+    trigger.hidden = true;
+    trigger.textContent = "服用開始日（まとめて）へ";
+    manualReference = null;
+  };
   const resume = rxEntryResume(form, (previousOwner, replacement) => {
     const source = current, copy = copiedFrom, choice = replacement?.choice || (current ? null : selectedSource);
     const version = current?.version ?? copy?.version;
@@ -1916,9 +1936,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     let revision = edits;
     const suggestion = starts.querySelector(".rx-start-manual");
     if (suggestion) suggestion.hidden = suggestion.disabled = true;
+    clearManualReference();
     // Retire the shared read too: the first comparison after unlock needs a fresh response.
     checking = null;
     interruptions++;
+    nextRegular.clear();
+    grid.savedComparison.clear();
     grid.splitEvidence?.pause();
     for (const row of grid.rows()) row.pauseEvidence?.();
     // A pending copy cannot bring a clinical response across an interruption,
@@ -2045,6 +2068,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     resume.dismissPoint();
   };
   const clearResume = (owner, replacement) => {
+    nextRegular.clear();
     grid.splitEvidence?.clear();
     navigation.clear();
     readFocus.reset();
@@ -2182,6 +2206,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return true;
   }
   form.refreshDispensing = restored => {
+    nextRegular.clear();
+    grid.savedComparison.clear();
     if (current) return retireComparison(comparedBooks);
     linkage?.refresh(restored);
     const reason = linkage?.expired();
@@ -2230,6 +2256,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const courseKey = input => snapshot({...input, lines: input.lines.map(({started_on, ended_on, ...line}) => line)});
   const daysBetween = (from, to) => (Date.parse(to) - Date.parse(from)) / 86400000;
   const refreshStartBasis = () => {
+    if (manualReference && !manualReference.current()) clearManualReference();
     if (!startBasis) return;
     const {dates, current, key, applied} = startBasis;
     const input = values();
@@ -2311,6 +2338,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return {input, before, submitted, positions, rows, periods, matches: () => submitted.sameRows() && before === snapshot() &&
       (!periods || rxEqual(periods.period_origins, origins()) && periods.period_context.auto_used === !!grid.usedStartReference)};
   };
+  function captureOutlook(reviewed) {
+    if (!reviewed && (busy || form.rxComposing || rxProblems(form).length)) return null;
+    const submission = reviewed || captureSubmission(values());
+    const scope = rxWriteScope(form, patientId), edition = rxEditionScope(grid.viewSource);
+    const patient = form.reviewPatient();
+    return {submission, current: () => patient && rxEqual(patient, form.reviewPatient()) && canSend(scope) &&
+      scope.writable() && edition() && !grid.viewSource()?.voided_at && resume.ready() && !blocked && !pending &&
+      !linkage?.problem() && submission.matches()};
+  }
   // The comparison and confirmation can overlap. Only share in-flight checks for the
   // very same draft, never a past approval, and never a write.
   const requestPreview = async (body, scope, positions) => {
@@ -2343,13 +2379,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     const key = JSON.stringify([edits, body]);
     if (checking?.key === key && checking.scope.current() && checking.scope.writable()) return checking.result;
-    const request = dispensingReads?.beginRequest(body);
+    // Reading an optional explanation must not replace the ordinary review or consume its conflict.
+    const request = selected.next_regular_outlook ? null : dispensingReads?.beginRequest(body);
     const scope = rxWriteScope(form, patientId), started = interruptions;
     const result = requestPreview(body, scope, positions).then(async ({ok, data, status, candidate}) => {
       const link = body.dispensing_link;
       if (started !== interruptions) {
         // The queue still owns the read ID. It may have expired while another draft was open.
-        if (!ok && body.read) options.onReadState?.(data?.error, {interrupted: true});
+        if (!ok && body.read && !selected.next_regular_outlook) options.onReadState?.(data?.error, {interrupted: true});
         throw new Error("画面を開き直したため、もう一度処方を確認してください。");
       }
       if (!ok) {
@@ -2389,7 +2426,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       request?.finish();
       if (checking?.result === result) checking = null;
     });
-    checking = {key, result, scope};
+    if (!selected.next_regular_outlook) checking = {key, result, scope};
     return result;
   };
   // A position only identifies a line inside this preview. Never widen a partial
@@ -2443,7 +2480,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!continueStart.eligible || !first || !items.every(item => item?.on === first.on && item.through === first.through)) {
         for (const line of lines.filter(line => line.rp_no === rp.number)) {
           const reason = line.reasons.includes("paper_schedule_untranscribed") ? "紙の原文で服用日を確認" :
-            line.decision === "reference_only" && rxCarryDay(line.reference_started_on) ?
+            line.decision === "reference_only" && copySource?.period_confirmed_at && rxCarryDay(line.reference_started_on) ?
               "参考 " + line.reference_started_on + "から。原本で確認" : "";
           if (reason) notes.push("剤" + rp.number + " " + input.lines[line.position - 1].drug_name + "　" + reason);
         }
@@ -2464,6 +2501,48 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const current = () => turn === interruptions && owner.current() && owner.writable() && submitted.sameRows() &&
       source === copySource && source?.version === copiedFrom?.version && source?.prescription_id === copiedFrom?.id;
     return current;
+  };
+  const offerManualReference = (submission, result) => {
+    const source = result.unconfirmed, trigger = starts.querySelector(".rx-start-manual");
+    if (source && trigger && !copySource?.period_confirmed_at) trigger.hidden = true;
+    if (!source || !trigger || !copySource || copySource.period_confirmed_at || copySource.voided_at ||
+        source.reference_prescription_id !== copiedFrom?.id || source.reference_previous_version !== copiedFrom?.version ||
+        !rxCarryDay(source.reference_previous_ended_on) || !source.unconfirmed_reason ||
+        !Array.isArray(source.eligible_rps) || !Array.isArray(source.excluded_rps) ||
+        source.excluded_rps.some(row => !row || !Number.isInteger(row.rp_no) || !Array.isArray(row.reasons)) ||
+        source.initial_filled_count !== 0 || source.preselected_rp_nos?.length !== 0 ||
+        source.initial_confirm_periods !== false || source.confirm_periods !== false) return;
+    const {submitted, input} = submission;
+    const eligible = new Set();
+    for (const group of source.eligible_rps) {
+      if (!group) return;
+      const {positions, rp_no: number, previous_ended_on: end} = group;
+      const members = submitted.sent.map(({rp}, i) => rp.number === number ? i + 1 : null).filter(Boolean);
+      if (!members.length || !rxEqual(members, positions) || group.selected !== false ||
+          group.previous_prescription_id !== copiedFrom.id || group.previous_version !== copiedFrom.version ||
+          end !== source.reference_previous_ended_on || source.excluded_rps.some(row => row.rp_no === number)) continue;
+      const {rp} = submitted.sent[members[0] - 1];
+      if (!canFill(rp) || rp.inputs.form.value !== "1" || !members.every(n => {
+        const {row} = submitted.sent[n - 1], record = copySource.lines[row.loadedPosition - 1];
+        const line = result.lines[n - 1];
+        return line.decision !== "auto_initial" && line.previous_ended_on === end && record?.ended_on === end &&
+          group.days === input.lines[n - 1].days && !input.lines[n - 1].started_on && !input.lines[n - 1].ended_on;
+      })) continue;
+      eligible.add(rp);
+    }
+    if (!eligible.size) return;
+    const owns = startScope(submitted);
+    const current = () => owns() && submission.matches() && starts.contains(trigger) &&
+      [...eligible].every(canFill) && !startsRemoved;
+    if (!current()) return;
+    trigger.hidden = false;
+    trigger.textContent = "開始日を指定（未確定・定期" + eligible.size + "剤）";
+    trigger.setAttribute("aria-haspopup", "dialog");
+    manualReference = {trigger, current, open: () => batchStarts.reference(trigger, source, eligible,
+      () => manualReference?.current === current && current() && resume.ready() && canWriteEntry(), field => {
+        revealEditorField(field);
+        field.focus();
+      })};
   };
   const applyStarts = (submission, result) => {
     const {submitted, input} = submission;
@@ -2487,6 +2566,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (choice) offerStart(rp, choice, () => current() && applied === snapshot());
     }
     startBasis = dates.size ? {dates, current, key, applied} : null;
+    if (!targets.length) offerManualReference(submission, result);
     if (!targets.length) return false;
     adopted = {carryover: {...carryover, targets}, matches: () => current() && applied === snapshot() &&
       accepted.every(({rp}) => rp.periodOrigin === "auto" && rp.carry().endDerived)};
@@ -2540,6 +2620,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const inspectEntry = async (submission, active) => {
     if (!wantsStarts(submission)) return inspect(submission);
+    clearManualReference();
     startOptions.replaceChildren();
     if (startBasis) {
       for (const rp of startBasis.dates.keys()) if (canFill(rp)) startBasis.dates.delete(rp);
@@ -2615,6 +2696,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }});
   };
   const drawComparison = (data, submission) => {
+    nextRegular.sync(data);
     grid.onetime?.proposal(data?.onetime_carry, submission);
     comparisonList.links = null;
     if (current && data) {
@@ -2638,6 +2720,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // A failed check invalidates dispensing for the entire prescription. Simply
   // opening a legacy record or waiting for the next check does not.
   const comparisonFailed = () => {
+    nextRegular.clear();
     comparedBooks = null;
     grid.clearDispensingDays();
     drawComparison(null);
@@ -2692,7 +2775,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       // A pending day count can be dismissed without another input event.
       previewPaused = !!grid.bulkDays;
       comparisonFailed();
-      outlook.replaceChildren(el("h3", "前回との違い"), el("p", "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
+      outlook.replaceChildren(el("h3", "前回との違い"), el("p", "必要な欄を入力すると、前回との違いが表示されます。", "hc-quiet"));
       return;
     }
     const submission = captureSubmission(values());
@@ -2738,6 +2821,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // A notification from the grid already invalidated the display. A calculated end is not another edit.
   function refreshForm(checked = false, initial = false) {
     if (!ready) return;
+    grid.savedComparison.check();
     grid.splitEvidence?.refresh();
     retireStarts();
     refreshStartBasis();
@@ -2962,7 +3046,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     rxReceiptReference(options.receipt, {institution, department, prescriber, issued}, () => canCopy() && !copiedFrom, () => edits) : null;
   if (receipt) reception.insertBefore(receipt, sheet);
   const defaults = current || read ? null : rxDefaultBar(grid, patientId, issued, {
-    active: canCopy, edits: () => edits, scope: () => rxWriteScope(form, patientId), identity,
+    active: canCopy, edits: () => edits, scope: () => rxWriteScope(form, patientId), identity, invalidateOutlook: nextRegular.clear,
   });
   // A history copy can be present before the defaults bar supplies the comparison.
   if (copySource?.onetime) grid.changed();
@@ -2989,12 +3073,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     ];
     const ends = new Set(previous.lines.filter(line => line.line_kind === "regular" && line.ended_on).map(line => line.ended_on));
     if (ends.size) {
-      const hint = ends.size === 1 ? "（前回内服 " + dayLabel([...ends][0]) + "まで）" : "（前回は終了日が異なります）";
+      const hint = !previous.period_confirmed_at ? "" : ends.size === 1 ? "（前回内服 " + dayLabel([...ends][0]) + "まで）" : "（前回は終了日が異なります）";
       const manual = el("button", "開始日を指定" + hint, "text-button rx-start-manual", {type: "button", onclick: () => {
-        if (manual.disabled || !starts.contains(manual) || form.refreshActorRead() ||
+        if (manual.hidden || manual.disabled || !starts.contains(manual) || form.refreshActorRead() ||
             !canWriteEntry() || !resume.ready() || !grid.changeScope()()) return;
+        if (manualReference?.trigger === manual) return manualReference.open();
         focusField(startAll);
       }});
+      if (!previous.period_confirmed_at) manual.textContent = "服用開始日（まとめて）へ";
       items.push(manual);
     }
     startsRemoved = false;
@@ -3356,9 +3442,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // even when the same person is chosen again before their request completes.
   let operator = hc.actor;
   form.refreshActorRead = () => {
+    grid.savedComparison.check();
     grid.splitEvidence?.refresh();
     const changed = operator !== hc.actor;
-    if (!changed && activeOperator()) return false;
+    if (!changed && activeOperator()) {nextRegular.sync(); return false;}
+    nextRegular.clear();
     operator = hc.actor;
     // A submitted write still owns its receipt when the same staff ID is deactivated.
     if (changed || !busy && !pending) form.actorTurn++;
@@ -3565,14 +3653,21 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // Confirmation is another write of this prescription. A continuation stays open and must
   // edit the confirmed version even when refreshing the history fails.
   const confirmation = remaining => rxConfirmation(patientId, current, (confirmed, receive) => {
+    nextRegular.clear();
     current = confirmed;
+    // Period confirmation advances the edition without replacing the medicine rows.
+    grid.savedComparison.clear();
+    for (const row of grid.rows()) row.refreshEvidence();
     receive();
     grid.medication.load(current);
     showState();
     bindPrescription();
     views.refresh();
     return onSaved(current, {remaining});
-  }, form, lock, openLatest, period);
+  }, form, state => {
+    lock(state);
+    if (!state) for (const row of grid.rows()) row.refreshEvidence();
+  }, openLatest, period);
   if (current) {
     const status = confirmation([]);
     if (status.querySelector("button")) context.insertBefore(after, next);
@@ -3764,13 +3859,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (link) {
         const {source} = checked.dispensing_link;
         details.push(["調剤資料の関連付け", [`調剤日 ${source.dispensed_on}`, source.source_institution, source.source_department,
-          source.read_source_id ? `資料ID ${source.read_source_id}・第${source.version}版` : "撮影した手帳"].filter(Boolean).join("　")]);
+          source.read_source_id ? `資料ID ${source.read_source_id}・第${source.version}版` : "撮影した電子お薬手帳QR"].filter(Boolean).join("　")]);
       }
       grid.instructionReviewFields().forEach((pair, i) => {
         details.push(corrections.field(pair, {kind: "instructions", item: grid.instructions[i]}));
       });
       const packaging = grid.onetime?.review();
-      if (packaging) details.push(["今回だけの包装", packaging]);
+      const outlookField = packaging ? ["今回だけの包装", packaging] : ["次回の定期", ""];
+      details.push([...outlookField, () => el("div", null, "", packaging && el("p", packaging),
+        nextRegular.register(checked, submission, reviewCurrent))]);
       if (read) details.push(...read.review(checked));
       if (!current && defaults?.review) details.push(["調剤の初期値", defaults.review]);
       if (!current && !priorNotes.hidden) {
@@ -3822,7 +3919,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const separate = later?.length ? el("input", null, "", {type: "checkbox", name: "separate_prescription", required: true}) : null;
       if (separate) {
         const reminder = el("section", null, "hc-caution",
-          el("p", "交付後に手帳から登録した処方があります。同じ処方なら登録を中止し、処方履歴から訂正してください。"),
+          el("p", "交付後に電子お薬手帳QRから登録した処方があります。同じ処方なら登録を中止し、処方履歴から訂正してください。"),
           ...later.map(match => rxMatchSummary(match, true)),
           el("label", null, "rx-confirm-periods", separate, el("span", "原本で別の処方と確認しました")));
         controls.unshift(reminder);
@@ -3882,6 +3979,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           return {confirm: box?.checked, prepReason: prepReason.value.trim(), registration};
         },
       }, decision?.dismissMatches);
+      nextRegular.back();
       if (joined?.conflict) throw joined.conflict;
       const accepted = !choice || await approval.allowed();
       const unchanged = accepted && approval.current() && mayReview() && reviewCurrent() &&
@@ -3950,9 +4048,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     } catch (error) {
       if (!approval.current()) return endReview();
       return reportFailure(error, scope.visible);
-    } finally {activeReview = null;}
+    } finally {activeReview = null; nextRegular.back();}
   };
   const reportFailure = async (error, active, positions = error.positions) => {
+    nextRegular.clear();
     // A history receipt can retire just this choice while its check is in flight.
     if (error.dispensingChanged && !current && linkage?.expired()) {
       entryPhase = "";
@@ -4039,6 +4138,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     };
     let offerRegular;
     const receive = beginEdition();
+    nextRegular.clear();
     entryPhase = "saving";
     showState();
     try {
@@ -4112,6 +4212,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     comparedBooks = current.three_layer?.dispensing_sources;
     drawComparison(null);
     grid.onetime?.start({current});
+    grid.savedComparison.clear();
     grid.saved(current);
     grid.loadInstructions?.(current.instructions, {mode: "edit"});
     grid.medication.load(current);

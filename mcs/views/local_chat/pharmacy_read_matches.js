@@ -56,7 +56,7 @@ function rxMatchSummary(match, issued) {
     legacy_projection_only: "旧方式の照合値が一致" + (isDayValue(issued) && issued !== match.issued_on
       ? `（今回の交付日 ${dayLabel(issued)} とは別日）` : ""),
     recent_source: "同じ処方元の処方（調剤日以前）",
-    later_dispensed: "紙の交付後に同じ処方元の手帳から登録",
+    later_dispensed: "処方せん交付後に同じ処方元の電子お薬手帳QRから登録",
     same_drugs: issued ? "交付日と薬が同じ" : "調剤日と同じ日に交付・薬が同じ",
     same_dispensed_on: "調剤日が同じ",
   };
@@ -69,7 +69,7 @@ function rxMatchSummary(match, issued) {
     .filter(([fields]) => fields.length).map(([fields, text]) => fields.join("・") + text);
   const dates = [match.date_basis === "issued" && "交付日 " + dayLabel(match.issued_on),
     match.dispensed_on && "調剤日 " + dayLabel(match.dispensed_on)].filter(Boolean);
-  const kind = match.kind === "dispensing" ? "調剤資料" : match.read_source_kind === "techo" ? "手帳から登録した処方" : "処方";
+  const kind = match.kind === "dispensing" ? "調剤資料" : match.read_source_kind === "techo" ? "電子お薬手帳QRから登録した処方" : "処方";
   const reason = Object.hasOwn(reasons, match.reason) ? reasons[match.reason] : "理由を確認できません";
   return el("span", null, "lookup-name",
     el("strong", dates.join(" ／ ") + "　" + rxSourceName(match)),

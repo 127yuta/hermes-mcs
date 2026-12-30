@@ -1,16 +1,21 @@
 """調剤指図詳細を開いた薬剤師へ、実 DB の根拠を #1818 の evidence 契約へ変換する読取専用接続。"""
 from __future__ import annotations
 
+import sqlite3
+
 import homecare_links
 from homecare_records import qualifications, record_id
 from mcs_util import loads_dict, positive
+import pharmacy_change_impact as impact
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_diff_view as diff_view
+import pharmacy_order_packet_evidence as order_packets
+import pharmacy_order_recheck as order_recheck
+import pharmacy_packet_impact as packet_impact
 from pharmacy_staff import PHARMACIST
 
-# 所有者が接続しないと決めた確認済み非交付 (#1856)、採用スナップショットの保存先がない再照合 (#1789)、
-# 行ごとの包装由来・原本差・旧包の扱いを現行 DB だけから確定できない区分。空欄を解決済みに読み替えない。
-_ALWAYS_UNAVAILABLE = ("packaging_origin", "original_diff", "old_pack_review", "evidence_recheck", "zero_dispense_confirmations")
+# 原本差は全行の照合後に外す。前回非交付と画面で採用した根拠の再照合は未取得のまま残す。
+_INITIAL_UNAVAILABLE = ("original_diff", "evidence_recheck", "zero_dispense_confirmations")
 _LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days", "times", "started_on", "ended_on",
                 "line_kind", "timings", "per_day", "daily_quantity", "quantity_unit", "interval_days", "route",
                 "administration", "one_pack", "mixing", "rp_no", "mix_no", "pack_exclusion", "pack_exclusion_note")
@@ -51,6 +56,142 @@ def _registered(db, patient, prescription):
     return saved, periods if isinstance(periods, list) else None
 
 
+def _audited_versions(db, patient, prescription, version):
+    """現在版までの処方監査が欠番なく一意に読めるときだけ版ごとの写しを返す。"""
+    if not positive(version):
+        return None
+    try:
+        editions = impact.audit_batch(db, patient, {prescription: version}).get(prescription, {})
+    except (sqlite3.OperationalError, KeyError, TypeError, ValueError):
+        return None
+    if set(editions) != set(range(1, version + 1)):
+        return None
+    return [editions[number] for number in range(1, version + 1)]
+
+
+def _content_digest(record):
+    try:
+        return dispensing.content_digest(record)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def _creation_packaging_evidence(db, patient, prescription, rx):
+    """作成時の read_carryover 根拠が、内容の変わらない版の連鎖で現在版に届くときだけ返す。
+
+    confirm-periods など内容を変えない版は digest が同じまま進む。1版でも digest が変われば、登録時の
+    行番号を現在行へ推測で写さない。
+    """
+    editions = _audited_versions(db, patient, prescription, rx.get("version"))
+    if not editions:
+        return None
+    evidence = editions[0].get("read_carryover")
+    if not isinstance(evidence, dict):
+        return None
+    digests = [_content_digest(record) for record in editions]
+    current = _content_digest(rx)
+    if current is None or any(digest is None or digest != digests[0] for digest in digests) or digests[-1] != current:
+        return None
+    return evidence
+
+
+def _line_matches(rows):
+    if rows is None:
+        return {}
+    if not isinstance(rows, list):
+        return None
+    matches = {}
+    for row in rows:
+        if not isinstance(row, dict) or row.keys() != {"position", "previous_position"}:
+            return None
+        if not positive(row["position"]) or not positive(row["previous_position"]) or row["position"] in matches:
+            return None
+        matches[row["position"]] = row["previous_position"]
+    return matches if len(set(matches.values())) == len(matches) else None
+
+
+def _packaging_origins(rx, evidence):
+    """登録取引で採用が照合された行だけへ、前回調剤案由来の包装形態を対応づける。"""
+    lines = rx.get("lines") if isinstance(rx.get("lines"), list) else []
+    adopted = evidence.get("adopted")
+    if not isinstance(adopted, dict) or not positive(evidence.get("prescription_id")) or not positive(evidence.get("version")):
+        return None
+    matches = _line_matches(evidence.get("line_matches"))
+    if matches is None:
+        return None
+    forms = {}
+    groups = adopted.get("prep_groups") or []
+    exclusions = adopted.get("pack_exclusions") or []
+    if not isinstance(groups, list) or not isinstance(exclusions, list):
+        return None
+    for group in groups:
+        positions = group.get("positions") if isinstance(group, dict) else None
+        timings = group.get("timings") if isinstance(group, dict) else None
+        if (not isinstance(positions, list) or not positions
+                or any(not positive(position) or position > len(lines) for position in positions)
+                or len(set(positions)) != len(positions)
+                or group.get("kind") not in ("one_pack", "separate") or not isinstance(timings, list) or not timings
+                or any(not isinstance(timing, str) or not timing for timing in timings)
+                or group.get("origin") != "previous_carryover_proposal"
+                or not positive(group.get("previous_group_no"))):
+            return None
+        form = {"kind": group["kind"], "positions": sorted(positions), "timings": list(timings),
+                "previous_group_no": group["previous_group_no"]}
+        for position in positions:
+            forms.setdefault(position, []).append(dict(form))
+    for exclusion in exclusions:
+        position = exclusion.get("position") if isinstance(exclusion, dict) else None
+        if (not positive(position) or position > len(lines)
+                or exclusion.get("origin") != "previous_carryover_proposal"
+                or not positive(exclusion.get("previous_position")) or exclusion["previous_position"] != matches.get(position)):
+            return None
+        line = lines[position - 1]
+        if (exclusion.get("pack_exclusion") != line.get("pack_exclusion")
+                or exclusion.get("pack_exclusion_note", "") != line.get("pack_exclusion_note", "")):
+            return None
+        form = {"kind": "pack_exclusion", "pack_exclusion": exclusion.get("pack_exclusion"),
+                "pack_exclusion_note": exclusion.get("pack_exclusion_note", ""),
+                "origin": exclusion["origin"], "previous_position": exclusion["previous_position"]}
+        forms.setdefault(position, []).append(form)
+    origins = {}
+    for position, rows in forms.items():
+        if not positive(matches.get(position)):
+            return None
+        previous = {"prescription_id": evidence["prescription_id"], "version": evidence["version"],
+                    "position": matches[position]}
+        origins[position] = {"origin": "previous_carryover_proposal", "evidence": "read_carryover",
+                             "entry_route": evidence.get("entry_route"), "previous": previous,
+                             "forms": rows, "prescription_version": rx.get("version")}
+    return origins
+
+
+def _line_positions(db, prescription, count):
+    """表示順の行が持つ保存上の位置を1回で読む。欠番を表示順へ潰さない。"""
+    try:
+        positions = [row[0] for row in db.execute(
+            "SELECT position FROM pharmacy_prescription_lines WHERE prescription_id=? ORDER BY position", (prescription,))]
+    except sqlite3.OperationalError:
+        return None
+    if len(positions) != count or any(not positive(position) for position in positions) or positions != sorted(set(positions)):
+        return None
+    return positions
+
+
+def _packet_scopes(db, rx):
+    """#1803 の旧包投影を1回だけ読み、現在版の明示変更行へ対応づける。読めない旧帳簿は未取得に残す。"""
+    if rx.get("voided_at") is not None or rx.get("unreadable_targets"):
+        return {}, True
+    try:
+        projection = packet_impact.collect(db, rx, for_order=True)
+        lines = rx.get("lines") if isinstance(rx.get("lines"), list) else []
+        positions = _line_positions(db, rx.get("prescription_id"), len(lines))
+        if positions is None:
+            return {}, True
+        return order_packets.line_scopes(projection, rx, positions)
+    except (sqlite3.OperationalError, AttributeError, IndexError, KeyError, TypeError, ValueError, RuntimeError):
+        return {}, True
+
+
 def _use_rows(db, patient, prescription):
     return [dict(row) for row in db.execute(
         "SELECT u.*,i.removed FROM pharmacy_residual_uses u LEFT JOIN pharmacy_residual_items i "
@@ -83,10 +224,10 @@ def _date_origin(period):
 
 
 def assemble_evidence(db, order, rx, *, ctx):
-    """1件の指図詳細について、保存済みの残薬使用・照会・登録時の日付由来を #1818 の evidence へ変換する。
+    """1件の指図詳細について、保存済みの根拠を #1818 の evidence へ変換する。
 
     呼出し側は既に指図の行を患者範囲で読んでいる前提でも、ここで患者範囲を再確認する。書込み・版固定・
-    作業状態の更新は行わない。現行 DB に保存根拠のない区分は _ALWAYS_UNAVAILABLE のとおり未取得に残す。
+    作業状態の更新は行わない。同じ版と内容で裏付けられない包装由来・旧包・日付由来は未取得に残す。
     """
     patient, prescription = order["patient_id"], order["prescription_id"]
     homecare_links.require_patient_scope(db, patient, ctx.allowed)
@@ -95,30 +236,46 @@ def assemble_evidence(db, order, rx, *, ctx):
     registered, periods = _registered(db, patient, prescription)
     if not registered or registered.get("version") != rx.get("version"):
         periods = None  # 訂正後の同じ行番号が登録時と同じ薬とは限らない。
+    packaging_evidence = None if rx.get("voided_at") is not None else _creation_packaging_evidence(db, patient, prescription, rx)
+    packaging = _packaging_origins(rx, packaging_evidence) if packaging_evidence else None
+    packet_scopes, packet_incomplete = _packet_scopes(db, rx)
     targets = []
     lines = rx.get("lines") if isinstance(rx.get("lines"), list) else []
     if periods is not None and len(periods) != len(lines):
         periods = None
     for number, line in enumerate(lines, 1):
         period = periods[number - 1] if isinstance(periods, list) and len(periods) == len(lines) else None
-        targets.append({"target_key": f"line:{number}", "patient_id": patient, "prescription_id": prescription,
+        target_key = f"line:{number}"
+        targets.append({"target_key": target_key, "patient_id": patient, "prescription_id": prescription,
                         "prescription_version": rx.get("version"), "line_no": number,
-                        "effective_instruction": _safe_line(line), "packaging_origin": None,
+                        "effective_instruction": _safe_line(line), "packaging_origin": (packaging or {}).get(number),
                         "date_origin": _date_origin(period), "non_dispensed": False,
-                        "old_pack_scope": None, "recheck_points": [], "allowed_references": [],
+                        "old_pack_scope": packet_scopes.get(target_key), "recheck_points": [], "allowed_references": [],
                         "basis_recorded": isinstance(period, dict)})
-    unavailable = list(_ALWAYS_UNAVAILABLE)
+    # 中止・休薬は今回の明細に載らない。旧指図を照合できなくても確認先の変更番号は残す。
+    for number, change in enumerate(rx.get("medication_changes") or (), 1):
+        if change.get("relation") not in ("stop", "hold") or change.get("confirmation") != "confirmed":
+            continue
+        target_key = f"change:{number}"
+        targets.append({"target_key": target_key, "patient_id": patient, "prescription_id": prescription,
+                        "prescription_version": rx.get("version"), "line_no": None,
+                        "effective_instruction": None, "packaging_origin": None,
+                        "date_origin": _date_origin(None), "non_dispensed": False,
+                        "old_pack_scope": packet_scopes.get(target_key), "recheck_points": [], "allowed_references": [],
+                        "basis_recorded": False})
+    unavailable = list(_INITIAL_UNAVAILABLE)
     if registered is None:
         unavailable.append("registered_prescription")
     if periods is None:
         unavailable.append("period_origins")
-    uses = _use_rows(db, patient, prescription)
-    for use in uses:
-        if use.get("prescription_version") != rx.get("version"):
-            use.update(line_no=None, unavailable=True)
-    evidence = {"residual_uses": uses,
+    if packaging is None:
+        unavailable.append("packaging_origin")
+    if packet_incomplete:
+        unavailable.append("old_pack_review")
+    evidence = {"residual_uses": _use_rows(db, patient, prescription),
                 "inquiries": _inquiry_rows(db, patient, prescription),
                 "targets": targets, "unavailable_sources": unavailable}
+    order_recheck.attach(db, order, rx, evidence)
     return evidence, registered
 
 

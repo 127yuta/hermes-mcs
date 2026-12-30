@@ -43,6 +43,18 @@ def review(db, body, draft, read, ctx, *, base):
     return digest, evidence, shown
 
 
+def unpaired_offers(db, body, draft, read, ctx):
+    """自局の同じ手帳を照合した後、対応行を選ぶ前でも調剤案だけを返す。登録用の確認値は作らない。"""
+    request = body.get("read_carryover")
+    if (not read or read.get("source_kind") != "techo" or not draft.get("digest")
+            or "pairs" in body["dispensing_link"] or not isinstance(request, dict)
+            or request.get("preview") is not True or "adopted" in request or "carryover" in body):
+        return {}
+    # review_combined が同一読取と患者・薬剤師を検証済み。候補の計算に確定前の対応行は使わない。
+    _, _, shown = read_carryover.review(db, body, draft, read, ctx, base=draft["digest"])
+    return shown
+
+
 def columns(body):
     """訂正の要求から、処方の欄に書く種類の値だけを取り出す。"""
     if "read_carryover" in body:

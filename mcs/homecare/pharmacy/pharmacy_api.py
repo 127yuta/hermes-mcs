@@ -1676,7 +1676,8 @@ def _write_prescription_preview(db, body, op, ctx):
                                 registration_choice=body.get("registration_choice", registration.OMITTED),
                                 expected_version=body.get("expected_version", prescriptions.UNREVIEWED),
                                 expected_source_version=body.get("expected_source_version"),
-                                expected_previous_key=body.get("expected_previous_key"), read=read, documents=documents)
+                                expected_previous_key=body.get("expected_previous_key"), read=read, documents=documents,
+                                include_instruction_numbers=body.get("entry_summary") is True)
     if "rp_split" in body:
         split_review.review(db, draft, body.get("expected_version"), body["rp_split"], ctx, onetime=body.get("onetime"))
     combined = dispensing_api.review_combined(db, body, draft, read, ctx, saving=False)
@@ -1704,7 +1705,6 @@ def _write_prescription_preview(db, body, op, ctx):
     if "regular_starts" in body:
         if body["regular_starts"] is not True or prescription_id is not None:
             raise InvalidFields(["regular_starts"])
-        shown["regular_starts"] = carryover_registration.start_preview(db, body, draft, ctx)
     if "regular_references" in body:
         shown["regular_references"] = pharmacy_medication_review.preview_references(db, draft, body["regular_references"])
     if ref := copying.medication_previous(db, draft):
@@ -1713,11 +1713,24 @@ def _write_prescription_preview(db, body, op, ctx):
     if registration_evidence.requested(body) and digest is not None:
         digest, _, evidence_shown = registration_evidence.review(db, body, draft, read, ctx, base=digest)
         shown.update(evidence_shown)
+    elif combined is not None and digest is None:
+        shown.update(registration_evidence.unpaired_offers(db, body, draft, read, ctx))
+    if "regular_starts" in body:
+        shown["regular_starts"] = carryover_registration.start_preview(
+            db, body, draft, ctx, read=read, offer=shown.get("read_carryover"))
+    if "next_regular_outlook" in body:
+        if body["next_regular_outlook"] is not True:
+            raise InvalidFields(["next_regular_outlook"])
+        import pharmacy_next_regular_preview
+        shown["next_regular_outlook"] = pharmacy_next_regular_preview.preview(db, body, draft, shown, ctx)
     shown.update(registration_evidence.proposals(db, draft))
     if "entry_summary" in body:
         if body["entry_summary"] is not True:
             raise InvalidFields(["entry_summary"])
         shown["entry_summary"] = entry_preview.summarize(draft, shown)
+        standalone = selection.get("standalone_preparation_comparison")
+        if standalone and (standalone["items"] or standalone["unavailable_collections"]):
+            shown["standalone_preparation_comparison"] = standalone
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in (*prescriptions.HEADER_FIELDS, "issued_on_basis")
                        if field in draft}, "digest": digest,

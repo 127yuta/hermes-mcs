@@ -60,12 +60,12 @@ async function checkIssueHistory() {
       const info = await read({...book, issued_on: date, issued_on_basis: basis});
       assert.ok(info.includes("交付日　" + day(date) + "（" + label + "）"));
       assert.ok(info.includes("調剤日　" + day(dispensed)));
-      assert.ok(info.includes("定期 ／ 読み取り（お薬手帳）"));
+      assert.ok(info.includes("定期 ／ 読み取り（電子お薬手帳QR）"));
     }
-    for (const [basis, label] of [["rx_51", "処方箋のコード"], ["corrected", "訂正"]]) {
+    for (const [basis, label] of [["rx_51", "処方せんQR"], ["corrected", "訂正"]]) {
       const info = await read({...paper, issued_on_basis: basis});
       assert.ok(info.includes("交付日　" + day(issued) + "（" + label + "）"));
-      assert.ok(info.includes("定期 ／ 読み取り（処方箋）"));
+      assert.ok(info.includes("定期 ／ 読み取り（処方せんQR）"));
       assert.doesNotMatch(info.join(" "), /調剤日/);
     }
     const corrected = [{...instructions[0], value: {rate: {...rate, amount: "0.5"}}}, ...instructions.slice(1)];
@@ -121,7 +121,7 @@ function checkLegacyIssueHistory() {
       const legacy = info({entry_method: "read", ...extra});
       assert.ok(legacy.includes("交付日　" + day + "（由来の記録なし）"));
       assert.match(legacy, /読取元の記録なし/);
-      assert.doesNotMatch(legacy, /同日|お薬手帳|処方箋|訂正|手入力|受付/);
+      assert.doesNotMatch(legacy, /同日|お薬手帳|処方箋|処方せんQR|訂正|手入力|受付/);
       assert.equal(legacy.includes("調剤日　" + day), Boolean(extra.dispensed_on));
     }
     for (const [method, label] of [["manual", "手入力"], ["copy", "複製"]]) {

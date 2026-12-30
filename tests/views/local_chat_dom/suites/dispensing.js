@@ -463,6 +463,16 @@ async function checkDispensingBoard() {
     assert.equal(button(root, "完了"), null);
     assert.equal(button(root, "一包化なし・対象外"), null);
     assert.ok(button(root, "差し戻す"));
+    assert.match(content(warning), /「処方登録」で確認/);
+    model.readOnly = true;
+    run("showDispensingBoard")();
+    await settle();
+    await root.querySelector(".dispensing-entry").onclick();
+    await settle();
+    assert.match(content(root.querySelector(".rx-instruction-changes")), /「処方履歴」で確認/);
+    assert.ok(button(root.querySelector(".pharmacy-flow"), "処方履歴"));
+    assert.doesNotMatch(content(root), /処方登録/);
+    model.readOnly = false;
     blocked.step = "input";
     run("showDispensingBoard")();
     await settle();
@@ -1391,6 +1401,11 @@ async function checkPharmacyWorkflow() {
       assert.deepEqual([direct.screen, direct.patient, direct.visit, direct.order], ["pharmacy.dispensing", 17, 41, 18]);
       assert.equal(direct.workTarget.back.staff, 3);
       assert.equal(direct.workTarget.back.work, undefined);
+      model.meta.write_level = "read_only";
+      const readShortcut = shortcut({stage: "entry"});
+      assert.match(content(readShortcut), /処方履歴を開く/);
+      assert.match(readShortcut.getAttribute("aria-label"), /処方履歴を開く/);
+      model.meta.write_level = "clinical_confirm";
       const entry = shortcut({stage: "entry"});
       entry.click();
       const paper = calls.pop();

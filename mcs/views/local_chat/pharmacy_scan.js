@@ -74,7 +74,7 @@ const RX_SCAN_ERROR = {
 };
 const RX_SCAN_PROBLEM = {
   no_codes: "コードが見つかりません。コードの周りの白い余白を入れて撮り直してください。",
-  unrelated: "お薬手帳か処方箋のコードを撮ってください。",
+  unrelated: "処方せんQRか電子お薬手帳QRを撮ってください。",
   unsupported_version: "この版のコードには対応していません。",
   unreadable: "反射やぼけを避け、コードに近づいて撮り直してください。",
   mixed: "ひと続きの記録か確認できません。資料を分けて最初から撮り直してください。",
@@ -86,7 +86,8 @@ const RX_SCAN_PROBLEM = {
 // A scan may accept more photos until the operator explicitly starts the whole current set.
 function openScan(patientId, onDraft, current, onClose) {
   const actor = hc.actor, csrf = hc.csrf, scope = careScopeGuard();
-  const root = el("section", null, "rx-scan", {"aria-label": "お薬手帳・処方箋のQR"});
+  const title = "処方せんQR・電子お薬手帳QR";
+  const root = el("section", null, "rx-scan", {"aria-label": title});
   const guide = "紙を平らに置き、QRの周りの白い余白まで大きく写してください。";
   const status = el("p", guide, "state-note", {role: "status"});
   const video = el("video", null, "", {muted: true, playsInline: true, autoplay: true, hidden: true});
@@ -111,7 +112,7 @@ function openScan(patientId, onDraft, current, onClose) {
   other.hidden = true;
   const actions = el("div", null, "rx-scan-actions", controls, cancel);
   const panel = el("div", null, "rx-scan-panel", el("div", null, "", status, actions, registered, other), video);
-  root.append(panel, area);
+  root.append(el("h3", title), panel, area);
   let scan = "", drafts = [], pending = null, closed = false, starting = false, denied = false, queue = null;
   const names = new Map();
   const active = () => !closed && root.isConnected && current() && scope() && hc.resident && !hc.readOnly &&
@@ -300,7 +301,7 @@ function openScan(patientId, onDraft, current, onClose) {
       const absence = paper => paper?.kind === "ordinary" ? "分割・リフィルの記載なし" : "指示を確認できません";
       const fromPaper = scanned || absence(scanned_fill);
       const fromRecord = instructions ? saved : [absence(record), saved].filter(Boolean).join("　");
-      registered.append(el("p", `今回読み取った紙　${fromPaper}　登録済みの指示　${fromRecord}`, "hc-caution"));
+      registered.append(el("p", `今回読み取った処方せんQR　${fromPaper}　登録済みの指示　${fromRecord}`, "hc-caution"));
     } else if (saved) registered.append(el("p", saved, "hc-quiet"));
     registered.append(jump);
   }
@@ -361,7 +362,7 @@ function openScan(patientId, onDraft, current, onClose) {
       names.clear();
       for (const [ref, name] of next) names.set(ref, name);
       if (data.drafts.some(d => d.source_kind === "rx") && drafts.length && drafts.every(d => d.source_kind === "techo")) {
-        parts.push("お薬手帳は参照用です。処方箋の登録状況を確認してください。");
+        parts.push("電子お薬手帳QRは参照用です。処方の登録状況を確認してください。");
         drafts = [];
       }
       if (data.drafts.length) parts.push("同じ資料にほかのQRがあれば、続けて撮ってください。");
@@ -592,6 +593,7 @@ function rxDispensingVersions(patientId, owner) {
 // is in use: the rows, undo stack, selected products and pending checks belong to it.
 function rxReadQueue(area, drafts, close, active, patientId, reload) {
   const book = draft => draft.source_kind ? draft.source_kind === "techo" : Boolean(draft.dispensed_on);
+  const sourceLabel = draft => book(draft) ? "電子お薬手帳QR" : "処方せんQR";
   const paper = drafts.some(draft => !book(draft));
   const pending = new Map(), references = new Map();
   const versions = area.closest(".rx-register")?.rxStart?.dispensingVersions || rxDispensingVersions(patientId, area);
@@ -599,7 +601,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   const dispensingReads = {...versions, books: references};
   for (const draft of drafts) {
     const {record, read_id: id} = draft;
-    const origin = book(draft) ? "お薬手帳" : "処方箋";
+    const origin = sourceLabel(draft);
     const date = book(draft) ? "調剤日 " + (draft.dispensed_on || "不明") : "交付日 " + (record.issued_on || "不明");
     const source = [record.institution || "処方元の記載なし", record.department, record.prescriber].filter(Boolean).join("　");
     const rps = draft.rp_count ?? new Set(record.lines.map(line => line.rp_no)).size;
@@ -685,7 +687,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
     }
     fromHistory = entry;
     for (const view of target.querySelectorAll(".rx-read")) view.refreshCaution?.();
-    summary.textContent = "処方履歴は参照のみです。お薬手帳の内容は登録していません。";
+    summary.textContent = "処方履歴は参照のみです。電子お薬手帳QRの内容は登録していません。";
     focusHistory(target);
   }
   function focusHistory(target) {
@@ -823,8 +825,9 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   function describe(entry) {
     const {state, note, back} = entry;
     const others = remaining() - Number(available(entry));
-    const label = entry.uncertain ? "登録結果が不明" : unavailable[state] || "入力中";
-    note.textContent = label + (others ? `　ほかに未保存の処方が${others}件あります。` : "");
+    const warning = entry.uncertain ? "登録結果が不明" : unavailable[state];
+    note.textContent = [warning, others && `ほかに未保存の処方が${others}件`].filter(Boolean).join("　");
+    note.hidden = !note.textContent;
     back.hidden = pending.size === 1 && !book(entry.draft);
     back.disabled = entry.uncertain;
   }
@@ -845,13 +848,13 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
         else close(false); // The receipt takes over. Only an explicit exit resumes a parked prescription.
         await reload?.(rx);
       };
-      const origin = {kind: "read", label: book(draft) ? "お薬手帳" : "処方箋のコード"};
+      const origin = {kind: "read", label: sourceLabel(draft)};
       const form = entry.form = rxForm(patientId, draft.record, saved, {origin, read: draft, dispensingReads,
         canEnterRead: () => current === entry && live(entry) && !document.hidden && (entry.uncertain || available(entry)),
         onReadState: (state, options) => update(entry, state, options)});
       if (entry.row) trackEditor(entry.row, false);
       const note = entry.note = el("span", "", "hc-quiet", {role: "status"});
-      const back = entry.back = el("button", pending.size === 1 ? "お薬手帳に戻る" : "ほかの処方を選ぶ", "text-button rx-read-switch", {type: "button", onclick: () => {
+      const back = entry.back = el("button", pending.size === 1 ? "電子お薬手帳QRに戻る" : "ほかの処方を選ぶ", "text-button rx-read-switch", {type: "button", onclick: () => {
         if (current !== entry || !live(entry) || document.hidden || back.hidden || back.disabled || hold()) return;
         showList();
       }});

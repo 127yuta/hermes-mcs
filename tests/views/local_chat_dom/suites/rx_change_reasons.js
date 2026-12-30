@@ -1683,11 +1683,37 @@ async function medicationOverlapTimings() {
 async function medicationOverlapTargets() {
   const lines = Array.from({length: 60}, (_, i) =>
     rxElectronicLine("見本薬" + (i + 1), {rp_no: 1 + Math.floor(i / 4), timings: ["morning"]}));
+  const small = medicationCase([], true, lines.slice(0, 4));
+  try {
+    await settle();
+    const {med, prior} = small;
+    const hints = med.panel.querySelector(".rx-med-hints");
+    const buttons = hints.querySelectorAll("button");
+    assert.equal(buttons.length, 3);
+    buttons[1].focus();
+    const compare = () => med.compare(prior, new Map([[prior.prescription_id, prior]]), () => true);
+    await compare();
+    assert.equal(hints.querySelectorAll("button").length, 4);
+    assert.ok(hints.querySelector("details").open);
+    assert.equal(document.activeElement, hints.querySelectorAll("button")[2]);
+    await med.compare(null, new Map(), () => true);
+    assert.equal(document.activeElement, hints.querySelectorAll("button")[1]);
+    const outside = small.grid.rows()[0].inputs.drug_name;
+    outside.focus();
+    await compare();
+    assert.equal(document.activeElement, outside);
+    assert.ok(!hints.querySelector("details").open);
+  } finally {small.done();}
   const {med, grid, field, done} = medicationCase([], true, lines);
   try {
     await settle();
     const hints = med.panel.querySelector(".rx-med-hints");
-    const targets = hints.querySelector(".rx-med-targets");
+    const disclosure = hints.querySelector("details");
+    assert.ok(!disclosure.open);
+    assert.equal(disclosure.querySelector("summary").textContent, "同じ薬の指示を照合　59行");
+    disclosure.open = true;
+    assert.equal(med.collect().medication_changes, undefined);
+    const targets = disclosure.querySelector(".rx-med-targets");
     assert.equal(targets.getAttribute("aria-label"), "同じ薬の指示を照合　59行");
     const actions = targets.querySelectorAll("button");
     assert.equal(actions.length, 59);

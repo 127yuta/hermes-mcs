@@ -15,13 +15,13 @@
 - 型は次のとおり。`value` は文字列か有限の数（`nan`、無限大、空白だけの文字列は不可。空文字列は空欄）。`unit` と行の `drug_name` は文字列。`issued_on` は実在する `YYYY-MM-DD`。`prescription_id`、`prescription_version`、`source_key` は正の整数。`fetched`、`confirmed`、`cancelled` は真偽値。`value` 以外は省略か `None` も可。
 - `followups` は [`pharmacy_zero_dispense_followups.evaluate`](pharmacy-zero-dispense-followups.md) の結果をそのまま渡す。
 
-`role` は、前回の定期 `previous_regular`、前回の臨時 `previous_temporary`、実際に選んだ Do 元 `do_source`、紙の QR `paper_qr`、今回原本 `original`、照会後の有効指示 `effective`、編集中 `draft`、保存版 `saved`、交付案 `proposal`、調剤実績 `actual`、手帳の実績 `notebook_actual`、残薬充当 `residual_applied`、交付減 `supply_reduction` を区別する。
+`role` は、前回の定期 `previous_regular`、前回の臨時 `previous_temporary`、実際に選んだ Do 元 `do_source`、処方せんQR `paper_qr`、今回原本 `original`、照会後の有効指示 `effective`、編集中 `draft`、保存版 `saved`、交付案 `proposal`、調剤実績 `actual`、手帳の実績 `notebook_actual`、残薬充当 `residual_applied`、交付減 `supply_reduction` を区別する。
 
 ## 返り値
 
 - 各行の `evidence` は上の順に並び、値と単位を種別ごとに残す。`state` は空欄 `blank`、未取得 `unfetched`（`fetched=False`）、未確認 `unconfirmed`（`confirmed=False`）、明示ゼロ `explicit_zero`、記録あり `recorded` の区別を示す。照会後指示は `inquiry_status=reflected` のときだけ確定値とし、状態がない場合やほかの値では未確認とする。
 - `flags` は取消 `cancelled`、今回と同じ日の取消 `same_day_cancelled`、別の処方元 `other_source`、今回と違う処方IDか版 `other_prescription`、Do 元より新しい別の臨時がある `latest_is_other_temporary` を示す。同じ日の取消は、両方に発行日があって一致するときだけとする。Do 元か臨時の発行日がなく、新しい臨時があるとも言えないときは `temporary_order_unknown` とする。
-- `other_prescription` は、紙の QR、今回原本、照会後指示、編集中、保存版、交付案、調剤実績、手帳の実績に付ける。同じ種別で処方IDか版を省いた根拠と、根拠に `source_key` があるのに `context.source_key` がない根拠には、今回分と確かめられない `unidentified` を付ける。`other_prescription`、`other_source`、`unidentified` のいずれかが付いた根拠は一覧に残すが、要約には使わない。
+- `other_prescription` は、処方せんQR、今回原本、照会後指示、編集中、保存版、交付案、調剤実績、手帳の実績に付ける。同じ種別で処方IDか版を省いた根拠と、根拠に `source_key` があるのに `context.source_key` がない根拠には、今回分と確かめられない `unidentified` を付ける。`other_prescription`、`other_source`、`unidentified` のいずれかが付いた根拠は一覧に残すが、要約には使わない。
 - `summary` は、原指示（照会後指示があればそれ）と入力（なければ保存版）が違う項目だけを1行にする。例は `日数 原指示28日→入力21日（実績記録なし）`。交付案は実績に数えず、手帳の実績は「手帳実績」と表示して原指示へ書き戻さない。取消した根拠も使わない。
 - `summary_status` は、違う項目がある `changed`、比較した項目がすべて一致する `unchanged`、違いは見つからないが比較できない項目があるか比較する項目がない `not_compared`。`summary` がないだけでは「変更なし」と扱わない。
 - `not_compared` は比較できなかった項目と理由を示す。`value_conflict`（同じ種別の値か単位が食い違う。並び順では選ばない）、`no_base`（使える原指示がない。`inquiry_status=reflected` で、取消・別の処方や版・別の処方元でない照会後指示があるのに使える値がない場合も、原指示で代用せず `no_base` にする）、`type_mismatch`（基準と入力の一方が文字列で他方が数）、`no_input`（使える入力がない。編集中の根拠が未取得や未確認なら、保存版で代用しない）。`changed` の行にも入ることがある。

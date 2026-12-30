@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "患者情報を再度読み込めなかったときも操作位置を維持",
+  "summary": "「今日」から処方を開き、患者情報の再読込に失敗したときも「もう一度読み込む」にフォーカスが戻ります。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["読込中に「更新」などへ移動した場合は、移動先にフォーカスを保ちます。"],
+  "refs": ["mcs/views/local_chat/homecare.js", "tests/views/local_chat_dom/suites/today_board.js"]
+}

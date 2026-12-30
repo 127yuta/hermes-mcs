@@ -244,7 +244,7 @@
         "reason": "直前回の省略理由が残薬", "destination": "過去の調整理由", "forbidden": "自動処方しない"}
     },
     {
-      "id": "L03", "title": "照会後に手帳QRが届いても原処方を保持", "issue": 1730, "evidence": "design", "routes": ["paper", "book", "correction"],
+      "id": "L03", "title": "照会後に電子お薬手帳QRが届いても原処方を保持", "issue": 1730, "evidence": "design", "routes": ["paper", "book", "correction"],
       "lines": {"A": "A", "Z": "Z"}, "previous": {},
       "events": [{"action": "answer", "lines": ["A"], "effective": "2027-01-04T10:00", "recorded": "2027-01-04T10:30", "detail": {"days": 21, "source": "paper", "version": 2}}, {"action": "scan_book", "lines": ["A"], "effective": "2027-01-04T08:00", "recorded": "2027-01-04T16:00", "detail": {"days": 28, "source": "book", "version": 1}}],
       "stock": [], "entry": {"kind": "book", "days": 28, "original": {"days": 28, "kind": "paper", "version": 1}},

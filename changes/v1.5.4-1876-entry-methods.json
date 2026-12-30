@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "混合の印と追加指示の変更を区別",
+  "summary": "登録前の調剤方法の比較で、薬につけた印と混合方法の補足を分けて確認できます。薬の順番が変わっても、照合した追加指示に前回と今回の番号を示します。",
+  "upgrade": "設定変更は不要です。処方の保存方法と登録時の確認条件は変わりません。",
+  "details": [
+    "片方にしかない指示には、もう片方の番号を補いません。",
+    "印と補足の両方が変わっても、同じ薬は1件と数えます。"
+  ],
+  "refs": [
+    "#1876",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_instruction_diff.py",
+    "tests/homecare/test_pharmacy_entry_methods.py",
+    "docs/specs/pharmacy-entry-summary.md"
+  ]
+}

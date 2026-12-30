@@ -650,7 +650,7 @@ function workItemLine({patient, identity, subject, time, body, action, open, all
   patient.id = id;
   subject.id = id + "-subject";
   const head = el("button", null, "text-button today-item-open" + (evidence ? " work-item-head" : ""),
-    {type: "button", title: action}, patient, subject, time, el("span", action, "sr-only"));
+    {type: "button", title: action}, patient, subject, time, el("span", action, evidence ? "sr-only" : "chip chip-link"));
   const detail = el("button", "詳細", "text-button today-item-detail", {type: "button",
     "aria-controls": "detail", "aria-expanded": "false", "aria-describedby": patient.id + " " + subject.id});
   const line = el("div", null, "today-item-line " + (evidence ? "work-item-line" : "today-board-name"),

@@ -1,6 +1,6 @@
 # 前回期間未確定時の適格定期剤抽出・除外理由分離・手動一括開始日適用案（#1868）
 
-[純粋計算モジュール](../../mcs/homecare/pharmacy/pharmacy_unconfirmed_regular_starts.py)は、前回処方の服用期間が未確定のときに、手動で一括開始日を指定できる適格定期剤の抽出、剤別除外理由の分離、一括適用案および反映後操作の遷移を DB・現在時刻・タイムゾーンに依存せず副作用なしで返す。#1869 では `prescription.preview` の `regular_starts` へ候補と除外理由の表示用データだけを接続する。画面操作と保存処理への接続は後続で扱う。
+[純粋計算モジュール](../../mcs/homecare/pharmacy/pharmacy_unconfirmed_regular_starts.py)は、前回処方の服用期間が未確定のときに、手動で一括開始日を指定できる適格定期剤の抽出、剤別除外理由の分離、一括適用案および反映後操作の遷移を DB・現在時刻・タイムゾーンに依存せず副作用なしで返す。#1869 では `prescription.preview` の `regular_starts` へ候補と除外理由の表示用データだけを接続する。[処方画面での選択と登録](pharmacy-prescription-entry.md)では、この候補のうち職員が選んだ剤だけに、手入力した開始日を使う。
 
 ## 公開関数
 - `plan_candidates(current, entries, *, reference_ended_on=None, disabled=False)`: 適格定期剤候補（`eligible_rps`）、剤別除外理由（`excluded_rps`）、未確定理由と頓服等の混在有無（`unconfirmed_reason`）を返す。初期入力 0（`initial_filled_count=0`）、事前選択 0（`preselected_rp_nos=[]`）、期間確定フラグは初期オフ（`confirm_periods=False`）。

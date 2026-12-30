@@ -274,6 +274,9 @@ async function focusRegisterHit(section, record, current) {
   const active = () => current() && section.isConnected && !document.hidden && !signal?.aborted &&
     signal === heading.registerFocus && document.activeElement === heading;
   await section.registerReady;
+  if (!current() || !section.isConnected) return;
+  // A failed history read gives no evidence that the selected record is missing.
+  if (section.querySelector('[data-retry-history="' + field + '"]')) return;
   if (!active()) return;
   const selector = '[data-register-record="' + key + '"]';
   let matches = section.querySelectorAll(selector);
@@ -332,7 +335,7 @@ async function focusRegisterHit(section, record, current) {
   } else hit.prepend(bar);
   focusRegisterSection(section, line || target);
 }
-function openRegisterSearchHit(item, section, {caption, openDocument, workTarget, expectedVersion, line} = {}) {
+function openRegisterSearchHit(item, section, {caption, openDocument, workTarget, expectedVersion, line, navigate} = {}) {
   const patient = item.patient_id, field = searchRegisterField(item);
   const key = field && registerRecordKey(item, field);
   // A profession can have both register entries and shared documents with the same number.
@@ -350,8 +353,10 @@ function openRegisterSearchHit(item, section, {caption, openDocument, workTarget
     options.workTarget = {patient, section, current: careRangeGuard()};
   } else if (workTarget && !sheet) options.workTarget = workTarget;
   if (key) {
-    const current = careScopeGuard(), intent = scopeRequest;
-    const active = () => current() && (!(sheet || workspace || line != null) || intent === scopeRequest) &&
+    const current = careScopeGuard(), intent = scopeRequest, generation = state.generation;
+    const prescription = field === "prescription_id";
+    const active = () => current() && (!(sheet || workspace || line != null || prescription) || intent === scopeRequest) &&
+      (!prescription || generation === state.generation && scopeAllowsPatient(patient)) &&
       hc.mode === "patients" && hc.patient === patient &&
       hc.patientIdentity?.patient_id === patient;
     const label = kind?.records[field] || careSearchLabels()[item.source];
@@ -365,8 +370,13 @@ function openRegisterSearchHit(item, section, {caption, openDocument, workTarget
       }
       return focusRegisterHit(card, record, active).catch(error => {if (active()) fail(error);});
     };
+    if (prescription) options.onShown.retryRegisterHit = card => {
+      if (!active() || !card.isConnected) return;
+      focusRegisterSection(card);
+      return focusRegisterHit(card, record, active);
+    };
   }
-  return setScreen("patients", options);
+  return navigate ? navigate(options) : setScreen("patients", options);
 }
 function searchHitAction(item) {
   const {source, patient_id: patient, project_id: project, message_id: message} = item;

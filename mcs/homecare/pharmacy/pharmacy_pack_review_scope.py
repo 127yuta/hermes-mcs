@@ -235,6 +235,12 @@ def _review(old, row, ref, by_day, handling, historical):
                 **{k: row[k] for k in ("starts_on", "ends_on", "source", "result", "witnessed", "stale", "current")})
 
 
+def numbered_change(change):
+    """同じ旧行への別の変更を、今回の処方内の順番で区別する。"""
+    return dict(change, medication_changes=[dict(item, change_no=i)
+                for i, item in enumerate(change.get("medication_changes", ()), 1)])
+
+
 def review_scope(old, changes, observations, *, handling=None, with_change_numbers=False):
     """指定された各版を独立に照合する。訂正・取消・後着の記録で過去の参照を書き換えない。"""
     if old.get("void_kind") == "wrong_patient":
@@ -247,8 +253,7 @@ def review_scope(old, changes, observations, *, handling=None, with_change_numbe
         historical = (change.get("voided_at") is not None or old.get("voided_at") is not None
                       or any(other == key and newer > version for other, newer in editions))
         if with_change_numbers:
-            change = dict(change, medication_changes=[dict(item, change_no=i)
-                          for i, item in enumerate(change.get("medication_changes", ()), 1)])
+            change = numbered_change(change)
         items, resumes = _changes(old, change)
         for row in rows:
             by_day = _by_day(old, items, resumes, row)
