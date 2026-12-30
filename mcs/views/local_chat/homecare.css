@@ -7149,6 +7149,18 @@ body:has(> .visit-audio-band:not([hidden])) .workspace { padding-block-end: var(
 .rx-read-bar { min-width: 0; max-width: 100%; margin-inline-end: auto; font-size: var(--fs-sm); }
 .rx-read-bar .rx-count, .rx-read-heading h3, .rx-read-changes p { margin: 0; }
 .rx-read-status { font-variant-numeric: tabular-nums; }
+/* A blocking field is the first action. The confirmation remains available for the full list. */
+.rx-read-bar .rx-read-next {
+  min-height: var(--size-44); min-width: var(--size-44); padding-inline: var(--space-8);
+  color: var(--bg); background: var(--accent); overflow-wrap: anywhere;
+}
+.rx-read-bar .rx-read-next:not(:disabled):hover { background: var(--accent-ink); }
+.rx-next.rx-needs-input > .button-primary[type=submit]:enabled {
+  color: var(--ink-2); background: var(--bg); border-color: var(--line-strong);
+}
+.rx-next.rx-needs-input > .button-primary[type=submit]:enabled:hover {
+  background: var(--bg-hover); border-color: var(--ink-2);
+}
 .rx-read-bar:has(.rx-read-next:not([hidden])) .rx-read-status { color: var(--warn-ink); font-weight: 600; }
 .rx-read-comparison { min-width: 0; }
 .rx-read-changes { list-style: none; padding: 0; margin: 0; overflow-wrap: anywhere; }
@@ -7163,14 +7175,14 @@ body:has(> .visit-audio-band:not([hidden])) .workspace { padding-block-end: var(
   .rx-next .rx-read-status { grid-row: 1 / 3; min-block-size: 0; }
   .rx-read-bar .text-button { grid-row: 1 / 3; min-width: var(--size-44); min-height: var(--size-44); padding: 0; }
   .rx-read-bar .rx-read-prev { grid-column: 2; }
-  .rx-read-bar .rx-read-next { grid-column: 3; }
+  .rx-read-bar .rx-read-next { grid-column: 3; padding-inline: var(--space-6); }
+  .rx-read-bar .rx-read-prev[hidden] + .rx-read-next { grid-column: 2 / 4; }
   /* Keep findings above the display controls instead of leaving Search on a row of its own. */
   .rx-table-tools .rx-read-bar {
     display: flex; flex: 1 1 100%; gap: 0 var(--space-8); background: var(--bg-soft);
     padding-inline: var(--space-6); font-size: var(--fs-sm);
   }
   .rx-table-tools .rx-read-status { margin-inline-end: auto; min-block-size: 0; }
-  .rx-table-tools .rx-read-next:not([hidden]) { text-decoration: underline; text-underline-offset: var(--space-4); }
   .rx-table-tools .rx-read-bar:not(:has(button:not([hidden]))) { padding-block: var(--space-4); }
   .rx-context > .rx-field-wide:has(.rx-dispensing-choice) { flex-basis: 100%; }
   .rx-context > .rx-field-wide > label:has(.rx-dispensing-choice) {

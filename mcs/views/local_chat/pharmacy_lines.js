@@ -1599,6 +1599,7 @@ function rxLineRow(line = {}) {
     amountWarning();
     const text = RX_EP_BASIS(row.epForm);
     basis.textContent = text;
+    amount.rxFieldName = text;
     amount.setAttribute("aria-label", row.drugLabel + " " + text);
     update();
   };

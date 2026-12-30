@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "処方入力で次に書く欄をボタン名で案内",
+  "summary": "未入力の欄があるときは「薬剤名へ」「日数へ」など、次の入力先を強調します。同じ欄に移るボタンは1つにまとめます。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "F8とShift+F8は引き続き使えます。同じ名前でも別の欄に移るときは、前と次の両方を表示します。",
+    "手入力の空欄へ移るたびに未入力の一覧を開かず、読み取った指示の不一致や再確認が必要な理由は表示します。登録の条件と確認手順は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_read_focus.js", "mcs/views/local_chat/homecare.css", "docs/specs/pharmacy-prescription-entry.md", "#1734"]
+}

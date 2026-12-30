@@ -763,12 +763,11 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   const grid = form.grid, tools = grid.count.parentNode;
   const status = el("span", "", "rx-read-status", {role: "status", "aria-atomic": "true"});
   const announcement = el("span", "", "sr-only", {role: "status", "aria-atomic": "true"});
-  const controls = ["前", "次"].map((direction, index) => {
-    const key = index ? "F8" : "Shift+F8", action = direction + "の未入力へ";
-    const long = el("span", action, "rx-read-long"), short = el("span", direction + "へ", "rx-read-short");
+  const controls = ["Shift+F8", "F8"].map((key, index) => {
+    const long = el("span", "", "rx-read-long"), short = el("span", "", "rx-read-short");
     const button = el("button", "", "text-button rx-read-" + (index ? "next" : "prev"),
       {type: "button", "aria-keyshortcuts": key, onclick: () => move(!index)}, long, short);
-    return {button, action, key, long, short, direction};
+    return {button, key, long, short};
   });
   const bar = el("div", null, "rx-read-bar");
   tools.insertBefore(bar, grid.count);
@@ -825,19 +824,28 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     return [name, text].filter(Boolean).join("　");
   };
   const label = () => {
-    const single = issues.length === 1;
-    for (const [index, {button, action, key, short, long, direction}] of controls.entries()) {
-      button.hidden = !issues.length || single && !index;
+    // Both directions may lead to the same field, even with two issues.
+    // Distinct fields can have the same label (for example two RP day counts).
+    const targets = [destination(true), destination(false)];
+    const shared = targets[0] === targets[1];
+    const transfer = shared && targets[1] && document.activeElement === controls[0].button;
+    for (const [index, {button, key, short, long}] of controls.entries()) {
+      const issue = targets[index];
+      button.hidden = !issue || shared && !index;
       if (button.hidden) continue;
-      const issue = destination(!index), target = title(issue);
-      const date = issue.input.name === "issued_on" && issue.input.dateName + "へ";
-      const caption = single ? date || (issue.recheck ? "再確認へ" : "未入力へ") : action;
-      const compact = single ? caption : direction + "へ";
+      const input = issue.input;
+      const name = input.dateName || (issue.recheck ? "再確認" : input.rxFieldName);
+      const compact = !index ? "前へ" : name ? name + "へ" : shared ? "未入力へ" : "次へ";
+      const caption = index && name && !shared ? "次は" + compact : compact;
+      const shortcuts = shared ? "F8 Shift+F8" : key;
       if (short.textContent !== compact) short.textContent = compact;
       if (long.textContent !== caption) long.textContent = caption;
-      button.title = caption + "（" + key + "）　" + target;
+      const target = title(issue);
+      button.title = caption + "（" + shortcuts.replace(" ", " / ") + "）　" + target;
+      button.setAttribute("aria-keyshortcuts", shortcuts);
       button.setAttribute("aria-label", caption + "　" + target);
     }
+    if (transfer) controls[1].button.focus({preventScroll: true});
   };
   // A pending edit is never replaced by navigation. An untouched instruction
   // opened by this very tour may stay open while visiting a line field.
@@ -859,7 +867,7 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
       if (trigger && comparison) comparison.node.closest(".tabbed-panel").reveal();
       else if (bar.hidden) grid.table.closest(".tabbed-panel").reveal();
       const current = same && issues.find(entry => rxSameReference(entry.ref, issue.ref));
-      const field = trigger ? current && problems.linkFor(current.input) : same && controls[reverse && issues.length > 1 ? 0 : 1].button;
+      const field = trigger ? current && problems.linkFor(current.input) : same && controls[reverse && !controls[0].button.hidden ? 0 : 1].button;
       const heading = trigger && comparison ? (problems.summary.hidden ? comparison.heading : problems.summary) : status;
       return {field, heading, reason: !issues.length ? "現在、入力エラーはありません。" :
         "この欄は現在の要入力の一覧にありません。"};
@@ -893,6 +901,7 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   const refresh = (current, order, jump = false) => {
     source?.relocate();
     issues = current;
+    next.classList.toggle("rx-needs-input", Boolean(issues.length));
     if (untouched !== pending()) untouched = null;
     announcement.textContent = "";
     relocate(order);
@@ -919,8 +928,12 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   };
   function move(reverse) {
     if (!ready() || !currentIssues().length) return;
-    if (!marked) mark();
-    focus(destination(reverse), null, null, reverse);
+    // Empty fields at first entry need a destination. Imported instructions,
+    // corrections and conflicting doses also need the reason for the check.
+    const issue = destination(reverse), input = issue.input;
+    const empty = (input.dateName || input.rxFieldName) && !input.value && !input.validity?.badInput;
+    if (!marked && (comparison || issue.recheck || issue.doseSources || !empty)) mark();
+    focus(issue, null, null, reverse);
   }
   const key = event => {
     if (event.altKey || event.ctrlKey || event.metaKey) return false;

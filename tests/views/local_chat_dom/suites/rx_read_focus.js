@@ -69,6 +69,44 @@ function singleRead() {
   return item;
 }
 
+async function checkVisibleInputDestination() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, null, () => assert.fail("a field shortcut never registers"));
+    await settle();
+    const prev = form.querySelector(".rx-read-prev"), next = form.querySelector(".rx-read-next");
+    const name = form.grid.rows()[0].inputs.drug_name, date = form.querySelector('[name="issued_on"]');
+    const step = (caption, label) => {
+      assert.ok(prev.hidden && !next.hidden);
+      assert.equal(next.querySelector(".rx-read-short").textContent, caption);
+      assert.equal(next.querySelector(".rx-read-long").textContent, caption);
+      assert.match(next.getAttribute("aria-label"), label);
+      assert.equal(next.getAttribute("aria-keyshortcuts"), "F8 Shift+F8");
+    };
+    visit(date);
+    assert.equal(status(form), "要入力2件");
+    step("薬剤名へ", /薬剤名へ.*剤1 薬剤1 薬剤名/);
+    next.click();
+    focused(name);
+    step("処方日へ", /処方日へ.*処方日/);
+    assert.ok(form.querySelector(".form-problems").hidden);
+    assert.equal(date.getAttribute("aria-invalid"), null);
+    assert.match(content(form.querySelector(".rx-read-bar").querySelector(".sr-only")), /要入力2件.*薬剤名/);
+    h.press(form, "F8", {shiftKey: true});
+    focused(date);
+    h.type(form, "2026-11-01", date);
+    assert.equal(status(form), "要入力1件");
+    step("薬剤名へ", /薬剤名へ.*薬剤名/);
+    h.press(form, "F8");
+    focused(name);
+    assert.ok(form.querySelector(".form-problems").hidden);
+    await submit(form);
+    assert.match(content(form.querySelector(".form-problems")), /薬剤名を入力/);
+    assert.equal(name.getAttribute("aria-invalid"), "true");
+    assert.equal(h.created().length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkManualDrugFields() {
   for (const read of [true, false]) {
     const h = rxWorkspaceHarness();
@@ -434,7 +472,7 @@ async function checkReadFocusCounts() {
     const unchanged = rest(), date = form.querySelector('[name="issued_on"]').value;
     assert.equal(status(form), "要入力2件・差を確認2薬");
     assert.deepEqual(headCounts(grid), [0, 1, 0, 1, 0]);
-    assert.match(jump.getAttribute("aria-label"), /次の未入力へ.*剤2 薬剤1.*薬剤名/);
+    assert.match(jump.getAttribute("aria-label"), /次は薬剤名へ.*剤2 薬剤1.*薬剤名/);
     jump.click();
     focused(name);
     assert.match(content(row), /規格が違います/);
@@ -463,8 +501,8 @@ async function checkReadFocusCounts() {
     assert.deepEqual(headCounts(grid), [0, 0, 0, 1, 0]);
     assert.equal(status(form), "要入力1件・差を確認2薬");
     assert.ok(form.querySelector(".rx-read-prev").hidden);
-    assert.equal(jump.querySelector(".rx-read-short").textContent, "未入力へ");
-    assert.match(jump.getAttribute("aria-label"), /^未入力へ.*日数/);
+    assert.equal(jump.querySelector(".rx-read-short").textContent, "日数へ");
+    assert.match(jump.getAttribute("aria-label"), /^日数へ.*剤4 日数/);
     jump.click();
     focused(days);
     h.type(form, "14", days);
@@ -645,8 +683,15 @@ async function checkTwoReadDays() {
     const preserved = () => JSON.stringify(grid.collect().lines.filter(line => ![2, 4].includes(line.rp_no)));
     const before = preserved();
     assert.match(status(form), /^要入力2件/);
+    // Same field name, different destinations: retain both directions.
+    const previous = form.querySelector(".rx-read-prev");
+    assert.ok(!previous.hidden);
+    assert.match(previous.getAttribute("aria-label"), /剤4 日数/);
+    assert.match(button.getAttribute("aria-label"), /剤2 日数/);
     button.click();
     focused(grid.rps()[1].inputs.days);
+    assert.ok(previous.hidden);
+    assert.match(button.getAttribute("aria-label"), /剤4 日数/);
     h.type(form, "7");
     assert.match(status(form), /^要入力1件/);
     h.press(form, "F8");
@@ -1577,7 +1622,7 @@ module.exports = [
   whenPharmacy(collected("1793 60薬の原本差と要入力", () => checkMixedAttention(60, [1, 2, 3, 4, 5, 60]))),
   ...[checkReasonRequiredInterleave, checkReasonTour, checkSharedDaysReason, checkReasonFields, checkPreviousReason, checkRequiredNeighbours, checkOptionalJumpKeepsPosition, checkRequiredGuards,
   checkCopiedInstructionNeighbours, checkPackExclusionDestination,
-  checkManualDrugFields, checkCorrectionServerCount, checkCorrectionRevalidation,
+  checkVisibleInputDestination, checkManualDrugFields, checkCorrectionServerCount, checkCorrectionRevalidation,
   checkCorrectionConversion, checkReadConversion, checkCorrectionSupplementDose, checkSupplementUnitDependencies,
   checkIndependentDoseErrors,
   checkCorrectionComment, checkCorrectionRemainingDays, checkReadAdvisoryInstruction, checkCopiedInstructionCount,
