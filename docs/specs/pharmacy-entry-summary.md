@@ -33,3 +33,22 @@
 - `#1806`（`pharmacy_regular_continuation.plan_continuation`）と `#1764`（`pharmacy_carryover.read`）の適格判定に基づき、全剤（`total_rps`）を継続できる剤・個別確認/個別指定の剤（混在 RP は個別確認 1 剤）・臨時剤・未決の剤・継続対象外へ排他分類する。`continuation` 単独入力時（`comparison` 未指定）も計画の判定結果をそのまま使う。比較が待機・読込中と明示された場合や、判定対象の行が 1 件もない未取得の場合は継続扱いにせず、`administration.status` に状態を返す。計画の剤の `positions` が今回の剤の薬の行と一致しない場合（空行は数えない）は未決とする。`decision` のない剤は `InvalidFields` で拒否する。
 - 継続できる剤は開始日別グループ（`start_date_groups`）にまとめ、開始日が複数年に跨る場合または処方日と異なる年を含む場合に年跨ぎ表示フラグ（`crosses_year`・各グループの `show_year`）を真にする。
 - 未取得（`not_fetched`）・読込中（`loading`）・取得失敗（`failed`）は変更 0 件へ丸めず状態を明示し、新患（`new_patient`）・比較なし（`no_comparison`）・臨時のみ（`temporary_only`）は `show_comparison=False` で空の比較要約を出さない。60 薬 30 剤 240 指示規模でも線形に算出する。
+
+
+## 単独の調製印と、調製情報を読み取れない場合（#1875の回帰）
+
+`pharmacy_copy.course_details(..., include_line_pairs=True)` の読取結果は、同じ患者の、比較元と今回の版の対応づけに基づいて
+必要な場合だけ `standalone_preparation_comparison` を追加する。既存の `marks` と `differences` は変えず、
+処方登録の確認digest、既存の表示・保存・API応答も変えない。
+
+- `items` は `kind=one_pack/mixing`、`status=different/uncomparable`、元版と今回版の配列順
+  `previous_positions/current_positions` を持つ。変更が確認できた場合だけ `before/after` に印の有無を返す。
+  旧来の独立した印は調製群・混合の新設とみなさない。調製群・混合由来の印を二重に数えない。
+  行の対応を証明できない場合は、画面用の薬名・行の仮対応で元行リンクを補わず比較不能とする。
+- `unavailable_collections` は読み取りができない、取得されていない、または欠けている `prep_groups/mixes` を示す。
+  取得済み空配列とは区別する。明示的な null も未取得であり、解除の印を作らない。片側の群が未取得なら、その群の解除を推定せず既知の別の調製差分を保持する。
+- `summarize_entry` は該当行を比較不能・方法変更の既存の排他区分に数える。比較不能と別の既知の差が同居するときは
+  比較不能を優先しつつ、逆引きの根拠を残す。単独印のあり・なしを実際の調剤・服薬実施と解釈しない。
+
+#1876 の画面・API接続時には、この追加の読取情報を要約側に渡し、対応済みの版・患者・取得状態を照合する。
+今回の修正は読取基盤のみで、公開API・画面・既存チップ位置・承認条件を変更しない。

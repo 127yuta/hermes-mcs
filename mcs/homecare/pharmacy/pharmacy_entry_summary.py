@@ -185,8 +185,9 @@ def _stray_numbers(rows, comparison, carryover):
     for key in ("groups", "mixes"):
         for m in _seq(marks.get(key), "marks"):
             used.extend(_pos_seq(m.get("positions"), "marks"))
-    for item in _seq(_dict_opt(cmp_d.get("instruction_comparison"), "comparison").get("items"), "comparison"):
-        used.extend(_pos_seq(item.get("current_positions"), "comparison"))
+    for key in ("instruction_comparison", "standalone_preparation_comparison"):
+        for item in _seq(_dict_opt(cmp_d.get(key), "comparison").get("items"), "comparison"):
+            used.extend(_pos_seq(item.get("current_positions"), "comparison"))
     used.extend(_pos_opt(r.get("position"), "carryover") for r in _seq(carry_d.get("rows"), "carryover"))
     return any(n not in rows for n in used)
 
@@ -348,7 +349,12 @@ def _dispensing(rows, by_pos, comparison, carryover, status, res_map, stray):
         miss_prev = {m["position"] for m in _seq(marks.get("missing"), "marks")
                      if m.get("state") == "missing" and _pos(m.get("position"))}
         unres_prior = False
-        for kind_name, key in (("group_change", "groups"), ("mix_change", "mixes")):
+        standalone = _dict_opt(cmp_d.get("standalone_preparation_comparison"), "comparison")
+        unavailable = _str_set(standalone.get("unavailable_collections"), "comparison")
+        _chk(unavailable <= {"prep_groups", "mixes"}, "comparison")
+        for kind_name, key, collection in (("group_change", "groups", "prep_groups"), ("mix_change", "mixes", "mixes")):
+            if collection in unavailable:
+                continue  # Unread preparation data is not a removal; keep legacy marks untouched.
             for m in _seq(marks.get(key), "marks"):
                 st, kind = _str_opt(m.get("state"), "marks") or "", _str_opt(m.get("kind"), "marks")
                 cp, pp = _pos_seq(m.get("positions"), "marks"), _pos_seq(m.get("previous_positions"), "marks")
@@ -374,6 +380,23 @@ def _dispensing(rows, by_pos, comparison, carryover, status, res_map, stray):
                         per[pos]["ix_diff"] = True
                         basis = f"{kind}_uncomparable" if unc else kind
                         _mark_drug(per[pos], "uncomp" if unc else "changed", basis, item.get("timings"))
+        # Legacy standalone marks are neither preparation groups nor extra instructions.
+        for item in _seq(standalone.get("items"), "comparison"):
+            kind, st = _str_opt(item.get("kind"), "comparison"), _str_opt(item.get("status"), "comparison")
+            _chk(kind in ("one_pack", "mixing") and st in ("different", "uncomparable"), "comparison")
+            cp = _pos_seq(item.get("current_positions"), "comparison")
+            pp = _pos_seq(item.get("previous_positions"), "comparison")
+            _chk(len(cp) == 1 and (len(pp) == 1 if st == "different" else len(pp) <= 1), "comparison")
+            pos = cp[0]
+            if pos in per:
+                paired_to = len(pp) == 1 and u_p2c.get(pp[0]) == pos
+                unknown = st != "different" or not paired_to
+                if not paired_to:
+                    # A visual comparison may associate a changed product; it is not proof
+                    # that the standalone mark belongs to that previous prescription row.
+                    sources.pop(pos, None)
+                _mark_drug(per[pos], "uncomp" if unknown else "changed",
+                           f"{kind}_uncomparable" if unknown else kind)
         if comparison is None:
             hist_src = _str_opt(_dict_opt(carry_d.get("history"), "carryover").get("source"), "carryover")
             for pos, info in per.items():
