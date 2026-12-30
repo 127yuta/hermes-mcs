@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "調剤指図から中止・休薬の変更日と旧包の記録を開けるように修正",
+  "summary": "薬剤師が調剤指図で中止・休薬の「変更初回」を選ぶと、変更が始まる日で照合し、該当する変更を表示します。「同包」は変更番号と対象日・服用時点で見分けられます。旧包の記録を読み込めないときは、エラーと再読込の操作を画面内に表示します。",
+  "upgrade": "追加操作は不要です。閲覧権限、取得範囲、既定値、承認条件は変わりません。",
+  "details": [
+    "旧包の対象が複数ある場合は、指図の応答で現物と照合できた最初の対象日・服用時点を示します。変更影響の一覧で、処方の版、観察記録の番号と版、対象日・服用時点、変更内容が一致する箇所に移動します。",
+    "対象を特定できないときはその旨を表示します。確認先を開いても工程や確認状態は変わりません。"
+  ],
+  "refs": [
+    "#1882",
+    "#1792",
+    "mcs/views/local_chat/pharmacy_dispensing.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_change_impact.js",
+    "tests/views/local_chat_dom/suites/rx_change_impact.js"
+  ]
+}

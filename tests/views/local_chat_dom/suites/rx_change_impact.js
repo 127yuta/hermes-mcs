@@ -355,6 +355,156 @@ function packetCase() {
   return {rx, packets, history};
 }
 
+async function orderChangeTargets() {
+  const h = rxWorkspaceHarness({pharmacist: true}), {rx, history, packets} = packetCase();
+  const first = rx.medication_changes[0], second = {...first, starts_on: "2027-01-11", previous: {...first.previous, position: 2}};
+  rx.medication_changes.push(second);
+  const order = {patient_id: 1, prescription_id: 7, current_version: 3, current_digest: "synthetic",
+    order_id: 13, version: 5, step: "packaging", status: "open"};
+  const work = {patient: 1, prescription: 7, prescriptionVersion: 3, order: 13, orderVersion: 5};
+  const links = [], homes = [], targets = rx.medication_changes.map((item, i) => {
+    const number = i + 1, target_key = "change:" + number, day = item.starts_on, timing = "evening";
+    const target = {...packets.slots[0].target_lines[0], position: 7 + i};
+    const packet = {day, timing, packets: 1, observation_id: 30 + i, version: 2, matched_targets: [target]};
+    const location = {place: "自宅", place_kind: "calendar", timing};
+    const review = {reference: {...location, date: day, origin: {prescription_id: 31, version: 2},
+      change: {prescription_id: 7, version: 3}, observation: {observation_id: packet.observation_id, version: 2}},
+      group: "unknown", changed: [{position: number, drug_name: "合成薬"}], planned_companions: [], pending: [],
+      medication_changes: [{...item, origin_position: number, drug_name: "合成薬"}], observed_set: true};
+    homes.unshift({...location, id: packet.observation_id, version: 2, kind: "home", group: "unknown", reasons: [],
+      pack_review: [review], current: true, stale: false, result: "set", source: "direct", witnessed: true});
+    links.push({target: work, target_key, kind: "change_first", destination: "change_history", dated_on: day},
+      {target: work, target_key, kind: "same_pack", destination: "pack_review"});
+    return {target_key, old_pack_scope: {origin: "packet_impact", prescription_id: 7, prescription_version: 3,
+      incomplete_history: false, slots: [{day, timing, target, change: {number, relation: item.relation},
+        evidence: {state: "confirmed", candidates: [packet]}}]}};
+  });
+  const diff = {...order, order_version: 5, versions: {current: {prescription_id: 7, prescription_version: 3,
+    digest: order.current_digest}, work_started: {}}, inquiries: [], residual_uses: [], unavailable_sources: [], targets};
+  const review = () => sandbox.rxOrderReview(order, rx, diff, work, () => true, links, true);
+  const board = review(), saved = sandbox.pharmacyOpenRegister, back = sandbox.pharmacyDispensingTarget;
+  let entry, next;
+  document.body.append(board);
+  try {
+    sandbox.pharmacyOpenRegister = target => {next = {...target, current: sandbox.careRangeGuard()};};
+    const changeLinks = root => root.querySelectorAll("button").filter(b => /^変更[12]/.test(b.textContent));
+    const actions = changeLinks(board);
+    const visit = async index => {
+      entry?.remove();
+      actions[index].click();
+      const current = Object.assign(() => true, {workTarget: next});
+      entry = sandbox.rxEntry(rx, () => {}, "read", null, current);
+      document.body.append(entry);
+      await open(entry);
+      const panel = document.activeElement.parentNode;
+      assert.ok(panel.open);
+      await panel.ontoggle();
+      return panel;
+    };
+    h.answers["hc/pharmacy/prescriptions"] = p => {
+      const data = history(p.on), event = data.events[0];
+      data.events.push({...event, number: 2, item: second, before: {...event.before, position: 2}});
+      return data;
+    };
+    h.answers[route] = p => p.part === "packets" ? packets : {...page, prescription_id: 7, items: homes};
+    // A different date or an ambiguous key is not a destination.
+    const countLinks = () => changeLinks(review()).length;
+    links[2].dated_on = first.starts_on;
+    assert.equal(countLinks(), 3);
+    links[2].dated_on = second.starts_on;
+    targets.push(targets[1]);
+    assert.equal(countLinks(), 2);
+    targets.pop();
+    const scope = targets[1].old_pack_scope;
+    scope.prescription_version++;
+    assert.equal(countLinks(), 3);
+    scope.prescription_version--;
+    scope.slots[0].change.number = 1;
+    assert.equal(countLinks(), 3);
+    scope.slots[0].change.number = 2;
+    scope.pending = [{day: second.starts_on, timing: "evening"}];
+    assert.equal(countLinks(), 3);
+    scope.pending = [{day: second.starts_on, timing: "morning"}];
+    assert.equal(countLinks(), 4);
+    const med = await visit(2);
+    assert.equal(med.querySelector("input").value, second.starts_on);
+    assert.equal(h.reads.find(([, p]) => p.part === "medication-changes")[1].on, second.starts_on);
+    assert.match(content(document.activeElement), /第3版.*変更2/);
+    const medRead = h.answers["hc/pharmacy/prescriptions"];
+    h.answers["hc/pharmacy/prescriptions"] = p => ({...medRead(p), on: first.starts_on});
+    const wrongDay = await visit(2);
+    assert.match(content(wrongDay), /処方の版と薬の行を照合できません/);
+    assert.equal(wrongDay.querySelector(".rx-change-entry"), null);
+    h.answers["hc/pharmacy/prescriptions"] = medRead;
+    assert.equal(actions.length, 4);
+    for (const [index, number, day] of [[1, 1, first.starts_on], [3, 2, second.starts_on]]) {
+      const label = actions[index].getAttribute("aria-label");
+      assert.ok(label.includes("同包") && label.includes("変更" + number) && label.includes(day + "夕"));
+      assert.equal(actions[index].textContent, "変更" + number + "の旧包を開く");
+      assert.ok(content(actions[index].closest("tr")).replaceAll("\n", "").includes("同包 " + day + "夕"));
+      const count = h.reads.length;
+      await visit(index);
+      assert.match(content(document.activeElement), new RegExp("変更" + number + ".*" + day + "夕"));
+      assert.equal(h.reads.length, count + 1);
+      assert.deepEqual(h.reads.at(-1), [route, {patient: 1, prescription: 7, version: 3}]);
+      sandbox.pharmacyDispensingTarget = target => {next = target;};
+      next = null;
+      button(entry, "指図 13 に戻る").click();
+      assert.deepEqual([next.order, next.orderVersion, next.prescription, next.prescriptionVersion], [13, 5, 7, 3]);
+      assert.equal(next.orderReference, undefined);
+    }
+    const record = homes[0].pack_review[0], source = record.reference;
+    for (const [object, key, value] of [[source.origin, "version", 4], [source.change, "version", 7],
+      [source.observation, "version", 9], [source, "date", first.starts_on], [homes[0], "stale", true],
+      [record.medication_changes[0], "previous", first.previous], [record, "observed_set", false],
+      [homes[0], "witnessed", false], [source, "timing", "morning"]]) {
+      const prior = object[key];
+      object[key] = value;
+      await visit(3);
+      assert.match(content(document.activeElement), /旧包.*照合できません/);
+      object[key] = prior;
+    }
+    const read = h.answers[route];
+    h.answers[route] = () => {throw new Error("合成通信エラー");};
+    const panel = await visit(3);
+    assert.match(content(panel), /読み込めませんでした.*合成通信エラー/s);
+    h.answers[route] = read;
+    await button(panel, "もう一度読み込む").onclick();
+    assert.match(content(document.activeElement), /変更2.*2027-01-11夕/);
+    let finish;
+    h.answers[route] = () => new Promise(resolve => {finish = resolve;});
+    for (const field of ["patient", "actor"]) {
+      const inflight = visit(3);
+      await settle();
+      const original = h.model[field];
+      h.model[field] = 2;
+      finish(read({}));
+      await inflight;
+      assert.equal(entry.querySelector(".rx-impact"), null);
+      h.model[field] = original;
+    }
+    const held = visit(3);
+    await settle();
+    const backButton = button(entry, "指図 13 に戻る");
+    backButton.focus();
+    h.model.staff[0].qualifications = ["core.clerk"];
+    finish(read({}));
+    await held;
+    assert.equal(document.activeElement, backButton);
+    assert.equal(entry.querySelector(".rx-impact"), null);
+    next = null;
+    backButton.click();
+    assert.equal(next, null);
+    assert.deepEqual(h.posts, []);
+  } finally {
+    entry?.remove();
+    board.remove();
+    sandbox.pharmacyOpenRegister = saved;
+    sandbox.pharmacyDispensingTarget = back;
+    h.restore();
+  }
+}
+
 async function packetHistory() {
   const h = rxWorkspaceHarness({pharmacist: true}), {rx, packets, history} = packetCase();
   const impact = sandbox.rxChangeImpact(1, 7, 3), panel = sandbox.rxMedicationHistory(rx, impact);
@@ -460,6 +610,7 @@ async function packetBoundaries() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1882 指図から変更日と現物を照合して同じ指図に戻る", orderChangeTargets)),
   whenPharmacy(collected("1882 指図の番号を示し、処方行から同じ版の指図だけに戻る", returnFromOrderLine)),
   whenPharmacy(collected("1882 指図から指定した版の確認先を開き、同じ指図へ戻る", orderReference)),
   whenPharmacy(collected("1780 retain unlocated targets at the same dose time", partialPackets)),

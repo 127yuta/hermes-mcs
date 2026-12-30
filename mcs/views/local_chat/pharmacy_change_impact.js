@@ -221,7 +221,7 @@ function rxImpactEvidence(result, reload, current, renderRx) {
   return area;
 }
 
-function rxPackReview(row, prescription) {
+function rxPackReview(row, prescription, locate) {
   const area = el("div", null, "rx-change-entry", el("strong", "旧包の見直し"),
     el("p", "登録済みの変更と現物記録を照合しています。同じ版の予定の比較とは別です。予定上の同包だけでは、実際の中身は分かりません。", "hc-note"));
   const timing = {morning: "朝", noon: "昼", evening: "夕", bedtime: "眠前", waking: "起床時"};
@@ -249,9 +249,12 @@ function rxPackReview(row, prescription) {
       el("p", "変更指示　" + edition(ref.change) + "　旧包の元　" + edition(ref.origin), "hc-note"));
     for (const change of facts.medication_changes) {
       const start = change.starts_on ? change.starts_on + (timing[change.first_timing] || "") + "から" : "開始日未確認";
-      area.append(el("p", [change.drug_name || "対象薬未確認", role[change.role], relation[change.relation] || "関係不明",
+      const line = el("p", [change.drug_name || "対象薬未確認", role[change.role], relation[change.relation] || "関係不明",
         confirmation[change.confirmation] || "未確認", pending[change.pending_reason], start,
-        change.ends_on && change.ends_on + (timing[change.last_timing] || "") + "まで"].filter(Boolean).join("　")));
+        change.ends_on && change.ends_on + (timing[change.last_timing] || "") + "まで"].filter(Boolean).join("　"));
+      area.append(line);
+      if (locate && facts.group !== "history" && facts.observed_set &&
+          facts.changed.some(drug => drug.position === change.origin_position)) locate(ref, dates, change, line);
     }
     if (facts.changed.length) area.append(el("p", "変更対象　" + names(facts.changed)));
     if (facts.pending.length) area.append(el("p", "変更・対応が未確認　" + names(facts.pending)));
@@ -267,12 +270,20 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
   const returnToEdit = place?.returnToEdit;
   const label = returnToEdit ? "登録済みの処方の影響一覧を開く" : "処方の変更で見直す箇所";
   const restore = () => place?.patient === patient && place.prescription === prescription && place.version === version && place.current();
-  const panel = rxChangePanel(patient, prescription, version, "change-impact", label, async (read, reload, current, summary, invalidate) => {
+  const render = async (read, reload, current, summary, invalidate, pack) => {
     const data = await read({});
     const event = {create: "登録", update: "訂正", void: "取消し", restore: "取消しを戻した処方",
       "confirm-periods": "服用期間の確認", metadata: "調剤内容の変更なし", unknown: "変更履歴を照合できません"};
     const area = el("div", null, "rx-impact", kv([rxPatient(patient), ["処方", pharmacyRxLabel(data) + "　第" + version + "版"],
       ["処方の履歴", [postTime(data.origin.at), event[data.origin.kind]].join("　")]]));
+    // The list already contains the dated observation. Opening its detail would start another read.
+    const matches = [];
+    const locate = (ref, dates, change, line) => {
+      if (ref.change.prescription_id === prescription && ref.change.version === version &&
+          ref.origin.prescription_id === pack.origin && ref.origin.version === pack.originVersion &&
+          ref.observation.observation_id === pack.observation && ref.observation.version === pack.observationVersion &&
+          ref.timing === pack.timing && dates.includes(pack.day) && pack.matches(change)) matches.push(line);
+    };
     const groups = {};
     const append = rows => {
       for (const row of rows) {
@@ -282,7 +293,11 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
           area.append(groups[row.group]);
         }
         const group = groups[row.group];
-        if (row.kind === "home" && row.pack_review?.length) group.append(rxPackReview(row, prescription));
+        if (row.kind === "home" && row.pack_review?.length) {
+          const observed = pack && place === pack && row.current && !row.stale && row.source === "direct" &&
+            row.witnessed && row.result === "set";
+          group.append(rxPackReview(row, prescription, observed ? locate : null));
+        }
         // Keep detail forms and their write actions outside the prescription editor.
         if (returnToEdit) {
           group.append(el("p", rxImpactLabel(row)));
@@ -317,6 +332,19 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
       }
     };
     append(data.items);
+    if (pack && place === pack && restore()) {
+      let target;
+      if (!data.voided_at && matches.length === 1 && area.contains(matches[0])) {
+        target = matches[0];
+        target.prepend(el("strong", pack.label + "　"));
+      } else {
+        const next = data.more ? "「続きを表示」で残りの記録を確認してください。" : "指図を開き直してください。";
+        target = el("p", `変更${pack.number}の旧包をこの一覧で照合できません。` + next, "hc-caution", {role: "alert"});
+        area.prepend(target);
+      }
+      area.orderFocus = target;
+      place = null;
+    }
     for (const code of data.unavailable || []) {
       area.append(el("p", code === "document" ?
         RX_IMPACT_KIND[code] + "は根拠を照合できないため未判定です。既存の文書検索から確認してください。" :
@@ -346,6 +374,11 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
     }
     if (returnToEdit) area.append(el("button", "薬の変更に戻る", "text-button", {type: "button", onclick: () => {panel.open = false; returnToEdit();}}));
     return area;
+  };
+  const panel = rxChangePanel(patient, prescription, version, "change-impact", label, (read, reload, current, summary, invalidate) => {
+    const pack = place?.kind === "pack_review" && restore() ? place : null;
+    const show = () => render(read, reload, current, summary, invalidate, pack);
+    return pack ? pack.read(summary, current, show) : show();
   });
   const reset = panel.refreshActorRead;
   panel.refreshActor = panel.refreshActorRead = () => {place = null; reset();};
@@ -366,7 +399,11 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
     back.focus();
     back.scrollIntoView?.({block: "start"});
   };
-  panel.addEventListener("toggle", () => {if (!panel.open) panel.clearPacketReturn();});
+  panel.addEventListener("toggle", () => {
+    if (panel.open) return;
+    if (place?.kind === "pack_review") place = null;
+    panel.clearPacketReturn();
+  });
   if (restore()) panel.open = true;
   return panel;
 }
