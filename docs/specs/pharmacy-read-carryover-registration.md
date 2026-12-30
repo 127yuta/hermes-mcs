@@ -17,6 +17,12 @@
 2. 採用する候補を下書きに反映し、同じ照合値と `adopted` を付けて再度照会する。`proposals` の `prep_groups`・`pack_exclusions`・`processing_candidates` から、採用分だけを同名の配列にそのまま入れる。加工は前回の群全体と時点をそろえ、今回の適否判断と承認を省かない。
 3. 採用時は期間の由来を `period_origins` と `period_context` に、患者の版を `expected_patient_version` に指定する。通常の確認値 `expected_digest` と受付キー `request_key` で登録する。採用しないときは `read_carryover` を外して通常の手順を使える。
 
+### 自局の調剤資料も一緒に登録する場合
+
+薬剤師が同じ電子お薬手帳QRから処方と調剤資料を登録する場合は、`read.id` と `dispensing_link.read_id` に同じ番号を指定する。薬の対応（`pairs`）を選ぶ前でも、`read_carryover.preview` を `true` にすると調剤案を確認できる。`regular_starts: true` も指定すると開始日案が加わる。
+
+この時点では登録用の `digest` は空で、候補の照合値だけでは登録できない。薬の対応を選び、採用した内容を含めて再度照会する。登録にはその応答の `digest` を使う。別の電子お薬手帳QRの番号には差し替えられない。
+
 ## 開始日と調剤方法を別々に選ぶ
 
 新しい定期処方で前回の続きから始める場合は、候補の照会に `regular_starts: true` を加える。応答の `regular_starts.lines` に剤ごとの理由、`regular_starts.carryover` に採用できる期間が入る。手帳の調剤日だけでは開始日を決めない。

@@ -130,12 +130,21 @@ class ReadCarryoverApi(TestCase):
         import test_pharmacy_read_carryover_plan as scan
         fixture = scan.TestReadSessionCarryover()
         source = [{"drugs": [{}, {}]}] if kind == "rx" else None
-        held = replace(fixture._read(kind, [fixture._block(2)], sources=source), patient_id=self.w.pid, staff_id=self.w.actor,
+        block = fixture._block(2)
+        if kind == "techo":
+            block["usage"].update(code_type="1")
+            for drug, line in zip(block["drugs"], self.lines, strict=True):
+                drug.update(code=line["drug_code"], name=line["drug_name"])
+        held = replace(fixture._read(kind, [block], sources=source), patient_id=self.w.pid, staff_id=self.w.actor,
                        read_key="b" * 64, source_issued_on="2026-12-29" if kind == "rx" else None,
                        dispensed_on=dispensed_on if kind == "techo" else None)
+        if kind == "techo":
+            held = replace(held, generation=replace(held.generation, institution_code="1349000001"), dispensing_no=1,
+                           source_institution=self.values["institution"], source_department=self.values["department"])
         store = self.enterContext(patch.object(registration.read_session, "STORE"))
         store.read.return_value = held
-        self.enterContext(patch.object(registration.read_session, "gate", return_value=(None, held.generation)))
+        patient = self.db.execute("SELECT version FROM patients WHERE patient_id=?", (self.w.pid,)).fetchone()
+        self.enterContext(patch.object(registration.read_session, "gate", return_value=(patient, held.generation)))
         known = {}
         for line in self.values["lines"]:
             item = known[line["drug_code"]] = dict(name=line["drug_name"], unit="錠", form_code="1", generic=False)
@@ -170,12 +179,17 @@ class ReadCarryoverApi(TestCase):
         self.source = self.w.write("prescription.confirm-periods",
                                    {"id": edited["prescription_id"], "expected_version": edited["version"]})["record"]
 
-    def combined(self, kind, take_packing, *, dispensed_on="2026-12-29"):
+    def combined(self, kind, take_packing, *, dispensed_on="2026-12-29", link=False):
         self.confirm_source()
         routes = {"rx": "paper_qr", "techo": "techo_qr", None: "manual"}
         body = dict(values=self.values, read_carryover=dict(self.request(), entry_route=routes[kind]))
         if kind:
             body["read"], store = self.scan(kind, dispensed_on=dispensed_on)
+        if link:
+            body["expected_patient_version"] = self.db.execute(
+                "SELECT version FROM patients WHERE patient_id=?", (self.w.pid,)).fetchone()[0]
+            body["dispensing_link"] = {"read_id": body["read"]["id"],
+                                       "pairs": [{"source_position": i, "prescription_position": i} for i in (1, 2)]}
         before = deepcopy(body), self.db.total_changes
         shown = self.w.write("prescription.preview", dict(body, regular_starts=True))
         self.assertEqual(before, (body, self.db.total_changes))
@@ -222,6 +236,48 @@ class ReadCarryoverApi(TestCase):
 
     def test_notebook_periods_without_packing(self):
         self.save_dates("techo", False)
+
+    def test_before_pair_selection_offers_do_not_authorize_registration(self):
+        self.confirm_source()
+        read, store = self.scan("techo")
+        body = dict(values=self.values, read=read, dispensing_link={"read_id": read["id"]},
+                    expected_patient_version=self.db.execute(
+                        "SELECT version FROM patients WHERE patient_id=?", (self.w.pid,)).fetchone()[0],
+                    read_carryover=dict(self.request(), entry_route="techo_qr", preview=True))
+        before = self.db.total_changes
+        first = self.w.write("prescription.preview", body)
+        self.assertIsNone(first["digest"])
+        self.assertNotIn("regular_starts", first)
+        self.assertEqual(first["read_carryover"]["proposals"]["prep_groups"][0]["positions"], [1, 2])
+        selected = self.w.write("prescription.preview", dict(body, regular_starts=True))
+        self.assertIsNone(selected["digest"])
+        self.assertEqual(selected["read_carryover"], first["read_carryover"])
+        self.assertEqual(len(selected["regular_starts"]["carryover"]["targets"]), 2)
+        missing = dict(self.w.request(**body), expected_digest=first["read_carryover"]["candidate_digest"])
+        with self.assertRaises(InvalidFields) as error:
+            self.w.write("prescription.create", missing)
+        self.assertEqual(error.exception.fields, ["dispensing_link.pairs"])
+        store.consume.assert_not_called()
+        self.assertEqual(before, self.db.total_changes)
+
+    def test_same_notebook_read_links_once_with_start_dates_and_packing(self):
+        request, store = self.combined("techo", True, dispensed_on="2026-12-30", link=True)
+        wrong = dict(request, dispensing_link=dict(request["dispensing_link"], read_id="z" * 24))
+        before = self.db.total_changes
+        with self.assertRaises(InvalidFields) as error:
+            self.w.write("prescription.create", wrong)
+        self.assertEqual(error.exception.fields, ["dispensing_link"])
+        self.assertEqual(before, self.db.total_changes)
+        result = self.w.write("prescription.create", request)
+        saved = result["record"]
+        self.assertEqual([line["started_on"] for line in saved["lines"]], ["2026-12-29"] * 2)
+        self.assertTrue(saved["prep_groups"])
+        self.assertIsNone(saved["period_confirmed_at"])
+        source = self.db.execute("SELECT read_source_id FROM pharmacy_read_prescriptions WHERE prescription_id=?",
+                                 (saved["prescription_id"],)).fetchone()[0]
+        self.assertEqual(source, result["dispensing_source"]["read_source_id"])
+        self.assertEqual(saved, self.w.write("prescription.create", request)["record"])
+        store.consume.assert_called_once_with(request["read"]["id"])
 
     def test_notebook_start_is_the_day_after_confirmed_end_not_issue_or_dispensing(self):
         self.values["issued_on"] = "2026-12-27"
