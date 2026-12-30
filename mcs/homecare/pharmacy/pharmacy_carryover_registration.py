@@ -5,6 +5,7 @@ import homecare_absences
 import homecare_links
 from mcs_util import loads_dict, payload_hash, positive
 import pharmacy_carryover_validation as validation
+from pharmacy_instruction_fields import FieldValueError
 import pharmacy_medication_review as review
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_sources as reads
@@ -36,6 +37,13 @@ def _prescriptions(db, source, current_id):
         yield prescriptions.prescription(db, row["prescription_id"], for_review=True)
 
 
+def _drug(line):
+    """訂正で行が移っても同じ薬を探すキー。残薬の行照合と同じく、コードがあれば名称を使わない。"""
+    if line.get("drug_code"):
+        return [line.get("code_system") or "", line["drug_code"]]
+    return [None, line["drug_name"]]
+
+
 def _events(db, source, current_id, issued_on):
     """期間の欄を左右する8種類の記録を、ローカルの台帳から読む。"""
     patient, key = source["patient_id"], source["prescription_id"]
@@ -44,7 +52,9 @@ def _events(db, source, current_id, issued_on):
                           "(prescription_id=? OR reflected_prescription_id=?)", (patient, key, key)):
         events["inquiries"].append({**dict(row), "id": row["inquiry_id"]})
     for rx in _prescriptions(db, source, current_id):
-        row = {"id": rx["prescription_id"], "version": rx["version"], "department": rx["department"],
+        # 期間の確定やメモの訂正は版を進めるため、版番号でなく期間に効く内容を比べる。
+        row = {"id": rx["prescription_id"], "version": 1, "department": rx["department"],
+               "kind": rx["prescription_kind"], "issued_on": rx["issued_on"],
                "source_key": sources.group_key(sources.key_of(db, rx), rx["institution"], rx["department"]),
                "starts_on": min([rx["issued_on"], *(line["started_on"] for line in rx["lines"] if line["started_on"])])}
         if rx["prescription_kind"] == "temporary":
@@ -144,8 +154,11 @@ def review_registration(db, body, draft, read, ctx, *, base):
     if "expected_patient_version" in body:
         snapshot["patient_version"] = get(db, "patient", patient)["version"]
     checked = validation.review(body, snapshot)
+    drugs = [_drug(line) for line in draft["lines"]]
     targets = [{**{name: item[name] for name in ("on", "through", "values")},
                 "target": item["target"]["number"], "source": item["source"]["number"],
+                "drug": drugs[item["target"]["number"] - 1],
+                "rows": drugs.count(drugs[item["target"]["number"] - 1]),
                 "proofs": _proofs(source, residual, events, [item["source"]["number"]], item)}
                for item in checked.get("carryover", {}).get("targets", ())]
     return checked["digest"], {"prescription_id": key, "targets": targets} if targets else None
@@ -168,19 +181,30 @@ def recheck_periods(db, record):
     carried = _saved(db, record)
     if not carried:
         return
-    lines, current = record["lines"], record["prescription_id"]
-    adopted = [item for item in carried["targets"] if item["target"] <= len(lines)
-               and any(lines[item["target"] - 1].get(name) == value for name, value in item["values"].items())]
+    current = record["prescription_id"]
+    adopted = []
+    for item in carried["targets"]:
+        # 行番号は訂正でずれるため、登録した薬で行を探す。同じ薬の行数が登録時と違えば行を特定できない。
+        lines = [line for line in record["lines"] if _drug(line) == item["drug"]]
+        if not lines:
+            raise Conflict("version_conflict")
+        if any(line.get(name) == value for line in lines for name, value in item["values"].items()):
+            if len(lines) != item["rows"]:
+                raise Conflict("version_conflict")
+            adopted.append(item)
     if not adopted:
         return
     key = carried["prescription_id"]
     if not db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE prescription_id=? AND patient_id=? "
                       "AND voided_at IS NULL", (key, record["patient_id"])).fetchone():
         raise Conflict("version_conflict")
-    source = _source(db, key)
-    events = _events(db, source, current, record["issued_on"])
-    residual = _residual(db, source, current)
-    for item in adopted:
-        if (item["source"] > len(source["lines"])
-                or _proofs(source, residual, events, [item["source"]], item) != item["proofs"]):
-            raise Conflict("version_conflict")
+    try:
+        source = _source(db, key)
+        events = _events(db, source, current, record["issued_on"])
+        residual = _residual(db, source, current)
+        for item in adopted:
+            if (item["source"] > len(source["lines"])
+                    or _proofs(source, residual, events, [item["source"]], item) != item["proofs"]):
+                raise Conflict("version_conflict")
+    except (KeyError, TypeError, AttributeError, IndexError, FieldValueError, InvalidFields):
+        raise Conflict("version_conflict") from None
