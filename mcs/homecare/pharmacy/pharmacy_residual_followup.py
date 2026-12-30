@@ -53,7 +53,13 @@ def references(db, rx, basis, items, active):
     for inquiry in inquiries.values():
         if key := inquiry["residual_item_key"]:
             inquiry["targets"] = set(residuals.matching_lines(items[key], rx)) if key in items else set()
-    refs = {"history": _history(db, rx), "inquiries": inquiries}
+    # A missing edition cannot establish a reduction. Keep its item as a
+    # reason to hold only the matching use, never as proof of a prior inquiry.
+    unresolved = {i["inquiry_id"] for i in basis["inquiries"]["items"]
+                  if i["resolution"] in ("source_stale", "source_version_unknown")}
+    uncertain_items = {i["residual_item_key"] for i in inquiries.values()
+                       if i["inquiry_id"] in unresolved and i["residual_item_key"]}
+    refs = {"history": _history(db, rx), "inquiries": inquiries, "uncertain_items": uncertain_items}
     if basis["original_instructions"]["status"] != "reduce_inform":
         return refs
     visits = {r[0] for r in db.execute("""
@@ -83,11 +89,10 @@ def _followup(records, item, delivery, checked, books, reason):
             "deadline_rule": "next_business_day", "due_on": None}
 
 
-def matched_inquiry(refs, line, eff, item):
-    """Only the applied residual inquiry for this line and item can account for a deduction."""
-    inquiry = refs["inquiries"].get(eff["applied_inquiry_id"])
-    if inquiry and inquiry["residual_item_key"] and (
-            line["ordinal"] not in inquiry["targets"] or item and inquiry["residual_item_key"] != item["item_key"]):
+def matched_inquiry(refs, line, inquiry_id):
+    """Check the item and row independently of whether the whole inquiry was applied."""
+    inquiry = refs["inquiries"].get(inquiry_id)
+    if inquiry and inquiry["residual_item_key"] and line["ordinal"] not in inquiry["targets"]:
         return None
     return inquiry
 

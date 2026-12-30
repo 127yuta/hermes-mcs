@@ -57,18 +57,23 @@ def _reduced(original, effective, delivered):
             or baseline is not None and delivered is not None and delivered < baseline)
 
 
-def _delivery(line, eff, active, draft, delivery, books, *, held, inquiry):
+def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item):
     original = Decimal(eff["original_total_quantity"]) if eff["original_total_quantity"] else None
     total = Decimal(eff["total_quantity"]) if eff["total_quantity"] else None
     use = active or draft
     # A reduction for this very item already counts it towards the original
     # course. A changed dose, in contrast, defines a new quantity to cover.
-    required = total
-    if (inquiry and inquiry["residual_item_key"] and not eff["regimen_changed"]
-            and original is not None and total is not None and total < original):
-        required = original
-    full = bool(use and not held and not eff["conflict"] and not eff["regimen_unconfirmed"]
+    reduced_supply = (not eff["regimen_changed"] and original is not None
+                      and total is not None and total < original)
+    matched_item = use and use["item_key"] == supply_item
+    required = original if reduced_supply and matched_item else total
+    full = bool(use and "medication_change" not in reasons and not eff["conflict"] and not eff["regimen_unconfirmed"]
                 and required is not None and use["unit"] == line["unit"] and Decimal(str(use["used_quantity"])) >= required)
+    if full and reduced_supply and not matched_item and (not supply_item or delivery):
+        # A smaller supply alone cannot prove which stock was already counted.
+        reasons.append("residual_item_unconfirmed")
+    if "residual_item_unconfirmed" in reasons:
+        full = False
     disp_days = delivery.get("days")
     # The caller has already separated validated positive quantities and explicit zeroes.
     disp_amount = Decimal(dosage._number(delivery["amount"]) or "0") if "amount" in delivery else None
@@ -80,7 +85,7 @@ def _delivery(line, eff, active, draft, delivery, books, *, held, inquiry):
     reduced = (_reduced(eff["original_days"], eff["days"], disp_days)
                or _reduced(eff["original_times"], eff["times"], delivery.get("times"))
                or _reduced(original, total, disp_amount if dosage._unit(delivery.get("unit")) == line["unit"] else None))
-    return {"disp_days": disp_days, "double_reduction_guard": bool(active) or zero or conflict or reduced,
+    return {"disp_days": disp_days, "double_reduction_guard": bool(active) or zero or conflict or reduced or "residual_item_unconfirmed" in reasons,
             "zero_delivery_check": zero, "not_dispensed": explicit_zero or (missing and not conflict),
             "delivery_conflict": conflict}
 
@@ -101,10 +106,9 @@ def _course(raw, eff, active, assessment, reasons):
 
 def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_deliveries=()):
     original = basis["original_prescription"]
-    effective = basis["effective_after_inquiry"]["lines"]
     entered = {r["line_key"]: r for r in basis["entered_values"]}
     confirmed = _bound(checks, original["lines"], "checks")
-    regimen.check_regimen(courses, original["lines"], effective, entered=entered, checks=confirmed)
+    regimen.check_regimen(courses, original["lines"], entered=entered, checks=confirmed)
     regimen.check_holds(db, rx["patient_id"], courses)
     registered = allocation.registered(db, rx, original, items)
     drafts = allocation.drafts(db, rx, original, items, draft_uses, courses=courses)
@@ -123,16 +127,22 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
             records[book["line_key"]].append(book)
     refs = followup.references(db, rx, basis, by_item, active.values())
     lines = []
-    for raw, line, eff, assessment in zip(rx["lines"], original["lines"], effective, courses, strict=True):
+    for raw, line, assessment in zip(rx["lines"], original["lines"], courses, strict=True):
+        eff = assessment.effective
         key = line["line_key"]
         use, draft, delivery = active.get(key), pending.get(key), deliveries.get(key, {})
         checked = confirmed.get(key, {})
         reasons = (["check_unit"] if key in check_units else []) + assessment.reasons
         course = _course(raw, eff, use, assessment, reasons)
         item = by_item[(use or draft)["item_key"]] if use or draft else None
-        inquiry = followup.matched_inquiry(refs, line, eff, item)
+        supply = followup.matched_inquiry(refs, line, eff.get("supply_inquiry_id"))
+        supply_item = supply and supply["residual_item_key"]
+        inquiry = supply if (supply and supply["inquiry_id"] == eff["applied_inquiry_id"]
+                             and (not supply_item or not item or supply_item == item["item_key"])) else None
+        if item and not supply and item["item_key"] in refs["uncertain_items"]:
+            reasons.append("residual_item_unconfirmed")
         comparison = _delivery(line, eff, use, draft, delivery, records[key],
-                               held="medication_change" in reasons, inquiry=inquiry)
+                               reasons=reasons, supply_item=supply_item)
         review = followup.review(refs, basis["original_instructions"]["status"], eff, inquiry=inquiry, item=item,
                                  delivery=delivery, checked=checked, books=records[key], comparison=comparison,
                                  registered=bool(use), reasons=reasons)

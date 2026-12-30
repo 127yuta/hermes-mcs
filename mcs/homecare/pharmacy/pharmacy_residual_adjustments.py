@@ -11,7 +11,6 @@ import homecare_links
 from homecare_records import InvalidFields, record_id
 from homecare_store import read_snapshot
 from mcs_util import loads_dict
-from pharmacy_change_impact import audited_prescriptions
 import pharmacy_directions as directions
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_sources as dispensing_sources
@@ -543,6 +542,8 @@ def _evaluate(db, patient, rx, row, cache):
     before_rows, before_meta, has_stored_positions = _sent_rows(sent_rx, src_rows, src_meta, replaced)
     source_target_keys, reflected_failure = {}, None
     if src_id != ref_id:
+        from pharmacy_change_impact import audited_prescriptions
+
         edition = audited_prescriptions(db, ref_clean, version, version=version).get(version)
         reflected_failure, _ = _edition_history(db, edition, ref_clean, version)
         if reflected_failure == "source_stale":
@@ -776,10 +777,17 @@ def _build_effective(original, evals, queried_id, orig_meta, cache, competing=()
                        (effective_id, effective_ordinal): cache[effective_id]["issued_on"]}
         # The dispensing basis describes the reflected prescription alone.
         # Only the residual course can also use the source start.
-        course_period = lines[-1]
+        course_period = dict(lines[-1])
         if update and not raw.get("started_on"):
             start, end = _effective_period({**raw, "started_on": _effective_start(before, after)})
             course_period = {**course_period, "started_on": start, "ended_on": end}
+        # A verified pair remains evidence of the original supply even when a
+        # different row prevents applying the inquiry. Keep it off the public basis.
+        if sole_match and key not in unconfirmed:
+            sent = sole_match["before"]
+            course_period.update(original_days=sent["days"],
+                                 original_total_quantity=_total_quantity(sole_match["before_meta"][sent["line_key"]]["raw_line"]),
+                                 supply_inquiry_id=sole_match["inquiry"]["inquiry_id"])
         courses.append(regimen.Course(course_refs, course_lines, course_period, confirmed_period))
 
     # 対象外の行は元剤の中でのみ同じ剤に残せる。分割の有無によらず有効な所属順に採番する。
@@ -827,8 +835,8 @@ def conversion_courses(db, rx):
     patient, pid = rx["patient_id"], rx["prescription_id"]
     rows = _inquiry_rows(db, patient, pid) if rx.get("inquiry_count") != 0 else ()
     if any(row["status"] in ("reflected", "partial") for row in rows):
-        _, original, _, effective, courses, _ = _evaluated_prescription(db, patient, pid, rows)
-        regimen.check_regimen(courses, original["lines"], effective["lines"])
+        _, original, _, _, courses, _ = _evaluated_prescription(db, patient, pid, rows)
+        regimen.check_regimen(courses, original["lines"])
         return courses
     # No reflected edition to compare. Use the scoped page's already loaded instructions.
     courses = []

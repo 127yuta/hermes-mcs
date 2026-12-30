@@ -201,10 +201,11 @@ def _changed(line, eff, entered, checked):
             (not line["amount"] or Decimal(dosage._number(entered["amount"])) != Decimal(str(line["amount"]))))
 
 
-def check_regimen(courses, lines, effective, *, entered=None, checks=None):
+def check_regimen(courses, lines, *, entered=None, checks=None):
     """An unresolved or incomparable dose blocks conversion without applying the inquiry."""
     entered, checks = entered or {}, checks or {}
-    for course, line, eff in zip(courses, lines, effective, strict=True):
+    for course, line in zip(courses, lines, strict=True):
+        eff = course.effective
         key = line["line_key"]
         if _changed(line, eff, entered.get(key, {}), checks.get(key, {})):
             course.reasons.append("regimen_changed")

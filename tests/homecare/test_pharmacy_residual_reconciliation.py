@@ -334,6 +334,73 @@ class ResidualReconciliation(TestCase):
                 self.assertEqual(inquiry["reason"], None if applied else "ambiguous_target")
                 self.assertEqual([r["effective_days"] for r in result["lines"]], [7 if applied else 28, 28])
 
+    def test_reduced_supply_keeps_the_sent_quantity_when_only_the_other_row_fails(self):
+        self.issue(issued_on="2026-12-07")
+        other = drug(drug_name="合成薬B", drug_code="690000002", rp_no=2)
+        for same in (False, True):
+            for competing in (False, True):
+                with self.subTest(same=same, competing=competing):
+                    label = str(same) + str(competing)
+                    rx = self.issue(drug(), other, institution="合成元" + label)
+                    rx = prescriptions.confirm_periods(self.db, rx["prescription_id"], expected_version=1,
+                                                       actor=self.actor, registry=kit.REGISTRY)
+                    item = self.count(21)
+                    asked = self.ask(rx, residual_item_key=item["item_key"])
+                    rival = self.ask(rx, target_drug="合成薬B") if competing else None
+                    revised = [drug(days=7, ended_on=None), other if competing else
+                               drug(drug_name="合成薬B", drug_code="690000002", unit="g", rp_no=2)]
+                    if same:
+                        after = prescriptions.update(self.db, rx["prescription_id"],
+                                                     {"lines": revised, "prep_groups": [], "mixes": []},
+                                                     expected_version=rx["version"], actor=self.actor)
+                    else:
+                        after = self.issue(*revised, institution="合成先" + label)
+                    for question, scope in ((asked, "合成薬A、合成薬B"), (rival, "合成薬B")):
+                        if question:
+                            answer = self.inquiry("answer", question, answered_at=DAY + "T09:00",
+                                                  answer="合成回答", answer_source="合成先")
+                            self.inquiry("resolve", answer, status="partial", reflected_scope=scope,
+                                         reflected_prescription_id=after["prescription_id"])
+                    options = dict(INFORM, explicit_deliveries=[{"position": 1, "days": 7}])
+                    preview = self.read(after, **options, draft_uses=[draft(item, days=21)])
+                    self.use(after, item, days=21)
+                    for result in (preview, self.read(after, **options)):
+                        a, b = result["lines"]
+                        self.assertEqual(result["basis"]["effective_after_inquiry"]["applied_inquiry_ids"], [])
+                        self.assertEqual(result["basis"]["explicit_deliveries"][0]["days_comparison"]["prescription"], 28)
+                        self.assertEqual((a["original_days"], a["planned_days"], a["disp_days"]), (28, 28, 7))
+                        self.assertEqual((a["zero_delivery_check"], a["double_reduction_guard"], a["route"]),
+                                         (False, True, "reduce_inform"))
+                        self.assertIsNone(a["prior_inquiry_id"])
+                        self.assertIn("inquiry_conflict" if competing else "regimen_unconfirmed", b["reasons"])
+                        self.assertEqual((b["zero_delivery_check"], b["route"]), (False, "review"))
+
+    def test_missing_sent_edition_holds_only_the_linked_item(self):
+        self.issue(issued_on="2026-12-07")
+        rx = self.issue()
+        after = self.issue(drug(days=7, ended_on=None), institution="合成先")
+        item = self.count(21)
+        question = self.resolve(rx, after, residual_item_key=item["item_key"])
+        self.db.execute("UPDATE pharmacy_inquiries SET sent_prescription_version=NULL WHERE inquiry_id=?",
+                        (question["inquiry_id"],))
+        row, = self.read(after, **INFORM, draft_uses=[draft(item, used_quantity=21)])["lines"]
+        self.assertEqual((row["zero_delivery_check"], row["route"], row["reasons"]),
+                         (False, "review", ["residual_item_unconfirmed"]))
+        self.assertTrue(row["double_reduction_guard"])
+
+    def test_unidentified_stock_cannot_turn_reduced_supply_into_zero_delivery(self):
+        self.issue(issued_on="2026-12-07")
+        for wrong in (False, True):
+            rx = self.issue(institution="合成元" + str(wrong))
+            after = self.issue(drug(days=7, ended_on=None), institution="合成先" + str(wrong))
+            self.resolve(rx, after, **({"residual_item_key": self.count(21)["item_key"]} if wrong else {}))
+            item = self.count(21)
+            for paper in (rx, after):
+                row, = self.read(paper, **INFORM, explicit_deliveries=[{"position": 1, "days": 7}],
+                                 draft_uses=[draft(item, days=21)])["lines"]
+                self.assertEqual((row["zero_delivery_check"], row["route"], row["reasons"]),
+                                 (False, "review", ["residual_item_unconfirmed"]))
+
     def test_residual_already_deducted_by_inquiry_is_not_compared_to_the_smaller_supply(self):
         self.issue(issued_on="2026-12-07")
         for supplied in (7, 14):
