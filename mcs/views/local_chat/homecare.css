@@ -2662,7 +2662,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-grid .rx-amount input:not([type=checkbox]), .rx-form .rx-grid .rx-c-potency select { padding-inline: var(--space-2); }
 .rx-unit-box { min-width: 0; }
 .rx-master-unit { overflow-wrap: anywhere; font-size: var(--fs); font-variant-numeric: tabular-nums; }
-.rx-amount:has(.rx-long-unit) { grid-template-columns: auto minmax(3.5em, 1fr) fit-content(5.6em) minmax(3em, 1.35fr); }
+.rx-amount:has(.rx-long-unit) { grid-template-columns: auto minmax(0, 1fr) fit-content(5.6em) auto; }
 .rx-amount:has(.rx-long-unit) .rx-amount-meta { flex-wrap: wrap; }
 .rx-grid :is(.rx-amount-detail, .rx-rp-detail, .rx-add-drug, .rx-supplements .text-button) { flex: none; min-height: var(--control); padding: var(--space-2) 5px; font-size: var(--fs-sm); }
 .rx-grid .rx-add-drug { font-weight: 600; white-space: nowrap; }
@@ -3091,11 +3091,11 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-supplement-line input { grid-column: 1 / -1; grid-row: 2; }
   .rx-instructions, .rx-instructions:has(.rx-days:not([hidden]) + .rx-times:not([hidden])) { grid-template-columns: 7em minmax(0, 1fr) auto; }
 }
-@container rx-main (22rem <= width < 28rem) {
+@container rx-main (24rem <= width < 28rem) {
   /* Leave room for 力価区分 and the native arrow beside the quantity. */
   .rx-grid > tbody > .rx-drug { grid-template-columns: 2em minmax(0, 1fr) 3em var(--control); }
 }
-@container rx-main (width < 22rem) {
+@container rx-main (width < 24rem) {
   .rx-drug > .rx-c-qty { grid-column: 1 / -1; }
   .rx-drug > .rx-c-potency { grid-column: 1 / 3; grid-row: 3; }
   .rx-drug > .rx-c-prep { grid-column: 3 / -1; grid-row: 3; }
@@ -3187,10 +3187,10 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
     .rx-rp:has(.rx-key-next:not([hidden])) .rx-add-drug { display: grid; align-content: center; line-height: 1.2; }
     .rx-rp:has(.rx-key-next:not([hidden])) .rx-add-drug::after { content: attr(aria-keyshortcuts); font-size: var(--fs-xs); }
     .rx-grid > tbody > tr { row-gap: var(--space-2); padding-block: var(--space-2); }
-    .rx-grid > tbody > .rx-drug { grid-template-columns: 2.2em minmax(0, 1fr) minmax(0, 1fr) 7em var(--control); }
+    .rx-grid > tbody > .rx-drug { grid-template-columns: 2.2em minmax(0, 1fr) minmax(min-content, 1fr) 7em var(--control); }
     .rx-grid .rx-drug > :is(.rx-c-name, .rx-c-qty, .rx-c-potency, .rx-c-op) { grid-area: auto; }
     .rx-drug > .rx-c-prep { grid-row: 2; }
-    .rx-grid .rx-amount:not(:has(.rx-long-unit)) { grid-template-columns: auto minmax(0, 1fr) minmax(5.6em, .8fr) fit-content(7em); }
+    .rx-grid .rx-drug .rx-amount { grid-template-columns: max-content minmax(5.6em, 1fr) minmax(5.6em, .8fr) minmax(var(--control), max-content); }
     .rx-grid .rx-amount-meta { flex-wrap: wrap; }
     .rx-grid .rx-instructions { grid-template-columns: auto minmax(0, 1fr) minmax(0, 6em) auto; column-gap: var(--space-4); }
     .rx-form .rx-grid .rx-instructions > select { padding-inline: var(--space-2); }
