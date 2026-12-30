@@ -109,6 +109,8 @@ async function checkSplitReturn() {
     h.writes[route] = () => comparison("changed");
     await resume();
     const jump = notice.querySelector("button"), days = grid.rpOf(a).inputs.days;
+    const drug = () => form.querySelector(".rx-evidence-drug");
+    days.setAttribute("aria-describedby", "existing-note");
     const pointer = (type, pointerId) => Object.assign(new StubEvent(type, {bubbles: true, cancelable: true}),
       {button: 0, pointerId, pointerType: "touch"});
     const composing = () => assert.ok(document.activeElement === memo && form.rxComposing === memo);
@@ -122,6 +124,7 @@ async function checkSplitReturn() {
       listeners.pointerup.at(-1)(pointer("pointerup", 2));
       jump.click();
       composing();
+      assert.ok(!drug());
       h.model[key] = original;
     }
     const focus = jump.focus;
@@ -142,10 +145,25 @@ async function checkSplitReturn() {
     assert.equal(heading.getAttribute("aria-label"), "剤2・1薬の要約");
     assert.equal(heading.scrollOptions?.block, "nearest", "include the Rp above the days field at high zoom");
     assert.equal(days.scrollOptions?.block, "nearest");
+    assert.ok(heading.contains(drug()));
+    assert.equal(content(drug()), rx.lines[0].drug_name);
+    assert.equal(days.getAttribute("aria-describedby"), "existing-note " + drug().id);
+    assert.ok(!grid.rpOf(b).head.querySelector(".rx-evidence-drug"));
     button(heading, "照合結果に戻る").click();
     assert.ok(document.activeElement === jump);
+    assert.ok(!drug());
+    assert.equal(days.getAttribute("aria-describedby"), "existing-note");
     assert.equal(jump.dispatchEvent(pointer("pointerdown", 4)), true);
     listeners.pointercancel.at(-1)(pointer("pointercancel", 4));
+    jump.click();
+    assert.equal(content(drug()), rx.lines[0].drug_name);
+    assert.ok(drug().nextElementSibling === button(heading, "照合結果に戻る"));
+    const recheck = evidence.compare(false);
+    assert.ok(!drug() && button(heading, "照合結果に戻る").hidden);
+    assert.equal(days.getAttribute("aria-describedby"), "existing-note");
+    await recheck;
+    jump.click();
+    assert.ok(!drug(), "a replaced link cannot label the days field again");
     memo.focus();
 
     // A later interruption owns the comparison. A stale reply cannot hide its warning or revive the old cursor.
@@ -285,6 +303,22 @@ async function checkSplitReturn() {
     assert.deepEqual(rechecks(), [...previous, "discard"]);
 
     h.type(form, rx.note, note);
+    for (const [owner, key, changed] of [...scopeChanges, [a.dataset, "key", "replacement"],
+      [a.inputs.drug_name, "value", rx.lines[1].drug_name]]) {
+      await separate();
+      h.writes[route] = body => body.action === "compare" ? comparison("changed") :
+        {ok: true, data: {status: "discarded"}};
+      await resume();
+      const currentDays = grid.rpOf(a).inputs.days, prior = owner[key];
+      notice.querySelector("button").click();
+      assert.equal(content(drug()), rx.lines[0].drug_name);
+      owner[key] = changed;
+      evidence.refresh();
+      assert.ok(!drug() && !currentDays.getAttribute("aria-describedby"), key);
+      owner[key] = prior;
+      button(form, "剤の分離を戻す").click();
+      assert.ok(!grid.rpSplit);
+    }
     // A finished check still owns its warning. Changing the reception invalidates
     // the answer, and restoring the time cannot restore its link or approval.
     for (const [status, saving] of [["changed", false], ["uncomparable", false], ["changed", true]]) {

@@ -819,9 +819,13 @@ function rxInputNavigation(form, patientId, bookmark, context) {
   });
   const clear = (keepChanges = false) => {
     if (!keepChanges) changes.reset();
+    point?.dispose?.();
     point = arrival = null;
     blocked = false;
     back.hidden = notice.hidden = true;
+  };
+  const refreshOrigin = () => {
+    if (point?.origin.valid && !point.origin.valid()) clear(true);
   };
   // The request to close an editor has no purpose once every editor is closed.
   grid.editorClosed = () => {
@@ -869,6 +873,7 @@ function rxInputNavigation(form, patientId, bookmark, context) {
   };
   const remember = position => {
     point = position;
+    point.dispose = point.origin.visit?.();
     placeBack();
     back.textContent = point.origin.change ? point.origin.label : point.origin.label + "に戻る";
     back.hidden = false;
@@ -927,6 +932,7 @@ function rxInputNavigation(form, patientId, bookmark, context) {
     } finally {moving = false;}
   };
   const restore = () => {
+    refreshOrigin();
     if (!point || !ready() || !point.current()) return false;
     const {origin, sameEdition, restorePage, previous} = point;
     const same = sameEdition();
@@ -946,7 +952,7 @@ function rxInputNavigation(form, patientId, bookmark, context) {
   };
   back.onclick = restore;
   const changes = rxChangeNavigation(form, context, {scope, ready, move, land, clear, bookmark, notice, back});
-  return {back, notice, changes, canFocus, ready, scope, move, restore, land, explain, clear, placeBack,
+  return {back, notice, changes, canFocus, ready, scope, move, restore, land, explain, clear, placeBack, refreshOrigin,
     visitingChange: () => moving && point?.origin.change, arriving: field => moving || arrival === field};
 }
 

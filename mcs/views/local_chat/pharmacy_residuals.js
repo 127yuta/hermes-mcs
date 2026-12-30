@@ -701,6 +701,7 @@ function residualSplitEvidence(form, rx) {
     checkScope = null;
     notice.hidden = true;
     notice.replaceChildren();
+    form.entryResume.refreshEvidence();
   };
   const discard = basis => {
     if (basis?.owner.current() && basis.owner.writable() && rxProfession()) {
@@ -767,10 +768,11 @@ function residualSplitEvidence(form, rx) {
         const input = grid.rpOf(row).inputs.days;
         if (!input || seen.has(input)) continue;
         seen.add(input);
+        const current = () => checkScope === scope && notice.contains(jump) && available(basis) &&
+          same() && grid.rpOf(row).inputs.days === input;
         const jump = el("button", row.drugLabel + " " + saved.drug_name + "の日数へ", "text-button rx-review-jump",
           {type: "button", onclick: () => {
-            if (notice.contains(jump) && available(basis) && form.entryResume.ready() && same() &&
-                grid.rpOf(row).inputs.days === input) form.entryResume.toEvidence(input, jump);
+            if (current() && form.entryResume.ready()) form.entryResume.toEvidence(input, jump, saved.drug_name, current);
           }});
         const change = basis.split.days_by_line.find(entry => entry.position === ordinal);
         const detail = change ? "分離時 " + saved.days + "日 → " + change.days + "日" : "同じ剤・組の薬";
@@ -801,7 +803,7 @@ function residualSplitEvidence(form, rx) {
       if (checkScope && !currentCheck(checkScope)) clear();
       return;
     }
-    if (grid.rpSplit === adopted.split && adopted.owner.current() && adopted.allowed()) return;
+    if (grid.rpSplit === adopted.split && adopted.owner.current() && adopted.allowed()) return form.entryResume.refreshEvidence();
     const scope = checkScope;
     clear();
     if (scope && received.value !== scope.receivedAt) unavailable(scope);

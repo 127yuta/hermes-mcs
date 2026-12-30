@@ -2193,9 +2193,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
   };
   form.entryResume = {...resume, beginEdition, deferConflict,
-    toEvidence: (input, button) => {
+    refreshEvidence: navigation.refreshOrigin,
+    toEvidence: (input, button, drugName, valid) => {
       if (press?.jump === button && form.rxComposing) button.focus({preventScroll: true});
-      if (!form.contains(button) || !resume.ready()) return;
+      if (!form.contains(button) || !resume.ready() || !valid()) return;
       // Keep the focused control visible even when its context cannot fit at high zoom.
       const showTogether = (context, field) => {
         context.scrollIntoView?.({block: "nearest", inline: "nearest"});
@@ -2204,10 +2205,23 @@ function rxForm(patientId, record, onSaved, options = {}) {
       // Keep the return link with the Rp identity, above the fields and
       // independent of how many lines the other actions wrap onto.
       const actions = input.closest(".rx-usage")?.querySelector(".rx-rp-head");
+      // Only the checked source row identifies the drug. A days field can
+      // belong to several drugs, and the open instruction can name another.
+      const visit = () => {
+        const name = el("strong", drugName, "rx-evidence-drug rx-batch-caption", {id: "rx-evidence-" + ++recordControlId});
+        actions.querySelector(".rx-rp-head-meta").after(name);
+        input.setAttribute("aria-describedby", [input.getAttribute("aria-describedby"), name.id].filter(Boolean).join(" "));
+        return () => {
+          name.remove();
+          const other = (input.getAttribute("aria-describedby") || "").split(" ").filter(id => id && id !== name.id);
+          if (other.length) input.setAttribute("aria-describedby", other.join(" "));
+          else input.removeAttribute("aria-describedby");
+        };
+      };
       const restore = same => ({field: same && button, heading: message,
         afterFocus: () => showTogether(button.closest(".rx-evidence-status"), button)});
-      if (navigation.move({input}, {label: "照合結果", heading: message, actions, restore}) &&
-          actions?.contains(navigation.back)) showTogether(actions, input);
+      if (actions && navigation.move({input}, {label: "照合結果", heading: message, actions, restore, valid, visit}) &&
+          actions.contains(navigation.back)) showTogether(actions, input);
     }};
   form.usageSearchScope = () => rxWriteScope(form, patientId).visible;
   form.drugSearchScope = () => {
