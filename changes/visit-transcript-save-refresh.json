@@ -3,6 +3,6 @@
   "title": "発言の訂正を保存した後も古い確認文が残る問題を修正",
   "summary": "訂正の保存中は、その訪問の「会話の文字を更新する」を一時的に無効にします。保存後は一覧を自動で読み直し、保存に失敗した場合は入力を残して再試行できます。",
   "upgrade": "追加操作は不要です。",
-  "details": ["別の訪問では、これまでどおり会話の文字を更新できます。", "手動更新や録音停止後の自動更新と訂正の保存が重なっても、古い応答で訂正欄が消えません。保存後に最新の会話を取得できなかった場合は、更新方法を案内します。"],
-  "refs": ["mcs/views/local_chat/visit_transcript.js", "mcs/views/local_chat/visit_audio_review.js"]
+  "details": ["別の訪問では、これまでどおり会話の文字を更新できます。", "手動更新や録音停止後の自動更新と訂正の保存が重なっても、古い応答で訂正欄が消えません。保存後に最新の会話を取得できなかった場合は、更新方法を案内します。", "確認用データの再読込と保存が重なっても、保存に失敗したときは訂正文とエラーを残します。再読込で職員認証が必要になったときは録音欄を閉じ、サインインを案内します。"],
+  "refs": ["mcs/views/local_chat/visit_transcript.js", "mcs/views/local_chat/visit_audio_review.js", "tests/views/local_chat_dom/suites/visit_transcript.js"]
 }

@@ -640,6 +640,94 @@ async function checkReviewToolsRetryReadsAgain() {
   }
 }
 
+async function checkReviewRetryDuringCorrection() {
+  const saved = keep(), reads = [], actor = run("hc.actor");
+  try {
+    fakeBoard(reads, {recordings: [recording(), recording({audio_id: 6})]});
+    const board = sandbox.api;
+    let pending, fail, posts = 0;
+    sandbox.hcPost = () => new Promise((_, reject) => {posts++; fail = reject;});
+    sandbox.api = async (path, query, options) => {
+      if (path === "hc/transcript-marks") {
+        if (!pending) throw new Error("合成の取得失敗");
+        return pending.marks;
+      }
+      if (path === "hc/transcript-segment-confirmed") return pending?.confirmed || {raw_text: SEGMENTS[query.segment].text};
+      if (path === "hc/transcript-speakers") return {diarization_visible: false, segments: []};
+      return board(path, query, options);
+    };
+    const mount = async () => {
+      pending = null;
+      const {box} = await shown(saved);
+      const panels = [...box.querySelectorAll(".transcript-review-tools")];
+      for (const panel of panels) {
+        panel.open = true;
+        await panel.ontoggle();
+      }
+      const inputs = panels.map(panel => find(panel, n => n.getAttribute?.("aria-label") === "訂正後の文"));
+      inputs.forEach((input, i) => {input.value = "合成の訂正" + i;});
+      pending = {marks: {marks: []}};
+      return {box, inputs, save: button(panels[0], "訂正を保存"),
+        retry: i => button(panels[i], "確認用データを再読込").onclick()};
+    };
+    for (const before of [true, false]) for (const readFirst of [true, false]) {
+      const {box, inputs, save, retry} = await mount();
+      let finish;
+      pending.marks = new Promise(resolve => {finish = () => resolve({marks: []});});
+      const reload = () => {retry(0); retry(1);};
+      if (before) reload();
+      const saving = save.onclick();
+      if (!before) reload();
+      if (readFirst) {finish(); await settle();}
+      fail(new Error("合成の保存失敗"));
+      await saving;
+      finish();
+      await settle();
+      inputs.forEach((input, i) => {
+        assert.ok(box.contains(input));
+        assert.equal(input.value, "合成の訂正" + i);
+        assert.equal(input.disabled, false);
+      });
+      assert.match(content(box), /合成の保存失敗/);
+      box.remove();
+    }
+    for (const field of ["marks", "confirmed"]) for (const code of ["actor_required", "auth_required"]) {
+      const {box, save, retry} = await mount();
+      const saving = save.onclick();
+      pending[field] = Promise.reject({code});
+      retry(0);
+      await settle();
+      fail(new Error("合成の保存失敗"));
+      await saving;
+      assert.equal(box.querySelector(".transcript-recording"), null);
+      assert.match(content(box), /職員認証/);
+      box.remove();
+    }
+    const {box, save, retry} = await mount();
+    let deny;
+    pending.marks = new Promise((_, reject) => {deny = reject;});
+    retry(1);
+    await sandbox.visitTranscriptRefresh(41);
+    deny({code: "actor_required"});
+    await settle();
+    assert.equal(box.querySelectorAll(".transcript-recording").length, 2);
+    assert.doesNotMatch(content(box), /職員認証/);
+    const count = posts;
+    await save.onclick();
+    assert.equal(posts, count);
+    box.remove();
+    const other = await mount();
+    run("hc.actor = 'synthetic-other'");
+    await other.save.onclick();
+    assert.equal(posts, count);
+  } finally {
+    sandbox.__reviewActor = actor;
+    run("hc.actor = __reviewActor");
+    delete sandbox.__reviewActor;
+    restore(saved, reads);
+  }
+}
+
 async function checkReviewFilterHidesRows() {
   const saved = keep(), reads = [];
   try {
@@ -1120,6 +1208,7 @@ module.exports = [
   collected("retry after switching recordings", checkRecordingSwitchAfterFailure),
   collected("S9-13 checkOnlyTheLatestPointerDraws", checkOnlyTheLatestPointerDraws),
   collected("V6-7 checkFoldingStopsOnlyItsStatement", checkFoldingStopsOnlyItsStatement),
+  collected("review retries preserve failed corrections and honor access changes", checkReviewRetryDuringCorrection),
   collected("review tools retry", checkReviewToolsRetryReadsAgain),
   collected("review filter hides rows", checkReviewFilterHidesRows),
   collected("saved corrections in the list", checkSavedCorrectionsAreListed),

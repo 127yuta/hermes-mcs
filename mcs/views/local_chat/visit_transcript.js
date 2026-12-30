@@ -218,9 +218,13 @@ function transcriptShownRange(range, segment) {
 function createTranscript(target, patient, isMeeting) {
   const patientId = target.patient_id ?? patient?.patient_id;
   const targetId = isMeeting ? target.meeting_id : target.visit_id;
+  const actor = hc.actor;
+  const sameTarget = () => hc.actor === actor && (target.patient_id ?? patient?.patient_id) === patientId &&
+    (isMeeting ? target.meeting_id : target.visit_id) === targetId;
   const targetParam = isMeeting ? {meeting: targetId} : {visit: targetId};
   const box = el("section", null, isMeeting ? "visit-transcript meeting-transcript" : "visit-transcript",
     {hidden: true, "aria-label": "会話の文字", tabIndex: -1});
+  const activeBox = () => box.isConnected && sameTarget();
   const head = el("div", null, "visit-transcript-head", el("h4", "会話の文字"));
   const list = el("div", null, "visit-transcript-list");
   const message = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
@@ -252,6 +256,13 @@ function createTranscript(target, patient, isMeeting) {
   const params = extra => ({patient: patientId, ...targetParam, ...extra});
   const say = text => {message.textContent = text;};
 
+  const requiresSignIn = code => code === "auth_required" || code === "actor_required";
+  // A read started during a save must not replace the editor even after the save fails.
+  function canReplaceEditor() {
+    const turn = saveTurn, duringSave = posting;
+    return () => !duringSave && turn === saveTurn;
+  }
+
   function clearList() {
     ++opening;
     if (transcriptPlayer.owner && box.contains(transcriptPlayer.owner)) transcriptPlayer.stop();
@@ -260,6 +271,7 @@ function createTranscript(target, patient, isMeeting) {
     list.replaceChildren();
   }
   function signIn() {
+    const focused = box.contains(document.activeElement);
     reads.cancel();
     clearList();
     loaded = Promise.resolve(null);
@@ -267,8 +279,10 @@ function createTranscript(target, patient, isMeeting) {
     head.replaceChildren(el("h4", "会話の文字"));
     say(TRANSCRIPT_SIGN_IN);
     box.hidden = false;
+    if (focused) message.focus();
   }
   async function reload(corrected = false) {
+    if (!sameTarget()) return null;
     if (corrected) {
       if (posting || message.textContent === TRANSCRIPT_SIGN_IN) return null;
       clearList();
@@ -277,8 +291,8 @@ function createTranscript(target, patient, isMeeting) {
       box.hidden = false;
       say("訂正を保存しました。会話の文字を更新しています…");
     }
-    const turn = saveTurn, duringSave = posting;
-    const request = reads.begin(() => box.isConnected);
+    const canReplace = canReplaceEditor();
+    const request = reads.begin(activeBox);
     loaded = (async () => {
       let data, refused = null;
       try {
@@ -287,14 +301,12 @@ function createTranscript(target, patient, isMeeting) {
         data = null; refused = error?.code;
       }
       if (!request.current()) return null;
-      if (refused === "auth_required" || refused === "actor_required") {
+      if (requiresSignIn(refused)) {
         // This target has a recording, but this device may not see it: one line says where it can be seen.
         signIn();
         return null;
       }
-      // A read that overlapped a write can revoke access, but cannot replace its editor,
-      // even if the write has already failed by the time this response arrives.
-      if (duringSave || turn !== saveTurn) return displayed;
+      if (!canReplace()) return displayed;
       if (!Array.isArray(data?.recordings)) {
         // A failed read keeps what is on screen; a first read that fails shows nothing.
         if (needsCorrectionRead) say("訂正を保存しました。最新の会話を取得できませんでした。「会話の文字を更新する」を押してください。");
@@ -304,7 +316,7 @@ function createTranscript(target, patient, isMeeting) {
       if (transcriptPlayer.owner && box.contains(transcriptPlayer.owner)) transcriptPlayer.stop();
       if (needsCorrectionRead || message.textContent === TRANSCRIPT_SIGN_IN) say("");
       needsCorrectionRead = false;
-      const {signal, current} = pages.begin(() => box.isConnected);
+      const {signal, current} = pages.begin(activeBox);
       const drawn = data.recordings.map((row, index) => ({row, index, items: [], next: null, rows: new Map(), marks: null, signal, current}));
       displayed = drawn;
       list.replaceChildren(...drawn.map(drawRecording));
@@ -341,11 +353,18 @@ function createTranscript(target, patient, isMeeting) {
         const tools = el("details", null, "hc-details transcript-review-tools", el("summary", "要確認箇所・話者の確認"));
         const toolsBody = el("div");
         tools.append(toolsBody);
-        let mounted = false;
+        let mounted = false, reviewTurn = 0;
         tools.ontoggle = async () => {
-          if (!tools.open || mounted) return;
+          if (!tools.open || mounted || !item.current() || !tools.isConnected) return;
           mounted = true;
-          const turn = saveTurn;
+          const canReplace = canReplaceEditor(), attempt = ++reviewTurn;
+          const current = () => attempt === reviewTurn && item.current() && tools.isConnected;
+          const readReview = (path, extra, fallback) => api(path, params({
+            audio: row.audio_id, version: row.version, ...extra,
+          }), {signal: item.signal}).catch(error => {
+            if (current() && requiresSignIn(error?.code)) signIn();
+            return fallback;
+          });
           const nodes = [];
           const playSegment = n => {
             reveal(item, n);
@@ -354,7 +373,7 @@ function createTranscript(target, patient, isMeeting) {
             if (seg && btn) listen(item, seg, btn);
           };
           const [marksRes, confirmedEntries] = await Promise.all([
-            api("hc/transcript-marks", params({audio: row.audio_id, version: row.version})).catch(() => null),
+            readReview("hc/transcript-marks", {}, null),
             Promise.all(item.items.map(async seg => {
               if (seg.confirmed_text != null || seg.correction_version != null || seg.latest_correction_version != null) {
                 return [seg.n, {
@@ -368,15 +387,13 @@ function createTranscript(target, patient, isMeeting) {
                   is_corrected: Boolean(seg.is_corrected ?? (seg.confirmed_text != null && seg.confirmed_text !== seg.text)),
                 }];
               }
-              const view = await api("hc/transcript-segment-confirmed", params({
-                audio: row.audio_id, version: row.version, segment: seg.n,
-              })).catch(() => "__failed__");
+              const view = await readReview("hc/transcript-segment-confirmed", {segment: seg.n}, "__failed__");
               return [seg.n, view];
             })),
           ]);
-          if (!item.current() || !tools.isConnected) return;
+          if (!current()) return;
           // Retrying the review data also replaces the editor. A failed save must keep it.
-          if (item.triageBar && (savingBar || turn !== saveTurn)) return;
+          if (item.triageBar && !canReplace()) return;
           const marksFailed = marksRes === null;
           let correctionsFailed = false;
           const corrections = {};
@@ -422,18 +439,19 @@ function createTranscript(target, patient, isMeeting) {
               },
               onSavingChange: (busy, error) => {
                 if (busy) {
-                  if (savingBar || !item.current() || item.triageBar !== review) return false;
+                  if (savingBar || !item.current() || !review.isConnected || item.triageBar !== review) return false;
                   ++saveTurn;
                   posting = true;
                   setSavingBar(review);
                 } else if (savingBar === review) {
                   posting = false;
-                  if (error?.code === "auth_required" || error?.code === "actor_required") signIn();
+                  if (item.current() && requiresSignIn(error?.code)) signIn();
                   setSavingBar(null);
                 }
               },
               onCorrected: () => {
                 posting = false;
+                if (!sameTarget()) return;
                 return visitTranscriptRefresh(targetId, {correctedPatient: patientId});
               },
               playbackControl: {
@@ -507,7 +525,7 @@ function createTranscript(target, patient, isMeeting) {
     if (!current()) return false;
     const failed = error => {
       if (!current()) return false;
-      if (error?.code === "auth_required" || error?.code === "actor_required") {
+      if (requiresSignIn(error?.code)) {
         signIn();
         return false;
       }
