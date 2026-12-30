@@ -48,8 +48,18 @@ class CarryoverRegistration(TestCase):
     def values(self, start=START, end=END, **extra):
         return self.w.values(START, [_drug(key, days=7, started_on=start, ended_on=end) for key in "AB"], **extra)
 
+    def declared(self, carryover):
+        """画面が送る由来。引き継いだ開始日は自動、手で直した欄は打ち直しと申告する。"""
+        origins = ["manual_retype_auto", "manual_retype_auto"]
+        for item in carryover["targets"]:
+            if "started_on" not in item["manual"]:
+                origins[item["target"]["number"] - 1] = "auto"
+        version = self.db.execute("SELECT version FROM patients WHERE patient_id=?", (self.w.pid,)).fetchone()[0]
+        return {"carryover": carryover, "period_origins": [{"origin": value} for value in origins],
+                "period_context": {"generation": 1, "auto_used": True}, "expected_patient_version": version}
+
     def body(self, carryover=None, **params):
-        return self.w.request(self.values(), carryover=carryover or self.adopted(), **params)
+        return self.w.request(self.values(), **self.declared(carryover or self.adopted()), **params)
 
     def create(self, body):
         return self.w.write("prescription.create", body)["record"]
@@ -92,7 +102,7 @@ class CarryoverRegistration(TestCase):
         body = self.body()
         self.assertNotEqual(body["expected_digest"], preview["digest"])
         changes = self.db.total_changes
-        self.w.write("prescription.preview", {"values": self.values(), "carryover": self.adopted()})
+        self.w.write("prescription.preview", {"values": self.values(), **self.declared(self.adopted())})
         self.assertEqual(self.db.total_changes, changes)
         record = self.create(body)
         self.assertNotIn("carryover", record)
@@ -216,7 +226,7 @@ class CarryoverRegistration(TestCase):
         with patch("pharmacy_carryover_registration._source",
                    side_effect=lambda db, key: {**source(db, key), "read_source_kind": "rx"}):
             self.rejected_adoption(self.adopted())
-        self.w.write("prescription.preview", {"values": self.values(), "carryover": self.adopted()})
+        self.w.write("prescription.preview", {"values": self.values(), **self.declared(self.adopted())})
         self.old = self.confirm(self.w.create("2026-12-02", [
             _drug(name, days=6, started_on="2026-12-02", ended_on="2026-12-07") for name in "AB"],
             paper_origin=paper))
@@ -238,7 +248,7 @@ class CarryoverRegistration(TestCase):
             self.body()
 
     def test_previous_do_keeps_its_route(self):
-        body = self.w.request(self.values(copied_from=self.old["prescription_id"]), carryover=self.adopted(),
+        body = self.w.request(self.values(copied_from=self.old["prescription_id"]), **self.declared(self.adopted()),
                               expected_source_version=self.old["version"],
                               expected_previous_key=f"source:{self.source_id()}")
         record = self.create(body)
@@ -306,7 +316,7 @@ class CarryoverRegistration(TestCase):
         lines = [_drug("D", rp, days=7, slots=(slot,), started_on=START, ended_on=END)
                  for rp, slot in ((1, "morning"), (2, "evening"))]
         values = self.w.values(START, lines)
-        record = self.create(self.w.request(values, carryover=self.adopted()))
+        record = self.create(self.w.request(values, **self.declared(self.adopted())))
         self.assertEqual(len(self.saved(record)["targets"]), 2)
         self.confirm(record)
 
