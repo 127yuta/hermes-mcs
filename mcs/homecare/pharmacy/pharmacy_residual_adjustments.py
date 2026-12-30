@@ -80,7 +80,9 @@ def _period_rule(row, rule):
         return rule
     scopes = [step["timings"] for step in value.get("steps", ()) if step.get("timings")]
     if scopes:
-        slots = set(rule.get("timings") or expected_mod.line_timings(row))
+        slots = set(expected_mod.line_timings(row))
+        if rule.get("timings"):
+            slots.intersection_update(rule["timings"])
         if not slots or any(not slots.issubset(scope) for scope in scopes):
             # 日付を求めるときだけ段階を外す。薬品行・指示の明示日と元の照合内容は保つ。
             return {**rule, "value": {**value, "steps": []}}

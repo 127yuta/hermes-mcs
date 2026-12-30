@@ -837,6 +837,17 @@ def test_titration_only_bounds_the_timings_covered_by_its_steps(world, slots, st
     assert (row["started_on"], row["ended_on"]) == ("2027-01-04", expected)
 
 
+def test_steps_need_only_cover_the_drugs_own_timings_within_the_rp(world):
+    db, pharm, _, patient, _ = world
+    drug = line(started_on="2027-01-04", days=28, per_day=1, timings=["bedtime"], usage="1日1回就寝前")
+    steps = [{"quantity": EOD7["quantity"], "starts_on": start, "ends_on": end, "timings": ["bedtime"]}
+             for start, end in [("2027-01-04", "2027-01-10"), ("2027-01-11", "2027-01-16")]]
+    schedule = _schedule(1, {"pattern": "titration", "steps": steps}, scope="rp")
+    target = _rx(db, pharm, patient, [drug], instructions=[{**schedule, "timings": ["morning", "bedtime"]}])
+    row, = _ro(db, patient, target["prescription_id"])["effective_prescription"]["lines"]
+    assert row["ended_on"] == "2027-01-16"
+
+
 @pytest.mark.parametrize("start", ["2027-01-04", None])
 def test_partial_line_schedule_splits_from_daily_sibling(world, start):
     db, pharm, _, patient, _ = world
