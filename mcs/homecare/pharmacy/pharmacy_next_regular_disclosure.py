@@ -86,16 +86,21 @@ def _instruction(draft, pos, timing, reasons, changes):
     return method
 
 
-def _current_only(draft):
+def _current_only(draft, result):
     rows = []
     changes = _changes(draft)
-    for pos, line in enumerate(draft["lines"], 1):
+    for item in result["items"]:
+        pos = item["position"]
+        if pos is None:
+            continue
+        line = draft["lines"][pos - 1]
         if not line.get("drug_name"):
             continue
         for timing in dict.fromkeys(line.get("timings") or [None]):
             slot = TIMING_WORDS.get(timing, timing or "時点不明")
+            instruction = _instruction(draft, pos, timing, item["reasons"], changes)
             rows.append(dict(position=line.get("position", pos), drug_name=line["drug_name"], timing=timing,
-                             source_ref=None, text=f"今回の{slot}は{_instruction(draft, pos, timing, (), changes)}。次回の見通しは未判定"))
+                             source_ref=None, text=f"今回の{slot}は{instruction}。次回の見通しは未判定"))
     return rows
 
 
@@ -192,13 +197,15 @@ class Disclosure:
             key = _key((draft, inquiry_revision, tab_revision, comparison, evidence), patient_id)
             if key != self._key:
                 self.clear()
+                result = outlook.evaluate(draft, **evidence)
+                if result["reason"] == "draft_voided" or outlook._is_voided(draft):
+                    return unavailable("expired")
+                if result["status"] != "ok":
+                    return unavailable(result["status"])
                 summary = entry.summarize_entry(draft, comparison=comparison)
                 status = summary["status"]
                 if status != "ready":
-                    return unavailable(status if status in _STATUS else "unknown", _current_only(draft))
-                result = outlook.evaluate(draft, **evidence)
-                if result["status"] != "ok":
-                    return unavailable(result["status"], _current_only(draft))
+                    return unavailable(status if status in _STATUS else "unknown", _current_only(draft, result))
                 if not result["items"]:
                     return unavailable("unknown")
                 self._cache = _project(draft, summary, result, evidence)

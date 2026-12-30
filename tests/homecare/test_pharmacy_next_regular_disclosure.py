@@ -102,6 +102,26 @@ class DisclosureTest(unittest.TestCase):
             self.assertNotIn("合成", str(view))
             self.assertEqual(vars(self.slot), vars(disclosure.Disclosure()))
 
+    def test_current_instruction_without_comparison_respects_latest_changes(self):
+        for kind, label in (("stop", "中止"), ("transfer", "転院")):
+            event = dict(patient_id=7, authorized=True, kind=kind, position=2)
+            view = self.read(comparison=None, latest_events=[event])
+            self.assertEqual(view["status"], "not_fetched")
+            self.assertIn("朝は一包化", view["current"][0]["text"])
+            self.assertIn(f"夕は{label}。", view["current"][3]["text"])
+        self.draft["stopped"] = True
+        view = self.read(comparison=dict(state="failed"))
+        self.assertEqual(len(view["current"]), 4)
+        self.assertTrue(all("中止" in row["text"] for row in view["current"]))
+
+    def test_void_discards_current_and_details(self):
+        event = dict(patient_id=7, authorized=True, kind="void", prescription_id=2)
+        for comparison in (None, self.args["comparison"]):
+            self.opened()
+            view = self.read(comparison=comparison, latest_events=[event])
+            self.assertEqual((view["status"], view["current"], view["details"]), ("expired", [], None))
+            self.assertEqual(vars(self.slot), vars(disclosure.Disclosure()))
+
     def test_blocked(self):
         stopped = self.opened(latest_events=[dict(patient_id=7, authorized=True, kind="stop", position=2)])
         self.assertIn("onetime_restore_blocked", stopped["details"][1]["reasons"])
