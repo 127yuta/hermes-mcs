@@ -318,12 +318,13 @@ function rxChangeNavigation(form, context, navigation) {
           filter?.();
           if (input) revealEditorField(input);
           else if (summary && restoreView) {
+            lines.closest(".tabbed-panel").reveal();
             views.show(view);
             if (!restoreView()) return fallback();
           } else if (!summary && !restoreComparison(stage, view, restoreView)) return fallback();
-          const destination = input || (form.contains(button) ? button :
-            [...form.querySelectorAll(".rx-change-reasons")].find(node => node.dataset.panel === panel)
-              ?.querySelector('[data-reason="' + field + '"]'));
+          // While rechecking, the restored view is still a valid focus target even without a count button.
+          const destination = input || form.querySelector('.rx-change-reasons[data-panel="' + panel + '"]')
+            ?.querySelector('[data-reason="' + field + '"]') || (summary && restoreView && lines.querySelector(".rx-view-body"));
           if (!destination || !form.contains(destination) || !rxShown(destination)) return fallback();
           return {field: destination, afterFocus: () => {
             if (caret) input.setSelectionRange?.(...caret);

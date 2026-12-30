@@ -2740,18 +2740,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // Previous-only targets use the same one-to-one row correspondence as the
     // summary. A reused row or group number is not evidence of a match.
     const prior = source?.position;
-    const marked = (data.marks?.lines || []).filter(m => m.previous_position).map(m => [m.previous_position, m.position]);
-    const pairs = [...(data.line_pairs || []), ...marked].filter(([p, c]) => p === prior || c === position);
+    const pairs = data.line_pairs || [];
     const sameSource = source && data.previous && source.prescription_id === data.previous.prescription_id &&
       source.version === data.previous.version;
-    const paired = sameSource && Number.isSafeInteger(prior) && prior > 0 && pairs.length &&
-      pairs.every(([p, c]) => p === prior && c === position);
+    // Display marks can contradict a pair but cannot establish one on their own.
+    const conflict = (p, c) => p === prior ? c !== position : c === position;
+    const paired = sameSource && Number.isSafeInteger(prior) && prior > 0 &&
+      pairs.some(([p, c]) => p === prior && c === position) && !pairs.some(([p, c]) => conflict(p, c)) &&
+      !data.marks?.lines.some(m => m.previous_position && conflict(m.previous_position, m.position));
     const applies = (current, previous) => current?.length ? current.includes(position) : paired && previous?.includes(prior);
     return {sameSource, paired, applies};
   };
   const standaloneMarks = data => {
-    const summary = data.entry_summary, result = [];
-    if (summary?.status !== "ready" || summary.disabled || !summary.dispensing?.show_comparison) return result;
+    const summary = data.entry_summary, result = [], items = data.standalone_preparation_comparison?.items;
+    if (!items?.length || summary?.status !== "ready" || summary.disabled || !summary.dispensing?.show_comparison) return result;
     for (const bucket of ["dispensing_changed", "dispensing_uncomparable"]) {
       const refs = summary.references?.[bucket];
       if (!Array.isArray(refs)) continue;
@@ -2759,17 +2761,19 @@ function rxForm(patientId, record, onSaved, options = {}) {
         const position = ref?.position, line = data.lines[position - 1];
         if (!line || !Number.isSafeInteger(position) || ref.bucket !== bucket || ref.drug_name !== line.drug_name ||
             ref.rp_no !== line.rp_no || !Array.isArray(ref.basis_kinds)) continue;
-        const {paired, applies} = entryTarget(data, ref);
+        const {paired} = entryTarget(data, ref);
         for (const [kind, label] of [["one_pack", "一包化"], ["mixing", "混合"]]) {
-          const unknown = ref.basis_kinds.includes(kind + "_uncomparable");
-          if (!unknown && !ref.basis_kinds.includes(kind)) continue;
-          // Groups and additional mixing instructions share these basis codes.
-          if (kind === "one_pack" && data.marks?.groups.some(group =>
-            group.kind === kind && applies(group.positions, group.previous_positions))) continue;
-          if (kind === "mixing" && data.instruction_comparison?.items.some(item =>
-            item.kind === kind && item.status !== "same" && applies(item.current_positions, item.previous_positions))) continue;
-          const uncertain = unknown || !paired || !Object.hasOwn(line, kind);
-          const change = uncertain ? "比較不能" : line[kind] ? "前回なし → 今回あり" : "前回あり → 今回なし";
+          // A group or an extra instruction can share the basis code. Only the
+          // standalone comparison establishes whether the mark itself changed.
+          if (!ref.basis_kinds.includes(kind) && !ref.basis_kinds.includes(kind + "_uncomparable")) continue;
+          const item = items.find(item => item.kind === kind &&
+            item.current_positions?.length === 1 && item.current_positions[0] === position);
+          if (!item) continue;
+          const {before, after, previous_positions: prior} = item;
+          const uncertain = item.status !== "different" || !paired || prior?.length !== 1 ||
+            prior[0] !== ref.source.position || typeof before !== "boolean" || typeof after !== "boolean" ||
+            before === after || !Object.hasOwn(line, kind) || after !== Boolean(line[kind]);
+          const change = uncertain ? "比較不能" : after ? "前回なし → 今回あり" : "前回あり → 今回なし";
           result.push({position, text: label + "の印　" + change, uncertain});
         }
       }
@@ -2781,17 +2785,27 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const line = data.lines[position - 1];
     const methods = rxPrepDetails({...line, drug_code: null, comment: ""}, position, data);
     const notes = [];
-    const {sameSource, applies} = entryTarget(data, ref);
+    const {sameSource, paired, applies} = entryTarget(data, ref);
     if (bucket === "new_only") notes.push("前回の対応行なし");
     else if (bucket === "dispensing_uncomparable") notes.push("前回の方法と照合できません");
     else if (sameSource) notes.push("前回　" + data.previous.issued_on + "　" + source.position + "行目");
     for (const mark of standalone) notes.push(mark.text);
+    const exclusion = paired && line.pack_exclusion === "" && marks?.lines.find(mark =>
+      mark.state === "changed" && mark.position === position && mark.previous_position === source.position)
+      ?.fields.find(field => field.key === "pack_exclusion" && field.after === "（空）" && field.before && field.before !== "（空）");
+    if (exclusion) notes.push("包外　前回 " + exclusion.before + " → 今回 指定なし");
     let priorOnly = false;
     for (const entry of data.instruction_comparison?.items || []) {
-      if (!applies(entry.current_positions, entry.previous_positions)) continue;
-      const button = entry.current_positions?.length && grid.instructionTarget?.(entry.current_number);
-      if (button && ["packing", "processing"].includes(entry.kind)) methods.push(button.textContent);
-      if (entry.status === "same") continue;
+      if (entry.status === "same" || !applies(entry.current_positions, entry.previous_positions)) continue;
+      // The number indexes the submitted instructions, not the editor's buttons
+      // (which may also include instructions without a resolved target).
+      const number = entry.current_number;
+      const item = Number.isSafeInteger(number) && number > 0 && data.instructions?.[number - 1];
+      if (entry.current_positions?.length && item?.kind === entry.kind &&
+          ["packing", "processing", "mixing", "topical_mix", "powder_liquid_mix", "injection_mix"].includes(entry.kind) &&
+          rxTargetLines(item.targets || [], data).positions.has(position)) {
+        methods.push(rxInstructionLine("追加指示" + number, rxInstructionSummary(item, data)));
+      }
       const {kind, status, axes, interval, where} = rxPriorInstructionLabel(entry);
       const previous = !entry.current_positions?.length;
       notes.push(rxInstructionLine(previous && where, kind, status + axes, interval, previous && "今回の指示に対応する行なし"));
@@ -2809,7 +2823,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
         }
       });
     }
-    if (methods.length || !priorOnly && !standalone.length) notes.unshift("今回　" + (methods.join("、") || "包装・加工の欄を確認"));
+    if (methods.length) notes.unshift("今回　" + methods.join("、"));
+    else if (!priorOnly && !standalone.length && !exclusion) notes.unshift("今回　包装・加工の欄を確認");
     return notes;
   };
   const drawComparison = (data, submission) => {

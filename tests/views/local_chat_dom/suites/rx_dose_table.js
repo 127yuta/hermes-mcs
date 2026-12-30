@@ -2200,6 +2200,17 @@ async function checkSummaryReturn(length) {
       assert.ok(document.activeElement === last.inputs.drug_name);
       button(form, "元の位置へ").click();
       assert.equal(button(dose(), "朝").getAttribute("aria-pressed"), "true");
+      assert.ok(document.activeElement === button(summary, "変更 1薬"));
+      button(summary, "変更 1薬").click();
+      h.type(form, "3", last.inputs.amount);
+      assert.equal(summary.querySelector("button"), null);
+      button(form, "元の位置へ").click();
+      assert.equal(form.dataset.stage, "lines");
+      assert.ok(document.activeElement === form.querySelector(".rx-view-body"));
+      assert.equal(button(dose(), "朝").getAttribute("aria-pressed"), "true");
+      assert.equal(last.inputs.amount.value, "3");
+      h.flush(); await settle();
+      assert.equal(button(dose(), "朝").getAttribute("aria-pressed"), "true");
       form.querySelector('[data-rx-view="order"]').click();
       enter(first);
       first.setSelectionRange(0, 2);

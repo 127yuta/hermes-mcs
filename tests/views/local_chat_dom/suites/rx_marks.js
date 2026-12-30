@@ -134,7 +134,11 @@ async function checkStandalonePreparation() {
     const ref = {position: 1, rp_no: 1, bucket: "dispensing_changed", drug_name: record.lines[0].drug_name,
       source: {...previous, position: 2}, basis_kinds: ["one_pack"]};
     const marks = {lines: [], missing: [], groups: [], mixes: []};
+    const pack = {kind: "one_pack", status: "different", before: true, after: false,
+      previous_positions: [2], current_positions: [1]};
+    const items = [pack];
     const data = {previous, marks, comparison_state: "ok", line_pairs: [[2, 1], [1, 2]],
+      standalone_preparation_comparison: {items},
       entry_summary: {status: "ready", dispensing: {show_comparison: true, changed_count: 1},
         references: {dispensing_changed: [ref]}}};
     h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, data);
@@ -163,6 +167,8 @@ async function checkStandalonePreparation() {
     assert.match(review, new RegExp("今回1行目.*" + ref.drug_name));
     assert.doesNotMatch(review, /薬剤・調製欄に変更なし/);
     first.line.one_pack = true;
+    items.push({...pack, kind: "mixing"});
+    Object.assign(pack, {before: false, after: true});
     ref.basis_kinds.push("mixing");
     marks.lines.push({position: 1, previous_position: 2, state: "changed",
       fields: [{key: "days", label: "日数", before: "14", after: "28"}]});
@@ -173,11 +179,31 @@ async function checkStandalonePreparation() {
     ref.source.version++;
     assert.doesNotMatch(await inspect(), /前回あり|前回なし/);
     ref.source.version--;
+    form.grid.loadInstructions([{kind: "mixing", status: "confirmed", origin: {kind: "manual"},
+      targets: [{scope: "line", number: 1}], value: {method: "compound", mix_scope: "single_agent", note: "合成補足"}}]);
+    form.grid.drawInstructions();
     data.instruction_comparison = {status: "different", items: [{kind: "mixing", status: "different",
-      previous_positions: [2], current_positions: [1], changed_axes: ["presence"], uncomparable_axes: []}]};
+      previous_number: 1, current_number: 1, previous_positions: [2], current_positions: [1],
+      changed_axes: ["note"], uncomparable_axes: []}]};
+    const mixed = /混合の印　前回あり → 今回なし/;
+    assert.match(await inspect(), /指示の補足に変更.*混合の印　前回あり → 今回なし/s);
+    button(form.querySelector(".rx-entry-summary"), "変更 1薬").click();
+    assert.match(first.inputs.drug_name.getAttribute("aria-description"), mixed);
+    assert.match(content(first.querySelector(".rx-entry-basis")), /今回.*追加指示1.*合成補足/s);
+    assert.match(content(first.querySelector(".rx-entry-basis")), /混合の印　前回あり → 今回なし.*指示の補足/s);
+    button(form, "元の位置へ").click();
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.reviews.length, 3);
+    assert.match(h.reviews.at(-1).controls.map(content).join(""), mixed);
+    items[1].previous_positions = [1];
+    assert.match(await inspect(), /混合の印　比較不能/);
+    items.pop(); // Only the instruction changed. Its shared basis code cannot establish a mark.
+    assert.doesNotMatch(await inspect(), /混合の印/);
+    data.instruction_comparison.items[0].changed_axes = ["presence"];
     assert.doesNotMatch(await inspect(), /混合の印/);
     delete data.instruction_comparison;
     ref.bucket = "dispensing_uncomparable";
+    items[0] = {kind: "one_pack", status: "uncomparable", previous_positions: [], current_positions: [1]};
     ref.basis_kinds = ["one_pack_uncomparable"];
     ref.source = null;
     data.entry_summary.references = {dispensing_uncomparable: [ref]};
@@ -186,6 +212,59 @@ async function checkStandalonePreparation() {
     assert.match(unknown, /一包化の印　比較不能/);
     assert.doesNotMatch(unknown, /前回あり|前回なし/);
     assert.equal(h.updated().length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkEntryMethodValues() {
+  const h = rxWorkspaceHarness(), record = rxPreviousRecord({prep_groups: [], mixes: [], rp_numbers: [1, 1]});
+  record.lines = record.lines.slice(0, 2);
+  for (const line of record.lines) line.one_pack = null;
+  const packing = (number, group_label) => ({kind: "packing", status: "confirmed", origin: {kind: "manual"},
+    targets: [{scope: "line", number}], timings: ["morning"], value: {method: "separate", group_label}});
+  record.instructions = [packing(2, "別の薬の包"), packing(1, "合成朝包")];
+  const form = h.run("rxForm")(1, record, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    button(form, "処方内容").click();
+    const previous = {issued_on: "2026-10-01", prescription_id: 5, version: 2};
+    const ref = {position: 1, rp_no: 1, bucket: "dispensing_changed", drug_name: record.lines[0].drug_name,
+      source: {...previous, position: 2}, basis_kinds: ["packing"]};
+    const marks = {lines: [], missing: [], groups: [], mixes: []};
+    const entry = {kind: "packing", status: "different", current_number: 2, previous_number: 1,
+      previous_positions: [2], current_positions: [1], changed_axes: ["method"], uncomparable_axes: []};
+    const data = {previous, marks, comparison_state: "ok", line_pairs: [[2, 1], [1, 2]],
+      instruction_comparison: {status: "different", items: [entry]},
+      entry_summary: {status: "ready", dispensing: {show_comparison: true, changed_count: 1},
+        references: {dispensing_changed: [ref]}}};
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, data);
+    const inspect = async () => {
+      form.grid.changed();
+      h.flush(); await settle();
+      button(form.querySelector(".rx-entry-summary"), "変更 1薬").click();
+      const row = form.grid.rows()[0], text = content(row.querySelector(".rx-entry-basis"));
+      assert.ok(document.activeElement === row.inputs.drug_name);
+      assert.doesNotMatch(text, /別の薬の包/);
+      button(form, "元の位置へ").click();
+      return text;
+    };
+    assert.match(await inspect(), /今回.*追加指示2.*包装.*別包.*合成朝包.*朝.*変更あり（方法）/s);
+    for (const number of [1, null, 3]) {
+      entry.current_number = number;
+      assert.doesNotMatch(await inspect(), /合成朝包/);
+    }
+    delete data.instruction_comparison;
+    form.grid.loadInstructions([]);
+    form.grid.drawInstructions();
+    ref.basis_kinds = ["line_method_change"];
+    marks.lines.push({position: 1, previous_position: 2, state: "changed",
+      fields: [{key: "pack_exclusion", label: "包外", before: "遮光", after: "（空）"}]});
+    const removed = await inspect();
+    assert.match(removed, /包外　前回 遮光 → 今回 指定なし/);
+    assert.doesNotMatch(removed, /包装・加工の欄を確認/);
+    data.line_pairs = [];
+    assert.doesNotMatch(await inspect(), /遮光|指定なし/);
+    assert.equal(h.updated().length + h.reviews.length, 0);
   } finally {form.remove(); h.restore();}
 }
 
@@ -629,6 +708,7 @@ function checkComparisonWithoutInventedLinks() {
 
 module.exports = [whenPharmacy(collected("1876 未取得・年をまたぐ開始日・照合不能な対象", checkEntrySummaryStates)),
   whenPharmacy(collected("1876 単独の調製印の変更を比較・移動先・登録前に表示", checkStandalonePreparation)),
+  whenPharmacy(collected("1876 包装の今回値と包外解除の根拠を対象薬に表示", checkEntryMethodValues)),
   whenPharmacy(collected("1876 前回だけの調製と追加指示は対応の確定した薬に表示", checkRemovedPreparationBasis)),
   whenPharmacy(collected("1423 checkRxMarks", checkRxMarks)),
   whenPharmacy(collected("1730 checkComparisonWithoutInventedLinks", checkComparisonWithoutInventedLinks)),

@@ -8660,6 +8660,7 @@
      "rxHasPrnMinutes",
      "rxInput",
      "rxInstructionLine",
+     "rxInstructionSummary",
      "rxIsInfusion",
      "rxNotify",
      "rxPrescriptionEditionLabel",
@@ -8669,7 +8670,8 @@
      "rxReviewedAmount",
      "rxReviewedDosage",
      "rxRpNumbers",
-     "rxSupplementText"
+     "rxSupplementText",
+     "rxTargetLines"
     ],
     "pharmacy_directions.js": [
      "rxDirectionFormConflict"
