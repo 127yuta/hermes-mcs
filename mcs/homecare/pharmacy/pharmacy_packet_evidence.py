@@ -187,7 +187,7 @@ def _resolve_place_packets(slot, pkey, items, contradictions, pkt_unknowns, plac
     return clean
 
 
-def _build_places(place_cands, place_unconf, target_set):
+def _build_places(place_cands, place_unconf, targets_by_slot):
     places, all_copacked, total_packets, has_cands = [], set(), 0, False
     for pkey in sorted(set(place_cands) | set(place_unconf)):
         cands, unconf = place_cands[pkey], place_unconf[pkey]
@@ -202,16 +202,38 @@ def _build_places(place_cands, place_unconf, target_set):
         for c in cands:
             slot_targets[(c["day"], c["timing"])].update(_try_line_key(t) for t in c["matched_targets"])
         places.append({"place_kind": pkey[0], "place": pkey[1], "slots": [{"day": d, "timing": t} for d, t in p_slots], "target_lines": [_line_dict(k) for k in p_targets],
-                       "confirmed_copacked_lines": [_line_dict(k) for k in p_copacked], "confirmed_slot_count": sum(1 for ts in slot_targets.values() if ts == target_set),
+                       "confirmed_copacked_lines": [_line_dict(k) for k in p_copacked], "confirmed_slot_count": sum(1 for slot, ts in slot_targets.items() if ts == targets_by_slot[slot]),
                        "candidate_packet_count": p_count, "candidates": cands, "unconfirmed": unconf})
     return places, all_copacked, total_packets if has_cands else None
+
+
+def _in_scope(row, patient_id):
+    return (row.get("patient_id") == patient_id and row.get("current")
+            and not row.get("cancelled") and row.get("timing") != "prn")
+
+
+def pending_observations(patient_id, rows, item):
+    """未確定の予定に関係し得る観察版を返す。片側だけの日付も既知の境界として使う。"""
+    key = _try_line_key(item["target"])
+    day, timing = item.get("day"), item.get("timing")
+    refs = []
+    for row in rows:
+        if not _in_scope(row, patient_id) or key not in _row_target_keys(row, {key}):
+            continue
+        if timing and row.get("timing") not in (timing, "unknown"):
+            continue
+        start, end = row.get("starts_on"), row.get("ends_on")
+        if day and ((records.calendar_date(start) and day < start) or (records.calendar_date(end) and day > end)):
+            continue
+        refs.append(_obs_ref(row))
+    return _unique_refs(refs)
 
 
 def evaluate(patient_id, rows, target_lines, slots):
     """取得済みの現在観察行から対象包数候補と未確認範囲を副作用なく照合する。"""
     norm_targets, norm_slots = _normalize_inputs(target_lines, slots)
     target_set = set(norm_targets)
-    valid_rows = [r for r in rows if r.get("patient_id") == patient_id and r.get("current") and not r.get("cancelled") and r.get("timing") != "prn"]
+    valid_rows = [r for r in rows if _in_scope(r, patient_id)]
     known_lines = set(target_set)
     for row in valid_rows:
         packet = row.get("packet")
@@ -342,7 +364,7 @@ def evaluate(patient_id, rows, target_lines, slots):
         if deferred_hits[idx]:
             _add_unconf(place_unconf, top_unconf, dpk, None, dtim, drsn, sorted(deferred_hits[idx], key=_line_sort), [dref])
 
-    places, all_copacked, total_packets = _build_places(place_cands, place_unconf, target_set)
+    places, all_copacked, total_packets = _build_places(place_cands, place_unconf, dict.fromkeys(norm_slots, target_set))
     return {"patient_id": patient_id, "target_lines": [_line_dict(k) for k in norm_targets], "slots": [{"day": d, "timing": t} for d, t in norm_slots],
             "scheduled_dose_count": len(norm_slots), "confirmed_slot_count": confirmed_slots, "unconfirmed_slot_count": len(norm_slots) - confirmed_slots,
             "candidate_packet_count": total_packets, "complete": confirmed_slots == len(norm_slots) and not top_unconf,
@@ -356,3 +378,49 @@ def collect(db, patient, target_lines, slots, *, allowed=None):
     records.get(db, "patient", patient_id)
     rows = home._rows(db, "o.patient_id=?", (patient_id,), include_old=False, include_packet=True)
     return evaluate(patient_id, rows, target_lines, slots)
+
+
+def _merge_periodless(entries):
+    """対象薬が異なる時点にまたがる日付不明の観察を、場所・根拠ごとに一度だけ示す。"""
+    result, shared = [], {}
+    for row in entries:
+        if row["day"] is not None:
+            result.append(row)
+            continue
+        refs = tuple((r["observation_id"], r["version"], r["packet_id"]) for r in row["observations"])
+        key = row.get("place_kind"), row.get("place"), row["timing"], row["reason"], refs
+        if key not in shared:
+            shared[key] = (dict(row), set())
+            result.append(shared[key][0])
+        shared[key][1].update(map(_try_line_key, row["target_lines"]))
+    for row, targets in shared.values():
+        row["target_lines"] = [_line_dict(k) for k in sorted(targets, key=_line_sort)]
+    return result
+
+
+def evaluate_schedule(patient_id, rows, targets_by_slot):
+    """同じ対象行の時点を一括照合し、処方をまたぐ同一時点を一度だけ数える。"""
+    groups = defaultdict(list)
+    slots = sorted(targets_by_slot, key=lambda s: (s[0], _TIMING_ORDER[s[1]]))
+    for slot in slots:
+        groups[tuple(sorted(targets_by_slot[slot], key=_line_sort))].append(slot)
+    candidates, missing = defaultdict(list), defaultdict(list)
+    unconfirmed, confirmed = [], 0
+    for keys, moments in groups.items():
+        part = evaluate(patient_id, rows, [_line_dict(k) for k in keys], moments)
+        confirmed += part["confirmed_slot_count"]
+        unconfirmed.extend(part["unconfirmed"])
+        for place in part["places"]:
+            key = place["place_kind"], place["place"]
+            candidates[key].extend(place["candidates"])
+            missing[key].extend(place["unconfirmed"])
+    unconfirmed = _merge_periodless(unconfirmed)
+    for key in missing:
+        missing[key] = _merge_periodless(missing[key])
+    places, companions, count = _build_places(candidates, missing, targets_by_slot)
+    return dict(patient_id=patient_id, scheduled_dose_count=len(slots), confirmed_slot_count=confirmed,
+                unconfirmed_slot_count=len(slots) - confirmed, candidate_packet_count=count,
+                complete=confirmed == len(slots) and not unconfirmed, places=places, unconfirmed=unconfirmed,
+                confirmed_copacked_lines=[_line_dict(k) for k in sorted(companions, key=_line_sort)],
+                slots=[dict(day=d, timing=t, target_lines=[_line_dict(k) for k in sorted(targets_by_slot[d, t], key=_line_sort)])
+                       for d, t in slots])
