@@ -457,6 +457,26 @@ class OnetimeStore(TestCase):
         self.refused("onetime.expired", self.update, noted,
                      onetime={"echo": second["onetime"], "clear": True})
 
+    def test_correcting_the_dose_of_a_stopped_drug_cannot_recreate_the_mark(self):
+        second = self.marked()
+        self.w.create("2026-11-10", _lines("2026-11-10", names="C"), kind="temporary", institution="合成別院",
+                      changes=[_item("stop", start="2026-11-10", previous=_ref(second))])
+        changed = self.update(second, onetime={"echo": second["onetime"]}, lines=_lines(SECOND, amount="2"),
+                              prep_groups=EVENING_APART, mixes=[])
+        self.refused("onetime.protected", self.update, changed, onetime={"group_nos": [2, 3]})
+        self.assertEqual(self.carry(changed, lines=_lines(THIRD, amount="2")), {"action": "unset"})
+        self.refused("onetime.expired", self.update, changed, onetime={"echo": second["onetime"], "clear": True})
+
+    def test_corrected_normal_dose_cannot_restore_a_held_drug(self):
+        self.w.create("2026-10-10", _lines("2026-10-10", names="C"), kind="temporary", institution="合成別院",
+                      changes=[_item("hold", start="2026-10-10", previous=_ref(self.first),
+                                     confirmation="pending", pending_reason="period")])
+        normal = self.update(self.first, lines=_lines(FIRST, amount="2"), prep_groups=ONE_PACK, mixes=[])
+        second = self.register(normal, SECOND, lines=_lines(SECOND, amount="2"), groups=EVENING_APART,
+                               onetime={"group_nos": [2, 3]})
+        self.assertIsNone(second["onetime"]["normal"])
+        self.assertEqual(self.carry(second, lines=_lines(THIRD, amount="2")), {"action": "unset"})
+
     def test_missing_prior_edition_keeps_the_stop_unknown_and_protected(self):
         second = self.three_drugs()
         self.w.create("2026-11-10", _lines("2026-11-10", names="C"), kind="temporary", institution="合成別院",

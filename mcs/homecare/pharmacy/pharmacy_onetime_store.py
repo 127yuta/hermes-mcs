@@ -39,23 +39,21 @@ def _on(rx, order, rows):
 
 def _stop_reaches(source, position, rx, rows):
     """別版の行を指す中止が対象行に及ぶか。確実に別の行のときだけ外す。"""
-    if not positive(position) or position > len(source["lines"]):
-        return True
+    from pharmacy_medication_changes import product
     import pharmacy_regular_history as history
 
     try:
-        old_keys = history.correction_keys(source)
-        new_keys = history.correction_keys(rx)
-    except (IndexError, KeyError, TypeError, ValueError):
+        if not positive(position) or any(not positive(row) or row > len(rx["lines"]) for row in rows):
+            return True
+        # 用量・用法の訂正でもキーが変わる。中止された行が印の外に残っていることを確かめる。
+        prior = history.correction_keys(source)[position - 1]
+        keys = history.correction_keys(rx)
+        if not prior[0] or keys.count(prior) != 1 or keys.index(prior) + 1 in rows:
+            return True
+        stopped = product(source["lines"][position - 1])
+        return any(not keys[row - 1][0] or product(rx["lines"][row - 1]) == stopped for row in rows)
+    except (*_UNREADABLE, ValueError):
         return True
-    for row in rows:
-        if not positive(row) or row > len(new_keys):
-            return True
-        old, origin = old_keys[position - 1]
-        new, target = new_keys[row - 1]
-        if not ((origin and target and origin != target) or (old and new and old != new)):
-            return True
-    return False
 
 
 def _stopped(db, rx, rows, changes):
