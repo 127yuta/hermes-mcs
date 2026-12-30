@@ -352,7 +352,7 @@ const rxUsageHasSchedule = (() => {
   const duration = /^[1-9]\d{0,2}(?:日間|週間)分?/;
   const timing = /^、?((?:朝昼夕|朝昼|朝夕|昼夕|朝|昼|夕)食(?:直?[前後]|事中|2時間後)(?:と就寝前)?|起床時|就寝前)/;
   const clockExpr = /^、?((?:[01]?\d|2[0-3])時(?:、(?!.*(?:毎|ごと|おき|置き|あけ))(?:[01]?\d|2[0-3])時)*)(?!間|頃|ごろ)/;
-  const actionExpr = /^(服用|内服|うがい|口腔内塗布|塗布|貼付|湿布|点眼|点鼻|点耳|吸入|噴霧|撒布|消毒|浣腸|肛門挿入|肛門注入|膀胱注入|膀胱洗浄|膣内挿入|舌下|トローチ|バッカル)/;
+  const actionExpr = /^(服用|内服|うがい|鼻腔内洗浄|口腔内塗布|塗布|貼付|湿布|点眼|点鼻|点耳|吸入|噴霧|撒布|消毒|浣腸|肛門挿入|肛門注入|膀胱注入|膀胱洗浄|膣内挿入|舌下|トローチ|バッカル)/;
   const number = "0*[1-9]\\d?|[一二三四五六七八九十]";
   const dailyCount = new RegExp("^(" + number + ")[回度]");
   const divided = new RegExp("^分(" + number + ")");
@@ -381,7 +381,7 @@ const rxUsageHasSchedule = (() => {
     if (!times && !at && !clock && !dose && day !== "毎日" && !durationOnly) return null;
     if (day === "毎日") take(/^、?水で(?=服用)/);
     if (dose) take(/^を(?=服用|内服|\d)/);
-    if (at || clock) take(/^に(?=(?:服用|内服|うがい|口腔内塗布|塗布|貼付|湿布|点眼|点鼻|点耳|吸入|噴霧|撒布|消毒|浣腸|肛門挿入|肛門注入|膀胱注入|膀胱洗浄|膣内挿入|舌下|トローチ|バッカル))/);
+    if ((at || clock) && rest.startsWith("に") && actionExpr.test(rest.slice(1))) rest = rest.slice(1);
     const course = period || take(duration);
     const rawAction = take(actionExpr);
     const action = rawAction === "内服" ? "服用" : rawAction;

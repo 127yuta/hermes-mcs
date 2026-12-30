@@ -2065,20 +2065,21 @@ async function checkQrPackingScheduleUsageReuse() {
   const h = rxWorkspaceHarness();
   try {
     const open = async ({instruction, scope = {rp: 2}, supplement, entry = RX_TEST_AM, usage = entry.name,
-      amount = "1", secondDose, extraDrug = false, drafts = [], rpCount = 2}) => {
+      amount = "1", secondDose, extraDrug = false, drafts = [], rpCount = 2, freeInstructions, qrCode, formCode = "1"}) => {
       const {per_day} = entry;
+      const unit = formCode === "3" ? "本" : "錠";
       const numbers = Array.from({length: rpCount}, (_, i) => i + 1);
-      const record = {issued_on: "2026-12-20", product_units: {1: "錠", 2: secondDose?.unit ?? "錠"}, instruction_drafts: drafts,
+      const record = {issued_on: "2026-12-20", product_units: {1: unit, 2: secondDose?.unit ?? unit}, instruction_drafts: drafts,
         lines: numbers.map(rp_no => rxElectronicLine("合成錠" + rp_no, {rp_no, entry: {name: "", code: "", per_day},
-          amount, ...(rp_no === 2 ? secondDose : {}),
+          amount, form: formCode, unit, ...(rp_no === 2 ? secondDose : {}),
           supplements: supplement && rp_no === 2 ? [supplement] : []}))};
       if (extraDrug) record.lines.splice(2, 0, rxElectronicLine("合成錠追加", {rp_no: 2, entry: {name: "", code: "", per_day}}));
       // A resolved QR medicine includes the selection evidence required for preview.
       if (!supplement) for (const line of record.lines) line.selection_digest = "d".repeat(64);
-      const checks = numbers.map(rp => ({kind: "usage", rp, read: usage, source: null, per_day}));
+      const checks = numbers.map(rp => ({kind: "usage", rp, read: usage, source: null, per_day, code: qrCode}));
       const detail = {kind: "instruction", ...scope, read: instruction};
       if (instruction) checks.push(detail);
-      const draft = {source_kind: "rx", read_id: "scan-packing", record, checks};
+      const draft = {source_kind: "rx", read_id: "scan-packing", record, checks, free_instructions: freeInstructions};
       const form = h.run("rxForm")(1, record, () => {}, supplement ? {} : {read: draft});
       await settle();
       const [first, second] = form.grid.rps();
@@ -2114,6 +2115,14 @@ async function checkQrPackingScheduleUsageReuse() {
         h.type(form, "", source.inputs.usage);
       }
     };
+    const nasal = {code: "2P71000000000000", name: "１日１回　鼻腔内洗浄", forms: ["3"], per_day: 1, edition: "1", timings: []};
+    await check({usage: "1日1回", entry: nasal, qrCode: nasal.code, formCode: "3"}, true);
+    for (const text of ["一包化", "粉砕"]) {
+      await check({freeInstructions: [{text}]}, false);
+      for (const scope of [{rp: 2}, {line: 2}]) {
+        await check({freeInstructions: [{...scope, text: text + "：袋に曜日を印字"}]}, true);
+      }
+    }
     // The same restriction may be the 111 itself or part of a packing/crushing note.
     for (const text of restrictedSchedules) await check({usage: text}, false);
     const untimed = {...RX_TEST_AM, code: "1011000000000000", name: "１日１回　服用"};
@@ -2986,6 +2995,12 @@ async function checkSameUsageDevinFindings() {
     const morning = {code: "1011000400000000", name: "１日１回朝食後　服用", forms: ["1"], per_day: 1, edition: "1", timings: ["morning"]};
     const twice = {code: "1012000400000000", name: "１日２回朝夕食後　服用", forms: ["1"], per_day: 2, edition: "1", timings: ["morning", "evening"]};
     const waking = {...gargle, code: "2K71000400000000", name: "１日１回起床時　うがい"};
+    for (const time of ["起床時", "8時"]) {
+      const nasal = {...gargle, name: "１日１回" + time + "　鼻腔内洗浄"};
+      assert.equal(has("1日1回" + time + "に鼻腔内洗浄", 1, nasal, {original: true}), false);
+      assert.equal(has("1日1回", 1, nasal, {original: true}), true);
+      assert.equal(has("1日1回" + time + "に未知動作", 1, nasal, {original: true}), true);
+    }
     for (const text of ["1日1回", "1日1回うがい"]) {
       assert.equal(has(text, 1, waking, {original: true}), true);
       assert.equal(has(text, 1, gargle, {original: true}), false);
