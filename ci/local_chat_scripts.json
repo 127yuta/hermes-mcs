@@ -8508,6 +8508,7 @@
     "RX_KINDS",
     "RX_METHODS",
     "RX_PATIENT_CHANGED",
+    "rxCarryDay",
     "rxConfirmation",
     "rxDoLabel",
     "rxDoSourceKey",
@@ -8672,6 +8673,7 @@
      "rxBatchDays",
      "rxBatchHistory",
      "rxBatchNavigator",
+     "rxBatchPendingInput",
      "rxBatchStarts"
     ],
     "pharmacy_dose_view.js": [
@@ -9155,6 +9157,10 @@
     "residualLatestRx",
     "residualLineLabel",
     "residualPeriod",
+    "residualSplit",
+    "residualSplitComparison",
+    "residualSplitEvidence",
+    "residualSplitFields",
     "residualStepper",
     "residualUseEntry",
     "residualUseForm",
@@ -9162,6 +9168,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "csrfPost",
      "el",
      "sectionRuntime"
     ],
@@ -9195,6 +9202,7 @@
      "pharmacyHomeObservations"
     ],
     "pharmacy_rp_table.js": [
+     "rxLabeled",
      "rxShown"
     ],
     "pharmacy_editor.js": [
@@ -9204,6 +9212,7 @@
     ],
     "pharmacy_receipts.js": [
      "rxChoicePages",
+     "rxPagedChoices",
      "rxPaperAction",
      "rxPaperChoices",
      "rxPaperField",
@@ -9324,6 +9333,7 @@
     "rxMedicationOriginals",
     "rxMedicationPair",
     "rxMedicationTerms",
+    "rxPacketScope",
     "rxPeriodReferences",
     "rxPrepDetails",
     "rxPrescriptionDetail",
@@ -9360,8 +9370,10 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindDisclosureEscape",
      "el",
      "fail",
+     "plainRow",
      "readProblem",
      "reviewField",
      "rowTable"

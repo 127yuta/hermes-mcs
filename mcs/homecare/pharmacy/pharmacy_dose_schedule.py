@@ -1,7 +1,7 @@
-"""処方案を保存せず、1薬ごとの連日服用予定（予定日・服用時点・初回・最終回・予定回数）を根拠付きで展開する（#1800）。
+"""処方案を保存せず、1薬ごとの服用予定（予定日・服用時点・初回・最終回・予定回数）を根拠付きで展開する（#1800・#1801）。
 
 既存の薬切れ予測・期間確定・調剤量・処方保存は変更せず、純粋な計算と検証だけを行う。
-対象外・非連日・根拠不足は確定値や0回で穴埋めせず、分かる部分と未解決理由だけを返す。"""
+対象外・根拠不足は確定値や0回で穴埋めせず、分かる部分と未解決理由だけを返す。"""
 from __future__ import annotations
 
 import datetime
@@ -14,6 +14,8 @@ import pharmacy_directions
 import pharmacy_dosage
 from pharmacy_drug_links import drug_key as line_drug_key
 import pharmacy_expected as expected
+from pharmacy_instruction_fields import calendar_span
+import pharmacy_instructions as instructions_model
 from pharmacy_instructions import SCHEDULE_PATTERNS, START_BASES, positions as target_positions
 from pharmacy_medication_changes import SLOTS
 import pharmacy_usage
@@ -126,6 +128,12 @@ def _matching_instructions(item: dict, instructions, reasons: list[str], *, line
             if (not attached and targets is None) or (targets is not None and (not isinstance(targets, list) or not targets or any(not _valid_target(t) for t in targets))):
                 _add(reasons, "schedule_uncertain")
                 continue
+            if targets and inst.get("kind") == "schedule":
+                scopes = {t["scope"] for t in targets}
+                if (len(scopes) != 1 or scopes - {"line", "rp", "prescription"} or
+                        "line" in scopes and pos is None or "rp" in scopes and rp_no is None):
+                    _add(reasons, "schedule_uncertain")
+                    continue
             if attached if targets is None else any(t.get("scope") == "prescription" or (t.get("scope") == "rp" and rp_no is not None and t.get("number") == rp_no)
                                                     or (t.get("scope") == "line" and pos is not None and t.get("number") == pos) or (t.get("scope") == "mix" and mix_no is not None and t.get("number") == mix_no)
                                                     or (t.get("scope") == "group" and group_hit(t)) for t in targets):
@@ -322,55 +330,19 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
                 phases=phases, per_day=per_day, authoritative=bool(entry and usage == entry["name"]))
     _check_text(free_text, slots, reasons, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed",
                 phases=phases, per_day=per_day)
-    if (interval := item.get("interval_days")) is not None and (type(interval) is not int or interval != 1):
-        _add(reasons, "invalid_interval_days" if type(interval) is not int or interval < 1 else "spacing_unresolved")
+    if (interval := item.get("interval_days")) is not None and (type(interval) is not int or not 1 <= interval <= 31):
+        _add(reasons, "invalid_interval_days")
     if isinstance(direction, dict) and isinstance(direction.get("supplements"), list):
-        if any(pharmacy_directions.spacing({"interval_days": None, "direction": direction})):
-            _add(reasons, "supplement_spacing_unresolved")
         for sup in direction["supplements"]:
             if sup["kind"] == "1":
                 _add(reasons, "supplement_titration_unresolved")
-            elif sup["kind"] != "3":  # 隔日は上のspacingで保留済み
+            elif sup["kind"] != "3":  # 隔日は構造化日程と照合する
                 _check_text(_supplement_instruction(sup), slots, reasons, "supplement_non_daily_unresolved",
                             "supplement_conflict", "supplement_daily_unconfirmed", phases=phases, per_day=per_day)
     return slots, source
 
 
-def _inspect_schedules(item: dict, matched: list[dict], slots: list[str], reasons: list[str]) -> dict:
-    overrides, daily = {}, []
-    if (pat := item.get("schedule_pattern")) not in (None, "daily"):
-        _add(reasons, f"non_daily_schedule:{pat}" if isinstance(pat, str) and pat in _NON_DAILY else "non_daily_schedule:unknown")
-    for field, code in (("interruptions", "interruption"), ("holds", "hold"), ("steps", "steps")):
-        if item.get(field):
-            _add(reasons, f"non_daily_schedule:{code}")
-    scheds = [i for i in matched if i.get("kind") == "schedule"]
-    for inst in scheds:
-        val = inst.get("value") if isinstance(inst.get("value"), dict) else {}
-        pat = val.get("pattern")
-        if inst.get("status") != "confirmed":
-            _add(reasons, "schedule_unconfirmed")
-        elif isinstance(pat, str) and pat in _NON_DAILY:
-            _add(reasons, f"non_daily_schedule:{pat}")
-        elif pat != "daily":
-            _add(reasons, "schedule_uncertain")
-        else:
-            if (it := inst.get("timings")) is not None:
-                if not isinstance(it, list) or not it or any(not isinstance(s, str) or s not in pharmacy_usage.TIMING_WORDS for s in it) or len(set(it)) != len(it):
-                    _add(reasons, "schedule_uncertain")
-                    continue
-                if not slots or set(it) != set(slots):
-                    _add(reasons, "mixed_timing_schedule")
-                    continue
-            daily.append(inst)
-    if len(daily) > 1:
-        _add(reasons, "schedule_uncertain")
-    elif len(scheds) == 1 and len(daily) == 1:
-        inst, val = daily[0], daily[0]["value"]
-        overrides.update({k: inst[k] for k in ("starts_on", "ends_on") if inst.get(k) is not None}, **{k: val[k] for k in ("start_basis", "calendar_days", "dose_days", "per_day") if k in val})
-    return overrides
-
-
-def _resolve_dates(item: dict, overrides: dict, reasons: list[str], max_days: int):
+def _resolve_dates(item: dict, reasons: list[str], max_days: int):
     def pick(vals, conflict, invalid):
         raw = [v for v in vals if v is not None and v != ""]
         if any(not isinstance(v, str) for v in raw):
@@ -381,28 +353,23 @@ def _resolve_dates(item: dict, overrides: dict, reasons: list[str], max_days: in
     def pos(raw):
         return _add(reasons, "invalid_days") if raw is not None and (type(raw) is not int or raw < 1) else raw
 
-    def merge_pos(a, b):
-        va, vb = pos(a), pos(b)
-        return (_add(reasons, "days_conflict"), va)[1] if None not in (va, vb) and va != vb else (va if va is not None else vb)
-
-    bases = [b for b in (item.get("start_basis"), overrides.get("start_basis")) if b is not None]
-    for b in bases:
-        if err := ("invalid_start_basis" if not isinstance(b, str) else "issue_day_not_start" if b in ("issued_on", "issue_day_substituted", "issue_date")
-                   else "start_unknown" if b == "unknown" else "invalid_start_basis" if b not in START_BASES else None):
-            _add(reasons, err)
-    if len({b for b in bases if isinstance(b, str)}) > 1:
-        _add(reasons, "start_conflict")
-    start_basis = "unknown" if "unknown" in bases else (bases[0] if bases and isinstance(bases[0], str) else None)
-    raw_start = pick((item.get("starts_on"), item.get("started_on"), overrides.get("starts_on")), "start_conflict", "invalid_starts_on")
+    start_basis = item.get("start_basis")
+    if start_basis in ("issued_on", "issue_day_substituted", "issue_date"):
+        _add(reasons, "issue_day_not_start")
+    elif start_basis == "unknown":
+        _add(reasons, "start_unknown")
+    elif start_basis is not None and start_basis not in START_BASES:
+        _add(reasons, "invalid_start_basis")
+        start_basis = None
+    raw_start = pick((item.get("starts_on"), item.get("started_on")), "start_conflict", "invalid_starts_on")
     starts_on = None if ({"start_unknown", "issue_day_not_start", "invalid_start_basis", "start_conflict"} & set(reasons)) else raw_start
     if not raw_start and not ({"start_conflict", "invalid_starts_on", "start_unknown", "issue_day_not_start", "invalid_start_basis"} & set(reasons)):
         _add(reasons, "issue_day_not_start" if item.get("issued_on") else "start_missing")
-    explicit_end = pick((item.get("ends_on"), item.get("ended_on"), overrides.get("ends_on")), "end_conflict", "invalid_ends_on")
+    explicit_end = pick((item.get("ends_on"), item.get("ended_on")), "end_conflict", "invalid_ends_on")
     days_kind = item.get("days_kind")
     if days_kind is not None and (not isinstance(days_kind, str) or days_kind not in DAYS_KINDS):
         days_kind = _add(reasons, "invalid_days_kind")
-    counts = {"calendar_days": merge_pos(item.get("calendar_days"), overrides.get("calendar_days")),
-              "consecutive_days": pos(item.get("consecutive_days")), "dose_days": merge_pos(item.get("dose_days"), overrides.get("dose_days"))}
+    counts = {kind: pos(item.get(kind)) for kind in DAYS_KINDS}
     if (gdays := pos(item.get("days"))) is not None and "invalid_days_kind" not in reasons and (days_kind is not None or not explicit_end):
         bucket = days_kind or "consecutive_days"
         if counts[bucket] not in (None, gdays):
@@ -454,7 +421,7 @@ def _boundary(raw, slots: list[str], reasons: list[str], prefix: str) -> str | N
 
 def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=None,
                          position=None, max_days: int = MAX_PLAN_DAYS) -> dict:
-    """1薬の連日服用予定を副作用なしで展開する。根拠不足・対象外・上限超過は確定値や0回で補わない。"""
+    """1薬の服用予定を副作用なしで展開する。根拠不足・対象外・上限超過は確定値や0回で補わない。"""
     if not isinstance(item, dict) or type(max_days) is not int or not 1 <= max_days <= _MAX_PLAN_DAYS_HARD:
         raise ValueError("invalid schedule input")
     safe = {k: item[k] for k in ("drug_name", "code_system", "drug_code") if isinstance(item.get(k), str)}
@@ -473,10 +440,29 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
         return _result(key, item, "excluded", basis, exclusion_reason=exclusion, starts_on=raw_s if isinstance(raw_s, str) and calendar_date(raw_s) else None, ends_on=raw_e if isinstance(raw_e, str) and calendar_date(raw_e) else None)
 
     slots, timing_source = _resolve_timings(item, direction, entry, reasons)
-    overrides = _inspect_schedules(item, matched, slots, reasons)
-    if (opd := overrides.get("per_day")) is not None:
-        _add(reasons, "invalid_per_day") if type(opd) is not int or opd < 1 else (_add(reasons, "per_day_timings_conflict") if slots and opd != len(slots) else None)
-    starts_on, ends_on, span, start_basis, days_kind, end_derivation, truncated = _resolve_dates(item, overrides, reasons, max_days)
+    rules = [r for r in matched if r.get("kind") == "schedule"]
+    if (pat := item.get("schedule_pattern")) not in (None, "daily"):
+        _add(reasons, f"non_daily_schedule:{pat}" if isinstance(pat, str) and pat in _NON_DAILY else "non_daily_schedule:unknown")
+    if item.get("steps"):
+        _add(reasons, "non_daily_schedule:steps")
+    if item.get("unreadable_instructions"):
+        _add(reasons, "schedule_uncertain")
+    interval = item.get("interval_days") if "invalid_interval_days" not in reasons else None
+    _, supplemental = pharmacy_directions.spacing({"interval_days": interval, "direction": direction if direction and direction.get("supplements") else None})
+    if supplemental:
+        covered = set()
+        for rule in rules:
+            value = rule.get("value")
+            if rule.get("status") == "confirmed" and isinstance(value, dict) and value.get("pattern") == "every_other_day":
+                times = rule.get("timings")
+                covered.update(t for t in slots if times is None or isinstance(times, list) and t in times)
+        if interval not in (None, 2) or (interval is None and covered != set(slots)) or any(
+                _compact_text(t) != "隔日" for t in supplemental):
+            _add(reasons, "supplement_spacing_unresolved")
+    if rules or interval and interval > 1 or item.get("interruptions") or item.get("holds"):
+        basis["timing_source"] = timing_source
+        return _expand_courses(key, item, basis, slots, rules, reasons, max_days, 2 if supplemental else interval)
+    starts_on, ends_on, span, start_basis, days_kind, end_derivation, truncated = _resolve_dates(item, reasons, max_days)
     basis.update(start_basis=start_basis, days_kind=days_kind, end_derivation=end_derivation, timing_source=timing_source)
     first_t, last_t = _boundary(item.get("first_timing"), slots, reasons, "first"), _boundary(item.get("last_timing"), slots, reasons, "last")
     if first_t and last_t and starts_on and starts_on == ends_on and SLOTS.index(first_t) > SLOTS.index(last_t):
@@ -502,3 +488,334 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
 def expand_prescription_schedules(lines, *, instructions=None, groups=None, max_days: int = MAX_PLAN_DAYS) -> list[dict]:
     """処方内の複数薬（同包を含む）を1薬ごとに独立展開して返す。入力や保存状態は変更しない。"""
     return [expand_drug_schedule(line, instructions=instructions, lines=lines, groups=groups, max_days=max_days, position=(line.get("position") if isinstance(line, dict) and line.get("position") is not None else idx)) for idx, line in enumerate(lines, 1)]
+
+
+def _validated_value(rule, reasons):
+    """保存時の検査を共用する。段階の日付だけは重なりの根拠を失わないよう個別に照合する。"""
+    value = rule.get("value")
+    if not isinstance(value, dict):
+        raise ValueError
+    period = {k: rule[k] for k in ("starts_on", "ends_on") if rule.get(k) is not None}
+    if value.get("start_basis") == "unknown":
+        _add(reasons, "start_unknown")
+        raise ValueError
+    if value.get("pattern") != "titration":
+        return instructions_model._schedule(value, "line", period)
+    steps = value.get("steps")
+    if not isinstance(steps, list) or not 2 <= len(steps) <= instructions_model.MAX_STEPS:
+        raise ValueError
+    undated = []
+    for step in steps:
+        if not isinstance(step, dict):
+            raise ValueError
+        undated.append({k: v for k, v in step.items() if k not in ("starts_on", "ends_on")})
+    clean = instructions_model._schedule(dict(value, steps=undated), "line", period)
+    for source, step in zip(steps, clean["steps"]):
+        start, end = source.get("starts_on"), source.get("ends_on")
+        if not calendar_date(start) or not calendar_date(end) or start > end or (
+                "days" in step and step["days"] != calendar_span(start, end)):
+            _add(reasons, "step_period_unknown")
+            continue
+        step.update(starts_on=start, ends_on=end)
+    return clean
+
+
+def _course(line, rule, timings, number, interval, reasons, pending):
+    """1指示の期間と適用時点を確定する。処方日・交付日数で欠損を補わない。"""
+    start = rule.get("starts_on") or line["started_on"]
+    end = rule.get("ends_on") or line["ended_on"]
+
+    def defer(reason=None):
+        if reason:
+            _add(reasons, reason)
+        if number:
+            # 行や段階から補った日付で期間が逆転したら、指示に明記された境界だけを使う。
+            bounds = (rule.get("starts_on"), rule.get("ends_on")) if start and end and start > end else (start, end)
+            pending.append((*bounds, timings))
+        return None
+
+    if start and end and start > end:
+        return defer("end_before_start")
+
+    try:
+        value = _validated_value(rule, reasons)
+        pattern = value["pattern"]
+        start, detail = expected._schedule_dates(line, dict(rule, value=value))
+    except OverflowError:
+        return defer("period_limit_exceeded")
+    except (TypeError, ValueError, KeyError):
+        raw = rule.get("value")
+        pattern = raw.get("pattern") if isinstance(raw, dict) else None
+        if isinstance(raw, dict) and "per_day" in raw and type(raw["per_day"]) is not int:
+            _add(reasons, "invalid_per_day")
+        return defer(f"non_daily_schedule:{pattern}" if isinstance(pattern, str) and pattern in _NON_DAILY else "schedule_uncertain")
+    end = detail["end"].isoformat() if detail else None
+    derivation = detail["derivation"] if detail else "schedule_titration_end"
+    if not end and start and start == line["started_on"] and line["derived_end"] and (
+            line["derivation"] == "calendar_days" or pattern == "daily" and (interval or 1) == 1):
+        if line["derivation"] == "consecutive_days" and any(
+                a <= line["derived_end"] and start <= b and set(timings).intersection(times)
+                for a, b, times in line["rests"]):
+            return defer("end_missing")
+        end, derivation = line["derived_end"], line["derivation"]
+    steps = value.get("steps", ())
+    if pattern == "titration":
+        dated = [s for s in steps if s.get("starts_on")]
+        if not dated:
+            return defer()
+        start = start or min(s["starts_on"] for s in dated)
+        end = end or max(s["ends_on"] for s in dated)
+        if any(s["starts_on"] < start or s["ends_on"] > end for s in dated):
+            return defer("step_outside_period")
+    if not start or not end or start > end:
+        return defer("start_missing" if not start else "end_missing" if not end else "end_before_start")
+    span = calendar_span(start, end)
+    if value.get("calendar_days", span) != span and not (
+            pattern == "specific_dates" and span < value["calendar_days"] and
+            (not (rule.get("starts_on") or line["started_on"]) or not (rule.get("ends_on") or line["ended_on"]))):
+        return defer("days_end_conflict")
+    if pattern == "cycle":
+        if value.get("phase") not in ("on", "off"):
+            _add(reasons, "non_daily_schedule:cycle")
+            return defer("cycle_phase_unknown")
+        if "cycles" in value and span > value["cycles"] * (value["on_days"] + value["off_days"]):
+            return defer("cycle_limit_exceeded")
+    if pattern == "specific_dates" and (value["dates"][0] < start or value["dates"][-1] > end):
+        return defer("dates_outside_period")
+    if number and interval and interval > 1:
+        if pattern != "every_other_day" or interval != 2 or (
+                line["started_on"] and not expected.schedule_due(start, line["started_on"], interval=2)):
+            return defer("spacing_conflict")
+    for part in steps or [value]:
+        if "per_day" in part and part["per_day"] != len(part.get("timings") or rule.get("timings") or timings):
+            return defer("per_day_timings_conflict")
+    if any(not set(s.get("timings", ())).issubset(timings) for s in steps):
+        return defer("step_timings_unresolved")
+    return {"start": start, "end": end, "value": value, "timings": timings, "source": number,
+            "interval": 2 if pattern == "every_other_day" else interval if not number else None,
+            "derivation": derivation}
+
+
+def _parts(course, day, offset):
+    value = course["value"]
+    pattern = value["pattern"]
+    if pattern == "titration":
+        return [("dose", i) for i, step in enumerate(value["steps"], 1)
+                if step.get("starts_on") and step["starts_on"] <= day <= step["ends_on"]] or [("gap", None)]
+    if pattern == "alternating":
+        return [("dose", offset % len(value["steps"]) + 1)]
+    if pattern == "cycle":
+        on = value["on_days"]
+        phase = on if value["phase"] == "off" else 0
+        return [("dose" if (offset + phase) % (on + value["off_days"]) < on else "rest", None)]
+    due = expected.schedule_due(day, course["start"], value.get("weekdays"), course["interval"], value.get("dates"))
+    return [("dose" if due else "excluded", None)]
+
+
+def _course_days(course, until, reasons):
+    start, end, value = course["start"], course["end"], course["value"]
+    rows, count = [], 0
+    anchor = datetime.date.fromisoformat(start)
+    for offset in range(calendar_span(start, min(end, until))):
+        day = (anchor + datetime.timedelta(days=offset)).isoformat()
+        parts = _parts(course, day, offset)
+        if len(parts) > 1:
+            _add(reasons, "step_overlap")
+        has_dose = False
+        for kind, step in parts:
+            timings = course["timings"]
+            if step and (specified := value["steps"][step - 1].get("timings")):
+                timings = [t for t in timings if t in specified]
+            if timings:
+                has_dose |= kind == "dose"
+                rows.append((day, {"source": course["source"], "step": step, "kind": kind, "timings": timings}))
+        count += has_dose
+    if end <= until and (value.get("dose_days", count) != count or not count and value["pattern"] == "weekdays"):
+        _add(reasons, "dose_days_conflict")
+        return []
+    if end > until and value.get("dose_days"):
+        return []
+    return rows
+
+
+def _courses(line, rules, slots, interval, reasons):
+    """日程が指定されていない時点だけ、薬品行の期間と間隔を使う。"""
+    selected = {}
+    pending = []
+    for timing, checks, confirmed in expected.split_timing_schedules(rules, slots):
+        times = [timing] if timing else slots
+        for start, end in checks:
+            pending.append((start, end, times))
+        for rule in confirmed or (None,):
+            selected.setdefault(id(rule), []).extend(times)
+    if pending:
+        _add(reasons, "schedule_unconfirmed")
+    courses = []
+    for number, rule in enumerate([None, *rules]):
+        if times := selected.get(id(rule)):
+            source = rule or {"value": {"pattern": "daily"}}
+            if course := _course(line, source, times, number, interval, reasons, pending):
+                courses.append(course)
+    return courses, pending
+
+
+def _exceptions(item, slots, pending, reasons):
+    rests = []
+    for field in ("holds", "interruptions"):
+        entries = item.get(field) or []
+        if not isinstance(entries, list):
+            return _add(reasons, "schedule_uncertain")
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.keys() - {"starts_on", "ends_on", "timings"}:
+                return _add(reasons, "schedule_uncertain")
+            start, end = entry.get("starts_on"), entry.get("ends_on")
+            times = _decode_timings(entry.get("timings"), reasons) if "timings" in entry else slots
+            if (not calendar_date(start) or end is not None and (not calendar_date(end) or end < start)
+                    or not times or not set(times) <= set(slots)):
+                return _add(reasons, "schedule_uncertain")
+            if field == "holds" and end:
+                rests.append((start, end, times))
+            else:
+                pending.append((start, end, times))
+                _add(reasons, "interruption")
+    return rests
+
+
+def _course_gaps(courses, slots, days, until):
+    """同じ時点の別指示の間には、行の通常用法を補わない。"""
+    for slot in slots:
+        spans = sorted((c["start"], c["end"]) for c in courses if slot in c["timings"])
+        covered = None
+        for start, end in spans:
+            if covered and covered < until:
+                anchor = datetime.date.fromisoformat(covered)
+                for offset in range(1, min(calendar_span(covered, start) - 1, calendar_span(covered, until))):
+                    date = (anchor + datetime.timedelta(days=offset)).isoformat()
+                    days.setdefault(date, []).append({"kind": "gap", "timings": [slot]})
+            covered = max(covered or end, end)
+
+
+def _daily_evidence(days, slots, pending, rests, first, last, first_t, last_t, reasons):
+    schedule = []
+    for day, evidence in sorted(days.items()):
+        timings = []
+        for slot in slots:
+            if day == first and first_t and SLOTS.index(slot) < SLOTS.index(first_t):
+                continue
+            if day == last and last_t and SLOTS.index(slot) > SLOTS.index(last_t):
+                continue
+            if any((not a or a <= day) and (not b or day <= b) and slot in times for a, b, times in pending):
+                evidence.append({"kind": "check", "timings": [slot]})
+                continue
+            for index, (a, b, times) in enumerate(rests, 1):
+                if a <= day <= b and slot in times:
+                    evidence.append({"kind": "rest", "timings": [slot], "source": "hold", "hold": index})
+            kinds = [e["kind"] for e in evidence if slot in e["timings"]]
+            if "gap" in kinds and "rest" not in kinds:
+                _add(reasons, "schedule_gap")
+            if kinds.count("dose") + kinds.count("rest") > 1:
+                _add(reasons, "schedule_overlap")
+            elif "dose" in kinds:
+                timings.append(slot)
+        if timings:
+            schedule.append({"date": day, "timings": timings})
+    return schedule
+
+
+def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval):
+    # 行の服用日数は全時点を合わせた日付集合と照合する。交付日数は期間に変換しない。
+    counts = [item.get("dose_days")]
+    if item.get("days_kind") == "dose_days":
+        counts.append(item.get("days"))
+    if any(n is not None and (type(n) is not int or n < 1) for n in counts):
+        _add(reasons, "invalid_days")
+    row = dict(item, dose_days=None, days=item.get("days") if item.get("days_kind") in ("calendar_days", "consecutive_days") else None)
+    local = []
+    start, end, _, _, _, derivation, _ = _resolve_dates(row, local, limit)
+    for code in local:
+        if code not in ("start_missing", "issue_day_not_start", "end_missing", "period_limit_exceeded") or (
+                code == "issue_day_not_start" and item.get("start_basis") in ("issued_on", "issue_date", "issue_day_substituted")):
+            _add(reasons, code)
+    first_t = _boundary(item.get("first_timing"), slots, reasons, "first")
+    last_t = _boundary(item.get("last_timing"), slots, reasons, "last")
+    for rule in rules:
+        times = rule.get("timings")
+        if times is not None and (not isinstance(times, list) or not times or
+                                  any(t not in slots for t in times) or len(set(times)) != len(times)):
+            _add(reasons, "schedule_uncertain")
+        if rule.get("_needsReconfirm") or not rule.get("status") or any(
+                rule.get(k) is not None and not calendar_date(rule[k]) for k in ("starts_on", "ends_on")):
+            _add(reasons, "schedule_uncertain")
+        if calendar_date(rule.get("starts_on")) and calendar_date(rule.get("ends_on")) and rule["starts_on"] > rule["ends_on"]:
+            _add(reasons, "end_before_start")
+        value = rule.get("value")
+        if isinstance(value, dict) and value.get("start_basis") not in (None, "unknown", item.get("start_basis")) and item.get("start_basis") and not rule.get("starts_on"):
+            _add(reasons, "start_conflict")
+            start = end = None
+        if isinstance(value, dict) and value.get("calendar_days") and item.get("calendar_days") not in (None, value["calendar_days"]):
+            _add(reasons, "days_conflict")
+    derived_end = end if derivation != "explicit_end" else None
+    if derivation != "explicit_end":
+        end = None
+    result = _result(key, item, "unresolved", basis, timings=slots, starts_on=start, ends_on=end, unresolved_reasons=reasons)
+    if reasons or not slots:
+        return result
+    interruptions = []
+    rests = _exceptions(item, slots, interruptions, reasons)
+    if rests is None:
+        return result
+    line = {"started_on": start, "ended_on": end, "days": None, "interval_days": interval,
+            "derived_end": derived_end, "derivation": derivation, "rests": rests}
+    courses, pending = _courses(line, rules, slots, interval, reasons)
+    pending.extend(interruptions)
+    if not courses:
+        if "start_missing" in reasons and "issue_day_not_start" in local:
+            _add(reasons, "issue_day_not_start")
+        if "end_missing" in reasons and any(n is not None for n in counts):
+            _add(reasons, "dose_days_without_end")
+        result["truncated"] = "period_limit_exceeded" in reasons
+        return result
+    first = min(c["start"] for c in courses)
+    last = max(c["end"] for c in courses)
+    if first == last and first_t and last_t and SLOTS.index(first_t) > SLOTS.index(last_t):
+        _add(reasons, "same_day_timing_reversed")
+        return result
+    truncated = calendar_span(first, last) > limit or "period_limit_exceeded" in reasons
+    until = last
+    if calendar_span(first, last) > limit:
+        _add(reasons, "period_limit_exceeded")
+        until = (datetime.date.fromisoformat(first) + datetime.timedelta(days=limit - 1)).isoformat()
+    days = {}
+    for course in courses:
+        parts = _course_days(course, until, reasons)
+        if not parts and course["start"] <= until:
+            pending.append((course["start"], course["end"], course["timings"]))
+        for day, part in parts:
+            days.setdefault(day, []).append(part)
+    _course_gaps(courses, slots, days, until)
+    schedule = _daily_evidence(days, slots, pending, rests, first, last, first_t, last_t, reasons)
+    if truncated and any(n is not None for n in counts):
+        schedule = []
+    if not reasons and any(n not in (None, len(schedule)) for n in counts):
+        _add(reasons, "dose_days_conflict")
+        schedule = []
+    if first_t and (not schedule or schedule[0]["date"] != first or schedule[0]["timings"][0] != first_t):
+        _add(reasons, "boundary_not_scheduled")
+    if last_t and not truncated and (not schedule or schedule[-1]["date"] != last or schedule[-1]["timings"][-1] != last_t):
+        _add(reasons, "boundary_not_scheduled")
+    basis["days"] = days
+    basis["courses"] = [{"source": c["source"], "pattern": c["value"]["pattern"], "starts_on": c["start"],
+                         "ends_on": c["end"], "timings": c["timings"], "interval_days": c["interval"],
+                         "start_basis": c["value"].get("start_basis", item.get("start_basis")), "end_derivation": c["derivation"]} for c in courses]
+    if not reasons or reasons == ["period_limit_exceeded"]:
+        if len(courses) == 1:
+            basis["start_basis"] = courses[0]["value"].get("start_basis", basis["start_basis"])
+            basis["end_derivation"] = courses[0]["derivation"] if courses[0]["source"] else derivation
+        result.update(starts_on=first, ends_on=last)
+        if schedule:
+            result["first_dose"] = {"date": schedule[0]["date"], "timing": schedule[0]["timings"][0]}
+            if not truncated:
+                result["last_dose"] = {"date": schedule[-1]["date"], "timing": schedule[-1]["timings"][-1]}
+    if not reasons:
+        result.update(status="resolved", dosing_days=len(schedule), planned_doses=sum(len(d["timings"]) for d in schedule))
+    return dict(result, schedule=schedule, truncated=truncated)

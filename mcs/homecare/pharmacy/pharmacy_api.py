@@ -27,12 +27,14 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_rp_split_review as split_review
 import pharmacy_read_mappings as read_mappings
 import pharmacy_read_session as read_session
+import pharmacy_evidence_resume as evidence_resume
 import pharmacy_read_matches as read_matches
 import pharmacy_registration as registration
 import pharmacy_sources as sources
 import pharmacy_checklist
 import pharmacy_staff
 import pharmacy_entry_stats
+import pharmacy_entry_preview as entry_preview
 import pharmacy_prep
 import pharmacy_supply
 import pharmacy_supply_observations as supply_observations
@@ -1709,6 +1711,10 @@ def _write_prescription_preview(db, body, op, ctx):
         digest, _, evidence_shown = registration_evidence.review(db, body, draft, read, ctx, base=digest)
         shown.update(evidence_shown)
     shown.update(registration_evidence.proposals(db, draft))
+    if "entry_summary" in body:
+        if body["entry_summary"] is not True:
+            raise InvalidFields(["entry_summary"])
+        shown["entry_summary"] = entry_preview.summarize(draft, shown)
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in (*prescriptions.HEADER_FIELDS, "issued_on_basis")
                        if field in draft}, "digest": digest,
@@ -2241,6 +2247,9 @@ WRITES = {
     "prescription.preview": homecare_registry.write(
         _write_prescription_preview, actor="none", transactional=False, idempotent=True, level="nonclinical_write",
         snapshot=True),
+    "prescription.recheck": homecare_registry.write(
+        evidence_resume.review, actor="none", transactional=False, level="nonclinical_write",
+        row_refs=_PRESCRIPTION, snapshot=True),
     "prescription.reconcile-preview": homecare_registry.write(
         dispensing_api.preview, transactional=False, idempotent=True, level="nonclinical_write",
         row_refs=_RECONCILE_REFS, snapshot=True),

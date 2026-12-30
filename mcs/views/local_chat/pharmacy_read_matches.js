@@ -374,7 +374,7 @@ function rxPriorValue({key, label, before, after}) {
   return `${label} ${before} → ${after}`;
 }
 
-function rxPriorDrugNotes(data, rows, extra) {
+function rxPriorDrugNotes(data, rows, extra, changes) {
   const {marks, instruction_comparison: instructions} = data;
   const changed = new Set(), uncertain = new Set();
   let added = 0, missing = 0, unresolved = 0;
@@ -396,6 +396,7 @@ function rxPriorDrugNotes(data, rows, extra) {
     } else if (state !== "changed" || !Number.isSafeInteger(old) || old < 1 || prior.indexOf(old) !== prior.lastIndexOf(old)) {
       note(position, "前回と比較不能（対応不明）", false, true);
     } else {
+      changes.set(position, fields);
       note(position, `前回${old}行目から変更　` + fields.map(rxPriorValue).join("、"), true);
     }
   }
@@ -520,7 +521,7 @@ function rxPaperComparison(view, rows, extra, kinds) {
     "薬剤・受付欄に変更なし";
 }
 
-function rxComparisonList(data, rows, {available, jump, list = {}, sources = []}) {
+function rxComparisonList(data, rows, {available, jump, list = {}, sources = [], changeNavigation}, changes) {
   const status = el("span", "", "hc-quiet", {role: "status"});
   const filter = el("button", "", "text-button rx-compare-filter", {type: "button"});
   const hidden = rows.filter(notes => !notes.length).length;
@@ -562,7 +563,15 @@ function rxComparisonList(data, rows, {available, jump, list = {}, sources = []}
     refresh();
   };
   refresh();
-  return [el("div", null, "rx-read-heading", status, filter), el("ul", null, "rx-differences", ...items)];
+  const reasons = changeNavigation && changeNavigation(sources.map((row, i) => {
+    const fields = new Set((changes.get(i + 1) || []).map(({key}) =>
+      key === "dose" || key === "daily" ? "amount" : key === "usage_code" ? "usage" : key));
+    return {row, fields, timings: data.lines[i].timings};
+  }), () => {
+    const saved = all;
+    return () => {all = saved; refresh();};
+  });
+  return [...(reasons || []), el("div", null, "rx-read-heading", status, filter), el("ul", null, "rx-differences", ...items)];
 }
 
 // checked_edges covers every saved drug, including unmatched drugs and split dispensings.
@@ -608,7 +617,7 @@ function rxRegularComparison(data) {
 function rxPrescriptionComparison(data, options) {
   const {reviewing, copy, defaults, current, kinds} = options;
   const {previous, comparison_state: state, three_layer: view, dispensing_link: link} = data;
-  const parts = [], extra = [], rows = data.lines.map(() => []);
+  const parts = [], extra = [], rows = data.lines.map(() => []), changes = new Map();
   const heading = (label, source) => el("h3", label, "", el("small", "　" + source, "hc-quiet"));
   const list = items => el("ul", null, "rx-differences", items.map(text => el("li", text)));
   if (!reviewing && data.header && (previous || copy || view)) {
@@ -617,7 +626,7 @@ function rxPrescriptionComparison(data, options) {
   if (previous) {
     parts.push(heading("前回との違い", "比較元　" + rxComparisonSource(previous)));
     // The final review keeps the complete server wording, in the digest's order.
-    if (!reviewing && data.marks) parts.push(el("p", rxPriorDrugNotes(data, rows, extra)));
+    if (!reviewing && data.marks) parts.push(el("p", rxPriorDrugNotes(data, rows, extra, changes)));
     else if (data.differences?.length) parts.push(list(data.differences));
     else if (!data.instruction_comparison) parts.push(el("p", "薬剤・調製欄に変更なし", "hc-quiet"));
   } else if (!reviewing || data.regular_references || ["unreadable_direction", "unreadable_targets"].includes(state)) {
@@ -679,7 +688,7 @@ function rxPrescriptionComparison(data, options) {
   if (extra.length) parts.push(list(extra));
   if (previous && data.marks || view?.layers?.paper_origin?.present || rows.some(notes => notes.length)) {
     if (unverifiedBook) for (const row of rows) row.push("手帳と比較不能（照合先を確認）");
-    parts.push(...rxComparisonList(data, rows, options));
+    parts.push(...rxComparisonList(data, rows, options, changes));
   }
   if (data.expected_next) parts.push(el("p", `次回の見込み　${dayLabel(data.expected_next)}`));
   return parts;

@@ -897,8 +897,9 @@ function rxViewTiming(body, model, jump, schedules) {
   // This view owns its filters. Keep the original row buttons (including the
   // editor's selected row and return point) and the unfiltered source list.
   function render() {
-    const redraw = day !== date.value;
+    const previous = day;
     day = date.value;
+    const crossed = period => rxDoseOnDay(period, previous) !== rxDoseOnDay(period, day);
     for (const {key, th, button} of headers) {
       th.hidden = !!timing && key !== timing;
       button.setAttribute("aria-pressed", String(key === timing));
@@ -906,7 +907,13 @@ function rxViewTiming(body, model, jump, schedules) {
     let visible = 0, unknown = 0;
     const other = new Map();
     for (const {row, tr, only, cells} of timed) {
-      const checks = schedules.get(row).filter(p => p.check && rxDoseOnDay(p, day));
+      const courses = schedules.get(row);
+      // Keep an open source when the same instructions still apply. A group can
+      // quote other medicines' dates. Incomplete periods have different all-days checks.
+      const redraw = previous !== day && (row.groups.length ||
+        courses.some(p => p.check || p.dates || rxDosePeriodCheck(p.starts_on, p.ends_on) || crossed(p)) ||
+        row.instructions.some(({item}) => crossed(item)));
+      const checks = courses.filter(p => p.check && rxDoseOnDay(p, day));
       const context = {day, model, jump, known, schedules, checks};
       for (const slot of cells) {
         const {cell, key, periods} = slot;
@@ -931,6 +938,17 @@ function rxViewTiming(body, model, jump, schedules) {
     reset.hidden = !timing && !selected && !day;
   }
   if (timed.length) {
+    // A trip to the editor rebuilds the table. Only live row identities can
+    // carry a single-drug filter across that rebuild, never its row number.
+    table.captureFilter = () => ({day, timing, source: selected?.source, key: selected?.key});
+    table.restoreFilter = saved => {
+      const target = saved.source && timed.find(({row}) => row.source === saved.source && row.key === saved.key);
+      if (!index.current() || saved.source && !target || saved.timing && !columns.includes(saved.timing) ||
+          saved.day && !index.byDate.size) return false;
+      date.value = saved.day;
+      filter(saved.timing, target?.row || null);
+      return true;
+    };
     reset.onclick = () => {
       if (!index.current()) return;
       const back = headers.find(h => h.key === timing)?.button || timed.find(t => t.row === selected)?.only || date;

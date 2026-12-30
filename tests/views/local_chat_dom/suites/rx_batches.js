@@ -1246,6 +1246,12 @@ async function checkBatchStartExclusions() {
       assert.deepEqual(starts(), ["", "", "", "", ""]);
     };
     h.type(form, date, form.querySelector('[name="start_all"]'));
+    form.querySelector(".rx-page-find").click();
+    button(active(), "開始日を変更").click();
+    h.type(active(), date, active().querySelector("input"));
+    assert.ok(button(active(), "開始日を反映").disabled);
+    assert.match(content(active()), /開始日は同じです/);
+    active().close();
     check();
     for (const row of rows) grid.toggleSelection(row);
     rows[0].dataset.pageAway = "1";
@@ -1272,6 +1278,48 @@ async function checkBatchStartExclusions() {
     h.type(form, date, grid.rps()[2].inputs.started_on);
     assert.deepEqual(starts(), ["", "", date, "", ""]);
   });
+}
+
+async function checkSelectedDayExclusions() {
+  let dialog;
+  const h = rxWorkspaceHarness(), restore = batchDialogs(node => {dialog = node;});
+  try {
+    const source = three();
+    source.lines[2].days = 28;
+    source.medication_changes = [{position: 3, role: "continue", relation: "stop", evidence: "change_reason",
+      confirmation: "confirmed", starts_on: "2026-12-20"}];
+    const form = h.run("rxForm")(1, source, () => assert.fail("no save")), {grid} = form;
+    await settle();
+    const [first, second, third] = grid.rps();
+    for (const row of grid.rows()) grid.toggleSelection(row);
+    const find = () => {
+      form.querySelector(".rx-page-find").click();
+      const range = dialog.querySelector(".rx-batch-range");
+      range.value = "selected"; range.listeners.change();
+      return button(dialog, "該当する剤の日数を変更");
+    };
+    const days = find();
+    assert.ok(!days.disabled);
+    assert.match(content(dialog), /2剤2薬.*対象外1剤.*変更理由のある訂正/);
+    days.click();
+    const radios = dialog.querySelectorAll('[name="day_group"]');
+    assert.deepEqual(Array.from(radios, radio => radio.value), ["7"]);
+    radios[0].checked = true; radios[0].listeners.change();
+    for (const box of dialog.querySelector(".rx-day-rows").querySelectorAll("input")) {
+      box.checked = true; box.listeners.change();
+    }
+    h.type(dialog, "14", grid.bulkDays);
+    button(dialog, "日数を反映").click();
+    const amounts = () => [first, second, third].map(rp => rp.inputs.days.value);
+    assert.deepEqual(amounts(), ["14", "14", "28"]);
+    h.type(form, "17", second.inputs.days);
+    button(form, "日数を戻す").click();
+    assert.deepEqual(amounts(), ["7", "17", "28"]);
+    assert.match(content(grid.history.bar), /1剤の日数を戻しました。剤2は個別の変更を残しました/);
+    assert.ok(find().disabled);
+    assert.match(content(dialog), /変更できる剤の日数がそろっていません/);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {restore(); h.restore();}
 }
 
 async function checkSelectedBatches() {
@@ -1331,7 +1379,7 @@ async function checkSelectedBatches() {
     const days = () => button(dialog, "該当する剤の日数を変更");
     const initial = values(grid);
     const range = search();
-    assert.match(content(dialog), /このページで選択 2薬.*全選択 5薬/);
+    assert.match(content(dialog), /このページで選択 2薬.*全選択 5薬（表示外3薬）/);
     assert.ok(days().disabled);
     choose("page");
     assert.ok(!days().disabled);
@@ -1348,7 +1396,9 @@ async function checkSelectedBatches() {
     const openDays = scope => {
       search(); choose(scope); days().click();
       assert.ok(dialog.open && dialog.contains(grid.bulkDays));
+      assert.ok(button(dialog, "日数を反映").disabled);
       h.type(dialog, "14", grid.bulkDays);
+      assert.ok(!button(dialog, "日数を反映").disabled);
       assert.match(content(dialog), /7日 → 14日/);
     };
     openDays("page");
@@ -2114,6 +2164,7 @@ async function checkScopedPaperChange() {
 
 module.exports = [
   whenPharmacy(collected("1788 checkBatchStartExclusions", checkBatchStartExclusions)),
+  whenPharmacy(collected("1788 日数の異なる中止剤を除き、取消で個別修正を残す", checkSelectedDayExclusions)),
   ...[checkSelectedBatches, checkCalculatedEndDuringBatch, checkCalculatedEndDuringStart, checkRecalculatedInstructions,
     checkCancelledDays, checkDoDaysPermission, checkVoidedHistoryDraft, checkFinderPendingDrug, checkFinderMovedPaperDrug,
     checkFinderSpareRowStarts, checkScopedPaperChange]

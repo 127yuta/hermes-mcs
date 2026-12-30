@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "手動の開始日候補で原本の日付と手入力を区別",
+  "summary": "前回の期間が未確定のとき、原本にある開始日を手入力と取り違えず、候補から除いた理由に反映します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "古い自動入力は手入力に変えず、前回と照合できない自動入力を引き続き受け付けません。由来が不明な入力は上書きしません。"
+  ],
+  "refs": [
+    "#1869",
+    "mcs/homecare/pharmacy/pharmacy_carryover_registration.py",
+    "tests/homecare/test_pharmacy_unconfirmed_starts_preview.py"
+  ]
+}

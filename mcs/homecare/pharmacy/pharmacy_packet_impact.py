@@ -1,0 +1,180 @@
+"""調剤時の版から変更対象の予定を求め、患者内の現物記録と一括照合する。"""
+from collections import defaultdict
+from datetime import date
+
+from mcs_util import positive
+import pharmacy_change_impact as impact
+import pharmacy_expected as expected
+import pharmacy_home_observations as home
+from pharmacy_instruction_fields import count_weekdays
+import pharmacy_pack_review_input as review_input
+import pharmacy_pack_review_scope as scope
+import pharmacy_packet_evidence as evidence
+
+
+def _calendar(period):
+    """時点の区間が確定した場合だけ、服用日を判定する。"""
+    if not period.complete or period.pending or len(period.rules) > 1:
+        return None
+    value = period.rules[0]["value"] if period.rules else {"pattern": "daily"}
+    pattern = value["pattern"]
+    if value.get("start_basis") == "unknown":
+        return None
+    if pattern == "daily":
+        return lambda day: True
+    if pattern == "weekdays":
+        return lambda day: bool(count_weekdays(day, day, value["weekdays"]))
+    if pattern == "specific_dates":
+        return set(value["dates"]).__contains__
+    if pattern == "cycle" and value.get("phase") in ("on", "off"):
+        first = date.fromisoformat(period.start)
+        on, off = value["on_days"], value["off_days"]
+
+        def active(day):
+            cycle, offset = divmod((date.fromisoformat(day) - first).days, on + off)
+            if "cycles" in value and cycle >= value["cycles"]:
+                return False
+            return offset < on if value["phase"] == "on" else offset >= off
+        return active
+    return None
+
+
+def _window(old, number, period, timing, target):
+    """予定の境界だけを見直し判定に渡す。現物照合には渡さない。"""
+    row = dict(patient_id=old["patient_id"], observation_id=0, version=0, targets=[target],
+               timing=timing, starts_on=period.start, ends_on=period.end, place="", place_kind="",
+               current=True, stale=False, witnessed=False, source="", result="unclear")
+    if not period.rules or period.rules[0]["value"]["pattern"] == "daily":
+        return old, row
+    # 非連日の実施日は _calendar で絞る。見直し側にはこの行の確定した外枠だけを渡す。
+    rules = [r for r in old["instructions"] if r is not period.rules[0]]
+    others = [dict(scope="line", number=n) for n, line in enumerate(old["lines"], 1)
+              if n != number and expected.line_schedules(period.rules, n, line.get("rp_no"))]
+    if others:
+        rules.append(dict(period.rules[0], targets=others))
+    rules.append(dict(kind="schedule", status="confirmed", targets=[dict(scope="line", number=number)],
+                      timings=[timing], starts_on=period.start, ends_on=period.end, value={"pattern": "daily"}))
+    return dict(old, instructions=rules), row
+
+
+def _moments(old, change, items, number, target, source, pending):
+    slots = expected.line_timings(old["lines"][number - 1])
+    if not slots:
+        pending.append(dict(reason="timing_unknown", change=source, target=target))
+        return
+    for period in expected.timing_periods(old, number, slots):
+        for timing in [period.timing] if period.timing else slots:
+            if not any(n == number and timing in (item.get("timings") or slots) for n, item in items):
+                continue
+            active = _calendar(period)
+            if active is None:
+                pending.append(dict(reason="schedule_unknown", change=source, target=target, timing=timing))
+                continue
+            course, window = _window(old, number, period, timing, target)
+            for review in scope.review_scope(course, [change], [window], with_change_numbers=True):
+                day, slot = review["reference"].moment
+                if review["group"] == "history" or (day and not active(day)):
+                    continue
+                if not day or not review["changed"] or "target_unknown" in review["reasons"]:
+                    reason = "schedule_unknown" if "schedule_unknown" in review["reasons"] else "change_unknown"
+                    pending.append(dict(reason=reason, change=source, target=target, day=day, timing=slot))
+                    continue
+                for index in review["change_numbers"]:
+                    item = change["medication_changes"][index - 1]
+                    n, lines = item.get("position"), change.get("lines", ())
+                    current = lines[n - 1] if positive(n) and n <= len(lines) else {}
+                    ref = dict(source, number=index, relation=item["relation"], current_position=current.get("position"),
+                               current_drug_name=current.get("drug_name") if positive(current.get("position")) else None)
+                    yield (day, slot), review["planned_companions"], ref
+
+
+def _plan(old, changes, targets, details, pending, names):
+    positions = old.get("instruction_positions", [line.get("position") for line in old["lines"]])
+    origin = old["prescription_id"], old["version"], old["instruction_version"]
+    if (not isinstance(positions, list) or len(positions) != len(old["lines"])
+            or not all(map(positive, positions)) or positions != sorted(set(positions))):
+        pending.append(dict(reason="target_unknown", prescription_id=origin[0], prescription_version=origin[1]))
+        return
+
+    def key(n):
+        return origin[0], origin[1], positions[n - 1], origin[2]
+
+    for n, line in enumerate(old["lines"], 1):
+        names[key(n)].add(line["drug_name"])
+    for change in changes:
+        if change["patient_id"] != old["patient_id"] or change.get("voided_at") or change.get("void_kind") == "wrong_patient":
+            continue
+        items, _ = scope._changes(old, change)
+        source = dict(prescription_id=change["prescription_id"], version=change["version"])
+        for number in sorted({n for n, _ in items}, key=lambda n: n or 0):
+            if not positive(number) or number > len(positions):
+                pending.append(dict(reason="target_unknown", change=source, prescription_id=origin[0], prescription_version=origin[1]))
+                continue
+            target = evidence._line_dict(key(number))
+            for moment, companions, ref in _moments(old, change, items, number, target, source, pending):
+                targets[moment].add(key(number))
+                details[moment].append(dict(change=ref, target=target, drug_name=old["lines"][number - 1]["drug_name"],
+                                            planned_companions=[evidence._line_dict(key(d["position"])) for d in companions]))
+
+
+def project(patient, editions, observations, *, incomplete=False):
+    """同時点の変更を処方横断でまとめる。回収、再セット、服用の事実は補わない。"""
+    targets, details, pending = defaultdict(set), defaultdict(list), []
+    names = defaultdict(set)
+    for old, changes in editions:
+        if old["patient_id"] == patient and not old.get("voided_at") and old.get("void_kind") != "wrong_patient":
+            _plan(old, changes, targets, details, pending, names)
+    for item in pending:
+        if "target" in item:
+            item["observations"] = evidence.pending_observations(patient, observations, item)
+    result = evidence.evaluate_schedule(patient, observations, targets)
+    for slot in result["slots"]:
+        slot["changes"] = details[slot["day"], slot["timing"]]
+    for place in result["places"]:
+        by_slot = defaultdict(list)
+        for row in place["candidates"] + place["unconfirmed"]:
+            by_slot[row["day"], row["timing"]].extend(row.get("matched_targets", row.get("target_lines")))
+        for slot in place["slots"]:
+            moment = slot["day"], slot["timing"]
+            slot["changes"] = [d for d in details[moment] if d["target"] in by_slot[moment]]
+    if incomplete or pending:
+        result["complete"] = False
+        result["scheduled_dose_count"] = None
+    companions = {evidence._try_line_key(line) for line in result["confirmed_copacked_lines"]}
+    companions.update(evidence._try_line_key(line) for entries in details.values()
+                      for entry in entries for line in entry["planned_companions"])
+    labels = [dict(evidence._line_dict(key), drug_name=next(iter(names[key])))
+              for key in sorted(companions & names.keys(), key=evidence._line_sort) if len(names[key]) == 1]
+    return dict(result, pending=pending, incomplete_history=incomplete, handling={}, companion_names=labels)
+
+
+def collect(db, rx):
+    """認可済み処方と明示参照で結ばれ、調剤時の内容を検証できる版だけを使う。"""
+    patient, key = rx["patient_id"], rx["prescription_id"]
+    origins, changes = review_input._related(db, patient, key)
+    courses = review_input.load_courses(db, patient, origins | changes)
+    origins &= courses.keys()
+    if not origins:
+        return project(patient, [], [])
+    archives = impact.audit_batch(db, patient, {k: courses[k]["version"] - 1 for k in origins})
+    editions, incomplete = [], False
+    for order in review_input._orders(db, patient, origins):
+        if order["cancelled"]:
+            continue
+        origin = order["prescription_id"]
+        live = courses[origin]
+        if live.get("voided_at"):
+            continue
+        old = review_input._editions(live, archives.get(origin, {})).get(order["content_version"])
+        if not old:
+            incomplete = True
+            continue
+        content = dict(old, lines=[{k: v for k, v in line.items() if k != "position"} for line in old["lines"]])
+        if not impact.matches_order(db, content, order):
+            incomplete = True
+            continue
+        selected = changes if origin == key else {key}
+        editions.append((dict(old, instruction_version=order["instruction_version"]),
+                         [courses[k] for k in sorted(selected & courses.keys())]))
+    rows = home._rows(db, "o.patient_id=?", (patient,), include_packet=True) if editions else []
+    return project(patient, editions, rows, incomplete=incomplete)

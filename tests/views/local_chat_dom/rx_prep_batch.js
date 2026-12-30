@@ -149,6 +149,58 @@ async function checkPrepBatchEntry() {
 }
 
 async function checkPrepBatchRange() {
+  // A page is not the selection. Keep the checked keys even if the keyboard
+  // moves a drug off the page or an unrelated drug becomes visible.
+  await withEditor(Array.from({length: 60}, (_, i) => drug(i + 1, {rp_no: i + 1})), {},
+    async ({rows, grid, toggle, open, state, bar, form, h}) => {
+      for (const i of [2, 31, 59]) toggle(i);
+      rows[31].dataset.pageAway = rows[59].dataset.pageAway = "1";
+      const before = state(), subset = open("group.separate");
+      assert.notEqual(form.dataset.unsaved, "true");
+      assert.match(content(subset.panel), /選択5薬.*表示3薬.*表示外2薬/);
+      button(subset.panel, "変更できる3薬だけを選ぶ").click();
+      rows[6].dataset.pageAway = "1";
+      subset.apply();
+      assert.deepEqual(state()[0].prep_groups[0].positions, [1, 2, 3]);
+      button(bar, "直前の包装変更を戻す").click();
+      assert.deepEqual(state(), before);
+      const all = open("group.separate");
+      button(all.panel, "表示外の2薬も候補に含める").click();
+      rows[1].dataset.pageAway = rows[2].dataset.pageAway = "1";
+      delete rows[31].dataset.pageAway;
+      all.apply();
+      all.accept.click();
+      assert.deepEqual(state()[0].prep_groups.map(g => g.positions), [[1, 2, 3, 32, 60]]);
+      button(bar, "直前の包装変更を戻す").click();
+      assert.deepEqual(state(), before);
+      assert.equal(document.activeElement, rows[0].op);
+      assert.equal(grid.readSelection().selected.length, 5);
+      assert.equal(h.posts.length, 0);
+    });
+  await withEditor([drug(1), drug(2), drug(3)], {}, async ({rows, toggle, open, state, bar}) => {
+    toggle(2);
+    const before = state(), batch = open("group.separate");
+    batch.set("label", "合成の組");
+    batch.select("member", 2, false);
+    rows[1].dataset.pageAway = "1";
+    batch.accept.click();
+    assert.deepEqual(state(), before);
+    assert.match(content(batch.panel), /ページに表示する薬が変わりました.*表示外は1薬/);
+    assert.doesNotMatch(content(batch.panel), /変更候補|を追加/);
+    assert.equal(document.activeElement, button(batch.panel, "ページに関係なくチェックした薬を確認"));
+    button(batch.panel, "ページに関係なくチェックした薬を確認").click();
+    assert.equal(batch.field("label").value, "合成の組");
+    batch.apply();
+    assert.deepEqual(state()[0].prep_groups[0].positions, [1, 2]);
+    button(bar, "直前の包装変更を戻す").click();
+    assert.deepEqual(state(), before);
+    const review = open("group.separate");
+    button(review.panel, "表示外の1薬も候補に含める").click();
+    toggle(2); toggle(2);
+    review.accept.click();
+    assert.deepEqual(state(), before);
+    assert.match(content(review.panel), /変わりました/);
+  });
   const injections = [3, 4].map(n => drug(n, {rp_no: 2, form: "5", line_kind: "injection", mix_no: 1,
     mixing: true, days: null, timings: [], per_day: null, unit: "mL", usage: "静脈内点滴"}));
   for (const method of ["group.one_pack", "group.crush"]) await withEditor([drug(1), drug(2), ...injections],

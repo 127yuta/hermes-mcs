@@ -262,6 +262,7 @@
     "GET api/timeline",
     "POST api/hc/pharmacy/adopted-drug.preview",
     "POST api/hc/pharmacy/prescription.preview",
+    "POST api/hc/pharmacy/prescription.recheck",
     "POST api/hc/pharmacy/usage-preset.preview",
     "POST api/hc/route.background"
   ],

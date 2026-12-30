@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "前回の服用期間が未確定でも手動で開始日を指定できる剤を区別",
+  "summary": "前回の終了日が記録されていれば、期間を確定できなかったことだけで定期の薬が手動指定の候補から漏れないようにしました。",
+  "upgrade": "追加の操作はありません。保存済みの日付や確定の記録は変わりません。",
+  "details": [
+    "前回の処方に含まれる頓服と今回だけの頓服を区別します。日数の矛盾や残薬の食い違い、服用日程の保留がある剤は引き続き除きます。開始日を自動で入力したり、期間を自動で確定したりすることはありません。"
+  ],
+  "refs": [
+    "#1869",
+    "mcs/homecare/pharmacy/pharmacy_carryover_registration.py",
+    "docs/specs/pharmacy-unconfirmed-regular-starts.md",
+    "tests/homecare/test_pharmacy_unconfirmed_starts_preview.py"
+  ]
+}
