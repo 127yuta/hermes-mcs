@@ -1066,8 +1066,14 @@ async function checkReviewAcrossQr() {
       }
       await settle();
       const form = card.querySelector(".rx-workspace");
-      const suggestion = form.querySelector(".rx-start-suggestion");
-      if (mode === "do") assert.ok(suggestion && !suggestion.disabled);
+      const manual = form.querySelector(".rx-start-manual");
+      if (mode === "do") {
+        assert.equal(form.querySelector(".rx-start-suggestion"), null);
+        assert.ok(manual && !manual.disabled);
+        manual.click();
+        assert.ok(document.activeElement === form.querySelector('[name="start_all"]'));
+        assert.equal(form.grid.rps()[0].inputs.started_on.value, "");
+      }
       if (mode === "edit") h.type(form, "2", form.grid.rows()[0].inputs.amount);
       const checks = [];
       const interrupt = () => {
@@ -1126,8 +1132,10 @@ async function checkReviewAcrossQr() {
         assert.match(content(form.querySelector(".rx-outlook")), /合成の再比較/);
       }
       if (mode === "do") {
-        suggestion.click();
+        manual.click();
+        assert.ok(document.activeElement === elsewhere, "a stale Do action cannot move focus after the source changed");
         assert.equal(form.querySelector('[name="start_all"]').value, "");
+        assert.equal(form.grid.rps()[0].inputs.started_on.value, "");
       }
       if (mode === "edit") {
         assert.equal(form.grid.rows()[0].inputs.amount.value, "2");
@@ -2365,7 +2373,13 @@ async function checkConfirmedWhileParked() {
       const form = card.querySelector(".rx-workspace");
       const submit = () => form.onsubmit({preventDefault() {}});
       h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
-      form.querySelector(".rx-start-suggestion").click();
+      assert.equal(form.querySelector(".rx-start-suggestion"), null);
+      const band = form.querySelector('[name="start_all"]');
+      form.querySelector(".rx-start-manual").click();
+      assert.ok(document.activeElement === band);
+      assert.equal(band.value, "");
+      assert.equal(form.grid.rps()[0].inputs.started_on.value, "");
+      h.type(form, "2026-12-18", band);
       await settle();
       h.review(options => {
         const box = options.controls?.map(node => node.querySelector('[name="confirm_periods"]')).find(Boolean);
@@ -2374,6 +2388,8 @@ async function checkConfirmedWhileParked() {
       });
       await submit();
       assert.ok(form.querySelector(".rx-do-next"));
+      assert.equal(h.created()[0][1].values.lines[0].started_on, "2026-12-18");
+      assert.deepEqual(h.created()[0][1].period_origins, [{origin: "manual"}]);
       const confirmed = {...h.created()[0][1].values, prescription_id: 50, version: 2,
         period_confirmed_at: 1796000000, period_confirmed_by: 1};
       let finish, refreshed;
