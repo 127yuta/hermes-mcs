@@ -7,9 +7,10 @@ import re
 import unicodedata
 
 from homecare_records import InvalidFields, calendar_date
-from mcs_util import canonical, positive
+from mcs_util import positive
 import pharmacy_onetime_packaging as onetime
 from pharmacy_read_draft import drug_name_conflict
+import pharmacy_regular_history as history
 import pharmacy_rp as rp
 
 ENTRY_ROUTES = frozenset({"previous_do", "manual", "paper_qr", "techo_qr"})
@@ -58,6 +59,14 @@ def _usage_sig(line):
 def _pkey(line):
     cs, code = _norm(line.get("code_system")), _norm(line.get("drug_code"))
     return (cs, code) if cs and code else None
+def _mix_shape(mix):
+    return isinstance(mix, dict) and all(mix.get(k) is None or positive(mix.get(k)) for k in ("mix_no", "rp_no")) and (mix.get("positions") is None or (isinstance(mix.get("positions"), list) and all(positive(p) for p in mix["positions"])))
+def _line_shape(row, field, seen):
+    enums = isinstance(row, dict) and row.get("line_kind") in (None, "", "regular", *_EXCLUDED_KINDS) and (row.get("role") is None or isinstance(row.get("role"), str))
+    refs = isinstance(row, dict) and all(row.get(k) is None or positive(row.get(k)) for k in ("rp_no", "mix_no")) and all(row.get(k) in (None, "") or (isinstance(row.get(k), str) and row[k] in vals) for k, vals in (("pack_exclusion", rp.PACK_EXCLUSIONS), ("route", rp.ROUTES)))
+    _req(isinstance(row, dict) and positive(row.get("position")) and row["position"] not in seen and enums and refs, field)
+    if row.get("timings") is not None:
+        _timings(row["timings"], f"{field}.{row['position']}.timings")
 def _diff_strength(a, b):
     na, nb = _norm(a), _norm(b)
     if not (na and nb) or drug_name_conflict(na, nb) != "strength":
@@ -101,7 +110,7 @@ def _collect_unresolved(current, by_pos, by_rp):
          else blocked_rps.setdefault(rp_no, set()).add(reason) if (target == "rp" or (target == "auto" and positive(rp_no))) else rx_blocks.add("all"))
     _req((raw_recs := current.get("unresolved_records")) is None or isinstance(raw_recs, list), "unresolved_records")
     for rec in raw_recs or ():
-        _req(isinstance(rec, dict), "unresolved_records")
+        _req(isinstance(rec, dict) and all(rec.get(k) is None or positive(rec.get(k)) for k in ("rp_no", "position")) and all(rec.get(k) is None or isinstance(rec.get(k), str) for k in ("scope", "kind")), "unresolved_records")
         if rec.get("resolved") is True and rec.get("resolution_kind") in ("inquiry_confirmed", "staff_resolved") and _norm(rec.get("resolved_by")):
             resolved.append(deepcopy(rec))
             continue
@@ -127,7 +136,7 @@ def _collect_unresolved(current, by_pos, by_rp):
             _add("split_trace", "1765", "line", row.get("rp_no"), pos, "origin_trace", "split_origin_ambiguous", "line")
     _req((raw_trace := current.get("split_trace")) is None or isinstance(raw_trace, list), "split_trace")
     for it in raw_trace or ():
-        _req(isinstance(it, dict) and positive(it.get("line_no")), "split_trace")
+        _req(isinstance(it, dict) and positive(it.get("line_no")) and (it.get("original_line") in (None, "") or positive(it.get("original_line"))), "split_trace")
         if not positive(it.get("original_line")) and "split_origin_ambiguous" not in blocked_lines.get(it["line_no"], ()):
             _add("split_trace", "1765", "line", by_pos.get(it["line_no"], {}).get("rp_no"), it["line_no"], "origin_trace", "split_origin_ambiguous", "line")
     return unresolved, resolved, rx_blocks, blocked_rps, blocked_lines
@@ -151,14 +160,11 @@ def _reconcile_days(lines):
 def _parse_matches(explicit):
     _req(explicit is None or isinstance(explicit, (dict, list)), "line_matches")
     exp_map = {}
-    if isinstance(explicit, dict):
-        for k, v in explicit.items():
-            _req(positive(k) and (positive(v) or isinstance(v, dict)), "line_matches")
-            exp_map[k] = {"previous_position": v, "status": "unique"} if positive(v) else v
-    elif isinstance(explicit, list):
-        for it in explicit:
-            _req(isinstance(it, dict) and positive(it.get("position")), "line_matches")
-            exp_map[it["position"]] = it
+    raw = explicit.items() if isinstance(explicit, dict) else ((it.get("position") if isinstance(it, dict) else None, it) for it in explicit or ())
+    for pos, val in raw:
+        it = {"previous_position": val, "status": "unique"} if isinstance(explicit, dict) and positive(val) else val
+        _req(positive(pos) and isinstance(it, dict) and pos not in exp_map and (it.get("previous_position") is None or positive(it["previous_position"])), "line_matches")
+        exp_map[pos] = it
     return exp_map
 
 def _match_lines(cur_lines, prev_lines, explicit, route, current, previous, rx_blocks, blocked_rps, blocked_lines):
@@ -211,21 +217,19 @@ def _match_lines(cur_lines, prev_lines, explicit, route, current, previous, rx_b
 
 def _onetime_exclusions(previous, prev_lines):
     groups, lines = set(), set()
-    if previous.get("onetime") is not None:
-        state, targets = onetime.classify(previous), (previous["onetime"].get("targets") if isinstance(previous["onetime"], dict) else None)
-        if state == "expired" or (state == "onetime" and (not isinstance(targets, list) or not targets or not all(isinstance(t, dict) and positive(t.get("group_no")) for t in targets))):
-            return {"all"}, set()
-        if state == "onetime":
-            groups.update(t["group_no"] for t in targets)
+    state, targets = onetime.classify(previous), (previous["onetime"].get("targets") if isinstance(previous.get("onetime"), dict) else None)
+    if state == "expired" or (state == "onetime" and (not isinstance(targets, list) or not targets or not all(isinstance(t, dict) and positive(t.get("group_no")) for t in targets))):
+        return {"all"}, set()
+    if state == "onetime":
+        groups.update(t["group_no"] for t in targets)
     groups.update(g["group_no"] for g in (previous.get("prep_groups") or ()) if any(g.get(k) for k in ("onetime", "temporary", "starts_on", "ends_on")))
     _req((insts := previous.get("instructions")) is None or isinstance(insts, list), "previous.instructions")
     for inst in insts or ():
         _req(isinstance(inst, dict), "previous.instructions")
         if inst.get("kind") in ("packing", "processing") and any(inst.get(k) for k in ("starts_on", "ends_on", "temporary")):
-            if not isinstance(refs := inst.get("targets"), list) or not refs:
-                return {"all"}, set()
+            _req(isinstance(refs := inst.get("targets"), list) and bool(refs) and all(isinstance(ref, dict) and ref.get("scope") in ("prescription", "line", "group", "mix", "rp") and (ref["scope"] == "prescription" or positive(ref.get("number"))) for ref in refs), "previous.instructions")
             for ref in refs:
-                sc, num = (ref.get("scope"), ref.get("number")) if isinstance(ref, dict) else (None, None)
+                sc, num = ref["scope"], ref.get("number")
                 if sc == "group" and positive(num):
                     groups.add(num)
                 elif sc == "line" and positive(num):
@@ -246,13 +250,11 @@ def _continuation(current, cur_lines, cur_to_prev):
 
 def plan_read_carryover(current, previous, *, entry_route, protected=None, line_matches=None, disabled=False):
     """紙QR・手帳QR・手入力・前回Doの未指示調剤案を副作用なしで算出する。"""
-    _req(isinstance(current, dict) and isinstance(current.get("lines"), list) and (current.get("mixes") is None or isinstance(current.get("mixes"), list)), "current")
+    _req(isinstance(current, dict) and isinstance(current.get("lines"), list) and (current.get("mixes") is None or isinstance(current.get("mixes"), list)) and current.get("prescription_kind") in (None, "", "regular", "temporary") and all(current.get(k) is None or positive(current.get(k)) for k in ("patient_id", "source_key")) and all(_mix_shape(m) for m in (current.get("mixes") or ())), "current")
     _req((previous is None or isinstance(previous, dict)) and isinstance(entry_route, str) and entry_route in ENTRY_ROUTES and type(disabled) is bool, "entry_route")
     protected, cur_lines, by_pos, by_rp = _validate_protected(protected), current["lines"], {}, {}
     for row in cur_lines:
-        _req(isinstance(row, dict) and positive(row.get("position")) and row["position"] not in by_pos, "lines")
-        if row.get("timings") is not None:
-            _timings(row["timings"], f"lines.{row['position']}.timings")
+        _line_shape(row, "lines", by_pos)
         by_pos[row["position"]] = row
         if positive(row.get("rp_no")):
             by_rp.setdefault(row["rp_no"], []).append(row)
@@ -265,21 +267,19 @@ def plan_read_carryover(current, previous, *, entry_route, protected=None, line_
     if previous is None or previous.get("voided_at") is not None or previous.get("status") == "cancelled":
         result["holds"].append({"scope": "prescription", "reason": "no_effective_previous"})
         return result
+    _req(isinstance(prev_lines := previous.get("lines"), list) and (previous.get("mixes") is None or isinstance(previous.get("mixes"), list)) and previous.get("prescription_kind") in (None, "", "regular", "temporary") and all(previous.get(k) is None or positive(previous.get(k)) for k in ("patient_id", "source_key")) and all(_mix_shape(m) for m in (previous.get("mixes") or ())), "previous.lines")
     for key, reason in (("patient_id", "patient_mismatch"), ("source_key", "source_mismatch")):
-        if current.get(key) is not None and previous.get(key) is not None and canonical(current[key]) != canonical(previous[key]):
+        if (key == "patient_id" and (not all(positive(rx.get(key)) for rx in (current, previous)) or current.get(key) != previous.get(key))) or (key == "source_key" and history.series_key(current.get("source_key"), current.get("institution"), current.get("department")) != history.series_key(previous.get("source_key"), previous.get("institution"), previous.get("department"))):
             result["holds"].append({"scope": "prescription", "reason": reason})
             return result
-    _req(isinstance(prev_lines := previous.get("lines"), list) and (previous.get("mixes") is None or isinstance(previous.get("mixes"), list)), "previous.lines")
     prev_by_pos = {}
     for pl in prev_lines:
-        _req(isinstance(pl, dict) and positive(pl.get("position")) and pl["position"] not in prev_by_pos, "previous.lines")
-        if pl.get("timings") is not None:
-            _timings(pl["timings"], f"previous.lines.{pl['position']}.timings")
+        _line_shape(pl, "previous.lines", prev_by_pos)
         prev_by_pos[pl["position"]] = pl
-    _req((raw_pg := previous.get("prep_groups")) is None or isinstance(raw_pg, list), "previous.prep_groups")
+    _req((raw_pg := previous.get("prep_groups")) is None or (isinstance(raw_pg, list) and all(not isinstance(g, dict) or positive(g.get("group_no")) for g in raw_pg) and len({g.get("group_no") for g in raw_pg if isinstance(g, dict)}) == len(raw_pg)), "previous.prep_groups")
     prev_groups = raw_pg or []
     for g in prev_groups:
-        _req(isinstance(g, dict) and positive(g.get("group_no")) and isinstance(g.get("positions"), list) and bool(g["positions"]) and all(positive(p) and p in prev_by_pos for p in g["positions"]), "previous.prep_groups")
+        _req(isinstance(g, dict) and positive(g.get("group_no")) and g.get("kind") in ("one_pack", "separate", *_PROC_KINDS) and isinstance(g.get("positions"), list) and bool(g["positions"]) and all(positive(p) and p in prev_by_pos for p in g["positions"]) and len(set(g["positions"])) == len(g["positions"]), "previous.prep_groups")
         if g.get("timings") is not None:
             _timings(g["timings"], f"previous.prep_groups.{g['group_no']}.timings")
     prev_excl = {_pkey(pl) for pl in prev_lines if _norm(pl.get("pack_exclusion")) and _pkey(pl)}
@@ -336,7 +336,7 @@ def plan_read_carryover(current, previous, *, entry_route, protected=None, line_
         org = _prot(protected, pc, "pack_exclusion") or _prot(protected, pc, "packing", "*")
         if org or (cexcl and (cexcl != pexcl or (cnote and cnote != pnote))):
             conflicts.append(_conflict("line", pc, "pack_exclusion", org or "original", {"pack_exclusion": cexcl, "note": cnote} if cexcl else org, {"pack_exclusion": pexcl, "note": pnote}))
-        elif not (cexcl == pexcl and cnote == pnote):
+        elif "all" not in onetime_nos and not (cexcl == pexcl and cnote == pnote):
             excl_out.append({"position": pc, "pack_exclusion": pexcl, "pack_exclusion_note": pnote, "previous_position": pp, "origin": "previous_carryover_proposal"})
     result.update(proposals={"prep_groups": prep_out, "pack_exclusions": excl_out, "processing_candidates": proc_out}, comparisons=comps, conflicts=conflicts, holds=holds)
     return result
