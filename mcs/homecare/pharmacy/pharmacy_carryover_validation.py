@@ -392,23 +392,29 @@ def _events(rows, source, target):
     return sorted(relevant, key=canonical)
 
 
-def _proof(snapshot, target, members, window, *, checking):
-    current, previous, binding = members
-    source, residual = snapshot["source"], snapshot["residual"]
+def source_facts(source, residual, events, previous, target):
+    """前回の側の根拠。今回の処方を使わないので、保存後の再照合にも使える。"""
     stored = {source["lines"][n - 1]["position"] for n in previous}
     facts = _residual(residual, set(previous), stored, target)
-    supply = residual["supply"]
-    _require(supply["scope"] == "source" and supply["source"] == _key(source))
-    facts["source"] = [_key(source), _key(snapshot["current"]), search_fold(source["department"])]
-    facts["rows"] = binding
     facts["groups"] = [g for g in source["prep_groups"] if set(previous).intersection(g["positions"])]
     relevant = [order for order in source.get("instructions", []) if set(previous).intersection(
         instructions.positions(order["targets"], source["lines"], source["prep_groups"]))]
     facts["instructions"] = [source["instruction_state"], relevant]
+    for kind in EVENTS:
+        facts[kind] = _events(events[kind], source, target)
+    return facts
+
+
+def _proof(snapshot, target, members, window, *, checking):
+    current, previous, binding = members
+    source, residual = snapshot["source"], snapshot["residual"]
+    facts = source_facts(source, residual, window["events"], previous, target)
+    supply = residual["supply"]
+    _require(supply["scope"] == "source" and supply["source"] == _key(source))
+    facts["source"] = [_key(source), _key(snapshot["current"]), search_fold(source["department"])]
+    facts["rows"] = binding
     facts["proposal"] = {k: [current[k], window["values"][k], k in window.get("default_fields", ()),
                              k in window.get("adjustment_fields", ())] for k in target["values"]}
-    for kind in EVENTS:
-        facts[kind] = _events(window["events"][kind], source, target)
     if "default" in target:
         facts["default"] = _default(snapshot, target)
         _require(checking or _same(facts["default"], target["default"]), "carryover.default")

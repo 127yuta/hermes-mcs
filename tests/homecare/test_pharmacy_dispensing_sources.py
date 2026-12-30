@@ -16,6 +16,8 @@ import homecare_testkit as kit
 import pharmacy_copy
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_sources as documents
+import pharmacy_instruction_store as instruction_store
+import pharmacy_instructions as instructions
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_session as session
 import pharmacy_read_sources as origins
@@ -131,6 +133,29 @@ def saved_example(w):
     key = _create(w, _scan(w))
     _link(w, key, rx)
     return _history(w, key)
+
+
+def test_linking_preserves_a_minute_instruction_and_never_imports_a_supplement(world, monkeypatch):
+    db, pid, actor = world["db"], world["patient"], world["actor"]
+    drug, usage = oral_rp(1, form="3", days=5, usage="合成頓用")
+    rows = [*example(date="R081218")[:7], drug, "281,1,合成補足90分,1", usage.replace("日分", "回分")]
+    key = _create(world, _scan(world, rows))
+    source, = documents.active_for_patient(db, pid, **world["access"])
+    assert not source.get("instructions")
+    minute = {"kind": "schedule", "status": "confirmed", "origin": {"kind": "manual"},
+              "targets": [{"scope": "line", "number": 1}],
+              "value": {"pattern": "prn_conditional", "condition": "合成条件", "min_interval_minutes": 30}}
+    with store.transaction(db):
+        instruction_store.append_tx(db, "dispensing", key, 1, pid, actor, [minute])
+    monkeypatch.setattr(instructions, "PRN_INTERVAL_MINUTES_ENABLED", True)
+    pairs = [{"prescription_position": 1, "source_position": 1}]
+    rx = prescriptions.create(db, {"patient_id": pid, "issued_on": origin.ISSUED,
+                                   "lines": [line("合成薬A錠５ｍｇ", form="2", times=5)]}, actor=actor)
+    with pytest.raises(ValueError, match="^stale_client$"):
+        _link(world, key, rx, pairs, instructions=[])
+    _link(world, key, rx, pairs)
+    linked, = documents.active_for_patient(db, pid, **world["access"])
+    assert linked["version"] == 2 and linked["instructions"] == [minute]
 
 
 def test_scan_shows_only_current_dispensing_references_on_the_same_day(world):

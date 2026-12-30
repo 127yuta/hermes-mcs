@@ -10,6 +10,7 @@ from homecare_records import calendar_date, page, page_offset, record_id
 from homecare_store import Conflict
 from mcs_util import loads_dict, payload_hash, strict_json
 import pharmacy_change_documents as documents
+import pharmacy_copy as copying
 import pharmacy_directions as directions
 import pharmacy_dispensing as dispensing
 import pharmacy_goals as goals
@@ -456,6 +457,19 @@ def _detail(db, rx, row, ctx, selected):
         visit = db.execute("SELECT visit_date,status,kind,purpose_note FROM visits WHERE patient_id=? AND visit_id=?",
                            (patient, row["visit_id"])).fetchone()
         detail["visit"] = dict(visit) if visit else None
+    # Compare only the verified working edition, after checking the order digest.
+    # Keep both source records intact and use the preview's unambiguous product pairs.
+    current = prescriptions.with_verified_clear(db, rx)
+    saved = current if detail["saved"] is rx else prescriptions.with_verified_clear(db, detail["saved"])
+    detail.update(current=current, saved=saved)
+    if (saved and saved["version"] != rx["version"] and saved.get("patient_id") == patient
+            and saved.get("prescription_id") == rx["prescription_id"]
+            and all(isinstance(course.get("instructions"), list) for course in (saved, current))
+            and any(item["kind"] in ("continuous_infusion", "narcotic_pca")
+                    for course in (saved, current) for item in course["instructions"])
+            and not any(copying.comparison_problem(course) for course in (saved, current))):
+        detail["instruction_comparison"] = copying.course_details(
+            saved, current, generics=None, include_instruction_numbers=True)["instruction_comparison"]
     return detail
 
 

@@ -386,6 +386,19 @@ async function checkPrescriptionDoPrevious() {
     assert.match(h.reviews.at(-1).title, /未保存の入力/);
     assert.ok(holder.querySelector(".rx-form") === two);
     assert.equal(two.querySelector('[name="note"]').value, "合成の再編集");
+    // A continuation must still be allowed before it discards the edited record.
+    const reviews = h.reviews.length;
+    h.review(() => {h.model.meta.write_level = "read_only"; return true;});
+    await next.onclick(); await settle();
+    assert.equal(h.reviews.length, reviews + 1);
+    assert.ok(holder.querySelector(".rx-form") === two);
+    assert.equal(two.querySelector('[name="note"]').value, "合成の再編集");
+    assert.ok(h.run("hasEditors")(two));
+    assert.equal(next.disabled, true);
+    assert.equal(two.querySelector(".rx-next").querySelector(".state-note").dataset.tone, "warn");
+    await next.onclick();
+    assert.equal(h.reviews.length, reviews + 1);
+    h.model.meta.write_level = "clinical_confirm";
     h.review(() => true);
     let finishUpdate;
     h.writes["pharmacy/prescription.update"] = body => new Promise(resolve => {
@@ -946,6 +959,14 @@ async function checkPrescriptionKindDecision() {
     h.type(form, "4", kind);
     const [firstMedicine, secondMedicine] = form.grid.rows();
     assert.ok(firstMedicine.amountCheck && secondMedicine.amountCheck);
+    // No master accompanied this record. Choosing the same usage for the new
+    // form must still leave the original timing subject to review.
+    assert.equal(rp.inputs.usage.value, RX_TEST_AM.name);
+    assert.equal(rp.values().direction.code, "");
+    assert.ok(h.run("rxProblems")(form).some(issue => issue.input === rp.inputs.usage));
+    await rp.querySelector(".rx-usage-retry").onclick();
+    rp.querySelector(".rx-usage-choice").click();
+    assert.equal(rp.values().direction.code, RX_TEST_AM.code);
     for (const row of [firstMedicine, secondMedicine]) h.type(form, "", row.more.single);
     h.type(form, "見本錠C 1mg", firstMedicine.inputs.drug_name);
     h.type(form, "mhlw_medicine", firstMedicine.inputs.code_system);

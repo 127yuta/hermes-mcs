@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "用法や日程が未確定の薬を含む一包化の分割を保留",
+  "summary": "時点を指定していない組で薬を別包にするとき、ほかの薬の服用時点や日程を特定できない場合は、該当する行番号を示して元の組を保ちます。用法マスターと服用時点が合わないときは、服用日の一覧と日ごとの量を表示しません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "開始日と終了日の片方に誤りがあるときは、確認が必要な日付を示します。",
+    "定期薬と頓服を含む処方全体に条件付き頓用の指示があるときは、定期薬の欄に元の追加指示の番号を示し、対象の薬の確認を促します。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_prep_plan.js", "mcs/views/local_chat/pharmacy_dose_view.js", "mcs/views/local_chat/pharmacy_schedule_view.js", "mcs/views/local_chat/pharmacy_directions.js"]
+}
