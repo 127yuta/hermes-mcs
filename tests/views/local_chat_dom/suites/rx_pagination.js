@@ -56,6 +56,13 @@ function withPages(perRp, check) {
   }
 }
 
+function addPrescriptionHeader(form, grid) {
+  form.grid = grid;
+  for (const name of ["issued_on", "received_at", "start_all"]) {
+    form.append(Object.assign(new Element("input"), {name, value: "2026-12-20"}));
+  }
+}
+
 function checkRpPages() {
   withPages(2, ({h, form, grid, port, prev, next, range, visible, resize, focus, api}) => {
     const rows = grid.rows(), before = JSON.stringify(grid.collect());
@@ -107,10 +114,7 @@ function checkRpPages() {
     draft.sync();
     assert.equal(field.value, snapshot);
     // A field outside the current page remains an ordinary validation target.
-    form.grid = grid;
-    for (const name of ["issued_on", "received_at", "start_all"]) {
-      form.append(Object.assign(new Element("input"), {name, value: "2026-12-20"}));
-    }
+    addPrescriptionHeader(form, grid);
     const last = rows.at(-1);
     assert.ok(!visible(last));
     last.inputs.amount.value = "";
@@ -236,7 +240,7 @@ function checkSameNameAcrossRps() {
   });
 }
 
-function checkPortionViewport() {
+function withPageViewport(perRp, check) {
   const viewport = Object.assign(new Element("viewport"), {height: 340, offsetTop: 0});
   const panel = new Element("div"), frames = [];
   const {visualViewport, scroller, readingEdge, requestAnimationFrame} = sandbox;
@@ -244,66 +248,134 @@ function checkPortionViewport() {
     sandbox.visualViewport = viewport;
     sandbox.scroller = () => panel;
     sandbox.readingEdge = () => 87;
-    withPages(60, ({grid, port, form, measure, focus, next}) => {
+    withPages(perRp, page => {
+      const {form, port} = page;
       sandbox.requestAnimationFrame = callback => frames.push(callback);
       form.fitWorkspace = () => {};
       form.style.getPropertyValue = () => "481px";
       form.scrollHeight = 1200;
-      const row = grid.rows()[2];
-      row.openMore();
-      row.amountRow.querySelector(".rx-portions").revealField();
-      measure(row.amountRow);
-      const slot = row.portions[1], field = slot.parentNode, note = field.querySelector(".rx-portion-note");
-      note.hidden = false;
-      // The input fits at the bottom of the screen, but its explanation does not.
-      port.clientHeight = 180;
       port.getBoundingClientRect = () => ({top: 200 - panel.scrollTop});
       const bounds = (top, bottom) => () => {
         const offset = port.getBoundingClientRect().top - port.scrollTop;
         return {top: offset + top, bottom: offset + bottom, height: bottom - top};
       };
-      row.moreLabel.getBoundingClientRect = bounds(200, 220);
-      field.getBoundingClientRect = bounds(240, 350);
-      const repeated = () => field.querySelector(".rx-portion-drug");
-      slot.getBoundingClientRect = bounds(260, 304);
-      note.getBoundingClientRect = bounds(306, 328);
-      focus(slot);
-      frames.shift()();
-      assert.equal(field.getBoundingClientRect().bottom, 340);
-      assert.equal(repeated(), null, "use the original heading when it fits");
-      // The visual viewport alone shrinks. Leave the caption below the patient heading.
-      viewport.height = 160;
-      viewport.dispatchEvent(new StubEvent("resize"));
-      frames.shift()();
-      assert.equal(slot.getBoundingClientRect().bottom, 160);
-      assert.ok(field.getBoundingClientRect().top >= 87);
-      assert.equal(repeated().lastChild.textContent, "剤1 薬剤3 合成錠3");
-      assert.equal(repeated().lastChild.style.display, "");
-      assert.equal(repeated().getAttribute("aria-hidden"), "true");
-      assert.match(slot.getAttribute("aria-label"), /薬剤3 2回目の量/);
-      panel.scrollTop += 46;
-      viewport.dispatchEvent(new StubEvent("scroll"));
-      assert.equal(frames.length, 0, "do not fight a manual scroll");
-      assert.equal(field.getBoundingClientRect().top, 50);
-      viewport.height = 340;
-      viewport.dispatchEvent(new StubEvent("resize"));
-      frames.shift()();
-      assert.equal(repeated(), null);
-      assert.equal(row.moreLabel.getBoundingClientRect().top, 87);
-      assert.ok(field.getBoundingClientRect().top >= 87);
-      assert.ok(field.getBoundingClientRect().bottom <= 340);
-      viewport.dispatchEvent(new StubEvent("resize"));
-      slot.dispatchEvent(new StubEvent("focusout", {bubbles: true}));
-      next.focus();
-      const before = panel.scrollTop;
-      viewport.height = 160;
-      frames.shift()();
-      assert.equal(panel.scrollTop, before, "do not follow the old target after focus has left the grid");
-      assert.equal(viewport.handlers.resize.size, 0);
+      check({...page, viewport, panel, bounds, frames});
     });
   } finally {
     Object.assign(sandbox, {visualViewport, scroller, readingEdge, requestAnimationFrame});
   }
+}
+
+function checkCountViewport() {
+  for (const name of ["days", "times"]) withPageViewport(1, ({h, grid, form, port, measure, focus, viewport, frames, bounds, panel, api}) => {
+    const rp = grid.rps()[1], input = rp.inputs[name], field = input.parentNode;
+    rp.inputs.days.value = "";
+    rp.inputs.form.value = name === "days" ? "1" : "2";
+    rp.inputs.form.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    assert.equal(field.hidden, false);
+    addPrescriptionHeader(form, grid);
+    const issue = h.run("rxProblems")(form).find(item => item.input === input);
+    assert.ok(issue);
+    h.run("formProblems")(form).show([issue], {focus: false});
+    const problem = field.querySelector(".field-problem"), unit = field.querySelector(".rx-unit");
+    assert.equal(unit.textContent, name === "days" ? "日分" : "回分");
+    measure(rp.usageRow);
+    port.clientHeight = 320;
+    viewport.height = 454;
+    rp.head.getBoundingClientRect = bounds(160, 240);
+    input.getBoundingClientRect = bounds(310, 354);
+    unit.getBoundingClientRect = bounds(359, 384);
+    problem.getBoundingClientRect = bounds(389, 444);
+    field.getBoundingClientRect = bounds(310, 444);
+    focus(input);
+    frames.shift()();
+    assert.equal(problem.getBoundingClientRect().bottom, viewport.height, name + ": include the wrapped unit and reason");
+    assert.ok(rp.head.getBoundingClientRect().top >= 87);
+    const resize = height => {
+      viewport.height = height;
+      viewport.dispatchEvent(new StubEvent("resize"));
+      frames.shift()();
+    };
+    // A short page scrolls independently below its column header.
+    port.clientHeight = 180;
+    resize(238);
+    const number = field.querySelector(".rx-count-rp");
+    assert.equal(number.textContent, "剤2");
+    assert.equal(number.getAttribute("aria-hidden"), "true");
+    assert.ok(input.getBoundingClientRect().top >= 87 && problem.getBoundingClientRect().bottom <= viewport.height);
+    assert.ok(input.getBoundingClientRect().top >= port.getBoundingClientRect().top + 20);
+    assert.ok(problem.getBoundingClientRect().bottom <= port.getBoundingClientRect().top + port.clientHeight);
+    resize(180);
+    assert.ok(input.getBoundingClientRect().top >= 87 && unit.getBoundingClientRect().bottom <= viewport.height);
+    assert.ok(problem.getBoundingClientRect().bottom > viewport.height);
+    panel.scrollTop += problem.getBoundingClientRect().bottom - viewport.height;
+    viewport.dispatchEvent(new StubEvent("scroll"));
+    assert.equal(frames.length, 0);
+    assert.equal(problem.getBoundingClientRect().bottom, viewport.height);
+    port.clientHeight = 320;
+    resize(454);
+    assert.equal(field.querySelector(".rx-count-rp"), null);
+    assert.ok(rp.head.getBoundingClientRect().top >= 87 && problem.getBoundingClientRect().bottom <= viewport.height);
+    assert.ok(document.activeElement === input);
+    resize(238);
+    assert.ok(field.contains(number));
+    input.value = "3";
+    input.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    api.refresh(input);
+    assert.equal(field.querySelector(".field-problem"), null);
+    assert.equal(field.querySelector(".rx-count-rp"), null);
+  });
+}
+
+function checkPortionViewport() {
+  withPageViewport(60, ({grid, port, measure, focus, next, panel, viewport, bounds, frames}) => {
+    const row = grid.rows()[2];
+    row.openMore();
+    row.amountRow.querySelector(".rx-portions").revealField();
+    measure(row.amountRow);
+    const slot = row.portions[1], field = slot.parentNode, note = field.querySelector(".rx-portion-note");
+    note.hidden = false;
+    // The input fits at the bottom of the screen, but its explanation does not.
+    port.clientHeight = 180;
+    row.moreLabel.getBoundingClientRect = bounds(200, 220);
+    field.getBoundingClientRect = bounds(240, 350);
+    const repeated = () => field.querySelector(".rx-portion-drug");
+    slot.getBoundingClientRect = bounds(260, 304);
+    note.getBoundingClientRect = bounds(306, 328);
+    focus(slot);
+    frames.shift()();
+    assert.equal(field.getBoundingClientRect().bottom, 340);
+    assert.equal(repeated(), null, "use the original heading when it fits");
+    // The visual viewport alone shrinks. Leave the caption below the patient heading.
+    viewport.height = 160;
+    viewport.dispatchEvent(new StubEvent("resize"));
+    frames.shift()();
+    assert.equal(slot.getBoundingClientRect().bottom, 160);
+    assert.ok(field.getBoundingClientRect().top >= 87);
+    assert.equal(repeated().lastChild.textContent, "剤1 薬剤3 合成錠3");
+    assert.equal(repeated().lastChild.style.display, "");
+    assert.equal(repeated().getAttribute("aria-hidden"), "true");
+    assert.match(slot.getAttribute("aria-label"), /薬剤3 2回目の量/);
+    panel.scrollTop += 46;
+    viewport.dispatchEvent(new StubEvent("scroll"));
+    assert.equal(frames.length, 0, "do not fight a manual scroll");
+    assert.equal(field.getBoundingClientRect().top, 50);
+    viewport.height = 340;
+    viewport.dispatchEvent(new StubEvent("resize"));
+    frames.shift()();
+    assert.equal(repeated(), null);
+    assert.equal(row.moreLabel.getBoundingClientRect().top, 87);
+    assert.ok(field.getBoundingClientRect().top >= 87);
+    assert.ok(field.getBoundingClientRect().bottom <= 340);
+    viewport.dispatchEvent(new StubEvent("resize"));
+    slot.dispatchEvent(new StubEvent("focusout", {bubbles: true}));
+    next.focus();
+    const before = panel.scrollTop;
+    viewport.height = 160;
+    frames.shift()();
+    assert.equal(panel.scrollTop, before, "do not follow the old target after focus has left the grid");
+    assert.equal(viewport.handlers.resize.size, 0);
+  });
 }
 
 function checkSplitRpHeadCountsAndJump() {
@@ -338,4 +410,4 @@ function checkSplitRpHeadCountsAndJump() {
   });
 }
 
-module.exports = [checkRpPages, checkSplitRpPages, checkSameNameAcrossRps, checkPortionViewport, checkSplitRpHeadCountsAndJump].map(check => whenPharmacy(collected(check.name, check)));
+module.exports = [checkRpPages, checkSplitRpPages, checkSameNameAcrossRps, checkCountViewport, checkPortionViewport, checkSplitRpHeadCountsAndJump].map(check => whenPharmacy(collected(check.name, check)));
