@@ -89,10 +89,11 @@ def _line_scopes(projection, rx, positions):
         if (source.get("prescription_id"), source.get("version")) != current:
             continue
         key = packets._try_line_key(row.get("target"))
-        if key is None:
+        number = source.get("number")
+        if key is None or not positive(number):
             incomplete = True
             continue
-        pending[key].append(row)
+        pending[key, number].append(row)
     unattached_pending = set(pending)
 
     # #1803 は服用日・服用時点順に並べ、同一時点の複数の変更を束ねて返す。
@@ -110,10 +111,10 @@ def _line_scopes(projection, rx, positions):
             scope = scopes.setdefault(target, dict(
                 origin="packet_impact", prescription_id=current[0], prescription_version=current[1],
                 incomplete_history=projection["incomplete_history"], slots=[], indefinite_unconfirmed=[], pending=[]))
-            if (target, key) not in seen:
-                seen.add((target, key))
-                scope["pending"].extend(pending[key])
-                unattached_pending.discard(key)
+            binding = (key, change["number"])
+            if binding in unattached_pending:
+                scope["pending"].extend(pending[binding])
+                unattached_pending.remove(binding)
             for when in (None, timing):
                 if (target, key, when) not in seen:
                     seen.add((target, key, when))

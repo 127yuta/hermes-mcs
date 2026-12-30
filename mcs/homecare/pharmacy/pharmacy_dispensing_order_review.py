@@ -179,7 +179,7 @@ def _line_positions(db, prescription, count):
 
 def _packet_scopes(db, rx):
     """#1803 の旧包投影を1回だけ読み、現在版の明示変更行へ対応づける。読めない旧帳簿は未取得に残す。"""
-    if rx.get("voided_at") is not None:
+    if rx.get("voided_at") is not None or rx.get("unreadable_targets"):
         return {}, True
     try:
         projection = packet_impact.collect(db, rx, for_order=True)

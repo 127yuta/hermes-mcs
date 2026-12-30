@@ -189,7 +189,7 @@ class PacketProjection(TestCase):
              "target_lines": [target], "observations": []},
             {"day": None, "timing": "morning", "reason": "period_unknown",
              "target_lines": [target], "observations": []}]
-        projection["pending"] = [{"reason": "change_unknown", "change": {"prescription_id": 200, "version": 1},
+        projection["pending"] = [{"reason": "change_unknown", "change": {"prescription_id": 200, "version": 1, "number": 1},
                                   "target": target, "day": "2026-12-11", "timing": "morning", "observations": []}]
         scopes, incomplete = order_packets.line_scopes(projection, rx, positions)
         assert incomplete is False and set(scopes) == {"line:1"}
@@ -199,6 +199,30 @@ class PacketProjection(TestCase):
         assert row["evidence"]["unconfirmed"][0]["reason"] == "no_observation"
         assert scope["indefinite_unconfirmed"][0]["reason"] == "period_unknown"
         assert len(scope["pending"]) == 1 and "handling" not in scope
+
+    def test_pending_evening_stop_never_moves_to_a_morning_change_of_the_same_old_line(self):
+        import pharmacy_packet_impact as packets
+        import test_pharmacy_pack_review_scope as sample
+
+        old = sample._old(dict(sample.DAILY, value={"pattern": "daily", "start_basis": "unknown"}))
+        morning = sample._stop(relation="replace", position=1, timings=[sample.AM], first_timing=sample.AM)
+        current = dict(sample._change(morning, sample._stop(), key=20), lines=[{"position": 3, "drug_name": "合成薬C"}])
+        plain = packets.project(7, [(old, [current])], [])
+        self.assertNotIn("number", plain["pending"][0]["change"])
+        projection = packets.project(7, [(old, [current])], [], for_order=True)
+        self.assertEqual(projection["pending"][0]["change"]["number"], 2)
+        self.assertTrue(any(p["timing"] == sample.PM for p in projection["pending"]))
+        scopes, incomplete = order_packets.line_scopes(projection, current, [3])
+        self.assertTrue(scopes["line:1"]["slots"])
+        self.assertEqual(scopes["line:1"]["pending"], [])
+        self.assertTrue(incomplete)
+        self.assertFalse(scopes["line:1"]["complete"])
+
+    def test_unreadable_targets_do_not_get_an_old_pack_scope(self):
+        _, rx, _, _ = self.fixture()
+        with patch("pharmacy_packet_impact.collect") as collect:
+            self.assertEqual(review._packet_scopes(None, dict(rx, unreadable_targets=True)), ({}, True))
+            collect.assert_not_called()
 
     def test_line_scopes_use_change_key_only_for_stop_or_hold_without_a_current_line(self):
         target, rx, projection, positions = self.fixture(
