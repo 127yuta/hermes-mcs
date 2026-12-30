@@ -197,6 +197,10 @@ def _retained_rows(editions, before, lines, prep):
     """自処方の旧行が今回も残るかを、並べ替えやRpの振り直しに依存せず照合する。"""
     if not before:
         return {}
+
+    def without_origin_positions(rows):
+        return [{key: value for key, value in row.items() if key != "origin_position"} for row in rows]
+
     retained = {}
     positions = {}
     for (key, version), rx in editions.items():
@@ -207,13 +211,22 @@ def _retained_rows(editions, before, lines, prep):
         # 対応表のない版に、訂正直前の行番号や複製元の番号を補わない。
         origin = source.get("paper_origin")
         traced = bool(origin and "trace" in origin)
-        if traced not in positions:
-            revised = traced_lines(lines, prep.get("paper_origin")) if traced else lines
-            positions[traced] = {identity: pos for pos, identity in enumerate(instructions.course_line_keys(revised), 1)}
+        immediate = version == before["version"]
+        mode = "paper" if traced else "correction" if immediate else "untraced"
+        if mode not in positions:
+            if traced:
+                revised = traced_lines(lines, prep.get("paper_origin"))
+            elif immediate:
+                revised = lines
+            else:
+                revised = without_origin_positions(lines)
+            positions[mode] = {identity: pos for pos, identity in enumerate(instructions.course_line_keys(revised), 1)}
         original = traced_lines(source["lines"], origin)
+        if mode == "untraced":
+            original = without_origin_positions(original)
         for pos, identity in enumerate(instructions.course_line_keys(original), 1):
-            if identity in positions[traced]:
-                retained[key, version, pos] = positions[traced][identity]
+            if identity in positions[mode]:
+                retained[key, version, pos] = positions[mode][identity]
     return retained
 
 

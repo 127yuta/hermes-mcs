@@ -517,7 +517,20 @@ async function checkPrnChangeOfForm() {
       entries[0].querySelector(".rx-view-drug").click();
       assert.equal(document.activeElement, rows[0].inputs.drug_name);
       assert.equal(JSON.stringify(grid.collect()), before);
-      assert.ok(rows.slice(0, 2).every(row => row.doseProblems().some(([, text]) => text.includes("内服のみ"))));
+      const problems = h.run("rxProblems")(form);
+      for (const [row, input, message] of [
+        [rows[0], rows[0].more.single, "頓服では内訳の1回量を空にしてください。"],
+        [rows[1], rows[1].portions[0], "1回量の併記・不均等量は内服のみです。"],
+      ]) {
+        const [target, text] = row.doseProblems()[0];
+        assert.equal(target, input);
+        assert.equal(text, message);
+        assert.equal(problems.find(issue => issue.input === input)?.text, message);
+      }
+      assert.equal(rows[2].doseProblems().length, 0);
+      assert.ok(!problems.some(issue => rows.some(row => issue.input === row.inputs.amount)));
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(h.posts.length, 0);
     }
     // The same free text can be explicitly chosen as the original wording.
     h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([]);

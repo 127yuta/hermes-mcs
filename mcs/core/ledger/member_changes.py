@@ -1,6 +1,6 @@
 """Compare two verified room rosters without inferring membership event dates."""
 
-from mcs_util import payload_hash
+from mcs_values import payload_hash
 
 
 def _value(person, field):

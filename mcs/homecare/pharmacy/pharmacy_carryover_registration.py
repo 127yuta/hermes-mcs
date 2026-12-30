@@ -12,6 +12,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_read_session as read_session
 import pharmacy_read_sources as reads
 import pharmacy_regular_continuation as continuation
+from pharmacy_regular_history import continuation_keys
 import pharmacy_regular_start_plan as start_plan
 import pharmacy_residual_evidence
 import pharmacy_sources as sources
@@ -437,7 +438,83 @@ def _saved(db, record):
                     and confirmed.get("prescription_id") == record["prescription_id"]
                     and confirmed["version"] <= record["version"]):
                 return None
-    return carried
+    return _with_course_identity(saved, carried)
+
+
+def _with_course_identity(saved, carried):
+    """監査に残っている作成時の行を参照する。明細のない旧形式では行を推定しない。"""
+    if (not isinstance(carried, dict) or not isinstance(carried.get("targets"), list)
+            or not all(isinstance(item, dict) for item in carried["targets"]) or "lines" not in saved):
+        return carried
+    lines = saved["lines"]
+    keys = continuation_keys(lines) if isinstance(lines, list) and all(isinstance(row, dict) for row in lines) else []
+    targets = []
+    for item in carried["targets"]:
+        number = item.get("target")
+        # 重複行に付いた順番には頼らず、作成時と訂正後の両方で行が一つに定まることを求める。
+        course = None
+        if (type(number) is int and 1 <= number <= len(keys) and len(keys[number - 1]) == 1
+                and _drug(lines[number - 1]) == item.get("drug")):
+            course = keys[number - 1][0]
+        targets.append({**item, "course": course})
+    return {**carried, "targets": targets, "courses": [key[0] for key in keys]}
+
+
+def _remaining_dates(item, lines):
+    return {n: dates for n, line in lines.items()
+            if (dates := {key: day for key, day in item["values"].items() if day == line.get(key)})}
+
+
+def _retained_for_drug(targets, rows, courses):
+    """同じ薬の採用分を照合する。内容が変わった行に日付が残る場合は自動で確定しない。"""
+    if not rows:
+        raise Conflict("version_conflict")
+    by_course = {}
+    for n, (line, course) in rows.items():
+        by_course.setdefault(course, {})[n] = line
+    changed = {n: row for n, (row, course) in rows.items() if course not in courses}
+    missing, retyped = [], []
+    for item in targets:
+        if "course" not in item:
+            # 作成時の明細がない旧形式では、従来どおり薬と行数で照合する。
+            dates = _remaining_dates(item, {n: row for n, (row, _) in rows.items()})
+            if dates and len(rows) != item["rows"]:
+                raise Conflict("version_conflict")
+            if dates:
+                yield item, dates, False
+            continue
+        if item["course"] is None:
+            raise Conflict("version_conflict")
+        exact = by_course.get(item["course"], {})
+        if dates := _remaining_dates(item, exact):
+            if len(exact) != 1:
+                raise Conflict("version_conflict")
+            yield item, dates, False
+        else:
+            (retyped if exact else missing).append(item)
+
+    # 朝夕ともに増量した場合などは、どちらがどの行に移ったかを推測しない。
+    # 元と同じ内容が残らない採用分について、採用日の残る行をまとめて再確認する。
+    if len(changed) < len(missing):
+        raise Conflict("version_conflict")
+    claimed = set()
+    for item in missing:
+        if dates := _remaining_dates(item, changed):
+            claimed.update(dates)
+            yield item, dates, True
+    if len(claimed) > len(missing):
+        raise Conflict("version_conflict")
+    # 元と同じ内容で日付だけ違う行が追加されても、別の行に残った採用日を見落とさない。
+    unclaimed = {n: row for n, row in changed.items() if n not in claimed}
+    for item in retyped:
+        if dates := _remaining_dates(item, unclaimed):
+            if len(dates) != 1 or claimed.intersection(dates):
+                raise Conflict("version_conflict")
+            claimed.update(dates)
+            yield item, dates, True
+    # 日付だけを直した行と、用量や時点を変えた行の両方を調べてから重複を判定する。
+    if any(len(by_course[rows[n][1]]) != 1 for n in claimed):
+        raise Conflict("version_conflict")
 
 
 def _assessment(db, record, ctx, carried):
@@ -446,20 +523,19 @@ def _assessment(db, record, ctx, carried):
         raise RuntimeError("carryover confirmation needs the caller's scope")
     current = record["prescription_id"]
     adopted, kept = [], {}
+    targets, by_drug, courses = {}, {}, set(carried.get("courses", ()))
     for item in carried["targets"]:
-        # 訂正で行が移るため、登録時の薬と行数で照合する。
-        lines = {n: line for n, line in enumerate(record["lines"], 1) if _drug(line) == item["drug"]}
-        if not lines:
-            raise Conflict("version_conflict")
-        dates = {n: {name: day for name, day in item["values"].items() if line.get(name) == day}
-                 for n, line in lines.items()}
-        if any(dates.values()):
-            if len(lines) != item["rows"]:
-                raise Conflict("version_conflict")
+        targets.setdefault(tuple(item["drug"]), []).append(item)
+    for n, key in enumerate(continuation_keys(record["lines"]), 1):
+        row = record["lines"][n - 1]
+        by_drug.setdefault(tuple(_drug(row)), {})[n] = (row, key[0])
+    changed = False
+    for drug, items in targets.items():
+        for item, dates, moved in _retained_for_drug(items, by_drug.get(drug), courses):
             adopted.append(item)
-            for n, found in dates.items():
-                if found:
-                    kept.setdefault(n, {}).update(found)
+            for n, values in dates.items():
+                kept.setdefault(n, {}).update(values)
+            changed |= moved
     if not adopted:
         return None
     key = carried["prescription_id"]
@@ -484,7 +560,7 @@ def _assessment(db, record, ctx, carried):
     if "failed" in plan["history"].values():
         raise Conflict("version_conflict")
     proposals = {row["position"]: row for row in plan["lines"]}
-    valid = (carried.get("source_key", effective) == effective
+    valid = (not changed and carried.get("source_key", effective) == effective
              and all(fact == item["proofs"] for fact, item in zip(proofs, adopted, strict=True))
              and all(_adoptable(proposals.get(n), key, dates) for n, dates in kept.items()))
     version = record.get("version", record.get("current_version"))

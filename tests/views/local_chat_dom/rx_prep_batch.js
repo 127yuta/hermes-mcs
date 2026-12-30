@@ -5,6 +5,7 @@ const {document, Element, StubEvent, content, button, settle} = require("./runti
 const {rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness} = require("./rx_support");
 
 const plain = value => JSON.parse(JSON.stringify(value));
+const countRows = panel => panel.querySelectorAll(".rx-prep-counts").map(row => row.children.map(item => item.textContent));
 const drug = (n, extra = {}) => rxElectronicLine("合成錠 " + n + "mg", {
   drug_code: String(690000000 + n), timings: ["morning", "evening"], per_day: 2, ...extra});
 const group = (group_no, positions, timing = "morning", kind = "one_pack") =>
@@ -91,10 +92,19 @@ async function checkPrepBatchEntry() {
     const before = state();
     const edit = open("instruction.crush");
     const old = edit.accept;
+    const summary = edit.panel.querySelector(".rx-batch-caption");
+    assert.equal(summary.getAttribute("role"), "status");
+    assert.deepEqual(countRows(summary), [["選択12薬"], ["変更候補12薬"]]);
+    assert.match(content(summary.querySelector(".state-note")), /^候補の12薬は\s*薬剤師未確認$/);
+    assert.match(content(summary), /朝.*粉砕/);
     edit.set("start", "2026-12-05");
     edit.set("end", "2026-12-04");
     assert.ok(old.disabled);
+    assert.deepEqual(countRows(summary), [["選択12薬"]]);
+    assert.doesNotMatch(content(summary), /薬剤師未確認/);
     edit.set("end", "2026-12-08");
+    assert.match(content(summary), /朝.*2026-12-05〜2026-12-08.*粉砕/);
+    assert.match(content(summary.querySelector(".state-note")), /^候補の12薬は\s*薬剤師未確認$/);
     edit.panel.listeners.compositionstart();
     old.click();
     assert.deepEqual(state(), before);
@@ -157,16 +167,21 @@ async function checkPrepBatchRange() {
       rows[31].dataset.pageAway = rows[59].dataset.pageAway = "1";
       const before = state(), subset = open("group.separate");
       assert.notEqual(form.dataset.unsaved, "true");
-      assert.match(content(subset.panel), /選択5薬.*表示3薬.*表示外2薬/);
+      assert.deepEqual(countRows(subset.panel), [["選択5薬", "表示3薬", "表示外2薬"], ["変更候補3薬", "対象外2薬"]]);
       const outside = button(subset.panel, "表示外の2薬も候補に含める");
       const status = subset.panel.querySelector(".rx-batch-caption");
       subset.select("member", 4, false);
       assert.equal(outside.textContent, "表示外の1薬も候補に含める");
-      assert.match(content(status), /表示3薬.*表示外1薬.*選び直して除外1薬/);
+      assert.deepEqual(countRows(status), [["選択5薬", "表示3薬", "表示外1薬", "選び直して除外1薬"], ["変更候補3薬", "対象外1薬"]]);
+      const outcomes = subset.panel.querySelectorAll(".rx-prep-outcome");
+      assert.match(outcomes[0].textContent, /朝.*別包を追加/);
+      assert.equal(outcomes[3].textContent, "対象外　表示範囲外の薬です。");
+      assert.equal(outcomes[4].textContent, "今回の変更から除外");
+      assert.doesNotMatch(content(status), /薬剤師未確認/);
       subset.select("member", 3, false);
       assert.ok(outside.hidden);
       assert.doesNotMatch(content(status), /表示外/);
-      assert.match(content(status), /選択5薬.*選び直して除外2薬.*変更候補3薬/);
+      assert.deepEqual(countRows(status), [["選択5薬", "選び直して除外2薬"], ["変更候補3薬"]]);
       assert.equal(subset.accept.disabled, false);
       subset.select("member", 3, true);
       assert.equal(outside.hidden, false);
@@ -261,7 +276,7 @@ async function checkPrepBatchRange() {
       rows[3].dataset.pageAway = rows[4].dataset.pageAway = "1";
       const before = state();
       const edit = open("group.one_pack", "evening");
-      assert.match(content(edit.panel), /選択5薬.*表示3薬.*表示外2薬.*変更候補2薬.*対象外3薬/);
+      assert.deepEqual(countRows(edit.panel), [["選択5薬", "表示3薬", "表示外2薬"], ["変更候補2薬", "対象外3薬"]]);
       assert.match(content(edit.panel), /別包の組を確認/);
       assert.match(content(edit.panel), /表示範囲外/);
       assert.ok(edit.accept.disabled);
@@ -334,7 +349,9 @@ async function checkPrepBatchCell() {
     const applied = state(), oldUndo = button(bar, "直前の加工変更を戻す");
     const same = open("instruction.crush");
     assert.ok(same.accept.disabled);
-    assert.match(content(same.panel), /変更なし/);
+    assert.deepEqual(countRows(same.panel)[1], ["変更候補0薬", "変更なし2薬"]);
+    assert.doesNotMatch(content(same.panel.querySelector(".rx-prep-summary")), /薬剤師未確認/);
+    for (const row of same.panel.querySelectorAll(".rx-prep-comparison")) assert.match(content(row), /粉砕・薬剤師未確認/);
     same.dialog.close();
     const view = name => form.querySelector('[data-rx-view="' + name + '"]').click();
     const edit = () => {
@@ -860,7 +877,7 @@ async function checkPrepUndoNumbering() {
     toggle(2);
     const edit = open("line.excluded", null);
     edit.set("reason", "light");
-    assert.match(content(edit.panel), /変更候補1薬.*対象外1薬/);
+    assert.deepEqual(countRows(edit.panel)[1], ["変更候補1薬", "対象外1薬"]);
     const last = edit.panel.querySelectorAll('[name="batch_member"]')[1];
     assert.match(content(last.closest("label")), /剤3 薬剤1.*同じ剤の一包化の補足/s);
     assert.ok(edit.accept.disabled);
@@ -1119,6 +1136,47 @@ async function checkPrepUnchanged() {
 async function checkPrepBatchConfirmation() {
   const checked = rule(1, {kind: "processing", value: {method: "crush", confirmation: {status: "confirmed",
     confirmed_by: 1, evidence_version: "合成資料", evidence_date: "2026-12-01"}}});
+  const morning = (...numbers) => ({...checked, timings: ["morning"], targets: numbers.map(number => ({scope: "line", number}))});
+  await withEditor([drug(1), drug(2)], {instructions: [morning(1, 2)]}, async ({open}) => {
+    const edit = open("instruction.crush");
+    const status = edit.panel.querySelector(".rx-prep-summary");
+    assert.deepEqual(countRows(status)[1], ["変更候補0薬", "変更なし2薬"]);
+    assert.doesNotMatch(content(status), /薬剤師未確認/);
+    for (const row of edit.panel.querySelectorAll(".rx-prep-comparison")) assert.match(content(row), /粉砕・薬剤師確認済み/);
+    assert.ok(edit.accept.disabled);
+  });
+  await withEditor([drug(1), drug(2, {rp_no: 2})], {instructions: [morning(2)]}, async ({open, rows, state, bar}) => {
+    rows[1].dataset.pageAway = "1";
+    const before = state(), edit = open("instruction.crush", null);
+    const status = edit.panel.querySelector(".rx-prep-summary");
+    const outside = button(edit.panel, "表示外の1薬も候補に含める");
+    assert.equal(outside.hidden, false);
+    edit.select("timing", 2, true);
+    assert.deepEqual(countRows(status)[1], ["変更候補0薬", "対象外2薬"]);
+    assert.doesNotMatch(content(status), /薬剤師未確認/);
+    assert.ok(edit.accept.disabled && outside.hidden);
+    edit.select("timing", 2, false);
+    edit.select("timing", 1, true);
+    assert.deepEqual(countRows(status), [["選択2薬", "表示1薬", "表示外1薬"], ["変更候補1薬", "変更なし1薬"]]);
+    assert.match(content(status), /候補の1薬は\s*薬剤師未確認/);
+    assert.ok(!edit.accept.disabled && outside.hidden);
+    edit.select("member", 0, false);
+    assert.deepEqual(countRows(status)[1], ["変更候補0薬", "変更なし1薬"]);
+    assert.doesNotMatch(content(status), /薬剤師未確認/);
+    assert.ok(edit.accept.disabled && outside.hidden);
+    edit.select("member", 0, true);
+    assert.match(content(status), /候補の1薬は\s*薬剤師未確認/);
+    edit.select("timing", 1, false);
+    edit.select("timing", 3, true);
+    assert.equal(outside.hidden, false);
+    assert.ok(!button(edit.panel, "変更できる1薬だけを選ぶ").hidden);
+    outside.click();
+    assert.match(content(status), /候補の2薬は\s*薬剤師未確認/);
+    edit.apply();
+    assert.deepEqual(state()[1][1].timings, ["evening"]);
+    button(bar, "直前の加工変更を戻す").click();
+    assert.deepEqual(state(), before);
+  });
   await withEditor([drug(1), drug(2)], {prep_groups: [group(1, [1, 2], "morning", "crush")], instructions: [checked]},
     async ({grid, state, bar, open}) => {
       const before = state();
@@ -1141,6 +1199,46 @@ async function checkPrepBatchConfirmation() {
     assert.ok(edit.accept.disabled);
     edit.accept.click();
     assert.deepEqual(state(), before);
+  });
+  await checkPrepBatchHiddenLimits();
+}
+
+async function checkPrepBatchHiddenLimits() {
+  const lines = Array.from({length: 21}, (_, i) => drug(i + 1, {rp_no: i + 1}));
+  const prep_groups = Array.from({length: 19}, (_, i) => group(i + 1, [i + 3], "morning", "separate"));
+  const instructions = Array.from({length: 239}, (_, i) => ({
+    kind: "schedule", status: "unknown", origin: {kind: "manual"}, targets: [{scope: "line", number: 3}],
+    starts_on: new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10),
+  }));
+  await withEditor(lines, {prep_groups, instructions}, async ({rows, open, state}) => {
+    const outside = edit => button(edit.panel, "表示外の1薬も候補に含める");
+    const include = edit => {
+      assert.deepEqual(countRows(edit.panel)[1], ["変更候補1薬", "対象外1薬"]);
+      assert.ok(!outside(edit).hidden);
+      outside(edit).click();
+      assert.deepEqual(countRows(edit.panel)[1], ["変更候補2薬"]);
+      edit.apply();
+    };
+    rows[1].dataset.pageAway = "1";
+    include(open("group.crush"));
+    assert.equal(state()[0].prep_groups.length, 20);
+    // A new instruction on an existing group does not create a 21st group.
+    rows[1].dataset.pageAway = "1";
+    const reuse = open("instruction.crush");
+    reuse.set("group", "20");
+    include(reuse);
+    const full = state();
+    assert.equal(full[1].length, 240);
+    assert.deepEqual(full[1][239].targets, [{scope: "group", number: 20}]);
+    rows[1].dataset.pageAway = "1";
+    for (const [method, reason] of [["group.crush", /20組まで/], ["instruction.crush", /240件まで/]]) {
+      const edit = open(method, "evening");
+      assert.deepEqual(countRows(edit.panel), [["選択2薬", "表示1薬", "表示外1薬"], ["変更候補0薬", "対象外2薬"]]);
+      assert.ok(outside(edit).hidden && edit.accept.disabled);
+      for (const row of edit.panel.querySelectorAll(".rx-prep-outcome")) assert.match(content(row), reason);
+      edit.dialog.close();
+    }
+    assert.deepEqual(state(), full);
   });
 }
 

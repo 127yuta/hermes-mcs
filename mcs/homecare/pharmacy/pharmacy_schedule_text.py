@@ -1,0 +1,222 @@
+"""処方せんQRと薬の備考にある日程を照合する。日程の生成や日付の補完はしない。"""
+from datetime import date, timedelta
+import re
+import unicodedata
+
+from homecare_records import calendar_date
+from pharmacy_instruction_fields import WEEKDAYS, count_weekdays
+
+ALTERNATE_DAY = re.compile(
+    r"(?:隔日|(?<![0-9一二三四五六七八九十])(?:[1一]日(?:おき|置き)|[2二]日(?:ごと|毎|に[1一][回度])))"
+    r"(?:に?(?:服用|内服)(?:する)?)?")
+STOP = re.compile(r"中止|服薬休止|服用休止")
+_DAY_KEYS = dict(zip("月火水木金土日", WEEKDAYS, strict=True))
+_DAY = r"[月火水木金土日](?:曜(?:日(?!曜))?)?"
+_WEEKDAYS = re.compile(rf"(?:毎週)?({_DAY}(?:[・、,/と]?{_DAY}){{0,6}})(?:のみ|だけ)?(?:に?(?:服用|内服)(?:する)?)?")
+_DAY_LIST = re.compile(rf"毎週|[月火水木金土日]曜|{_DAY}(?:[・、,/と]?{_DAY}){{1,6}}")
+_DAY_TIMING = r"朝|昼|夕|夜|起床時|就寝[前時]?|寝る前|眠前|空腹時|食(?:直?[前後]|事中|間|2時間後)"
+_LIMITED_DAY = re.compile(rf"[月火水木金土日](?:のみ|だけ|に(?:限|服用|内服|飲)|{_DAY_TIMING})")
+_DAY_LIMIT = re.compile(
+    rf"(?:^|[^\w]|毎週|{_DAY_TIMING}|"
+    r"分[0-9一二三四五六七八九十]{1,2}|回|錠|包|カプセル|滴|枚|本|個|(?i:mg|g|ml|μg)|(?:服用|内服)(?!日)|は)"
+    + _LIMITED_DAY.pattern)
+_DAY_GROUP = rf"(?:平日|祝日|休日|{_DAY}(?:から|[〜~−-]){_DAY})"
+_DAY_GROUP_TEXT = re.compile(_DAY_GROUP)
+_PRINT_GROUP = re.compile(rf"(?:(?:袋|薬袋|ラベル|分包紙)に)?{_DAY_GROUP}を?印[字刷](?:してください)?")
+_WATER = re.compile(r"水(?:だけ|のみ)で(?:服用|内服|飲む)(?:する|してください)?")
+_VISIT = re.compile(r"(?:[1-9]|1[0-2])月[0-9]{1,2}回受診")
+_NUMBER = r"[0-9一二三四五六七八九十]{1,3}"
+_RANGE = rf"{_NUMBER}(?:[〜~−・-]|から){_NUMBER}"
+_WEEK_COUNT = re.compile(r"週に?([1-7])回(.+)")
+_INTERVAL = re.compile(r"([1-9][0-9]?)日(?:ごと|毎)(?:に?(?:服用|内服)(?:する)?)?")
+_DOSE_RANGE = re.compile(rf"{_RANGE}回")
+_COUNT_LIST = re.compile(rf"(?:週|月)に?{_NUMBER}、{_NUMBER}[回度]")
+_FREQUENCY = re.compile(
+    r"隔[週月]|毎月|週末|奇数日|偶数日|指定日|透析日|"
+    rf"週間?(?:に|で|当たり|あたり)?(?:{_NUMBER}|数[回度日])|"
+    rf"月間?(?:に|で|当たり|あたり)?(?:{_RANGE}|{_NUMBER}|数)(?:回|度)|"
+    rf"{_NUMBER}(?:週|[かカヶケ箇]?月)間?(?:毎|ごと|おき|置き)")
+_DAY_INTERVAL = re.compile(
+    rf"(?:{_RANGE}|{_NUMBER})日(?:おき|置き)|"
+    rf"(?:{_RANGE}|[2-9二三四五六七八九十]|[1-9一二三四五六七八九十][0-9一二三四五六七八九十]{{1,2}})日"
+    rf"(?:ごと|毎|に{_NUMBER}回|に[1-9一二三四五六七八九十]度)")
+_DATE_LABEL = re.compile(r"(?:年|交付|処方|調剤|服用)月日(?!曜)")
+_END = re.compile(r"(?:(\d{4})[年/])?(\d{1,2})[月/](\d{1,2})日?まで(?:服用|内服)?")
+_ISO_END = re.compile(r"(\d{4}-\d{2}-\d{2})まで(?:服用|内服)?")
+_SCHEDULE_CUE = re.compile(
+    r"初日|最終日|[0-9]+(?:月|/|-)[0-9]+日?(?:から|まで)|(?:服用|内服)休止|"
+    r"漸減|漸増|休薬|再開|交互|必要時|適宜|疼痛時|頓[服用](?!と別包)")
+
+
+def compact_note(text):
+    """「一包化 月のみ 食前」の曜日直前の区切りを残し、「1 日だけ」の数量はつなげる。"""
+    words = unicodedata.normalize("NFKC", text).split()
+    compact = "".join(words)
+    if len(words) < 2 or not _LIMITED_DAY.search(compact):
+        return compact
+    offset = 0
+    for i, word in enumerate(words):
+        if (offset and _LIMITED_DAY.match(compact, offset)
+                and not (word[0] in "月日" and compact[offset - 1].isnumeric())):
+            words[i] = " " + word
+        offset += len(word)
+    return "".join(words)
+
+
+def weekday_key(text):
+    """曜日の列が句全体を占める場合だけ、構造化指示と比較する集合を返す。"""
+    match = _WEEKDAYS.fullmatch(text.replace(" ", ""))
+    if match:
+        # 「土曜 日曜」を詰めた「土曜日曜」の日を、土曜日の末尾として消さない。
+        names = [token[0][0] for token in re.finditer(_DAY, match[1])]
+        if len(names) == len(set(names)):
+            return frozenset(_DAY_KEYS[name] for name in names)
+    return None
+
+
+def clauses(text, daily=None):
+    """「月、水、金」や「朝、夕食後」は一つの指示として残し、併記された別の句を分ける。"""
+    parts = iter(part for part in re.split("[、,。;]", text) if part)
+    current = next(parts, None)
+    for part in parts:
+        combined = current + "、" + part
+        # 「月1、2回 朝食後」の回数の中だけをつなぎ、次の句まで取り込まない。
+        counts = _COUNT_LIST.search(combined)
+        if weekday_key(combined) or (counts and counts.end() > len(current)) or (daily and daily(combined)):
+            current = combined
+        else:
+            yield current
+            current = part
+    if current:
+        yield current
+
+
+def spacing_key(part):
+    """句全体が示す曜日・回数・間隔を照合用にだけ読む。"""
+    if ALTERNATE_DAY.fullmatch(part):
+        return "alternate_day"
+    if (span := _INTERVAL.fullmatch(part)) and 2 < int(span[1]) <= 31:
+        return ("interval", int(span[1]))
+    if (weekly := _WEEK_COUNT.fullmatch(part)) and (days := weekday_key(weekly[2])):
+        return ("week_count", int(weekly[1]), days)
+    return weekday_key(part)
+
+
+def rule_key(rule):
+    """確定した曜日や隔日の指示だけを転記の根拠にする。"""
+    value = rule.get("value")
+    if rule.get("status") != "confirmed" or not isinstance(value, dict):
+        return None
+    if value.get("pattern") == "every_other_day":
+        return "alternate_day"
+    days = value.get("weekdays")
+    if value.get("pattern") == "weekdays" and isinstance(days, list) and days and all(day in WEEKDAYS for day in days):
+        return frozenset(days)
+    return None
+
+
+def _window(line, rule):
+    start = rule.get("starts_on") or line.get("started_on") or line.get("starts_on")
+    end = rule.get("ends_on") or line.get("ended_on") or line.get("ends_on")
+    if start is not None and not calendar_date(start) or end is not None and not calendar_date(end):
+        raise ValueError("invalid schedule date")
+    first = date.fromisoformat(start) if start else None
+    last = date.fromisoformat(end) if end else None
+    days = rule.get("value", {}).get("calendar_days")
+    if first and not last and type(days) is int and days > 0:
+        last = first + timedelta(days=days - 1)
+    return first, last
+
+
+def _covers(kind, line, windows):
+    """薬の期間内に指示のない服用日が残らないかを照合する。原文から予定は作らない。"""
+    start, end = _window(line, {})
+    start = start or min((a for a, _ in windows if a), default=None)
+    if not start:
+        # 期間が未入力なら、日程自体の判定（開始日未定）に委ねる。
+        return True
+    days = line.get("days")
+    if end is None and type(days) is int and days > 0:
+        # 服用日数か暦日数かが未定でも、少なくともこの日までは確認が必要。
+        end = start + timedelta(days=days - 1)
+    if not end:
+        end = max((b for _, b in windows if b), default=start)
+    if start > end:
+        return False
+
+    def due(first, last):
+        if first > last:
+            return False
+        if kind == "alternate_day":
+            return first < last or (first - start).days % 2 == 0
+        return count_weekdays(first.isoformat(), last.isoformat(), kind) > 0
+
+    cursor = start
+    for first, last in sorted((a or start, b or end) for a, b in windows):
+        if first > last or kind == "alternate_day" and (first - start).days % 2:
+            return False
+        if first > cursor and due(cursor, min(end, first - timedelta(days=1))):
+            return False
+        if last >= cursor:
+            if last == date.max:
+                return True
+            cursor = last + timedelta(days=1)
+    return not due(cursor, end)
+
+
+def matches_spacing(kind, line, rules, slots):
+    """原文に時点の限定がない場合は、対象の全時点について期間と間隔を照合する。"""
+    if isinstance(kind, tuple):
+        if kind[0] == "interval":
+            return not rules and line.get("interval_days") == kind[1]
+        if kind[0] == "week_count":
+            if not slots or len(slots) != 1 or kind[1] != len(kind[2]):
+                return False
+            kind = kind[2]
+    if not rules:
+        return kind == "alternate_day" and line.get("interval_days") == 2
+    if slots is None:
+        return False
+    windows = {slot: [] for slot in slots or [None]}
+    try:
+        for rule in rules:
+            timings = rule.get("timings") or list(windows)
+            if (rule_key(rule) != kind or rule["value"].get("start_basis") == "unknown"
+                    or not isinstance(timings, (list, tuple, set)) or any(t not in windows for t in timings)):
+                return False
+            window = _window(line, rule)
+            for slot in timings:
+                windows[slot].append(window)
+        return all(spans and _covers(kind, line, spans) for spans in windows.values())
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def has_weekdays(text):
+    """年月日の印字と服用する曜日の列を区別する。"""
+    text = _DATE_LABEL.sub(" ", text)
+    if _PRINT_GROUP.fullmatch(text) or _WATER.fullmatch(text):
+        return False
+    return _DAY_LIST.search(text) or _DAY_LIMIT.search(text) or _DAY_GROUP_TEXT.search(text)
+
+
+def has_frequency(text, *, dose_range=True):
+    """原本と備考で同じ頻度を拾う。隔日は転記した間隔と別に照合する。"""
+    if _VISIT.fullmatch(text):
+        return False
+    if _COUNT_LIST.search(text) or (dose_range and _DOSE_RANGE.search(text)):
+        return True
+    return bool(_FREQUENCY.search(text)) or any(
+        not ALTERNATE_DAY.fullmatch(match[0]) for match in _DAY_INTERVAL.finditer(text))
+
+
+def other_condition(text, end):
+    """明記された終了日だけを照合する。日付欄の印字や受診の連絡は日程とみなさない。"""
+    if match := _ISO_END.fullmatch(text):
+        return match[1] != end
+    if match := _END.fullmatch(text):
+        year, month, day = match.groups()
+        return not (isinstance(end, str) and (not year or end.startswith(year + "-"))
+                    and end.endswith(f"-{int(month):02}-{int(day):02}"))
+    return (STOP.search(text) or _SCHEDULE_CUE.search(text) or ALTERNATE_DAY.search(text)
+            or has_weekdays(text) or has_frequency(text))

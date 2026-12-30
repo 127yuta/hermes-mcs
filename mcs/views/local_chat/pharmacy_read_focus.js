@@ -437,7 +437,10 @@ function rxEntryChanges(data, rows, ordinals) {
           source.prescription_id !== info.source?.prescription_id || source.version !== info.source?.version)) return;
       reached.add(item.stable_key);
     }
-    return {row, timing, info: {...info, position: n}};
+    // Keep the exact references resolved for this stop. A product can belong
+    // to several independent instructions within the same comparison.
+    const sources = ids.map(id => refs.get(id)).filter(ref => ref.previous_source);
+    return {row, timing, info: {...info, position: n}, sources, period: group.effective_period};
   };
   const units = [], seen = new Set(), drugs = new Set();
   const order = ["groups", "mixes", "instruction_comparison", "standalone_preparation_comparison"];
@@ -673,21 +676,37 @@ function rxChangeNavigation(form, context, navigation) {
     }
     if (!prep?.show_comparison || result.status !== "ready") return;
     const methods = [], dates = [], ordinals = rxEntryPositions(data.lines);
+    // The wide comparison, narrow disclosure and spoken description share the same dates.
+    const date = ({day, text}) => el("time", text, "", {datetime: day});
+    const basisLine = note => {
+      if (typeof note === "string") return {text: note, render: () => el("div", note)};
+      const {timing, first, last, id, version} = note;
+      const heading = "旧包のセット　" + timing, source = "現物記録" + id + "・第" + version + "版";
+      const span = first === last ? first : first + "〜" + last;
+      return {text: [heading, span, source].join("　"),
+        render: () => el("div", null, "rx-entry-packet", el("strong", heading), "　",
+          date({day: first, text: first}), first !== last ? ["〜", date({day: last, text: last})] : null,
+          "　", el("span", source, "hc-quiet"))};
+    };
     const jump = (panel, text, items, name, reason) => {
       const entries = items.map(item => ({row: item.row, fields: ["drug_name"], target: item}));
       return buttons(panel, entries, {
         current: () => turn === summaryTurn && matches(), heading: () => comparison,
         summary: {comparison, title: text, reason, visit: ({row, target}) => {
-          const {info, timing} = target, notes = basis(info);
+          const {info, timing} = target, notes = basis(target).map(basisLine);
           const time = reason ? timing && reason.timings.length > 1 && rxTimings([timing]) : rxTimings(info.timings);
           const heading = [info.drug_name, time, name].filter(Boolean).join("　");
-          const details = () => el("div", null, "rx-entry-basis", el("strong", heading),
-            notes.map(note => el("div", note)));
+          if (reason?.bounds.length) {
+            const label = "変更の期間", bounds = reason.bounds;
+            notes.unshift({text: [label, ...bounds.map(b => b.text)].join("　"),
+              render: () => el("div", null, "rx-entry-effective", el("strong", label), bounds.map(b => ["　", date(b)]))});
+          }
+          const details = () => el("div", null, "rx-entry-basis", el("strong", heading), notes.map(n => n.render()));
           const side = details(), input = row.inputs.drug_name;
           const inline = reason ? el("details", null, "rx-entry-basis",
-            el("summary", "変更の内訳", "text-button rx-review-jump"), notes.map(note => el("div", note))) : details();
+            el("summary", "変更の内訳", "text-button rx-review-jump"), notes.map(n => n.render())) : details();
           const previous = input.getAttribute("aria-description");
-          const description = [previous, heading, ...notes].filter(Boolean).join("　");
+          const description = [previous, heading, ...notes.map(n => n.text)].filter(Boolean).join("　");
           input.setAttribute("aria-description", description);
           if (!reason) inline.tabIndex = 0;
           row.querySelector(".rx-c-name").append(controls, inline);
@@ -749,7 +768,8 @@ function rxChangeNavigation(form, context, navigation) {
       units.forEach(({group, items, detail, missed, valid}, i) => {
         const title = valid ? rxEntryReasonTitle(group, detail) : "";
         const {starts_on: start, ends_on: end, first_timing: first, last_timing: last} = group.effective_period || {};
-        const boundary = (day, slot, suffix) => day && day + (RX_TIMINGS[slot] || "") + suffix;
+        const boundary = (day, slot, suffix) => day && {day, text: day + (RX_TIMINGS[slot] || "") + suffix};
+        const bounds = valid ? [boundary(start, first, "から"), boundary(end, last, "まで")].filter(Boolean) : [];
         const drug = items[0]?.info.drug_name;
         const firstDrug = drug && (repeated.has(drug) ? items[0].row.drugLabel + " " : "") + drug;
         const affected = firstDrug ? firstDrug + (group.drug_count > 1 ? " ほか" + (group.drug_count - 1) + "薬" : "") :
@@ -757,9 +777,9 @@ function rxChangeNavigation(form, context, navigation) {
         const notice = items.length && missed && missed + "薬の移動先は未確認";
         const label = [multiple && counts.diff_count && counts.instruction_count && (group.proved ? "指示" : "差分"),
           title, multiple ? affected : total + "・" + group.drug_count + "薬",
-          valid && boundary(start, first, "から"), valid && boundary(end, last, "まで"), notice]
+          ...bounds.map(b => b.text), notice]
           .filter(Boolean).join("　");
-        const links = items.length && jump("change-" + i, label, items, title, {title, menu, notice, timings: group.timings});
+        const links = items.length && jump("change-" + i, label, items, title, {title, menu, notice, bounds, timings: group.timings});
         const link = links?.length ? links[0] : el("span", label + "　移動先を照合できません", "hc-quiet");
         if (list) list.append(el("li", null, "", link));
         else methods.push(link);
@@ -819,9 +839,13 @@ function rxInputNavigation(form, patientId, bookmark, context) {
   });
   const clear = (keepChanges = false) => {
     if (!keepChanges) changes.reset();
+    point?.dispose?.();
     point = arrival = null;
     blocked = false;
     back.hidden = notice.hidden = true;
+  };
+  const refreshOrigin = () => {
+    if (point?.origin.valid && !point.origin.valid()) clear(true);
   };
   // The request to close an editor has no purpose once every editor is closed.
   grid.editorClosed = () => {
@@ -869,6 +893,7 @@ function rxInputNavigation(form, patientId, bookmark, context) {
   };
   const remember = position => {
     point = position;
+    point.dispose = point.origin.visit?.();
     placeBack();
     back.textContent = point.origin.change ? point.origin.label : point.origin.label + "に戻る";
     back.hidden = false;
@@ -927,6 +952,7 @@ function rxInputNavigation(form, patientId, bookmark, context) {
     } finally {moving = false;}
   };
   const restore = () => {
+    refreshOrigin();
     if (!point || !ready() || !point.current()) return false;
     const {origin, sameEdition, restorePage, previous} = point;
     const same = sameEdition();
@@ -946,7 +972,7 @@ function rxInputNavigation(form, patientId, bookmark, context) {
   };
   back.onclick = restore;
   const changes = rxChangeNavigation(form, context, {scope, ready, move, land, clear, bookmark, notice, back});
-  return {back, notice, changes, canFocus, ready, scope, move, restore, land, explain, clear, placeBack,
+  return {back, notice, changes, canFocus, ready, scope, move, restore, land, explain, clear, placeBack, refreshOrigin,
     visitingChange: () => moving && point?.origin.change, arriving: field => moving || arrival === field};
 }
 
@@ -1109,19 +1135,34 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   const grid = form.grid, tools = grid.count.parentNode;
   const status = el("span", "", "rx-read-status", {role: "status", "aria-atomic": "true"});
   const announcement = el("span", "", "sr-only", {role: "status", "aria-atomic": "true"});
-  const controls = ["前", "次"].map((direction, index) => {
-    const key = index ? "F8" : "Shift+F8", action = direction + "の未入力へ";
-    const long = el("span", action, "rx-read-long"), short = el("span", direction + "へ", "rx-read-short");
+  const controls = ["Shift+F8", "F8"].map((key, index) => {
+    const long = el("span", "", "rx-read-long"), short = el("span", "", "rx-read-short");
     const button = el("button", "", "text-button rx-read-" + (index ? "next" : "prev"),
       {type: "button", "aria-keyshortcuts": key, onclick: () => move(!index)}, long, short);
-    return {button, action, key, long, short, direction};
+    return {button, key, long, short};
   });
   const bar = el("div", null, "rx-read-bar");
   tools.insertBefore(bar, grid.count);
   bar.append(grid.count, status, ...controls.map(entry => entry.button), announcement);
   let comparison = source && rxReadComparison(form, source, equal, navigation);
   if (comparison) rail.prepend(problems.summary, comparison.node);
+  // Only the two untouched prompts of a blank prescription can be visited
+  // without opening the error list. Clearing an answer is an edit.
+  const prompts = new Set();
+  if (!source && !grid.record) {
+    prompts.add(form.querySelector('[name="issued_on"]'));
+    prompts.add(grid.rows()[0]?.inputs.drug_name);
+  }
   let issues = [], cursor = null, marked = false, untouched = null;
+  // The same destinations block submission and stay reachable by F8. Only
+  // fields the operator can resolve belong in the input count.
+  const issueCounts = items => {
+    const corrections = items.filter(issue => issue.pharmacistTarget).length;
+    const inputs = items.length - corrections;
+    const total = [corrections && "薬剤師の訂正が必要" + (corrections > 1 ? `（${corrections}件）` : ""),
+      (inputs || !corrections) && `要入力${inputs}件`].filter(Boolean).join("・");
+    return {corrections, inputs, total};
+  };
   let finder = null;
   const watchIssues = listener => {
     finder = listener;
@@ -1157,33 +1198,61 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     cursor.before = refs.slice(0, split).reverse();
     cursor.after = refs.slice(split);
   };
+  // Keep all validation results, but visit the required field before a
+  // confirmation that cannot yet be performed.
+  const available = issue => !issue.input.rxPrerequisite?.();
+  const issueFor = ref => issues.find(issue => rxSameReference(issue.ref, ref));
   const destination = reverse => {
     if (cursor?.edition()) {
       for (const ref of reverse ? cursor.before : cursor.after) {
-        const hit = issues.find(issue => rxSameReference(issue.ref, ref));
-        if (hit) return hit;
+        const hit = issueFor(ref);
+        if (hit && available(hit)) return hit;
       }
     }
-    return reverse ? issues.at(-1) : issues[0];
+    return reverse ? issues.findLast(available) : issues.find(available);
   };
-  const title = ({input, prefix, text}) => {
-    const name = input.getAttribute("aria-label") || prefix || input.closest("label")?.querySelector("span")?.textContent;
+  const title = ({input, prefix, text}, labelled = false) => {
+    // A numbered caption already identifies the field. Keep its dose comparison or supplement type.
+    const name = labelled ? input.rxFieldDetail :
+      input.getAttribute("aria-label") || prefix || input.closest("label")?.querySelector("span")?.textContent;
     return [name, text].filter(Boolean).join("　");
   };
   const label = () => {
-    const single = issues.length === 1;
-    for (const [index, {button, action, key, short, long, direction}] of controls.entries()) {
-      button.hidden = !issues.length || single && !index;
+    const targets = [destination(true), destination(false)];
+    const shared = targets[0] === targets[1];
+    const correctionPair = !shared && targets.some(issue => issue.pharmacistTarget);
+    const fieldName = issue => issue && (issue.pharmacistTarget || issue.input.dateName ||
+      issue.input.rxFieldName || issue.recheck && "再確認" || correctionPair && "要入力");
+    const fieldBase = issue => issue?.input.rxFieldBase || fieldName(issue);
+    const names = targets.map(fieldName);
+    // With one destination, distinguish it from the current field only while both are actionable.
+    const other = shared ? cursor?.edition() && issueFor(cursor.ref) : targets[0];
+    const base = fieldBase(targets[1]);
+    const sameFieldName = base && other && available(other) && fieldBase(other) === base;
+    const numbered = sameFieldName && other.prefix !== targets[1].prefix;
+    const pair = !shared && (numbered || correctionPair ||
+      names[0] !== names[1] && (sameFieldName || targets.every(issue => issue.recheck)));
+    bar.classList.toggle("rx-read-pair", Boolean(pair));
+    const transfer = shared && targets[1] && document.activeElement === controls[0].button;
+    for (const [index, {button, key, short, long}] of controls.entries()) {
+      const issue = targets[index];
+      button.hidden = !issue || shared && !index;
       if (button.hidden) continue;
-      const issue = destination(!index), target = title(issue);
-      const date = issue.input.name === "issued_on" && issue.input.dateName + "へ";
-      const caption = single ? date || (issue.recheck ? "再確認へ" : "未入力へ") : action;
-      const compact = single ? caption : direction + "へ";
+      const name = names[index], where = numbered && issue.prefix?.trim();
+      const compact = where ? where + " " + name + "へ" :
+        !index && !pair ? "前へ" : name ? name + "へ" : shared ? "未入力へ" : "次へ";
+      const caption = correctionPair ? (index ? "次は" : "前は") + compact :
+        pair ? (index ? "次の欄　" : "前の欄　") + compact :
+        index && name && !shared ? "次は" + compact : compact;
+      const shortcuts = shared ? "F8 Shift+F8" : key;
       if (short.textContent !== compact) short.textContent = compact;
       if (long.textContent !== caption) long.textContent = caption;
-      button.title = caption + "（" + key + "）　" + target;
+      const target = title(issue, Boolean(where));
+      button.title = caption + "（" + shortcuts.replace(" ", " / ") + "）　" + target;
+      button.setAttribute("aria-keyshortcuts", shortcuts);
       button.setAttribute("aria-label", caption + "　" + target);
     }
+    if (transfer) controls[1].button.focus({preventScroll: true});
   };
   // A pending edit is never replaced by navigation. An untouched instruction
   // opened by this very tour may stay open while visiting a line field.
@@ -1191,8 +1260,10 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   const ready = target => navigation.ready() && [grid.prepInput, grid.instructionInput, grid.bulkDays]
     .every(input => !input || input === untouched || input === target);
   const focus = (issue, trigger, origin, reverse = false) => {
-    if (trigger && problems.linkFor(issue.input) !== trigger) return;
-    const index = currentIssues().findIndex(entry => rxSameReference(entry.ref, issue.ref));
+    if (!issue || trigger && problems.linkFor(issue.input) !== trigger) return;
+    let index = currentIssues().findIndex(entry => rxSameReference(entry.ref, issue.ref));
+    const required = issues[index]?.input.rxPrerequisite?.();
+    if (required) index = issues.findIndex(entry => entry.input === required);
     const live = issues[index];
     if (!live) return;
     // A row-level server error can still point at an item being edited.
@@ -1200,22 +1271,31 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     const editing = live.ref.item && [grid.prepInput, grid.instructionInput]
       .find(input => input && (input.prepItem || input.instructionItem) === live.ref.item);
     if (!ready(editing || live.input)) return;
-    const back = origin || {label: trigger ? "入力エラー" : "要入力の件数", restore: same => {
+    const {corrections, total} = issueCounts(issues);
+    const labelBack = corrections ? (trigger ? "確認事項の一覧" : "注意事項") : (trigger ? "入力エラー" : "要入力の件数");
+    const back = origin || {label: labelBack, restore: same => {
       // F8 also works outside the lines tab. When no issue remains the count moves back there.
       if (trigger && comparison) comparison.node.closest(".tabbed-panel").reveal();
       else if (bar.hidden) grid.table.closest(".tabbed-panel").reveal();
       const current = same && issues.find(entry => rxSameReference(entry.ref, issue.ref));
-      const field = trigger ? current && problems.linkFor(current.input) : same && controls[reverse && issues.length > 1 ? 0 : 1].button;
+      const field = trigger ? current && problems.linkFor(current.input) : same && controls[reverse && !controls[0].button.hidden ? 0 : 1].button;
       const heading = trigger && comparison ? (problems.summary.hidden ? comparison.heading : problems.summary) : status;
-      return {field, heading, reason: !issues.length ? "現在、入力エラーはありません。" :
+      return {field, heading, reason: corrections ? "この項目は現在の確認事項にありません。" :
+        !issues.length ? "現在、入力エラーはありません。" :
         "この欄は現在の要入力の一覧にありません。"};
     }};
     const target = editing ? {input: editing.prepField?.(live.part) || editing, revisit: !origin} : live;
+    if (live.pharmacistTarget && !marked) mark();
     if (!navigation.move(target, back, true)) return;
+    if (live.pharmacistTarget) {
+      // Reveal the reason as well when it fits, keeping the focused button visible at high zoom.
+      problems.messageFor(live.input)?.scrollIntoView?.({block: "nearest", inline: "nearest"});
+      live.input.scrollIntoView?.({block: "nearest", inline: "nearest"});
+    }
     if (live.open && !editing) untouched = pending();
     remember(index);
     label();
-    announcement.textContent = "要入力" + issues.length + "件　" + title(live);
+    announcement.textContent = total + "　" + title(live);
   };
   const track = ({target}) => {
     if (navigation.arriving(target)) return;
@@ -1225,6 +1305,7 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   form.addEventListener("focusin", track);
   grid.instructionTargetsChanged = () => {untouched = null;};
   for (const type of ["input", "change", "keyup", "focusout"]) form.addEventListener(type, event => {
+    if (type === "input" || type === "change") prompts.delete(event.target);
     // A native date may still be empty while a segment is being edited.
     if (!untouched || (type === "keyup" || type === "focusout") && !event.target.validity?.badInput) return;
     if (event.target.closest?.(".rx-prep-editor, .rx-instruction-editor")) untouched = null;
@@ -1232,20 +1313,22 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   const mark = (jump = false) => {
     marked = true;
     const allowed = navigation.scope();
-    problems.show(issues, {focus: jump && !comparison, jump: (issue, link) => {
+    const label = issues.some(issue => issue.pharmacistTarget) ? "保存前の確認事項" : undefined;
+    problems.show(issues, {label, focus: jump && !comparison, jump: (issue, link) => {
       if (allowed() && problems.summary.contains(link)) focus(issue, link);
     }});
   };
   const refresh = (current, order, jump = false) => {
     source?.relocate();
     issues = current;
+    next.classList.toggle("rx-needs-input", Boolean(issues.length));
     if (untouched !== pending()) untouched = null;
     announcement.textContent = "";
     relocate(order);
     place();
     const {drugs = 0, header = 0} = comparison?.refresh() || {};
-    const rechecks = issues.filter(issue => issue.recheck).length, missing = issues.length - rechecks;
-    const total = "要入力" + issues.length + "件";
+    const {inputs, corrections, total} = issueCounts(issues);
+    const rechecks = issues.filter(issue => issue.recheck).length, missing = inputs - rechecks;
     const difference = (drugs ? "・差を確認" + drugs + "薬" : "") + (header ? "・受付の変更" + header + "件" : "");
     const breakdown = `不足${missing}件・再確認${rechecks}件`;
     const text = total + (rechecks ? "（" + breakdown + "）" : "") + difference;
@@ -1253,7 +1336,7 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
       status.setAttribute("aria-label", text);
       status.dataset.missingCount = String(missing);
       status.dataset.recheckCount = String(rechecks);
-      const short = drugs + header ? "要" + issues.length + "件・差" + (drugs + header) + "件" : total;
+      const short = drugs + header ? (corrections ? total : "要" + inputs + "件") + "・差" + (drugs + header) + "件" : total;
       status.replaceChildren(el("span", total + difference, "rx-read-long", rechecks ? [el("br"), breakdown] : null),
         el("span", short, "rx-read-short", rechecks ? [el("br"), `不足${missing} 再確認${rechecks}`] : null));
     }
@@ -1265,7 +1348,8 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   };
   function move(reverse) {
     if (!ready() || !currentIssues().length) return;
-    if (!marked) mark();
+    if (!marked && issues.some(({input, ref}) => !prompts.has(input) || input.value || input.validity?.badInput ||
+        ref.row && (ref.row.composingDrug || grid.needsName(ref.row)))) mark();
     focus(destination(reverse), null, null, reverse);
   }
   const key = event => {
@@ -1298,5 +1382,5 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     comparison = source = null;
   };
   const disable = value => {for (const {button} of controls) button.disabled = value;};
-  return {refresh, key, review, place, reset, disable, removeComparison, focus, ready, currentIssues, watchIssues};
+  return {refresh, key, review, place, reset, disable, removeComparison, focus, ready, currentIssues, issueCounts, watchIssues};
 }

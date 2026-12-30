@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "期間を指定した薬の変更から対象の剤をたどれるよう修正",
+  "summary": "処方の変更理由から薬を確認するとき、期間を指定した変更でも今回の薬の剤番号を照合できるようにしました。",
+  "upgrade": "追加操作は不要です。保存済みの処方や調剤の記録は変わりません。",
+  "details": [
+    "今回の薬の行に記録された剤番号を使います。剤番号がなければ、表示順や前回の番号から補いません。"
+  ],
+  "refs": [
+    "#1774",
+    "#1805",
+    "mcs/homecare/pharmacy/pharmacy_change_summary.py",
+    "docs/specs/pharmacy-entry-summary.md"
+  ]
+}
