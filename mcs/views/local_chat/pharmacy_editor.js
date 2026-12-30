@@ -2197,6 +2197,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     context.scrollIntoView?.({block: "nearest", inline: "nearest"});
     field.scrollIntoView?.({block: "nearest", inline: "nearest"});
   };
+  const evidenceHead = input => {
+    const rp = grid.rpOf(input);
+    return rp?.inputs.days === input ? rp.head : null;
+  };
   form.entryResume = {...resume, beginEdition, deferConflict,
     refreshEvidence: navigation.refreshOrigin,
     toEvidence: (input, button, drugName, valid) => {
@@ -2204,7 +2208,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!form.contains(button) || !resume.ready() || !valid()) return;
       // Keep the return link with the Rp identity, above the fields and
       // independent of how many lines the other actions wrap onto.
-      const actions = input.closest(".rx-usage")?.querySelector(".rx-rp-head");
+      const actions = evidenceHead(input);
       // Only the checked source row identifies the drug. A days field can
       // belong to several drugs, and the open instruction can name another.
       const visit = () => {
@@ -3132,10 +3136,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const field = document.activeElement;
     if (!grid.table.contains(field)) return draw();
     const panel = scroller(), top = postStart(panel, field);
+    const port = grid.table.parentElement, inner = port.scrollTop;
     const adjusted = paging.beforeAdjustment(panel, field);
     draw();
     if (top != null && top >= 0 && top < panel.clientHeight && document.activeElement === field && field.isConnected) {
-      panel.scrollTop += postStart(panel, field) - top;
+      // The grid can temporarily scroll as comparison rows are replaced.
+      // Pagination realigns it separately. Don't move the outer panel twice.
+      panel.scrollTop += (postStart(panel, field) - top) + (port.scrollTop - inner);
       adjusted?.();
     }
   };
@@ -3290,12 +3297,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (target === startAll) checkDate(event);
     else if (headerInputs.has(target) || target?.closest?.(".rx-grid-scroll")) {
       changed(true);
-      // A new error grows the list above the grid. Align its page first,
-      // then reveal the field only for this edit, never for a late redraw.
-      const issue = problems.messageFor(target);
-      if (issue && !composing && rxByStaff(event) && document.activeElement === target && grid.table.contains(target)) {
+      // The list above the grid grows or shrinks as errors change. Keep the
+      // correction with its error or return link only during the user's edit.
+      if (!composing && rxByStaff(event) && document.activeElement === target && grid.table.contains(target)) {
+        const head = navigation.back.hidden ? null : evidenceHead(target);
+        const context = problems.messageFor(target) || (head?.contains(navigation.back) && head);
+        if (!context) return;
         paging.refresh(target);
-        showTogether(issue, target);
+        showTogether(context, target);
       }
     }
   };
