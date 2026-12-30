@@ -912,6 +912,7 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
   hcMain(el("p", "読込中…", "empty is-loading", {role: "status"}));
   const follow = section && (tab === "edit" || tab === "sheet") && watchActionFocus(document.activeElement, {reading: true});
   const requested = state.generation;
+  let problem;
   return drawPatient(patientId, tab, current, section, listed, Boolean(answer), answer).catch(error => {
     if (!current()) return;
     if (patientScopeDenied(error)) return invalidatePatient();
@@ -927,12 +928,24 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
       return;
     }
     const subject = tab === "timeline" ? "MCSの投稿" : "患者情報";
-    hcMain(readProblem(`${subject}を読み込めませんでした。`, null,
-      () => current() && openPatientTab(patientId, tab, section, current.workTarget)));
+    problem = readProblem(`${subject}を読み込めませんでした。`, null,
+      () => current() && openPatientTab(patientId, tab, section, current.workTarget, onShown || focusPatientTab));
+    hcMain(problem);
   }).then(() => {
-    if (follow && !follow() || !current() || hc.patient !== patientId) return;
-    if (tab === "edit" && section) hcNav.focusRegisterSection?.(hc.page?.querySelector(`[data-register-section="${section}"]`));
-    onShown?.(tab);
+    const canFocus = !follow || follow();
+    if (!current() || hc.patient !== patientId) return;
+    // Replacing the whole patient page also removed the button that started this read.
+    if (problem && onShown?.retryRegisterHit) {
+      if (canFocus) problem.querySelector("button")?.focus();
+      return;
+    }
+    if (tab === "edit" && section) {
+      const card = hc.page?.querySelector(`[data-register-section="${section}"]`);
+      // An explicit retry belongs to this card even if the reader moved during the patient read.
+      if (card && onShown?.retryRegisterHit) card.retryRegisterHit = onShown.retryRegisterHit;
+      if (canFocus) hcNav.focusRegisterSection?.(card);
+    }
+    if (canFocus) onShown?.(tab);
   });
 }
 hcNav.modulePatientTabs = function() {
@@ -944,8 +957,8 @@ hcNav.modulePatientTabs = function() {
     .map(tab => [tab.key, tab.label, tab.render])
     .filter(([key]) => !["timeline", "sheet", "visits", "edit"].includes(key));
 };
-hcNav.openPatientTab = function(patientId, tab, section = "", workTarget = null) {
-  return showHcPatient(patientId, tab, section, focusPatientTab, null, workTarget);
+hcNav.openPatientTab = function(patientId, tab, section = "", workTarget = null, onShown = focusPatientTab) {
+  return showHcPatient(patientId, tab, section, onShown, null, workTarget);
 };
 hcNav.focusPatientTab = function(tab) {
   const active = $("heading-actions").querySelector(".tab[aria-selected=true]");

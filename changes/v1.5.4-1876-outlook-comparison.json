@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "前回だけに追加指示がある場合も次回の見通しを表示",
+  "summary": "前回だけに包装指示があるとき、比較元が変わっていないのに再比較を求められる問題を直しました。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["処方入力と見通しで同じ指示番号を照合します。判断できない内容は「次回要確認」と一度だけ示し、理由を残します。"],
+  "refs": ["mcs/views/local_chat/pharmacy_registration.js", "tests/views/local_chat_dom/suites/rx_review.js"]
+}

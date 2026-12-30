@@ -862,11 +862,11 @@ def prn_interval_review(entry):
 
 
 def compare_prior_instructions(previous, current, pairs, *, include_numbers=False):
-    """Only edition detail needs instruction numbers. Never include values or confirmation evidence."""
+    """Return instruction ordinals only for callers that tie each change to an edition or a draft."""
     if include_numbers:
         # Pairing keeps the original objects, even when two orders share every drug row.
         def numbers(course):
-            return {id(item): number for number, item in enumerate(course["instructions"], 1)}
+            return {id(item): number for number, item in enumerate(course.get("instructions") or (), 1)}
 
         old, new = numbers(previous), numbers(current)
     items = []

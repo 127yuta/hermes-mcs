@@ -73,6 +73,7 @@ import pharmacy_brief_digest
 import pharmacy_outcomes
 import pharmacy_problems as problems
 import pharmacy_dispensing as dispensing
+import pharmacy_dispensing_handoff_read as handoff_read
 import pharmacy_dispensing_order_review as order_review
 import pharmacy_usage_master as usage_master
 import pharmacy_usage_presets as usage_presets
@@ -815,7 +816,15 @@ def _write_prep_default(db, body, op, ctx):
     return {"record": pharmacy_prep.save(db, _id(body.get("patient")), body, actor=ctx.actor)}
 
 
+def _read_dispensing_order(db, params, ctx):
+    if params.get("part") == "handoff":
+        return handoff_read.detail(db, params, ctx)
+    return order_review.review_detail(db, params, ctx)
+
+
 def _read_prescriptions(db, params, ctx):
+    if params.get("part") == "dispensing-handoff":
+        return handoff_read.resolve(db, params, ctx)
     if params.get("part") == "source-comparison":
         return pharmacy_source_comparison_loader.read(db, params, ctx)
     patient_id = _id(params.get("patient"))
@@ -1118,7 +1127,7 @@ READS = {
     "problem": homecare_registry.read(problems.detail, subject="patient"),
     "problem-sources": homecare_registry.read(problems.sources, subject="patient"),
     "dispensing.board": homecare_registry.read(dispensing.board, subject="office"),
-    "dispensing.order": homecare_registry.read(order_review.review_detail, subject="patient"),
+    "dispensing.order": homecare_registry.read(_read_dispensing_order, subject="patient"),
     "dispensing.by-visits": homecare_registry.read(dispensing.by_visits, subject="office"),
     "requirements": homecare_registry.read(_read_requirements, subject="office"),
     "building-candidates": homecare_registry.read(_read_building_candidates, subject="office"),
@@ -1676,7 +1685,8 @@ def _write_prescription_preview(db, body, op, ctx):
                                 registration_choice=body.get("registration_choice", registration.OMITTED),
                                 expected_version=body.get("expected_version", prescriptions.UNREVIEWED),
                                 expected_source_version=body.get("expected_source_version"),
-                                expected_previous_key=body.get("expected_previous_key"), read=read, documents=documents)
+                                expected_previous_key=body.get("expected_previous_key"), read=read, documents=documents,
+                                include_instruction_numbers=body.get("entry_summary") is True)
     if "rp_split" in body:
         split_review.review(db, draft, body.get("expected_version"), body["rp_split"], ctx, onetime=body.get("onetime"))
     combined = dispensing_api.review_combined(db, body, draft, read, ctx, saving=False)
@@ -1727,6 +1737,9 @@ def _write_prescription_preview(db, body, op, ctx):
         if body["entry_summary"] is not True:
             raise InvalidFields(["entry_summary"])
         shown["entry_summary"] = entry_preview.summarize(draft, shown)
+        standalone = selection.get("standalone_preparation_comparison")
+        if standalone and (standalone["items"] or standalone["unavailable_collections"]):
+            shown["standalone_preparation_comparison"] = standalone
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in (*prescriptions.HEADER_FIELDS, "issued_on_basis")
                        if field in draft}, "digest": digest,

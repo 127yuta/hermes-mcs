@@ -415,6 +415,34 @@ async function laterDispensedRegistration() {
   });
 }
 
+async function checkPausedSummary() {
+  await withRegistration(async ({h, form}) => {
+    const choice = form.querySelector(".rx-dispensing-choice"), summary = form.querySelector(".rx-entry-summary");
+    h.answers["hc/pharmacy/dispensing-sources"] = {items: [{patient_id: 1, read_source_id: 81, version: 3,
+      state: "pending", source_institution: "合成医院", dispensed_on: "2026-12-18"}], revision: "3", more: false};
+    h.writes[preview] = sent => rxChecked(sent, {entry_summary: {
+      status: "ready", dispensing: {show_comparison: true, same_count: 1}}});
+    const choose = async value => {
+      choice.value = value;
+      await choice.onchange();
+      h.flush(); await settle();
+    };
+    const requests = () => h.posts.filter(([path]) => path.endsWith(preview)).length;
+    await choose("");
+    for (const [value, reason] of [["load", /登録する調剤資料か/], ["held-81", /調剤日が交付日より前/]]) {
+      assert.match(content(summary), /前回どおり 1薬/);
+      const count = requests();
+      await choose(value);
+      assert.match(content(form.querySelector(".rx-outlook")), reason);
+      assert.doesNotMatch(content(summary), /照合中|前回どおり/);
+      assert.equal(requests(), count);
+      await choose("");
+      assert.match(content(summary), /前回どおり 1薬/);
+    }
+    assert.equal(h.created().length, 0);
+  }, "manual", true);
+}
+
 async function paperLinkSelection() {
   const h = rxWorkspaceHarness({pharmacist: true, readBasis: "rx_51"});
   const area = document.createElement("div");
@@ -479,6 +507,7 @@ async function paperLinkSelection() {
 module.exports = [paperLinkSelection, separateRegistration, openExistingRegistration, changedRegistration, registrationEvidence, laterDispensedRegistration,
   registrationPeriods, lateRegistrationRead, referenceOnlyRegistration]
   .map(test => whenPharmacy(collected("1610 " + test.name, test)));
+module.exports.push(whenPharmacy(collected("1876 調剤資料を選び直す間は照合中の要約を残さない", checkPausedSummary)));
 module.exports.push(whenPharmacy(collected("1627 legacyProjectionRegistration", legacyProjectionRegistration)));
 for (const route of ["manual", "copy", "read"]) {
   module.exports.push(whenPharmacy(collected("1720 interrupted registration " + route, () => interruptedRegistration(route))));

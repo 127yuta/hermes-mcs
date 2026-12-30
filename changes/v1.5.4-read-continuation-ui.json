@@ -6,6 +6,7 @@
   "details": [
     "今回の指示や手入力、明示して消した包装を優先します。粉砕は自動で反映しません。",
     "電子お薬手帳QRの調剤日から交付日を推測しません。同時登録では手帳と処方の行の対応を確認してから、選んだ内容を照合します。",
+    "前回の候補はボタンや入力欄から指を離した後に表示します。押している間に入力が変わった場合は古い候補を使いません。",
     "候補を使っても服用期間は未確定です。薬剤師の確認条件は変わりません。"
   ],
   "refs": ["mcs/views/local_chat/pharmacy_defaults.js", "mcs/views/local_chat/pharmacy_editor.js", "docs/specs/pharmacy-prescription-entry.md"]

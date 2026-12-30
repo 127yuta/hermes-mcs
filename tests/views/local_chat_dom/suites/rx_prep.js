@@ -66,6 +66,12 @@ async function checkOnetimePackaging() {
     assert.equal(JSON.stringify(grid.onetime.request()), "{}");
     assert.equal(JSON.stringify(grid.collect()), original);
     get(grid).click();
+    // A summary is read alongside the same one-time selection, never written with it.
+    h.flush(); await settle();
+    const preview = h.posts.filter(([path]) => path.endsWith(".preview")).at(-1)?.[1];
+    assert.equal(preview?.entry_summary, true);
+    assert.deepEqual(preview.onetime, {group_nos: [1]});
+    assert.equal(JSON.stringify(grid.collect()), original);
     let saved;
     h.writes["pharmacy/prescription.create"] = sent => {
       const {group_no, kind, positions, timings} = sent.values.prep_groups[0];
@@ -79,6 +85,7 @@ async function checkOnetimePackaging() {
     const created = h.created()[0]?.[1];
     assert.ok(created);
     assert.deepEqual(created.onetime, {group_nos: [1]});
+    assert.equal(created.entry_summary, undefined);
     assert.equal(created.values.onetime, undefined);
     assert.ok(created.request_key && created.expected_digest);
     assert.deepEqual(h.posts.filter(([path]) => path.endsWith(".preview")).at(-1)[1].onetime, created.onetime);

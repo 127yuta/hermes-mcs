@@ -58,17 +58,25 @@ def _window(old, number, period, timing, target):
 
 
 def _moments(old, change, items, number, target, source, pending):
+    def unresolved(entries):
+        # 変更元と時点を共有する指示が複数なら、未確定の対象をどれか一つに決めない。
+        if len(entries) == 1 and positive(entries[0].get("change_no")):
+            return dict(source, number=entries[0]["change_no"])
+        return source
+
+    candidates = [item for n, item in items if n == number]
     slots = expected.line_timings(old["lines"][number - 1])
     if not slots:
-        pending.append(dict(reason="timing_unknown", change=source, target=target))
+        pending.append(dict(reason="timing_unknown", change=unresolved(candidates), target=target))
         return
     for period in expected.timing_periods(old, number, slots):
         for timing in [period.timing] if period.timing else slots:
-            if not any(n == number and timing in (item.get("timings") or slots) for n, item in items):
+            affected = [item for item in candidates if timing in (item.get("timings") or slots)]
+            if not affected:
                 continue
             active = _calendar(period)
             if active is None:
-                pending.append(dict(reason="schedule_unknown", change=source, target=target, timing=timing))
+                pending.append(dict(reason="schedule_unknown", change=unresolved(affected), target=target, timing=timing))
                 continue
             course, window = _window(old, number, period, timing, target)
             for review in scope.review_scope(course, [change], [window], with_change_numbers=True):
@@ -77,7 +85,7 @@ def _moments(old, change, items, number, target, source, pending):
                     continue
                 if not day or not review["changed"] or "target_unknown" in review["reasons"]:
                     reason = "schedule_unknown" if "schedule_unknown" in review["reasons"] else "change_unknown"
-                    pending.append(dict(reason=reason, change=source, target=target, day=day, timing=slot))
+                    pending.append(dict(reason=reason, change=unresolved(affected), target=target, day=day, timing=slot))
                     continue
                 for index in review["change_numbers"]:
                     item = change["medication_changes"][index - 1]
@@ -117,12 +125,14 @@ def _plan(old, changes, targets, details, pending, names):
                                             planned_companions=[evidence._line_dict(key(d["position"])) for d in companions]))
 
 
-def project(patient, editions, observations, *, incomplete=False):
+def project(patient, editions, observations, *, incomplete=False, for_order=False):
     """同時点の変更を処方横断でまとめる。回収、再セット、服用の事実は補わない。"""
     targets, details, pending = defaultdict(set), defaultdict(list), []
     names = defaultdict(set)
     for old, changes in editions:
         if old["patient_id"] == patient and not old.get("voided_at") and old.get("void_kind") != "wrong_patient":
+            if for_order:
+                changes = [scope.numbered_change(change) for change in changes]
             _plan(old, changes, targets, details, pending, names)
     for item in pending:
         if "target" in item:
@@ -148,20 +158,42 @@ def project(patient, editions, observations, *, incomplete=False):
     return dict(result, pending=pending, incomplete_history=incomplete, handling={}, companion_names=labels)
 
 
-def collect(db, rx):
+def _order_origins(rx):
+    """指図の差分では、今回の変更が参照する処方だけを照合する。同じ処方内の参照は調剤した版で解決する。"""
+    required, incomplete = set(), False
+    for item in rx.get("medication_changes") or ():
+        if item.get("relation") not in scope._CHANGE_RELS:
+            continue
+        if item["relation"] == "resume" or not (prior := item.get("previous")):
+            # 再開は休薬の範囲を区切る情報で、単独では旧包の対象時点を決められない。
+            incomplete = True
+            continue
+        required.add((prior.get("prescription_id", rx["prescription_id"]), prior.get("version")))
+    return required, incomplete
+
+
+def collect(db, rx, *, for_order=False):
     """認可済み処方と明示参照で結ばれ、調剤時の内容を検証できる版だけを使う。"""
     patient, key = rx["patient_id"], rx["prescription_id"]
-    origins, changes = review_input._related(db, patient, key)
+    required, incomplete = _order_origins(rx) if for_order else (set(), False)
+    if for_order:
+        origins, changes = {pid for pid, _ in required}, {key}
+        if not origins:
+            return project(patient, [], [], incomplete=incomplete)
+    else:
+        origins, changes = review_input._related(db, patient, key)
     courses = review_input.load_courses(db, patient, origins | changes)
     origins &= courses.keys()
     if not origins:
-        return project(patient, [], [])
+        return project(patient, [], [], incomplete=bool(required))
     archives = impact.audit_batch(db, patient, {k: courses[k]["version"] - 1 for k in origins})
-    editions, incomplete = [], False
+    editions = []
     for order in review_input._orders(db, patient, origins):
         if order["cancelled"]:
             continue
         origin = order["prescription_id"]
+        if for_order and (origin, order["content_version"]) not in required and (origin, None) not in required:
+            continue
         live = courses[origin]
         if live.get("voided_at"):
             continue
@@ -177,4 +209,5 @@ def collect(db, rx):
         editions.append((dict(old, instruction_version=order["instruction_version"]),
                          [courses[k] for k in sorted(selected & courses.keys())]))
     rows = home._rows(db, "o.patient_id=?", (patient,), include_packet=True) if editions else []
-    return project(patient, editions, rows, incomplete=incomplete)
+    verified = {(old["prescription_id"], v) for old, _ in editions for v in (old["version"], None)}
+    return project(patient, editions, rows, incomplete=incomplete or not required <= verified, for_order=for_order)

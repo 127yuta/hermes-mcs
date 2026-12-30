@@ -546,7 +546,7 @@ def _draft_source_id(db, row):
     return source_id
 
 
-def _draft_comparison(db, prescription_id, row, lines, prep):
+def _draft_comparison(db, prescription_id, row, lines, prep, *, include_instruction_numbers=False):
     """Use the same partner for preview and save. New drafts follow saved entries on the same day."""
     import pharmacy_copy
 
@@ -557,7 +557,8 @@ def _draft_comparison(db, prescription_id, row, lines, prep):
     selection.update(pharmacy_copy.course_details(
         previous, {"patient_id": row["patient_id"], "lines": lines, "mixes": prep["mixes"],
                    "prep_groups": prep["prep_groups"], "instructions": prep.get("instructions", ()),
-                   "paper_origin": prep.get("paper_origin")}, include_line_pairs=True))
+                   "paper_origin": prep.get("paper_origin")}, include_line_pairs=True,
+        include_instruction_numbers=include_instruction_numbers))
     return source_id, selection
 
 
@@ -776,7 +777,7 @@ def _bind_instructions(db, values, patient_id, lines, prep, *, actor, before=Non
 
 def _registration(db, values, row, lines, prep, read, selected, *, expected_source_version,
                   expected_previous_key, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
-                  documents=(), preview=True, expected_digest=UNREVIEWED, actor=None):
+                  documents=(), preview=True, expected_digest=UNREVIEWED, actor=None, include_instruction_numbers=False):
     """Run the very same decision in a read snapshot and under the final write lock."""
     patient_id = row["patient_id"]
     terms, result, fields = _read_terms(db, read, row, lines, documents=documents)
@@ -802,7 +803,8 @@ def _registration(db, values, row, lines, prep, read, selected, *, expected_sour
         shown["copy_origin"] = {"kind": "previous_do" if expected_previous_key is not None else "history",
                                 "source_version": origin["version"]}
     if preview or expected_digest is not UNREVIEWED or conflicts:
-        source_id, selection = _draft_comparison(db, None, row, lines, prep)
+        source_id, selection = _draft_comparison(db, None, row, lines, prep,
+                                                 include_instruction_numbers=include_instruction_numbers)
         # Even when no same-day conflict is found, bind the review to the checked version and latest-source key.
         copy_source = [copied_from, expected_source_version, expected_previous_key] if origin else None
         base = _review_digest(None, copy_source, row, lines, prep, selection, terms)
@@ -1102,14 +1104,16 @@ def _draft_record(values, row, lines, prep, copy_rows, shown, *, before=None, re
     return result
 
 
-def _correction_review(db, before, values, row, lines, prep, copy_rows, links, ctx, *, reviewing=True):
+def _correction_review(db, before, values, row, lines, prep, copy_rows, links, ctx, *, reviewing=True,
+                       include_instruction_numbers=False):
     """訂正の確認と保存で、同じ入力・根拠・確定状態をダイジェストに結ぶ。"""
     from pharmacy_carryover_registration import correction
 
     key = before["prescription_id"]
     selection = digest = None
     if reviewing:
-        source_id, selection = _draft_comparison(db, key, row, lines, prep)
+        source_id, selection = _draft_comparison(db, key, row, lines, prep,
+                                                 include_instruction_numbers=include_instruction_numbers)
         digest = _review_digest(key, None, row, lines, prep, selection, before=before, links=links)
     else:
         source_id = _draft_source_id(db, row)
@@ -1338,7 +1342,8 @@ def _check_carry_over(before, values, *, copying=False):
 
 
 def draft(db, values, *, prescription_id=None, expected_source_version=None, expected_previous_key=None,
-          expected_version=UNREVIEWED, read=None, documents=(), registration_choice=registration.OMITTED, ctx=None):
+          expected_version=UNREVIEWED, read=None, documents=(), registration_choice=registration.OMITTED, ctx=None,
+          include_instruction_numbers=False):
     """A prescription as a save would write it, through the same checks, with nothing written (no source either).
 
     ``prescription_id`` names the record being edited: its fields fill what the draft leaves out, as in an update.
@@ -1366,12 +1371,14 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
         _check_copy_source(db, row["patient_id"], values, lines, expected_source_version=expected_source_version,
                            expected_previous_key=expected_previous_key)
         result = _correction_review(
-            db, before, values, row, lines, prep, copy_rows, _correction_links(db, before), ctx)
+            db, before, values, row, lines, prep, copy_rows, _correction_links(db, before), ctx,
+            include_instruction_numbers=include_instruction_numbers)
     else:
         row, lines, prep = _clean_new(db, values, read)
         copied_from, _, fields, shown = _registration(
             db, values, row, lines, prep, read, selected, expected_source_version=expected_source_version,
-            expected_previous_key=expected_previous_key, documents=documents)
+            expected_previous_key=expected_previous_key, documents=documents,
+            include_instruction_numbers=include_instruction_numbers)
         if copied_from is not None:
             shown["copied_from"] = copied_from
         copy_rows = prep.get("copy_row_ids")

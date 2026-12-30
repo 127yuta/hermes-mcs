@@ -329,6 +329,7 @@ async function checkCommittedCompositionPreview() {
       if (finalInput) h.type(form, value);
       h.flush(); await settle();
       assert.equal(previews().length, before + 1);
+      assert.equal(previews().at(-1)[1].entry_summary, true);
       assert.equal(previews().at(-1)[1].values.institution, value);
       assert.ok(document.activeElement === field);
       assert.doesNotMatch(content(form.querySelector(".rx-outlook")), /計算し直しています/);

@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {button, content, document, Element, settle, StubEvent} = require("../runtime");
+const {button, content, document, Element, listeners, settle, StubEvent} = require("../runtime");
 const {rxChecked, rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -72,6 +72,7 @@ async function checkRegularStarts() {
             three_layer: {layers: {dispensed: {present: true, lines: book.lines}}}}),
         });
         if (!body.regular_starts) return rxChecked(body);
+        if (manual?.all && manual.issuedFirst) form.listeners.pointerdown({pointerId: 2, button: 0});
         if (mode === "failure") throw new Error("合成の取得失敗");
         if (["during", "stale"].includes(mode)) await new Promise(resolve => {release = resolve;});
         const targets = lines.map((_, i) => ({target: {scope: "line", number: i + 1}, source: {scope: "line", number: i + 1},
@@ -101,6 +102,12 @@ async function checkRegularStarts() {
         if (!manual.issuedFirst) h.type(form, day, issued);
         await settle();
         for (let i = 0; i < 3; i++) {
+          h.flush();
+          await settle();
+        }
+        if (manual.all && manual.issuedFirst) {
+          assert.doesNotMatch(content(rps[0]), /空白2日|重複2日/);
+          listeners.pointerup.at(-1)({type: "pointerup", pointerId: 2});
           h.flush();
           await settle();
         }
@@ -144,7 +151,7 @@ async function checkRegularStarts() {
           assert.match(content(form.querySelector(".rx-starts")), /期間未確定.*3剤6薬/s);
         }
         if (mode === "remove" || mode === "restore") {
-          button(form, "前回からの開始日を外す").click();
+          button(form, "開始日の自動分を外す").click();
           h.flush();
           await settle();
           assert.ok(form.grid.collect().lines.every(line => !line.started_on && !line.ended_on));

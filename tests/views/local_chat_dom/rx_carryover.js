@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {button, content, settle} = require("./runtime");
+const {button, content, listeners, settle} = require("./runtime");
 const {rxChecked, rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness, RX_TEST_AM} = require("./rx_support");
 
 async function checkCarryover(mode) {
@@ -26,7 +26,7 @@ async function checkCarryover(mode) {
     h.writes["pharmacy/prescription.preview"] = async body => {
       const req = body.read_carryover;
       if (req) calls.push(req);
-      if (req?.preview && mode === "late" && !release) await new Promise(resolve => {release = resolve;});
+      if (req?.preview && ["late", "held"].includes(mode) && !release) await new Promise(resolve => {release = resolve;});
       const protectedTime = req?.protected?.[1]?.packing?.morning;
       const manual = body.values.lines[automatic ? 1 : 0];
       const edit = edits.find(([reason, note]) => manual.pack_exclusion === reason && manual.pack_exclusion_note === note);
@@ -71,13 +71,20 @@ async function checkCarryover(mode) {
       assert.ok(!offered());
       return;
     }
-    if (mode === "late") {
+    if (mode === "late" || mode === "held") {
       assert.ok(release);
-      h.type(form, "temporary", kind);
+      const normal = h.posts.find(([, body]) => body.values?.lines && !body.read_carryover);
+      assert.equal(normal[1].entry_summary, true);
+      form.listeners.pointerdown({pointerId: 1, button: 0, target: kind});
       release();
       await settle();
-      assert.ok(!offered());
+      assert.ok(!offered(), "never move the control under a held pointer");
+      if (mode === "late") h.type(form, "temporary", kind);
+      listeners.pointerup.at(-1)({type: "pointerup", pointerId: 1});
+      await tick();
+      assert.equal(offered(), mode === "held");
       assert.equal(grid.prep.groups.length, 0);
+      assert.equal(h.created().length, 0);
       return;
     }
     assert.ok(offered(), mode);

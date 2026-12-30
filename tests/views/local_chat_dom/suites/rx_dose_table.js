@@ -2162,6 +2162,132 @@ function checkDoseDayRefresh() {
   } finally {h.restore();}
 }
 
+async function checkSummaryEdition() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = pairedLines(4);
+    for (const line of lines) line.dosage.amount = "10";
+    const record = rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: []});
+    const form = h.run("rxForm")(1, record, () => {});
+    document.body.append(form);
+    await settle();
+    let version = 4;
+    h.writes["pharmacy/prescription.preview"] = sent => {
+      const positions = version === 4 ? [1, 2] : [3, 4];
+      const previous = {prescription_id: 12, issued_on: "2026-10-01", version};
+      return rxChecked(sent, {previous, entry_summary: {status: "ready",
+        dispensing: {show_comparison: true, same_count: 2, changed_count: 2},
+        references: {dispensing_changed: positions.map(position => {
+          const {drug_name, rp_no} = sent.values.lines[position - 1];
+          return {position, bucket: "dispensing_changed", drug_name, rp_no, source: {...previous, position}};
+        })}}});
+    };
+    const summary = form.querySelector(".rx-entry-summary"), rows = form.grid.rows();
+    button(form, "処方内容").click();
+    form.grid.changed();
+    h.flush(); await settle();
+    button(summary, "変更 2薬").click();
+    assert.ok(document.activeElement === rows[0].inputs.drug_name);
+    version++;
+    h.type(form, "照合後も保持", rows[0].more.comment);
+    h.flush(); await settle();
+    const replacement = button(summary, "変更 2薬");
+    assert.ok(replacement);
+    button(form, "元の位置へ").click();
+    assert.equal(form.dataset.stage, "review");
+    assert.ok(document.activeElement !== replacement);
+    assert.equal(document.activeElement.getAttribute("role"), "status");
+    assert.match(content(document.activeElement), /比較する処方か資料の版が変わりました/);
+    assert.equal(rows[0].more.comment.value, "照合後も保持");
+    assert.equal(h.updated().length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkSummaryReturn(length) {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = pairedLines(length);
+    for (const line of lines) line.dosage.amount = "10";
+    if (length === 12) lines.forEach((line, i) => {line.rp_no = 1 + Math.floor(i / 3);});
+    const instructions = length === 60 ? Array.from({length: 240}, (_, i) =>
+      packingRule([{scope: "line", number: 1 + i % 60}], "合成包" + (i + 1))) : [];
+    const record = rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: [], instructions});
+    const form = h.run("rxForm")(1, record, () => {});
+    document.body.append(form);
+    await settle();
+    const {grid} = form, rows = grid.rows(), first = rows[0].inputs.amount, last = rows[length - 1];
+    const summary = form.querySelector(".rx-entry-summary");
+    h.writes["pharmacy/prescription.preview"] = sent => {
+      const current = sent.values.lines.at(-1);
+      assert.equal(sent.entry_summary, true);
+      assert.equal(sent.values.instructions?.length || 0, instructions.length);
+      return rxChecked(sent, {previous: {issued_on: "2026-10-01"}, entry_summary: {
+        status: "ready", dispensing: {show_comparison: true, same_count: length - 1, changed_count: 1},
+        administration: {status: "ready", undecided_count: current.rp_no},
+        references: {dispensing_changed: [{position: length, bucket: "dispensing_changed", drug_name: current.drug_name,
+          rp_no: current.rp_no, timings: ["morning"], source: {position: length}}]}}});
+    };
+    if (length === 12) {
+      button(form, "処方内容").click();
+      grid.changed();
+      h.flush(); await settle();
+      button(summary, "変更 1薬").click();
+      assert.ok(document.activeElement === last.inputs.drug_name);
+      h.type(form, "合成の訂正", last.more.comment);
+      assert.equal(summary.querySelector("button"), null);
+      button(form, "元の位置へ").click();
+      const order = form.querySelector('[data-rx-view="order"]');
+      assert.equal(form.dataset.stage, "lines");
+      assert.ok(document.activeElement === order);
+      h.flush(); await settle();
+      assert.ok(document.activeElement === order);
+      assert.equal(last.more.comment.value, "合成の訂正");
+    }
+    enter(first);
+    first.setSelectionRange(0, 2);
+    grid.changed();
+    h.flush(); await settle();
+    assert.match(content(summary), new RegExp("未決 " + (length === 60 ? 30 : 4) + "剤"));
+    assert.equal(summary.querySelectorAll("button").length, 1);
+    if (length === 12) {
+      form.querySelector('[data-rx-view="dose"]').click();
+      const dose = () => form.querySelector(".rx-view-body").querySelector(".rx-dose-grid");
+      button(dose(), "朝").click();
+      button(summary, "変更 1薬").click();
+      assert.ok(document.activeElement === last.inputs.drug_name);
+      button(form, "元の位置へ").click();
+      assert.equal(button(dose(), "朝").getAttribute("aria-pressed"), "true");
+      assert.ok(document.activeElement === button(summary, "変更 1薬"));
+      button(summary, "変更 1薬").click();
+      h.type(form, "3", last.inputs.amount);
+      assert.equal(summary.querySelector("button"), null);
+      button(form, "元の位置へ").click();
+      assert.equal(form.dataset.stage, "lines");
+      assert.ok(document.activeElement === form.querySelector(".rx-view-body"));
+      assert.equal(button(dose(), "朝").getAttribute("aria-pressed"), "true");
+      assert.equal(last.inputs.amount.value, "3");
+      h.flush(); await settle();
+      assert.equal(button(dose(), "朝").getAttribute("aria-pressed"), "true");
+      form.querySelector('[data-rx-view="order"]').click();
+      enter(first);
+      first.setSelectionRange(0, 2);
+    }
+    const link = button(summary, "変更 1薬"), posts = h.posts.length;
+    link.click();
+    assert.ok(document.activeElement === last.inputs.drug_name);
+    assert.match(content(last.querySelector(".rx-entry-basis")), /合成錠 10mg.*朝.*前回.*行目/s);
+    assert.equal(h.posts.length, posts);
+    h.type(form, "2", last.inputs.amount);
+    assert.equal(form.querySelector(".rx-entry-basis"), null);
+    link.click();
+    button(form, "元の位置へ").click();
+    assert.ok(document.activeElement === first);
+    assert.deepEqual([first.selectionStart, first.selectionEnd], [0, 2]);
+    assert.equal(last.inputs.amount.value, "2");
+    assert.equal(h.updated().length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkFullPrescriptionProjection() {
   const h = rxWorkspaceHarness();
   try {
@@ -2974,6 +3100,8 @@ module.exports = [
   whenPharmacy(collected("調剤別と服用時点で同じ薬の剤・包・適用期間を混ぜない", checkScopedDoseViews)),
   whenPharmacy(collected("調剤の対象が欠けたら残りの薬に指示を移さない", checkUnresolvedDoseViews)),
   whenPharmacy(collected("1734 表示日を変えても適用範囲が同じ薬の詳細を開いたままにする", checkDoseDayRefresh)),
+  whenPharmacy(collected("1876 変更件数が同じでも前回の版が違えば比較に戻る", checkSummaryEdition)),
+  ...[12, 60].map(n => whenPharmacy(collected("1876 調剤の変更から訂正して戻る " + n, () => checkSummaryReturn(n)))),
   whenPharmacy(collected("編集中と保存済みの60薬・240指示を同じ薬に結び付ける", checkFullPrescriptionProjection)),
   whenPharmacy(collected("行の削除・取消・挿入・移動後も同じ薬に指示を結び付ける", checkProjectionAfterRowEdits)),
   whenPharmacy(collected("先頭の組の薬を外しても表示と登録で残りの組を取り違えない", checkProjectionAfterGroupMemberRemoval)),

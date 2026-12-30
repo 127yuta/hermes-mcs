@@ -1159,3 +1159,4 @@ module.exports = [whenPharmacy(collected("1880 保存位置と版を照合し同
   whenPharmacy(collected("1429 checkReadRows", checkReadRows))];
 
 module.exports.push(whenPharmacy(collected("1874 continuation late", () => require("../rx_carryover").checkCarryover("late"))));
+module.exports.push(whenPharmacy(collected("1874 continuation held", () => require("../rx_carryover").checkCarryover("held"))));
