@@ -418,3 +418,136 @@ class CarryoverRegistration(TestCase):
 
         with patch("pharmacy_carryover_registration._events", broken):
             self.confirm_refused(record)
+
+    def period_request(self, record):
+        return {"id": record["prescription_id"], "expected_version": record["version"]}
+
+    def period_review(self, record, **options):
+        request = {**self.period_request(record), "review_carryover": True}
+        return self.w.write("prescription.preview", request, **options)["carryover_review"]
+
+    def test_only_corrections_breaking_adopted_periods_remove_confirmation(self):
+        for name, change in {
+            "amount": {"lines": [dict(self.line("A"), amount="2"), self.line("B")], "prep_groups": [], "mixes": []},
+            "timing": {"lines": [dict(self.line(k), timings=["evening"]) for k in "AB"], "prep_groups": [], "mixes": []},
+            "department": {"department": "合成別科"},
+            "kind": {"prescription_kind": "temporary"},
+        }.items():
+            with self.subTest(name=name):
+                self.setUp()
+                record = self.create(self.body(confirm_periods=True))
+                request = {**self.period_request(record), "values": change}
+                preview = self.w.write("prescription.preview", request)
+                self.assertTrue(preview["carryover_invalidated"])
+                self.assertFalse(preview["period_confirmation_kept"])
+                saved = self.w.write("prescription.update", {**request, "expected_digest": preview["digest"]})["record"]
+                self.assertIsNone(saved["period_confirmed_at"])
+                self.assertIsNone(saved["period_confirmed_by"])
+                self.assertEqual([(row["started_on"], row["ended_on"]) for row in saved["lines"]], [(START, END)] * 2)
+                self.confirm_refused(saved)
+                self.assertEqual(prescriptions.prescription(self.db, self.old["prescription_id"])["version"],
+                                 self.old["version"])
+
+    def test_confirmation_survives_movement_memo_and_manual_entry(self):
+        record = self.create(self.body(confirm_periods=True))
+        moved = self.shifted(record, [self.line("B"), self.line("A")])
+        self.assertEqual(moved["period_confirmed_at"], record["period_confirmed_at"])
+        self.admission()
+        memo = self.w.update(moved, note="合成メモ")
+        self.assertEqual(memo["period_confirmed_at"], record["period_confirmed_at"])
+        self.setUp()
+        manual = self.create(self.w.request(self.values(), confirm_periods=True))
+        changed = self.w.update(manual, department="合成別科")
+        self.assertEqual(changed["period_confirmed_at"], manual["period_confirmed_at"])
+        self.assertIsNone(self.period_review(changed))
+
+    def test_correction_digest_covers_the_confirmation_decision(self):
+        record = self.create(self.body(confirm_periods=True))
+        request = self.w.request({"department": "合成別科"}, editing=record)
+        self.admission()
+        before = self.counts()
+        with self.assertRaises(InvalidFields) as caught:
+            self.w.write("prescription.update", request)
+        self.assertEqual(caught.exception.fields, ["expected_digest"])
+        self.assertEqual(before, self.counts())
+
+    def test_explicit_review_is_bound_to_actor_version_and_evidence(self):
+        record = self.create(self.body(self.adopted(lines=(1,))))
+        original = self.saved(record)
+        changed = self.w.update(record, department="合成別科")
+        self.confirm_refused(changed)
+        clerk = kit.staff(self.db, self.w.actor)["staff_id"]
+        other = kit.staff(self.db, self.w.actor, codes=("pharmacy.pharmacist",))["staff_id"]
+        writes = self.db.total_changes
+        review = self.period_review(changed)
+        self.assertEqual(review["positions"], [1])
+        self.assertEqual(review["reason"], "basis_changed")
+        self.assertEqual(self.db.total_changes, writes)
+        request = {**self.period_request(changed), "carryover_review_digest": review["digest"]}
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.period_review(changed, allowed=set())
+        with self.assertRaisesRegex(ValueError, "pharmacist_required"):
+            self.period_review(changed, actor=clerk)
+        with self.assertRaises(ValueError):
+            self.w.write("prescription.confirm-periods", request, actor=clerk)
+        with self.assertRaises(Conflict):
+            self.w.write("prescription.confirm-periods", request, actor=other)
+        with self.assertRaises(Conflict):
+            self.w.write("prescription.confirm-periods", {**request, "expected_version": record["version"]})
+        self.assertEqual(self.db.total_changes, writes)
+        self.admission()
+        with self.assertRaises(Conflict):
+            self.w.write("prescription.confirm-periods", request)
+        reviewed = self.period_review(changed)
+        request["carryover_review_digest"] = reviewed["digest"]
+        done = self.w.write("prescription.confirm-periods", request)["record"]
+        self.assertEqual(done["period_confirmed_by"], self.w.actor)
+        self.assertEqual(done["version"], changed["version"] + 1)
+        self.assertEqual(self.saved(done), original)
+        audit = self.db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.confirm-periods' "
+                                "AND entity_id=?", (done["prescription_id"],)).fetchone()[0]
+        self.assertEqual(json.loads(audit)["carryover_review"], reviewed)
+        self.assertIsNone(self.period_review(done))
+        self.assertEqual(self.w.update(done, department="合成別科2")["period_confirmed_at"], done["period_confirmed_at"])
+
+    def test_effective_source_change_blocks_confirmation_even_without_another_prescription(self):
+        import pharmacy_sources
+
+        record = self.create(self.body())
+        self.assertEqual(self.saved(record)["source_key"], f"source:{self.source_id()}")
+        self.db.execute("BEGIN IMMEDIATE")
+        into = pharmacy_sources.link_or_create_tx(self.db, "合成別医院", "合成内科")
+        self.db.execute("COMMIT")
+        self.w.write("source.merge", {"from": self.source_id(), "into": into, "note": "合成統合", "expected_version": 1})
+        self.confirm_refused(record)
+        self.assertEqual(self.period_review(record)["positions"], [1, 2])
+
+    def test_old_audit_without_effective_key_still_checks_its_proofs(self):
+        record = self.create(self.body())
+        old = self.saved(record)
+        del old["source_key"]
+        with patch.object(registration, "_saved", return_value=old):
+            self.assertIsNone(self.period_review(record))
+            self.admission()
+            self.confirm_refused(record)
+
+    def test_copied_and_corrected_issue_dates_use_the_reviewed_edition(self):
+        body = self.w.request(self.values(copied_from=self.old["prescription_id"]), **self.declared(self.adopted()),
+                              expected_source_version=self.old["version"], expected_previous_key=f"source:{self.source_id()}",
+                              confirm_periods=True)
+        record = self.create(body)
+        memo = self.w.update(record, note="合成メモ")
+        self.assertEqual(memo["period_confirmed_at"], record["period_confirmed_at"])
+        self.assertIsNone(self.w.update(memo, department="合成別科")["period_confirmed_at"])
+        self.setUp()
+        record = self.create(self.body(confirm_periods=True))
+        edited = self.w.update(record, issued_on="2026-12-07")
+        self.assertEqual(edited["period_confirmed_at"], record["period_confirmed_at"])
+        self.assertIsNone(self.period_review(edited))
+
+    def test_legacy_correction_cannot_keep_a_broken_confirmation(self):
+        record = self.create(self.body(confirm_periods=True))
+        request = {**self.period_request(record), "values": {"department": "合成別科"}}
+        edited = self.w.write("prescription.update", request)["record"]
+        self.assertIsNone(edited["period_confirmed_at"])
+        self.confirm_refused(edited)

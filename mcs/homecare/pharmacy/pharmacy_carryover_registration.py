@@ -1,4 +1,4 @@
-"""前回由来の期間の欄を、同じ取引で読み直した根拠と照合する。提案と根拠はサーバーが作り、保存は作成監査に限る。"""
+"""前回由来の期間の欄を、同じ取引で読み直した根拠と照合する。提案と根拠はサーバーが作り、由来と再確認は監査に残す。"""
 from homecare_records import InvalidFields, get
 from homecare_store import Conflict
 import homecare_absences
@@ -162,7 +162,8 @@ def review_registration(db, body, draft, read, ctx, *, base):
                 "rows": drugs.count(drugs[item["target"]["number"] - 1]),
                 "proofs": _proofs(source, residual, events, [item["source"]["number"]], item)}
                for item in checked.get("carryover", {}).get("targets", ())]
-    return checked["digest"], {"prescription_id": key, "targets": targets} if targets else None
+    return checked["digest"], {"prescription_id": key, "source_key": request["source_key"],
+                               "targets": targets} if targets else None
 
 
 def _saved(db, record):
@@ -172,24 +173,28 @@ def _saved(db, record):
     saved = loads_dict(rows[0][0]) if len(rows) == 1 else None
     if not saved or any(saved.get(name) != record[name] for name in ("patient_id", "prescription_id")):
         return None
-    return saved.get("carryover")
+    carried = saved.get("carryover")
+    if carried:
+        # 薬剤師が今回の全期間を改めて確認した場合だけ、作成時の自動案との照合を終える。
+        for row in db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.confirm-periods' "
+                              "AND entity_id=?", (record["prescription_id"],)):
+            confirmed = loads_dict(row[0])
+            if (confirmed and confirmed.get("carryover_review")
+                    and confirmed.get("patient_id") == record["patient_id"]
+                    and confirmed.get("prescription_id") == record["prescription_id"]
+                    and confirmed["version"] <= record["version"]):
+                return None
+    return carried
 
 
-def recheck_periods(db, record, ctx):
-    """期間確定の直前に、登録時に採用した期間の欄の根拠を読み直し、継続判定をやり直す。
-
-    今回と相手の処方の訂正は、判定が同じ日付を出し続けるかで確かめる。判定が読む項目はここで列挙しない。
-
-    手で直した欄は由来を切り離す。照合値のない処方は対象にせず、従来の確定条件に従う。"""
-    carried = _saved(db, record)
-    if not carried:
-        return
+def _assessment(db, record, ctx, carried):
+    """登録時の由来が残る行と、現在の根拠を照合する。対象を特定できなければ再確認も許さない。"""
     if ctx is None:
         raise RuntimeError("carryover confirmation needs the caller's scope")
     current = record["prescription_id"]
     adopted, kept = [], {}
     for item in carried["targets"]:
-        # 行番号は訂正でずれるため、登録した薬で行を探す。同じ薬の行数が登録時と違えば行を特定できない。
+        # 訂正で行が移るため、登録時の薬と行数で照合する。
         lines = {n: line for n, line in enumerate(record["lines"], 1) if _drug(line) == item["drug"]}
         if not lines:
             raise Conflict("version_conflict")
@@ -203,21 +208,81 @@ def recheck_periods(db, record, ctx):
                 if found:
                     kept.setdefault(n, {}).update(found)
     if not adopted:
-        return
+        return None
     key = carried["prescription_id"]
     if not db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE prescription_id=? AND patient_id=? "
                       "AND voided_at IS NULL", (key, record["patient_id"])).fetchone():
         raise Conflict("version_conflict")
+    source = _source(db, key)
+    effective = sources.group_key(source["effective_source_id"], source["institution"], source["department"])
+    events = _events(db, source, current, record["issued_on"])
+    residual = pharmacy_residual_evidence.read(db, record["patient_id"], key)
+    if any(not positive(item["source"]) or item["source"] > len(source["lines"]) for item in adopted):
+        raise Conflict("version_conflict")
+    proofs = [_proofs(source, residual, events, [item["source"]], item) for item in adopted]
+    plan = continuation_of(db, record, ctx)
+    if "failed" in plan["history"].values():
+        raise Conflict("version_conflict")
+    proposals = {row["position"]: row for row in plan["lines"]}
+    valid = (carried.get("source_key", effective) == effective
+             and all(fact == item["proofs"] for fact, item in zip(proofs, adopted, strict=True))
+             and all(_adoptable(proposals.get(n), key, dates) for n, dates in kept.items()))
+    version = record.get("version", record.get("current_version"))
+    digest = payload_hash([record["patient_id"], current, version, carried, sorted(kept.items()),
+                           effective, proofs, plan["revision"]])
+    return {"valid": valid, "digest": digest, "positions": sorted(kept)}
+
+
+def _checked(db, record, ctx, carried):
     try:
-        source = _source(db, key)
-        events = _events(db, source, current, record["issued_on"])
-        residual = pharmacy_residual_evidence.read(db, record["patient_id"], key)
-        for item in adopted:
-            if (item["source"] > len(source["lines"])
-                    or _proofs(source, residual, events, [item["source"]], item) != item["proofs"]):
-                raise Conflict("version_conflict")
-        proposals = _proposals(db, record, ctx)
-        if not all(_adoptable(proposals.get(position), key, dates) for position, dates in kept.items()):
-            raise Conflict("version_conflict")
+        return _assessment(db, record, ctx, carried)
     except (KeyError, TypeError, AttributeError, IndexError, FieldValueError, InvalidFields):
         raise Conflict("version_conflict") from None
+
+
+def correction(db, before, row, lines, prep, source_id, copy_rows, ctx):
+    """書込み前に同じ根拠で比較し、訂正によって成立しなくなる場合だけ確定を外す。"""
+    carried = _saved(db, before)
+    if not carried:
+        return False, None
+    # メモだけの訂正は、外部の変化によって既存の確定を取り消さない。
+    if (all(before.get(k) == value for k, value in row.items() if k != "note")
+            and lines == before["lines"] and copy_rows is None
+            and all(prep.get(k, before.get(k)) == before.get(k) for k in
+                    ("prep_groups", "mixes", "instructions", "medication_changes", "paper_origin"))):
+        return False, None
+    try:
+        previous = _checked(db, before, ctx, carried)
+    except Conflict:
+        # 既に根拠を読み直せない場合、今回の訂正で崩れたとは判定しない。
+        return False, None
+    if not previous or not previous["valid"]:
+        return False, previous
+    draft = {**before, **row, **prep, "source_id": source_id, "lines": lines}
+    draft["current_version"] = draft.pop("version")
+    if copy_rows is not None:
+        draft["copy_row_ids"] = copy_rows
+    try:
+        proposed = _checked(db, draft, ctx, carried)
+    except Conflict:
+        return True, [previous, "unavailable"]
+    return bool(proposed and not proposed["valid"]), [previous, proposed]
+
+
+def period_review(db, record, ctx):
+    """薬剤師が今回の期間を独立して確認するための、対象と版に結び付いた照合値。"""
+    carried = _saved(db, record)
+    result = _checked(db, record, ctx, carried) if carried else None
+    if result and not result["valid"]:
+        patient_version = get(db, "patient", record["patient_id"])["version"]
+        return {"digest": payload_hash([ctx.staff_id, patient_version, result]),
+                "positions": result["positions"], "reason": "basis_changed"}
+    return None
+
+
+def recheck_periods(db, record, ctx, expected=None):
+    """通常確定では失効を拒否。明示した再確認は同じ対象・版・職員・根拠の場合だけ受け付ける。"""
+    review = period_review(db, record, ctx)
+    if expected != (review["digest"] if review else None):
+        raise Conflict("version_conflict")
+    return review
