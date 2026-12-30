@@ -1,7 +1,11 @@
 # 今回限りの編集と登録確認で共有する次回定期の見通し（#1886）
 
 編集セッションごとに `pharmacy_next_regular_disclosure.Disclosure` を1つ使う。
-編集地点では `read("edit", draft, ...)`、登録確認では `read("registration", draft, ...)` を呼ぶ。
+取得を始めるたびに `request = disclosure.begin()` で要求を識別する。
+応答を受けたら編集地点では `read("edit", draft, request=request, ...)`、
+登録確認では `read("registration", draft, request=request, ...)` を呼ぶ。
+同じセッションの操作は順に処理する。最新の要求だけを一度受け付ける。
+古い応答や `clear()` 後の応答には `None` を返す。この場合は表示を更新しない。
 呼び出し側は返り値で前の表示全体を置き換え、`owner` が示す場所だけで詳細を表示する。
 表示先ごとに結果を保持しない。
 
@@ -11,7 +15,9 @@
 照会版 `inquiry_revision`、別タブの訂正を反映した版 `tab_revision` を渡す。
 比較結果は `comparison`、履歴や通常の包装などは [#1870 の引数](pharmacy-next-regular-outlook.md)で渡す。
 入力には閲覧できる患者の情報だけを使う。#1856 は未接続で、前回非交付の情報を補完しない。
-合成例では `zero_dispense_inputs` で渡す。
+合成例では `zero_dispense_inputs` で渡す。`zero_dispense_status` は未接続なら
+`not_requested`、取得できれば0件でも `ok`、取得失敗なら `failed`、判定前なら `None` とする。
+取得失敗時は理由を示し、今回の有効な指示を残す。
 
 初回と根拠が変わった直後は折りたたむ。同じ根拠で `expanded=True` を渡すと開き、
 `False` で閉じる。省略すれば拠点を移っても開閉状態を保つ。
@@ -24,6 +30,8 @@
 `current` は薬と時点ごとの短文を返す。開いたときだけ `details` に「次回に照合する」
 「今回で終了」「次回要確認」の区分、理由、期間の確定状況、再照合の必要性を返す。
 [#1875 の参照](pharmacy-entry-summary.md)と照合する際は、今回の配列順を保存位置に変換する。
+#1870 の `medication_change_stop` には転院と切替元も含まれる。今回の行に対応する変更記録から
+中止・転院・切替元を区別し、未確定や競合は「変更要確認」とする。次回の候補外というだけで中止としない。
 前回非交付の薬は元処方の版と行で区別し、確認だけに使う。次回の日付は算出しない。
 
 比較失敗、新患、臨時のみ、未取得、比較元なしの場合も `status` と `reason` を返し、

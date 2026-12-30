@@ -40,7 +40,7 @@ class DisclosureTest(unittest.TestCase):
         self.slot = disclosure.Disclosure()
 
     def read(self, site="edit", **kw):
-        return self.slot.read(site, self.draft, **{**self.args, **kw})
+        return self.slot.read(site, self.draft, request=self.slot.begin(), **{**self.args, **kw})
 
     def opened(self, **kw):
         self.assertFalse(self.read(**kw)["expanded"])
@@ -140,3 +140,45 @@ class DisclosureTest(unittest.TestCase):
         self.assertTrue(follow["confirmation_only"])
         self.assertEqual((follow["drug_name"], follow["timing"]), ("合成F", "morning"))
         self.assertIn("前回非交付", view["current"][-1]["text"])
+
+    def test_late_response(self):
+        old = self.slot.begin()
+        latest = self.opened(tab_revision=2)
+        self.assertIsNone(self.slot.read("edit", self.draft, request=old, **self.args))
+        self.assertEqual(self.read(tab_revision=2), latest)
+        for change in (None, dict(patient_id=8), dict(valid=False), dict(authorized=False)):
+            old = self.slot.begin()
+            if change is None:
+                self.slot.clear()
+            else:
+                self.read(**change)
+            self.assertIsNone(self.slot.read("edit", self.draft, request=old, **self.args))
+            self.assertEqual(vars(self.slot), vars(disclosure.Disclosure()))
+
+    def test_change_instruction(self):
+        for relation, label in (("stop", "中止"), ("transfer", "転院"), ("switch", "切替前の薬")):
+            change = dict(relation=relation, previous=dict(position=2), confirmation="confirmed",
+                          starts_on="2026-02-01", evidence="prescription")
+            if relation == "switch":
+                change.update(position=1, role="new")
+            self.draft["medication_changes"] = [change]
+            view = self.opened()
+            self.assertIn("medication_change_stop", view["details"][2]["reasons"])
+            self.assertIn(f"朝は{label}。", view["current"][2]["text"])
+            self.assertIn("朝は一包化", view["current"][0]["text"])
+            if relation != "stop":
+                self.assertNotIn("中止", str(view))
+                self.assertNotIn("composition_changed_by_stop", str(view))
+
+        self.draft["medication_changes"] = [dict(relation="stop", previous=dict(position=2), confirmation="pending")]
+        self.assertIn("変更要確認", self.read()["current"][2]["text"])
+
+    def test_zero_status(self):
+        for inputs, expected in ((None, "not_requested"), ({}, "ok"), (dict(prescriptions=None), "failed")):
+            view = self.read(zero_dispense_inputs=inputs)
+            self.assertEqual(view["zero_dispense_status"], expected)
+            self.assertEqual(len(view["current"]), 4)
+            self.assertIn("夕は別包", view["current"][1]["text"])
+            if expected == "failed":
+                self.assertEqual(view["status"], "failed")
+                self.assertIn("前回非交付", view["reason"])

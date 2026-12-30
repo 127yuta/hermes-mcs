@@ -51,12 +51,36 @@ def _targets(item, draft, refs, evidence):
     return stored, line.get("timings") or ref.get("timings") or [None], ref.get("bucket")
 
 
-def _instruction(draft, pos, timing, reasons):
+def _changes(draft):
+    """#1870 と同じ行対応で、切替は旧薬だけを対象にする。"""
+    mapped = outlook._collect_changes(draft, ())
+    if mapped is None:
+        return {}
+    current, previous, *_ = mapped
+    labels = {}
+    for pos, rows in current.items():
+        kinds = set()
+        for change in (*rows, *previous[pos]):
+            relation = change.get("relation")
+            if relation not in ("stop", "transfer") and not (relation == "switch" and change in previous[pos]):
+                continue
+            kinds.add(relation if change.get("confirmation") == "confirmed" else "unknown")
+        if kinds:
+            kind = next(iter(kinds)) if len(kinds) == 1 else "unknown"
+            labels[pos] = {"stop": "中止", "transfer": "転院", "switch": "切替前の薬"}.get(kind, "変更要確認")
+    return labels
+
+
+def _instruction(draft, pos, timing, reasons, changes):
     line = draft["lines"][pos - 1]
     default = "一包化" if line.get("one_pack") else "包装指定なし"
     method = _packing(draft.get("prep_groups", ()), pos, timing, default)
     if line.get("stopped") or "latest_stop" in reasons:
         return "中止"
+    if "latest_transfer" in reasons:
+        return "転院"
+    if pos in changes:
+        return changes[pos]
     if "temporary_addition" in reasons or line.get("role") in ("temporary", "bridge") or draft.get("prescription_kind") == "temporary":
         return "臨時・" + method
     return method
@@ -64,13 +88,14 @@ def _instruction(draft, pos, timing, reasons):
 
 def _current_only(draft):
     rows = []
+    changes = _changes(draft)
     for pos, line in enumerate(draft["lines"], 1):
         if not line.get("drug_name"):
             continue
         for timing in dict.fromkeys(line.get("timings") or [None]):
             slot = TIMING_WORDS.get(timing, timing or "時点不明")
             rows.append(dict(position=line.get("position", pos), drug_name=line["drug_name"], timing=timing,
-                             source_ref=None, text=f"今回の{slot}は{_instruction(draft, pos, timing, ())}。次回の見通しは未判定"))
+                             source_ref=None, text=f"今回の{slot}は{_instruction(draft, pos, timing, (), changes)}。次回の見通しは未判定"))
     return rows
 
 
@@ -78,9 +103,12 @@ def _project(draft, summary, result, evidence):
     refs = {r["position"]: r for k, rows in summary["references"].items()
             if k.startswith("dispensing_") or k == "new_only" for r in rows}
     current, basis, status = [], [], "ready"
-    stopped = any("latest_stop" in row["reasons"] or "medication_change_stop" in row["reasons"]
-                  for row in result["items"]) or any(line.get("stopped") for line in draft["lines"])
+    changes = _changes(draft)
+    stopped = ("中止" in changes.values() or any(line.get("stopped") for line in draft["lines"])
+               or any(row["position"] and "latest_stop" in row["reasons"] for row in result["items"]))
     for item in result["items"]:
+        if "zero_dispense_failed" in item["reasons"]:
+            continue
         pos, axes = item["position"], item["axes"]
         stored, timings, bucket = _targets(item, draft, refs, evidence)
         pkg, period = axes["packaging"], axes["period_basis"]
@@ -103,7 +131,7 @@ def _project(draft, summary, result, evidence):
             if pos is None:
                 instruction, condition = "前回非交付", "次回は自動追加せず確認"
             else:
-                instruction = _instruction(draft, pos, timing, reasons)
+                instruction = _instruction(draft, pos, timing, reasons, changes)
                 condition = "次回は要確認"
                 if cls == outlook.CANDIDATE:
                     future = _packing(pkg["prep_groups"], pos, timing, "包装未定") if pkg["action"] == "restore" else instruction
@@ -114,7 +142,8 @@ def _project(draft, summary, result, evidence):
             text = f"今回の{slot}は{instruction}" if pos is not None else f"{slot}は前回非交付"
             current.append({**target, "text": f"{text}。{condition}"})
             basis.append((target, cls, bucket, reasons, period, item["confirmation_only"]))
-    return current, basis, status
+    zero = result["summary"]["zero_dispense_status"]
+    return current, basis, "failed" if zero == "failed" else status, zero
 
 
 def _details(basis):
@@ -132,15 +161,25 @@ class Disclosure:
 
     def clear(self):
         """患者切替・権限喪失・版失効時に根拠と表示を破棄する。"""
+        self._request = None
         self._key = self._cache = self._details = None
         self._expanded = False
 
-    def read(self, site, draft, *, patient_id, authorized, valid, inquiry_revision, tab_revision,
+    def begin(self):
+        """要求開始時に直前の要求を無効にする。"""
+        self._request = object()
+        return self._request
+
+    def read(self, site, draft, *, request, patient_id, authorized, valid, inquiry_revision, tab_revision,
              comparison=None, expanded=None, **evidence):
         """毎回最新の根拠を渡す。expanded の省略は移動、真偽値は開閉を表す。"""
+        if request is None or request is not self._request:
+            return None
+        self._request = None
+
         def unavailable(status, current=None):
             self.clear()
-            return dict(status=status, reason=_STATUS[status], expanded=False, owner=None, current=current or [], details=None)
+            return dict(status=status, zero_dispense_status=None, reason=_STATUS[status], expanded=False, owner=None, current=current or [], details=None)
 
         if (authorized is not True or type(patient_id) is not int or patient_id <= 0
                 or not isinstance(draft, dict) or draft.get("patient_id") != patient_id):
@@ -160,8 +199,6 @@ class Disclosure:
                 result = outlook.evaluate(draft, **evidence)
                 if result["status"] != "ok":
                     return unavailable(result["status"], _current_only(draft))
-                if result["summary"]["zero_dispense_status"] == "failed":
-                    return unavailable("failed")
                 if not result["items"]:
                     return unavailable("unknown")
                 self._cache = _project(draft, summary, result, evidence)
@@ -172,8 +209,9 @@ class Disclosure:
             return unavailable("denied")
         except (ValueError, TypeError, KeyError, IndexError, AttributeError):
             return unavailable("failed")
-        current, basis, status = self._cache
+        current, basis, status, zero = self._cache
         if self._expanded and self._details is None:
             self._details = _details(basis)
-        return dict(status=status, reason=_STATUS.get(status), expanded=self._expanded, owner=site if self._expanded else None,
+        reason = "前回非交付の取得に失敗" if zero == "failed" else _STATUS.get(status)
+        return dict(status=status, zero_dispense_status=zero, reason=reason, expanded=self._expanded, owner=site if self._expanded else None,
                     current=deepcopy(current), details=deepcopy(self._details) if self._expanded else None)
