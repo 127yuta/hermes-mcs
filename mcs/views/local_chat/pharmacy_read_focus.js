@@ -282,8 +282,42 @@ function rxEntryChanges(data, rows, ordinals) {
   }
   // A reason, its member and the reverse reference describe the same slots.
   // Only the medicine as a whole may have additional administration times.
-  const sameSlots = (slots, other) => Array.isArray(other) && slots.length === other.length &&
-    slots.every(slot => other.includes(slot));
+  const sameSlots = (slots, other) => Array.isArray(slots) && Array.isArray(other) &&
+    slots.length === other.length && slots.every(slot => other.includes(slot));
+  const sameRef = (a, b) => ["prescription_id", "version", "position", "stored_position", "origin_position", "line_id", "rp_no"]
+    .every(key => (a?.[key] ?? null) === (b?.[key] ?? null));
+  const matchesRow = (item, ref, n, pos, line) => {
+    const {after_ref: current, before_ref: previous} = item, source = ref.previous_source;
+    if (!sameRef(current, ref.after_ref) || !sameRef(previous, ref.before_ref)) return false;
+    if (current?.position != null && current.position !== n ||
+        current?.stored_position != null && current.stored_position !== pos ||
+        current?.rp_no != null && current.rp_no !== line.rp_no) return false;
+    if (current?.line_id != null) {
+      const matches = data.lines.filter(row => (row.line_id || row.row_key) === current.line_id);
+      if (matches.length !== 1 || matches[0] !== line) return false;
+    }
+    if (previous?.position != null && (previous.position !== source?.position ||
+        previous.prescription_id !== source.prescription_id || previous.version !== source.version ||
+        previous.stored_position != null && previous.stored_position !== source.stored_position)) return false;
+    return current?.position != null || current?.stored_position != null || current?.line_id != null || source != null;
+  };
+  // A displayed change can cover more times than any one member. Compare the
+  // mark with its group first, then intersect the group's slots with each row.
+  const matchesMark = (group, detail, items) => {
+    if (group.comparison_item?.collection !== "groups" || detail.state === "missing") return true;
+    const entries = data.prep_groups?.filter(item => item.group_no === detail.number);
+    if (entries?.length !== 1) return false;
+    const [prep] = entries;
+    if (prep.kind !== group.change_kind || !sameSlots(prep.positions, detail.positions) ||
+        !Array.isArray(prep.timings) || prep.timings.some(slot => !Object.hasOwn(RX_TIMINGS, slot))) return false;
+    const field = detail.fields?.find(f => f.key === "timings");
+    if (field && (field.after !== (rxTimings(prep.timings) || "（空）") ||
+        group.items.some(item => item.before_timings && rxTimings(item.before_timings) !== field.before))) return false;
+    return items.every(item => {
+      const times = data.lines[item.info.position - 1].timings || [];
+      return sameSlots(group.timings, prep.timings.filter(slot => times.includes(slot)));
+    });
+  };
   const resolve = (group, target, members, reached) => {
     const {current_comparison_position: n, current_position: pos, timing, reference_ids: ids} = target;
     const row = rows[n - 1], line = data.lines[n - 1], lookup = lines.get(n), info = methods.get(pos);
@@ -297,6 +331,7 @@ function rxEntryChanges(data, rows, ordinals) {
       if (!ref || !item || !lookup.reference_ids.includes(id) || ref.match_status !== "current_line" ||
           ref.group_key !== group.group_key || ref.unit_kind !== group.unit_kind || ref.dispensing_bucket !== info.bucket ||
           ref.current_comparison_position !== n || ref.current_position !== pos || ref.rp_no !== info.rp_no ||
+          !matchesRow(item, ref, n, pos, line) || !sameSlots(item.before_timings || [], ref.before_timings || []) ||
           item.drug_key !== ref.drug_key || item.drug?.drug_name !== info.drug_name ||
           item.drug.drug_code && item.drug.drug_code !== line.drug_code ||
           item.drug.code_system && item.drug.code_system !== line.code_system ||
@@ -348,7 +383,7 @@ function rxEntryChanges(data, rows, ordinals) {
     // Keep the affected count separate from the number we can actually visit.
     const missed = new Set(group.items.filter(item => !reached.has(item.stable_key)).map(item => item.drug_key));
     const valid = group.items.every(item => sameSlots(group.timings, item.timings)) &&
-      items.every(belongs) && distinct.size === items.length;
+      items.every(belongs) && distinct.size === items.length && matchesMark(group, detail, items);
     units.push({group, detail, rank, number, valid, missed: missed.size, items: valid ? items : []});
   }
   if (drugs.size !== counts.affected_drug_count) return unavailable;
@@ -359,7 +394,7 @@ function rxEntryChanges(data, rows, ordinals) {
 
 function rxEntryReasonTitle({change_kind: kind, timings, comparison_item: pointer}, detail) {
   const labels = {dose: "用量", date: "日付", timing: "服用時点", added: "追加", changed: "処方の変更",
-    mixes: "混合", mixing: "混合", pack_exclusion: "包外"};
+    mix: "混合", mixes: "混合", mixing: "混合", pack_exclusion: "包外"};
   const label = RX_PREP_KINDS[kind] || labels[kind] || RX_IX_KINDS[kind]?.split("（")[0] || "変更";
   const title = [rxTimings(timings), label].filter(Boolean).join("の");
   if (!detail) return title;
@@ -370,7 +405,7 @@ function rxEntryReasonTitle({change_kind: kind, timings, comparison_item: pointe
   const field = detail.fields?.find(f => f.key === "timings");
   if (detail.state === "changed" && field?.before && field.after) return label + " " + field.before + " → " + field.after;
   if (detail.state === "added") return title + "を追加";
-  if (detail.state === "changed" && pointer.collection === "groups" && detail.number) {
+  if (detail.state === "changed" && ["groups", "mixes"].includes(pointer.collection) && detail.number) {
     const changes = detail.fields?.filter(f => f.before !== f.after).map(f => f.label);
     return title + detail.number + (changes?.length ? "（" + changes.join("・") + "）" : "");
   }

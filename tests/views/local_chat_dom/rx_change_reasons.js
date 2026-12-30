@@ -21,11 +21,13 @@ function comparison(sent, sets) {
       const bucket = "dispensing_changed";
       methods.set(position, {position, rp_no, drug_name, bucket, timings, source: previous_source});
       drugKeys.add(drug_key);
-      items.push({drug_key, stable_key, drug: {drug_name, code_system, drug_code}, rp_no, timings});
+      const after_ref = {position: n, stored_position: position};
+      items.push({drug_key, stable_key, drug: {drug_name, code_system, drug_code}, rp_no, timings,
+        before_ref: {...previous_source}, after_ref: {...after_ref}});
       if (!indices.has(n)) indices.set(n, {comparison_position: n, position, reference_ids: []});
       indices.get(n).reference_ids.push(reference_id);
       refs.push({reference_id, stable_key, group_key, unit_kind, ...row, rp_no, drug_key, timings,
-        previous_source, match_status: "current_line", dispensing_bucket: bucket});
+        previous_source, before_ref: {...previous_source}, after_ref, match_status: "current_line", dispensing_bucket: bucket});
       targets.push({...row, timing: "morning", reference_ids: [reference_id]});
     }
     groups.push({group_key, unit_kind, proved, change_kind: kind, base_edition: base, items, timings,
@@ -217,6 +219,41 @@ async function checkPartial() {
   } finally {h.restore();}
 }
 
+function checkEntryMarks() {
+  const h = rxWorkspaceHarness();
+  try {
+    const sent = {values: {lines: ["1", "2"].map(drug_code => rxElectronicLine("同名", {drug_code, timings: ["morning", "evening"]}))}};
+    const sample = () => {
+      const data = comparison(sent, [{positions: [1, 2], kind: "one_pack"}]).data;
+      const group = data.entry_summary.grouped_changes.groups[0];
+      group.comparison_item = {collection: "groups", number: 1};
+      for (const ref of [...group.items, ...data.entry_summary.change_references]) ref.before_timings = ["morning", "evening"];
+      data.prep_groups = [{group_no: 1, kind: "one_pack", positions: [1, 2], timings: ["morning"]}];
+      data.marks = {groups: [{number: 1, state: "changed", kind: "one_pack", positions: [1, 2],
+        fields: [{key: "timings", before: "朝・夕", after: "朝"}]}]};
+      return data;
+    };
+    const unit = data => h.run("rxEntryChanges")(data, [{}, {}], h.run("rxEntryPositions")(data.lines)).units[0];
+    assert.equal(unit(sample()).items.length, 2);
+    for (const change of [
+      d => d.marks.groups[0].fields[0].after = "夕",
+      d => d.marks.groups[0].fields[0].before = "昼",
+      d => d.prep_groups[0].timings = ["evening"],
+      d => d.prep_groups[0].positions = [2],
+      d => d.entry_summary.change_references[0].before_timings = ["evening"],
+    ]) {
+      const data = sample();
+      change(data);
+      assert.equal(unit(data).items.length, 0, String(change));
+    }
+    const label = h.run("rxEntryReasonTitle");
+    const mix = {change_kind: "mix", timings: [], comparison_item: {collection: "mixes", number: 1}};
+    assert.equal(label(mix, {state: "added", number: 1}), "混合を追加");
+    assert.equal(label(mix, {state: "changed", number: 1, fields: [
+      {key: "ratio_text", label: "比率", before: "1:1", after: "1:2"}]}), "混合1（比率）");
+  } finally {h.restore();}
+}
+
 function checkInvalidReferences() {
   const h = rxWorkspaceHarness();
   try {
@@ -232,6 +269,15 @@ function checkInvalidReferences() {
       s => s.grouped_changes.groups[0].items[0].timings = ["evening"],
       s => s.change_references[0].timings = ["morning", "evening"],
       s => s.change_references[0].current_position++,
+      s => s.grouped_changes.groups[0].items[0].after_ref.position++,
+      s => s.change_references[0].after_ref.stored_position++,
+      s => s.grouped_changes.groups[0].items[0].before_ref.version++,
+      s => {
+        for (const ref of [s.change_references[0], s.grouped_changes.groups[0].items[0]]) ref.after_ref.position++;
+      },
+      s => {
+        for (const ref of [s.change_references[0], s.grouped_changes.groups[0].items[0]]) ref.after_ref.line_id = 99;
+      },
       s => s.change_references[0].previous_source.version++,
       s => s.change_references[1].match_status = "conflicting",
       s => s.change_references.push(s.change_references[1]),
@@ -252,6 +298,7 @@ function checkInvalidReferences() {
 }
 
 module.exports = [
+  ["比較明細の時点・対象と混合の理由", checkEntryMarks],
   ["1指示12薬と保存位置の欠番", () => checkTour(12)],
   ["60薬の巡回と入力位置の復元", () => checkTour(60)],
   ["同名12薬の独立した12指示", checkSeparate],
