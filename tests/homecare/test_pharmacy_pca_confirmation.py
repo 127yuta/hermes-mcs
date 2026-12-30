@@ -1,15 +1,18 @@
 """合成処方で、持続注射・混注の変更をまたいで古いPCA確認が残らないことを確認する。"""
 from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
 
 from homecare_records import InvalidFields
 from homecare_store import Conflict
 from homecare_testkit import REGISTRY, connect, first_staff, patient
 import pharmacy_api
+import pharmacy_change_impact as impact
 import pharmacy_dispensing as dispensing
 import pharmacy_instruction_diff as diff
 import pharmacy_instruction_store as instruction_store
@@ -300,9 +303,9 @@ class TestPcaConfirmation(TestCase):
         detail = scenario["events"][0]["detail"]
         issued_on = scenario["entry"]["issued_on"]
         lines = [
-            line("合成主薬", 1, form="5", amount="1", unit="袋", route="continuous_sc",
+            line("合成主薬", 1, form="5", amount="1", unit="袋", route="continuous_iv",
                  total_quantity=1, total_unit="袋", mix_no=1),
-            line("合成希釈液", 1, form="5", amount="1", unit="袋", route="continuous_sc",
+            line("合成希釈液", 1, form="5", amount="1", unit="袋", route="continuous_iv",
                  total_quantity=1, total_unit="袋", mix_no=1),
             line("合成内服Z", 2, form="1", amount="1", unit="錠", days=7),
         ]
@@ -312,7 +315,7 @@ class TestPcaConfirmation(TestCase):
                                total_volume=_volume(50))
         mixture["targets"][0]["scope"] = "mix"
         pca = self.disabled_pca(applied_at=scenario["events"][0]["effective"], rate=1,
-                                evidence_version="K02初回確認", evidence_date=issued_on, scope="mix")
+                                evidence_version="K02初回確認", evidence_date=issued_on, route="continuous_iv", scope="mix")
         values = {"patient_id": self.record["patient_id"], "issued_on": issued_on,
                   "institution": scenario["entry"]["institution"], "department": scenario["entry"]["department"],
                   "lines": lines, "prep_groups": [], "mixes": [{"mix_no": 1, "rp_no": 1, "ratio_text": "", "note": ""}],
@@ -331,11 +334,13 @@ class TestPcaConfirmation(TestCase):
         updated = self.update_saved(created, {"instructions": [checked, corrected]})
         self.assertEqual(updated["instructions"][1]["value"]["diluent"]["name"], detail["to"])
         self.assertEqual(updated["instructions"][1]["value"]["components"], mixture["value"]["components"])
+        self.assertEqual(updated["instructions"][1]["value"]["diluent"]["volume"], _volume(40))
+        self.assertEqual(updated["instructions"][0]["value"]["applied_at"], scenario["events"][0]["effective"])
         self.assertEqual(updated["lines"][2], created["lines"][2])
 
         stale, = dispensing.for_prescription(self.db, updated)
         self.assertTrue(stale["changed"] and stale["stale"])
-        with self.assertRaises(Conflict):
+        with self.assertRaisesRegex(Conflict, 'version_conflict'):
             self.dispensing_step(stale)
         restarted = self.dispensing_step(stale, "restart", expected_digest=stale["current_digest"])
         input_done = self.dispensing_step(restarted)
@@ -358,10 +363,17 @@ class TestPcaConfirmation(TestCase):
         values = {"patient_id": self.record["patient_id"], "issued_on": issued_on,
                   "institution": scenario["entry"]["institution"], "department": scenario["entry"]["department"],
                   "lines": rows, "prep_groups": [], "mixes": [], "instructions": [initial]}
-        created = self.save_created(values)
+        def recorded(stamp):
+            return datetime.fromisoformat(stamp + "+09:00").timestamp()
+
+        with patch("time.time", return_value=recorded(first["recorded"])):
+            created = self.save_created(values)
         changed = self.disabled_pca(applied_at=second["effective"], rate=second["detail"]["value"],
-                                    evidence_version="K03流量変更確認", evidence_date=issued_on)
-        updated = self.update_saved(created, {"instructions": [initial, changed]})
+                                    evidence_version="K03初回確認", evidence_date=issued_on)
+        with patch("time.time", return_value=recorded(second["recorded"])):
+            self.refused_update(created, {"instructions": [initial, changed]}, field="instructions.2.reconfirm")
+            changed["value"]["confirmation"]["evidence_version"] = "K03流量変更確認"
+            updated = self.update_saved(created, {"instructions": [initial, changed]})
 
         self.assertEqual([(item["value"]["applied_at"], item["value"]["basal_rate"]["amount"])
                           for item in updated["instructions"]],
@@ -384,7 +396,19 @@ class TestPcaConfirmation(TestCase):
                                         "WHERE owner_kind='prescription' AND owner_id=? ORDER BY version",
                                         (updated["prescription_id"],)))
         self.assertEqual([(row["version"], row["instruction_count"]) for row in versions], [(1, 1), (2, 2)])
-        self.assertLessEqual(versions[0]["created_at"], versions[1]["created_at"])
+        self.assertEqual([row["created_at"] for row in versions], [recorded(event["recorded"]) for event in (first, second)])
+
+        # 15時に記録済みだったのは旧版。16時の訂正で分かった流量は14時30分から適用する。
+        at = scenario["entry"]["at"]
+        self.assertLess(second["effective"], at)
+        self.assertLess(at, second["recorded"])
+        known = impact.course_at(self.db, updated, recorded(at))
+        self.assertEqual(known["version"], 1)
+        self.assertEqual(edition(known["version"])[0]["value"]["basal_rate"]["amount"], "1")
+        active = max((item["value"] for item in edition(2) if item["value"]["applied_at"] <= at),
+                     key=lambda value: value["applied_at"])
+        self.assertEqual({"rate": int(active["basal_rate"]["amount"]), "since": active["applied_at"]},
+                         scenario["expected"]["facts"])
 
     def test_k06_device_and_route_change_requires_new_evidence(self):
         scenario = catalog.replay("K06")
