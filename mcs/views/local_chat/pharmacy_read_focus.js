@@ -437,7 +437,10 @@ function rxEntryChanges(data, rows, ordinals) {
           source.prescription_id !== info.source?.prescription_id || source.version !== info.source?.version)) return;
       reached.add(item.stable_key);
     }
-    return {row, timing, info: {...info, position: n}};
+    // Keep the exact references resolved for this stop. A product can belong
+    // to several independent instructions within the same comparison.
+    const sources = ids.map(id => refs.get(id)).filter(ref => ref.previous_source);
+    return {row, timing, info: {...info, position: n}, sources, period: group.effective_period};
   };
   const units = [], seen = new Set(), drugs = new Set();
   const order = ["groups", "mixes", "instruction_comparison", "standalone_preparation_comparison"];
@@ -678,9 +681,9 @@ function rxChangeNavigation(form, context, navigation) {
       return buttons(panel, entries, {
         current: () => turn === summaryTurn && matches(), heading: () => comparison,
         summary: {comparison, title: text, reason, visit: ({row, target}) => {
-          const {info, timing} = target, notes = basis(info);
+          const {info, timing} = target, notes = basis(target);
           const time = reason ? timing && reason.timings.length > 1 && rxTimings([timing]) : rxTimings(info.timings);
-          const heading = [info.drug_name, time, name].filter(Boolean).join("　");
+          const heading = [info.drug_name, time, name, reason?.bounds].filter(Boolean).join("　");
           const details = () => el("div", null, "rx-entry-basis", el("strong", heading),
             notes.map(note => el("div", note)));
           const side = details(), input = row.inputs.drug_name;
@@ -750,6 +753,7 @@ function rxChangeNavigation(form, context, navigation) {
         const title = valid ? rxEntryReasonTitle(group, detail) : "";
         const {starts_on: start, ends_on: end, first_timing: first, last_timing: last} = group.effective_period || {};
         const boundary = (day, slot, suffix) => day && day + (RX_TIMINGS[slot] || "") + suffix;
+        const bounds = valid && [boundary(start, first, "から"), boundary(end, last, "まで")].filter(Boolean).join("　");
         const drug = items[0]?.info.drug_name;
         const firstDrug = drug && (repeated.has(drug) ? items[0].row.drugLabel + " " : "") + drug;
         const affected = firstDrug ? firstDrug + (group.drug_count > 1 ? " ほか" + (group.drug_count - 1) + "薬" : "") :
@@ -757,9 +761,9 @@ function rxChangeNavigation(form, context, navigation) {
         const notice = items.length && missed && missed + "薬の移動先は未確認";
         const label = [multiple && counts.diff_count && counts.instruction_count && (group.proved ? "指示" : "差分"),
           title, multiple ? affected : total + "・" + group.drug_count + "薬",
-          valid && boundary(start, first, "から"), valid && boundary(end, last, "まで"), notice]
+          bounds, notice]
           .filter(Boolean).join("　");
-        const links = items.length && jump("change-" + i, label, items, title, {title, menu, notice, timings: group.timings});
+        const links = items.length && jump("change-" + i, label, items, title, {title, menu, notice, bounds, timings: group.timings});
         const link = links?.length ? links[0] : el("span", label + "　移動先を照合できません", "hc-quiet");
         if (list) list.append(el("li", null, "", link));
         else methods.push(link);

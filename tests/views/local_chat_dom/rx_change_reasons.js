@@ -57,7 +57,7 @@ async function openChanges(h, length, choices, editing = true, alter) {
   h.writes["pharmacy/prescription.preview"] = sent => {
     assert.equal(sent.entry_summary, true);
     const reply = comparison(sent, choices);
-    alter?.(reply.data.entry_summary);
+    alter?.(reply.data.entry_summary, reply.data, sent);
     return reply;
   };
   button(form, "処方内容").click();
@@ -147,6 +147,59 @@ async function checkBackToReason() {
     assert.ok(document.activeElement === rows[1].inputs.drug_name);
     button(form, "元の位置へ").click();
     assert.ok(document.activeElement === second);
+  } finally {h.restore();}
+}
+
+async function checkPacketReferences(pharmacist) {
+  const h = rxWorkspaceHarness({pharmacist});
+  try {
+    const choices = [{positions: [1, 2]}, {positions: [1], kind: "one_pack", start: "2026-11-23"}];
+    const {form, rows, grid, summary, field} = await openChanges(h, 2, choices, true, (result, data, sent) => {
+      assert.equal(sent.packet_references, pharmacist ? true : undefined);
+      data.line_pairs = [[1, 1], [2, 2]];
+      const first = result.grouped_changes.groups[0];
+      for (const ref of [...first.items, ...result.change_references.slice(0, 2)]) ref.before_timings = ["evening"];
+      const record = {reference_ids: ["cr-1", "cr-2"], observation_id: 8, observation_version: 3,
+        timing: "evening", starts_on: "2026-11-21", ends_on: "2026-11-28"};
+      // Also inject a projection for the clerk. Permission must still be checked at display time.
+      result.packet_references = [
+        record, {...record, observation_id: 9, timing: "morning"},
+        {...record, observation_id: 10, reference_ids: ["cr-2"]},
+        {...record, observation_id: 11, observation_version: null},
+        {...record, observation_id: 12}, {...record, observation_id: 12, observation_version: 4},
+        {...record, observation_id: 13, timing: "morning", reference_ids: ["cr-3"], ends_on: "2026-11-22"},
+      ];
+    });
+    const menu = summary.querySelector(".rx-entry-reasons"), before = JSON.stringify(grid.collect());
+    const [first, other] = menu.querySelectorAll("button"), count = h.posts.length;
+    menu.open = true;
+    first.click();
+    for (const [index, row] of rows.entries()) {
+      const field = row.inputs.drug_name;
+      assert.ok(document.activeElement === field);
+      const description = field.getAttribute("aria-description");
+      const inline = content(row.querySelector(".rx-entry-basis"));
+      for (const text of [description, inline]) {
+        if (pharmacist) {
+          assert.match(text, /旧包のセット.*夕.*2026-11-21〜2026-11-28.*現物記録8・第3版/);
+          assert.equal(text.match(/現物記録8・/g).length, 1);
+          assert.equal(text.includes("現物記録10・"), index === 1);
+          assert.doesNotMatch(text, /現物記録(?:9|11|12|13)・/);
+        } else assert.doesNotMatch(text, /旧包|現物記録/);
+      }
+      if (!index) button(form.querySelector(".rx-change-tour"), "次へ").click();
+    }
+    button(form, "元の位置へ").click();
+    assert.ok(document.activeElement === field);
+    assert.ok(rows.every(row => !row.inputs.drug_name.getAttribute("aria-description")?.includes("現物記録")));
+    menu.open = true;
+    other.click();
+    const text = rows[0].inputs.drug_name.getAttribute("aria-description");
+    assert.match(text, /2026-11-23朝から/);
+    assert.doesNotMatch(text, /現物記録/);
+    assert.equal(text.includes("旧包のセット　未確認"), pharmacist);
+    assert.equal(h.posts.length, count);
+    assert.equal(JSON.stringify(grid.collect()), before);
   } finally {h.restore();}
 }
 
@@ -440,6 +493,8 @@ function checkInvalidReferences() {
 }
 
 module.exports = [
+  ["同じ応答の旧包を変更理由・薬・前回時点ごとに照合", () => checkPacketReferences(true)],
+  ["事務の変更内訳には現物記録を含めない", () => checkPacketReferences(false)],
   ["比較明細の時点・対象と混合の理由", checkEntryMarks],
   ["1指示12薬と保存位置の欠番", () => checkTour(12)],
   ["60薬の巡回と入力位置の復元", () => checkTour(60)],

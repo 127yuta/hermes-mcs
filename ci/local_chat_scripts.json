@@ -8678,6 +8678,7 @@
      "RX_IX_KINDS",
      "RX_IX_WEEKDAYS",
      "RX_SINGLE_FROM_PORTIONS",
+     "RX_TIMINGS",
      "rxByStaff",
      "rxCheckedTargets",
      "rxDrugForField",

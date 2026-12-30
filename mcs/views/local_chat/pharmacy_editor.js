@@ -2481,6 +2481,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const inspect = ({input, positions, periods}, selected = {}) => {
     const body = {...asRequest(input), ...periods, ...selected};
+    if (body.entry_summary && hc.resident && rxProfession() && !body.rp_split_preview && !body.review_carryover) {
+      body.packet_references = true;
+    }
     if (input.prescription_kind === "regular") {
       const days = input.lines.map(row => row.started_on || input.issued_on).sort();
       // 訂正では保存済みの版を照合し、後続の受付で使った行を混ぜない。
@@ -2850,7 +2853,36 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     return result;
   };
-  const entryBasis = (data, ref, standalone) => {
+  const priorPackets = (data, {sources, timing, period}, paired) => {
+    const records = data.entry_summary.packet_references;
+    if (!hc.resident || !rxProfession() || !Array.isArray(records) || !sources?.length) return [];
+    const active = (id, slot) => sources.some(ref => {
+      if (id !== ref.reference_id) return false;
+      // An instruction can move to a different time. The packet is evidence
+      // for its old time, scoped to this reason and this medicine.
+      return ref.before_timings?.length ? ref.before_timings.includes(slot) : slot === timing;
+    });
+    const notes = [], byId = new Map();
+    // The service returns one observation even when it covers several drugs.
+    // Never pick a version if the same observation is reported twice.
+    if (paired) for (const row of records) {
+      const id = row?.observation_id;
+      if (Number.isSafeInteger(id) && id > 0) byId.set(id, byId.has(id) ? null : row);
+    }
+    for (const record of byId.values()) {
+      const {reference_ids: ids, observation_id: id, observation_version: version,
+        timing: slot, starts_on: first, ends_on: last} = record || {};
+      if (!Array.isArray(ids) || !Object.hasOwn(RX_TIMINGS, slot) || !ids.some(key => active(key, slot)) ||
+          !Number.isSafeInteger(version) || version < 1 ||
+          !rxCarryDay(first) || !rxCarryDay(last) || first > last ||
+          period?.starts_on && last < period.starts_on || period?.ends_on && first > period.ends_on) continue;
+      const dates = first === last ? first : first + "〜" + last;
+      notes.push(`旧包のセット　${RX_TIMINGS[slot]}　${dates}　現物記録${id}・第${version}版`);
+    }
+    return notes.length ? notes : ["旧包のセット　未確認"];
+  };
+  const entryBasis = (data, target, standalone) => {
+    const ref = target.info;
     const {position, source, bucket} = ref, marks = data.marks;
     const line = data.lines[position - 1];
     const methods = rxPrepDetails({...line, drug_code: null, comment: ""}, position, data);
@@ -2890,7 +2922,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     if (methods.length) notes.unshift("今回　" + methods.join("、"));
     else if (!priorOnly && !standalone.length && !exclusion) notes.unshift("今回　包装・加工の欄を確認");
-    return notes;
+    return notes.concat(priorPackets(data, target, paired));
   };
   const drawComparison = (data, submission) => {
     navigation.changes.clearSummary();
@@ -2914,7 +2946,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const standalone = standaloneMarks(data);
       outlook.replaceChildren(...comparisonParts(data, submission, {standalone}));
       navigation.changes.entry(entrySummary, data, submission, comparison,
-        ref => entryBasis(data, ref, standalone.filter(mark => mark.position === ref.position)));
+        target => entryBasis(data, target, standalone.filter(mark => mark.position === target.info.position)));
     }
     if (comparisonReturn && data && document.activeElement === outlook && navigation.ready()) {
       navigation.land(comparisonPosition(comparisonReturn));

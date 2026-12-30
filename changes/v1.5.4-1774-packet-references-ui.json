@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "処方の変更理由から、変更前の包のセット記録を確認できます",
+  "summary": "薬剤師は「変更の内訳」で、対象の薬と変更に対応する旧包の服用時点、対象期間、現物記録の番号と版を確認できます。",
+  "upgrade": "設定変更は不要です。閲覧権限、保存内容、通知、既読化、承認条件は変わりません。",
+  "details": [
+    "薬剤師の職員セッションで、処方の比較と一緒に旧包のセット記録を取得します。時点が変わった場合は変更前の時点を照合します。",
+    "該当する記録を特定できない場合は「未確認」と表示します。セットの記録から、現在の残りや回収の有無は推定しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_read_focus.js",
+    "docs/specs/pharmacy-entry-summary.md",
+    "docs/guides/manual/prescriptions.md",
+    "tests/views/local_chat_dom/rx_change_reasons.js"
+  ]
+}
