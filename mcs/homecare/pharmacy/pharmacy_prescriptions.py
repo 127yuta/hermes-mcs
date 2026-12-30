@@ -34,7 +34,7 @@ FIELDS = (*HEADER_FIELDS, "lines", "prep_groups", "mixes")
 _PUBLIC_FIELDS = frozenset((*FIELDS, "instructions", "medication_changes", "paper_origin", "rp_numbers", "prescription_id", "version",
                             "created_at", "updated_at", "voided_at", "voided_by", "void_kind", "void_note",
                             "superseded_by", "source_id", "period_confirmed_by", "period_confirmed_at",
-                            "copied_from", "entry_method", "dispensed_on"))
+                            "copied_from", "entry_method", "dispensed_on", "onetime"))
 _PROVENANCE_FIELDS = frozenset(("read_source_kind", "read_source_version", "issued_on_basis"))
 # Why a prescription was voided; `other` always carries its reason in the note.
 VOID_KINDS = {"wrong_patient": "患者の取り違え", "entry_error": "入力の誤り", "reissued": "出し直しで不要",
@@ -50,8 +50,16 @@ LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days",
 MAX_LINES = 60
 
 
+def _prn_minutes_supported(values):
+    # This handshake belongs to the request, never to a stored instruction or its digest.
+    return instructions.PRN_INTERVAL_MINUTES_ENABLED is True and values.get("prn_interval_minutes") is True
+
+
 def _clean(db, values, *, before=None, read=None, copied_from=None):
-    bad = unknown_fields(values, (*FIELDS, "instructions", "paper_origin", "copy_row_ids", *medication.INPUTS))
+    bad = unknown_fields(values, (*FIELDS, "instructions", "paper_origin", "copy_row_ids", "prn_interval_minutes",
+                                  *medication.INPUTS))
+    if "prn_interval_minutes" in values and not _prn_minutes_supported(values):
+        raise ValueError("stale_client")
     if "regular_copy" in values and (before or copied_from is None):
         bad.append("regular_copy")
     row = {"institution": text_field(values, bad, "institution", 100),
@@ -102,6 +110,8 @@ def _clean(db, values, *, before=None, read=None, copied_from=None):
     if read is not None and read.get("paper_origin") is not None:
         # A first edition must be the server-held original. Edit the prescription, or correct a saved edition.
         prep["paper_origin"] = paper_lifecycle.read_origin(read)
+        if links := read["terms"].get("price_links"):
+            prep["price_links"] = links
         if "paper_origin" in values:
             supplied = paper_lifecycle.clean_paper_origin(values["paper_origin"])
             supplied.setdefault("trace", prep["paper_origin"]["trace"])
@@ -120,6 +130,12 @@ def _clean(db, values, *, before=None, read=None, copied_from=None):
     elif before and before.get("paper_origin") and copied_from is None:
         # _check_carry_over has established that the edit does not drop line-dependent paper instructions.
         prep["paper_origin"] = before["paper_origin"]
+    if before and before.get("paper_origin"):
+        links, originals = paper_lifecycle.load_read_products(db, before["prescription_id"])
+        if links:
+            prep["price_links"] = links
+        if originals is not None:
+            prep["original_rows"] = originals
     return row, cleaned, prep
 
 
@@ -192,9 +208,8 @@ def _line(row, *, for_review=False):
     # Only rows predating Rp entry can contain an as-needed count in the days column.
     line = dict(row)
     directions.read_line(line, allow_unreadable=for_review)
-    for field in ("timings", "dosage"):
-        if line[field] is not None:
-            line[field] = json.loads(line[field])
+    if line["dosage"] is not None:
+        line["dosage"] = json.loads(line["dosage"])
     if isinstance(line["dosage"], dict) and "portion_codes" in line["dosage"]:
         line["portion_codes"] = line["dosage"].pop("portion_codes")
     for field in ("one_pack", "mixing"):
@@ -228,6 +243,10 @@ def public_record(record):
         record.pop("medication_changes", None)
     elif isinstance(record["medication_changes"], str):
         record["medication_changes"] = json.loads(record["medication_changes"])
+    if record.get("onetime") is None:
+        record.pop("onetime", None)
+    elif isinstance(record["onetime"], str):
+        record["onetime"] = json.loads(record["onetime"])
     result = {key: value for key, value in record.items()
               if key in _PUBLIC_FIELDS or (key in _PROVENANCE_FIELDS and value is not None)}
     origin = record.get("copy_origin")
@@ -274,11 +293,18 @@ def _check_targets(item, lines, groups, mixes):
 
 def index_course_members(lines, groups, orders=(), *, mixes=()):
     """Use row numbers for both preparation and additional instructions in a freshly read course."""
+    # 前回Doの対象確認では位置だけを読む。明細を読んだ場合は、時点が欠けた処方を丸ごと保留する。
+    missing = [f"lines.{index}.timings" for index, line in enumerate(lines, 1)
+               if "timings" in line.keys() and line["timings"] is None]
+    if missing:
+        raise InvalidFields(missing)
     has_prep = bool(groups or mixes) or any(line.get("mix_no") is not None for line in lines)
     if not has_prep and not orders:
         return
     numbers = {line["position"]: index for index, line in enumerate(lines, 1)}
     for group in groups:
+        if group.get("timings") is None:
+            raise InvalidFields([f"prep_groups.{group['group_no']}.timings"])
         try:
             group["positions"] = [numbers[key] for key in group["positions"]]
         except KeyError:
@@ -325,6 +351,21 @@ def bind_course_members(record, lines, groups, *, for_review):
     else:
         if orders:
             record["instructions"] = orders
+
+
+def with_verified_clear(db, course):
+    """An absent audit field is not a removal. Trust only a sealed, empty instruction set."""
+    if not course or "instructions" in course or course.get("unreadable_targets"):
+        return course
+    # The live pointer survives metadata-only revisions. Archived records have no
+    # pointer, so a seal for a neighbouring version cannot establish their state.
+    cleared = db.execute("""
+        SELECT 1 FROM pharmacy_instruction_versions v
+        JOIN pharmacy_prescriptions p ON p.prescription_id=v.owner_id AND p.patient_id=v.patient_id
+        WHERE v.owner_kind='prescription' AND v.owner_id=? AND v.patient_id=? AND v.instruction_count=0
+          AND v.version=CASE WHEN p.version=? THEN p.instruction_version ELSE ? END""",
+        (course["prescription_id"], course["patient_id"], course["version"], course["version"])).fetchone()
+    return dict(course, instruction_state="cleared", instructions=[]) if cleared else course
 
 
 def _attach_instruction_state(record, empty_state, *, include_empty):
@@ -404,12 +445,8 @@ def _stored_preparations(db, ids):
     by_number = {}
     for group in db.execute("SELECT prescription_id,group_no,kind,label,timings,note "
                             f"FROM pharmacy_prescription_prep_groups {where}, group_no", args):
-        try:
-            timings = json.loads(group["timings"])
-        except (TypeError, ValueError):
-            timings = None  # Let clean_prep reject just this course, never silently drop a timing restriction.
         shown = {"group_no": group["group_no"], "kind": group["kind"], "label": group["label"],
-                 "timings": timings, "note": group["note"], "positions": []}
+                 "timings": rp.read_stored_timings(group["timings"]), "note": group["note"], "positions": []}
         by_number[group["prescription_id"], group["group_no"]] = shown
         groups[group["prescription_id"]].append(shown)
     for member in db.execute("SELECT prescription_id,group_no,position FROM pharmacy_prescription_prep_members "
@@ -509,13 +546,13 @@ def _draft_comparison(db, prescription_id, row, lines, prep):
     source_id = sources.find(db, row["institution"], row["department"])
     if source_id is None and sources.fold_of(row["institution"], row["department"]):
         source_id = -1
-    subject = {**row, "prescription_id": prescription_id or 2 ** 62, "source_id": source_id}
+    subject = {**row, "prescription_id": prescription_id, "source_id": source_id}
     selection = pharmacy_copy.select_comparison(db, subject)
     previous = selection["previous"]
     selection.update(pharmacy_copy.course_details(
         previous, {"patient_id": row["patient_id"], "lines": lines, "mixes": prep["mixes"],
                    "prep_groups": prep["prep_groups"], "instructions": prep.get("instructions", ()),
-                   "paper_origin": prep.get("paper_origin")}))
+                   "paper_origin": prep.get("paper_origin")}, include_line_pairs=True))
     return source_id, selection
 
 
@@ -625,7 +662,7 @@ def _write_lines(db, prescription_id, lines, prep):
                    [(prescription_id, mix["mix_no"], mix["rp_no"], mix["ratio_text"], mix["note"]) for mix in prep["mixes"]])
 
 
-def _check_copy_source(db, patient_id, values, *, expected_source_version, expected_previous_key):
+def _check_copy_source(db, patient_id, values, lines, *, expected_source_version, expected_previous_key):
     """Check the source of a new draft both in the preview and inside the registration transaction."""
     copied_from = values.get("copied_from")
     if copied_from is None:
@@ -634,7 +671,13 @@ def _check_copy_source(db, patient_id, values, *, expected_source_version, expec
         return None
     if not positive(copied_from):
         raise InvalidFields(["copied_from"])
-    origin = prescription(db, copied_from)
+    try:
+        origin = prescription(db, copied_from)
+    except directions.UnreadableTimings:
+        # A selected 前回Do source is no longer available, even if its version did not change.
+        if expected_previous_key is not None:
+            raise Conflict("version_conflict") from None
+        raise
     require_same_version(origin, expected_source_version, optional=expected_previous_key is None)
     # The patient on a wrong-patient void is precisely the person this prescription did not belong to.
     if origin["patient_id"] != patient_id or origin["void_kind"] == "wrong_patient":
@@ -643,7 +686,7 @@ def _check_copy_source(db, patient_id, values, *, expected_source_version, expec
     # does not increment the copied prescription's version.
     if "regular_copy" in values:
         from pharmacy_medication_review import check_regular_copy
-        check_regular_copy(db, patient_id, origin, values, expected_previous_key, expected_source_version)
+        check_regular_copy(db, patient_id, origin, values, lines, expected_previous_key, expected_source_version)
     elif expected_previous_key is not None:
         if not isinstance(expected_previous_key, str) or not expected_previous_key:
             raise InvalidFields(["expected_previous_key"])
@@ -653,10 +696,12 @@ def _check_copy_source(db, patient_id, values, *, expected_source_version, expec
                                                  previous["department"]) != expected_previous_key:
             raise Conflict("version_conflict")
     _check_carry_over(origin, values, copying=True)
+    if instructions.has_prn_interval_minutes(origin.get("instructions")) and expected_source_version is None:
+        raise InvalidFields(["expected_source_version"])
     return origin
 
 
-def _bind_portion_codes(values, lines, prep, *, before=None, copied=None):
+def _bind_portion_codes(values, lines, prep, *, before=None, copied=None, read=None):
     """Only a reviewed paper or an explicit row of the previous prescription can supply timing codes."""
     paper = prep.get("paper_origin")
     source = copied or (before if before and not before.get("paper_origin") else None)
@@ -665,7 +710,9 @@ def _bind_portion_codes(values, lines, prep, *, before=None, copied=None):
     if paper:
         if any(map(any, codes)):
             raise InvalidFields(["paper_origin"])
-        paper_lifecycle.bind_paper_lines(paper, lines, before=before, editing_lines="lines" in values)
+        paper_lifecycle.bind_paper_lines(paper, lines, before=before, editing_lines="lines" in values,
+                                          read_rows=read["terms"].get("paper_rows") if read else None,
+                                          price_links=prep.get("price_links", ()), original_rows=prep.get("original_rows"))
     elif any(map(any, codes)):
         if "lines" in values:
             if "copy_row_ids" not in values:
@@ -690,7 +737,7 @@ def _instruction_lines(lines, prep, row_ids):
     if not paper and row_ids is None:
         return lines
     if row_ids is None:
-        row_ids = paper.get("trace", {}).get("row_ids", [None] * len(lines))
+        row_ids = paper_lifecycle.trace_positions(paper, lines) or [None] * len(lines)
     codes = paper_lifecycle.registered_codes({"lines": lines, "paper_origin": paper})
     return [{**line, "origin_position": pos, "portion_codes": slots if any(slots) else None}
             for line, pos, slots in zip(lines, row_ids, codes, strict=True)]
@@ -698,7 +745,7 @@ def _instruction_lines(lines, prep, row_ids):
 
 def _bind_instructions(db, values, patient_id, lines, prep, *, actor, before=None, copied=None, read=None):
     """Validate retained sources, qualifications and confirmations against the same finalized targets."""
-    copy_rows = _bind_portion_codes(values, lines, prep, before=before, copied=copied)
+    copy_rows = _bind_portion_codes(values, lines, prep, before=before, copied=copied, read=read)
     prior = before or copied
     if prior and (prior.get("instructions") or prior.get("medication_changes")) and (before or "copy_row_ids" in prep):
         # A copy names positions in its immediate source. Paper corrections use each edition's own trace.
@@ -708,7 +755,8 @@ def _bind_instructions(db, values, patient_id, lines, prep, *, actor, before=Non
         lines = _instruction_lines(lines, prep, row_ids)
     if "instructions" in values:
         items = instructions.clean(db, values["instructions"], patient_id, lines, prep["prep_groups"], prep["mixes"],
-                                   before=prior if before else None, copied_from=values.get("copied_from"), read=read)
+                                   before=prior if before else None, copied_from=values.get("copied_from"), read=read,
+                                   allow_prn_interval_minutes=_prn_minutes_supported(values))
         if items:
             prep["instructions"] = items
     elif before and before.get("instructions"):
@@ -730,7 +778,7 @@ def _registration(db, values, row, lines, prep, read, selected, *, expected_sour
     conflicts = result["conflicts"]
     patient = _review_patient(db, patient_id, expected_patient_version, expected_allergies_digest,
                               bind=bool(conflicts))
-    origin = _check_copy_source(db, patient_id, values, expected_source_version=expected_source_version,
+    origin = _check_copy_source(db, patient_id, values, lines, expected_source_version=expected_source_version,
                                 expected_previous_key=expected_previous_key)
     _bind_instructions(db, values, patient_id, lines, prep, actor=actor, copied=origin, read=read)
     if origin and expected_source_version is not None and (prep.get("instructions") or "regular_copy" in prep):
@@ -739,7 +787,7 @@ def _registration(db, values, row, lines, prep, read, selected, *, expected_sour
     method = "read" if read is not None else "copy" if origin else "manual"
     if not preview and (conflicts and selected is None
                         or (read is not None or prep.get("instructions") or prep.get("paper_origin") or "copy_row_ids" in prep
-                            or "medication_changes" in prep or "regular_copy" in prep)
+                            or "medication_changes" in prep or "regular_copy" in prep or _prn_minutes_supported(values))
                         and expected_digest is UNREVIEWED):
         raise InvalidFields(["expected_digest"])
     if selected is not None and not conflicts:
@@ -781,13 +829,21 @@ def _paper_write_basis(values, prep, *, before=None, read=None):
     return "rx_original" if read is not None else "corrected"
 
 
+def _join_evidence(saved, evidence):
+    """根拠を監査の写しに足す。種類の名前が処方の欄と重なる場合は、上書きせず取引ごと止める。"""
+    if taken := (saved.keys() | _PUBLIC_FIELDS) & evidence.keys():
+        raise RuntimeError(f"evidence overwrites audited field: {', '.join(sorted(taken))}")
+    saved.update(evidence)
+
+
 def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None,
               expected_previous_key=None, expected_allergies_digest=UNREVIEWED, expected_digest=UNREVIEWED, read=None,
-              registration_choice=registration.OMITTED):
+              registration_choice=registration.OMITTED, evidence=None):
     """The checked prescription creation inside a caller's transaction.
 
     Only ``pharmacy_read_session.verify`` supplies ``read``. Its origin and the prescription are acquired together,
-    so a second registration of the same block is refused even for a different patient (``read_registered``)."""
+    so a second registration of the same block is refused even for a different patient (``read_registered``).
+    ``evidence`` supplies checked registration data. We persist the one-time marker and audit the result."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     if not isinstance(values, dict):
@@ -822,7 +878,12 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
         instruction_store.append_tx(db, "prescription", prescription_id, 1, row["patient_id"], actor, prep["instructions"])
     if basis := _paper_write_basis(values, prep, read=read):
         paper_lifecycle.save_paper_origin_tx(db, prescription_id, 1, row["patient_id"], actor, prep["paper_origin"],
-                                             basis=basis)
+                                             basis=basis,
+                                             price_links=prep.get("price_links", ()),
+                                             read_rows=read["terms"].get("paper_rows") if read else None)
+    import pharmacy_registration_evidence as registration_evidence
+
+    evidence = registration_evidence.write_tx(db, prescription_id, evidence, copy_origin=checked.get("copy_origin"))
     created = prescription(db, prescription_id)
     if "copy_origin" in checked:
         created["copy_origin"] = checked["copy_origin"]
@@ -832,6 +893,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
         saved["regular_copy"] = prep["regular_copy"]
     elif "copy_row_ids" in prep:
         saved["copy_row_ids"] = prep["copy_row_ids"]
+    _join_evidence(saved, evidence)
     audit(db, actor, "pharmacy.prescription.create", prescription_id, None, saved)
     if selected is not None:
         audit(db, actor, "pharmacy.prescription.separate", prescription_id, None,
@@ -851,8 +913,10 @@ def create(db, values, *, actor, expected_source_version=None, expected_patient_
 
 def update_tx(db, prescription_id, values, *, expected_version, actor,
               expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
-              expected_digest=UNREVIEWED):
-    """The checked prescription replacement inside a caller's transaction."""
+              expected_digest=UNREVIEWED, evidence=None):
+    """The checked prescription replacement inside a caller's transaction.
+
+    ``evidence`` controls the one-time marker update and contributes to the audit, as in ``create_tx``."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     # A prescription stays with the patient it was recorded for.
@@ -889,16 +953,13 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     if basis := _paper_write_basis(values, prep, before=before):
         paper_lifecycle.save_paper_origin_tx(db, prescription_id, expected_version + 1, row["patient_id"], actor,
                                              prep["paper_origin"], basis=basis)
-    # Reading an old as-needed count as times changes no period.
-    # Counts, totals, groups, mixes, exclusions and routes never drop it (owner decision).
-    if (("medication_changes" in prep and before.get("medication_changes", []) != prep["medication_changes"])
-            or any(line.get("unreadable_direction") for line in before["lines"])
-            or not _same_periods(before["lines"], lines,
-                                 before_instructions=before.get("instructions", ()),
-                                 current_instructions=prep.get("instructions", ()))):
+    if not _keeps_period_confirmation(before, lines, prep):
         # A pharmacist's confirmation covers the periods they saw; changed periods need it again.
         db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=NULL, period_confirmed_at=NULL "
                    "WHERE prescription_id=?", (prescription_id,))
+    import pharmacy_registration_evidence as registration_evidence
+
+    evidence = registration_evidence.write_tx(db, prescription_id, evidence, before=before)
     after = prescription(db, prescription_id)
     old_kind = before["prescription_kind"] or "regular"
     new_kind = after["prescription_kind"] or "regular"
@@ -920,6 +981,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
         saved["medication_withdrawals"] = prep["medication_withdrawals"]
     if copy_rows is not None:
         saved["copy_row_ids"] = copy_rows
+    _join_evidence(saved, evidence)
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, saved)
     return after
 
@@ -998,6 +1060,18 @@ def _schedule_signatures(items, line_map=None):
             tuple(sorted(targets)),
         ))
     return Counter(signatures)
+
+
+def _keeps_period_confirmation(before, lines, prep):
+    """訂正プレビューと保存で、薬剤師が確認した期間を維持する条件をそろえる。"""
+    if "medication_changes" in prep and before.get("medication_changes", []) != prep["medication_changes"]:
+        return False
+    if any(line.get("unreadable_direction") for line in before["lines"]):
+        return False
+    # Reading an old as-needed count as times changes no period.
+    # Counts, totals, groups, mixes, exclusions and routes never drop it (owner decision).
+    return _same_periods(before["lines"], lines, before_instructions=before.get("instructions", ()),
+                         current_instructions=prep.get("instructions", ()))
 
 
 def _same_periods(before, current, *, before_instructions=(), current_instructions=()):
@@ -1154,9 +1228,8 @@ def _check_carry_over(before, values, *, copying=False):
     if (before.get("instructions") and "instructions" not in values
             and (copying or any(key in values for key in ("lines", "prep_groups", "mixes")))):
         raise ValueError("stale_client")
-    # #1732: 分指定の新規書込みが既定で閉じている間は、未対応クライアントが既存の分指定を
-    # 再保存・Do・部分更新で無言削除する経路を遮断する（ヘッダのみの無関係更新は維持）。
-    if (not instructions.PRN_INTERVAL_MINUTES_ENABLED
+    # Even during rollout an old editor cannot drop minutes. A header-only edit retains the sealed instructions.
+    if (not _prn_minutes_supported(values)
             and instructions.has_prn_interval_minutes(before.get("instructions"))
             and (copying or "instructions" in values
                  or any(key in values for key in ("lines", "prep_groups", "mixes")))):
@@ -1225,7 +1298,7 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
         if expected_version is not UNREVIEWED:
             require_same_version(before, expected_version)
         row, lines, prep, copy_rows = _clean_correction(db, before, values)
-        _check_copy_source(db, row["patient_id"], values, expected_source_version=expected_source_version,
+        _check_copy_source(db, row["patient_id"], values, lines, expected_source_version=expected_source_version,
                            expected_previous_key=expected_previous_key)
         source_id, selection = _draft_comparison(db, prescription_id, row, lines, prep)
         digest = _review_digest(prescription_id, None, row, lines, prep, selection,
@@ -1233,6 +1306,8 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
         shown = {"source_id": source_id, "selection": selection, "digest": digest, "duplicate": None}
         # 訂正元の版は、まだ登録していない入力自身の version と区別する。
         shown["current_version"] = before["version"]
+        if before["period_confirmed_at"] and _keeps_period_confirmation(before, lines, prep):
+            shown["period_confirmed_at"] = before["period_confirmed_at"]
         shown.update({key: before[key] for key in ("copied_from", "copy_origin") if key in before})
         origin = before
     else:
@@ -1329,6 +1404,8 @@ def headers_by_patient(db, patient_ids, *, issued_dates=None, for_matching=False
         # prescription_changed_tx expires the link on content or line changes, but keeps
         # the reviewed prescription version when only metadata (e.g. a note) changes.
         fields = """,target.name AS merged_institution,p.dispensed_on,p.issued_on_basis,
+            EXISTS (SELECT 1 FROM pharmacy_paper_prescriptions pp
+                    WHERE pp.prescription_id=p.prescription_id AND pp.patient_id=p.patient_id) AS has_paper,
             CASE WHEN r.read_source_id IS NOT NULL THEN p.read_source_kind END AS read_source_kind,
             CASE WHEN d.state='pending' OR v.prescription_id IS NOT NULL
                  THEN d.source_institution_code END AS source_institution_code"""
@@ -1516,7 +1593,8 @@ def restore(db, prescription_id, note, *, expected_version, actor,
 
 
 def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry,
-                       expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
+                       expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
+                       ctx=None):
     """The checked period confirmation inside a caller's transaction; pharmacists only, office staff stop at drafts.
 
     The version is the one the pharmacist looked at, so periods edited since then are never confirmed unseen."""
@@ -1532,6 +1610,11 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
     missing = [f"lines.{index}.started_on" for index, line in enumerate(before["lines"], 1) if not line["started_on"]]
     if missing:
         raise InvalidFields(missing)
+    if before.get("medication_changes"):
+        from pharmacy_medication_review import check_period_references
+        check_period_references(db, before)
+    from pharmacy_carryover_registration import recheck_periods
+    recheck_periods(db, before, ctx)
     now = time.time()
     db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=?, period_confirmed_at=?, version=version+1, "
                "updated_at=? WHERE prescription_id=? AND version=?", (actor, now, now, prescription_id, expected_version))
@@ -1539,9 +1622,10 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
 
 
 def confirm_periods(db, prescription_id, *, expected_version, actor, registry,
-                    expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
+                    expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
+                    ctx=None):
     """Confirm the dosing periods of one prescription as checked by a pharmacist."""
     with transaction(db):
         return confirm_periods_tx(db, prescription_id, expected_version=expected_version, actor=actor, registry=registry,
                                   expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version,
-                                  expected_allergies_digest=expected_allergies_digest)
+                                  expected_allergies_digest=expected_allergies_digest, ctx=ctx)

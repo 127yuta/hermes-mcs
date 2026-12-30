@@ -1,7 +1,7 @@
 "use strict";
 // Synthetic prescriptions and the prescription workspace harness.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {StubEvent, document, sandbox, content, settle} = require("./runtime");
+const {StubEvent, document, sandbox, content, settle, button} = require("./runtime");
 
 // Every reply is synthetic. The harness answers every read and write it is asked for, so no await is left pending.
 const rxShiftDay = (day, days) => {const date = new Date(day + "T00:00:00Z"); date.setUTCDate(date.getUTCDate() + days); return date.toISOString().slice(0, 10);};
@@ -18,6 +18,7 @@ function leavingEditors() {
 }
 // Synthetic prescriptions use official usage codes with fully invented products.
 const RX_TEST_AM = {code: "1011000400000000", name: "１日１回朝食後　服用", forms: ["1", "4", "6", "9"], per_day: 1, site: 0};
+const RX_TEST_12H = {code: "1022000000000000", name: "１日２回　１２時間毎　服用", forms: ["1", "4", "6", "9"], per_day: 2, site: 0, timings: []};
 const RX_TEST_MEALS = {code: "1013044400000000", name: "１日３回朝昼夕食後　服用", forms: ["1", "4", "6", "9"], per_day: 3, site: 0};
 const RX_TEST_PRN = {code: "1050110000000000", name: "疼痛時　服用", forms: ["2", "4", "6", "9"], per_day: null, as_needed: true, site: 0};
 const RX_TEST_SKIN = {code: "2B72000000000000", name: "１日２回　塗布", forms: ["3", "6", "9"], per_day: 2, site: 3};
@@ -153,6 +154,14 @@ function rxWorkspaceHarness({pharmacist = false, readBasis} = {}) {
 }
 const rxRps = form => form.querySelectorAll(".rx-rp");
 
+function rxSplitFill() {
+  const original = {kind: "split", basis: "rx_original", split: {current: 1, total: 2}, portions: [
+    {rp_no: 1, current: 14, total: 28, unit: "日分", positions: [1]},
+    {rp_no: 2, current: 10, total: 20, unit: "日分", positions: [2]}]};
+  return {...original, basis: "corrected", original, portions: [{...original.portions[0], current: 8}, original.portions[1]],
+    registered: [{position: 1, days: 7, times: null}, {position: 2, days: 10, times: null}]};
+}
+
 function rxPreviousRecord(extra = {}) {
   const first = {days: 28, timings: ["morning"], started_on: "2026-11-20", ended_on: "2026-12-17", one_pack: true,
     single: "1", daily_quantity: 1, quantity_unit: "錠", dose: "1錠", total_quantity: null, total_unit: "", usage_read: "manual"};
@@ -170,5 +179,40 @@ function rxPreviousRecord(extra = {}) {
     mixes: [{mix_no: 1, rp_no: 2, ratio_text: "1:1", note: ""}], ...extra};
 }
 
-module.exports = {leavingEditors, RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine,
-  rxFillLine, rxChecked, rxWorkspaceHarness, rxRps, rxPreviousRecord};
+// reviewAction renders the field values alongside the table. Preserve the raw
+// values for checks that verify the evidence or the outgoing prescription.
+function rxReviewLinks({fields, controls}) {
+  const values = fields.flatMap(([, , render]) => typeof render === "function" ? [render()] : []);
+  return [...values, ...controls.flatMap(node => node.querySelectorAll(".rx-review-jump"))];
+}
+
+// Bind the mixture or instruction to the completed period. Re-entering the same
+// days temporarily changes its review state, without editing the instruction.
+async function rxBindSecondPeriod(h, form, kind) {
+  const {grid} = form, second = grid.rps()[1];
+  h.type(form, "2026-12-23", second.inputs.started_on);
+  await second.periodRead;
+  assert.equal(second.inputs.ended_on.value, "2026-12-29");
+  if (kind === "mix") {
+    grid.openPrep("mix", grid.rows()[2]);
+    grid.prepPanel.querySelectorAll('[name="prep_member"]')[3].checked = true;
+    grid.prepPanel.querySelector('[name="prep_ratio"]').value = "1:2";
+    button(grid.prepPanel, "入力に反映").click();
+    assert.equal(grid.displayRx().mixes[0].change, undefined);
+  } else {
+    grid.loadInstructions([{kind: "schedule", status: "confirmed", targets: [{scope: "rp", number: 2}],
+      origin: {kind: "manual"}, value: {pattern: "weekdays", weekdays: ["mon"]}}]);
+    assert.equal(grid.displayRx().instructions[0].stale, "");
+  }
+  return () => {
+    h.type(form, "", second.inputs.days);
+    h.type(form, "7", second.inputs.days);
+    const view = grid.displayRx();
+    assert.equal(second.inputs.ended_on.value, "");
+    if (kind === "mix") assert.match(view.mixes[0].change, /期間/);
+    else assert.equal(view.instructions[0].stale, "course");
+  };
+}
+
+module.exports = {rxReviewLinks, leavingEditors, RX_TEST_AM, RX_TEST_12H, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine, rxBindSecondPeriod,
+  rxFillLine, rxChecked, rxWorkspaceHarness, rxRps, rxPreviousRecord, rxSplitFill};

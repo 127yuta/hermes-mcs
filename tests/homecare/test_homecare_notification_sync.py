@@ -653,6 +653,13 @@ def test_system_alerts_deliver_only_to_admins_and_dedupe(db, tmp_path, reason):
     non_admin_items = homecare_notifications.listing(db, actor=s2, category="system_alert")["items"]
     assert len(admin_items) == 5
     assert non_admin_items == []
+    jev, = [item for item in admin_items if item["dedupe_key"].startswith("sysalert:jev_budget_or_402:")]
+    if reason == "semantic_jev_payment_required":
+        assert "契約と残高" in jev["title"]
+        assert "未処理分は後で解析" in jev["summary"]
+        assert "処理済みの投稿で省略した外部確認は復旧後もそのまま" in jev["summary"]
+    else:
+        assert "予算上限または" in jev["summary"]
 
 
 @pytest.mark.parametrize(("health", "expected"), [

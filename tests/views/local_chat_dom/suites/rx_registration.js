@@ -43,7 +43,9 @@ async function withRegistration(test, route = "manual", pharmacist = false) {
       entry_method: "read", dispensed_on: data.dispensed_on, issued_on_basis: paper ? "rx_51" : "manual",
       read_source_kind: data.source_kind, read_source_version: data.source_version, rp_numbers: [1]}}});
     const origin = {kind: "read", label: paper ? "処方箋" : "お薬手帳"};
-    form = h.run("rxForm")(1, read ? data.record : null, () => {}, read ? {origin, read: data} : {});
+    const register = document.createElement("section"), dispensingReads = h.run("rxDispensingVersions")(1, register);
+    form = h.run("rxForm")(1, read ? data.record : null, () => {}, {dispensingReads, ...(read ? {origin, read: data} : {})});
+    register.append(form);
     await settle();
     if (route === "copy") {await form.querySelector(".rx-do").onclick(); await settle();}
     h.type(form, day, form.querySelector('[name="issued_on"]'));
@@ -60,7 +62,7 @@ async function withRegistration(test, route = "manual", pharmacist = false) {
       const choose = value => {reason.value = value; reason.onchange();};
       return {dialog, done, action, reason, choose, confirm: () => submit(dialog.querySelector("form"))};
     };
-    await test({h, form, open, dialogs});
+    await test({h, form, open, dialogs, dispensingReads});
   } finally {
     for (const dialog of dialogs.reverse()) if (dialog.open) dialog.close();
     form?.remove();
@@ -170,6 +172,35 @@ async function changedRegistration() {
     await third.done;
     assert.equal(h.created().length, 1);
   });
+}
+
+async function registrationCandidateVersions() {
+  await withRegistration(async ({h, open, dialogs, dispensingReads}) => {
+    const source = {read_source_id: 81, version: 4};
+    const linked = {...source, prescription_id: existing.prescription_id, prescription_version: existing.version,
+      layer: {present: true, header: source, lines: []}};
+    h.answers[history] = {items: [{...existing, three_layer: {
+      layers: {registered: {present: true, header: existing, lines: existing.lines}}, dispensing_sources: [linked],
+    }}]};
+    const review = await open();
+    const trigger = review.dialog.querySelector(".rx-registration-match");
+    trigger.click(); await settle();
+    const view = dialogs.at(-1);
+    assert.match(content(view), /資料ID 81・第4版/);
+    dispensingReads.observe([{...source, patient_id: 1, version: 5, state: "voided"}]);
+    assert.doesNotMatch(content(view), /資料ID 81・第4版/);
+    assert.match(content(view), /調剤資料が更新されました/);
+    h.answers[history] = {items: [{...existing, version: 4}]};
+    await button(view, "もう一度読み込む").onclick();
+    assert.match(content(view), /候補の処方を照合できません/);
+    assert.ok(review.action.disabled);
+    assert.ok(review.reason.disabled);
+    button(view, "登録確認に戻る").click();
+    assert.equal(document.activeElement, trigger);
+    review.dialog.close();
+    await review.done;
+    assert.equal(h.created().length + h.updated().length, 0);
+  }, "read");
 }
 
 async function registrationEvidence() {
@@ -297,6 +328,60 @@ async function lateRegistrationRead() {
   });
 }
 
+async function interruptedRegistration(route) {
+  await withRegistration(async ({h, form, open, dialogs}) => {
+    const hidden = document.hidden, original = h.answers[history];
+    const patient = {...h.patient, version: route === "read" ? 2 : 5, allergies_digest: "f".repeat(64),
+      allergies: {items: [{kind: "allergy", cause: "合成の新しい原因"}], none: {}}, caution_note: "新しい合成注意"};
+    const latest = {...existing, version: 4, note: "合成の最新版"};
+    const checked = {...conflict, matches: [{...match, version: 4}],
+      registration: {...registration, review: "f".repeat(64), digests: {...digests, additional: "3".repeat(64)}}};
+    const input = form.grid.rows()[0].inputs.drug_name;
+    const name = input.value;
+    try {
+      const first = await open();
+      let release;
+      h.answers[history] = ({id}) => id === match.id ? new Promise(resolve => {release = resolve;}) : original;
+      first.dialog.querySelector(".rx-registration-match").click();
+      const detail = dialogs.at(-1);
+      assert.match(content(detail), /読み込んでいます/);
+      document.hidden = true;
+      form.entryVisibility(true);
+      assert.ok(!detail.open && !first.dialog.open);
+      h.answers["hc/patient"] = {patient};
+      h.writes[preview] = sent => rxChecked(sent, checked);
+      h.answers[history] = ({id}) => id === match.id ? {items: [latest]} : original;
+      document.hidden = false;
+      await form.entryVisibility(false);
+      await first.done;
+      assert.ok(form.entryResume.ready() && !form.querySelector(".rx-main-area").inert);
+      assert.equal(input.value, name);
+      const second = await open();
+      assert.match(content(second.dialog), /第4版/);
+      second.dialog.querySelector(".rx-registration-match").click();
+      const view = dialogs.at(-1);
+      release({items: [existing]});
+      await settle();
+      assert.ok(!detail.open && !detail.querySelector(".rx-read"));
+      assert.match(content(view), /新しい合成注意.*合成の最新版/s);
+      first.choose("additional");
+      first.confirm();
+      assert.equal(h.created().length, 0);
+      button(view, "登録確認に戻る").click();
+      assert.ok(second.action.disabled && !second.reason.value);
+      second.choose("additional");
+      second.confirm();
+      await second.done;
+      assert.equal(h.created().length, 1);
+      const body = h.created()[0][1];
+      assert.equal(body.registration_choice.review, checked.registration.review);
+      assert.equal(body.expected_digest, checked.registration.digests.additional);
+      assert.equal(body.expected_patient_version, patient.version);
+      assert.equal(body.expected_allergies_digest, patient.allergies_digest);
+    } finally {document.hidden = hidden;}
+  }, route);
+}
+
 async function referenceOnlyRegistration() {
   await withRegistration(async ({h, open}) => {
     h.writes[preview] = sent => rxChecked(sent, {matches: [reference], more_matches: false});
@@ -393,3 +478,7 @@ module.exports = [paperLinkSelection, separateRegistration, openExistingRegistra
   registrationPeriods, lateRegistrationRead, referenceOnlyRegistration]
   .map(test => whenPharmacy(collected("1610 " + test.name, test)));
 module.exports.push(whenPharmacy(collected("1627 legacyProjectionRegistration", legacyProjectionRegistration)));
+for (const route of ["manual", "copy", "read"]) {
+  module.exports.push(whenPharmacy(collected("1720 interrupted registration " + route, () => interruptedRegistration(route))));
+}
+module.exports.push(whenPharmacy(collected("1730 registrationCandidateVersions", registrationCandidateVersions)));

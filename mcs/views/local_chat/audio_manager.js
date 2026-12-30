@@ -422,6 +422,20 @@ function buildAudioManagerPanel(options = {}) {
   let activePlayBtn = null;
   let activePlayStop = null;
 
+  const stacked = globalThis.matchMedia?.("(max-width: 899px)");
+  const backToList = el("button", "録音一覧に戻る", "text-button", {
+    type: "button",
+    onclick: () => reveal(listHost.querySelector(`[data-audio-id="${selectedAudioId}"]`)),
+  });
+  function reveal(target) {
+    if (!target) return;
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block: "center", inline: "nearest"});
+  }
+  function syncBackButton() {backToList.hidden = !stacked?.matches;}
+  syncBackButton();
+  stacked?.addEventListener?.("change", syncBackButton);
+
   // ---- Audio playback stop helper (stops immediately on switch, hide, or detach) ----
   function stopClipPlayback() {
     if (typeof activePlayStop === "function") {
@@ -461,6 +475,7 @@ function buildAudioManagerPanel(options = {}) {
     listReads.cancel();
     detailReads.cancel();
     detachObserver?.disconnect();
+    stacked?.removeEventListener?.("change", syncBackButton);
     document.removeEventListener?.("visibilitychange", onVisibilityOrHide);
     globalThis.removeEventListener?.("pagehide", onVisibilityOrHide);
   }
@@ -493,7 +508,7 @@ function buildAudioManagerPanel(options = {}) {
     autocomplete: "off",
     "aria-label": "患者検索",
   });
-  let appliedQuery = initialQuery || "";
+  let appliedQuery = (initialQuery || "").trim();
 
   const refreshBtn = el("button", "更新", "button", {type: "button"});
   const toolbarControls = [
@@ -540,11 +555,24 @@ function buildAudioManagerPanel(options = {}) {
     );
   }
 
-  function renderEmptyDetail(message = "左の一覧から録音を選ぶと、処理進捗・文字起こし・要約を確認できます。") {
+  function clearDetail(message) {
+    detailReads.cancel();
+    selectedAudioId = null;
     stopClipPlayback();
     stopSummaryPolling();
     activeDetail = null;
-    detailPane.replaceChildren(el("p", message, "empty"));
+    activeJumpToEvidence = null;
+    detailPane.replaceChildren(...(message ? [el("p", message, "empty")] : []));
+  }
+
+  function clearResults() {
+    listReads.cancel();
+    clearDetail();
+    allItems = [];
+    countsBar.replaceChildren();
+    listHost.replaceChildren();
+    listMoreWrap.replaceChildren();
+    topStatus.textContent = "";
   }
 
   function renderList(hasMore = false) {
@@ -552,7 +580,6 @@ function buildAudioManagerPanel(options = {}) {
     listMoreWrap.replaceChildren();
     if (!allItems.length) {
       listHost.replaceChildren(el("p", "条件に合う録音データは見つかりませんでした。", "empty"));
-      if (selectedAudioId == null) renderEmptyDetail("条件に合う録音がありません。絞り込み条件を変えて確認してください。");
       return;
     }
     const nodes = allItems.map(item => {
@@ -577,7 +604,7 @@ function buildAudioManagerPanel(options = {}) {
       const btn = el("button", null, selected ? "audio-manager-item is-selected" : "audio-manager-item", {
         type: "button",
         "aria-pressed": String(selected),
-        onclick: () => selectRecording(item.audio_id),
+        onclick: () => selectRecording(item.audio_id, btn),
       });
       btn.dataset.audioId = String(item.audio_id);
       btn.append(
@@ -608,6 +635,7 @@ function buildAudioManagerPanel(options = {}) {
   }
 
   async function loadList({append = false} = {}) {
+    if (appliedQuery == null) return flushSearch();
     const {signal, current: stillCurrent} = listReads.begin(isAlive);
     if (!append) {
       listOffset = 0;
@@ -636,14 +664,14 @@ function buildAudioManagerPanel(options = {}) {
       } else if (!append && allItems.length) {
         await selectRecording(allItems[0].audio_id);
       } else if (!allItems.length) {
-        selectedAudioId = null;
-        renderEmptyDetail("条件に合う録音がありません。絞り込み条件を変えて確認してください。");
+        clearDetail("条件に合う録音がありません。絞り込み条件を変えて確認してください。");
       }
       return data;
     } catch (error) {
       if (!stillCurrent()) return null;
       topStatus.textContent = "";
       if (!append) {
+        clearResults();
         listHost.replaceChildren(readProblem("録音の一覧を読み込めませんでした。", error, () => loadList({append: false})));
       } else {
         listMoreWrap.replaceChildren(readProblem("続きの録音を読み込めませんでした。", error, () => loadList({append: true})));
@@ -652,13 +680,15 @@ function buildAudioManagerPanel(options = {}) {
     }
   }
 
-  async function selectRecording(audioId) {
+  async function selectRecording(audioId, source = null) {
     if (!Number.isSafeInteger(audioId) || audioId <= 0) return;
     stopClipPlayback();
     stopSummaryPolling();
     selectedAudioId = audioId;
     syncSelectionHighlight();
-    await loadDetail(audioId);
+    const manual = source && stacked?.matches;
+    if (manual) source.focus({preventScroll: true});
+    await loadDetail(audioId, manual ? source : null);
   }
 
   // ---- Clip playback inside the detail pane (no browser storage / no Blob URL) ----
@@ -748,6 +778,9 @@ function buildAudioManagerPanel(options = {}) {
 
     // 1. Target banner + open original + review buttons
     const banner = audioContextBanner(ctx, {patient_id: rec.patient_id, name: rec.patient_name});
+    banner.setAttribute("role", "heading");
+    banner.setAttribute("aria-level", "3");
+    banner.tabIndex = -1;
     const openOriginalBtn = el("button", isMeeting ? "元の会議を開く" : "元の訪問を開く", "button", {
       type: "button",
       onclick: () => {
@@ -763,7 +796,7 @@ function buildAudioManagerPanel(options = {}) {
       },
     });
     const reviewStatusLine = el("p", "", "hc-quiet", {role: "status"});
-    const headerButtons = el("div", null, "schedule-buttons", openOriginalBtn);
+    const headerButtons = el("div", null, "schedule-buttons", backToList, openOriginalBtn);
 
     if (!isMeeting && stage === "ready" && transcriptVersion != null && !hc.readOnly) {
       const saveReview = async (nextState, btn) => {
@@ -1045,16 +1078,18 @@ function buildAudioManagerPanel(options = {}) {
     transcriptCard.classList.add("audio-manager-transcript-card");
     const workspaceSplit = el("div", null, "audio-manager-split", summaryCard, transcriptCard);
     detailPane.replaceChildren(overviewCard, workspaceSplit);
+    return banner;
   }
 
-  async function loadDetail(audioId) {
+  async function loadDetail(audioId, source = null) {
     const {signal, current: stillCurrent} = detailReads.begin(isAlive);
     detailPane.replaceChildren(el("p", "録音の詳細を読み込んでいます…", "state-note is-loading", {role: "status"}));
     try {
       const data = await callApi("hc/audio-recording", {audio: audioId}, signal ? {signal} : {});
       if (!stillCurrent() || selectedAudioId !== audioId) return null;
       if (!data || !data.recording) throw new Error("録音の詳細を読み込めませんでした。");
-      renderDetail(data);
+      const banner = renderDetail(data);
+      if (source && stacked?.matches && document.activeElement === source) reveal(banner);
       return data;
     } catch (error) {
       if (!stillCurrent() || selectedAudioId !== audioId) return null;
@@ -1064,13 +1099,22 @@ function buildAudioManagerPanel(options = {}) {
   }
 
   // ---- Filter bindings ----
+  // Remove the old patient's actions even during debounce. A return to the
+  // previous text must fetch again since those results have been discarded.
+  searchInput.addEventListener("input", () => {
+    if (appliedQuery == null || searchInput.value.trim() === appliedQuery) return;
+    appliedQuery = null;
+    clearResults();
+  });
   const flushSearch = bindDebouncedSearch(searchInput, () => appliedQuery, next => {
     appliedQuery = next;
-    loadList({append: false});
+    return loadList();
   }, {delay: 200});
 
-  contextSelect.onchange = () => loadList({append: false});
-  stateSelect.onchange = () => loadList({append: false});
+  contextSelect.onchange = stateSelect.onchange = () => {
+    clearResults();
+    return loadList();
+  };
   refreshBtn.onclick = () => loadList({append: false});
 
   root.load = () => loadList({append: false});

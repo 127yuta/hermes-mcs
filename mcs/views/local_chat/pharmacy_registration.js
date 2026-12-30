@@ -2,7 +2,7 @@
 
 // Only the explicit create review can choose a second registration. Its opaque
 // review covers *all* conflicts, including those outside the displayed sample.
-function rxRegistrationReview(patientId, checked, current) {
+function rxRegistrationReview(patientId, checked, current, {sourceVersions, patientCaution} = {}) {
   const {registration, matches = [], more_matches: more, header} = checked;
   const legacy = Array.isArray(matches) && matches.some(match => match?.reason === "legacy_projection_only");
   const invalid = () => {
@@ -59,12 +59,15 @@ function rxRegistrationReview(patientId, checked, current) {
       // Reading is not an approval. A fresh, explicit choice must follow it.
       reason.value = "";
       reason.onchange();
-      viewer = rxMatchDialog(patientId, {target: match, onMismatch: stale}, row, active);
+      viewer = rxMatchDialog(patientId, {target: match, onMismatch: stale, sourceVersions, patientCaution}, row, active);
     };
     return row;
   });
   return {
     evidence: [summary, ...rows], field, cancel: "中止",
+    dismissMatches() {
+      if (viewer?.open) viewer.close();
+    },
     bind(send, changed) {
       reason.onchange = () => {send.disabled = !selected(); changed?.();};
       reason.onchange();
@@ -120,7 +123,8 @@ function rxDispensingLinkReview(patientId, checked, linkSpec, current, onChange)
 }
 const RX_EARLY_DISPENSING = "調剤日が交付日より前です。原本で日付を確かめ、調剤資料を選び直してください。";
 // Keep the paper as the only prescription draft. A book can be chosen once, never by list order.
-function rxDispensingChoice(patientId, draft, books, issued, changed) {
+function rxDispensingChoice(patientId, draft, reads, issued, changed) {
+  const books = reads?.books;
   const book = draft?.source_kind === "techo", canLink = rxCanConfirmDispensing();
   const container = el("div", null, "rx-field rx-field-wide", {"data-no-draft": "true"});
   const actor = hc.actor, scope = careScopeGuard();
@@ -129,8 +133,25 @@ function rxDispensingChoice(patientId, draft, books, issued, changed) {
   const choices = new Map();
   const select = rxSelect("dispensing_choice", {"": "処方のみ登録"});
   select.className = "rx-dispensing-choice";
+  const searchLabel = "保留中の調剤資料を探す";
+  const load = el("option", searchLabel, "", {value: "load"});
+  const searches = sectionRuntime({turn: 0}, "turn");
+  let offset = 0, revision;
   const confirmations = el("div");
   const checks = new Map();
+  const unavailable = link => link.read_id ? !books.has(link.read_id) && "linked" : reads?.unavailable(link);
+  function registered(link, source) {
+    if (link.read_id) books?.delete(link.read_id);
+    reads?.observe([source]);
+  }
+  function expired() {
+    const choice = choices.get(select.value);
+    const state = choice && unavailable(choice.link);
+    if (!state) return "";
+    if (state === "linked") return "選んだ手帳は登録済みです。対象を選び直してください。";
+    if (state === "voided") return "選んだ手帳は取り消されました。対象を選び直してください。";
+    return "選んだ手帳の版が変わりました。対象を選び直してください。";
+  }
   function identify(name, source) {
     const input = el("input", null, "", {type: "checkbox", name});
     input.onchange = () => changed();
@@ -143,18 +164,31 @@ function rxDispensingChoice(patientId, draft, books, issued, changed) {
   } else {
     if (!canLink && !books?.size) return null;
     if (canLink) container.append(rxLabeled("一緒に登録する調剤資料", select));
+    select.append(el("option", "登録する資料を選択", "", {value: "choose", disabled: true, hidden: true}), load);
+    const add = (key, label, link, date, unknown = false) => {
+      const option = el("option", label, "", {value: key});
+      select.insertBefore(option, load);
+      choices.set(key, {option, label, link, date, unknown});
+    };
     for (const [id, {draft: item, label}] of books || []) {
       if (!canLink || ![item.patient, draft?.patient].every(value => ["match", "unknown"].includes(value))) continue;
       const key = "scan-" + choices.size;
       const text = `手帳${choices.size + 1}　${label}　${item.record.lines[0]?.drug_name || "薬品名なし"}`;
-      select.append(el("option", text, "", {value: key}));
-      choices.set(key, {link: {read_id: id}, label: text, date: item.dispensed_on, unknown: item.patient === "unknown"});
+      add(key, text, {read_id: id}, item.dispensed_on, item.patient === "unknown");
     }
     if (!canLink) advice.textContent = "参照のみ（照合は薬剤師が行います）　" + [...books.values()].map(x => x.label).join(" ／ ");
     else if (books?.size) advice.textContent = "選ばなかった手帳は保存しません。";
-    const load = el("option", "保留中の調剤資料を探す", "", {value: "load"});
-    select.append(load);
-    let offset = 0, revision;
+    const clearHeld = () => {
+      for (const [key, choice] of choices) {
+        if (choice.link.read_id) continue;
+        choice.option.remove();
+        choices.delete(key);
+      }
+    };
+    const restartSearch = () => {
+      clearHeld();
+      refresh(true);
+    };
     select.onchange = async () => {
       checks.clear();
       confirmations.replaceChildren();
@@ -166,43 +200,54 @@ function rxDispensingChoice(patientId, draft, books, issued, changed) {
         describe();
         return;
       }
+      // Leave the search action selectable again without choosing prescription-only registration.
+      select.value = "choose";
       select.disabled = true;
+      const {signal, current} = searches.begin();
       advice.textContent = "保留中の調剤資料を確認しています。";
       try {
+        const start = offset;
         const data = await api("hc/pharmacy/dispensing-sources", {patient: patientId, actor,
-          ...(offset ? {offset, revision} : {})});
-        if (!active() || !container.isConnected) return;
-        if (!Array.isArray(data.items) || !data.revision || offset && data.revision !== revision ||
-            data.items.some(row => row.patient_id !== patientId)) throw new Error();
+          ...(start ? {offset: start, revision} : {})}, {signal});
+        if (!current() || !active() || !container.isConnected) return;
+        if (!Array.isArray(data.items) || !data.revision || data.items.some(row => row.patient_id !== patientId)) throw new Error();
+        if (start && data.revision !== revision) return restartSearch();
+        if (!start) clearHeld();
+        reads?.observe(data.items);
+        // This page may itself reveal a restoration. Keep a fresh first page, never append to a retired list.
+        if (start && !current()) return;
         for (const row of data.items) {
-          if (row.state !== "pending") continue;
+          const link = {read_source_id: row.read_source_id, expected_version: row.version};
+          if (row.state !== "pending" || unavailable(link)) continue;
           const key = "held-" + row.read_source_id;
           const label = `調剤日 ${row.dispensed_on}　${row.source_institution}　資料ID ${row.read_source_id}・第${row.version}版`;
-          select.insertBefore(el("option", label, "", {value: key}), load);
-          choices.set(key, {label, date: row.dispensed_on, link: {read_source_id: row.read_source_id, expected_version: row.version}});
+          add(key, label, link, row.dispensed_on);
         }
         offset += data.items.length;
         revision = data.revision;
-        load.textContent = data.more ? "続きを探す" : "登録する資料を選択";
+        load.textContent = data.more ? "続きを探す" : searchLabel;
         load.disabled = !data.more;
         advice.textContent = "対象を選んでください。該当する資料がなければ「処方のみ登録」を選べます。";
-      } catch {
+      } catch (error) {
+        if (!current() || !active() || !container.isConnected) return;
+        if (error?.status === 409 && error.code === "version_conflict") return restartSearch();
         advice.textContent = "調剤資料を確認できません。選び直してください。";
       } finally {
-        select.disabled = false;
+        if (current()) select.disabled = false;
       }
     };
     issued.addEventListener("input", () => {if (choices.has(select.value)) describe();});
   }
   function describe() {
     const choice = choices.get(select.value);
-    advice.textContent = choice ? choice.label + (choice.date < issued.value ? "　" + RX_EARLY_DISPENSING : "") : "調剤資料は保存しません。";
+    advice.textContent = expired() || (choice ? choice.label + (choice.date < issued.value ? "　" + RX_EARLY_DISPENSING : "") :
+      "調剤資料は保存しません。");
   }
   container.append(advice, confirmations);
   const selected = () => {
     const link = book ? canLink && {read_id: draft.read_id} : choices.get(select.value)?.link;
     if (!link) return !book && select.value ? undefined : null;
-    if (!book && link.read_id && !books.has(link.read_id)) return undefined;
+    if (!book && unavailable(link)) return undefined;
     const result = {...link};
     for (const [name, input] of checks) {
       if (!input.checked) return undefined;
@@ -211,6 +256,8 @@ function rxDispensingChoice(patientId, draft, books, issued, changed) {
     return result;
   };
   const problem = () => {
+    const reason = expired();
+    if (reason) return {input: select, text: reason};
     if (choices.get(select.value)?.date < issued.value) return {input: select, text: RX_EARLY_DISPENSING};
     for (const input of checks.values()) {
       if (!input.checked) return {input, text: "原本で患者を確認してください。"};
@@ -219,24 +266,46 @@ function rxDispensingChoice(patientId, draft, books, issued, changed) {
     if (selected() && !active()) return {input: book ? container : select, text: "薬剤師と患者を確認できません。登録を中止しました。"};
     return null;
   };
-  const refresh = () => {
-    for (const [key, {link}] of choices) {
-      if (!link.read_id || books.has(link.read_id)) continue;
-      const option = [...select.children].find(option => option.value === key);
-      if (select.value === key) advice.textContent = "選んだ手帳は登録済みです。対象を選び直してください。";
+  const refresh = (restartList = false) => {
+    for (const [key, choice] of choices) {
+      const {link, option} = choice;
+      const state = unavailable(link);
+      if (!state || choice.expired === state) continue;
+      choice.expired = state;
       option.disabled = true;
+      if (link.read_source_id) {
+        option.textContent = `資料ID ${link.read_source_id}（選択不可）`;
+        restartList = true;
+      }
+      if (select.value === key) {
+        checks.clear();
+        confirmations.replaceChildren();
+        describe();
+        changed();
+      }
+    }
+    // A restored edition can be absent from a previously exhausted list. Never select it automatically.
+    if (restartList) {
+      searches.cancel();
+      select.disabled = false;
+      if (select.value === "choose") advice.textContent = "調剤資料が更新されました。保留中の調剤資料をもう一度探してください。";
+      offset = 0;
+      revision = undefined;
+      load.disabled = false;
+      load.textContent = searchLabel;
     }
   };
-  return {container, selected, problem, refresh};
+  return {container, selected, problem, refresh, expired, registered};
 }
 
 // The same dialog owns the correspondence, the optional separate-registration reason,
 // the period choice and the one approval. An earlier response can never enable a later choice.
 function rxJoinedDecision(patientId, checked, link, registration, box, current, inspect, equal) {
   const status = el("span", "", "hc-quiet", {role: "status"});
-  const layers = el("div");
-  let send, turn = 0, approved = null;
+  const layers = el("div"), cancel = registration?.cancel || "戻る";
+  let send, turn = 0, approved = null, expired = false, conflict = null;
   const review = rxDispensingLinkReview(patientId, checked, link, current, () => refresh());
+  const comparison = el("section", null, "rx-joined-review", ...review.evidence);
   const inputs = problems => {
     const separate = registration?.collect();
     if (registration && !separate) return null;
@@ -245,14 +314,18 @@ function rxJoinedDecision(patientId, checked, link, registration, box, current, 
     return {...chosen, ...(separate ? {registration_choice: separate.registration_choice} : {}),
       ...(box?.checked ? {confirm_periods: true} : {})};
   };
-  async function refresh() {
-    if (!send) return;
-    const token = ++turn;
+  function clear() {
     send.disabled = true;
     approved = null;
-    const pending = inputs();
     layers.replaceChildren();
     review.differences.replaceChildren();
+    return ++turn;
+  }
+  async function refresh() {
+    if (!send) return;
+    const token = clear();
+    if (expired) return;
+    const pending = inputs();
     if (!pending) {
       status.textContent = "行の対応と、必要な理由を選んでください。";
       return;
@@ -274,13 +347,28 @@ function rxJoinedDecision(patientId, checked, link, registration, box, current, 
       status.textContent = "処方と調剤資料の対応を確認してください。";
       send.disabled = false;
     } catch (error) {
-      if (token === turn) status.textContent = error.message || "照合できません。入力に戻ってください。";
+      if (token !== turn || !send.isConnected) return;
+      if (error.code === "version_conflict") {
+        conflict = error;
+        invalidate(error.message);
+      } else status.textContent = error.message || "照合できません。入力に戻ってください。";
     }
   }
+  function invalidate(reason) {
+    if (!send || expired) return;
+    const focused = document.activeElement === send || comparison.contains(document.activeElement);
+    expired = true;
+    clear();
+    comparison.replaceChildren(el("strong", "調剤資料との照合を中止しました。", "hc-caution"));
+    status.textContent = reason + `「${cancel}」で入力に戻れます。`;
+    if (focused) send.previousElementSibling?.focus();
+  }
   return {
-    evidence: [...(registration?.evidence || []), el("section", null, "rx-joined-review", ...review.evidence), layers],
+    evidence: [...(registration?.evidence || []), comparison, layers],
     field: el("div", null, "", ...(registration ? [registration.field] : []), status),
-    cancel: registration?.cancel || "戻る",
+    cancel,
+    invalidate,
+    get conflict() {return conflict;},
     bind(button) {
       send = button;
       if (box) {

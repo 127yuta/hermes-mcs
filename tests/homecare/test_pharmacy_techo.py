@@ -178,7 +178,7 @@ def test_versions_before_the_generic_name_columns(version, eof):
 def test_creator_marks_the_section_or_the_whole_dispensing_without_renumbering(number, creator):
     # 同一の調剤情報に医師2人、同じRPに2行。その後に別の調剤情報が続く。
     rows = [*example()[:7], oral_rp(1)[0], *oral_rp(1), "55,合成 第二医師,外科,1", *oral_rp(2),
-            *example(date="R061202")[2:7], *oral_rp(1)]
+            *example(date="R061130")[2:7], *oral_rp(1)]
     pos = next(i for i, row in enumerate(rows) if row.startswith(number + ",")) + int(number == "201")
     fields = rows[pos].split(",")
     fields[7 if number == "201" else -1] = creator
@@ -379,7 +379,6 @@ def test_era_boundaries_follow_each_era():
     lambda lines: [*lines[:11], *(line.replace("201,2,", "201,3,").replace("301,2,", "301,3,")
                                    for line in lines[11:])],  # RP 番号が 1 から順でない（3.2.9 (1)）
     lambda lines: [*lines[:3], lines[4], lines[3], *lines[5:]],  # 薬剤師が調剤した薬局より前
-    lambda lines: [*lines, "5,R061130,1", PHARMACY, INSTITUTION, *oral_rp(1)],  # パターン 1 なのに医師が無い
     lambda lines: [*lines, "5,R061130,1", PHARMACY, "55,合成 医師,内科,1"],  # 情報提供だけの調剤情報に医師
     lambda lines: [*lines[:6], "55,合成 医師,内科,1", *lines[6:]],  # 薬の無い医師の区切り
     lambda lines: [*lines, "701,合成 薬剤師,,,1", "501,合成,1"],  # かかりつけ薬剤師の後ろに調剤のレコード

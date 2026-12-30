@@ -145,6 +145,12 @@ async function checkInjectionTargetsAndRoutes() {
       select(3);
       apply(/注射の薬/, "scope");
       select(3, false);
+      if (kind === "continuous_infusion") {
+        apply(/流量を入力/, "rate_amount");
+        set("rate_amount", fields.rate.amount);
+        set("rate_numerator_unit", fields.rate.numerator_unit);
+        set("rate_time_unit", fields.rate.time_unit);
+      }
       apply();
       assert.deepEqual(collect(), [original]);
     }
@@ -169,6 +175,10 @@ async function checkInjectionCorrectionAndReconfirmation() {
     set("confirm_status", "confirmed");
     apply(/適用日時/, "pca_applied_at");
     set("pca_applied_at", "2026-11-19T10:00");
+    apply(/確認状態を選び直し/, "confirm_status");
+    set("confirm_status", "confirmed");
+    apply(/医師指示/, "delivery_prescriber_order_confirmed");
+    set("delivery_prescriber_order_confirmed", "true");
     apply(/機器の種類/, "pca_device_kind");
     set("pca_device_kind", "合成ポンプ");
     apply(/基礎流量/, "basal_amount");

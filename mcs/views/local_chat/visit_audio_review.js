@@ -1736,6 +1736,7 @@ function transcriptTriageBar({
   onFilterChange = null,
   onCorrectionSave = null,
   onCorrected = null,
+  onSavingChange = null,
   playbackControl = null,
   postFn = null,
 } = {}) {
@@ -1787,6 +1788,7 @@ function transcriptTriageBar({
   }
 
   // ---- 要確認リスト ----
+  const triageButtons = [];
   const triageList = el("ul", null, "transcript-segments");
   for (const [idx, item] of triageItems.entries()) {
     const label = item.segment_n != null ? `発言 #${item.segment_n} — ${item.reason}` : item.reason;
@@ -1798,6 +1800,7 @@ function transcriptTriageBar({
         else onJumpSegment?.({...item, audioId, version});
       },
     });
+    triageButtons.push(jumpBtn);
     const triageKindLabel = {
       mark: "未確認の印",
       gap: "録音欠け",
@@ -1884,6 +1887,9 @@ function transcriptTriageBar({
     clearFilterBtn.hidden = !state.active;
     const matched = new Set(state.matchedSegments);
     skipped = new Set(filterable.map(seg => seg.n ?? seg.segment_n).filter(n => !matched.has(n)));
+    triageButtons.forEach((btn, i) => {btn.disabled = skipped.has(triageItems[i].segment_n);});
+    nextTriageBtn.disabled = triageButtons.every(btn => btn.disabled);
+    syncActionFields();
     const restoreSegment = restoring ? (filterOrigin?.segment_n ?? null) : null;
     onFilterChange?.({
       ...state,
@@ -1933,16 +1939,26 @@ function transcriptTriageBar({
   speedSelect.value = "1";
 
   function moveToSegment(segN, meta = null) {
-    const idx = segments.findIndex(s => (s.n ?? s.segment_n) === segN);
-    if (idx >= 0) currentIndex = idx;
-    currentSegN = segN;
-    renderComparison();
+    if (skipped.has(segN) || composing) return;
+    if (segN !== currentSegN) {
+      if (segByN.has(currentSegN)) {
+        drafts.set(currentSegN, {
+          action: actionSelect.value, text: corrTextInput.value,
+          start: corrStartInput.value, end: corrEndInput.value, heard: heardCheck.checked,
+        });
+      }
+      const idx = segments.findIndex(s => (s.n ?? s.segment_n) === segN);
+      if (idx >= 0) currentIndex = idx;
+      currentSegN = segN;
+      corrFeedback.textContent = "";
+      renderComparison();
+    }
     onJumpSegment?.({segment_n: segN, audioId, version, ...meta});
   }
 
   function stepSegment(delta) {
     if (!segments.length) return;
-    let nextIdx = Math.max(0, Math.min(segments.length - 1, currentIndex + delta));
+    let nextIdx = currentIndex + delta;
     while (skipped.has(segments[nextIdx]?.n ?? segments[nextIdx]?.segment_n)) nextIdx += delta;
     const seg = segments[nextIdx];
     if (!seg) {
@@ -1954,10 +1970,13 @@ function transcriptTriageBar({
   }
 
   function jumpNextTriage() {
-    if (!triageItems.length) return;
-    triageCursor = (triageCursor + 1) % triageItems.length;
+    if (nextTriageBtn.disabled || composing) return;
+    const previous = triageCursor;
+    do {
+      triageCursor = (triageCursor + 1) % triageItems.length;
+    } while (triageButtons[triageCursor].disabled);
     const item = triageItems[triageCursor];
-    if (triageCursor === 0) liveStatus.textContent = "先頭の要確認に戻りました。";
+    if (triageCursor <= previous) liveStatus.textContent = "先頭の要確認に戻りました。";
     if (item.segment_n != null) moveToSegment(item.segment_n, item);
     else onJumpSegment?.({...item, audioId, version});
   }
@@ -1987,6 +2006,10 @@ function transcriptTriageBar({
 
   // ---- 原文比較と訂正（audio.transcript.correction） ----
   const compareBox = el("section", null, "hc-details transcript-compare-box", {"aria-label": "原文比較と訂正"});
+  // この欄は録音・文字起こしの版ごとに作り直される。画面外には下書きを残さない。
+  const drafts = new Map();
+  const target = el("div", null, "chips", {role: "status"});
+  const unavailable = el("p", "", "hc-quiet", {role: "status"});
   const rawView = el("p", "", "hc-memo-old");
   const confirmedView = el("p", "", "");
   const actionSelect = el("select", null, "", {"aria-label": "訂正の種別"});
@@ -1996,8 +2019,7 @@ function transcriptTriageBar({
     const corr = corrections?.[currentSegN];
     return [...(corr?.inaudible_spans || []), ...(corr?.needs_check_spans || [])];
   };
-  function renderActionOptions(rawText = "") {
-    const selected = actionSelect.value || "correct";
+  function renderActionOptions(rawText, selected = "correct") {
     actionSelect.replaceChildren(
       new Option("訂正を記録", "correct"),
       new Option("聞取不能として印", "inaudible"),
@@ -2010,7 +2032,6 @@ function transcriptTriageBar({
       })
     );
     actionSelect.value = [...actionSelect.options].some(option => option.value === selected) ? selected : "correct";
-    syncActionFields();
   }
   const corrStartInput = el("input", null, "", {type: "number", min: "0", value: "0", "aria-label": "訂正開始位置"});
   const corrEndInput = el("input", null, "", {type: "number", min: "1", value: "1", "aria-label": "訂正終了位置"});
@@ -2025,37 +2046,54 @@ function transcriptTriageBar({
   const saveCorrBtn = el("button", "訂正を保存", "button button-primary", {type: "button"});
   const corrFeedback = el("p", "", "hc-quiet", {role: "status"});
 
+  let savingSegN = null;
+  let otherSaving = false;
   function syncActionFields() {
-    const isCorrect = actionSelect.value === "correct";
-    corrTextInput.disabled = !isCorrect;
-    if (!isCorrect) corrTextInput.value = "";
+    const filtered = skipped.has(currentSegN);
+    const locked = filtered || !segByN.has(currentSegN) || savingSegN != null || otherSaving;
+    actionSelect.disabled = corrStartInput.disabled = corrEndInput.disabled = locked;
+    heardCheck.disabled = locked || !playable;
+    corrTextInput.disabled = locked || actionSelect.value !== "correct";
+    saveCorrBtn.disabled = locked;
+    unavailable.textContent = filtered ? "この発言は絞り込みの対象外です。前後の発言へ移るか、絞り込みを解除してください。"
+      : savingSegN != null ? `発言 #${savingSegN} の訂正を保存しています…`
+      : otherSaving ? "ほかの録音の訂正を保存しています…" : "";
+    unavailable.hidden = !unavailable.textContent;
   }
   actionSelect.onchange = syncActionFields;
 
   function renderComparison() {
-    const seg = currentSegN != null ? segByN.get(currentSegN) : null;
+    const seg = segByN.get(currentSegN);
+    const corr = corrections?.[currentSegN];
+    const rawText = corr?.raw_text ?? seg?.text ?? "";
+    const draft = drafts.get(currentSegN);
+    renderActionOptions(rawText, draft?.action);
+    corrStartInput.value = draft?.start ?? "0";
+    corrEndInput.value = draft?.end ?? String(Math.max(1, audioReviewCharLen(rawText)));
+    corrTextInput.value = draft?.text ?? "";
+    heardCheck.checked = Boolean(draft?.heard);
+    syncActionFields();
+    target.replaceChildren();
     if (!seg) {
-      renderActionOptions();
       rawView.textContent = "比較する発言を選択してください。";
       confirmedView.textContent = "";
-      saveCorrBtn.disabled = true;
       return;
     }
-    const corr = corrections?.[currentSegN] || null;
-    const rawText = corr?.raw_text ?? seg.text ?? "";
-    renderActionOptions(rawText);
+    const time = Number.isFinite(seg.start_sample) ? audioReviewSampleTime(seg.start_sample) : "時刻未取得";
+    const spans = spansBySeg.get(currentSegN);
+    const assigned = spans?.some(sp => sp.source === "speaker_role" || sp.source === "segment_override");
+    target.append(el("strong", `発言 #${currentSegN} ・ ${time}`), audioSpeakerBadge(spans, {
+      diarizationState: assigned ? "ready" : speakerData?.diarization_state || states.speakers,
+    }));
     const confText = corr?.confirmed_text ?? rawText;
     rawView.textContent = `認識原文（不変）: ${rawText}`;
     confirmedView.textContent = corr?.is_corrected ? `確認文（訂正後）: ${confText}` : "確認文: 認識原文のまま";
-    const len = Math.max(1, audioReviewCharLen(rawText));
-    corrStartInput.value = "0";
-    corrEndInput.value = String(len);
-    saveCorrBtn.disabled = false;
   }
 
-  let savingCorr = false;
   async function submitCorrection() {
-    if (savingCorr || currentSegN == null) return;
+    if (composing || saveCorrBtn.disabled || currentSegN == null) return;
+    flushSearch();
+    if (saveCorrBtn.disabled) return;
     // 保存を待つ間に別の発言へ移れる。結果は送った発言にだけ反映する。
     const sentSegN = currentSegN;
     const seg = segByN.get(sentSegN);
@@ -2099,9 +2137,12 @@ function transcriptTriageBar({
       operation_id: audioReviewOpId("corr"),
     };
 
-    savingCorr = true;
-    saveCorrBtn.disabled = true;
-    corrFeedback.textContent = "訂正を保存しています…";
+    if (onSavingChange?.(true) === false) return;
+    savingSegN = sentSegN;
+    let saveError = null;
+    syncActionFields();
+    corrFeedback.setAttribute("role", "status");
+    corrFeedback.textContent = "";
     try {
       const saved = typeof onCorrectionSave === "function"
         ? await onCorrectionSave(payload)
@@ -2129,20 +2170,24 @@ function transcriptTriageBar({
           corrections[sentSegN] = {...prev, latest_correction_version: nextVer, correction_version: nextVer};
         }
       }
+      drafts.delete(sentSegN);
       const moved = currentSegN !== sentSegN ? "前に選んでいた発言の" : "";
       corrFeedback.textContent = moved + (clearedMark ? "印を消しました。" : "訂正を保存しました（認識原文は保持されています）。");
       if (!moved) renderComparison();
-      onCorrected?.(saved);
+      await onCorrected?.(saved);
     } catch (error) {
+      saveError = error;
       corrFeedback.setAttribute("role", "alert");
-      corrFeedback.textContent = error?.code === "version_conflict"
+      const problem = error?.code === "version_conflict"
         ? "他の操作で訂正が更新されました。最新状態を確認してからやり直してください。"
         : error?.code === "audio_not_allowed"
           ? "音声が消去済みのため「音声を聞いて確認」は記録できません。"
           : (error?.message || "訂正を保存できませんでした。");
+      corrFeedback.textContent = currentSegN === sentSegN ? problem : `発言 #${sentSegN} の訂正：${problem}`;
     } finally {
-      savingCorr = false;
-      saveCorrBtn.disabled = false;
+      savingSegN = null;
+      onSavingChange?.(false, saveError);
+      syncActionFields();
     }
   }
 
@@ -2179,6 +2224,8 @@ function transcriptTriageBar({
 
   compareBox.append(
     el("h5", "原文比較と訂正"),
+    target,
+    unavailable,
     rawView,
     confirmedView,
     el("div", null, "schedule-buttons",
@@ -2187,6 +2234,7 @@ function transcriptTriageBar({
       reviewField("終了位置", corrEndInput)),
     reviewField("訂正後の文", corrTextInput),
     el("label", null, "hc-check", heardCheck, el("span", playable ? "音声を聞いて確認した" : "音声消去済みのため再生確認は不可")),
+    ...(onCorrected ? [el("p", "保存すると会話の文字を再読み込みします。ほかの発言や録音の未保存の入力は消えます。", "hc-quiet")] : []),
     el("div", null, "schedule-buttons", saveCorrBtn),
     corrFeedback
   );
@@ -2207,9 +2255,12 @@ function transcriptTriageBar({
     compareBox
   );
 
-  syncActionFields();
   renderComparison();
 
+  box.setOtherSaving = busy => {
+    otherSaving = busy;
+    syncActionFields();
+  };
   box.getTriageItems = () => [...triageItems];
   box.getSpeed = () => speed;
   box.getCurrentSegment = () => currentSegN;

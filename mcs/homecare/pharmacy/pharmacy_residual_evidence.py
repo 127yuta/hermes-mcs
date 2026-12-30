@@ -73,7 +73,7 @@ def _count(row, rx, source, origins):
         reasons.append("in_use")
     if any(u["scope"] == "other_source" for u in active):
         reasons.append("other_source")
-    if any(u["voided_at"] is not None or u["current_version"] != u["prescription_version"] for u in active):
+    if any(u["voided_at"] is not None or u["content_changed"] for u in active):
         reasons.append("old_version")
     balance = row["remaining"]
     if row["quantity"] is None:

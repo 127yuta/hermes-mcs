@@ -66,6 +66,51 @@ async function checkUnreadableDirection() {
   } finally {h.restore();}
 }
 
+async function checkUnreadableTimings() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const open = source => {
+    const entry = h.run("rxEntry")(source, () => {});
+    entry.open = true;
+    entry.ontoggle();
+    return entry;
+  };
+  try {
+    for (const timings of [null, ["morning", "BAD"], ["morning", "morning"], [["morning"]]]) {
+      const source = rxPreviousRecord({period_confirmed_at: null});
+      // The second drug shares the first drug's Rp. A valid first row must not supply its schedule.
+      source.lines[1].timings = timings;
+      if (timings === null) {
+        source.lines[1].unreadable_direction = true;
+        source.unreadable_targets = ["lines.2.timings"];
+      }
+      const entry = open(source);
+      assert.match(content(entry), /服用時点を読み取れません。原本を確認してください/);
+      assert.doesNotMatch(content(entry), /対象の薬を特定|服用期間を確定|BAD|false/);
+      const row = entry.querySelector(".rx-table").querySelector("tbody").children[1];
+      assert.match(content(row.children[1]), /見本錠B/);
+      assert.equal(content(row.children[3]), "服用時点を読み取れません");
+      assert.equal(entry.querySelector(".rx-dose-table"), null);
+      for (const label of ["直す", "この処方から作る", "写す", "この処方で調剤"]) assert.equal(button(entry, label), null);
+      assert.ok(button(entry, "取り消す"));
+      if (source.unreadable_targets) {
+        const blocked = h.run("rxForm")(1, source, () => {});
+        assert.match(content(blocked), /原本を確認/);
+        assert.ok(!blocked.grid);
+      }
+      // A legacy response without the server's warning must still suppress the broken RP's usage.
+      const legacy = {...source, unreadable_targets: undefined};
+      const [first, second] = rxRps(h.run("rxForm")(1, legacy, () => {}));
+      assert.equal(first.inputs.usage.value, "");
+      assert.deepEqual([...first.values().timings], []);
+      assert.ok(second.inputs.usage.value);
+    }
+    const valid = open(rxPreviousRecord({lines: [rxElectronicLine("合成頓服", {form: "2", times: 4, timings: []})],
+      rp_numbers: [1], prep_groups: [], mixes: []}));
+    assert.ok(button(valid, "この処方から作る") && button(valid, "直す") && valid.querySelector(".rx-dose-table"));
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkUnreadableTargets() {
   const h = rxWorkspaceHarness({pharmacist: true});
   const instructions = [{kind: "processing", status: "confirmed", targets: [{scope: "line", number: 1}],
@@ -341,6 +386,19 @@ async function checkPrescriptionDoPrevious() {
     assert.match(h.reviews.at(-1).title, /未保存の入力/);
     assert.ok(holder.querySelector(".rx-form") === two);
     assert.equal(two.querySelector('[name="note"]').value, "合成の再編集");
+    // A continuation must still be allowed before it discards the edited record.
+    const reviews = h.reviews.length;
+    h.review(() => {h.model.meta.write_level = "read_only"; return true;});
+    await next.onclick(); await settle();
+    assert.equal(h.reviews.length, reviews + 1);
+    assert.ok(holder.querySelector(".rx-form") === two);
+    assert.equal(two.querySelector('[name="note"]').value, "合成の再編集");
+    assert.ok(h.run("hasEditors")(two));
+    assert.equal(next.disabled, true);
+    assert.equal(two.querySelector(".rx-next").querySelector(".state-note").dataset.tone, "warn");
+    await next.onclick();
+    assert.equal(h.reviews.length, reviews + 1);
+    h.model.meta.write_level = "clinical_confirm";
     h.review(() => true);
     let finishUpdate;
     h.writes["pharmacy/prescription.update"] = body => new Promise(resolve => {
@@ -901,6 +959,14 @@ async function checkPrescriptionKindDecision() {
     h.type(form, "4", kind);
     const [firstMedicine, secondMedicine] = form.grid.rows();
     assert.ok(firstMedicine.amountCheck && secondMedicine.amountCheck);
+    // No master accompanied this record. Choosing the same usage for the new
+    // form must still leave the original timing subject to review.
+    assert.equal(rp.inputs.usage.value, RX_TEST_AM.name);
+    assert.equal(rp.values().direction.code, "");
+    assert.ok(h.run("rxProblems")(form).some(issue => issue.input === rp.inputs.usage));
+    await rp.querySelector(".rx-usage-retry").onclick();
+    rp.querySelector(".rx-usage-choice").click();
+    assert.equal(rp.values().direction.code, RX_TEST_AM.code);
     for (const row of [firstMedicine, secondMedicine]) h.type(form, "", row.more.single);
     h.type(form, "見本錠C 1mg", firstMedicine.inputs.drug_name);
     h.type(form, "mhlw_medicine", firstMedicine.inputs.code_system);
@@ -1590,6 +1656,7 @@ module.exports = [
   whenPharmacy(collected("1084-2 checkPrescriptionDoPrevious", checkPrescriptionDoPrevious)),
   whenPharmacy(collected("Electronic history", checkElectronicHistory)),
   whenPharmacy(collected("Unreadable prescription direction", checkUnreadableDirection)),
+  whenPharmacy(collected("Unreadable prescription timings", checkUnreadableTimings)),
   whenPharmacy(collected("Unreadable instruction targets", checkUnreadableTargets)),
   whenPharmacy(collected("Omitted previous source", checkOmittedPreviousSource)),
   whenPharmacy(collected("1084-2 checkPrescriptionLatestDo", checkPrescriptionLatestDo)),

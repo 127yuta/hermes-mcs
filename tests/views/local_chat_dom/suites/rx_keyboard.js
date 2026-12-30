@@ -1,7 +1,7 @@
 "use strict";
 // U06. Measure actual additions and removals, not just the number of rows after entry.
 const assert = require("node:assert/strict");
-const {button, document, content, settle} = require("../runtime");
+const {button, document, Element, StubEvent, content, settle} = require("../runtime");
 const {whenPharmacy, collected} = require("../registry");
 const {RX_TEST_AM, RX_TEST_PRN, rxOfficial, rxElectronicLine, rxFillLine, rxPreviousRecord, rxChecked,
   rxWorkspaceHarness} = require("../rx_support");
@@ -202,6 +202,21 @@ async function checkCompositionAndUnchosenKeys() {
       assert.equal(field.getAttribute("aria-expanded"), "false");
       focused(field);
     }
+    h.type(form, "", amount);
+    for (const field of [name, usage]) {
+      h.answers["hc/pharmacy/drug-search"] = {status: "active", items: [product(1)], more: 0};
+      h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([RX_TEST_AM]);
+      field.focus(); key("ArrowDown"); key("F8");
+      focused(field);
+      await settle();
+      assert.equal(field.getAttribute("aria-expanded"), "true");
+      key("F8", {shiftKey: true});
+      form.querySelector(".rx-read-next").click();
+      focused(field);
+      assert.equal(field.getAttribute("aria-expanded"), "true");
+      key("Escape");
+    }
+    h.type(form, "1", amount);
     enter({ctrlKey: true, repeat: true});
     await quiet();
     enter({ctrlKey: true}); await settle();
@@ -267,6 +282,10 @@ async function checkShortcutsWhilePending() {
     assert.equal(input.value, "14");
     assert.equal(h.reviews.length, 0);
     assert.match(content(form.querySelector(".form-problems")), /日数を反映/);
+    input.focus();
+    h.press(form, "F8");
+    form.querySelector(".rx-read-prev").click();
+    focused(input);
     button(form, "日数を反映").click();
     let release;
     h.writes["pharmacy/prescription.preview"] = sent => new Promise(resolve => {release = () => resolve(rxChecked(sent));});
@@ -311,5 +330,118 @@ async function checkCommittedCompositionPreview() {
   } finally {h.restore();}
 }
 
-module.exports = [checkCommittedCompositionPreview, checkPrescriptionKeysAndButtons, checkLastDrugAndPendingDose, checkCompositionAndUnchosenKeys, checkShortcutsWhilePending,
+async function checkMenuAfterDoseEdit() {
+  const h = rxWorkspaceHarness(), focus = Element.prototype.focus;
+  try {
+    for (const key of [" ", "g", "i"]) {
+      const source = rxPreviousRecord({lines: [rxElectronicLine()], rp_numbers: [1], prep_groups: [], mixes: []});
+      const form = h.run("rxForm")(1, source, () => {}), {grid} = form;
+      await settle();
+      const row = grid.rows()[0], {amount} = row.inputs;
+      amount.focus();
+      h.type(form, "2");
+      // A real text input commits its pending change as focus leaves it.
+      Element.prototype.focus = function() {
+        if (this !== amount && document.activeElement === amount) amount.dispatchEvent(new StubEvent("change", {bubbles: true}));
+        focus.call(this);
+      };
+      h.press(form, "F10", {shiftKey: true});
+      Element.prototype.focus = focus;
+      h.press(form, key);
+      assert.equal(amount.value, "2");
+      if (key === " ") {
+        assert.equal(row.getAttribute("aria-selected"), "true");
+        focused(amount);
+      } else {
+        const input = key === "g" ? grid.prepInput : grid.instructionInput;
+        assert.ok(input && input.rxTargets().length === 1 && input.rxTargets()[0] === row);
+      }
+    }
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {Element.prototype.focus = focus; h.restore();}
+}
+
+async function checkSelectionOnly() {
+  const h = rxWorkspaceHarness();
+  try {
+    const source = rxPreviousRecord({period_confirmed_at: null});
+    const form = h.run("rxForm")(1, source, () => {}), {grid} = form;
+    await settle(); h.flush(); await settle();
+    const row = grid.rows()[0], field = row.inputs.drug_name;
+    const toggle = keyboard => {
+      if (keyboard) {
+        field.focus();
+        h.press(form, "F10", {shiftKey: true});
+        h.press(form, " ");
+      } else {
+        row.op.click();
+        form.querySelector(".rx-menu-item").click();
+      }
+      focused(field);
+    };
+    const unchanged = form.drugSearchScope(), view = grid.displayScope(), previous = grid.readSelection();
+    const requests = () => [h.reads.length, h.posts.length, h.reviews.length];
+    const before = requests(), values = JSON.stringify(grid.collect());
+    for (let i = 0; i < 100; i++) {
+      toggle(i % 2 === 0);
+      assert.equal(row.getAttribute("aria-selected"), String(i % 2 === 0));
+      assert.equal(grid.readSelection().revision, previous.revision + i + 1);
+      if (i === 0) assert.match(content(grid.count), /選択 1薬/);
+    }
+    h.flush(); await settle();
+    assert.ok(!previous.current() && unchanged() && view(), "selection has its own generation even after returning to zero");
+    assert.equal(form.dataset.unsaved, undefined);
+    assert.equal(JSON.stringify(grid.collect()), values);
+    assert.deepEqual(requests(), before);
+    grid.split(grid.rows()[1]);
+    const undo = button(form, "行の操作を戻す");
+    assert.ok(undo && !unchanged() && !view() && form.dataset.unsaved === "true");
+    toggle(false);
+    assert.ok(button(form, "行の操作を戻す") === undo);
+    undo.click();
+    assert.equal(JSON.stringify(grid.collect()), values);
+    grid.removeRow(grid.rows()[1]);
+    const removed = grid.undoBar.querySelector("button");
+    toggle(true);
+    assert.ok(removed && removed === grid.undoBar.querySelector("button"));
+    removed.click();
+    assert.equal(JSON.stringify(grid.collect()), values);
+    h.type(form, "合成医療機関", form.querySelector('[name="institution"]'));
+    h.flush(); await settle();
+    assert.ok(h.posts.slice(before[1]).some(([path]) => path.endsWith("prescription.preview")));
+    assert.equal(h.created().length + h.updated().length, 0);
+    const spare = grid.insertRow(grid.rps()[0]), count = grid.rows().length;
+    spare.inputs.drug_name.focus();
+    h.press(form, "ContextMenu");
+    assert.equal(document.activeElement.getAttribute("aria-disabled"), "true");
+    h.press(form, " ");
+    assert.ok(!grid.readSelection().rows.includes(spare) && grid.rows().length === count);
+    h.press(form, "Escape");
+  } finally {h.restore();}
+}
+
+async function checkSelectionKeepsDoSource() {
+  const h = rxWorkspaceHarness();
+  try {
+    const source = rxPreviousRecord();
+    h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
+    const form = h.run("rxForm")(1, null, () => {}), {grid} = form;
+    await settle();
+    await form.querySelector(".rx-do").onclick();
+    await settle(); h.flush(); await settle();
+    const scope = form.drugSearchScope(), before = [h.posts.length, h.reads.length];
+    grid.rows()[0].op.click();
+    form.querySelector(".rx-menu-item").click();
+    h.flush(); await settle();
+    assert.ok(scope() && grid.readSelection().selected.length === 1);
+    assert.deepEqual([h.posts.length, h.reads.length], before);
+    h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+    await button(form, "同じ内容").onclick();
+    await settle();
+    assert.equal(h.created().length, 1);
+    assert.equal(h.created()[0][1].values.copied_from, source.prescription_id);
+  } finally {h.restore();}
+}
+
+module.exports = [checkMenuAfterDoseEdit, checkSelectionOnly, checkSelectionKeepsDoSource, checkCommittedCompositionPreview, checkPrescriptionKeysAndButtons, checkLastDrugAndPendingDose, checkCompositionAndUnchosenKeys, checkShortcutsWhilePending,
   checkKeyboardLayers].map(check => whenPharmacy(collected(check.name, check)));

@@ -1,18 +1,23 @@
 """紙の院外処方箋（JAHIS11）の版付き原指示・再確認判定・v2読取キー・3層分離投影（R06〜R08）。"""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 import hashlib
+from itertools import combinations
 import json
 import re
 import sqlite3
 import time
+from typing import NamedTuple
 import unicodedata
 
 from homecare_records import InvalidFields, calendar_date
+import pharmacy_directions as directions
+from pharmacy_read_context import PaperRow
 import pharmacy_read_sources as read_sources
+from pharmacy_rx_products import excluded_medicines, product_key
 import pharmacy_usage_master as usage_master
 
 # R06: 調剤作業・再監査に影響する項目と、受付・期間確認・資料関連・参考表示のみの項目を分離する。
@@ -841,64 +846,103 @@ def _extract_dispensed_layer(dispensed):
 # These fields live only in the registered paper edition. The prescription itself
 # owns its editable header, product, dosage, direction, days and preparation groups.
 _PAPER_HEADER_FIELDS = ("expires_on", "residual_instruction", "split", "refill_count", "note_prep", "note_divided")
-_PAPER_LINE_FIELDS = ("origin_key", "origin_position", "seq", "code_type", "split_current", "split_total", "portion_codes",
-                      "change_restrictions", "brand_preference", "prep", "usage_supplements", "supplements")
+_PAPER_INSTRUCTIONS = ("split_current", "split_total", "portion_codes", "change_restrictions", "brand_preference",
+                       "prep", "usage_supplements", "supplements")
+_PAPER_LINE_FIELDS = ("origin_key", "origin_position", "seq", "code_type", *_PAPER_INSTRUCTIONS)
+_COURSE_NAMES = frozenset(PaperRow._fields) - {"product", "master_name"}
 
 
-def _same_legacy_portions(target, line):
-    """旧版の不均等用量は、用法・日数と各回の量が登録明細に一致する原行だけを候補にする。"""
+def _same_legacy_dose(target, line):
+    """振り直した剤番号ではなく、用法・日数・用量と各回の内訳で旧版の原行を絞る。"""
     dose = line.get("dosage") or {}
     direction = line.get("direction") or {}
-    return (direction.get("form") == "1" and target.get("form") in (None, "", "1")
+    amount = target.get("amount")
+    return (target.get("form") in (None, "", direction.get("form"))
+            and (not dose.get("portions") or direction.get("form") == "1")
+            and target.get("route") in (None, "", line.get("route"))
             and target.get("usage") == line.get("usage")
             and target.get("usage_code") in (None, "", direction.get("code"))
             and target.get("per_day") in (None, line.get("per_day"))
             and target.get("days") == line.get("days") and target.get("times") == line.get("times")
             and target.get("unit") == dose.get("unit") and target.get("potency", "1") == dose.get("potency", "1")
-            and target.get("amount") in (None, "", dose.get("amount"))
-            and target.get("portions") == dose.get("portions"))
+            and (amount == dose.get("amount") if amount else bool(dose.get("portions")))
+            and (target.get("single") or "") == (dose.get("single") or "")
+            and target.get("standard_unit") in (None, "", dose.get("standard_unit"))
+            and (target.get("conversion") or "") == (dose.get("conversion") or "")
+            and (target.get("portions") or []) == (dose.get("portions") or []))
 
 
-def _registered_paper_target(line, paper_lines):
-    """同じ位置に別の薬が入っても、その薬に以前の制限を移さない。"""
-    if not line.get("drug_code") or not line.get("code_system"):
+def _line_product(line):
+    return line.get("code_system"), line.get("drug_code")
+
+
+def _product_code_relation(line, other):
+    """両側が同じ体系の有効な薬品コードを持つときだけ、同一か別製品かを返す。"""
+    key = product_key(*_line_product(line))
+    other_key = product_key(*_line_product(other))
+    if not key or not other_key or key[0] != other_key[0]:
         return None
-    matches = [row for row in paper_lines if row.get("drug_code") == line["drug_code"]
-               and row.get("code_system") == line["code_system"]]
+    return key == other_key
+
+
+def _paper_candidates(line, paper_lines, registered):
+    """原本と登録のどちらに同じ薬が複数あっても、剤番号だけで対応を決めない。"""
+    key = product_key(*_line_product(line))
+    if not key:
+        return []
+    matches = [row for row in paper_lines if _product_code_relation(line, row) is True]
     position = line.get("origin_position", line.get("source_position"))
-    if line.get("origin_key"):
-        matches = [row for row in matches if row.get("origin_key") == line["origin_key"]]
-    elif position is not None:
-        matches = [row for row in matches if row.get("origin_position") == position]
-    elif (line.get("dosage") or {}).get("portions"):
-        # 除外後に振り直すRP番号や、時点コードの有無では同じ薬の候補を絞れない。
-        matches = [row for row in matches if _same_legacy_portions(row, line)]
-    elif line.get("rp_no") is not None:
-        # Rp numbers can be reused after a deletion. Distinguish repeated drugs by their written directions too.
-        if len(matches) > 1:
-            matches = [row for row in matches if line.get("usage") and row.get("usage") == line["usage"]]
-        matches = [row for row in matches if row.get("rp_no") == line["rp_no"]]
-    else:
+    origin = line.get("origin_key")
+    if origin or position is not None:
+        return [row for row in matches if (not origin or row.get("origin_key") == origin)
+                and (position is None or type(position) is int and row.get("origin_position") == position)]
+    repeated = len(matches) > 1 or registered[key] > 1
+    if repeated and not line.get("usage"):
+        return []
+    if repeated or (line.get("dosage") or {}).get("portions"):
+        return [row for row in matches if _same_legacy_dose(row, line)]
+    # 原本・登録ともに製品が1行なら、剤番号の振り直しや均等な用量の訂正後も対応を保つ。
+    return matches
+
+
+def _unique_targets(candidates):
+    """原本と登録明細の両方向に一意な組だけを返す。"""
+    counts = Counter(row["origin_key"] for group in candidates for row in group if row.get("origin_key"))
+    return [group[0] if len(group) == 1 and counts[group[0].get("origin_key")] == 1 else None
+            for group in candidates]
+
+
+def trace_positions(origin, lines):
+    """原本の行番号はその版の採否記録からだけ読む。追加した行の空欄も残す。"""
+    if not origin or "trace" not in origin:
         return None
-    return matches[0] if len(matches) == 1 else None
+    trace = _clean_trace(origin["trace"], origin.get("lines") or [])
+    if len(trace["row_ids"]) != len(lines):
+        raise InvalidFields(["paper_origin"])
+    return trace["row_ids"]
+
+
+def traced_lines(lines, origin):
+    """保存する明細は変えず、版をまたぐ照合にだけ原本の行番号を添える。"""
+    positions = trace_positions(origin, lines)
+    if positions is None:
+        return lines
+    return [{**line, "origin_position": pos} for line, pos in zip(lines, positions, strict=True)]
 
 
 def _paper_targets(current, lines):
     """登録時の採否を優先する。対応表のない旧版だけ、従来どおり一意に照合できる薬に限る。"""
     paper_lines = current.get("lines") or []
-    if "trace" in current:
-        trace = _clean_trace(current["trace"], paper_lines)
-        if len(trace["row_ids"]) != len(lines):
-            raise InvalidFields(["paper_origin"])
-        return [paper_lines[pos - 1] if pos is not None else None for pos in trace["row_ids"]]
-    targets = [_registered_paper_target(line, paper_lines) for line in lines]
-    counts = Counter(row["origin_key"] for row in targets if row and row.get("origin_key"))
-    return [row if row and counts[row.get("origin_key")] == 1 else None for row in targets]
+    positions = trace_positions(current, lines)
+    if positions is not None:
+        return [paper_lines[pos - 1] if pos is not None else None for pos in positions]
+    registered = Counter(map(_line_product, lines))
+    return _unique_targets([_paper_candidates(line, paper_lines, registered) for line in lines])
 
 
 def _legacy_codes(target, line):
     """旧版は薬と用法、内訳まで一致しなければ、元のコードを現在の量に割り当てない。"""
-    if target and _same_legacy_portions(target, line):
+    if target and (line.get("dosage") or {}).get("portions") and _same_legacy_dose(target, line):
         return target.get("portion_codes") or []
     return []
 
@@ -920,7 +964,6 @@ def _registered_snapshot(registered):
         return _normalize_snapshot(registered)
     lines = registered.get("lines") or []
     targets = _paper_targets(current, lines)
-    used = {row["origin_key"] for row in targets if row}
     snap = _normalize_snapshot({**{k: current[k] for k in _PAPER_HEADER_FIELDS if k in current}, **registered})
     for line, row, target in zip(lines, snap["lines"], targets, strict=True):
         if target:
@@ -928,15 +971,19 @@ def _registered_snapshot(registered):
             for key in _PAPER_LINE_FIELDS:
                 if key not in target or key in line:
                     continue
+                if key in ("split_current", "split_total") and not current.get("split"):
+                    # 分割指示を取り消した版では、原行に残った数量を今回分として扱わない。
+                    continue
                 if key == "portion_codes":
                     if "trace" not in current and not _legacy_codes(target, line):
                         continue
                     if len(source[key]) != len(row["portions"]):
                         continue
                 row[key] = source[key]
-        elif "trace" in current or row["origin_key"] in used or row["portions"]:
+        else:
             # An inserted or unresolved row must not claim a paper key derived from a reused Rp number.
             row["origin_key"] = f"registered:{row['position']}"
+            row["origin_position"] = None
     return snap
 
 
@@ -1232,7 +1279,494 @@ def _checked_codes(line, index, codes, previous):
     return _portion_codes(codes, portions)
 
 
-def bind_paper_lines(origin, lines, *, before=None, editing_lines=False):
+def _paper_row_id(target):
+    return (target["origin_key"], target.get("origin_position")) if target else None
+
+
+def paper_row(line, *, source=None, master_name=None):
+    """読取時の確定値と、登録・訂正した明細を同じ単位で比べる。"""
+    if source is not None:
+        # 211・221・241 と総量の反映後に、登録と同じ用法・回数・用量の正規化を通す。
+        # 未確定の欄は空のまま残し、入力後の通常検査で必須項目を確かめる。
+        master_name = line.get("drug_name") or master_name
+        normalized = dict(line)
+        directions.clean(line, normalized, [])
+        line = normalized
+    direction, dose = line.get("direction") or {}, line.get("dosage") or {}
+    code = direction.get("code")
+    entry = usage_master.direction_masters([line]).get(code)
+    timings = line.get("timings") or (entry or {}).get("timings", ())
+    # 原本に記載のある211・221・241を空欄で保留した場合、記載なしを示す値を照合に使わない。
+    conversion = dose.get("conversion")
+    single, portions = dose.get("single"), tuple(dose.get("portions") or ())
+    if source is not None:
+        if source.has_conversion and not conversion:
+            conversion = None
+        if source.single_count and not single:
+            single = None
+        if source.has_portions and not portions:
+            portions = None
+    return PaperRow(product=product_key(*_line_product(line)), master_name=master_name,
+                    form=None if source and source.form_unresolved else direction.get("form") or None,
+                    form_name=direction.get("form_name") or None, route=line.get("route") or None,
+                    usage=(code, line["usage"]) if code else None,
+                    supplements=tuple((s["kind"], s["text"]) for s in direction.get("supplements", ())) or None,
+                    timings=tuple(sorted(timings)) or None, interval_days=line.get("interval_days"),
+                    per_day=line.get("per_day"), days=line.get("days"), times=line.get("times"),
+                    amount=dose.get("amount") or None, unit=dose.get("unit") or None, potency=dose.get("potency") or None,
+                    standard_unit=dose.get("standard_unit") if conversion is not None else None, conversion=conversion,
+                    single=single, portions=portions)
+
+
+def _read_products(rows):
+    """旧版と共通の形式で、読取時に確定した製品と辞書名を原行順で保持する。"""
+    return tuple((row.product, row.master_name) for row in rows)
+
+
+def _drug_evidence(product, name, master):
+    """辞書名を含む薬名は取り違えの検出に限って使い、製品の対応を確定しない。"""
+    return product, tuple(dict.fromkeys(value for value in (name, master) if value))
+
+
+def _original_course(line):
+    """読取時の確定値がない旧版では、原本の明記と正式用法名から分かる範囲で比べる。"""
+    name = line.get("usage")
+    entry = usage_master.official_name(name)
+    code = line.get("usage_code") or (entry or {}).get("code") or (usage_master.DUMMY_CODE if name else None)
+    direction = {"form": line.get("form"), "code": code, "edition": usage_master.EDITION}
+    return paper_row({**line, "direction": direction, "dosage": line})
+
+
+def _course_values(row):
+    return {name: getattr(row, name) for name in _COURSE_NAMES}
+
+
+def _read_courses(rows):
+    """原文とは別に、読取時に照合した項目だけを保存する。未確定の欄は補わない。"""
+    return list(map(_course_values, rows))
+
+
+def _course_tuple(value):
+    return tuple(map(_course_tuple, value)) if isinstance(value, list) else value
+
+
+def _stored_rows(original):
+    """旧版に欠けている照合値は第1版の原文から読めるものだけを使う。"""
+    lines = original["lines"]
+    products, courses = original.get("read_products"), original.get("read_courses")
+    for entries in (products, courses):
+        if entries is not None and (not isinstance(entries, list) or len(entries) != len(lines)):
+            raise InvalidFields(["paper_origin"])
+    rows = []
+    for index, line in enumerate(lines):
+        entry = products[index] if products is not None else (None, None)
+        if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+            raise InvalidFields(["paper_origin"])
+        product, master = entry
+        if master is not None and not isinstance(master, str):
+            raise InvalidFields(["paper_origin"])
+        if product is not None:
+            if not isinstance(product, list) or len(product) != 2 or not product_key(*product):
+                raise InvalidFields(["paper_origin"])
+            product = tuple(product)
+        if courses is None:
+            row = _original_course(line)._replace(product=product, master_name=master)
+        else:
+            course = courses[index]
+            if not isinstance(course, dict) or course.keys() != _COURSE_NAMES:
+                raise InvalidFields(["paper_origin"])
+            row = PaperRow(product, master, **{k: _course_tuple(v) for k, v in course.items()})
+        rows.append(row)
+    return lines, rows
+
+
+def _course_key(origin, product):
+    """手入力の追加行は原行を持たないので、製品ごとに分ける。"""
+    return origin or (None, product)
+
+
+def _related_keys(origin, groups, possible):
+    """薬名などでしか比べられない行から先は、原コードか製品が共通の別行を経由する。"""
+    related = groups[origin].copy()
+    pending = related.copy()
+    checked = set()
+    while pending:
+        key = pending.pop()
+        checked.add(key)
+        for peer in possible[key]:
+            related.update(groups[peer])
+            # 同じ行の薬名だけで推測を重ねない。たとえば屋号なしの1行から別々の屋号を結ばない。
+            pending.update(groups[peer] - checked - {peer})
+    return related
+
+
+class _Course(NamedTuple):
+    """同じ製品の別明細と区別できる項目だけを持つ。原文や保存用の読取値は変えない。"""
+    product: tuple[str, str] | None
+    master_name: str | None
+    fields: dict
+
+
+def _confirmed_course(row, *, registered=None):
+    """原本の未確定値は比較しない。検証済みの登録明細では「指定なし」も確定した値。"""
+    fields = _course_values(row)
+    if registered is None or not registered.get("direction"):
+        fields = {name: value for name, value in fields.items() if value is not None}
+    else:
+        # 用法から分かる時点とは別に、登録明細同士では時点欄が空かどうかも照合する。
+        fields["entered_timings"] = tuple(sorted(registered.get("timings") or ()))
+    return _Course(row.product, row.master_name, fields)
+
+
+class _PaperProducts:
+    """原コードによる取り違えの検出と、読取時に確定した製品の対応を分ける。"""
+
+    def __init__(self, price_links, lines, read_rows):
+        from pharmacy_read_draft import PRICE_CODE_TYPES
+
+        self.aliases = {}
+        self.names = {}
+        for system, code, receipt, name in price_links:
+            key = system, code
+            product = product_key("mhlw_medicine", receipt)
+            if not product or system not in PRICE_CODE_TYPES or self.aliases.get(key, product) != product:
+                raise InvalidFields(["paper_origin"])
+            self.aliases[key] = product
+            self.names.setdefault(product, set()).add(name)
+        self.linked_systems = {(system, product) for (system, _), product in self.aliases.items()}
+        if read_rows is None:
+            read_rows = list(map(_original_course, lines))
+        if len(read_rows) != len(lines):
+            raise InvalidFields(["paper_origin"])
+        excluded = excluded_medicines()
+        self.sources = []
+        rows = []
+        for line, row in zip(lines, read_rows, strict=True):
+            system, code = line.get("code_type") or line.get("code_system"), line.get("drug_code")
+            source = (system, code) if system and code and code.strip("0") and code not in excluded else None
+            self.sources.append(source)
+            product = self.aliases.get(source) or row.product or product_key(line.get("code_system") or system, code)
+            rows.append(_confirmed_course(row._replace(product=product)))
+        self.original = _PaperBindings(self.normalized(lines), lines, rows)
+
+    def normalized(self, lines):
+        """照合用の複製だけコードをそろえる。屋号のない薬名を介して異なる屋号を結ばない。"""
+        from pharmacy_read_draft import drug_name_conflict
+
+        result = []
+        for line in lines:
+            key = line.get("code_system") or line.get("code_type"), line.get("drug_code")
+            product = self.aliases.get(key, key)
+            name = line.get("drug_name")
+            if name and product in self.names:
+                names = self.names[product]
+                if any(drug_name_conflict(name, known) for known in names):
+                    raise InvalidFields(["paper_origin"])
+                names.add(name)
+            if product != _line_product(line) and product_key(*product):
+                line = {**line, "code_system": product[0], "drug_code": product[1]}
+            result.append(line)
+        return result
+
+    def bindings(self, lines, targets):
+        # 製品コードをそろえるのは照合値だけ。時点を引き継ぐ先には保存する明細を渡す。
+        rows = [_confirmed_course(paper_row(line), registered=line) for line in self.normalized(lines)]
+        return _PaperBindings(lines, targets, rows)
+
+    def comparable(self, left, right):
+        """別製品と判別できない組では、除外や選び直しの前後で指示の取り違えを調べる。"""
+        from pharmacy_read_draft import drug_name_conflict
+
+        product, names = left
+        other, other_names = right
+        if product and other:
+            if product == other:
+                return True
+            if (product[0] == other[0] or (product[0], other) in self.linked_systems
+                    or (other[0], product) in self.linked_systems):
+                return False
+        # 原本と辞書の両方が空欄でも、別製品と断定できない。
+        return not any(drug_name_conflict(a, b) for a in names for b in other_names)
+
+    def course_links(self, previous, current):
+        """原本全体と登録前後の行をつなぎ、用法・用量を照合する範囲を両方向でそろえる。"""
+        by_code = defaultdict(set)
+        drugs = defaultdict(set)
+
+        def include(origin, source, drug):
+            key = _course_key(origin, drug[0])
+            drugs[key].add(drug)
+            for kind, code in (("original", source), ("product", drug[0])):
+                if code is not None:
+                    by_code[kind, code].add(key)
+
+        for source, (origin, _, drug) in zip(self.sources, self.original.courses, strict=True):
+            include(origin, source, drug)
+        for edition in (previous, current):
+            for origin, _, drug in edition.courses:
+                include(origin, None, drug)
+
+        # 除外した原行も経由する。製品の確定と、指示を取り違える可能性のある範囲は別に扱う。
+        groups = {key: {key} for key in drugs}
+        for keys in by_code.values():
+            group = set().union(*(groups[key] for key in keys))
+            for key in group:
+                groups[key] = group
+
+        possible = defaultdict(set)
+        for left, right in combinations(drugs, 2):
+            if right not in groups[left] and any(
+                    self.comparable(a, b) for a in drugs[left] for b in drugs[right]):
+                possible[left].add(right)
+                possible[right].add(left)
+        related = {key: _related_keys(key, groups, possible) for key in current.by_origin}
+        # 製品を選び直すと同時に別の薬が消えた場合は、薬だけではどちらを残したか決められない。
+        for edition, receiving in ((previous, current), (current, previous)):
+            replaced, removed = edition.changed_courses(receiving, self.comparable)
+            for key in replaced:
+                for peer in removed | replaced:
+                    related[key].update(groups[peer])
+        return related
+
+
+class _PaperBindings:
+    """採用した原行、同じ製品の別明細、対応のない追加行を同じ版の中で照合する。"""
+
+    def __init__(self, lines, targets, rows):
+        self.lines = lines
+        self.targets = targets
+        self.rows = rows
+        self.by_origin = {}
+        self.origin_products = {}
+        self.by_product = {}
+        self.groups = {}
+        self.courses = []
+        for index, (row, target) in enumerate(zip(lines, targets, strict=True), 1):
+            course = rows[index - 1]
+            product = course.product
+            origin = _paper_row_id(target)
+            entry = (index, row, target)
+            self.courses.append((origin, course, _drug_evidence(product, row.get("drug_name"), course.master_name)))
+            if origin:
+                self.by_origin[origin] = entry
+                self.origin_products[origin] = product
+            self.by_product.setdefault(product, []).append(entry)
+            self.groups.setdefault((product, origin), []).append(entry)
+
+    def counts(self):
+        return Counter({key: len(rows) for key, rows in self.groups.items()})
+
+    def _drug(self, origin):
+        index = self.by_origin[origin][0]
+        return self.courses[index - 1][2]
+
+    def loses_origin(self, receiving, comparable):
+        """原行や保存済みの時点が消えるとき、削除か訂正かを区別できない組を探す。"""
+        missing = [self._drug(key) for key in self.by_origin.keys() - receiving.by_origin.keys()]
+        # 原行のない旧明細でも、製品が変わって時点の引継ぎ先がなくなる場合は同じ照合が必要。
+        missing.extend(drug for line, (origin, row, drug) in zip(self.lines, self.courses, strict=True)
+                       if origin is None and line.get("portion_codes") and row.product not in receiving.by_product)
+        unmatched = [drug for origin, _, drug in receiving.courses if origin is None]
+        return any(comparable(old, new) for old in missing for new in unmatched)
+
+    def changed_courses(self, receiving, comparable):
+        """薬を選び直した行と、もう一方の版に残っていない行を分ける。"""
+        replaced, removed = set(), set()
+        for key, row, drug in self.courses:
+            if receiving._counterpart(key, row) is None:
+                removed.add(_course_key(key, row.product))
+            elif key and not comparable(drug, receiving._drug(key)):
+                replaced.add(key)
+        return replaced, removed
+
+    def related_courses(self, keys):
+        """取り違えの可能性がある行を、その版の順に返す。"""
+        return [(key, row) for key, row, _ in self.courses if _course_key(key, row.product) in keys]
+
+    def _counterpart(self, origin, row):
+        """もう一方の版に残った原行。原行のない手入力分は内容が同じ場合だけ参照する。"""
+        if origin:
+            entry = self.by_origin.get(origin)
+            return self.rows[entry[0] - 1] if entry else None
+        if any(self.rows[i - 1] == row for i, _, _ in self.groups.get((row.product, None), ())):
+            return row
+        return None
+
+    def matching_origins(self, original):
+        """原行の対応を推定し直すには、製品と原本で確定した用法・用量がともに一致する必要がある。"""
+        candidates = [
+            [line for line, source in zip(original.lines, original.rows, strict=True)
+             if source.product and source.product == row.product
+             and (source.fields.get("usage") or source.fields.get("amount") or source.fields.get("portions"))
+             and source.fields.items() <= row.fields.items()]
+            for row in self.rows
+        ]
+        # 追加明細も一意性の検査に含めるが、原行の移動元にはしない。
+        return {_paper_row_id(target): origin
+                for target, (origin, _, _) in zip(_unique_targets(candidates), self.courses, strict=True)
+                if target and origin}
+
+
+def _distinguishes(expected, other, actual, retained, *, reverse):
+    """別行を示す値が一つでもあれば False、区別できる値がなければ None を返す。"""
+    identified = None
+    for field in expected.keys() & other.keys() & actual.keys():
+        wanted, alternative, value = expected[field], other[field], actual[field]
+        if wanted == alternative:
+            continue
+        # 訂正で初めて差が付いた項目は、訂正前の行を区別できない。
+        known = retained is not None and field in retained
+        if reverse and retained is not None and (not known or retained[field] == value):
+            continue
+        if value == alternative:
+            return False
+        if value == wanted or known and retained[field] == alternative:
+            identified = True
+    return identified
+
+
+def _course_checks(origin, left, right, peers, *, reverse, previous):
+    """原行ごとに照合結果を返す。手入力の行はそれぞれ別の候補として扱う。"""
+    index, _, target = left.by_origin[origin]
+    expected = left.rows[index - 1]
+    actual = right.rows[right.by_origin[origin][0] - 1]
+    for i, (other_id, other) in enumerate(peers):
+        if other_id == origin:
+            continue
+        # 手入力の行が以前からあったかは、紙の原本からは分からない。
+        receiving = previous if reverse and not other_id else right
+        retained = receiving._counterpart(other_id, other)
+        result = _distinguishes(expected.fields, other.fields, actual.fields,
+                                retained.fields if retained else None, reverse=reverse)
+        peer = left.by_origin[other_id][2] if other_id else None
+        if result is not None or any((target.get(k) or None) != ((peer or {}).get(k) or None) for k in _PAPER_INSTRUCTIONS):
+            yield (reverse, other_id or i), result
+
+
+def _courses_agree(origin, original, previous, current, keys, *, excluded, restored):
+    """原本か直前版で区別でき、どちらの確定値とも矛盾しないことを双方向で確かめる。"""
+    old, new = previous.related_courses(keys), current.related_courses(keys)
+    if previous is not original and old == new and origin not in restored:
+        # コメントだけの訂正などでは、既に決まった対応を推定し直さない。
+        return True
+    sources = [(previous, old)]
+    if previous is not original and origin in original.by_origin:
+        sources.append((original, original.related_courses(keys)))
+    identified, ambiguous = set(), set()
+    for source, courses in sources:
+        for left, right, peers, reverse in ((source, current, courses, False), (current, source, new, True)):
+            for pair, result in _course_checks(origin, left, right, peers, reverse=reverse, previous=previous):
+                if result is False:
+                    return False
+                if result:
+                    identified.add(pair)
+                # 以前に除外した行との矛盾は調べる。対応を戻すときは除外行とも区別できる必要がある。
+                elif origin in restored or pair[1] not in excluded:
+                    ambiguous.add(pair)
+    return ambiguous <= identified
+
+
+def _same_registered_course(before, after):
+    """登録明細同士では、原本にない時点や間隔も照合する。コメントや振り直した番号は含めない。"""
+    return all(before.get(key) == after.get(key) for key in (
+        "usage", "direction", "line_kind", "route", "per_day", "timings", "interval_days", "days", "times", "dosage"))
+
+
+def _restore_bindings(original, previous, current, conflicts):
+    """一意に判明した採用行同士の入れ替わりだけを直し、直前版を再照合できる形にする。"""
+    old, new = previous.matching_origins(original), current.matching_origins(original)
+    targets = list(previous.targets)
+    # 一方の行だけの付け替えで、別の原行や手入力の行が失われないようにする。
+    pending, restored = set(conflicts), set()
+    while pending:
+        origin = pending.pop()
+        if origin in restored:
+            continue
+        assigned = old.get(origin)
+        if not assigned or assigned == origin:
+            raise InvalidFields(["paper_origin"])
+        target = previous.by_origin[origin][2]
+        if origin in current.by_origin:
+            revised = current.by_origin[origin][2]
+            if new.get(origin) != origin or (target.get("portion_codes") or []) != (revised.get("portion_codes") or []):
+                raise InvalidFields(["paper_origin"])
+        targets[previous.by_origin[assigned][0] - 1] = target
+        restored.add(origin)
+        pending.add(assigned)
+    return _PaperBindings(previous.lines, targets, previous.rows), restored
+
+
+def _binding_conflicts(products, previous, current, *, trace, excluded, restored=()):
+    """製品の移動と指示の移動を、原行を推定し直した場合も同じ条件で調べる。"""
+    before, after = previous.counts(), current.counts()
+    moved = {product for product, _ in before - after} & {product for product, _ in after - before}
+    links = products.course_links(previous, current)
+    conflicts = set()
+    for origin, (_, line, _) in current.by_origin.items():
+        product, replacement = previous.origin_products[origin], current.origin_products[origin]
+        if product != replacement and (not trace or product in moved or replacement in moved):
+            conflicts.add(origin)
+            continue
+        if not trace and (len(previous.by_product[product]) > 1 or len(current.by_product[product]) > 1):
+            # 対応表がない旧版の同一製品は、用法・用量が同じ明細だけを引き継ぐ。
+            same = _same_legacy_dose if previous is products.original else _same_registered_course
+            if not same(previous.by_origin[origin][1], line):
+                conflicts.add(origin)
+                continue
+        if not _courses_agree(origin, products.original, previous, current, links[origin],
+                              excluded=excluded, restored=restored):
+            conflicts.add(origin)
+    return conflicts
+
+
+def _paper_sources(products, previous, current, *, prior, trace, excluded):
+    """原行の受け手を検証し、用法と各回の量を比較する直前版の明細を返す。"""
+    if not current.by_origin.keys() <= previous.by_origin.keys():
+        raise InvalidFields(["paper_origin"])
+    if prior and not trace and previous.loses_origin(current, products.comparable):
+        raise InvalidFields(["paper_origin"])
+    conflicts = _binding_conflicts(products, previous, current, trace=trace, excluded=excluded)
+    if conflicts:
+        if not prior or not trace or trace == prior["trace"]:
+            raise InvalidFields(["paper_origin"])
+        previous, restored = _restore_bindings(products.original, previous, current, conflicts)
+        if _binding_conflicts(products, previous, current, trace=trace, excluded=excluded, restored=restored):
+            raise InvalidFields(["paper_origin"])
+    return {key: previous.by_origin[key][1] for key in current.by_origin} if prior else {}
+
+
+def _bind_legacy_correction(saved, current):
+    """照合済みの明細から旧版で保存した時点を引き継ぐ。"""
+    for (product, origin), sources in saved.groups.items():
+        if product not in current.by_product:
+            continue
+        for _, source, prior in sources:
+            previous = _legacy_codes(prior, source)
+            stored = source.get("portion_codes")
+            if not (stored or any(previous)):
+                continue
+            matches = current.groups.get((product, origin), [])
+            if not prior:
+                # 原本と対応しなくても、訂正前後で登録済みの用法・用量が一意なら時点を保つ。
+                if sum(_same_registered_course(source, row) for _, row, _ in sources) != 1:
+                    raise InvalidFields(["paper_origin"])
+                matches = [item for item in matches if _same_registered_course(source, item[1])]
+            if len(matches) != 1:
+                raise InvalidFields(["paper_origin"])
+            index, line, target = matches[0]
+            codes = _legacy_codes(target, line)
+            if stored and codes == previous:
+                codes = stored
+            if not any(codes):
+                raise InvalidFields(["paper_origin"])
+            checked = _checked_codes(line, index, codes, source)
+            if stored:
+                # 原本から参照するだけの旧明細に新しい項目を書き込まない。
+                line["portion_codes"] = checked
+
+
+def bind_paper_lines(origin, lines, *, before=None, editing_lines=False, read_rows=None, price_links=(),
+                     original_rows=None):
     """原本の行識別を固定し、採用した行の時点だけを登録処方へ渡す。"""
     prior = (before or {}).get("paper_origin") or {}
     trace = origin.get("trace")
@@ -1253,29 +1787,28 @@ def bind_paper_lines(origin, lines, *, before=None, editing_lines=False):
             if codes := saved.get("portion_codes"):
                 line["portion_codes"] = _checked_codes(line, index, codes, saved)
         return
-    previous = {}
+    targets = _paper_targets(origin, lines)
+    originals, read_rows = original_rows or ((prior or origin)["lines"], read_rows)
+    products = _PaperProducts(price_links, originals, read_rows)
+    current = products.bindings(lines, targets)
+    previous = products.original
     if prior:
-        for line, target in zip(before["lines"], _paper_targets(prior, before["lines"]), strict=True):
-            if target and (old or any(_legacy_codes(target, line))):
-                previous[target["origin_key"]] = line
-    for index, (line, target) in enumerate(zip(lines, _paper_targets(origin, lines), strict=True), 1):
-        if not target:
-            continue
-        source = previous.pop(target["origin_key"], None)
+        previous = products.bindings(before["lines"], _paper_targets(prior, before["lines"]))
+    # 読取直後は全行が候補。保存済みの対応表だけを適用する場合は、その採否を引き継ぐ。
+    accepted = previous if prior or read_rows is not None else current
+    excluded = products.original.by_origin.keys() - accepted.by_origin.keys()
+    sources = _paper_sources(products, previous, current, prior=prior, trace=trace, excluded=excluded)
+    if prior and not old:
+        _bind_legacy_correction(previous, current)
+        return
+    for row_id, (index, line, target) in current.by_origin.items():
+        source = sources.get(row_id)
         codes = target.get("portion_codes") if trace else _legacy_codes(target, line)
         if not any(codes or ()):
-            if source and (not old or source.get("portion_codes")):
+            if source and source.get("portion_codes"):
                 raise InvalidFields(["paper_origin"])
             continue
-        checked = _checked_codes(line, index, codes, source)
-        # A metadata-only correction must not add a field to a historical, already sealed line.
-        if trace or not prior or source and source.get("portion_codes"):
-            line["portion_codes"] = checked
-    if not old and previous:
-        # Without a trace, an unresolved move of a retained product cannot safely carry over its original slots.
-        retained = {(line["code_system"], line["drug_code"]) for line in lines}
-        if any((line["code_system"], line["drug_code"]) in retained for line in previous.values()):
-            raise InvalidFields(["paper_origin"])
+        line["portion_codes"] = _checked_codes(line, index, codes, source)
 
 
 def bind_copied_codes(before, lines, row_ids, codes):
@@ -1424,7 +1957,8 @@ def edition_work_digest(db, prescription_id, origin):
     return digest
 
 
-def save_paper_origin_tx(db, prescription_id, version, patient_id, actor, snapshot, *, basis="rx_original"):
+def save_paper_origin_tx(db, prescription_id, version, patient_id, actor, snapshot, *, basis="rx_original",
+                         price_links=(), read_rows=None):
     """紙の許可済み構造化原指示を処方版ごとに 0080 テーブルへ追記保存する（R06）。"""
     if not db.in_transaction:
         raise RuntimeError("paper origin write outside transaction")
@@ -1433,7 +1967,14 @@ def save_paper_origin_tx(db, prescription_id, version, patient_id, actor, snapsh
     origin = clean_paper_origin(snapshot)
     work_digest = edition_work_digest(db, prescription_id, origin)
     split = origin.get("split")
-    encoded = json.dumps(origin, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    # 読取時の照合値は第1版の内部資料。編集対象の原指示や調剤作業の指紋に含めない。
+    stored = dict(origin)
+    if price_links:
+        stored["price_links"] = price_links
+    if version == 1 and basis == "rx_original" and read_rows is not None:
+        stored["read_products"] = _read_products(read_rows)
+        stored["read_courses"] = _read_courses(read_rows)
+    encoded = json.dumps(stored, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     db.execute(
         """INSERT INTO pharmacy_paper_prescriptions(
             prescription_id, version, patient_id, basis, source_version,
@@ -1450,27 +1991,47 @@ def save_paper_origin_tx(db, prescription_id, version, patient_id, actor, snapsh
     return {**origin, "version": version, "basis": basis, "work_digest": work_digest}
 
 
+def load_read_products(db, prescription_id):
+    """除外した原行も含め、製品の対応と読取時の用法・用量を第1版から一緒に読む。"""
+    row = db.execute(
+        """SELECT origin_json FROM pharmacy_paper_prescriptions
+           WHERE prescription_id=? AND version=1 AND basis='rx_original'""", (prescription_id,)).fetchone()
+    if not row:
+        return (), None
+    original = json.loads(row[0])
+    return original.get("price_links", ()), _stored_rows(original)
+
+
+def load_price_links(db, prescription_id):
+    """読取時に確定した製品コードの対応だけを返す。"""
+    return load_read_products(db, prescription_id)[0]
+
+
 def _decode_paper_row(row):
     data = json.loads(row["origin_json"])
+    data.pop("price_links", None)
+    data.pop("read_products", None)
+    data.pop("read_courses", None)
     data.update(version=row["version"], basis=row["basis"], work_digest=row["work_digest"])
     return data
 
 
-def load_paper_origins(db, prescription_ids):
-    """指定した処方ID群の最新版紙原指示を1クエリで一括取得する。旧スキーマでは空を返す。"""
+def load_paper_origins(db, prescription_ids, *, first=False):
+    """指定した処方ID群の最新または最初の紙原指示を一括取得する。旧スキーマでは空を返す。"""
     ids = [pid for pid in prescription_ids if type(pid) is int and pid > 0]
     if not ids:
         return {}
+    edition = "MIN" if first else "MAX"
     try:
         rows = db.execute(
-            """SELECT p.prescription_id, p.version, p.basis, p.work_digest, p.origin_json
+            f"""SELECT p.prescription_id, p.version, p.basis, p.work_digest, p.origin_json
                FROM pharmacy_paper_prescriptions p
                JOIN (
-                   SELECT prescription_id, MAX(version) AS max_ver
+                   SELECT prescription_id, {edition}(version) AS selected_version
                    FROM pharmacy_paper_prescriptions
                    WHERE prescription_id IN (SELECT value FROM json_each(?))
                    GROUP BY prescription_id
-               ) latest ON latest.prescription_id = p.prescription_id AND latest.max_ver = p.version""",
+               ) chosen ON chosen.prescription_id = p.prescription_id AND chosen.selected_version = p.version""",
             (json.dumps(ids),),
         )
     except sqlite3.OperationalError:
@@ -1490,16 +2051,7 @@ def attach_paper_origins(db, records):
 
 def original_paper_origin(db, prescription_id):
     """処方の第1版（読取時の紙原指示）を返す。未保存または旧スキーマでは None。"""
-    try:
-        row = db.execute(
-            """SELECT prescription_id, version, basis, work_digest, origin_json
-               FROM pharmacy_paper_prescriptions
-               WHERE prescription_id=? ORDER BY version ASC LIMIT 1""",
-            (prescription_id,),
-        ).fetchone()
-    except sqlite3.OperationalError:
-        return None
-    return _decode_paper_row(row) if row is not None else None
+    return load_paper_origins(db, [prescription_id], first=True).get(prescription_id)
 
 
 def history_for_prescription(db, prescription_id):

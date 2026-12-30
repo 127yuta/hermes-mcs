@@ -46,7 +46,7 @@ async function withPicker(record, exercise) {
       const row = grid.rows()[n - 1], wasSelected = row.dataset.selected === "1";
       row.op.click();
       const item = form.querySelector(".rx-menu-item");
-      assert.match(content(item), /この行を選ぶ/);
+      assert.equal(item.querySelector("span").textContent, wasSelected ? "この行の選択を解除" : "この行を選ぶ");
       item.click();
       assert.equal(row.getAttribute("aria-selected"), String(!wasSelected));
       assert.equal(document.activeElement, row.inputs.drug_name);
@@ -58,7 +58,82 @@ async function withPicker(record, exercise) {
   } finally {form.remove(); h.restore();}
 }
 
+async function checkInstructionResume() {
+  const record = rxPreviousRecord({period_confirmed_at: null});
+  await withPicker(record, async ({h, form, grid, field, fire, filter, checks, pick, set, click}) => {
+    h.answers["hc/pharmacy/prescriptions"] = {items: [record]};
+    grid.openInstruction("packing", grid.rows()[0]);
+    const guide = form.querySelector(".rx-entry-return"), back = button(guide, "編集に戻る");
+    const interrupt = async () => {
+      form.entryVisibility(true);
+      await form.entryVisibility(false);
+      h.flush();
+      await settle();
+    };
+    const search = field("filter"), scope = field("scope");
+    for (const input of [search, checks()[1], scope]) {
+      input.focus();
+      fire(input, "focusin");
+      await interrupt();
+      assert.ok(!guide.hidden && !back.hidden);
+      const current = form.drugSearchScope(), posts = h.posts.length;
+      if (input === search) filter("見本");
+      else if (input === scope) {
+        assert.ok(!fire(scope, "keydown", {key: "ArrowUp"}).defaultPrevented);
+        scope.value = "rp";
+        fire(scope, "input");
+        set("scope", "rp");
+      } else pick(2);
+      h.flush();
+      await settle();
+      assert.ok(guide.hidden && current(), input.name);
+      assert.equal(form.dataset.unsaved, undefined);
+      assert.equal(h.posts.length, posts);
+    }
+    set("scope", "line");
+    search.focus();
+    fire(search, "focusin");
+    h.answers["hc/patient"] = {patient: {...h.patient, version: h.patient.version + 1}};
+    await interrupt();
+    assert.ok(guide.hidden && document.activeElement === search);
+    await interrupt();
+    assert.ok(guide.hidden, "focus alone cannot restore the discarded position");
+    filter("見本錠");
+    document.activeElement = document.body;
+    form.focusEntry();
+    assert.equal(document.activeElement, search);
+    search.setSelectionRange(1, 3);
+    await interrupt();
+    assert.ok(!guide.hidden && !back.hidden);
+    search.setSelectionRange(0, 0);
+    back.click();
+    assert.equal(document.activeElement, search);
+    assert.deepEqual([search.selectionStart, search.selectionEnd], [1, 3]);
+    click("絞り込みを解除");
+    set("status", "unknown");
+    click("指示を反映");
+    grid.instructionTarget(1).click();
+    const editing = field("filter");
+    editing.focus();
+    fire(editing, "compositionstart");
+    assert.equal(form.rxComposing, editing);
+    for (const ctrlKey of [false, true]) {
+      assert.ok(!fire(editing, "keydown", {key: "Enter", keyCode: 13, isComposing: false, ctrlKey}).defaultPrevented);
+    }
+    await settle();
+    assert.ok(form.querySelector(".form-problems").hidden);
+    click("指示を反映");
+    click("この指示を外す");
+    assert.equal(grid.instructions.length, 1);
+    fire(editing, "compositionend");
+    assert.ok(!form.rxComposing);
+    click("この指示を外す");
+    assert.equal(grid.instructions.length, 0);
+  });
+}
+
 async function checkInstructionTargets() {
+  await checkInstructionResume();
   await withPicker(rxPreviousRecord(), async ({h, form, grid, pick, selected, click, set, toggleRow}) => {
     const before = JSON.stringify(grid.collect()), requests = [h.reads.length, h.posts.length];
     const current = grid.displayScope();

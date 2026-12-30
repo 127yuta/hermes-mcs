@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "服用時点の表で選んだ薬の包装だけを変更できるようにしました",
+  "summary": "朝夕に2薬を一包化しているとき、夕の1薬だけを別包にしても、朝の2薬と夕のもう1薬には元の包の名前と指示が残ります。処方入力と保存前の確認で、指定した時点の全期間に適用することを表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "組全体の編集と、1薬の指定時点だけの編集を分けました。元の組を参照する追加指示がある場合は、その番号を示して分割を止めます。",
+    "服用期間の確定待ちの処方を訂正して保存した後、差分・確認の画面への切り替えが止まる問題も修正しました。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_dose_view.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "mcs/views/local_chat/pharmacy_prep_plan.js"
+  ]
+}

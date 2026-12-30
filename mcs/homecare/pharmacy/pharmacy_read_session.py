@@ -11,7 +11,7 @@
 """
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 import hashlib
@@ -31,6 +31,7 @@ import homecare_settings
 from homecare_store import Conflict, read_snapshot
 import pharmacy_directions as directions
 import pharmacy_dosage as dosage
+import pharmacy_fill_basis as fill_basis
 import pharmacy_jahis as jahis
 import pharmacy_jahis_rx as paper
 import pharmacy_paper_lifecycle as paper_lifecycle
@@ -102,7 +103,7 @@ class _Scan:
         return sum(d.read is not None for doc in self.completed for d in doc.drafts)
 
     def holding(self):
-        return bool(self.pieces)
+        return bool(self.pieces) or any(doc.information_only_421 for doc in self.completed)
 
     def start(self):
         self.started = True
@@ -395,16 +396,33 @@ def _read_of(scan_id, scan, parsed, index, draft, match, versions, key, expires,
                          if check["kind"] == "prep" and check.get("scope") == "rx")
     origin_json = (json.dumps(paper_origin, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                    if paper_origin is not None else None)
+    lines = draft["record"]["lines"]
+    source_lines = context.source_lines(parsed, rx, draft)
+    paper_rows = ()
+    price_links = ()
+    if paper_origin is not None:
+        # 薬名のないレセプトコードは、単位などの不一致で選択を保留しても辞書名を照合できる。
+        names = {check["line"]: check["master"] for check in draft["checks"]
+                 if check["kind"] == "drug_conflict" and check.get("master") and not check.get("read")}
+        paper_rows = tuple(paper_lifecycle.paper_row(row, source=src, master_name=names.get(src.position))
+                           for row, src in zip(lines, source_lines, strict=True))
+        # 211 の換算を含む製品照合の後、手入力や製品の選び直しが入る前に固定する。
+        price_links = tuple(sorted({
+            (src.code_type, src.drug_code, row.product[1], line["drug_name"])
+            for src, row, line in zip(source_lines, paper_rows, lines, strict=True)
+            if src.code_type in read_draft.PRICE_CODE_TYPES and src.drug_code
+            and row.product and row.product[0] == "mhlw_medicine"
+        }))
     return Read(staff_id=scan.staff_id, patient_id=scan.patient_id, allowed=scan.allowed, generation=scan.generation,
                 scan_id=scan_id, read_key=key, source_kind=parsed.get("format", "techo"), source_version=parsed["version"],
                 source_position=index + 1, dispensing_no=rx.get("dispensing_no"), source_issued_on=rx.get("issued_on"),
                 dispensed_on=draft["dispensed_on"], patient_match=match,
                 source_institution=(rx["institution"] or {}).get("name") or None, source_department=rx["department"] or None,
-                source_institution_code=context.institution_code(parsed, rx), source_lines=context.source_lines(parsed, rx, draft),
-                line_rps=tuple(line["rp_no"] for line in draft["record"]["lines"]), usages=usages, usage_rules=rules,
+                source_institution_code=context.institution_code(parsed, rx), source_lines=source_lines,
+                line_rps=tuple(line["rp_no"] for line in lines), usages=usages, usage_rules=rules,
                 mapping_versions=MappingProxyType({text: versions.get(text) for text in usages if text}), expires=expires,
                 read_key_version=read_key_version, legacy_read_key=legacy_read_key, paper_origin_json=origin_json,
-                pending_prep=pending_prep)
+                pending_prep=pending_prep, paper_rows=paper_rows, price_links=price_links)
 
 
 def _parts(scan, symbols, result, failures):
@@ -676,6 +694,7 @@ def _prepare(scan_id, held, item, outcome, versions, expires, prescribers):
     """1 資料の照合済みの区切り。撮影を追加しても、前の資料の判断や発行期限は変更しない。"""
     entries = []
     is_rx = item.get("format") == "rx"
+    dispensing_refs = defaultdict(lambda: secrets.token_urlsafe(24))
     for index, rx in enumerate(item["prescriptions"]):
         if is_rx:
             keys = item["paper_keys"] if index == 0 and "paper_keys" in item else paper_lifecycle.paper_read_keys(item, index=index)
@@ -690,13 +709,19 @@ def _prepare(scan_id, held, item, outcome, versions, expires, prescribers):
         read = None
         if draft["record"] is not None:
             prescribers[key] = draft["record"]["prescriber"]
+            if not is_rx:
+                # 421 は同じ調剤の全医師に載る。資料の指紋を渡さず、この資料の同一調剤だけで共有する。
+                for check in draft["checks"]:
+                    if check["kind"] == "not_transcribed" and check["record"] == "421":
+                        check["dispensing_ref"] = dispensing_refs[draft["dispensing_no"]]
             if item["photo_count"] > 1:
                 draft["checks"].append({"kind": "same_paper", "count": item["photo_count"]})
             read = _read_of(scan_id, held, item, index, draft, outcome["patient"], versions, key, expires,
                             read_key_version=key_version, legacy_read_key=legacy_key, paper_origin=origin_snap)
         entries.append(context.Draft.prepare(key, read, draft, item.get("format", "techo"), item["version"],
                                              outcome["patient"], rx))
-    return context.Document(item.get("doc_key", item["digest"]), outcome["patient"], outcome["blocked"], tuple(entries))
+    return context.Document(item.get("doc_key", item["digest"]), outcome["patient"], outcome["blocked"], tuple(entries),
+                            information_only_421=outcome.get("information_only_421", 0))
 
 
 def _combine(held, built, result):
@@ -713,7 +738,8 @@ def _combine(held, built, result):
             blocked = "patient_unverified"
     else:
         result["patient"] = "match"
-    if not blocked and not held.completed and not any(it["drafts"] for it in built):
+    # 薬品行のない自局の残薬確認も、同時に撮った別資料の拒否で失わない。
+    if not blocked and not held.completed and not any(it["drafts"] or it.get("information_only_421") for it in built):
         blocked = next((it["blocked"] for it in built if it["blocked"]), None)
     if blocked:
         result.update(reason=blocked, blocked=blocked, prescription_count=0, rp_count=0, line_count=0)
@@ -723,7 +749,12 @@ def _combine(held, built, result):
 
 def _responses(db, patient_id, completed, result, prescribers):
     """既存の登録と候補の重なりは追加撮影のたびに引き直す。別患者の有効な登録の存在は開示しない。"""
+    if count := sum(doc.information_only_421 for doc in completed):
+        result["information_only_421"] = count
     entries = [entry for doc in completed for entry in doc.drafts]
+    # 薬品行のない資料の拒否理由は、別資料の処方があっても下書きには載らない。
+    if reason := next((doc.blocked for doc in completed if doc.blocked and not doc.drafts), None):
+        result["document_blocked"] = reason
     legacy_keys = {entry.key: entry.read.legacy_read_key for entry in entries
                    if entry.read is not None and entry.read.legacy_read_key is not None}
     if legacy_keys:
@@ -733,6 +764,10 @@ def _responses(db, patient_id, completed, result, prescribers):
     else:
         registered, voided = _registered(db, [entry.key for entry in entries], patient_id=patient_id)
         conflicts = {}
+    # Only an unambiguous, active registration for this patient can identify a saved edition on a rescan.
+    own_ids = {entry["shown"]["prescription_id"] for entry in registered.values()
+               if entry["patient_id"] == patient_id and entry["shown"]}
+    papers = fill_basis.registered_terms(db, sorted(own_ids))
     same_scan_legacy = Counter(legacy_keys.values())
     reads, drafts, eligible = [], [], []
     for entry in entries:
@@ -741,9 +776,16 @@ def _responses(db, patient_id, completed, result, prescribers):
         draft.update(read_id=None, duplicate=None, voided_before=False)
         if record is not None and done is not None:
             own = done["patient_id"] == patient_id
+            reason = "legacy_review" if done.get("legacy_only") else "already_registered"
             draft.update(record=None, checks=[], dispensed_on=None, restore_prescriber=False,
-                         blocked="already_registered" if own else "check_original",
+                         blocked=reason if own else "check_original",
                          duplicate=done["shown"] if own else None)
+            if own and done["shown"]:
+                draft["registered_version"] = done["registered_version"]
+                if terms := papers.get(done["shown"]["prescription_id"]):
+                    draft["fill"] = terms
+                if entry.read is not None and (original := entry.read.paper_origin()):
+                    draft["scanned_fill"] = fill_basis.paper_terms(original)
         elif record is not None:
             reads.append(entry.read)
             draft["voided_before"] = entry.key in voided
@@ -916,7 +958,7 @@ def _remembered(held, lines, row_ids, selected):
             if len(codes) == 1 and None not in codes]
 
 
-def _paper_dose_errors(src, line, direction, dose):
+def _paper_dose_errors(src, scanned, line, direction, dose):
     """221・241 があった明細だけ、通常の用量検査に加え、元の各回との対応も確かめる。"""
     if direction.get("form") != "1":
         return ["direction.form"]
@@ -945,14 +987,12 @@ def _paper_dose_errors(src, line, direction, dose):
     portions = tuple(cleaned["portions"])
     if len(portions) != expected or (not src.portions_unresolved and portions != src.original_portions):
         errors.append("dosage.portions")
-    if any(src.original_portion_codes) and "usage" not in src.unknown_reasons:
-        original = master.official_name(src.usage)
-        if original and len(original["timings"]) == expected:
-            timings = rp.clean_timings(line.get("timings", []), errors)
-            if not timings and entry:
-                timings = entry["timings"]
-            if set(timings) != set(original["timings"]):
-                errors.append("timings")
+    if any(src.original_portion_codes) and len(scanned.timings or ()) == expected:
+        timings = rp.clean_timings(line.get("timings", []), errors)
+        if not timings and entry:
+            timings = entry["timings"]
+        if set(timings) != set(scanned.timings):
+            errors.append("timings")
     return errors
 
 
@@ -1012,7 +1052,8 @@ def _verify_paper_unresolved(held, lines, row_ids, prep_groups):
                 bad.append(f"lines.{index}.dosage.conversion")
 
         if src.has_portions or src.portions_unresolved or src.single_count is not None:
-            bad.extend(f"lines.{index}.{field}" for field in _paper_dose_errors(src, line, direction, dose))
+            errors = _paper_dose_errors(src, held.paper_rows[source - 1], line, direction, dose)
+            bad.extend(f"lines.{index}.{field}" for field in errors)
     if held.pending_prep:
         # 81 の種別ごとに、並べ替え・除外後も残る原本の内服薬を対象として指定する。
         group_errors = []
@@ -1069,6 +1110,7 @@ def verify(db, registry, read, values, *, staff_id, allowed, store=None):
         terms.update(institution_code=held.source_institution_code,
                      read_key_version=held.read_key_version,
                      legacy_read_key=held.legacy_read_key,
+                     paper_rows=held.paper_rows, price_links=held.price_links,
                      source_lines=[(row.form, row.quantity, row.usage_code_type, row.usage_code,
                                     row.form_unresolved, row.conversion_unresolved, row.portions_unresolved)
                                    for row in held.source_lines])

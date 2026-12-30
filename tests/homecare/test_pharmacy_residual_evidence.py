@@ -82,6 +82,32 @@ def adjustment(db, actor, record, observed, kind="runout"):
         actor=actor, registry=kit.REGISTRY)["record"]
 
 
+def test_use_warning_follows_dispensing_content_instead_of_revision_number(db):
+    actor, patient = kit.staff_and_patient(db)
+    record = issue(db, actor, patient)
+    key = record["prescription_id"]
+    used = use(db, actor, record, count(db, actor, record, 10))
+
+    def check(*, changed, active=True):
+        item, = read(db, record)["counts"]
+        assert ("in_use" in item["reasons"]) == active
+        assert ("old_version" in item["reasons"]) == (changed and active)
+        assert item["remaining"] == (7 if active else 10)
+
+    check(changed=False)
+    rx.update(db, key, {"note": "合成の注記"}, expected_version=record["version"], actor=actor)
+    check(changed=False)
+    rx.confirm_periods(db, key, expected_version=rx.prescription(db, key)["version"], actor=actor, registry=kit.REGISTRY)
+    check(changed=False)
+    values = {"lines": [line(days=15, amount="2", started_on="2026-01-05", ended_on="2026-01-19")],
+              "prep_groups": [], "mixes": []}
+    rx.update(db, key, values, expected_version=rx.prescription(db, key)["version"], actor=actor,
+              expected_digest=rx.draft(db, values, prescription_id=key)["digest"])
+    check(changed=True)
+    use(db, actor, record, used, cancel=True)
+    check(changed=True, active=False)
+
+
 def test_correctable_dates_do_not_change_the_course(db):
     actor, patient = kit.staff_and_patient(db)
     record = issue(db, actor, patient)

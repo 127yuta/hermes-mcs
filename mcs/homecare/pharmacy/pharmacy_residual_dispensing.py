@@ -42,6 +42,20 @@ def _plan(line):
             "split_original_rp": line["split_from_original_rp"] is not None}
 
 
+def _original_days(targets, effective, inquiries, sent_days, version):
+    """反映範囲が不明なら、別の照会で送信時の日数を確かめた行だけを比べる。"""
+    unresolved = any((i["status"] == "sent" and i["sent_prescription_version"] != version)
+                     or (i["status"] in ("partial", "reflected") and i["resolution"] not in ("applied", "conflict"))
+                     for i in inquiries)
+    result = {}
+    for line in effective["lines"]:
+        key = line["line_key"]
+        days = sent_days.get(key, None if unresolved else line.get("original_days"))
+        unique = key not in result and targets.get(line["position"], {}).get("line_key") == key
+        result[key] = days if unique and not line["conflict"] and positive(days) else None
+    return result
+
+
 def _records(db, patient, pid, targets):
     documents = sources._reviewed_for_prescription(db, patient, pid)
     records, stale_unmatched = [], []
@@ -89,8 +103,9 @@ def read_with_courses(db, patient_id, prescription_id, *, actor, allowed, expect
     """Pass the evaluated courses separately to the residual use checker in the same snapshot."""
     with nullcontext() if db.in_transaction else read_snapshot(db):
         require_actor(db, actor)
-        basis, courses = adjustments.read_with_courses(db, patient_id, prescription_id, allowed=allowed, paper_source=paper_source,
-                                                      techo_parsed=techo_parsed, techo_drafts=techo_drafts)
+        basis, courses, sent_days = adjustments.read_with_courses(
+            db, patient_id, prescription_id, allowed=allowed,
+            paper_source=paper_source, techo_parsed=techo_parsed, techo_drafts=techo_drafts)
         original = basis["original_prescription"]
         if original["voided"]:
             raise ValueError("not_found")
@@ -101,9 +116,10 @@ def read_with_courses(db, patient_id, prescription_id, *, actor, allowed, expect
         deliveries = _values("explicit_deliveries", explicit_deliveries, targets)
         effective = basis.pop("effective_prescription")
         plan = [_plan(line) for line in effective["lines"]]
+        original_days = _original_days(targets, effective, basis["inquiries"]["items"], sent_days, original["version"])
         for delivery in deliveries:
             delivery["split_original_rp"] = False
-            delivery["days_comparison"] = comparison._field(targets[delivery["position"]]["days"], delivery.get("days"))
+            delivery["days_comparison"] = comparison._field(original_days.get(delivery["line_key"]), delivery.get("days"))
         records, unmatched = _records(db, basis["patient_id"], basis["prescription_id"], targets)
         basis["inquiry_revision"] = basis.pop("revision")
         basis.update(entered_values=entered, effective_after_inquiry=effective,

@@ -52,7 +52,7 @@ function trackEditor(control, dirty, label) {
 function revealEditorField(input) {
   for (let parent = input.parentElement; parent; parent = parent.parentElement) {
     if (parent.tagName === "DETAILS") parent.open = true;
-    if (parent.classList.contains("tabbed-panel")) parent.reveal?.();
+    if (parent.matches(".tabbed-panel")) parent.reveal?.();
     // A part that hides its own fields (a closed rp detail row) opens itself.
     parent.revealField?.();
   }
@@ -316,7 +316,15 @@ function recordTasks(content, owner, kind, panels, initial, reload) {
     for (const [name, button] of buttons) button.setAttribute("aria-pressed", String(name === key));
     const [name, make] = panels.get(key);
     panel.setAttribute("aria-label", `${owner}の${name}`);
-    panel.replaceChildren(make(() => reload(key)));
+    // A superseded read can release its own selection before an editor opens.
+    const task = make(() => reload(key), () => {
+      if (panel.firstChild !== task || hasEditors(panel)) return;
+      active = "";
+      buttons.get(key).setAttribute("aria-pressed", "false");
+      panel.removeAttribute("aria-label");
+      panel.replaceChildren();
+    });
+    panel.replaceChildren(task);
   };
   for (const [key, [label]] of panels) {
     const button = el("button", label, "button", {type: "button",
@@ -680,7 +688,7 @@ function formProblems(form, jump = null) {
     if (focus) {summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});}
     return true;
   }
-  return {summary, clear, unmark, show};
+  return {summary, clear, unmark, show, linkFor: input => marked.get(input)?.link};
 }
 
 function recordProblems(form, spec, error, keypersons) {
