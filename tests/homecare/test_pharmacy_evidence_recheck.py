@@ -7,13 +7,13 @@ Q, P = "current_quantity", "old_packet_impact"
 A, B = "drug-A", "drug-B"
 
 
-def _base(**overrides):
+def _base(amount=7, **overrides):
     lines = [dict(target_id=k, prescription_id="rx-1", line_no=n, drug_key=k,
                   confirmed_manual_axes=["packaging", "dates"]) for n, k in enumerate((A, B), 1)]
     snap = dict(patient_id=1, staff_id=2, staff_role="pharmacist", authorized=True, source_in_scope=True,
                 source_key="s", registered=True, fetch_status="ok", response_seq=10, targets=lines,
                 prescriptions=[dict(prescription_id="rx-1", issued_on="2026-12-20", instruction_version=1)],
-                counts=dict(state="known", items=[dict(item_key="x", quantity=7, remaining=7, target_ids=[A],
+                counts=dict(state="known", items=[dict(item_key="x", quantity=amount, remaining=amount, target_ids=[A],
                            unit="錠", visit_id="v", storage="居間", scope="full", valid_version=1, uses=[dict(use_id=1)])]),
                 observations=[dict(observation_id=1, targets=[dict(item_key="x")], observed_at="2026-12-25",
                                    packet=dict(members=[dict(prescription_id="rx-1", position=1)], packets_per_dose=1))],
@@ -35,11 +35,8 @@ def test_count_variations_and_adopted_source_isolation():
     for patch, reason in ((dict(quantity=4, remaining=4), "quantity_changed"), (dict(unit="包"), "unit_changed"),
                           (dict(storage="寝室"), "place_changed"), (dict(scope="partial"), "scope_changed"),
                           (dict(uses=[dict(use_id=1, cancelled_at=2)]), "use_cancelled"), (dict(valid_version=2), "version_changed")):
-        old = _base()
-        if "quantity" not in patch:
-            old["counts"]["items"][0].update(quantity=4, remaining=4)
-        new = deepcopy(old)
-        new["counts"]["items"][0].update(patch)
+        old = _base(amount=7 if "quantity" in patch else 4)
+        new = dict(old, counts=[dict(old["counts"]["items"][0], **patch)])
         assert _check(old, new, reason)["invalidated_axes"] == [Q]
         old["targets"][0]["adopted_sources"] = ["prescriptions"]
         assert compare_snapshots(old, new)["status"] == "unchanged"
@@ -50,10 +47,14 @@ def test_count_variations_and_adopted_source_isolation():
     positions["prescriptions"] = [rx]
     changed = dict(rx, lines=[dict(position=2, dose=3), rx["lines"][1]])
     _check(positions, dict(positions, prescriptions=[changed]), "prescription_changed")
-    changed["issued_on"] = "2026-12-21"
-    assert compare_snapshots(positions, dict(positions, prescriptions=[changed]))["targets"][B]["status"] == "changed"
-    for link in (dict(drug_key=A), dict(candidate_lines=[1]), dict(target_ids=[A])):
+    for patch in (dict(issued_on="2026-12-21"), dict(prep_groups=[{"positions": [3]}])):
+        assert compare_snapshots(positions, dict(positions, prescriptions=[dict(changed, **patch)]))["targets"][B]["status"] == "changed"
+    positions["targets"] = [dict(target_id=A, prescription_id="rx-1", drug_key=A)]
+    _check(positions, dict(positions, prescriptions=[changed]), "prescription_changed", single=False)
+    for link in (dict(drug_key=A), dict(candidate_lines=[1]), dict(target_ids=[A]), dict(candidate_lines=[])):
         old = _base(prescription_id="rx-1", counts=[dict(item_key="x", quantity=7, **link)])
+        if link.get("candidate_lines") == []:
+            old["targets"][0]["item_key"] = "x"
         old["targets"][1].update(prescription_id="rx-2", line_no=1)
         _check(old, dict(old, counts=[dict(old["counts"][0], quantity=4)]), "quantity_changed")
         _check(old, dict(old, observations=[]), "observation_cancelled", P)
@@ -138,6 +139,9 @@ def test_boundaries_and_malformed_source():
         result = compare_snapshots(bad, bad)
         assert result["status"] == "uncomparable" and result["revision_changed"] is None and secret not in str(result)
     assert compare_snapshots(_base(targets=[]), _base(targets=[], inquiries=dict(state="forbidden")))["status"] == "uncomparable"
+    hidden = _base(counts=dict(state="forbidden"), observations=[dict(observation_id=1, targets=[dict(item_key="x")])])
+    hidden["targets"] = [dict(target_id=A, adopted_sources=["observations"])]
+    _check(hidden, dict(hidden, observations=[]), "ambiguous_source", P, single=False)
     del old["inquiries"]
     _check(old, old, "source_missing", single=False)
     mixed = _base(targets=[dict(target_id=1, prescription_id=10, line_no=1, drug_key=A)], observations=[])

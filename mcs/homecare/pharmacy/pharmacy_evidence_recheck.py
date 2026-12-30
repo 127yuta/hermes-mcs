@@ -31,7 +31,7 @@ def _stamp(value):
 
 def _boundary(a, b):
     for key, why in (("patient_id", "patient_changed"), ("staff_id", "staff_changed"), ("staff_role", "role_changed")):
-        if not _id(a.get(key)) or not _id(b.get(key)) or a[key] != b[key]:
+        if not _id(a.get(key)) or type(a[key]) is not type(b.get(key)) or a[key] != b[key]:
             return why
     for snap in (a, b):
         if snap.get("authorized") is not True or snap.get("permission_revoked"):
@@ -76,10 +76,9 @@ def _position(row, key="line_no"):
 
 def _match(row, targets, links, rx=None):
     hits = _ids(row.get("target_ids", ())) & targets.keys()
-    for field in _GROUPS:
-        if field in row:
-            shared = _ids(row[field])
-            hits.update(k for k, t in targets.items() if shared.intersection(t.get(field, ())))
+    for field in _GROUPS.keys() & row.keys():
+        shared = _ids(row[field])
+        hits.update(k for k, t in targets.items() if shared.intersection(t.get(field, ())))
     refs = [*_rows(row.get("targets", ())), *_rows((row.get("packet") or {}).get("members", ()))]
     if "candidate_lines" in row:
         owner = row.get("prescription_id", rx)
@@ -91,20 +90,17 @@ def _match(row, targets, links, rx=None):
     elif not refs and not any(k in row for k in ("target_ids", "targets")):
         refs = [dict(row, prescription_id=row[k]) for k in ("prescription_id", "reflected_prescription_id",
                                                              "basis_prescription_id") if row.get(k) is not None] or [row]
+    for item in (row, *refs):
+        if _id(item.get("item_key")):
+            hits.update(k for k, t in targets.items() if item["item_key"] == t.get("item_key"))
+            hits.update(links.get(item["item_key"], ()))
     for ref in refs:
-        if _id(ref.get("item_key")):
-            hits.update(links.get(ref["item_key"], set()) & targets.keys())
         rid, line, drug = ref.get("prescription_id"), _position(ref), ref.get("drug_key")
-        if not _id(rid) and not _id(drug):
-            continue
-        for k, t in targets.items():
-            if rid is not None and (not _id(rid) or rid != t.get("prescription_id")):
-                continue
-            target_line = _position(t, "position" if ref.get("line_no") is None else "line_no")
-            if line is not None and (not _id(line) or line != target_line):
-                continue
-            if drug is None or _id(drug) and drug == t.get("drug_key"):
-                hits.add(k)
+        field = "position" if ref.get("line_no") is None else "line_no"
+        if _id(rid) or _id(drug):
+            hits.update(k for k, t in targets.items() if (rid is None or _id(rid) and rid == t.get("prescription_id"))
+                        and (line is None or _id(line) and line == _position(t, field))
+                        and (drug is None or _id(drug) and drug == t.get("drug_key")))
     return hits
 
 
@@ -125,7 +121,7 @@ def _index(snap, section, targets, links, visits, days):
         key = field, row.get(field)
         if not _id(key[1]) or key in indexed and section != "inquiries":
             raise ValueError("invalid_evidence")
-        tids = _match(row, targets, links, rx if rx is not None else snap.get("prescription_id"))
+        tids = _match(row, targets, {} if section == "counts" else links, rx if rx is not None else snap.get("prescription_id"))
         if section == "counts":
             links[key[1]].update(tids)
         if section in ("observations", "counts") and _id(row.get("visit_id")):
@@ -182,14 +178,12 @@ def _diff(section, a, b):
         return ["inquiry_changed" if a else "inquiry_added"]
     if section == "observations":
         if not a or not b or b.get("cancelled") and not old.get("cancelled"):
-            return ["observation_added" if not a else "observation_cancelled"]
+            return ["observation_added" if not a and not new.get("cancelled") else "observation_cancelled"]
         before, after = a.get("packet") or {}, b.get("packet") or {}
-
-        def members(packet):
-            return sorted(_rows(packet.get("members", ())), key=lambda r: repr(sorted(r.items())))
-        reasons = [r for r, x, y in (("packet_members_changed", members(before), members(after)),
-                                     ("packets_per_dose_changed", before.get("packets_per_dose"), after.get("packets_per_dose")))
-                   if x != y]
+        members = [sorted(_rows(p.get("members", ())), key=lambda r: repr(sorted(r.items()))) for p in (before, after)]
+        reasons = ["packet_members_changed"] if members[0] != members[1] else []
+        if before.get("packets_per_dose") != after.get("packets_per_dose"):
+            reasons.append("packets_per_dose_changed")
         if _fields(a, "observed_at recorded_visit_date visit_date") != _fields(b, "observed_at recorded_visit_date visit_date"):
             reasons.append("observed_at_changed")
         if b.get("stale") and not a.get("stale"):
@@ -203,8 +197,8 @@ def _diff(section, a, b):
         return ["evidence_cancelled"]
     if section == "prescriptions":
         fields = (("instruction_version instruction_digest receipt_instruction", "receipt_instruction_changed"),
-                  ("issued_on voided_at cancelled status", "prescription_changed"), ("lines", "lines_changed"),
-                  ("version content_digest", "prescription_changed"))
+                  ("issued_on voided_at cancelled status prep_groups mixes instructions", "prescription_changed"),
+                  ("lines", "lines_changed"), ("version content_digest", "prescription_changed"))
         return ["prescription_added"] if not a else next(([r] for f, r in fields if _fields(a, f) != _fields(b, f)), [])
     if section == "visits":
         visit = "visit_date status state leftover_none has_report visit_version check_version record_version target_ids"
@@ -217,17 +211,14 @@ def _diff(section, a, b):
         return ["evidence_cancelled"]
     if b.get("retroactive") or b.get("kind") == "retroactive_correction":
         return ["retroactive_correction"]
-    return ["change_updated"] if a else [{"stop": "new_discontinuation", "discontinuation": "new_discontinuation",
-                                         "future_change": "future_change_added"}.get(b.get("kind"), "change_added")]
+    new_kind = {"stop": "new_discontinuation", "discontinuation": "new_discontinuation", "future_change": "future_change_added"}
+    return ["change_updated" if a else new_kind.get(b.get("kind"), "change_added")]
 
 
 def _compare(a, b, targets, board):
-    links, visits = defaultdict(set), defaultdict(set)
-    for k, t in targets.items():
-        if _id(t.get("item_key")):
-            links[t["item_key"]].add(k)
+    links, visits, failed = defaultdict(set), defaultdict(set), set()
     for section, axes in _SCOPES.items():
-        selected = {k: t for k, t in targets.items() if section in t.get("adopted_sources", _SCOPES)}
+        selected = {k for k, t in targets.items() if section in t.get("adopted_sources", _SCOPES)}
         if not selected and targets and section not in ("counts", "observations"):
             continue
         days = defaultdict(set)
@@ -241,6 +232,10 @@ def _compare(a, b, targets, board):
                 if set(scope) - set(AXES):
                     raise ValueError("invalid_evidence")
                 tids = before | after
+                if not tids and (section == "visits" and failed & {"observations", "counts"}
+                                 or section == "observations" and "counts" in failed
+                                 and any("item_key" in t for r in (old, new) if r for t in r.get("targets", ()))):
+                    raise ValueError("ambiguous_source")
                 try:
                     reasons = _diff(section, old, new) or (["scope_changed"] if before != after else [])
                 except (ValueError, TypeError, AttributeError):
@@ -258,10 +253,10 @@ def _compare(a, b, targets, board):
                             indexed = _unique(rows, field, numbered=True)
                             return {k: indexed.get(_position(targets[k], field)) for k in tids}
                         l_rows, r_rows = affected(old), affected(new)
-                        tids = {k for k in tids if l_rows[k] != r_rows[k]}
+                        tids = {k for k in tids if l_rows[k] is None or l_rows[k] != r_rows[k]}
                         reasons = ["prescription_changed"]
                 ref = {"kind": "count" if section == "counts" else key[0].removesuffix("_id"), "id": key[1]}
-                for tid in tids & selected.keys():
+                for tid in tids & selected:
                     for axis in scope:
                         if reasons:
                             cell = board[tid][axis]
@@ -272,6 +267,7 @@ def _compare(a, b, targets, board):
         except (ValueError, TypeError, AttributeError, KeyError) as exc:
             if not targets:
                 raise
+            failed.add(section)
             for tid in selected:
                 for axis in axes:
                     board[tid][axis].update(status="uncomparable", reasons=[str(exc) if type(exc) is ValueError else "invalid_evidence"],
