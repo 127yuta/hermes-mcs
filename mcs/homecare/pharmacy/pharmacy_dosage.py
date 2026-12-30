@@ -90,6 +90,16 @@ _SINGLE_AMOUNT = rf"(?:{_SINGLE_LABEL} *:? *)?([0-9]+(?:[./][0-9]+)?)"
 _DOSE_UNITS = COUNTED_UNITS | {"粒", "滴", "単位", "mg", "g", "μg", "mL", "ml"}
 
 
+_NOTE_AMOUNT = re.compile(
+    rf"(?<![0-9./])(?:(?<!日)(?<!日に){_SINGLE_LABEL}:?)?([0-9]+(?:[./][0-9]+)?)"
+    rf"(?:{'|'.join(map(re.escape, sorted(_DOSE_UNITS, key=lambda u: (-len(u), u))))})(?:ずつ)?")
+
+
+def without_note_amounts(text):
+    """時点照合用に分量だけを外す。「1日1回」の回数は「1回量」の見出しと区別する。"""
+    return _NOTE_AMOUNT.sub(lambda m: "" if _number(m[1], single=True) else m[0], text)
+
+
 def single_amount_only(text):
     """幅と空白をそろえた補足の全体が、既知の単位を使う1回量かを判定する。"""
     match = re.fullmatch(_SINGLE_AMOUNT + r"([^0-9./]+)", text)

@@ -4,8 +4,8 @@ from copy import deepcopy
 from homecare_records import InvalidFields
 from homecare_store import Conflict
 from mcs_util import payload_hash, positive
+import pharmacy_dose_schedule as schedules
 import pharmacy_expected as expected
-from pharmacy_instruction_fields import calendar_span
 import pharmacy_instructions as instructions
 import pharmacy_onetime_packaging as packaging
 import pharmacy_onetime_store as onetime_store
@@ -41,46 +41,16 @@ def _local_refs(change):
         yield previous
 
 
-def _fits_schedule(item, line, days):
-    """確定した日程が行の日数より優先されても、短縮後の期間と一致するか。"""
-    value = item["value"]
-    if any(value.get(key, days) != days for key in ("calendar_days", "dose_days")):
-        return False
-    start = item.get("starts_on") or line.get("started_on")
-    if value.get("start_basis") == "unknown":
-        start = None
-    dates = value.get("dates", [])
-    steps = value.get("steps", [])
-    if dates:
-        start = start or dates[0]
-    if steps and all("starts_on" in step for step in steps):
-        start = start or min(step["starts_on"] for step in steps)
-    if item.get("ends_on") and (not start or calendar_span(start, item["ends_on"]) != days):
-        return False
-    if dates and (dates[0] < start or calendar_span(start, dates[-1]) != days):
-        return False
-    if value["pattern"] == "titration":
-        total = sum(step.get("days", 0) for step in steps)
-        if total > days or all("days" in step for step in steps) and total != days:
-            return False
-        for step in steps:
-            for key in ("starts_on", "ends_on"):
-                if key in step and (not start or not 1 <= calendar_span(start, step[key]) <= days):
-                    return False
-        if all("ends_on" in step for step in steps):
-            return calendar_span(start, max(step["ends_on"] for step in steps)) == days
-    return True
-
-
 def _check_shortening(rx, days):
     if any(ref["position"] in days for change in rx.get("medication_changes", []) for ref in _local_refs(change)):
         raise InvalidFields(["rp_split.medication_changes"])
     for pos, line in enumerate(rx["lines"], 1):
         if pos not in days:
             continue
-        for _, _, rules in expected.timing_schedules(rx, pos, expected.line_timings(line)):
-            if any(not _fits_schedule(rule, line, days[pos]) for rule in rules):
-                raise InvalidFields(["rp_split.instructions"])
+        slots = expected.line_timings(line)
+        rules = {id(rule): rule for _, _, items in expected.timing_schedules(rx, pos, slots) for rule in items}
+        if not schedules.fits_calendar_days(line, list(rules.values()), slots, days[pos]):
+            raise InvalidFields(["rp_split.instructions"])
 
 
 def _candidate(db, key, version, request, ctx):
