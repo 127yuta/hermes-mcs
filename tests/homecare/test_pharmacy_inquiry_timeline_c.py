@@ -97,6 +97,11 @@ class InquiryTimelineC(TestCase):
         spec = {"inquiry_id": row["inquiry_id"], "expected_version": row["version"],
                 "days_by_line": [{"position": position, "days": days}]}
         plan = self.write("prescription.preview", **base, rp_split_preview=spec)["rp_split"]["plan"]
+        # 分離案の対応。指定は A だけで、Z は剤番号が 2 から 3 に詰め直される。
+        self.assertEqual({key: next((link["original_rp"], link["old_rp"], link["rp_no"]) for link in plan["trace"]
+                                    if self.rx["lines"][link["old_line"] - 1]["drug_name"] == item["name"])
+                          for key, item in self.case["lines"].items()},
+                         {"A": (1, 1, 1), "B": (1, 1, 2), "Z": (2, 2, 3)})
         body = {**base, "values": {key: plan[key] for key in ("lines", "prep_groups", "mixes")}, "rp_split": spec}
         body["expected_digest"] = self.write("prescription.preview", **body)["digest"]
         saved = self.write("prescription.update", **body)["record"]
@@ -107,12 +112,23 @@ class InquiryTimelineC(TestCase):
         # 日数と剤番号のほかは、どの薬も保つ。
         for key in before:
             self.assertEqual(after[key], dict(before[key], days=after[key]["days"], rp_no=after[key]["rp_no"]), key)
-        self.assertEqual(after["Z"]["days"], before["Z"]["days"])
+        self.assertEqual((before["Z"]["rp_no"], after["Z"]["rp_no"], after["Z"]["days"]), (2, 3, 28))
 
         self.step("resolve", row, status="partial", reflected_prescription_id=saved["prescription_id"],
                   prescription_version=saved["version"], reflected_scope="合成薬Aのみ")
-        _, basis, effective, lines = self.reconciliation()
+        seen, basis, effective, lines = self.reconciliation()
         self.assertEqual((basis["applied_inquiry_ids"], basis["conflicts"]), ([row["inquiry_id"]], []))
+        self.assertEqual({key: effective[key]["applied_inquiry_id"] for key in effective},
+                         {"A": row["inquiry_id"], "B": None, "Z": None})
+        # Z は回答反映の対象外で、分離にも含まれない。分離後の版を読むので、元の剤番号は詰め直した 3 になる
+        # （test_pharmacy_residual_adjustments.py の剤分割の契約）。分離前の 2 は上の分離案の対応にだけ出る。
+        z = effective["Z"]
+        self.assertEqual((z["rp_no"], z["original_rp_no"], z["split_from_original_rp"], z["days"], z["original_days"],
+                          z["ended_on"], z["conflict"]), (3, 3, None, 28, 28, "2027-01-31", False))
+        self.assertEqual((lines["Z"]["planned_days"], lines["Z"]["ended_on"]), (28, "2027-01-31"))
+        self.assertEqual({item["rp_no"]: item["split_original_rp"]
+                          for item in seen["reconciliation"]["basis"]["dispensing_plan"]},
+                         {after["A"]["rp_no"]: True, after["B"]["rp_no"]: True, after["Z"]["rp_no"]: False})
         for key in ("A", "B"):
             self.assertEqual((effective[key]["original_rp_no"], effective[key]["split_from_original_rp"]),
                              (facts["original_rp"], facts["original_rp"]))
