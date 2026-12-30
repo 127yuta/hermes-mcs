@@ -7721,6 +7721,7 @@
   {
    "name": "pharmacy_schedule_view.js",
    "provides": [
+    "RX_SCHEDULE_RECHECK",
     "rxScheduleCount",
     "rxScheduleCourse",
     "rxScheduleDayText",
@@ -7824,6 +7825,7 @@
      "rxViewDrug"
     ],
     "pharmacy_schedule_view.js": [
+     "RX_SCHEDULE_RECHECK",
      "rxScheduleForRow",
      "rxScheduleReason",
      "rxScheduleTimes"

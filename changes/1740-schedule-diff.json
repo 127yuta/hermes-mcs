@@ -15,6 +15,7 @@
     "朝だけに未確認の指示が重なっても、処方行や追加指示に明記された夕の1回量は確認できます。",
     "包装の追加指示が「指示なし」でも一包化の組と対象の薬を表示します。異なる加工方法の指示は重複と扱いません。",
     "履歴では処方IDと版を表示します。編集中や登録・保存前には訂正元や写し元のIDと版を区別して示します。",
+    "追加指示の対象を再確認する理由がある欄では、「指示の対象を確認」を重ねて表示しません。",
     "同じ処方の同じ版に記載された予定を比較します。日付を選んでも処方や服用実績は変わりません。"
   ],
   "refs": ["mcs/views/local_chat/pharmacy_schedule_diff.js", "mcs/views/local_chat/pharmacy_dose_view.js", "mcs/views/local_chat/pharmacy_schedule_view.js", "mcs/views/local_chat/pharmacy_prep.js", "mcs/views/local_chat/pharmacy_dose_table.js", "mcs/views/local_chat/pharmacy_history.js", "mcs/views/local_chat/pharmacy_editor.js"]

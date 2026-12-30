@@ -9,6 +9,7 @@ function rxScheduleTimes(times, scope) {
   return scope.length ? times.filter(t => scope.includes(t)) : times;
 }
 
+const RX_SCHEDULE_RECHECK = "追加指示の対象を再確認してください";
 const rxScheduleReason = (entry, reason) => rxInstructionLine(entry && "追加指示" + entry.number, reason);
 
 // Resolve each source once for the timing table, group members and day detail.
@@ -261,9 +262,8 @@ function rxScheduleForRow(model, row, periods) {
     row.schedules.some(({item}) => !["daily", "prn_conditional"].includes(item.value?.pattern));
   if (!interval && !notes.some(s => s.kind !== "5") && !special && !row.recheckSchedule) return null;
   const reasons = new Set(), warn = reason => reasons.add(reason);
-  const recheck = "追加指示の対象を再確認してください";
   // Another instruction may still expand this row. Keep the reason beside it.
-  if (row.recheckSchedule) warn(recheck);
+  if (row.recheckSchedule) warn(RX_SCHEDULE_RECHECK);
   const courses = [];
   const preview = !model.rx.prescription_id && !model.rx.instruction_state && (model.rx.header || model.rx.rows);
   if (model.index.state === "unreadable" || model.index.state === "unavailable" && !preview) {
@@ -273,7 +273,7 @@ function rxScheduleForRow(model, row, periods) {
   } else if (!applicable && row.schedules.length && !interval) {
     warn("この薬の服用時点は指示の対象外です");
   } else if (!applicable && row.staleSchedule) {
-    warn(recheck);
+    warn(RX_SCHEDULE_RECHECK);
   } else {
     for (const period of periods) {
       if (!period.entry && notes.length && !interval) warn(rxTimings(period.timings) + "の日程を補足だけでは特定できません");

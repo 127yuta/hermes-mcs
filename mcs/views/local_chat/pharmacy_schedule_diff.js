@@ -301,8 +301,11 @@ function rxScheduleDiff(model, schedules) {
         const active = periods.filter(p => rxDoseOnDay(p, date));
         for (const period of active) onDay.add(period);
         const state = rxChangeDose(row, timing, date, {periods, active, plan});
-        if (!model.instructionsKnown) state.warnings.push(model.index.state === "unavailable" ?
-          "追加指示の有無を確認できません" : "指示の対象を確認");
+        if (!model.instructionsKnown) {
+          if (model.index.state === "unavailable") state.warnings.push("追加指示の有無を確認できません");
+          // The recheck reason already asks for the target on this side.
+          else if (!state.warnings.some(w => w.includes(RX_SCHEDULE_RECHECK))) state.warnings.push("指示の対象を確認");
+        }
         slots.set(timing, state);
       }
       byRow.set(row, slots);

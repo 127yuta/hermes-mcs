@@ -165,6 +165,13 @@ function checkScheduleBoundaries() {
     assert.match(missing.compare(change)[0].after.warnings.join(), /時点不明/);
     const conflict = read([{...pack("one_pack", change, last), status: "unknown", value: undefined}]);
     assert.match(conflict.compare(change)[0].after.warnings.join(), /範囲未確定/);
+    // A side that already asks to recheck the target does not ask a second time.
+    const stale = {...instruction("schedule", {pattern: "every_other_day"}, first, last), stale: "course"};
+    const rechecked = compare(h, {lines: [line, drug(2, "B", {started_on: change})], instructions: [stale]}).compare(change);
+    const reasons = position => rechecked.find(row => row.row.position === position).after.warnings.join("、");
+    assert.match(reasons(1), /追加指示の対象を再確認してください/);
+    assert.doesNotMatch(reasons(1), /指示の対象を確認/);
+    assert.match(reasons(2), /指示の対象を確認/);
     const show = instructions => open(h.run("rxDoseTable")(() => ({lines, instructions}))).querySelector(".rx-change");
     assert.equal(show([]), null, "a simple daily prescription needs no extra control");
     const panel = open(show([daily("1", first, change), daily("1/2", change, last)]));

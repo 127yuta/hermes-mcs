@@ -240,6 +240,9 @@ async function checkRxScheduleRecheck() {
     // A confirmed daily instruction on the same drug must not hide the recheck.
     const [kept, other] = read(alternate, {}, [instruction({pattern: "daily"})]);
     assert.ok(kept.reasons.includes(recheck));
+    // Every shown date comes from the confirmed instruction, never the stale one or the line.
+    assert.ok(kept.dates.length);
+    assert.equal([...new Set([...kept.byDate.values()].flat().map(day => day.entry?.number))].join(), "2");
     assert.equal(other, null);
     for (const [rule, fields] of [[alternate, {status: "none", value: undefined}],
       [instruction({pattern: "prn_conditional", condition: "合成の条件"}), {}]]) {
