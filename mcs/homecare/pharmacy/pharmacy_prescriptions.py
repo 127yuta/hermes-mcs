@@ -1574,7 +1574,8 @@ def restore(db, prescription_id, note, *, expected_version, actor,
 
 
 def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry,
-                       expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
+                       expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
+                       ctx=None):
     """The checked period confirmation inside a caller's transaction; pharmacists only, office staff stop at drafts.
 
     The version is the one the pharmacist looked at, so periods edited since then are never confirmed unseen."""
@@ -1594,7 +1595,7 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
         from pharmacy_medication_review import check_period_references
         check_period_references(db, before)
     from pharmacy_carryover_registration import recheck_periods
-    recheck_periods(db, before)
+    recheck_periods(db, before, ctx)
     now = time.time()
     db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=?, period_confirmed_at=?, version=version+1, "
                "updated_at=? WHERE prescription_id=? AND version=?", (actor, now, now, prescription_id, expected_version))
@@ -1602,9 +1603,10 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
 
 
 def confirm_periods(db, prescription_id, *, expected_version, actor, registry,
-                    expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
+                    expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
+                    ctx=None):
     """Confirm the dosing periods of one prescription as checked by a pharmacist."""
     with transaction(db):
         return confirm_periods_tx(db, prescription_id, expected_version=expected_version, actor=actor, registry=registry,
                                   expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version,
-                                  expected_allergies_digest=expected_allergies_digest)
+                                  expected_allergies_digest=expected_allergies_digest, ctx=ctx)

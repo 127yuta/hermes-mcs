@@ -1596,7 +1596,7 @@ def _register_prescription(db, body, ctx, sample):
             read_mappings.remember_many_tx(db, read["remember"], actor=ctx.actor)
         if confirm:
             record = prescriptions.confirm_periods_tx(db, record["prescription_id"], expected_version=record["version"],
-                                                      actor=ctx.actor, registry=ctx.registry)
+                                                      actor=ctx.actor, registry=ctx.registry, ctx=ctx)
         pharmacy_prep.reason_tx(db, record, body, ctx.actor)
         dispensing.from_registration_tx(db, record, ctx.actor)
         linked_source = dispensing_api.link_combined_tx(db, body, record, read, ctx)
@@ -1809,7 +1809,8 @@ def _write_chart_copy_reverse(db, body, op, ctx):
 def _write_prescription_confirm_periods(db, body, op, ctx):
     return {"record": prescriptions.confirm_periods(db, _id(body.get("id")),
                                                     expected_allergies_digest=_allergies_review(body),
-                                                    actor=ctx.actor, registry=ctx.registry, **_prescription_review(body))}
+                                                    actor=ctx.actor, registry=ctx.registry, ctx=ctx,
+                                                    **_prescription_review(body))}
 
 
 def _write_residual_use(db, body, op, ctx):

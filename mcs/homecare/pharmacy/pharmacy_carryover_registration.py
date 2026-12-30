@@ -3,6 +3,7 @@ from homecare_records import InvalidFields, get
 from homecare_store import Conflict
 import homecare_absences
 import homecare_links
+import homecare_registry
 from mcs_util import loads_dict, payload_hash, positive
 import pharmacy_carryover_validation as validation
 from pharmacy_instruction_fields import FieldValueError
@@ -38,10 +39,8 @@ def _prescriptions(db, source, current_id):
 
 
 def _drug(line):
-    """訂正で行が移っても同じ薬を探すキー。残薬の行照合と同じく、コードがあれば名称を使わない。"""
-    if line.get("drug_code"):
-        return [line.get("code_system") or "", line["drug_code"]]
-    return [None, line["drug_name"]]
+    """訂正で行が移っても同じ薬を探すキー。今回の行は、登録でも訂正でも薬剤コードが必須。"""
+    return [line.get("code_system"), line.get("drug_code")]
 
 
 def _events(db, source, current_id, issued_on):
@@ -85,14 +84,6 @@ def _events(db, source, current_id, issued_on):
     return events
 
 
-def _residual(db, source, current_id):
-    data = pharmacy_residual_evidence.read(db, source["patient_id"], source["prescription_id"])
-    # 今回の処方への残薬の使用は、登録した処方自身の作業なので根拠の変化に数えない。
-    data["counts"] = [{**row, "uses": [use for use in row["uses"] if use["prescription_id"] != current_id]}
-                      for row in data["counts"]] if current_id else data["counts"]
-    return data
-
-
 def _proofs(source, residual, events, previous, target):
     """保存して期間確定の時に比べる照合値。今回の処方の内容には依存しない。"""
     facts = validation.source_facts(source, residual, events, previous, target)
@@ -107,11 +98,18 @@ def _from_paper(rx):
 
 
 def _proposals(db, draft, ctx):
-    """期間を空にした今回の下書きに、サーバーの継続判定を適用する。入力済みの日付は提案の根拠にしない。
+    """期間を空にした今回の下書きか保存済みの版に、サーバーの継続判定を適用する。入力済みの日付は提案の根拠にしない。
 
     同じ剤の行が違う日付を持つ下書きは、この前の共通の検査が拒否する。"""
     blank = {**draft, "lines": [{**line, **dict.fromkeys(FIELDS)} for line in draft["lines"]]}
     return {row["position"]: row for row in continuation.read(db, blank, ctx)["lines"]}
+
+
+def _adoptable(row, key, dates):
+    """その行に、前回の処方 ``key`` からこの日付を自動で採用できるか。登録と期間確定が同じ条件を使う。"""
+    return bool(row and row["decision"] == continuation.AUTO_INITIAL
+                and row["basis"]["previous_prescription_id"] == key
+                and all(row[f"auto_{name}"] == day for name, day in dates.items()))
 
 
 def review_registration(db, body, draft, read, ctx, *, base):
@@ -140,13 +138,11 @@ def review_registration(db, body, draft, read, ctx, *, base):
     _require(not _from_paper(current) and not _from_paper(source))
     proposals, windows = _proposals(db, draft, ctx), []
     events = _events(db, source, None, draft["issued_on"])
-    residual = _residual(db, source, None)
+    residual = pharmacy_residual_evidence.read(db, patient, key)
     for item in request["targets"]:
         row = proposals.get(item["target"]["number"])
-        _require(row and row["decision"] == continuation.AUTO_INITIAL
-                 and row["basis"]["previous_prescription_id"] == key
-                 and row["basis"]["previous_position"] == item["source"]["number"]
-                 and [item.get("on"), item.get("through")] == [row["auto_started_on"], row["auto_ended_on"]])
+        _require(_adoptable(row, key, {"started_on": item.get("on"), "ended_on": item.get("through")})
+                 and row["basis"]["previous_position"] == item["source"]["number"])
         windows.append({**{name: source[name] for name in ("patient_id", "prescription_id", "version")},
                         **{name: item[name] for name in ("target", "source", "on", "through")}, "events": events,
                         "values": {name: row[f"auto_{name}"] for name in FIELDS}})
@@ -176,24 +172,31 @@ def _saved(db, record):
     return saved.get("carryover")
 
 
-def recheck_periods(db, record):
-    """期間確定の直前に、登録時に採用した期間の欄の根拠を読み直す。
+def recheck_periods(db, record, ctx=None):
+    """期間確定の直前に、登録時に採用した期間の欄の根拠を読み直し、継続判定をやり直す。
+
+    今回と相手の処方の訂正は、判定が同じ日付を出し続けるかで確かめる。判定が読む項目はここで列挙しない。
 
     手で直した欄は由来を切り離す。照合値のない処方は対象にせず、従来の確定条件に従う。"""
     carried = _saved(db, record)
     if not carried:
         return
     current = record["prescription_id"]
-    adopted = []
+    adopted, kept = [], {}
     for item in carried["targets"]:
         # 行番号は訂正でずれるため、登録した薬で行を探す。同じ薬の行数が登録時と違えば行を特定できない。
-        lines = [line for line in record["lines"] if _drug(line) == item["drug"]]
+        lines = {n: line for n, line in enumerate(record["lines"], 1) if _drug(line) == item["drug"]}
         if not lines:
             raise Conflict("version_conflict")
-        if any(line.get(name) == value for line in lines for name, value in item["values"].items()):
+        dates = {n: {name: day for name, day in item["values"].items() if line.get(name) == day}
+                 for n, line in lines.items()}
+        if any(dates.values()):
             if len(lines) != item["rows"]:
                 raise Conflict("version_conflict")
             adopted.append(item)
+            for n, found in dates.items():
+                if found:
+                    kept.setdefault(n, {}).update(found)
     if not adopted:
         return
     key = carried["prescription_id"]
@@ -203,10 +206,13 @@ def recheck_periods(db, record):
     try:
         source = _source(db, key)
         events = _events(db, source, current, record["issued_on"])
-        residual = _residual(db, source, current)
+        residual = pharmacy_residual_evidence.read(db, record["patient_id"], key)
         for item in adopted:
             if (item["source"] > len(source["lines"])
                     or _proofs(source, residual, events, [item["source"]], item) != item["proofs"]):
                 raise Conflict("version_conflict")
+        proposals = _proposals(db, record, ctx or homecare_registry.context(allowed=None, care_events=None))
+        if not all(_adoptable(proposals.get(position), key, dates) for position, dates in kept.items()):
+            raise Conflict("version_conflict")
     except (KeyError, TypeError, AttributeError, IndexError, FieldValueError, InvalidFields):
         raise Conflict("version_conflict") from None
