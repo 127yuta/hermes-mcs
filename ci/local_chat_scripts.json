@@ -7384,9 +7384,11 @@
     "rxBatchDays",
     "rxBatchDialog",
     "rxBatchHistory",
+    "rxBatchInputs",
     "rxBatchInstructionFacts",
     "rxBatchMatches",
     "rxBatchNavigator",
+    "rxBatchOperation",
     "rxBatchPeriod",
     "rxBatchPlan",
     "rxBatchRegularReason",
@@ -8022,6 +8024,7 @@
     ],
     "pharmacy_prep_plan.js": [
      "rxPrepCellPlan",
+     "rxPrepPlan",
      "rxPrepSnapshot"
     ]
    },
@@ -8614,6 +8617,7 @@
      "rxRegistrationReview"
     ],
     "pharmacy_history.js": [
+     "rxCanDraftFrom",
      "rxCanEnter",
      "rxDifferentDepartment",
      "rxHistoryProblem",
@@ -9176,6 +9180,7 @@
     "RX_MOBILE_NOTE",
     "RX_REGULAR_REASONS",
     "rxAppendInstructions",
+    "rxCanDraftFrom",
     "rxCanEnter",
     "rxCanReusePrescription",
     "rxChangeImpact",

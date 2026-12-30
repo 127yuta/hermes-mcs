@@ -38,7 +38,7 @@ import pharmacy_supply_observations as supply_observations
 import pharmacy_receipts as receipts
 import pharmacy_residuals as residuals
 import pharmacy_residual_evidence
-import pharmacy_carryover_registration as carryover_registration
+import pharmacy_registration_evidence as registration_evidence
 import pharmacy_inquiries as inquiries
 from pharmacy_contact_topics import inquiries_for_contacts as inquiries_for_contacts
 import pharmacy_change_impact
@@ -1521,7 +1521,8 @@ def _write_prescription_create(db, body, op, ctx):
         # A read can expire before we know whether its registration committed.
         # Only the dated receipt can establish that outcome without a second write.
         values = body.get("values")
-        if (body.get("read") is not None or body.get("dispensing_link") is not None or "carryover" in body
+        if (body.get("read") is not None or body.get("dispensing_link") is not None
+                or registration_evidence.requested(body)
                 or isinstance(values, dict) and (values.get("medication_changes") or "regular_copy" in values)):
             raise InvalidFields(["request_key"])
         return _register_prescription(db, body, ctx, sample)
@@ -1566,8 +1567,8 @@ def _register_prescription(db, body, ctx, sample):
         # お薬手帳のコードからの登録（#1429）は、撮った時の条件をこの取引の中で確かめ直す。
         read = _verified_read(db, body, body.get("values"), ctx)
         expected_digest = body.get("expected_digest", prescriptions.UNREVIEWED)
-        carried = None
-        if body.get("dispensing_link") is not None or "carryover" in body:
+        evidence, evidenced = None, registration_evidence.requested(body)
+        if body.get("dispensing_link") is not None or evidenced:
             values = body.get("values")
             docs = (read_matches.documents_for(db, values["patient_id"], (read,), actor=ctx.actor, allowed=ctx.allowed)
                     if read and isinstance(values, dict) and values.get("patient_id") else ())
@@ -1577,9 +1578,9 @@ def _register_prescription(db, body, ctx, sample):
                                         expected_previous_key=body.get("expected_previous_key"),
                                         read=read, documents=docs)
             combined = dispensing_api.review_combined(db, body, draft, read, ctx, saving=True,
-                                                      verify_digest="carryover" not in body)
-            if "carryover" in body:
-                digest, carried = carryover_registration.review_registration(
+                                                      verify_digest=not evidenced)
+            if evidenced:
+                digest, evidence, _ = registration_evidence.review(
                     db, body, draft, read, ctx, base=combined["digest"] if combined else draft["digest"])
                 if digest != body.get("expected_digest"):
                     raise InvalidFields(["expected_digest"])
@@ -1591,7 +1592,7 @@ def _register_prescription(db, body, ctx, sample):
                                          expected_previous_key=body.get("expected_previous_key"),
                                          expected_allergies_digest=_allergies_review(body),
                                          expected_patient_version=body.get("expected_patient_version"), read=read,
-                                         carryover=carried)
+                                         evidence=evidence)
         if read and read["remember"]:
             read_mappings.remember_many_tx(db, read["remember"], actor=ctx.actor)
         if confirm:
@@ -1678,8 +1679,9 @@ def _write_prescription_preview(db, body, op, ctx):
     if ref := copying.medication_previous(db, draft):
         shown["medication_previous"] = ref
     digest = combined["digest"] if combined is not None else draft["digest"]
-    if "carryover" in body and digest is not None:
-        digest, _ = carryover_registration.review_registration(db, body, draft, read, ctx, base=digest)
+    if registration_evidence.requested(body) and digest is not None:
+        digest, _, evidence_shown = registration_evidence.review(db, body, draft, read, ctx, base=digest)
+        shown.update(evidence_shown)
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in (*prescriptions.HEADER_FIELDS, "issued_on_basis")
                        if field in draft}, "digest": digest,

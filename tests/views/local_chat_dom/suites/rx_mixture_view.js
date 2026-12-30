@@ -1073,7 +1073,37 @@ async function checkMixtureUndo() {
   } finally {form.remove(); h.restore();}
 }
 
+// The material editor shares the instruction checks: nothing is applied or removed
+// once a medicine, its usage or its days changed while the editor stayed open.
+async function checkMixtureStaleEditor() {
+  for (const [field, value] of [["drug_name", "合成散A 20%"], ["amount", "0.5"], ["usage", "合成の別の用法"], ["days", "5"]]) {
+    const h = rxWorkspaceHarness(), rx = mixedRecord();
+    rx.instructions[2].value.finish_quantity.amount = "3";
+    const form = h.run("rxForm")(1, rx, () => assert.fail("edit only"));
+    document.body.append(form);
+    try {
+      await settle();
+      const {grid} = form, body = form.querySelector(".rx-view-body");
+      const editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+      const row = grid.rows()[4];
+      form.querySelector('[data-rx-view="prep"]').click();
+      mixture(body, 3).querySelector(".rx-mix-component").click();
+      const input = row.inputs[field] || grid.rpOf(row).inputs[field];
+      input.value = value;
+      input.dispatchEvent({type: "input", bubbles: true});
+      const before = JSON.stringify(grid.collectInstructions());
+      for (const name of ["指示を反映", "この指示を外す"]) {
+        button(editor, name).click();
+        assert.equal(editor.hidden, false, field + " " + name);
+        assert.match(content(editor), /処方が変わりました/, field + " " + name);
+        assert.equal(JSON.stringify(grid.collectInstructions()), before);
+      }
+    } finally {form.remove(); h.restore();}
+  }
+}
+
 module.exports = [
+  whenPharmacy(collected("原料を直す欄を開いたまま薬や用法、日数が変わると反映と削除を止める", checkMixtureStaleEditor)),
   whenPharmacy(collected("混合別に左右と容器、原薬量と仕上がりを分け、元の薬と指示を開く", checkMixtureAmounts)),
   whenPharmacy(collected("混合と全行が一致した指示だけを表示し、失効した配合を引き継がない", checkMixtureBindings)),
   whenPharmacy(collected("左の混合と右の単剤で同じ薬を使っても元の行を取り違えない", checkSingleSide)),

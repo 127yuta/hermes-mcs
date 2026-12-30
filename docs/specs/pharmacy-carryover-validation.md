@@ -105,7 +105,7 @@
 
 ### 送る項目と返る項目
 
-`prescription.preview` と `prescription.create` は前掲の形の `carryover` を受け付ける。接続で使える範囲は次のとおり。
+`prescription.preview` と `prescription.create` は前掲の形の `carryover` を受け付ける。開始日の由来 `period_origins` も必要になる（[期間確定の判定への接続](pharmacy-period-confirmation-guard.md#サーバーの接続1863)）。接続で使える範囲は次のとおり。
 
 | 項目 | 指定できる値 |
 | --- | --- |
