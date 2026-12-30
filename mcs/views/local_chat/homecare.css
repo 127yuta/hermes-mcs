@@ -2303,6 +2303,8 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   padding: var(--space-4) var(--space-6); border-block-end: 1px solid var(--line);
 }
 .rx-pack-method:empty { display: none; }
+/* Conditions are spaced phrases; break between them, and inside one only when it cannot fit. */
+.rx-schedule-condition { word-break: keep-all; overflow-wrap: anywhere; }
 .rx-pack-member > .text-button, .rx-view-rule > .text-button { justify-self: start; }
 .rx-rp-head-meta, .rx-prep-cell, .rx-ix-chip { min-width: 0; overflow-wrap: anywhere; }
 @container rx-dose (width >= 34rem) {

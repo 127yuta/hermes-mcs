@@ -307,7 +307,13 @@ function rxDoseProjection(rx, {dailyOnly = true, paper = null} = {}) {
     // A changed course retains the drug identities for warnings only. Never
     // attach the stale instruction or guess a scope after a target was lost.
     if (stale && item.kind === "schedule") {
-      for (const row of rows) if (!positions || positions.has(row.position)) row.staleSchedule = true;
+      // The day detail names only known targets of an instruction with a calendar.
+      const listed = positions && !["none", "not_applicable"].includes(item.status) &&
+        item.value?.pattern !== "prn_conditional";
+      for (const row of rows) if (!positions || positions.has(row.position)) {
+        row.staleSchedule = true;
+        if (listed) row.recheckSchedule = true;
+      }
     }
     const entry = {item, number: i + 1, stale, positions: stale ? new Set() : positions};
     for (const n of entry.positions) rows[n - 1].instructions.push(entry);
