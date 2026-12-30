@@ -529,21 +529,26 @@ function residualCorrection(row) {
     plan.paused = true;
     unverified("");
   };
-  // Share one read per return across the open rows of this prescription.
+  row.discardEvidence = () => {
+    const focused = plan && document.activeElement === plan.input;
+    const affected = plan || guard;
+    clear();
+    if (focused && rxShown(button)) button.focus();
+    return affected ? result : null;
+  };
   grid.resumeResidualTrials ??= (discard = false) => {
-    // Invalidate outstanding replies even for removed rows, which grid.rows() no longer visits.
-    if (discard) edition.cancel();
+    if (discard) {
+      // Removed rows can still receive a reply or return through Undo.
+      edition.cancel();
+      const reports = grid.rows().map(drug => drug.discardEvidence?.()).filter(Boolean);
+      return reports.find(node => rxShown(node)) || reports[0];
+    }
+    // Share one read per return across the open rows of this prescription.
     let pending;
     const read = params => pending ??= api("hc/pharmacy/residuals", params, {signal: globalThis.AbortSignal?.timeout?.(15000)});
-    for (const drug of grid.rows()) drug.resumeEvidence?.(discard ? null : read);
+    for (const drug of grid.rows()) drug.resumeEvidence?.(read);
   };
   row.resumeEvidence = read => {
-    if (!read) {
-      const focused = plan && document.activeElement === plan.input;
-      clear();
-      if (focused && rxShown(button)) button.focus();
-      return;
-    }
     if (!plan?.paused) return;
     if (!manual() || plan.patient !== patientEdition()) return clear();
     return load(read);
@@ -564,8 +569,9 @@ function residualCorrection(row) {
   };
   // A denial applies to every open trial for this edition, including other rows.
   function discardTrials() {
-    grid.resumeResidualTrials(true);
-    result.replaceChildren(el("p", "残薬調整を照合できません。処方の版と権限を確かめ、処方を開き直してください。", "hc-caution"));
+    const fallback = grid.resumeResidualTrials(true);
+    const target = !fallback || grid.table.contains(row) && rxShown(button) ? result : fallback;
+    target.replaceChildren(el("p", "残薬調整を照合できません。処方の版と権限を確かめ、処方を開き直してください。", "hc-caution"));
   }
   function rejectedSource(error) {
     if (!pharmacyReferenceDenied(error) && error?.status !== 404 &&
@@ -660,7 +666,8 @@ function residualCorrection(row) {
           if (!plan) {
             const allowed = grid.evidenceScope();
             plan = {...planInput(), patient: patientEdition(),
-              owns: () => scope.current() && scope.writable() && allowed() && eligible() && !grid.rpSplit && grid.rpOf(row) === rp};
+              owns: edition.follow(() => scope.current() && scope.writable() && allowed() && eligible() &&
+                !grid.rpSplit && grid.rpOf(row) === rp)};
           }
           const {input, label, fields} = plan;
           const basis = {...values, ...change.stock, line: previous?.line};

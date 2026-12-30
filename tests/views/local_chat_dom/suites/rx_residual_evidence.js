@@ -1077,8 +1077,37 @@ async function checkManualStockOnResume() {
     denyRemoved(); await flush();
     assert.equal(active.value, "");
     assert.ok(!trial(a));
+    assert.match(content(a.moreBox), /処方の版と権限を確かめ、処方を開き直してください/);
     grid.undo();
     await flush();
+    // An unverified manual value survives undo only in the same edition.
+    for (const discard of [false, true]) {
+      const remaining = await open();
+      await loadB.onclick(); await flush();
+      const unverified = trial(b);
+      h.writes[previewRoute] = body => body.schedule_preview
+        ? {ok: false, status: 503, data: {}} : success(body);
+      await type(unverified, "22");
+      assert.match(content(b.moreBox), /手入力の試算は未確認/);
+      grid.removeRow(b);
+      if (discard) {
+        h.writes[previewRoute] = body => body.schedule_preview
+          ? {ok: false, status: 403, data: {}} : success(body);
+        await type(remaining, "24");
+        assert.ok(!trial(a));
+      }
+      h.writes[previewRoute] = success;
+      grid.undo(); await flush();
+      if (discard) {
+        assert.equal(unverified.value, "");
+        assert.ok(!trial(b));
+        assert.doesNotMatch(content(b.moreBox), /使用記録あり|手入力の試算は未確認/);
+      } else {
+        assert.equal(trial(b).value, "22");
+        assert.match(content(b.moreBox), /手入力の試算は未確認/);
+        await type(unverified, "");
+      }
+    }
     // An edition-wide discard ends *all* of its outstanding denial handlers.
     for (const remove of [false, true]) {
       await open();
