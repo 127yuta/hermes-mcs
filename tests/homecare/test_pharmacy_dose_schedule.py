@@ -534,6 +534,26 @@ class CourseScheduleTests(TestCase):
         self.assertEqual(_plan(comment="初日は夕から", first_timing="evening", **fields)["planned_doses"], 13)
         self.assertIsNone(_plan(comment="1/10まで", ends_on=None, calendar_days=7)["planned_doses"])
 
+    def test_weekly_and_monthly_notes_cannot_be_counted_as_daily(self):
+        for note in ("分1 月のみ 食前", "分１ 日のみ服用", "分３木だけ", "食直後木に服用", "朝食直前月のみ",
+                     "1日1回月のみ", "寝る前月のみ", "毎食後１錠月のみ", "週に1回服用", "1週間に1回",
+                     "4週に1回", "１週間で１回", "週に三日", "月1回", "月に１回", "２か月毎", "平日のみ服用",
+                     "月〜金 朝食後", "月～金のみ服用", "月から金まで服用", "祝日は休み", "休日以外は内服"):
+            with self.subTest(note=note):
+                plan = _plan(comment=note)
+                self.assertIsNone(plan["planned_doses"])
+                self.assertIn("free_text_non_daily", plan["unresolved_reasons"])
+        for note in ("12月1日受診", "月〜金を印字", "平日を印字", "水だけで服用", "水のみで服用"):
+            with self.subTest(note=note):
+                self.assertEqual(_plan(comment=note)["planned_doses"], 7)
+
+    def test_last_dose_note_requires_the_recorded_timing(self):
+        fields = dict(timings=["morning", "evening"], comment="最終日は朝まで")
+        self.assertEqual(_plan(**fields, last_timing="morning")["planned_doses"], 13)
+        self.assertIsNone(_plan(**fields)["planned_doses"])
+        self.assertIsNone(_plan(**fields, last_timing="evening")["planned_doses"])
+        self.assertIsNone(_plan(comment="最終日は朝から", last_timing="morning")["planned_doses"])
+
     def test_labels_and_spacing_in_comments_do_not_change_the_dosing_days(self):
         fields = dict(timings=["morning", "evening"])
         for text in ("服用年月日を印字", "調剤年月日を印刷", "生年月日を確認"):

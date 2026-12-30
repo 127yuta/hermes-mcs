@@ -961,6 +961,8 @@ def _paper_schedule_text_kinds(text):
     if schedule_text.STOP.search(compact):
         kinds.add(("stop", compact))
     for part in schedule_text.clauses(compact):
+        if schedule_text.has_frequency(part):
+            kinds.add(("frequency_text", part))
         if days := schedule_text.weekday_key(part):
             kinds.add(days)
         elif schedule_text.has_weekdays(part):

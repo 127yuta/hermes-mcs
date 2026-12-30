@@ -139,6 +139,22 @@ def test_days_of_the_week_must_match_each_timing_of_the_source_drug():
     assert day_reasons(rx) == [HOLD, ""]
 
 
+def test_weekly_and_monthly_source_notes_only_hold_the_unverified_drug():
+    for text in ("分1 月のみ 食前", "分１ 日のみ服用", "分３木だけ", "食直後木に服用", "朝食直前月のみ",
+                 "1日1回月のみ", "寝る前月のみ", "毎食後１錠月のみ", "週に1回服用", "1週間に1回",
+                 "4週に1回", "１週間で１回", "週に三日", "月1回", "月に１回", "２か月毎", "平日のみ服用",
+                 "月〜金 朝食後", "月～金のみ服用", "月から金まで服用", "祝日は休み", "休日以外は内服"):
+        assert day_reasons(_rx(text)) == [HOLD, ""], text
+    for label in ("12月1日受診", "月〜金を印字", "平日を印字", "水だけで服用", "水のみで服用"):
+        assert day_reasons(_rx(label)) == ["", ""], label
+    rx = _rx("週に1回服用")
+    extra = {"kind": "5", "text": "月に1回服用"}
+    rx["lines"][0]["direction"]["supplements"] = [extra]
+    assert day_reasons(rx) == [HOLD, ""]
+    extra["text"] = "週に1回服用"
+    assert day_reasons(rx) == ["unconfirmed", ""]
+
+
 def test_alternate_day_direction_does_not_cover_a_partial_schedule():
     rx = _rx()
     line = rx["lines"][0]

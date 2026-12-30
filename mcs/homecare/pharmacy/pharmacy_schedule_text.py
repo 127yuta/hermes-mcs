@@ -16,12 +16,21 @@ _WEEKDAYS = re.compile(rf"(?:毎週)?({_DAY}(?:[・、,/と]?{_DAY}){{0,6}})(?:�
 _DAY_LIST = re.compile(rf"[月火水木金土日]曜|{_DAY}(?:[・、,/と]?{_DAY}){{1,6}}")
 _LIMITED_DAY = re.compile(r"[月火水木金土日](?:のみ|だけ|に(?:限|服用|内服|飲))")
 _DAY_LIMIT = re.compile(
-    r"(?:^|[^\w]|毎週|朝|昼|夕|夜|起床時|就寝前|眠前|食[前後]|(?:服用|内服)(?!日)|は)"
+    r"(?:^|[^\w]|毎週|朝|昼|夕|夜|起床時|就寝[前時]?|寝る前|眠前|空腹時|食(?:直?[前後]|事中|間|2時間後)|"
+    r"分[0-9一二三四五六七八九十]{1,2}|回|錠|包|カプセル|(?:服用|内服)(?!日)|は)"
     + _LIMITED_DAY.pattern)
+_DAY_GROUP = rf"(?:平日|祝日|休日|{_DAY}(?:から|[〜~−-]){_DAY})"
+_DAY_GROUP_TEXT = re.compile(_DAY_GROUP)
+_PRINT_GROUP = re.compile(rf"(?:袋に|薬袋に|ラベルに)?{_DAY_GROUP}を?印[字刷]")
+_WATER = re.compile(r"水(?:だけ|のみ)で(?:服用|内服|飲む)(?:する)?")
+_FREQUENCY = re.compile(
+    r"隔[週月]|毎月|週間?(?:に|で|当たり|あたり)?[0-9一二三四五六七八九十]{1,3}(?:回|度|日)|"
+    r"月間?(?:に|で|当たり|あたり)?[0-9一二三四五六七八九十]{1,3}(?:回|度)|"
+    r"[0-9一二三四五六七八九十]{1,3}(?:週|[かカヶケ箇]?月)間?(?:毎|ごと|おき|置き)")
 _DATE_LABEL = re.compile(r"(?:年|交付|処方|調剤|服用)月日(?!曜)")
 _END = re.compile(r"(?:(\d{4})[年/])?(\d{1,2})[月/](\d{1,2})日?まで(?:服用|内服)?")
 _SCHEDULE_CUE = re.compile(
-    r"隔週|毎週|週[0-9一二三四五六七八九十]|[0-9]+週(?:毎|ごと|おき)|"
+    r"毎週|週[0-9一二三四五六七八九十]|"
     r"初日|最終日|[0-9]+(?:月|/)[0-9]+日?(?:から|まで)|(?:服用|内服)休止|"
     r"奇数日|偶数日|(?:[2-9]|[1-9][0-9]+)日(?:ごと|毎|に[0-9]+回)|[0-9一二三四五六七八九十]+日(?:おき|置き)|"
     r"漸減|漸増|休薬|再開|交互|指定日|必要時|適宜|透析日|疼痛時|頓[服用](?!と別包)|[0-9]+[～〜~-][0-9]+回")
@@ -154,7 +163,14 @@ def matches_spacing(kind, line, rules, slots):
 def has_weekdays(text):
     """年月日の印字と服用する曜日の列を区別する。"""
     text = _DATE_LABEL.sub(" ", text)
-    return _DAY_LIST.search(text) or _DAY_LIMIT.search(text)
+    if _PRINT_GROUP.fullmatch(text) or _WATER.fullmatch(text):
+        return False
+    return _DAY_LIST.search(text) or _DAY_LIMIT.search(text) or _DAY_GROUP_TEXT.search(text)
+
+
+def has_frequency(text):
+    """週・月単位の間隔や回数から服用日は推定しない。"""
+    return bool(_FREQUENCY.search(text))
 
 
 def other_condition(text, end):
@@ -164,4 +180,4 @@ def other_condition(text, end):
         return not (isinstance(end, str) and (not year or end.startswith(year + "-"))
                     and end.endswith(f"-{int(month):02}-{int(day):02}"))
     return (STOP.search(text) or _SCHEDULE_CUE.search(text) or ALTERNATE_DAY.search(text)
-            or has_weekdays(text))
+            or has_weekdays(text) or has_frequency(text))

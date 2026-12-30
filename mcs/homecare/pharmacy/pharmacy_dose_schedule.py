@@ -302,9 +302,10 @@ def _check_comment(item, slots, phases, reasons, rules, changes):
             _check_text(timing, slots, reasons, "free_text_non_daily", "usage_free_text_conflict",
                         "free_text_daily_unconfirmed", phases=phases, per_day=item.get("per_day"))
             continue
-        if match := re.fullmatch(r"初日(?:は)?(朝|昼|夕|起床時|就寝前|眠前)から", part):
-            first = changes[0].get("first_timing") if len(changes) == 1 else None
-            if (first or item.get("first_timing")) != _SLOT_WORDS[match[1]]:
+        if match := re.fullmatch(r"(初日|最終日)は?(朝|昼|夕|起床時|就寝前|眠前)(から|まで)", part):
+            key, marker = ("first_timing", "から") if match[1] == "初日" else ("last_timing", "まで")
+            named = changes[0].get(key) if len(changes) == 1 else None
+            if match[3] != marker or (named or item.get(key)) != _SLOT_WORDS[match[2]]:
                 _add(reasons, "free_text_daily_unconfirmed")
             continue
         kind = "alternate_day" if schedule_text.ALTERNATE_DAY.fullmatch(part) else schedule_text.weekday_key(part)
