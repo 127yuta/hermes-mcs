@@ -41,6 +41,27 @@ async function checkEvidence() {
     assert.deepEqual(h.reads.filter(([r]) => r === route), [[route, {patient: 1, prescription: 7, part: "evidence"}]]);
     assert.match(content(area), /処方　28日分.*交付案　28日分.*手持ち（使用後）　0錠.*使用記録あり　7錠/s);
     assert.doesNotMatch(content(area), /交付実績|7日分/);
+    const byName = () => {
+      const d = evidence(rx), match = d.reconciliation;
+      Object.assign(d.counts[0], {drug_name: rx.lines[0].drug_name, drug_code: "", code_system: "", reasons: ["name_only", "in_use"]});
+      Object.assign(match.uses[0], {state: "recheck", reasons: ["name_only"], suggested_days: 7});
+      Object.assign(match.lines[0], {use_id: null, active_days: null, reasons: ["name_only"]});
+      return d;
+    };
+    h.answers[route] = byName();
+    await load.onclick();
+    assert.match(content(area), /規格を確認.*使用量　7錠/s);
+    assert.doesNotMatch(content(area), /手持ち（使用後）|使用記録あり|7日分|交付日数を試算/);
+    for (const alter of [d => d.reconciliation.uses[0].cancelled_at = 123,
+      d => d.reconciliation.uses[0].line_no++, d => d.reconciliation.uses[0].current_version++,
+      d => d.reconciliation.uses[0].line_key = null, d => d.reconciliation.uses[0].drug_key = "690000099",
+      d => d.counts[0].version++, d => d.counts[0].drug_name += "別", d => d.counts[0].drug_code = "690000099",
+      d => d.reconciliation.uses.push({...d.reconciliation.uses[0], use_id: 32})]) {
+      const data = h.answers[route] = byName();
+      alter(data);
+      await load.onclick();
+      assert.doesNotMatch(content(area), /7錠|7日分|手持ち（使用後）/);
+    }
     // Competing 28→21 and 28→14 day answers leave the original 28 days in force.
     const conflict = h.answers[route] = evidence(rx);
     const {basis, lines} = conflict.reconciliation;
@@ -131,6 +152,79 @@ async function checkEvidence() {
     assert.deepEqual(form.grid.collect().lines, before);
     assert.equal(h.posts.length, 0);
     form.remove();
+
+    // An older line has neither a dose nor a stored Rp number. Only the server's
+    // explicit mapping identifies its Rp, and the stock unit says nothing about dosage.
+    const legacy = rxPreviousRecord({rp_numbers: [1], mixes: [], prep_groups: []});
+    legacy.lines = [{drug_name: "合成薬A", dosage: null, direction: null, days: null, timings: [], rp_no: null,
+      drug_code: null, code_system: null, quantity_unit: "", total_unit: ""}];
+    const inspectLegacy = async (units, unit) => {
+      const stockUnit = unit || "日分";
+      const oldRecord = {...legacy, lines: [{...legacy.lines[0], ...units}]};
+      const older = h.run("rxForm")(1, oldRecord, () => assert.fail("read only"));
+      document.body.append(older);
+      await settle();
+      button(older, "処方内容").click();
+      const [line] = older.grid.rows();
+      line.openMore();
+      const read = button(line.moreBox, "残薬調整を確認");
+      assert.ok(read && !read.parentNode.hidden, "legacy " + stockUnit);
+      const legacyData = h.answers[route] = evidence({...oldRecord, lines: [{...oldRecord.lines[0], rp_no: 1,
+        drug_code: "", code_system: "", dosage: {unit}}]});
+      const reasons = unit ? ["name_only"] : ["name_only", "check_unit"];
+      Object.assign(legacyData.counts[0], {drug_name: "合成薬A", unit: stockUnit, reasons});
+      Object.assign(legacyData.reconciliation.uses[0], {state: "recheck", unit: stockUnit, drug_key: "合成薬A", reasons});
+      Object.assign(legacyData.reconciliation.lines[0], {use_id: null, double_reduction_guard: false, reasons});
+      await read.onclick();
+      assert.ok(content(line.moreBox).includes("使用量　7" + stockUnit + "・服用日数未確認"));
+      assert.doesNotMatch(content(line.moreBox), /手持ち（使用後）|使用記録あり|交付日数を試算|剤を分ける/);
+      return {older, read, line, legacyData, reasons};
+    };
+    for (const [units, unit] of [
+      [{daily_quantity: 1, quantity_unit: "錠"}, "錠"],
+      [{total_quantity: 14, total_unit: "g"}, "g"],
+      [{daily_quantity: 1, quantity_unit: "錠", total_quantity: 14, total_unit: "g"}, "錠"],
+    ]) {
+      const {older, read, line, legacyData} = await inspectLegacy(units, unit);
+      const original = legacyData.reconciliation.basis.original_prescription.lines[0];
+      original.unit = "包";
+      await read.onclick();
+      assert.doesNotMatch(content(line.moreBox), /使用量/);
+      original.unit = unit;
+      line.inputs.unit.value = unit;
+      await read.onclick();
+      assert.doesNotMatch(content(line.moreBox), /使用量/);
+      older.remove();
+    }
+    const {older, read, line, legacyData, reasons} = await inspectLegacy({}, null);
+    assert.match(content(line.moreBox), /規格と処方の単位.*使用量　7日分.*服用日数未確認/s);
+    assert.doesNotMatch(content(line.moreBox), /手持ち（使用後）|使用記録あり|交付日数を試算/);
+    const recCheck = legacyData.reconciliation;
+    const afterInquiry = recCheck.basis.effective_after_inquiry.lines[0];
+    for (const [conflict, missing] of [[true, false], [false, true], [true, true]]) {
+      afterInquiry.conflict = conflict;
+      recCheck.lines[0].reasons = missing ? [...reasons, "residual_item_unconfirmed"] : reasons;
+      await read.onclick();
+      const facts = content(line.moreBox);
+      assert.match(facts, /薬剤名のみ一致　規格と処方の単位を確認/);
+      assert.equal(facts.match(/要確認　照会の回答と反映先/g)?.length, 1);
+      assert.equal(facts.includes("回答が競合"), conflict);
+      assert.equal(facts.includes("減数に使った残薬が不明"), missing);
+      assert.match(facts, /使用量　7日分.*服用日数未確認/s);
+      assert.doesNotMatch(facts, /手持ち（使用後）|使用記録あり|交付日数を試算/);
+    }
+    afterInquiry.conflict = false;
+    recCheck.lines[0].reasons = reasons;
+    const target = legacyData.reconciliation.basis.original_prescription.lines[0];
+    for (const field of [{unit: "錠"}, {rp_no: 2}, {line_key: "rx:7:pos:5"}]) {
+      const saved = {...target};
+      Object.assign(target, field);
+      await read.onclick();
+      assert.doesNotMatch(content(line.moreBox), /7日分/);
+      Object.assign(target, saved);
+    }
+    assert.equal(h.posts.length, 0);
+    older.remove();
 
     // The saved prescription was edited while the inquiry was still pending.
     const edited = rxPreviousRecord();

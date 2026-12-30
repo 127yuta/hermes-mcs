@@ -6233,6 +6233,7 @@ div.visit-run-work { padding-inline: var(--space-12); }
     }
   }
 }
+.rx-period-date { display: inline-block; max-width: 100%; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .visit-run .residual-counter { border-top: 1px solid var(--line); padding-block: var(--space-10); }
 .visit-run .residual-counter .work-fields { align-items: end; gap: var(--space-8); }
 @media (min-width: 900px) {
