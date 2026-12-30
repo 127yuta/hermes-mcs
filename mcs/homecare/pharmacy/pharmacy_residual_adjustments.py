@@ -73,6 +73,20 @@ def _active_schedules(line):
             if isinstance(inst, dict) and inst.get("status") not in ("none", "not_applicable")]
 
 
+def _period_rule(row, rule):
+    """一部の時点だけの段階から、指示全体の開始・終了を補わない。"""
+    value = rule.get("value") or {}
+    if value.get("pattern") != "titration":
+        return rule
+    scopes = [step["timings"] for step in value.get("steps", ()) if step.get("timings")]
+    if scopes:
+        slots = set(rule.get("timings") or expected_mod.line_timings(row))
+        if not slots or any(not slots.issubset(scope) for scope in scopes):
+            # 日付を求めるときだけ段階を外す。薬品行・指示の明示日と元の照合内容は保つ。
+            return {**rule, "value": {**value, "steps": []}}
+    return rule
+
+
 def _effective_period(raw_line):
     """服用開始・終了は同じ期間判定から得る。開始不明の指示に薬品行の日付を補わない。"""
     row = {**raw_line, "started_on": raw_line.get("started_on"), "ended_on": raw_line.get("ended_on"),
@@ -87,6 +101,8 @@ def _effective_period(raw_line):
                or rule.get("starts_on") not in (None, start) for rule in rules):
             start = None
         return start, None
+    if rules:
+        row["schedule_instructions"] = [_period_rule(row, rule) for rule in rules]
     period = expected_mod.line_period(row, None)
     if period["mark"] == "unknown" and not rules:
         return row["started_on"], None

@@ -816,6 +816,27 @@ def test_an_exception_for_one_timing_cannot_bound_an_unresolved_line(world, valu
     assert (row["started_on"], row["ended_on"]) == ("2027-01-04", None)
 
 
+@pytest.mark.parametrize("slots,step_slots,line_end,rule_end,expected", [
+    ([], ["bedtime"], None, None, None),
+    (["morning", "bedtime"], ["bedtime"], None, None, None),
+    (["morning", "bedtime"], ["morning", "bedtime"], None, None, "2027-01-16"),
+    ([], None, None, None, "2027-01-16"),
+    ([], ["bedtime"], "2027-01-31", None, "2027-01-31"),
+    (["morning", "bedtime"], ["bedtime"], None, "2027-01-23", "2027-01-23"),
+])
+def test_titration_only_bounds_the_timings_covered_by_its_steps(world, slots, step_slots, line_end, rule_end, expected):
+    db, pharm, _, patient, _ = world
+    drug = line(started_on="2027-01-04", ended_on=line_end, days=28, per_day=2, timings=slots,
+                amount="2", usage="1日2回朝食後と就寝前")
+    steps = [{"quantity": EOD7["quantity"], "starts_on": start, "ends_on": end,
+              **({"timings": step_slots} if step_slots else {})}
+             for start, end in [("2027-01-04", "2027-01-10"), ("2027-01-11", "2027-01-16")]]
+    schedule = _schedule(1, {"pattern": "titration", "steps": steps}, ends_on=rule_end)
+    target = _rx(db, pharm, patient, [drug], instructions=[schedule])
+    row, = _ro(db, patient, target["prescription_id"])["effective_prescription"]["lines"]
+    assert (row["started_on"], row["ended_on"]) == ("2027-01-04", expected)
+
+
 @pytest.mark.parametrize("start", ["2027-01-04", None])
 def test_partial_line_schedule_splits_from_daily_sibling(world, start):
     db, pharm, _, patient, _ = world
