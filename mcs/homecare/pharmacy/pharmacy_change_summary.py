@@ -190,14 +190,22 @@ def _row_ref_data(row):
     }
 
 
+def _after_ref(pos, row):
+    # 指定があるのに該当行がない場合も番号は残す。前回の行から別の薬に結び直さない。
+    if pos is None:
+        return None
+    ref = {"position": pos}
+    if row is not None and row["position"] != pos:
+        ref["stored_position"] = row["position"]
+    return ref
+
+
 def _draft_record(pid, current, row, pos, inverse, edition, kind, fields, timings):
     slots = _timings(row["line"].get("timings"))
     if timings is not None:
         slots = [slot for slot in slots if slot in timings]
     before = dict(edition, position=inverse[pos]) if pos in inverse else None
-    after = {"position": pos}
-    if row["position"] != pos:
-        after["stored_position"] = row["position"]
+    after = _after_ref(pos, row)
     return {
         "patient_id": pid, "source_key": current.get("source_id"),
         "department": current.get("department"), "base_edition": edition, "before_ref": before, "after_ref": after,
@@ -223,18 +231,15 @@ def _medication_records(pid, current, rows, edition):
         if item.get("relation") == "none" and item.get("confirmation") == "confirmed":
             continue
         pos = item.get("position")
-        row = rows.get(pos) if _valid_pos(pos) else None
+        _chk("position" not in item or _valid_pos(pos), "medication_changes")
+        row = rows.get(pos)
         before = item.get("previous") if isinstance(item.get("previous"), dict) else {}
         before_ref = None
         if all(before.get(k) is not None for k in ("prescription_id", "version", "position")):
             before_ref = {k: before.get(k) for k in (
-                "prescription_id", "version", "line_id", "origin_position", "stored_position", "position", "rp_no")
+                "prescription_id", "version", "line_id", "origin_position", "stored_position", "position")
                 if before.get(k) is not None}
-        after_ref = None
-        if row is not None:
-            after_ref = {"position": row["idx"]}
-            if row["position"] != row["idx"]:
-                after_ref["stored_position"] = row["position"]
+        after_ref = _after_ref(pos, row)
         reason = item.get("evidence") == "change_reason" and positive(item.get("reason_id"))
         record = {
             "patient_id": pid, "source_key": current.get("source_id"),
@@ -633,7 +638,9 @@ def summarize_change_comparison(current, *, patient_id, comparison=None, continu
     grouped = _coerce_grouped(pid, current, comparison or {}, entry, rows, pairs,
                               change_records, grouped_changes, grouping_options)
     comparison_state = _cmp_state(comparison or {})
-    reference_rows, reference_pairs = rows, pairs
+    # 下書きの中止・休止は前回の行だけを指す。今回行への逆引きは明示の比較資料に限る。
+    reference_rows = rows
+    reference_pairs = pairs if change_records is not None or grouped_changes is not None else {}
     if comparison_state in _FETCH_STATES or entry.get("status") in _FETCH_STATES:
         reference_rows, reference_pairs = {}, {}
     refs, previous_only = _references(entry, grouped, reference_rows, reference_pairs, comparison or {},

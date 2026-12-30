@@ -14,6 +14,7 @@
 | 比較の `marks.lines[].position`・`groups`/`mixes` の `positions`・`instruction_comparison` の `current_positions`・`line_pairs` の今回側 | 今回の行の配列順 |
 | 比較の `previous_position`・`marks.missing`・`previous_positions`・`line_pairs` の前回側 | 前回の行の配列順（今回の行とは照合しない） |
 | 引継ぎ `rows[].position` | 今回の行の配列順（`source.position` は前回の配列順、`stored_position` は保存位置） |
+| 薬ごとの変更 `medication_changes[].position` | 今回の行の配列順。剤番号は該当する今回行から取る。中止・休止で前回行しか分からない場合は、今回の薬に結び付けない。 |
 | 指示の `positions`・`targets`、`prep_groups`、`missing_inputs` の行番号 | 今回の行の配列順（`rp`/`group`/`mix` は各番号） |
 | 継続計画 `lines[].position`・`rp_groups[].positions` | 今回の行の保存位置 `lines[].position`（欠番があり得る。無ければ配列順） |
 
