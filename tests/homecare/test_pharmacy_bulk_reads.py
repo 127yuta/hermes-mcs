@@ -20,7 +20,7 @@ from unittest.mock import patch
 import homecare_api
 import homecare_testkit as kit
 from rx_testkit import line as rx_line
-from test_pharmacy_medication_changes import _World, _world
+from test_pharmacy_medication_changes import _World, _item, _ref, _world
 
 SIZES = (1, 12, 60)  # 60薬は2薬ずつの30剤
 SCENARIOS = ("normal", "changed1", "undecided")
@@ -235,6 +235,24 @@ class BulkReads(TestCase):
         for key in sorted(measurements):
             size, selects, _ = measurements[key]
             print(f"preview entry_summary {key[0]:9s} {key[1]:2d}薬: 応答{size}バイト 照会{selects}件（初回・再読同一）")
+
+    def test_next_regular_outlook_later_stop_has_no_per_drug_queries(self):
+        measurements = {}
+        for count in SIZES:
+            with self.subTest(count=count):
+                with build(count, "changed1") as (db, w, previous, body, _order):
+                    stop_line = dict(lines_for(1)[0], drug_name="合成中止薬", drug_code="699999999")
+                    change = _item("stop", start="2027-01-10", previous=_ref(previous, min(2, count)))
+                    w.create("2027-01-10", [stop_line], kind="temporary", institution="合成別院", changes=[change])
+                    first, counts, size = self.check_pair(
+                        db, lambda: w.write("prescription.preview", dict(body, next_regular_outlook=True)),
+                        f"next_regular_outlook/{count}")
+                    outlook = first["next_regular_outlook"]
+                    self.assertIn(outlook["status"], ("ready", "unknown"))
+                    self.assertEqual(len(first["lines"]), count)
+                    measurements[count] = counts["select"], counts["total"]
+                    print(f"next_regular_outlook {count:2d}薬: 応答{size}バイト 照会{counts['select']}件（初回・再読同一）")
+        self.assertEqual(len(set(measurements.values())), 1, f"薬数比例の照会 {measurements}")
 
     def test_pharmacist_diff_read_has_no_writes_or_per_drug_queries(self):
         measurements = {}
