@@ -1,7 +1,8 @@
 """#1735 K01〜K06（注射・PCA）の操作を、常駐画面の職員セッションで薬剤師と事務に分けて通す。すべて合成。
 
 通信ソケットを開かず、常駐画面の HTTP 処理にセッション Cookie と CSRF を渡す。画面の操作と認証基盤（tailnet・
-パスキー）は確かめない。「準備」は台帳や職員の用意だけで、操作の結果は公開 API の応答と台帳で確かめる。"""
+パスキー）は確かめない。処方は手入力だけで、処方せんQR・お薬手帳QRと年表の比較表示（K05 の比較不能など）は
+通さない。「準備」は台帳や職員の用意だけで、操作の結果は公開 API の応答と台帳で確かめる。"""
 from copy import deepcopy
 from datetime import date, timedelta
 from pathlib import Path
@@ -34,8 +35,13 @@ def _injection(name, rp_no, route, **fields):
     return line(name, rp_no, form="5", amount="1", unit="袋", route=route, total_quantity=1, total_unit="袋", **fields)
 
 
-def _z():
-    return line("合成内服Z", 2, form="1", amount="1", unit="錠", days=7, drug_code="690000009")
+def _z(rp_no=2):
+    return line("合成内服Z", rp_no, form="1", amount="1", unit="錠", days=7, drug_code="690000009")
+
+
+def _clinical(values):
+    """訂正で送る内容(処方日と医療機関は変えない)。"""
+    return {key: values[key] for key in ("lines", "prep_groups", "mixes", "instructions")}
 
 
 class StaffInjectionK(TestCase):
@@ -81,9 +87,13 @@ class StaffInjectionK(TestCase):
 
     # ---- 台帳の照合 ----
     def ledger(self):
+        """全表の内容。職員セッションの利用時刻は要求のたびに更新され得るので、業務の書込みに数えない。"""
         tables = [name for name, in self.db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%'")]
-        return {name: [tuple(row) for row in self.db.execute(f'SELECT * FROM "{name}"')] for name in tables}
+        rows = {name: [dict(row) for row in self.db.execute(f'SELECT * FROM "{name}"')] for name in tables}
+        for session in rows["staff_sessions"]:
+            del session["last_used_at"]
+        return rows
 
     def stored(self, record):
         return prescriptions.prescription(self.db, record["prescription_id"])
@@ -129,12 +139,15 @@ class StaffInjectionK(TestCase):
 
     # ---- 合成の処方 ----
     def pca(self, confirmed_by=None, *, evidence="合成根拠1", route="continuous_sc", device="合成ポンプ1", rate="1",
-            applied_at="2027-01-04T09:00", scope="line"):
-        """PCA 無効の持続投与。``confirmed_by`` が無ければ未確認。"""
+            applied_at="2027-01-04T09:00", scope="line", bolus=None):
+        """持続投与。``bolus`` が無ければ PCA 無効、``confirmed_by`` が無ければ未確認。"""
         confirmation = ({"status": "confirmed", "evidence_version": evidence, "evidence_date": "2027-01-04",
                          "confirmed_by": self.ids[confirmed_by]} if confirmed_by else {"status": "unconfirmed"})
+        added = ({"pca_status": "enabled", "lockout_minutes": 15,
+                  "bolus": {"amount": bolus, "unit": "mL", "basis": "product"}}
+                 if bolus else {"pca_status": "disabled"})
         return _instruction(
-            "narcotic_pca", 1, scope=scope, narcotic_status="narcotic", route=route, pca_status="disabled",
+            "narcotic_pca", 1, scope=scope, narcotic_status="narcotic", route=route, **added,
             applied_at=applied_at, device_kind=device,
             basal_rate={"amount": rate, "numerator_unit": "mL", "time_unit": "hour"},
             concentration={"numerator_amount": "10", "numerator_unit": "mg", "denominator_amount": "1",
@@ -157,30 +170,21 @@ class StaffInjectionK(TestCase):
                 self.refused_create(role, self.values([self.pca(name, evidence="合成根拠2")], institution="合成別院"),
                                     at_preview=at_preview)
 
-        # K06 機器と経路の変更、K03 流量と適用日時の変更。古い根拠は誰も持ち越せない。
-        changes = {
-            "K06": (dict(route="continuous_iv", device="合成ポンプ2"), dict(route="continuous_iv")),
-            "K03": (dict(rate="2", applied_at="2027-01-04T14:30"), {}),
-        }
-        for case, (pca_fields, line_fields) in changes.items():
-            def edited(name, evidence, instruction_fields=pca_fields, lines=line_fields):
-                items = [self.pca(name, evidence=evidence, **instruction_fields)]
-                values = self.values(items, **lines)
-                return {key: values[key] for key in ("lines", "prep_groups", "mixes", "instructions")}
+        # K03 流量と適用日時の変更。古い根拠は、確認した A 本人を含め誰も持ち越せない。
+        def edited(name, evidence):
+            return _clinical(self.values([self.pca(name, evidence=evidence, rate="2", applied_at="2027-01-04T14:30")]))
 
-            with self.subTest(case=case):
-                record = self.stored(first)
-                for role in ("事務", "薬剤師B"):
-                    self.refused_edit(role, record, edited("薬剤師A", "合成根拠1"), "instructions.1.reconfirm")
-                    # 根拠を新しくしても、前の薬剤師の名前では記録できない。
-                    self.refused_edit(role, record, edited("薬剤師A", "合成根拠3"), "instructions.1.confirmed_by",
-                                      at_preview=False)
-                self.refused_edit("事務", record, edited("事務", "合成根拠3"), "instructions.1.confirmed_by")
+        record = self.stored(first)
+        for role in ("薬剤師A", "事務", "薬剤師B"):
+            self.refused_edit(role, record, edited("薬剤師A", "合成根拠1"), "instructions.1.reconfirm")
+        # 根拠を新しくしても、別の人は A の名前で記録できない。
+        for role in ("事務", "薬剤師B"):
+            self.refused_edit(role, record, edited("薬剤師A", "合成根拠3"), "instructions.1.confirmed_by",
+                              at_preview=False)
+        self.refused_edit("事務", record, edited("事務", "合成根拠3"), "instructions.1.confirmed_by")
 
         # 交代: A が開いた確認済みの下書きを、B も事務も保存できない。
-        values = {key: value for key, value in self.values(
-            [self.pca("薬剤師A", evidence="合成根拠4", device="合成ポンプ2")]).items()
-            if key in ("lines", "prep_groups", "mixes", "instructions")}
+        values = _clinical(self.values([self.pca("薬剤師A", evidence="合成根拠4", device="合成ポンプ2")]))
         draft = self.request("薬剤師A", values, first)
         for role in ("薬剤師B", "事務"):
             with self.subTest(role=role):
@@ -194,6 +198,53 @@ class StaffInjectionK(TestCase):
             self.pca("薬剤師B", evidence="合成根拠5", device="合成ポンプ2")]), written)
         self.assertEqual(checked["instructions"][0]["value"]["confirmation"]["confirmed_by"], self.ids["薬剤師B"])
 
+    def test_k06_device_and_route_each_save_after_a_recheck(self):
+        record = self.save("薬剤師A", self.values([self.pca("薬剤師A")]))
+        # 機器だけ、次に経路だけを変える。直前の確認の根拠は拒否し、再確認した薬剤師が保存する。
+        cases = (("機器", "薬剤師B", {"device": "合成ポンプ2"}, {}),
+                 ("経路", "薬剤師A", {"device": "合成ポンプ2", "route": "continuous_iv"}, {"route": "continuous_iv"}))
+        for case, checker, pca_fields, line_fields in cases:
+            with self.subTest(case=case):
+                previous = record["instructions"][0]["value"]["confirmation"]
+                old_name, = [role for role, staff in self.ids.items() if staff == previous["confirmed_by"]]
+                old = self.pca(old_name, evidence=previous["evidence_version"], **pca_fields)
+                for role in ("薬剤師A", "薬剤師B", "事務"):
+                    self.refused_edit(role, record, _clinical(self.values([old], **line_fields)),
+                                      "instructions.1.reconfirm")
+                new = self.pca(checker, evidence=f"合成{case}再確認", **pca_fields)
+                record = self.save(checker, _clinical(self.values([new], **line_fields)), record)
+                self.assertEqual(record["instructions"], [new])
+                self.assertEqual(record["lines"][0]["route"], line_fields.get("route", "continuous_sc"))
+
+    def test_k04_additional_dose_and_separate_rescue_are_corrected_separately(self):
+        rescue = _instruction("schedule", 2, pattern="prn_conditional", condition="合成の突出痛時",
+                              min_interval_hours=2,
+                              quantity={"amount": "1", "unit": "錠", "basis": "product", "meaning": "single"})
+        lines = [_injection("合成麻薬持続注", 1, "continuous_sc"),
+                 line("合成レスキュー内服", 2, form="2", times=2, drug_code="690000003"), _z(3)]
+        pca = self.pca("薬剤師A", bolus="0.5")
+        first = self.save("薬剤師A", self.values([pca, rescue], lines=lines))
+        self.assertEqual(first["instructions"], [pca, rescue])
+
+        # 別のレスキューだけの訂正は事務も保存でき、追加投与量と薬剤師の確認は変わらない。
+        more_rescue = deepcopy(rescue)
+        more_rescue["value"]["quantity"]["amount"] = "2"
+        second = self.save("事務", {"instructions": [pca, more_rescue]}, first)
+        self.assertEqual(second["instructions"], [pca, more_rescue])
+
+        # 追加投与量の訂正は、古い確認のままでは誰も保存できず、再確認してもレスキューは変わらない。
+        old = self.pca("薬剤師A", bolus="1")
+        for role in ("薬剤師A", "薬剤師B", "事務"):
+            self.refused_edit(role, second, {"instructions": [old, more_rescue]}, "instructions.1.reconfirm")
+        claimed = self.pca("薬剤師A", evidence="合成追加投与再確認", bolus="1")
+        for role in ("薬剤師B", "事務"):
+            self.refused_edit(role, second, {"instructions": [claimed, more_rescue]}, "instructions.1.confirmed_by",
+                              at_preview=False)
+        checked = self.pca("薬剤師B", evidence="合成追加投与再確認", bolus="1")
+        third = self.save("薬剤師B", {"instructions": [checked, more_rescue]}, second)
+        self.assertEqual(third["instructions"], [checked, more_rescue])
+        self.assertEqual(third["lines"], first["lines"])
+
     def test_retained_confirmation_allows_office_edits_of_other_fields(self):
         first = self.save("薬剤師A", self.values([self.pca("薬剤師A")]))
         for role, note in (("事務", "合成メモ1"), ("薬剤師B", "合成メモ2")):
@@ -201,7 +252,7 @@ class StaffInjectionK(TestCase):
                 edited = self.save(role, {"note": note}, self.stored(first))
                 self.assertEqual((edited["note"], edited["instructions"]), (note, first["instructions"]))
 
-    def test_k05_and_k01_office_transcription_is_not_refused_and_fills_nothing(self):
+    def test_k05_office_transcription_is_not_refused_and_fills_no_weight(self):
         # K05: 事務が体重あり・なしの指示を未確認で保存する。体重は補わず、調剤は確認待ちで止まる。
         weighed = self.pca()
         weighed["value"]["basal_rate"].update(per_kg=True, weight_kg="50")
@@ -218,7 +269,8 @@ class StaffInjectionK(TestCase):
                 self.refused(role, "dispensing.step", {"id": order["order_id"], "expected_version": order["version"],
                              "step": "packaging", "action": "done"}, status=409, error="unconfirmed_instruction")
 
-        # K01: 自己注射の本数から投与日を作らない。内服 7 日分だけが次回日になる。
+    def test_k01_self_injection_alone_has_no_next_date(self):
+        # 自己注射の本数から投与日を作らない。注射だけなら次回日は不明、内服 7 日分を加えると日付が出る。
         scenario = catalog.replay("K01")
         detail = scenario["events"][0]["detail"]
         count, unit = detail["quantity"], detail["unit"]
@@ -226,10 +278,13 @@ class StaffInjectionK(TestCase):
                    route="subcutaneous")
         injection = _instruction("injection", 1, route="subcutaneous", technique="self_injection", device="pen",
                                  dispensed_units={"count": count, "unit": unit})
-        values = self.values([injection], lines=[pen, _z()], issued_on="2027-02-01", institution="合成医院")
+        values = self.values([injection], lines=[pen], issued_on="2027-02-01", institution="合成医院")
         saved = self.save("事務", values)
         self.assertEqual([saved["lines"][0][key] for key in ("started_on", "days", "ended_on")], [None, None, None])
-        shown = self.screens["事務"].request(f"expected-next?patient_id={self.pid}")["expected"]
+        route = f"expected-next?patient_id={self.pid}"
+        self.assertIsNone(self.screens["事務"].request(route)["expected"])
+        self.save("事務", _clinical(self.values([injection], lines=[pen, _z()])), saved)
+        shown = self.screens["事務"].request(route)["expected"]
         self.assertEqual(shown["expected"], (date(2027, 2, 1) + timedelta(days=7)).isoformat(), shown)
 
     def test_k02_dispensing_order_after_a_diluent_correction(self):
