@@ -918,7 +918,7 @@ def create(db, values, *, actor, expected_source_version=None, expected_patient_
 
 def update_tx(db, prescription_id, values, *, expected_version, actor,
               expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
-              expected_digest=UNREVIEWED, evidence=None, ctx=None):
+              expected_digest=UNREVIEWED, evidence=None, ctx=None, rp_split=UNREVIEWED):
     """The checked prescription replacement inside a caller's transaction.
 
     ``evidence`` controls the one-time marker update and contributes to the audit, as in ``create_tx``."""
@@ -941,6 +941,14 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     links = _correction_links(db, before)
     review = _correction_review(
         db, before, values, row, lines, prep, copy_rows, links, ctx, reviewing=expected_digest is not UNREVIEWED)
+    if rp_split is not UNREVIEWED:
+        import pharmacy_rp_split_review as split_review
+
+        if expected_digest is UNREVIEWED:
+            raise InvalidFields(["expected_digest"])
+        recorded = split_review.review(db, review, expected_version, rp_split, ctx,
+                                       onetime=(evidence or {}).get("onetime"))
+        evidence = dict(evidence or {}, rp_split=recorded)
     if expected_digest is not UNREVIEWED and expected_digest != review["digest"]:
         raise InvalidFields(["expected_digest"])
     if "medication_changes" in prep:

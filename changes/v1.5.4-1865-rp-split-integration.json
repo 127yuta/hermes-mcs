@@ -1,0 +1,7 @@
+{
+  "category": "added",
+  "title": "照会回答に基づいて日数が変わる薬を別の剤に分ける",
+  "summary": "ログインした薬剤師が回答を確認して薬と短縮後の日数を指定すると、処方の訂正時に元の剤と各行の対応を残せます。確認後に回答が変わると保存を止めます。照会の結果、残薬の使用、交付、在庫は更新しません。",
+  "upgrade": "追加操作は不要です。通常の処方訂正の手順は変わりません。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_rp_split_review.py", "mcs/homecare/pharmacy/pharmacy_api.py"]
+}
