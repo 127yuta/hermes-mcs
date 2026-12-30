@@ -1,4 +1,5 @@
 """処方の再照合用に、数えた現物、申告、既に使った数量、処方元の見込みを別々に読む。"""
+from collections import defaultdict
 from contextlib import nullcontext
 import hashlib
 import json
@@ -7,6 +8,7 @@ import homecare_links
 from homecare_records import record_id
 from homecare_store import read_snapshot
 import pharmacy_expected as expected
+import pharmacy_residual_dispensing as dispensing
 import pharmacy_home_observations as home
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_allocation as allocation
@@ -154,15 +156,48 @@ def _supply(db, patient, rx, source):
             "adjustments": adjustments, "forecast": forecast}
 
 
-def read(db, patient, prescription, *, actor=None, allowed=None):
+def confirmed_breakdowns(rx, data):
+    """確定した期間を、保存済みの使用日数と同じ薬の調剤記録で説明できる行だけを返す。"""
+    review = data["reconciliation"]
+    basis = review["basis"]
+    items = {item["item_key"] for item in data["counts"]
+             if item["remaining"] == 0 and set(item["reasons"]) == {"in_use"}}
+    active = {u["use_id"]: u for u in review["uses"]
+              if u["item_key"] in items and u["state"] == "active" and not u["reasons"]}
+    records = defaultdict(list)
+    for record in basis["dispensing_records"]:
+        if record["line_key"]:
+            records[record["line_key"]].append(record)
+    uncertain = {row["reviewed_position"] for row in basis["stale_unmatched"]}
+    source = {line["line_key"]: line for line in basis["original_prescription"]["lines"]}
+    for line in review["lines"]:
+        key = line["line_key"]
+        use = active.get(line["use_id"])
+        target = source[key]
+        number = target["ordinal"]
+        stored = rx["lines"][number - 1]
+        if (not use or use["line_key"] != key or use["prescription_version"] != rx["version"]
+                or use["line_no"] != number or len(records[key]) != 1
+                or line["position"] in uncertain or stored["position"] != line["position"]
+                or line["reasons"] or line["zero_delivery_check"] or line["not_dispensed"] or line["delivery_conflict"]
+                or not line["active_days"] or not line["planned_days"]
+                or line["planned_days"] != line["effective_days"] or line["planned_days"] != target["days"]):
+            continue
+        record, = records[key]
+        if (record["days"] and record["days"] + line["active_days"] == line["planned_days"]
+                and dispensing.same_daily_record(stored, record, rx["version"])):
+            yield number, use, record
+
+
+def read(db, patient, prescription, *, actor=None, allowed=None, for_continuation=False):
     """A single patient and prescription version. No inventory allocation and no writes."""
     with nullcontext() if db.in_transaction else read_snapshot(db):
         patient, prescription = record_id(patient), record_id(prescription)
         homecare_links.require_patient_scope(db, patient, allowed)
-        return _read(db, patient, prescription, actor, allowed)
+        return _read(db, patient, prescription, actor, allowed, for_continuation)
 
 
-def _read(db, patient, prescription, actor, allowed):
+def _read(db, patient, prescription, actor, allowed, for_continuation):
     if not db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE patient_id=? AND prescription_id=? "
                       "AND voided_at IS NULL", (patient, prescription)).fetchone():
         raise ValueError("not_found")
@@ -178,7 +213,8 @@ def _read(db, patient, prescription, actor, allowed):
             "counts": counts, "visits": _visits(db, patient), "orders": orders,
             "places": list(_places(db, patient, prescription, {c["item_key"] for c in counts})),
             "supply": _supply(db, patient, rx, source)}
-    if actor is not None:
+    if actor is not None and (not for_continuation or any(
+            u["scope"] == "selected" and not u["cancelled_at"] for item in counts for u in item["uses"])):
         data["reconciliation"] = reconciliation.for_evidence(db, rx, items, actor=actor, allowed=allowed)
     data["revision"] = hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
     return data

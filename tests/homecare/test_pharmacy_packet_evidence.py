@@ -382,6 +382,149 @@ class PacketImpactTest(TestCase):
         self.assertEqual(len(result["pending"]), 5)
         self.assertTrue(all(r["observations"] for r in result["pending"]))
 
+    def test_a_corrected_sparse_prescription_keeps_the_drug_observed_at_the_old_position(self):
+        for legacy in (False, True):
+            for number in (3, 2):
+                with self.subTest(legacy=legacy, number=number):
+                    self._sparse_observation(legacy, number)
+
+    def test_partial_observation_of_a_contiguous_prescription_keeps_other_targets(self):
+        for number in (2, 3):
+            with self.subTest(number=number):
+                self._sparse_observation(False, number, sparse=False)
+
+    def test_unverified_planned_companion_does_not_make_the_set_complete(self):
+        self.old["_packet_positions"] = [2, None, None, None, None]
+        self.change = self.sample._change(self.sample._stop(timings=[]), key=20)
+        result = self.result()
+        self.assertTrue(result["slots"])
+        self.assertEqual(result["slots"][0]["changes"][0]["planned_companions"], [])
+        self.assertEqual({item["reason"] for item in result["pending"]}, {"target_unknown"})
+        self.assertFalse(result["complete"])
+
+    def _sparse_course(self, *, sparse=True):
+        from homecare_store import transaction
+
+        db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "synthetic.db")
+        self.addCleanup(db.close)
+        actor, patient = kit.staff_and_patient(db)
+        homecare_links.link(db, patient, 11, actor=actor)
+        options = dict(registry=kit.REGISTRY, allowed={11}, actor_context=dict(resident=True, auth_method="session", staff_id=actor))
+        day = "2026-01-10"
+        visit = homecare_visits.create(db, kit.REGISTRY, dict(patient_id=patient, staff_id=actor,
+                                       kind="pharmacy.home_visit", visit_date=day), actor=actor)
+        lines = [line("合成薬" + name, i, days=5, per_day=1, timings=["evening"], started_on=day,
+                      drug_code=f"69000000{i}") for i, name in enumerate("ABC", 1)]
+        groups = [] if sparse else [dict(kind="one_pack", group_no=1, positions=[2, 3], timings=["evening"])]
+        key = pharmacy_prescriptions.create(db, dict(patient_id=patient, issued_on=day, institution="合成医院",
+                                                      lines=lines, prep_groups=groups), actor=actor)["prescription_id"]
+        if not sparse:
+            return db, key, patient, actor, visit, options
+        # 旧版の表示は A, B, C。保存位置は 1, 3, 4。訂正後だけ連番になる。
+        with transaction(db):
+            for pos in (3, 2):
+                db.execute("UPDATE pharmacy_prescription_lines SET position=position+1 "
+                           "WHERE prescription_id=? AND position=?", (key, pos))
+        return db, key, patient, actor, visit, options
+
+    def test_metadata_editions_keep_positions_out_of_the_public_record(self):
+        import pharmacy_change_impact as impact
+        import pharmacy_pack_review_input as inputs
+        import pharmacy_pack_review_scope as scope
+
+        for operation in ("period", "restore"):
+            with self.subTest(operation=operation):
+                db, key, patient, actor, _, _ = self._sparse_course()
+                if operation == "period":
+                    old = pharmacy_prescriptions.confirm_periods(db, key, expected_version=1, actor=actor, registry=kit.REGISTRY)
+                else:
+                    pharmacy_prescriptions.void(db, key, "entry_error", "", actor=actor, expected_version=1)
+                    old = pharmacy_prescriptions.restore(db, key, "合成の訂正", expected_version=2, actor=actor)
+                current = pharmacy_prescriptions.update(db, key, {"note": "合成訂正"}, expected_version=old["version"], actor=actor)
+                editions = inputs.load_editions(db, patient, inputs.load_courses(db, patient, {key}), [])[key]
+                self.assertEqual(scope.stored_positions(editions.pop(current["version"])), [1, 2, 3])
+                self.assertEqual(sorted(editions), list(range(1, current["version"])))
+                for edition in editions.values():
+                    self.assertEqual(scope.stored_positions(edition), [1, 3, 4])
+                for saved in (old, current, impact._saved_prescription(db, current, old["version"])):
+                    self.assertFalse({"instruction_positions", "_prior_positions", "_packet_positions"} & saved.keys())
+
+    def test_archived_positions_need_one_consistent_record_for_the_whole_dispensing_link(self):
+        import pharmacy_change_impact as impact
+        import pharmacy_dispensing as dispensing
+        import pharmacy_dispensing_sources as sources
+        import pharmacy_pack_review_input as inputs
+
+        db, key, patient, _, _, _ = self._sparse_course()
+        saved = pharmacy_prescriptions.prescription(db, key)
+        old = impact.archived_course(saved)
+        pairs = [dict(prescription_position=n, prescription_line_digest=sources.line_digest(row))
+                 for n, row in zip((1, 3, 4), saved["lines"], strict=True)]
+        link = dict(eligible=True, content_digest=dispensing.content_digest(saved), pairs=pairs)
+        self.assertEqual(inputs._positions(old, {}, [link], {}, True), [1, 3, 4])
+        for invalid in (dict(link, eligible=False), dict(link, content_digest="different"),
+                        dict(link, pairs=pairs[1:]), dict(link, pairs=pairs + [pairs[0]]),
+                        dict(link, pairs=pairs[:-1] + [dict(pairs[-1], prescription_line_digest="different")])):
+            self.assertEqual(inputs._positions(old, {}, [invalid], {}, True), [])
+        self.assertEqual(inputs._positions(old, {"_prior_positions": [1, 2, 3]}, [link], {}, False), [])
+        self.assertEqual(inputs._positions(old, {}, [], {3: {"unknown"}}, False), [None] * 3)
+
+    def _sparse_observation(self, legacy, number, *, sparse=True):
+        import homecare_api
+        import pharmacy_change_impact as impact
+        from unittest.mock import patch
+
+        db, key, patient, actor, visit, options = self._sparse_course(sparse=sparse)
+        day = visit["visit_date"]
+
+        def write(op, **body):
+            return homecare_api.write(db, "pharmacy/" + op, dict(actor=actor, **body), **options)["record"]
+
+        order = write("dispensing.create", prescription=key, expected_version=1)
+        write("dispensing.step", id=order["order_id"], step="input", action="done", expected_version=order["version"])
+        target, = [t for t in _read(db, patient)["targets"] if t["position"] == (3 if sparse else 2)]
+        _save(db, _obs(actor, patient, visit, [target], packet=_packet(target)))
+        stop = self.sample._stop(previous=dict(prescription_id=key, version=1, position=number), starts_on=day)
+        values = dict(patient_id=patient, issued_on=day, institution="合成変更医院", medication_changes=[stop],
+                      lines=[line("合成薬D", days=7, started_on=day, drug_code="690000004")])
+        change = pharmacy_prescriptions.create(db, values, actor=actor, expected_digest=pharmacy_prescriptions.draft(db, values)["digest"])
+        audit = pharmacy_prescriptions.audit
+
+        def record(connection, who, kind, ref, before, after):
+            if legacy:
+                before = {k: v for k, v in before.items() if k != "instruction_positions"}
+            audit(connection, who, kind, ref, before, after)
+
+        with patch.object(pharmacy_prescriptions, "audit", record):
+            corrected = pharmacy_prescriptions.update(db, key, {"note": "合成追記"}, expected_version=1, actor=actor)
+        self.assertNotIn("instruction_positions", corrected)
+        params = dict(patient=patient, prescription=change["prescription_id"], version=1)
+        before, gaps = db.total_changes, set()
+        reviews = [review for row, _ in impact._observations(db, change, gaps) for review in row.get("pack_review", [])]
+        self.assertFalse(gaps)
+        result = impact.packet_impact(db, params, SimpleNamespace(**options))
+        self.assertEqual(db.total_changes, before)
+        self.assertIsNone(result["candidate_packet_count"])
+        if number == 2:
+            self.assertEqual(len(reviews), 5)
+            for review in reviews:
+                self.assertEqual(review["changed"], [dict(position=2, drug_name="合成薬B")])
+                self.assertTrue(review["stale"] and not review["observed_set"])
+        else:
+            self.assertEqual(reviews, [])
+        if legacy and number == 3:
+            self.assertFalse(result["slots"])
+            self.assertEqual([r["reason"] for r in result["pending"]], ["target_unknown"])
+        else:
+            stored = number + 1 if sparse else number
+            self.assertEqual([slot["changes"][0]["target"]["position"] for slot in result["slots"]], [stored] * 5)
+            if not sparse:
+                self.assertEqual(result["pending"], [])
+                other = 3 if number == 2 else 2
+                for slot in result["slots"]:
+                    companion, = slot["changes"][0]["planned_companions"]
+                    self.assertEqual((companion["prescription_id"], companion["position"]), (key, other))
+
     def test_read_only_scoped_order_and_observation(self):
         import homecare_api
         from homecare_store import Conflict

@@ -1884,7 +1884,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // are deliberately absent from the persisted field list.
   form.draftRestoreBlock = () => grid.prepInput || grid.instructionInput || grid.medication.editing ?
     "前の下書きがあります。入力中の指示を反映するか「やめる」を選んでから、下書きを確認してください。" : "";
-  form.draftRestoredNote = "一時保存した項目を復元しました。「今回だけ」の指定、追加指示と薬剤師の確認は下書きに含まれません。薬ごとの変更も対象外です。原本から再確認してください。";
+  form.draftRestoredNote = "一時保存した項目を復元しました。いつもの調剤方法の反映分、「今回だけ」の指定、追加指示と薬剤師の確認は下書きに含まれません。薬ごとの変更も対象外です。原本から再確認してください。";
   const bindPrescription = () => {
     // The scan owns all unsaved documents in memory. Only a confirmed record
     // can later use the normal correction draft path.
@@ -2167,7 +2167,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const scope = rxWriteScope(form, patientId), version = edits;
     return () => scope.visible() && edits === version;
   };
-  const snapshot = (input = values()) => JSON.stringify([input, grid.rpSplit, grid.onetime?.request(), read?.terms(), dispensingLink(), grid.medication.canSubmit()]);
+  const snapshot = (input = values()) => JSON.stringify([input, grid.rpSplit, grid.onetime?.request(),
+    grid.defaultPrep?.request(), read?.terms(), dispensingLink(), grid.medication.canSubmit()]);
   grid.canSplit = () => current && !grid.rpSplit && !rxBatchPendingInput(grid) && !grid.medication.editing &&
     !grid.hasIncompleteInput() && snapshot() === baseline;
   const markUnsaved = () => {
@@ -2290,7 +2291,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     return base;
   };
-  const asRequest = (input, linkOverride = null) => {
+  const asRequest = ({input, defaultsUsed}) => {
     const recovery = grid.onetime?.recoveryProblem();
     if (recovery) throw new Error(recovery);
     if (rxHasPrnMinutes(input.instructions) || rxHasPrnMinutes(grid.viewSource()?.instructions)) {
@@ -2301,10 +2302,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (current) return {id: current.prescription_id, expected_version: current.version, values: input, ...packaging,
       ...(grid.rpSplit && {rp_split: grid.rpSplit}),
       ...(hc.actor ? {actor: hc.actor} : {})};
-    const link = linkOverride || dispensingLink();
+    const link = dispensingLink();
     return {
       values: {...input, patient_id: patientId, ...(copiedFrom ? {copied_from: copiedFrom.id} : {})},
-      ...packaging, ...read?.terms(),
+      ...packaging, ...defaultsUsed, ...read?.terms(),
       ...(copiedFrom ? {expected_source_version: copiedFrom.version} : {}),
       ...(selectedSource ? {expected_previous_key: rxDoSourceKey(selectedSource)} : {}),
       ...(link ? {dispensing_link: link} : {}),
@@ -2423,7 +2424,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       ...(carry?.request(adopted) && {read_carryover: carry.request(adopted)}),
       period_context: {generation: periodGeneration + edits + interruptions, auto_used: !!grid.usedStartReference},
     } : null;
-    return {input, before, submitted, positions, rows, periods, matches: () => submitted.sameRows() && before === snapshot() &&
+    const defaultsUsed = grid.defaultPrep?.request();
+    return {input, before, submitted, positions, rows, periods, defaultsUsed, matches: () => submitted.sameRows() && before === snapshot() &&
       (!periods || rxEqual(periods.period_origins, origins()) && periods.period_context.auto_used === !!grid.usedStartReference)};
   };
   // Project an edit against the submitted draft without touching the form, its history or the
@@ -2479,8 +2481,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const response = await csrfPost("api/hc/pharmacy/prescription.preview", body, hc.csrf);
     return candidate ? {...response, candidate} : response;
   };
-  const inspect = ({input, positions, periods}, selected = {}) => {
-    const body = {...asRequest(input), ...periods, ...selected};
+  const inspect = (submission, selected = {}) => {
+    const {input, positions, periods} = submission;
+    const body = {...asRequest(submission), ...periods, ...selected};
     if (body.entry_summary && hc.resident && rxProfession() && !body.rp_split_preview && !body.review_carryover) {
       body.packet_references = true;
     }
@@ -2511,7 +2514,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
         error.dispensingChanged = await request?.confirmedChange(error);
         throw error;
       }
-      const proposal = link && !link.pairs;
+      const proposal = link && !Object.hasOwn(link, "pairs");
+      const digestMatches = proposal ? data?.digest === null : typeof data?.digest === "string" && /^[a-f0-9]{64}$/.test(data.digest);
+      // The server checks the applied defaults only after the dispensing rows have been paired.
+      if (body.prep_default && (!digestMatches ||
+          (proposal ? Object.hasOwn(data, "prep_default") : !rxEqual(data.prep_default, body.prep_default)))) {
+        throw Object.assign(new Error("いつもの調剤方法を照合できません。"), {fields: ["prep_default"], positions});
+      }
       if (current && data && ("period_confirmation_kept" in data || "carryover_invalidated" in data) &&
           (typeof data.period_confirmation_kept !== "boolean" || typeof data.carryover_invalidated !== "boolean" ||
            data.period_confirmation_kept && data.carryover_invalidated ||
@@ -2521,7 +2530,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!rxSameHeader(data?.header, input, patientId) ||
           !rxEqual(data.regular_copy, body.values.regular_copy) ||
           (data.regular_references && !rxRegularMatches(data.regular_references, body, patientId)) ||
-          (proposal ? data.digest !== null : typeof data.digest !== "string" || !/^[a-f0-9]{64}$/.test(data.digest)) ||
+          !digestMatches ||
           (link && !rxCheckedDispensing(data.dispensing_link, link, rxEqual)) ||
           (input.paper_origin && !rxEqual(input.paper_origin, rxPaperValues(data.paper_origin))) ||
           (body.read && !read?.matchesDate(data.header, body)) ||
@@ -2967,6 +2976,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       temporaryWarning = "処方を保存していません。" + grid.onetime.stop();
       return temporaryWarning;
     }
+    const preparation = defaults?.conflict(error);
+    if (preparation) return preparation;
     if (carry && !current && !copiedFrom && error.code === "invalid_fields" && error.fields?.includes("read_carryover.disabled")) {
       return "処方は未登録です。" + carry.stop();
     }
@@ -3095,7 +3106,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!checked) {rowDraft?.sync(); reset.compare(); markUnsaved();}
     if (issued.value && message.textContent === "処方日を入力してください。") message.textContent = "";
     defaults?.refresh();
-    if (message.textContent === RX_EARLY_DISPENSING || message.textContent === referenceError || message.textContent === temporaryWarning) message.textContent = "";
+    if (message.textContent === defaults?.error || message.textContent === RX_EARLY_DISPENSING ||
+        message.textContent === referenceError || message.textContent === temporaryWarning) message.textContent = "";
     temporaryWarning = null;
     batchStarts.refresh();
     if (regularCopy && !doReading && canUseRead()) regular.sync();
@@ -3307,7 +3319,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     continuation: !copiedFrom && {kind, note: kindNote, route: carryRoute, resetStarts,
       available: () => entryOpen() && canUseRead() && rxCanEnter(patientId) && resume.ready() && !grid.prepInput && !grid.instructionInput},
     readOnly: !!read,
-    active: canCopy, edits: () => edits, scope: () => rxWriteScope(form, patientId), identity, waitForRelease, invalidateOutlook: nextRegular.clear,
+    active: () => canCopy() && activeOperator() && canUseRead() && resume.ready(),
+    edits: () => edits, scope: () => rxWriteScope(form, patientId), identity, waitForRelease, invalidateOutlook: nextRegular.clear,
+    context: () => [interruptions, form.reviewPatient()], validDay: rxCarryDay,
   });
   const carry = grid.readCarry;
   if (carry) {
@@ -3736,7 +3750,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     menu.close(false);
     views.reset();
     comparisonList = {};
-    defaults?.invalidate();
+    defaults?.invalidate({keepApplied: true});
     // Selecting an operator retires the cursor and approvals, not the obligation
     // to verify a prescription whose return check is still outstanding.
     clearResume(changed && resume.ready() ? null : entryOwner());
@@ -4101,11 +4115,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
       read?.duplicate(checked.duplicate);
       showMatches(checked);
       drawComparison(checked, submission);
-      const packagingProblem = grid.onetime?.copyProblem(checked.onetime_carry);
-      if (packagingProblem) {
-        temporaryWarning = packagingProblem;
-        return endReview(packagingProblem);
-      }
+      const checkPackaging = data => {
+        const problem = grid.onetime?.copyProblem(data.onetime_carry);
+        if (problem) throw Object.assign(new Error(problem), {packagingProblem: true});
+        return data;
+      };
+      checkPackaging(checked);
+      // Once validated, only an applied restoration still requires a carry.
+      // Manual packaging and undo can share the very same source_binding.
+      const needsCarry = checked.onetime_carry?.action === "restore" && Boolean(grid.onetime?.copyProblem());
       const method = current ? current.entry_method : copiedFrom ? "copy" : options.origin?.kind || "manual";
       const rpTotal = new Set(input.lines.map(line => line.rp_no)).size;
       const dated = read ? options.read : current?.entry_method === "read" || current?.dispensed_on ? current : null;
@@ -4230,14 +4248,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ...medicationTargets.map((target, i) => corrections.jump(`薬の変更${i + 1}を直す`,
           {input: target, open: () => target.click()}))));
       const sample = !current && counter?.review();
-      const recheck = async selected => {
-        const fresh = await inspect(submission, selected);
-        const problem = grid.onetime?.copyProblem(fresh.onetime_carry);
-        if (problem) throw new Error(problem);
-        return fresh;
-      };
+      const recheck = selected => inspect(submission, selected).then(checkPackaging);
       const joined = link && rxJoinedDecision(patientId, checked, link, decision, periods,
-        () => reviewCurrent() && canSendChoice(box?.checked, true), recheck, rxEqual);
+        () => reviewCurrent() && canSendChoice(box?.checked, true), recheck, rxEqual, defaults?.conflict);
       activeReview = joined || (current && {invalidate: () => inspection.closest("dialog")?.close()});
       choice = await approval.review({
         prescriptionPages: true,
@@ -4283,25 +4296,29 @@ function rxForm(patientId, record, onSaved, options = {}) {
         return;
       }
       const op = current ? "pharmacy/prescription.update" : "pharmacy/prescription.create";
-      const body = current ? {...asRequest(input), ...review} : {
-        ...asRequest(input), ...submission.periods, expected_period_digest: periods.review.digest,
+      const body = current ? {...asRequest(submission), ...review} : {
+        ...asRequest(submission), ...submission.periods, expected_period_digest: periods.review.digest,
         ...(review.expected_allergies_digest ? {expected_allergies_digest: review.expected_allergies_digest} : {}),
       };
       if (input.regular_copy) body.values.regular_copy = checked.regular_copy;
       if (joined || decision) {
         if (!choice.registration) throw new Error("別処方として登録する理由を確認してください。");
         Object.assign(body, choice.registration);
-        if (!joined) {
-          // The separate-reason digest predates period evidence. Bind both in the same review.
-          const fresh = await approval.prepare(() => recheck({registration_choice: body.registration_choice}));
-          if (!reviewCurrent() || !canSendChoice(choice.confirm, false) ||
-              !rxEqual(fresh.period_review, periods.review) || !rxEqual(fresh.registration, checked.registration) ||
-              !rxEqual(fresh.regular_copy, checked.regular_copy)) {
-            return endReview("処方か服用期間の根拠が変わりました。もう一度確認してください。");
-          }
-          body.expected_digest = fresh.digest;
-        }
       } else body.expected_digest = checked.digest;
+      // A separate reason first binds the period evidence here. Otherwise the
+      // last preview must match the digest already approved, including any pairs.
+      const separateReason = decision && !joined;
+      if (separateReason || needsCarry) {
+        const {expected_digest, expected_period_digest, ...selected} = choice.registration || {};
+        const fresh = await approval.prepare(() => recheck(selected));
+        if (!reviewCurrent() || !canSendChoice(choice.confirm, joined) ||
+            !rxEqual(fresh.period_review, periods.review) || !rxEqual(fresh.registration, checked.registration) ||
+            !rxEqual(fresh.regular_copy, checked.regular_copy) ||
+            !separateReason && fresh.digest !== body.expected_digest) {
+          return endReview("処方か服用期間の根拠が変わりました。もう一度確認してください。");
+        }
+        body.expected_digest = fresh.digest;
+      }
       if (choice.prepReason) body.prep_reason = choice.prepReason;
       if (body.rp_split) {
         const verified = await approval.prepare(() => grid.splitEvidence?.compare(true));
@@ -4313,12 +4330,18 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (sample) body.entry_stats = sample;
       if (!current && choice?.confirm) body.confirm_periods = true;
       const key = !current && newRequestKey();
-      if (!current && (input.regular_copy || body.onetime) && !key) throw new Error("登録の再送に必要な識別子を作成できません。画面を開き直してください。");
+      if (!current && (input.regular_copy || body.onetime || body.prep_default) && !key) throw new Error("登録の再送に必要な識別子を作成できません。画面を開き直してください。");
       const at = Date.now();
       if (key) body.request_key = at + "-" + key;
       return send({op, body, scope, actor, before, review, checked, at, positions});
     } catch (error) {
       if (!approval.current()) return endReview();
+      if (error.packagingProblem) {
+        temporaryWarning = error.message;
+        endReview(temporaryWarning);
+        if (choice && scope.visible() && samePatient() && navigation.ready()) focusReadingStart(next);
+        return;
+      }
       return reportFailure(error, scope.visible);
     } finally {activeReview = null; nextRegular.back();}
   };
@@ -4373,7 +4396,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     lock(false);
     if (reason && blocked && active() && (canFocusCareTarget() || form.contains(document.activeElement))) {
       focusReadingStart(next);
-    } else if (!blocked && active()) receiveIssues(positions, error.fields, true);
+    } else if (!blocked && active()) {
+      receiveIssues(positions, error.fields, true);
+      if (reason && reason === defaults?.error && navigation.ready()) focusField(defaults.undoTarget());
+    }
   };
   const stopResending = reason => {
     resend.hidden = true;
@@ -4480,6 +4506,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     receipt?.remove();
     carry?.reset();
     defaults?.remove();
+    delete grid.defaultPrep;
     priorNotes.remove();
     applicable = null;
     readFocus.reset();

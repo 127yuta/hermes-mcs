@@ -3,7 +3,6 @@ from collections import defaultdict
 from datetime import date
 
 from mcs_util import positive
-import pharmacy_change_impact as impact
 import pharmacy_expected as expected
 import pharmacy_home_observations as home
 from pharmacy_instruction_fields import count_weekdays
@@ -97,10 +96,9 @@ def _moments(old, change, items, number, target, source, pending):
 
 
 def _plan(old, changes, targets, details, pending, names):
-    positions = old.get("instruction_positions", [line.get("position") for line in old["lines"]])
+    positions = scope.stored_positions(old)
     origin = old["prescription_id"], old["version"], old["instruction_version"]
-    if (not isinstance(positions, list) or len(positions) != len(old["lines"])
-            or not all(map(positive, positions)) or positions != sorted(set(positions))):
+    if not positions:
         pending.append(dict(reason="target_unknown", prescription_id=origin[0], prescription_version=origin[1]))
         return
 
@@ -108,21 +106,28 @@ def _plan(old, changes, targets, details, pending, names):
         return origin[0], origin[1], positions[n - 1], origin[2]
 
     for n, line in enumerate(old["lines"], 1):
-        names[key(n)].add(line["drug_name"])
+        if positions[n - 1] is not None:
+            names[key(n)].add(line["drug_name"])
     for change in changes:
         if change["patient_id"] != old["patient_id"] or change.get("voided_at") or change.get("void_kind") == "wrong_patient":
             continue
         items, _ = scope._changes(old, change)
         source = dict(prescription_id=change["prescription_id"], version=change["version"])
         for number in sorted({n for n, _ in items}, key=lambda n: n or 0):
-            if not positive(number) or number > len(positions):
+            if not positive(number) or number > len(positions) or positions[number - 1] is None:
                 pending.append(dict(reason="target_unknown", change=source, prescription_id=origin[0], prescription_version=origin[1]))
                 continue
             target = evidence._line_dict(key(number))
+            incomplete = False
             for moment, companions, ref in _moments(old, change, items, number, target, source, pending):
                 targets[moment].add(key(number))
+                known = [evidence._line_dict(key(d["position"])) for d in companions
+                         if positions[d["position"] - 1] is not None]
+                incomplete |= len(known) != len(companions)
                 details[moment].append(dict(change=ref, target=target, drug_name=old["lines"][number - 1]["drug_name"],
-                                            planned_companions=[evidence._line_dict(key(d["position"])) for d in companions]))
+                                            planned_companions=known))
+            if incomplete:
+                pending.append(dict(reason="target_unknown", change=source, prescription_id=origin[0], prescription_version=origin[1]))
 
 
 def project(patient, editions, observations, *, incomplete=False, for_order=False):
@@ -186,7 +191,8 @@ def collect(db, rx, *, for_order=False):
     origins &= courses.keys()
     if not origins:
         return project(patient, [], [], incomplete=bool(required))
-    archives = impact.audit_batch(db, patient, {k: courses[k]["version"] - 1 for k in origins})
+    rows = home._rows(db, "o.patient_id=?", (patient,), include_packet=True)
+    archives = review_input.load_editions(db, patient, {k: courses[k] for k in origins}, rows)
     editions = []
     for order in review_input._orders(db, patient, origins):
         if order["cancelled"]:
@@ -197,7 +203,7 @@ def collect(db, rx, *, for_order=False):
         live = courses[origin]
         if live.get("voided_at"):
             continue
-        old = review_input._editions(live, archives.get(origin, {})).get(order["content_version"])
+        old = archives[origin].get(order["content_version"])
         if not old:
             incomplete = True
             continue
@@ -207,6 +213,5 @@ def collect(db, rx, *, for_order=False):
         selected = changes if origin == key else {key}
         editions.append((dict(old, instruction_version=order["instruction_version"]),
                          [courses[k] for k in sorted(selected & courses.keys())]))
-    rows = home._rows(db, "o.patient_id=?", (patient,), include_packet=True) if editions else []
     verified = {(old["prescription_id"], v) for old, _ in editions for v in (old["version"], None)}
     return project(patient, editions, rows, incomplete=incomplete or not required <= verified, for_order=for_order)

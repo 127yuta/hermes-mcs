@@ -8,6 +8,7 @@ import pharmacy_dispensing_comparison as comparison
 import pharmacy_dispensing_sources as sources
 import pharmacy_dosage as dosage
 import pharmacy_prescriptions as prescriptions
+import pharmacy_read_matches as matching
 import pharmacy_residual_adjustments as adjustments
 
 
@@ -54,6 +55,28 @@ def _original_days(targets, effective, inquiries, sent_days, version):
         unique = key not in result and targets.get(line["position"], {}).get("line_key") == key
         result[key] = days if unique and not line["conflict"] and positive(days) else None
     return result
+
+
+def same_daily_record(line, record, version):
+    """リンクした調剤資料の1日量を照合する。錠数などは同じ単位の個数だけを比較する。"""
+    source = record["source"]
+    if (not source or source["unknown_reasons"] or record["state"] != "linked" or record["recheck_required"]
+            or record["prescription_version"] != version or record["linked_version"] != record["version"]
+            or source["amount_basis"] != "daily" or source["form"] != "1" or source["usage"] != line["usage"]):
+        return False
+    products, _, _ = matching._facts([source], include_schedule=False)
+    if products[0] != (line["code_system"], line["drug_code"]):
+        return False
+    fields = record["fields"]
+    if any(fields[key]["status"] != "same" for key in ("unit", "amount_basis")):
+        return False
+    amount = fields["amount"]
+    if amount["status"] == "same":
+        return True
+    # No potency flag is recorded in the notebook. Never infer equivalent weights or volumes.
+    return (amount["reason"] == "unknown_potency" and source["unit"] in dosage.COUNTED_UNITS
+            and fields["potency"]["prescription"] is False and source["potency"] is None
+            and dosage._number(amount["prescription"]) == dosage._number(amount["source"]) != "")
 
 
 def _records(db, patient, pid, targets):

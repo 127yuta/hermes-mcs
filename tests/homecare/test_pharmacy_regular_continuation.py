@@ -16,9 +16,9 @@ import homecare_testkit as kit
 import pharmacy_api as api
 import pharmacy_prescriptions as prescriptions
 import pharmacy_regular_continuation as cont
-import pharmacy_residual_evidence as residual_evidence
 import pharmacy_supply as supply
 import test_pharmacy_care_transitions as care
+from test_pharmacy_carryover import _ResidualBook
 from test_pharmacy_medication_changes import _drug, _item, _world
 
 
@@ -372,8 +372,10 @@ class TestContinuationFromLedger(TestCase):
         self.assertEqual(self.starts(self.read(self.draft())), ["2027-01-01", "2027-01-08"])
 
     def test_residual_stock_and_its_use_hold_only_the_related_line(self):
+        book = _ResidualBook(self, self.ctx)
+
         def drugs(**extra):
-            return [_drug("A", 1, **extra), _drug("B", 2, **extra)]
+            return book.drugs("AB", **extra)
 
         def use(op, item, **fields):
             return api.write(self.db, "residual." + op, {"item_key": item["item_key"], "expected_version": item["version"],
@@ -401,18 +403,14 @@ class TestContinuationFromLedger(TestCase):
         unreconciled = read()
         self.assertEqual(self.starts(unreconciled), [None, "2027-01-01"])
         self.assertIn("allocation_review", unreconciled["lines"][0]["reasons"])
-        # #1762 の照合結果だけを合成する。28日＝交付21日＋残薬7日が一致すれば、28日から残薬分を引き直さない。
-        data = residual_evidence.read(self.db, self.w.pid, old["prescription_id"])
-        saved, = data["counts"][0]["uses"]
-        adjustment = {"patient_id": self.w.pid, "prescription_id": old["prescription_id"], "version": old["version"],
-                      "lines": [{"line_no": 1, "schedule": {"planned_days": 28},
-                                 "residual_allocation": {"double_reduction_guard": {"status": "consistent"},
-                                                         "saved_uses": [dict(saved, active=True, stale=False,
-                                                                             use_version=saved["version"])]},
-                                 "dispensing": {"status": "dispensed", "read_source_id": 1, "version": 1,
-                                                "dispensed_days": 21}}]}
-        with patch.object(residual_evidence, "read", return_value=dict(data, adjustment=adjustment)):
-            line = read()["lines"][0]
+        # 同じ薬で日数と1日量を照合した場合だけ、28日から使用分を引き直さずに続ける。
+        for options in ({"days": 20}, {"amount": "2"}, {"swapped": True}):
+            with self.subTest(options=options):
+                key = book.link(old, **options)
+                self.assertEqual(self.starts(read()), [None, "2027-01-01"])
+                book.unlink(key)
+        book.link(old)
+        line = read()["lines"][0]
         self.assertEqual((line["auto_started_on"], line["auto_ended_on"]), ("2027-01-01", "2027-01-28"))
         use("cancel-use", item, reason="合成の取消")
         cancelled = read()
@@ -443,6 +441,49 @@ class TestContinuationFromLedger(TestCase):
             "category": "residual", "target_drug": "合成薬A", "content": "合成の未回答"}})
         result = self.read(self.draft())
         self.assertEqual(self.starts(result), [None, "2027-01-08"])
+        self.assertIn("inquiry_pending", result["lines"][0]["reasons"])
+
+    def test_shortened_course_confirmed_then_reflected(self):
+        self._shortened_course(confirm_first=True)
+
+    def test_shortened_course_reflected_then_confirmed(self):
+        self._shortened_course(confirm_first=False)
+
+    def _shortened_course(self, *, confirm_first):
+        day = "2027-01-01"
+        old = self.confirmed([_drug("A", 1, started_on=day), _drug("B", 2, started_on=day)], issued=day)
+        key = old["prescription_id"]
+        current = self.draft([_drug("A", 1), _drug("B", 2)], day="2027-01-20")
+
+        def confirm(rx):
+            return prescriptions.confirm_periods(self.db, key, expected_version=rx["version"],
+                                                 registry=kit.REGISTRY, actor=self.w.actor)
+
+        def inquiry(op, row=None, **body):
+            if row:
+                body.update(id=row["inquiry_id"], expected_version=row["version"])
+            return self.w.write("inquiry." + op, body)["record"]
+
+        draft = inquiry("save", values=dict(patient_id=self.w.pid, prescription_id=key, kind="inquiry",
+                                            category="residual", target_drug="合成薬A", content="合成の照会",
+                                            rationale="合成の理由", to_whom="合成医", channel="phone"))
+        sent = inquiry("send", draft, sent_at=day + "T09:00")
+        answer = inquiry("answer", sent, answered_at=day + "T10:00", answer="合成薬Aを21日", answer_source="合成医")
+        changed = self.w.values(day, [_drug("A", 1, days=21, started_on=day), _drug("B", 2, started_on=day)])
+        changed.pop("patient_id")
+        edited = self.w.update(old, **changed)
+        if confirm_first:
+            edited = confirm(edited)
+            self.assertEqual(self.starts(self.read(current)), [None, "2027-01-29"])
+        inquiry("resolve", answer, status="reflected", reflected_prescription_id=key, reflected_scope="合成薬A")
+        if not confirm_first:
+            edited = confirm(edited)
+        self.assertEqual(self.starts(self.read(current)), ["2027-01-22", "2027-01-29"])
+        confirmed = confirm(edited)
+        self.assertEqual(self.starts(self.read(current)), ["2027-01-22", "2027-01-29"])
+        self.w.update(confirmed, **changed, note="合成の追記")
+        result = self.read(current)
+        self.assertEqual(self.starts(result), [None, "2027-01-29"])
         self.assertIn("inquiry_pending", result["lines"][0]["reasons"])
 
     def test_a_schedule_that_disappears_holds_only_its_previous_target(self):
