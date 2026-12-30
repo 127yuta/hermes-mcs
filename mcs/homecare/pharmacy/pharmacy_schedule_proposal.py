@@ -114,7 +114,7 @@ def _verified_days(db, draft, ctx, changes, *, supply):
         row = by_key[line["line_key"]]
         if supply:
             uses = active[line["line_key"]]
-            if len(uses) != 1 or not _USE_KEYS <= change.keys():
+            if len(uses) != 1 or not _USE_KEYS <= change.keys() or "residual_item_unconfirmed" in row["reasons"]:
                 continue
             use = uses[0]
             if (use["prescription_id"] == key and use["current_version"] == version and use["line_no"] == n
