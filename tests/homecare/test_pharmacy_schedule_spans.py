@@ -253,6 +253,92 @@ class StoredScheduleSpans(TestCase):
             self.assertEqual(row["after"]["planned_doses"], 28)
             self.assertEqual(reasons, ["ended" if shape == "total" else "superseded"])
 
+    def test_an_undated_pending_stop_is_not_treated_as_older_than_a_continuation_or_restart(self):
+        for shape in ("chain", "total", "restarted", "other_slot", "other_drug"):
+            with self.subTest(shape=shape):
+                w = _World(self.db, staff_and_patient=(self.actor, patient(self.db, self.actor)["patient_id"]))
+                period = dict(started_on="2027-01-01", ended_on="2027-01-28")
+                morning = shape == "other_slot"
+                old = w.create("2027-01-01", [_drug("A", slots=("morning", "evening"), amount="2", **period),
+                                              _drug("B", 2, **period)])
+                stop = _item("stop", previous=_ref(old, 2 if shape == "other_drug" else 1),
+                             confirmation="pending", pending_reason="period")
+                del stop["starts_on"]
+                if morning:
+                    stop["timings"] = ["evening"]
+                w.create("2027-01-02", [_drug("C")], kind="temporary", changes=[stop])
+
+                def carry(prior, day, relation="none", **fields):
+                    change = _item(relation, previous=_ref(prior), role="continue", start=day, **fields)
+                    end = fields.get("ends_on", "2027-01-28")
+                    return w.create(day, [_bid(start=day, ended_on=end)], changes=[change])
+
+                if shape == "restarted":
+                    resume = _item("resume", previous=_ref(old), role="continue", start="2027-01-05")
+                    w.create("2027-01-05", [_drug("A")], kind="temporary", changes=[resume])
+                target = carry(old, "2027-01-06" if shape == "restarted" else "2027-01-03")
+                if shape == "total":
+                    target = carry(target, "2027-01-04", "total", ends_on="2027-01-05")
+                preview = w.write("prescription.preview", dict(
+                    values=w.values("2027-01-10", [_bid(start="2027-01-10")]),
+                    schedule_preview=_request(dict(position=1, days=14))))
+                row, = preview["schedule_preview"]["lines"]
+                source = next(item for item in w.regular("2027-01-10")
+                              if item["prescription_id"] == target["prescription_id"])
+                reasons = {check["timing"]: check["reasons"] for check in source["rows"][0]["checks"]}
+                if shape == "other_drug":
+                    self.assertEqual((row["after"]["planned_doses"], reasons), (28, {"morning": [], "evening": []}))
+                else:
+                    self.assertIsNone(row["after"]["planned_doses"])
+                    self.assertIn("pending", reasons["evening"])
+                    self.assertEqual("pending" in reasons["morning"], not morning)
+
+    def test_inherited_stops_reach_every_continued_row_whatever_order_the_links_are_recorded(self):
+        # 継続元の指示を夕から始めると、朝から始まる次の継続が適用時刻の順で先に並ぶ。
+        recorded = {}
+        for first in ("morning", "evening"):
+            for order in ("parent_first", "child_first"):
+                for stopped in (False, True):
+                    with self.subTest(first=first, order=order, stopped=stopped):
+                        rows = self._linked_rows(first, order, stopped)
+                        if stopped:
+                            self.assertIn("stop", rows[1])
+                        else:
+                            self.assertNotIn("stop", rows[1])
+                        # 記録順だけが違う入力は同じ結果になる。
+                        self.assertEqual(rows, recorded.setdefault((first, stopped), rows))
+
+    def _linked_rows(self, first, order, stopped):
+        w = _World(self.db, staff_and_patient=(self.actor, patient(self.db, self.actor)["patient_id"]))
+        period = dict(started_on="2027-01-01", ended_on="2027-01-28")
+        old = w.create("2027-01-01", [_drug("A", slots=("morning", "evening"), amount="2", **period)])
+        links = [_item(previous=_ref(old), role="continue", start="2027-01-03", first_timing=first),
+                 _item(previous={"position": 1}, role="continue", start="2027-01-03", position=2)]
+        if order == "child_first":
+            links.reverse()
+        lines = [_bid(rp=rp, start="2027-01-03", ended_on="2027-01-28") for rp in (1, 2)]
+        w.create("2027-01-03", lines, changes=links)
+        if stopped:
+            stop = _item("stop", previous=_ref(old))
+            w.create("2027-01-06", [_drug("C")], kind="temporary", changes=[stop])
+        source, = w.regular("2027-01-10")
+        return [row["checks"][0]["reasons"] for row in source["rows"]]
+
+    def test_cyclic_references_end_and_keep_a_later_stop_on_every_row_in_the_cycle(self):
+        w = _World(self.db, staff_and_patient=(self.actor, patient(self.db, self.actor)["patient_id"]))
+        links = [_item(previous={"position": 1}, role="continue", start="2027-01-03", position=2),
+                 _item(previous={"position": 2}, role="continue", start="2027-01-04", position=1),
+                 _item("total", previous={"position": 1}, role="continue", start="2027-01-05", position=3,
+                       ends_on="2027-01-05")]
+        lines = [_bid(rp=rp, start="2027-01-01", ended_on="2027-01-28") for rp in (1, 2, 3)]
+        rx = w.create("2027-01-03", lines, changes=links)
+        stop = _item("stop", previous=_ref(rx))
+        w.create("2027-01-06", [_drug("C")], kind="temporary", changes=[stop])
+        source, = w.regular("2027-01-10")
+        self.assertEqual(source["positions"], [])
+        for row in source["rows"]:
+            self.assertIn("stop", row["checks"][0]["reasons"])
+
     def save(self, instructions, *lines, issued=FIRST):
         self.pid = patient(self.db, self.actor)["patient_id"]
         values = {"patient_id": self.pid, "issued_on": issued, "institution": "合成医院",

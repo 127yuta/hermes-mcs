@@ -242,6 +242,12 @@ class _LineState:
     past_end: set[int] = field(default_factory=set)
 
 
+def _decided_at(event):
+    """前後関係の比較に使う時点。開始日が未記入の判断は、どの指示や再開よりも古いと決めつけない。"""
+    start = _start(event)
+    return start if start[0] else ("9999-99-99", -1)
+
+
 def _restarted_at(events, row):
     """行を旧行にした明示再開のうち、最後の適用時点を返す。"""
     return max((_start(events[i]) for i in row.blocked if events[i]["item"]["relation"] == "resume"),
@@ -260,25 +266,46 @@ def _decisions(events, row, link=None):
              for i, reason in row.blocked.items()
              if reason == "stop" or reason in _RESUME_REQUIRED or reason in ("switch", "replace")]
     found += [(i, reason, "pending") for i, reason in row.pending.items()
-              if reason != "period" and _start(events[i]) >= restarted]
+              if reason != "period" and _decided_at(events[i]) >= restarted]
     for i, reason, part in found:
-        if since is None or (i != link and _start(events[i]) > since):
+        if since is None or (i != link and _decided_at(events[i]) > since):
             yield i, reason, part
-        elif i != link and _start(events[i]) == since:
+        elif i != link and _decided_at(events[i]) == since:
             yield i, "conflict", "pending"
 
 
-def _inherit_decisions(events, lines, sources):
-    """再開・継続した行へ、その指示以後に継続元へ記録された判断を適用順に引き継ぐ。
+def _inheritance_order(sources):
+    """継続元を継続先より先に並べる。指示の時刻や記録順には頼らない。
 
-    継続元が先に並ぶので、多段の継続も1回の走査で末端まで届く。
+    循環する参照は2巡させ、どの行の判断も循環内の全行へ届かせる。
+    """
+    order, seen = [], set()
+    for key in sources:
+        path = []
+        while key in sources and key not in seen:
+            seen.add(key)
+            path.append(key)
+            key = sources[key][1]
+        if key in path:
+            start = path.index(key)
+            order.extend(path[start:][::-1] * 2)
+            del path[start:]
+        order.extend(reversed(path))
+    return order
+
+
+def _inherit_decisions(events, lines, sources):
+    """再開・継続した行へ、その指示以後に継続元へ記録された判断を引き継ぐ。
+
+    継続元から順にたどるので、多段の継続も末端まで届く。
     引き継ぎ先を後で明示再開していれば、それより前の判断は持ち込まない。
     """
-    for after, (link, before) in sorted(sources.items(), key=lambda item: item[1][0]):
+    for after in _inheritance_order(sources):
+        link, before = sources[after]
         row = lines[after]
         restarted = _restarted_at(events, row)
         for i, reason, part in list(_decisions(events, lines[before], link)):
-            moment = _start(events[i])
+            moment = _decided_at(events[i])
             if moment > restarted:
                 getattr(row, part)[i] = reason
             elif moment == restarted:
@@ -290,12 +317,15 @@ def _check_continuation(events, lines, continued, sources, index, on):
     total = events[index]
     before = actual = total["before"]
     start = _start(total)
-    used, moved = -1, False
-    # 適用開始順にたどる。同時点の再開は総量変更の配列上の位置にかかわらず含める。
-    while following := next(((i, ref) for i, ref in continued.get(_key(actual), ())
-                             if i > used and _start(events[i]) <= start), None):
-        used, actual = following
-        moved = True
+    reached, moved, seen = ("", -1), False, set()
+    # 継続の指示を適用開始順にたどる。同時点の継続は記録順にかかわらず含め、循環は一度で止める。
+    while _key(actual) not in seen:
+        seen.add(_key(actual))
+        following = next(((i, ref) for i, ref in continued.get(_key(actual), ())
+                          if reached <= _start(events[i]) <= start), None)
+        if not following:
+            break
+        reached, actual, moved = _start(events[following[0]]), following[1], True
     key = _key(actual)
     source = sources.get(key)
     derived = moved or bool(source and source[0] in lines[key].active and _start(events[source[0]]) <= start)
