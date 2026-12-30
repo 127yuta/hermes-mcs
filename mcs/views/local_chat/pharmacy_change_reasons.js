@@ -542,10 +542,14 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
       if (!candidates.length) continue;
       const name = `${row.position}行目 ${a.drug_name}`;
       const target = button(name, () => open(row.source, null, candidates.length === 1 ? candidates[0] : null));
+      target.hintSource = row.source;
       target.setAttribute("aria-label", name + "　同じ薬の指示を照合");
       matches.push(target);
     }
-    // The list shows at most three rows. Keep longer lists out of the tab order until opened.
+    // A late comparison can move the same drug across the disclosure threshold.
+    const active = document.activeElement;
+    const focused = hints.contains(active) && (active === heading || active.hintSource);
+    const replacement = focused && matches.find(target => target.hintSource === active.hintSource);
     if (matches.length <= 3) {
       disclosure.open = false;
       hints.replaceChildren();
@@ -559,11 +563,15 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
       targets.replaceChildren(...matches);
       if (matches.length <= 3) hints.append(el("span", label, "hc-quiet"), targets);
       else {
+        if (replacement) disclosure.open = true;
         heading.textContent = label;
         if (targets.parentNode !== disclosure) disclosure.append(targets);
         if (hints.firstChild !== disclosure) hints.replaceChildren(disclosure);
         else hints.querySelector(".hc-caution")?.remove();
       }
+    }
+    if (focused && (active !== heading || matches.length <= 3)) {
+      focus(replacement || (matches.length > 3 ? heading : matches[0] || stop));
     }
   }
   function commit(target) {

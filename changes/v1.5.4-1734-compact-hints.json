@@ -3,6 +3,6 @@
   "title": "同じ薬の照合候補が多いときに入力欄を見やすく",
   "summary": "候補が4行以上のときは「同じ薬の指示を照合」に行数を表示します。押すと全候補を見られます。文字を拡大したときも「探す」は横書きで表示します。",
   "upgrade": "4行以上の候補から選ぶときは、先に一覧を開きます。設定の変更は不要です。",
-  "details": ["3行までは候補を直接選べます。候補の判定や保存の条件は変わりません。"],
+  "details": ["3行までは候補を直接選べます。照合中に候補が増えても、操作中の薬が候補に残っていればそのボタンにフォーカスを保ちます。候補の判定や保存の条件は変わりません。"],
   "refs": ["mcs/views/local_chat/pharmacy_change_reasons.js", "mcs/views/local_chat/pharmacy_change_review.css", "mcs/views/local_chat/homecare.css"]
 }
