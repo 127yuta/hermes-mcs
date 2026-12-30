@@ -399,7 +399,7 @@ function residualLineLabel(line, position) {
     .filter(Boolean).join(" ・ ");
 }
 
-function residualEvidence(selection, records, row) {
+function residualEvidence(selection, records, reasons, row) {
   const area = el("div", null, "hc-quiet", {id: selection.id + "-evidence", role: "status"});
   const field = selection.closest(".hc-field");
   field.classList.add("card-wide");
@@ -408,33 +408,41 @@ function residualEvidence(selection, records, row) {
   field.after(area);
   selection.setAttribute("aria-describedby", [selection.getAttribute("aria-describedby"), area.id].filter(Boolean).join(" "));
   const reads = sectionRuntime({turn: 0}, "turn"), patient = row.patient_id;
-  selection.addEventListener("input", async () => {
+  const guard = rxPaperReadGuard();
+  const clear = () => {
     area.replaceChildren();
     area.hidden = true;
+  };
+  selection.addEventListener("input", async () => {
+    clear();
     const key = selection.value, [prescription, line] = key.split(":").map(Number);
-    const guard = rxPaperReadGuard();
-    const read = reads.begin(() => area.isConnected && selection.value === key && guard() &&
-      hc.patient === patient && scopeAllowsPatient(patient));
-    if (!read.current() || !records.has(prescription)) return;
+    const read = reads.begin();
+    const current = () => area.isConnected && selection.value === key && guard() &&
+      hc.patient === patient && scopeAllowsPatient(patient);
+    if (!current() || !reasons.has(key)) return;
+    const rx = records.get(prescription);
+    const target = residualLineLabel(rx.lines[line - 1], line);
+    const result = el("div", null, "", el("p", "残薬の記録を読み込んでいます…"));
+    area.append(el("p", `処方${prescription}・第${rx.version}版　${target}`, "hc-note"), result);
+    area.hidden = false;
     try {
       const data = await api("hc/pharmacy/residuals", {patient, prescription, part: "evidence"}, {signal: read.signal});
-      if (!read.current()) return;
-      area.hidden = false;
+      if (!read.current() || !current()) return;
       if (data.patient_id !== patient || data.prescription_id !== prescription) throw new Error();
       const item = data.counts.find(c => c.item_key === row.item_key);
-      if (data.version !== records.get(prescription).version || item?.version !== row.version ||
+      if (data.version !== rx.version || item?.version !== row.version ||
           !item.candidate_lines.includes(line) || item.remaining == null || item.remaining !== row.remaining ||
           item.unit !== row.unit) {
-        area.append(el("p", "処方か残薬の数量を照合できません。画面を更新してください。", "hc-caution"));
+        result.replaceChildren(el("p", "処方か残薬の数量を照合できません。画面を更新してください。", "hc-caution"));
         return;
       }
-      const target = residualLineLabel(records.get(prescription).lines[line - 1], line);
-      area.append(el("p", `処方${prescription}・第${data.version}版　${target}`, "hc-note"),
-        ...residualEvidenceText(data, item).map(text => el("p", text)));
+      result.replaceChildren(...residualEvidenceText(data, item).map(text => el("p", text)));
     } catch {
-      if (!read.current()) return;
-      area.hidden = false;
-      area.replaceChildren(el("p", "残薬の記録を読み込めませんでした。", "hc-caution"));
+      if (read.current() && current()) {
+        result.replaceChildren(el("p", "残薬の記録を読み込めませんでした。", "hc-caution"));
+      }
+    } finally {
+      if (read.current() && !current()) clear();
     }
   });
 }
@@ -512,7 +520,7 @@ async function residualUseForm(row, reload) {
     note.hidden = !reason;
   };
   selection.addEventListener("input", update);
-  residualEvidence(selection, records, row);
+  residualEvidence(selection, records, reasons, row);
   let previousUnit = measure.value;
   measure.addEventListener("input", event => {
     if (!event.draftRestored && previousUnit !== measure.value) amount.value = "";

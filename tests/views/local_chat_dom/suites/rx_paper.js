@@ -402,15 +402,25 @@ async function residualEvidenceScope() {
       assert.match(content(option), /^2行目 ・ 合成薬A ・ Rp\.3 ・ 朝食後 ・ 処方2・第4版.*合成科 合成医/);
       assert.doesNotMatch(content(option), /合成薬B/);
     };
+    const evidence = selection.closest(".hc-field").nextElementSibling;
+    const checkTarget = id => {
+      assert.equal(evidence.hidden, false);
+      assert.deepEqual(content(evidence).match(/処方[23]・第4版/g), [`処方${id}・第4版`]);
+      assert.match(content(evidence), /2行目.*合成薬A.*朝食後/);
+      assert.doesNotMatch(content(evidence), /合成薬B/);
+    };
     select("3:2");
+    checkTarget(3);
     select("2:2");
+    checkTarget(2);
+    assert.match(content(evidence), /読み込んでいます/);
     checkChoice();
     assert.deepEqual(calls, [3, 2].map(id => ["hc/pharmacy/residuals", "evidence", 7, id]));
     pending.pop()(data);
     await settle();
     pending.pop()({...data, prescription_id: 3, supply: {adjustments: [], forecast: null}});
     await settle();
-    const evidence = selection.closest(".hc-field").nextElementSibling;
+    checkTarget(2);
     assert.equal(evidence.id, selection.id + "-evidence");
     assert.match(content(evidence), /処方2・第4版.*2行目.*合成薬A.*朝食後.*この薬の残薬/s);
     assert.doesNotMatch(content(evidence), /処方3|合成薬B/);
@@ -422,7 +432,8 @@ async function residualEvidenceScope() {
     assert.doesNotMatch(content(form), /2錠|家族の申告/);
     assert.match(content(form), /1月26日.*再確認.*服用期間と合いません/);
     select("3:2");
-    assert.equal(content(evidence), "");
+    checkTarget(3);
+    assert.doesNotMatch(content(evidence), /9錠|本人の申告/);
     pending.pop()({...data, prescription_id: 3});
     await settle();
     assert.match(content(evidence), /処方3・第4版/);
@@ -447,13 +458,31 @@ async function residualEvidenceScope() {
     select("");
     assert.equal(content(evidence), "");
     assert.doesNotMatch(content(form), /9錠|本人の申告/);
-    for (const invalid of [{patient_id: 8}, {prescription_id: 3}, {version: 5}, {counts: [{...row, version: 5}]}]) {
+    select("3:2");
+    select("");
+    pending.pop()({...data, prescription_id: 3});
+    await settle();
+    assert.equal(content(evidence), "");
+    select("2:2");
+    pending.pop()(Promise.reject(new Error("合成の取得失敗")));
+    await settle();
+    checkTarget(2);
+    assert.match(content(evidence), /読み込めません/);
+    assert.doesNotMatch(content(evidence), /読み込んでいます|9錠|本人の申告/);
+    select("2:2");
+    pending.pop()({...data, counts: []});
+    await settle();
+    checkTarget(2);
+    assert.match(content(evidence), /照合できません/);
+    for (const invalid of [{patient_id: 8}, {prescription_id: 3}, {version: 5}, {counts: [{...row, version: 5}]},
+      {counts: [{...data.counts[0], remaining: 0}]}]) {
       select("2:2");
       pending.pop()({...data, ...invalid});
       await settle();
       assert.doesNotMatch(content(form), /9錠|本人の申告/);
       assert.match(content(form), /読み込めません|照合できません/);
       checkChoice();
+      checkTarget(2);
     }
     for (const key of ["patient", "actor", "scope"]) {
       const old = hc[key];
@@ -462,6 +491,10 @@ async function residualEvidenceScope() {
       pending.pop()(data);
       await settle();
       assert.doesNotMatch(content(form), /9錠|本人の申告/);
+      assert.equal(content(evidence), "");
+      select("3:2");
+      assert.equal(content(evidence), "");
+      assert.equal(pending.length, 0);
       hc[key] = old;
     }
     assert.deepEqual(posts, []);
