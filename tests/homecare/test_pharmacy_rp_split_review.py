@@ -384,6 +384,29 @@ class SplitReview(unittest.TestCase):
                 else:
                     self.assertEqual(result, dict(plan=None, error="rp_split.instructions"))
 
+    def test_shortening_honors_other_schedule_supplements_and_comments(self):
+        base = [dict(row, timings=["morning"], per_day=1, usage="朝食後") for row in self.lines]
+        daily = dict(pattern="daily", calendar_days=21, dose_days=21)
+        for kind, text, fits in [
+            ("1", "漸減", False), ("5", "隔日", False), ("5", "月曜日のみ服用", False),
+            ("5", "朝食直後", False), ("5", "夕食後", False), ("5", "１日１回", True),
+            ("5", "朝食後", True), ("2", "一包化", True), ("2", "一包化、隔日", False),
+            (None, "隔日", False), (None, "月 食直後", False), (None, "一包化", True),
+        ]:
+            with self.subTest(kind=kind, text=text):
+                self.lines = deepcopy(base)
+                for row in self.lines:
+                    if kind:
+                        row["direction"]["supplements"] = [dict(kind=kind, text=text)]
+                    else:
+                        row["comment"] = text
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[dict(scope="line", number=2)], value=daily)])
+                before = self.db.total_changes
+                result = self.preview()
+                self.assertEqual(self.db.total_changes, before)
+                self.assertEqual(result["error"], None if fits else "rp_split.instructions")
+
     def test_other_timing_does_not_block_the_selected_drug(self):
         for row in self.lines:
             row.update(timings=["morning"], per_day=1)

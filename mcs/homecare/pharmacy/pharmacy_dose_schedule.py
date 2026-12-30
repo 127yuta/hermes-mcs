@@ -467,6 +467,14 @@ def _bounds(item, changes, slots, start, end, reasons):
     return _boundary(first, slots, reasons, "first"), _boundary(last, slots, reasons, "last")
 
 
+def _direction_and_entry(item, reasons):
+    direction, entry = _decode_direction(item.get("direction"), reasons), None
+    if isinstance(direction, dict) and (code := direction.get("code")) not in (None, "", usage_master.DUMMY_CODE):
+        if not isinstance(code, str) or direction.get("edition") not in (None, usage_master.EDITION) or (entry := usage_master.get(code)) is None:
+            _add(reasons, "unknown_direction_code")
+    return direction, entry
+
+
 def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=None, changes=(),
                          position=None, max_days: int = MAX_PLAN_DAYS) -> dict:
     """1薬の服用予定を副作用なしで展開する。根拠不足・対象外・上限超過は確定値や0回で補わない。"""
@@ -475,10 +483,7 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
     safe = {k: item[k] for k in ("drug_name", "code_system", "drug_code") if isinstance(item.get(k), str)}
     key = item["drug_key"] if isinstance(item.get("drug_key"), str) and item["drug_key"] else line_drug_key(safe)
     reasons: list[str] = ["unreadable_direction"] if item.get("unreadable_direction") else []
-    direction, entry = _decode_direction(item.get("direction"), reasons), None
-    if isinstance(direction, dict) and (code := direction.get("code")) not in (None, "", usage_master.DUMMY_CODE):
-        if not isinstance(code, str) or direction.get("edition") not in (None, usage_master.EDITION) or (entry := usage_master.get(code)) is None:
-            _add(reasons, "unknown_direction_code")
+    direction, entry = _direction_and_entry(item, reasons)
     matched = _matching_instructions(item, instructions, reasons, lines=lines, groups=groups, position=position)
     basis = {"prescription_id": item.get("prescription_id"), "prescription_version": item.get("prescription_version"),
              "position": position if position is not None else item.get("position"), "rp_no": item.get("rp_no"),
@@ -717,6 +722,13 @@ def fits_calendar_days(line, rules, slots, days):
     if not 1 <= days <= _MAX_PLAN_DAYS_HARD:
         return False
     shortened = dict(line, days=days, ended_on=None, derived_end=None)
+    reasons = []
+    direction, entry = _direction_and_entry(shortened, reasons)
+    _resolve_timings(shortened, direction, entry, reasons, rules, ())
+    # 暦日だけの照合では、時点未入力や正式用法がないこと自体は不一致ではない。
+    # 補足や備考に残る別の日程、時点や回数の矛盾は通常の服用予定と同じく保留する。
+    if set(reasons) - {"usage_daily_unconfirmed", "timings_unresolved"}:
+        return False
     interval, supplemental = pharmacy_directions.spacing(shortened)
     if supplemental:
         if not _matches_supplements(shortened, interval, supplemental, rules, slots):
