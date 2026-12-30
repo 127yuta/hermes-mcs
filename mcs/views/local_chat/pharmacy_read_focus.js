@@ -260,15 +260,17 @@ function rxChangeNavigation(form, context, navigation) {
       const rp = grid.rpOf(row);
       for (const field of fields) {
         if (!Object.hasOwn(labels, field)) continue;
-        const refs = reasons.get(field) || [];
+        const refs = reasons.get(field) || new Map();
         const slots = field === "timings" ? ["waking", "morning", "noon", "evening", "bedtime"]
           .filter(key => timings?.includes(key)) : [];
         for (const timing of slots.length ? slots : [null]) {
           const input = timing ? rp.timingBoxes.find(box => box.name === "timing-" + timing) :
             field === "timings" ? rp.inputs.usage : row.inputs[field] || rp.inputs[field];
-          if (input && !input.disabled) refs.push({row, key: row.dataset.key, rp, input, timing});
+          if (input && !input.disabled && !refs.has(input)) {
+            refs.set(input, {row, key: row.dataset.key, rp, input, timing});
+          }
         }
-        if (refs.length) reasons.set(field, refs);
+        if (refs.size) reasons.set(field, refs);
       }
     }
     return reasons;
@@ -281,7 +283,8 @@ function rxChangeNavigation(form, context, navigation) {
     if (!reasons.size) return [];
     const links = el("div", null, "rx-read-heading rx-change-reasons");
     links.dataset.panel = panel;
-    for (const [field, refs] of reasons) {
+    for (const [field, targets] of reasons) {
+      const refs = [...targets.values()];
       const title = labels[field] + "の変更";
       const button = el("button", title + (refs.length > 1 ? " " + refs.length + "件" : "") + "へ",
         "text-button rx-review-jump", {type: "button"});

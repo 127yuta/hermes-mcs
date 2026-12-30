@@ -1306,6 +1306,32 @@ async function checkReasonTour() {
   } finally {h.restore();}
 }
 
+async function checkSharedDaysReason() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await open(h, scan()), [first, second] = form.grid.rps();
+    const compare = form.querySelector(".rx-read-comparison"), origin = form.grid.rows()[2].inputs.amount;
+    h.type(form, "19", first.inputs.days);
+    visit(origin);
+    tab(form, "差分・確認");
+    button(compare, "日数の変更へ").click();
+    focused(first.inputs.days);
+    const tour = form.querySelector(".rx-change-tour");
+    assert.equal(button(tour, "次へ").hidden, true);
+    button(form, "元の位置へ").click();
+    focused(origin);
+    h.type(form, "19", second.inputs.days);
+    tab(form, "差分・確認");
+    button(compare, "日数の変更 2件へ").click();
+    focused(first.inputs.days);
+    button(tour, "次へ").click();
+    focused(second.inputs.days);
+    assert.match(content(tour), /2\/2/);
+    button(tour, "前へ").click();
+    focused(first.inputs.days);
+  } finally {h.restore();}
+}
+
 async function checkReasonFields() {
   const h = rxWorkspaceHarness();
   try {
@@ -1406,7 +1432,7 @@ async function checkReasonRequiredInterleave() {
   } finally {h.restore();}
 }
 
-module.exports = [checkReasonRequiredInterleave, checkReasonTour, checkReasonFields, checkPreviousReason, checkRequiredNeighbours, checkOptionalJumpKeepsPosition, checkRequiredGuards,
+module.exports = [checkReasonRequiredInterleave, checkReasonTour, checkSharedDaysReason, checkReasonFields, checkPreviousReason, checkRequiredNeighbours, checkOptionalJumpKeepsPosition, checkRequiredGuards,
   checkCopiedInstructionNeighbours, checkPackExclusionDestination,
   checkManualDrugFields, checkCorrectionServerCount, checkCorrectionRevalidation,
   checkCorrectionConversion, checkReadConversion, checkCorrectionSupplementDose, checkSupplementUnitDependencies,
