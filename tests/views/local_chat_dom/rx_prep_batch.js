@@ -1200,6 +1200,46 @@ async function checkPrepBatchConfirmation() {
     edit.accept.click();
     assert.deepEqual(state(), before);
   });
+  await checkPrepBatchHiddenLimits();
+}
+
+async function checkPrepBatchHiddenLimits() {
+  const lines = Array.from({length: 21}, (_, i) => drug(i + 1, {rp_no: i + 1}));
+  const prep_groups = Array.from({length: 19}, (_, i) => group(i + 1, [i + 3], "morning", "separate"));
+  const instructions = Array.from({length: 239}, (_, i) => ({
+    kind: "schedule", status: "unknown", origin: {kind: "manual"}, targets: [{scope: "line", number: 3}],
+    starts_on: new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10),
+  }));
+  await withEditor(lines, {prep_groups, instructions}, async ({rows, open, state}) => {
+    const outside = edit => button(edit.panel, "表示外の1薬も候補に含める");
+    const include = edit => {
+      assert.deepEqual(countRows(edit.panel)[1], ["変更候補1薬", "対象外1薬"]);
+      assert.ok(!outside(edit).hidden);
+      outside(edit).click();
+      assert.deepEqual(countRows(edit.panel)[1], ["変更候補2薬"]);
+      edit.apply();
+    };
+    rows[1].dataset.pageAway = "1";
+    include(open("group.crush"));
+    assert.equal(state()[0].prep_groups.length, 20);
+    // A new instruction on an existing group does not create a 21st group.
+    rows[1].dataset.pageAway = "1";
+    const reuse = open("instruction.crush");
+    reuse.set("group", "20");
+    include(reuse);
+    const full = state();
+    assert.equal(full[1].length, 240);
+    assert.deepEqual(full[1][239].targets, [{scope: "group", number: 20}]);
+    rows[1].dataset.pageAway = "1";
+    for (const [method, reason] of [["group.crush", /20組まで/], ["instruction.crush", /240件まで/]]) {
+      const edit = open(method, "evening");
+      assert.deepEqual(countRows(edit.panel), [["選択2薬", "表示1薬", "表示外1薬"], ["変更候補0薬", "対象外2薬"]]);
+      assert.ok(outside(edit).hidden && edit.accept.disabled);
+      for (const row of edit.panel.querySelectorAll(".rx-prep-outcome")) assert.match(content(row), reason);
+      edit.dialog.close();
+    }
+    assert.deepEqual(state(), full);
+  });
 }
 
 async function checkPrepBatchRegister() {
