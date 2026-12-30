@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import homecare_testkit as kit
 import pharmacy_medication_review as review
+import pharmacy_regular_continuation as continuation
 from test_pharmacy_medication_changes import _drug, _item, _ref
 import test_pharmacy_schedule_proposal as proposal
 
@@ -49,8 +50,8 @@ class SingleSourceStop(TestCase):
                                   changes=[_item(relation, previous=_ref(old), start=start, **event)])
         return old, other
 
-    def planned(self):
-        row = self.lookup(_request(dict(position=1, days=14)))["lines"][0]
+    def planned(self, position=1):
+        row = self.lookup(_request(dict(position=position, days=14)))["lines"][position - 1]
         return row["before"]["planned_doses"], row["after"]["planned_doses"]
 
     def references(self, *, for_schedule):
@@ -80,7 +81,33 @@ class SingleSourceStop(TestCase):
         found = self.references(for_schedule=True)
         self.assertEqual(found["schedule_sources"].get(1), [(old["prescription_id"], old["version"], 1)])
 
-    # 既に照合できる経路。
+    def test_every_current_row_that_may_be_the_single_source_is_held(self):
+        # 元1行に今回の複数行が対応しうる場合は、時点が重なる行だけを全て保留する。
+        cases = {"same_slot": ([_new(), _new(rp=2, amount="2")], (HELD, HELD)),
+                 "split_slots": ([_new(slot="morning"), _new(rp=2, amount="2")], (DAILY, HELD)),
+                 "same_rows": ([_new(), _new(rp=2)], (HELD, HELD))}
+        for name, (current, expected) in cases.items():
+            with self.subTest(name=name):
+                self.scenario(current)
+                self.assertEqual((self.planned(1), self.planned(2)), expected)
+
+    def test_a_general_name_row_without_a_one_to_one_key_is_held(self):
+        code = {"code_system": "general_name", "drug_code": "1124017F1ZZZ"}
+        self.scenario([dict(_new(), **code)], previous=[dict(_row(), **code)])
+        self.assertEqual(self.planned(), HELD)
+
+    def test_a_single_row_on_another_paper_of_the_same_day_is_checked(self):
+        # 後に登録した別の薬の処方が通常の前回になり、夕1行の処方は同日の別紙として照合する。
+        self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
+        old = self.w.create("2026-12-18", [_row()])
+        self.w.create("2026-12-18", [_row(key="D")])
+        self.values = self.w.values("2027-01-01", [_bid()])
+        self.assertEqual(self.planned(), TWICE)
+        self.w.create("2026-12-30", [_line(key="C", days=1)], kind="temporary",
+                      changes=[_item("stop", previous=_ref(old), start="2027-01-01")])
+        self.assertEqual(self.planned(), HELD)
+
+    # 一対一の行と複数行の照合。
 
     def test_the_same_evening_row_is_held(self):
         for relation in ("stop", "hold", "switch"):
@@ -88,7 +115,7 @@ class SingleSourceStop(TestCase):
                 self.scenario([_new()], relation=relation)
                 self.assertEqual(self.planned(), HELD)
 
-    def test_two_previous_rows_of_the_product_are_already_checked(self):
+    def test_two_previous_rows_of_the_product_are_checked(self):
         self.scenario([_bid()], previous=[_row(), _row(2, slot="morning")])
         self.assertEqual(self.planned(), HELD)
 
@@ -133,19 +160,36 @@ class SingleSourceStop(TestCase):
                 self.assertEqual(self.planned(), expected)
 
     def test_voiding_the_stop_releases_the_hold_and_restoring_holds_again(self):
-        # 現行で保留できる夕1行で確かめ、朝夕1行は取消後に回数が出ることだけを確かめる。
         for name, current, expected in (("evening", _new(), DAILY), ("both", _bid(), TWICE)):
             with self.subTest(name=name):
                 _, stop = self.scenario([current])
+                self.assertEqual(self.planned(), HELD)
                 voided = self.w.write("prescription.void", {
                     "id": stop["prescription_id"], "kind": "entry_error", "expected_version": stop["version"]})["record"]
                 self.assertEqual(self.planned(), expected)
-                if name == "evening":
-                    self.w.write("prescription.restore", {
-                        "id": stop["prescription_id"], "note": "合成の理由", "expected_version": voided["version"]})
-                    self.assertEqual(self.planned(), HELD)
+                self.w.write("prescription.restore", {
+                    "id": stop["prescription_id"], "note": "合成の理由", "expected_version": voided["version"]})
+                self.assertEqual(self.planned(), HELD)
 
-    # 照合の結果を、前回行の採用や手入力の保存に使わない。
+    def test_withdrawing_the_stop_releases_the_hold(self):
+        _, stop = self.scenario([_bid()])
+        self.assertEqual(self.planned(), HELD)
+        self.w.update(stop, medication_changes=[], medication_withdrawals=[{"number": 1, "reason": "withdrawn"}])
+        self.assertEqual(self.planned(), TWICE)
+
+    # 照合の結果を、継続案、前回行の採用や手入力の保存に使わない。
+
+    def test_the_continuation_proposal_is_the_same_apart_from_the_checked_sources(self):
+        old, _ = self.scenario([_bid()])
+        with patch.object(continuation, "read", wraps=continuation.read) as spy:
+            self.lookup(self.changes)
+        args = spy.call_args.args
+        shown, checked = continuation.read(*args), continuation.read(*args, for_schedule=True)
+        self.assertNotIn("schedule_sources", shown)
+        self.assertEqual(checked.pop("schedule_sources"), {1: [(old["prescription_id"], old["version"], 1)]})
+        for result in (shown, checked):
+            result.pop("revision")
+        self.assertEqual(checked, shown)
 
     def test_checking_never_adopts_the_previous_row(self):
         self.scenario([_bid()])

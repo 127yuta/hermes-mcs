@@ -531,7 +531,7 @@ def _drug_shape(line):
 
 
 def _stop_positions(previous, lines):
-    """試算の中止照合に使う元行の番号。一対一で対応しない同じ製品の複数行は、服用時点が重なる行を全て返す。
+    """試算の中止照合に使う元行の番号。一対一で対応しない行には、服用時点が重なる同じ製品の行を全て返す。
 
     照合先を広げるだけで、元行の採用・引継ぎには使わない。中止や判断待ちがなければ保留にならない。
     """
@@ -541,8 +541,8 @@ def _stop_positions(previous, lines):
             continue
         shape, slots = _drug_shape(line), set(line_timings(line))
         same = [i for i, old in enumerate(previous, 1) if shape[0] and _drug_shape(old) == shape]
-        yield tuple(i for i in same if len(same) > 1
-                    and (not slots or not (old := set(line_timings(previous[i - 1]))) or slots & old))
+        yield tuple(i for i in same
+                    if not slots or not (old := set(line_timings(previous[i - 1]))) or slots & old)
 
 
 def _add_stop_sources(result, sources_by_line, rows, previous, lines):
