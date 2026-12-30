@@ -9,8 +9,7 @@ from rx_testkit import line
 
 
 def drug(name, number, **kw):
-    return line(name, drug_code=f"69000000{number}", usage="１日２回朝夕食後　服用", code="1012040400000000",
-                timings=["morning", "evening"], days=28, pack_exclusion="", one_pack=True, **kw)
+    return line(name, drug_code=f"69000000{number}", usage="１日２回朝夕食後　服用", code="1012040400000000", timings=["morning", "evening"], days=28, pack_exclusion="", one_pack=True, **kw)
 
 
 def group(no, kind, slots, *positions):
@@ -18,31 +17,25 @@ def group(no, kind, slots, *positions):
 
 
 def course(number, lines, groups, **kw):
-    return dict(patient_id=7, source_key=8, institution="合成医院", department="合成科", prescription_id=number,
-                version=1, issued_on=f"2026-{number:02d}-01", prescription_kind="regular", voided_at=None,
-                original_read=True, authorized=True, content_changed=False, defaults_revision=2, period_applicable=False,
-                original_specified=False, pharmacist_confirmation=False, crush_restricted=False, stopped=False,
-                lines=lines, prep_groups=groups, mixes=[], instructions=[], **kw)
+    return dict(patient_id=7, source_key=8, institution="合成医院", department="合成科", prescription_id=number, version=1, issued_on=f"2026-{number:02d}-01",
+                prescription_kind="regular", voided_at=None, original_read=True, authorized=True, content_changed=False, defaults_revision=2, period_applicable=False,
+                original_specified=False, pharmacist_confirmation=False, crush_restricted=False, stopped=False, lines=lines, prep_groups=groups, mixes=[], instructions=[], **kw)
 
 
-def med_change(relation, confirmation="confirmed"):
-    extra = dict(position=1, role="new") if relation == "switch" else {}
-    return dict(relation=relation, previous=dict(position=2), confirmation=confirmation,
-                starts_on="2026-02-01", evidence="prescription", **extra)
+def med_change(relation, confirmation="confirmed", **kw):
+    item = dict(relation=relation, previous=dict(position=2), confirmation=confirmation, starts_on="2026-02-01", evidence="prescription")
+    return {**item, **(dict(position=1, role="new") if relation == "switch" else {}), **kw}
 
 
 class DisclosureTest(unittest.TestCase):
     def setUp(self):
         lines = [drug("合成A", 1, started_on="2026-02-01"), drug("合成B", 2, started_on="2026-02-01")]
         self.normal = course(1, deepcopy(lines), [group(1, "one_pack", ["morning", "evening"], 1, 2)])
-        self.draft = course(2, lines, [group(1, "one_pack", ["morning"], 1, 2), group(2, "separate", ["evening"], 1),
-                                     group(3, "separate", ["evening"], 2)], copied_from=1,
-                            copy_origin=dict(kind="previous_do", source_version=1), copy_row_ids=[1, 2])
+        self.draft = course(2, lines, [group(1, "one_pack", ["morning"], 1, 2), group(2, "separate", ["evening"], 1), group(3, "separate", ["evening"], 2)],
+                            copied_from=1, copy_origin=dict(kind="previous_do", source_version=1), copy_row_ids=[1, 2])
         self.draft["onetime"] = pack.mark(self.draft, [2, 3], normal=self.normal)
-        self.args = dict(patient_id=7, authorized=True, valid=True, inquiry_revision=1, tab_revision=1,
-                         comparison=dict(comparison_state="ok", previous=dict(prescription_id=1, version=1),
-                                         marks=dict(lines=[dict(position=p, state="same") for p in (1, 2)])),
-                         history=[self.normal], normal=self.normal)
+        self.args = dict(patient_id=7, authorized=True, valid=True, inquiry_revision=1, tab_revision=1, history=[self.normal], normal=self.normal,
+                         comparison=dict(comparison_state="ok", previous=dict(prescription_id=1, version=1), marks=dict(lines=[dict(position=p, state="same") for p in (1, 2)])))
         self.slot = disclosure.Disclosure()
 
     def read(self, site="edit", slot=None, **kw):
@@ -57,10 +50,20 @@ class DisclosureTest(unittest.TestCase):
         self.assertTrue(all(row["recheck_required"] for row in result["details"]))
         return result
 
+    def change_view(self, changes, **kw):
+        self.draft["medication_changes"] = changes
+        return self.opened(**kw)
+
+    def assert_change_recheck(self, view, index=2):
+        self.assertIn("変更要確認。次回は要確認", view["current"][index]["text"])
+        row = view["details"][index]
+        self.assertEqual((row["label"], row["classification"], row["period_status"]), ("次回要確認", disclosure.outlook.NEEDS_RECHECK, "unknown"))
+        self.assertIn("medication_change_recheck", row["reasons"])
+        self.assertNotIn("medication_change_stop", row["reasons"])
+
     def test_shared(self):
         before = deepcopy((self.draft, self.args))
-        with patch.object(disclosure.outlook, "evaluate", wraps=disclosure.outlook.evaluate) as calc, \
-                patch.object(disclosure.entry, "summarize_entry", wraps=disclosure.entry.summarize_entry) as summary:
+        with patch.object(disclosure.outlook, "evaluate", wraps=disclosure.outlook.evaluate) as calc, patch.object(disclosure.entry, "summarize_entry", wraps=disclosure.entry.summarize_entry) as summary:
             initial = self.read(expanded=True)
             self.assertEqual((initial["details"], self.slot._details), (None, None))
             self.assertIn("夕は別包。次回は同じ構成なら一包化が候補", initial["current"][1]["text"])
@@ -80,9 +83,8 @@ class DisclosureTest(unittest.TestCase):
 
     def test_invalidation(self):
         self.opened()
-        for obj, key, value in [(self.draft, "onetime", None), (self.draft["prep_groups"][1], "positions", [2]),
-                                (self.args, "inquiry_revision", 2), (self.args, "tab_revision", 2),
-                                (self.draft, "version", 2), (self.args["comparison"]["previous"], "version", 3)]:
+        for obj, key, value in [(self.draft, "onetime", None), (self.draft["prep_groups"][1], "positions", [2]), (self.args, "inquiry_revision", 2),
+                                (self.args, "tab_revision", 2), (self.draft, "version", 2), (self.args["comparison"]["previous"], "version", 3)]:
             obj[key] = value
             self.assertFalse(self.read()["expanded"])
             self.assertTrue(self.read(expanded=True)["expanded"])
@@ -98,8 +100,7 @@ class DisclosureTest(unittest.TestCase):
             self.assertEqual(vars(self.slot), vars(disclosure.Disclosure()))
 
     def test_not_empty_and_clear(self):
-        for state, expected in [("failed", "failed"), ("first", "new_patient"), ("temporary", "temporary_only"),
-                                ("loading", "loading"), ("unlinked", "no_comparison"), (None, "not_fetched")]:
+        for state, expected in [("failed", "failed"), ("first", "new_patient"), ("temporary", "temporary_only"), ("loading", "loading"), ("unlinked", "no_comparison"), (None, "not_fetched")]:
             self.opened()
             view = self.read(comparison=dict(state=state) if state else None)
             self.assertEqual((view["status"], view["details"]), (expected, None))
@@ -153,17 +154,14 @@ class DisclosureTest(unittest.TestCase):
         self.draft = deepcopy(self.normal)
         self.draft["lines"][0].update(position=8, confirmed_period_saved=True)
         normal = self.opened()
-        self.assertEqual((normal["details"][0]["position"], normal["details"][0]["period_confirmed"], normal["details"][0]["reference"]),
-                         (8, True, "dispensing_same"))
+        self.assertEqual((normal["details"][0]["position"], normal["details"][0]["period_confirmed"], normal["details"][0]["reference"]), (8, True, "dispensing_same"))
         b = self.draft["lines"][1]
         self.draft = course(4, [drug("合成C", 3, role="temporary"), drug("合成D", 4, started_on=None)], [])
         f = drug("合成F", 6, started_on="2026-02-01", ended_on="2026-02-28")
         src, prev = course(10, [f, b], []), course(11, [b], [])
         src["issued_on"], prev["issued_on"] = "2026-02-01", "2026-03-01"
-        zd = dict(prescriptions=[src, prev], adjustments=[dict(patient_id=7, authorized=True, source_prescription_id=10,
-                  source_prescription_version=1, source_position=1, prescription_id=11, prescription_version=1,
-                  adjustment_id=4, version=1, category="residual", outcome="not_dispensed", role="continue",
-                  scope="linked", cancelled_at=None)])
+        zd = dict(prescriptions=[src, prev], adjustments=[dict(patient_id=7, authorized=True, source_prescription_id=10, source_prescription_version=1,
+                  source_position=1, prescription_id=11, prescription_version=1, adjustment_id=4, version=1, category="residual", outcome="not_dispensed", role="continue", scope="linked", cancelled_at=None)])
         view = self.opened(previous=prev, zero_dispense_inputs=zd)
         c, d, follow = view["details"][::2]
         self.assertEqual((c["label"], d["label"], follow["label"]), ("今回で終了", "次回要確認", "次回要確認"))
@@ -190,8 +188,7 @@ class DisclosureTest(unittest.TestCase):
 
     def test_change_instruction(self):
         for relation, label in (("stop", "中止"), ("transfer", "転院"), ("switch", "切替前の薬")):
-            self.draft["medication_changes"] = [med_change(relation)]
-            view = self.opened()
+            view = self.change_view([med_change(relation)])
             self.assertIn("medication_change_stop", view["details"][2]["reasons"])
             self.assertIn(f"朝は{label}。", view["current"][2]["text"])
             self.assertIn("朝は一包化", view["current"][0]["text"])
@@ -201,13 +198,22 @@ class DisclosureTest(unittest.TestCase):
 
         for relation in ("stop", "transfer", "switch"):
             for confirmation in ("pending", "conflict"):
-                self.draft["medication_changes"] = [med_change(relation, confirmation)]
-                view = self.opened()
-                row = view["details"][2]
-                self.assertIn("変更要確認。次回は要確認", view["current"][2]["text"])
-                self.assertEqual((row["label"], row["classification"], row["period_status"]), ("次回要確認", disclosure.outlook.NEEDS_RECHECK, "unknown"))
-                self.assertIn("medication_change_recheck", row["reasons"])
-                self.assertNotIn("medication_change_stop", row["reasons"])
+                view = self.change_view([med_change(relation, confirmation)])
+                self.assert_change_recheck(view)
+
+    def test_conflicting_or_scoped_changes_are_recheck(self):
+        for confirmation in ("pending", "confirmed"):
+            view = self.change_view([med_change("stop"), med_change("switch", confirmation)])
+            self.assert_change_recheck(view)
+            self.assertIn("medication_change_recheck", view["details"][0]["reasons"])
+        latest = self.opened(latest_events=[dict(patient_id=7, authorized=True, kind="stop", position=2)])
+        self.assertIn("朝は中止。次回の追加なし", latest["current"][2]["text"])
+        self.assert_change_recheck(self.change_view([med_change("stop", timings=["evening"])]))
+        view = self.change_view([med_change("stop", timings=["evening"]), med_change("switch", timings=["morning"])])
+        self.assertEqual((view["current"][2]["text"], view["current"][3]["text"], view["details"][2]["label"]),
+                         ("今回の朝は切替前の薬。次回の追加なし", "今回の夕は中止。次回の追加なし", "今回で終了"))
+        view = self.change_view([med_change("stop", previous=dict(prescription_id=1, version=1, position=2))])
+        self.assertEqual((view["details"][2]["label"], "中止" in view["current"][2]["text"]), ("次回要確認", False))
 
     def test_one_pack_mark_does_not_extend_a_group_to_other_timings(self):
         self.draft["prep_groups"] = [group(1, "one_pack", ["morning"], 1)]
@@ -219,8 +225,7 @@ class DisclosureTest(unittest.TestCase):
             self.assertIn("夕は一包化", rows[3]["text"])  # 群のない旧形式の行印。
 
     def test_zero_dispense_status_and_cache_without_comparison(self):
-        with patch.object(disclosure.outlook, "evaluate", wraps=disclosure.outlook.evaluate) as calc, \
-                patch.object(disclosure.entry, "summarize_entry", wraps=disclosure.entry.summarize_entry) as summary:
+        with patch.object(disclosure.outlook, "evaluate", wraps=disclosure.outlook.evaluate) as calc, patch.object(disclosure.entry, "summarize_entry", wraps=disclosure.entry.summarize_entry) as summary:
             other = disclosure.Disclosure()
             for inputs, expected in ((None, "not_requested"), ({}, "ok"), (dict(prescriptions=None), "failed")):
                 args = dict(comparison=None, zero_dispense_inputs=inputs)

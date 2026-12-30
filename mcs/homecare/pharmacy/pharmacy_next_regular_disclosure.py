@@ -5,20 +5,17 @@ import pharmacy_entry_summary as entry
 import pharmacy_next_regular_outlook as outlook
 from pharmacy_usage import TIMING_WORDS
 
-_LABELS = {outlook.CANDIDATE: "次回に照合する", outlook.ENDS_THIS_TIME: "今回で終了",
-           outlook.NEEDS_RECHECK: "次回要確認", outlook.INSUFFICIENT_BASIS: "次回要確認"}
-_STATUS = {"failed": "比較または見通しの取得に失敗", "not_fetched": "比較を未取得", "loading": "比較を読込中",
-           "no_comparison": "比較元を確認できません", "new_patient": "新患のため比較元なし",
-           "temporary_only": "臨時薬のみ", "disabled": "見通しを停止中", "expired": "版が失効。再取得が必要です",
-           "denied": "閲覧できません", "unknown": "根拠を確認できません"}
+_LABELS = {outlook.CANDIDATE: "次回に照合する", outlook.ENDS_THIS_TIME: "今回で終了", outlook.NEEDS_RECHECK: "次回要確認", outlook.INSUFFICIENT_BASIS: "次回要確認"}
+_STATUS = {"failed": "比較または見通しの取得に失敗", "not_fetched": "比較を未取得", "loading": "比較を読込中", "no_comparison": "比較元を確認できません",
+           "new_patient": "新患のため比較元なし", "temporary_only": "臨時薬のみ", "disabled": "見通しを停止中", "expired": "版が失効。再取得が必要です", "denied": "閲覧できません", "unknown": "根拠を確認できません"}
 _PACK = {"one_pack": "一包化", "separate": "別包"}
+_END_LABELS = {"stop": "中止", "transfer": "転院", "switch": "切替前の薬"}
 
 
 def _key(value, patient):
     """照合対象の型を区別し、別患者や閲覧不可の根拠を保持しない。"""
     if isinstance(value, dict):
-        if ("patient_id" in value and (type(value["patient_id"]) is not int or value["patient_id"] != patient)
-                or value.get("authorized", True) is not True):
+        if ("patient_id" in value and (type(value["patient_id"]) is not int or value["patient_id"] != patient) or value.get("authorized", True) is not True):
             raise PermissionError
         return frozenset((_key(k, patient), _key(v, patient)) for k, v in value.items())
     if isinstance(value, (tuple, list)):
@@ -29,8 +26,7 @@ def _key(value, patient):
 
 
 def _packing(groups, pos, timing, default):
-    kinds = {g["kind"] for g in groups if g["kind"] in _PACK and pos in g["positions"]
-             and (not g.get("timings") or timing in g["timings"])}
+    kinds = {g["kind"] for g in groups if g["kind"] in _PACK and pos in g["positions"] and (not g.get("timings") or timing in g["timings"])}
     if len(kinds) > 1:
         return "包装要確認"
     return _PACK[next(iter(kinds))] if kinds else default
@@ -52,25 +48,38 @@ def _targets(item, draft, refs, evidence):
 
 
 def _change_view(draft):
-    """#1870 と同じ行対応で切替は旧薬だけにし、未確定の終了は要確認用に読み替える。"""
+    """切替は旧薬側だけにし、未確定・競合・時点を確定し切れない終了は保留へ読み替える。"""
     mapped = outlook._collect_changes(draft, ())
     if mapped is None:
         return {}, draft
     current, previous, *_ = mapped
-    labels = {}
-    for pos, rows in current.items():
-        kinds = set()
-        for change in (*rows, *previous[pos]):
-            relation = change.get("relation")
-            if relation not in ("stop", "transfer") and not (relation == "switch" and change in previous[pos]):
-                continue
-            kinds.add(relation if change.get("confirmation") == "confirmed" else "unknown")
-        if kinds:
-            kind = next(iter(kinds)) if len(kinds) == 1 else "unknown"
-            labels[pos] = {"stop": "中止", "transfer": "転院", "switch": "切替前の薬"}.get(kind, "変更要確認")
     raw = draft.get("medication_changes") or ()
-    review = [{**change, "relation": "hold"} if isinstance(change, dict) and change.get("relation") in ("stop", "transfer", "switch")
-              and change.get("confirmation") != "confirmed" else change for change in raw]
+    labels, hold = {}, set()
+    for pos, rows in current.items():
+        targets = [change for change in (*rows, *previous[pos])
+                   if change.get("relation") in ("stop", "transfer")
+                   or change.get("relation") == "switch" and any(change is c for c in previous[pos])]
+        if not targets:
+            continue
+        slots = tuple(dict.fromkeys(slot for slot in draft["lines"][pos - 1].get("timings") or () if isinstance(slot, str))) or (None,)
+        assigned = {slot: set() for slot in slots}
+        uncertain = any(change.get("confirmation") != "confirmed" for change in targets)
+        for change in targets:
+            if change.get("confirmation") != "confirmed":
+                continue
+            selected = change.get("timings")
+            covered = set(slots) if not selected else set(slots) & (
+                {slot for slot in selected if isinstance(slot, str)} if isinstance(selected, (list, tuple)) else set())
+            uncertain |= not covered
+            for slot in covered:
+                assigned[slot].add(change["relation"])
+        if uncertain or any(len(relations) != 1 for relations in assigned.values()):
+            labels[pos] = "変更要確認"
+            hold.update(map(id, targets))
+        else:
+            labels[pos] = {slot: _END_LABELS[next(iter(relations))] for slot, relations in assigned.items()}
+    review = [{**change, "relation": "hold"} if isinstance(change, dict) and change.get("relation") in _END_LABELS
+              and (id(change) in hold or change.get("confirmation") != "confirmed") else change for change in raw]
     return labels, {**draft, "medication_changes": review}
 
 
@@ -84,19 +93,19 @@ def _instruction(draft, pos, timing, reasons, changes):
     if "latest_transfer" in reasons:
         return "転院"
     if pos in changes:
-        return changes[pos]
+        label = changes[pos]
+        return label.get(timing, label.get(None, "変更要確認")) if isinstance(label, dict) else label
     if "temporary_addition" in reasons or line.get("role") in ("temporary", "bridge") or draft.get("prescription_kind") == "temporary":
         return "臨時・" + method
     return method
 
 
 def _project(draft, summary, result, evidence, changes):
-    refs = {r["position"]: r for k, rows in summary["references"].items()
-            if k.startswith("dispensing_") or k == "new_only" for r in rows}
+    refs = {r["position"]: r for k, rows in summary["references"].items() if k.startswith("dispensing_") or k == "new_only" for r in rows}
     current, basis, status = [], [], "ready"
     ready = summary["status"] == "ready"
-    stopped = ("中止" in changes.values() or any(line.get("stopped") for line in draft["lines"])
-               or any(row["position"] and "latest_stop" in row["reasons"] for row in result["items"]))
+    stopped = (any(label == "中止" for change in changes.values() for label in (change.values() if isinstance(change, dict) else (change,)))
+               or any(line.get("stopped") for line in draft["lines"]) or any(row["position"] and "latest_stop" in row["reasons"] for row in result["items"]))
     for item in result["items"]:
         if "zero_dispense_failed" in item["reasons"]:
             continue
@@ -145,10 +154,8 @@ def _project(draft, summary, result, evidence, changes):
 
 
 def _details(basis):
-    return [{**target, "label": _LABELS[cls], "classification": cls, "reference": bucket,
-             "reasons": reasons, "period_confirmed": period["confirmed"], "period_status": period["status"],
-             "recheck_required": True, "confirmation_only": confirmation_only}
-            for target, cls, bucket, reasons, period, confirmation_only in basis]
+    return [{**target, "label": _LABELS[cls], "classification": cls, "reference": bucket, "reasons": reasons, "period_confirmed": period["confirmed"],
+             "period_status": period["status"], "recheck_required": True, "confirmation_only": confirmation_only} for target, cls, bucket, reasons, period, confirmation_only in basis]
 
 
 class Disclosure:
@@ -168,8 +175,7 @@ class Disclosure:
         self._request = object()
         return self._request
 
-    def read(self, site, draft, *, request, patient_id, authorized, valid, inquiry_revision, tab_revision,
-             comparison=None, expanded=None, **evidence):
+    def read(self, site, draft, *, request, patient_id, authorized, valid, inquiry_revision, tab_revision, comparison=None, expanded=None, **evidence):
         """毎回最新の根拠を渡す。expanded の省略は移動、真偽値は開閉を表す。"""
         if request is None or request is not self._request:
             return None
@@ -213,5 +219,4 @@ class Disclosure:
         reason = _STATUS.get(status)
         if zero == "failed":
             reason = (f"{reason}。" if basis is None else "") + "前回非交付の取得に失敗"
-        return dict(status=status, zero_dispense_status=zero, reason=reason, expanded=self._expanded, owner=site if self._expanded else None,
-                    current=deepcopy(current), details=deepcopy(self._details) if self._expanded else None)
+        return dict(status=status, zero_dispense_status=zero, reason=reason, expanded=self._expanded, owner=site if self._expanded else None, current=deepcopy(current), details=deepcopy(self._details) if self._expanded else None)
