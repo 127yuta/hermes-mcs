@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""お薬手帳と院外処方箋の合成 QR を印刷し、Mac で読み取った結果を照合する道具。
+"""合成の電子お薬手帳QRと処方せんQRを印刷し、Mac で読み取った結果を照合する道具。
 
-「self-test」は合成した手帳の QR 計 10 個と院外処方箋の QR 1 個を 1 枚ずつ画像にし、Mac で読み取る。
+「self-test」は合成した電子お薬手帳QR 計 10 個と処方せんQR 1 個を 1 枚ずつ画像にし、Mac で読み取る。
 元のバイト列、手帳 6 文書と処方箋 1 文書の解析、転記する項目、患者不一致時の停止を確かめ、全件成功時だけ 0 で終わる。
 撮影した写真の品質や、複数の QR を 1 枚の写真から読めるかどうかは別に確かめる。
-``page`` は手帳の QR を A4 に 1・3・6 個、または院外処方箋の QR を 1 個並べた合成見本を作る。
+``page`` は電子お薬手帳QRを A4 に 1・3・6 個、または処方せんQRを 1 個並べた合成見本を作る。
 指定なしなら大きな見本。--cell-mm 0.25 は読み取りにくい小さな印字の試験用。手帳の実寸は導入先で測る。
 R09 の構造的連接は 2 枚に分けて印刷する。別々に撮った 2 枚目の写真は --next-page で渡す。
 ``read`` は写真の QR を macOS の標準機能で読み、版の行・レコードの番号ごとの件数と列の数・薬と用法の
@@ -516,7 +516,7 @@ def r09_scenario(name: str) -> dict:
         book, = samples(1)
         return {
             "scenario": name,
-            "label": "R09 紙処方箋＋お薬手帳 混在（同一撮影比較）",
+            "label": "R09 処方せんQR＋電子お薬手帳QR 混在（同一撮影比較）",
             "symbols": [(rx, None), (book, None)],
             "expect_counts": {"prescriptions": 2, "rps": 2, "drugs": 2},
             "expect_errors": [],
@@ -748,7 +748,7 @@ def page(codes, out, *, kind="techo", cell_mm=None, profile="default", cases=Non
     if profile == "complex":
         selected = complex_cases(cases)
         symbols = [(c["payload"], None) for c in selected]
-        title = "合成の複雑処方（X16）院外処方箋 QR"
+        title = "合成の複雑処方（X16）処方せんQR"
         checklist = [f"[{c['case']}] {note}" for c in selected for note in c["checklist"]]
     elif profile == "r09":
         spec = r09_scenario(scenario or "multi_independent")
@@ -757,8 +757,8 @@ def page(codes, out, *, kind="techo", cell_mm=None, profile="default", cases=Non
         checklist = list(spec["checklist"])
     else:
         symbols = [(p, None) for p in _sample_codes(kind, codes)]
-        label = "お薬手帳" if kind == "techo" else "院外処方箋"
-        title = f"合成の{label} QR"
+        label = "電子お薬手帳QR" if kind == "techo" else "処方せんQR"
+        title = f"合成の{label}"
         checklist = ()
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -1152,7 +1152,7 @@ def main(argv=None):
     sub.add_parser("self-test", help="手帳と院外処方箋の合成画像 11 枚を作り、その場で読み取って照合する")
     making = sub.add_parser("page", help="合成の QR を並べた印刷用のページを作る")
     making.add_argument("--codes", type=int, choices=(1, 3, 6), help="手帳は1・3・6個（既定6）、処方箋は1個")
-    making.add_argument("--format", choices=("techo", "rx"), default="techo", help="techo は手帳、rx は院外処方箋")
+    making.add_argument("--format", choices=("techo", "rx"), default="techo", help="techo は電子お薬手帳QR、rx は処方せんQR")
     making.add_argument("--profile", choices=("default", "complex", "r09"), default="default",
                         help="default は標準見本、complex は X16 複雑処方6系統＋複合、r09 は R09 紙・混在・非対応試験")
     making.add_argument("--cases", nargs="+", choices=COMPLEX_CASE_NAMES,
