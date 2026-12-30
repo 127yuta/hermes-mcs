@@ -1,12 +1,11 @@
 """薬剤師が回答と照合した処方日数だけを、通常の処方訂正と同じ版に結び付ける。"""
 from copy import deepcopy
-import datetime
 
 from homecare_records import InvalidFields
 from homecare_store import Conflict
 from mcs_util import payload_hash, positive
+import pharmacy_dose_schedule as schedules
 import pharmacy_expected as expected
-from pharmacy_instruction_fields import calendar_span, count_weekdays
 import pharmacy_instructions as instructions
 import pharmacy_onetime_packaging as packaging
 import pharmacy_onetime_store as onetime_store
@@ -42,84 +41,21 @@ def _local_refs(change):
         yield previous
 
 
-def _titration_covers(steps, start, end):
-    """段階が適用期間を隙間なく埋めるときだけ、服用日を確定できる。"""
-    if not steps or any(not step.get("starts_on") or not step.get("ends_on") for step in steps):
-        return False
-    ordered = sorted(steps, key=lambda entry: entry["starts_on"])
-    if ordered[0]["starts_on"] != start or ordered[-1]["ends_on"] != end:
-        return False
-    for before, after in zip(ordered, ordered[1:]):
-        following = (datetime.date.fromisoformat(before["ends_on"]) + datetime.timedelta(days=1)).isoformat()
-        if after["starts_on"] != following:
-            return False
-    return True
-
-
-def _schedule_dose_days(value, start, end):
-    """共通の日程展開と同じ意味で、適用期間内の服用日数を数える。"""
-    pattern = value["pattern"]
-    span = calendar_span(start, end)
-    if pattern in ("daily", "alternating"):
-        return span
-    if pattern == "every_other_day":
-        return (span + 1) // 2
-    if pattern == "weekdays":
-        count = count_weekdays(start, end, value["weekdays"])
-        return count or None
-    if pattern == "specific_dates":
-        dates = value["dates"]
-        return len(dates) if start <= dates[0] and dates[-1] <= end else None
-    if pattern == "cycle":
-        if value.get("phase") not in ("on", "off"):
-            return None
-        on, cycle = value["on_days"], value["on_days"] + value["off_days"]
-        if "cycles" in value and span > value["cycles"] * cycle:
-            return None
-        shift = on if value["phase"] == "off" else 0
-        return sum(1 for offset in range(span) if (offset + shift) % cycle < on)
-    if pattern == "titration" and _titration_covers(value["steps"], start, end):
-        return span
-    return None
-
-
-def _fits_schedule(item, line, days):
-    """確定した日程が行の日数より優先されても、短縮後の期間と正確に一致するか。"""
-    value = item["value"]
-    line_start = line.get("started_on")
-    shortened = dict(line, days=days, ended_on=None)
-    try:
-        scoped = expected._scoped_schedule(item, line=shortened)
-        start, detail = expected._schedule_dates(shortened, scoped)
-    except (KeyError, TypeError, ValueError, OverflowError):
-        return False
-    if not start or detail is None:
-        return False
-    try:
-        end = detail["end"].isoformat()
-        span = calendar_span(start, end)
-    except (KeyError, TypeError, ValueError, OverflowError):
-        return False
-    if (line_start and start != line_start) or span != days or value.get("calendar_days") not in (None, span):
-        return False
-    try:
-        dose_days = _schedule_dose_days(value, start, end)
-    except (KeyError, TypeError, ValueError, OverflowError):
-        return False
-    if value.get("dose_days") is not None:
-        return dose_days == value["dose_days"]
-    return dose_days is not None or value.get("pattern") == "prn_conditional"
-
-
 def _check_shortening(rx, days):
     if any(ref["position"] in days for change in rx.get("medication_changes", []) for ref in _local_refs(change)):
         raise InvalidFields(["rp_split.medication_changes"])
     for pos, line in enumerate(rx["lines"], 1):
         if pos not in days:
             continue
-        for _, _, rules in expected.timing_schedules(rx, pos, expected.line_timings(line)):
-            if any(not _fits_schedule(rule, line, days[pos]) for rule in rules):
-                raise InvalidFields(["rp_split.instructions"])
+        slots = expected.line_timings(line)
+        checked = set()
+        for _, _, rules in expected.timing_schedules(rx, pos, slots):
+            for rule in rules:
+                if id(rule) in checked:
+                    continue
+                if not schedules.fits_calendar_days(line, rule, slots, days[pos]):
+                    raise InvalidFields(["rp_split.instructions"])
+                checked.add(id(rule))
 
 
 def _candidate(db, key, version, request, ctx):

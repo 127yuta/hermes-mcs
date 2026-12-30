@@ -336,6 +336,48 @@ class SplitReview(unittest.TestCase):
         self.spec["inquiry_id"] = self.inquiry(changed)["inquiry_id"]
         self.assertEqual(self.preview()["error"], "rp_split.onetime")
 
+    def test_shortened_calendar_checks_spacing_steps_and_start_evidence(self):
+        daily = dict(pattern="daily", calendar_days=21, dose_days=21)
+        alternate = dict(pattern="every_other_day", calendar_days=21, dose_days=11)
+        quantity = dict(amount="1", unit="錠", basis="product", meaning="single")
+        step = dict(quantity=quantity, timings=["morning"])
+        first = dict(step, starts_on="2026-12-01", ends_on="2026-12-07")
+        next_step = dict(step, starts_on="2026-12-08", ends_on="2026-12-21")
+        titration = dict(pattern="titration", dose_days=21, steps=[first, next_step])
+        alternating = dict(pattern="alternating", calendar_days=21, dose_days=21,
+                           steps=[step, dict(step, quantity=dict(quantity, amount="2"))])
+        after = dict(daily, start_basis="after_current_finish")
+        base = [dict(row, timings=["morning"], per_day=1) for row in self.lines]
+        supplement = dict(direction=dict(base[0]["direction"], supplements=[dict(kind="3", text="隔日")]))
+        for fields, rule, period, fits in [
+            (dict(interval_days=2), daily, {}, False),
+            (dict(interval_days=2), alternate, {}, True),
+            (supplement, daily, {}, False),
+            (supplement, alternate, {}, True),
+            ({}, titration, {}, True),
+            ({}, dict(titration, steps=[dict(first, timings=["evening"]), next_step]), {}, False),
+            ({}, dict(titration, steps=[dict(first, per_day=2), next_step]), {}, False),
+            ({}, alternating, {}, True),
+            ({}, dict(alternating, steps=[step, dict(step, timings=["evening"])]), {}, False),
+            ({}, dict(alternating, steps=[step, dict(step, per_day=2)]), {}, False),
+            ({}, after, {}, False),
+            ({}, after, dict(starts_on="2026-12-01"), True),
+            ({}, dict(daily, start_basis="first_dose"), {}, False),
+            ({}, dict(pattern="specific_dates", dates=["2026-12-01", "2026-12-21"], start_basis="unknown"), {}, False),
+        ]:
+            with self.subTest(fields=fields, rule=rule, period=period):
+                self.lines = [dict(row, **fields) for row in base]
+                self.select(instructions=[dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                                               targets=[dict(scope="line", number=2)], value=rule, **period)])
+                before = self.db.total_changes
+                result = self.preview()
+                self.assertEqual(self.db.total_changes, before)
+                if fits:
+                    self.assertIsNone(result["error"])
+                    self.assertEqual(result["plan"]["lines"][-1]["days"], 21)
+                else:
+                    self.assertEqual(result, dict(plan=None, error="rp_split.instructions"))
+
     def test_other_timing_does_not_block_the_selected_drug(self):
         for row in self.lines:
             row.update(timings=["morning"], per_day=1)

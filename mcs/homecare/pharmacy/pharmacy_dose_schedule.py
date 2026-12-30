@@ -612,13 +612,48 @@ def _parts(course, day, offset):
     return [("dose" if due else "excluded", None)]
 
 
-def _course_days(course, until, reasons):
-    start, end, value = course["start"], course["end"], course["value"]
-    rows, count = [], 0
+def _calendar_parts(course, until):
+    start = course["start"]
     anchor = datetime.date.fromisoformat(start)
-    for offset in range(calendar_span(start, min(end, until))):
+    for offset in range(calendar_span(start, min(course["end"], until))):
         day = (anchor + datetime.timedelta(days=offset)).isoformat()
-        parts = _parts(course, day, offset)
+        yield day, _parts(course, day, offset)
+
+
+def fits_calendar_days(line, rule, slots, days):
+    """剤を分ける前に、確定指示を変えずに短縮後の暦日数に収まるかを調べる。"""
+    value = rule["value"]
+    if (not 1 <= days <= _MAX_PLAN_DAYS_HARD or value.get("start_basis") and not rule.get("starts_on")
+            or value.get("calendar_days", days) != days or value["pattern"] == "prn_conditional"):
+        return False
+    interval, supplemental = pharmacy_directions.spacing(line)
+    if supplemental:
+        if interval not in (None, 2) or any(_compact_text(text) != "隔日" for text in supplemental):
+            return False
+        interval = 2
+    times = [t for t in slots if not rule.get("timings") or t in rule["timings"]]
+    if rule.get("timings") and not times:
+        return False
+    shortened = dict(line, days=days, ended_on=None, derived_end=None)
+    reasons = []
+    scoped = expected._scoped_schedule(rule, line=shortened)
+    course = _course(shortened, scoped, times, 1, interval, reasons, [])
+    if (not course or reasons or line.get("started_on") and course["start"] != line["started_on"]
+            or calendar_span(course["start"], course["end"]) != days):
+        return False
+    # 時点が未入力でも、時点に依存しない指示なら服用日だけを照合できる。服用回数は補わない。
+    count = 0
+    for _, parts in _calendar_parts(course, course["end"]):
+        if len(parts) != 1 or parts[0][0] == "gap":
+            return False
+        count += parts[0][0] == "dose"
+    return (count > 0 or value["pattern"] == "cycle") and value.get("dose_days", count) == count
+
+
+def _course_days(course, until, reasons):
+    end, value = course["end"], course["value"]
+    rows, count = [], 0
+    for day, parts in _calendar_parts(course, until):
         if len(parts) > 1:
             _add(reasons, "step_overlap")
         has_dose = False
