@@ -1306,12 +1306,11 @@ function rxEntryResume(form, capture, {grid, activeField, focusField, resumePrev
       return;
     }
     check = null;
-    if (visit.resume(data) === false) {
-      point = null;
-      if (decision.current()) invalidate();
-    }
+    // A failed answer check retires approval even when another drug is still editable.
+    const verified = visit.resume(data) !== false;
+    if (!verified && decision.current()) invalidate();
     resumePreview?.();
-    if (!valid()) return clear();
+    if (!valid() || !verified && !point.otherDrug) return clear();
     status.textContent = point.note;
     retry.hidden = true;
     back.hidden = guide.hidden = false;
@@ -1332,6 +1331,26 @@ function rxEntryResume(form, capture, {grid, activeField, focusField, resumePrev
   };
   retry.onclick = () => {
     if (check && visible() && !guide.hidden) return compare(check);
+  };
+  // A split names drugs by their original positions. Only offer a return independent
+  // of that answer when the same other drugs are still selected in the same edition.
+  const otherDrugReturn = (pending, targets, row) => {
+    const split = grid.rpSplit;
+    if (!split || !rxProfession()) return;
+    const drugs = targets || (row ? [row] : []);
+    const changed = new Set(split.days_by_line.map(item => item.position));
+    const source = grid.viewSource();
+    if (!drugs.length || drugs.some(drug => !source?.lines[drug.loadedPosition - 1] || changed.has(drug.loadedPosition))) return;
+    const scope = grid.evidenceScope();
+    const saved = drugs.map(drug => ({drug, key: drug.dataset.key, ordinal: drug.loadedPosition, rp: grid.rpOf(drug)}));
+    return () => {
+      if (grid.rpSplit !== split || !scope()) return false;
+      const selected = targets ? pending.rxTargets() : drugs;
+      return selected.length === saved.length && saved.every(({drug, key, ordinal, rp}, i) =>
+        drug === selected[i] && grid.table.contains(drug) && grid.rpOf(drug) === rp &&
+        drug.dataset.key === key && drug.loadedPosition === ordinal && !drug.editingProduct &&
+        ["drug_name", "drug_code", "code_system"].every(k => drug.inputs[k].value.trim() === (source.lines[ordinal - 1][k] || "")));
+    };
   };
   form.entryVisibility = (hidden, parked = false) => {
     if (!hidden) {
@@ -1364,7 +1383,10 @@ function rxEntryResume(form, capture, {grid, activeField, focusField, resumePrev
     const label = pending?.rxLabel || (field.closest(".rx-med-editor") ? "薬の変更" : RX_IX_KINDS[kind]?.split("（")[0]);
     const note = [position, pending ? (label || "指示") + "の入力途中（未反映）" :
       form.dataset.unsaved === "true" ? "処方の変更は未保存" : "処方の入力途中"].filter(Boolean).join("　");
-    point = {field, note, current: interrupted.canReturn, blurred: interrupted.blurred,
+    const {canReturn, blurred} = interrupted;
+    const otherDrug = otherDrugReturn(pending, targets, row);
+    const current = () => canReturn() && (!otherDrug || otherDrug());
+    point = {field, note, current, blurred, otherDrug,
       value: field.value, checked: field.checked,
       start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection};
   };
