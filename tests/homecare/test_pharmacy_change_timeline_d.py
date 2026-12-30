@@ -1,6 +1,8 @@
 """D01〜D06 の処方変更を、登録・再読・薬ごとの変更・引継ぎ・推移・残薬の現行経路で確かめる。すべて合成。
 
 前回の定期（期間確認済み）の後、開始日を入れずに今回の定期を登録する。期待値は正解表の値を使う。
+D01〜D03の「前回Do」は copied_from と前回処方の識別子を送る登録までで、regular_copy による
+定期の候補照合と除外行の拒否は通さない。
 """
 from copy import deepcopy
 from pathlib import Path
@@ -117,6 +119,7 @@ class ChangeTimelineD(TestCase):
     def create_current(self, case, previous, values, route="manual"):
         params = {}
         if route == "do":
+            # regular_copy は送らないので、定期の候補照合と除外行の拒否はこの試験の範囲外。
             # 画面の前回Doと同じく、元の行にある一包化の印を明示して送る。
             rows = [dict(new, one_pack=old["one_pack"])
                     for new, old in zip(values["lines"], previous["lines"], strict=True)]
@@ -176,6 +179,7 @@ class ChangeTimelineD(TestCase):
         self.assertIsNone(row["source"])
         self.assertEqual((period["eligible"], period["next_start"]), (False, None))
         self.assertLessEqual({"intervening_change", "no_unique_match", *reasons}, set(period["reasons"]))
+        self.assertTrue(row["packing"])
         for packing in row["packing"]:
             self.assertFalse(packing["eligible"])
             self.assertEqual(packing["previous"], [])
@@ -195,48 +199,57 @@ class ChangeTimelineD(TestCase):
         self.assertEqual((event["item"]["relation"], event["issues"]), ("total", []))
         return case, previous, current, rows, event
 
+    def check_d01(self, route):
+        case, previous, current, rows, event = self.total_change("D01", route)
+        facts = case["expected"]["facts"]["dose"]
+        self.assertEqual([(row["dosage"]["amount"], row["timings"]) for row in current["lines"]],
+                         [(str(facts["A"]), ["morning"]), (str(facts["E"]), ["evening"])])
+        detail = case["events"][0]["detail"]
+        self.assertEqual((event["before"]["line"]["dosage"]["amount"],
+                          event["after"]["line"]["dosage"]["amount"]), (str(detail["from"]), str(detail["to"])))
+        self.assertEqual(event["timings"]["morning"], {"state": "active", "applies": "after"})
+        self.assertEqual(event["timings"]["evening"], {"state": "unaffected", "applies": "none"})
+        self.assertEqual([group["kind"] for group in current["prep_groups"]], ["one_pack", "separate"])
+        self.assertEqual([p["timing"] for p in rows["A"]["packing"]], ["morning"])
+        self.assertEqual([p["timing"] for p in rows["E"]["packing"]], ["evening"])
+
     def test_d01_morning_reduction_keeps_the_separate_evening_packet(self):
-        for route in ("manual", "do"):
-            with self.subTest(route=route):
-                self.setUp()
-                case, previous, current, rows, event = self.total_change("D01", route)
-                facts = case["expected"]["facts"]["dose"]
-                self.assertEqual([(row["dosage"]["amount"], row["timings"]) for row in current["lines"]],
-                                 [(str(facts["A"]), ["morning"]), (str(facts["E"]), ["evening"])])
-                detail = case["events"][0]["detail"]
-                self.assertEqual((event["before"]["line"]["dosage"]["amount"],
-                                  event["after"]["line"]["dosage"]["amount"]), (str(detail["from"]), str(detail["to"])))
-                self.assertEqual(event["timings"]["morning"], {"state": "active", "applies": "after"})
-                self.assertEqual(event["timings"]["evening"], {"state": "unaffected", "applies": "none"})
-                self.assertEqual([group["kind"] for group in current["prep_groups"]], ["one_pack", "separate"])
-                self.assertEqual([p["timing"] for p in rows["A"]["packing"]], ["morning"])
-                self.assertEqual([p["timing"] for p in rows["E"]["packing"]], ["evening"])
+        self.check_d01("manual")
+
+    def test_d01_previous_do(self):
+        self.check_d01("do")
+
+    def check_d02(self, route):
+        case, previous, current, _, event = self.total_change("D02", route)
+        detail = case["events"][0]["detail"]
+        self.assertEqual(current["lines"][0]["dosage"]["amount"], str(detail["to"]))
+        self.assertEqual(current["lines"][0]["drug_code"], previous["lines"][0]["drug_code"])
+        self.assertEqual(self.reread(previous)["lines"][0]["dosage"]["amount"], str(detail["from"]))
+        self.assertEqual(event["timings"]["morning"], {"state": "active", "applies": "after"})
+        new = self.timeline()[CODES["test-A-1"]]["items"][-1]
+        self.assertEqual((new["prescription_id"], new["changes"]),
+                         (current["prescription_id"], ["変更 合成薬A（1日量 1錠 → 2錠）"]))
 
     def test_d02_same_strength_increase_does_not_adopt_the_old_quantity(self):
-        for route in ("manual", "do"):
-            with self.subTest(route=route):
-                self.setUp()
-                case, previous, current, _, event = self.total_change("D02", route)
-                detail = case["events"][0]["detail"]
-                self.assertEqual(current["lines"][0]["dosage"]["amount"], str(detail["to"]))
-                self.assertEqual(current["lines"][0]["drug_code"], previous["lines"][0]["drug_code"])
-                self.assertEqual(self.reread(previous)["lines"][0]["dosage"]["amount"], str(detail["from"]))
-                self.assertEqual(event["timings"]["morning"], {"state": "active", "applies": "after"})
-                new = self.timeline()[CODES["test-A-1"]]["items"][-1]
-                self.assertEqual((new["prescription_id"], new["changes"]),
-                                 (current["prescription_id"], ["変更 合成薬A（1日量 1錠 → 2錠）"]))
+        self.check_d02("manual")
+
+    def test_d02_previous_do(self):
+        self.check_d02("do")
+
+    def check_d03(self, route):
+        case, previous, current, rows, event = self.total_change("D03", route)
+        detail = case["events"][0]["detail"]
+        self.assertEqual(previous["lines"][0]["timings"], [detail["from"]])
+        self.assertEqual(current["lines"][0]["timings"], [detail["to"]])
+        self.assertEqual([p["timing"] for p in rows["A"]["packing"]], [detail["to"]])
+        self.assertEqual(event["timings"][detail["from"]], {"state": "active", "applies": "none"})
+        self.assertEqual(event["timings"][detail["to"]], {"state": "active", "applies": "after"})
 
     def test_d03_moving_to_evening_leaves_nothing_in_the_morning(self):
-        for route in ("manual", "do"):
-            with self.subTest(route=route):
-                self.setUp()
-                case, previous, current, rows, event = self.total_change("D03", route)
-                detail = case["events"][0]["detail"]
-                self.assertEqual(previous["lines"][0]["timings"], [detail["from"]])
-                self.assertEqual(current["lines"][0]["timings"], [detail["to"]])
-                self.assertEqual([p["timing"] for p in rows["A"]["packing"]], [detail["to"]])
-                self.assertEqual(event["timings"][detail["from"]], {"state": "active", "applies": "none"})
-                self.assertEqual(event["timings"][detail["to"]], {"state": "active", "applies": "after"})
+        self.check_d03("manual")
+
+    def test_d03_previous_do(self):
+        self.check_d03("do")
 
     def check_other_product(self, name):
         """品目コードが違えば、薬品名が同じでも同じ薬の総量・追加にできず、対応未確認で残す。"""
@@ -306,8 +319,9 @@ class ChangeTimelineD(TestCase):
         previous = self.previous(case, stop=stop)
         offered, = self.read("prescriptions", part="previous-regular", on=case["entry"]["issued_on"])["items"]
         self.assertEqual(offered["positions"], [2])
-        self.assertEqual(offered["rows"][0]["status"], "excluded")
-        self.assertEqual(offered["rows"][0]["checks"][0]["reasons"], ["stop"])
+        excluded = offered["rows"][0]
+        self.assertEqual((excluded["position"], excluded["status"], excluded["checks"][0]["reasons"]),
+                         (1, "excluded", ["stop"]))
         current = self.create_current(case, previous, self.current_values(case))
         self.assertIsNone(prescribed["detail"]["restart_on"])
         self.assertNotIn("medication_changes", current)  # 同名の再処方から再開を作らない。
@@ -317,6 +331,13 @@ class ChangeTimelineD(TestCase):
         self.assertEqual((period["eligible"], period["next_start"], period["current"]),
                          (False, None, {"started_on": None, "ended_on": None}))
         self.assertIn("stop", period["reasons"])
+        # 旧包は確認材料として旧行を示すが、中止の理由を付けて引継ぎ対象にしない。
+        self.assertEqual(rows["A"]["position"], 1)
+        packing, = rows["A"]["packing"]
+        self.assertEqual((packing["timing"], packing["source"]["prescription_id"], packing["source"]["position"],
+                          packing["previous"], packing["eligible"]),
+                         (slot, previous["prescription_id"], 1, [case["lines"]["A"]["pack"]], False))
+        self.assertLessEqual({"intervening_change", "stop"}, set(packing["reasons"]))
         self.check_untouched("Z", case, previous, current, rows)
         # 推移表は処方ごとの帯を分ける。空欄の開始日は発行日で仮置きした印を付ける。
         items = self.timeline()[CODES["test-A-1"]]["items"]
