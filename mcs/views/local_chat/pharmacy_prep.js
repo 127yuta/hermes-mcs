@@ -7,7 +7,7 @@ function rxPrepPacked(grid, row) {
 
 // A copy starts with the previous edition for comparison. Do not acknowledge
 // its marker until the operator has removed or replaced the temporary fields.
-function rxOnetimeCopy(grid, source, previousDo) {
+function rxOnetimeCopy(grid, source, previousDo, protectedRows) {
   const mark = source.onetime;
   const pending = "写し元に「今回だけ」の包装があります。「処方内容」で今回の包装を選んでください。";
   const stale = "通常の包装を照合できません。原本を確認し、今回の包装を手入力してください。";
@@ -72,7 +72,7 @@ function rxOnetimeCopy(grid, source, previousDo) {
         grid.instructions.some(item => ["processing", "mixing", "powder_liquid_mix", "topical_mix", "injection_mix", "packing"].includes(item.kind) &&
           grid.instructionRows(item, members).some(row => !item.timings?.length ||
             item.timings.some(t => marked(drugs.indexOf(row) + 1, t))))) return null;
-    return {drugs, lines, prep_groups, removed, clear, affected, marked, positions};
+    return {drugs, lines, prep_groups, removed, clear, affected, marked};
   }
   // Remove only the marked drug/time pairs. Keep edits to the other members of each bag.
   function withoutMarked(list, marked) {
@@ -92,16 +92,14 @@ function rxOnetimeCopy(grid, source, previousDo) {
   function plan(carry) {
     const base = original();
     if (!base) return null;
-    const {drugs, lines, prep_groups, removed, clear, affected, marked, positions} = base;
+    const {drugs, lines, prep_groups, removed, clear, affected, marked} = base;
     let next = prep_groups.filter((g, i) => !removed.has(i));
     if (carry) {
       if (!previousDo || carry.action !== "restore" || !mark.normal || !Array.isArray(carry.prep_groups) ||
           !rxEqual(carry.clear_exclusion_positions ?? [], clear) || !Array.isArray(carry.one_pack) ||
           carry.one_pack.length !== drugs.length || drugs.length !== source.lines.length) return null;
-      const stops = grid.medication.collect().medication_changes || [];
-      if (stops.some(({previous, relation}) => previous && ["stop", "hold", "switch"].includes(relation) &&
-          (!previous.prescription_id || previous.prescription_id === mark.prescription_id) &&
-          affected.has(previous.prescription_id ? positions.indexOf(previous.position) + 1 : previous.position))) return null;
+      const protectedDrugs = protectedRows(drugs);
+      if (drugs.some((row, i) => affected.has(i + 1) && protectedDrugs.has(row))) return null;
       const retained = next;
       next = carry.prep_groups;
       if (next.some((g, i) => g?.group_no !== i + 1 || !["one_pack", "separate"].includes(g.kind) ||
@@ -109,6 +107,9 @@ function rxOnetimeCopy(grid, source, previousDo) {
           g.positions.some(n => !Number.isInteger(n) || !lines[n - 1] ||
             lines[n - 1].pack_exclusion && !clear.includes(n) || !g.timings.every(t => lines[n - 1].timings.includes(t))))) return null;
       if (clear.some(n => carry.one_pack[n - 1] !== true)) return null;
+      // A restored bag also affects the drugs that remained in it during the exclusion.
+      if (next.some(g => g.positions.some(n => clear.includes(n)) &&
+          g.positions.some(n => protectedDrugs.has(drugs[n - 1])))) return null;
       // Strip only the marked cells from the plan. Every other bag, including
       // the remaining members of an exclusion, must still have the same contents.
       for (const n of affected) for (const t of lines[n - 1].timings) {
@@ -271,7 +272,7 @@ function rxPrepEditor(grid, unmark) {
     }
     function start({current, copy, origin, loaded = false, previousDo = false}) {
       saved = current?.onetime;
-      copying = copy?.onetime && rxOnetimeCopy(grid, copy, previousDo);
+      copying = copy?.onetime && rxOnetimeCopy(grid, copy, previousDo, protectedRows);
       const source = current || copy;
       manual = !origin && !source?.paper_origin && !source?.read_source_kind &&
         (!source || ["manual", "copy"].includes(source.entry_method));
@@ -306,15 +307,27 @@ function rxPrepEditor(grid, unmark) {
       }
       if (!stored) cleared = false;
     }
+    function protectedRows(rows) {
+      const source = grid.viewSource(), blocked = new Set();
+      for (const change of grid.medication?.collect().medication_changes || []) {
+        const previous = change?.previous;
+        if (!previous || !["stop", "hold", "switch"].includes(change.relation)) continue;
+        const {prescription_id, version, position} = previous;
+        if (prescription_id == null) {
+          blocked.add(rows[position - 1]);
+          continue;
+        }
+        if (prescription_id !== source?.prescription_id) continue;
+        // A reference uses the ordinal in that edition, never the possibly sparse DB position.
+        if (!Number.isSafeInteger(version) || version !== source.version ||
+            !Number.isSafeInteger(position) || !source.lines?.[position - 1]) return new Set(rows);
+        for (const row of rows) if (row.loadedPosition === position) blocked.add(row);
+      }
+      return blocked;
+    }
     // Row positions and stop/switch references can change before the legend redraws.
     function currentEligibility() {
-      const rows = named();
-      const stops = grid.medication?.collect().medication_changes || [];
-      const protectedRow = row => stops.some(change => {
-        const old = change?.previous;
-        return old && ["stop", "hold", "switch"].includes(change.relation) &&
-          (!old.prescription_id || old.prescription_id === grid.viewSource()?.prescription_id) && rows[old.position - 1] === row;
-      });
+      const blocked = protectedRows(named());
       return ({group, members, key, owner, position}) => changed.get(owner) === key && !initial.has(shape(group)) &&
         ["one_pack", "separate", "excluded"].includes(group.kind) && group.timings?.length &&
         ["present", "empty", "cleared"].includes(grid.instructionState()) &&
@@ -322,7 +335,7 @@ function rxPrepEditor(grid, unmark) {
           grid.instructionRows(item, members).length && (item.kind !== "packing" || !item.timings?.length || item.timings.some(t => group.timings.includes(t)))) &&
         members.length === group.keys.length && members.every(row => {
           const line = grid.rpOf(row).values();
-          return !protectedRow(row) && row.inputs.drug_code.value.trim() && row.inputs.code_system.value &&
+          return !blocked.has(row) && row.inputs.drug_code.value.trim() && row.inputs.code_system.value &&
             (position ? !grid.prep.groups.some(g => g.keys.includes(row.dataset.key)) : !row.line.pack_exclusion) &&
             !row.line.mix_no && !row.line.unreadable_direction && group.timings.every(t => line.timings.includes(t)) &&
             !line.direction?.supplements?.some(s => ["2", "4"].includes(s.kind)) &&

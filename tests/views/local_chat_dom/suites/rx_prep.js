@@ -197,6 +197,13 @@ async function checkOnetimePackaging() {
       clear_exclusion_positions: [2], one_pack: [true, true]};
     copy.start({copy: source, previousDo: true, loaded: true});
     const same = {matches: () => true};
+    const originalChanges = draft.grid.medication.collect;
+    for (const previous of [{prescription_id: 7, version: 4, position: 1}, {prescription_id: 7, version: 3, position: 2}]) {
+      draft.grid.medication.collect = () => ({medication_changes: [{relation: "switch", previous}]});
+      copy.proposal(carry, same);
+      assert.doesNotMatch(content(draft.grid.legend), /通常の包装案を反映/);
+    }
+    draft.grid.medication.collect = originalChanges;
     for (const bad of [null, {action: "unset"}, {...carry, clear_exclusion_positions: [1]}, {...carry, clear_exclusion_positions: []},
       {...carry, prep_groups: [{...record.prep_groups[0], label: "別の薬の包を変更"}]}]) {
       copy.proposal(bad, same);
@@ -346,6 +353,37 @@ async function checkOnetimePackaging() {
     button(alreadyChosen.legend, "指定を外す").click();
     assert.equal(JSON.stringify(alreadyChosen.onetime.request()), "{}");
     assert.equal(alreadyChosen.collect().lines[1].pack_exclusion, "preference");
+    const shifted = workspace(h, {...record, rp_numbers: [1, 1, 1],
+      lines: [{...record.lines[0], position: 1}, {...record.lines[1], position: 7},
+        {...record.lines[1], position: 9, drug_name: "合成錠C", drug_code: "690000003"}],
+      prep_groups: [{...record.prep_groups[0], positions: [1, 2, 3]}]},
+    {copiedFrom: {id: 7, version: 3, issued_on: record.issued_on}});
+    await settle();
+    const moved = shifted.grid;
+    moved.removeRow(moved.rows()[0]);
+    for (const index of [0, 1]) {
+      shifted.menu(index, "x");
+      shifted.field("reason").value = "preference";
+      shifted.apply();
+    }
+    const originalB = {prescription_id: 7, version: 3, position: 2};
+    const show = previous => {
+      moved.medication.collect = () => ({medication_changes: [{relation: "switch", previous}]});
+      moved.changed();
+      return moved.legend.querySelectorAll("[aria-pressed]").map(b => b.getAttribute("aria-label"));
+    };
+    assert.equal(moved.rows()[0].loadedPosition, 2);
+    assert.equal(moved.viewSource().lines[1].position, 7);
+    assert.equal(show(originalB).length, 1);
+    assert.match(get(moved).getAttribute("aria-label"), /合成錠C/);
+    get(moved).click();
+    assert.equal(JSON.stringify(moved.onetime.request()), '{"onetime":{"exclusion_positions":[2]}}');
+    get(moved).click();
+    assert.equal(show({position: 2}).length, 1);
+    assert.match(get(moved).getAttribute("aria-label"), /見本錠B/);
+    assert.equal(show({...originalB, version: 2}).length, 0, "unresolved edition");
+    assert.equal(show({...originalB, position: 7}).length, 0, "a DB position is not an ordinal");
+    assert.equal(show({...originalB, position: 1}).length, 2, "deleted row must not block its successor");
     for (const source of [{entry_method: "read"}, {paper_origin: {lines: record.lines}}, {instruction_state: "unreadable"},
       {instructions: [{kind: "packing", origin: {kind: "manual"}, targets: [{scope: "line", number: 1}], status: "confirmed",
         value: {method: "one_pack"}, starts_on: "2026-11-20", ends_on: "2026-11-23"}]},
