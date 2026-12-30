@@ -62,6 +62,19 @@ class ScheduleScope(TestCase):
                 self.assertEqual(result["basis"]["days"][_day(8)][0]["source"], 2)
                 self.assertEqual(am, before)
 
+    def test_shared_as_needed_rule_only_excludes_drugs_at_that_time(self):
+        evening = _plan(timings=["evening"])
+        for scope, number in (("prescription", None), ("rp", 1)):
+            with self.subTest(scope=scope):
+                rule = _inst(scope=scope, number=number, value={"pattern": "prn_conditional", "condition": "痛むとき"})
+                am = dict(rule, timings=["morning"])
+                self.assertEqual(_plan(am, timings=["evening"]), evening)
+                for times in (["morning"], ["morning", "evening"], []):
+                    self.assertEqual(_plan(am, timings=times)["exclusion_reason"], "prn_conditional")
+                for other in (rule, dict(am, status="pending"), dict(am, _needsReconfirm=True),
+                              dict(am, targets=[{"scope": "line", "number": 1}])):
+                    self.assertIsNone(_plan(other, timings=["evening"])["planned_doses"])
+
     def test_shared_instruction_never_lends_its_dates_to_other_drugs(self):
         am = dict(_inst(value={"pattern": "every_other_day"}, scope="prescription", number=None),
                   starts_on=_day(4), ends_on=_day(10), timings=["morning"])
@@ -119,7 +132,7 @@ class ScheduleScope(TestCase):
             direction = _dir(supplements=[{"kind": "1", "text": note}])
             return _plan(*rules, timings=["morning", "evening"], usage=_BID_NAME, direction=direction)
 
-        for rule in (taper(direction="decrease"), taper("1", "1/2")):
+        for rule in (taper(direction="decrease"), taper(direction="custom"), taper("1", "1/2")):
             with self.subTest(rule=rule):
                 result = check(rule)
                 self.assertEqual(result["schedule"], [
@@ -128,7 +141,7 @@ class ScheduleScope(TestCase):
         unit, times = taper(), taper()
         unit["value"]["steps"][1]["quantity"]["unit"] = "包"
         times["value"]["steps"][1]["timings"] = ["morning"]
-        for bad in (unit, times, taper("1", "2"), taper("2", "2"), taper(direction="increase"),
+        for bad in (unit, times, taper("1", "2"), taper("1", "2", direction="custom"), taper("2", "2"), taper(direction="increase"),
                     taper(end=9), taper(start=6), taper(start=8), dict(taper(), status="pending"),
                     dict(taper(), timings=["morning"]), dict(taper(), _needsReconfirm=True)):
             with self.subTest(bad=bad):

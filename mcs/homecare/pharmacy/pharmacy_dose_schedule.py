@@ -161,8 +161,6 @@ def _check_exclusion(item: dict, direction: dict | None, entry: dict | None, mat
     for inst in matched:
         if isinstance(ik := inst.get("kind"), str) and ik in _EXCLUDED_INST_KINDS:
             return f"instruction_kind:{ik}"
-        if ik == "schedule" and isinstance(inst.get("value"), dict) and inst["value"].get("pattern") == "prn_conditional":
-            return "prn_conditional"
     return None
 
 
@@ -389,7 +387,7 @@ def _matches_taper(item, rules, slots):
         return False
     try:
         value = _validated_value(rule, reasons)
-        if reasons or value["pattern"] != "titration" or value.get("direction") not in (None, "decrease"):
+        if reasons or value["pattern"] != "titration" or value.get("direction") not in (None, "decrease", "custom"):
             return False
         steps = value["steps"]
         start, end = _resolve_dates(item, [], _MAX_PLAN_DAYS_HARD)[:2]
@@ -608,12 +606,19 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
     basis = {"prescription_id": item.get("prescription_id"), "prescription_version": item.get("prescription_version"),
              "position": position if position is not None else item.get("position"), "rp_no": item.get("rp_no"),
              "start_basis": item.get("start_basis"), "days_kind": item.get("days_kind"), "end_derivation": "none", "timing_source": "none"}
-    if (exclusion := _check_exclusion(item, direction, entry, matched)) is not None:
-        raw_s, raw_e = item.get("starts_on") or item.get("started_on"), item.get("ends_on") or item.get("ended_on")
-        return _result(key, item, "excluded", basis, exclusion_reason=exclusion, starts_on=raw_s if isinstance(raw_s, str) and calendar_date(raw_s) else None, ends_on=raw_e if isinstance(raw_e, str) and calendar_date(raw_e) else None)
 
+    def excluded(reason):
+        raw_s, raw_e = item.get("starts_on") or item.get("started_on"), item.get("ends_on") or item.get("ended_on")
+        return _result(key, item, "excluded", basis, exclusion_reason=reason,
+                       starts_on=raw_s if isinstance(raw_s, str) and calendar_date(raw_s) else None,
+                       ends_on=raw_e if isinstance(raw_e, str) and calendar_date(raw_e) else None)
+
+    if (exclusion := _check_exclusion(item, direction, entry, matched)) is not None:
+        return excluded(exclusion)
     matched_rules = [r for r in matched if r.get("kind") == "schedule"]
     slots, timing_source, daily, rules = _resolve_timings(item, direction, entry, reasons, matched_rules, changes)
+    if any(isinstance(value := rule.get("value"), dict) and value.get("pattern") == "prn_conditional" for rule in rules):
+        return excluded("prn_conditional")
     if (pat := item.get("schedule_pattern")) not in (None, "daily"):
         _add(reasons, f"non_daily_schedule:{pat}" if isinstance(pat, str) and pat in _NON_DAILY else "non_daily_schedule:unknown")
     if item.get("steps"):

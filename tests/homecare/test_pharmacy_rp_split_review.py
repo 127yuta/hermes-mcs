@@ -352,7 +352,15 @@ class SplitReview(unittest.TestCase):
         def spacing(text):
             return dict(direction=dict(base[0]["direction"], supplements=[dict(kind="3", text=text)]))
 
+        def taper(end):
+            return dict(pattern="titration", direction="custom",
+                        steps=[dict(first, quantity=dict(quantity, amount="2")), dict(next_step, ends_on=end)])
+
+        decreasing = dict(direction=dict(base[0]["direction"], supplements=[dict(kind="1", text="漸減")]))
         for fields, rule, period, fits in [
+            (decreasing, taper("2026-12-21"), {}, True),
+            (decreasing, taper("2026-12-20"), {}, False),
+            (decreasing, taper("2026-12-22"), {}, False),
             (dict(interval_days=2), daily, {}, False),
             (dict(interval_days=2), alternate, {}, True),
             (spacing("隔日"), daily, {}, False),
@@ -429,6 +437,8 @@ class SplitReview(unittest.TestCase):
             (dict(comment="連日"), alternate, False),
             (dict(comment="毎日服用してください"), alternate, False),
             (dict(comment="毎日朝食後に1錠服用"), alternate, False),
+            (dict(comment="毎日朝食後に1錠"), daily, True),
+            (dict(comment="毎日朝8時"), daily, False),
             (dict(comment="毎日朝食後に1錠"), alternate, False),
             (dict(comment="毎日朝8時"), alternate, False),
             *((dict(comment=note), alternate, True) for note in
