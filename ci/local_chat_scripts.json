@@ -7405,6 +7405,7 @@
    "name": "pharmacy_rx_batches.js",
    "provides": [
     "RX_BATCH_SCHED_REASONS",
+    "RX_SCHEDULE_HISTORY_WARNING",
     "rxBatchCourseAssessment",
     "rxBatchDays",
     "rxBatchDialog",
@@ -7428,7 +7429,9 @@
     "rxDaySelection",
     "rxInvalidateAutoStart",
     "rxRememberDates",
-    "rxRpCaption"
+    "rxRpCaption",
+    "rxScheduleImpact",
+    "rxScheduleResult"
    ],
    "needs": {
     "ui_kit.js": [
@@ -7445,8 +7448,10 @@
      "RX_EP_FORMS",
      "RX_IX_KINDS",
      "RX_IX_STATES",
+     "RX_TIMINGS",
      "rxDrugForField",
      "rxDrugValues",
+     "rxEqual",
      "rxNotify",
      "rxPeriodsOverlap",
      "rxSupplementText",
@@ -8148,7 +8153,8 @@
     "rxDefaultText",
     "rxDefaultsSection",
     "rxPrepChangeNotes",
-    "rxPrepWarning"
+    "rxPrepWarning",
+    "rxReadCarry"
    ],
    "needs": {
     "ui_kit.js": [
@@ -8702,7 +8708,8 @@
      "rxBatchHistory",
      "rxBatchNavigator",
      "rxBatchPendingInput",
-     "rxBatchStarts"
+     "rxBatchStarts",
+     "rxScheduleImpact"
     ],
     "pharmacy_dose_view.js": [
      "RX_MISSING_TARGET_NOTICE",

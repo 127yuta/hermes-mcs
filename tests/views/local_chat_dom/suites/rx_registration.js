@@ -531,7 +531,7 @@ async function periodRegistration() {
         type("");
       }
       type(day, band);
-      assert.equal(first.inputs.started_on.value, day);
+      assert.equal(first.inputs.started_on.value, mode === "clear" || mode === "manual" ? "" : day);
       assert.equal(second.inputs.started_on.value, day, "explicit batch entry includes the topical mixture");
       if (mode === "clear") type("");
       if (mode === "retype" || mode === "undo") type(day);
@@ -540,11 +540,15 @@ async function periodRegistration() {
         assert.equal(first.inputs.started_on.value, day);
         assert.equal(second.inputs.started_on.value, "");
       }
-      if (mode === "manual") type("2026-12-22", band);
-      if (mode === "retype") {
+      if (mode === "manual" || mode === "retype") {
         type("2026-12-22", band);
-        assert.equal(first.inputs.started_on.value, day, "retyping the same day fixes the individual start");
+        assert.equal(second.inputs.started_on.value, day);
+        await h.applyBatch(button(form, "開始日を反映"));
         assert.equal(second.inputs.started_on.value, "2026-12-22");
+        if (mode === "manual") {
+          assert.equal(first.inputs.started_on.value, "", "the explicit clear survives both entries");
+          type("2026-12-22");
+        } else assert.equal(first.inputs.started_on.value, day, "retyping the same day fixes the individual start");
       }
       await settle();
       h.writes[preview] = body => {
@@ -737,6 +741,8 @@ async function restoredBatchStart() {
       const added = form.grid.rpOf(row);
       if (mode === "undo") {
         h.type(form, "2026-12-24", fields(form)[0]);
+        await h.applyBatch(button(form, "開始日を反映"));
+        assert.equal(added.inputs.started_on.value, "2026-12-24");
         button(form, "開始日を戻す").click();
       }
       assert.equal(added.inputs.started_on.value, mode === "clear" ? "" : "2026-12-18", mode);
@@ -769,3 +775,5 @@ async function restoredBatchStart() {
   }
 }
 module.exports.push(whenPharmacy(collected("1863 restoredBatchStart", restoredBatchStart)));
+
+module.exports.push(whenPharmacy(collected("1874 continuation same", () => require("../rx_carryover").checkCarryover("same"))));

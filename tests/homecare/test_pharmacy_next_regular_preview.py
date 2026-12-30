@@ -87,6 +87,20 @@ class NextRegularPreview(TestCase):
         self.assertEqual(self.project(request, draft)["status"], "failed")
         self.assertEqual(self.project(request, {**draft, "current_version": 1})["status"], "expired")
 
+    def test_edit_keeps_the_saved_mark_scope_and_observes_recovery(self):
+        body = self.copy(self.first, SECOND, EVENING_APART)
+        second = self.w.write("prescription.create", self.w.request(**body, onetime={"group_nos": [2, 3]}))["record"]
+        request = dict(values={"note": "合成の訂正"}, id=second["prescription_id"], expected_version=second["version"],
+                       next_regular_outlook=True, onetime={"group_nos": [1]})
+        before = self.db.total_changes
+        shown = self.w.write("prescription.preview", request)["next_regular_outlook"]
+        self.assertEqual((shown["status"], shown["current"]), ("failed", []))
+        with patch.object(store, "RECOVERY", True):
+            request["onetime"] = {"echo": second["onetime"]}
+            shown = self.w.write("prescription.preview", request)["next_regular_outlook"]
+            self.assertEqual((shown["status"], shown["current"]), ("disabled", []))
+        self.assertEqual(self.db.total_changes, before)
+
     def test_unconfirmed_and_missing_normal(self):
         body = self.copy(self.first, SECOND, EVENING_APART)
         del body["expected_previous_key"]

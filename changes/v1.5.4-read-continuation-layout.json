@@ -1,0 +1,10 @@
+{
+  "category": "changed",
+  "title": "前回から入った開始日と調剤方法を別々に確認",
+  "summary": "スマートフォンでは、開始日と調剤方法のそれぞれの横に、自動で入った内容を外す操作を置きます。文字を拡大して横に並ばないときは、各項目の下に表示します。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "前回の処方を照合できないときはその旨を表示します。調剤の指示が組を参照している場合は、指示の確認後にもう一度解除できます。"
+  ],
+  "refs": ["mcs/views/local_chat/homecare.css", "mcs/views/local_chat/pharmacy_defaults.js"]
+}

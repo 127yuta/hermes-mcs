@@ -2119,6 +2119,14 @@ function rxTablePages(form, grid, controls) {
       if (group.length) groups.push(group);
     }
     if (!groups.length) return;
+    // Reserve space for the edited field through the first comparison, not the expanded dose list.
+    const preview = grid.scheduleImpact?.direct;
+    const result = preview?.box.querySelector(".rx-schedule-impact-item") || preview?.box.firstElementChild;
+    const summary = result?.querySelector("summary") || result;
+    if (summary) {
+      const height = summary.getBoundingClientRect().bottom - preview.input.getBoundingClientRect().top;
+      port.style.setProperty("--rx-impact-height", Math.ceil(height + first - table.getBoundingClientRect().top) + "px");
+    } else port.style.removeProperty("--rx-impact-height");
     const head = first - table.getBoundingClientRect().top;
     // In a narrow editor the header can leave room for only one field.
     // Keep a medicine with its usage, including the spare row for a single prescription.
@@ -2166,6 +2174,11 @@ function rxTablePages(form, grid, controls) {
       if (start < top) port.scrollTop -= Math.ceil(top - start);
       else if (box.bottom > top + room) port.scrollTop += box.bottom - top - room;
       align();
+    }
+    // On small screens the page itself may scroll too. Keep the input visible at high zoom.
+    if (summary && preview.input === target && document.activeElement === target) {
+      summary.scrollIntoView({block: "nearest", inline: "nearest"});
+      target.scrollIntoView({block: "nearest", inline: "nearest"});
     }
     const span = (a, b) => a === b ? a : a + "〜" + b;
     const drugs = page.filter(item => item.drug);
@@ -2277,7 +2290,7 @@ function rxDraftRows(form, grid) {
         const raw = values(row);
         // Only editable codes are recoverable. A catalog selection must be made again for a changed drug.
         if (!row.manualEntry()) raw[1] = raw[2] = "";
-        const line = row.line;
+        const line = grid.readCarry?.draft(row) || row.line;
         return [drugs.indexOf(row) + 1, raw, line.pack_exclusion || "", line.pack_exclusion_note || "",
           line.mix_no || 0, Boolean(line.one_pack), Boolean(line.mixing), Boolean(row.amountCheck),
           products.has(row) && products.get(row) !== product(row)];
@@ -2286,7 +2299,8 @@ function rxDraftRows(form, grid) {
       return [original.indexOf(rp) + 1, values(rp), rp.values().timings, supplements, rows,
         [...rp.draftDates(), rp.periodOrigin === "cleared"], directions.has(rp) && directions.get(rp) !== direction(rp), rp.pendingInstructions()];
     });
-    const groups = grid.prep.groups.map(group => [group.kind, group.label || "", group.note || "", group.timings || [],
+    const automatic = grid.readCarry?.retained();
+    const groups = grid.prep.groups.filter(group => !automatic?.has(group)).map(group => [group.kind, group.label || "", group.note || "", group.timings || [],
       group.keys.map(key => keys.get(key)).filter(Boolean)]).filter(group => group[4].length);
     const changes = grid.mixPlan().changes;
     const mixes = grid.prep.mixes.map(mix => [mix.ratio_text || "", mix.note || "", changes.has(mix.mix_no)]);

@@ -2393,6 +2393,24 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-day-row .text-button { margin-inline-start: auto; min-height: var(--size-44); }
 .rx-day-row .rx-batch-caption { min-width: 0; }
 .rx-day-row strong { color: var(--ink); }
+.rx-main-area .rx-grid-scroll:has(.rx-schedule-impact:not(:empty)) {
+  min-height: max(var(--rx-unit-min, calc(3 * var(--size-44))), min(100svh, var(--rx-impact-height, var(--size-44)) + var(--space-12)));
+}
+.rx-schedule-impact:empty { display: none; }
+.rx-schedule-impact {
+  flex-basis: 100%; grid-column: 1 / -1; min-width: 0; max-width: 100%; overflow-wrap: anywhere; white-space: normal;
+  color: var(--ink); font-size: var(--fs-sm); font-weight: normal; font-variant-numeric: tabular-nums;
+}
+.rx-schedule-impact p { margin: 0; }
+.rx-schedule-impact :is(summary,button) { min-height: var(--size-44); align-content: center; color: var(--accent-ink); }
+.rx-schedule-impact-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-4) var(--space-12); padding-block: var(--space-6); }
+.rx-schedule-impact-item + .rx-schedule-impact-item { border-top: 1px solid var(--line); }
+.rx-schedule-impact-item > span { font-weight: 600; }
+.rx-schedule-impact-item > :is(details, p) { flex-basis: 100%; min-width: 0; }
+.rx-schedule-impact-range { display: flex; flex-wrap: wrap; flex-basis: 100%; gap: var(--space-2) var(--space-12); }
+.rx-schedule-impact-range span:last-child { color: var(--accent-ink); font-weight: 600; }
+.rx-schedule-impact details p { padding-block: var(--space-2); }
+
 .rx-change-undo { margin-top: var(--space-4); }
 .rx-recv { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-6) var(--space-14); padding: var(--space-8) var(--space-10); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); position: relative; }
 .rx-field { display: grid; gap: var(--space-2); min-width: 0; font-size: var(--fs-sm); color: var(--ink-2); }
@@ -2946,6 +2964,21 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 }
 /* Narrow chart and phone: one block per Rp in its original reading order. */
 @container rx-main (width < 48rem) {
+  /* Keep each proposal beside its own undo, including when a long label wraps. */
+  .rx-shortcuts:has(.rx-read-carry) > .rx-starts:not(:empty),
+  .rx-shortcuts .rx-read-carry:has(span + button) {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+    align-items: center; gap: var(--space-4); width: 100%;
+  }
+  .rx-shortcuts:has(.rx-read-carry) > .rx-starts > :is(span, .rx-bulk-days) { grid-column: 1 / -1; }
+  .rx-shortcuts:has(.rx-read-carry) > .rx-starts > button,
+  .rx-shortcuts .rx-read-carry > button, .rx-shortcuts:has(.rx-read-carry) .rx-starts > .rx-starts button {
+    white-space: normal; overflow-wrap: anywhere; padding-inline: var(--space-4); text-decoration: underline;
+  }
+  .rx-shortcuts .rx-read-carry > :is(details, .hc-caution) { grid-column: 1 / -1; }
+  .rx-shortcuts .rx-read-carry > span { text-wrap: balance; }
+  .rx-shortcuts:has(.rx-read-carry) .rx-starts > .rx-starts button { text-align: start; }
+
   .rx-grid-scroll { --control: var(--size-44); }
   .rx-grid, .rx-grid > tbody { display: block; min-width: 0; }
   .rx-grid > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -2993,6 +3026,8 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-portions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container rx-main (width < 15rem) {
+  .rx-shortcuts:has(.rx-read-carry) > .rx-starts:not(:empty),
+  .rx-shortcuts .rx-read-carry:has(span + button) { grid-template-columns: minmax(0, 1fr); }
   .rx-grid > tbody > tr { grid-template-columns: 2em minmax(0, 1fr) minmax(0, 1fr) var(--control); }
   .rx-grid .rx-amount, .rx-grid .rx-amount:has(.rx-long-unit) { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); }
   .rx-amount-meta { grid-column: 1 / -1; }
@@ -3042,6 +3077,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-shortcuts:has(.rx-bulk-days:not(:empty)) { display: grid; grid-template-columns: auto auto auto minmax(0, 1fr); }
   .rx-shortcuts:has(.rx-bulk-days:not(:empty)) .rx-starts { display: contents; }
   .rx-shortcuts:has(.rx-bulk-days:not(:empty)) .rx-default-bar { grid-column: 4; grid-row: 1; }
+  .rx-shortcuts:has(.rx-bulk-days:not(:empty)) .rx-default-bar:not(:empty) ~ .rx-read-carry { grid-row: auto; }
   .rx-shortcuts .rx-bulk-days { grid-column: 1 / -1; gap: var(--space-4); }
   .rx-bulk-days .rx-field { display: grid; grid-template-columns: auto minmax(0, 7em); align-items: center; gap: var(--space-6); }
   .rx-context:has(.rx-patient-caution, .rx-allergies .hc-caution) .rx-origin-note { grid-area: 2 / 1; margin-inline-start: 0; justify-self: start; }

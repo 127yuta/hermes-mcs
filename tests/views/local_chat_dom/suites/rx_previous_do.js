@@ -127,7 +127,7 @@ async function checkPreviousDates() {
     h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
     button(form, "日数だけ違う").click();
     h.type(form, "14", form.grid.bulkDays);
-    button(form, "日数を反映").click();
+    await h.applyBatch(button(form, "日数を反映"));
     await settle();
     await form.onsubmit({preventDefault() {}});
     await settle();
@@ -1800,9 +1800,14 @@ async function checkRegularReasonAtStart() {
     await settle();
     assert.equal(area.querySelector(".rx-regular-copy"), null);
     h.type(form, "2026-12-29", input("start_all"));
+    h.flush();
     await settle();
+    assert.equal(form.grid.rps()[0].inputs.started_on.value, "2026-12-27");
+    assert.ok(button(form, "開始日を反映").disabled);
     finish();
     await settle();
+    await h.applyBatch(button(form, "開始日を反映"));
+    assert.equal(form.grid.rps()[0].inputs.started_on.value, "2026-12-29");
     const updated = content(area);
     await submit();
     assert.equal(h.reviews.length, 1);

@@ -717,7 +717,7 @@ async function checkPrepRestoredPeriod() {
       h.answers["hc/pharmacy/period-end"] = {ended_on: "2026-12-14"};
       const owner = days();
       h.type(owner, "14", grid.bulkDays);
-      button(owner, "日数を反映").click();
+      await h.applyBatch(button(owner, "日数を反映"));
       await rp.periodRead;
       assert.equal(rp.inputs.days.value, "14");
       assert.equal(rp.inputs.ended_on.value, "2026-12-14");
@@ -740,7 +740,9 @@ async function checkPrepRestoredPeriod() {
     await pendingEnd(ctx, rp)();
     open("instruction.crush").apply();
     assert.equal(state()[1][0].targets.length, 2);
-    assert.equal(h.posts.length, 0);
+    // Only the day-count trial and its recheck may run. Undo and packaging stay local.
+    assert.deepEqual(h.posts.map(([path, body]) => [path, body.schedule_preview?.expected_revision]),
+      remove ? [] : [["api/hc/pharmacy/prescription.preview", undefined], ["api/hc/pharmacy/prescription.preview", "a".repeat(64)]]);
   });
 }
 
@@ -1015,7 +1017,7 @@ async function checkPrepBusyUndo() {
     open("group.separate").apply();
     const obsolete = button(bar, "直前の包装変更を戻す"), owner = days();
     h.type(owner, "14", grid.bulkDays);
-    button(owner, "日数を反映").click();
+    await h.applyBatch(button(owner, "日数を反映"));
     const [first, second] = grid.rps();
     assert.deepEqual([first.inputs.days.value, second.inputs.days.value], ["14", "14"]);
     h.type(form, "9", second.inputs.days);
