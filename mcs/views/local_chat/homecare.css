@@ -2610,7 +2610,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 /* Only the header sizes the fixed table. In narrow layouts the same cells are grid items. */
 .rx-grid thead .rx-c-no { width: 3.4em; }
 .rx-grid thead .rx-c-qty { width: 33%; }
-.rx-grid thead .rx-c-potency { width: 8em; }
+.rx-grid thead .rx-c-potency { width: calc(8em + 2 * var(--space-6)); }
 .rx-grid thead .rx-c-prep { width: 6.5em; }
 @container rx-main (width >= 48rem) {
   .rx-grid:has(.rx-prep-cell > *) thead .rx-c-prep { width: 18%; }
@@ -2659,7 +2659,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   font-size: var(--fs-xs);
 }
 .rx-amount-summary { max-width: 8em; font-size: var(--fs-xs); color: var(--ink-2); overflow-wrap: anywhere; }
-.rx-grid .rx-amount input:not([type=checkbox]) { padding-inline: var(--space-2); }
+.rx-grid .rx-amount input:not([type=checkbox]), .rx-form .rx-grid .rx-c-potency select { padding-inline: var(--space-2); }
 .rx-unit-box { min-width: 0; }
 .rx-master-unit { overflow-wrap: anywhere; font-size: var(--fs); font-variant-numeric: tabular-nums; }
 .rx-amount:has(.rx-long-unit) { grid-template-columns: auto minmax(3.5em, 1fr) fit-content(5.6em) minmax(3em, 1.35fr); }
@@ -3085,12 +3085,15 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 }
 @container rx-main (width < 28rem) {
   .rx-grid > tbody > tr { grid-template-columns: 2em minmax(0, 1fr) 2em var(--control); }
-  .rx-form .rx-grid .rx-c-potency select { padding-inline: var(--space-2); }
   .rx-grid .rx-product-codes { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
   .rx-portions { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(4.4em, 1fr)); }
   .rx-supplement-line { grid-template-columns: minmax(0, 1fr) auto; }
   .rx-supplement-line input { grid-column: 1 / -1; grid-row: 2; }
   .rx-instructions, .rx-instructions:has(.rx-days:not([hidden]) + .rx-times:not([hidden])) { grid-template-columns: 7em minmax(0, 1fr) auto; }
+}
+@container rx-main (22rem <= width < 28rem) {
+  /* Leave room for 力価区分 and the native arrow beside the quantity. */
+  .rx-grid > tbody > .rx-drug { grid-template-columns: 2em minmax(0, 1fr) 3em var(--control); }
 }
 @container rx-main (width < 22rem) {
   .rx-drug > .rx-c-qty { grid-column: 1 / -1; }

@@ -75,7 +75,11 @@ async function checkVisibleInputDestination() {
     const form = h.run("rxForm")(1, null, () => assert.fail("a field shortcut never registers"));
     await settle();
     const prev = form.querySelector(".rx-read-prev"), next = form.querySelector(".rx-read-next");
-    const name = form.grid.rows()[0].inputs.drug_name, date = form.querySelector('[name="issued_on"]');
+    const {drug_name: name, potency} = form.grid.rows()[0].inputs, date = form.querySelector('[name="issued_on"]');
+    assert.equal(potency.value, "");
+    assert.equal(potency.getAttribute("aria-label"), "剤1 薬剤1 力価区分");
+    assert.deepEqual(Array.from(potency.children, option => [option.value, option.textContent]),
+      [["", "力価区分"], ["1", "非力価"], ["2", "力価"]]);
     const step = (caption, label) => {
       assert.ok(prev.hidden && !next.hidden);
       assert.equal(next.querySelector(".rx-read-short").textContent, caption);
