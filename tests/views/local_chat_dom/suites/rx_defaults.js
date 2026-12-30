@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {button, content, document, find, findAll, sandbox, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
+const {rxChecked, rxOutlookEditor, rxOutlookReply, rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 async function checkRxDefaults() {
@@ -816,6 +816,64 @@ async function checkPrepRegisterPendingActorChange() {
   });
 }
 
+async function checkNextRegularRetirement() {
+  const h = rxWorkspaceHarness();
+  try {
+    const {form, node, toggle, open, grid} = await rxOutlookEditor(h);
+    let finish;
+    h.writes["pharmacy/prescription.preview"] = body => new Promise(resolve => {
+      finish = () => resolve(rxChecked(body, {next_regular_outlook: rxOutlookReply(body)}));
+    });
+    const before = open();
+    const first = finish;
+    toggle();
+    const after = open();
+    first();
+    await before;
+    assert.doesNotMatch(content(node), /一包化が候補/);
+    finish();
+    await after;
+    assert.match(content(node), /一包化が候補/);
+    h.answers["hc/pharmacy/prep-defaults"] = {items: []};
+    await form.querySelector(".rx-default-bar").apply();
+    assert.ok(!node.open);
+    const updated = open();
+    finish();
+    await updated;
+    assert.match(content(node), /一包化が候補/);
+    form.refreshDispensing();
+    assert.ok(!node.open);
+    const stale = open();
+    h.type(form, "2", grid.rows()[0].inputs.amount);
+    finish();
+    await stale;
+    assert.doesNotMatch(content(node), /一包化が候補/);
+    assert.equal(grid.rows()[0].inputs.amount.value, "2");
+    // Restore the valid dose before requesting the next read. The single dose is still 1.
+    h.type(form, "1", grid.rows()[0].inputs.amount);
+    const note = form.querySelector('[name="note"]');
+    h.type(form, "未保存の合成メモ", note);
+    const pendingCount = h.posts.length;
+    const interrupted = open();
+    assert.equal(h.posts.length, pendingCount + 1);
+    form.entryVisibility(true);
+    finish();
+    await interrupted;
+    assert.doesNotMatch(content(node), /見本錠/);
+    form.entryVisibility(false);
+    await settle();
+    const returnedCount = h.posts.length;
+    const other = open();
+    assert.equal(h.posts.length, returnedCount + 1);
+    h.model.patient = 2;
+    finish();
+    await other;
+    assert.doesNotMatch(content(node), /見本錠/);
+    assert.equal(note.value, "未保存の合成メモ");
+    assert.equal(h.posts.filter(([path]) => !path.endsWith(".preview")).length, 0);
+  } finally {h.restore();}
+}
+
 module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryResponses,
   checkPrepRegisterReferences, checkPrepRegisterMissingPage,
   checkPrepRegisterHistoryUpdates, checkPrepRegisterMissingTarget, checkPrepRegisterOmittedSource,
@@ -823,3 +881,4 @@ module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryRes
   checkPrepRegisterPaginationDuringRefresh, checkPrepRegisterScope, checkPrepRegisterProfileFallback,
   checkPrepRegisterChangesActor, checkPrepRegisterPendingActorChange]
   .map(test => whenPharmacy(collected("1426 " + test.name, test)));
+module.exports.push(whenPharmacy(collected("1887 checkNextRegularRetirement", checkNextRegularRetirement)));

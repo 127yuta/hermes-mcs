@@ -436,7 +436,7 @@ function rxPrepEditor(grid, unmark) {
         }
       } else if (chosen.size) buttons.push(el("span", "今回だけ　" + review(), "hc-note"));
     }
-    return {start, request, matches, review, draw,
+    return {start, request, matches, review, draw, hasControls: () => Boolean(saved || controls.size),
       proposal: (carry, submission) => copying?.proposal(carry, submission),
       copyProblem: carry => copying?.copyProblem(carry),
       editing: plan => copying?.editing(plan),

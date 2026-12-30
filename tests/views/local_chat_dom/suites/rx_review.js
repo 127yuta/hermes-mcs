@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const {Element, document, content, find, button, settle} = require("../runtime");
 const {RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, rxOfficial, rxElectronicLine, rxFillLine, rxChecked,
-  rxReviewLinks, rxWorkspaceHarness, rxRps, rxPreviousRecord} = require("../rx_support");
+  rxReviewLinks, rxOutlookEditor, rxOutlookReply, rxWorkspaceHarness, rxRps, rxPreviousRecord} = require("../rx_support");
 const {direct, collected, whenPharmacy} = require("../registry");
 
 function checkPortionCodesAtCopy() {
@@ -1125,7 +1125,106 @@ async function checkCorrectionConfirmation() {
   }
 }
 
+async function checkNextRegularDisclosure() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const {form, grid, node, toggle, open} = await rxOutlookEditor(h);
+    assert.equal(node.previousElementSibling, grid.legend);
+    assert.ok(!node.open);
+    const reads = () => h.posts.filter(([, body]) => body.next_regular_outlook);
+    assert.equal(reads().length, 0);
+    h.writes["pharmacy/prescription.preview"] = body => rxChecked(body,
+      body.next_regular_outlook ? {next_regular_outlook: rxOutlookReply(body)} : {});
+    await open();
+    assert.equal(reads()[0][1].onetime, undefined);
+    toggle();
+    assert.ok(!node.open && !content(node).includes("候補"));
+    const snapshot = JSON.stringify(grid.collect());
+    await open();
+    assert.deepEqual(reads()[1][1].onetime, {group_nos: [1]});
+    assert.match(content(node), /見本錠A.*次回に照合する.*今回の夕は別包.*期間未確定.*次回に再照合が必要.*見本錠B/s);
+    assert.match(content(grid.legend), /夕は別包/);
+    button(form, "差分・確認").click();
+    assert.ok(form.querySelector(".rx-comparison").contains(node));
+    button(form, "処方内容").click();
+    assert.equal(node.previousElementSibling, grid.legend);
+    let reviewed;
+    h.review(options => {
+      const field = options.fields.find(([name]) => name === "今回だけの包装");
+      reviewed = field[2]();
+      return false;
+    });
+    await form.onsubmit({preventDefault() {}});
+    assert.ok(reviewed && node.open);
+    assert.equal(form.querySelectorAll(".rx-next-regular").length, 1);
+    assert.equal(node.previousElementSibling, grid.legend);
+    assert.equal(reads().length, 2);
+    assert.equal(h.created().length, 0);
+    assert.equal(JSON.stringify(grid.collect()), snapshot);
+    const {next_regular_outlook, ...sent} = reads()[1][1];
+    const checked = h.posts.filter(([path, body]) => path.endsWith(".preview") && !body.next_regular_outlook).at(-1)[1];
+    assert.deepEqual(sent, checked);
+    toggle();
+    assert.ok(!node.open);
+    assert.equal(JSON.stringify(grid.onetime.request()), "{}");
+    assert.equal(JSON.stringify(grid.collect()), snapshot);
+  } finally {h.restore();}
+}
+
+async function checkNextRegularReasons() {
+  const h = rxWorkspaceHarness();
+  try {
+    const {open, node, grid, toggle} = await rxOutlookEditor(h);
+    toggle();
+    let projection;
+    h.writes["pharmacy/prescription.preview"] = body => rxChecked(body, {next_regular_outlook: projection(rxOutlookReply(body))});
+    projection = view => {
+      view.current[0].text = "今回の夕は別包。次回は要確認";
+      Object.assign(view.details[0], {label: "次回要確認", classification: "needs_recheck_next",
+        reasons: ["composition_changed_by_stop", "consecutive_or_missing_normal"], period_confirmed: true, period_status: "confirmed"});
+      view.current[1].text = "今回の夕は中止。次回の追加なし";
+      Object.assign(view.details[1], {label: "今回で終了", classification: "ends_this_time",
+        reasons: ["latest_stop"], period_status: "ends_this_time"});
+      return view;
+    };
+    await open();
+    assert.match(content(node), /次回要確認.*中止で同包.*「今回だけ」が続いた.*期間確定済み.*今回で終了.*今回の夕は中止/s);
+    projection = view => {
+      view.current[0].text = "今回の夕は臨時・別包。次回の追加なし";
+      Object.assign(view.details[0], {label: "今回で終了", classification: "ends_this_time",
+        reasons: ["temporary_addition"], period_status: "ends_this_time"});
+      const ref = {position: null, drug_name: "合成F", timing: "morning",
+        source_ref: {source_prescription_id: 7, source_prescription_version: 3, source_position: 4}};
+      view.current.push({...ref, text: "朝は前回非交付。次回は自動追加せず確認"});
+      view.details.push({...ref, label: "次回要確認", classification: "needs_recheck_next", reference: "previous_zero_dispense",
+        reasons: ["previous_zero_dispense"], period_status: "not_applicable", period_confirmed: false,
+        confirmation_only: true, recheck_required: true});
+      return {...view, zero_dispense_status: "ok"};
+    };
+    await open();
+    assert.match(content(node), /今回で終了.*夕は臨時.*合成F.*次回要確認.*前回非交付.*確認のみ/s);
+    for (const [status, reason] of [["new_patient", "新患のため比較元なし"], ["temporary_only", "臨時薬のみ"],
+      ["failed", "比較または見通しの取得に失敗"], ["denied", "閲覧できません"], ["expired", "版が失効"], ["not_fetched", "比較を未取得"]]) {
+      projection = view => ({...view, status, reason, details: null, expanded: false, owner: null});
+      await open();
+      assert.ok(content(node).includes(reason));
+      assert.doesNotMatch(content(node), /合成F|見本錠|一包化が候補/);
+      assert.match(content(grid.legend), /今回だけ/);
+    }
+    projection = view => ({...view, status: "failed", reason: "比較に失敗"});
+    await open();
+    assert.doesNotMatch(content(node), /見本錠|候補/);
+    projection = view => ({...view, details: view.details.reverse()});
+    await open();
+    assert.match(content(node), /取得できません/);
+    assert.doesNotMatch(content(node), /見本錠/);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("1887 checkNextRegularDisclosure", checkNextRegularDisclosure)),
+  whenPharmacy(collected("1887 checkNextRegularReasons", checkNextRegularReasons)),
   whenPharmacy(collected("1750 根拠の一部が変わったら採用中の全行を再確認して処方全体を確定", checkSavedCarryover)),
   whenPharmacy(collected("1754 訂正で服用期間の確定を維持する場合と外す場合を区別", checkCorrectionConfirmation)),
   whenPharmacy(direct(checkPaperRowIdentity)),

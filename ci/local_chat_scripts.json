@@ -8462,10 +8462,12 @@
     "rxDispensingLinkReview",
     "rxDispensingReceipt",
     "rxJoinedDecision",
+    "rxNextRegularOutlook",
     "rxRegistrationReview"
    ],
    "needs": {
     "ui_kit.js": [
+     "bindDisclosureEscape",
      "el",
      "sectionRuntime"
     ],
@@ -8481,6 +8483,9 @@
     ],
     "pharmacy_parts.js": [
      "isDayValue"
+    ],
+    "pharmacy_lines.js": [
+     "rxEqual"
     ],
     "pharmacy_rp_table.js": [
      "rxLabeled",
@@ -8508,6 +8513,7 @@
     "RX_KINDS",
     "RX_METHODS",
     "RX_PATIENT_CHANGED",
+    "rxCarryDay",
     "rxConfirmation",
     "rxDoLabel",
     "rxDoSourceKey",
@@ -8725,6 +8731,7 @@
      "rxDispensingChoice",
      "rxDispensingReceipt",
      "rxJoinedDecision",
+     "rxNextRegularOutlook",
      "rxRegistrationReview"
     ],
     "pharmacy_history.js": [
