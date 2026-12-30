@@ -274,6 +274,9 @@ class _TextTimings:
             return
         # 正式用法だけはマスタの時点判定と同じく、全角空白より後の投与方法を切り離す。
         compact = _compact_text(text.split("　", 1)[0] if authoritative else text)
+        # 用量や時刻の併記で文全体が読めなくても、明示された頻度は失わない。
+        if "毎日" in compact or "連日" in compact:
+            self.daily = non_daily_code
         parsed = _parse_daily_text(compact)
         if not parsed:
             if not authoritative:
@@ -282,8 +285,6 @@ class _TextTimings:
                 _add(self.reasons, non_daily_code if conditional else unconfirmed_code)
             return
         count, mentioned = parsed
-        if "毎日" in compact or "連日" in compact:
-            self.daily = non_daily_code
         for slot, phase in mentioned.items():
             if not authoritative and phase in ("事中", "2時間後") and self.phases.get(slot) != phase:
                 _add(self.reasons, unconfirmed_code)
@@ -322,7 +323,7 @@ def _check_comment(item, slots, checks, reasons, rules, changes):
         return
     for part in schedule_text.clauses(text, _parse_daily_text):
         timing = re.sub(r"(?:のみ|だけ)$", "", _strip_dose_verb(part))
-        if _parse_daily_text(timing):
+        if _parse_daily_text(timing) or (re.search("毎日|連日", part) and re.search("服用|内服|服薬|飲用|飲む|飲んで", part)):
             checks.check(timing, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed")
             continue
         if match := re.fullmatch(r"(初日|最終日)は?(朝|昼|夕|起床時|就寝前|眠前)(から|まで)", part):
@@ -757,11 +758,12 @@ def fits_calendar_days(line, rules, slots, days):
     # 暦日だけの照合では、時点未入力や正式用法がないこと自体は不一致ではない。
     # 補足や備考に残る別の日程、時点や回数の矛盾は通常の服用予定と同じく保留する。
     tolerated = {"usage_daily_unconfirmed", "timings_unresolved"}
-    if not slots and entry and not _variable_direction(entry):
+    if entry and not _variable_direction(entry):
         # 「1日2回 12時間毎」などの正式用法なら、何時からかは決めず日付だけを比べる。
         hours = _HOURLY.search(_compact_text(entry["name"]))
         if hours and entry.get("per_day") and int(hours[1]) * entry["per_day"] == 24:
             tolerated.add("usage_direction_unresolved")
+            daily = "usage_direction_unresolved"
     if slots is None or set(reasons) - tolerated:
         return False
     return all(_fits_calendar_rule(shortened, rule, slots, interval, daily) for rule in rules)
@@ -970,7 +972,8 @@ def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval, ch
             days.setdefault(day, []).append(part)
     _course_gaps(courses, slots, days, until)
     schedule = _daily_evidence(days, slots, pending, rests, first, last, first_t, last_t, reasons)
-    if daily and len(schedule) != calendar_span(first, until):
+    if daily and any(evidence and all(e["kind"] in ("rest", "excluded") for e in evidence)
+                     for evidence in days.values()):
         _add(reasons, daily)
         schedule = []
     if truncated and any(n is not None for n in counts):

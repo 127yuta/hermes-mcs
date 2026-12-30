@@ -414,6 +414,9 @@ class SplitReview(unittest.TestCase):
         daily = dict(pattern="daily", calendar_days=21, dose_days=21)
         alternate = dict(pattern="every_other_day", calendar_days=21, dose_days=11)
 
+        hourly = dict(usage="１日２回　１２時間毎　服用", timings=["morning", "evening"], per_day=2,
+                      direction=dict(base[0]["direction"], code="1022000000000000"))
+
         def extra(text, kind="5", **fields):
             return dict(fields, direction=dict(base[0]["direction"], supplements=[dict(kind=kind, text=text)]))
 
@@ -425,13 +428,17 @@ class SplitReview(unittest.TestCase):
             (dict(usage="毎日朝食後"), alternate, False),
             (dict(comment="連日"), alternate, False),
             (dict(comment="毎日服用してください"), alternate, False),
+            (dict(comment="毎日朝食後に1錠服用"), alternate, False),
+            (dict(usage="毎日朝食後に1錠服用"), alternate, False),
+            (dict(usage="毎日朝8時に服用"), alternate, False),
             (dict(usage="分1 毎日朝食後"), alternate, False),
             (dict(usage="【分１ 朝食後服用】", timings=[], comment="夕食後"), daily, False),
             (dict(usage="分1 朝食後", timings=["evening"]), daily, False),
             (dict(usage="分1 朝食後"), daily, True),
             (dict(usage="【分３ 毎食後服用】", per_day=3, timings=["morning", "noon", "evening"]), daily, True),
-            (dict(usage="１日２回　１２時間毎　服用", timings=[], per_day=2,
-                  direction=dict(base[0]["direction"], code="1022000000000000")), daily, True),
+            (dict(hourly, timings=[]), daily, True),
+            (dict(hourly, timings=[]), alternate, False),
+            (hourly, daily, True),
             (extra("毎日1回"), alternate, False),
             (extra("1日1回"), alternate, True),
             (dict(timings=[], comment="夕食後"), daily, False),

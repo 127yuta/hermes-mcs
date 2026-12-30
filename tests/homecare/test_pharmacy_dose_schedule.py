@@ -404,6 +404,11 @@ class CourseScheduleTests(TestCase):
             self.assertEqual(result["schedule"], [])
             self.assertIsNone(result["planned_doses"])
         self.assertEqual(_plan(alternate, comment="毎日体温測定")["planned_doses"], 4)
+        pending = dict(_inst(value={"pattern": "daily"}), status="pending", starts_on=_day(6), timings=["morning"])
+        partial = _plan(pending, usage="毎日朝食後")
+        self.assertEqual([d["date"] for d in partial["schedule"]], [_day(4), _day(5)])
+        self.assertEqual(partial["unresolved_reasons"], ["schedule_unconfirmed"])
+        self.assertIsNone(partial["planned_doses"])
         amount = _step(4, 6)["quantity"]
         for value in (dict(pattern="alternating", steps=[dict(quantity=amount), dict(quantity=dict(amount, amount="2"))]),
                       dict(pattern="titration", steps=[_step(4, 6), _step(7, 10)])):
