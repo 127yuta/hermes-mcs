@@ -6,5 +6,10 @@
   "details": [
     "同じ患者の別の処方に記録した切替や、確認待ちの切替も対象です。",
     "印の対象外の薬だけを切り替えた場合は、対象の薬を普段の包装に戻す案を残します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_onetime_store.py",
+    "tests/homecare/test_pharmacy_onetime_store.py",
+    "docs/specs/pharmacy-onetime-packaging.md"
   ]
 }
