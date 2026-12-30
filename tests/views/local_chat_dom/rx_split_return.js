@@ -368,7 +368,45 @@ async function checkSplitReturn() {
     await reading;
     assert.equal(content(message), "入力欄を確認してください。");
     assert.ok(notice.hidden && !content(notice));
+
+    // The form hides empty days for PRN, but keeps a conflicting entry editable.
     await separate();
+    h.writes[route] = body => body.action === "compare" ? comparison("changed") :
+      {ok: true, data: {status: "discarded"}};
+    await resume();
+    const rp = grid.rpOf(a), {days: count, form: kind} = rp.inputs;
+    const link = () => notice.querySelector("button");
+    const orig = kind.value;
+    link().click();
+    assert.ok(document.activeElement === count && drug());
+    h.type(form, "", count);
+    kind.focus();
+    h.type(form, "2", kind);
+    const unavailable = () => {
+      assert.ok(count.closest(".rx-days").hidden && link().disabled);
+      assert.match(content(link()), /見本錠A.*日数欄なし/);
+      assert.ok(!drug() && !count.getAttribute("aria-describedby"));
+      assert.ok(button(rp.head, "照合結果に戻る").hidden);
+      link().onclick();
+      assert.ok(!drug() && document.activeElement !== count);
+    };
+    unavailable();
+    await resume();
+    unavailable();
+    h.type(form, orig, kind);
+    assert.ok(!link().disabled && !drug());
+    button(form, "受付・処方元").click();
+    evidence.refresh();
+    assert.ok(!link().disabled);
+    link().click();
+    assert.ok(document.activeElement === count && drug());
+    h.type(form, "21", count);
+    h.type(form, "2", kind);
+    assert.ok(!count.closest(".rx-days").hidden && !link().disabled && drug());
+    h.type(form, orig, kind);
+    button(rp.head, "照合結果に戻る").click();
+    assert.ok(document.activeElement === link() && !drug());
+
     b.inputs.amount.focus();
     h.answers["hc/pharmacy/prescriptions"] = {items: [{...rx, version: 4}]};
     await resume();
