@@ -213,7 +213,7 @@ function rxRegistrationReview(patientId, checked, current, {sourceVersions, pati
     el("strong", (sameDay ? "同じ交付日の処方" : "登録済みの処方") + "　要確認 " + total),
     el("span", "別処方として登録すると処方と調剤作業が各1件増えます。"));
   if (conflicts.some(item => item.read_source_kind === "techo")) summary.append(el("span",
-    "手帳から登録済みの処方があります。同じ処方なら「既存を開く」で比較し、訂正は処方履歴から行ってください。", "hc-caution"));
+    "電子お薬手帳QRから登録済みの処方があります。同じ処方なら「既存を開く」で比較し、訂正は処方履歴から行ってください。", "hc-caution"));
   let viewer = null;
   const selected = () => !viewer?.open && !reason.disabled && Object.hasOwn(reasons, reason.value);
   const stale = () => {
@@ -332,8 +332,8 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
     confirmations.append(el("label", null, "rx-confirm-periods", input, el("span", `原本でこの患者の${source}と確認しました`)));
   }
   if (book) {
-    if (draft.patient === "unknown") identify("patient_confirmed", "手帳");
-    advice.textContent = canLink ? "手帳の調剤内容も登録します。" : "処方のみ登録します。調剤資料との照合は薬剤師が行います。";
+    if (draft.patient === "unknown") identify("patient_confirmed", "電子お薬手帳QR");
+    advice.textContent = canLink ? "電子お薬手帳QRの調剤内容も登録します。" : "処方のみ登録します。調剤資料との照合は薬剤師が行います。";
   } else {
     if (!canLink && !books?.size) return null;
     if (canLink) container.append(rxLabeled("一緒に登録する調剤資料", select));
@@ -346,11 +346,11 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
     for (const [id, {draft: item, label}] of books || []) {
       if (!canLink || ![item.patient, draft?.patient].every(value => ["match", "unknown"].includes(value))) continue;
       const key = "scan-" + choices.size;
-      const text = `手帳${choices.size + 1}　${label}　${item.record.lines[0]?.drug_name || "薬品名なし"}`;
+      const text = `資料${choices.size + 1}　${label}　${item.record.lines[0]?.drug_name || "薬品名なし"}`;
       add(key, text, {read_id: id}, item.dispensed_on, item.patient === "unknown");
     }
     if (!canLink) advice.textContent = "参照のみ（照合は薬剤師が行います）　" + [...books.values()].map(x => x.label).join(" ／ ");
-    else if (books?.size) advice.textContent = "選ばなかった手帳は保存しません。";
+    else if (books?.size) advice.textContent = "選ばなかった電子お薬手帳QRは保存しません。";
     const clearHeld = () => {
       for (const [key, choice] of choices) {
         if (choice.link.read_id) continue;
@@ -366,8 +366,8 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
       checks.clear();
       confirmations.replaceChildren();
       const choice = choices.get(select.value);
-      if (choice && draft?.patient === "unknown") identify("paper_patient_confirmed", "処方箋");
-      if (choice?.unknown) identify("patient_confirmed", "手帳");
+      if (choice && draft?.patient === "unknown") identify("paper_patient_confirmed", "処方せんQR");
+      if (choice?.unknown) identify("patient_confirmed", "電子お薬手帳QR");
       changed();
       if (select.value !== "load") {
         describe();

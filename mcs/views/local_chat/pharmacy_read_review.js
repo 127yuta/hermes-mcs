@@ -154,7 +154,7 @@ function rxIssueChoice(form, draft) {
   };
 }
 function rxIssueBasisLabel(basis) {
-  return {manual: "手入力", same_as_dispensed: "調剤日と同日を指定", rx_51: "処方箋のコード",
+  return {manual: "手入力", same_as_dispensed: "調剤日と同日を指定", rx_51: "処方せんQR",
     corrected: "訂正"}[basis] || "由来の記録なし";
 }
 function rxReadDates(header, source) {
@@ -587,13 +587,13 @@ function rxReadMappings(current) {
       if (expected === turn && current()) box.replaceChildren(readProblem("用法の対応を読めませんでした。", error, load));
     }
   };
-  return card("用法の対応", [el("p", "お薬手帳や処方箋から読み取った用法と、登録のときに選んだ用法の組み合わせです。次から自動で入ります。", "hc-quiet"),
+  return card("用法の対応", [el("p", "処方せんQRや電子お薬手帳QRから読み取った用法と、登録のときに選んだ用法の組み合わせです。次から自動で入ります。", "hc-quiet"),
     el("button", "一覧を開く", "button", {type: "button", onclick: load}), box]);
 }
 
 // Only the server decides which evidence can be compared. Keep equal values, warnings and unknowns visible.
 function rxSavedEvidence(item, data) {
-  const roles = {previous_regular: "前回の定期", previous_temporary: "前回の臨時", do_source: "Do元", paper_qr: "紙のQR",
+  const roles = {previous_regular: "前回の定期", previous_temporary: "前回の臨時", do_source: "Do元", paper_qr: "処方せんQR",
     original: "原指示", effective: "照会後の指示", draft: "入力", saved: "保存版", proposal: "交付案", actual: "調剤実績",
     notebook_actual: "手帳の実績", residual_applied: "残薬充当", supply_reduction: "交付減"};
   const flags = {cancelled: "取消済み", same_day_cancelled: "同日取消", other_source: "処方元が異なる",

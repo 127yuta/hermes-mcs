@@ -42,7 +42,7 @@ async function withRegistration(test, route = "manual", pharmacist = false) {
     if (read) h.writes[create] = ({values}) => ({ok: true, data: {record: {...values, prescription_id: 88, version: 1,
       entry_method: "read", dispensed_on: data.dispensed_on, issued_on_basis: paper ? "rx_51" : "manual",
       read_source_kind: data.source_kind, read_source_version: data.source_version, rp_numbers: [1]}}});
-    const origin = {kind: "read", label: paper ? "処方箋" : "お薬手帳"};
+    const origin = {kind: "read", label: paper ? "処方せんQR" : "電子お薬手帳QR"};
     const register = document.createElement("section"), dispensingReads = h.run("rxDispensingVersions")(1, register);
     form = h.run("rxForm")(1, read ? data.record : null, () => {}, {dispensingReads, ...(read ? {origin, read: data} : {})});
     register.append(form);
@@ -404,7 +404,7 @@ async function laterDispensedRegistration() {
       reason: "later_dispensed", conflict: false};
     h.writes[preview] = sent => rxChecked(sent, {matches: [later], more_matches: false});
     const review = await open();
-    assert.match(content(review.dialog), /手帳から登録した処方.*処方履歴から訂正/s);
+    assert.match(content(review.dialog), /電子お薬手帳QRから登録した処方.*処方履歴から訂正/s);
     review.confirm();
     assert.ok(review.dialog.open);
     assert.equal(h.created().length, 0);

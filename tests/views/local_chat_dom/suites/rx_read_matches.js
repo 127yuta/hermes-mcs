@@ -493,7 +493,7 @@ async function bookCautionAfterRetry(result) {
     assert.equal(caution(detail), expected);
     assert.equal(form.reviewPatient()?.expected_patient_version, failed ? undefined : 5);
     shown().close();
-    button(form, "お薬手帳に戻る").click();
+    button(form, "電子お薬手帳QRに戻る").click();
     const returned = await inspect(panel.querySelector(".rx-read-queue"));
     assert.equal(caution(returned), expected);
     shown().close();

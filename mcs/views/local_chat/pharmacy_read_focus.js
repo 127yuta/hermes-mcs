@@ -493,7 +493,7 @@ function rxInputNavigation(form, patientId, bookmark, context) {
 // changes to the proposed lines without replacing, filtering or renumbering the inputs.
 function rxReadComparison(form, source, equal, navigation) {
   const {draft, originals, ids, names} = source, grid = form.grid;
-  const label = draft.source_kind === "techo" ? "お薬手帳" : "処方箋";
+  const label = draft.source_kind === "techo" ? "電子お薬手帳QR" : "処方せんQR";
   const heading = el("h3", label + "と入力中の違い");
   const count = el("span", "", "hc-quiet");
   const filter = el("button", "全件", "text-button", {type: "button"});
