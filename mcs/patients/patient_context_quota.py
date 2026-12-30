@@ -6,7 +6,7 @@ import os
 import re
 import sqlite3
 
-from mcs_util import strict_json, valid_hash
+from mcs_values import strict_json, valid_hash
 from site_time import JST as _JST
 
 KIND = "patient_context_generation_v1"

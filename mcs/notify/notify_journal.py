@@ -6,7 +6,7 @@ import json
 import math
 import time
 from notify_scope import SUPPORTED_TRANSPORTS
-from mcs_util import unique_pairs
+from mcs_values import unique_pairs
 
 PHASES = ("claimed", "begin", "granted", "denied", "started", "result", "receipt")
 
