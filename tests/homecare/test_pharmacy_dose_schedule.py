@@ -382,6 +382,48 @@ class CourseScheduleTests(TestCase):
         plan = _plan(alt, timings=["morning", "evening"])
         self.assertEqual([d["timings"] for d in plan["schedule"]], [["morning"], ["evening"]] * 3 + [["morning"]])
 
+    def test_every_step_must_fit_the_instruction_slots(self):
+        for pattern in ("alternating", "titration"):
+            for invalid in (["noon"], ["morning", "noon"]):
+                with self.subTest(pattern=pattern, invalid=invalid):
+                    steps = [_step(4, 5, timings=["morning"]), _step(6, 7, timings=invalid)]
+                    if pattern == "alternating":
+                        steps = [dict(quantity=s["quantity"], timings=s["timings"]) for s in steps]
+                    rule = dict(_inst(value={"pattern": pattern, "steps": steps, "dose_days": 4}),
+                                timings=["morning"])
+                    plan = _plan(rule, timings=["morning", "evening"], ends_on=_day(7))
+                    self.assertIn("step_timings_unresolved", plan["unresolved_reasons"])
+                    self.assertIsNone(plan["planned_doses"])
+                    self.assertEqual([d["timings"] for d in plan["schedule"]], [["evening"]] * 4)
+
+    def test_unresolved_confirmed_rule_only_blocks_its_own_period_and_slot(self):
+        daily = _inst(value={"pattern": "daily"})
+        for value in ({"pattern": "cycle", "on_days": 7, "off_days": 7},
+                      {"pattern": "weekdays", "weekdays": ["wed", "thu"], "dose_days": 1}):
+            rule = dict(_inst(value=value), starts_on=_day(6), ends_on=_day(8), timings=["morning"])
+            plan = _plan(daily, rule, timings=["morning", "evening"])
+            self.assertIsNone(plan["planned_doses"])
+            self.assertEqual([d["timings"] for d in plan["schedule"]],
+                             [["evening"] if 6 <= n <= 8 else ["morning", "evening"] for n in range(4, 11)])
+            self.assertIn({"kind": "check", "timings": ["morning"]}, plan["basis"]["days"][_day(6)])
+
+    def test_derived_end_requires_matching_start_and_day_kind(self):
+        alt = _inst(value={"pattern": "every_other_day"})
+        shifted = dict(alt, starts_on=_day(5))
+        for rules, fields in [((), {"interval_days": 2, "consecutive_days": 7}),
+                              ((alt,), {"days_kind": "consecutive_days", "days": 7}),
+                              ((shifted,), {"consecutive_days": 7}), ((shifted,), {"calendar_days": 7})]:
+            plan = _plan(*rules, ends_on=None, **fields)
+            self.assertIn("end_missing", plan["unresolved_reasons"])
+            self.assertEqual((plan["ends_on"], plan["planned_doses"]), (None, None))
+        for rule, kind, count in [(alt, "calendar_days", 4), (_inst(value={"pattern": "daily"}), "consecutive_days", 7)]:
+            plan = _plan(rule, ends_on=None, **{kind: 7})
+            self.assertEqual((plan["ends_on"], plan["planned_doses"]), (_day(10), count))
+            self.assertEqual(plan["basis"]["end_derivation"], kind)
+            self.assertEqual(plan["basis"]["courses"][0]["end_derivation"], kind)
+        own = dict(shifted, value=dict(alt["value"], calendar_days=3))
+        self.assertEqual(_plan(own, ends_on=None, consecutive_days=7)["planned_doses"], 2)
+
     def test_coincident_sources_pending_and_interruption(self):
         daily = _inst(value={"pattern": "daily"})
         off = _inst(value={"pattern": "cycle", "on_days": 1, "off_days": 1, "phase": "off"})
