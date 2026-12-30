@@ -315,6 +315,36 @@ class TestPharmacyChangeSummary(unittest.TestCase):
         self.assertEqual({ref["instruction_ref"]["instruction_id"] for ref in result["change_references"]},
                          {101, 102})
 
+    def test_removed_group_without_a_valid_current_slot_keeps_only_the_row(self):
+        for before, expected in (("夕", ["evening"]), ("（空）", [])):
+            comparison = _comparison([_same(1)])
+            comparison["marks"]["groups"] = [dict(state="missing", kind="separate", previous_positions=[1],
+                positions=[], previous_number=2, number=None, fields=[dict(key="timings", before=before, after="（空）")])]
+            current = dict(_current([_line(1, 1, "合成薬A")]), selection=comparison)
+            result = cs.summarize_change_comparison(current, patient_id=10)
+            ref, = result["change_references"]
+            self.assertEqual(ref["timings"], [])
+            self.assertEqual(ref.get("before_timings", []), expected)
+            self.assertEqual(result["change_summary"]["affected_timing_count"], 0)
+            target, = result["change_navigation"]["reasons"][0]["targets"]
+            self.assertIsNone(target["timing"])
+
+    def test_confirmed_role_alone_leaves_the_line_comparison_intact(self):
+        for role, mark, status, count in (
+            ("continue", _same(1), "no_change", 0), ("temporary", _same(1), "no_change", 0),
+            ("continue", _method_changed(1), "ready", 1),
+            ("new", dict(position=1, state="added", fields=[]), "ready", 1),
+        ):
+            with self.subTest(role=role, mark=mark):
+                comparison = _comparison([mark], line_pairs=[] if role == "new" else [[1, 1]])
+                change = dict(position=1, role=role, relation="none", starts_on="2027-01-01",
+                              evidence="prescription", confirmation="confirmed")
+                current = dict(_current([_line(1, 1, "合成薬A")]), selection=comparison, medication_changes=[change])
+                result = cs.summarize_change_comparison(current, patient_id=10)
+                self.assertEqual(result["grouped_changes"]["status"], status)
+                self.assertEqual(result["grouped_changes"]["uncomparable"], [])
+                self.assertEqual(result["change_summary"]["diff_count"], count)
+
     def test_generated_timing_change_uses_after_timing_for_navigation(self):
         line = _line(1, 1, "合成薬A", timings=["evening"])
         current = _current([line])
@@ -325,6 +355,7 @@ class TestPharmacyChangeSummary(unittest.TestCase):
         result = cs.summarize_change_comparison(current, patient_id=10)
         reference, = result["change_references"]
         self.assertEqual(reference["timings"], ["evening"])
+        self.assertEqual(reference["before_timings"], ["morning"])
         timing_index = {entry["timing"]: entry["reference_ids"] for entry in result["reverse_index"]["timings"]}
         self.assertEqual(list(timing_index), ["evening"])
         self.assertEqual(result["change_summary"]["affected_timing_count"], 1)

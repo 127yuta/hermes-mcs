@@ -113,16 +113,12 @@ def _positions(item, pairs):
     return [pairs[p] for p in item.get("previous_positions", ()) if p in pairs]
 
 
-def _current_mark_timings(mark):
-    """比較項目の after と現在の指定だけを返す。before は移動先にしない。"""
-    values, found = [], False
+def _mark_timings(mark):
+    """前回の指定と今回の指定を分ける。空の指定を行全体の時点に広げない。"""
     for field in mark.get("fields") or ():
         if isinstance(field, dict) and field.get("key") == "timings":
-            found = True
-            values.append(field.get("after", field.get("value")))
-    if not found:
-        values.append(mark.get("timings"))
-    return [timing for value in values for timing in _timings(value)]
+            return _timings(field.get("before")), _timings(field.get("after", field.get("value")))
+    return [], _timings(mark.get("timings"))
 
 
 def _change_rows(current, comparison, pairs):
@@ -133,7 +129,7 @@ def _change_rows(current, comparison, pairs):
         if state == "same":
             continue
         fields, _ = _mark_meta(mark)
-        timings = _current_mark_timings(mark)
+        before, timings = _mark_timings(mark)
         if state == "added":
             kind = "added"
         elif fields and fields <= _AXES["timing"]:
@@ -144,7 +140,8 @@ def _change_rows(current, comparison, pairs):
             kind = "date"
         else:
             kind = state if state in ("changed", "uncertain") else "changed"
-        yield (mark["position"], kind, fields, timings, state == "uncertain", None)
+        yield (mark["position"], kind, fields, before, timings if "timings" in fields or timings else None,
+               state == "uncertain", None)
 
     standalone = comparison.get("standalone_preparation_comparison") or {}
     unavailable = standalone.get("unavailable_collections", ())
@@ -155,13 +152,16 @@ def _change_rows(current, comparison, pairs):
             if mark["state"] == "same":
                 continue
             fields, _ = _mark_meta(mark)
-            timings = _current_mark_timings(mark)
-            # 包装の名称・注記だけが変わったときも、指定時点があればその時点に限定する。
-            for group in current.get(collection) or ():
-                if mark.get("number") and key == "groups" and group["group_no"] == mark["number"]:
-                    timings.extend(group.get("timings") or ())
+            before, timings = _mark_timings(mark)
+            if mark["state"] == "missing":
+                timings = before
+            elif key == "groups" and mark.get("number"):
+                for group in current.get(collection) or ():
+                    if group["group_no"] == mark["number"]:
+                        timings = _timings(group.get("timings"))
+                        break
             for pos in _positions(mark, pairs):
-                yield (pos, mark.get("kind") or key, fields, timings, mark["state"] == "uncertain", (key, index))
+                yield (pos, mark.get("kind") or key, fields, before, timings, mark["state"] == "uncertain", (key, index))
 
     for key in ("instruction_comparison", "standalone_preparation_comparison"):
         for index, item in enumerate((comparison.get(key) or {}).get("items", ()), 1):
@@ -169,8 +169,12 @@ def _change_rows(current, comparison, pairs):
                 continue
             axes = set(item.get("changed_axes", ()))
             unknown = item["status"] != "different" or bool(item.get("uncomparable_axes"))
+            before = _timings(item.get("before_timings"))
+            timings = _timings(item.get("timings"))
+            if not item.get("current_positions") and item.get("previous_positions"):
+                timings = before
             for pos in _positions(item, pairs):
-                yield (pos, item["kind"], axes, item.get("timings"), unknown, (key, index))
+                yield (pos, item["kind"], axes, before, timings, unknown, (key, index))
 
 
 def _axes(fields):
@@ -187,7 +191,9 @@ def _row_ref_data(row):
 
 
 def _draft_record(pid, current, row, pos, inverse, edition, kind, fields, timings):
-    line = row["line"]
+    slots = _timings(row["line"].get("timings"))
+    if timings is not None:
+        slots = [slot for slot in slots if slot in timings]
     before = dict(edition, position=inverse[pos]) if pos in inverse else None
     after = {"position": pos}
     if row["position"] != pos:
@@ -195,7 +201,7 @@ def _draft_record(pid, current, row, pos, inverse, edition, kind, fields, timing
     return {
         "patient_id": pid, "source_key": current.get("source_id"),
         "department": current.get("department"), "base_edition": edition, "before_ref": before, "after_ref": after,
-        "position": pos, "rp_no": row["rp_no"], "change_kind": kind, "timings": _timings(timings or line.get("timings")),
+        "position": pos, "rp_no": row["rp_no"], "change_kind": kind, "timings": slots,
         "differences": _axes(fields), **_row_ref_data(row),
     }
 
@@ -214,6 +220,8 @@ def _medication_records(pid, current, rows, edition):
     for item in raw_items:
         if not isinstance(item, dict):
             raise InvalidFields(["medication_changes"])
+        if item.get("relation") == "none" and item.get("confirmation") == "confirmed":
+            continue
         pos = item.get("position")
         row = rows.get(pos) if _valid_pos(pos) else None
         before = item.get("previous") if isinstance(item.get("previous"), dict) else {}
@@ -260,13 +268,16 @@ def _draft_groups(pid, current, comparison, entry, rows, pairs):
                                     comparison_reason=state or entry["status"])
     inverse = {c: p for p, c in pairs.items()}
     records = _medication_records(pid, current, rows, edition)
-    for pos, kind, fields, timings, unknown, item in _change_rows(current, comparison, pairs):
+    previous_slots = {}
+    for pos, kind, fields, before, timings, unknown, item in _change_rows(current, comparison, pairs):
         if pos not in rows:
             continue
         record = _draft_record(pid, current, rows[pos], pos, inverse, edition, kind, fields, timings)
         if item:
             # 同じ薬・同じ時点でも、単独の印と追加指示は別の変更。今回の比較内だけで識別する。
             record["comparison_item"] = item
+        if before and not unknown and pos in inverse:
+            previous_slots[item, pos] = [slot for slot in before if slot in SLOTS]
         if unknown:
             record["status"] = "undecidable"
         _append_unique(records, record)
@@ -276,8 +287,18 @@ def _draft_groups(pid, current, comparison, entry, rows, pairs):
                         or set(inverse) != set(rows)):
         status = "uncomparable"
     source = current.get("source_id")
-    return group_change_records(pid, list(records.values()), expected_base_edition=edition, comparison_status=status,
-                                expected_source_key=source if positive(source) else None)
+    grouped = group_change_records(pid, list(records.values()), expected_base_edition=edition, comparison_status=status,
+                                   expected_source_key=source if positive(source) else None)
+    # 前回の時点は照合できた明細にだけ付け、今回の集計や移動先には使わない。
+    for group in grouped["groups"]:
+        ref = group.get("comparison_item")
+        key = (ref["collection"], ref["number"]) if ref else None
+        if not key and not group.get("change_kind"):
+            continue
+        for detail in group["items"]:
+            if slots := previous_slots.get((key, detail["after_ref"]["position"])):
+                detail["before_timings"] = slots
+    return grouped
 
 
 def _coerce_grouped(pid, current, comparison, entry, rows, pairs, change_records, grouped_changes, grouping_options):
@@ -476,6 +497,7 @@ def _references(entry, grouped, rows, pairs, comparison, current_edition):
             "unit_kind": group.get("unit_kind") if group else "uncomparable",
             **{k: _strip_patient(item.get(k)) for k in (
                 "stable_key", "drug_key", "rp_no", "instruction_ref", "before_ref", "after_ref")},
+            **({"before_timings": _timings(item["before_timings"])} if item.get("before_timings") else {}),
             "timings": _timings(item.get("timings")), "diff_axes": sorted(item.get("diff_axes") or ()),
             "basis_kinds": list((current_ref or old_ref or {}).get("basis_kinds") or ()),
             "current_position": row["position"] if row else None,
