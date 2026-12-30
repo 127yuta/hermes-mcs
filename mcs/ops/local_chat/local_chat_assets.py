@@ -19,7 +19,7 @@ _PHARMACY_SCRIPTS = (
     "pharmacy_infusion_fields.js", "pharmacy_preparation_fields.js", "pharmacy_injection_view.js", "pharmacy_prn_view.js", "pharmacy_dose_view.js",
     "pharmacy_mixture_view.js",
     "pharmacy_schedule_view.js", "pharmacy_schedule_diff.js", "pharmacy_dose_table.js",
-    "pharmacy_prep_plan.js", "pharmacy_prep.js", "pharmacy_defaults.js", "pharmacy_scan.js",
+    "pharmacy_prep_plan.js", "pharmacy_prep_batch.js", "pharmacy_prep.js", "pharmacy_defaults.js", "pharmacy_scan.js",
     "pharmacy_read_matches.js", "pharmacy_read_review.js", "pharmacy_read_focus.js",
     "pharmacy_registration.js", "pharmacy_editor.js", "pharmacy_receipts.js",
     "pharmacy_wishes.js", "pharmacy_rounds.js", "pharmacy_problem_candidates.js",

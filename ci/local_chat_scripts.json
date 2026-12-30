@@ -7400,6 +7400,7 @@
     "rxBatchMatches",
     "rxBatchNavigator",
     "rxBatchOperation",
+    "rxBatchPendingInput",
     "rxBatchPeriod",
     "rxBatchPlan",
     "rxBatchRegularReason",
@@ -7448,6 +7449,9 @@
      "rxDoseProjection",
      "rxGroupName",
      "rxKnownTimings"
+    ],
+    "pharmacy_read_focus.js": [
+     "rxSameReference"
     ]
    },
    "needs_at_load": {}
@@ -7952,6 +7956,9 @@
     "pharmacy_rp_table.js": [
      "RX_MAX_LINES"
     ],
+    "pharmacy_injection_view.js": [
+     "rxInjectionLine"
+    ],
     "pharmacy_dose_view.js": [
      "rxDoseDayCheck",
      "rxKnownTimings"
@@ -7963,11 +7970,65 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_prep_batch.js",
+   "provides": [
+    "RX_PREP_BATCH_TITLE",
+    "rxPrepBasis",
+    "rxPrepBatch",
+    "rxPrepBatchDescription",
+    "rxPrepPeriodProblem",
+    "rxPrepRevision",
+    "rxPrepUndo"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "homecare_registry.js": [
+     "hc",
+     "ledgerPatient"
+    ],
+    "record_forms.js": [
+     "revealEditorField"
+    ],
+    "pharmacy_lines.js": [
+     "RX_IX_PROC_METHODS",
+     "RX_PACK_EXCLUSIONS",
+     "RX_PREP_KINDS",
+     "RX_TIMINGS",
+     "rxInstructionLine",
+     "rxPublicDrugCode",
+     "rxTimings"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxLabeled",
+     "rxSelect"
+    ],
+    "pharmacy_rx_batches.js": [
+     "rxBatchDialog",
+     "rxBatchInputs",
+     "rxBatchPendingInput"
+    ],
+    "pharmacy_dose_view.js": [
+     "rxDoseProjection",
+     "rxExclusionText",
+     "rxGroupName",
+     "rxMethodText",
+     "rxScopeText"
+    ],
+    "pharmacy_history.js": [
+     "rxCanEnter"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_prep.js",
    "provides": [
     "RX_PRN_READ_ONLY",
     "rxApplyPrep",
-    "rxPrepEditor"
+    "rxPrepEditor",
+    "rxPrepPacked"
    ],
    "needs": {
     "ui_kit.js": [
@@ -7983,6 +8044,7 @@
      "RX_INJECTION_MODES",
      "RX_IX_CONFIRM_STATES",
      "RX_IX_KINDS",
+     "RX_IX_PROC_METHODS",
      "RX_IX_PROC_ROUTES",
      "RX_IX_SCHED_PATTERNS",
      "RX_IX_START_BASES",
@@ -8019,12 +8081,16 @@
      "rxRowAction",
      "rxSelect"
     ],
+    "pharmacy_rx_batches.js": [
+     "rxBatchPendingInput"
+    ],
     "pharmacy_preparation_fields.js": [
      "rxPreparationFields"
     ],
     "pharmacy_dose_view.js": [
      "rxAdministration",
      "rxDoseProjection",
+     "rxExclusionText",
      "rxGroupName",
      "rxMethodLabel",
      "rxScopeText",
@@ -8037,12 +8103,21 @@
      "rxPrepCellPlan",
      "rxPrepPlan",
      "rxPrepSnapshot"
+    ],
+    "pharmacy_prep_batch.js": [
+     "RX_PREP_BATCH_TITLE",
+     "rxPrepBatch",
+     "rxPrepPeriodProblem",
+     "rxPrepUndo"
     ]
    },
    "needs_at_load": {
     "pharmacy_rp_table.js": [
      "rxPrepHooks",
      "rxRowAction"
+    ],
+    "pharmacy_prep_batch.js": [
+     "RX_PREP_BATCH_TITLE"
     ]
    }
   },
@@ -8325,6 +8400,7 @@
     "rxReadPositions",
     "rxReviewCorrections",
     "rxSameInput",
+    "rxSameReference",
     "rxSubmittedPositions",
     "rxViewReference"
    ],
@@ -8627,7 +8703,7 @@
      "rxReadFocus",
      "rxReadPositions",
      "rxReviewCorrections",
-     "rxSameInput",
+     "rxSameReference",
      "rxSubmittedPositions",
      "rxViewReference"
     ],
