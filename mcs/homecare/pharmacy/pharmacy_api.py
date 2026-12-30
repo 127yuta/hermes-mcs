@@ -1651,6 +1651,8 @@ def _verified_read(db, body, values, ctx):
     read = body.get("read")
     if read is None:
         return None
+    if "prep_default" in body:
+        raise InvalidFields(["prep_default"])
     verified = read_session.verify(db, ctx.registry, read, values, staff_id=ctx.staff_id, allowed=ctx.allowed)
     return {**verified, "use_dispensed_on": same}
 
@@ -1661,6 +1663,8 @@ def _write_prescription_preview(db, body, op, ctx):
     edited = body.get("id")
     prescription_id = None if edited in (None, "") else _id(edited)
     homecare_links.require_row_patient_scope(db, "pharmacy_prescriptions", "prescription_id", prescription_id, ctx.allowed)
+    if "prep_default" in body and (prescription_id is not None or "rp_split_preview" in body or "review_carryover" in body):
+        raise InvalidFields(["prep_default"])
     if "rp_split_preview" in body:
         return {"rp_split": split_review.preview(db, prescription_id, body, ctx)}
     if "rp_split" in body and (prescription_id is None or "review_carryover" in body):
