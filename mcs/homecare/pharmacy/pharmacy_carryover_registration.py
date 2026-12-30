@@ -195,9 +195,9 @@ def _period_origin_overlay(line, item):
     if origin == "manual_retype_auto":
         return {"origin": "manual_retype_auto", "manual_edited": True}
     if origin in ("paper_source", "paper_origin", "original"):
-        return {"origin": unconfirmed.ORIGIN_ORIGINAL}
+        return {"origin": unconfirmed.ORIGIN_ORIGINAL, "manual_override": False}
     if origin == "auto":
-        return {"origin": unconfirmed.ORIGIN_AUTO}
+        return {"origin": unconfirmed.ORIGIN_AUTO, "manual_override": False}
     return {}
 
 

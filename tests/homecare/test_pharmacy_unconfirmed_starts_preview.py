@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+from homecare_records import InvalidFields
 import homecare_testkit as kit
 import pharmacy_carryover_registration as registration
 from rx_testkit import line as rx_line
@@ -89,7 +90,39 @@ class UnconfirmedStartsPreview(TestCase):
                 self.assertEqual(scoped[0]["assessment"]["reasons"], ["residual_conflict", "schedule_unconfirmed"]
                                  if end else row["assessment"]["reasons"])
 
-    def test_manual_input_and_clear_are_excluded_without_losing_their_values(self):
+    def test_original_dates_retain_their_origin_and_unknown_input_stays_protected(self):
+        source = self.make_source(with_prn=False)
+        for origin in ("original", "paper_origin", "paper_source", "unrecognized"):
+            with self.subTest(origin=origin):
+                values = self.copy_values(source, with_prn=False)
+                values["lines"][0].update(started_on="2026-12-09", ended_on="2026-12-15")
+                candidates = self.preview(source, values, period_origins=[{"origin": origin},
+                                                                          {"origin": "unknown_draft"}])["unconfirmed"]
+                self.assertEqual([group["rp_no"] for group in candidates["eligible_rps"]], [2])
+                group = candidates["excluded_rps"][0]
+                row = group["preserved_lines"][0]
+                self.assertEqual((row["rp_no"], row["started_on"]), (1, "2026-12-09"))
+                if origin == "unrecognized":
+                    self.assertIn("manual_edited", group["reasons"])
+                else:
+                    self.assertIn("original_start_specified", group["reasons"])
+                    self.assertEqual((row["origin"], row["original_started_on"]), ("original", "2026-12-09"))
+
+    def test_stale_auto_is_not_manual_or_accepted_as_a_verified_date(self):
+        source = self.make_source(with_prn=False)
+        origins = [{"origin": "auto"}, {"origin": "unknown_draft"}]
+        values = self.copy_values(source, with_prn=False)
+        values["lines"][0].update(started_on=START, ended_on=END)
+        # 照合前の候補抽出と、照合後の公開応答を分けて検査する。
+        entry = {"current_line": {**values["lines"][0], "position": 1, "manual_override": True}}
+        _, scoped = registration._scoped_unconfirmed_entries([entry], {}, 1, 2, origins)
+        row = scoped[0]["current_line"]
+        self.assertEqual((row["origin"], row["manual_override"]), ("auto", False))
+        with self.assertRaises(InvalidFields) as error:
+            self.preview(source, values, period_origins=origins)
+        self.assertEqual(error.exception.fields, ["period_origins"])
+
+    def test_manual_input_is_excluded_without_losing_its_value(self):
         source = self.make_source()
         manual = self.copy_values(source)
         manual["lines"][0].update(started_on="2026-12-09", ended_on="2026-12-15")
