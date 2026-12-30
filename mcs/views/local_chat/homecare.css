@@ -2718,6 +2718,20 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-lines { container: rx-main / inline-size; }
   .rx-lines + .rx-comparison { display: grid; min-height: 0; overflow: auto; }
 }
+.rx-evidence-host, .rx-evidence { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-sm); }
+.rx-evidence-host, .rx-evidence-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-6); }
+.rx-evidence-host > span:empty { display: none; }
+.rx-evidence-host > span { font-weight: 600; }
+.rx-evidence-host .text-button, .rx-evidence .text-button { min-height: var(--size-44); }
+.rx-evidence { flex-basis: 100%; display: grid; gap: var(--space-6); background: var(--bg); padding: var(--space-8);
+  border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.rx-evidence-head { justify-content: space-between; }
+.rx-evidence p { margin: 0; }
+.rx-evidence-table > [role=row] { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--space-6); padding-block: var(--space-6); border-top: 1px solid var(--line); align-items: start; }
+.rx-evidence-table > [role=row]:first-child { color: var(--muted); background: var(--bg-soft); }
+.rx-evidence-table :is(small, strong, .hc-caution) { display: block; font-size: inherit; }
+.rx-evidence-table [role=cell] { font-variant-numeric: tabular-nums; }
 .rx-outlook:empty, .rx-after:empty { display: none; }
 .rx-outlook { padding: 9px 13px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
 .rx-outlook h3 { font-size: var(--fs-sm); margin: 0 0 var(--space-4); }

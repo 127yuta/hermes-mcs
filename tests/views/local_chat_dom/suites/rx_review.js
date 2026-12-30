@@ -930,7 +930,7 @@ async function checkPrescriptionProblemLinkAndConfirmation() {
     const missing = h.run("rxForm")(1, partial, () => {});
     await settle();
     const guidance = missing.querySelector(".rx-period-status");
-    assert.match(content(guidance), /残り1件/);
+    assert.equal(content(guidance).trim(), "服用期間　未確定（開始日未入力　1薬）");
     assert.equal(find(guidance, node => node.tagName === "button" && node.textContent.includes("服用期間を確定")), null,
       "no confirmation while a start is missing");
   } finally {h.restore();}
@@ -1125,7 +1125,34 @@ async function checkCorrectionConfirmation() {
   }
 }
 
+async function savedEvidenceScope() {
+  const h = rxWorkspaceHarness();
+  try {
+    const rx = rxPreviousRecord(), make = h.run("rxForm");
+    const copy = make(1, rx, () => {}, {copiedFrom: {id: 7, version: 3, patient: h.patient}});
+    copy.grid.rows()[0].openMore();
+    assert.equal(copy.querySelector(".rx-evidence-host"), null);
+    let finish;
+    h.answers["hc/pharmacy/prescriptions"] = params => params.part === "source-comparison" ?
+      new Promise(resolve => {finish = resolve;}) : {items: []};
+    const form = make(1, rx, () => {}), [row] = form.grid.rows();
+    await settle();
+    row.openMore();
+    assert.ok(button(row.moreBox, "保存版を比較"));
+    assert.match(content(row.moreBox), /保存版を照合中/);
+    h.model.staff[0].active = false;
+    form.refreshActorRead();
+    finish({disabled: false, rows: []});
+    await settle();
+    assert.doesNotMatch(content(row.moreBox), /照合中|照合できません/);
+    assert.equal(form.querySelector(".rx-evidence"), null);
+    assert.equal(h.reviews.length, 0);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("1880 複製元は照会せず職員の失効後は遅延応答を破棄", savedEvidenceScope)),
   whenPharmacy(collected("1750 根拠の一部が変わったら採用中の全行を再確認して処方全体を確定", checkSavedCarryover)),
   whenPharmacy(collected("1754 訂正で服用期間の確定を維持する場合と外す場合を区別", checkCorrectionConfirmation)),
   whenPharmacy(direct(checkPaperRowIdentity)),

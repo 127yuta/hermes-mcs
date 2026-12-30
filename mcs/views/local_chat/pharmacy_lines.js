@@ -1354,9 +1354,17 @@ function rxAmountDetails(row, id, toggle, summary) {
     input.addEventListener("blur", announce);
   }
   let residuals;
+  row.refreshEvidence = () => {
+    if (residuals && !residuals.current()) {
+      residuals.dispose();
+      residuals = null;
+    }
+    if (!panel.hidden && !residuals && row.closest("form")?.getAttribute("aria-busy") !== "true")
+      residuals = residualCorrection(row);
+    residuals?.refresh();
+  };
   const refresh = () => {
-    if (!panel.hidden && !residuals) residuals = residualCorrection(row);
-    residuals?.();
+    row.refreshEvidence();
     const parts = rxPortions(row);
     const unit = row.inputs.unit.value.trim();
     const daily = row.dailyCount;
