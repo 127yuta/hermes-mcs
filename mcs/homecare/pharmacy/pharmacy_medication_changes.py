@@ -8,7 +8,7 @@ from homecare_records import InvalidFields, calendar_date, qualifications
 from homecare_store import Conflict, in_values
 from mcs_util import canonical, positive
 import pharmacy_instructions as instructions
-from pharmacy_paper_lifecycle import traced_lines
+from pharmacy_paper_lifecycle import registered_codes, traced_lines
 import pharmacy_staff
 
 SLOTS = ("waking", "morning", "noon", "evening", "bedtime")
@@ -199,6 +199,53 @@ def _retained(before, items, lines, withdrawals):
     return retained
 
 
+def _matching_rows(original, revised, origin, current_origin):
+    """各版の全行で重複を判定し、保存値の一致を先に使う。両版で分かるコードが違う行は結ばない。"""
+    matches = {}
+    used = set()
+    old_codes = registered_codes({"lines": original, "paper_origin": origin})
+    new_codes = registered_codes({"lines": revised, "paper_origin": current_origin})
+
+    def match(old, new, *, eligible=None):
+        positions = {key: pos for pos, key in enumerate(instructions.course_line_keys(new), 1)}
+        for pos, key in enumerate(instructions.course_line_keys(old), 1):
+            candidate = positions.get(key)
+            if pos in matches or candidate is None or candidate in used:
+                continue
+            before, after = old_codes[pos - 1], new_codes[candidate - 1]
+            if any(before) and any(after) and before != after:
+                continue
+            if eligible is not None and not eligible(pos, candidate):
+                continue
+            matches[pos] = candidate
+            used.add(candidate)
+
+    match(original, revised)
+    legacy_old = bool(origin and "trace" not in origin)
+    legacy_new = bool(current_origin and "trace" not in current_origin)
+    if len(matches) == min(len(original), len(revised)) or not (legacy_old or legacy_new):
+        return matches
+
+    def coded(rows, codes):
+        return [{**row, "portion_codes": slots} if any(slots) else row
+                for row, slots in zip(rows, codes, strict=True)]
+
+    def uncoded(rows):
+        return [{k: v for k, v in row.items() if k != "portion_codes"} for row in rows]
+
+    match(coded(original, old_codes), coded(revised, new_codes))
+
+    def missing_legacy_codes(pos, candidate):
+        # 複製で明示的に外したコードは、旧い原紙の欠落として扱わない。
+        missing_old = not any(old_codes[pos - 1])
+        missing_new = not any(new_codes[candidate - 1])
+        return ((missing_old or missing_new) and (not missing_old or legacy_old)
+                and (not missing_new or legacy_new))
+
+    match(uncoded(original), uncoded(revised), eligible=missing_legacy_codes)
+    return matches
+
+
 def _retained_rows(editions, before, lines, prep):
     """自処方の旧行が今回も残るかを、並べ替えやRpの振り直しに依存せず照合する。"""
     if not before:
@@ -208,31 +255,23 @@ def _retained_rows(editions, before, lines, prep):
         return [{key: value for key, value in row.items() if key != "origin_position"} for row in rows]
 
     retained = {}
-    positions = {}
+    current_origin = prep.get("paper_origin")
     for (key, version), rx in editions.items():
         if key != before["prescription_id"]:
             continue
-        source = before if version == before["version"] else rx
-        # 初めて変更を指定する場合も、各版に記録された原行で区別する。
-        # 対応表のない版に、訂正直前の行番号や複製元の番号を補わない。
-        origin = source.get("paper_origin")
-        traced = bool(origin and "trace" in origin)
         immediate = version == before["version"]
-        mode = "paper" if traced else "correction" if immediate else "untraced"
-        if mode not in positions:
-            if traced:
-                revised = traced_lines(lines, prep.get("paper_origin"))
-            elif immediate:
-                revised = lines
-            else:
-                revised = without_origin_positions(lines)
-            positions[mode] = {identity: pos for pos, identity in enumerate(instructions.course_line_keys(revised), 1)}
-        original = traced_lines(source["lines"], origin)
-        if mode == "untraced":
+        source = before if immediate else rx
+        origin = source.get("paper_origin")
+        original, revised = source["lines"], lines
+        if origin and "trace" in origin:
+            original = traced_lines(original, origin)
+            revised = traced_lines(lines, current_origin)
+        elif not immediate:
+            # 対応表のない版に、訂正直前の行番号や複製元の番号を補わない。
             original = without_origin_positions(original)
-        for pos, identity in enumerate(instructions.course_line_keys(original), 1):
-            if identity in positions[mode]:
-                retained[key, version, pos] = positions[mode][identity]
+            revised = without_origin_positions(lines)
+        for pos, kept in _matching_rows(original, revised, origin, current_origin).items():
+            retained[key, version, pos] = kept
     return retained
 
 
@@ -293,7 +332,7 @@ def _check_targets(item, prior, current, field):
         raise InvalidFields([field + ".timings"])
 
 
-def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None):
+def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None, legacy_rows=None):
     """プレビューと保存で同じ検査を行い、確認の対象を処方の digest に含める。"""
     if "medication_changes" not in values:
         if "medication_withdrawals" in values:
@@ -333,7 +372,8 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None):
     retained = _retained(before, items, lines, withdrawals)
     courses = load_courses(db, patient, {key for key, _ in refs})
     editions = source_editions(db, courses, refs)
-    retained_rows = _retained_rows(editions, before, lines, prep)
+    row_source, revised = legacy_rows or (before, lines)
+    retained_rows = _retained_rows(editions, row_source, revised, prep)
     reasons = medication_evidence(db, patient, {item["reason_id"] for item in items if "reason_id" in item})
     for i, item in enumerate(items):
         field = f"medication_changes.{i + 1}"
