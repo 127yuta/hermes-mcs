@@ -505,7 +505,7 @@ def test_cli_plans_review_findings(tmp_path, capsys):
 def test_review_workflow_never_runs_pr_code_and_hands_findings_as_data():
     review = (ROOT / ".github/workflows/agent-review-fix.yml").read_text()
     head = review.split("jobs:")[0]
-    # manual only (CodeRabbit's Autofix fixes review findings), and only the default branch's definition
+    # manual only, and only the default branch's definition
     assert "pull_request" not in head and "schedule:" not in head and "workflow_dispatch:" in head
     assert "github.ref == 'refs/heads/main'" in review
     # the review event runs this file from the PR merge ref: the one checkout names main and only ci/
