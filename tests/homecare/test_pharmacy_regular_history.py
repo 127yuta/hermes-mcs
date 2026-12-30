@@ -25,7 +25,7 @@ import pharmacy_regular_history as regular_history
 import pharmacy_sources as sources
 from rx_separate_testkit import separate_decision
 import rx_testkit
-from test_pharmacy_medication_changes import _World, _copy, _drug, _item, _ref, _world
+from test_pharmacy_medication_changes import _World, _copy, _drug, _item, _packing, _ref, _world
 import test_pharmacy_paper_trace as trace
 
 
@@ -143,6 +143,21 @@ class TestRegularPaper(TestCase):
                                                 "lines", "prep_groups", "mixes")}
         values.update(issued_on="2027-01-02", copied_from=source["prescription_id"], copy_row_ids=row_ids)
         return case, screen, source, {"values": values, "expected_source_version": source["version"]}
+
+    def test_untraced_copy_rejects_an_older_edition_row_that_is_still_retained(self):
+        for relation in ("stop", "hold"):
+            with self.subTest(relation=relation):
+                case, screen, _, body = self.timed_copy([1, 2])
+                body["values"]["instructions"] = [_packing(2)]
+                first = case.save(body)
+                key = first["prescription_id"]
+                noted = case.save({"id": key, "expected_version": first["version"], "values": {"note": "合成訂正"}})
+                change = _item(relation, previous=_ref(first, 2))
+                fields = {"lines": noted["lines"], "prep_groups": [], "mixes": [], "copy_row_ids": [1, 2],
+                          "instructions": noted["instructions"], "medication_changes": [change]}
+                edit = {"id": key, "expected_version": noted["version"], "values": fields}
+                assert screen.preview(edit, status=400)["fields"] == ["medication_changes.1.previous"]
+                assert screen.request("prescription.update", edit, status=400)["fields"] == ["medication_changes.1.previous"]
 
     def test_corrections_follow_each_timed_copy_link_and_never_reconnect_manual_rows(self):
         case, screen, source, body = self.timed_copy([1, 2])

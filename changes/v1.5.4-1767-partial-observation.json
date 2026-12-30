@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "一部だけ観察した旧包で変更薬の見直し漏れを修正",
+  "summary": "セット記録に一包化予定の薬の一部しかなく、実際の包の内訳が分からないときは、同包予定だった変更薬も未確認として見直せます。",
+  "upgrade": "設定変更は不要です。これまでの処方や観察記録は書き換えません。",
+  "details": [
+    "同じ日に同じ服用時点で一包化する予定が重なる薬だけを見直し、該当する変更指示を示します。別群・包外・別包は除き、未確定の包装指示では確認を続けます。",
+    "実際の包の内訳を確認した期間は、記録にない薬を見直しに加えません。空包や内容不明の記録、予定を1薬ずつ照合する試算からも対象を広げません。"
+  ],
+  "refs": [
+    "#1767",
+    "mcs/homecare/pharmacy/pharmacy_pack_review_scope.py",
+    "tests/homecare/test_pharmacy_pack_review_scope.py",
+    "docs/specs/pharmacy-pack-review-scope.md",
+    "mcs/homecare/pharmacy/pharmacy_change_impact.py",
+    "tests/homecare/test_pharmacy_packet_evidence.py"
+  ]
+}

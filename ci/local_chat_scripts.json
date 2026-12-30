@@ -9214,6 +9214,7 @@
     "residualLatestRx",
     "residualLineLabel",
     "residualPeriod",
+    "residualPlaceText",
     "residualSplit",
     "residualSplitComparison",
     "residualSplitEvidence",

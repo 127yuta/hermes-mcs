@@ -69,10 +69,10 @@ def _use(patient, prescription, version, number, **extra):
 
 
 class ReferenceTest(Fixture):
-    def refs(self, evidence, *, version=2, instruction=1, changes=None):
+    def refs(self, evidence, *, version=2, instruction=1, changes=None, proofs=None):
         order = {"order_id": self.order_id, "patient_id": self.w.pid, "prescription_id": self.rx["prescription_id"]}
         return handoff_read._references(order, evidence, current_version=version,
-                                        current_instruction_version=instruction, changes=changes)
+                                        current_instruction_version=instruction, changes=changes, packet_proofs=proofs)
 
     def test_current_edition_uses_the_checked_instruction_version_and_old_editions_are_not_guessed(self):
         patient, prescription = self.w.pid, self.rx["prescription_id"]
@@ -119,15 +119,32 @@ class ReferenceTest(Fixture):
         scope = dict(origin="packet_impact", prescription_id=rx, prescription_version=2,
                      complete=False, incomplete_history=False, slots=[slot, missing], indefinite_unconfirmed=[], pending=[])
 
-        def links(pack=scope, change=item):
+        proof = ("line:1", 1, "replace", ("versioned", rx + 1, 3, 2), (rx + 1, 3, 2, 4),
+                 candidate["day"], candidate["timing"])
+
+        def links(pack=scope, change=item, proofs=None):
             target = _target(patient, rx, 2, 1, old_pack_scope=pack)
-            return self.refs({"targets": [target]}, changes=[change])
+            return self.refs({"targets": [target]}, changes=[change],
+                             proofs={proof} if proofs is None else proofs)
 
         ref, = links()
         self.assertEqual((ref["kind"], ref["target_key"], ref["instruction_version"]), ("same_pack", "line:1", 1))
         later = dict(target=old, day="2026-12-11", timing="morning",
                      change=dict(prescription_id=rx, version=2, number=1))
         self.assertEqual(links(dict(scope, pending=[later])), [ref])
+        self.assertEqual(links(proofs=set()), [])
+        proof_fields = ("key", "number", "relation", "previous", "old", "day", "timing")
+        base_proof = dict(zip(proof_fields, proof))
+        wrong_values = {"key": "line:2", "number": 2, "relation": "switch", "previous": ("local", 2),
+                        "old": (rx, 3, 2, 4), "day": "2026-12-09", "timing": "noon"}
+        for key, value in wrong_values.items():
+            wrong = dict(base_proof, **{key: value})
+            with self.subTest(proof_key=key):
+                self.assertEqual(links(proofs={tuple(wrong[k] for k in proof_fields)}), [])
+        local_item = dict(item, previous={"position": 2})
+        local_proof = ("line:1", 1, "replace", ("local", 2), (rx + 1, 3, 2, 4),
+                       candidate["day"], candidate["timing"])
+        self.assertEqual(links(change=local_item, proofs={local_proof}), [])
         for pending in (dict(later, day=slot["day"]), dict(later, day=None),
                         dict(later, change=dict(later["change"], number=2)),
                         dict(later, target=dict(old, position=3))):
@@ -135,7 +152,12 @@ class ReferenceTest(Fixture):
         for overrides in (dict(prescription_version=1), dict(prescription_id=rx + 1), dict(incomplete_history=True),
                       dict(pending=[dict(target=old)]), dict(indefinite_unconfirmed=[dict(target_lines=[old])]),
                       dict(slots=[missing]), dict(slots=[dict(slot, change=dict(number=2, relation="replace"))]),
-                      dict(slots=[dict(slot, evidence=dict(observed, candidates=[]))])):
+                      dict(slots=[dict(slot, evidence=dict(observed, candidates=[]))]),
+                      dict(slots=[dict(slot, evidence=dict(observed, candidates=[candidate, candidate]))]),
+                      dict(slots=[dict(slot, evidence=dict(observed, candidates=[
+                          dict(candidate, matched_targets=[old, old])]))]),
+                      dict(slots=[dict(slot, evidence=dict(observed, candidates=[
+                          dict(candidate, matched_targets=[old, None])]))])):
             with self.subTest(overrides=overrides):
                 self.assertEqual(links(dict(scope, **overrides)), [])
         for field in old:
@@ -144,7 +166,9 @@ class ReferenceTest(Fixture):
                 self.assertEqual(links(dict(scope, slots=[dict(slot, target=wrong)])), [])
         for change in (dict(item, position=2), dict(item, confirmation="draft"), dict(item, relation="hold"),
                        dict(item, previous=dict(item["previous"], version=2)),
-                       dict(item, previous=dict(item["previous"], position=1))):
+                       dict(item, previous=dict(item["previous"], position=1)),
+                       dict(item, previous=dict(item["previous"], instruction_version=4)),
+                       dict(item, previous={k: v for k, v in item["previous"].items() if k != "version"})):
             self.assertEqual(links(change=change), [])
 
     def test_inquiries_use_only_sent_dates_ids_and_matching_versions(self):
@@ -169,7 +193,7 @@ class ReferenceTest(Fixture):
                     "targets": [_target(patient, prescription, self.rx["version"], 1),
                                 _target(patient, prescription, self.rx["version"], 2)],
                     "inquiries": []}
-        with patch.object(order_review, "assemble_evidence", return_value=(evidence, None)):
+        with patch.object(order_review, "_assemble_evidence_with_proofs", return_value=(evidence, None, frozenset())):
             handoff = handoff_read.detail(self.db, self.detail_params(), _ctx(self.w.actor))["handoff"]
         link, = handoff["links"]
         self.assertEqual((link["kind"], link["destination"], link["line"], link["target"]),
@@ -178,7 +202,7 @@ class ReferenceTest(Fixture):
 
         old_use = dict(evidence, residual_uses=[
             _use(patient, prescription, self.rx["version"] + 1, 1, use_id=12)])
-        with patch.object(order_review, "assemble_evidence", return_value=(old_use, None)):
+        with patch.object(order_review, "_assemble_evidence_with_proofs", return_value=(old_use, None, frozenset())):
             handoff = handoff_read.detail(self.db, self.detail_params(), _ctx(self.w.actor))["handoff"]
         link, = handoff["links"]
         self.assertEqual((link["kind"], link["destination"], link["line"],
@@ -235,6 +259,7 @@ class DetailTest(Fixture):
         self.assertEqual(handoff["reference_state"], "verified")
         evidence, _ = order_review.assemble_evidence(
             self.db, response["record"], response["prescription"], ctx=_ctx(self.w.actor))
+        self.assertNotIn("packet_proofs", evidence)
         expected = [("period_unknown", row["line_no"]) for row in evidence["targets"] if row.get("period_unknown")]
         self.assertEqual([(link["kind"], link["line"]) for link in handoff["links"]], expected)
         self.assertEqual(response["prescription"]["prescription_id"], self.rx["prescription_id"])
@@ -244,7 +269,7 @@ class DetailTest(Fixture):
     def test_unsent_withdrawal_is_absent_from_both_diff_and_links(self):
         row = dict(patient_id=self.w.pid, prescription_id=self.rx["prescription_id"], inquiry_id=99,
                    status="withdrawn", sent_at=None, content="合成本文")
-        with patch.object(order_review, "assemble_evidence", return_value=({"inquiries": [row]}, None)):
+        with patch.object(order_review, "_assemble_evidence_with_proofs", return_value=({"inquiries": [row]}, None, frozenset())):
             handoff = handoff_read.detail(self.db, self.detail_params(), _ctx(self.w.actor))["handoff"]
         self.assertEqual(handoff["diff"]["inquiries"], [])
         self.assertEqual(handoff["links"], [])

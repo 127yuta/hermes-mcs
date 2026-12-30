@@ -587,11 +587,12 @@ function formProblems(form, jump = null) {
   summary.hidden = true;
   const heading = el("strong"), list = el("ul");
   summary.append(heading, list);
+  let headingText;
   const marked = new Map();
   if (jump) jump.onclick = () => marked.values().next().value?.link.click();
   function count() {
     summary.hidden = !marked.size;
-    heading.textContent = `入力を確認してください（${marked.size}か所）`;
+    heading.textContent = `${headingText}（${marked.size}か所）`;
     summary.setAttribute("aria-label", heading.textContent);
     if (jump) {
       jump.hidden = !marked.size;
@@ -601,9 +602,11 @@ function formProblems(form, jump = null) {
   }
   function unmark(input) {
     if (!marked.has(input)) return;
-    const {box, item, message, original} = marked.get(input);
+    const {box, item, message} = marked.get(input);
     box.classList.remove("invalid"); input.removeAttribute("aria-invalid");
-    if (original) input.setAttribute("aria-describedby", original);
+    // Other descriptions may have appeared or disappeared since validation.
+    const other = (input.getAttribute("aria-describedby") || "").split(/[ \t\n\f\r]+/).filter(id => id && id !== message.id);
+    if (other.length) input.setAttribute("aria-describedby", other.join(" "));
     else input.removeAttribute("aria-describedby");
     item.remove(); message.remove(); marked.delete(input); count();
   }
@@ -650,9 +653,10 @@ function formProblems(form, jump = null) {
       }
     }
   });
-  function show(problems, {focus = true, jump: open} = {}) {
+  function show(problems, {focus = true, jump: open, label = "入力を確認してください"} = {}) {
     clear();
     if (!problems.length) return false;
+    headingText = label;
     for (const problem of problems) {
       const {input, text, prefix = "", focusWhenDisabled} = problem;
       // One field can fail more than one rule. Keep every explanation under
@@ -682,13 +686,14 @@ function formProblems(form, jump = null) {
         target.scrollIntoView({block: "center"});
       };
       const item = el("li", null, "", link);
-      list.append(item); marked.set(input, {box, item, message, original, link});
+      list.append(item); marked.set(input, {box, item, message, link});
     }
     count();
     if (focus) {summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});}
     return true;
   }
-  return {summary, clear, unmark, show, linkFor: input => marked.get(input)?.link};
+  return {summary, clear, unmark, show, linkFor: input => marked.get(input)?.link,
+    messageFor: input => marked.get(input)?.message};
 }
 
 function recordProblems(form, spec, error, keypersons) {
