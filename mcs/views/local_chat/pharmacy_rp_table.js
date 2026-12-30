@@ -2124,6 +2124,36 @@ function rxTablePages(form, grid, controls, placeBack) {
     const top = Math.min(upper, Math.max(lower, port.scrollTop));
     if (Math.abs(port.scrollTop - top) >= 1) port.scrollTop = top;
   };
+  // A tall breakdown can scroll both inside the current page and under the
+  // patient heading. Keep the caption with the input before adding context.
+  let pageRoom = 0;
+  function focusBox(target, outer) {
+    const input = target.getBoundingClientRect();
+    const field = target.closest(".rx-field");
+    if (!field) return input;
+    const note = field.querySelector(".rx-portion-note");
+    if (!note && !field.querySelector(".field-problem")) return input;
+    const room = outer ? Math.min(pageRoom, outer.bottom - outer.top) : pageRoom;
+    const box = field.getBoundingClientRect();
+    if (box.height <= room) return box;
+    const top = input.bottom - box.top <= room ? box.top : input.top;
+    const bottom = note && !note.hidden && note.getBoundingClientRect().bottom;
+    return {top, bottom: bottom > input.bottom && bottom - top <= room ? bottom : input.bottom};
+  }
+  function reveal(area, box, top, bottom) {
+    if (box.top < top) area.scrollTop += Math.floor(box.top - top);
+    else if (box.bottom > bottom) area.scrollTop += Math.ceil(box.bottom - bottom);
+  }
+  const viewport = globalThis.visualViewport, resizeSource = viewport || globalThis.window;
+  function workspace() {
+    if (!form.fitWorkspace) return null;
+    const room = parseFloat(form.style.getPropertyValue("--rx-room"));
+    if (!room) return null;
+    const panel = scroller(), edge = readingEdge(panel);
+    const top = Math.max(edge, viewport?.offsetTop || 0);
+    const bottom = Math.min(edge + room, viewport ? viewport.offsetTop + viewport.height : Infinity);
+    return {panel, edge, room, top, bottom};
+  }
   function refresh(target = document.activeElement, step = 0) {
     if (closed || !port.clientHeight) return;
     const wanted = table.contains(target) ? target.closest("tr") : null;
@@ -2182,25 +2212,20 @@ function rxTablePages(form, grid, controls, placeBack) {
     port.style.setProperty("--rx-page-tail", tail + "px");
     if (step) port.scrollTop = lower;
     align();
+    pageRoom = room;
     if (wanted && !target.closest(".rx-menu") && upper > lower) {
-      const top = port.getBoundingClientRect().top + port.clientTop + head;
-      let box = target.getBoundingClientRect();
-      // Keep a portion's original amount beside the focused input. At large
-      // text sizes the two can still fit even if the entire label cannot.
-      const note = target.closest(".rx-field")?.querySelector(".rx-portion-note");
-      if (note && !note.hidden) {
-        const field = note.parentElement.getBoundingClientRect();
-        const {bottom} = note.getBoundingClientRect();
-        if (field.height <= room) box = field;
-        else if (bottom > box.bottom && bottom - box.top <= room) box = {top: box.top, bottom};
-      }
+      // A static column header scrolls away on short screens. This extra
+      // space is usable within a long row, without changing page breaks.
+      const heading = table.tHead?.querySelector("th");
+      if (heading && getComputedStyle(heading).position === "static") pageRoom = port.clientHeight;
+      const bottom = port.getBoundingClientRect().top + port.clientTop + port.clientHeight;
+      const box = focusBox(target, workspace());
       // After reflow the notice above the quantity may be partly outside the page.
       // Keep both in view only when the focused field will still fit.
       const notice = (wanted.querySelector(".rx-c-name")?.querySelector(".rx-diff") ||
         wanted.querySelector(".rx-rp-head"))?.getBoundingClientRect();
-      const start = notice && notice.top < box.top && box.bottom - notice.top <= room ? notice.top : box.top;
-      if (start < top) port.scrollTop -= Math.ceil(top - start);
-      else if (box.bottom > top + room) port.scrollTop += box.bottom - top - room;
+      const start = notice && notice.top < box.top && box.bottom - notice.top <= pageRoom ? notice.top : box.top;
+      reveal(port, {top: start, bottom: box.bottom}, bottom - pageRoom, bottom);
       align();
     }
     // On small screens the page itself may scroll too. Keep the input visible at high zoom.
@@ -2221,29 +2246,37 @@ function rxTablePages(form, grid, controls, placeBack) {
     previous.setAttribute("aria-disabled", String(!index));
     next.setAttribute("aria-disabled", String(index + 1 === pages.length));
   }
+  function revealWorkspace(target, resized = false) {
+    if (closed || !form.isConnected || document.activeElement !== target || !table.contains(target) || !port.clientHeight) return;
+    if (resized) {
+      form.fitWorkspace();
+      refresh(target);
+    }
+    const outer = workspace();
+    if (!outer || outer.bottom <= outer.top) return;
+    const {panel, edge, room, top, bottom} = outer;
+    if (form.scrollHeight > room + 1 || top > edge || bottom < edge + room) {
+      reveal(panel, focusBox(target, outer), top, bottom);
+      return;
+    }
+    // When the entire workspace fits, keep the patient in view.
+    const moved = form.getBoundingClientRect().top - edge;
+    if (Math.abs(moved) >= 1) panel.scrollTop += moved;
+  }
+  // The keyboard may change only the visual viewport. Follow the focused
+  // field on resize, never on a scroll or an unrelated validation refresh.
+  const resized = () => {
+    const target = document.activeElement;
+    requestAnimationFrame(() => revealWorkspace(target, true));
+  };
   const focus = ({target}) => {
     refresh(target);
-    // The validation summary centers its field immediately after focusing it.
-    // Keep the patient in view if the entire workspace still fits. At high
-    // zoom or with an on-screen keyboard the field itself takes priority.
-    if (form.fitWorkspace) Promise.resolve().then(() => {
-      if (closed || !form.isConnected || document.activeElement !== target) return;
-      const room = parseFloat(form.style.getPropertyValue("--rx-room"));
-      if (!room) return;
-      const panel = scroller(), edge = readingEdge(panel), viewport = globalThis.visualViewport;
-      if (viewport && (viewport.offsetTop > edge || viewport.offsetTop + viewport.height < edge + room)) return;
-      // When a long caution pushes the grid below the bottom bar, reveal
-      // only the obscured part of the field, including after Tab from Next.
-      if (form.scrollHeight > room + 1) {
-        const box = target.getBoundingClientRect();
-        if (box.top < edge) panel.scrollTop += Math.floor(box.top - edge);
-        else if (box.bottom > edge + room) panel.scrollTop += Math.ceil(box.bottom - edge - room);
-        return;
-      }
-      const moved = form.getBoundingClientRect().top - edge;
-      if (Math.abs(moved) >= 1) panel.scrollTop += moved;
-    });
+    if (!form.fitWorkspace) return;
+    resizeSource?.addEventListener("resize", resized);
+    // Navigation can scroll and reflow the rows after focus in this turn.
+    requestAnimationFrame(() => revealWorkspace(target));
   };
+  const blur = () => resizeSource?.removeEventListener("resize", resized);
   // From the page controls, Tab should enter the page just selected. Once in
   // the grid, ordinary Tab and Shift+Tab still follow every row in DOM order.
   const enter = event => {
@@ -2270,7 +2303,9 @@ function rxTablePages(form, grid, controls, placeBack) {
     closed = true;
     layout?.disconnect();
     changes?.disconnect();
+    blur();
     table.removeEventListener("focusin", focus);
+    table.removeEventListener("focusout", blur);
     next.removeEventListener("keydown", enter);
     port.removeEventListener("scroll", align);
     previous.onclick = next.onclick = null;
@@ -2279,6 +2314,7 @@ function rxTablePages(form, grid, controls, placeBack) {
   layout?.observe(table);
   changes?.observe(table, {childList: true, subtree: true, attributeFilter: ["hidden", "open"]});
   table.addEventListener("focusin", focus);
+  table.addEventListener("focusout", blur);
   next.addEventListener("keydown", enter);
   port.addEventListener("scroll", align);
   previous.onclick = () => {if (previous.getAttribute("aria-disabled") !== "true") refresh(null, -1);};
