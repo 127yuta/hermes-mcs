@@ -777,8 +777,6 @@ function rxGrid(record, options = {}) {
     };
     const sameMarked = () => revision === selectionGeneration && same(selected, rows.filter(marked));
     const samePage = () => same(page, rows.filter(row => marked(row) && onPage(row) && found(row)));
-    // A proposal reopened after editing checks its selection alone; the prescription has changed by then.
-    const sameSelection = ({checkPage = false} = {}) => sameMarked() && (!checkPage || samePage());
     const current = ({selection = true, checkPage = false, periodRows = null} = {}) =>
       rx.pending === (grid.prepInput || grid.instructionInput) &&
       (!selection || sameMarked()) && (!checkPage || samePage()) && samePrescription(periodRows);
@@ -792,7 +790,7 @@ function rxGrid(record, options = {}) {
       if (scope === "search") return search;
       return [];
     };
-    return {rx, rows, selected, search, unnamed, visible, page, hidden, revision, edition, pending, reason, current, sameSelection, samePrescription, targets};
+    return {rx, rows, selected, search, unnamed, visible, page, hidden, revision, edition, pending, reason, current, sameSelection: sameMarked, samePrescription, targets};
   };
   const notify = () => {grid.invalidateDisplay(); draw(); options.changed?.();};
   grid.changed = notify;

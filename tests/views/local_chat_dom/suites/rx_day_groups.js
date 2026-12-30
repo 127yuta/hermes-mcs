@@ -732,15 +732,12 @@ async function checkSelectionAfterEditing(h) {
     apply.click();
     discarded();
     toggleThird();
-    if (scope === "page") {
-      editThenResume(() => {for (const row of grid.rowsOf(third)) row.dataset.pageAway = "1";});
-      discarded();
-      for (const row of grid.rowsOf(third)) delete row.dataset.pageAway;
-    }
-    // Editing alone keeps the proposal, although the prescription itself has changed.
-    editThenResume(undefined, "21");
+    // Editing alone keeps the proposal, although the prescription itself has changed
+    // and the selected rows may have moved to another page.
+    editThenResume(() => {for (const row of grid.rowsOf(third)) row.dataset.pageAway = "1";}, "21");
     assert.match(content(dialog()), /1剤3薬　14日 → 28日/, scope);
     accept().click();
+    for (const row of grid.rowsOf(third)) delete row.dataset.pageAway;
     assert.deepEqual(days(form), ["7", "21", "28", "14", "14", "28"], scope);
   }
 }

@@ -419,8 +419,8 @@ function rxBatchOperation(grid, field, selection, range) {
   const periodRows = field === "days" ? [] : targets.flatMap(item => item.rows);
   const stale = rxBatchStale(grid, field, plan, scope, range);
   const current = () => selection.current({checkPage: range === "page", periodRows}) && !stale();
-  // Only a page or table range depends on the marks left in the table.
-  const sameSelection = () => range === "search" || selection.sameSelection({checkPage: range === "page"});
+  // Only a page or table range depends on the marks left in the table. Editing may move rows to another page.
+  const sameSelection = () => range === "search" || selection.sameSelection();
   return {field, origin: null, range, scope, candidates, plan, current, sameSelection, allowed: !reason, reason,
     requiresReview: !!reason || range === "selected" && !!selection.hidden.length,
     targets: reason ? [] : targets, count, excluded};
