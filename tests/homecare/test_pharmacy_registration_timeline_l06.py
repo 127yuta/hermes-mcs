@@ -20,6 +20,11 @@ STARTED = "2026-12-18"
 TABLES = ("pharmacy_prescriptions", "pharmacy_prescription_lines", "pharmacy_read_sources",
           "pharmacy_read_prescriptions", "pharmacy_dispensing_orders", "pharmacy_dispensing_events",
           "audit_events", "write_requests")
+# 訂正で内容が変わってはならない、指図と原資料の行。
+KEPT = ("pharmacy_dispensing_orders", "pharmacy_dispensing_events", "pharmacy_read_sources",
+        "pharmacy_read_prescriptions")
+REGISTERED_AUDIT = dict.fromkeys(("pharmacy.prescription.create", "pharmacy.prescription.confirm-periods",
+                                  "pharmacy.dispensing.create", "pharmacy.dispensing.done"), 1)
 
 
 def _paper_qr(lines):
@@ -58,6 +63,7 @@ class RegistrationRetryL06(unittest.TestCase):
                 {"key": session.SETTING_CODE, "value": "1349000001", "expected_version": 0}],
                 reason="合成の理由", admin=True, resident=True)
         self.addCleanup(store.discard_staff, self.actor)
+        self.audit_mark = self.db.execute("SELECT coalesce(max(rowid),0) FROM audit_events").fetchone()[0]
 
     def write(self, op, body):
         return homecare_api.write(
@@ -71,6 +77,23 @@ class RegistrationRetryL06(unittest.TestCase):
 
     def counts(self):
         return {table: self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in TABLES}
+
+    def audit(self):
+        """準備より後の監査を種別ごとに数える。"""
+        return dict(self.db.execute(
+            "SELECT kind,count(*) FROM audit_events WHERE rowid>? GROUP BY kind", (self.audit_mark,)).fetchall())
+
+    def rows(self):
+        return {table: [dict(row) for row in self.db.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+                for table in KEPT}
+
+    def assert_lines_from_source(self, lines):
+        """薬A・Zの明細を、登録の応答ではなく読取り元の合成値と比べる。"""
+        self.assertEqual(
+            [(line["drug_name"], line["drug_code"], line["dosage"]["amount"], line["dosage"]["unit"], line["days"],
+              line["usage"], line["rp_no"], line["started_on"]) for line in lines],
+            [(row["name"] + "錠", CODES[key], row["daily"], row["unit"], row["days"], USAGE, rp, STARTED)
+             for rp, (key, row) in enumerate(self.case["lines"].items(), 1)])
 
     def reviewed_request(self):
         draft, = self.write("scan", {"patient_id": self.patient, "unreadable": 0,
@@ -110,6 +133,12 @@ class RegistrationRetryL06(unittest.TestCase):
         self.assertEqual((order["prescription_id"], order["step"]), (record["prescription_id"], "packaging"))
         event, = self.db.execute("SELECT actor_staff_id,step,action FROM pharmacy_dispensing_events")
         self.assertEqual(tuple(event), (self.actor, "input", "done"))
+        link, = self.rows()["pharmacy_read_prescriptions"]
+        source, = self.rows()["pharmacy_read_sources"]
+        self.assertEqual((link["prescription_id"], link["read_source_id"], source["patient_id"]),
+                         (record["prescription_id"], source["read_source_id"], self.patient))
+        self.assertEqual(self.audit(), REGISTERED_AUDIT)
+        self.assert_lines_from_source(saved["lines"])
 
     def test_paper_qr_retry_after_read_session_is_gone_writes_nothing(self):
         request = self.reviewed_request()
@@ -124,8 +153,6 @@ class RegistrationRetryL06(unittest.TestCase):
         record = answer["record"]
         self.assertEqual((record["entry_method"], record["version"], record["period_confirmed_by"]),
                          ("read", 2, self.actor))
-        self.assertEqual([line["drug_name"] for line in record["lines"]],
-                         [row["name"] + "錠" for row in self.case["lines"].values()])
         self.assert_registered_once(record)
         # 消えた読取りを新しいキーで送っても、別の処方にはしない。
         with self.assertRaisesRegex(ValueError, "scan_expired"):
@@ -134,25 +161,32 @@ class RegistrationRetryL06(unittest.TestCase):
 
     def test_memo_correction_resent_with_old_version_applies_once(self):
         record = self.write("create", self.reviewed_request())["record"]
-        before = self.counts()
+        self.assert_registered_once(record)
         edit = {"id": record["prescription_id"], "expected_version": record["version"],
                 "values": {"note": "合成の注記訂正"}}
         edit["expected_digest"] = self.write("preview", edit)["digest"]
+        counts, rows = self.counts(), self.rows()
+        order, = self.read("dispensing.board")
         self.write("update", edit)  # この応答は画面に届かなかったものとする。
-        counts, changes = self.counts(), self.db.total_changes
+
+        # メモだけの訂正では指図・イベント・原資料を書き換えない。ボードは処方の新しい版だけを映す。
+        self.assertEqual(self.rows(), rows)
+        corrected, = self.read("dispensing.board")
+        self.assertEqual(corrected, {**order, "current_version": record["version"] + 1})
+        self.assertEqual((corrected["status"], corrected["step"], corrected["stale"], corrected["changed"]),
+                         ("open", "packaging", False, False))
+        self.assertEqual(self.counts(), {**counts, "audit_events": counts["audit_events"] + 1})
+        self.assertEqual(self.audit(), {**REGISTERED_AUDIT, "pharmacy.prescription.update": 1})
+        counts, rows, changes = self.counts(), self.rows(), self.db.total_changes
 
         with self.assertRaisesRegex(Conflict, "version_conflict"):
             self.write("update", edit)
-        self.assertEqual((self.counts(), self.db.total_changes), (counts, changes))
         saved, = self.read("prescriptions", patient=str(self.patient), id=str(record["prescription_id"]))
         self.assertEqual((saved["version"], saved["note"]), (record["version"] + 1, "合成の注記訂正"))
-        self.assertEqual(saved["lines"], record["lines"])  # 訂正していない薬Zも含め、明細はそのまま。
-        self.assertEqual(self.db.execute(
-            "SELECT count(*) FROM audit_events WHERE kind='pharmacy.prescription.update'").fetchone()[0], 1)
-        for table in ("pharmacy_prescriptions", "pharmacy_dispensing_orders", "pharmacy_dispensing_events",
-                      "write_requests"):
-            self.assertEqual(counts[table], before[table], table)
-        self.assertEqual((self.db.total_changes, self.counts()), (changes, counts))
+        self.assertEqual(saved["lines"], record["lines"])
+        self.assert_lines_from_source(saved["lines"])
+        self.assertEqual(self.read("dispensing.board"), [corrected])
+        self.assertEqual((self.db.total_changes, self.counts(), self.rows()), (changes, counts, rows))
 
 
 if __name__ == "__main__":
