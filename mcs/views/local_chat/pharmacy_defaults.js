@@ -38,23 +38,25 @@ function rxDefaultPlan(grid, values) {
   groups.push(...byDrug.values());
   // A patient default names only some methods and drugs. Keep everything outside that scope,
   // including legacy row marks, independent processing groups and all mixtures.
-  const added = new Set(groups);
+  const added = new Set(groups), displaced = new Map();
   const packaging = new Set(groups.filter(g => g.kind !== "crush").flatMap(g => g.keys));
   const processing = new Set(groups.filter(g => g.kind === "crush").flatMap(g => g.keys));
   for (const [row, mark] of marks) {
     if (mark.pack_exclusion) packaging.add(row.dataset.key);
     else if (!packaging.has(row.dataset.key)) marks.delete(row);
   }
-  for (const group of grid.prep?.groups || []) {
+  for (const [index, group] of (grid.prep?.groups || []).entries()) {
     const affected = group.kind === "crush" ? processing : packaging;
     const keys = group.keys.filter(key => !affected.has(key));
-    if (keys.length) groups.push({...group, keys});
+    const remainder = keys.length ? {...group, keys} : null;
+    if (remainder) groups.push(remainder);
+    if (keys.length !== group.keys.length) displaced.set(group, {index, remainder});
   }
   if (!rows.length) return {error: "薬を入力してから入れてください。"};
   if (groups.length > 20 || groups.some(g => [...(g.note || "")].length > 100)) {
     return {error: "調剤グループを20組以内、各指示を100字以内に直してから入れてください。"};
   }
-  return {type: "defaults", groups, marks, added, warnings, partial};
+  return {type: "defaults", groups, marks, added, displaced, warnings, partial};
 }
 
 function rxCurrentPrep(grid) {
@@ -111,25 +113,45 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
   const signature = group => JSON.stringify([group.kind, group.label || "", group.note || "",
     [...(group.timings || [])].sort(), [...group.keys].sort()]);
   const byKey = ([a], [b]) => a.localeCompare(b);
+  const keysOf = rows => new Set(rows.map(row => row.dataset.key));
+  const packedKeys = groups => new Set(groups.filter(g => g.kind === "one_pack").flatMap(g => g.keys));
+  const overlaps = (a, b) => (a.kind === "crush") === (b.kind === "crush") &&
+    rxPrepTimingsOverlap(a, b) && a.keys.some(key => b.keys.includes(key));
   // A restored mixture has no stored Rp number. Its members still carry
   // the row identities, products, doses and courses needed for comparison.
-  const protectedState = () => JSON.stringify([grid.prep.groups.map(signature),
-    grid.prep.mixes.map(mix => [mix.mix_no, mix.ratio_text || "", mix.note || "", mix.members]), grid.collectInstructions?.(),
-    grid.rows().filter(row => row.line.one_pack || row.line.pack_exclusion || row.line.pack_exclusion_note)
+  const protection = () => ({
+    groups: grid.prep.groups.map(({kind, label, note, timings, keys}) =>
+      ({kind, label, note, timings: [...(timings || [])], keys: [...keys]})),
+    other: JSON.stringify([grid.prep.mixes.map(mix => [mix.mix_no, mix.ratio_text || "", mix.note || "", mix.members]),
+      grid.collectInstructions?.()]),
+    marks: grid.rows().filter(row => row.line.one_pack || row.line.pack_exclusion || row.line.pack_exclusion_note)
       .map(row => [row.dataset.key, grid.mixMember(row), !!row.line.one_pack, row.line.pack_exclusion || "", row.line.pack_exclusion_note || ""])
-      .sort(byKey)]);
-  const snapshot = () => JSON.stringify([issued.value, context(), grid.collect(), grid.rows().map(row => row.dataset.key), protectedState()]);
+      .sort(byKey),
+  });
+  // The row undo remembers missing keys. Drafts only store surviving
+  // members, so compare the same live rows on both sides of a new offer.
+  const protectedState = (state = protection()) => {
+    const keys = keysOf(grid.rows());
+    const groups = state.groups.map(group => ({...group, keys: group.keys.filter(key => keys.has(key))}));
+    return JSON.stringify([groups.filter(group => group.keys.length).map(signature).sort(), state.other,
+      state.marks.filter(([key]) => keys.has(key))]);
+  };
+  const snapshot = () => JSON.stringify([issued.value, context(), grid.collect(), grid.rows().map(row => row.dataset.key), protection()]);
   // Review covers the whole prescription. Undo and draft recovery only
   // restore preparation, so bind them to the affected products and slots.
-  const undoState = () => {
-    const members = grid.rows().filter(row => applied.targets.has(row.dataset.key)).map(row => {
-      const rp = grid.rpOf(row), line = rp.values();
-      const {slots, spaced} = rxDoseSlots(line, rp.directions.selected());
-      return [row.dataset.key, grid.mixMember(row), line.direction.form, line.line_kind, spaced, slots];
-    });
-    return JSON.stringify([protectedState(), members.sort(byKey)]);
+  const member = row => {
+    const rp = grid.rpOf(row), line = rp.values();
+    const {slots, spaced} = rxDoseSlots(line, rp.directions.selected());
+    return {identity: JSON.stringify([grid.mixMember(row), line.direction.form, line.line_kind, spaced]), slots};
   };
-  let generation = 0, original = protectedState(), items = null, last, fromDo = false, applied = null;
+  const matches = (was, now, timings) => {
+    if (!was || !now || was.identity !== now.identity) return false;
+    if (rxEqual(was.slots, now.slots)) return true;
+    // An evening change need not disturb a separate morning bag.
+    return was.slots && now.slots && timings?.length && timings.some(t => was.slots.includes(t)) &&
+      timings.every(t => was.slots.includes(t) === now.slots.includes(t));
+  };
+  let generation = 0, original = protection(), items = null, last, fromDo = false, applied = null;
   let edited = false;
   const offer = (text, fields = []) => {
     const message = fields.length ? el("details", null, "", el("summary", text),
@@ -147,7 +169,7 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
     if (!Number.isSafeInteger(item.revision) || item.revision < 1 || !validDay(item.effective_on)) {
       return {message: "いつもの調剤方法の版を確認できません。読み直してください。"};
     }
-    if (edited || original !== protectedState()) return {message: "今回の調剤方法を変更したため、入力を残しています。個別に確認してください。"};
+    if (edited || protectedState(original) !== protectedState()) return {message: "今回の調剤方法を変更したため、入力を残しています。個別に確認してください。"};
     const plan = rxDefaultPlan(grid, item.values);
     if (plan.error) return {message: plan.error};
     const fields = grid.prepDifferences(plan);
@@ -164,7 +186,6 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
   grid.defaultPrep = bar;
   // An unnamed row still belongs to the draft. Only a submission needs
   // every member to be named, in the same order as grid.collect.
-  const keysOf = rows => new Set(rows.map(row => row.dataset.key));
   const retained = (group, keys) => applied.groups.get(group) === signature(group) && group.keys.every(key => keys.has(key));
   const excluded = row => {
     const mark = applied?.marks.get(row);
@@ -200,33 +221,62 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
     // proposal must still respect that explicit choice.
     edited = true;
     if (!applied) return;
-    if (type === "group" || type === "cell") applied.groups.delete(item);
-    if (type === "exclude") applied.marks.delete(row);
-    if (type === "batch") for (const target of marks.keys()) applied.marks.delete(target);
-    applied.original = null;
+    // Removing a group leaves nothing to compare at withdrawal time.
+    // Retire only the previous groups and standalone marks it covered.
+    const retire = scope => {
+      for (const group of applied.displaced.keys()) if (overlaps(group, scope)) applied.displaced.delete(group);
+      for (const target of applied.standalone.keys()) {
+        if (overlaps({keys: [target.dataset.key]}, scope)) applied.standalone.delete(target);
+      }
+    };
+    if ((type === "group" || type === "cell") && item) {
+      applied.groups.delete(item);
+      retire(item);
+    }
+    const clearMark = target => {
+      applied.marks.delete(target);
+      retire({keys: [target.dataset.key]});
+    };
+    if (type === "exclude") clearMark(row);
+    if (type === "batch") for (const [target, mark] of marks) {
+      if (mark.one_pack) applied.marks.delete(target);
+      else clearMark(target);
+    }
   };
   bar.captureUndo = () => {
     const manual = edited;
-    const before = applied && {...applied, groups: new Map(applied.groups), marks: new Map(applied.marks)};
+    const before = applied && {...applied, groups: new Map(applied.groups), marks: new Map(applied.marks),
+      displaced: new Map(applied.displaced), standalone: new Map(applied.standalone)};
     return () => {edited = manual; applied = before;};
   };
-  // A draft cannot carry a checked version. Use the same rollback as the
-  // button, including the previous Do groups if nothing was edited.
-  const canRestore = () => applied.original && applied.original === undoState();
+  // Both the draft and the button remove only intact defaults. Restore
+  // each displaced bag as a unit, never a subset of its previous members.
   bar.withdrawal = () => {
     if (!applied) return;
-    if (canRestore()) return applied.prior;
     const rows = grid.rows(), keys = keysOf(rows);
-    const groups = grid.prep.groups.filter(group => !retained(group, keys));
-    const packed = new Set(grid.prep.groups.filter(g => !groups.includes(g) && g.kind === "one_pack").flatMap(g => g.keys));
+    const {members, displaced, standalone} = applied;
+    const current = new Map(rows.filter(row => members.has(row.dataset.key)).map(row => [row.dataset.key, member(row)]));
+    const groups = grid.prep.groups.filter(group => !retained(group, keys) && group.keys.some(key => keys.has(key)));
+    const restorable = (group, remainder) => group.keys.every(key => matches(members.get(key), current.get(key), group.timings)) &&
+      !groups.some(other => other !== remainder && overlaps(group, other));
+    let full = !edited && [...members].every(([key, was]) => matches(was, current.get(key)));
+    for (const [group, {index, remainder}] of displaced) {
+      if (!restorable(group, remainder) || remainder && !groups.includes(remainder)) {
+        full = false;
+        continue;
+      }
+      if (remainder) groups.splice(groups.indexOf(remainder), 1);
+      groups.splice(index, 0, group);
+    }
+    const before = packedKeys(grid.prep.groups), packed = packedKeys(groups);
     const marks = new Map();
     for (const row of rows) {
-      if (excluded(row)) marks.set(row, {pack_exclusion: "", pack_exclusion_note: "", one_pack: null});
-      else if (packed.has(row.dataset.key) && !groups.some(g => g.kind === "one_pack" && g.keys.includes(row.dataset.key))) {
-        marks.set(row, {one_pack: null});
-      }
+      const key = row.dataset.key, previous = standalone.get(row);
+      if (previous && restorable({keys: [key]})) marks.set(row, previous);
+      else if (excluded(row)) marks.set(row, {pack_exclusion: "", pack_exclusion_note: "", one_pack: packed.has(key) || null});
+      else if (before.has(key) !== packed.has(key)) marks.set(row, {one_pack: packed.has(key) || null});
     }
-    return {type: "defaults", groups, marks};
+    return {type: "defaults", groups, marks, full};
   };
   const label = el("span");
   let undo;
@@ -236,7 +286,7 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
       label.textContent = "編集中の内容を反映するか、編集を閉じてから戻してください。";
       return;
     }
-    const plan = bar.withdrawal(), full = plan === applied.prior;
+    const plan = bar.withdrawal();
     if (grid.losesPrepTargets(plan.groups)) {
       label.textContent = "追加指示で参照している組を確認してから戻してください。";
       return;
@@ -244,7 +294,7 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
     applied = null;
     bar.review = "";
     rxApplyPrep(grid, plan);
-    offer(full ? "入れる前の調剤方法に戻しました。" : "いつもの調剤方法の反映分を外しました。手入力は残っています。");
+    offer(plan.full ? "入れる前の調剤方法に戻しました。" : "いつもの調剤方法の反映分を外しました。手入力は残っています。");
     enter.focus();
   };
   bar.undoTarget = () => active() && applied && undo && !undo.hidden ? undo : null;
@@ -271,7 +321,7 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
         undo = button;
         bar.replaceChildren(label, undo);
       }
-      undo.textContent = canRestore() ? (fromDo ? "前回の調剤方法に戻す" : "反映分を戻す") : "反映分を外す";
+      undo.textContent = bar.withdrawal().full ? (fromDo ? "前回の調剤方法に戻す" : "反映分を戻す") : "反映分を外す";
       undo.hidden = !used && !incomplete;
       return;
     }
@@ -321,19 +371,27 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
       if (!unchanged()) return offer("入力が変わったため、いつもの調剤方法は入れていません。");
       const prior = rxCurrentPrep(grid);
       const groups = new Map(), marks = new Map();
-      const existing = new Set(prior.groups.map(signature));
-      for (const group of plan.added) if (!existing.has(signature(group))) groups.set(group, signature(group));
+      const existing = new Map(prior.groups.map(group => [signature(group), group]));
+      const {displaced} = plan;
+      for (const group of plan.added) {
+        const previous = existing.get(signature(group));
+        if (previous) displaced.delete(previous);
+        else groups.set(group, signature(group));
+      }
       for (const [row, mark] of plan.marks) {
         if (mark.pack_exclusion && (mark.pack_exclusion !== row.line.pack_exclusion ||
             mark.pack_exclusion_note !== (row.line.pack_exclusion_note || ""))) marks.set(row, mark);
       }
       items = null;
       undo = null;
-      const targets = new Set([...prior.groups, ...plan.added].flatMap(group => group.keys));
-      for (const row of plan.marks.keys()) targets.add(row.dataset.key);
-      applied = {day: issued.value, version: {revision, effective_on}, groups, marks, prior, targets, warnings: plan.warnings};
-      // prepEdited synchronizes the draft before rxApplyPrep returns.
-      rxApplyPrep(grid, {...plan, onApplied: () => {applied.original = undoState();}});
+      const packed = packedKeys(prior.groups);
+      const standalone = new Map([...prior.marks].filter(([row, mark]) => plan.marks.has(row) &&
+        (mark.pack_exclusion || mark.one_pack && !packed.has(row.dataset.key))));
+      const targets = new Set([...displaced.keys(), ...groups.keys()].flatMap(group => group.keys));
+      const members = new Map(grid.rows().filter(row => plan.marks.has(row) || targets.has(row.dataset.key))
+        .map(row => [row.dataset.key, member(row)]));
+      applied = {day: issued.value, version: {revision, effective_on}, groups, marks, displaced, standalone, members, warnings: plan.warnings};
+      rxApplyPrep(grid, plan);
       bar.refresh();
       undo.focus();
     } catch {
@@ -343,7 +401,7 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
   };
   bar.previous = () => {
     fromDo = true;
-    original = protectedState();
+    original = protection();
     bar.review = "";
     return read(false);
   };
