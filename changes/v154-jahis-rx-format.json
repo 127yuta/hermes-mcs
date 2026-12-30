@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "紙の処方箋QRの用量表記と補足コードの確認を厳密化",
+  "summary": "紙の処方箋QRで、用法に1日回数がなく、一部の薬にだけ回数がある場合、ほかの薬にその回数を転記しません。登録済みの処方は従来と同じキーで照合します。用量に余分なゼロがある場合は、元の表記を確認しながら数値を使えます。",
+  "upgrade": "追加操作は不要です。保存済みの処方や読取キーはそのまま使えます。",
+  "details": [
+    "用量・換算係数・不均等な各回の量は、桁数の範囲内で余分なゼロを除きます。各回の順序を照合し、合計や剤形に矛盾があれば日量と内訳を空欄にします。",
+    "外用薬などの総量を計算できない場合は明細を残し、入力を求めます。内服以外の剤形や剤形不明の薬に1回量がある場合は、剤形の確認を求めます。",
+    "全角の1回量は日量と回数を照合したうえで手入力を求めます。分母がゼロの分数や区切りが重複する数値は受け付けません。",
+    "用法・薬品の補足コード、部位コード、各回の用量コード、診療科コード、電話番号、免許番号、カナ氏名の文字種を確認します。カナ氏名には従来の全角カナに加え、半角カナ、英数字、ピリオド、ハイフン、空白を使えます。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_jahis_rx.py",
+    "mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py",
+    "tests/homecare/test_pharmacy_jahis_rx.py",
+    "tests/homecare/test_pharmacy_jahis_rx_extended.py",
+    "tests/homecare/test_pharmacy_read_quantities.py",
+    "tests/homecare/rx_origin_cases.py"
+  ]
+}

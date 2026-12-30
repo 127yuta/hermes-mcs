@@ -21,6 +21,10 @@ from pharmacy_jahis import JahisError, assemble
 _FORMS = {"1": "1", "2": "3", "3": "5", "4": "2", "5": "4", "6": "9", "9": ""}
 _CODES = {"1": "none", "2": "receipt", "3": "mhlw", "4": "yj", "6": "hot", "7": "generic"}
 _DECIMAL = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,5})?")
+_X = re.compile(r"[A-Za-z0-9.-]*")
+_PHONE = re.compile(r"[A-Za-z0-9.()-]*")
+_KANA = re.compile(r"[A-Za-z0-9.\uff65-\uff9fァ-ヺー・ 　-]*")
+_NUMERIC_TEXT = re.compile(r"[0-9０-９.．/／]+")
 # 調剤方法の印 → 調剤グループの種類（pharmacy_rp.PREP_KINDS）。表3-33 備考種別・表3-38 用法補足区分・
 # 表3-44 薬品補足区分の番号はそれぞれ違う。分割（備考種別 3）は分割調剤の指示で、調剤グループに当たる欄が無い。
 _PREP_NOTES = {"1": "one_pack", "2": "crush"}
@@ -100,7 +104,9 @@ def _header(rows, source):
             _require(re.fullmatch(r"[0-9]{8}", f[0]) and (not f[1] or re.fullmatch(r"[0-9]{7}", f[1])))
         elif n == 31:
             _require(re.fullmatch(r"[0-9]{4}", f[0]))
-        elif n in (3, 30):
+        elif n == 3:
+            _require(f[0] and _PHONE.fullmatch(f[0]) and _PHONE.fullmatch(f[1]))
+        elif n == 30:
             _require(f[0])
         elif n == 2:
             _require(any(f) and (not f[0] or re.fullmatch(r"[0-9]{3}-[0-9]{4}", f[0])))
@@ -109,7 +115,7 @@ def _header(rows, source):
         elif n == 24:
             _require(all(re.fullmatch(r"[0-9]{1,3}", v) and int(v) <= 100 for v in f))
         elif n == 61:
-            _require(f[1] and f[2])
+            _require(f[1] and f[2] and (not f[0] or _X.fullmatch(f[0])) and _PHONE.fullmatch(f[2]))
         elif n == 82:
             _require(f[0] == "1" and re.fullmatch(r"[0-9]{16}", f[1]))
         elif n == 1:
@@ -118,13 +124,16 @@ def _header(rows, source):
             rx["institution"] = {"name": f[3]}
             source["institution_code"] = f[2] + f[0] + f[1] if f[0] else None
         elif n == 4:
-            _require((f[0] in ("", "1") and not f[1] and f[2]) or (f[0] == "2" and f[1]))
+            _require(_X.fullmatch(f[1])
+                     and ((f[0] in ("", "1") and not f[1] and f[2]) or (f[0] == "2" and f[1])))
             rx["department"] = f[2]
         elif n == 5:
-            _require(f[2] and re.fullmatch(r"[A-Za-z0-9.-]*", f[0]) and len(f[1].encode("cp932")) <= 40)
+            _require(f[2] and _X.fullmatch(f[0]) and _KANA.fullmatch(f[1])
+                     and len(f[1].encode("cp932")) <= 40)
             rx["prescriber"] = f[2]
         elif n == 11:
-            _require((f[1] or f[2]) and re.fullmatch(r"[A-Za-z0-9.-]*", f[0]) and len(f[2].encode("cp932")) <= 40)
+            _require((f[1] or f[2]) and _X.fullmatch(f[0]) and _KANA.fullmatch(f[2])
+                     and len(f[2].encode("cp932")) <= 40)
             patient.update(name=f[1], kana=f[2])
         elif n == 12:
             _require(f[0] in ("1", "2"))
@@ -202,9 +211,9 @@ def _supplement(f, labels, seen, instructions):
     kind = str(_count(kind, 2)) if kind else ""
     _require(number not in seen and text)
     seen.add(number)
-    _require(bool(code) == (kind == ("8" if site else "7")))
+    _require((not code or _X.fullmatch(code)) and bool(code) == (kind == ("8" if site else "7")))
     if site:
-        _require(bool(site[0]) == (kind == "9"))
+        _require((not site[0] or _X.fullmatch(site[0])) and bool(site[0]) == (kind == "9"))
     label = labels.get(kind, "補足")
     instructions.append(text if text == label else f"{label}：{text}")
     return kind
@@ -310,9 +319,12 @@ def _rp(first, rows, number, divided, note_divided, source):
                 normalized = [dosage._number(v) for v in portions]
                 _require(all(normalized))
                 portion_counts.add(len(portions))
-                _require(all(not code or portion for code, portion in zip(f[7:], f[2:7])))
+                _require(all((not code or _X.fullmatch(code)) and (not code or portion)
+                             for code, portion in zip(f[7:], f[2:7])))
                 unequal = True
                 drug_source["portions"] = normalized
+                if portions != normalized:
+                    drug_source["portions_input"] = portions
                 drug_source["portion_codes"] = list(f[7:7 + len(portions)])
                 if form != "1":
                     drug_source["portions_conflict"] = "form"
@@ -337,6 +349,8 @@ def _rp(first, rows, number, divided, note_divided, source):
                     _require(value > 0)
                     if _DECIMAL.fullmatch(drug["amount"]):
                         _require(value * count == Fraction(drug["amount"]))
+                else:
+                    _require(not _NUMERIC_TEXT.fullmatch(f[2]))
                 drug_source["single"] = f[2]
                 drug_source["single_count"] = count
                 drug["instructions"].append("1回服用量 " + f[2])
@@ -363,7 +377,12 @@ def _rp(first, rows, number, divided, note_divided, source):
     # 111・241 がともにない剤でも、薬ごとの内訳数が食い違ってはならない。内訳から回数は補わない。
     _require(len(dose_counts | portion_counts) <= 1)
     if dose_counts and not usage["frequency"]:
-        usage["frequency"] = str(next(iter(dose_counts)))
+        frequency = str(next(iter(dose_counts)))
+        if all(d["single_count"] is not None for d in original["drugs"]):
+            usage["frequency"] = frequency
+        else:
+            # 旧版は一部の241から剤全体に回数を補った。新旧の読取キーだけで再現する。
+            block["_key_frequency"] = frequency
     if not unit:
         # 剤形が決まるまで、201 の用量が1日量・1回量・総量のどれか分からない（分割の有無を問わない）。
         block["unresolved_amount"] = True
@@ -417,6 +436,8 @@ def legacy_projection(parsed):
             "instructions": list(block["instructions"]),
             "prep": list(block["prep"]),
         }
+        if "_key_frequency" in block:
+            out["usage"]["frequency"] = block["_key_frequency"]
         if block.get("unresolved_amount") and block.get("_legacy_unresolved_amount", False):
             out["unresolved_amount"] = True
         if "divided_total" in block:
@@ -490,9 +511,10 @@ def _total(block, drug, line, checks, position, source_rp=None):
             read = f"{dosage.with_unit(amount, unit)}（{prefix}剤形を選び、分量を入力してください）"
         checks.append({"kind": "amount", "line": position, "read": read})
         return
+    normalized = dosage._number(amount) if _DECIMAL.fullmatch(amount) else ""
     if block["usage"]["unit"] != "調剤":
-        if amount and not dosage._number(amount):
-            line["dosage"]["amount"] = ""
+        line["dosage"]["amount"] = normalized
+        if amount != normalized:
             checks.append({"kind": "amount", "line": position, "read": dosage.with_unit(amount, unit)})
         return
     if "divided_total" in block:
@@ -503,13 +525,13 @@ def _total(block, drug, line, checks, position, source_rp=None):
         return
     count = int(block.get("unresolved_quantity", 1))
     total = ""
-    if _DECIMAL.fullmatch(amount):
+    if normalized:
         value = Decimal(amount) * count
         if 0 < value < 1000000:
             candidate = format(value.normalize(), "f")
             total = dosage._number(candidate)
     line["dosage"]["amount"] = total
-    if amount and (count != 1 or not total):  # 用量自体が空なら共通の下書きに入力必須の項目がある。
+    if amount and (count != 1 or amount != total):  # 用量自体が空なら共通の下書きに入力必須の項目がある。
         read = f"{dosage.with_unit(amount, unit)} × {count} ＝ "
         checks.append({"kind": "amount", "line": position,
                        "read": read + (dosage.with_unit(total, unit) if total else "総量を入力してください")})
@@ -636,27 +658,29 @@ def _apply_portions_and_single(drug_source, line, checks, position, record=None)
         has_codes = any(portion_codes)
         if has_codes and record is not None:
             record.setdefault("portion_codes", {})[str(position)] = portion_codes
+        read_portions = "、".join(drug_source.get("portions_input") or portions)
         conflict = drug_source.get("portions_conflict")
         if conflict is not None or line["direction"]["form"] != "1":
             line["dosage"]["portions"] = []
             line["dosage"]["amount"] = ""
-            checks.append({"kind": "portions", "line": position, "read": "、".join(portions),
+            checks.append({"kind": "portions", "line": position, "read": read_portions,
                            "reason": conflict or "form",
                            **({"portion_codes": portion_codes} if has_codes else {})})
         else:
             line["dosage"]["portions"] = list(portions)
-            if has_codes:
-                checks.append({"kind": "portions", "line": position, "read": "、".join(portions),
-                               "portion_codes": portion_codes})
+            if has_codes or "portions_input" in drug_source:
+                checks.append({"kind": "portions", "line": position, "read": read_portions,
+                               **({"portion_codes": portion_codes} if has_codes else {})})
     raw_single = drug_source.get("single")
     if raw_single is not None:
         normalized = dosage._number(raw_single, single=True)
-        if line["direction"]["form"] == "1" and normalized and not line["dosage"]["portions"]:
+        width_variant = normalized and raw_single != raw_single.translate(dosage._WIDTH)
+        if line["direction"]["form"] == "1" and normalized and not line["dosage"]["portions"] and not width_variant:
             line["dosage"]["single"] = normalized
         else:
             line["dosage"]["single"] = ""
-            checks.append({"kind": "single", "line": position, "read": raw_single,
-                           "reason": "form" if line["direction"]["form"] != "1" else "unparsed"})
+            reason = "form" if line["direction"]["form"] != "1" else "unparsed"
+            checks.append({"kind": "single", "line": position, "read": raw_single, "reason": reason})
 
 
 def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=None):

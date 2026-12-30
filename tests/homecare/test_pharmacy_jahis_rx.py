@@ -8,6 +8,7 @@ import pytest
 
 import pharmacy_jahis as jahis
 import pharmacy_jahis_rx as paper
+import pharmacy_paper_lifecycle as lifecycle
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_draft as draft
 import pharmacy_techo as techo
@@ -247,6 +248,30 @@ def test_daily_count_supplied_only_on_a_drug_also_requires_a_consistent_usage():
         paper.parse_rx(raw(rows + ["201,1,2,1,2,690000002,,2,1,錠", "241,1,2,1,2"]))
 
 
+def test_daily_count_on_only_some_drugs_does_not_become_the_rp_frequency():
+    rows = HEAD + [RP[0], RP[1][:-1],
+                   "201,1,1,1,2,690000001,,3,1,錠", "241,1,1,1,3",
+                   "201,1,2,1,1,,合成薬B,3,1,錠"]
+    parsed = paper.parse_rx(raw(rows))
+    assert parsed["prescriptions"][0]["rps"][0]["usage"]["frequency"] == ""
+    item, = paper.build(parsed, PATIENT, KNOWN, {})["drafts"]
+    assert all("per_day" not in line for line in item["record"]["lines"])
+
+    # 旧版のキーは、111に同じ回数を明記した処方と一致する。原本と下書きには補わない。
+    for extra in ([], ["221,1,2,1,0.5,1.5,,,,,,,"]):
+        partial = paper.parse_rx(raw(rows + extra))
+        explicit = paper.parse_rx(raw(HEAD + [RP[0], RP[1][:-1] + "3", *rows[len(HEAD) + 2:], *extra]))
+        assert lifecycle.paper_read_keys(partial) == lifecycle.paper_read_keys(explicit)
+        assert partial["digest"] == explicit["digest"]
+        assert lifecycle.extract_paper_origin(partial)["lines"][1]["per_day"] is None
+
+    complete = rows + ["241,1,2,1,3"]
+    parsed = paper.parse_rx(raw(complete))
+    assert parsed["prescriptions"][0]["rps"][0]["usage"]["frequency"] == "3"
+    item, = paper.build(parsed, PATIENT, KNOWN, {})["drafts"]
+    assert [line["per_day"] for line in item["record"]["lines"]] == [3, 3]
+
+
 def test_instructions_are_scoped_checks_and_unknown_drugs_stay_empty():
     data = raw(HEAD + ["63,2,1", "81,1,1,合成の指示", RP[0], "102,1,3,8", RP[1], "181,1,1,4,合成の指示,,",
                        RP[2], "281,1,1,1,1,合成の指示,", "101,2,2,,4", "102,2,2,4", "111,2,1,,合成の用法,",
@@ -270,6 +295,30 @@ def test_instructions_are_scoped_checks_and_unknown_drugs_stay_empty():
 def test_required_records(missing):
     with pytest.raises(jahis.JahisError):
         paper.parse_rx(raw([line for line in HEAD + RP if not line.startswith(str(missing) + ",")]))
+
+
+def test_header_character_sets_and_receipt_type_are_checked():
+    for receipt, doctor, patient in (
+        ("1112", "ｺﾞｳｾｲ ｲｼ", "ｺﾞｳｾｲ ｿﾗ"), ("3112", "ｺﾞｳｾｲ.J", "ｺﾞｳｾｲ-ｿﾗ"),
+        ("6112", "ゴウセイ", "ゴウセイ　ソラ"), ("6112", "A1", "GOSEI SORA"),
+    ):
+        rows = [f"5,,{doctor},合成 医師" if row.startswith("5,") else
+                f"11,,合成 空,{patient}" if row.startswith("11,") else row for row in HEAD[:-1]]
+        paper.parse_rx(raw([*rows, f"31,{receipt}", HEAD[-1], "61,ABC-123,合成住所,(03)-000-0000", *RP]))
+
+    bad_rows = [
+        [row if not row.startswith("4,") else "4,2,あいう," for row in HEAD] + RP,
+        [row if not row.startswith("5,") else "5,,全角漢字,合成 医師" for row in HEAD] + RP,
+        [row if not row.startswith("11,") else "11,,合成 空,全角漢字" for row in HEAD] + RP,
+        [row if not row.startswith("3,") else "3,000-０00-0022,," for row in HEAD] + RP,
+        HEAD[:-1] + ["31,999X", HEAD[-1]] + RP,
+        HEAD[:-1] + ["31,119", HEAD[-1]] + RP,
+        HEAD + ["61,全角免許,合成住所,03-0000-0000"] + RP,
+        HEAD + ["61,ABC-123,合成住所,03-０000-0000"] + RP,
+    ]
+    for rows in bad_rows:
+        with pytest.raises(jahis.JahisError):
+            paper.parse_rx(raw(rows))
 
 
 def test_encoding_version_order_and_conflicting_flags_are_refused():
@@ -387,13 +436,28 @@ def test_each_total_is_the_exact_product_of_the_read_amount_and_count(form):
     assert not any(c["kind"] == "quantity" for c in item["checks"])
 
 
-@pytest.mark.parametrize("amount", ["", "不明", "0", "999999"])
+@pytest.mark.parametrize("amount", ["", "不明", "0", "999999", ".5", "1.", "1234567", "1.000000", "１"])
 def test_unusable_total_requires_an_amount(amount):
     data = raw(HEAD + ["101,1,3,,3", "111,1,1,,合成用法,", f"201,1,1,1,1,,合成薬A,{amount},1,g"])
     item, = build(data)["drafts"]
     assert item["record"]["lines"][0]["dosage"]["amount"] == ""
     check, = [c for c in item["checks"] if c["kind"] == "amount"]
     assert check["line"] == 1
+
+
+@pytest.mark.parametrize("amount", ["", ".5", "1.", "1234567", "1.000000", "１"])
+def test_missing_or_malformed_daily_amount_is_rejected(amount):
+    with pytest.raises(jahis.JahisError):
+        paper.parse_rx(raw(HEAD + [RP[0], RP[1], f"201,1,1,1,2,690000001,,{amount},1,錠"]))
+
+
+@pytest.mark.parametrize("amount,expected", [("01", "1"), ("1.0", "1"), ("1.50", "1.5"), ("0", "")])
+def test_padded_daily_amount_retains_original_for_review(amount, expected):
+    rows = HEAD + [RP[0], RP[1], f"201,1,1,1,2,690000001,,{amount},1,錠"]
+    item, = build(raw(rows))["drafts"]
+    line, = item["record"]["lines"]
+    assert line["dosage"]["amount"] == expected
+    assert {"kind": "amount", "line": 1, "read": amount + "錠"} in item["checks"]
 
 
 @pytest.mark.parametrize("old,new", [("5081217", "5010430"), ("5081217", "4320101"),

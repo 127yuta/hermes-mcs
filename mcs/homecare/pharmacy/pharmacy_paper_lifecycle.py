@@ -610,7 +610,7 @@ def _v2_projection(parsed, index=0):
             "split_total": src_rp.get("split_total"),
             "usage": {
                 "name": _check_clean_text(usage.get("name")),
-                "frequency": _check_clean_text(usage.get("frequency")),
+                "frequency": _check_clean_text(block.get("_key_frequency", usage.get("frequency"))),
             },
             "prep": _sorted_unique(block.get("prep")),
             "usage_supplements": [
