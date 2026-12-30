@@ -401,6 +401,130 @@ async function checkOnetimePackaging() {
   } finally {sandbox.crypto = crypto; h.restore();}
 }
 
+async function draftWorkspace(h, record) {
+  const w = workspace(h, record);
+  const rows = h.run("rxDraftRows")(w.form, w.grid);
+  const field = w.form.querySelector('[name="rx_rows"]');
+  await settle();
+  return {...w, snapshot() {rows.sync(); return field.value;}, async restore(value) {
+    assert.ok(field.draftAccept(value));
+    field.value = value;
+    field.dispatchEvent({type: "input", bubbles: true, rxFilled: true, draftRestored: true});
+    await settle();
+  }};
+}
+
+async function checkRestoredPackaging(excluded) {
+  const {sandbox} = require("../runtime");
+  const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
+  const record = rxPreviousRecord({prescription_id: null, instructions: [], mixes: [], rp_numbers: [1, 1],
+    lines: rxPreviousRecord().lines.slice(0, 2)});
+  try {
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000001867"};
+    const first = await draftWorkspace(h, record);
+    if (!excluded) {
+      first.edit("包A");
+      first.field("kind").value = "separate";
+    } else {
+      first.menu(1, "x");
+      first.field("reason").value = "preference";
+    }
+    first.apply();
+    const original = first.snapshot();
+    const expected = excluded ? {exclusion_positions: [2]} : {group_nos: [1]};
+    button(first.grid.legend, "今回だけ").click();
+    assert.equal(first.snapshot(), original, "the row draft never records the decision");
+    assert.deepEqual(JSON.parse(JSON.stringify(first.grid.onetime.request())), {onetime: expected});
+    const {form, grid, restore} = await draftWorkspace(h, record);
+    await restore(original);
+
+    const submit = async () => {await form.onsubmit({preventDefault() {}}); await settle();};
+    const values = grid.collect();
+    if (excluded) assert.equal(values.lines[1].pack_exclusion, "preference");
+    else assert.equal(values.prep_groups[0].kind, "separate");
+    assert.equal(JSON.stringify(grid.onetime.request()), "{}");
+    await submit();
+    assert.equal(h.created().length, 0, "restoring packaging must not silently make it a regular change");
+    assert.equal(h.reviews.length, 0);
+    const once = button(grid.legend, "今回だけ");
+    assert.ok(once);
+    assert.match(once.getAttribute("aria-label"), excluded ? /見本錠B.*朝は包外/ : /見本錠A.*見本錠B.*朝は別包/);
+    const normal = button(grid.legend, "通常の変更にする");
+    const issues = () => h.run("rxProblems")(form).filter(issue => issue.text.includes("通常の変更"));
+    assert.equal(issues().length, 1, "shrinking the original one-pack group is not a separate choice");
+    assert.equal(issues()[0].input, once);
+    for (const [object, key, other] of [[h.model, "patient", 2], [h.model, "actor", 2],
+      [h.model.meta, "write_level", "read_only"], [h.model.staff[0], "qualifications", ["pharmacy.pharmacist"]],
+      [grid, "viewSource", () => record]]) {
+      const previous = object[key];
+      object[key] = other;
+      once.click();
+      normal.click();
+      assert.equal(JSON.stringify(grid.onetime.request()), "{}");
+      object[key] = previous;
+      assert.equal(issues().length, 1);
+    }
+    once.click();
+    assert.equal(document.activeElement, button(grid.legend, "印を外す"));
+    assert.equal(issues().length, 0);
+    h.review(() => null);
+    await submit();
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.created().length, 0);
+    assert.deepEqual(h.posts.findLast(([path]) => path.endsWith(".preview"))[1].onetime, expected);
+    const summary = h.reviews[0].fields.find(([name]) => name === "今回だけの包装");
+    assert.match(summary[1], excluded ? /見本錠B.*朝は包外/ : /見本錠A.*見本錠B.*朝は別包/);
+    button(grid.legend, "印を外す").click();
+    assert.equal(JSON.stringify(grid.onetime.request()), "{}");
+    assert.equal(JSON.stringify(grid.collect()), JSON.stringify(values));
+    assert.equal(issues().length, 0);
+    await restore(original);
+    assert.equal(issues().length, 1);
+    button(grid.legend, "通常の変更にする").click();
+    assert.equal(issues().length, 0);
+    assert.equal(document.activeElement, button(grid.legend, "今回だけ"));
+    assert.equal(JSON.stringify(grid.onetime.request()), "{}");
+    button(grid.legend, "今回だけ").click();
+    assert.deepEqual(JSON.parse(JSON.stringify(grid.onetime.request())), {onetime: expected});
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {
+    if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
+    h.restore();
+  }
+}
+
+async function checkRestoredChoices() {
+  const h = rxWorkspaceHarness();
+  const record = rxPreviousRecord({prescription_id: null, instructions: [], mixes: [], rp_numbers: [1, 1],
+    lines: rxPreviousRecord().lines.slice(0, 2)});
+  try {
+    const first = await draftWorkspace(h, record);
+    const unchanged = first.snapshot();
+    for (const i of [0, 1]) {
+      first.menu(i, "x");
+      first.field("reason").value = "preference";
+      first.apply();
+    }
+    const {form, grid, restore} = await draftWorkspace(h, record);
+    const decisions = () => h.run("rxProblems")(form).filter(issue => issue.text.includes("通常の変更"));
+    await restore(unchanged);
+    assert.equal(decisions().length, 0);
+    assert.equal(grid.legend.querySelector("[aria-pressed]"), null);
+    await restore(first.snapshot());
+    assert.equal(decisions().length, 2);
+    button(grid.legend, "通常の変更にする").click();
+    assert.equal(decisions().length, 1);
+    const other = decisions()[0].input;
+    assert.match(other.getAttribute("aria-label"), /見本錠B/);
+    other.click();
+    assert.equal(JSON.stringify(grid.onetime.request()), '{"onetime":{"exclusion_positions":[2]}}');
+    assert.equal(decisions().length, 0);
+    await restore(unchanged);
+    assert.equal(JSON.stringify(grid.onetime.request()), "{}");
+    assert.equal(decisions().length, 0);
+  } finally {h.restore();}
+}
+
 async function checkPrepEntry() {
   const h = rxWorkspaceHarness();
   try {
@@ -3303,6 +3427,9 @@ module.exports = [
   whenPharmacy(collected("x03_x15 checkPreparationTargetChanges", checkPreparationTargetChanges)),
   whenPharmacy(collected("x03_x15 checkInstructionFields", checkInstructionFields)),
   whenPharmacy(collected("1867 checkOnetimePackaging", checkOnetimePackaging)),
+  whenPharmacy(collected("1867 復元した別包の再指定と取消", () => checkRestoredPackaging(false))),
+  whenPharmacy(collected("1867 復元した本人希望の包外の再指定と取消", () => checkRestoredPackaging(true))),
+  whenPharmacy(collected("1867 下書きの変更ごとに包装の引継ぎを選ぶ", checkRestoredChoices)),
   whenPharmacy(collected("1426 checkPrepEntry", checkPrepEntry)),
   whenPharmacy(collected("1426 checkPrepUndoAndSupplement", checkPrepUndoAndSupplement)),
   whenPharmacy(collected("x06 checkMixDoseAndCourse", checkMixDoseAndCourse)),

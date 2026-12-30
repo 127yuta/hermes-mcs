@@ -243,9 +243,11 @@ function rxPrepEditor(grid, unmark) {
   // different bag after a removal, and a row key alone survives product changes.
   const once = grid.onetime = (() => {
     let saved, copying, manual, initial, stored, cleared, problem;
-    const chosen = new Map(), controls = new Map(), changed = new WeakMap();
+    const chosen = new Map(), controls = new Map(), restored = new Map(), pending = new Map();
+    let changed, draftCurrent;
     const target = ({group_no, kind, timings, positions}) => ({group_no, kind, timings, positions});
     const shape = group => JSON.stringify([group.kind, [...group.keys].sort(), [...(group.timings || [])].sort()]);
+    const baseline = groups => new Map(groups.map(group => [shape(group), {...group, keys: [...group.keys]}]));
     const binding = (group, members) => JSON.stringify([shape(group), group.label || "", group.note || "",
       members.map(row => [row.dataset.key, ...["drug_name", "drug_code", "code_system"].map(k => row.inputs[k].value.trim())])]);
     function entries() {
@@ -270,19 +272,25 @@ function rxPrepEditor(grid, unmark) {
     function exclusion(line, position) {
       return {position, timings: [...line.timings].sort(), reason: "preference", source: "line", instruction: null};
     }
+    function resetChoices() {
+      chosen.clear();
+      restored.clear();
+      changed = new WeakMap();
+      draftCurrent = null;
+    }
     function start({current, copy, origin, loaded = false, previousDo = false}) {
       saved = current?.onetime;
       copying = copy?.onetime && rxOnetimeCopy(grid, copy, previousDo, protectedRows);
       const source = current || copy;
       manual = !origin && !source?.paper_origin && !source?.read_source_kind &&
         (!source || ["manual", "copy"].includes(source.entry_method));
-      chosen.clear();
-      initial = loaded && !saved ? new Set(entries().map(item => shape(item.group))) : null;
+      resetChoices();
+      initial = loaded && !saved ? baseline(entries().map(item => item.group)) : null;
       stored = null;
       cleared = false;
     }
     function load(list) {
-      initial = new Set(list.map(item => shape(item.group)));
+      initial = baseline(list.map(item => item.group));
       if (!saved) return;
       const source = grid.viewSource();
       if (saved.prescription_id !== source?.prescription_id || !Array.isArray(saved.targets) ||
@@ -297,6 +305,24 @@ function rxPrepEditor(grid, unmark) {
           list.find(item => item.position === e.position));
       }
       if (items.length && items.every(Boolean)) stored = items;
+    }
+    function restoreDraft() {
+      if (!manual || saved || !initial) return;
+      // Row drafts store the preparation, never the decision to carry it forward.
+      resetChoices();
+      const sameEdition = grid.editionScope(), actor = grid.actorInfo();
+      draftCurrent = () => sameEdition() && rxEqual(actor, grid.actorInfo());
+      const excluded = new Set(named().filter(row => row.line.pack_exclusion).map(row => row.dataset.key));
+      // Excluding a drug also shortens its old bag. Only the exclusion needs a decision.
+      const remaining = baseline([...initial.values()].filter(group => group.kind === "one_pack").map(group =>
+        ({...group, keys: group.keys.filter(key => !excluded.has(key))})));
+      for (const {group, owner, key} of entries()) {
+        const original = remaining.get(shape(group));
+        if (initial.has(shape(group)) || original && (original.label || "") === group.label &&
+            (original.note || "") === group.note) continue;
+        changed.set(owner, key);
+        restored.set(owner, null);
+      }
     }
     const detached = "「今回だけ」の対象が変わりました。指定を外して、包装を確認してください。";
     function syncStored(list) {
@@ -396,10 +422,11 @@ function rxPrepEditor(grid, unmark) {
     }
     function draw(buttons) {
       controls.clear();
+      pending.clear();
       problem = null;
       if (copying) {
         copying.draw(buttons, canToggle, controls, (plan, undoing) => {
-          if (!undoing) initial = new Set(plan.groups.map(shape));
+          if (!undoing) initial = baseline(plan.groups);
           grid.history.clear();
           grid.prepStarted();
           rxApplyPrep(grid, plan);
@@ -426,22 +453,26 @@ function rxPrepEditor(grid, unmark) {
       }
       const missing = new Map(chosen);
       const eligible = currentEligibility();
-      function toggle(key, text, owner, stale = false) {
+      function toggle(key, text, owner, regular = false) {
+        const stale = !owner;
         const selected = chosen.has(key);
-        const control = action(stale ? "指定を外す" : selected ? "印を外す" : "今回だけ", () => {
-          if (!canToggle(key, control)) return;
+        const label = stale ? "指定を外す" : regular ? "通常の変更にする" : selected ? "印を外す" : "今回だけ";
+        const id = regular ? "regular:" + key : key;
+        const control = action(label, () => {
+          if (!canToggle(id, control) || restored.has(owner) && !draftCurrent()) return;
           if (!stale) {
             const allowed = currentEligibility();
             if (!entries().some(item => item.owner === owner && item.key === key && allowed(item))) return;
           }
-          if (selected) chosen.delete(key);
+          if (restored.has(owner)) restored.set(owner, key);
+          if (selected || regular) chosen.delete(key);
           else chosen.set(key, text);
           refresh(key);
         }, "chip rx-prep-edit" + (selected ? " chip-info" : ""));
-        control.setAttribute("aria-label", (stale ? "指定を外す　" : selected ? "印を外す　今回だけ　" : "今回だけ　") + text +
+        control.setAttribute("aria-label", label + (selected && !stale ? "　今回だけ　" : "　") + text +
           (selected && !stale ? "　次回はこの変更を引き継ぎません。" : ""));
-        control.setAttribute("aria-pressed", String(selected));
-        controls.set(key, control);
+        if (!regular) control.setAttribute("aria-pressed", String(selected));
+        controls.set(id, control);
         return control;
       }
       for (const [i, item] of list.entries()) {
@@ -451,18 +482,28 @@ function rxPrepEditor(grid, unmark) {
         const at = buttons.indexOf(edit);
         if (at < 0) continue;
         if (missing.delete(key)) chosen.set(key, text);
-        const pair = el("div", null, "rx-prep-fields", edit, toggle(key, text, owner));
+        const control = toggle(key, text, owner);
+        const pair = el("div", null, "rx-prep-fields", edit);
+        if (restored.has(owner) && restored.get(owner) !== key) {
+          pending.set(control, text);
+          control.rxTargets = edit.rxTargets;
+          pair.append(el("span", "下書きの変更　" + text, "hc-note"),
+            el("div", null, "rx-prep-fields", control, toggle(key, text, owner, true)));
+        } else {
+          pair.append(control);
+          if (restored.has(owner) && !chosen.has(key)) pair.append(el("span", "通常の変更", "hc-note"));
+        }
         buttons.splice(at, 1, pair);
         if (chosen.has(key)) buttons.splice(at + 1, 0, el("span", "今回だけ　" + text + " → 次回はこの変更を引き継ぎません", "hc-note"));
       }
       if (missing.size) {
         for (const [key, text] of missing) {
-          problem = toggle(key, text, null, true);
+          problem = toggle(key, text, null);
           buttons.push(el("span", detached + "（変更前　" + text + "）", "hc-caution"), problem);
         }
       }
     }
-    return {start, request, matches, review, draw, hasControls: () => Boolean(saved || controls.size),
+    return {start, restoreDraft, request, matches, review, draw, hasControls: () => Boolean(saved || controls.size),
       proposal: (carry, submission) => copying?.proposal(carry, submission),
       copyProblem: carry => copying?.copyProblem(carry),
       editing: plan => copying?.editing(plan),
@@ -474,6 +515,12 @@ function rxPrepEditor(grid, unmark) {
         if (item) changed.set(edited, item.key);
       },
       validate(issue, fields) {
+        if (restored.size && !draftCurrent()) {
+          issue(grid.rows()[0]?.op, "復元した包装の処方か入力権限が変わりました。処方を開き直してください。");
+        }
+        for (const [control, text] of pending) {
+          issue(control, "「今回だけ」か「通常の変更にする」を選んでください。", text + "　");
+        }
         if (problem) issue(problem, detached);
         else if (chosen.size && request().onetime.group_nos?.length === 0) issue(grid.rows()[0]?.op, detached);
         if (fields.some(field => field === "onetime" || field.startsWith("onetime."))) {

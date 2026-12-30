@@ -715,10 +715,11 @@ function rxGrid(record, options = {}) {
     return ({allowCalculatedEnd = false} = {}) =>
       snapshot >= (allowCalculatedEnd ? lastEdit : generation) && same();
   };
+  grid.editionScope = () => rxEditionScope(() => grid.viewSource?.());
   grid.displayScope = () => {
     // The view also expires with the reader and the permissions, not only the edition.
     const current = grid.displayRevision(), available = grid.changeScope?.();
-    const sameReader = rxEditionScope(() => grid.viewSource?.());
+    const sameReader = grid.editionScope();
     return options => current(options) && sameReader() && (!available || available());
   };
   // Selection is local to the table. It never invalidates a prescription view, a Do source or undo.
@@ -2417,6 +2418,7 @@ function rxDraftRows(form, grid) {
       grid.relinkPrep?.("mix", restoredMixes);
       grid.prep.groups = restoredGroups;
       grid.prep.mixes = restoredMixes;
+      grid.onetime?.restoreDraft();
     });
   }
   field.draftAccept = value => {
