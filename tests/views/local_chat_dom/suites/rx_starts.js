@@ -201,5 +201,93 @@ async function checkRegularStarts() {
     } finally {h.restore();}
   }
 }
+async function checkStartDifferences() {
+  const next = "2026-12-18";
+  for (const mode of ["choose", "manual", "stale", "mixed", "missing", "invalid", "blocked", "unverified", "auto"]) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    try {
+      const lines = [1, 2].map(i => rxElectronicLine("合成錠" + i, {drug_code: String(690000001 + i),
+        started_on: "2026-12-11", ended_on: "2026-12-17"}));
+      const source = rxPreviousRecord({lines, rp_numbers: [1, 1], effective_source_id: 31, prep_groups: [], mixes: []});
+      h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
+      h.writes["pharmacy/prescription.preview"] = body => {
+        if (!body.regular_starts) return rxChecked(body);
+        const auto = mode === "auto";
+        const entries = lines.map((line, i) => ({position: i + 1, rp_no: 1, previous_ended_on: line.ended_on,
+          reference_started_on: next, decision: auto ? "auto_initial" : "reference_only",
+          reasons: auto ? [] : ["issued_on_after_next_day", "period_conflict", "shared_period"],
+          ...(!auto && {before_issued_diff: 1, paper_source_check_required: true, start_choices: [
+            {kind: "from_previous_next_day", label: "前回終了翌日から", started_on: next},
+            {kind: "specify_start_date", label: "開始日を指定", started_on: null}]})}));
+        if (mode === "mixed") entries[1].start_choices[0].started_on = "2026-12-16";
+        if (mode === "missing") delete entries[1].start_choices;
+        if (mode === "invalid") entries[1].previous_ended_on = "2026-11-31";
+        if (mode === "blocked") entries[1].reasons.push("period_unconfirmed");
+        const carryover = auto ? {patient_id: 1, source_key: "source:31", prescription_id: 7, version: 3,
+          targets: [1, 2].map(number => ({target: {scope: "line", number}, source: {scope: "line", number},
+            on: next, through: "2026-12-24", fields: ["started_on", "ended_on"], manual: []}))} : null;
+        return rxChecked(body, {regular_starts: {lines: entries, carryover},
+          ...(mode === "unverified" && {period_review: {can_register: false}})});
+      };
+      const form = h.run("rxForm")(1, null, () => {});
+      await settle();
+      await form.querySelector(".rx-do").onclick();
+      const issued = form.querySelector('[name="issued_on"]'), rp = form.grid.rps()[0];
+      const {started_on, ended_on} = rp.inputs, band = form.querySelector(".rx-starts");
+      h.type(form, mode === "auto" ? next : "2026-12-19", issued);
+      h.flush();
+      await settle();
+      assert.equal(started_on.value, mode === "auto" ? next : "", mode);
+      if (["mixed", "missing", "invalid", "blocked", "unverified"].includes(mode)) {
+        assert.doesNotMatch(content(band), /前回終了翌日から/);
+        h.type(form, "2026-12-20", started_on);
+        assert.doesNotMatch(content(rp), /空白2日/);
+        continue;
+      }
+      if (mode !== "auto") {
+        assert.match(content(band), /2026-12-18は処方日より1日前。原本で確認/);
+        const choose = button(band, "前回終了翌日から");
+        if (mode === "stale") {
+          h.type(form, "2026-12-21", issued);
+          choose.click();
+          assert.equal(started_on.value, "");
+          assert.doesNotMatch(content(band), /前回終了翌日から/);
+          continue;
+        }
+        if (mode === "choose") {
+          choose.click();
+          h.flush();
+          await settle();
+          assert.equal(started_on.value, next);
+          assert.equal(ended_on.value, "2026-12-24");
+          assert.match(content(rp), /処方日より1日前/);
+          await button(form, "同じ内容").onclick();
+          await settle();
+          const [[, body]] = h.created();
+          assert.ok(body.period_origins.every(item => item.origin === "batch_reference"));
+          assert.equal(body.period_context.auto_used, true);
+          assert.equal(body.carryover, undefined);
+          assert.equal(!!body.confirm_periods, false);
+          continue;
+        }
+        button(band, "開始日を指定").click();
+        assert.equal(document.activeElement, started_on);
+        assert.equal(started_on.value, "");
+      }
+      h.type(form, "2026-12-20", started_on);
+      h.flush();
+      await settle();
+      assert.match(content(rp), /空白2日/);
+      h.type(form, "2026-12-16", started_on);
+      assert.match(content(rp), mode === "auto" ? /重複2日.*処方日より2日前.*原本で確認/s : /重複2日.*処方日より3日前.*原本で確認/s);
+      h.type(form, "2027-01-01", started_on);
+      assert.match(content(rp), /空白14日/);
+      h.type(form, "", started_on);
+      assert.doesNotMatch(content(rp), /空白14日|重複2日/);
+      assert.doesNotMatch(content(band), /前回終了翌日から/);
+    } finally {h.restore();}
+  }
+}
 module.exports = [whenPharmacy(collected("1423 checkRxStarts", checkRxStarts)),
-  whenPharmacy(collected("1878 checkRegularStarts", checkRegularStarts))];
+  whenPharmacy(collected("1878 checkRegularStarts", checkRegularStarts)),
+  whenPharmacy(collected("1878 checkStartDifferences", checkStartDifferences))];

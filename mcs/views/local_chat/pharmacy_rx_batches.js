@@ -397,7 +397,10 @@ function rxBatchPlan(grid, field, scope = null, range = "search") {
     else if (scope && !rows.every(row => scope.has(row))) reason = range === "search" ? "同じ剤に非表示の薬あり" : "同じ剤に対象外の薬あり";
     else if (input.validity?.badInput) reason = "入力途中";
     else if (field === "started_on") {
-      if (input.value && !rp.startFromBand && !(range === "continuation" && rp.periodOrigin === "auto")) reason = "開始日を個別に入力済み";
+      if (input.value && !rp.startFromBand && !(range === "continuation" && rp.periodOrigin === "auto")) {
+        reason = rp.periodOrigin === "auto" ? "前回から開始日を自動入力済み" :
+          rp.periodOrigin === "batch_reference" ? "前回終了翌日を選択済み" : "開始日を個別に入力済み";
+      }
       // Topical courses and a new Rp awaiting its form can still follow the common start.
       else if (["2", "5"].includes(rp.inputs.form.value)) reason = RX_EP_FORMS[rp.inputs.form.value];
       else if (prescription?.medication_changes?.length) reason = rxDayEvidence(grid, rows, prescription).changeReason;

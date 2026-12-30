@@ -1047,6 +1047,12 @@ function rxGrid(record, options = {}) {
     const countWarning = el("p", "", "rx-direction-warning hc-caution", {role: "status"});
     const splitHint = el("p", "用法が異なる薬は、その薬の操作から「ここから下を新しい剤に分ける」を選んでください。", "hc-quiet");
     const periodNote = el("p", "", "rx-period-note hc-quiet", {role: "status"});
+    const startDifference = el("p", "", "rx-period-note hc-caution", {role: "status"});
+    rp.showStartDifference = text => {
+      if (startDifference.textContent === text) return;
+      startDifference.textContent = text;
+      rp.refreshHead();
+    };
     rp.periodWarning = el("p", "", "rx-period-note hc-caution", {role: "status"});
     const op = rxMenuButton("剤の操作");
     const addDrug = el("button", "＋ 薬品を追加", "text-button rx-add-drug", {type: "button",
@@ -1081,7 +1087,7 @@ function rxGrid(record, options = {}) {
       el("div", null, "rx-detail-body", formNameBox,
         el("fieldset", null, "rx-detail-group rx-timings", el("legend", "服用時点"), ...timings,
           el("div", null, "rx-frequency", rxLabeled("1日の回数", perDay), rxLabeled("間隔（日）", interval)), directions.code),
-        el("fieldset", null, "rx-detail-group rx-period", el("legend", "服用期間"), rxLabeled("開始日", started), rxLabeled("終了日", ended), periodNote),
+        el("fieldset", null, "rx-detail-group rx-period", el("legend", "服用期間"), rxLabeled("開始日", started), rxLabeled("終了日", ended), periodNote, startDifference),
         routeBox), splitHint));
     detail.hidden = true;
     detail.id = "rx-rp-details-" + serial;
@@ -1155,7 +1161,7 @@ function rxGrid(record, options = {}) {
       }
       const missing = (requiredByRp.get(rp) || 0) + (grid.instructionUnconfirmedForRp?.(rp, requiredInputs) || 0);
       const cmp = comparisonByRp.get(rp) || null;
-      const period = [shortPeriod(started.value, ended.value), rp.previousEnd && "前回" + rp.previousEnd + "まで"].filter(Boolean).join("　");
+      const period = [shortPeriod(started.value, ended.value), rp.previousEnd && "前回" + rp.previousEnd + "まで", startDifference.textContent].filter(Boolean).join("　");
       const daysUnit = form.value && form.value !== "1" && form.value !== "2" ? "日間" : "日分";
       if (usage.value.trim()) retireLegacy(drugs);
       const daysText = rpDaysText(drugs, days.value, daysUnit, addNote);
@@ -1340,7 +1346,7 @@ function rxGrid(record, options = {}) {
     started.addEventListener("input", event => {
       if (event.rxFilled || event.draftRestored) return;
       const previous = rp.startFromCarried || ["auto", "batch_reference", "manual_retype_auto"].includes(rp.periodOrigin);
-      rp.periodOrigin = !started.value ? "cleared" : previous ? "manual_retype_auto" : "manual";
+      rp.periodOrigin = !started.value ? "cleared" : event.rxPreviousStart ? "batch_reference" : previous ? "manual_retype_auto" : "manual";
       rp.startFromBand = false;
       rp.startFromCarried = false;
       rp.startOrigin = "";

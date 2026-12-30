@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "前回の服用終了日と今回の開始日の差を剤ごとに表示",
+  "summary": "前回の定期内服が終わった翌日より処方日が遅いとき、同じ剤の全薬で前回の期間を照合できれば、原本を確認して前回終了翌日を選ぶか、開始日を指定できます。開始日を直すと、空白や重複の日数と、処方日より何日前かを表示します。",
+  "upgrade": "設定変更は不要です。処方日より前の候補は自動入力しません。前回終了翌日を選んでも服用期間は未確定です。",
+  "details": ["自動入力した開始日と個別に入力した開始日を、一括入力の対象外になった理由で区別します。"],
+  "refs": ["#1878", "#1751", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_rp_table.js", "mcs/views/local_chat/pharmacy_rx_batches.js"]
+}
