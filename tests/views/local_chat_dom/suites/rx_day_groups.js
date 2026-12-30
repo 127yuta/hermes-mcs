@@ -995,7 +995,7 @@ async function checkScheduleRecheck(h) {
     if (stale && body.schedule_preview.expected_revision) {
       Object.assign(result.validation, {stale: true, stale_reasons: ["usage_mismatch", "period_mismatch", "unknown_code"]});
       Object.assign(result, {continued_targets: [{rp_no: 2, positions: [2, 3, 4]}],
-        dropped_targets: [{rp_no: 3, positions: [5, 6, 7]}], newly_eligible_lines: [{position: 8, rp_no: 4}]});
+        dropped_targets: [{rp_no: 3, positions: [5, 6, 7], reasons: ["history_unchecked"]}], newly_eligible_lines: [{position: 8, rp_no: 4}]});
     }
     return reply;
   };
@@ -1006,7 +1006,8 @@ async function checkScheduleRecheck(h) {
   accept().click(); await settle();
   assert.deepEqual(requests().at(-1), {...initial, expected_revision: "a".repeat(64), expected_recheck: first});
   assert.match(impact(), /反映していません.*薬・用法.*服用期間.*引き続き対象.*剤2.*対象外.*剤3.*新しい候補（未選択）.*剤4.*合成錠D1/s);
-  assert.doesNotMatch(impact(), /synthetic-only|unknown_code/);
+  assert.match(impact(), /履歴を照合できません。処方履歴を確認してください/);
+  assert.doesNotMatch(impact(), /synthetic-only|unknown_code|history_unchecked/);
   assert.deepEqual(days(form), original);
   assert.equal(grid.bulkDays.value, "21");
   assert.deepEqual(checks(), [true, true, false, false]);
@@ -1084,6 +1085,7 @@ async function checkReceptionStart(h) {
       if (mode === "stale") {
         Object.assign(result.validation, {stale: true, stale_reasons: ["basis_changed", "drug_changed"]});
         result.removed_target_positions = [99, 8];
+        Object.assign(result.lines[0], {decision: "hold", reasons: ["history_unchecked"]});
       }
       if (mode === "revision") result.validation.current_revision = "c".repeat(64);
       if (mode === "proof") result.recheck = {opaque: "other-proof"};
@@ -1119,7 +1121,9 @@ async function checkReceptionStart(h) {
       assert.match(impact(), /反映していません/);
       if (mode === "stale") {
         assert.match(impact(), /試算の根拠.*薬の入れ替え.*選択から外れた行（変更前）　99行目、8行目/s);
-        assert.doesNotMatch(impact(), /合成錠D1/);
+        assert.match(impact(), /履歴を照合できません。処方履歴を確認してください/);
+        assert.ok(h.run("rxProblems")(form).some(issue => issue.input === band));
+        assert.doesNotMatch(impact(), /合成錠D1|history_unchecked/);
       }
     }
     button(area, "変更を取り消す").click();
@@ -1137,3 +1141,52 @@ async function checkReceptionStart(h) {
   assert.equal(h.created().length + h.updated().length, 0);
 }
 module.exports.push(whenPharmacy(collected("1783 受付の開始日変更は試算の全対象を照合し、個別入力と消去を保つ", () => withDialogs(checkReceptionStart))));
+
+async function checkPendingStartAndDays(h) {
+  for (const grouped of [false, true]) {
+    const lines = [1, 2].map(n => rxElectronicLine("合成錠" + n, {rp_no: n, drug_code: "69000000" + n,
+      days: grouped && n === 2 ? 7 : 14}));
+    const form = await copy(h, record(lines)), {grid} = form;
+    const band = form.querySelector('[name="start_all"]'), shortcuts = form.querySelector(".rx-shortcuts");
+    const problems = () => h.run("rxProblems")(form);
+    button(form, "受付・処方元").click();
+    h.type(form, "2026-12-23", band);
+    h.type(form, "2026-12-25", band);
+    h.flush(); await settle();
+    assert.ok(grid.bulkStart);
+    button(form, "処方内容").click();
+    open(form);
+    if (grouped) {
+      select(); enter(h, "21");
+      button(dialog(), "個別に直す").click();
+    }
+    const pending = grid.bulkDays;
+    assert.ok(shortcuts.contains(pending));
+    assert.ok(problems().some(issue => issue.input === band));
+    button(form, "受付・処方元").click();
+    button(form, "変更を取り消す").click();
+    assert.equal(band.value, "2026-12-23");
+    assert.ok(document.activeElement === band && form.contains(pending));
+    assert.ok(problems().some(issue => issue.input === pending));
+    button(form, "処方内容").click();
+    if (grouped) {
+      button(form, "日数の変更に戻る").click();
+      assert.equal(grid.bulkDays.value, "21");
+      cancel();
+    } else {
+      open(form);
+      assert.ok(document.activeElement === pending && grid.bulkDays === pending);
+      button(form, "一括入力をやめる").click();
+      assert.ok(!grid.bulkDays && document.activeElement === button(form, "日数だけ違う"));
+      open(form);
+      h.type(form, "21", grid.bulkDays);
+      await h.applyBatch(button(form, "日数を反映"));
+      assert.deepEqual(days(form), ["21", "21"]);
+    }
+    assert.ok(!grid.bulkDays && !grid.bulkStart);
+    assert.equal(problems().length, 0);
+    assert.ok(grid.rps().every(rp => rp.inputs.started_on.value === "2026-12-23"));
+    assert.equal(h.created().length + h.updated().length, 0);
+  }
+}
+module.exports.push(whenPharmacy(collected("1783 受付の開始日変更を取り消しても処方内容で日数を編集できる", () => withDialogs(checkPendingStartAndDays))));

@@ -801,6 +801,8 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
   };
 }
 
+const RX_SCHEDULE_HISTORY_WARNING = "履歴を照合できません。処方履歴を確認してください";
+
 // Display the server's dates and set differences. Days and dispensed quantities are not dose counts.
 function rxScheduleResult(lines, sent, {evidence = false} = {}) {
   const warnings = {
@@ -811,7 +813,7 @@ function rxScheduleResult(lines, sent, {evidence = false} = {}) {
     unconfirmed_shortening_basis: "日数を短くする根拠が未確認です", schedule_intersection_new: "別の指示や予定と重なります",
     target_missing_after: "変更後の対象がありません", added_after_selection: "選択後に追加された薬です",
     shared_rp: evidence ? "この薬だけの試算です。処方内容で同じ剤のほかの薬も確認してください" : "同じ剤の薬をすべて選んでください",
-    history_unchecked: "履歴を照合できません。処方履歴を確認してください",
+    history_unchecked: RX_SCHEDULE_HISTORY_WARNING,
     effective_days_unconfirmed: "照会後の日数が未確認です",
   };
   const dose = (point, year) => {
@@ -1004,13 +1006,22 @@ function rxScheduleImpact(form, capture) {
           const result = await request.read(baseline, query);
           if (!current()) {if (active === run) clear(); return;}
           const validation = result?.validation;
+          // A stale projection cannot supply dose comparisons. Keep the reason for the hold.
+          const explainChange = text => {
+            const unchecked = item => Array.isArray(item?.reasons) && item.reasons.includes("history_unchecked");
+            if (Array.isArray(result?.dropped_targets) && result.dropped_targets.some(unchecked) ||
+                Array.isArray(result?.lines) && result.lines.some(line => positions.includes(line?.position) && unchecked(line))) {
+              text += RX_SCHEDULE_HISTORY_WARNING + "。";
+            }
+            return explain(text, targetDetails(result, sent));
+          };
           if (field === "on_hand_days" && (validation?.stale || !Array.isArray(validation?.unverified_supply_positions) ||
               validation.unverified_supply_positions.length)) {
             return explain("手持ちの使用記録を確認できません。残薬調整を再読み込みしてください。");
           }
           if (validation?.stale || accept && (result?.revision !== run.revision || run.recheck && !rxEqual(result?.recheck, run.recheck)) ||
               validation?.current_revision !== undefined && validation.current_revision !== result?.revision) {
-            return explain("根拠が変わりました。変更は反映していません。", targetDetails(result, sent));
+            return explainChange("根拠が変わりました。変更は反映していません。");
           }
           if (!/^[a-f0-9]{64}$/.test(result?.revision) || !Array.isArray(result.lines) || validation?.partial_allowed !== false ||
               validation.stale !== false || typeof validation.applicable !== "boolean" || result.lines.length !== lines.length ||
@@ -1053,7 +1064,7 @@ function rxScheduleImpact(form, capture) {
           const manualPositions = undated.map(line => line.position);
           if (accept) {
             if (!(applicable || manual) || !rxEqual(manualPositions, run.manualPositions))
-              return explain("服用予定が変わりました。変更は反映していません。", targetDetails(result, sent));
+              return explainChange("服用予定が変わりました。変更は反映していません。");
             clear();
             accept();
             return;
@@ -1596,6 +1607,8 @@ function rxDaySelection(candidates, prior, {input, accept, edit, impact}) {
 
 function rxBatchDays(form, bulk, {counter, unmark, changed, resume, message, focusField, patientId}) {
   const grid = form.grid;
+  // The reception panel shares the layout class but disappears when its date is cancelled.
+  const dayHost = form.querySelector(".rx-shortcuts").querySelector(".rx-starts");
   let draft = null, dialog = null, reception = 0;
   const context = () => {
     const {patient_id, prescription_id, version} = grid.viewSource?.() || {};
@@ -1847,7 +1860,7 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, resume, message, foc
         cancel.onclick = () => finish(reopen);
         grid.bulkDays = reopen;
         bulk.append(reopen, cancel);
-        form.querySelector(".rx-starts").append(bulk);
+        dayHost.append(bulk);
         revealEditorField(entry.input);
         focusField(entry.input);
         entry.input.select();
@@ -1874,7 +1887,7 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, resume, message, foc
       input.select();
       return;
     }
-    if (!bulk.parentNode) form.querySelector(".rx-starts").append(bulk);
+    if (!bulk.parentNode) dayHost.append(bulk);
     bulk.append(list, field, accept, cancel, impact.box);
     if (excluded) bulk.append(el("span", excluded, "hc-quiet"));
     input.focus();
