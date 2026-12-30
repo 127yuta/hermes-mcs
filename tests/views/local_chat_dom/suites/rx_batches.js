@@ -766,7 +766,7 @@ async function checkInstructionRules() {
     h.type(form, "14", grid.bulkDays); button(form, "日数を反映").click();
     assert.ok(rps[1].inputs.days.value === "7" && /対象の薬や指示が変わりました/.test(content(form)));
     button(form, "一括入力をやめる").click();
-    button(form, "＋ 複雑な調製・投与指示を追加").click(); button(form, "日数だけ違う").click();
+    button(form, "＋ 調製・投与指示").click(); button(form, "日数だけ違う").click();
     assert.ok(grid.bulkDays === null && /未反映の追加指示/.test(content(form)) && document.activeElement === grid.instructionInput);
     grid.clearInstructionEditor(); grid.loadInstructions([]); button(form, "日数だけ違う").click();
     grid.split(grid.rows()[1]); h.type(form, "14", grid.bulkDays); button(form, "日数を反映").click();

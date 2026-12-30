@@ -333,7 +333,7 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
   }
   if (book) {
     if (draft.patient === "unknown") identify("patient_confirmed", "電子お薬手帳QR");
-    advice.textContent = canLink ? "電子お薬手帳QRの調剤内容も登録します。" : "処方のみ登録します。調剤資料との照合は薬剤師が行います。";
+    advice.textContent = canLink ? "処方と調剤内容を登録" : "処方のみ登録します。調剤資料との照合は薬剤師が行います。";
   } else {
     if (!canLink && !books?.size) return null;
     if (canLink) container.append(rxLabeled("一緒に登録する調剤資料", select));

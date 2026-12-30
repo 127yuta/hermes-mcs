@@ -59,6 +59,14 @@ function withPages(perRp, check) {
 function checkRpPages() {
   withPages(2, ({h, form, grid, port, prev, next, range, visible, resize, focus, api}) => {
     const rows = grid.rows(), before = JSON.stringify(grid.collect());
+    assert.equal(prev.parentNode.dataset.singlePage, "false");
+    port.clientHeight = 8000;
+    resize();
+    assert.equal(prev.parentNode.dataset.singlePage, "true");
+    assert.ok(rows.every(visible));
+    port.clientHeight = 300;
+    resize();
+    assert.equal(prev.parentNode.dataset.singlePage, "false");
     const draft = h.run("rxDraftRows")(form, grid);
     const field = form.querySelector('[name="rx_rows"]'), snapshot = field.value;
     const seen = [];

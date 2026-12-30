@@ -1507,7 +1507,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const band = el("div", null, "rx-recv", {role: "group", "aria-label": "受付"},
     rxLabeled("受付日時（日本時間）", received), rxLabeled("開始日を一括入力", startAll), doButton);
   if (current || copiedFrom || options.origin) doButton.hidden = true;
-  if (options.origin) origin.textContent = `${options.origin.label}から作成`;
+  if (options.origin) origin.textContent = options.read ? options.origin.label : `${options.origin.label}から作成`;
   if (copiedFrom) origin.textContent = `履歴指定　${copiedFrom.issued_on ? dayLabel(copiedFrom.issued_on) + "の" : ""}処方から作成（第${copiedFrom.version}版）`;
 
   const note = el("textarea", null, "", {name: "note", rows: 2, maxLength: 500, value: record?.note || ""});

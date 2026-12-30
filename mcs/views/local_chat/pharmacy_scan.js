@@ -825,8 +825,9 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   function describe(entry) {
     const {state, note, back} = entry;
     const others = remaining() - Number(available(entry));
-    const label = entry.uncertain ? "登録結果が不明" : unavailable[state] || "入力中";
-    note.textContent = label + (others ? `　ほかに未保存の処方が${others}件あります。` : "");
+    const warning = entry.uncertain ? "登録結果が不明" : unavailable[state];
+    note.textContent = [warning, others && `ほかに未保存の処方が${others}件`].filter(Boolean).join("　");
+    note.hidden = !note.textContent;
     back.hidden = pending.size === 1 && !book(entry.draft);
     back.disabled = entry.uncertain;
   }
