@@ -14,7 +14,7 @@ _DAY_KEYS = dict(zip("月火水木金土日", WEEKDAYS, strict=True))
 _DAY = r"[月火水木金土日](?:曜(?:日(?!曜))?)?"
 _WEEKDAYS = re.compile(rf"(?:毎週)?({_DAY}(?:[・、,/と]?{_DAY}){{0,6}})(?:のみ|だけ)?(?:に?(?:服用|内服)(?:する)?)?")
 _DAY_LIST = re.compile(rf"毎週|[月火水木金土日]曜|{_DAY}(?:[・、,/と]?{_DAY}){{1,6}}")
-_LIMITED_DAY = re.compile(r"[月火水木金土日](?:のみ|だけ|に(?:限|服用|内服|飲))")
+_LIMITED_DAY = re.compile(r"[月火水木金土日](?:のみ|だけ|に(?:限|服用|内服|飲)|朝|昼|夕|夜|起床時|就寝|寝る前|眠前|空腹時|食[前後間])")
 _DAY_LIMIT = re.compile(
     r"(?:^|[^\w]|毎週|朝|昼|夕|夜|起床時|就寝[前時]?|寝る前|眠前|空腹時|食(?:直?[前後]|事中|間|2時間後)|"
     r"分[0-9一二三四五六七八九十]{1,2}|回|錠|包|カプセル|滴|枚|本|個|(?i:mg|g|ml|μg)|(?:服用|内服)(?!日)|は)"
@@ -37,7 +37,8 @@ _FREQUENCY = re.compile(
     rf"{_NUMBER}(?:週|[かカヶケ箇]?月)間?(?:毎|ごと|おき|置き)")
 _DAY_INTERVAL = re.compile(
     rf"(?:{_RANGE}|{_NUMBER})日(?:おき|置き)|"
-    rf"(?:{_RANGE}|[2-9二三四五六七八九十]|[1-9一二三四五六七八九十][0-9一二三四五六七八九十]{{1,2}})日(?:ごと|毎|に{_NUMBER}[回度])")
+    rf"(?:{_RANGE}|[2-9二三四五六七八九十]|[1-9一二三四五六七八九十][0-9一二三四五六七八九十]{{1,2}})日"
+    rf"(?:ごと|毎|に{_NUMBER}回|に[1-9一二三四五六七八九十]度)")
 _DATE_LABEL = re.compile(r"(?:年|交付|処方|調剤|服用)月日(?!曜)")
 _END = re.compile(r"(?:(\d{4})[年/])?(\d{1,2})[月/](\d{1,2})日?まで(?:服用|内服)?")
 _ISO_END = re.compile(r"(\d{4}-\d{2}-\d{2})まで(?:服用|内服)?")
@@ -78,7 +79,9 @@ def clauses(text, daily=None):
     current = next(parts, None)
     for part in parts:
         combined = current + "、" + part
-        if weekday_key(combined) or _COUNT_LIST.fullmatch(combined) or (daily and daily(combined)):
+        # 「月1、2回 朝食後」の回数の中だけをつなぎ、次の句まで取り込まない。
+        counts = _COUNT_LIST.search(combined)
+        if weekday_key(combined) or (counts and counts.end() > len(current)) or (daily and daily(combined)):
             current = combined
         else:
             yield current

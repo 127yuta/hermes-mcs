@@ -550,13 +550,15 @@ class CourseScheduleTests(TestCase):
     def test_unresolved_frequencies_and_explicit_iso_end_in_comments(self):
         for note in ("週1〜2回", "週2〜3日", "月二〜三回", "週1", "週に２", "奇数日", "偶数日", "3日ごと",
                      "毎週月 朝食後", "毎週日 夕食後", "毎週火 起床時", "週に数回", "月1、2回", "3日に1度",
+                     "月 朝食後", "日 夕食後", "月1、2回服用", "月1、2回 朝食後", "金 就寝前",
                      "2日おき", "12日ごと", "三日毎", "２〜３日毎", "週末のみ", "1滴月のみ", "1枚月のみ",
                      "朝食後5mg月のみ", "2027-01-11まで", "2027-01-09まで", "2027-01-09から"):
             with self.subTest(note=note):
                 plan = _plan(comment=note)
                 self.assertIsNone(plan["planned_doses"])
                 self.assertIn("free_text_non_daily", plan["unresolved_reasons"])
-        for note in ("水のみで服用してください", "分包紙に平日を印字", "12月1回受診", "2027-01-10まで"):
+        for note in ("水のみで服用してください", "分包紙に平日を印字", "12月1回受診", "2027-01-10まで",
+                     "3日に38度の発熱", "毎日 朝食後", "翌日 朝食後", "1日 朝食後"):
             with self.subTest(note=note):
                 self.assertEqual(_plan(comment=note)["planned_doses"], 7)
 
