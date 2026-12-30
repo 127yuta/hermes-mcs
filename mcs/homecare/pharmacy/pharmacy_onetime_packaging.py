@@ -1,9 +1,8 @@
 """処方の版と調剤グループに「今回だけ」の印を結び、次回に提案できる包装だけを判定する。"""
 from copy import deepcopy
-import re
 
 from homecare_records import calendar_date
-from mcs_util import canonical, payload_hash, positive
+from mcs_util import canonical, payload_hash, positive, valid_hash
 import pharmacy_expected as expected
 from pharmacy_instruction_fields import calendar_span
 import pharmacy_instructions as instructions
@@ -147,8 +146,7 @@ def _binding(marker, rx, ids):
 
 
 def _check_reference(ref):
-    _check(positive(ref["prescription_id"]) and positive(ref["version"])
-           and re.fullmatch("[0-9a-f]{64}", ref["digest"]))
+    _check(positive(ref["prescription_id"]) and positive(ref["version"]) and valid_hash(ref["digest"]))
 
 
 def source_binding(rx):
