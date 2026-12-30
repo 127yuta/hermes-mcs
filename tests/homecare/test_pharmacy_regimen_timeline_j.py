@@ -13,6 +13,7 @@ import homecare_settings
 import homecare_testkit as kit
 import pharmacy_read_session as read_session
 import pharmacy_rx_products as products
+import pharmacy_unconfirmed_regular_starts as starts
 import rx_timeline_cases as catalog
 from rx_testkit import line
 from techo_testkit import encode, example
@@ -23,7 +24,7 @@ DROP_USAGE = "１日１回　点眼"
 TEA_CODE = "690000301"
 PRODUCTS = {
     "690000101": {"name": "合成薬A", "unit": "錠", "form_code": "1", "generic_name": "合成成分A", "generic": False},
-    "690000112": {"name": "合成薬Z", "unit": "錠", "form_code": "1", "generic_name": "合成成分Z", "generic": False},
+    "690000791": {"name": "合成薬Z", "unit": "錠", "form_code": "1", "generic_name": "合成成分Z", "generic": False},
     "690000201": {"name": "合成drop", "unit": "本", "form_code": "6", "generic_name": "合成点眼成分", "generic": False},
     TEA_CODE: {"name": "合成湯薬", "unit": "包", "form_code": "", "generic_name": "合成湯薬成分", "generic": False},
 }
@@ -104,19 +105,37 @@ class RegimenTimelineJ(TestCase):
         regular, prn_source, untouched = (scenario["lines"][key] for key in ("A", "T", "Z"))
         rows = [
             chosen(line(regular["name"], 1, drug_code="690000101", amount=regular["daily"], unit=regular["unit"],
-                        days=regular["days"], timings=regular["timings"], per_day=len(regular["timings"]),
-                        started_on=facts["starts"]["A"])),
+                        days=regular["days"], timings=regular["timings"], per_day=len(regular["timings"]))),
             chosen(line(prn_source["name"], 2, form="2", drug_code="690000101", amount=prn_source["single"],
                         unit=prn_source["unit"], times=prn_source["times"], usage="合成疼痛時")),
-            chosen(line(untouched["name"], 3, drug_code="690000112", amount=untouched["daily"], unit=untouched["unit"],
+            chosen(line(untouched["name"], 3, drug_code="690000791", amount=untouched["daily"], unit=untouched["unit"],
                         days=untouched["days"], timings=untouched["timings"], per_day=len(untouched["timings"]))),
         ]
+        # 前回の期間が未確定のとき、定期と頓用を同時に指定しても日付は定期にだけ入る。
+        previous = {"prescription_id": 11, "version": 3, "prescription_kind": "regular", "period_confirmed": False}
+        entries = []
+        for pos, row in enumerate(rows, 1):
+            current = dict(row, position=pos)
+            entry = {"current_line": current}
+            if row["line_kind"] == "regular":
+                entry.update(previous_prescription=previous, previous_line=dict(current, ended_on="2027-01-03"))
+            entries.append(entry)
+        plan = starts.plan_candidates({"issued_on": DAY, "prescription_kind": "regular"}, entries)
+        applied = starts.apply_batch_start(plan, [1, 2], scenario["entry"]["batch_start"])
+        self.assertEqual(applied["applied_rp_nos"], [1])
+        self.assertEqual([r["rp_no"] for r in applied["rejected_rp_nos"]], [2])
+        for date, row in zip(applied["lines"], rows, strict=True):
+            self.assertEqual(date["rp_no"], row["rp_no"])
+            row.update(started_on=date["started_on"], ended_on=date["ended_on"])
         record = self.create(self.values(rows))
         saved = record["lines"]
         self.assertEqual((saved[0]["started_on"], saved[0]["days"]), (facts["starts"]["A"], regular["days"]))
         self.assertEqual((saved[1]["times"], saved[1]["days"], saved[1]["started_on"], saved[1]["ended_on"]),
                          (prn_source["times"], None, facts["starts"]["T"], None))
+        self.assertEqual(saved[1]["timings"], [])
         self.assertEqual((saved[2]["started_on"], saved[2]["ended_on"]), (None, None))
+        self.assertEqual((saved[2]["days"], saved[2]["timings"], saved[2]["dosage"]["amount"]),
+                         (untouched["days"], untouched["timings"], untouched["daily"]))
         self.assertEqual(saved[1]["drug_name"], saved[0]["drug_name"])
         reread = self.read_back(record)
         self.assertEqual(reread["lines"], saved)
@@ -137,7 +156,7 @@ class RegimenTimelineJ(TestCase):
         self.assertNotEqual(initial_timing["A"], initial_timing["B"])
         untouched = scenario["lines"]["Z"]
         rows = [drop(1, "A", initial_timing["A"]), drop(2, "B", initial_timing["B"]),
-                chosen(line(untouched["name"], 3, drug_code="690000112", amount=untouched["daily"],
+                chosen(line(untouched["name"], 3, drug_code="690000791", amount=untouched["daily"],
                             unit=untouched["unit"], days=untouched["days"], timings=untouched["timings"],
                             per_day=len(untouched["timings"])))]
         record = self.create(self.values(rows))
@@ -152,8 +171,9 @@ class RegimenTimelineJ(TestCase):
         correction[0]["timings"] = [scenario["entry"]["timing"]]
         corrected = self.update(record, {"lines": correction, "prep_groups": [], "mixes": []})
         self.assertEqual((corrected["version"], corrected["lines"][0]["timings"]), (2, [facts["times"]["A"]]))
-        self.assertEqual(corrected["lines"][1:], saved[1:])
+        self.assertEqual(corrected["lines"], correction)
         reread = self.read_back(corrected)
+        self.assertEqual(reread["lines"], correction)
         self.assertEqual((reread["lines"][0]["timings"], reread["lines"][1]["timings"]),
                          ([facts["times"]["A"]], [facts["times"]["B"]]))
         master = reread["direction_masters"][DROP_CODE]
@@ -165,10 +185,33 @@ class RegimenTimelineJ(TestCase):
         with self.assertRaises(InvalidFields) as caught:
             self.preview(self.values(broken))
         self.assertIn("lines.1.direction.site", caught.exception.fields)
-        with self.assertRaises(InvalidFields):
+        with self.assertRaises(InvalidFields) as create_error:
             self.write("prescription.create", {"request_key": self.request_key(), "values": self.values(broken),
                                                "expected_digest": "0" * 64})
+        self.assertIn("lines.1.direction.site", create_error.exception.fields)
+        with self.assertRaises(InvalidFields) as update_error:
+            self.write("prescription.update", {"id": corrected["prescription_id"], "expected_version": corrected["version"],
+                                               "values": {"lines": broken, "prep_groups": [], "mixes": []},
+                                               "expected_digest": "0" * 64})
+        self.assertIn("lines.1.direction.site", update_error.exception.fields)
+        self.assertEqual(self.read_back(corrected)["lines"], correction)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM pharmacy_prescriptions").fetchone()[0], before)
+
+    def test_j06_seven_packages_in_the_original_do_not_supply_a_duration(self):
+        scenario = catalog.replay("J06")
+        event = scenario["events"][0]["detail"]
+        self.assertIsNone(event["meaning"])
+        count, unit = event["count"], event["unit"]
+        raw = example(date="R090104")[:7] + [
+            f"201,1,合成湯薬,{count},{unit},2,{TEA_CODE},1,,,",
+            f"301,1,合成の湯薬用法,{count},{unit},7,1,,1",
+        ]
+        draft = self.scan(encode(raw))
+        row, = draft["record"]["lines"]
+        self.assertIn({"kind": "quantity", "rp": 1, "read": f"{count}{unit}"}, draft["checks"])
+        self.assertIn({"kind": "amount", "line": 1, "read": f"{count}{unit}"}, draft["checks"])
+        self.assertEqual((row["days"], row["times"], row["dosage"]["amount"]), (None, None, ""))
+        self.assertFalse(any(check["kind"] == "drug_conflict" for check in draft["checks"]))
 
     def test_j06_decoction_quantity_is_registered_as_a_total_without_days(self):
         scenario = catalog.replay("J06")
@@ -182,7 +225,13 @@ class RegimenTimelineJ(TestCase):
         scanned = draft["record"]["lines"][0]
         self.assertEqual((scanned["direction"]["form"], scanned["days"], scanned["times"]), ("", None, None))
         self.assertIn({"kind": "quantity", "rp": 1, "read": "7日分"}, draft["checks"])
-        self.assertEqual((scanned["dosage"]["amount"], scanned["dosage"]["potency"]), ("", ""))
+        self.assertIn({"kind": "form", "rp": 1, "read": "7"}, draft["checks"])
+        self.assertIn({"kind": "amount", "line": 1, "read": "3g"}, draft["checks"])
+        conflict, = [check for check in draft["checks"] if check["kind"] == "drug_conflict"]
+        self.assertEqual((conflict["read"], conflict["master"], conflict["unit"], conflict["master_unit"]),
+                         ("合成湯薬原料", "合成湯薬", "g", "包"))
+        self.assertEqual((scanned["dosage"]["amount"], scanned["dosage"]["potency"], scanned["dosage"]["unit"]),
+                         ("", "", "g"))
 
         chosen_line = chosen(line("合成湯薬", 1, form="9", drug_code=TEA_CODE, amount=source["quantity"],
                                   unit=source["unit"], usage="合成の湯薬用法"))
