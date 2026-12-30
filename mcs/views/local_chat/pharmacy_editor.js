@@ -2451,19 +2451,19 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   // A course edit invalidates the comparison even for a retyped suggestion.
   // Probe blank periods for display only, preserving the actual origin for saving.
-  const manuallyEntered = rp => ["manual", "manual_retype_auto"].includes(rp.periodOrigin);
-  const compareManualStarts = async (submission, active) => {
+  const explicitStart = rp => ["manual", "manual_retype_auto", "batch_reference"].includes(rp.periodOrigin);
+  const compareExplicitStarts = async (submission, active) => {
     const {input, periods, submitted} = submission;
     if (!canCompareStarts(submission) || copySource?.voided_at || !copySource?.period_confirmed_at || !copySource.period_confirmed_by ||
         copySource.version !== copiedFrom.version || copySource.prescription_id !== copiedFrom.id) return;
-    const manual = new Set();
+    const explicit = new Set();
     for (const {rp, row} of submitted.sent) {
       const end = copySource.lines[row.loadedPosition - 1]?.ended_on;
-      if (manuallyEntered(rp) && rp.inputs.form.value === "1" && rxCarryDay(rp.inputs.started_on.value) &&
-          !startBasis?.dates.has(rp) && rxCarryDay(end)) manual.add(rp);
+      if (explicitStart(rp) && rp.inputs.form.value === "1" && rxCarryDay(rp.inputs.started_on.value) &&
+          !startBasis?.dates.has(rp) && rxCarryDay(end)) explicit.add(rp);
     }
-    if (!manual.size) return;
-    const project = (items, blank) => items.map((item, i) => manual.has(submitted.sent[i].rp) ? {...item, ...blank} : item);
+    if (!explicit.size) return;
+    const project = (items, blank) => items.map((item, i) => explicit.has(submitted.sent[i].rp) ? {...item, ...blank} : item);
     const probe = {...submission, input: {...input, lines: project(input.lines, {started_on: null, ended_on: null})},
       periods: {...periods, period_origins: project(periods.period_origins, {origin: "unknown_draft"})}};
     const current = startScope(submitted), generation = edits;
@@ -2472,7 +2472,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     try {
       const data = await inspect(probe, {regular_starts: true});
       if (!valid() || !data.regular_starts || data.period_review?.can_register !== true) return;
-      plan = startPlan(probe, data.regular_starts, rp => manual.has(rp));
+      plan = startPlan(probe, data.regular_starts, rp => explicit.has(rp));
     } catch {
       if (valid() && !regularNotice.textContent) regularNotice.textContent = "前回の終了日との差を取得できません。";
       return;
@@ -2636,7 +2636,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       read?.duplicate(data.duplicate);
       showMatches(data);
       drawComparison(data, submission);
-      if (data.period_review?.can_register === true) await compareManualStarts(submission, () => !busy && active());
+      if (data.period_review?.can_register === true) await compareExplicitStarts(submission, () => !busy && active());
     } catch (error) {
       if (!active() || !scope.current() || !scope.writable()) return;
       comparisonFailed();

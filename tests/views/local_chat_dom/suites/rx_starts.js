@@ -247,9 +247,9 @@ async function checkStartDifferences() {
     "earlyExcluded", "earlyFailure", "earlySame", "earlyKey"]) {
     const h = rxWorkspaceHarness({pharmacist: true});
     try {
-      const retype = mode.startsWith("retype");
+      const retype = mode.startsWith("retype"), fortnight = retype || mode === "choose";
       const lines = [1, 2].map(i => rxElectronicLine("合成錠" + i, {drug_code: String(690000001 + i),
-        days: retype ? 14 : 7, started_on: retype ? "2026-12-04" : "2026-12-11", ended_on: "2026-12-17"}));
+        days: fortnight ? 14 : 7, started_on: fortnight ? "2026-12-04" : "2026-12-11", ended_on: "2026-12-17"}));
       const source = rxPreviousRecord({lines, rp_numbers: [1, 1], effective_source_id: 31, prep_groups: [], mixes: []});
       if (mode === "earlyUnconfirmed") source.period_confirmed_at = null;
       const early = mode.startsWith("early"), auto = mode === "auto" || mode === "retypeAuto" || mode.startsWith("earlyAuto");
@@ -268,7 +268,7 @@ async function checkStartDifferences() {
           ...(!auto && {before_issued_diff: 1, paper_source_check_required: true, start_choices: [
             {kind: "from_previous_next_day", label: "前回終了翌日から", started_on: next},
             {kind: "specify_start_date", label: "開始日を指定", started_on: null}]})}));
-        if (mode === "earlyExcluded" || retype && body.values.lines[0].days === 28) entries[1].decision = "excluded";
+        if (mode === "earlyExcluded" || fortnight && body.values.lines[0].days === 28) entries[1].decision = "excluded";
         if (mode === "mixed") entries[1].start_choices[0].started_on = "2026-12-16";
         if (mode === "missing") delete entries[1].start_choices;
         if (mode === "invalid") entries[1].previous_ended_on = "2026-11-31";
@@ -417,8 +417,22 @@ async function checkStartDifferences() {
           h.flush();
           await settle();
           assert.equal(started_on.value, next);
-          assert.equal(ended_on.value, "2026-12-24");
-          assert.match(content(rp), /処方日より1日前/);
+          assert.equal(ended_on.value, "2026-12-31");
+          const warning = /処方日より1日前.*原本で確認/s;
+          assert.match(content(rp), warning);
+          for (const days of ["28", "14"]) {
+            h.type(form, days, rp.inputs.days);
+            assert.doesNotMatch(content(rp), warning);
+            await settle();
+            h.flush();
+            await settle();
+            assert.equal(started_on.value, next);
+            assert.equal(ended_on.value, days === "28" ? "2027-01-14" : "2026-12-31");
+            assert.equal(rp.periodOrigin, "batch_reference");
+            assert.doesNotMatch(content(band), /前回終了翌日から/);
+            if (days === "28") assert.doesNotMatch(content(rp), warning);
+            else assert.match(content(rp), warning);
+          }
           await button(form, "同じ内容").onclick();
           await settle();
           const [[, body]] = h.created();
