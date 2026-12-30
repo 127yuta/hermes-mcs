@@ -60,11 +60,10 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
     // Only share an identical next-time sentence and evidence for the same stored line.
     // An unfamiliar sentence stays intact and separate, never inferred from its label.
     const groups = [];
-    // Collapse whitespace only for detecting names that look alike in the table.
-    const displayKey = name => name.replace(/[ \t\r\n]+/g, " ");
+    // Fold names only to decide when to show row labels. Matching still uses the original name.
     const repeated = new Set(), seen = new Set();
     for (const {drug} of sent) {
-      const key = displayKey(drug.drug_name);
+      const key = rxSourceFold(drug.drug_name);
       if (seen.has(key)) repeated.add(key);
       seen.add(key);
     }
@@ -96,7 +95,7 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
       // Preview positions address the submitted draft. Show the editor's RP and drug labels,
       // never a stored position or an ordinal inferred from the timing groups.
       const target = Number.isInteger(entry.position) && sent[entry.position - 1];
-      const location = target?.drug?.drug_name === entry.drug_name && repeated.has(displayKey(entry.drug_name)) && target.row.drugLabel;
+      const location = target?.drug?.drug_name === entry.drug_name && repeated.has(rxSourceFold(entry.drug_name)) && target.row.drugLabel;
       const repeatsLabel = entry.label === "次回要確認" && next === "次回は要確認";
       body.append(plainRow([
         el("div", null, "", el("strong", entry.drug_name), location ? el("p", location, "hc-quiet") : null, el("span", entry.label)),

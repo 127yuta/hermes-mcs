@@ -1226,19 +1226,37 @@ async function checkNextRegularTimings() {
     assert.equal(duplicate.length, 2);
     assert.match(content(duplicate[0]), /見本錠A.*剤1 薬剤1/s);
     assert.match(content(duplicate[1]), /見本錠A.*剤1 薬剤2/s);
-    const namesWithSpaces = ["見本錠A 5mg", "見本錠A  5mg"];
-    [a, b].forEach((row, i) => {row.inputs.drug_name.value = namesWithSpaces[i];});
-    const before = JSON.stringify(grid.collect());
-    await open();
-    const sameDisplay = headers("rowheader");
-    assert.deepEqual(sameDisplay.map(cell => cell.querySelector("strong").textContent), namesWithSpaces);
-    assert.match(content(sameDisplay[0]), /剤1 薬剤1/);
-    assert.match(content(sameDisplay[1]), /剤1 薬剤2/);
-    assert.equal(JSON.stringify(grid.collect()), before);
-    // A matching display name alone cannot identify the submitted line.
-    override = {drug_name: namesWithSpaces[1]};
-    await open();
-    assert.doesNotMatch(content(headers("rowheader")[1]), /薬剤[12]/);
+    for (const [left, right, repeated] of [
+      ["見本錠A 5mg", "見本錠A  5mg", true],
+      ["見本錠Ａ ５ｍｇ", "見本錠a5MG", true],
+      ["見本Ｃ錠　5mg", "見本\tc錠５ＭＧ", true],
+      ["ガゼ錠Ｂ ２mg", "ｶﾞｾﾞ錠b　2MG", true],
+      ["合成錠ß", "合成錠SS", true],
+      ["合成錠ı", "合成錠i", false],
+      ["ガゼ錠Ｂ ２mg", "ｶﾞｾﾞ錠b　3MG", false],
+      ["ガゼ錠", "がぜ錠", false],
+    ]) {
+      a.inputs.drug_name.value = left;
+      b.inputs.drug_name.value = right;
+      const before = JSON.stringify(grid.collect());
+      override = {};
+      await open();
+      const displayed = headers("rowheader");
+      assert.deepEqual(displayed.map(cell => cell.querySelector("strong").textContent), [left, right]);
+      if (repeated) {
+        assert.match(content(displayed[0]), /剤1 薬剤1/);
+        assert.match(content(displayed[1]), /剤1 薬剤2/);
+        // A matching display key alone cannot identify the submitted line.
+        override = {drug_name: right};
+        await open();
+        const mismatched = headers("rowheader");
+        assert.equal(mismatched.length, 3);
+        assert.equal(mismatched[1].querySelector("strong").textContent, right);
+        assert.doesNotMatch(content(mismatched[1]), /薬剤[12]/);
+      } else assert.doesNotMatch(content(node), /薬剤[12]/);
+      assert.equal(JSON.stringify(grid.collect()), before);
+    }
+    b.inputs.drug_name.value = a.inputs.drug_name.value;
     override = {position: null, source_ref: ref, text: "朝は前回非交付。次回は自動追加せず確認"};
     await open();
     const previous = headers("rowheader")[1];
