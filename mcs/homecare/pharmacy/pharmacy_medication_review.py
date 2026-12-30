@@ -981,6 +981,8 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
             result["current_editions"] = editions
         choices = history.choices(db, patient, headers, issued_on, on, through, used, current, editions)
         result.update(issued_on=issued_on, unresolved=choices["unresolved"])
+        if choices.get("withheld_regulars"):
+            result["withheld_regulars"] = choices["withheld_regulars"]
     result["omitted"] = choices.get("previous_omitted")
 
     # 前回Doと保存時の source_key は従来どおり。処方日指定の定期照合だけ、記録した診療科も区別する。
@@ -996,7 +998,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
     if issued_on == "":
         result["items"] = [dict(row, positions=[]) for row in anchors.values()]
         return result
-    if not anchors:
+    if not anchors and not result.get("withheld_regulars"):
         return result
     ids = {row["prescription_id"] for row in anchors.values()}
     later = defaultdict(list)

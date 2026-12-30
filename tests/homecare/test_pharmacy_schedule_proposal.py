@@ -226,6 +226,39 @@ class ScheduleProposal(TestCase):
                 self.assertEqual((a["before"]["planned_doses"], a["after"]["planned_doses"]), (None, None))
                 self.assertEqual((b["before"]["planned_doses"], b["after"]["planned_doses"]), (56, 56))
 
+    def test_corrected_issue_date_checks_stops_on_withheld_papers_before_and_after_saving(self):
+        for sibling in (False, True):
+            with self.subTest(sibling=sibling):
+                self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
+                old = self.w.create("2026-12-18", [
+                    _bid(k, n, days=14, start="2026-12-18", ended_on="2026-12-31")
+                    for n, k in enumerate("AB", 1)])
+                wrong = self.w.create("2026-12-18", [_bid(), _bid("B", 2)])
+                if sibling:
+                    self.w.create("2026-12-18", [_drug("D", days=3)])
+                self.values = {"issued_on": "2027-01-01"}
+                edit = dict(id=wrong["prescription_id"], expected_version=wrong["version"])
+                initial = self.lookup(self.changes, **edit)
+                self.assertTrue(initial["validation"]["applicable"])
+                self.w.create("2026-12-30", [_drug("C", days=1)], kind="temporary",
+                              changes=[_item("stop", previous=_ref(old), start="2027-01-01")])
+                recheck = self.lookup(dict(self.changes, expected_revision=initial["revision"]), **edit)
+                self.assertTrue(recheck["validation"]["stale"])
+                for saved in (False, True):
+                    if saved:
+                        updated = self.w.update(wrong, **self.values)
+                        edit["expected_version"] = updated["version"]
+                        self.values = {}
+                    preview = self.w.write("prescription.preview", dict(edit, values=self.values, regular_references={}))
+                    for match in preview["regular_references"]["matches"]:
+                        self.assertIsNone(match["source"])
+                        self.assertIn("multiple_papers", match["reasons"])
+                    result = self.lookup(self.changes, **edit)
+                    self.assertFalse(result["validation"]["applicable"])
+                    a, b = result["lines"]
+                    self.assertEqual((a["before"]["planned_doses"], a["after"]["planned_doses"]), (None, None))
+                    self.assertEqual((b["before"]["planned_doses"], b["after"]["planned_doses"]), (56, 56))
+
     def test_reentering_an_omitted_drug_checks_the_previous_stop_without_authorizing_a_copy(self):
         for relation in ("hold", "stop"):
             with self.subTest(relation=relation):

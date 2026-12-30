@@ -13,6 +13,11 @@ _DAY_KEYS = dict(zip("月火水木金土日", WEEKDAYS, strict=True))
 _DAY = r"[月火水木金土日](?:曜(?:日(?!曜))?)?"
 _WEEKDAYS = re.compile(rf"(?:毎週)?({_DAY}(?:[・、,/と]?{_DAY}){{0,6}})(?:のみ|だけ)?(?:に?(?:服用|内服)(?:する)?)?")
 _DAY_LIST = re.compile(rf"[月火水木金土日]曜|{_DAY}(?:[・、,/と]?{_DAY}){{1,6}}")
+# 「月のみ 食前」のように、空白を詰めると曜日と時点が一つの句になることがある。
+# 数量の「1日だけ」や「受診日のみ」は曜日に含めない。
+_DAY_LIMIT = re.compile(
+    r"(?:^|[・/:(【「]|毎週|朝|昼|夕|夜|起床時|就寝前|眠前|食[前後]|服用|内服|は)"
+    r"[月火水木金土日](?:のみ|だけ|に(?:限|服用|内服|飲))")
 _DATE_LABEL = re.compile(r"(?:年|交付|処方|調剤|服用)月日(?!曜)")
 _END = re.compile(r"(?:(\d{4})[年/])?(\d{1,2})[月/](\d{1,2})日?まで(?:服用|内服)?")
 _SCHEDULE_CUE = re.compile(
@@ -133,7 +138,8 @@ def matches_spacing(kind, line, rules, slots):
 
 def has_weekdays(text):
     """年月日の印字と服用する曜日の列を区別する。"""
-    return _DAY_LIST.search(_DATE_LABEL.sub(" ", text))
+    text = _DATE_LABEL.sub(" ", text)
+    return _DAY_LIST.search(text) or _DAY_LIMIT.search(text)
 
 
 def other_condition(text, end):

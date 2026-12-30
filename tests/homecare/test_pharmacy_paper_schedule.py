@@ -100,6 +100,8 @@ def test_days_of_the_week_must_match_each_timing_of_the_source_drug():
         assert day_reasons(_rx(label)) == ["", ""]
     for text in ("毎週月曜に服用する", "月曜のみ、食前", "月曜、一包化", "月曜日、一包化", "月のみ、食前", "月のみ服用、一包化"):
         assert day_reasons(_rx(text)) == [HOLD, ""]
+    for text in ("月のみ 食前", "月のみ　起床時", "月のみ・食前", "火だけ 食後", "朝食後 木に服用"):
+        assert day_reasons(_rx(text)) == [HOLD, ""]
     assert day_reasons(_rx("服用年月日を印字、月水金")) == [HOLD, ""]
     rx = _rx("月・水・金")
     rx["lines"][0].update(started_on="2027-01-01", timings=["morning", "evening"], per_day=2)
