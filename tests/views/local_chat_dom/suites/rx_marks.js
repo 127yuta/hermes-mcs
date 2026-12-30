@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {content, settle, button, document, StubEvent} = require("../runtime");
+const {content, settle, button, document, listeners, StubEvent} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord, rxChecked} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -39,6 +39,27 @@ async function checkEntrySummaryStates() {
     await show({...ready, previous_only: {total_count: 1, items: [prior]}});
     assert.match(content(summary), /方法は前回どおり 4薬.*前回分の確認 1件.*前回2行目 第3版.*合成薬E.*対応未確定/s);
     assert.doesNotMatch(content(summary), /中止/);
+    const amount = row.inputs.amount, value = amount.value, other = form.grid.rows()[1].inputs.drug_name;
+    const posts = h.posts.length;
+    for (const corrected of [false, true]) {
+      h.type(form, "", amount);
+      form.listeners.pointerdown({pointerId: 1, button: 0, target: other});
+      other.focus();
+      h.flush(); await settle();
+      assert.match(content(summary), /照合中/);
+      if (corrected) h.type(form, value, amount);
+      listeners.pointerup.at(-1)({type: "pointerup", pointerId: 1});
+      h.flush(); await settle();
+      if (corrected) assert.match(content(summary), /前回どおり/);
+      else {
+        assert.equal(content(summary), "");
+        assert.match(content(form.querySelector(".rx-outlook")), /必要な欄を入力/);
+        assert.ok(document.activeElement === other);
+        assert.equal(h.posts.length, posts);
+        h.type(form, value, amount);
+        h.flush(); await settle();
+      }
+    }
     let release;
     h.writes["pharmacy/prescription.preview"] = sent => new Promise(resolve => {
       release = () => resolve(rxChecked(sent, {entry_summary: ready}));
@@ -55,6 +76,51 @@ async function checkEntrySummaryStates() {
   } finally {h.restore();}
 }
 
+async function checkRemovedPreparationBasis() {
+  const h = rxWorkspaceHarness(), record = rxPreviousRecord({prep_groups: []});
+  for (const line of record.lines) line.one_pack = false;
+  const form = h.run("rxForm")(1, record, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    button(form, "処方内容").click();
+    const {grid} = form, [first, second] = grid.rows();
+    const previous = {issued_on: "2026-10-01", prescription_id: 5, version: 2};
+    const ref = {position: 1, rp_no: 1, bucket: "dispensing_changed", drug_name: record.lines[0].drug_name,
+      source: {...previous, position: 2}, basis_kinds: ["one_pack", "processing"]};
+    const prior = {kind: "one_pack", state: "missing", previous_number: 1, number: null, positions: [],
+      previous_positions: [2], fields: [{key: "timings", label: "服用時点", before: "朝・夕", after: "（空）"}]};
+    const marks = {lines: [], missing: [], groups: [prior, {...prior, previous_number: 2, previous_positions: [1]}], mixes: []};
+    const instruction = {kind: "processing", status: "different", changed_axes: ["presence"],
+      previous_positions: [2], current_positions: [], uncomparable_axes: []};
+    const inspect = async line_pairs => {
+      h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {previous, marks, line_pairs,
+        comparison_state: "ok", differences: ["前回の一包化1　服用時点 朝・夕", "前回の一包化2　服用時点 昼"],
+        instruction_comparison: {status: "different", items: [instruction]},
+        entry_summary: {status: "ready", dispensing: {show_comparison: true, changed_count: 1},
+          references: {dispensing_changed: [ref]}}});
+      grid.changed();
+      h.flush(); await settle();
+      second.inputs.amount.focus();
+      second.inputs.amount.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+      button(form.querySelector(".rx-entry-summary"), "変更 1薬").click();
+      assert.ok(document.activeElement === first.inputs.drug_name);
+      const text = content(first.querySelector(".rx-entry-basis"));
+      button(form, "元の位置へ").click();
+      assert.ok(document.activeElement === second.inputs.amount);
+      return text;
+    };
+    const text = await inspect([[1, 2], [2, 1]]);
+    assert.match(text, /前回2行目.*加工.*指示の有無.*前回の一包化1.*朝・夕.*今回の処方に記載なし/s);
+    assert.doesNotMatch(text, /一包化2|包装・加工の欄を確認|中止/);
+    assert.match(content(grid.missing), /前回2行目.*一包化1.*今回の処方に記載なし.*朝・夕/s);
+    for (const pairs of [[], [[2, 1], [2, 2]], [[2, 1], [1, 1]]]) {
+      assert.doesNotMatch(await inspect(pairs), /前回の一包化|指示の有無/);
+    }
+    assert.equal(h.updated().length + h.reviews.length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
 async function checkRxMarks() {
   const h = rxWorkspaceHarness();
   try {
@@ -64,15 +130,22 @@ async function checkRxMarks() {
     const field = {key: "days", label: "日数", before: "14", after: "28"};
     const marks = {lines: [{position: 1, state: "changed", fields: [field]}, {position: 2, state: "uncertain", fields: []}],
       missing: [{position: 3, state: "missing", text: "今回の処方に記載なし 合成錠"}],
-      groups: [{number: 1, positions: [1], state: "added", fields: []}], mixes: []};
+      groups: [{number: 1, kind: "one_pack", positions: [1], state: "added", fields: [
+        {key: "timings", label: "服用時点", before: "（空）", after: "朝"},
+        {key: "note", label: "指示", before: "（空）", after: "（空）"},
+        {key: "label", label: "名前", before: "（空）", after: "包A"}]}],
+      mixes: [{number: 1, previous_number: 2, positions: [3, 4], state: "uncertain",
+        fields: [{key: "ratio_text", label: "比率", before: "1:2", after: "1:1"}]}]};
     h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {previous: {issued_on: "2026-11-01"}, marks, differences: ["合成差分"]});
     const amount = first.more.comment;
     h.type(form, "2", amount);
     h.flush(); await settle();
     assert.match(content(grid.rps()[0].querySelector(".rx-days")), /変更 日数 14 → 28/);
     assert.match(content(second.querySelector(".rx-c-name")), /対応未確定/);
-    assert.match(content(grid.legend), /追加/);
-    assert.match(content(first.parts.prep), /追加/);
+    assert.equal(content(grid.prepTarget("prep_groups", 1).querySelector(".rx-diff")), "追加");
+    assert.match(content(first.parts.prep), /一包化1.*追加.*服用時点 朝.*名前 包A/s);
+    assert.doesNotMatch(content(first.parts.prep) + content(grid.legend), /（空）|調剤グループ1/);
+    assert.match(content(grid.legend), /混合1.*対応未確定.*比率 1:2 → 1:1/s);
     assert.match(content(grid.missing), /記載なし/);
     h.type(form, "1", amount);
     assert.equal(form.querySelectorAll(".rx-diff").length, 0);
@@ -487,6 +560,7 @@ function checkComparisonWithoutInventedLinks() {
 }
 
 module.exports = [whenPharmacy(collected("1876 未取得・年をまたぐ開始日・照合不能な対象", checkEntrySummaryStates)),
+  whenPharmacy(collected("1876 前回だけの調製と追加指示は対応の確定した薬に表示", checkRemovedPreparationBasis)),
   whenPharmacy(collected("1423 checkRxMarks", checkRxMarks)),
   whenPharmacy(collected("1730 checkComparisonWithoutInventedLinks", checkComparisonWithoutInventedLinks)),
   whenPharmacy(collected("1731 前回差の同じ薬へ戻り、差の解消と別版を区別する", checkCorrectionReturn)),

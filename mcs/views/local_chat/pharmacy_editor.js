@@ -917,11 +917,20 @@ function rxDrawMarks(grid, data) {
   for (const mark of marks.missing) show(grid.missing, mark.state, "前回" + mark.position + "行目　" + mark.text);
   for (const [kind, items] of [["prep_groups", marks.groups], ["mixes", marks.mixes]]) {
     for (const mark of items) {
-      const label = (kind === "mixes" ? "混合" : "調剤グループ") + (mark.number || mark.previous_number);
-      const text = [label, states[mark.state], ...mark.fields.map(describe)].join("　");
-      if (!mark.number) show(grid.missing, mark.state, "前回" + mark.previous_positions.join("・") + "行目　" + text);
-      else {
-        show(grid.prepTarget(kind, mark.number), mark.state, text);
+      const number = mark.number || mark.previous_number;
+      const label = kind === "mixes" ? "混合" + number : rxGroupName({kind: mark.kind, group_no: number});
+      const state = states[mark.state];
+      const fields = mark.fields.filter(field => field.before !== field.after).map(field => {
+        if (!mark.number) return field.label + " " + field.before;
+        if (!mark.previous_number) return field.label + " " + field.after;
+        return describe(field);
+      });
+      if (!mark.number) {
+        show(grid.missing, mark.state, rxInstructionLine("前回" + mark.previous_positions.join("・") + "行目", label, state, ...fields));
+      } else {
+        // The edit button already names the group and lists its current settings.
+        show(grid.prepTarget(kind, mark.number), mark.state, mark.previous_number ? rxInstructionLine(state, ...fields) : state);
+        const text = rxInstructionLine(label, state, ...fields);
         for (const pos of mark.positions) show(rows[pos - 1]?.parts.prep, mark.state, text);
       }
     }
@@ -2734,22 +2743,40 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (bucket === "new_only") notes.push("前回の対応行なし");
     else if (bucket === "dispensing_uncomparable") notes.push("前回の方法と照合できません");
     else if (source && data.previous) notes.push("前回　" + data.previous.issued_on + "　" + source.position + "行目");
+    // Previous-only targets use the same one-to-one row correspondence as the
+    // summary. A reused row or group number is not evidence of a match.
+    const marks = data.marks;
+    const prior = source?.position;
+    const marked = (marks?.lines || []).filter(m => m.previous_position).map(m => [m.previous_position, m.position]);
+    const pairs = [...(data.line_pairs || []), ...marked].filter(([p, c]) => p === prior || c === position);
+    const paired = source && data.previous && source.prescription_id === data.previous.prescription_id &&
+      source.version === data.previous.version && pairs.length && pairs.every(([p, c]) => p === prior && c === position);
+    const applies = (current, previous) => current?.length ? current.includes(position) : paired && previous?.includes(prior);
+    let priorOnly = false;
     for (const entry of data.instruction_comparison?.items || []) {
-      if (!entry.current_positions?.includes(position)) continue;
-      const button = grid.instructionTarget?.(entry.current_number);
+      if (!applies(entry.current_positions, entry.previous_positions)) continue;
+      const button = entry.current_positions?.length && grid.instructionTarget?.(entry.current_number);
       if (button && ["packing", "processing"].includes(entry.kind)) methods.push(button.textContent);
       if (entry.status === "same") continue;
-      const {kind, status, axes, interval} = rxPriorInstructionLabel(entry);
-      notes.push(rxInstructionLine(kind, status + axes, interval));
+      const {kind, status, axes, interval, where} = rxPriorInstructionLabel(entry);
+      const previous = !entry.current_positions?.length;
+      notes.push(rxInstructionLine(previous && where, kind, status + axes, interval, previous && "今回の指示に対応する行なし"));
+      priorOnly ||= previous;
     }
-    const marks = data.marks;
     if (marks) {
       const start = marks.lines.length + marks.missing.length;
       [...marks.groups, ...marks.mixes].forEach((mark, i) => {
-        if (mark.positions.includes(position) && data.differences?.[start + i]) notes.push(data.differences[start + i]);
+        const text = data.differences?.[start + i];
+        if (!text || !applies(mark.positions, mark.previous_positions)) return;
+        if (mark.positions.length) notes.push(text);
+        else {
+          priorOnly = true;
+          notes.push(rxInstructionLine(text, mark.state === "missing" ? "今回の処方に記載なし" : "対応未確定"));
+        }
       });
     }
-    return ["今回　" + (methods.join("、") || "包装・加工の欄を確認"), ...notes];
+    if (methods.length || !priorOnly) notes.unshift("今回　" + (methods.join("、") || "包装・加工の欄を確認"));
+    return notes;
   };
   const drawComparison = (data, submission) => {
     navigation.changes.clearSummary();
@@ -2827,6 +2854,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
       canResumePreview = () => turn === previewTurn && canCompare();
       return false;
     };
+    // The debounce can expire during a press even when validation needs no request.
+    if (press) {
+      await waitForRelease();
+      if (turn !== previewTurn || !scope.current()) return;
+    }
     canResumePreview = null;
     previewPaused = !canUseRead() || !resume.ready() || busy && entryPhase === "reviewing";
     if (busy || blocked || form.rxComposing || previewPaused || !scope.writable() || !current && linkage?.problem()) return;
