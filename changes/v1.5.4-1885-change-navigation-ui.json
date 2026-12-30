@@ -7,7 +7,8 @@
     "同じ理由で複数の薬や服用時点を見比べるときは、「前へ」「次へ」で順に移れます。F8とShift+F8では要入力欄だけをたどります。",
     "同じ剤で日数を変更したときは、薬が複数あっても日数欄を1件と数えます。用量欄は薬ごとにたどれます。",
     "調剤別や服用・投与から移動した後、画面を狭めたり拡大したりして右側の比較欄が隠れても、「元の位置へ」で「差分・確認」の同じ変更理由に戻れます。",
+    "「服用・投与」で表示日や薬、服用時点を絞り込んでから移動した場合は、元の絞り込みも復元します。",
     "対象の薬や戻り先がなくなったときは、別の薬に移らず比較欄に戻ります。移動だけで確認済みになることはありません。"
   ],
-  "refs": ["mcs/views/local_chat/pharmacy_read_focus.js", "mcs/views/local_chat/pharmacy_read_matches.js", "mcs/views/local_chat/pharmacy_editor.js", "tests/views/local_chat_dom/suites/rx_read_focus.js", "docs/specs/pharmacy-change-navigation.md", "docs/specs/pharmacy-prescription-entry.md"]
+  "refs": ["mcs/views/local_chat/pharmacy_dose_view.js", "mcs/views/local_chat/pharmacy_read_focus.js", "mcs/views/local_chat/pharmacy_read_matches.js", "mcs/views/local_chat/pharmacy_editor.js", "tests/views/local_chat_dom/suites/rx_read_focus.js", "docs/specs/pharmacy-change-navigation.md", "docs/specs/pharmacy-prescription-entry.md"]
 }

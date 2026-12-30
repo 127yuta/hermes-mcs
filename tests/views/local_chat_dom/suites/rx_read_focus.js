@@ -1396,6 +1396,12 @@ async function checkPreviousReason() {
     // The same comparison moves from the side column to the review tab at narrow widths.
     tab(form, "処方内容");
     button(form, "服用・投与").click();
+    view.querySelector(".rx-dose-only").click();
+    const date = view.querySelector(".rx-dose-day");
+    visit(date);
+    date.value = "2026-12-02";
+    date.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    const posts = h.posts.length;
     button(outlook, "用量の変更 2件へ").click();
     focused(rows[1].inputs.amount);
     outlook.getClientRects = () => form.dataset.stage === "review" ? [{}] : [];
@@ -1403,6 +1409,17 @@ async function checkPreviousReason() {
     assert.equal(form.dataset.stage, "review");
     assert.equal(lines.dataset.rxView, "dose");
     focused(button(outlook, "用量の変更 2件へ"));
+    assert.match(content(view.querySelector(".rx-dose-status")), /1行目の全時点.*2026-12-02.*1 \/ 2薬/);
+    assert.equal(view.querySelector(".rx-dose-day").value, date.value);
+    tab(form, "処方内容");
+    button(view.querySelector(".rx-dose-grid"), "朝").click();
+    tab(form, "差分・確認");
+    button(outlook, "用量の変更 2件へ").click();
+    focused(rows[1].inputs.amount);
+    button(form, "元の位置へ").click();
+    focused(button(outlook, "用量の変更 2件へ"));
+    assert.match(content(view.querySelector(".rx-dose-status")), /朝のみ.*2026-12-02.*2 \/ 2薬/);
+    assert.equal(h.posts.length, posts);
     assert.equal(h.updated().length, 0);
   } finally {h.restore();}
 }
