@@ -1,6 +1,6 @@
 # 次回定期の見通し4区分と持ち越し禁止境界（#1870 / 59-1）
 
-今回の未保存案と有効履歴から、次回定期の見通し4区分と独立軸を純粋読取で算出する[判定モジュール](../../mcs/homecare/pharmacy/pharmacy_next_regular_outlook.py)。DB・外部通信・現在時刻を使わず、入力を変更せず、未来日付を1件も生成しない。画面・API・保存処理への接続および時点別表現は後続の #1871 側で担う。
+[判定モジュール](../../mcs/homecare/pharmacy/pharmacy_next_regular_outlook.py)は今回の案と有効履歴から次回定期の見通しを試算する。DB・外部通信・現在時刻を使わず、入力を変更せず、未来日付を生成しない。時点別の表示内容は[表示用の処理](../../mcs/homecare/pharmacy/pharmacy_next_regular_disclosure.py)で組み立てる。試算では今回の包装を変更せず、次回の処方も登録しない。
 
 ## 4区分と独立軸
 - 区分は次の4種に限る：`candidate_if_same_composition`（同構成なら次回候補）、`ends_this_time`（今回限り終了・次回追加なし）、`needs_recheck_next`（次回要再確認）、`insufficient_basis`（根拠不足）。
@@ -14,6 +14,16 @@
 - 印のない案では、履歴に今回処方の新しい版があっても、区分と包装は渡された案の内容で決める。新しい版から反映するのは中止（`ends_this_time`）と取消（`failed`）だけで、薬や用法の差は照合しない。呼び出し側は最新版を案として渡す。
 - 閲覧権限のない `normal`（`authorized=False`）は、通常版がないものとして扱い、復元しない。
 - `medication_changes` に dict でない要素や読めない `previous` があれば `status="failed"`・`reason="invalid_medication_changes"` とする。
+
+## 本人や家族の希望で今回だけ包外にした場合（#1753・#1867）
+
+試算には保存済みの印（`onetime`）を使う。印がない未保存案では、包外にした薬の行番号を `onetime_exclusion_positions`、一包化・別包の群番号を `onetime_group_nos` に渡す。両方を指定してもよい。行番号は今回の表示順に1から数える。
+
+- 例えば、普段は同包の2行目を「本人や家族の希望」で全時点とも包外にし、`onetime_exclusion_positions: [2]` を渡す。次回も同じ構成と仮定し、[前回Doと共通の判定](pharmacy-onetime-packaging.md)で通常の組に戻せる場合、`summary.packaging_plan` に `action: "restore"`、`prep_groups`、`one_pack`、`clear_exclusion_positions: [2]` が入る。解除対象は次回の明細に残る希望による行の包外（`preference`、`source=line`）だけである。
+- 追加指示による今回限りの包外（`source=instruction`）は、試算用に複製した次回の指示からだけ除いて判定する。その指示を理由に行番号を解除対象へ加えることはない。包外の印から復元できても解除する行がなければ `clear_exclusion_positions` は空の配列になる。処方画面では追加指示を自動で解除しない。
+- 印を付けた薬に加え、包外を戻すと同包になる薬も照合する。原本の指定、薬剤師の確認、遮光・吸湿などの包外と競合する場合や、有効な履歴で対象薬が中止・休薬・切替元と分かる場合は通常案を出さない。試算が参照できるのは渡された明細・履歴・指示などに限られる。
+
+包装案が `restore` でも服用の継続は決まらない。例えば期間が未確認なら、包装を戻せる行でも区分は「次回要再確認」になる。印を外した通常変更では以前の組へ戻さない。全体の包装案が `carry` でも、包外が残る行では包装が `unset`、今回で終了する行では `none` になる。
 
 ## 混在例と持ち越し禁止境界
 - 残薬充当（例：A 残薬7日充当）は包装だけ残せる場合でも `scope="packaging_only"` に留め、数量・日数・減数を持ち越さない。通常変更（例：B 夕変更）は現行指示を維持し、臨時追加（例：C）は `ends_this_time` とし次回新規追加0。
