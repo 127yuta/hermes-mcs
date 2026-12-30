@@ -1449,6 +1449,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (Object.keys(edition).some(key => copySource[key] != null && copySource[key] !== edition[key])) return null;
     return {...copySource, ...edition};
   };
+  grid.onetimePaused = () => hc.meta?.module_recovery?.pharmacy?.includes("onetime");
   grid.onetime?.start({current, copy: copySource, origin: options.read || options.origin, loaded: true});
   if (current?.onetime) grid.changed();
   grid.viewContext = review => {
@@ -2280,6 +2281,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return base;
   };
   const asRequest = (input, linkOverride = null) => {
+    const recovery = grid.onetime?.recoveryProblem();
+    if (recovery) throw new Error(recovery);
     if (rxHasPrnMinutes(input.instructions) || rxHasPrnMinutes(grid.viewSource()?.instructions)) {
       if (!grid.prnMinutes) throw new Error(RX_PRN_READ_ONLY);
       input = {...input, prn_interval_minutes: true};
@@ -2941,6 +2944,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   let referenceError;
   const readError = error => {
+    if (grid.onetime && error.code === "invalid_fields" && error.fields?.includes("onetime.disabled")) {
+      temporaryWarning = "処方を保存していません。" + grid.onetime.stop();
+      return temporaryWarning;
+    }
     if (carry && !current && !copiedFrom && error.code === "invalid_fields" && error.fields?.includes("read_carryover.disabled")) {
       return "処方は未登録です。" + carry.stop();
     }
