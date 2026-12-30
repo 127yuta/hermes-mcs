@@ -15,11 +15,12 @@ async function orderReference() {
   const h = rxWorkspaceHarness({pharmacist: true});
   const saved = sandbox.pharmacyDispensingTarget;
   try {
-    for (const [destination, edition, permitted] of [["inquiry", 3, true], ["change_history", 3, true],
-      ["residual", 3, true], ["pack_review", 2, false], ["inquiry", 3, false]]) {
+    for (const [destination, edition, permitted, related] of [["inquiry", 3, true], ["change_history", 3, true],
+      ["residual", 3, true], ["residual", 3, true, true], ["pack_review", 2, false], ["inquiry", 3, false]]) {
       h.model.resident = permitted || edition !== 3;
-      const target = {patient: 1, prescription: 2, prescriptionVersion: edition, order: 13, orderVersion: 5,
-        current: sandbox.careScopeGuard(), orderReference: {destination, inquiry: 11}};
+      const target = {patient: 1, prescription: related ? 90 : 2, prescriptionVersion: related ? 4 : edition,
+        order: 13, orderVersion: 5, current: sandbox.careScopeGuard(),
+        orderReference: {destination, inquiry: 11, prescription: 2, version: edition, current: sandbox.careScopeGuard()}};
       const current = Object.assign(() => true, {workTarget: target});
       const entry = sandbox.rxEntry(rxPreviousRecord(ref), () => {}, "read", null, current);
       document.body.append(entry);
@@ -31,8 +32,9 @@ async function orderReference() {
         assert.equal(target.orderReference, undefined);
         let next;
         sandbox.pharmacyDispensingTarget = work => {next = work;};
-        button(entry, "この処方で調剤").click();
-        assert.deepEqual([next.order, next.orderVersion, next.prescriptionVersion], [13, 5, 3]);
+        button(entry, related ? "元の指図に戻る" : "この処方で調剤").click();
+        assert.deepEqual([next.order, next.orderVersion, next.prescription, next.prescriptionVersion],
+          related ? [13, 5, 90, 4] : [13, 5, 2, 3]);
       }
       entry.remove();
     }

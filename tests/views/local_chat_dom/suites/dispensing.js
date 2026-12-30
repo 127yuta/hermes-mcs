@@ -921,7 +921,7 @@ async function checkPharmacistOrderReview() {
         inquiries: [{inquiry_id: id + 10, status_kind: "unanswered", unresolved: true}], residual_uses: [use]};
       return {record: {...order, pharmacist_diff}, prescription: {...rx(23), lines: [line]}};
     };
-    let read = response, links = [];
+    let read = response, links = [], state = "verified";
     sandbox.api = async (route, params) => {
       calls.push({...params});
       if (route.endsWith(".board")) return {items: orders};
@@ -929,7 +929,7 @@ async function checkPharmacistOrderReview() {
       const result = await read(params.id);
       if (params.part !== "handoff") return result;
       const {pharmacist_diff: diff, ...order} = result.record;
-      return {...result, record: order, handoff: {role: "pharmacist", has_order: true, order, diff, links}};
+      return {...result, record: order, handoff: {role: "pharmacist", has_order: true, order, diff, links, reference_state: state}};
     };
     sandbox.showDispensingBoard();
     await settle();
@@ -988,6 +988,34 @@ async function checkPharmacistOrderReview() {
       jump.click();
       assert.equal(destinations.length, 2);
     } finally {sandbox.pharmacyOpenRegister = saved;}
+    const search = sandbox.openRegisterSearchHit;
+    try {
+      const visits = [];
+      sandbox.openRegisterSearchHit = (item, section, {workTarget, expectedVersion, line}) =>
+        visits.push([item.prescription_id, expectedVersion, line, workTarget.prescription, workTarget.order]);
+      read = id => {
+        const result = response(id);
+        result.prescription.lines.push({...line, drug_name: "合成薬B"});
+        result.record.pharmacist_diff.targets.push({target_key: "drugB", effective_instruction: null});
+        return result;
+      };
+      const other = {patient: 17, prescription: 90, prescriptionVersion: 4};
+      const ref = {...position, destination: "residual", line: null, target: other, target_key: "drugB"};
+      links = [{...position, target_key: "drugB", line: 2}, ref];
+      await open(0);
+      button(panel(), "2行目を開く").click();
+      button(panel(), "処方ID 90 第4版を開く").click();
+      assert.deepEqual(visits, [[23, 3, 2, 23, 8], [90, 4, null, 23, 8]]);
+      for (const invalid of [{...ref, target: {...other, patient: 18}}, {...ref, target: {...other, prescriptionVersion: null}},
+        {...ref, destination: "line", line: 2}, ref]) {
+        if (invalid === ref) state = "partial_unavailable";
+        links = [invalid];
+        await open(0);
+        assert.equal(button(panel(), "処方ID 90 第4版を開く"), null);
+        assert.equal(button(panel(), "2行目を開く"), null);
+      }
+    } finally {sandbox.openRegisterSearchHit = search;}
+    read = response;
     links = [];
     await open(0);
     const source = button(panel(), "処方ID 23 第3版を確認");

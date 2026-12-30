@@ -1218,10 +1218,10 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
         "button", {type: "button", onclick: dispense});
       const work = current?.workTarget;
       const ref = work?.orderReference;
-      const selected = ref && work.order && work.patient === rx.patient_id && work.prescription === rx.prescription_id &&
-        work.prescriptionVersion === rx.version && !rx.voided_at && current() && work.current() && hc.resident && rxProfession();
-      const place = selected && ref.destination === "inquiry" ? {patient: work.patient, prescription: work.prescription,
-        version: rx.version, kind: "inquiry", id: ref.inquiry, current: work.current} : work?.impact;
+      const selected = ref && work.order && work.patient === rx.patient_id && ref.prescription === rx.prescription_id &&
+        ref.version === rx.version && !rx.voided_at && current() && work.current() && ref.current() && hc.resident && rxProfession();
+      const place = selected && ref.destination === "inquiry" ? {patient: work.patient, prescription: rx.prescription_id,
+        version: rx.version, kind: "inquiry", id: ref.inquiry, current: ref.current} : work?.impact;
       const impact = rxChangeImpact(rx.patient_id, rx.prescription_id, rx.version, place);
       const view = rxReadView(rx, {dispense: action, details, impact});
       view.append(rxChartReference(impact, rx.patient_id, current, item),
@@ -1230,6 +1230,11 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest, period));
       if (selected) {
         delete work.orderReference;
+        if (action && work.prescription !== rx.prescription_id) {
+          action.textContent = "元の指図に戻る";
+          action.onclick = () => action.isConnected && current() && current.workTarget === work && work.current() &&
+            ref.current() && scopeAllowsPatient(work.patient) && pharmacyDispensingTarget(work);
+        }
         const panel = {change_history: view.querySelector(".rx-med-details"),
           period_confirmation: view.querySelector(".rx-period-status"), inquiry: impact, residual: impact,
           pack_review: impact, followup: impact}[ref.destination];

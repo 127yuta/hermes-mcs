@@ -90,7 +90,7 @@ function rxWorkInstructionSource({summary, items}, target) {
 }
 
 // Only a fresh detail can carry the pharmacist's evidence. A list row or a write receipt cannot.
-function rxOrderReview(order, rx, diff, work, current, links) {
+function rxOrderReview(order, rx, diff, work, current, links, verified) {
   if (!diff || !current() || order.status === "cancelled" || order.voided || rx.voided_at) return null;
   const box = el("section", null, "dispensing-diff rx-instruction-changes actor-restricted",
     {"aria-label": "薬剤師の確認点"}, el("h3", "薬剤師の確認点"));
@@ -113,13 +113,15 @@ function rxOrderReview(order, rx, diff, work, current, links) {
   const labels = {unanswered: "未回答", answered_pending_decision: "回答あり・反映未判定",
     partially_reflected: "一部反映", withdrawn: "取下げ"};
   const rows = [];
-  const matchingLine = (number, key) => {
+  const matchingLine = (number, key, linked = false) => {
     const line = Number.isSafeInteger(number) && number > 0 && rx.lines[number - 1];
     const targets = diff.targets.filter(t => t.target_key === key);
-    const drug = targets[0]?.effective_instruction;
-    return key === "line:" + number && line && targets.length === 1 && drug &&
-      ["drug_name", "drug_code", "code_system", "rp_no", "timings"].every(k => rxEqual(line[k], drug[k])) ?
-      {line, target: targets[0]} : null;
+    if (!line || typeof key !== "string" || !key || targets.length !== 1) return null;
+    // Only the server's destination=line binds an opaque key to a displayed row.
+    const drug = targets[0].effective_instruction;
+    if (drug ? !["drug_name", "drug_code", "code_system", "rp_no", "timings"].every(k => rxEqual(line[k], drug[k])) :
+        !linked) return null;
+    return {line, target: targets[0]};
   };
   const inquiry = item => "照会 " + item.inquiry_id;
   for (const item of diff.inquiries) {
@@ -138,7 +140,7 @@ function rxOrderReview(order, rx, diff, work, current, links) {
     const {target_key: key, original_diff: original} = target;
     const points = Array.isArray(target.recheck_points) ? target.recheck_points : [];
     if (!original && !points.length) continue;
-    const match = typeof key === "string" && matchingLine(Number(key.slice(5)), key);
+    const match = typeof key === "string" && /^line:[1-9][0-9]*$/.test(key) && matchingLine(Number(key.slice(5)), key);
     const changes = [];
     if (!match || points.includes("original_line_unmatched")) {
       changes.push(match ? "原指示の対応行が不明" : "対象の行を照合できません");
@@ -163,19 +165,22 @@ function rxOrderReview(order, rx, diff, work, current, links) {
     const [name, destination] = destinations[ref.kind], target = ref.target;
     const same = target?.patient === work.patient && target.prescription === work.prescription &&
       target.prescriptionVersion === rx.version;
+    const other = verified && target?.patient === work.patient && target.prescription !== work.prescription &&
+      [target.prescription, target.prescriptionVersion].every(n => Number.isSafeInteger(n) && n > 0);
     const inquiry = ref.kind === "inquiry" && Number.isSafeInteger(ref.inquiry_id) && ref.inquiry_id > 0 &&
       [...diff.inquiries, ...diff.residual_uses].some(row => row.inquiry_id === ref.inquiry_id);
     if (ref.kind === "inquiry" && !inquiry) continue;
-    const match = same && ref.destination === "line" && matchingLine(ref.line, ref.target_key);
+    const match = same && ref.destination === "line" && matchingLine(ref.line, ref.target_key, true);
     const label = [name, inquiry && ref.inquiry_id, ref.dated_on, match && match.line.drug_name,
       match && rxTimings(match.line.timings)].filter(Boolean).join(" ");
     let link;
     if (match) {
       link = rxInstructionLink(work, ref.line, false, current);
-    } else if (same && destination === ref.destination) {
-      const orderReference = {destination, inquiry: inquiry ? ref.inquiry_id : null};
+    } else if ((same || other) && destination === ref.destination) {
+      const orderReference = {destination, inquiry: inquiry ? ref.inquiry_id : null, current: careScopeGuard(),
+        prescription: target.prescription, version: target.prescriptionVersion};
       link = rxInstructionLink({...work, orderReference}, null, false, current);
-      link.textContent = "確認先を開く";
+      link.textContent = other ? "処方ID " + target.prescription + " 第" + target.prescriptionVersion + "版を開く" : "確認先を開く";
     }
     if (link) link.setAttribute("aria-label", label + "　" + link.textContent);
     const existing = inquiry && rows.find(row => row[0] === "照会 " + ref.inquiry_id);
@@ -1059,7 +1064,7 @@ function showDispensingBoard(options = {}) {
           ix.blocked ? el("p", "薬剤師確認が完了するまで、一包化（ピッキング含む）以降は進められません。「処方登録」で確認してください。",
             "hc-caution", {role: "status"}) : null]);
     }
-    const evidence = review && rxOrderReview(row, data.prescription, review.diff, work, review.current, review.links);
+    const evidence = review && rxOrderReview(row, data.prescription, review.diff, work, review.current, review.links, review.verified);
     present([subject(row), el("span", state(row), "dispensing-state" + (row.voided || row.changed ? " state-note" : ""))],
       workflow(work), ...receiptLink(registration?.receipt, work),
       el("div", null, "dispensing-progress", progress, ...go), ...(ixSection ? [ixSection] : []),
@@ -1163,7 +1168,8 @@ function showDispensingBoard(options = {}) {
         ["order_id", "patient_id", "prescription_id", "status", "step", "voided"].every(k => summary?.[k] === record[k]);
       if (registration && !bound) throw new Error("order_mismatch");
       const diff = handoffRead ? bound && handoff.role === "pharmacist" && handoff.diff : pharmacist_diff;
-      render(data, {present, registration, review: requested && diff && {diff, current: live, links: bound && handoff.links}});
+      render(data, {present, registration, review: requested && diff && {diff, current: live,
+        links: bound && handoff.links, verified: bound && handoff.reference_state === "verified"}});
     } catch {
       if (!current() || turn !== selection) return;
       if (!sameScope()) return present("表示範囲を確認してください");
