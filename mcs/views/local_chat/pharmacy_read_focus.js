@@ -437,7 +437,10 @@ function rxEntryChanges(data, rows, ordinals) {
           source.prescription_id !== info.source?.prescription_id || source.version !== info.source?.version)) return;
       reached.add(item.stable_key);
     }
-    return {row, timing, info: {...info, position: n}};
+    // Keep the exact references resolved for this stop. A product can belong
+    // to several independent instructions within the same comparison.
+    const sources = ids.map(id => refs.get(id)).filter(ref => ref.previous_source);
+    return {row, timing, info: {...info, position: n}, sources, period: group.effective_period};
   };
   const units = [], seen = new Set(), drugs = new Set();
   const order = ["groups", "mixes", "instruction_comparison", "standalone_preparation_comparison"];
@@ -673,21 +676,37 @@ function rxChangeNavigation(form, context, navigation) {
     }
     if (!prep?.show_comparison || result.status !== "ready") return;
     const methods = [], dates = [], ordinals = rxEntryPositions(data.lines);
+    // The wide comparison, narrow disclosure and spoken description share the same dates.
+    const date = ({day, text}) => el("time", text, "", {datetime: day});
+    const basisLine = note => {
+      if (typeof note === "string") return {text: note, render: () => el("div", note)};
+      const {timing, first, last, id, version} = note;
+      const heading = "旧包のセット　" + timing, source = "現物記録" + id + "・第" + version + "版";
+      const span = first === last ? first : first + "〜" + last;
+      return {text: [heading, span, source].join("　"),
+        render: () => el("div", null, "rx-entry-packet", el("strong", heading), "　",
+          date({day: first, text: first}), first !== last ? ["〜", date({day: last, text: last})] : null,
+          "　", el("span", source, "hc-quiet"))};
+    };
     const jump = (panel, text, items, name, reason) => {
       const entries = items.map(item => ({row: item.row, fields: ["drug_name"], target: item}));
       return buttons(panel, entries, {
         current: () => turn === summaryTurn && matches(), heading: () => comparison,
         summary: {comparison, title: text, reason, visit: ({row, target}) => {
-          const {info, timing} = target, notes = basis(info);
+          const {info, timing} = target, notes = basis(target).map(basisLine);
           const time = reason ? timing && reason.timings.length > 1 && rxTimings([timing]) : rxTimings(info.timings);
           const heading = [info.drug_name, time, name].filter(Boolean).join("　");
-          const details = () => el("div", null, "rx-entry-basis", el("strong", heading),
-            notes.map(note => el("div", note)));
+          if (reason?.bounds.length) {
+            const label = "変更の期間", bounds = reason.bounds;
+            notes.unshift({text: [label, ...bounds.map(b => b.text)].join("　"),
+              render: () => el("div", null, "rx-entry-effective", el("strong", label), bounds.map(b => ["　", date(b)]))});
+          }
+          const details = () => el("div", null, "rx-entry-basis", el("strong", heading), notes.map(n => n.render()));
           const side = details(), input = row.inputs.drug_name;
           const inline = reason ? el("details", null, "rx-entry-basis",
-            el("summary", "変更の内訳", "text-button rx-review-jump"), notes.map(note => el("div", note))) : details();
+            el("summary", "変更の内訳", "text-button rx-review-jump"), notes.map(n => n.render())) : details();
           const previous = input.getAttribute("aria-description");
-          const description = [previous, heading, ...notes].filter(Boolean).join("　");
+          const description = [previous, heading, ...notes.map(n => n.text)].filter(Boolean).join("　");
           input.setAttribute("aria-description", description);
           if (!reason) inline.tabIndex = 0;
           row.querySelector(".rx-c-name").append(controls, inline);
@@ -749,7 +768,8 @@ function rxChangeNavigation(form, context, navigation) {
       units.forEach(({group, items, detail, missed, valid}, i) => {
         const title = valid ? rxEntryReasonTitle(group, detail) : "";
         const {starts_on: start, ends_on: end, first_timing: first, last_timing: last} = group.effective_period || {};
-        const boundary = (day, slot, suffix) => day && day + (RX_TIMINGS[slot] || "") + suffix;
+        const boundary = (day, slot, suffix) => day && {day, text: day + (RX_TIMINGS[slot] || "") + suffix};
+        const bounds = valid ? [boundary(start, first, "から"), boundary(end, last, "まで")].filter(Boolean) : [];
         const drug = items[0]?.info.drug_name;
         const firstDrug = drug && (repeated.has(drug) ? items[0].row.drugLabel + " " : "") + drug;
         const affected = firstDrug ? firstDrug + (group.drug_count > 1 ? " ほか" + (group.drug_count - 1) + "薬" : "") :
@@ -757,9 +777,9 @@ function rxChangeNavigation(form, context, navigation) {
         const notice = items.length && missed && missed + "薬の移動先は未確認";
         const label = [multiple && counts.diff_count && counts.instruction_count && (group.proved ? "指示" : "差分"),
           title, multiple ? affected : total + "・" + group.drug_count + "薬",
-          valid && boundary(start, first, "から"), valid && boundary(end, last, "まで"), notice]
+          ...bounds.map(b => b.text), notice]
           .filter(Boolean).join("　");
-        const links = items.length && jump("change-" + i, label, items, title, {title, menu, notice, timings: group.timings});
+        const links = items.length && jump("change-" + i, label, items, title, {title, menu, notice, bounds, timings: group.timings});
         const link = links?.length ? links[0] : el("span", label + "　移動先を照合できません", "hc-quiet");
         if (list) list.append(el("li", null, "", link));
         else methods.push(link);
@@ -1134,6 +1154,15 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     prompts.add(grid.rows()[0]?.inputs.drug_name);
   }
   let issues = [], cursor = null, marked = false, untouched = null;
+  // The same destinations block submission and stay reachable by F8. Only
+  // fields the operator can resolve belong in the input count.
+  const issueCounts = items => {
+    const corrections = items.filter(issue => issue.pharmacistTarget).length;
+    const inputs = items.length - corrections;
+    const total = [corrections && "薬剤師の訂正が必要" + (corrections > 1 ? `（${corrections}件）` : ""),
+      (inputs || !corrections) && `要入力${inputs}件`].filter(Boolean).join("・");
+    return {corrections, inputs, total};
+  };
   let finder = null;
   const watchIssues = listener => {
     finder = listener;
@@ -1192,11 +1221,13 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     // Distinct fields can have the same label (for example two RP day counts).
     const targets = [destination(true), destination(false)];
     const shared = targets[0] === targets[1];
-    const names = targets.map(issue => issue && (issue.input.dateName || issue.input.rxFieldName || issue.recheck && "再確認"));
+    const correctionPair = !shared && targets.some(issue => issue.pharmacistTarget);
+    const names = targets.map(issue => issue && (issue.pharmacistTarget || issue.input.dateName ||
+      issue.input.rxFieldName || issue.recheck && "再確認" || correctionPair && "要入力"));
     const bases = targets.map((issue, index) => issue?.input.rxFieldBase || names[index]);
     const sameFieldName = !shared && bases[0] && bases[0] === bases[1];
     const numbered = sameFieldName && targets[0].prefix !== targets[1].prefix;
-    const pair = numbered || !shared && names[0] !== names[1] && (sameFieldName || targets.every(issue => issue.recheck));
+    const pair = numbered || correctionPair || !shared && names[0] !== names[1] && (sameFieldName || targets.every(issue => issue.recheck));
     bar.classList.toggle("rx-read-pair", Boolean(pair));
     const transfer = shared && targets[1] && document.activeElement === controls[0].button;
     for (const [index, {button, key, short, long}] of controls.entries()) {
@@ -1206,7 +1237,8 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
       const name = names[index], where = numbered && issue.prefix?.trim();
       const compact = where ? where + " " + name + "へ" :
         !index && !pair ? "前へ" : name ? name + "へ" : shared ? "未入力へ" : "次へ";
-      const caption = pair ? (index ? "次の欄　" : "前の欄　") + compact :
+      const caption = correctionPair ? (index ? "次は" : "前は") + compact :
+        pair ? (index ? "次の欄　" : "前の欄　") + compact :
         index && name && !shared ? "次は" + compact : compact;
       const shortcuts = shared ? "F8 Shift+F8" : key;
       if (short.textContent !== compact) short.textContent = compact;
@@ -1235,22 +1267,31 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     const editing = live.ref.item && [grid.prepInput, grid.instructionInput]
       .find(input => input && (input.prepItem || input.instructionItem) === live.ref.item);
     if (!ready(editing || live.input)) return;
-    const back = origin || {label: trigger ? "入力エラー" : "要入力の件数", restore: same => {
+    const {corrections, total} = issueCounts(issues);
+    const labelBack = corrections ? (trigger ? "確認事項の一覧" : "注意事項") : (trigger ? "入力エラー" : "要入力の件数");
+    const back = origin || {label: labelBack, restore: same => {
       // F8 also works outside the lines tab. When no issue remains the count moves back there.
       if (trigger && comparison) comparison.node.closest(".tabbed-panel").reveal();
       else if (bar.hidden) grid.table.closest(".tabbed-panel").reveal();
       const current = same && issues.find(entry => rxSameReference(entry.ref, issue.ref));
       const field = trigger ? current && problems.linkFor(current.input) : same && controls[reverse && !controls[0].button.hidden ? 0 : 1].button;
       const heading = trigger && comparison ? (problems.summary.hidden ? comparison.heading : problems.summary) : status;
-      return {field, heading, reason: !issues.length ? "現在、入力エラーはありません。" :
+      return {field, heading, reason: corrections ? "この項目は現在の確認事項にありません。" :
+        !issues.length ? "現在、入力エラーはありません。" :
         "この欄は現在の要入力の一覧にありません。"};
     }};
     const target = editing ? {input: editing.prepField?.(live.part) || editing, revisit: !origin} : live;
+    if (live.pharmacistTarget && !marked) mark();
     if (!navigation.move(target, back, true)) return;
+    if (live.pharmacistTarget) {
+      // Reveal the reason as well when it fits, keeping the focused button visible at high zoom.
+      problems.messageFor(live.input)?.scrollIntoView?.({block: "nearest", inline: "nearest"});
+      live.input.scrollIntoView?.({block: "nearest", inline: "nearest"});
+    }
     if (live.open && !editing) untouched = pending();
     remember(index);
     label();
-    announcement.textContent = "要入力" + issues.length + "件　" + title(live);
+    announcement.textContent = total + "　" + title(live);
   };
   const track = ({target}) => {
     if (navigation.arriving(target)) return;
@@ -1268,7 +1309,8 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   const mark = (jump = false) => {
     marked = true;
     const allowed = navigation.scope();
-    problems.show(issues, {focus: jump && !comparison, jump: (issue, link) => {
+    const label = issues.some(issue => issue.pharmacistTarget) ? "保存前の確認事項" : undefined;
+    problems.show(issues, {label, focus: jump && !comparison, jump: (issue, link) => {
       if (allowed() && problems.summary.contains(link)) focus(issue, link);
     }});
   };
@@ -1281,8 +1323,8 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     relocate(order);
     place();
     const {drugs = 0, header = 0} = comparison?.refresh() || {};
-    const rechecks = issues.filter(issue => issue.recheck).length, missing = issues.length - rechecks;
-    const total = "要入力" + issues.length + "件";
+    const {inputs, corrections, total} = issueCounts(issues);
+    const rechecks = issues.filter(issue => issue.recheck).length, missing = inputs - rechecks;
     const difference = (drugs ? "・差を確認" + drugs + "薬" : "") + (header ? "・受付の変更" + header + "件" : "");
     const breakdown = `不足${missing}件・再確認${rechecks}件`;
     const text = total + (rechecks ? "（" + breakdown + "）" : "") + difference;
@@ -1290,7 +1332,7 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
       status.setAttribute("aria-label", text);
       status.dataset.missingCount = String(missing);
       status.dataset.recheckCount = String(rechecks);
-      const short = drugs + header ? "要" + issues.length + "件・差" + (drugs + header) + "件" : total;
+      const short = drugs + header ? (corrections ? total : "要" + inputs + "件") + "・差" + (drugs + header) + "件" : total;
       status.replaceChildren(el("span", total + difference, "rx-read-long", rechecks ? [el("br"), breakdown] : null),
         el("span", short, "rx-read-short", rechecks ? [el("br"), `不足${missing} 再確認${rechecks}`] : null));
     }
@@ -1336,5 +1378,5 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     comparison = source = null;
   };
   const disable = value => {for (const {button} of controls) button.disabled = value;};
-  return {refresh, key, review, place, reset, disable, removeComparison, focus, ready, currentIssues, watchIssues};
+  return {refresh, key, review, place, reset, disable, removeComparison, focus, ready, currentIssues, issueCounts, watchIssues};
 }

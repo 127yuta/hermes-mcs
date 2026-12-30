@@ -1,0 +1,21 @@
+{
+  "category": "fixed",
+  "title": "薬剤師による処方の訂正と未入力を区別",
+  "summary": "事務職員など確定権限のない人が、確認済みの薬の変更や変更理由を紐付けた処方を開くと、「薬剤師の訂正が必要」と表示します。「対象の薬へ」で該当する変更を確認できます。未入力の欄があれば、その件数も別に示します。",
+  "upgrade": "追加の操作は不要です。処方の訂正や登録に必要な権限、確認の手順は変わりません。",
+  "details": [
+    "「探す」の絞り込みと保存前の一覧でも、薬剤師に訂正を依頼する項目を確認できます。F8 と Shift+F8 で未入力の欄と対象の薬を順に移動できます。",
+    "「探す」で訂正が必要な薬を薬名で検索できます。今回の処方で対象を確認できた薬だけを数え、複数の薬にまたがる変更は1件として表示します。狭い画面や文字を拡大した画面では、薬数や件数を項目ごとにまとめて折り返します。",
+    "タブレットでは薬剤数の下に注意を表示し、「対象の薬へ」とページ送りを同じ段に収めやすくしました。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/pharmacy_change_reasons.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_read_focus.js",
+    "mcs/views/local_chat/pharmacy_rx_batches.js",
+    "mcs/views/local_chat/record_forms.js",
+    "tests/views/local_chat_dom/suites/rx_batches.js",
+    "tests/views/local_chat_dom/suites/rx_change_reasons.js"
+  ]
+}

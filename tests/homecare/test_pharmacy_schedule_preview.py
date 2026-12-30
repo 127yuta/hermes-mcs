@@ -143,16 +143,19 @@ class PharmacySchedulePreviewTests(TestCase):
         self.assertFalse(result["auto_applicable"])
 
     def test_new_overlap_with_a_future_stop_holds_only_the_changed_line(self):
-        finding = {"kind": "medication-change", "reference": "synthetic-stop", "reasons": ["stop"], "timing": None,
-                   "starts_on": "2026-01-20", "ends_on": None}
-        before_first, before_other = line(days=7), line(2, 2, days=7)
-        after_first = line(days=14, extension={"fixed_end": None, "findings": [finding]})
-        after_other = line(2, 2, days=7)
-        result = build([before_first, before_other], [after_first, after_other])
-        first, other = result["lines"]
-        self.assertEqual(first["decision"], "hold")
-        self.assertIn("schedule_intersection_new", first["reasons"])
-        self.assertEqual((other["decision"], other["diff"]["comparison_status"], other["reasons"]), ("outside_scope", "same", []))
+        for reason in ("stop", "total"):
+            with self.subTest(reason=reason):
+                finding = {"kind": "medication-change", "reference": "synthetic-change", "reasons": [reason], "timing": None,
+                           "starts_on": "2026-01-20", "ends_on": None}
+                before_first, before_other = line(days=7), line(2, 2, days=7)
+                after_first = line(days=14, extension={"fixed_end": None, "findings": [finding]})
+                after_other = line(2, 2, days=7)
+                result = build([before_first, before_other], [after_first, after_other])
+                first, other = result["lines"]
+                self.assertEqual(first["decision"], "hold")
+                self.assertIn("schedule_intersection_new", first["reasons"])
+                self.assertEqual((other["decision"], other["diff"]["comparison_status"], other["reasons"]),
+                                 ("outside_scope", "same", []))
 
 
     def test_unreadable_history_is_not_cancelled_out_or_applied_to_other_rows(self):

@@ -587,11 +587,12 @@ function formProblems(form, jump = null) {
   summary.hidden = true;
   const heading = el("strong"), list = el("ul");
   summary.append(heading, list);
+  let headingText;
   const marked = new Map();
   if (jump) jump.onclick = () => marked.values().next().value?.link.click();
   function count() {
     summary.hidden = !marked.size;
-    heading.textContent = `入力を確認してください（${marked.size}か所）`;
+    heading.textContent = `${headingText}（${marked.size}か所）`;
     summary.setAttribute("aria-label", heading.textContent);
     if (jump) {
       jump.hidden = !marked.size;
@@ -650,9 +651,10 @@ function formProblems(form, jump = null) {
       }
     }
   });
-  function show(problems, {focus = true, jump: open} = {}) {
+  function show(problems, {focus = true, jump: open, label = "入力を確認してください"} = {}) {
     clear();
     if (!problems.length) return false;
+    headingText = label;
     for (const problem of problems) {
       const {input, text, prefix = "", focusWhenDisabled} = problem;
       // One field can fail more than one rule. Keep every explanation under
@@ -688,7 +690,8 @@ function formProblems(form, jump = null) {
     if (focus) {summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});}
     return true;
   }
-  return {summary, clear, unmark, show, linkFor: input => marked.get(input)?.link};
+  return {summary, clear, unmark, show, linkFor: input => marked.get(input)?.link,
+    messageFor: input => marked.get(input)?.message};
 }
 
 function recordProblems(form, spec, error, keypersons) {

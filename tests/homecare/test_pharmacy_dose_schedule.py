@@ -513,6 +513,144 @@ class CourseScheduleTests(TestCase):
         self.assertIn("schedule_overlap", conflict["unresolved_reasons"])
         self.assertIsNone(conflict["planned_doses"])
 
+    def test_comments_compare_timing_phrases_without_inferring_a_schedule(self):
+        fields = dict(timings=["morning", "evening"])
+        for comment in ("朝のみ", "朝食後、遮光", "初日は夕から", "1/8まで", "服薬休止", "月水金",
+                        "週３回", "疼痛時頓服", "薬袋に曜日を印字、月・水・金のみ服用",
+                        "月のみ 食前", "月のみ　起床時", "月のみ・食前", "火だけ 食後", "朝食後 木に服用",
+                        "一包化 月のみ 食前", "遮光　月のみ 食前", "食間 月のみ", "食直前 月のみ",
+                        "食直後 木に服用", "空腹時 月のみ", "就寝時 月のみ", "1日1回 月のみ",
+                        "1回1錠 月のみ", "※月のみ 食前", "内服　日だけ 夕食後", "確認後 月 のみ 食前"):
+            with self.subTest(comment=comment):
+                plan = _plan(comment=comment, **fields)
+                self.assertIsNone(plan["planned_doses"])
+                self.assertIsNone(plan["first_dose"])
+        for comment in ("来週受診", "曜日印字", "生年月日確認", "頓服と別包", "朝１錠、夕１錠、一包化",
+                        "朝、夕食後、遮光", "1/10まで", "日付・曜日を印字", "外泊は1日だけ", "受診日のみ持参",
+                        "外泊は1 日だけ", "服用日のみ印字", "内服日のみ印字"):
+            with self.subTest(comment=comment):
+                self.assertEqual(_plan(comment=comment, **fields)["planned_doses"], 14)
+        self.assertEqual(_plan(comment="朝食後、遮光")["planned_doses"], 7)
+        self.assertEqual(_plan(comment="初日は夕から", first_timing="evening", **fields)["planned_doses"], 13)
+        self.assertIsNone(_plan(comment="1/10まで", ends_on=None, calendar_days=7)["planned_doses"])
+
+    def test_weekly_and_monthly_notes_cannot_be_counted_as_daily(self):
+        for note in ("分1 月のみ 食前", "分１ 日のみ服用", "分３木だけ", "食直後木に服用", "朝食直前月のみ",
+                     "1日1回月のみ", "寝る前月のみ", "毎食後１錠月のみ", "週に1回服用", "1週間に1回",
+                     "4週に1回", "１週間で１回", "週に三日", "月1回", "月に１回", "２か月毎", "平日のみ服用",
+                     "月〜金 朝食後", "月～金のみ服用", "月から金まで服用", "祝日は休み", "休日以外は内服"):
+            with self.subTest(note=note):
+                plan = _plan(comment=note)
+                self.assertIsNone(plan["planned_doses"])
+                self.assertIn("free_text_non_daily", plan["unresolved_reasons"])
+        for note in ("12月1日受診", "月〜金を印字", "平日を印字", "水だけで服用", "水のみで服用"):
+            with self.subTest(note=note):
+                self.assertEqual(_plan(comment=note)["planned_doses"], 7)
+
+    def test_unresolved_frequencies_and_explicit_iso_end_in_comments(self):
+        for note in ("週1〜2回", "週2〜3日", "月二〜三回", "週1", "週に２", "奇数日", "偶数日", "3日ごと",
+                     "毎週月 朝食後", "毎週日 夕食後", "毎週火 起床時", "週に数回", "月1、2回", "3日に1度",
+                     "月 朝食後", "日 夕食後", "月1、2回服用", "月1、2回 朝食後", "金 就寝前",
+                     "月 食直前", "金 食直後", "日 食事中", "水 食２時間後", "一包化 火 食直後",
+                     "2日おき", "12日ごと", "三日毎", "２〜３日毎", "週末のみ", "1滴月のみ", "1枚月のみ",
+                     "朝食後5mg月のみ", "2027-01-11まで", "2027-01-09まで", "2027-01-09から"):
+            with self.subTest(note=note):
+                plan = _plan(comment=note)
+                self.assertIsNone(plan["planned_doses"])
+                self.assertIn("free_text_non_daily", plan["unresolved_reasons"])
+        for note in ("水のみで服用してください", "分包紙に平日を印字", "12月1回受診", "2027-01-10まで",
+                     "3日に38度の発熱", "毎日 朝食後", "翌日 朝食後", "1日 朝食後"):
+            with self.subTest(note=note):
+                self.assertEqual(_plan(comment=note)["planned_doses"], 7)
+
+    def test_week_count_and_exact_interval_require_the_same_recorded_schedule(self):
+        mwf = _inst(value={"pattern": "weekdays", "weekdays": ["mon", "wed", "fri"]})
+        self.assertEqual(_plan(mwf, comment="週3回 月水金")["planned_doses"], 3)
+        for note in ("週1回 月水金", "週3回 火木土", "週3回 月水金 夕食後", "毎週月 朝食後"):
+            self.assertIsNone(_plan(mwf, comment=note)["planned_doses"])
+        self.assertIsNone(_plan(mwf, comment="週3回 月水金", timings=["morning", "evening"])["planned_doses"])
+        self.assertEqual(_plan(interval_days=3, comment="3日ごと")["planned_doses"], 3)
+        self.assertIsNone(_plan(interval_days=3, comment="3日おき")["planned_doses"])
+        self.assertIsNone(_plan(interval_days=2, comment="3日ごと")["planned_doses"])
+
+    def test_last_dose_note_requires_the_recorded_timing(self):
+        fields = dict(timings=["morning", "evening"], comment="最終日は朝まで")
+        self.assertEqual(_plan(**fields, last_timing="morning")["planned_doses"], 13)
+        self.assertIsNone(_plan(**fields)["planned_doses"])
+        self.assertIsNone(_plan(**fields, last_timing="evening")["planned_doses"])
+        self.assertIsNone(_plan(comment="最終日は朝から", last_timing="morning")["planned_doses"])
+
+    def test_labels_and_spacing_in_comments_do_not_change_the_dosing_days(self):
+        fields = dict(timings=["morning", "evening"])
+        for text in ("服用年月日を印字", "調剤年月日を印刷", "生年月日を確認"):
+            with self.subTest(printing=text):
+                self.assertEqual(_plan(comment=text, **fields)["planned_doses"], 14)
+        for text in ("隔日服用", "隔日に服用", "１日おきに内服する"):
+            with self.subTest(alternate=text):
+                self.assertEqual(_plan(comment=text, interval_days=2, **fields)["planned_doses"], 8)
+                self.assertIsNone(_plan(comment=text, **fields)["planned_doses"])
+        weekend = _inst(value={"pattern": "weekdays", "weekdays": ["sat", "sun"]})
+        sat = _inst(value={"pattern": "weekdays", "weekdays": ["sat"]})
+        for text in ("土曜 日曜", "土曜日・日曜日", "土曜 日曜日に服用", "土日"):
+            with self.subTest(weekend=text):
+                self.assertIsNone(_plan(sat, comment=text, **fields)["planned_doses"])
+                self.assertEqual(_plan(weekend, comment=text, **fields)["planned_doses"], 4)
+        self.assertEqual(_plan(sat, comment="土曜日", **fields)["planned_doses"], 2)
+        self.assertIsNone(_plan(comment="服用年月日を印字、月水金", **fields)["planned_doses"])
+
+    def test_comment_spacing_requires_the_same_rule_for_every_timing(self):
+        fields = dict(timings=["morning", "evening"])
+        alt = _inst(value={"pattern": "every_other_day"})
+        mwf = _inst(value={"pattern": "weekdays", "weekdays": ["mon", "wed", "fri"]})
+        for comment, rule, count in (("隔日", alt, 8), ("１日おき", alt, 8), ("月、水、金", mwf, 6),
+                                     ("月水金のみ服用", mwf, 6), ("毎週月曜・水曜・金曜", mwf, 6), ("月 水 金のみ", mwf, 6)):
+            with self.subTest(comment=comment):
+                self.assertEqual(_plan(rule, comment=comment, **fields)["planned_doses"], count)
+                for mismatch in (dict(rule, timings=["morning"]), dict(rule, status="pending"),
+                                 _inst(value={"pattern": "weekdays", "weekdays": ["mon", "wed"]})):
+                    self.assertIsNone(_plan(mismatch, comment=comment, **fields)["planned_doses"])
+
+    def test_calendar_note_does_not_require_doses_on_rest_days(self):
+        mwf = dict(_inst(value={"pattern": "weekdays", "weekdays": ["mon", "wed", "fri"]}), ends_on=_day(8))
+        # 1/4～10 の末尾は土日。金曜まであれば全服用日を照合できる。
+        self.assertEqual(_plan(mwf, comment="月水金")["planned_doses"], 3)
+        for rule in (dict(mwf, starts_on=_day(5)), dict(mwf, ends_on=_day(7))):
+            self.assertIsNone(_plan(rule, comment="月水金")["planned_doses"])
+        rule = _inst(value={"pattern": "every_other_day"})
+        for period, count in ((14, 7), (28, 14), (7, None)):
+            with self.subTest(period=period):
+                item = dict(rule, value=dict(rule["value"], calendar_days=period))
+                plan = _plan(item, ends_on=None, days=14, comment="隔日")
+                self.assertEqual(plan["planned_doses"], count)
+
+    def test_alternate_day_supplement_and_comment_reject_a_short_schedule_alike(self):
+        alt = dict(_inst(value={"pattern": "every_other_day"}), ends_on=_day(6))
+        item = dict(direction=_dir(supplements=[{"kind": "3", "text": "隔日"}]),
+                    timings=["morning", "evening"], usage=_BID_NAME)
+        self.assertIsNone(_plan(alt, **item)["planned_doses"])
+        self.assertEqual(_plan(dict(alt, ends_on=_day(10)), **item)["planned_doses"], 8)
+        item["direction"]["supplements"][0]["text"] = "隔日に服用"
+        self.assertEqual(_plan(dict(alt, ends_on=_day(10)), **item)["planned_doses"], 8)
+        self.assertIsNone(_plan(**item)["planned_doses"])
+
+    def test_titration_shorter_than_calendar_retains_only_the_known_days(self):
+        value = {"pattern": "titration", "steps": [_step(4, 5), _step(6, 8)], "calendar_days": 7}
+        plan = _plan(_inst(value=value), starts_on=None, ends_on=None)
+        self.assertEqual([row["date"] for row in plan["schedule"]], list(map(_day, range(4, 9))))
+        self.assertIn("days_end_conflict", plan["unresolved_reasons"])
+        self.assertIsNone(plan["planned_doses"])
+        self.assertIsNone(plan["last_dose"])
+
+    def test_registered_course_limits_and_explicit_spacing_are_preserved(self):
+        event = {"position": 3, "confirmation": "confirmed", "starts_on": _day(4), "ends_on": _day(10),
+                 "first_timing": "evening", "last_timing": "morning"}
+        line = _item(position=3, starts_on=_day(4), ends_on=_day(10), interval_days=2, comment="隔日")
+        result, = dose_schedule.expand_prescription_schedules([line], medication_changes=[event])
+        self.assertEqual((result["planned_doses"], result["dosing_days"]), (6, 4))
+        mismatched, = dose_schedule.expand_prescription_schedules([line], medication_changes=[dict(event, ends_on=_day(8))])
+        self.assertIsNone(mismatched["planned_doses"])
+        self.assertIn("schedule_boundary_unconfirmed", mismatched["unresolved_reasons"])
+
     def test_limits_and_boundary_timings(self):
         dates = [f"2028-{month:02}-{day:02}" for month in (1, 3) for day in range(1, 32)]
         for size, count in ((60, 60), (61, None)):
