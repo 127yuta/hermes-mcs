@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "処方の比較で「未取得」の表記を共通化",
+  "summary": "処方の根拠をまだ取得していないときに使う「未取得」を、ほかの画面と同じ定義から読み取ります。表示や動作は変わりません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["空欄、未確認、取得済みの0は、引き続き未取得と区別します。"],
+  "refs": ["#1879", "mcs/homecare/pharmacy/pharmacy_source_comparison_view.py", "mcs/views/local_chat_vocabulary.py"]
+}
