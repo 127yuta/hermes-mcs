@@ -35,6 +35,7 @@ _EDITION_FIELDS = (*_DETAIL_FIELDS, "mix_no", "origin_position")
 _UNCERTAIN = ("pending", "conflict", "unavailable")
 _REPLACEMENTS = ("switch", "replace", "total")
 _STOPS = ("stop", "hold")
+_RESUME_REQUIRED = ("hold", "awaiting_resume", "continuation_unknown")
 _SHORT_ROLES = ("temporary", "bridge", "unknown")
 _RowKey = tuple[int, int, int]
 
@@ -264,14 +265,24 @@ def _check_continuation(events, lines, index, on):
 
     row = lines[_key(actual)]
     if row.blocked:
-        return
-    same_version = _key(before)[:2] == (total["prescription_id"], total["version"])
-    if ((not same_version and not _confirmed_period(before["line"], on))
-            or (derived and not _confirmed_period(actual["line"], on))):
-        row.pending[index] = "continuation_unknown"
-        changed = lines.get(_key(total["after"]))
-        if changed and index in changed.blocked:
-            changed.blocked[index] = "continuation_unknown"
+        # 戻り先の除外理由は変えず、変更後の行を照合元にする次回の試算にも反映する。
+        reasons = row.blocked.values()
+        if "stop" in reasons:
+            reason = "stop"
+        elif any(value in _RESUME_REQUIRED for value in reasons):
+            reason = "continuation_unknown"
+        else:
+            return
+    else:
+        same_version = _key(before)[:2] == (total["prescription_id"], total["version"])
+        if ((same_version or _confirmed_period(before["line"], on))
+                and (not derived or _confirmed_period(actual["line"], on))):
+            return
+        reason = "continuation_unknown"
+        row.pending[index] = reason
+    changed = lines.get(_key(total["after"]))
+    if changed and index in changed.blocked:
+        changed.blocked[index] = reason
 
 
 def _define_row(row, indices, events, states, on):
@@ -729,7 +740,7 @@ def blocked_courses(db, patient, periods):
 
 
 def _blocks_previous(event, reason, target, old, day, slot):
-    if reason in ("stop", "hold", "awaiting_resume", "continuation_unknown"):
+    if reason == "stop" or reason in _RESUME_REQUIRED:
         return True
     # 同じ旧行でも、今回の切替先・変更後の量は旧行の停止対象に含まれない。
     prior, current = event["before"], event["after"]

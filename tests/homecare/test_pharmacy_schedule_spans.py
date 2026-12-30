@@ -21,6 +21,8 @@ import pharmacy_rx_products
 import pharmacy_supply_observations as observations
 import pharmacy_visit_candidates as candidates
 from rx_testkit import line
+from test_pharmacy_medication_changes import _drug, _item, _ref, _World
+from test_pharmacy_schedule_proposal import _bid, _request
 from test_pharmacy_schedule_period import ISSUED, _course, _schedule
 
 FIRST, EARLY, LAST, NEXT = "2028-03-01", "2028-03-02", "2028-03-07", "2028-03-08"
@@ -39,6 +41,34 @@ class StoredScheduleSpans(TestCase):
         self.enterContext(patch.object(pharmacy_rx_products, "_lookup", return_value={}))
         self.enterContext(patch.object(pharmacy_copy, "generic_resolver", return_value=None))
         self.enterContext(patch.object(matching.homecare_visits, "site_today", return_value="2028-03-02"))
+
+    def test_ended_total_preserves_stops_and_unconfirmed_continuation_in_the_next_plan(self):
+        for relation in ("hold", "awaiting_resume", "stop", "total"):
+            with self.subTest(relation=relation):
+                w = _World(self.db, staff_and_patient=(self.actor, patient(self.db, self.actor)["patient_id"]))
+                old = w.create("2027-01-01", [_drug("A", slots=("morning", "evening"), amount="2")])
+                end = "2027-01-10" if relation == "total" else "2027-01-05"
+                first = _item("total", previous=_ref(old), role="continue", start="2027-01-04", ends_on=end)
+                rx = w.create("2027-01-04", [_bid(start="2027-01-04", ended_on=end)], changes=[first])
+                if relation == "total":
+                    second = _item("total", previous=_ref(rx), role="continue", start="2027-01-06", ends_on="2027-01-08")
+                    w.create("2027-01-06", [_bid(start="2027-01-06", ended_on="2027-01-08")], changes=[second])
+                    day = "2027-01-11"
+                else:
+                    change = _item(relation, previous=_ref(old), start="2027-01-06")
+                    if relation == "awaiting_resume":
+                        change = _item("hold", previous=_ref(old), start="2027-01-06", ends_on="2027-01-07")
+                    w.create("2027-01-06", [_drug("B")], kind="temporary", changes=[change])
+                    day = "2027-01-08"
+                values = w.values(day, [_bid(start=day)])
+                request = _request(dict(position=1, days=14))
+                preview = w.write("prescription.preview", dict(values=values, schedule_preview=request))
+                row, = preview["schedule_preview"]["lines"]
+                self.assertEqual((row["before"]["planned_doses"], row["after"]["planned_doses"]), (None, None))
+                source, = w.regular(day)
+                check = source["rows"][0]["checks"][0]
+                self.assertEqual(check["status"], "excluded" if relation == "stop" else "review")
+                self.assertEqual(check["reasons"], ["stop" if relation == "stop" else "continuation_unknown"])
 
     def save(self, instructions, *lines, issued=FIRST):
         self.pid = patient(self.db, self.actor)["patient_id"]
