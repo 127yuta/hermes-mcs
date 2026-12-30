@@ -2707,6 +2707,12 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-next:has(.rx-resend:not([hidden])) .state-note { order: -1; }
 .rx-next-text.hc-caution { color: var(--warn-ink); }
 .rx-comparison { display: grid; align-content: start; min-width: 0; gap: var(--space-8); overflow-wrap: anywhere; }
+.rx-next-regular { min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-sm); }
+.rx-next-regular > summary { width: fit-content; max-width: 100%; min-height: var(--size-44); align-content: center; color: var(--accent-ink); font-weight: 600; }
+.rx-next-regular p { margin: 0; }
+.rx-next-regular > p { padding-block: var(--space-8); }
+.rx-next-regular > div > div { padding-block: var(--space-8); border-top: 1px solid var(--line); }
+.rx-adjustments > .rx-next-regular[open] { flex-basis: 100%; }
 .rx-lines + .rx-comparison { display: none; }
 @container rx-editor (min-width: 70rem) {
   .rx-main-area > .tabbed-panel:has(.rx-lines) {

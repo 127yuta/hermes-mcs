@@ -462,7 +462,7 @@ function rxPrepEditor(grid, unmark) {
         }
       }
     }
-    return {start, request, matches, review, draw,
+    return {start, request, matches, review, draw, hasControls: () => Boolean(saved || controls.size),
       proposal: (carry, submission) => copying?.proposal(carry, submission),
       copyProblem: carry => copying?.copyProblem(carry),
       editing: plan => copying?.editing(plan),

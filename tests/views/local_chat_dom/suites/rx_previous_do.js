@@ -88,6 +88,7 @@ async function checkPreviousChoice() {
     assert.match(JSON.stringify(h.reviews[0].fields), /前回Doの写し元.*手帳の調剤日.*加工可否/s);
     assert.equal(h.created().length, 1);
     const [[, body]] = h.created();
+    assert.equal(h.posts.some(([, sent]) => "next_regular_outlook" in sent), false, "無変更Doで次回の試算を要求しない");
     assert.equal(body.expected_previous_key, "source:20");
     assert.equal(body.expected_source_version, 3);
     assert.equal(body.values.copied_from, 7);

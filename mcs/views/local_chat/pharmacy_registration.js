@@ -1,5 +1,132 @@
 "use strict";
 
+// One disclosure travels with the editor. Its read never becomes a registration decision.
+function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) {
+  const reasons = {
+    composition_changed_by_stop: "中止で同包の組み合わせが変わりました", copack_member_departed: "同包する薬が変わりました",
+    consecutive_or_missing_normal: "「今回だけ」が続いたか、通常の包装を確認できません",
+    normal_superseded_or_voided: "通常の包装の参照元が変更または取り消されました",
+    draft_superseded_or_stopped: "対象の処方が変更または中止されました", defaults_revision_changed: "いつもの調剤方法が変わりました",
+    onetime_expired: "「今回だけ」の指定が失効しました", onetime_restore_blocked: "通常の包装に戻せるか確認が必要です",
+    invalid_packaging: "包装の対象を確認できません", packaging_blocked: "包装の指示を確認してください",
+    packaging_only_with_leftover: "残薬調整は引き継ぎません", medication_change_recheck: "薬の変更を確認してください",
+    latest_strength_change: "規格が変わりました", crush_recheck_required: "粉砕の指示を確認してください",
+    narcotic_continuous_sc_recheck_required: "麻薬の持続皮下注射の指示を確認してください",
+    comparison_unknown: "前回との違いを確認できません", invalid_date: "日付を確認できません",
+    insufficient_basis: "根拠が不足しています", previous_zero_dispense: "前回非交付のため確認のみ",
+  };
+  // These reasons are already in the server's sentence, label or period status.
+  const described = new Set(["same_composition_candidate", "ordinary_carry", "onetime_restore_if_same_composition",
+    "temporary_addition", "stopped", "latest_stop", "latest_transfer", "medication_change_stop", "ends_this_time",
+    "period_unconfirmed", "period_origin_unknown", "confirmation_only"]);
+  const periods = {unknown: "期間の根拠不明", unconfirmed: "期間未確定", insufficient: "期間の根拠不足",
+    ends_this_time: "次回の期間なし", not_applicable: "期間の対象外"};
+  const unavailable = "次回の見通しを取得できません。入力内容を確認し、もう一度開いてください。";
+  const summary = el("summary", "次回の定期に何が残る？");
+  const status = el("p", "", "hc-quiet", {role: "status"});
+  const rows = el("div");
+  const node = el("details", null, "rx-next-regular", summary, status, rows);
+  bindDisclosureEscape(node);
+  const {grid} = form;
+  let active = null, review = null, compared = null;
+  const retry = el("button", "前回ともう一度比較する", "button", {type: "button", onclick: () => {
+    if (review || !active?.mismatch || !active.current()) return;
+    summary.focus();
+    clear();
+    return retryPreview();
+  }});
+  function place() {
+    if (review) return;
+    const inline = form.dataset.stage === "lines" && grid.onetime?.hasControls();
+    if (inline && node.parentNode !== grid.legend.parentNode) grid.legend.after(node);
+    if (!inline && node.parentNode !== comparison) comparison.append(node);
+  }
+  // A defaults or dispensing refresh retires the optional read, not the displayed
+  // comparison. Only sync(data) and sync(null) replace or retire its basis.
+  function clear() {
+    active = null;
+    node.open = false;
+    status.textContent = "";
+    rows.replaceChildren();
+  }
+  function paint(data) {
+    const {current, details, reason, expanded, status: state} = data || {};
+    const available = state === "ready" || state === "unknown" || state === "failed" && data.zero_dispense_status === "failed";
+    if (!expanded || !available || !["edit", "registration"].includes(data.owner) || !Array.isArray(details) ||
+        !details.length || details.length !== current?.length) {
+      status.textContent = reason ? reason + "。次回の見通しは未判定です。" : unavailable;
+      return;
+    }
+    const list = details.map((entry, i) => {
+      const line = current[i];
+      if (!line?.drug_name || !line.text || !entry.label || !Array.isArray(entry.reasons) ||
+          !["position", "drug_name", "timing", "source_ref"].every(key => rxEqual(entry[key], line[key]))) throw new Error();
+      const period = entry.period_confirmed ? "期間確定済み" : periods[entry.period_status] || "期間の確定状況不明";
+      const notes = [...new Set(entry.reasons.filter(key => !described.has(key)).map(key =>
+        Object.hasOwn(reasons, key) ? reasons[key] : "変更の根拠を確認してください"))];
+      const ref = line.source_ref;
+      const source = ref ? `（処方ID ${ref.source_prescription_id} 第${ref.source_prescription_version}版 ${ref.source_position}行目）` : "";
+      return el("div", null, "", el("strong", line.drug_name + source + "　" + entry.label),
+        el("p", line.text), notes.length ? el("p", notes.join("。") + "。") : null,
+        el("p", [period, entry.recheck_required && "次回に再照合が必要", entry.confirmation_only && "確認のみ"].filter(Boolean).join("・"), "hc-quiet"));
+    });
+    rows.replaceChildren(...list);
+    status.textContent = reason || "次回の処方や日付は確定しません。";
+  }
+  const basis = data => JSON.stringify([data.digest, data.comparison_state, data.previous,
+    data.differences, data.instruction_comparison, data.three_layer?.dispensing_sources, data.regular_references,
+    data.dispensing_link?.source, data.onetime_carry]);
+  function mismatch() {
+    active.mismatch = true;
+    status.textContent = review ? "比較元が変わりました。入力に戻って、前回ともう一度比較してください。" :
+      "比較元が変わりました。前回と比較し直してから、見通しを開いてください。";
+    if (review) rows.replaceChildren();
+    else if (rows.firstElementChild !== retry) rows.replaceChildren(retry);
+  }
+  function sync(data) {
+    // null retires the displayed comparison. A scope check without data does not.
+    if (data !== undefined) compared = data ? basis(data) : null;
+    if (active && !active.current()) clear();
+    if (active && (active.mismatch || compared && active.basis && active.basis !== compared)) mismatch();
+    else if (active && compared) active.basis = compared;
+    place();
+  }
+  node.ontoggle = async () => {
+    if (!node.open) return clear();
+    const attempt = active = {current: () => false};
+    rows.replaceChildren();
+    status.textContent = "次回の見通しを確認しています…";
+    try {
+      const request = capture(review?.submission);
+      if (!request || !request.current() || review && !review.current()) {
+        status.textContent = "処方日と必要な欄を確認してから、もう一度開いてください。";
+        return;
+      }
+      attempt.current = request.current;
+      attempt.basis = compared;
+      const result = await inspect(request.submission, {next_regular_outlook: true});
+      if (attempt !== active || attempt.mismatch || !node.open) return;
+      if (!attempt.current() || review && !review.current()) return clear();
+      attempt.basis = basis(result);
+      if (compared && attempt.basis !== compared) return mismatch();
+      paint(result.next_regular_outlook);
+    } catch {
+      if (active === attempt && !attempt.mismatch && node.open) status.textContent = unavailable;
+    }
+  };
+  return {place, clear, sync,
+    register(checked, submission, current) {
+      review = {submission, current};
+      sync(checked);
+      return node;
+    },
+    back() {
+      if (!review) return;
+      review = null;
+      sync();
+    }};
+}
+
 // Only the explicit create review can choose a second registration. Its opaque
 // review covers *all* conflicts, including those outside the displayed sample.
 function rxRegistrationReview(patientId, checked, current, {sourceVersions, patientCaution, submission, pharmacist}) {

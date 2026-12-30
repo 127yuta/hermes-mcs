@@ -14,6 +14,7 @@ const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・
   " 夕だけを変えるときは「服用・投与」の夕の欄を開きます。X はこの薬を全時点で一包化から外す操作です。" +
   " 照会の回答で剤を分けた後は、作業に戻ったときと保存直前に回答を照合します。変更があれば対象の薬から日数欄へ移れます。入力した日数は残ります。" +
   " 一包化・別包や、本人や家族の希望による包外は、調剤の指示で「今回だけ」を選べます。もう一度押すと印だけが外れます。いつもの調剤方法は変わりません。" +
+  " 「次回の定期に何が残る？」は「今回だけ」のそば、差分・確認、登録前の確認で開けます。次回の候補を見ても、今回の入力や確定状態は変わりません。" +
   " 前回の期間が未確定なら「開始日を指定」で定期の剤を選び、今回の開始日を入力します。" +
   " F8 次の要入力　Shift+F8 前の要入力。差分・確認で変更理由を選ぶと該当欄へ移り、「元の位置へ」で入力を再開できます。" +
   " 薬品を選び、用量・単位・力価区分、剤形・用法、日数か回数の順に入力します。Enter で空行を追加せず、次の剤へ進みます。" +
@@ -1551,11 +1552,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const comparison = el("div", null, "rx-comparison", outlook, grid.instructionComparisonBox);
   grid.savedComparison = rxSavedComparison(grid, comparison, () => current);
   const rail = el("div", null, "rx-rail", extras, comparison, after);
+  const nextRegular = rxNextRegularOutlook(form, comparison, captureOutlook, (...args) => inspect(...args), () => retryPreview());
   // Share the live result across stages. Container queries handle resizing without moving focus.
   const placeComparison = stage => {
     if (stage === "lines") lines.parentNode.append(comparison);
     // The period button can move 'after' into the patient band during correction.
     else if (comparison.parentNode !== rail) extras.after(comparison);
+    nextRegular.place();
   };
   let initialInstructions = record?.instructions;
   const paperCrush = !initialInstructions && !current && !copiedFrom && options.read?.source_kind === "rx";
@@ -1934,6 +1937,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // Retire the shared read too: the first comparison after unlock needs a fresh response.
     checking = null;
     interruptions++;
+    nextRegular.clear();
     grid.savedComparison.clear();
     grid.splitEvidence?.pause();
     for (const row of grid.rows()) row.pauseEvidence?.();
@@ -2061,6 +2065,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     resume.dismissPoint();
   };
   const clearResume = (owner, replacement) => {
+    nextRegular.clear();
     grid.splitEvidence?.clear();
     navigation.clear();
     readFocus.reset();
@@ -2198,6 +2203,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return true;
   }
   form.refreshDispensing = restored => {
+    nextRegular.clear();
     grid.savedComparison.clear();
     if (current) return retireComparison(comparedBooks);
     linkage?.refresh(restored);
@@ -2329,6 +2335,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return {input, before, submitted, positions, rows, periods, matches: () => submitted.sameRows() && before === snapshot() &&
       (!periods || rxEqual(periods.period_origins, origins()) && periods.period_context.auto_used === !!grid.usedStartReference)};
   };
+  function captureOutlook(reviewed) {
+    if (!reviewed && (busy || form.rxComposing || rxProblems(form).length)) return null;
+    const submission = reviewed || captureSubmission(values());
+    const scope = rxWriteScope(form, patientId), edition = rxEditionScope(grid.viewSource);
+    const patient = form.reviewPatient();
+    return {submission, current: () => patient && rxEqual(patient, form.reviewPatient()) && canSend(scope) &&
+      scope.writable() && edition() && !grid.viewSource()?.voided_at && resume.ready() && !blocked && !pending &&
+      !linkage?.problem() && submission.matches()};
+  }
   // The comparison and confirmation can overlap. Only share in-flight checks for the
   // very same draft, never a past approval, and never a write.
   const requestPreview = async (body, scope, positions) => {
@@ -2361,13 +2376,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     const key = JSON.stringify([edits, body]);
     if (checking?.key === key && checking.scope.current() && checking.scope.writable()) return checking.result;
-    const request = dispensingReads?.beginRequest(body);
+    // Reading an optional explanation must not replace the ordinary review or consume its conflict.
+    const request = selected.next_regular_outlook ? null : dispensingReads?.beginRequest(body);
     const scope = rxWriteScope(form, patientId), started = interruptions;
     const result = requestPreview(body, scope, positions).then(async ({ok, data, status, candidate}) => {
       const link = body.dispensing_link;
       if (started !== interruptions) {
         // The queue still owns the read ID. It may have expired while another draft was open.
-        if (!ok && body.read) options.onReadState?.(data?.error, {interrupted: true});
+        if (!ok && body.read && !selected.next_regular_outlook) options.onReadState?.(data?.error, {interrupted: true});
         throw new Error("画面を開き直したため、もう一度処方を確認してください。");
       }
       if (!ok) {
@@ -2407,7 +2423,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       request?.finish();
       if (checking?.result === result) checking = null;
     });
-    checking = {key, result, scope};
+    if (!selected.next_regular_outlook) checking = {key, result, scope};
     return result;
   };
   // A position only identifies a line inside this preview. Never widen a partial
@@ -2677,6 +2693,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }});
   };
   const drawComparison = (data, submission) => {
+    nextRegular.sync(data);
     grid.onetime?.proposal(data?.onetime_carry, submission);
     comparisonList.links = null;
     if (current && data) {
@@ -2700,6 +2717,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // A failed check invalidates dispensing for the entire prescription. Simply
   // opening a legacy record or waiting for the next check does not.
   const comparisonFailed = () => {
+    nextRegular.clear();
     comparedBooks = null;
     grid.clearDispensingDays();
     drawComparison(null);
@@ -3025,7 +3043,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     rxReceiptReference(options.receipt, {institution, department, prescriber, issued}, () => canCopy() && !copiedFrom, () => edits) : null;
   if (receipt) reception.insertBefore(receipt, sheet);
   const defaults = current || read ? null : rxDefaultBar(grid, patientId, issued, {
-    active: canCopy, edits: () => edits, scope: () => rxWriteScope(form, patientId), identity,
+    active: canCopy, edits: () => edits, scope: () => rxWriteScope(form, patientId), identity, invalidateOutlook: nextRegular.clear,
   });
   // A history copy can be present before the defaults bar supplies the comparison.
   if (copySource?.onetime) grid.changed();
@@ -3424,7 +3442,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     grid.savedComparison.check();
     grid.splitEvidence?.refresh();
     const changed = operator !== hc.actor;
-    if (!changed && activeOperator()) return false;
+    if (!changed && activeOperator()) {nextRegular.sync(); return false;}
+    nextRegular.clear();
     operator = hc.actor;
     // A submitted write still owns its receipt when the same staff ID is deactivated.
     if (changed || !busy && !pending) form.actorTurn++;
@@ -3631,6 +3650,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // Confirmation is another write of this prescription. A continuation stays open and must
   // edit the confirmed version even when refreshing the history fails.
   const confirmation = remaining => rxConfirmation(patientId, current, (confirmed, receive) => {
+    nextRegular.clear();
     current = confirmed;
     // Period confirmation advances the edition without replacing the medicine rows.
     grid.savedComparison.clear();
@@ -3842,7 +3862,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
         details.push(corrections.field(pair, {kind: "instructions", item: grid.instructions[i]}));
       });
       const packaging = grid.onetime?.review();
-      if (packaging) details.push(["今回だけの包装", packaging]);
+      const outlookField = packaging ? ["今回だけの包装", packaging] : ["次回の定期", ""];
+      details.push([...outlookField, () => el("div", null, "", packaging && el("p", packaging),
+        nextRegular.register(checked, submission, reviewCurrent))]);
       if (read) details.push(...read.review(checked));
       if (!current && defaults?.review) details.push(["調剤の初期値", defaults.review]);
       if (!current && !priorNotes.hidden) {
@@ -3954,6 +3976,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           return {confirm: box?.checked, prepReason: prepReason.value.trim(), registration};
         },
       }, decision?.dismissMatches);
+      nextRegular.back();
       if (joined?.conflict) throw joined.conflict;
       const accepted = !choice || await approval.allowed();
       const unchanged = accepted && approval.current() && mayReview() && reviewCurrent() &&
@@ -4022,9 +4045,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     } catch (error) {
       if (!approval.current()) return endReview();
       return reportFailure(error, scope.visible);
-    } finally {activeReview = null;}
+    } finally {activeReview = null; nextRegular.back();}
   };
   const reportFailure = async (error, active, positions = error.positions) => {
+    nextRegular.clear();
     // A history receipt can retire just this choice while its check is in flight.
     if (error.dispensingChanged && !current && linkage?.expired()) {
       entryPhase = "";
@@ -4111,6 +4135,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     };
     let offerRegular;
     const receive = beginEdition();
+    nextRegular.clear();
     entryPhase = "saving";
     showState();
     try {
