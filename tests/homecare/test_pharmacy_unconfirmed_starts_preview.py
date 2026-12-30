@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+import homecare_absences
 from homecare_records import InvalidFields
 import homecare_testkit as kit
 import pharmacy_carryover_registration as registration
@@ -72,6 +73,110 @@ class UnconfirmedStartsPreview(TestCase):
                           candidates["confirm_periods"], candidates["initial_confirm_periods"],
                           candidates["period_confirmed_history"], candidates["next_continuation_basis"]),
                          (0, [], False, False, False, None))
+
+    def _manual(self, source, lines, **extra):
+        body = dict(values=self.w.values(START, lines, copied_from=source["prescription_id"]),
+                    regular_starts=True, expected_source_version=source["version"],
+                    expected_previous_key=self.source_key(source), **extra)
+        writes = self.db.total_changes
+        try:
+            return self.w.write("prescription.preview", body)
+        finally:
+            self.assertEqual(self.db.total_changes, writes)
+
+    def test_end_groups_use_whole_rps_without_applying_a_date(self):
+        a, b, c = [self.regular(k, rp, blank=False) for k, rp in zip("ABC", (1, 1, 2), strict=True)]
+        c.update(started_on="2026-11-30", ended_on="2026-12-06")
+        source = self.w.create("2026-12-01", [a, b, c, dict(self.prn(), drug_code="690000004")])
+        lines = [self.regular(k, rp) for k, rp in zip("ABC", (1, 1, 2), strict=True)]
+        lines.append(dict(self.prn(), drug_code="690000004"))
+        initial = self._manual(source, lines)
+        first = initial["regular_starts"]["unconfirmed"]
+        groups = [{"ended_on": "2026-12-06", "rp_nos": [2], "positions": [3]},
+                  {"ended_on": "2026-12-07", "rp_nos": [1], "positions": [1, 2]}]
+        self.assertEqual(first["reference_end_groups"], groups)
+        self.assertEqual((first["reference_previous_ended_on"], first["eligible_rps"]), (None, []))
+        for group in groups:
+            chosen = self._manual(source, lines, reference_ended_on=group["ended_on"])
+            self.assertEqual(chosen["digest"], initial["digest"])
+            self.assertIsNone(chosen["regular_starts"]["carryover"])
+            result = chosen["regular_starts"]["unconfirmed"]
+            self.assertEqual(result["reference_end_groups"], groups)
+            self.assertEqual(result["reference_previous_ended_on"], group["ended_on"])
+            candidate, = result["eligible_rps"]
+            self.assertEqual((candidate["positions"], candidate["selected"]), (group["positions"], False))
+            self.assertEqual((result["initial_filled_count"], result["confirm_periods"]), (0, False))
+        for bad in ("2026-12-08", "2026-12-00", "", None, True):
+            with self.subTest(bad=bad), self.assertRaises(InvalidFields):
+                self._manual(source, lines, reference_ended_on=bad)
+        for why in ("manual", "cleared", "original", "paper_source", "paper_origin"):
+            origin = [{"origin": "unknown_draft"} for _ in lines]
+            origin[1] = {"origin": why}
+            plan = self._manual(source, lines, period_origins=origin)["regular_starts"]["unconfirmed"]
+            self.assertNotIn("reference_end_groups", plan)
+            self.assertEqual([r["rp_no"] for r in plan["eligible_rps"]], [2])
+            with self.assertRaises(InvalidFields):
+                self._manual(source, lines, period_origins=origin, reference_ended_on="2026-12-07")
+
+    def test_only_recorded_ends_are_used_without_inventing_a_start(self):
+        a, b = [self.regular(k, rp, blank=False) for rp, k in enumerate("AB", 1)]
+        del a["started_on"], b["ended_on"]
+        source = self.w.create("2026-12-01", [a, b, self.prn()])
+        preview = self.preview(source)
+        self.assertIsNone(preview["lines"][0]["previous_ended_on"])
+        candidate = preview["unconfirmed"]
+        self.assertEqual([r["positions"] for r in candidate["eligible_rps"]], [[1]])
+        self.assertEqual(candidate["reference_previous_ended_on"], "2026-12-07")
+        self.assertNotIn("reference_end_groups", candidate)
+        self.assertFalse(candidate["confirm_periods"])
+
+    def test_manual_date_cannot_be_sent_as_a_registration_or_without_a_preview(self):
+        source = self.make_source()
+        body = self.w.request(self.copy_values(source), expected_source_version=source["version"],
+                              expected_previous_key=self.source_key(source))
+        for op in ("prescription.preview", "prescription.create", "prescription.update"):
+            with self.subTest(op=op):
+                with self.assertRaises(InvalidFields) as exc:
+                    self.w.write(op, dict(body, reference_ended_on="2026-12-07"))
+                self.assertIn("reference_ended_on", exc.exception.fields)
+
+    def morning_copy(self):
+        previous, current = [], []
+        for rp, key in enumerate("AB", 1):
+            line = _drug(key, rp, days=7, code="1011000400000000", usage="１日１回朝食後　服用")
+            current.append(line)
+            previous.append(dict(line, started_on="2026-12-01", ended_on="2026-12-07"))
+        previous[1].update(days=5, ended_on="2026-12-05")
+        return self.w.create("2026-12-01", previous + [self.prn()]), current + [self.prn()]
+
+    def test_manual_dates_only_intersect_the_recorded_unconfirmed_period(self):
+        source, current = self.morning_copy()
+        for day, overlap in (("2026-12-05", [1, 2]), ("2026-12-06", [1]), (START, [])):
+            request = {"operation": {"kind": "started_on", "days_input": "prescription_days",
+                                     "targets": {"positions": [1, 2]}},
+                       "changes": [{"position": n, "started_on": day} for n in (1, 2)]}
+            result = self._manual(source, current, schedule_preview=request)["schedule_preview"]
+            self.assertFalse(result["validation"]["applicable"])
+            for row in result["lines"][:2]:
+                expected = ["comparison_unresolved"]
+                if row["position"] in overlap:
+                    expected.append("schedule_intersection_new")
+                self.assertEqual(row["reasons"], expected)
+                self.assertIsNone(row["diff"]["previous_end_diff_days"])
+            self.assertFalse(result["lines"][2]["targeted"])
+
+    def test_only_an_unconfirmed_window_is_bounded_not_a_hospital_stay(self):
+        source, current = self.morning_copy()
+        homecare_absences.create(self.db, {"patient_id": self.w.pid, "kind": "hospital", "started_on": "2026-12-09"},
+                                 actor=self.w.actor)
+        request = {"operation": {"kind": "started_on", "days_input": "prescription_days",
+                                 "targets": {"positions": [1]}},
+                   "changes": [{"position": 1, "started_on": "2026-12-11"}]}
+        result = self._manual(source, current, schedule_preview=request)
+        self.assertIn("schedule_intersection_new", result["schedule_preview"]["lines"][0]["reasons"])
+        manual = result["regular_starts"]["unconfirmed"]
+        self.assertFalse(manual["eligible_rps"])
+        self.assertIn("hospital", manual["excluded_rps"][0]["reasons"])
 
     def test_current_prn_does_not_explain_an_unconfirmed_source(self):
         source = self.make_source(with_prn=False)

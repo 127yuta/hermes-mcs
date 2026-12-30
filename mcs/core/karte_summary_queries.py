@@ -2,7 +2,7 @@
 import json
 from datetime import datetime
 
-from mcs_util import loads_dict, payload_hash
+from mcs_values import loads_dict, payload_hash
 
 
 def karte_summary_row(db, project_id: int):

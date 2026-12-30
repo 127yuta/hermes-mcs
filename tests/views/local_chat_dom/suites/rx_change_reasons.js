@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {document, sandbox, content, button, settle} = require("../runtime");
+const {document, sandbox, content, button, settle, StubEvent} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxFillLine, rxOfficial, rxChecked,
   RX_TEST_AM, RX_TEST_MEALS} = require("../rx_support");
@@ -228,6 +228,197 @@ function medicationCase(items = [medPlan], pharmacist = true, lines, extra = {})
   };
   return {h, form, grid, med, rx, prior, detail, field, set, submit: () => form.onsubmit({preventDefault() {}}),
     done: () => {form.remove(); h.restore();}};
+}
+
+async function medicationCorrectionNotice() {
+  const {h, grid, med, form, submit, done} = medicationCase([medPlan], false);
+  try {
+    await settle();
+    const status = form.querySelector(".rx-read-status"), next = form.querySelector(".rx-read-next");
+    const summary = form.querySelector(".form-problems"), target = () => med.targets()[0];
+    const notice = "薬剤師の訂正が必要";
+    const find = query => h.run("rxBatchMatches")(grid, h.run("rxProblems")(form), query, true);
+    const [a, b] = grid.rows();
+    const result = find("合成薬A");
+    assert.equal(result.shown.size, 1);
+    assert.ok(result.shown.has(a) && result.matches[0].issue.input === target());
+    assert.match(result.matches[0].label, /合成薬Ａ.*薬剤師に訂正を依頼/);
+    assert.equal(find("合成薬Ｂ").matches.length, 0);
+    assert.equal(status.getAttribute("aria-label"), notice);
+    assert.equal(status.dataset.missingCount, "0");
+    assert.ok(summary.hidden && !med.canSubmit());
+    for (const size of ["short", "long"]) {
+      assert.equal(next.querySelector(".rx-read-" + size).textContent, "対象の薬へ");
+      assert.equal(status.querySelector(".rx-read-" + size).textContent, notice);
+    }
+    assert.equal(next.getAttribute("aria-keyshortcuts"), "F8 Shift+F8");
+    assert.match(next.getAttribute("aria-label"), /対象の薬へ.*1行目.*確定権限のある薬剤師/);
+    next.click();
+    assert.ok(document.activeElement === target());
+    assert.match(document.getElementById(target().getAttribute("aria-describedby")).textContent, /薬剤師に訂正を依頼/);
+    assert.match(content(form.querySelector(".rx-read-bar").querySelector(".sr-only")), /^薬剤師の訂正が必要.*1行目/);
+    button(form, "注意事項に戻る").click();
+    assert.ok(document.activeElement === next);
+    await submit();
+    assert.equal(summary.getAttribute("aria-label"), "保存前の確認事項（1か所）");
+    const link = summary.querySelector("button");
+    link.click();
+    assert.ok(document.activeElement === target());
+    h.press(form, "Escape");
+    assert.ok(document.activeElement === link);
+
+    const amount = grid.rows()[1].inputs.amount;
+    h.type(form, "", amount);
+    assert.equal(status.getAttribute("aria-label"), notice + "・要入力1件");
+    assert.equal(status.dataset.missingCount, "1");
+    const hits = find("");
+    assert.equal(hits.unbound, 0);
+    assert.equal(hits.matches.length, 2);
+    assert.equal(hits.shown.size, 2);
+    assert.ok(hits.shown.has(a) && hits.shown.has(b));
+    assert.ok(find("合成薬Ｂ").matches[0].issue.input === amount);
+    assert.match(hits.matches[0].label, /薬剤師に訂正を依頼/);
+    h.press(form, "F8");
+    assert.ok(document.activeElement === amount);
+    h.press(form, "F8", {shiftKey: true});
+    assert.ok(document.activeElement === target());
+    h.type(form, "1", amount);
+    assert.equal(status.getAttribute("aria-label"), notice);
+    h.type(form, "3", grid.rows()[0].inputs.amount);
+    assert.equal(status.getAttribute("aria-label"), notice);
+    assert.equal(find("合成薬Ａ").matches.length, 0);
+    assert.equal(find("").shown.size, 0);
+    assert.ok(find("").matches[0].issue.input === target());
+    await submit();
+    assert.match(content(summary), /対象行が変わりました。.*薬剤師に訂正を依頼/);
+    assert.equal(h.created().length + h.updated().length + h.reviews.length, 0);
+  } finally {done();}
+}
+
+async function medicationCorrectionPreview() {
+  const request = "確定権限のある薬剤師に訂正を依頼してください。";
+  const ordinary = "必要な欄を入力すると、前回との違いが表示されます。";
+  for (const pharmacist of [false, true]) {
+    const {h, grid, form, done} = medicationCase([medPlan], pharmacist);
+    try {
+      await settle();
+      const hint = () => form.querySelector(".rx-outlook").querySelector("p").textContent;
+      const amount = grid.rows()[1].inputs.amount;
+      const change = async value => {h.type(form, value, amount); h.flush(); await settle();};
+      await change("");
+      assert.equal(hint(), pharmacist ? ordinary : request + "要入力の欄も確認してください。");
+      const compared = () => h.posts.some(([path]) => path.endsWith("prescription.preview"));
+      assert.ok(!compared());
+      await change("1");
+      assert.equal(compared(), pharmacist);
+      if (!pharmacist) assert.equal(hint(), request);
+      assert.equal(h.created().length + h.updated().length + h.reviews.length, 0);
+    } finally {done();}
+  }
+}
+
+async function medicationCorrectionSearch() {
+  const hold = {relation: "hold", previous: medPlan.previous, starts_on: medPlan.starts_on,
+    evidence: "prescription", confirmation: "confirmed"};
+  const local = {...hold, previous: {position: 2}};
+  const {h, grid, med, form, done} = medicationCase([medPlan, local, hold], false);
+  try {
+    await settle();
+    const [a, b] = grid.rows();
+    const find = query => h.run("rxBatchMatches")(grid, h.run("rxProblems")(form), query, true);
+    const all = find("");
+    assert.equal(all.shown.size, 2);
+    assert.equal(all.matches.length, 3);
+    assert.ok(all.matches[0].row === a && all.matches[1].row === b);
+    assert.ok(!all.matches[2].row && all.matches[2].issue.input === med.targets()[2]);
+    assert.equal(find("合成薬Ａ").matches.length, 1, "the prior prescription has the same ordinal and name");
+    assert.ok(find("690000002").matches[0].row === b);
+    a.before(b);
+    grid.edited();
+    const moved = find("合成薬Ａ").matches[0];
+    assert.ok(moved.row === a && moved.issue.input === med.targets()[0]);
+    assert.match(moved.label, /合成薬Ａ.*2行目/);
+    grid.removeRow(b);
+    assert.equal(find("合成薬Ｂ").matches.length, 0);
+    assert.equal(find("合成薬Ａ").matches.length, 1);
+    assert.equal(find("").shown.size, 1);
+    assert.ok(!med.canSubmit());
+  } finally {done();}
+}
+
+async function medicationCorrectionFinder() {
+  const item = {...medPlan, relation: "replace", previous: {position: 2}};
+  const {h, grid, med, form, done} = medicationCase([item], false);
+  const create = document.createElement, active = document.activeElement;
+  let dialog;
+  try {
+    document.createElement = tag => {
+      const node = create(tag);
+      if (tag === "dialog") {
+        node.showModal = () => {dialog = node; node.open = true;};
+        node.close = () => {node.open = false; node.onclose?.();};
+      }
+      return node;
+    };
+    await settle();
+    form.querySelector(".rx-page-find").click();
+    const status = dialog.querySelector(".rx-find-status");
+    const statusText = () => dialog.querySelector(".rx-find-status").children.map(node => node.textContent).join("");
+    assert.equal(status.getAttribute("role"), "status");
+    assert.equal(statusText(), "2薬 / 全2薬　非表示0薬");
+    const filter = dialog.querySelector(".rx-batch-check").querySelector("input");
+    filter.checked = true;
+    filter.listeners.change();
+    assert.equal(statusText(), "2薬 / 全2薬　非表示0薬　薬剤師の訂正が必要　表示1件");
+    assert.match(statusText(), /2薬 \/ 全2薬.*表示1件/);
+    const caption = () => dialog.querySelector(".rx-batch-caption");
+    assert.ok(caption().querySelectorAll(".rx-find-count").some(node => node.textContent === "要入力0件"));
+    h.type(dialog, "合成薬Ｂ", dialog.querySelector("input"));
+    assert.match(content(dialog), /1薬 \/ 全2薬.*表示1件.*合成薬Ｂ/s);
+    button(dialog, "移動").click();
+    assert.ok(document.activeElement === med.targets()[0]);
+    button(form, "検索結果に戻る").click();
+    assert.equal(dialog.querySelector("input").value, "合成薬Ｂ");
+    assert.ok(document.activeElement === dialog.querySelector(".rx-batch-choices"));
+    h.type(form, "3", grid.rows()[0].inputs.amount);
+    assert.ok(button(dialog, "移動").disabled);
+    assert.equal(content(caption()), "");
+    assert.match(statusText(), /0薬 \/ 全2薬.*表示0件/);
+    h.type(form, "", grid.rows()[1].inputs.amount);
+    assert.ok(button(dialog, "移動").disabled, "a different matching field must not replace the original selection");
+    assert.deepEqual(dialog.querySelector(".rx-find-status").querySelectorAll(".rx-find-count").map(node => node.textContent),
+      ["1薬 / 全2薬", "非表示1薬", "薬剤師の訂正が必要・", "要入力1件", "（明細1件・", "受付とメモ0件）", "表示1件"]);
+    assert.equal(statusText(),
+      "1薬 / 全2薬　非表示1薬　薬剤師の訂正が必要・要入力1件（明細1件・受付とメモ0件）　表示1件　" +
+      "修正した項目は現在の検索結果にありません。");
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {
+    if (dialog?.open) dialog.close();
+    document.createElement = create;
+    document.activeElement = active;
+    done();
+  }
+}
+
+async function medicationCorrectionAuthority() {
+  const other = {...medPlan, position: 2, confirmation: "pending", evidence: "change_reason", reason_id: 11, reason_version: 2};
+  const {h, grid, med, form, done} = medicationCase([medPlan, other]);
+  try {
+    await settle();
+    const status = form.querySelector(".rx-read-status"), next = form.querySelector(".rx-read-next");
+    assert.equal(status.getAttribute("aria-label"), "要入力0件");
+    assert.ok(next.hidden && med.canSubmit());
+    h.model.meta.write_level = "nonclinical";
+    grid.refreshProblems();
+    assert.ok(!med.canSubmit());
+    assert.equal(status.getAttribute("aria-label"), "薬剤師の訂正が必要（2件）");
+    assert.match(next.getAttribute("aria-label"), /1行目 対象の薬へ/);
+    assert.match(form.querySelector(".rx-read-prev").getAttribute("aria-label"), /2行目 対象の薬へ/);
+    h.model.meta.write_level = "clinical_confirm";
+    grid.refreshProblems();
+    assert.equal(status.getAttribute("aria-label"), "要入力0件");
+    assert.ok(next.hidden && med.canSubmit());
+  } finally {done();}
 }
 
 async function medicationEditorBlocksJump() {
@@ -487,6 +678,51 @@ async function medicationBinding() {
     await submit();
     assert.deepEqual(h.updated()[0][1].values.medication_changes, []);
     assert.deepEqual(h.updated()[0][1].values.medication_withdrawals, [{number: 1, reason: "withdrawn"}]);
+  } finally {done();}
+}
+
+async function medicationReturnAfterEdit() {
+  const {h, grid, med, form, field, set, rx, done} = medicationCase([], false);
+  const remember = node => {
+    assert.ok(document.activeElement === node);
+    node.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+  };
+  try {
+    await settle();
+    button(form, "処方内容").click();
+    const previous = {prescription_id: 31, version: 2, issued_on: "2027-01-01"};
+    const refs = rx.lines.map((line, i) => ({position: i + 1, rp_no: line.rp_no, bucket: "dispensing_changed",
+      drug_name: line.drug_name, source: {...previous, position: i + 1}, basis_kinds: ["one_pack"]}));
+    h.writes["pharmacy/prescription.preview"] = request => rxChecked(request, {
+      medication_changes: request.values.medication_changes, medication_withdrawals: request.values.medication_withdrawals,
+      previous, comparison_state: "ok", line_pairs: [[1, 1], [2, 2]],
+      marks: {lines: [], missing: [], groups: [], mixes: []},
+      entry_summary: {status: "ready", dispensing: {show_comparison: true, changed_count: 2},
+        references: {dispensing_changed: refs}},
+    });
+    med.open(grid.rows()[1]);
+    set({role: "unknown", relation: "unknown", evidence: "unknown", pending_reason: "relation"});
+    button(form, "変更を反映").click();
+    h.flush(); await settle();
+    for (const action of ["変更を反映", "やめる"]) {
+      med.targets()[0].click();
+      remember(field("previous"));
+      button(form.querySelector(".rx-med-editor"), action).click();
+      const origin = med.targets()[0];
+      remember(origin);
+      h.flush(); await settle();
+      const before = JSON.stringify(grid.collect()), calls = h.posts.length;
+      const summary = form.querySelector(".rx-entry-summary");
+      assert.match(content(summary), /変更 2薬/);
+      button(summary, "変更 2薬").click();
+      assert.ok(document.activeElement === grid.rows()[0].inputs.drug_name);
+      button(form.querySelector(".rx-change-tour"), "次へ").click();
+      assert.ok(document.activeElement === grid.rows()[1].inputs.drug_name);
+      button(form, "元の位置へ").click();
+      assert.ok(document.activeElement === origin, action);
+      assert.equal(JSON.stringify(grid.collect()), before);
+      assert.equal(h.posts.length, calls);
+    }
   } finally {done();}
 }
 
@@ -1786,6 +2022,12 @@ async function medicationOverlap() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1793 薬剤師の訂正と未入力を別に示し、対象と一覧を往復する", medicationCorrectionNotice)),
+  whenPharmacy(collected("1793 前回との比較を保留した理由を訂正権限と未入力に応じて示す", medicationCorrectionPreview)),
+  whenPharmacy(collected("1793 訂正が必要な薬を今回の行だけで検索し、並べ替え後も同じ変更を示す", medicationCorrectionSearch)),
+  whenPharmacy(collected("1793 同じ処方の新旧2薬から一つの変更を開き、検索結果へ戻る", medicationCorrectionFinder)),
+  whenPharmacy(collected("1793 確定権限に応じて確認済みの変更と理由付きの変更を区別する", medicationCorrectionAuthority)),
+  whenPharmacy(collected("1793 薬の変更を閉じて比較した後もその薬の操作に戻る", medicationReturnAfterEdit)),
   whenPharmacy(collected("1760 reopen a saved reason without withdrawing the unchanged judgment", medicationRetainedReason)),
   whenPharmacy(collected("1760 retain a start reason without a previous prescription", medicationStartReason)),
   whenPharmacy(collected("1760 a late original cannot reset an edited, cleared or switched reason", medicationLateOriginal)),

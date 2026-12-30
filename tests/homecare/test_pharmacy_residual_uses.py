@@ -266,6 +266,24 @@ def test_name_fallback_without_daily_quantity_has_no_plan(world):
     assert use(db, actor, saved, old, used_quantity=1)["record"]["uses"][0]["suggested_days"] is None
 
 
+def test_name_only_match_never_converts_days_but_keeps_quantity_and_cancel(world):
+    db, actor, clerk, _, record = world
+    pid = record["patient_id"]
+    saved = pharmacy_api.write(db, "residual.save", {"values": {
+        "patient_id": pid, "drug_name": "合成薬A", "quantity": 6, "unit": "錠", "reuse": True}}, actor=clerk)["record"]
+    for op in ("preview", "use"):
+        with pytest.raises(ValueError, match="residual_days_unavailable"):
+            use(db, actor, saved, record, op, days=3)
+    plan = use(db, actor, saved, record, "preview", used_quantity=6)["plan"]
+    assert plan["suggested_days"] is plan["suggested_end"] is None
+    used = use(db, actor, saved, record, used_quantity=6)["record"]
+    assert used["remaining"] == 0
+    entry, = used["uses"]
+    assert entry["suggested_days"] is entry["suggested_end"] is None
+    recovered = use(db, actor, used, record, "cancel-use", reason="合成の訂正")["record"]
+    assert recovered["remaining"] == 6
+
+
 def test_adding_a_product_code_does_not_let_a_recount_charge_the_same_prescription_again(world):
     db, actor, clerk, row, _ = world
     pid = row["patient_id"]
@@ -282,7 +300,10 @@ def test_adding_a_product_code_does_not_let_a_recount_charge_the_same_prescripti
             use(db, actor, counted, updated, op, used_quantity=1)
     assert db.execute("SELECT count(*) FROM pharmacy_residual_uses WHERE cancelled_at IS NULL").fetchone()[0] == 1
     use(db, actor, used, updated, "cancel-use", reason="合成の訂正")
-    assert use(db, actor, counted, updated, used_quantity=1)["record"]["remaining"] == 1
+    with pytest.raises(ValueError, match="residual_days_unavailable"):
+        use(db, actor, counted, updated, "preview", days=1)
+    reused = use(db, actor, counted, updated, used_quantity=1)["record"]
+    assert reused["remaining"] == 1 and reused["uses"][0]["suggested_days"] is None
 
 
 def test_two_coded_products_with_the_same_name_still_have_separate_balances(world):

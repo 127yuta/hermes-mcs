@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "「いつもの調剤方法」を反映した処方と保留中の調剤資料を一緒に登録できるように修正",
+  "summary": "手入力や前回Doの処方に「いつもの調剤方法」を入れても、登録前の確認画面で保留中の調剤資料と処方の行を対応付けられます。",
+  "upgrade": "追加設定は不要です。",
+  "details": [
+    "行の対応が決まった時点で、反映した版と対象の組・包外の薬を照合します。照合できない場合は登録を止めます。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_editor.js", "tests/views/local_chat_dom/suites/rx_defaults.js"]
+}

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from mcs_util import positive
+from mcs_values import positive
 from mcs_contract import project_url, valid_group_name, valid_id
 
 

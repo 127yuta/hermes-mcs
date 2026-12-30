@@ -5,7 +5,6 @@ import errno
 import hashlib
 import html
 import json
-import math
 import os
 import re
 import shutil
@@ -18,6 +17,20 @@ import uuid
 from contextlib import suppress
 
 import error_codes
+# Preserve the public helpers here for existing callers. Pure consumers use mcs_values directly.
+from mcs_values import (
+    _finite_json_float,
+    canonical as canonical,
+    loads_dict as loads_dict,
+    payload_hash as payload_hash,
+    positive as positive,
+    reject_constant as reject_constant,
+    strict_json as strict_json,
+    text_sha256 as text_sha256,
+    unique_pairs as unique_pairs,
+    valid_hash as valid_hash,
+    valid_text as valid_text,
+)
 from safe_io import read_private_bytes, read_regular_nofollow
 
 
@@ -601,27 +614,6 @@ def file_sha256(path) -> str:
     return h.hexdigest()
 
 
-def text_sha256(text: str) -> str:
-    """Hex sha256 of a string's UTF-8 bytes."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def canonical(value) -> bytes:
-    """Canonical JSON bytes (sorted keys, compact, UTF-8, no NaN/inf) —
-    the one serialization every stored payload hash is computed over."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False, allow_nan=False).encode("utf-8")
-
-
-def payload_hash(value) -> str:
-    return hashlib.sha256(canonical(value)).hexdigest()
-
-
-def positive(value) -> bool:
-    """A positive SQLite rowid-range int (bool excluded)."""
-    return type(value) is int and 0 < value < 2**63
-
-
 def sql_trim_whitespace() -> str:
     """Second argument to SQLite trim() when matching Python's str.strip()."""
     return (' \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680'
@@ -629,32 +621,11 @@ def sql_trim_whitespace() -> str:
             '\u2028\u2029\u202f\u205f\u3000')
 
 
-def valid_text(value, size, nullable=False):
-    return (nullable and value is None) or (
-        isinstance(value, str) and 0 < len(value) <= size
-        and bool(value.strip()) and "\x00" not in value)
-
-
-
 def valid_uuid(value):
     try:
         return isinstance(value, str) and str(uuid.UUID(value)) == value
     except (ValueError, AttributeError):
         return False
-
-
-def valid_hash(value):
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
-
-
-def loads_dict(raw) -> dict | None:
-    """``json.loads(raw)`` when it yields a dict, else None — for stored
-    JSON TEXT columns (not LLM output; that is ``json_object``)."""
-    try:
-        value = json.loads(raw)
-    except (TypeError, ValueError, RecursionError):
-        return None
-    return value if isinstance(value, dict) else None
 
 
 def json_object(text: str) -> dict | None:
@@ -696,50 +667,11 @@ def _model_object(text, *, locate):
     return None
 
 
-def unique_pairs(items):
-    """``object_pairs_hook`` that rejects a repeated key as ``duplicate_key``."""
-    result = {}
-    for key, value in items:
-        if key in result:
-            raise ValueError("duplicate_key")
-        result[key] = value
-    return result
-
-
-def reject_constant(_):
-    """``parse_constant`` hook that rejects NaN/Infinity as ``invalid_number``."""
-    raise ValueError("invalid_number")
-
-
-def _finite_json_float(value):
-    result = float(value)
-    if not math.isfinite(result):
-        raise ValueError("nonfinite_json_number")
-    return result
-
-
 def parse_config(raw: bytes):
     """The one strict config.json parse every reader shares: a repeated key
     or NaN/Infinity is a ValueError, never a silently kept value."""
     return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs,
                       parse_constant=reject_constant, parse_float=_finite_json_float)
-
-
-def strict_json(raw):
-    """Parse JSON rejecting duplicate keys and nonfinite numbers, including overflowing floats."""
-    # distinct codes from unique_pairs/reject_constant; semantic_candidate keeps its own copy
-    def pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError("duplicate_json_key")
-            result[key] = value
-        return result
-
-    def constant(_):
-        raise ValueError("nonfinite_json_number")
-
-    return json.loads(raw, object_pairs_hook=pairs, parse_constant=constant, parse_float=_finite_json_float)
 
 
 def safe_error_code(exc) -> str:

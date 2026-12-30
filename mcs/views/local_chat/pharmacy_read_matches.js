@@ -411,7 +411,10 @@ function rxPriorDrugNotes(data, rows, extra, changes, standalone) {
     const unknown = mark.state === "uncertain";
     const label = unknown ? "調製の比較不能" : "調製の変更";
     extra.push([label, data.differences?.[start + index]].filter(Boolean).join("　"));
-    for (const pos of mark.positions) note(pos, "前回との" + label, !unknown, unknown);
+    for (const pos of mark.positions) {
+      // Each detail is listed above. The row needs the shared cue only once.
+      if (!rows[pos - 1]?.includes("前回との" + label)) note(pos, "前回との" + label, !unknown, unknown);
+    }
   });
   for (const item of instructions?.items || []) {
     if (item.status === "same") continue;

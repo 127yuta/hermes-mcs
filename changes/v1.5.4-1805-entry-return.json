@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "服用時点が一致しない変更で誤った薬への移動を防止",
+  "summary": "変更理由と明細で朝・夕などの時点が異なる場合は、その理由から薬に移りません。一部の薬だけ照合できた場合は、移動先が未確認の薬数を表示します。",
+  "upgrade": "追加の設定は不要です。処方内容や確認の条件は変わりません。",
+  "details": [
+    "薬をたどる途中で表示方法やページを変えても、登録・保存欄の「元の位置へ」から選んだ理由や入力欄に戻れます。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_read_focus.js", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_rp_table.js", "tests/views/local_chat_dom/rx_change_reasons.js"]
+}

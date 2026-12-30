@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "名称だけで一致した残薬を日数に換算しないよう修正",
+  "summary": "製品コードのない残薬は、名称が同じ薬に対しても日数入力や自動の日数案・終了日案を作りません。薬剤師が薬と単位を確認して入れた使用数量はこれまでどおり記録でき、残量と取消の計算も変わりません。",
+  "upgrade": "設定の変更は不要です。コードのない残薬を日数で記録していた場合は、内容を確認して数量で記録し直してください。既存の使用記録は消えませんが、照合では製品確認が必要な記録として扱います。",
+  "details": [
+    "製品コードが一致する残薬では、これまでどおり日数の指定と日数案を使えます。",
+    "名称だけで一致した残薬は、照合で要確認に留め、使用日数・全量充足・交付案の試算に使いません。登録済みの使用による二重減算の防止は維持します。",
+    "処方行に後から製品コードが追加されても、コードのない残薬を日数へ換算せず、同じ処方への二重登録を防ぎます。"
+  ],
+  "refs": [
+    "#1757",
+    "mcs/homecare/pharmacy/pharmacy_residuals.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_allocation.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_reconciliation.py",
+    "tests/homecare/test_pharmacy_residual_uses.py",
+    "tests/homecare/test_pharmacy_residual_reconciliation.py"
+  ]
+}

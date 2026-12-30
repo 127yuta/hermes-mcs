@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "同日に別の処方があるときも中止の指示を確認",
+  "summary": "同日に別の処方がある場合やリフィル処方でも、前回の薬に中止や休止の指示があれば、その間の服用回数の試算を保留します。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "前回の定期処方が同じ日に複数ある場合も、登録順にかかわらず薬ごとに中止の指示を確かめます。",
+    "この確認で開始日や包装の候補は増えません。"
+  ],
+  "refs": [
+    "#1781",
+    "#1782",
+    "mcs/homecare/pharmacy/pharmacy_regular_history.py",
+    "mcs/homecare/pharmacy/pharmacy_medication_review.py",
+    "tests/homecare/test_pharmacy_schedule_proposal.py",
+    "docs/specs/pharmacy-dose-schedule.md"
+  ]
+}

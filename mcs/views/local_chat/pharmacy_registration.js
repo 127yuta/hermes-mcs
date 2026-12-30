@@ -513,7 +513,7 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
 
 // The same dialog owns the correspondence, the optional separate-registration reason,
 // the period choice and the one approval. An earlier response can never enable a later choice.
-function rxJoinedDecision(patientId, checked, link, registration, periods, current, inspect, equal) {
+function rxJoinedDecision(patientId, checked, link, registration, periods, current, inspect, equal, prepConflict) {
   const {box} = periods;
   const status = el("span", "", "hc-quiet", {role: "status"});
   const layers = el("div"), cancel = registration?.cancel || "戻る";
@@ -571,9 +571,10 @@ function rxJoinedDecision(patientId, checked, link, registration, periods, curre
       send.disabled = false;
     } catch (error) {
       if (token !== turn || !send.isConnected) return;
-      if (error.code === "version_conflict") {
+      const preparation = error.code === "invalid_fields" && current() && prepConflict?.(error);
+      if (error.code === "version_conflict" || preparation) {
         conflict = error;
-        invalidate(error.message);
+        invalidate(preparation || error.message);
       } else status.textContent = error.message || "照合できません。入力に戻ってください。";
     }
   }

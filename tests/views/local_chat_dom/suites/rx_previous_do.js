@@ -778,6 +778,34 @@ async function checkReplacementStaff(change, timing) {
   });
 }
 
+async function checkWorkspaceDisposal() {
+  const outer = rxWorkspaceHarness(), forms = [];
+  const make = h => {
+    const form = h.run("rxForm")(1, rxPreviousRecord(), () => {});
+    forms.push(form);
+    return form;
+  };
+  try {
+    const first = make(outer), later = make(outer);
+    document.body.append(first);
+    await settle();
+    const inner = rxWorkspaceHarness();
+    let a, b;
+    try {
+      a = make(inner);
+      b = make(inner);
+      // Mount an outer editor during the inner check. Mount order does not imply ownership.
+      document.body.append(a, later, b);
+      await settle();
+    } finally {inner.restore();}
+    assert.ok(document.body.contains(first) && document.body.contains(later));
+    assert.ok(!document.body.contains(a) && !document.body.contains(b));
+  } finally {
+    outer.restore();
+    for (const form of forms) form.remove();
+  }
+}
+
 async function checkReplacementRecovery(change, timing) {
   await withPendingReplacement(async ({h, form, issued, note, pending, page}) => {
     const staff = h.model.staff, install = h.run("installStaff");
@@ -2716,6 +2744,7 @@ module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, c
   pendingCopies, retainedCopies, unverifiedCopies, newerChoices, pendingTargets,
   [false, true].map(entered => whenPharmacy(collected("1728 regular infusions " + (entered ? "entered" : "unknown"),
     () => checkRegularInfusions(entered)))),
+  whenPharmacy(collected("1720 職員情報の更新前に終了したテストの処方だけを外す", checkWorkspaceDisposal)),
   replacementStaff, recovery, staffSources, whenPharmacy(collected("1720 recovery draft", checkStaffDraft)), interruptedPatients, interruptedLists,
   ["retry", "failed", "replace"].map(step =>
     whenPharmacy(collected("1720 before detail " + step, () => checkPreviousBeforeDetail(step)))));
@@ -2724,8 +2753,8 @@ for (const phase of ["sources", "start", "review", "read"]) {
     () => checkMinuteCopyRecovery(phase))));
 }
 
-async function checkOnetimeDo(restore, edit) {
-  const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
+async function checkOnetimeDo(restore, edit, joined = false) {
+  const h = rxWorkspaceHarness({pharmacist: joined}), crypto = sandbox.crypto;
   try {
     sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000001867"};
     const normal = rxPreviousRecord(), [first, second] = normal.lines;
@@ -2737,9 +2766,22 @@ async function checkOnetimeDo(restore, edit) {
         exclusions: [{position: 2, timings: ["morning"], reason: "preference", source: "line", instruction: null}]}});
     h.answers[route] = params => ({previous: [sourceOf(source)], items: params.id ? [source] : [], more: false});
     const proposal = {action: "restore", prep_groups: normal.prep_groups, one_pack: [true, true]};
-    let carry;
-    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {onetime_carry: carry});
-    const form = h.run("rxForm")(1, null, () => {});
+    const link = {read_source_id: 81, expected_version: 4};
+    const pairs = [1, 2].map(n => ({source_position: n, prescription_position: n}));
+    const book = {read_source_id: 81, version: 4, state: "pending", read_source_kind: "techo", dispensed_on: "2026-12-22",
+      lines: source.lines.map(({drug_name}, i) => ({position: i + 1, drug_name}))};
+    let carry, accepted, change;
+    h.writes["pharmacy/prescription.preview"] = sent => {
+      const chosen = sent.dispensing_link?.pairs;
+      const result = rxChecked(sent, {onetime_carry: carry, ...(joined && {
+        digest: chosen ? "c".repeat(64) : null,
+        dispensing_link: {source: book, proposals: chosen ? [] : pairs, pairs: chosen || [], unmatched: [], comparisons: []},
+        three_layer: {layers: {dispensed: {present: true}}},
+      })});
+      if (accepted) change?.(result.data);
+      return result;
+    };
+    const form = h.run("rxForm")(1, null, () => {}, joined ? {dispensingLink: link} : {});
     await settle();
     await form.querySelector(".rx-do").onclick();
     await settle();
@@ -2768,10 +2810,65 @@ async function checkOnetimeDo(restore, edit) {
     assert.equal(h.reviews.length, 0);
     assert.equal(h.created().length, 0);
     if (restore) carry = {...proposal, clear_exclusion_positions: []};
-    else button(legend, "通常の包装案を取り消す").click();
+    else {
+      button(legend, "通常の包装案を取り消す").click();
+      // Even a matching offer from the server must not reapply the cancelled proposal.
+      carry = {...proposal, clear_exclusion_positions: []};
+    }
+    h.review(async options => {
+      const root = document.createElement("div"), send = document.createElement("button");
+      try {
+        if (joined) {
+          root.append(...options.decision.evidence, options.decision.field, send);
+          document.body.append(root);
+          options.decision.bind(send);
+          await settle();
+          if (send.disabled) return null;
+        }
+        const choice = options.collect();
+        if (choice) accepted = h.posts.length;
+        return choice;
+      } finally {root.remove();}
+    });
+    if (restore) {
+      // A fresh digest cannot replace the agreed proposal, even in a tab with unchanged recovery metadata.
+      const refused = async update => {
+        accepted = null;
+        change = update;
+        await submit();
+        assert.ok(accepted);
+        assert.deepEqual(h.posts.slice(accepted).map(([path]) => path), ["api/hc/pharmacy/prescription.preview"]);
+        assert.equal(h.created().length, 0);
+        assert.equal(form.grid.collect().lines[1].one_pack, true);
+      };
+      for (const next of [{action: "unset"}, undefined, proposal, {...carry, clear_exclusion_positions: [2]},
+        {...carry, prep_groups: []}, {...carry, one_pack: [true, null]}]) {
+        await refused(data => {data.onetime_carry = next;});
+        assert.match(content(form), /通常の包装を照合できません/);
+      }
+      await refused(data => {data.digest = "f".repeat(64);});
+      await refused(data => {data.period_review.digest = "7".repeat(64);});
+      for (const [target, key, changed] of [[h.model, "patient", 2], [h.model.meta, "write_level", "read"],
+        [source, "version", 4], [h.model.meta, "module_recovery", {pharmacy: ["onetime"]}]]) {
+        const original = target[key];
+        await refused(() => {target[key] = changed;});
+        target[key] = original;
+      }
+      accepted = change = null;
+      if (joined) h.writes["pharmacy/prescription.create"] = () => ({unknown: true});
+    }
     await submit();
     assert.equal(h.created().length, 1);
     const [[, sent]] = h.created();
+    assert.equal(h.posts.slice(accepted).filter(([path]) => path.endsWith(".preview")).length, restore ? 1 : 0);
+    if (joined) {
+      const [, checked] = h.posts[accepted];
+      assert.deepEqual(checked.dispensing_link, {...link, pairs});
+      assert.equal(checked.confirm_periods, sent.confirm_periods);
+      assert.equal(checked.expected_digest, undefined);
+      assert.equal(checked.expected_period_digest, undefined);
+      assert.equal(sent.expected_digest, "c".repeat(64));
+    }
     assert.deepEqual(sent.onetime, {source_binding: source.onetime.binding});
     assert.equal(sent.expected_previous_key, "source:20");
     assert.equal(sent.values.lines[1].pack_exclusion, "");
@@ -2779,11 +2876,18 @@ async function checkOnetimeDo(restore, edit) {
     assert.deepEqual(sent.values.prep_groups, restore ? normal.prep_groups : edit ? [] : source.prep_groups);
     assert.equal(sent.values.lines[0].pack_exclusion, edit ? "light" : "");
     assert.equal(source.lines[1].pack_exclusion, "preference");
+    if (joined) {
+      assert.ok(sent.request_key);
+      const before = h.posts.length;
+      await form.querySelector(".rx-resend").onclick();
+      assert.deepEqual(h.posts.slice(before), [["api/hc/pharmacy/prescription.create", sent]]);
+    }
   } finally {sandbox.crypto = crypto; h.restore();}
 }
 for (const [label, restore, edit] of [["反映", true, false], ["取消", false, false], ["別の薬の編集後に取消", false, true]]) {
   module.exports.push(whenPharmacy(collected("1867 前回Doの通常案を" + label, () => checkOnetimeDo(restore, edit))));
 }
+module.exports.push(whenPharmacy(collected("1867 調剤資料と同時に登録する直前の通常案", () => checkOnetimeDo(true, false, true))));
 
 async function checkPriorPacking() {
   for (const limited of [true, false]) {

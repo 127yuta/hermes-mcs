@@ -997,7 +997,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     if copy_rows is not None:
         saved["copy_row_ids"] = copy_rows
     _join_evidence(saved, evidence)
-    audit(db, actor, "pharmacy.prescription.update", prescription_id, before, saved)
+    audit(db, actor, "pharmacy.prescription.update", prescription_id, _audit_positions(before, positions), saved)
     return after
 
 
@@ -1096,6 +1096,9 @@ def _draft_record(values, row, lines, prep, copy_rows, shown, *, before=None, re
     result = {**row, **shown, "prescription_id": prescription_id, "lines": lines,
               "prep_groups": prep["prep_groups"], "mixes": prep["mixes"], "unverified_products": prep["unverified_products"],
               "rp_numbers": rp.rp_numbers(lines)}
+    if before and "medication_changes" not in prep and before.get("medication_changes"):
+        # 見出しだけの訂正で引き続き有効な指示。入力や応答に追加せず、試算で照合する。
+        result["retained_medication_changes"] = before["medication_changes"]
     if "paper_origin" in prep:
         result["paper_origin"] = prep["paper_origin"]
         # 照合には保存後の根拠を使う。入力内容や確認用の digest には書き戻さない。
@@ -1562,7 +1565,8 @@ def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_ver
         raise InvalidFields(bad)
     require_actor(db, actor)
     before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
-                                    voiding=True)
+                                    voiding=True, positions=True)
+    positions = [line.pop("position") for line in before["lines"]]
     if superseded_by is not None:
         if not positive(superseded_by) or superseded_by == prescription_id:
             raise InvalidFields(["superseded_by"])
@@ -1578,7 +1582,8 @@ def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_ver
     import pharmacy_dispensing_lifecycle as lifecycle
 
     lifecycle.prescription_changed_tx(db, after, actor=actor)
-    audit(db, actor, "pharmacy.prescription.void", prescription_id, before, after)
+    audit(db, actor, "pharmacy.prescription.void", prescription_id, _audit_positions(before, positions),
+          _audit_positions(after, positions))
     episodes.settle_prescription_entries(db, prescription_id, actor=actor)
     return after
 
@@ -1592,19 +1597,22 @@ def void(db, prescription_id, kind, note, *, superseded_by=None, expected_versio
                        expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version)
 
 
+def _audit_positions(record, positions):
+    """連番を確認した版と保存番号の分からない旧版を、監査用の写しで区別する。"""
+    return dict(record, instruction_positions=positions)
+
+
 def audit_retained_course(db, actor, action, before, *, reason=None, for_review=False, carryover_review=None):
-    """For a metadata-only revision, preserve the attachment keys of a non-contiguous edition in its audit."""
+    """For a metadata-only revision, preserve the same attachment keys in both audit snapshots."""
     key = before["prescription_id"]
     after = prescription(db, key, for_review=for_review, positions=True)
     positions = [line.pop("position") for line in after["lines"]]
-    snapshot = dict(after)
-    if after.get("instructions") and positions != list(range(1, len(positions) + 1)):
-        snapshot["instruction_positions"] = positions
+    snapshot = _audit_positions(dict(after), positions)
     if reason is not None:
         snapshot["reason"] = reason
     if carryover_review:
         snapshot["carryover_review"] = carryover_review
-    audit(db, actor, action, key, before, snapshot)
+    audit(db, actor, action, key, _audit_positions(before, positions), snapshot)
     return after
 
 

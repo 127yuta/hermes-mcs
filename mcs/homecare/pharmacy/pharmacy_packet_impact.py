@@ -3,39 +3,65 @@ from collections import defaultdict
 from datetime import date
 
 from mcs_util import positive
-import pharmacy_change_impact as impact
 import pharmacy_expected as expected
 import pharmacy_home_observations as home
-from pharmacy_instruction_fields import count_weekdays
+from pharmacy_instruction_fields import calendar_span, count_weekdays
 import pharmacy_pack_review_input as review_input
 import pharmacy_pack_review_scope as scope
 import pharmacy_packet_evidence as evidence
 
 
-def _calendar(period):
-    """時点の区間が確定した場合だけ、服用日を判定する。"""
+def _cycle_calendar(period, value, span):
+    """休薬から始まる場合も、指定された全期間と最後の周期の端数を照合する。"""
+    on, off = value["on_days"], value["off_days"]
+    length = on + off
+    if "cycles" in value and span > value["cycles"] * length:
+        return None
+    start = 0 if value["phase"] == "on" else off
+    full, rest = divmod(span, length)
+    count = full * on + min(on, max(0, rest - start))
+    if value.get("dose_days", count) != count:
+        return None
+    first = date.fromisoformat(period.start)
+    return lambda day: start <= (date.fromisoformat(day) - first).days % length < start + on
+
+
+def _calendar(period, line, slots):
+    """中止などで範囲を切る前に、元の指示が対象とする時点と服用日数を照合する。"""
     if not period.complete or period.pending or len(period.rules) > 1:
         return None
-    value = period.rules[0]["value"] if period.rules else {"pattern": "daily"}
+    if not period.rules:
+        return lambda day: True
+    rule, = period.rules
+    value = rule["value"]
     pattern = value["pattern"]
-    if value.get("start_basis") == "unknown":
+    times = rule.get("timings") or slots
+    if (value.get("start_basis") == "unknown" or not set(times).issubset(slots)
+            or value.get("per_day", len(times)) != len(times)):
         return None
     if pattern == "daily":
+        if expected.daily_schedule_period(line, rule) is None:
+            return None
         return lambda day: True
-    if pattern == "weekdays":
-        return lambda day: bool(count_weekdays(day, day, value["weekdays"]))
+    span = calendar_span(period.start, period.end)
+    days = value.get("calendar_days", span)
     if pattern == "specific_dates":
-        return set(value["dates"]).__contains__
+        # 指定日の先頭・末尾だけが分かるときは、その外側に休薬日があり得る。
+        dates = value["dates"]
+        bounded = (rule.get("starts_on") or line.get("started_on")) and (rule.get("ends_on") or line.get("ended_on"))
+        if (span > days or (bounded and span != days) or value.get("dose_days", len(dates)) != len(dates)
+                or dates[0] < period.start or dates[-1] > period.end):
+            return None
+        return set(dates).__contains__
+    if days != span:
+        return None
+    if pattern == "weekdays":
+        count = count_weekdays(period.start, period.end, value["weekdays"])
+        if not count or value.get("dose_days", count) != count:
+            return None
+        return lambda day: expected.schedule_due(day, period.start, value["weekdays"])
     if pattern == "cycle" and value.get("phase") in ("on", "off"):
-        first = date.fromisoformat(period.start)
-        on, off = value["on_days"], value["off_days"]
-
-        def active(day):
-            cycle, offset = divmod((date.fromisoformat(day) - first).days, on + off)
-            if "cycles" in value and cycle >= value["cycles"]:
-                return False
-            return offset < on if value["phase"] == "on" else offset >= off
-        return active
+        return _cycle_calendar(period, value, span)
     return None
 
 
@@ -65,23 +91,29 @@ def _moments(old, change, items, number, target, source, pending):
         return source
 
     candidates = [item for n, item in items if n == number]
-    slots = expected.line_timings(old["lines"][number - 1])
+    line = old["lines"][number - 1]
+    slots = expected.line_timings(line)
     if not slots:
         pending.append(dict(reason="timing_unknown", change=unresolved(candidates), target=target))
         return
     for period in expected.timing_periods(old, number, slots):
+        active = _calendar(period, line, slots)
         for timing in [period.timing] if period.timing else slots:
             affected = [item for item in candidates if timing in (item.get("timings") or slots)]
             if not affected:
                 continue
-            active = _calendar(period)
             if active is None:
                 pending.append(dict(reason="schedule_unknown", change=unresolved(affected), target=target, timing=timing))
                 continue
             course, window = _window(old, number, period, timing, target)
             for review in scope.review_scope(course, [change], [window], with_change_numbers=True):
                 day, slot = review["reference"].moment
-                if review["group"] == "history" or (day and not active(day)):
+                if review["group"] == "history":
+                    continue
+                # 対象薬の日程を確かめられないときは、指示上の休薬日も「対象なし」と数えない。
+                # 同包薬だけの日程が不明なら、対象薬の確かな休薬日は除く。
+                unknown = not review["changed"] and "schedule_unknown" in review["reasons"]
+                if day and not unknown and not active(day):
                     continue
                 if not day or not review["changed"] or "target_unknown" in review["reasons"]:
                     reason = "schedule_unknown" if "schedule_unknown" in review["reasons"] else "change_unknown"
@@ -97,10 +129,9 @@ def _moments(old, change, items, number, target, source, pending):
 
 
 def _plan(old, changes, targets, details, pending, names):
-    positions = old.get("instruction_positions", [line.get("position") for line in old["lines"]])
+    positions = scope.stored_positions(old)
     origin = old["prescription_id"], old["version"], old["instruction_version"]
-    if (not isinstance(positions, list) or len(positions) != len(old["lines"])
-            or not all(map(positive, positions)) or positions != sorted(set(positions))):
+    if not positions:
         pending.append(dict(reason="target_unknown", prescription_id=origin[0], prescription_version=origin[1]))
         return
 
@@ -108,21 +139,28 @@ def _plan(old, changes, targets, details, pending, names):
         return origin[0], origin[1], positions[n - 1], origin[2]
 
     for n, line in enumerate(old["lines"], 1):
-        names[key(n)].add(line["drug_name"])
+        if positions[n - 1] is not None:
+            names[key(n)].add(line["drug_name"])
     for change in changes:
         if change["patient_id"] != old["patient_id"] or change.get("voided_at") or change.get("void_kind") == "wrong_patient":
             continue
         items, _ = scope._changes(old, change)
         source = dict(prescription_id=change["prescription_id"], version=change["version"])
         for number in sorted({n for n, _ in items}, key=lambda n: n or 0):
-            if not positive(number) or number > len(positions):
+            if not positive(number) or number > len(positions) or positions[number - 1] is None:
                 pending.append(dict(reason="target_unknown", change=source, prescription_id=origin[0], prescription_version=origin[1]))
                 continue
             target = evidence._line_dict(key(number))
+            incomplete = False
             for moment, companions, ref in _moments(old, change, items, number, target, source, pending):
                 targets[moment].add(key(number))
+                known = [evidence._line_dict(key(d["position"])) for d in companions
+                         if positions[d["position"] - 1] is not None]
+                incomplete |= len(known) != len(companions)
                 details[moment].append(dict(change=ref, target=target, drug_name=old["lines"][number - 1]["drug_name"],
-                                            planned_companions=[evidence._line_dict(key(d["position"])) for d in companions]))
+                                            planned_companions=known))
+            if incomplete:
+                pending.append(dict(reason="target_unknown", change=source, prescription_id=origin[0], prescription_version=origin[1]))
 
 
 def project(patient, editions, observations, *, incomplete=False, for_order=False):
@@ -186,7 +224,8 @@ def collect(db, rx, *, for_order=False):
     origins &= courses.keys()
     if not origins:
         return project(patient, [], [], incomplete=bool(required))
-    archives = impact.audit_batch(db, patient, {k: courses[k]["version"] - 1 for k in origins})
+    rows = home._rows(db, "o.patient_id=?", (patient,), include_packet=True)
+    archives = review_input.load_editions(db, patient, {k: courses[k] for k in origins}, rows)
     editions = []
     for order in review_input._orders(db, patient, origins):
         if order["cancelled"]:
@@ -197,7 +236,7 @@ def collect(db, rx, *, for_order=False):
         live = courses[origin]
         if live.get("voided_at"):
             continue
-        old = review_input._editions(live, archives.get(origin, {})).get(order["content_version"])
+        old = archives[origin].get(order["content_version"])
         if not old:
             incomplete = True
             continue
@@ -207,6 +246,5 @@ def collect(db, rx, *, for_order=False):
         selected = changes if origin == key else {key}
         editions.append((dict(old, instruction_version=order["instruction_version"]),
                          [courses[k] for k in sorted(selected & courses.keys())]))
-    rows = home._rows(db, "o.patient_id=?", (patient,), include_packet=True) if editions else []
     verified = {(old["prescription_id"], v) for old, _ in editions for v in (old["version"], None)}
     return project(patient, editions, rows, incomplete=incomplete or not required <= verified, for_order=for_order)

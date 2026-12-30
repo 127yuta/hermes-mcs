@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "手帳だけの調剤行があっても処方の根拠を再照合",
+  "summary": "電子お薬手帳QRに処方へ対応しない行があっても、保存済み処方の根拠を採用し、中断後に再照合できるようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "対応を確かめられた行だけを現行の処方行に対応付け、位置を確かめられない行は同じ処方のすべての行について今回量だけを再確認の対象にします。",
+    "旧版で確認した行番号を現行版の同じ番号に当てはめません。資料の付け替えや取消では今回量だけを再確認し、包装や日付などの手入力を残します。"
+  ],
+  "refs": [
+    "#1810",
+    "mcs/homecare/pharmacy/pharmacy_evidence_snapshot.py",
+    "tests/homecare/test_pharmacy_evidence_snapshot.py",
+    "tests/homecare/test_pharmacy_evidence_resume.py",
+    "docs/specs/pharmacy-evidence-snapshot.md"
+  ]
+}

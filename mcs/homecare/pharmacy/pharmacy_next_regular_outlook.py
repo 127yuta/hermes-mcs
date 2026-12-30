@@ -325,16 +325,11 @@ def _eval_packaging(draft, normal, history_latest, eff_defaults, void_ids, exclu
     reason = _restore_block(draft, work, normal, history_latest, eff_defaults, void_ids, draft_stopped)
     if reason:
         return _unset(reason, "onetime", mk)
-    # 次回の仮の明細だけから今回限りの指示を外す。行の包外は共通判定が解除の可否を決める。
+    # 前回Doは追加指示を解除しない。仮の明細にも残し、共通判定が残存指示の競合を見るようにする。
     exclusions = marker.get("exclusions", ())
-    temporary = {e["instruction"] for e in exclusions if e["source"] == "instruction"}
     probe = {**deepcopy(work), "prescription_id": None, "copied_from": work["prescription_id"],
              "copy_origin": {"kind": "previous_do", "source_version": work["version"]},
              "copy_row_ids": list(range(1, len(work["lines"]) + 1)), "onetime": None}
-    if temporary:
-        probe["instructions"] = [order for i, order in enumerate(probe["instructions"], 1) if i not in temporary]
-        if "instruction_state" in probe and not probe["instructions"]:
-            probe["instruction_state"] = "empty"
     res = onetime.carry_over(work, probe, normal=normal, supported=True, draft=True)
     blocked = _unset("onetime_restore_blocked", "onetime", mk)
     if res["action"] != "restore":

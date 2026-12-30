@@ -8153,6 +8153,7 @@
     "rxDefaultPlan",
     "rxDefaultText",
     "rxDefaultsSection",
+    "rxLivePrepGroups",
     "rxPrepChangeNotes",
     "rxPrepWarning",
     "rxReadCarry"
@@ -8189,7 +8190,8 @@
      "RX_PACK_EXCLUSIONS",
      "RX_PREP_KINDS",
      "RX_TIMINGS",
-     "rxEqual"
+     "rxEqual",
+     "rxPrepTimingsOverlap"
     ],
     "pharmacy_rp_table.js": [
      "rxLabeled",
@@ -8427,6 +8429,13 @@
    "provides": [
     "rxChangeNavigation",
     "rxDirectSupplement",
+    "rxEntryChanges",
+    "rxEntryInstruction",
+    "rxEntryMarkMatches",
+    "rxEntryPositions",
+    "rxEntryReasonTitle",
+    "rxEntrySameSet",
+    "rxEntryTarget",
     "rxInputNavigation",
     "rxInputTarget",
     "rxReadComparison",
@@ -8450,11 +8459,15 @@
      "revealEditorField"
     ],
     "pharmacy_lines.js": [
+     "RX_IX_KINDS",
+     "RX_PREP_KINDS",
+     "RX_TIMINGS",
      "rxDoseProblems",
      "rxDrugValues",
      "rxInput",
      "rxPeriodText",
      "rxPortionCheck",
+     "rxTargetLines",
      "rxTimings"
     ],
     "pharmacy_rp_table.js": [
@@ -8662,11 +8675,11 @@
      "rxSourceName"
     ],
     "pharmacy_lines.js": [
-     "RX_EP_BASIS",
      "RX_EP_ERRORS",
      "RX_IX_KINDS",
      "RX_IX_WEEKDAYS",
      "RX_SINGLE_FROM_PORTIONS",
+     "RX_TIMINGS",
      "rxByStaff",
      "rxCheckedTargets",
      "rxDrugForField",
@@ -8685,8 +8698,7 @@
      "rxReviewedAmount",
      "rxReviewedDosage",
      "rxRpNumbers",
-     "rxSupplementText",
-     "rxTargetLines"
+     "rxSupplementText"
     ],
     "pharmacy_directions.js": [
      "rxDirectionFormConflict"
@@ -8752,6 +8764,10 @@
      "rxThreeLayerView"
     ],
     "pharmacy_read_focus.js": [
+     "rxEntryInstruction",
+     "rxEntryMarkMatches",
+     "rxEntryPositions",
+     "rxEntryTarget",
      "rxInputNavigation",
      "rxInputTarget",
      "rxReadFocus",
@@ -9198,6 +9214,7 @@
     "residualLatestRx",
     "residualLineLabel",
     "residualPeriod",
+    "residualPlaceText",
     "residualSplit",
     "residualSplitComparison",
     "residualSplitEvidence",

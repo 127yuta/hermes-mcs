@@ -124,6 +124,30 @@ class EntryPackets(TestCase):
         self.assertEqual(len(record["reference_ids"]), 2)
         self.assertEqual(summary["change_summary"]["affected_drug_count"], 2)
 
+    def test_timed_replacement_keeps_the_current_rp_with_its_packet_references(self):
+        lines = [registration._drug(key, slots=("morning", "evening"), days=7, started_on="2026-12-01",
+                                   ended_on="2026-12-07") for key in "AB"]
+        old = self.w.update(self.case.old, lines=lines, prep_groups=[], mixes=[])
+        self.order()
+        self.observe(0, 1)
+        self.observe(0, 1, timing="evening")
+        change = dict(relation="replace", role="temporary", position=2, confirmation="confirmed",
+                      previous=dict(prescription_id=self.key, version=old["version"], position=2),
+                      starts_on="2026-12-03", first_timing="evening", ends_on="2026-12-04", last_timing="morning",
+                      evidence="prescription")
+        self.values = self.w.values("2026-12-02", lines, changes=[change])
+        writes = self.db.total_changes
+        summary = self.preview()
+        self.assertEqual(self.db.total_changes, writes)
+        ref, = summary["change_references"]
+        group, = summary["grouped_changes"]["groups"]
+        item, = group["items"]
+        self.assertEqual((ref["current_position"], ref["rp_no"], item["rp_no"]), (2, 1, 1))
+        self.assertEqual((ref["before_ref"]["version"], ref["before_ref"]["position"]), (old["version"], 2))
+        self.assertEqual(group["effective_period"], {k: change[k] for k in ("starts_on", "first_timing", "ends_on", "last_timing")})
+        self.assertCountEqual([(p["timing"], p["reference_ids"]) for p in summary["packet_references"]],
+                              [(t, [ref["reference_id"]]) for t in ("morning", "evening")])
+
     def test_previous_order_does_not_establish_the_corrected_edition(self):
         self.order()
         self.observe(0)

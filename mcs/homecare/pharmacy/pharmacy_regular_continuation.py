@@ -401,19 +401,20 @@ def _previous_products(db, current, history):
                      for row in item.get("rows", ())) - {None}
 
 
-def read(db, current, ctx, *, revision=None, disabled=False, planner=plan_continuation):
+def read(db, current, ctx, *, revision=None, disabled=False, planner=plan_continuation, for_schedule=False):
     """今回の入力または登録済みの版を、同じ読取りで照合して継続案を返す。何も保存しない。
 
     ``disabled`` は復旧用で、DBを読まず継続案を返さない。日付の入力と日数からの終了日計算には関与しない。
     ``planner`` は通常の継続判定か、同じ照合結果から画面の初期値を求める処理。
+    ``for_schedule`` は服用回数の試算に限り、中止などの照合に使う元行を返す。
     ``revision`` は以前の戻り値と根拠が変わっていないことを確かめる。"""
     if disabled:
         return {"disabled": True, "lines": [], "rp_groups": [], "approval": False, "actual": False}
     with nullcontext() if db.in_transaction else read_snapshot(db):
         patient = record_id(current["patient_id"])
         homecare_links.require_patient_scope(db, patient, ctx.allowed)
-        references = (review.regular_references(db, patient, current) if "version" in current
-                      else review.preview_references(db, current, {}))
+        references = (review.regular_references(db, patient, current, for_schedule=for_schedule)
+                      if "version" in current else review.preview_references(db, current, {}, for_schedule=for_schedule))
         positions = range(1, len(current["lines"]) + 1)
         carried = carryover.read(db, current, references, ctx, row_keys=list(positions))
         history = carried["history"]["source"]
@@ -451,6 +452,8 @@ def read(db, current, ctx, *, revision=None, disabled=False, planner=plan_contin
             # 期間の保留と包装の可否は分ける。前回の包装は #1764 の結果のまま渡す。
             line["packing"] = rows[pos]["packing"]
         result.update(patient_id=patient, history=carried["history"], disabled=False, approval=False, actual=False)
+        if for_schedule:
+            result["schedule_sources"] = references["schedule_sources"]
         result["revision"] = payload_hash([result, carried["revision"]])
         if revision is not None and result["revision"] != revision:
             raise Conflict("version_conflict")

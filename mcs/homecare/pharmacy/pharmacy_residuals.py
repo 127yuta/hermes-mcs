@@ -411,6 +411,7 @@ def _plan(db, row, rx, body, uses, *, courses):
     if type(number) is not int or number not in lines:
         raise InvalidFields(["line_no"])
     line = lines[number]
+    name_only = not row["drug_code"]
     system, drug = line["code_system"] or "", line["drug_code"] or line["drug_name"]
     # A corrected legacy line gains a code. Its earlier use is still keyed by name until cancelled.
     if db.execute("SELECT 1 FROM pharmacy_residual_uses WHERE prescription_id=? AND cancelled_at IS NULL "
@@ -427,14 +428,14 @@ def _plan(db, row, rx, body, uses, *, courses):
         days = body["days"]
         if not daily or not unit or "used_quantity" in body or type(days) is not int or not 1 <= days <= 9999:
             raise InvalidFields(["days"])
-        if course.day_reason(days):
+        if name_only or course.day_reason(days):
             raise Conflict("residual_days_unavailable")
         amount = float(Decimal(str(daily)) * days)
     if not quantity(amount) or not amount or Decimal(str(amount)) > _remaining(row, uses):
         raise InvalidFields(["used_quantity"])
     if "days" not in body:
         # An explicit quantity remains usable even when it cannot be expressed in whole days.
-        ratio = Decimal(str(amount)) / Decimal(str(daily)) if daily and not course.reasons else None
+        ratio = Decimal(str(amount)) / Decimal(str(daily)) if daily and not name_only and not course.reasons else None
         days = int(ratio) if ratio and ratio == int(ratio) and ratio <= 9999 else None
         if days and course.day_reason(days):
             days = None

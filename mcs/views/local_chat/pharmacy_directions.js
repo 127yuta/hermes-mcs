@@ -276,9 +276,11 @@ function rxSupplementFields(saved, changed) {
     summary.textContent = all.length ? all.map(rxSupplementText).join(" ／ ") : "補足";
     summary.setAttribute("aria-label", label + " 用法補足 " + (all.length ? summary.textContent : "なし"));
     fields.forEach(({kind, input, remove}, n) => {
-      const prefix = label + " 補足" + (n + 1);
+      input.rxFieldName = "補足" + (n + 1);
+      input.rxFieldDetail = RX_EP_SUPPLEMENTS[kind.value];
+      const prefix = label + " " + input.rxFieldName;
       kind.setAttribute("aria-label", prefix + "の種類");
-      input.setAttribute("aria-label", prefix + " " + RX_EP_SUPPLEMENTS[kind.value]);
+      input.setAttribute("aria-label", prefix + " " + input.rxFieldDetail);
       remove.setAttribute("aria-label", prefix + "を外す");
     });
     plus.disabled = fields.length >= 99;

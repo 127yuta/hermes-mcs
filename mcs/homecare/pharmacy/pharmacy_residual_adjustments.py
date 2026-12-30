@@ -926,6 +926,31 @@ def _evaluated_prescription(db, patient, pid, rows):
     return rx, original, evals, effective, courses, sent_days
 
 
+def retained_reflections(db, rx, entries):
+    """同じ処方に反映した残薬照会のうち、反映後の変更が期間確定だけのもの。"""
+    pid, version = rx["prescription_id"], rx["version"]
+    candidates = {row["inquiry_id"]: row["reflected_version"] for row in entries
+                  if row["category"] == "residual" and row["kind"] == "inquiry" and row["status"] == "reflected"
+                  and row["prescription_id"] == row["reflected_prescription_id"] == pid
+                  and row["current_version"] == version and not row["content_changed"]
+                  and row["reflected_version"] and row["reflected_version"] < version}
+    if not candidates or not rx["period_confirmed_at"]:
+        return set()
+    # _evaluated_prescription verifies the complete edition chain, saved digest, scope and competing answers.
+    # Only allow the trailing confirmations. A later edit, even one with the same dose, needs its own review.
+    since = version
+    for event in reversed(list(_revision_events(db, rx, min(candidates.values())))):
+        if event["kind"] != "pharmacy.prescription.confirm-periods":
+            break
+        since -= 1
+    confirmed = {ident for ident, edition in candidates.items() if edition >= since}
+    if not confirmed:
+        return set()
+    patient = rx["patient_id"]
+    _, _, _, effective, _, _ = _evaluated_prescription(db, patient, pid, _inquiry_rows(db, patient, pid))
+    return confirmed.intersection(effective["applied_inquiry_ids"])
+
+
 def conversion_courses(db, rx):
     """Resolve applied and competing inquiries for a scoped candidate, preview or use."""
     patient, pid = rx["patient_id"], rx["prescription_id"]

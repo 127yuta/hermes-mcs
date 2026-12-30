@@ -9,14 +9,20 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from homecare_records import InvalidFields
-from homecare_store import Conflict, read_snapshot
+import homecare_links
+import homecare_settings
+from homecare_store import Conflict, read_snapshot, transaction
 import homecare_testkit as kit
 import pharmacy_api as api
 import pharmacy_carryover as carry
+import pharmacy_dispensing_lifecycle as lifecycle
+import pharmacy_dispensing_sources as sources
 import pharmacy_medication_review as review
+import pharmacy_read_session as session
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_evidence as residual_evidence
 from rx_timeline_cases import CASES, replay
+from techo_testkit import encode, example, oral_rp
 import test_pharmacy_care_transitions as care
 from test_pharmacy_medication_changes import _copy, _drug, _item, _packing, _ref, _world
 
@@ -66,6 +72,60 @@ def _january_hold(*bounds):
         start = last + 1
     intervals.append((start, 28, True))
     return [(f"2027-01-{a:02}", f"2027-01-{b:02}", eligible) for a, b, eligible in intervals if a <= b]
+
+
+class _ResidualBook:
+    """同じ処方に結び付けた自局の調剤記録。交付・受取の実績は作らない。"""
+
+    usage = "１日１回朝食後　服用"
+
+    def __init__(self, case, ctx):
+        w = case.w
+        self.db, self.actor = case.db, w.actor
+        self.patient = w.pid = kit.patient(self.db, self.actor, birth_date="1955-01-01")["patient_id"]
+        homecare_links.link(self.db, self.patient, 11, actor=self.actor)
+        ctx.staff_id, ctx.allowed = self.actor, {11}
+        self.access = dict(actor=self.actor, allowed=ctx.allowed, expected_patient_version=1)
+        case.enterContext(patch.object(session, "STORE", session.Store()))
+        case.enterContext(patch.object(session, "_candidate_lookup", lambda codes, names: {}))
+        case.enterContext(patch("pharmacy_rx_products._lookup", self._lookup))
+        with transaction(self.db):
+            homecare_settings.update_tx(self.db, kit.REGISTRY, self.actor, [
+                {"key": session.SETTING_ENABLED, "value": True, "expected_version": 0},
+                {"key": session.SETTING_CODE, "value": "1349000001", "expected_version": 0}],
+                reason="合成試験", admin=True, resident=True)
+
+    @staticmethod
+    def _lookup(codes):
+        names = {"690000001": "合成薬A", "690000002": "合成薬B"}
+        return {code: dict(name=names[code], unit="錠", form_code="1", generic_name="", generic=False)
+                for code in codes if code in names}
+
+    def drugs(self, keys="A", **extra):
+        return [_drug(key, i, usage=self.usage, code="1011000400000000", **extra) for i, key in enumerate(keys, 1)]
+
+    def link(self, rx, *, date="R081204", days=21, amount="1", swapped=False):
+        rows = example(date=date)[:7]
+        pairs = []
+        for i, line in enumerate(rx["lines"], 1):
+            target = 3 - i if swapped else i
+            rows += oral_rp(i, name=line["drug_name"], code=line["drug_code"], usage=self.usage,
+                            days=days if target == 1 else 28, amount=amount if target == 1 else "1")
+            pairs.append(dict(source_position=i, prescription_position=target))
+        result = session.scan(self.db, kit.REGISTRY, {"patient_id": self.patient, "symbols": [(encode(rows), None)]},
+                              actor=self.actor, staff_id=self.actor, allowed=self.access["allowed"])
+        draft, = result["drafts"]
+        with transaction(self.db):
+            doc = sources.create_tx(self.db, kit.REGISTRY, self.patient, draft["read_id"], **self.access)
+            lifecycle.change_tx(self.db, kit.REGISTRY, self.patient, doc["read_source_id"], action="link",
+                                expected_version=1, prescription_id=rx["prescription_id"],
+                                prescription_version=rx["version"], pairs=pairs, **self.access)
+        return doc["read_source_id"]
+
+    def unlink(self, key):
+        with transaction(self.db):
+            lifecycle.change_tx(self.db, kit.REGISTRY, self.patient, key, action="unlink", reason="wrong_link",
+                                expected_version=2, **self.access)
 
 
 class TestCarryover(TestCase):
@@ -1153,28 +1213,55 @@ class TestCarryover(TestCase):
                 self.assertEqual(_pack(rows[key], "evening"), [("2027-01-01", "2027-01-28", False)])
 
     def test_regular_residual_use_needs_the_exact_adjustment_and_never_reduces_the_new_quantity(self):
-        old = self.previous([_drug("A")], start="2026-12-04", prep_groups=[_group(1, 1)])
+        book = _ResidualBook(self, self.context)
+        old = self.previous(book.drugs(), start="2026-12-04", prep_groups=[_group(1, 1)])
         item = self.count(old)
         api.write(self.db, "residual.use", {"item_key": item["item_key"], "expected_version": item["version"],
                   "prescription": old["prescription_id"], "prescription_version": old["version"], "days": 7},
                   actor=self.actor, registry=kit.REGISTRY)
-        draft = self.draft([_drug("A")])
-        data = residual_evidence.read(self.db, self.patient, old["prescription_id"])
-        use, = data["counts"][0]["uses"]
-        # #1762 の応答だけを合成。照合済みの使用版を欠く場合に、交付日数から充当を推測しない。
-        allocation = {"double_reduction_guard": {"status": "consistent"},
-                      "saved_uses": [dict(use, active=True, stale=False, use_version=use["version"])]}
-        dispensing = {"status": "dispensed", "read_source_id": 1, "version": 1, "dispensed_days": 21}
-        adjustment = {"patient_id": self.patient, "prescription_id": old["prescription_id"], "version": old["version"],
-                      "lines": [{"line_no": 1, "schedule": {"planned_days": 28}, "residual_allocation": allocation,
-                                 "dispensing": dispensing}]}
-        for value in (None, adjustment):
-            with patch.object(residual_evidence, "read", return_value=dict(data, adjustment=value)):
-                row, = self.read(old, draft, "A")["rows"]
+        draft = self.draft(book.drugs())
+
+        def check(expected):
+            result = self.read(old, draft, "A")
+            row, = result["rows"]
             self.assertEqual(row["quantity"]["current"]["days"], 28)
             self.assertFalse(row["quantity"]["eligible"])
-            self.assertEqual(row["period"]["next_start"], "2027-01-01" if value else None)
+            self.assertEqual(row["period"]["next_start"], expected)
             self.assertEqual(_pack(row), [("2027-01-01", "2027-01-28", True)])
+            return result["revision"]
+
+        check(None)
+        key = book.link(old)
+        revision = check("2027-01-01")
+        self.context.staff_id = None
+        check(None)
+        self.context.staff_id = self.actor
+        book.unlink(key)
+        check(None)
+        with self.assertRaises(Conflict):
+            self.read(old, draft, "A", revision=revision)
+
+    def test_c03_c04_two_sources_do_not_explain_one_use_even_when_the_first_matches(self):
+        book = _ResidualBook(self, self.context)
+        old = self.previous(book.drugs("AB"), start="2027-01-04")
+        item = self.count(old)
+        api.write(self.db, "residual.use", {"item_key": item["item_key"], "expected_version": item["version"],
+                  "prescription": old["prescription_id"], "prescription_version": old["version"], "days": 7},
+                  actor=self.actor, registry=kit.REGISTRY)
+        current = self.draft(book.drugs("AB"), day="2027-02-01")
+
+        def starts():
+            result = self.read(old, current, "AB")
+            self.assertFalse(result["actual"])
+            self.assertEqual([row["quantity"]["current"]["days"] for row in result["rows"]], [28, 28])
+            return [row["period"]["next_start"] for row in result["rows"]]
+
+        book.link(old, date="R090104")
+        self.assertEqual(starts(), ["2027-02-01", "2027-02-01"])
+        duplicate = book.link(old, date="R090104", days=20)
+        self.assertEqual(starts(), [None, "2027-02-01"])
+        book.unlink(duplicate)
+        self.assertEqual(starts(), ["2027-02-01", "2027-02-01"])
 
     def test_fixed_l01_physical_pack_date_group_and_pack_group_are_independent(self):
         seen = set()

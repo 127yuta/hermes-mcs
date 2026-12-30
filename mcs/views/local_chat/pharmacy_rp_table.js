@@ -252,7 +252,8 @@ function rxGrid(record, options = {}) {
     .every(input => !input.value.trim() && !input.validity?.badInput);
   grid.needsName = row => {
     if (row.inputs.drug_name.value.trim()) return false;
-    if (!spare(row)) return true;
+    // Clearing every field must not silently submit the rest of a patient-default group.
+    if (!spare(row) || grid.defaultPrep?.hasApplied(row)) return true;
     // A wholly unnamed rp would lose even its shared instructions. Flag just its first spare row.
     const rp = grid.rpOf(row);
     return Boolean(rp && rowsOf(rp)[0] === row && rowsOf(rp).every(spare) && rp.hasInstructions());
@@ -956,18 +957,20 @@ function rxGrid(record, options = {}) {
     const row = rxLineRow(line);
     if (!line.direction && !line.unreadable_direction && line.usage?.trim()) legacyUsage.set(row, line.usage.trim());
     const showName = () => {
-      row.moreLabel.textContent = "薬剤" + row.number + "　" + (row.inputs.drug_name.value.trim() || "未入力");
+      row.moreLabel.textContent = row.drugLabel + " " + (row.inputs.drug_name.value.trim() || "未入力");
     };
     row.relabel = (rpLabel, index) => {
       row.number = index;
       const name = rpLabel + " 薬剤" + index;
       row.drugLabel = name;
       const labels = {drug_name: "薬剤名", drug_code: "薬品コード", code_system: "コード種別", potency: "力価区分",
-        unit: "単位", single: "1回量", standard_unit: "標準単位", conversion: "単位変換係数", comment: "コメント"};
+        unit: "単位", standard_unit: "標準単位", conversion: "単位変換係数", comment: "コメント"};
+      row.portions.forEach((input, n) => {labels[input.name] = (n + 1) + "回目の量";});
       for (const [key, label] of Object.entries(labels)) {
-        (row.inputs[key] || row.more[key]).setAttribute("aria-label", name + " " + label);
+        const input = row.inputs[key] || row.more[key];
+        input.rxFieldName = label;
+        input.setAttribute("aria-label", name + " " + label);
       }
-      row.portions.forEach((input, n) => input.setAttribute("aria-label", name + " " + (n + 1) + "回目の量"));
       row.op.setAttribute("aria-label", name + "の操作");
       row.firstChild.textContent = index === 1 ? rpLabel.replace("新しい剤", "新") : "";
       const rp = grid.rpOf(row);
@@ -1199,7 +1202,10 @@ function rxGrid(record, options = {}) {
       const name = "剤" + rp.number;
       const labels = {usage: "用法", days: "日数", times: "回数", form: "剤形", form_name: "剤形名", per_day: "1日の回数",
         interval_days: "間隔（日）", started_on: "開始日", ended_on: "終了日", route: "投与経路", administration: "投与方法"};
-      for (const [key, text] of Object.entries(labels)) rp.inputs[key].setAttribute("aria-label", name + " " + text);
+      for (const [key, text] of Object.entries(labels)) {
+        rp.inputs[key].rxFieldName = text;
+        rp.inputs[key].setAttribute("aria-label", name + " " + text);
+      }
       toggle.setAttribute("aria-label", name + "の詳細");
       op.setAttribute("aria-label", name + "の操作");
       addDrug.setAttribute("aria-label", name + "に薬品を追加");
@@ -1597,6 +1603,11 @@ function rxGrid(record, options = {}) {
   grid.removeRow = (row, {undo = true} = {}) => {
     const rp = grid.rpOf(row);
     if (!rp) return;
+    const limit = grid.defaultPrep?.limit({type: "removeRow", row});
+    if (limit) {
+      options.message?.(limit, {untilChange: true});
+      return rp;
+    }
     row.closeDrugPicker?.();
     options.unmark?.(row.inputs.drug_name);
     const index = rowsOf(rp).indexOf(row);
@@ -1808,6 +1819,15 @@ function rxGrid(record, options = {}) {
     }
     grid.rpSplit = request;
     edited();
+    const form = table.closest("form"), received = form.querySelector('[name="received_at"]');
+    const receivedAt = received.value, canEdit = grid.changeScope(), sameEdition = grid.editionScope();
+    const reason = el("span", "受付日時が変わったため、剤の分離を戻せません。「受付・処方元」で確認し、分離時の日時が正しければ元に戻してから再度お試しください。");
+    const dismiss = () => reason.remove();
+    const blockedHint = () => {
+      if (grid.rpSplit !== request || received.value === receivedAt || !canEdit() || !sameEdition() || !form.reviewPatient()) return;
+      received.addEventListener("input", dismiss, {once: true});
+      return reason;
+    };
     grid.history.remember(title + "の回答に合わせて剤を分けました。未保存です。", "剤の分離", parts, unchanged => {
       if (grid.rpSplit !== request || !parts.every(unchanged)) {
         return {note: "分けた剤の内容が変わりました。入力を残しています。訂正元と照合してください。"};
@@ -1820,7 +1840,7 @@ function rxGrid(record, options = {}) {
       source.applyKind();
       delete grid.rpSplit;
       return {focus};
-    });
+    }, blockedHint);
     grid.history.bar.querySelector("button").focus();
   };
 
@@ -2090,7 +2110,7 @@ function rxTableBreaks(groups, room) {
 
 // Leave the original rows, fields and tab order intact. Clipping changes only
 // presentation: Enter, validation and draft restore can still focus any row.
-function rxTablePages(form, grid, controls) {
+function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
   const table = grid.table, port = table.parentElement;
   const button = (key, label) => el("button", label, "text-button rx-page-" + key,
     {type: "button", "aria-label": "処方の" + label + "のページ"});
@@ -2104,8 +2124,98 @@ function rxTablePages(form, grid, controls) {
     const top = Math.min(upper, Math.max(lower, port.scrollTop));
     if (Math.abs(port.scrollTop - top) >= 1) port.scrollTop = top;
   };
+  // A tall breakdown can scroll both inside the current page and under the
+  // patient heading. Keep the caption with the input before adding context.
+  let pageRoom = 0;
+  // A jump can land on the same dose slot in several different medicines.
+  // Use the detail heading when possible, otherwise repeat its current text
+  // beside this slot only. The input already has its own accessible name.
+  const drugNumber = el("span"), fullName = el("span");
+  const medicine = el("span", null, "rx-more-name rx-portion-drug", {"aria-hidden": "true"}, drugNumber, fullName);
+  medicine.style.display = "inline-block";
+  medicine.style.maxWidth = "100%";
+  medicine.style.paddingInlineStart = "var(--space-6)";
+  function showNumberOnly(short) {
+    drugNumber.style.display = short ? "" : "none";
+    fullName.style.display = short ? "none" : "";
+  }
+  function identifyPortion(target, field, room, measure) {
+    const row = target.closest(".rx-amount-row")?.drug;
+    if (!row || document.activeElement !== target) return;
+    const heading = row.moreLabel, top = heading.getBoundingClientRect().top;
+    if (field.getBoundingClientRect().bottom - top <= room) {
+      medicine.remove();
+      return {top, bottom: field.getBoundingClientRect().bottom};
+    }
+    if (fullName.textContent !== heading.textContent) fullName.textContent = heading.textContent;
+    if (drugNumber.textContent !== row.drugLabel) drugNumber.textContent = row.drugLabel;
+    if (medicine.parentNode !== field.firstElementChild) field.firstElementChild.append(medicine);
+    // Keep the name unless its wrapping costs the caption, amount or reason.
+    // Both versions include the Rp and drug numbers, even for identical names.
+    showNumberOnly(false);
+    const full = measure();
+    if (full.through === field) return full;
+    showNumberOnly(true);
+    const short = measure();
+    if (!full.through || short.through !== full.through) return short;
+    showNumberOnly(false);
+    return full;
+  }
+  // Days and as-needed counts belong to the whole Rp. Keep its number
+  // with the unit if the full heading would displace the correction.
+  const countRp = el("span", "", "rx-rp-head-title rx-count-rp", {"aria-hidden": "true"});
+  countRp.style.paddingInlineStart = "var(--space-6)";
+  const focusField = target => target.closest(".rx-field, .rx-days, .rx-times");
+  function focusBox(target, outer) {
+    const field = focusField(target);
+    const note = field?.querySelector(".rx-portion-note");
+    const problem = field?.querySelector(".field-problem");
+    if (!note && !problem) return target.getBoundingClientRect();
+    const room = outer ? Math.min(pageRoom, outer.bottom - outer.top) : pageRoom;
+    const unit = problem && field.querySelector(".rx-unit");
+    if (unit && document.activeElement === target) {
+      const rp = target.closest("tbody"), top = rp.head.getBoundingClientRect().top;
+      const bottom = problem.getBoundingClientRect().bottom;
+      if (bottom - top <= room) {
+        countRp.remove();
+        return {top, bottom};
+      }
+      const number = rp.getAttribute("aria-label");
+      if (countRp.textContent !== number) countRp.textContent = number;
+      if (countRp.parentNode !== unit) unit.append(countRp);
+    }
+    // Compare the last visible element with each label at the same height.
+    const measure = () => {
+      const box = field.getBoundingClientRect(), top = box.top;
+      const bottom = unit ? problem.getBoundingClientRect().bottom : box.bottom;
+      if (bottom - top <= room) return {top, bottom, through: field};
+      const input = target.getBoundingClientRect();
+      if (input.bottom - top > room) return input;
+      const detail = unit || note;
+      const end = detail && !detail.hidden && detail.getBoundingClientRect().bottom;
+      if (end > input.bottom && end - top <= room) return {top, bottom: end, through: detail};
+      return {top, bottom: input.bottom, through: target};
+    };
+    return (note && identifyPortion(target, field, room, measure)) || measure();
+  }
+  function reveal(area, box, top, bottom) {
+    if (box.top < top) area.scrollTop += Math.floor(box.top - top);
+    else if (box.bottom > bottom) area.scrollTop += Math.ceil(box.bottom - bottom);
+  }
+  const viewport = globalThis.visualViewport, resizeSource = viewport || globalThis.window;
+  function workspace() {
+    if (!form.fitWorkspace) return null;
+    const room = parseFloat(form.style.getPropertyValue("--rx-room"));
+    if (!room) return null;
+    const panel = scroller(), edge = readingEdge(panel);
+    const top = Math.max(edge, viewport?.offsetTop || 0);
+    const bottom = Math.min(edge + room, viewport ? viewport.offsetTop + viewport.height : Infinity);
+    return {panel, edge, room, top, bottom};
+  }
   function refresh(target = document.activeElement, step = 0) {
     if (closed || !port.clientHeight) return;
+    // Clearing the error can make the page fit without another focusBox call.
+    if (countRp.parentNode && !countRp.closest("label")?.querySelector(".field-problem")) countRp.remove();
     const wanted = table.contains(target) ? target.closest("tr") : null;
     const rows = [], groups = [];
     let first, number = 0;
@@ -2155,31 +2265,27 @@ function rxTablePages(form, grid, controls) {
       if (showing.has(row) && row.dataset.pageAway) delete row.dataset.pageAway;
       else if (!showing.has(row) && !row.dataset.pageAway) row.dataset.pageAway = "1";
     }
+    placeBack?.();
     port.dataset.rxPages = upper > lower ? "scroll" : "fit";
     // Let even a short final page align just below the sticky heading.
     const tail = index + 1 === pages.length ? Math.max(0, lower + room - end.bottom + 1) : 0;
     port.style.setProperty("--rx-page-tail", tail + "px");
     if (step) port.scrollTop = lower;
     align();
+    pageRoom = room;
     if (wanted && !target.closest(".rx-menu") && upper > lower) {
-      const top = port.getBoundingClientRect().top + port.clientTop + head;
-      let box = target.getBoundingClientRect();
-      // Keep a portion's original amount beside the focused input. At large
-      // text sizes the two can still fit even if the entire label cannot.
-      const note = target.closest(".rx-field")?.querySelector(".rx-portion-note");
-      if (note && !note.hidden) {
-        const field = note.parentElement.getBoundingClientRect();
-        const {bottom} = note.getBoundingClientRect();
-        if (field.height <= room) box = field;
-        else if (bottom > box.bottom && bottom - box.top <= room) box = {top: box.top, bottom};
-      }
+      // A static column header scrolls away on short screens. This extra
+      // space is usable within a long row, without changing page breaks.
+      const heading = table.tHead?.querySelector("th");
+      if (heading && getComputedStyle(heading).position === "static") pageRoom = port.clientHeight;
+      const bottom = port.getBoundingClientRect().top + port.clientTop + port.clientHeight;
+      const box = focusBox(target, workspace());
       // After reflow the notice above the quantity may be partly outside the page.
       // Keep both in view only when the focused field will still fit.
       const notice = (wanted.querySelector(".rx-c-name")?.querySelector(".rx-diff") ||
         wanted.querySelector(".rx-rp-head"))?.getBoundingClientRect();
-      const start = notice && notice.top < box.top && box.bottom - notice.top <= room ? notice.top : box.top;
-      if (start < top) port.scrollTop -= Math.ceil(top - start);
-      else if (box.bottom > top + room) port.scrollTop += box.bottom - top - room;
+      const start = notice && notice.top < box.top && box.bottom - notice.top <= pageRoom ? notice.top : box.top;
+      reveal(port, {top: start, bottom: box.bottom}, bottom - pageRoom, bottom);
       align();
     }
     // On small screens the page itself may scroll too. Keep the input visible at high zoom.
@@ -2200,28 +2306,45 @@ function rxTablePages(form, grid, controls) {
     previous.setAttribute("aria-disabled", String(!index));
     next.setAttribute("aria-disabled", String(index + 1 === pages.length));
   }
+  function revealWorkspace(target, resized = false) {
+    if (closed || !form.isConnected || document.activeElement !== target || !table.contains(target) || !port.clientHeight) return;
+    if (resized) {
+      form.fitWorkspace();
+      refresh(target);
+    }
+    const outer = workspace();
+    if (!outer || outer.bottom <= outer.top) return;
+    const {panel, edge, room, top, bottom} = outer;
+    if (form.scrollHeight > room + 1 || top > edge || bottom < edge + room) {
+      reveal(panel, focusBox(target, outer), top, bottom);
+      return;
+    }
+    // When the entire workspace fits, keep the patient in view.
+    const moved = form.getBoundingClientRect().top - edge;
+    if (Math.abs(moved) >= 1) panel.scrollTop += moved;
+  }
+  // The keyboard may change only the visual viewport. Follow the focused
+  // field on resize, never on a scroll or an unrelated validation refresh.
+  const resized = () => {
+    const target = document.activeElement;
+    requestAnimationFrame(() => revealWorkspace(target, true));
+  };
   const focus = ({target}) => {
     refresh(target);
-    // The validation summary centers its field immediately after focusing it.
-    // Keep the patient in view if the entire workspace still fits. At high
-    // zoom or with an on-screen keyboard the field itself takes priority.
-    if (form.fitWorkspace) Promise.resolve().then(() => {
-      if (closed || !form.isConnected || document.activeElement !== target) return;
-      const room = parseFloat(form.style.getPropertyValue("--rx-room"));
-      if (!room) return;
-      const panel = scroller(), edge = readingEdge(panel), viewport = globalThis.visualViewport;
-      if (viewport && (viewport.offsetTop > edge || viewport.offsetTop + viewport.height < edge + room)) return;
-      // When a long caution pushes the grid below the bottom bar, reveal
-      // only the obscured part of the field, including after Tab from Next.
-      if (form.scrollHeight > room + 1) {
-        const box = target.getBoundingClientRect();
-        if (box.top < edge) panel.scrollTop += Math.floor(box.top - edge);
-        else if (box.bottom > edge + room) panel.scrollTop += Math.ceil(box.bottom - edge - room);
-        return;
-      }
-      const moved = form.getBoundingClientRect().top - edge;
-      if (Math.abs(moved) >= 1) panel.scrollTop += moved;
-    });
+    if (!form.fitWorkspace) return;
+    resizeSource?.addEventListener("resize", resized);
+    // Navigation can scroll and reflow the rows after focus in this turn.
+    requestAnimationFrame(() => revealWorkspace(target));
+  };
+  const blur = async ({target}) => {
+    resizeSource?.removeEventListener("resize", resized);
+    const field = focusField(target);
+    const label = field?.contains(medicine) ? medicine : countRp;
+    if (!field?.contains(label)) return;
+    // Removing a wrapped name between pointerdown and click moves the button
+    // being pressed. A later focus may already have reused this label.
+    await waitForRelease?.();
+    if (document.activeElement !== target && field.contains(label)) label.remove();
   };
   // From the page controls, Tab should enter the page just selected. Once in
   // the grid, ordinary Tab and Shift+Tab still follow every row in DOM order.
@@ -2249,7 +2372,11 @@ function rxTablePages(form, grid, controls) {
     closed = true;
     layout?.disconnect();
     changes?.disconnect();
+    resizeSource?.removeEventListener("resize", resized);
+    medicine.remove();
+    countRp.remove();
     table.removeEventListener("focusin", focus);
+    table.removeEventListener("focusout", blur);
     next.removeEventListener("keydown", enter);
     port.removeEventListener("scroll", align);
     previous.onclick = next.onclick = null;
@@ -2258,6 +2385,7 @@ function rxTablePages(form, grid, controls) {
   layout?.observe(table);
   changes?.observe(table, {childList: true, subtree: true, attributeFilter: ["hidden", "open"]});
   table.addEventListener("focusin", focus);
+  table.addEventListener("focusout", blur);
   next.addEventListener("keydown", enter);
   port.addEventListener("scroll", align);
   previous.onclick = () => {if (previous.getAttribute("aria-disabled") !== "true") refresh(null, -1);};
@@ -2291,13 +2419,14 @@ function rxDraftRows(form, grid) {
   const direction = rp => rp.directions.selected()?.code || "";
   function snapshot() {
     const keys = new Map();
+    const defaults = grid.defaultPrep?.withdrawal();
     const parts = grid.rps().map(rp => {
       const rows = grid.rowsOf(rp).map(row => {
         keys.set(row.dataset.key, keys.size + 1);
         const raw = values(row);
         // Only editable codes are recoverable. A catalog selection must be made again for a changed drug.
         if (!row.manualEntry()) raw[1] = raw[2] = "";
-        const line = grid.readCarry?.draft(row) || row.line;
+        const line = {...(grid.readCarry?.draft(row) || row.line), ...defaults?.marks.get(row)};
         return [drugs.indexOf(row) + 1, raw, line.pack_exclusion || "", line.pack_exclusion_note || "",
           line.mix_no || 0, Boolean(line.one_pack), Boolean(line.mixing), Boolean(row.amountCheck),
           products.has(row) && products.get(row) !== product(row)];
@@ -2307,7 +2436,7 @@ function rxDraftRows(form, grid) {
         [...rp.draftDates(), rp.periodOrigin === "cleared"], directions.has(rp) && directions.get(rp) !== direction(rp), rp.pendingInstructions()];
     });
     const automatic = grid.readCarry?.retained();
-    const groups = grid.prep.groups.filter(group => !automatic?.has(group)).map(group => [group.kind, group.label || "", group.note || "", group.timings || [],
+    const groups = (defaults?.groups || grid.prep.groups).filter(group => !automatic?.has(group)).map(group => [group.kind, group.label || "", group.note || "", group.timings || [],
       group.keys.map(key => keys.get(key)).filter(Boolean)]).filter(group => group[4].length);
     const changes = grid.mixPlan().changes;
     const mixes = grid.prep.mixes.map(mix => [mix.ratio_text || "", mix.note || "", changes.has(mix.mix_no)]);
@@ -2423,6 +2552,7 @@ function rxDraftRows(form, grid) {
   function restore([, parts, groups, mixes, usedReference = true, origin = "unknown_draft"]) {
     grid.bandOrigin = origin;
     if (usedReference || origin === "batch_reference") grid.usedStartReference = true;
+    grid.defaultPrep?.invalidate();
     grid.restoreRows(parts.map(part => ({
       source: original[part[0] - 1], apply: rp => applyPart(rp, part),
       drugs: part[4].map(line => ({source: drugs[line[0] - 1], apply: row => applyDrug(row, line)})),

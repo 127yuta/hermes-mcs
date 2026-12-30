@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "日付の異なる複製行の確認",
+  "summary": "前回の開始日を引き継いだ薬の用量や服用時点を変更し、同じ内容の行を複製した場合は、片方の日付だけを直しても服用期間の確定を保留します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "対象を区別できない間は、訂正した日付を残して処方の見直しを求めます。"
+  ],
+  "refs": [
+    "#1754",
+    "#1750",
+    "mcs/homecare/pharmacy/pharmacy_carryover_registration.py",
+    "docs/specs/pharmacy-carryover-validation.md"
+  ]
+}

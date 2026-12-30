@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "前回の服用期間が終わった後も中止や休止の指示を確認",
+  "summary": "前回の服用期間が終わってから処方が出た場合も、途中で中止や休止の指示があれば、該当する薬の服用回数を保留します。",
+  "upgrade": "設定変更は不要です。保存済みの処方は変わりません。",
+  "details": [
+    "前回の総量変更後も継続する薬は、前回の終了日を過ぎただけでは試算を止めません。",
+    "処方せんQRの「月曜のみ、食前」などを転記していない場合、毎日服用する薬として扱いません。"
+  ],
+  "refs": [
+    "#1735",
+    "#1781",
+    "#1782",
+    "mcs/homecare/pharmacy/pharmacy_medication_review.py",
+    "mcs/homecare/pharmacy/pharmacy_schedule_proposal.py",
+    "mcs/homecare/pharmacy/pharmacy_schedule_text.py",
+    "tests/homecare/test_pharmacy_schedule_proposal.py",
+    "docs/specs/pharmacy-dose-schedule.md"
+  ]
+}

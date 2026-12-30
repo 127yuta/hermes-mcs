@@ -102,7 +102,18 @@ function rxChecked({values, schedule_preview, read, use_dispensed_on, period_ori
     comparison_state: "none", unchosen: [], previous: null, differences: [], ...fields}};
 }
 function rxWorkspaceHarness({pharmacist = false, readBasis} = {}) {
-  const run = code => vm.runInContext(code, sandbox);
+  // A staff refresh visits every mounted workspace, including unedited forms
+  // absent from changedEditors. Track the creator even when harnesses nest.
+  const forms = [];
+  const run = code => {
+    const value = vm.runInContext(code, sandbox);
+    if (code !== "rxForm") return value;
+    return (...args) => {
+      const form = value(...args);
+      forms.push(form);
+      return form;
+    };
+  };
   const model = run("hc");
   const keys = ["enabled", "actor", "csrf", "staff", "meta", "scope", "scopeResolved", "patient", "patientIdentity",
     "patients", "people", "mode", "resident", "readOnly", "notice", "navLoaded"];
@@ -188,7 +199,13 @@ function rxWorkspaceHarness({pharmacist = false, readBasis} = {}) {
     await settle();
   };
   const leave = leavingEditors();
-  const restore = () => {leave(); Object.assign(sandbox, before.sandbox); Object.assign(model, before.model);};
+  const restore = () => {
+    for (const form of forms) if (document.body.contains(form)) form.remove();
+    forms.length = 0;
+    leave();
+    Object.assign(sandbox, before.sandbox);
+    Object.assign(model, before.model);
+  };
   return {run, model, patient, reads, posts, reviews, answers, writes, flush, applyBatch, press, type, restore,
     review: next => {answer = next;}, created: () => posts.filter(([path]) => path.endsWith("prescription.create")),
     updated: () => posts.filter(([path]) => path.endsWith("prescription.update"))};

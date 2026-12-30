@@ -18,6 +18,7 @@ import pharmacy_medication_review as review
 from pharmacy_paper_lifecycle import PAPER_SCHEDULE_UNTRANSCRIBED
 import pharmacy_prescriptions as prescriptions
 import pharmacy_regular_history as history
+import pharmacy_residual_adjustments as adjustments
 import pharmacy_residual_evidence as residual
 from pharmacy_residuals import continuation_day_reasons, day_reasons
 
@@ -35,7 +36,7 @@ def line_keys(rx, *, same_prescription=False):
 def packing_references(db, current, matches):
     """行全体が中止などで除外されても、時点を特定できる指示の照合用に元行を保持する。"""
     refs = {m["position"]: m["source"] for m in matches if m["source"] and not m["reasons"]}
-    timed = {"intervening_change", "stop", "hold", "replace", "switch", "resume", "superseded", "awaiting_resume",
+    timed = {"intervening_change", "stop", "hold", "replace", "switch", "resume", "total", "superseded", "awaiting_resume",
              "pending", "conflict", "previous_changed", "future", "ended", "relation_missing", "bridge_overlap"}
     withheld = {m["position"] for m in matches if not m["source"] and m["reasons"] and set(m["reasons"]) <= timed}
     if not withheld:
@@ -181,11 +182,12 @@ class Evidence:
 
     def _residuals(self, db, ctx):
         rx = self.previous
-        data = residual.read(db, self.patient, rx["prescription_id"])
+        data = residual.read(db, self.patient, rx["prescription_id"], actor=getattr(ctx, "staff_id", None),
+                             allowed=ctx.allowed, for_continuation=True)
         if data["patient_id"] != self.patient or _edition(data) != _edition(rx):
             raise Conflict("version_conflict")
         self._runout(data["supply"])
-        matched = self._adjustments(data.get("adjustment"))
+        matched = self._adjustments(data)
         # 全体の revision には別の訪問の申告も入る。薬に結び付いた現物と使用版だけを採る。
         for item in data["counts"]:
             candidates = item["candidate_lines"]
@@ -229,32 +231,24 @@ class Evidence:
                 reasons.append("supply_review")
             self.add(affected, "supply", ref, reasons, period=bool(reasons))
 
-    def _adjustments(self, adjustment):
-        """#1762 で照合した保存済みの使用版だけを採る。交付日数から服用日数を作らない。"""
-        matched = set()
-        if not adjustment:
-            return matched
+    def _adjustments(self, data):
+        """照合した使用と調剤記録の版だけを継続の判定に使う。交付や服用の実績にはしない。"""
         rx = self.previous
-        if adjustment["patient_id"] != self.patient or _edition(adjustment) != _edition(rx):
+        review = data.get("reconciliation")
+        if not review or review.get("unavailable") or not rx["period_confirmed_at"]:
+            return set()
+        basis = review["basis"]
+        original = basis["original_prescription"]
+        if basis["patient_id"] != self.patient or _edition(original) != _edition(rx):
             raise Conflict("version_conflict")
-        for row in adjustment["lines"]:
-            line_no = row["line_no"]
-            if line_no not in self.links:
+        matched = set()
+        for number, use, record in residual.confirmed_breakdowns(rx, data):
+            if number not in self.links:
                 continue
-            allocation, dispensed = row["residual_allocation"], row["dispensing"]
-            guard = allocation["double_reduction_guard"]["status"]
-            if guard == "none" and dispensed["status"] == "unrecorded":
-                continue
-            ref = {"line_no": line_no, "guard": guard, "read_source_id": dispensed["read_source_id"],
-                   "version": dispensed["version"], "status": dispensed["status"]}
-            hold = guard not in ("consistent", "none") or dispensed["status"] in ("stale", "not_dispensed")
-            if guard == "none" and dispensed["dispensed_days"] != row["schedule"]["planned_days"]:
-                hold = True
-            if guard == "consistent" and not hold:
-                matched.update((u["use_id"], u["use_version"]) for u in allocation["saved_uses"]
-                               if u["active"] and not u["stale"] and u["prescription_id"] == rx["prescription_id"]
-                               and u["prescription_version"] == rx["version"] and u["line_no"] == line_no)
-            self.add([self.links[line_no]], "adjustment", ref, ["allocation_review"] if hold else [], period=hold)
+            matched.add((use["use_id"], use["version"]))
+            ref = {"line_no": number, "guard": "consistent", "read_source_id": record["read_source_id"],
+                   "version": record["version"], "status": record["state"]}
+            self.add([self.links[number]], "adjustment", ref, [], period=False)
         return matched
 
     def _inquiries(self, db, ctx):
@@ -262,6 +256,7 @@ class Evidence:
         rows = inquiries._entries(db, "i.patient_id=? AND (i.prescription_id IN (?,?) "
                                   "OR i.reflected_prescription_id IN (?,?))",
                                   (self.patient, key, current, key, current), "i.inquiry_id", -1)
+        retained = adjustments.retained_reflections(db, self.previous, rows)
         for row in rows:
             if row["status"] in ("withdrawn", "rejected"):
                 continue
@@ -272,11 +267,30 @@ class Evidence:
                          for n, line in enumerate(rx["lines"], 1) if line["drug_name"] == target]
             reflected = (row["status"] == "reflected" and row["reflected_prescription_id"] is not None
                          and row["reflected_prescription_id"] in (key, current)
-                         and row["reflected_version"] == row["current_version"] and not row["content_changed"])
+                         and (row["reflected_version"] == row["current_version"] or row["inquiry_id"] in retained)
+                         and not row["content_changed"])
             ref = {"inquiry_id": row["inquiry_id"], "version": row["version"], "status": row["status"],
                    "answered": bool(row["answered_at"])}
             self.add(positions or self.links.values(), "inquiry", ref, [] if reflected else ["inquiry_pending"],
                      packing=not reflected and row["category"] != "residual", period=not reflected)
+
+    def _recorded_window(self, old, item, reasons):
+        """未確定の服用期間は、重なりの照合に限って同じ薬の記録日までとする。"""
+        rx = self.previous
+        line = rx["lines"][old - 1]
+        if (item["destination"] == "prescriptions" and item["reference"] == _edition(rx)
+                and not item["starts_on"] and not item["ends_on"]
+                and reasons in ({"previous_period_unknown"}, {"previous_period_unknown", "previous_start_unknown"})
+                and not rx["period_confirmed_at"] and not rx.get("unreadable_targets")
+                and line["line_kind"] == "regular" and not self.previous_days[old - 1]):
+            courses = [c for c in self.courses[line["position"]] if c.timing == item["timing"]]
+            if len(courses) == 1:
+                course = courses[0]
+                if (not course.pending and course.end and course.end == line.get("ended_on")
+                        and course.start == line.get("started_on")
+                        and (not course.start or prescriptions.period_end(course.start, line["days"]) == course.end)):
+                    return course.start, course.end
+        return item["starts_on"], item["ends_on"]
 
     def _transitions(self, db, ctx):
         rx = self.previous
@@ -286,19 +300,22 @@ class Evidence:
             params.update(current=self.current["prescription_id"], current_version=self.current["version"])
         data = transitions.read(db, params, ctx)
         self.versions.append(data["revision"])
-        stored = {rx["lines"][n - 1]["position"]: pos for n, pos in self.links.items()}
+        stored = {rx["lines"][n - 1]["position"]: n for n in self.links}
         for item in data["items"]:
             hold = item["hold"]
             for n in item["positions"]:
                 if n not in stored:
                     continue
+                old = stored[n]
+                pos = self.links[old]
                 reasons = set(item["reasons"])
-                if self.ends[stored[n]].end and "proposed_end_unknown" in reasons:
+                if self.ends[pos].end and "proposed_end_unknown" in reasons:
                     reasons.remove("proposed_end_unknown")
                     if not reasons:
                         continue
-                self.add([stored[n]], item["destination"], item["reference"], reasons, timing=item["timing"],
-                         start=item["starts_on"], end=item["ends_on"], period=hold,
+                start, end = self._recorded_window(old, item, reasons)
+                self.add([pos], item["destination"], item["reference"], reasons, timing=item["timing"],
+                         start=start, end=end, period=hold,
                          packing=hold and item["destination"] == "home-observations", limited=True)
 
     def _changes(self, db, ctx):

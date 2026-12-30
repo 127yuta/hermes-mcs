@@ -120,11 +120,18 @@ def _changes(db, rx, courses, ctx, basis):
     defaults = prep.defaults(db, rx["patient_id"], 1, end=rx["issued_on"])
     yield dict(change_id="defaults", prescription_id=pid, axes=["packaging"], digest=payload_hash(defaults))
     for row in (*basis["dispensing_records"], *basis["stale_unmatched"]):
-        pos = row.get("position") or row.get("reviewed_position")
-        if not pos:
+        pos = row.get("position")
+        edge_pos = pos if pos is not None else row.get("reviewed_position")
+        edge_src = row.get("source_position")
+        if edge_pos is None and edge_src is None:
             raise ValueError
-        yield dict(change_id=f"dispensing:{row['read_source_id']}:{pos}:{row['source_position']}",
-                   target_ids=[pos], axes=["current_quantity"], digest=payload_hash(row))
+        pos_key = edge_pos if edge_pos is not None else 0
+        src_key = edge_src if edge_src is not None else 0
+        item = dict(change_id=f"dispensing:{row['read_source_id']}:{pos_key}:{src_key}",
+                    prescription_id=pid, axes=["current_quantity"], digest=payload_hash(row))
+        if pos is not None:
+            item["target_ids"] = [pos]
+        yield item
     events, _ = review._events(db, rx["patient_id"], courses)
     for event in events:
         item, ident = event["item"], event["prescription_id"]

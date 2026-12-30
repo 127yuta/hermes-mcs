@@ -1,4 +1,5 @@
 """中断後の一括照合。合成の一時DB以外には接続しない。"""
+from copy import deepcopy
 from pathlib import Path
 import sqlite3
 import time
@@ -11,10 +12,33 @@ from unittest.mock import patch
 import homecare_testkit as kit
 import homecare_visits
 import pharmacy_api as api
+import pharmacy_dispensing_lifecycle as lifecycle
 import pharmacy_evidence_snapshot as snapshot
 import pharmacy_home_observations as home
 import pharmacy_prescriptions as prescriptions
+from homecare_store import transaction
+from techo_testkit import oral_rp
+from test_pharmacy_dispensing_ordered_pairs import _pairs
 from test_pharmacy_medication_changes import _drug, _item, _ref, _world
+from test_pharmacy_residual_dispensing import ResidualDispensing, _drug as residual_drug
+
+
+def _residual_fixture(case):
+    fixture = ResidualDispensing()
+    fixture.setUp()
+    case.addCleanup(fixture.doCleanups)
+    return fixture
+
+
+def _link_unmatched(fixture, pid):
+    pairs = [*_pairs(1), {"source_position": 2, "unmatched_reason": "added"},
+             {"prescription_position": 2, "unmatched_reason": "missing"}]
+    return fixture.link(pid, lines=oral_rp(1) + oral_rp(2), pairs=pairs)
+
+
+def _snapshot_ctx(fixture):
+    return SimpleNamespace(allowed={11}, registry=kit.REGISTRY, care_events=None,
+                           actor_context=dict(auth_method="session", staff_id=fixture.actor))
 
 
 class EvidenceSnapshot(TestCase):
@@ -212,3 +236,83 @@ class EvidenceSnapshot(TestCase):
         for axis in ("packaging", "old_packet_impact"):
             self.assertIn("new_discontinuation", result[1]["axes"][axis]["reasons"])
             self.assertEqual(result[2]["axes"][axis]["status"], "unchanged")
+
+    def test_unmatched_dispensing_rows_stay_in_snapshot(self):
+        fixture = _residual_fixture(self)
+        pid = fixture.issue(residual_drug(), residual_drug(2, rp=2))
+        source = _link_unmatched(fixture, pid)
+        ctx = _snapshot_ctx(fixture)
+
+        old = snapshot.read(fixture.db, fixture.patient, pid, ctx=ctx)
+        self.assertIsNotNone(old)
+        current = snapshot.read(fixture.db, fixture.patient, pid, ctx=ctx)
+        self.assertEqual(snapshot.compare(old, current)["status"], "unchanged")
+        rows = [row for row in old["changes"] if row["change_id"].startswith(f"dispensing:{source}:")]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(sorted(row["target_ids"][0] for row in rows if "target_ids" in row), [1, 2])
+        broad = [row for row in rows if "target_ids" not in row]
+        self.assertEqual(len(broad), 1)
+        self.assertEqual(broad[0]["prescription_id"], pid)
+        self.assertEqual(len({row["change_id"] for row in rows}), 3)
+
+        missing = next(row for row in rows if row.get("target_ids") == [2])
+        current = deepcopy(old)
+        current["changes"] = [row for row in current["changes"] if row["change_id"] != missing["change_id"]]
+        result = snapshot.compare(old, current)["targets"]
+        self.assertEqual(result[1]["status"], "unchanged")
+        self.assertEqual(result[2]["invalidated_axes"], ["current_quantity"])
+
+        current = deepcopy(old)
+        current["changes"] = [row for row in current["changes"] if row["change_id"] != broad[0]["change_id"]]
+        result = snapshot.compare(old, current)["targets"]
+        self.assertEqual(result[1]["invalidated_axes"], ["current_quantity"])
+        self.assertEqual(result[2]["invalidated_axes"], ["current_quantity"])
+
+    def test_replaced_or_cancelled_dispensing_source_invalidates_only_current_quantity(self):
+        for replacement in (True, False):
+            with self.subTest(replacement=replacement):
+                fixture = _residual_fixture(self)
+                pid = fixture.issue(residual_drug(), residual_drug(2, rp=2))
+                source = _link_unmatched(fixture, pid)
+                ctx = _snapshot_ctx(fixture)
+                old = snapshot.read(fixture.db, fixture.patient, pid, ctx=ctx)
+                with transaction(fixture.db):
+                    lifecycle.change_tx(fixture.db, kit.REGISTRY, fixture.patient, source,
+                                        **fixture.access, expected_patient_version=1, expected_version=2,
+                                        action="unlink" if replacement else "void",
+                                        reason="wrong_link" if replacement else "duplicate")
+                if replacement:
+                    fixture.link(pid, day=5, lines=oral_rp(1) + oral_rp(2), pairs=[*_pairs(1),
+                                 {"source_position": 2, "unmatched_reason": "added"},
+                                 {"prescription_position": 2, "unmatched_reason": "missing"}])
+
+                result = snapshot.compare(old, snapshot.read(fixture.db, fixture.patient, pid, ctx=ctx))
+                self.assertEqual(result["status"], "changed")
+                self.assertEqual(set(result["targets"]), {1, 2})
+                for target in result["targets"].values():
+                    self.assertEqual(target["invalidated_axes"], ["current_quantity"])
+
+    def test_stale_reviewed_position_is_not_applied_to_the_same_current_number(self):
+        fixture = _residual_fixture(self)
+        pid = fixture.issue(residual_drug(), residual_drug(2, rp=2))
+        _link_unmatched(fixture, pid)
+        ctx = _snapshot_ctx(fixture)
+        prescriptions.update(fixture.db, pid, {"lines": [residual_drug(days=21), residual_drug(2, rp=2)],
+                                               "prep_groups": [], "mixes": []},
+                             expected_version=1, actor=fixture.actor)
+
+        stale = snapshot.read(fixture.db, fixture.patient, pid, ctx=ctx)
+        self.assertIsNotNone(stale)
+        basis = snapshot.dispensing.read_basis(fixture.db, fixture.patient, pid, actor=fixture.actor, allowed={11})
+        self.assertTrue(basis["stale_unmatched"])
+        digests = {snapshot.payload_hash(row) for row in basis["stale_unmatched"]}
+        rows = [row for row in stale["changes"] if row["digest"] in digests]
+        self.assertEqual(len(rows), len(digests))
+        self.assertFalse(any("target_ids" in row for row in rows))
+        current = deepcopy(stale)
+        stale_ids = {row["change_id"] for row in rows}
+        current["changes"] = [row for row in current["changes"] if row["change_id"] not in stale_ids]
+
+        result = snapshot.compare(stale, current)["targets"]
+        self.assertEqual(result[1]["invalidated_axes"], ["current_quantity"])
+        self.assertEqual(result[2]["invalidated_axes"], ["current_quantity"])

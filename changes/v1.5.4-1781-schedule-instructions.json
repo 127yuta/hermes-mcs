@@ -1,0 +1,22 @@
+{
+  "category": "fixed",
+  "title": "別の処方で変更した薬の服用回数と曜日の照合を修正",
+  "summary": "同じ薬の総量変更や再開が別の処方にあるとき、該当期間を含む案の服用回数を保留します。変更前に終わる案と、今回の切替先の薬の予定は確認できます。",
+  "upgrade": "設定変更は不要です。保存済みの処方は変わりません。",
+  "details": [
+    "「土曜 日曜」の日曜も照合します。「隔日に服用」は隔日の指示と照合し、「服用年月日を印字」は曜日の指定に含めません。"
+  ],
+  "refs": [
+    "#1781",
+    "#1782",
+    "#1801",
+    "mcs/homecare/pharmacy/pharmacy_medication_review.py",
+    "mcs/homecare/pharmacy/pharmacy_carryover_evidence.py",
+    "mcs/homecare/pharmacy/pharmacy_schedule_text.py",
+    "mcs/homecare/pharmacy/pharmacy_dose_schedule.py",
+    "tests/homecare/test_pharmacy_schedule_proposal.py",
+    "tests/homecare/test_pharmacy_dose_schedule.py",
+    "tests/homecare/test_pharmacy_paper_schedule.py",
+    "docs/specs/pharmacy-dose-schedule.md"
+  ]
+}

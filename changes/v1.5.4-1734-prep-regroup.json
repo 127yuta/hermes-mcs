@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "比較の警告が消えた調剤指示を一覧に戻す",
+  "summary": "処方日を直すなどして前回との比較結果が消えると、警告のために一覧の外に出ていた調剤指示が一覧に戻ります。確認や入力が必要な指示は引き続き直接選べます。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["通常の指示が3件以下なら、そのまま表示します。「今回だけ」の機能の復旧が始まっても、一覧の外で操作していた指示にフォーカスを戻します。"],
+  "refs": ["mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_prep.js"]
+}

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 
 from homecare_records import InvalidFields, calendar_date
 from mcs_util import payload_hash
@@ -25,7 +26,7 @@ _META_CHANGE_KEYS = ("issued_on", "changed_on", "change_date")
 _USAGE_KEYS = (
     "drug_name", "code_system", "drug_code", "drug_key", "usage_read", "line_kind", "direction", "timings", "usage", "free_text", "per_day",
     "interval_days", "times", "schedule_pattern", "steps", "instructions", "schedule_instructions", "holds", "interruptions",
-    "route", "administration", "infusion", "continuous", "unreadable_direction", "unreadable_instructions",
+    "comment", "paper_schedule_untranscribed", "route", "administration", "infusion", "continuous", "unreadable_direction", "unreadable_instructions",
 )
 _PERIOD_KEYS = (
     "issued_on", "ended_on", "ends_on", "days", "calendar_days", "consecutive_days", "dose_days", "days_kind", "started_on", "starts_on", "first_timing",
@@ -156,26 +157,50 @@ def _matches(line, plan, targets):
             or line.get("row_uid") in targets["row_uids"] or plan["drug_key"] in targets["drug_keys"])
 
 
-def _prepare_state(state, name, operation, max_days):
+@dataclass
+class ExpandedSchedule:
+    """同じ展開結果を履歴との照合と、変更前後の比較で共用する。"""
+    state: dict
+    courses: list
+    plans: list
+    blocked: set[int] | None = None
+
+
+def expand_state(state, name="values", max_days=dose_schedule.MAX_PLAN_DAYS):
     _require(isinstance(state, dict) and isinstance(state.get("lines"), (list, tuple)), name)
-    for key in ("instructions", "groups"):
+    for key in ("instructions", "groups", "medication_changes"):
         _require(state.get(key) is None or isinstance(state[key], (list, tuple)), f"{name}.{key}")
+    _require(all(isinstance(item, dict) for item in state.get("medication_changes") or ()), f"{name}.medication_changes")
     lines = [_validate_line(line, i) for i, line in enumerate(state["lines"], 1)]
     _require(len({line["position"] for line in lines}) == len(lines), "lines.position")
-    inputs = [_days_inputs(line) for line in lines]
     expanded = [schedule_line(line) for line in lines]
     plans = dose_schedule.expand_prescription_schedules(
-        expanded, instructions=state.get("instructions"), groups=list(state.get("groups") or ()), max_days=max_days)
+        expanded, instructions=state.get("instructions"), groups=list(state.get("groups") or ()),
+        medication_changes=state.get("medication_changes"), max_days=max_days)
+    return ExpandedSchedule(dict(state, lines=lines), expanded, plans)
+
+
+def _prepare_state(expansion, operation):
     by_key = {}
-    for line, days, row, plan in zip(lines, inputs, expanded, plans, strict=True):
+    for line, row, plan in zip(expansion.state["lines"], expansion.courses, expansion.plans, strict=True):
+        days = _days_inputs(line)
         uid = line.get("row_uid")
         key = _digest(["row", uid] if uid is not None else ["position", line["position"]])
         _require(key not in by_key, "lines.row_uid")
         # 保持するのは日付と時点の組だけ。辞書への変換はレスポンス作成時に一度だけ行う。
         doses = {(day["date"], timing) for day in plan["schedule"] for timing in day["timings"]}
+        overlaps = _overlapping_findings(line, doses)
+        # 保存済み履歴と照合できた場合は、前後両側に付く変更名より時点ごとの判定を優先する。
+        if expansion.blocked is not None:
+            blocked = line["position"] in expansion.blocked
+        else:
+            blocked = any(_BLOCKING_CHANGES.intersection(finding.get("reasons") or ()) for finding in overlaps)
+        if blocked or "schedule_change_unconfirmed" in (line.get("reasons") or ()):
+            plan = dose_schedule.withhold_schedule(plan)
+            doses = set()
         by_key[key] = {
             "key": key, "line": line, "plan": plan, "doses": doses, "days_inputs": days, "schedule_days": row["days"],
-            "targeted": _matches(line, plan, operation["targets"]), "overlaps": _overlap_keys(line, doses),
+            "targeted": _matches(line, plan, operation["targets"]), "overlaps": {_finding_key(finding) for finding in overlaps},
             "basis": _comparison_basis(line, plan),
         }
     return by_key
@@ -246,20 +271,24 @@ def _finding_key(finding):
     if isinstance(reasons, (list, tuple)):
         reasons = sorted(str(reason) for reason in reasons)
     # 別紙との重複区間は試算の末日で切られる。同じ開始・時点の重複を延長だけで新規にしない。
-    end = None if finding.get("kind") == "prescription" else finding.get("ends_on")
+    end = None if finding.get("kind") in ("prescription", "medication_change") else finding.get("ends_on")
     return _digest([finding.get("kind"), finding.get("reference"), reasons, finding.get("timing"),
                     finding.get("starts_on"), end], "lines.extension.findings")
 
 
-def _overlap_keys(line, doses):
-    found = set()
+_BLOCKING_CHANGES = frozenset({"stop", "hold", "switch", "replace", "total", "awaiting_resume", "previous_changed",
+                               "pending", "conflict", "continuation_unknown"})
+
+
+def _overlapping_findings(line, doses):
+    found = []
     for finding in (line.get("extension") or {}).get("findings", ()):
         start, end = finding.get("starts_on"), finding.get("ends_on")
         timing = finding.get("timing")
         # 中止などの片側だけの日付は、その日限りの指示とは限らない。
         if any((not start or start <= day) and (not end or day <= end)
                and (timing not in SLOTS or timing == slot) for day, slot in doses):
-            found.add(_finding_key(finding))
+            found.append(finding)
     return found
 
 
@@ -422,6 +451,8 @@ def _evaluate_pair(before, after, operation):
             decision = "hold" if reasons else "eligible"
     old = before["doses"] if before else set()
     new = after["doses"] if after else set()
+    if status == "unresolved":
+        old = new = set()  # 不明な側を服用なしと解釈して、反対側の予定を全て増減にしない。
     return {
         **refs,
         "drug_key_before": before and _digest(before["plan"]["drug_key"]),
@@ -487,9 +518,16 @@ def _group_targets(rows, before, after):
 
 def build_schedule_preview(before, after, *, operation, max_days=dose_schedule.MAX_PLAN_DAYS):
     """選択した剤ごとに服用時点の差と自動適用の可否を返す。入力や保存状態は変更しない。"""
+    return compare_expanded(expand_state(before, "before", max_days), expand_state(after, "after", max_days),
+                            operation=operation)
+
+
+def compare_expanded(original, proposed, *, operation):
+    """サーバーが照合した予定を再展開せず、日付と時点を比較する。"""
     operation = _operation(operation)
-    left = _prepare_state(before, "before", operation, max_days)
-    right = _prepare_state(after, "after", operation, max_days)
+    before, after = original.state, proposed.state
+    left = _prepare_state(original, operation)
+    right = _prepare_state(proposed, operation)
     rows = [_evaluate_pair(left.get(key), right.get(key), operation) for key in dict.fromkeys([*left, *right])]
     groups = _group_targets(rows, left, right)
     continued = [_pick(g, ("target_key", "rp_no", "positions", "line_keys")) for g in groups if g["status"] == "eligible"]
