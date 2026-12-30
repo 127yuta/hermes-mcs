@@ -159,6 +159,46 @@ class TestRegularPaper(TestCase):
                 assert screen.preview(edit, status=400)["fields"] == ["medication_changes.1.previous"]
                 assert screen.request("prescription.update", edit, status=400)["fields"] == ["medication_changes.1.previous"]
 
+    def test_untraced_legacy_paper_rejects_an_older_edition_row_that_is_still_retained(self):
+        for relation in ("stop", "hold"):
+            with self.subTest(relation=relation):
+                case = trace.TestPaperTrace()
+                self.addCleanup(case.doCleanups)
+                case.setUp()
+                screen = _Routes(case.db, case.actor, case.pid)
+                body = case.request("paper", timed=True, row_ids=(1,), prescription_kind="regular")
+                origin = dict(case.write("preview", body)["paper_origin"])
+                origin.pop("trace")
+                values = dict(body["values"], paper_origin=origin, instructions=[_packing(1)])
+                digest = prescriptions.draft(case.db, values)["digest"]
+                first = prescriptions.create(case.db, values, actor=case.actor, expected_digest=digest)
+                key = first["prescription_id"]
+                assert first["lines"][0].get("portion_codes")
+                with transaction(case.db):
+                    case.db.execute("UPDATE pharmacy_prescription_lines SET dosage=json_remove(dosage,'$.portion_codes') "
+                                    "WHERE prescription_id=?", (key,))
+                first = prescriptions.prescription(case.db, key)
+                assert "portion_codes" not in first["lines"][0]
+                assert "trace" not in first["paper_origin"]
+                assert any(first["paper_origin"]["lines"][0].get("portion_codes") or ())
+                w = _World(case.db, staff_and_patient=(case.actor, case.pid))
+                noted = w.update(first, note="合成訂正")
+                assert noted["version"] == 2 and "portion_codes" not in noted["lines"][0]
+                change = _item(relation, previous=_ref(first), start=NOW)
+                edit = {"id": key, "expected_version": noted["version"], "values": {"medication_changes": [change]}}
+
+                def legacy(raw):
+                    record = json.loads(raw)
+                    if record.get("prescription_id") == key and record.get("version") == first["version"]:
+                        for line in record.get("lines", ()):
+                            line.pop("portion_codes", None)
+                    return record
+
+                with patch.object(impact, "_audit_record", legacy):
+                    assert screen.preview(edit, status=400)["fields"] == ["medication_changes.1.previous"]
+                    assert screen.request("prescription.update", edit, status=400)["fields"] == [
+                        "medication_changes.1.previous"]
+
     def test_corrections_follow_each_timed_copy_link_and_never_reconnect_manual_rows(self):
         case, screen, source, body = self.timed_copy([1, 2])
         current = case.save(body)

@@ -8,7 +8,7 @@ from homecare_records import InvalidFields, calendar_date, qualifications
 from homecare_store import Conflict, in_values
 from mcs_util import canonical, positive
 import pharmacy_instructions as instructions
-from pharmacy_paper_lifecycle import traced_lines
+from pharmacy_paper_lifecycle import registered_codes, traced_lines
 import pharmacy_staff
 
 SLOTS = ("waking", "morning", "noon", "evening", "bedtime")
@@ -201,6 +201,11 @@ def _retained_rows(editions, before, lines, prep):
     def without_origin_positions(rows):
         return [{key: value for key, value in row.items() if key != "origin_position"} for row in rows]
 
+    def with_registered_codes(rows, origin):
+        codes = registered_codes({"lines": rows, "paper_origin": origin})
+        return [{**row, "portion_codes": slots} if any(slots) and not row.get("portion_codes") else row
+                for row, slots in zip(rows, codes, strict=True)]
+
     retained = {}
     positions = {}
     for (key, version), rx in editions.items():
@@ -220,10 +225,12 @@ def _retained_rows(editions, before, lines, prep):
                 revised = lines
             else:
                 revised = without_origin_positions(lines)
+            revised = with_registered_codes(revised, prep.get("paper_origin"))
             positions[mode] = {identity: pos for pos, identity in enumerate(instructions.course_line_keys(revised), 1)}
         original = traced_lines(source["lines"], origin)
         if mode == "untraced":
             original = without_origin_positions(original)
+        original = with_registered_codes(original, origin)
         for pos, identity in enumerate(instructions.course_line_keys(original), 1):
             if identity in positions[mode]:
                 retained[key, version, pos] = positions[mode][identity]
