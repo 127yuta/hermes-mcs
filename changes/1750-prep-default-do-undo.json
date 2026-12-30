@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "服用期間の再計算後も前回Doの調剤方法に戻せるように修正",
+  "summary": "前回Doで「いつもの調剤方法」を入れた後に服用開始日や終了日が変わっても、現在の日付を保ったまま前回の調剤方法に戻せます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["薬や調剤方法を手直しした場合は、その入力を残して反映分だけを外します。"],
+  "refs": ["mcs/views/local_chat/pharmacy_defaults.js", "tests/views/local_chat_dom/suites/rx_defaults.js"]
+}

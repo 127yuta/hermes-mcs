@@ -254,6 +254,19 @@ async function checkRxDefaults() {
     day(equal);
     assert.match(content(equal), /調剤方法に変更はありません/);
 
+    // A Do preview can refill the dates after the defaults have been applied.
+    // Restoring the previous packing must leave those dates alone.
+    const dated = await open(answer);
+    day(dated);
+    await enter(dated);
+    h.type(dated, "2026-12-19", dated.grid.rps()[0].inputs.started_on);
+    await settle();
+    button(dated, "前回の調剤方法に戻す").click();
+    const restored = dated.grid.collect();
+    assert.equal(restored.prep_groups[0].label, "包A");
+    assert.equal(restored.lines[0].pack_exclusion, "");
+    assert.equal(restored.lines[0].started_on, "2026-12-19");
+
     let reply;
     const late = () => new Promise(resolve => {reply = resolve;});
     const reverse = await open(late);

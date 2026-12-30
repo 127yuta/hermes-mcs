@@ -109,8 +109,15 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
   const protectedState = () => JSON.stringify([grid.prep.groups, grid.prep.mixes, grid.collectInstructions?.(),
     grid.rows().filter(row => row.line.one_pack || row.line.pack_exclusion || row.line.pack_exclusion_note)
       .map(row => [row.dataset.key, grid.mixMember(row), row.line.one_pack, row.line.pack_exclusion, row.line.pack_exclusion_note])]);
-  const rowState = () => JSON.stringify([grid.collect(), grid.rows().map(row => row.dataset.key), protectedState()]);
-  const snapshot = () => JSON.stringify([issued.value, context(), rowState()]);
+  const rowState = input => JSON.stringify([input, grid.rows().map(row => row.dataset.key), protectedState()]);
+  const snapshot = () => JSON.stringify([issued.value, context(), rowState(grid.collect())]);
+  // A Do preview clears and refills the course dates. Undo restores only
+  // preparation groups and marks, and must not undo the dates themselves.
+  const undoState = () => {
+    const input = grid.collect();
+    input.lines = input.lines.map(({started_on, ended_on, ...line}) => line);
+    return rowState(input);
+  };
   let generation = 0, original = protectedState(), items = null, last, fromDo = false, applied = null;
   let edited = false;
   const offer = (text, fields = []) => {
@@ -211,7 +218,7 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
       label.textContent = "編集中の内容を反映するか、編集を閉じてから戻してください。";
       return;
     }
-    const full = applied.original && applied.original === rowState();
+    const full = applied.original && applied.original === undoState();
     const plan = full ? applied.prior : bar.withdrawal();
     if (grid.losesPrepTargets(plan.groups)) {
       label.textContent = "追加指示で参照している組を確認してから戻してください。";
@@ -243,7 +250,7 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
         undo = button;
         bar.replaceChildren(label, undo);
       }
-      undo.textContent = applied.original && applied.original === rowState() ? (fromDo ? "前回の調剤方法に戻す" : "反映分を戻す") : "反映分を外す";
+      undo.textContent = applied.original && applied.original === undoState() ? (fromDo ? "前回の調剤方法に戻す" : "反映分を戻す") : "反映分を外す";
       undo.hidden = !used;
       return;
     }
@@ -303,7 +310,7 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
       undo = null;
       applied = {day: issued.value, version: {revision, effective_on}, groups, marks, prior, warnings: plan.warnings};
       rxApplyPrep(grid, plan);
-      applied.original = rowState();
+      applied.original = undoState();
       bar.refresh();
       undo.focus();
     } catch {
