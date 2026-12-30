@@ -120,7 +120,7 @@ function rxEntryInfo(rx) {
     details.map(text => el("span", text))));
 }
 function rxChangeImpact(patient, prescription, version, place) {
-  return rxImpactPanel(patient, prescription, version, rxSummary, place);
+  return rxImpactPanel(patient, prescription, version, rxSummary, place, watchActionFocus, focusReadingStart);
 }
 function rxSummary(rx, comparison) {
   rx = rxCheckedTargets(rx);
@@ -852,14 +852,14 @@ function rxPacketScope(data, events, visit) {
   return {first, area};
 }
 
-function rxMedicationHistory(rx, impact) {
-  let on = siteToday(), version = rx.version, resume;
+function rxMedicationHistory(rx, impact, change) {
+  let on = change?.day || siteToday(), version = rx.version, resume;
   const states = {future: "適用前", unaffected: "対象外", active: "適用中", ended: "終了", awaiting_resume: "再開待ち",
     superseded: "後の指示に変更済み", pending: "未確認", conflict: "矛盾", unavailable: "参照不能"};
   const applies = {before: "旧指示", after: "今回", both: "旧指示と今回", none: "該当なし", review: "要確認"};
   const issues = {previous_changed: "旧指示の版が変わりました", missing_row: "対象の行を参照できません",
     unreadable_direction: "旧指示の用法や服用時点を読み取れません", reason_unavailable: "変更理由を再確認してください", voided: "取消済みの処方です"};
-  const panel = pharmacyReadPanel(rx.patient_id, "薬ごとの変更と服用時点を照合", async (reload, valid, summary) => {
+  const render = async (reload, valid, summary) => {
     impact?.clearPacketReturn?.();
     const returning = resume;
     resume = null;
@@ -919,10 +919,14 @@ function rxMedicationHistory(rx, impact) {
         result.append(unavailable());
       }
     }
+    let selected;
     for (const event of data.events) {
       const {prescription_id, version: recorded, number, item, before, after, issues: warnings, timings} = event;
-      const entry = el("section", null, "rx-change-entry",
-        el("strong", `処方${prescription_id}・第${recorded}版　変更${number}　照合日の服用時点`));
+      const match = change && prescription_id === rx.prescription_id && recorded === rx.version && number === change.number &&
+        item.starts_on === on && item.confirmation === "confirmed";
+      const title = el("strong", `処方${prescription_id}・第${recorded}版　変更${number}　${match ? on : "照合日"}の服用時点`);
+      if (match) selected = el("p", null, "", title);
+      const entry = el("section", null, "rx-change-entry", match ? selected : title);
       for (const issue of warnings) entry.append(el("p", issues[issue] || "原指示を確認してください。", "hc-caution"));
       for (const slot of RX_MED_SLOTS) {
         const value = timings[slot];
@@ -939,6 +943,11 @@ function rxMedicationHistory(rx, impact) {
     for (const row of data.withdrawals) result.append(el("button",
       `第${row.version}版・変更${row.number}（${RX_MED_WITHDRAW[row.reason]}）の記録を見る`, "text-button", {
         type: "button", onclick: () => {edition.value = String(row.version); return check();}}));
+    if (change) {
+      if (!selected) throw new Error("指図の変更日と変更番号を照合できません。指図を開き直してください。");
+      box.orderFocus = selected;
+      change = null;
+    }
     if (returning && packets) box.afterMount = () => {
       const detail = packets.area.querySelector("details");
       if (detail && returning.expanded) detail.open = true;
@@ -947,10 +956,16 @@ function rxMedicationHistory(rx, impact) {
       target.scrollIntoView?.({block: "nearest"});
     };
     return box;
+  };
+  const panel = pharmacyReadPanel(rx.patient_id, "薬ごとの変更と服用時点を照合", (reload, valid, summary) => {
+    const read = () => render(reload, valid, summary);
+    return change ? change.read(summary, valid, read) : read();
   }, {className: "review-evidence rx-med-details"});
   if (impact) {
     panel.onReferenceInvalid = error => impact.onReferenceInvalid?.(error);
-    panel.addEventListener("toggle", () => {if (!panel.open) impact.clearPacketReturn();});
+    panel.addEventListener("toggle", () => {
+      if (!panel.open) {change = null; impact.clearPacketReturn();}
+    });
   }
   return panel;
 }
@@ -1022,7 +1037,7 @@ function rxSavedDoseTables(read, {history = false} = {}) {
   return tables;
 }
 
-function rxReadView(rx, {dispense, impact, details = rxHistoryDetails(rx), targetWarningShown = false, cautionNode, numbered = true} = {}) {
+function rxReadView(rx, {dispense, impact, change, details = rxHistoryDetails(rx), targetWarningShown = false, cautionNode, numbered = true} = {}) {
   rx = rxCheckedTargets(rx);
   const info = rxEntryInfo(rx);
   // The patient sheet names a prescription by its date and origin, not an internal number.
@@ -1033,7 +1048,7 @@ function rxReadView(rx, {dispense, impact, details = rxHistoryDetails(rx), targe
   const view = el("div", null, "rx-read", header, ...tables);
   if (!targetWarningShown) rxAppendInstructions(view, rx);
   if (rx.prescription_id && rx.version && rx.void_kind !== "wrong_patient") {
-    view.append(rxMedicationHistory(rx, impact));
+    view.append(rxMedicationHistory(rx, impact, change));
   }
   if (rx.three_layer || (rx.paper_origin || rx.has_linked_dispensing) && !rx.lines.some(rxUnreadableTiming)) view.append(details.load(record => {
     // Keep the search hit, keyboard focus and an open timing table in place.
@@ -1184,6 +1199,49 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     row.children[1].append(el("small", `処方ID ${rx.prescription_id} 第${rx.version}版・${number}行目`, "hit-reason"));
     return row;
   };
+  function orderChange(work, ref) {
+    if (!ref.change || work.prescription !== rx.prescription_id || work.prescriptionVersion !== rx.version) return null;
+    const active = () => item.open && current() && current.workTarget === work && work.current() &&
+      ref.current() && hc.patient === work.patient && hc.resident && rxProfession() && scopeAllowsPatient(work.patient);
+    const {number, day, timing} = ref.change;
+    if (ref.destination === "change_history") return {number, day, current: active, read};
+    if (ref.destination !== "pack_review") return null;
+    const saved = rx.medication_changes?.[number - 1];
+    // The impact list has the original change fields, but no change number or stored packet position.
+    const sameChange = candidate => saved?.confirmation === "confirmed" &&
+      ["confirmation", "relation", "previous", "timings", "starts_on", "first_timing", "ends_on", "last_timing"]
+        .every(key => rxEqual(candidate[key], saved[key]));
+    const unique = saved && rx.medication_changes.filter(sameChange).length === 1;
+    const matches = candidate => unique && sameChange(candidate) &&
+      (saved.previous?.prescription_id == null || candidate.origin_position === saved.previous.position);
+    return {...ref.change, patient: work.patient, prescription: rx.prescription_id, version: rx.version,
+      kind: "pack_review", label: `変更${number}　${day}${RX_TIMINGS[timing]}`, current: active, matches, read, focus};
+
+    // Keep the loading position stable. Only reveal the result (or the retry below the
+    // summary) if the operator is still waiting here, including on a manual retry.
+    function focus(target) {
+      if (!active() || item.closest("[hidden]") || !target?.isConnected) return;
+      target.tabIndex = -1;
+      focusReadingStart(target);
+    }
+    async function read(summary, valid, render) {
+      const origin = document.activeElement;
+      const finish = watchActionFocus(origin, {reading: true});
+      let result;
+      try {
+        if (!active()) throw new Error("指図の確認先を開き直してください。");
+        result = await render();
+        if (!active()) throw new Error("指図の確認先を開き直してください。");
+        return result;
+      } finally {
+        if (finish() && valid() && active() && !item.closest("[hidden]") &&
+            (origin === summary || origin === document.body || origin?.closest(".read-problem"))) {
+          if (!result) focusReadingStart(summary);
+          else if (result.orderFocus) result.afterMount = () => focus(result.orderFocus);
+        }
+      }
+    }
+  }
   const details = rxHistoryDetails(rx, {current, entry: item, versions});
   // A patient refresh or a change of panel cannot revive a refused prescription edition.
   const period = {};
@@ -1220,10 +1278,13 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       const ref = work?.orderReference;
       const selected = ref && work.order && work.patient === rx.patient_id && ref.prescription === rx.prescription_id &&
         ref.version === rx.version && !rx.voided_at && current() && work.current() && ref.current() && hc.resident && rxProfession();
-      const place = selected && ref.destination === "inquiry" ? {patient: work.patient, prescription: rx.prescription_id,
-        version: rx.version, kind: "inquiry", id: ref.inquiry, current: ref.current} : work?.impact;
+      const change = selected && orderChange(work, ref);
+      const place = change?.kind === "pack_review" ? change :
+        selected && ref.destination === "inquiry" ? {patient: work.patient, prescription: rx.prescription_id,
+          version: rx.version, kind: "inquiry", id: ref.inquiry, current: ref.current} : work?.impact;
       const impact = rxChangeImpact(rx.patient_id, rx.prescription_id, rx.version, place);
-      const view = rxReadView(rx, {dispense: action, details, impact});
+      const view = rxReadView(rx, {dispense: action, details, impact,
+        change: ref?.destination === "change_history" ? change : null});
       view.append(rxChartReference(impact, rx.patient_id, current, item),
         rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
         () => true, receiptEntry, null, {prescription: rx.prescription_id}));
@@ -1249,6 +1310,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
             if (!item.open || !panel.isConnected || !current() || !work.current() || current.workTarget !== work) return;
             const focus = panel.querySelector("summary") || panel;
             if (focus === panel) focus.tabIndex = -1;
+            if (change && !change.current()) return;
             focus.focus();
             focus.scrollIntoView?.({block: "nearest"});
           });
