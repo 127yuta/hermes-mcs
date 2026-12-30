@@ -246,8 +246,9 @@ function rxChangeNavigation(form, context, navigation) {
     onclick: () => active?.go(delta)});
   const prev = step("前へ", -1), next = step("次へ", 1);
   controls.append(prev, next);
-  let active = null;
+  let active = null, summaryTurn = 0;
   const clear = () => {
+    active?.dispose?.();
     active = null;
     controls.hidden = true;
     status.textContent = "";
@@ -278,29 +279,30 @@ function rxChangeNavigation(form, context, navigation) {
   const match = (a, b) => a && b && a.row === b.row && a.key === b.key && a.rp === b.rp && a.input === b.input;
   const live = ref => grid.table.contains(ref.row) && grid.rpOf(ref.row) === ref.rp &&
     ref.row.dataset.key === ref.key && form.contains(ref.input) && !ref.input.disabled;
-  const buttons = (panel, entries, {edition, current, heading, restoreFilter}) => {
+  const buttons = (panel, entries, {edition, current, heading, restoreFilter, summary}) => {
     const reasons = groups(entries), allowed = navigation.scope(), same = grid.sameEdition();
     if (!reasons.size) return [];
     const links = el("div", null, "rx-read-heading rx-change-reasons");
     links.dataset.panel = panel;
     for (const [field, targets] of reasons) {
       const refs = [...targets.values()];
-      const title = labels[field] + "の変更";
-      const button = el("button", title + (refs.length > 1 ? " " + refs.length + "件" : "") + "へ",
+      const title = summary?.title || labels[field] + "の変更";
+      const button = el("button", summary ? title : title + (refs.length > 1 ? " " + refs.length + "件" : "") + "へ",
         "text-button rx-review-jump", {type: "button"});
       button.dataset.reason = field;
       links.append(button);
       button.onclick = () => {
         if (!form.contains(button) || !rxShown(button) || !navigation.ready() || !allowed() || grid.bulkDays) return;
-        const last = cursors.get(panel);
+        if (summary && !current()) return;
+        const last = summary ? null : cursors.get(panel);
         const stale = last && (last.edition !== edition || !last.same());
         const start = last?.field === field ? refs.findIndex(ref => match(ref, last.ref)) : 0;
         const {lines, views, restoreComparison, position} = context(), view = lines.dataset.rxView;
         const stage = form.dataset.stage, input = !view || view === "order" ? position.field : null;
         const restoreView = view && view !== "order" ? views.bookmark() : null;
         const caret = input?.selectionStart != null && [input.selectionStart, input.selectionEnd, input.selectionDirection];
-        const restorePage = navigation.bookmark(), filter = restoreFilter();
-        const ports = new Set([grid.table.parentNode]);
+        const restorePage = navigation.bookmark(), filter = restoreFilter?.();
+        const ports = new Set([grid.table.parentNode, summary?.comparison]);
         for (let node = button.parentNode; node; node = node.parentNode) ports.add(node);
         const scroll = [...ports].filter(Boolean).map(node => [node, node.scrollTop, node.scrollLeft]);
         const valid = () => !stale && same() && current() && refs.every(live);
@@ -310,10 +312,15 @@ function rxChangeNavigation(form, context, navigation) {
           return {heading: heading(), reason: "比較する薬か入力欄が変わりました。差分・確認で最新の内容を確認してください。"};
         };
         const origin = {label: "元の位置へ", change: true, restorePage, restore: unchanged => {
-          if (!unchanged || !valid() || input && (!position.edition() || !form.contains(input) || input.disabled)) return fallback();
-          filter();
+          // An edit retires the summary and its links. The original input can still be live.
+          if (!unchanged || !(summary ? same() : valid()) ||
+              input && (!position.edition() || !form.contains(input) || input.disabled)) return fallback();
+          filter?.();
           if (input) revealEditorField(input);
-          else if (!restoreComparison(stage, view, restoreView)) return fallback();
+          else if (summary && restoreView) {
+            views.show(view);
+            if (!restoreView()) return fallback();
+          } else if (!summary && !restoreComparison(stage, view, restoreView)) return fallback();
           const destination = input || (form.contains(button) ? button :
             [...form.querySelectorAll(".rx-change-reasons")].find(node => node.dataset.panel === panel)
               ?.querySelector('[data-reason="' + field + '"]'));
@@ -338,8 +345,9 @@ function rxChangeNavigation(form, context, navigation) {
           const at = (index + delta + refs.length) % refs.length, ref = refs[at];
           if (!navigation.move(ref, origin)) return;
           index = at;
-          cursors.set(panel, {field, ref, same, edition});
-          active = {go};
+          if (!summary) cursors.set(panel, {field, ref, same, edition});
+          active?.dispose?.();
+          active = {go, dispose: summary?.visit(ref.row)};
           if (!lines.contains(controls)) lines.prepend(controls);
           prev.hidden = next.hidden = refs.length === 1;
           controls.hidden = false;
@@ -353,7 +361,103 @@ function rxChangeNavigation(form, context, navigation) {
     }
     return [links];
   };
-  return {buttons, clear, reset: () => {clear(); cursors.clear();}};
+  // Counts and current ordinals belong to this preview only. Never infer changes
+  // from the visible page, a saved line number, or the number of instructions.
+  const entry = (host, data, {rows, matches}, comparison, basis) => {
+    const result = data.entry_summary, turn = summaryTurn;
+    if (!result || result.disabled) return;
+    const {dispensing: prep, administration: admin, references} = result;
+    const line = (name, items) => {
+      if (items.length) host.append(el("strong", name), el("div", null, "", items));
+    };
+    const state = {not_fetched: "未取得", loading: "照合中", failed: "取得失敗"};
+    if (Object.hasOwn(state, result.status)) {
+      line("調剤・服用", [el("span", state[result.status], "hc-quiet")]);
+      return;
+    }
+    if (!prep?.show_comparison || result.status !== "ready") return;
+    const methods = [], dates = [];
+    const count = (name, n, bucket) => {
+      if (!Number.isSafeInteger(n) || n < 1) return;
+      const text = name + " " + n + "薬", items = references?.[bucket];
+      const targets = new Map();
+      if (Array.isArray(items) && items.length === n) for (const item of items) {
+        const index = item?.position - 1, row = rows[index], line = data.lines[index];
+        if (!row || !Number.isSafeInteger(item.position) || line.drug_name !== item.drug_name ||
+            line.rp_no !== item.rp_no || item.bucket !== bucket) break;
+        targets.set(row, item);
+      }
+      if (targets.size === n) {
+        const entries = [...targets.keys()].map(row => ({row, fields: ["drug_name"]}));
+        const links = buttons(bucket, entries, {current: () => turn === summaryTurn && matches(), heading: () => comparison, summary: {
+          comparison, title: text, visit: row => {
+            const info = targets.get(row), notes = basis(info);
+            const heading = [info.drug_name, rxTimings(info.timings), name].filter(Boolean).join("　");
+            const details = () => el("div", null, "rx-entry-basis", el("strong", heading),
+              notes.map(note => el("div", note)));
+            const side = details(), inline = details(), input = row.inputs.drug_name;
+            const previous = input.getAttribute("aria-description");
+            const description = [previous, heading, ...notes].filter(Boolean).join("　");
+            input.setAttribute("aria-description", description);
+            inline.tabIndex = 0;
+            row.querySelector(".rx-c-name").append(inline);
+            comparison.prepend(side);
+            comparison.scrollTop = 0;
+            return () => {
+              inline.remove();
+              side.remove();
+              if (input.getAttribute("aria-description") !== description) return;
+              if (previous != null) input.setAttribute("aria-description", previous);
+              else input.removeAttribute("aria-description");
+            };
+          },
+        }});
+        if (links.length) return methods.push(...links);
+      }
+      methods.push(el("span", text));
+    };
+    count("方法は前回どおり", prep.same_count);
+    count("変更", prep.changed_count, "dispensing_changed");
+    count("今回のみ", prep.new_only_count, "new_only");
+    count("比較不能", prep.uncomparable_count, "dispensing_uncomparable");
+    count("うち残薬調整", prep.residual_adjustment_count, "residual_adjustment");
+    // A prior-only position must never open a current drug with the same ordinal.
+    const prior = result.previous_only;
+    if (prior?.total_count > 0 && prior.items?.length === prior.total_count) {
+      const items = prior.items.map(({source, drug_name, label, state}) => {
+        const where = source && ["前回" + source.position + "行目", source.version && "第" + source.version + "版"].filter(Boolean);
+        // A missing mark already contains the complete server wording. Keep
+        // the explicit unresolved label if the sources disagree.
+        const complete = state === "not_in_current" && data.marks?.missing?.some(mark =>
+          mark.state === "missing" && mark.position === source?.position && mark.text === drug_name);
+        return el("li", [where?.join(" "), drug_name, !complete && label].filter(Boolean).join("　"));
+      });
+      methods.push(el("details", null, "", el("summary", "前回分の確認 " + prior.total_count + "件", "text-button rx-review-jump"),
+        el("ul", null, "rx-differences", items)));
+    }
+    line("調剤", methods);
+    if (!admin) return;
+    if (Object.hasOwn(state, admin.status)) dates.push(el("span", state[admin.status], "hc-quiet"));
+    else if (admin.status === "ready") {
+      for (const group of admin.start_date_groups || []) {
+        const {started_on: day, show_year: year, rp_count: n, positions} = group;
+        if (!/^\d{4}-\d\d-\d\d$/.test(day) || !n || !positions?.length) continue;
+        const applied = positions.every(pos => data.lines[pos - 1]?.started_on === day);
+        const date = day.slice(year ? 0 : 5).split("-").map(Number).join("/");
+        dates.push(el("span", (applied ? "前回の続き " : "継続候補 ") + date + "から " + n + "剤"));
+      }
+      const individual = references?.admin_individual;
+      const specified = Array.isArray(individual) && individual.length === admin.individual_count &&
+        individual.every(ref => data.lines[ref.position - 1]?.started_on);
+      for (const [name, n] of [[specified ? "個別指定" : "個別確認", admin.individual_count],
+        ["未決", admin.undecided_count], ["臨時", admin.temporary_count], ["継続対象外", admin.excluded_count]]) {
+        if (n > 0) dates.push(el("span", name + " " + n + "剤"));
+      }
+    }
+    line("服用", dates);
+  };
+  return {buttons, entry, clear, clearSummary: () => {summaryTurn++; if (active?.dispose) clear();},
+    reset: () => {clear(); cursors.clear();}};
 }
 
 // The origin lives only in this editor. Editing may redraw the origin, so the

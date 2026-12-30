@@ -1349,16 +1349,21 @@ function rxPrepEditor(grid, unmark) {
         entry._needsReconfirm = entry.status === "confirmed" || infusion || entry.kind === "processing";
         // A dated instruction must never turn into an open-ended one when its old dates are removed.
         const limited = entry.starts_on || entry.ends_on || entry.value?.dates?.length || entry.value?.steps?.length;
-        if ((previous && limited) || infusion) {
+        const packing = entry.kind === "packing" && entry.status === "confirmed";
+        const referenceOnly = (previous && limited) || infusion;
+        if (referenceOnly || packing) {
           const original = grid.viewSource();
           // A regular-only copy renumbers lines, so name the drugs from its projection.
           const summary = rxInstructionSummary(raw, reference || original), edition = rxInstructionEdition(original);
+          if (packing) entry._priorPacking = {reference: summary, edition};
           // Decide against the original list, even if a sibling is removed later.
           if (infusion) entry._priorInfusion = {reference: summary, edition,
             corrected: (entry.status === "confirmed" ? !limited && !entry.value?.applied_at : Boolean(limited)) ||
               copies.get(infusionKey(raw.kind, raw.targets, raw.timings)) > 1 ||
               entry._binding.drugs.some(drug => ambiguous.has(drug.key))};
-          previous?.push(infusion ? rxInstructionLine("前回の指示（参考）", edition, summary) : summary);
+          if (referenceOnly) previous?.push(infusion ? rxInstructionLine("前回の指示（参考）", edition, summary) : summary);
+        }
+        if (referenceOnly) {
           entry._needsReconfirm = true;
           if (limited || entry.status === "confirmed" || entry.value) entry.status = "unknown";
           delete entry.starts_on;
@@ -2075,6 +2080,7 @@ function rxPrepEditor(grid, unmark) {
         ? {kind: "corrected"} : (existing?.origin || {kind: "manual"});
       Object.assign(entry, next);
       entry._needsReconfirm = false;
+      delete entry._priorPacking;
       delete entry._priorInfusion;
       if (startsOn.value) entry.starts_on = startsOn.value; else delete entry.starts_on;
       if (endsOn.value) entry.ends_on = endsOn.value; else delete entry.ends_on;
@@ -2097,7 +2103,7 @@ function rxPrepEditor(grid, unmark) {
       returnFocus();
     });
 
-    const prior = existing?._priorInfusion;
+    const prior = existing?._priorInfusion || existing?._priorPacking;
     editor.replaceChildren(
       el("legend", existing ? `追加指示${grid.instructions.indexOf(existing) + 1}を編集` : "追加指示を追加"),
       ...(prior ? [el("div", null, "rx-prior-infusion", el("strong", rxInstructionLine("前回の指示（参考）", prior.edition)),

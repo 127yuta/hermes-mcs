@@ -767,6 +767,7 @@ async function checkU10ConfirmReturnAndStates() {
     assert.deepEqual(bigJumps.map(b => b.textContent), sixty.map(line => line.drug_name + "　修正"));
     assert.ok(bigFields.some(([k, v]) => k === "調剤資料の関連付け" && /資料ID 88・第2版/.test(v)), "review shows dispensingLink summary");
     const lastCreate = h.created().at(-1)[1];
+    assert.equal(lastCreate.entry_summary, undefined, "entry counts are read-only");
     assert.deepEqual(lastCreate.dispensing_link, {...dl, pairs}, "all 60 lines have a reviewed decision");
     assert.equal(lastCreate.expected_digest, "c".repeat(64));
     bigForm.remove();

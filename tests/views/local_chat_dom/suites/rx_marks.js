@@ -4,6 +4,57 @@ const {content, settle, button, document, StubEvent} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord, rxChecked} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
+async function checkEntrySummaryStates() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, rxPreviousRecord(), () => {});
+    await settle();
+    const summary = form.querySelector(".rx-entry-summary"), row = form.grid.rows()[0];
+    const show = async entry_summary => {
+      h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {entry_summary});
+      form.grid.changed();
+      h.flush(); await settle();
+      assert.equal(summary.querySelector("button"), null);
+      assert.doesNotMatch(content(summary), /変更 0薬/);
+      return content(summary);
+    };
+    const dispensing = {show_comparison: true, same_count: 4, changed_count: 0};
+    const ready = {status: "ready", dispensing, administration: {status: "ready", individual_count: 1,
+      start_date_groups: [{started_on: "2027-01-01", positions: [1, 2], rp_count: 1, show_year: true}]}};
+    assert.match(await show(ready), /方法は前回どおり 4薬.*継続候補 2027\/1\/1から 1剤.*個別確認 1剤/s);
+    ready.administration.start_date_groups[0].started_on = form.grid.rpOf(row).inputs.started_on.value;
+    assert.match(await show(ready), /前回の続き 2026\/11\/20から 1剤/);
+    for (const status of ["new_patient", "temporary_only", "no_comparison"]) {
+      assert.equal(await show({status, dispensing: {show_comparison: false}}), "");
+    }
+    for (const [status, label] of [["loading", "照合中"], ["not_fetched", "未取得"], ["failed", "取得失敗"]]) {
+      assert.match(await show({status}), new RegExp(label));
+    }
+    assert.equal(await show({...ready, disabled: true}), "");
+    assert.equal(await show(undefined), "");
+    const wrong = {position: 1, bucket: "dispensing_changed", rp_no: 1, drug_name: "別の薬"};
+    assert.match(await show({...ready, dispensing: {...dispensing, same_count: 3, changed_count: 1},
+      references: {dispensing_changed: [wrong]}}), /変更 1薬/);
+    const prior = {source: {position: 2, version: 3}, drug_name: "合成薬E", label: "前回との対応未確定"};
+    await show({...ready, previous_only: {total_count: 1, items: [prior]}});
+    assert.match(content(summary), /方法は前回どおり 4薬.*前回分の確認 1件.*前回2行目 第3版.*合成薬E.*対応未確定/s);
+    assert.doesNotMatch(content(summary), /中止/);
+    let release;
+    h.writes["pharmacy/prescription.preview"] = sent => new Promise(resolve => {
+      release = () => resolve(rxChecked(sent, {entry_summary: ready}));
+    });
+    form.grid.changed();
+    h.flush(); await settle();
+    assert.match(content(summary), /照合中/);
+    h.type(form, "別の入力", row.more.comment);
+    assert.match(await show({status: "failed"}), /取得失敗/);
+    release(); await settle();
+    assert.match(content(summary), /取得失敗/);
+    assert.doesNotMatch(content(summary), /前回どおり/);
+    assert.equal(h.updated().length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkRxMarks() {
   const h = rxWorkspaceHarness();
   try {
@@ -435,7 +486,8 @@ function checkComparisonWithoutInventedLinks() {
   } finally {h.restore();}
 }
 
-module.exports = [whenPharmacy(collected("1423 checkRxMarks", checkRxMarks)),
+module.exports = [whenPharmacy(collected("1876 未取得・年をまたぐ開始日・照合不能な対象", checkEntrySummaryStates)),
+  whenPharmacy(collected("1423 checkRxMarks", checkRxMarks)),
   whenPharmacy(collected("1730 checkComparisonWithoutInventedLinks", checkComparisonWithoutInventedLinks)),
   whenPharmacy(collected("1731 前回差の同じ薬へ戻り、差の解消と別版を区別する", checkCorrectionReturn)),
   whenPharmacy(collected("1730 checkSavedDispensingCorrection", checkSavedDispensingCorrection)),

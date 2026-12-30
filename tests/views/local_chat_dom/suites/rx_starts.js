@@ -144,7 +144,7 @@ async function checkRegularStarts() {
           assert.match(content(form.querySelector(".rx-starts")), /期間未確定.*3剤6薬/s);
         }
         if (mode === "remove" || mode === "restore") {
-          button(form, "前回からの開始日を外す").click();
+          button(form, "開始日の自動分を外す").click();
           h.flush();
           await settle();
           assert.ok(form.grid.collect().lines.every(line => !line.started_on && !line.ended_on));
