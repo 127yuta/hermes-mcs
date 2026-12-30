@@ -1222,7 +1222,60 @@ async function checkNextRegularReasons() {
   } finally {h.restore();}
 }
 
+async function checkNextRegularComparisonRace() {
+  for (const first of ["comparison", "outlook", "pending"]) {
+    const h = rxWorkspaceHarness();
+    try {
+      const {form, node, open, grid} = await rxOutlookEditor(h);
+      const requests = [];
+      h.writes["pharmacy/prescription.preview"] = body => new Promise(resolve => {
+        requests.push((version, digest = version) => resolve(rxChecked(body, {
+          digest: String(digest).repeat(64), comparison_state: "ok", differences: ["夕の包Aを変更"],
+          previous: {prescription_id: 7, version, issued_on: "2026-10-22", institution: "合成医院", department: ""},
+          ...(body.next_regular_outlook && {next_regular_outlook: rxOutlookReply(body)}),
+        })));
+      });
+      const original = JSON.stringify(grid.collect());
+      h.flush();
+      await settle();
+      assert.equal(requests.length, 1);
+      const compare = async () => {requests[0](1); await settle();};
+      if (first === "comparison") await compare();
+      const reading = open();
+      assert.equal(requests.length, 2);
+      if (first === "pending") await compare();
+      requests[1](2);
+      await reading;
+      if (first === "outlook") {
+        assert.match(content(node), /次回に照合する/);
+        await compare();
+      }
+      const outlook = form.querySelector(".rx-outlook");
+      assert.match(content(outlook), /第1版/);
+      assert.match(content(node), /比較元が変わりました/);
+      assert.doesNotMatch(content(node), /次回に照合する|一包化が候補/);
+      node.open = false;
+      await node.ontoggle();
+      const reopened = open();
+      requests[2](2, 1); // Same digest, different previous edition.
+      await reopened;
+      assert.doesNotMatch(content(node), /次回に照合する/);
+      const retry = button(node, "前回ともう一度比較する").onclick();
+      requests[3](2);
+      await retry;
+      assert.match(content(outlook), /第2版/);
+      const fresh = open();
+      requests[4](2);
+      await fresh;
+      assert.match(content(node), /次回に照合する/);
+      assert.equal(JSON.stringify(grid.collect()), original);
+      assert.equal(h.created().length + h.updated().length, 0);
+    } finally {h.restore();}
+  }
+}
+
 module.exports = [
+  whenPharmacy(collected("1887 checkNextRegularComparisonRace", checkNextRegularComparisonRace)),
   whenPharmacy(collected("1887 checkNextRegularDisclosure", checkNextRegularDisclosure)),
   whenPharmacy(collected("1887 checkNextRegularReasons", checkNextRegularReasons)),
   whenPharmacy(collected("1750 根拠の一部が変わったら採用中の全行を再確認して処方全体を確定", checkSavedCarryover)),

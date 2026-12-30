@@ -1,7 +1,7 @@
 "use strict";
 
 // One disclosure travels with the editor. Its read never becomes a registration decision.
-function rxNextRegularOutlook(form, comparison, capture, inspect) {
+function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) {
   const reasons = {
     composition_changed_by_stop: "中止で同包の組み合わせが変わりました", copack_member_departed: "同包する薬が変わりました",
     consecutive_or_missing_normal: "「今回だけ」が続いたか、通常の包装を確認できません",
@@ -28,14 +28,25 @@ function rxNextRegularOutlook(form, comparison, capture, inspect) {
   const node = el("details", null, "rx-next-regular", summary, status, rows);
   bindDisclosureEscape(node);
   const {grid} = form;
-  let active = null, review = null;
+  let active = null, review = null, compared = null;
+  const retry = el("button", "前回ともう一度比較する", "button", {type: "button", onclick: () => {
+    if (review || !active?.mismatch || !active.current()) return;
+    summary.focus();
+    close();
+    return retryPreview();
+  }});
   function place() {
     if (review) return;
     const inline = form.dataset.stage === "lines" && grid.onetime?.hasControls();
     if (inline && node.parentNode !== grid.legend.parentNode) grid.legend.after(node);
     if (!inline && node.parentNode !== comparison) comparison.append(node);
   }
+  // Collapsing the disclosure leaves the ordinary comparison on screen.
   function clear() {
+    compared = review?.basis ?? null;
+    close();
+  }
+  function close() {
     active = null;
     node.open = false;
     status.textContent = "";
@@ -68,13 +79,23 @@ function rxNextRegularOutlook(form, comparison, capture, inspect) {
   const basis = data => JSON.stringify([data.digest, data.comparison_state, data.previous,
     data.differences, data.instruction_comparison, data.three_layer?.dispensing_sources, data.regular_references,
     data.dispensing_link?.source, data.onetime_carry]);
+  function mismatch() {
+    active.mismatch = true;
+    status.textContent = review ? "比較元が変わりました。入力に戻って、前回ともう一度比較してください。" :
+      "比較元が変わりました。前回と比較し直してから、見通しを開いてください。";
+    if (review) rows.replaceChildren();
+    else if (rows.firstElementChild !== retry) rows.replaceChildren(retry);
+  }
   function sync(data) {
-    if (active && (!active.current() || data && active.basis && active.basis !== basis(data))) clear();
-    if (active && data) active.basis = basis(data);
+    // null retires the displayed comparison. A scope check without data does not.
+    if (data !== undefined) compared = data ? basis(data) : null;
+    if (active && !active.current()) close();
+    if (active && (active.mismatch || compared && active.basis && active.basis !== compared)) mismatch();
+    else if (active && compared) active.basis = compared;
     place();
   }
   node.ontoggle = async () => {
-    if (!node.open) return clear();
+    if (!node.open) return close();
     const attempt = active = {current: () => false};
     rows.replaceChildren();
     status.textContent = "次回の見通しを確認しています…";
@@ -85,14 +106,15 @@ function rxNextRegularOutlook(form, comparison, capture, inspect) {
         return;
       }
       attempt.current = request.current;
-      attempt.basis = review?.basis;
+      attempt.basis = compared;
       const result = await inspect(request.submission, {next_regular_outlook: true});
-      if (attempt !== active || !node.open) return;
-      if (!attempt.current() || review && !review.current() || attempt.basis && attempt.basis !== basis(result)) return clear();
+      if (attempt !== active || attempt.mismatch || !node.open) return;
+      if (!attempt.current() || review && !review.current()) return close();
       attempt.basis = basis(result);
+      if (compared && attempt.basis !== compared) return mismatch();
       paint(result.next_regular_outlook);
     } catch {
-      if (active === attempt && node.open) status.textContent = unavailable;
+      if (active === attempt && !attempt.mismatch && node.open) status.textContent = unavailable;
     }
   };
   return {place, clear, sync,

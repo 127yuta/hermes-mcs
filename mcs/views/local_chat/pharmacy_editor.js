@@ -1515,7 +1515,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   band.append(toReview);
   const comparison = el("div", null, "rx-comparison", outlook, grid.instructionComparisonBox);
   const rail = el("div", null, "rx-rail", extras, comparison, after);
-  const nextRegular = rxNextRegularOutlook(form, comparison, captureOutlook, (...args) => inspect(...args));
+  const nextRegular = rxNextRegularOutlook(form, comparison, captureOutlook, (...args) => inspect(...args), () => retryPreview());
   // Share the live result across stages. Container queries handle resizing without moving focus.
   const placeComparison = stage => {
     if (stage === "lines") lines.parentNode.append(comparison);
