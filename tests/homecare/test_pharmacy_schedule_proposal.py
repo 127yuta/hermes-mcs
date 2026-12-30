@@ -98,7 +98,9 @@ class ScheduleProposal(TestCase):
         self.inquiry("answer", sent, answered_at="2027-01-01T09:00", answer="合成回答", answer_source="合成医")
         self.values = {"lines": [_bid(days=7)], "prep_groups": [], "mixes": []}
         after = self.w.update(saved, **self.values)
-        stock = dict(patient_id=self.w.pid, drug_name="合成薬A", quantity=42, unit="錠", reuse=True)
+        medicine = self.values["lines"][0]
+        stock = dict(patient_id=self.w.pid, drug_name=medicine["drug_name"], quantity=42, unit="錠", reuse=True,
+                     code_system=medicine["code_system"], drug_code=medicine["drug_code"])
         item = self.w.write("residual.save", {"values": stock})["record"]
         used = self.w.write("residual.use", dict(item_key=item["item_key"], prescription=pid, expected_version=1,
                                                  days=21, prescription_version=after["version"]))["record"]
@@ -117,7 +119,9 @@ class ScheduleProposal(TestCase):
         absent = self.lookup(request, **original)
         self.assertEqual(absent["validation"]["unverified_supply_positions"], [1])
         self.assertFalse(absent["validation"]["applicable"])
-        stock = dict(patient_id=self.w.pid, drug_name="合成薬A", quantity=14, unit="錠", reuse=True)
+        medicine = self.values["lines"][0]
+        stock = dict(patient_id=self.w.pid, drug_name=medicine["drug_name"], quantity=14, unit="錠", reuse=True,
+                     code_system=medicine["code_system"], drug_code=medicine["drug_code"])
         item = self.w.write("residual.save", {"values": stock})["record"]
         key = dict(item_key=item["item_key"], prescription=original["id"])
         used = self.w.write("residual.use", dict(key, expected_version=item["version"], days=7,
