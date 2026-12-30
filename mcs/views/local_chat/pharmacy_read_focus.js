@@ -507,6 +507,11 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   let comparison = source && rxReadComparison(form, source, equal, navigation);
   if (comparison) rail.prepend(problems.summary, comparison.node);
   let issues = [], cursor = null, marked = false, untouched = null;
+  let finder = null;
+  const watchIssues = listener => {
+    finder = listener;
+    return () => {if (finder === listener) finder = null;};
+  };
   // The finder and the tour use the same validated list, even after a
   // preparation button has been replaced without changing the prescription.
   const currentIssues = ({recheck = false} = {}) => {
@@ -632,6 +637,7 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
         el("span", short, "rx-read-short", rechecks ? [el("br"), `不足${missing} 再確認${rechecks}`] : null));
     }
     label();
+    finder?.(issues);
     if (marked || (jump && issues.length)) mark(jump);
     if (jump && comparison && issues.length) focus(issues[0]);
     return issues.length > 0;
@@ -671,5 +677,5 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     comparison = source = null;
   };
   const disable = value => {for (const {button} of controls) button.disabled = value;};
-  return {refresh, key, review, place, reset, disable, removeComparison, focus, ready, currentIssues};
+  return {refresh, key, review, place, reset, disable, removeComparison, focus, ready, currentIssues, watchIssues};
 }

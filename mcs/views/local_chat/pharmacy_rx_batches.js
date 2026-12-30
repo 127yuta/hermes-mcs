@@ -640,7 +640,8 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
   return function find(trigger, previous) {
     if (!readFocus.ready()) return;
     const valid = navigation.scope();
-    rxBatchDialog(trigger, "剤・薬を探す", patientId, valid, (body, finish) => {
+    let refreshFinder, unwatch;
+    const dialog = rxBatchDialog(trigger, "剤・薬を探す", patientId, valid, (body, finish) => {
       const query = el("input", null, "", {type: "search", "aria-label": "薬名・剤番号・用法・日数・時点", placeholder: "薬名・剤番号・用法・日数・時点"});
       const unresolved = el("input", null, "", {type: "checkbox"});
       const status = el("p", "", "state-note", {role: "status"});
@@ -675,19 +676,25 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
         const current = selected();
         detail.textContent = current ? current.label + "　" + current.caption + (current.hidden ? "　この剤で非表示" + current.hidden + "薬" : "") : "";
       };
-      const update = (restore = null) => {
-        const problems = readFocus.currentIssues({recheck: !result || !currentRevision()});
-        currentRevision = grid.displayRevision();
-        filter = query.value;
+      let cleared = false;
+      const render = (problems, restore, background = false) => {
+        const active = document.activeElement;
+        const prior = result;
         result = rxBatchMatches(grid, problems, filter, unresolved.checked);
         const {matches, shown, reception, unbound} = result, total = grid.rows().length;
-        selection = grid.readSelection(shown);
-        field.hidden = !selection.selected.length || unresolved.checked;
-        range.value = "";
+        // A validation response must not renew an expired batch operation.
+        const keepPlan = background && shown.size === prior.shown.size && [...shown].every(row => prior.shown.has(row));
+        if (!keepPlan) {
+          selection = grid.readSelection(shown);
+          field.hidden = !selection.selected.length || unresolved.checked;
+          range.value = "";
+          assess();
+        }
         choices.replaceChildren(...matches.map(({label}, i) => el("option", label, "", {value: String(i)})));
         const index = restore ? matches.findIndex(hit => restore.issue ?
           rxSameReference(hit.issue?.ref, restore.issue.ref) : hit.row === restore.row) : 0;
-        choices.value = matches[index] ? String(index) : "";
+        cleared = restore ? index < 0 : background && cleared;
+        choices.value = !cleared && matches[index] ? String(index) : "";
         choices.disabled = !matches.length;
         open.disabled = !selected();
         status.textContent = shown.size + "薬 / 全" + total + "薬　非表示" + (total - shown.size) + "薬";
@@ -696,11 +703,17 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
           status.textContent += `　要入力${problems.length}件（明細${lines}件・受付とメモ${reception}件` +
             (unbound ? `・対象未確定${unbound}件` : "") + `）　表示${matches.length}件`;
         }
-        if (restore && !selected()) status.textContent += "　修正した項目は現在の検索結果にありません。";
+        if (cleared) status.textContent += "　修正した項目は現在の検索結果にありません。";
         if (selection.selected.length) status.append(el("br"), el("span",
           `このページで選択 ${selection.page.length}薬 ／ 全選択 ${selection.selected.length}薬`));
-        assess();
         describe();
+        if (background && (active === choices || active === open) && active.disabled) query.focus();
+      };
+      const update = (restore = null) => {
+        const problems = readFocus.currentIssues({recheck: !result || !currentRevision()});
+        currentRevision = grid.displayRevision();
+        filter = query.value;
+        render(problems, restore);
       };
       open.onclick = () => {
         const current = selected();
@@ -709,6 +722,7 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
           update();
           status.textContent = "入力が変わりました。対象を選び直してください。";
           choices.value = "";
+          cleared = true;
           open.disabled = true;
           describe();
           return;
@@ -743,7 +757,7 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
       query.addEventListener("compositionend", () => {composing = false; update();});
       query.addEventListener("input", event => {if (!event?.isComposing && !composing) update();});
       unresolved.addEventListener("change", () => update());
-      choices.addEventListener("change", () => {open.disabled = !selected(); describe();});
+      choices.addEventListener("change", () => {cleared = !selected(); open.disabled = cleared; describe();});
       query.addEventListener("keydown", event => {
         if (event.key === "Enter" && !event.repeat && !rxEditingKey(event)) {
           event.preventDefault();
@@ -757,8 +771,13 @@ function rxBatchNavigator(form, patientId, navigation, readFocus, days, starts) 
         unresolved.checked = previous.unresolved;
       }
       update(previous?.current);
+      refreshFinder = problems => {
+        // Use the last committed filter even while the user is composing a new query.
+        if (dialog.open && valid() && (unresolved.checked || currentRevision())) render(problems, selected(), true);
+      };
       return previous && selected() ? choices : query;
-    });
+    }, {dismiss: () => unwatch?.()});
+    if (dialog?.open) unwatch = readFocus.watchIssues(refreshFinder);
   };
 }
 
