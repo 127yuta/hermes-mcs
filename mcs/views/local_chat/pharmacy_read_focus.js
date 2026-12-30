@@ -306,15 +306,15 @@ function rxChangeNavigation(form, context, navigation) {
         for (let node = button.parentNode; node; node = node.parentNode) ports.add(node);
         const scroll = [...ports].filter(Boolean).map(node => [node, node.scrollTop, node.scrollLeft]);
         const valid = () => !stale && same() && current() && refs.every(live);
-        const fallback = (reason = "比較する薬か入力欄が変わりました。差分・確認で最新の内容を確認してください。") => {
+        const fallback = (reason = "比較する薬か入力欄が変わりました。差分・確認で最新の内容を確認してください。", target) => {
           cursors.delete(panel);
           restoreComparison("review");
-          return {heading: heading(), reason};
+          return {heading: target || heading(), reason};
         };
         const origin = {label: "元の位置へ", change: true, restorePage, restore: unchanged => {
           // Redrawing the same comparison keeps its list. A new source can have identical counts.
           if (summary && comparisonList !== context().comparisonList) {
-            return fallback("比較する処方か資料の版が変わりました。最新の内容を確認してください。");
+            return fallback("比較する処方か資料の版が変わりました。最新の内容を確認してください。", navigation.notice);
           }
           // An edit retires the summary and its links. The original input can still be live.
           if (!unchanged || !(summary ? same() : valid()) ||
@@ -599,7 +599,7 @@ function rxInputNavigation(form, patientId, bookmark, context) {
     return true;
   };
   back.onclick = restore;
-  const changes = rxChangeNavigation(form, context, {scope, ready, move, land, clear, bookmark});
+  const changes = rxChangeNavigation(form, context, {scope, ready, move, land, clear, bookmark, notice});
   return {back, notice, changes, canFocus, ready, scope, move, restore, land, explain, clear,
     arriving: field => moving || arrival === field};
 }

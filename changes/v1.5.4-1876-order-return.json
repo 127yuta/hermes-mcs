@@ -3,6 +3,6 @@
   "title": "変更した薬を確認した後、処方順に戻れるように修正",
   "summary": "入力欄をまだ選んでいないときも、変更した薬の件数から訂正して「元の位置へ」を押すと、再照合中は「処方順」に戻れます。",
   "upgrade": "設定の変更は不要です。",
-  "details": ["入力欄を選んでいた場合は元の欄に戻ります。比較元の処方や資料の版が変わったときは、変更件数が同じでも「差分・確認」で更新を知らせます。"],
+  "details": ["入力欄を選んでいた場合は元の欄に戻ります。比較元の処方や資料の版が変わったときは、変更件数が同じでも「差分・確認」の更新案内に移ります。狭い画面や文字を拡大した画面でも案内を読めます。"],
   "refs": ["mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_read_focus.js", "tests/views/local_chat_dom/suites/rx_dose_table.js"]
 }

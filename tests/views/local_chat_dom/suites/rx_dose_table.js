@@ -2196,7 +2196,8 @@ async function checkSummaryEdition() {
     button(form, "元の位置へ").click();
     assert.equal(form.dataset.stage, "review");
     assert.ok(document.activeElement !== replacement);
-    assert.match(content(form), /比較する処方か資料の版が変わりました/);
+    assert.equal(document.activeElement.getAttribute("role"), "status");
+    assert.match(content(document.activeElement), /比較する処方か資料の版が変わりました/);
     assert.equal(rows[0].more.comment.value, "照合後も保持");
     assert.equal(h.updated().length + h.reviews.length, 0);
   } finally {h.restore();}
