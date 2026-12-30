@@ -1,4 +1,4 @@
-"""1薬ごとの連日服用予定展開（#1800）の完全合成試験。DB書込みや保存を伴わず純粋計算のみ検証する。"""
+"""1薬ごとの服用予定展開（#1800・#1801）の完全合成試験。DB書込みや保存を伴わず純粋計算のみ検証する。"""
 from __future__ import annotations
 
 import copy
@@ -273,7 +273,7 @@ class PharmacyDoseScheduleTests(TestCase):
             self.assertIn(reason, res["unresolved_reasons"], label)
             self.assertFalse(_FORBIDDEN & res.keys(), label)
         shared_insts = [{"kind": "schedule", "status": "confirmed", "value": {"pattern": "every_other_day"}}]
-        self.assertIn("non_daily_schedule:every_other_day", dose_schedule.expand_drug_schedule(_item(instructions=shared_insts), instructions=shared_insts)["unresolved_reasons"])
+        self.assertEqual(dose_schedule.expand_drug_schedule(_item(instructions=shared_insts), instructions=shared_insts)["planned_doses"], 28)
         self.assertEqual((dose_schedule.expand_drug_schedule(_item(ends_on=None, consecutive_days=14, free_text=["隔日"]))["ends_on"], dose_schedule.expand_drug_schedule(_item(), instructions="隔日")["status"], dose_schedule.expand_drug_schedule(_item(), instructions=shared_insts)["unresolved_reasons"]), (None, "unresolved", ["schedule_uncertain"]))
         for spec in (_item(ends_on=None, days=14, days_kind="bad"), _item(ends_on=None, days=14, usage=_BID_NAME, direction=_dir(supplements=[{"kind": "3", "text": "隔日"}])), _item(ends_on=None, days=14, usage=_BID_NAME, direction=_dir(supplements=[{"kind": "1", "text": "漸減"}])),
                      _item(ends_on=None, calendar_days=28, instructions=[_inst(value={"pattern": "daily", "calendar_days": 14})]), _item(ends_on="2026-01-20", ended_on="2026-01-25", consecutive_days=28),
@@ -299,3 +299,164 @@ class PharmacyDoseScheduleTests(TestCase):
             self.assertIsNotNone(res["exclusion_reason"], label)
         self.assertEqual(dose_schedule.expand_prescription_schedules([_item(position=None)], instructions=[_inst("continuous_infusion")])[0]["status"], "excluded")
         self.assertEqual(dose_schedule.expand_drug_schedule(_item(), instructions=[_inst("continuous_infusion", scope="group", number=1)], groups=[{"group_no": 1, "kind": "one_pack", "positions": [1]}])["status"], "excluded")
+
+
+def _day(n):
+    return f"2027-01-{n:02}"
+
+
+def _plan(*rules, limit=366, **fields):
+    row = _item(**{"starts_on": _day(4), "ends_on": _day(10), "timings": ["morning"], **fields})
+    return dose_schedule.expand_drug_schedule(row, instructions=list(rules), max_days=limit)
+
+
+def _step(a, b, **fields):
+    return {"starts_on": _day(a), "ends_on": _day(b),
+            "quantity": {"amount": "1", "unit": "錠", "basis": "product", "meaning": "single"}, **fields}
+
+
+class CourseScheduleTests(TestCase):
+    def test_daily_display_dates_and_slot_scope(self):
+        for value, expected in [
+            ({"pattern": "weekdays", "weekdays": ["mon", "wed"], "dose_days": 2}, [4, 6]),
+            ({"pattern": "every_other_day"}, [4, 6, 8, 10]),
+            ({"pattern": "specific_dates", "dates": [_day(8), _day(4)]}, [4, 8]),
+        ]:
+            with self.subTest(value=value):
+                plan = _plan(_inst(value=value))
+                self.assertEqual(plan["schedule"], [{"date": _day(n), "timings": ["morning"]} for n in expected])
+                self.assertEqual((plan["dosing_days"], plan["planned_doses"]), (len(expected), len(expected)))
+        am = dict(_inst(value={"pattern": "weekdays", "weekdays": ["mon", "wed"]}), timings=["morning"])
+        plan = _plan(am, timings=["morning", "evening"], dose_days=7)
+        self.assertEqual([d["timings"] for d in plan["schedule"]],
+                         [["morning", "evening"] if i in (4, 6) else ["evening"] for i in range(4, 11)])
+        self.assertEqual((plan["dosing_days"], plan["planned_doses"]), (7, 9))
+        alternate = dict(_inst(value={"pattern": "every_other_day"}), starts_on=_day(5))
+        self.assertEqual([d["date"] for d in _plan(alternate)["schedule"]], list(map(_day, [5, 7, 9])))
+        self.assertIn("spacing_conflict", _plan(alternate, interval_days=2)["unresolved_reasons"])
+        self.assertEqual(_plan(interval_days=2)["planned_doses"], 4)
+        self.assertEqual(_plan(interval_days=2, starts_on="2026-12-31", ends_on="2027-01-02")["last_dose"]["date"], _day(2))
+
+    def test_cycle_phase_bounds_and_limit(self):
+        cycle = {"pattern": "cycle", "on_days": 7, "off_days": 7}
+        for phase, days in (("on", [*range(4, 11), 18]), ("off", list(range(11, 18)))):
+            rule = _inst(value=dict(cycle, phase=phase))
+            plan = _plan(rule, ends_on=_day(18))
+            self.assertEqual([d["date"] for d in plan["schedule"]], list(map(_day, days)))
+            self.assertEqual(plan["planned_doses"], len(days))
+            self.assertEqual(plan["first_dose"]["date"], _day(days[0]))
+            self.assertEqual(plan["last_dose"]["date"], _day(days[-1]))
+            self.assertEqual(plan["basis"]["days"][_day(4)][0]["kind"], "dose" if phase == "on" else "rest")
+            short = _plan(rule, ends_on=_day(18), limit=10)
+            self.assertTrue(short["truncated"])
+            self.assertEqual(len(short["basis"]["days"]), 10)
+            self.assertIsNone(short["planned_doses"])
+            self.assertIsNone(short["last_dose"])
+        self.assertEqual(_plan(rule)["planned_doses"], 0)
+        for patch, end in [({}, 18), ({"phase": "unknown"}, 18), ({"phase": "on", "cycles": 1}, 18),
+                           ({"phase": "on", "cycles": 2}, None), ({"phase": "off", "off_days": True}, 18)]:
+            plan = _plan(_inst(value={**cycle, **patch}), ends_on=_day(end) if end else None)
+            self.assertEqual((plan["schedule"], plan["planned_doses"], plan["first_dose"]), ([], None, None))
+
+    def test_step_evidence_rest_gap_and_overlap(self):
+        def staged(*steps, **fields):
+            return _plan(_inst(value={"pattern": "titration", "steps": list(steps)}), ends_on=_day(9), **fields)
+        steps = [_step(4, 5), _step(8, 9)]
+        gap = staged(*steps)
+        self.assertEqual(gap["basis"]["days"][_day(6)][0]["kind"], "gap")
+        self.assertEqual([d["date"] for d in gap["schedule"]], list(map(_day, [4, 5, 8, 9])))
+        self.assertIsNone(gap["planned_doses"])
+        held = staged(*steps, holds=[{"starts_on": _day(6), "ends_on": _day(7)}])
+        self.assertEqual(held["planned_doses"], 4)
+        self.assertEqual(held["basis"]["days"][_day(6)][-1]["kind"], "rest")
+        overlap = staged(_step(4, 6), _step(6, 9))
+        self.assertEqual([e["step"] for e in overlap["basis"]["days"][_day(6)]], [1, 2])
+        self.assertIn("step_overlap", overlap["unresolved_reasons"])
+        self.assertIsNone(overlap["planned_doses"])
+        partial = staged(_step(4, 5), {"quantity": steps[1]["quantity"], "days": 2})
+        self.assertEqual(len(partial["schedule"]), 2)
+        self.assertIn("step_period_unknown", partial["unresolved_reasons"])
+        self.assertIsNone(partial["planned_doses"])
+        alt = _inst(value={"pattern": "alternating", "steps": [
+            {"quantity": steps[0]["quantity"], "timings": [t]} for t in ("morning", "evening")]})
+        plan = _plan(alt, timings=["morning", "evening"])
+        self.assertEqual([d["timings"] for d in plan["schedule"]], [["morning"], ["evening"]] * 3 + [["morning"]])
+
+    def test_coincident_sources_pending_and_interruption(self):
+        daily = _inst(value={"pattern": "daily"})
+        off = _inst(value={"pattern": "cycle", "on_days": 1, "off_days": 1, "phase": "off"})
+        for other in (off, copy.deepcopy(daily)):
+            plan = _plan(daily, other)
+            self.assertEqual([e["source"] for e in plan["basis"]["days"][_day(4)]], [1, 2])
+            self.assertIn("schedule_overlap", plan["unresolved_reasons"])
+            self.assertIsNone(plan["planned_doses"])
+        pending = dict(daily, status="pending", starts_on=_day(6), timings=["morning"])
+        plan = _plan(pending, timings=["morning", "evening"])
+        self.assertEqual(plan["schedule"][-1]["timings"], ["evening"])
+        self.assertIsNone(plan["planned_doses"])
+        stopped = _plan(daily, interruptions=[{"starts_on": _day(7)}])
+        self.assertEqual(len(stopped["schedule"]), 3)
+        self.assertIsNone(stopped["last_dose"])
+        self.assertIsNone(stopped["planned_doses"])
+
+    def test_uncertain_counts_and_invalid_sources_do_not_fill(self):
+        weekdays = {"pattern": "weekdays", "weekdays": ["mon", "wed"]}
+        for value in (dict(weekdays, dose_days=1), dict(weekdays, dose_days=3), dict(weekdays, weekdays=["mon", "mon"]),
+                      dict(weekdays, start_basis="unknown"), dict(weekdays, dose_days=True),
+                      {"pattern": "specific_dates", "dates": [_day(4)] * 2},
+                      {"pattern": "cycle", "phase": "on", "on_days": 1, "off_days": 0}):
+            plan = _plan(_inst(value=value))
+            self.assertEqual((plan["schedule"], plan["planned_doses"], plan["dosing_days"]), ([], None, None))
+        self.assertIsNone(_plan(_inst(value=weekdays), ends_on=None, days=7)["planned_doses"])
+        self.assertIsNone(_plan(_inst(value=weekdays), dose_days=1)["planned_doses"])
+        self.assertIsNone(_plan(_inst(value=weekdays), unreadable_instructions=True)["planned_doses"])
+
+    def test_targeting_is_pure_and_exclusions_stay_separate(self):
+        rows = [_item(position=i, rp_no=i, line_kind=kind) for i, kind in enumerate(
+            ("regular", "regular", "prn", "injection", "topical"), 1)]
+        rules = [_inst(value={"pattern": "every_other_day"}, scope="rp")]
+        before = copy.deepcopy((rows, rules))
+        plans = dose_schedule.expand_prescription_schedules(rows, instructions=rules)
+        self.assertEqual([p["planned_doses"] for p in plans], [28, 56, None, None, None])
+        self.assertEqual((rows, rules), before)
+        self.assertFalse(any(_FORBIDDEN.intersection(p) for p in plans))
+
+    def test_disjoint_periods_and_explicit_hold_evidence(self):
+        a = dict(_inst(value={"pattern": "daily"}), ends_on=_day(5))
+        b = dict(_inst(value={"pattern": "daily"}), starts_on=_day(8))
+        gap = _plan(a, b)
+        self.assertIn("schedule_gap", gap["unresolved_reasons"])
+        self.assertEqual(len(gap["schedule"]), 5)
+        self.assertEqual(_plan(a, b, holds=[{"starts_on": _day(6), "ends_on": _day(7)}])["planned_doses"], 5)
+        conflict = _plan(a, b, holds=[{"starts_on": _day(5), "ends_on": _day(7)}])
+        self.assertIn("schedule_overlap", conflict["unresolved_reasons"])
+        self.assertIsNone(conflict["planned_doses"])
+
+    def test_limits_and_boundary_timings(self):
+        dates = [f"2028-{month:02}-{day:02}" for month in (1, 3) for day in range(1, 32)]
+        for size, count in ((60, 60), (61, None)):
+            plan = _plan(_inst(value={"pattern": "specific_dates", "dates": dates[:size]}), starts_on=None, ends_on=None)
+            self.assertEqual(plan["planned_doses"], count)
+        for size, count in ((20, 20), (21, None)):
+            steps = [_step(n, n) for n in range(1, size + 1)]
+            plan = _plan(_inst(value={"pattern": "titration", "steps": steps}), starts_on=None, ends_on=None)
+            self.assertEqual(plan["planned_doses"], count)
+        rule = _inst(value={"pattern": "every_other_day"})
+        plan = _plan(rule, timings=["morning", "evening"], first_timing="evening", last_timing="morning")
+        self.assertEqual((plan["planned_doses"], plan["dosing_days"]), (6, 4))
+        self.assertIsNone(_plan(rule, ends_on=_day(9), last_timing="morning")["planned_doses"])
+        self.assertTrue(_plan(_inst(value={"pattern": "every_other_day", "calendar_days": 5}),
+                              starts_on="9999-12-30", ends_on=None)["truncated"])
+
+    def test_no_inferred_phase_or_end_from_issue_or_dispensing(self):
+        rule = _inst(value={"pattern": "every_other_day"})
+        for fields, reason in [({"starts_on": None, "issued_on": _day(4)}, "issue_day_not_start"),
+                               ({"ends_on": None, "dose_days": 4}, "dose_days_without_end"),
+                               ({"interval_days": True}, "invalid_interval_days"),
+                               ({"interval_days": 32}, "invalid_interval_days")]:
+            plan = _plan(rule, **fields)
+            self.assertIsNone(plan["planned_doses"])
+            self.assertIn(reason, plan["unresolved_reasons"])
+        self.assertEqual(_plan(rule, direction={"form": "1", "supplements": None})["planned_doses"], 4)
+        self.assertEqual(_plan(rule, direction={"form": "1", "supplements": [{"kind": "3", "text": "隔日"}]})["planned_doses"], 4)
+        self.assertIsNone(_plan(rule, direction={"form": "1", "supplements": [{"kind": "3", "text": "隔日、途中中止"}]})["planned_doses"])

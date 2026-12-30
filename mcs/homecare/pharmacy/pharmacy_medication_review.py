@@ -16,7 +16,7 @@ from pharmacy_change_reasons import medication_evidence
 import pharmacy_copy as copying
 import pharmacy_directions as directions
 from pharmacy_expected import (checked_line_timings, line_timings, resolve_line_timings, same_schedule_dose,
-                               schedule_interval, timing_bounds, timing_schedules)
+                               schedule_due, schedule_interval, timing_bounds, timing_schedules)
 from pharmacy_instruction_fields import WEEKDAYS
 from pharmacy_instructions import course_line_keys, positions as instruction_positions
 from pharmacy_medication_changes import SLOTS, load_courses, product, reference_conflict, source_editions, timings_match
@@ -511,13 +511,7 @@ class _DoseInterval:
         return (not self.start or self.start <= day) and (not self.end or day <= self.end)
 
     def due(self, day):
-        if self.dates:
-            return day in self.dates
-        if self.weekdays:
-            return WEEKDAYS[date.fromisoformat(day).weekday()] in self.weekdays
-        if self.interval:
-            return (date.fromisoformat(day) - date.fromisoformat(self.start)).days % self.interval == 0
-        return True
+        return schedule_due(day, self.start, self.weekdays, self.interval, self.dates)
 
 
 def _dose_intervals(line, issued_on, slots, rules, earliest):
