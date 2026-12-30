@@ -54,6 +54,91 @@ class NextRegularOutlookTest(unittest.TestCase):
         for it in res_ord["items"]:
             self.assertEqual((it["classification"], it["axes"]["packaging"]["action"], it["axes"]["packaging"]["reverts_to_previous"]), (outlook.CANDIDATE, "carry", False))
 
+    def preference(self):
+        a, b = self.second["lines"]
+        return dict(self.second, lines=[dict(a, pack_exclusion="preference", one_pack=None), b],
+                    prep_groups=[grp(1, "one_pack", ["morning", "evening"], 2)])
+
+    def test_preference_plan_and_lines_agree_without_changing_the_draft(self):
+        rx = self.preference()
+        saved = pack.mark(rx, exclusion_positions=[1], normal=self.normal)
+        for draft in (dict(rx, onetime=saved), dict(rx, onetime=saved, copy_row_ids=None),
+                      dict(rx, prescription_id=None, copy_row_ids=None, onetime_exclusion_positions=[1])):
+            res = self.run_eval(draft, normal=self.normal, history=[self.normal])
+            plan = res["summary"]["packaging_plan"]
+            self.assertEqual((plan["action"], plan["clear_exclusion_positions"], plan["one_pack"]), ("restore", [1], [True, True]))
+            self.assertEqual(plan["prep_groups"][0]["positions"], [1, 2])
+            a, b = [it["axes"] for it in res["items"]]
+            for axes in (a, b):
+                self.assertEqual(axes["packaging"]["action"], "restore")
+                self.assertEqual(axes["packaging"]["prep_groups"], plan["prep_groups"])
+            self.assertTrue(a["packaging"]["reverts_to_previous"])
+            self.assertFalse(b["packaging"]["reverts_to_previous"])
+            self.assertEqual([x["onetime_adjustment"]["kind"] for x in (a, b)], ["onetime_packaging", "none"])
+        ordinary = self.run_eval(rx, normal=self.normal)
+        self.assertNotIn("clear_exclusion_positions", ordinary["summary"]["packaging_plan"])
+        self.assertEqual(ordinary["items"][0]["axes"]["packaging"]["action"], "unset")
+
+    def test_exclusion_and_separate_group_can_be_marked_together(self):
+        rx = self.preference()
+        rx["lines"][1] = dict(rx["lines"][1], one_pack=None)
+        rx.update(prep_groups=[grp(1, "separate", ["morning", "evening"], 2)],
+                  onetime_group_nos=[1], onetime_exclusion_positions=[1])
+        res = self.run_eval(rx, normal=self.normal)
+        self.assertEqual(res["summary"]["packaging_plan"]["clear_exclusion_positions"], [1])
+        self.assertTrue(all(it["axes"]["packaging"]["reverts_to_previous"] for it in res["items"]))
+
+    def test_temporary_instruction_only_affects_its_slot_and_never_clears_a_line(self):
+        order = dict(kind="packing", status="confirmed", origin={"kind": "manual"}, timings=["evening"],
+                     targets=[dict(scope="line", number=1)], value=dict(method="excluded", exclusion_reason="preference"))
+        rx = dict(self.second, prep_groups=[self.second_groups[0], grp(2, "one_pack", ["evening"], 2)],
+                  instructions=[order], instruction_state="present", onetime_exclusion_positions=[1])
+        res = self.run_eval(rx, normal=self.normal)
+        plan = res["summary"]["packaging_plan"]
+        self.assertEqual(plan["clear_exclusion_positions"], [])
+        self.assertEqual(plan["prep_groups"], [self.second_groups[0], grp(2, "one_pack", ["evening"], 1, 2)])
+        for edit in (dict(status="pending"), dict(starts_on="2026-02-01"), dict(origin={"kind": "dispensing"}),
+                     dict(value={"method": "excluded", "exclusion_reason": "physician"})):
+            self.assert_no_exclusion_restore(dict(rx, instructions=[order | edit]))
+
+    def assert_no_exclusion_restore(self, draft, **kw):
+        res = self.run_eval(draft, **{"normal": self.normal, **kw})
+        plan = res["summary"]["packaging_plan"]
+        self.assertEqual(plan["action"], "unset")
+        self.assertNotIn("clear_exclusion_positions", plan)
+        self.assertTrue(all(it["axes"]["packaging"]["action"] != "restore" for it in res["items"]))
+
+    def test_exclusion_cannot_override_protection_or_mismatched_members(self):
+        rx = dict(self.preference(), onetime_exclusion_positions=[1])
+        a, b = rx["lines"]
+        for edit in (dict(original_specified=True), dict(pharmacist_confirmation=True), dict(read_source_kind="rx"),
+                     dict(lines=[a, dict(b, original_specified=True)]), dict(lines=[a, dict(b, drug_code="690000099")]),
+                     dict(lines=[a, dict(b, days=27)]), dict(lines=[a, dict(b, timings=["morning"])]),
+                     dict(prep_groups=[], lines=[a, dict(b, one_pack=None)]), dict(onetime_exclusion_positions=[1, 1]),
+                     *(dict(lines=[dict(a, pack_exclusion=reason), b]) for reason in ("physician", "light", "moisture"))):
+            with self.subTest(edit=edit):
+                self.assert_no_exclusion_restore(rx | edit)
+        marked = dict(rx, onetime=pack.mark(rx, exclusion_positions=[1], normal=self.normal))
+        self.assert_no_exclusion_restore(dict(rx, prescription_id=3, copied_from=2), normal=marked)
+        self.assert_no_exclusion_restore(dict(marked, lines=[dict(a, pack_exclusion="light"), b]))
+        self.assert_no_exclusion_restore(rx, history=[dict(self.normal, onetime=marked["onetime"])])
+        self.assert_no_exclusion_restore(rx, normal=dict(self.normal, authorized=False))
+
+    def test_exclusion_checks_stops_on_both_members_in_draft_and_history(self):
+        rx = dict(self.preference(), onetime_exclusion_positions=[1])
+        for rel in ("stop", "hold", "switch"):
+            for p in (1, 2):
+                change = dict(relation=rel, previous=dict(position=p), confirmation="pending")
+                self.assert_no_exclusion_restore(dict(rx, medication_changes=[change]))
+                self.assert_no_exclusion_restore(rx, normal=dict(self.normal, medication_changes=[change]))
+                for source in (1, 2):
+                    ref = dict(change, previous=dict(position=p, prescription_id=source, version=1))
+                    later = rx_course(3, "2026-03-01", [], medication_changes=[ref])
+                    self.assert_no_exclusion_restore(rx, history=[later])
+                    self.assert_no_exclusion_restore(dict(rx, medication_changes=[ref]))
+                    res = self.run_eval(rx, normal=self.normal, history=[dict(later, voided_at=10)])
+                    self.assertEqual(res["summary"]["packaging_plan"]["action"], "restore")
+
     def test_false_restoration_traps_all_return_unset(self):
         third = rx_course(3, "2026-03-01", [dict(r, started_on="2026-03-01") for r in self.second["lines"]],
                           self.second_groups, copied_from=2, copy_origin={"kind": "previous_do", "source_version": 1}, copy_row_ids=[1, 2])
