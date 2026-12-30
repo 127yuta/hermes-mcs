@@ -1,0 +1,137 @@
+"""中断をはさんだ根拠照合の利用者・版・権限と保存しない契約。合成の一時DBのみ。"""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+import homecare_api
+from homecare_records import InvalidFields
+import homecare_testkit as kit
+import local_chat_pharmacy_read
+import pharmacy_evidence_resume as resume
+from test_pharmacy_medication_changes import _drug, _world
+
+
+class ResumeTest(TestCase):
+    def setUp(self):
+        self.enterContext(patch("mcs_util.load_config", return_value={}))
+        self.now = 1000
+        self.store = resume.Store(clock=lambda: self.now)
+        self.enterContext(patch.object(resume, "STORE", self.store))
+        self.enterContext(patch.object(self.store, "_arm"))
+        self.db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.w = self.enterContext(_world(self.db))
+        self.rx = self.w.create("2026-01-05", [_drug("A", started_on="2026-01-05"), _drug("B", 2)])
+        self.base = dict(patient_id=self.w.pid, id=self.rx["prescription_id"], expected_version=self.rx["version"])
+        self.session = dict(staff_id=self.w.actor, resident=True, auth_method="session", session_tag="signed-in-A")
+
+    def send(self, action, *, ctx=None, allowed=None, **params):
+        before = self.db.total_changes
+        try:
+            return homecare_api.write(self.db, "pharmacy/prescription.recheck",
+                                      {**self.base, "action": action, **params}, registry=kit.REGISTRY,
+                                      allowed=allowed, actor_context=self.session if ctx is None else ctx)
+        finally:
+            self.assertEqual(self.db.total_changes, before)
+
+    def capture(self, *sources):
+        reply = self.send("capture", targets=[dict(position=1, sources=list(sources) or ["counts"])])
+        self.assertEqual(set(reply), {"status", "recheck_id"})
+        self.assertEqual(reply["status"], "captured")
+        return reply["recheck_id"]
+
+    def closed(self, reply):
+        self.assertEqual(reply, resume.snapshot.compare(None, None))
+
+    def count(self):
+        values = dict(patient_id=self.w.pid, drug_name="合成薬A", quantity=7, unit="錠", reuse=True)
+        return self.w.write("residual.save", {"values": values})["record"]
+
+    def test_basis_and_target_only(self):
+        count = self.count()
+        key = self.capture("counts")
+        other = self.capture("prescriptions")
+        self.assertEqual(self.send("compare", recheck_id=key)["status"], "unchanged")
+        self.w.write("residual.save", dict(values={"quantity": 4}, item_key=count["item_key"],
+                                           expected_version=count["version"]))
+        result = self.send("compare", recheck_id=key)
+        self.assertEqual(set(result["targets"]), {1})
+        self.assertEqual(result["targets"][1]["invalidated_axes"], ["current_quantity"])
+        self.assertIn("quantity_changed", result["targets"][1]["axes"]["current_quantity"]["reasons"])
+        self.assertEqual(self.send("compare", recheck_id=other)["status"], "unchanged")
+        raw = json.dumps(result, ensure_ascii=False)
+        for value in ("evidence_refs", "合成薬", "signed-in-A", key, "2026-01-05", "staff_id"):
+            self.assertNotIn(value, raw)
+
+    def test_change_during_absence_and_no_fetch_on_foreign_owner(self):
+        key = self.capture()
+        self.count()
+        with patch.object(resume.snapshot, "read", side_effect=AssertionError):
+            for change in ({"staff_id": self.w.actor + 1}, {"session_tag": "signed-in-B"},
+                           {"auth_method": "none"}, {"session_tag": None}):
+                self.closed(self.send("compare", ctx={**self.session, **change}, recheck_id=key))
+            for change in ({"actor": True}, {"patient_id": self.w.pid + 1}, {"id": self.base["id"] + 1},
+                           {"expected_version": self.base["expected_version"] + 1}):
+                self.closed(self.send("compare", recheck_id=key, **change))
+        self.assertEqual(self.send("compare", recheck_id=key)["status"], "changed")
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.send("compare", recheck_id=key, allowed=set())
+        self.db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (self.w.actor,))
+        self.closed(self.send("compare", recheck_id=key))
+
+    def test_logout_discard_expire_and_late_reply(self):
+        key = self.capture()
+        self.send("discard", recheck_id=key, ctx=dict(self.session, session_tag="signed-in-B"))
+        self.assertEqual(self.send("compare", recheck_id=key)["status"], "unchanged")
+        self.assertEqual(self.send("discard", recheck_id=key), {"status": "discarded"})
+        self.closed(self.send("compare", recheck_id=key))
+        key = self.capture()
+        self.now += 1800
+        self.closed(self.send("compare", recheck_id=key))
+        key = self.capture()
+        read = resume.snapshot.read
+
+        def leave(*args, **kwargs):
+            local_chat_pharmacy_read.signed_out(self.w.actor)
+            return read(*args, **kwargs)
+
+        with patch.object(resume.snapshot, "read", side_effect=leave):
+            self.closed(self.send("compare", recheck_id=key))
+            self.closed(self.send("capture", targets=[dict(position=1, sources=["counts"])]))
+        self.closed(self.send("compare", recheck_id=key))
+        self.assertFalse(self.store._entries or self.store._pending)
+
+    def test_limit_discards_only_the_earliest_capture(self):
+        keys = [self.capture() for _ in range(5)]
+        self.closed(self.send("compare", recheck_id=keys[0]))
+        self.assertEqual(self.send("compare", recheck_id=keys[1])["status"], "unchanged")
+        self.assertEqual(len(self.store._entries), 4)
+
+    def test_batched_selected_positions_and_stale_capture(self):
+        targets = [dict(position=n, sources=["counts", "inquiries"]) for n in (1, 2)]
+        self.closed(self.send("capture", targets=targets, expected_version=self.rx["version"] + 1))
+        self.closed(self.send("capture", targets=[*targets, dict(position=42, sources=["counts"])]))
+        with patch.object(resume.snapshot, "read", wraps=resume.snapshot.read) as read:
+            capture = self.send("capture", targets=targets)
+            result = self.send("compare", recheck_id=capture["recheck_id"])
+            self.assertEqual(set(result["targets"]), {1, 2})
+            self.assertEqual(read.call_count, 2)
+        self.assertEqual(len(self.store._entries), 1)
+
+    def test_no_client_snapshot_or_unadopted_source(self):
+        target = dict(position=1, sources=["counts"])
+        cases = [dict(targets=items) for items in ([], [target] * 2, [dict(target, position=True)],
+                 [dict(target, sources=[])], [dict(target, sources=["counts", "counts"])],
+                 [dict(target, sources=["unknown"])], [dict(target, raw="synthetic")])]
+        cases.extend(dict(targets=[target], **change) for change in
+                     ({"values": {}}, {"session_tag": "x"}, {"patient_id": True}, {"id": 0},
+                      {"expected_version": "1"}, {"request_key": "sample"}, {"recheck_id": "unknown"}))
+        with patch.object(resume.snapshot, "read", side_effect=AssertionError):
+            for params in cases:
+                with self.subTest(fields=list(params)), self.assertRaises(InvalidFields):
+                    self.send("capture", **params)
+            with self.assertRaises(InvalidFields):
+                self.send("compare", recheck_id=[])
+        self.assertFalse(self.store._entries)
