@@ -31,10 +31,13 @@ function savedEvidenceStates() {
   const render = (row, data = {}) => sandbox.rxSavedEvidence(row, data).map(content).join(" ");
   const text = render(item);
   assert.match(text, /前回の定期.*7日分.*前回の臨時.*同日取消.*Do元.*直近の臨時とは別.*処方元が異なる/s);
-  assert.match(text, /処方せんQR.*空欄.*照会後の指示.*未取得.*手帳の実績.*未確認.*残薬充当.*0日分（明示ゼロ）.*交付減.*7日分/s);
+  assert.match(text, /処方せんQR.*空欄.*照会後の指示.*未取得.*電子お薬手帳QR.*調剤記録.*未確認.*残薬充当.*0日分（明示ゼロ）.*交付減.*7日分/s);
   assert.match(text, /原指示を確認できません/);
+  assert.doesNotMatch(text, /false|手帳の実績|交付済/);
+  assert.match(text, /電子お薬手帳QR.*調剤日 2026-11-19.*調剤記録・日数.*未確認.*交付実績.*未確認/s);
+  assert.equal(text.split("交付実績").length, 2);
   assert.match(render({...item, evidence: [], input_path: "manual_only"}), /手入力のみ/);
-  assert.match(render({...item, evidence: [item.evidence[5]], input_path: "notebook_only"}), /手帳の実績のみ/);
+  assert.match(render({...item, evidence: [item.evidence[5]], input_path: "notebook_only"}), /電子お薬手帳QRの調剤記録のみ.*交付実績.*未確認/s);
   const absent = {unlisted_status: "ok", unlisted_held: 1, unlisted: [{
     source: {source_prescription_id: 4, source_prescription_version: 2, source_position: 6},
     non_dispensed_basis: [{prescription_id: 5, prescription_version: 1, adjustment_id: 9, version: 2}]}]};

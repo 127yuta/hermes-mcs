@@ -12,20 +12,44 @@ async function checkCarryover(mode) {
     const record = {issued_on: day, institution: previous.institution, department: previous.department,
       prescriber: previous.prescriber, prescription_kind: "", lines, prep_groups: [], product_units: {"1": "錠", "2": "錠"},
       direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}};
-    const book = ["same", "foreign", "book-dates"].includes(mode);
+    const paused = mode.startsWith("paused-");
+    const refused = mode.startsWith("refused-");
+    if (paused) {
+      h.model.meta.module_recovery = {pharmacy: ["read_carryover"]};
+      lines[0].pack_exclusion = "preference";
+    }
+    if (mode === "paused-do") {
+      const source = {...previous, effective_source_id: 31};
+      h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
+      const form = h.run("rxForm")(1, null, () => {});
+      await settle();
+      await form.querySelector(".rx-do").onclick();
+      h.type(form, day, form.querySelector('[name="issued_on"]'));
+      await settle();
+      h.flush();
+      await settle();
+      assert.doesNotMatch(content(form), /自動入力は一時停止/);
+      assert.ok(h.posts.some(([, body]) => body.regular_starts && body.values.copied_from === previous.prescription_id));
+      assert.equal(form.grid.prep.groups.length, 1);
+      return;
+    }
+    const book = ["same", "foreign", "book-dates", "paused-book"].includes(mode);
     const read = {record, read_id: "scan-A", source_kind: book ? "techo" : "rx", source_version: book ? "08" : "11",
       date_basis: book ? "dispensed" : "issued", dispensed_on: book ? day : null, checks: []};
-    const options = mode === "manual" ? {} : {read, canEnterRead: () => true,
+    const options = ["manual", "paused-manual"].includes(mode) ? {} : {read, canEnterRead: () => true,
       ...(book && {dispensingLink: {read_id: mode === "foreign" ? "scan-B" : read.read_id}})};
     const calls = [];
     const item = {kind: "one_pack", positions: [1, 2], timings: ["morning"], previous_group_no: 1};
-    const withDates = ["exclude-dates", "undo-dates", "change-kind", "change-course", "book-dates"].includes(mode);
-    const automatic = mode === "auto-exclusion";
+    const withDates = refused || ["exclude-dates", "undo-dates", "change-kind", "change-course", "book-dates"].includes(mode);
+    const automatic = mode === "auto-exclusion" || mode === "refused-mark";
     const edits = [["other", "合成", "a"], ["other", "補足を修正", "b"], ["light", "補足を修正", "c"]];
-    let release;
+    let release, recovering = false;
+    const disabled = () => ({ok: false, data: {error: "invalid_fields", fields: ["read_carryover.disabled"]}});
+    if (mode === "refused-create") h.writes["pharmacy/prescription.create"] = disabled;
     h.writes["pharmacy/prescription.preview"] = async body => {
       const req = body.read_carryover;
       if (req) calls.push(req);
+      if (recovering && req && !req.preview && mode !== "refused-create") return disabled();
       if (req?.preview && ["late", "held"].includes(mode) && !release) await new Promise(resolve => {release = resolve;});
       const protectedTime = req?.protected?.[1]?.packing?.morning;
       const manual = body.values.lines[automatic ? 1 : 0];
@@ -54,6 +78,10 @@ async function checkCarryover(mode) {
         reply.data.comparison_state = "none";
       }
       if (body.read && !book) reply.data.header.issued_on_basis = "rx_51";
+      if (req?.preview && (mode === "disabled" || recovering)) {
+        reply.data.read_carryover = {disabled: true, candidate_digest: null,
+          proposals: {prep_groups: [], pack_exclusions: [], processing_candidates: []}};
+      }
       return reply;
     };
     const form = h.run("rxForm")(1, record, () => {}, options), grid = form.grid;
@@ -67,6 +95,27 @@ async function checkCarryover(mode) {
     const tick = async () => {await settle(); h.flush(); await settle();};
     if (book) h.type(form, day, form.querySelector('[name="issued_on"]'));
     await tick();
+    if (paused || mode === "disabled") {
+      assert.ok(!offered());
+      assert.equal(kind.value, "");
+      assert.match(content(grid.readCarry.bar), /一時停止.*手入力/);
+      h.type(form, "temporary", kind);
+      assert.doesNotMatch(content(form), /自動入力は一時停止/);
+      h.type(form, "regular", kind);
+      const rp = grid.rps()[0];
+      h.type(form, day, rp.inputs.started_on);
+      await tick();
+      assert.equal(calls.length, paused ? 0 : 1);
+      assert.ok(!h.posts.some(([, body]) => body.regular_starts || body.carryover));
+      const body = h.posts.findLast(([, body]) => body.entry_summary)[1];
+      assert.equal(body.values.lines[0].started_on, day);
+      assert.equal(body.period_origins[0].origin, "manual");
+      if (paused) assert.equal(body.values.lines[0].pack_exclusion, "preference");
+      if (options.read) assert.equal(body.read.id, read.read_id);
+      assert.equal(h.created().length, 0);
+      return;
+    }
+    assert.doesNotMatch(content(form), /自動入力は一時停止/);
     if (mode === "foreign") {
       assert.equal(calls.length, 0);
       assert.ok(!offered());
@@ -121,7 +170,54 @@ async function checkCarryover(mode) {
       };
       if (withDates) {
         checkDates();
-        assert.equal(grid.readCarry.retained().size, 1);
+        assert.equal(grid.readCarry.retained().size, automatic ? 0 : 1);
+      }
+      if (refused) {
+        recovering = true;
+        if (mode === "refused-linked") {
+          const loses = grid.losesPrepTargets;
+          grid.losesPrepTargets = () => true;
+          await tick();
+          assert.equal(grid.prep.groups.length, 1);
+          assert.ok(grid.readCarry.request());
+          assert.match(content(grid.readCarry.bar), /参照している組/);
+          assert.equal(rp.inputs.started_on.value, "");
+          const count = calls.length;
+          await form.onsubmit({preventDefault() {}});
+          assert.equal(calls.length, count);
+          grid.losesPrepTargets = loses;
+          grid.changed();
+        }
+        if (mode === "refused-renew") h.type(form, "2026-12-20", rp.inputs.started_on);
+        else if (mode === "refused-dates") button(form, "調剤の自動分を外す").click();
+        else if (mode === "refused-mark") {
+          assert.equal(first.line.pack_exclusion, "preference");
+          apply(grid, {type: "exclude", row: second, reason: "other", note: "今回の指定"});
+        }
+        if (mode === "refused-create") await form.onsubmit({preventDefault() {}});
+        await tick();
+        assert.equal(h.created().length, mode === "refused-create" ? 1 : 0);
+        if (mode === "refused-create") assert.match(content(form), /処方は未登録です/);
+        assert.equal(grid.prep.groups.length, 0);
+        assert.equal(grid.readCarry.request(true), undefined);
+        if (mode === "refused-mark") {
+          assert.equal(first.line.pack_exclusion, "");
+          assert.equal(second.line.pack_exclusion_note, "今回の指定");
+        }
+        assert.equal(rp.inputs.started_on.value, mode === "refused-renew" ? "2026-12-20" : "");
+        assert.notEqual(rp.periodOrigin, "auto");
+        if (mode !== "refused-renew") assert.equal(rp.inputs.ended_on.value, "");
+        assert.match(content(grid.readCarry.bar), /一時停止.*手入力/);
+        assert.equal(kind.value, "regular");
+        const count = calls.length;
+        h.type(form, "2026-12-21", rp.inputs.started_on);
+        await tick();
+        const body = h.posts.findLast(([, body]) => body.entry_summary)[1];
+        assert.ok(!body.read_carryover && !body.carryover);
+        assert.equal(body.period_context.auto_used, true);
+        assert.equal(body.values.lines[0].started_on, "2026-12-21");
+        assert.equal(calls.length, count);
+        return;
       }
       if (mode === "book-dates") {
         const note = form.querySelector(".rx-kind-note");

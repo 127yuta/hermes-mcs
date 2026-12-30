@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "電子お薬手帳QRの調剤記録と交付実績を区別",
+  "summary": "「保存版を比較」で、電子お薬手帳QRから読み取った調剤日と日数を確認できます。薬を渡したかどうかは「交付実績　未確認」と表示します。",
+  "upgrade": "追加の設定は不要です。比較の表示だけが変わります。",
+  "details": [
+    "原指示、保存版、交付案、電子お薬手帳の調剤記録を別々に示します。日数の計算、処方の保存内容、確認の条件は変わりません。",
+    "文字を拡大して2列が収まらないときは、根拠の下に値を並べます。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_source_comparison_view.py",
+    "mcs/views/local_chat/pharmacy_read_review.js",
+    "mcs/views/local_chat/homecare.css",
+    "docs/specs/pharmacy-source-comparison-view.md"
+  ]
+}

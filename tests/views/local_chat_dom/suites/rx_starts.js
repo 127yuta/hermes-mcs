@@ -59,7 +59,9 @@ async function checkRegularStarts() {
       }));
       const source = rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), effective_source_id: 31,
         prep_groups: [], mixes: []});
-      h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
+      const previous = [source];
+      if (mode === "preview") previous.push({...source, prescription_id: 8, effective_source_id: 32, institution: "合成別院"});
+      h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous, more: false};
       const book = {patient_id: 1, read_source_id: 81, version: 4, state: "pending", read_source_kind: "techo",
         dispensed_on: day, source_institution: "合成医院", lines: [{position: 1, drug_name: "合成錠0"}]};
       h.answers["hc/pharmacy/dispensing-sources"] = {items: [book], revision: "1", more: false};
@@ -92,6 +94,10 @@ async function checkRegularStarts() {
       const form = h.run("rxForm")(1, null, () => {});
       await settle();
       await form.querySelector(".rx-do").onclick();
+      if (mode === "preview") {
+        h.press(form, "1");
+        await settle();
+      }
       const issued = form.querySelector('[name="issued_on"]'), {started_on, ended_on} = form.grid.rps()[0].inputs;
       assert.equal(issued.value, "");
       assert.equal(started_on.value, "");
@@ -242,6 +248,34 @@ async function checkRegularStarts() {
       if (mode === "retype") assert.equal(body.period_origins[0].origin, "manual_retype_auto");
       if (mode === "end" || mode === "retypeEnd") assert.equal(first.ended_on, mode === "end" ? "2026-12-26" : "2026-12-24");
       if (mode === "clearEnd") assert.equal(first.ended_on, null);
+      if (["preview", "manual", "end", "clear", "clearEnd"].includes(mode)) {
+        if (mode === "preview") assert.match(content(form.querySelector(".rx-do-next")), /合成別院/);
+        const periods = lines => Array.from(lines, line => [line.started_on, line.ended_on]);
+        const saved = periods(body.values.lines);
+        assert.deepEqual(periods(form.grid.collect().lines), saved);
+        h.flush();
+        await settle();
+        const comparison = h.posts.filter(([path]) => path.endsWith(preview)).at(-1)[1];
+        assert.equal(comparison.id, 50);
+        assert.deepEqual(periods(comparison.values.lines), saved, "保存後の再照合には登録済みの期間を使う");
+        assert.deepEqual(periods(form.grid.collect().lines), saved, "保存後の再照合で登録済みの服用期間を消さない");
+        h.type(form, "合成メモ", form.querySelector('[name="note"]'));
+        await form.onsubmit({preventDefault() {}});
+        await settle();
+        const [[, update]] = h.updated();
+        assert.equal(form.dataset.rxStatus, "saved");
+        assert.equal(update.values.note, "合成メモ");
+        assert.deepEqual(periods(update.values.lines), saved, mode);
+        assert.equal(update.carryover, undefined);
+        assert.equal(update.period_origins, undefined);
+        assert.deepEqual(periods(form.grid.collect().lines), saved);
+        if (mode === "preview") {
+          const rp = form.grid.rps()[0];
+          h.type(form, "8", rp.inputs.days);
+          await settle();
+          assert.equal(rp.inputs.ended_on.value, "2026-12-24", "日数を直しても前回から採用して登録した終了日を自動で変えない");
+        }
+      }
     } finally {h.restore();}
   }
 }

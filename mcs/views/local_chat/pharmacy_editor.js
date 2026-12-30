@@ -1450,6 +1450,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (Object.keys(edition).some(key => copySource[key] != null && copySource[key] !== edition[key])) return null;
     return {...copySource, ...edition};
   };
+  grid.onetimePaused = () => hc.meta?.module_recovery?.pharmacy?.includes("onetime");
   grid.onetime?.start({current, copy: copySource, origin: options.read || options.origin, loaded: true});
   if (current?.onetime) grid.changed();
   grid.viewContext = review => {
@@ -1692,7 +1693,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const {target} = event;
     // A visit moves focus for reading. Only a click or actual edit makes it a new input origin.
     if (views.isRestoring(target) || event.type === "focusin" && navigation.visitingChange()) return;
-    const field = isField(target) && !sourcePicker.contains(target);
+    // Applying or cancelling a medication change closes its temporary fields.
+    // The editor returns focus to the exact change button, even for a duplicate drug.
+    const field = isField(target) && !sourcePicker.contains(target) ||
+      rxTag(target) === "button" && grid.medication?.targets().includes(target);
     // Clicking or editing the already focused field does not fire another focusin.
     if (event.type !== "focusin" && !(field && target === document.activeElement && rxByStaff(event))) return;
     if (lines.contains(target)) views.rememberOrigin(target);
@@ -2283,6 +2287,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return base;
   };
   const asRequest = (input, linkOverride = null) => {
+    const recovery = grid.onetime?.recoveryProblem();
+    if (recovery) throw new Error(recovery);
     if (rxHasPrnMinutes(input.instructions) || rxHasPrnMinutes(grid.viewSource()?.instructions)) {
       if (!grid.prnMinutes) throw new Error(RX_PRN_READ_ONLY);
       input = {...input, prn_interval_minutes: true};
@@ -2337,7 +2343,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
       changed();
       if (!startsRemoved) focusField(issued);
     }});
-  const resetStarts = () => {
+  const resetStarts = (withdraw = false) => {
+    if (withdraw) {
+      startsRemoved = true;
+      retireStarts();
+      refreshStartBasis();
+    }
     startsRemoved = false;
     toggleStarts.hidden = true;
     toggleStarts.textContent = "開始日の自動分を外す";
@@ -2916,6 +2927,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   let referenceError;
   const readError = error => {
+    if (grid.onetime && error.code === "invalid_fields" && error.fields?.includes("onetime.disabled")) {
+      temporaryWarning = "処方を保存していません。" + grid.onetime.stop();
+      return temporaryWarning;
+    }
+    if (carry && !current && !copiedFrom && error.code === "invalid_fields" && error.fields?.includes("read_carryover.disabled")) {
+      return "処方は未登録です。" + carry.stop();
+    }
     if (error.regularChanged) return error.message;
     const ref = rxMedicationConflict(error);
     if (ref && grid.medication.targets()[Number(ref[1]) - 1]) {
@@ -4112,11 +4130,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
           sourceVersions: dispensingReads, patientCaution: form.patientCaution, submission, pharmacist: canConfirmNew(),
         });
       const box = periods?.box;
-      const accept = () => {
-        if (decision) return (removed.length ? "項目を外して" : "") + "別処方として登録" + (box?.checked ? "・期間確定" : "");
-        if (removed.length) return current ? "項目を外して保存" : box?.checked ? "項目を外して登録・期間確定" : "項目を外して登録";
-        if (link) return box?.checked ? "一緒に登録・期間確定" : "一緒に登録";
-        return current ? "変更を保存" : box?.checked ? "登録して服用期間を確定" : "処方を登録";
+      const accept = (confirm = box?.checked) => {
+        if (decision) return (removed.length ? "項目を外して" : "") + "別処方として登録" + (confirm ? "・期間確定" : "");
+        if (removed.length) return current ? "項目を外して保存" : confirm ? "項目を外して登録・期間確定" : "項目を外して登録";
+        if (link) return confirm ? "一緒に登録・期間確定" : "一緒に登録";
+        return current ? "変更を保存" : confirm ? "登録して服用期間を確定" : "処方を登録";
       };
       const displayLines = checked.lines.map((line, index) => ({
         ...line, selectedIngredient: rows[index].selectedIngredient, selectedProduct: rows[index].selectedProduct,
@@ -4188,7 +4206,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       choice = await approval.review({
         prescriptionPages: true,
         title: current ? "処方の変更を確認" : "処方の登録を確認", fields: details, controls,
-        accept: accept(), decision: joined || decision,
+        accept: accept(), acceptSize: box ? accept(true) : null, decision: joined || decision,
         collect: problems => {
           if ((release && !release.checked) || (carry && !carry.checked) || (separate && !separate.checked)) return null;
           const registration = (joined || decision)?.collect(problems);

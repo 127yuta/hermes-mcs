@@ -715,10 +715,11 @@ function rxGrid(record, options = {}) {
     return ({allowCalculatedEnd = false} = {}) =>
       snapshot >= (allowCalculatedEnd ? lastEdit : generation) && same();
   };
+  grid.editionScope = () => rxEditionScope(() => grid.viewSource?.());
   grid.displayScope = () => {
     // The view also expires with the reader and the permissions, not only the edition.
     const current = grid.displayRevision(), available = grid.changeScope?.();
-    const sameReader = rxEditionScope(() => grid.viewSource?.());
+    const sameReader = grid.editionScope();
     return options => current(options) && sameReader() && (!available || available());
   };
   // Selection is local to the table. It never invalidates a prescription view, a Do source or undo.
@@ -1875,7 +1876,14 @@ function rxGrid(record, options = {}) {
     });
     grid.load(saved, prep_groups, mixes);
     originRecord = keepOrigin(savedRecord);
-    rps().forEach((rp, index) => {rp.adopt({...states[index], review: null}); rp.refreshHead();});
+    rps().forEach((rp, index) => {
+      const state = states[index];
+      // 前回からの自動入力は登録まで。再照合で外せる下書きに戻さず、履歴から開いたときと同じ期間を使う。
+      // 職員が一括入力した開始日とその計算結果は、引き続き同じ画面で変更できる。
+      const period = state.periodOrigin === "auto" ? rp.carry() : state;
+      rp.adopt({...period, direction: state.direction, review: null});
+      rp.refreshHead();
+    });
   }
 
   // ---- Menus.
@@ -2432,6 +2440,7 @@ function rxDraftRows(form, grid) {
       grid.relinkPrep?.("mix", restoredMixes);
       grid.prep.groups = restoredGroups;
       grid.prep.mixes = restoredMixes;
+      grid.onetime?.restoreDraft();
     });
   }
   field.draftAccept = value => {

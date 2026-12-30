@@ -50,6 +50,12 @@ def _orders(db, patient, origins):
         ORDER BY o.prescription_id,o.content_version""", (patient, *args))
 
 
+def matches_course(db, course, order):
+    """保存位置は観察用のキー。調剤時の内容を照合するときは除く。"""
+    content = dict(course, lines=[{k: v for k, v in line.items() if k != "position"} for line in course["lines"]])
+    return impact.matches_order(db, content, order)
+
+
 def _editions(live, records):
     """旧版に行番号を補う。保存時の欠番を復元できない場合は対象を確定させない。"""
     editions = {live["version"]: live}
@@ -114,9 +120,7 @@ def collect(db, rx, observations):
         if not old:
             incomplete = True
             continue
-        # 行番号は観察用のキー。調剤時の内容には含まれない。
-        content = dict(old, lines=[{k: v for k, v in line.items() if k != "position"} for line in old["lines"]])
-        if not impact.matches_order(db, content, order):
+        if not matches_course(db, old, order):
             incomplete = True
             continue
         old = dict(old, instruction_version=order["instruction_version"])

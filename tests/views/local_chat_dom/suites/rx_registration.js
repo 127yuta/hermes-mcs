@@ -18,12 +18,12 @@ const conflict = {registration, matches: [match, reference], more_matches: false
 const submit = form => form.onsubmit({preventDefault() {}});
 const reasonOf = dialog => dialog.querySelector('[name="registration_reason"]');
 
-async function withRegistration(test, route = "manual", pharmacist = false) {
+async function withRegistration(test, route = "manual", pharmacist = false, supplements = []) {
   const {reviewAction, ResizeObserver} = sandbox, {showModal, close} = Element.prototype, focus = document.activeElement;
   const h = rxWorkspaceHarness({pharmacist}), dialogs = [];
   const data = {read_id: "synthetic", source_kind: "techo", source_version: "08", date_basis: "dispensed", dispensed_on: "2026-12-20",
     record: {issued_on: "", institution: existing.institution, department: "", prescriber: "", prescription_kind: "",
-      lines: [rxElectronicLine("合成錠", {selection_digest: "f".repeat(64)})], product_units: {"1": "錠"},
+      lines: [rxElectronicLine("合成錠", {selection_digest: "f".repeat(64), supplements})], product_units: {"1": "錠"},
       direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}}, checks: []};
   const paper = route === "paper", read = route === "read" || paper;
   if (paper) {
@@ -309,6 +309,35 @@ async function registrationPeriods() {
     await review.done;
     assert.equal(h.created().length, 0);
   }, "manual", true);
+}
+
+async function removedSupplementRegistration() {
+  await withRegistration(async ({h, form, open}) => {
+    const rp = form.grid.rps()[0];
+    rp.directions.supplements.fields[0].remove.click();
+    h.type(form, day, rp.inputs.started_on);
+    h.writes[preview] = sent => {
+      const result = rxChecked(sent, conflict);
+      result.data.header.issued_on_basis = "rx_51";
+      return result;
+    };
+    const review = await open();
+    const box = review.dialog.querySelector('[name="confirm_periods"]');
+    const size = review.dialog.querySelector(".review-accept-size");
+    const full = "項目を外して別処方として登録・期間確定";
+    assert.equal(size.getAttribute("aria-hidden"), "true");
+    assert.equal(review.dialog.querySelectorAll(".button-primary").length, 1);
+    for (const checked of [true, false, true]) {
+      box.checked = checked;
+      box.onchange();
+      assert.equal(review.action.textContent, checked ? full : "項目を外して別処方として登録");
+      assert.equal(size.dataset.label, full);
+      assert.ok(review.action.disabled, "the separate registration still needs a reason");
+    }
+    review.dialog.close();
+    await review.done;
+    assert.equal(h.created().length, 0);
+  }, "paper", true, [{kind: "5", text: "合成の補足"}]);
 }
 
 async function lateRegistrationRead() {
@@ -602,6 +631,7 @@ async function periodRegistration() {
   }
 }
 module.exports.push(whenPharmacy(collected("1863 periodRegistration", periodRegistration)));
+module.exports.push(whenPharmacy(collected("1863 用法補足を外す別処方の登録ボタン", removedSupplementRegistration)));
 
 async function restoredStartDates() {
   let saved;

@@ -459,6 +459,27 @@ def _resolve_scope(row, before_rows, *, has_stored_positions):
     return [by_pos[p] for p in sorted(set(positions))], None
 
 
+def _review_candidates(before, current, old_meta, meta):
+    """回答の反映は決めず、送信時の行をどの薬の日数と比べられるかだけを調べる。"""
+    relation = paper_lifecycle._product_code_relation
+    candidates = {}
+    for line in current:
+        old, _ = _pair_after(line, current, before, meta, old_meta)
+        same = [old] if old else [r for r in before if _same_drug(line, r) or relation(line, r) is True]
+        if not same:
+            # コード体系が変わっても、薬名が残る行は同名の行だけに対応させる。
+            name = drug_name_key(line["drug_name"])
+            same = [r for r in before if name[0] and name == drug_name_key(r["drug_name"]) and relation(line, r) is None]
+        candidates[line["ordinal"]] = same
+    matched = {r["ordinal"] for rows in candidates.values() for r in rows}
+    remaining = [r for r in before if r["ordinal"] not in matched]
+    for line in current:
+        # 薬名とコード体系を両方直した可能性が残る行だけを、保留の候補にする。
+        if not candidates[line["ordinal"]]:
+            candidates[line["ordinal"]] = [r for r in remaining if relation(line, r) is None]
+    return candidates
+
+
 def _answered_reductions(db, inquiry, rx, scoped, targets):
     """回答だけでは反映を確定できない。同じ処方の送信時から日数が減った薬だけを保留する。"""
     if inquiry["prescription_id"] != rx["prescription_id"]:
@@ -468,17 +489,19 @@ def _answered_reductions(db, inquiry, rx, scoped, targets):
         return set()
     before, _, old_meta = _rx_rows({"instructions": [], **sent}, positions=False)
     current, _, meta = _rx_rows(rx, positions=False)
-    if scoped:
+    sent_scope, _ = _resolve_scope(inquiry, before, has_stored_positions=False)
+    matches = _review_candidates(before, current, old_meta, meta)
+    if scoped and not sent_scope:
         targets.update(line["ordinal"] for line in scoped)
     reduced = set()
     for line in current:
-        if (scoped and line["ordinal"] not in targets) or type(line["days"]) is not int or line["days"] <= 0:
+        if type(line["days"]) is not int or line["days"] <= 0:
             continue
-        old, _ = _pair_after(line, current, before, meta, old_meta)
-        # 照会の確定には使わない。残薬と同じ製品コードの行は、薬名を訂正しても確認対象に残す。
-        candidates = [old] if old else [
-            r for r in before if _same_drug(line, r) or paper_lifecycle._product_code_relation(line, r) is True
-        ]
+        if not sent_scope and scoped and line["ordinal"] not in targets:
+            continue
+        candidates = matches[line["ordinal"]]
+        if sent_scope and line["ordinal"] not in targets:
+            candidates = [row for row in candidates if row in sent_scope]
         if any(type(row["days"]) is int and row["days"] > line["days"] for row in candidates):
             reduced.add(line["ordinal"])
     return reduced

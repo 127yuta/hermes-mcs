@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "いつもの調剤方法を処方の登録前に再確認",
+  "summary": "患者の「いつもの調剤方法」を使った新規処方では、確認後に処方日に有効な既定が変わると登録を止めます。",
+  "upgrade": "追加操作は不要です。以前の処方と服用期間の確定条件は変わりません。",
+  "details": [
+    "画面から指定された一包化・別包・粉砕の組と包外の薬を照合し、採用した版と対象を作成時の監査記録に残します。"
+  ],
+  "refs": [
+    "#1750",
+    "mcs/homecare/pharmacy/pharmacy_defaults_evidence.py",
+    "docs/specs/pharmacy-carryover-validation.md"
+  ]
+}

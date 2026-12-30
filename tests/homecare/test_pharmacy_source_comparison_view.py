@@ -124,9 +124,25 @@ class SourceComparisonViewTest(unittest.TestCase):
         self.assertEqual(("notebook_only", None), (book["input_path"], book["summary"]))
         self.assertEqual({"draft", "notebook_actual"}, {item["role"] for item in book["evidence"]})
         noted = shown(entry("original", 28), entry("saved", 21), entry("notebook_actual", 20))
-        self.assertEqual("日数 原指示28日→保存版21日（手帳実績20日）", noted["summary"])
+        self.assertEqual("日数 原指示28日→保存版21日（電子お薬手帳の調剤記録20日・交付実績は未確認）", noted["summary"])
         manual = build(row(manual={"days": 21}))["rows"][0]
         self.assertEqual(("manual_only", {"days": 21}), (manual["input_path"], manual["manual"]))
+
+    def test_notebook_does_not_confirm_handover_or_replace_actual(self):
+        base = [entry("original", 28), entry("saved", 21), entry("proposal", 21)]
+        for extra in ({"cancelled": True}, {"prescription_version": 1}, {"source_key": 8}):
+            with self.subTest(extra=extra):
+                skipped = shown(*base, entry("notebook_actual", 20, **extra))
+                self.assertEqual(shown(*base)["summary"], skipped["summary"])
+        for value, options, expected in ((0, {}, "0日"), (None, {}, "空欄"), (20, {"fetched": False}, "未取得"),
+                                         (20, {"confirmed": False}, "未確認")):
+            with self.subTest(expected=expected):
+                result = shown(*base, entry("notebook_actual", value, **options))
+                self.assertIn(f"電子お薬手帳の調剤記録{expected}・交付実績は未確認", result["summary"])
+                self.assertNotIn("交付済", result["summary"])
+        both = shown(*base, entry("actual", 19), entry("notebook_actual", 20))
+        self.assertIn("調剤実績19日・電子お薬手帳の調剤記録20日", both["summary"])
+        self.assertNotIn("交付済", both["summary"])
 
     def test_stale_evidence_is_dropped_and_manual_input_kept(self):
         source = row(entry("original", 28), entry("draft", 21), manual={"days": 21})
