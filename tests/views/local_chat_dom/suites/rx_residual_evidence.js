@@ -41,10 +41,22 @@ async function checkEvidence() {
     assert.deepEqual(h.reads.filter(([r]) => r === route), [[route, {patient: 1, prescription: 7, part: "evidence"}]]);
     assert.match(content(area), /処方　28日分.*交付案　28日分.*手持ち（使用後）　0錠.*使用記録あり　7錠/s);
     assert.doesNotMatch(content(area), /交付実績|7日分/);
+    // Competing 28→21 and 28→14 day answers leave the original 28 days in force.
+    const conflict = h.answers[route] = evidence(rx);
+    const {basis, lines} = conflict.reconciliation;
+    conflict.counts = [];
+    conflict.reconciliation.uses = [];
+    Object.assign(lines[0], {use_id: null, double_reduction_guard: false, prior_inquiry_id: null});
+    Object.assign(basis.effective_after_inquiry.lines[0], {conflict: true, conflicting_inquiry_ids: [11, 12]});
+    Object.assign(basis.dispensing_plan[0], {days: null, recheck_required: true});
+    await load.onclick();
+    assert.match(content(area), /1行目.*要確認.*照会の回答.*処方　28日分/s);
+    assert.doesNotMatch(content(area), /見つかりません|交付案|照会後の処方|根拠|使用記録あり/);
     second.openMore();
     await button(second.moreBox, "残薬調整を確認").onclick();
     assert.match(content(second.moreBox), /見つかりません/);
-    assert.doesNotMatch(content(second.moreBox), /手持ち|使用記録あり/);
+    assert.doesNotMatch(content(second.moreBox), /要確認|手持ち|使用記録あり/);
+    h.answers[route] = data;
     rec.lines[0].reasons = ["residual_item_unconfirmed"];
     data.counts[0].remaining = null;
     rec.basis.dispensing_plan[0].days = null;
@@ -53,8 +65,16 @@ async function checkEvidence() {
     assert.doesNotMatch(content(area), /0錠|交付案　\d|交付実績/);
     rec.lines[0].reasons = [];
     rec.lines[0].prior_inquiry_id = 11;
+    rec.lines[0].effective_days = rec.basis.dispensing_plan[0].days = 7;
+    Object.assign(rec.basis.effective_after_inquiry.lines[0], {applied_inquiry_id: 11, days: 7, reason: "合成の反映理由"});
+    rec.uses[0].used_quantity = 21;
+    data.counts[0].remaining = 0;
+    await load.onclick();
+    assert.match(content(area), /処方　28日分.*照会後の処方　7日分.*交付案　7日分.*手持ち（使用後）　0錠.*使用記録あり　21錠/s);
+    assert.doesNotMatch(content(area), /交付実績|要確認/);
     rec.lines[0].effective_days = rec.basis.dispensing_plan[0].days = 21;
-    Object.assign(rec.basis.effective_after_inquiry.lines[0], {applied_inquiry_id: 11, days: 21, reason: "合成の反映理由"});
+    rec.basis.effective_after_inquiry.lines[0].days = 21;
+    rec.uses[0].used_quantity = 7;
     rec.basis.explicit_deliveries.push({line_key: "rx:7:pos:4", position: 4, days: 20});
     await load.onclick();
     assert.match(content(area), /照会後の処方　21日分.*合成の反映理由.*交付案　21日分.*交付実績　20日分/s);
@@ -111,6 +131,25 @@ async function checkEvidence() {
     assert.deepEqual(form.grid.collect().lines, before);
     assert.equal(h.posts.length, 0);
     form.remove();
+
+    // The saved prescription was edited while the inquiry was still pending.
+    const edited = rxPreviousRecord();
+    Object.assign(edited.lines[0], {days: 7, ended_on: "2026-11-26"});
+    const pendingForm = h.run("rxForm")(1, edited, () => {});
+    document.body.append(pendingForm);
+    await settle();
+    button(pendingForm, "処方内容").click();
+    const [row] = pendingForm.grid.rows();
+    row.openMore();
+    const pending = h.answers[route] = evidence(edited);
+    pending.reconciliation.uses[0].used_quantity = 21;
+    pending.reconciliation.basis.effective_after_inquiry.applied_inquiry_ids = [];
+    Object.assign(pending.reconciliation.lines[0], {prior_inquiry_id: null, reasons: ["residual_item_unconfirmed"]});
+    await button(row.moreBox, "残薬調整を確認").onclick();
+    assert.match(content(row.moreBox), /要確認.*照会の回答.*処方　7日分.*交付案　7日分.*使用記録あり　21錠/s);
+    assert.doesNotMatch(content(row.moreBox), /照会後の処方|根拠|交付実績|交付案　0日分/);
+    assert.equal(h.posts.length, 0);
+    pendingForm.remove();
   } finally {
     document.activeElement = prior;
     h.restore();

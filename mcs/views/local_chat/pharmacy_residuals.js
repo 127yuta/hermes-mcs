@@ -482,7 +482,8 @@ function residualCorrectionFacts(data, line) {
   if (linked.length > 1 || (use?.use_id ?? null) !== check.use_id ||
       linked.some(u => u.prescription_id !== data.prescription_id || u.current_version !== data.version ||
         u.line_no !== line.ordinal || u.drug_system !== line.code_system || u.drug_key !== (line.drug_code || line.drug_name))) throw new Error();
-  if (!linked.length && !check.prior_inquiry_id && !check.double_reduction_guard && !delivery &&
+  const conflict = effective.conflict || plan.recheck_required;
+  if (!conflict && !linked.length && !check.prior_inquiry_id && !check.double_reduction_guard && !delivery &&
       !check.reasons.includes("residual_item_unconfirmed")) return [el("p", "この薬に対応する残薬調整の記録は見つかりません。", "hc-quiet")];
   const items = use ? data.counts.filter(c => c.item_key === use.item_key) : [];
   const item = items.length === 1 && items[0].version === use.current_item_version && items[0];
@@ -493,18 +494,20 @@ function residualCorrectionFacts(data, line) {
   const amount = (value, unit) => value == null || !unit ? "" : value + unit;
   const facts = [el("strong", `訂正元の処方${data.prescription_id}・第${data.version}版　${line.ordinal}行目 ${line.drug_name}`)];
   const add = (label, ...values) => facts.push(el("p", label + "　" + values.filter(Boolean).join("・")));
-  if (check.reasons.length || (linked.length && !stock) || effective.conflict || plan.recheck_required) {
+  if (conflict) {
+    facts.push(el("p", "要確認　照会の回答が競合しています。回答と反映先を確認してください。", "hc-caution"));
+  } else if (check.reasons.length || (linked.length && !stock)) {
     facts.push(el("p", check.reasons.includes("residual_item_unconfirmed")
       ? "要確認　減数に使った残薬を特定できません。照会の回答と反映先を確認してください。"
       : "要確認　残薬の記録と処方を照合してください。", "hc-caution"));
   }
   add("処方", days(line.days), line.times != null && line.times + "回分");
   if (check.original_days != null && check.original_days !== line.days) add("変更前の処方", days(check.original_days));
-  if (check.prior_inquiry_id && !effective.conflict) {
+  if (check.prior_inquiry_id && !conflict) {
     add("照会後の処方", days(check.effective_days), effective.started_on && effective.started_on + "から");
     add("根拠", "照会" + check.prior_inquiry_id, effective.reason);
   }
-  if (!plan.recheck_required && !effective.conflict) add("交付案", days(plan.days));
+  if (!conflict) add("交付案", days(plan.days));
   if (delivery) add("交付実績", days(delivery.days), amount(delivery.amount, delivery.unit),
     delivery.times != null && delivery.times + "回分");
   add(use ? "手持ち（使用後）" : "手持ち", stock && amount(item.remaining, item.unit));
