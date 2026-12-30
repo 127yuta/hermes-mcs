@@ -636,6 +636,16 @@ async function restoredBatchStart() {
       await settle();
       for (const rp of form.grid.rps()) h.type(form, "2026-12-23", rp.inputs.started_on);
       if (mode === "clear") h.type(form, "", fields(form)[0]);
+      const manual = route === "manual";
+      const check = async () => {
+        await settle();
+        const review = await open();
+        assert.equal(review.dialog.querySelector('[name="confirm_periods"]').checked, manual, mode);
+        assert.equal(h.posts.findLast(([path]) => path.endsWith(preview))[1].period_context.auto_used, !manual, mode);
+        review.dialog.close();
+        await review.done;
+      };
+      await check();
       const row = form.grid.pendingRow();
       h.type(form, "合成追加錠", row.inputs.drug_name);
       await rxFillLine(h, form, rxElectronicLine("合成追加錠"), row);
@@ -646,15 +656,9 @@ async function restoredBatchStart() {
       }
       assert.equal(added.inputs.started_on.value, mode === "clear" ? "" : "2026-12-18", mode);
       if (mode === "clear") h.type(form, "2026-12-23", added.inputs.started_on);
-      const manual = route === "manual";
       assert.equal(added.periodOrigin, manual || mode === "clear" ? "manual" :
         ["legacy", "bandOnly"].includes(mode) ? "unknown_draft" : "batch_reference", mode);
-      await settle();
-      const review = await open();
-      assert.equal(review.dialog.querySelector('[name="confirm_periods"]').checked, manual, mode);
-      assert.equal(h.posts.findLast(([path]) => path.endsWith(preview))[1].period_context.auto_used, !manual, mode);
-      review.dialog.close();
-      await review.done;
+      await check();
     }, route, true);
   }
 }

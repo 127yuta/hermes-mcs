@@ -883,6 +883,10 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
   input.addEventListener("input", event => {
     if (event.draftRestored) prior = input.value;
     else apply(null, true);
+    // Row restoration can supply the band origin later in the same draft dispatch.
+    if (event.draftRestored && prior) Promise.resolve().then(() => {
+      if (grid.bandOrigin !== "manual") grid.usedStartReference = true;
+    });
   });
   input.addEventListener("change", () => apply(null, true));
   function suggest(value) {
