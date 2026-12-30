@@ -8,6 +8,9 @@ const RX_FORM = [["issued_on", "処方日（必須）", "date"], ["received_at",
   ["prescription_kind", "定期・臨時", "select", RX_KINDS], ["institution", "医療機関"], ["department", "診療科"],
   ["prescriber", "処方医"], ["note", "メモ", "textarea"]];
 const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・Shift+Tab 次・前の操作　Alt+Enter 行の操作　Esc 候補や詳細を閉じる（編集中の指示は残ります）　Ctrl+Enter（⌘+Enter）確認へ。" +
+  " Shift+F10 またはメニューキーでも行や剤の操作を開けます。Esc で元の欄に戻ります。" +
+  " 行の操作で Space を押すと、その薬を選択・解除できます。G（調剤）と C（混合）はこの薬と選択中の薬、I（追加指示）と X（包外）はこの薬だけが対象です。" +
+  " 夕だけを変えるときは「服用・投与」の夕の欄を開きます。X はこの薬を全時点で一包化から外す操作です。" +
   " F8 次の要入力　Shift+F8 前の要入力。" +
   " 薬品を選び、用量・単位・力価区分、剤形・用法、日数か回数の順に入力します。Enter で空行を追加せず、次の剤へ進みます。" +
   " 同じ剤に続けて入力するには、力価区分で Shift+Enter を押すか「＋ 薬品を追加」を選びます。";
@@ -1032,8 +1035,10 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage, navigation) {
     }};
   };
   function draw(key) {
-    const current = ++turn, visible = grid.changeScope();
-    rxDrawDoseView(body, grid.displayRx(), key, (ref, button) => {
+    const current = ++turn, visible = grid.changeScope(), rx = grid.displayRx();
+    // The table can redraw while saving. Capture edit permission only when a cell opens.
+    rx.readSelection = grid.readSelection;
+    rxDrawDoseView(body, rx, key, (ref, button) => {
       if (current !== turn || !visible()) return;
       const target = rxViewReference(grid, ref);
       navigation.move(target, origin(key, target, button));
@@ -1416,7 +1421,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const views = rxEntryViews(form, grid, lines, pages, menu, () => paging.refresh(), navigation);
   const tools = el("div", null, "rx-table-tools", grid.count, views.bar, originalButton, pages);
   const extras = el("div", null, "rx-options", memo,
-      el("details", null, "rx-keys hc-quiet", el("summary", "キー操作"), el("p", RX_KEY_HINTS),
+      el("details", null, "rx-keys hc-quiet", el("summary", "キー操作", "", icon("help")), el("p", RX_KEY_HINTS),
         ...[kind, grid.rps()[0].inputs.form, grid.rows()[0].inputs.potency].map(select => el("p", select.title))));
 
   // ---- The rail: the next step with the one green button, what will change, and what comes after.
@@ -1626,14 +1631,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // A new reception or a different scan can have the same patient and no saved prescription ID.
   grid.operationScope = () => {
     const reception = () => [received.value, options.receipt?.receipt_id, options.receipt?.version,
-      options.read?.read_id, options.read?.source_version, hc.resident, hc.meta?.write_level, rxProfession()];
-    const before = reception(), valid = grid.changeScope();
+      options.read?.read_id, options.read?.source_version, hc.resident, hc.meta?.write_level, rxProfession(), ...rxPatientEdition(patientId)];
+    const before = reception(), valid = grid.changeScope(), sameSource = rxEditionScope(grid.viewSource);
     return () => {
       const source = grid.viewSource();
       // Only a draft opened from history can use a voided source. A correction
       // or 前回Do still requires an effective prescription.
       const historyDraft = !current && copiedFrom && !selectedSource;
-      return valid() && rxCanEnter(patientId) && (!copiedFrom || !!source) &&
+      return valid() && sameSource() && rxCanEnter(patientId) && (!copiedFrom || !!source) &&
         (historyDraft ? rxCanDraftFrom(source) : !source?.voided_at) &&
         [source, copiedFrom?.patient, options.receipt].every(item => item?.patient_id == null || item.patient_id === patientId) &&
         rxEqual(before, reception());
@@ -3008,12 +3013,18 @@ function rxForm(patientId, record, onSaved, options = {}) {
   form.addEventListener("keydown", event => {
     if (rxEditingKey(event) || menu.key(event)) return;
     const target = event.target || document.activeElement;
+    const menuKey = (event.key === "Enter" && event.altKey) || event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
+    const submitKey = event.key === "Enter" && (event.ctrlKey || event.metaKey);
+    if ((menuKey || submitKey) && target.name === "usage" && target.closest(".rx-rp")?.directions.choosing()) {
+      event.preventDefault();
+      return;
+    }
     const tag = rxTag(target);
     const text = tag === "textarea", date = ["date", "datetime-local"].includes(target.type);
     if (event.key === "Enter" && event.repeat && (!text || event.ctrlKey || event.metaKey)) {
       event.preventDefault(); return;
     }
-    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    if (submitKey) {
       event.preventDefault(); menu.close(false); submit(); return;
     }
     if (text && event.key === "Enter" || date && event.key === "Enter" && event.shiftKey) return;
@@ -3042,7 +3053,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }
     }
     if (readFocus.key(event)) return;
-    if ((event.key === "Enter" && event.altKey) || event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+    if (menuKey) {
       const row = rxDrugForField(target);
       if (row && grid.rpOf(row)) {event.preventDefault(); grid.openRowMenu(row, target); return;}
       const rp = target?.closest?.(".rx-rp");

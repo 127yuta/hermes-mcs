@@ -57,15 +57,23 @@ function rxMenu(form) {
   const show = (place, cls, label, items, back, anchor = null) => {
     close(false);
     const node = el("div", null, `rx-popup ${cls}`, {role: "menu", "aria-label": label});
+    if (cls === "rx-menu") {
+      node.append(el("strong", label, "rx-menu-target", {role: "presentation"}));
+      const box = anchor.getBoundingClientRect?.();
+      if (box) {
+        node.style.setProperty("--rx-menu-end", box.right + "px");
+        node.style.setProperty("--rx-menu-start", box.bottom + "px");
+      }
+    }
     const entries = items.filter(Boolean).map(item => {
       const button = el("button", null, "rx-menu-item", {type: "button", role: "menuitem", tabIndex: -1});
-      button.append(el("span", item.label));
+      button.append(el("span", item.disabled && item.reason ? item.label + "（" + item.reason + "）" : item.label));
       if (item.hint) button.append(el("kbd", item.hint));
       // Keep the selection shortcut in focus on an empty row. Otherwise Space would insert a row.
       if (item.disabled && item.keepFocus) button.setAttribute("aria-disabled", "true");
       else button.disabled = Boolean(item.disabled);
       button.onmousedown = event => event.preventDefault();
-      button.onclick = () => {if (!item.disabled && !button.disabled) {close(false); return item.run();}};
+      button.onclick = () => {if (open?.node === node && !item.disabled && !button.disabled) {close(false); return item.run();}};
       node.append(button);
       return {...item, button};
     });
@@ -1758,6 +1766,26 @@ function rxGrid(record, options = {}) {
 
   // ---- Menus.
   grid.menu = null;
+  // Capture after blur commits the previous field. The destination menu keeps
+  // the original snapshot, including the prescription and patient editions.
+  function menuScope(rp, back, row = null) {
+    const selection = grid.readSelection(), rows = rowsOf(rp);
+    const current = () => selection.current({periodRows: row ? [row] : rows});
+    const valid = (check = current) => table.contains(rp) && (!row || grid.rpOf(row) === rp) && check();
+    const expired = () => {
+      options.message?.(selection.reason || "患者、処方、選択範囲、編集権限を確認し、操作を開き直してください。");
+      if (back.isConnected) back.focus();
+    };
+    const show = (anchor, label, items) => {
+      if (!valid()) return expired();
+      const guarded = items.filter(Boolean).map(item => ({...item, run: () => {
+        if (valid(item.current)) return item.run();
+        expired();
+      }}));
+      grid.menu.show(anchor.closest(".rx-c-op"), "rx-menu", label, guarded, back, anchor);
+    };
+    return {selection, show};
+  }
   function openRowMenu(row, back) {
     const rp = grid.rpOf(row);
     if (!rp || !grid.menu) return;
@@ -1765,41 +1793,42 @@ function rxGrid(record, options = {}) {
     row.op.focus({preventScroll: true});
     if (!table.contains(row) || grid.rpOf(row) !== rp) return;
     const list = rps(), at = list.indexOf(rp), rows = rowsOf(rp), index = rows.indexOf(row);
-    const selection = grid.readSelection();
-    const run = (action, current = () => selection.current({periodRows: [row]})) => {
-      if (current()) return action();
-      options.message?.("薬や選択範囲が変わりました。対象を確認して操作を開き直してください。");
-      if (back.isConnected) back.focus();
-    };
+    const scope = menuScope(rp, back, row), {selection} = scope;
+    const name = row.inputs.drug_name.value.trim() || "薬品名を入力してください";
+    const count = selection.selected.length;
+    const label = `${rp.getAttribute("aria-label")}・この薬　${name}` +
+      (count ? `　選択中 ${count}薬（この薬${marked(row) ? "を含む" : "は未選択"}）` : "");
     const items = [
       {label: marked(row) ? "この行の選択を解除" : "この行を選ぶ", hint: "Space", keys: [" "], keepFocus: true,
-        disabled: !!selection.reason || !selection.rows.includes(row), run: () => run(() => {
+        disabled: !selection.rows.includes(row), run: () => {
           grid.toggleSelection(row);
           back.focus();
-        })},
+        }},
       row.dataset.code && {label: "薬品を選び直す", run: row.reselectDrug},
-      {label: "上に薬剤を挿入", hint: "Shift+O", keys: ["O"], disabled: grid.full(), run: () => grid.insertRow(rp, null, row)?.inputs.drug_name.focus()},
-      {label: "下に薬剤を挿入", hint: "O", keys: ["o"], disabled: grid.full(), run: () => grid.insertRow(rp, row)?.inputs.drug_name.focus()},
+      {label: "上に薬剤を挿入", hint: "Shift+O", keys: ["O"], disabled: grid.full(), reason: "上限です。行数を確認", run: () => grid.insertRow(rp, null, row)?.inputs.drug_name.focus()},
+      {label: "下に薬剤を挿入", hint: "O", keys: ["o"], disabled: grid.full(), reason: "上限です。行数を確認", run: () => grid.insertRow(rp, row)?.inputs.drug_name.focus()},
       {label: "この薬剤を外す", hint: "Del", keys: ["Delete", "Del"], run: () => {
         const left = grid.removeRow(row);
         const next = left ? rowsOf(left)[Math.min(index, rowsOf(left).length - 1)] : rps()[Math.min(at, rps().length - 1)]?.querySelector(".rx-drug");
         (next?.inputs.drug_name || undoBar.querySelector("button"))?.focus();
       }},
-      {label: "前の剤とまとめる", hint: "J", keys: ["j", "J"], disabled: at < 1, run: () => joinInto(rp, back)},
-      {label: "ここから下を新しい剤に分ける", hint: "S", keys: ["s", "S"], disabled: index < 1, run: () => {grid.split(row); back.focus();}},
-      {label: "別の剤へ移す", hint: "M", keys: ["m", "M"], run: () => openMoveMenu(row, back)},
+      {label: "前の剤とまとめる", hint: "J", keys: ["j", "J"], disabled: at < 1, reason: "2剤目以降で操作", run: () => joinInto(rp, back)},
+      {label: "ここから下を新しい剤に分ける", hint: "S", keys: ["s", "S"], disabled: index < 1, reason: "剤の2行目以降で操作", run: () => {grid.split(row); back.focus();}},
+      {label: "別の剤へ移す", hint: "M", keys: ["m", "M"], run: () => openMoveMenu(row, back, scope, label)},
       {label: "詳細を開く", hint: "D", keys: ["d", "D"], run: () => {row.openMore();}},
       grid.viewDrug && {label: "この薬を調剤別で見る", run: () => grid.viewDrug("prep", row, back)},
       grid.viewDrug && {label: "この薬の服用・投与を見る", run: () => grid.viewDrug("dose", row, back)},
       ...RX_ROW_ACTIONS.map(action => {
         const plan = grid.prepOperation(action.type, row, null, selection);
-        return {label: action.label + plan.caption, hint: action.hint, keys: action.keys,
-          disabled: !plan.canOpen, run: () => run(() => action.run(row, grid), plan.current)};
+        const reason = action.type === "batch" && !plan.canOpen ?
+          selection.pending || (count < 2 || !marked(row) ? "この薬を含めて2薬以上を選択" : "入力中の操作を終えてください") : "";
+        return {label: action.label + plan.caption, reason, hint: action.hint, keys: action.keys,
+          disabled: !plan.canOpen, current: plan.current, run: () => action.run(row, grid)};
       }),
     ];
-    grid.menu.show(row.querySelector(".rx-c-op"), "rx-menu", `${rp.getAttribute("aria-label")}の薬剤の操作`, items, back, row.op);
+    scope.show(row.op, label, items);
   }
-  function openMoveMenu(row, back) {
+  function openMoveMenu(row, back, scope, label) {
     const here = grid.rpOf(row);
     const items = rps().filter(rp => rp !== here).map((rp, index) => {
       const hint = index < 9 ? String(index + 1) : "";
@@ -1807,22 +1836,26 @@ function rxGrid(record, options = {}) {
         run: () => {grid.moveRow(row, rp); back.focus();}};
     });
     items.push({label: "新しい剤へ", hint: "N", keys: ["n", "N"], run: () => {grid.moveRow(row, null); back.focus();}});
-    grid.menu.show(row.querySelector(".rx-c-op"), "rx-menu", "移す先の剤", items, back, row.op);
+    scope.show(row.op, label + "　この薬の移動先", items);
   }
   function openRpMenu(rp, back) {
-    if (!grid.menu) return;
-    const list = rps(), at = list.indexOf(rp);
+    if (!grid.menu || !table.contains(rp)) return;
+    const anchor = rp.usageRow.querySelector(".rx-op");
+    anchor.focus({preventScroll: true});
+    if (!table.contains(rp)) return;
+    const scope = menuScope(rp, back), at = rps().indexOf(rp);
     const items = [
       {label: rp.detail.hidden ? "詳細を開く" : "詳細を閉じる", hint: "D", keys: ["d", "D"], run: () => {
         rp.expand(rp.detail.hidden);
         (rp.detail.hidden ? back : rp.inputs.per_day).focus();
       }},
       {label: "剤形を選ぶ", hint: "K", keys: ["k", "K"], run: () => {rp.inputs.form.focus();}},
-      {label: "薬剤を足す", hint: "O", keys: ["o"], disabled: grid.full(), run: () => grid.appendDrug(rp)},
-      {label: "前の剤とまとめる", hint: "J", keys: ["j", "J"], disabled: at < 1, run: () => joinInto(rp, back)},
+      {label: "薬剤を足す", hint: "O", keys: ["o"], disabled: grid.full(), reason: "上限です。行数を確認", run: () => grid.appendDrug(rp)},
+      {label: "前の剤とまとめる", hint: "J", keys: ["j", "J"], disabled: at < 1, reason: "2剤目以降で操作", run: () => joinInto(rp, back)},
     ];
-    grid.menu.show(rp.usageRow.querySelector(".rx-c-op"), "rx-menu", `${rp.getAttribute("aria-label")}の操作`, items, back,
-      rp.usageRow.querySelector(".rx-op"));
+    const names = rowsOf(rp).map(row => row.inputs.drug_name.value.trim()).filter(Boolean);
+    scope.show(anchor, rp.getAttribute("aria-label") + "全体・" + names.length + "薬" +
+      (names.length ? "　" + names[0] + (names.length > 1 ? " ほか" + (names.length - 1) + "薬" : "") : ""), items);
   }
   // Joined, an rp's own fields are gone: the focus goes to the usage of the rp it joined when it came from them.
   function joinInto(rp, back) {
@@ -1992,16 +2025,7 @@ function rxTablePages(form, grid, controls) {
     port.style.setProperty("--rx-page-tail", tail + "px");
     if (step) port.scrollTop = lower;
     align();
-    const menu = wanted && target.closest(".rx-menu");
-    if (menu) {
-      // The last row may touch the bottom edge. Place the menu inside the
-      // visible page, not on the following (clipped) row.
-      const top = port.getBoundingClientRect().top + port.clientTop + head;
-      const cell = menu.parentElement.getBoundingClientRect();
-      menu.style.setProperty("--rx-menu-room", room + "px");
-      const y = Math.max(top, Math.min(cell.bottom, top + room - menu.offsetHeight));
-      menu.style.setProperty("--rx-menu-top", y - cell.top - menu.parentElement.clientTop + "px");
-    } else if (wanted && upper > lower) {
+    if (wanted && !target.closest(".rx-menu") && upper > lower) {
       const top = port.getBoundingClientRect().top + port.clientTop + head;
       let box = target.getBoundingClientRect();
       // Keep a portion's original amount beside the focused input. At large
