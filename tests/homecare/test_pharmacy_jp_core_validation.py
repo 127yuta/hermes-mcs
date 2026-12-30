@@ -14,7 +14,7 @@ DRUG_NO_EXTENSION = "http://jpfhir.jp/fhir/core/Extension/StructureDefinition/JP
 STRENGTH_TYPE_EXTENSION = (
     "http://jpfhir.jp/fhir/core/Extension/StructureDefinition/JP_Medication_IngredientStrength_StrengthType"
 )
-STRENGTH_TYPE_SYSTEM = "http://jpfhir.jp/fhir/core/mhlw/CodeSystem/MedicationIngredientStrengthType"
+STRENGTH_TYPE_SYSTEM = "http://jpfhir.jp/fhir/core/mhlw/CodeSystem/MedicationIngredientStrengthStrengthType"
 
 
 def medication_concept():
@@ -205,10 +205,10 @@ class TestJpCoreValidation(unittest.TestCase):
             sample = oral_request()
             sample["status"] = status
             self.assertNotIn("status", validation.validate(sample))
-        for status in sorted(validation._DISPENSE_STATUS):
+        for status in ("preparation", "in-progress", "cancelled", "on-hold", "entered-in-error", "stopped", "unknown"):
             sample = oral_dispense()
             sample["status"] = status
-            self.assertNotIn("status", validation.validate(sample))
+            self.assertHas(sample, "status")
 
     def test_identifier_slices_need_exact_systems_positive_values_and_no_left_zero_padding(self):
         for value in ("01", "0", "１", "1.0", "", 1, True):
@@ -332,7 +332,7 @@ class TestJpCoreValidation(unittest.TestCase):
         sample["dispenseRequest"]["dispenseInterval"] = {"value": 1, "unit": "日", "system": UCUM, "code": "d", "comparator": "<"}
         self.assertHas(sample, "dispenseRequest.dispenseInterval.comparator")
         sample = oral_request()
-        sample["dosageInstruction"][0]["timing"]["repeat"]["duration"] = 7
+        sample["dosageInstruction"][0]["timing"]["repeat"].update(duration=7, durationUnit="d")
         self.assertEqual(validation.validate(sample), [])
         sample = oral_request()
         sample["dosageInstruction"][0]["extension"] = [{
@@ -405,6 +405,159 @@ class TestJpCoreValidation(unittest.TestCase):
         sample["contained"][0]["ingredient"][0]["itemCodeableConcept"]["coding"][0].pop("display")
         sample["contained"][0]["ingredient"][0]["strength"]["extension"][0]["valueCodeableConcept"]["coding"][0].pop("display")
         self.assertEqual(validation.validate(sample), [])
+
+    def test_injection_profiles_do_not_require_oral_fields(self):
+        sample = injection_request()
+        sample.pop("dispenseRequest")
+        timing = sample["dosageInstruction"][0]["timing"]
+        timing.pop("code")
+        timing["repeat"]["boundsPeriod"].pop("end")
+        sample["dosageInstruction"][0]["doseAndRate"][0]["rateRatio"] = {
+            "numerator": volume(10), "denominator": {"value": 1, "unit": "時間", "system": UCUM, "code": "h"},
+        }
+        self.assertEqual(validation.validate(sample), [])
+        timing["code"] = {}
+        self.assertHas(sample, "dosageInstruction.timing.code.coding")
+        sample["dosageInstruction"][0].pop("timing")
+        self.assertHas(sample, "dosageInstruction.timing")
+        sample = injection_dispense()
+        sample.pop("dosageInstruction")
+        self.assertEqual(validation.validate(sample), [])
+        sample.pop("quantity")
+        self.assertHas(sample, "quantity")
+
+    def test_strength_system_alias_duplicate_numbers_and_item_choice(self):
+        sample = injection_request()
+        ingredient = sample["contained"][0]["ingredient"][0]
+        coding = ingredient["strength"]["extension"][0]["valueCodeableConcept"]["coding"][0]
+        coding["system"] = "http://jpfhir.jp/fhir/core/mhlw/CodeSystem/MedicationIngredientStrengthType"
+        self.assertEqual(validation.validate(sample), [])
+        coding["system"] = "urn:synthetic-invalid"
+        self.assertHas(sample, "contained.ingredient.strength.extension:strengthType.valueCodeableConcept.coding.system")
+        coding["system"] = STRENGTH_TYPE_SYSTEM
+        ingredient["itemReference"] = {"reference": "#duplicate"}
+        sample["contained"][0]["ingredient"].append(ingredient.copy())
+        self.assertHas(sample, "contained.ingredient.itemReference", "contained.ingredient.extension:drugNo.valueInteger")
+
+    def test_day_units_and_daily_denominator(self):
+        wrong = {"value": 7, "unit": "時間", "system": MERIT9_UNIT, "code": "h"}
+        for factory in (oral_request, injection_request):
+            sample = factory()
+            sample["dispenseRequest"]["expectedSupplyDuration"] = wrong
+            self.assertHas(sample, "dispenseRequest.expectedSupplyDuration.code")
+        sample = oral_dispense()
+        dosage = sample["dosageInstruction"][0]
+        dosage["timing"]["repeat"]["boundsDuration"] = wrong
+        dosage["extension"] = [{
+            "url": "http://jpfhir.jp/fhir/core/Extension/StructureDefinition/JP_MedicationDosage_UsageDuration",
+            "valueDuration": wrong,
+        }]
+        ratio = {"numerator": quantity(3), "denominator": wrong}
+        dosage["doseAndRate"][0]["rateRatio"] = ratio
+        for field in ("unit", "system", "code"):
+            self.assertHas(sample, "dosageInstruction.timing.repeat.boundsDuration." + field,
+                           "dosageInstruction.extension.valueDuration." + field,
+                           "dosageInstruction.doseAndRate.rateRatio.denominator." + field)
+        ratio["denominator"] = dict(oral_repeat()["boundsDuration"], value=2)
+        self.assertHas(sample, "dosageInstruction.doseAndRate.rateRatio.denominator.value")
+
+    def test_repeat_constraints(self):
+        for repeat, field in (
+            ({"duration": 7}, "durationUnit"), ({"period": 1}, "periodUnit"),
+            ({"period": -1, "periodUnit": "d"}, "period"), ({"frequency": 0}, "frequency"),
+            ({"duration": -1, "durationUnit": "h"}, "duration"), ({"durationMax": 1}, "duration"),
+            ({"periodMax": 2}, "period"), ({"countMax": 3}, "count"),
+            ({"offset": 2}, "offset"), ({"offset": 3, "when": ["CM"]}, "offset"),
+            ({"timeOfDay": ["08:00:00"], "when": ["MORN"]}, "timeOfDay"),
+            ({**oral_repeat(), **injection_repeat()}, "boundsPeriod"),
+            ({"boundsPeriod": {"start": "2026-02-29"}}, "boundsPeriod.start"),
+        ):
+            with self.subTest(field=field):
+                sample = oral_request()
+                sample["dosageInstruction"][0]["timing"]["repeat"] = repeat
+                self.assertHas(sample, "dosageInstruction.timing.repeat." + field)
+
+    def test_date_precision_order_and_offset_limits(self):
+        sample = oral_dispense()
+        sample["whenPrepared"] = "2026-01-06T23:59:59+09:00"
+        self.assertEqual(validation.validate(sample), [])
+        sample["whenHandedOver"] = "2026-01-06T15:00:00Z"
+        self.assertEqual(validation.validate(sample), [])
+        for prepared in ("2026-01-07", "2026-01-06T16:00:00Z"):
+            sample["whenPrepared"] = prepared
+            self.assertHas(sample, "whenHandedOver")
+        sample["whenPrepared"] = "2026-02-30"
+        self.assertHas(sample, "whenPrepared")
+        for zone in ("+15:00", "-14:01", "+01:60"):
+            sample = oral_request()
+            sample["authoredOn"] = "2026-01-01T00:00:00" + zone
+            self.assertHas(sample, "authoredOn")
+
+    def test_patient_and_contained_references(self):
+        sample = oral_request()
+        sample["meta"]["profile"][0] += "|1.2.0"
+        sample["contained"] = [{"id": "p", "resourceType": "Patient"}]
+        sample["subject"] = {"type": "Patient", "reference": "#p"}
+        self.assertEqual(validation.validate(sample), [])
+        sample["contained"][0]["resourceType"] = "Practitioner"
+        self.assertHas(sample, "subject.reference")
+        sample.pop("contained")
+        for subject in ({"reference": "#missing"}, {"reference": "Practitioner/p"}, {"reference": "Patient/ "},
+                        {"identifier": {"system": "urn:x"}}, {"identifier": {"value": "x"}},
+                        {"identifier": {"system": "urn:x", "value": " "}}):
+            sample["subject"] = subject
+            self.assertHas(sample, "subject")
+        sample["subject"] = {"type": "Practitioner", "reference": "Patient/p"}
+        self.assertHas(sample, "subject.type")
+        sample = injection_request()
+        sample["contained"][0]["id"] = " "
+        sample["medicationReference"]["reference"] = "# "
+        self.assertHas(sample, "medicationReference.reference")
+
+    def test_dose_choices_and_composites(self):
+        sample = oral_request()
+        dose = sample["dosageInstruction"][0]
+        dose["asNeededCodeableConcept"] = {}
+        dose["asNeededBoolean"] = 1
+        rate = dose["doseAndRate"][0]
+        rate["doseRange"] = {"low": quantity(1)}
+        self.assertHas(sample, "dosageInstruction.asNeededCodeableConcept", "dosageInstruction.asNeededBoolean",
+                       "dosageInstruction.doseAndRate.doseRange")
+        prefix = "dosageInstruction.doseAndRate."
+        for ratio, suffix in (({}, ""), ({"numerator": quantity(1)}, ".denominator")):
+            rate["rateRatio"] = ratio
+            self.assertHas(sample, prefix + "rateRatio" + suffix)
+        rate["rateRange"] = {"low": quantity(2), "high": quantity(1)}
+        self.assertHas(sample, prefix + "rateRange", prefix + "rateRange.high.value")
+
+    def test_conversion_policy_and_optional_elements(self):
+        sample = oral_request()
+        sample["doNotPerform"] = False
+        self.assertEqual(validation.validate(sample), [])
+        sample["doNotPerform"] = True
+        sample["substitution"] = {"allowedBoolean": True}
+        self.assertHas(sample, "doNotPerform", "substitution.allowedBoolean")
+        sample = oral_dispense()
+        sample.update(substitution={}, performer=[{}], contained=[{"id": "unused", "resourceType": "Patient"}])
+        sample["modifierExtension"] = [{"url": "urn:synthetic", "valueQuantity": quantity(0)}]
+        self.assertHas(sample, "substitution.wasSubstituted", "performer.actor", "contained",
+                       "modifierExtension.valueQuantity.value")
+
+    def test_unhashable_json_values_return_paths(self):
+        for value in ([], {}):
+            for field in ("resourceType", "status", "intent"):
+                sample = oral_request()
+                sample[field] = value
+                self.assertHas(sample, field)
+            sample = oral_dispense()
+            sample["status"] = value
+            self.assertHas(sample, "status")
+            sample = injection_request()
+            med = sample["contained"][0]
+            med["status"] = value
+            med["ingredient"][0]["strength"]["extension"][0]["valueCodeableConcept"]["coding"][0]["code"] = value
+            self.assertHas(sample, "contained.status",
+                           "contained.ingredient.strength.extension:strengthType.valueCodeableConcept.coding.code")
 
     def test_errors_are_deduplicated_and_do_not_copy_input_values(self):
         sample = oral_request()
