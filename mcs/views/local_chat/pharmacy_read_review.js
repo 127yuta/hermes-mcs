@@ -754,13 +754,17 @@ function rxSavedComparison(grid, rail, record) {
       }
     }
     button.onclick = () => panel.parentNode ? back(button) : load(true);
-    return () => {
+    const refresh = () => {
       host.hidden = !allowed() || record() !== rx;
       button.setAttribute("aria-label", row.drugLabel + " " + saved.drug_name + "の保存版を比較");
       if (!host.hidden && !shown && rxShown(button)) load(false);
       shown = !host.hidden;
       check();
     };
+    return {refresh, dispose: () => {
+      if (active?.panel === panel) clear();
+      host.remove();
+    }};
   };
   return {record, bind, place, check, clear};
 }

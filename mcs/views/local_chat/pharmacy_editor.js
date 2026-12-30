@@ -3549,13 +3549,19 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // edit the confirmed version even when refreshing the history fails.
   const confirmation = remaining => rxConfirmation(patientId, current, (confirmed, receive) => {
     current = confirmed;
+    // Period confirmation advances the edition without replacing the medicine rows.
+    grid.savedComparison.clear();
+    for (const row of grid.rows()) row.refreshEvidence();
     receive();
     grid.medication.load(current);
     showState();
     bindPrescription();
     views.refresh();
     return onSaved(current, {remaining});
-  }, form, lock, openLatest, period);
+  }, form, state => {
+    lock(state);
+    if (!state) for (const row of grid.rows()) row.refreshEvidence();
+  }, openLatest, period);
   if (current) {
     const status = confirmation([]);
     if (status.querySelector("button")) context.insertBefore(after, next);

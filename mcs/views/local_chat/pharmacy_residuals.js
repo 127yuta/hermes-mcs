@@ -429,7 +429,7 @@ function residualCorrection(row) {
   };
   area.refreshActor = () => {
     area.hidden = !eligible();
-    if (compare) compare();
+    if (compare) compare.refresh();
     split?.refresh();
     if (guard && (area.hidden || !guard())) clear();
     button.setAttribute("aria-label", row.drugLabel + " " + saved.drug_name + "の" + button.textContent);
@@ -468,7 +468,12 @@ function residualCorrection(row) {
       }
     }
   };
-  return area.refreshActor;
+  return {current: () => grid.viewSource() === rx && rx.version === version, refresh: area.refreshActor, dispose: () => {
+    clear();
+    split?.refresh();
+    if (compare) compare.dispose();
+    area.remove();
+  }};
 }
 
 // Read the answer as evidence only. Neither the answer text nor a dispensing proposal supplies a day count.
