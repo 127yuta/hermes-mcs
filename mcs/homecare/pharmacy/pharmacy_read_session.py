@@ -752,6 +752,10 @@ def _responses(db, patient_id, completed, result, prescribers):
     if count := sum(doc.information_only_421 for doc in completed):
         result["information_only_421"] = count
     entries = [entry for doc in completed for entry in doc.drafts]
+    # 処方ごとに拒否理由を返せない場合も、自局の421を含む撮影全体は拒否しない。
+    if count and not entries:
+        if reason := next((doc.blocked for doc in completed if doc.blocked), None):
+            result["document_blocked"] = reason
     legacy_keys = {entry.key: entry.read.legacy_read_key for entry in entries
                    if entry.read is not None and entry.read.legacy_read_key is not None}
     if legacy_keys:

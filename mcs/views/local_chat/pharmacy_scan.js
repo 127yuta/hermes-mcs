@@ -362,7 +362,7 @@ function openScan(patientId, onDraft, current, onClose) {
         parts.push("お薬手帳は参照用です。処方箋の登録状況を確認してください。");
         drafts = [];
       }
-      if (!data.drafts.length) parts.push("処方の情報がありません。原本を確認してください。");
+      if (!data.drafts.length) parts.push(RX_SCAN_BLOCK[data.document_blocked] || "処方の情報がありません。原本を確認してください。");
       else parts.push("同じ資料にほかのQRがあれば、続けて撮ってください。");
     }
     status.textContent = parts.join("　");

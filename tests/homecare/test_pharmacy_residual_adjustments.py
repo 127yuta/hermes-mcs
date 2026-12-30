@@ -241,10 +241,17 @@ def test_techo_421_keeps_only_accepted_documents_across_simultaneous_and_added_s
                                ([own, second, other, denied], 2)):
             combined = scan(desk, docs)
             assert combined["blocked"] is None and combined["information_only_421"] == expected
-            check(combined, expected, docs)
-            check(scan(desk, docs, scan_id=combined["scan_id"]), expected, docs)
+            for result in (combined, scan(desk, docs, scan_id=combined["scan_id"])):
+                assert result.get("document_blocked") == ("not_dispensed_here" if denied in docs else None)
+                check(result, expected, docs)
+        with_lines = scan(desk, [own, encode(example(version="JAHISTC08,2"))])
+        assert with_lines["blocked"] is None and with_lines["information_only_421"] == 1
+        draft, = with_lines["drafts"]
+        assert draft["blocked"] == "not_dispensed_here" and draft["record"] is None and draft["read_id"] is None
         first = scan(desk, [own])
-        check(scan(desk, [denied, other], scan_id=first["scan_id"]), 1, [own, denied, other])
+        added = scan(desk, [denied, other], scan_id=first["scan_id"])
+        assert added["document_blocked"] == "not_dispensed_here"
+        check(added, 1, [own, denied, other])
         for mismatch in (scan(desk, [own, wrong, denied]), scan(desk, [wrong], scan_id=first["scan_id"])):
             assert mismatch["blocked"] == "patient_mismatch"
             check(mismatch, 0, [own, wrong])

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "お薬手帳をまとめて撮ったときに対象外の資料を使えない理由を表示",
+  "summary": "薬品行のない自局の残薬確認と出力区分2の資料を一緒に読み取ると、自局の残薬確認を残したまま、対象外の資料がこの薬局の調剤記録ではないことを表示します。対象外の資料から処方入力には進めません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["処方が0件のときは、撮影全体の照合結果と資料ごとの拒否理由を分けて扱います。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_read_session.py", "mcs/views/local_chat/pharmacy_scan.js"]
+}
