@@ -18,15 +18,12 @@ import pharmacy_read_session as session
 from pharmacy_residual_dispensing import read_basis
 from rx_testkit import historical, line
 from techo_testkit import encode, example, oral_rp
+from test_pharmacy_dispensing_ordered_pairs import _pairs
 import test_pharmacy_paper_trace as trace
 
 
 def _drug(n=1, days=28, rp=1):
     return line(f"合成薬{'AB'[n - 1]}錠５ｍｇ", rp, drug_code=f"69000000{n}", days=days, started_on="2027-01-04")
-
-
-def _edge(source, target=1):
-    return {"source_position": source, "prescription_position": target}
 
 
 class ResidualDispensing(TestCase):
@@ -65,7 +62,7 @@ class ResidualDispensing(TestCase):
                     mocks.enter_context(patch.object(session.STORE, "read", return_value=replace(read, source_lines=rows)))
                 key = sources.create_tx(self.db, kit.REGISTRY, self.patient, rid, **access)["read_source_id"]
             lifecycle.change_tx(self.db, kit.REGISTRY, self.patient, key, **access, action="link", expected_version=1,
-                                prescription_id=pid, prescription_version=version, pairs=pairs or [_edge(1)])
+                                prescription_id=pid, prescription_version=version, pairs=pairs or _pairs(1))
         return key
 
     def inquiry(self, op, row=None, **values):
@@ -108,7 +105,7 @@ class ResidualDispensing(TestCase):
         resolved = self.read(pid, **edit)
         self.assertEqual([r["days"] for r in resolved["dispensing_plan"]], [21, 28])
         self.assertEqual(resolved["explicit_deliveries"], [])
-        self.link(pid, lines=oral_rp(days=19), pairs=[_edge(1), {"prescription_position": 2, "unmatched_reason": "missing"}])
+        self.link(pid, lines=oral_rp(days=19), pairs=[*_pairs(1), {"prescription_position": 2, "unmatched_reason": "missing"}])
         inputs = {**edit, "explicit_deliveries": [{"line_key": original["line_key"], "days": 20}]}
         final = self.read(pid, **inputs)
         self.assertEqual(final, self.read(pid, **inputs))
@@ -148,6 +145,8 @@ class ResidualDispensing(TestCase):
                 prescriptions.update(self.db, pid, {"lines": revised, "prep_groups": [], "mixes": []},
                                      expected_version=1, actor=self.actor)
                 target, version = pid, 2
+                check = self.read(pid, expected_version=2, explicit_deliveries=[{"position": 2, "days": 21}])
+                self.assert_days(check, (None, "unknown"))
             else:
                 target, version = self.issue(*revised), 1
             resolved = self.inquiry("resolve", answer, status="partial", reflected_prescription_id=target, reflected_scope=scope)
@@ -174,7 +173,7 @@ class ResidualDispensing(TestCase):
     def test_multiple_sources_keep_every_pair_and_only_selected_live_documents_are_rechecked(self):
         pid, other = self.issue(_drug()), self.issue(_drug(2), institution="合成別院")
         self.link(other)
-        late = self.link(pid, day=6, lines=oral_rp(1) + oral_rp(2), pairs=[_edge(2), _edge(1)])
+        late = self.link(pid, day=6, lines=oral_rp(1) + oral_rp(2), pairs=_pairs(1, 1)[::-1])
         early = self.link(pid, day=5)
         void = self.link(pid, day=7)
         with transaction(self.db):
@@ -223,7 +222,7 @@ class ResidualDispensing(TestCase):
                  {"potency": False, "unknown_reasons": ("amount",)},
                  {"potency": False, "quantity_unit": "不明", "amount_basis": "unknown",
                   "unknown_reasons": ("quantity", "amount_basis")}]
-        self.link(pid, lines=rows, pairs=[_edge(pos) for pos in range(1, 8)], dose_facts=facts)
+        self.link(pid, lines=rows, pairs=_pairs(*([1] * len(facts))), dose_facts=facts)
         records = self.read(pid)["dispensing_records"]
         changed, potency, absent, unit, basis, unknown, uncertain = [r["fields"] for r in records]
         for row, key in ((changed, "amount"), (potency, "potency"), (unit, "unit"), (basis, "amount_basis")):
@@ -251,7 +250,7 @@ class ResidualDispensing(TestCase):
     def test_delivery_only_does_not_split_and_inputs_bind_to_actual_positions_and_version(self):
         pid = self.issue(_drug(), _drug(2))
         self.db.execute("UPDATE pharmacy_prescription_lines SET position=5 WHERE prescription_id=? AND position=2", (pid,))
-        self.link(pid, pairs=[_edge(1, 5), {"prescription_position": 1, "unmatched_reason": "partial"}])
+        self.link(pid, pairs=[*_pairs(5), {"prescription_position": 1, "unmatched_reason": "partial"}])
         key = self.read(pid)["original_prescription"]["lines"][1]["line_key"]
         supplied = {"line_key": key, "days": 20}
         result = self.read(pid, expected_version=1, explicit_deliveries=[supplied])

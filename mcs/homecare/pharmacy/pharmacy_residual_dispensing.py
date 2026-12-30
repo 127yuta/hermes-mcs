@@ -42,9 +42,10 @@ def _plan(line):
             "split_original_rp": line["split_from_original_rp"] is not None}
 
 
-def _original_days(targets, effective, inquiries, sent_days):
+def _original_days(targets, effective, inquiries, sent_days, version):
     """反映範囲が不明なら、別の照会で送信時の日数を確かめた行だけを比べる。"""
-    unresolved = any(i["status"] in ("partial", "reflected") and i["resolution"] not in ("applied", "conflict")
+    unresolved = any((i["status"] == "sent" and i["sent_prescription_version"] != version)
+                     or (i["status"] in ("partial", "reflected") and i["resolution"] not in ("applied", "conflict"))
                      for i in inquiries)
     result = {}
     for line in effective["lines"]:
@@ -107,7 +108,7 @@ def read_basis(db, patient_id, prescription_id, *, actor, allowed, expected_vers
         deliveries = _values("explicit_deliveries", explicit_deliveries, targets)
         effective = basis.pop("effective_prescription")
         plan = [_plan(line) for line in effective["lines"]]
-        original_days = _original_days(targets, effective, basis["inquiries"]["items"], sent_days)
+        original_days = _original_days(targets, effective, basis["inquiries"]["items"], sent_days, original["version"])
         for delivery in deliveries:
             delivery["split_original_rp"] = False
             delivery["days_comparison"] = comparison._field(original_days.get(delivery["line_key"]), delivery.get("days"))
