@@ -912,6 +912,7 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
   hcMain(el("p", "読込中…", "empty is-loading", {role: "status"}));
   const follow = section && (tab === "edit" || tab === "sheet") && watchActionFocus(document.activeElement, {reading: true});
   const requested = state.generation;
+  let problem;
   return drawPatient(patientId, tab, current, section, listed, Boolean(answer), answer).catch(error => {
     if (!current()) return;
     if (patientScopeDenied(error)) return invalidatePatient();
@@ -927,11 +928,17 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
       return;
     }
     const subject = tab === "timeline" ? "MCSの投稿" : "患者情報";
-    hcMain(readProblem(`${subject}を読み込めませんでした。`, null,
-      () => current() && openPatientTab(patientId, tab, section, current.workTarget, onShown || focusPatientTab)));
+    problem = readProblem(`${subject}を読み込めませんでした。`, null,
+      () => current() && openPatientTab(patientId, tab, section, current.workTarget, onShown || focusPatientTab));
+    hcMain(problem);
   }).then(() => {
     const canFocus = !follow || follow();
     if (!current() || hc.patient !== patientId) return;
+    // Replacing the whole patient page also removed the button that started this read.
+    if (problem && onShown?.retryRegisterHit) {
+      if (canFocus) problem.querySelector("button")?.focus();
+      return;
+    }
     if (tab === "edit" && section) {
       const card = hc.page?.querySelector(`[data-register-section="${section}"]`);
       // An explicit retry belongs to this card even if the reader moved during the patient read.

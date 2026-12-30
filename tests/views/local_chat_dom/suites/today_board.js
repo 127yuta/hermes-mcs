@@ -593,6 +593,19 @@ async function checkTodayPrescriptionReturn() {
         await button(home.page.querySelector(".read-problem"), "もう一度読み込む").onclick();
         await settle();
         assert.doesNotMatch(content(home.page), /一覧で確認できません/);
+        if (route === "hc/patient") {
+          assert.equal(document.activeElement, button(home.page.querySelector(".read-problem"), "もう一度読み込む"));
+          let reject;
+          h.answers[route] = () => new Promise((_, fail) => {reject = fail;});
+          const pending = button(home.page.querySelector(".read-problem"), "もう一度読み込む").onclick();
+          await settle();
+          const refresh = document.getElementById("refresh");
+          refresh.focus();
+          reject(new Error("合成の読込失敗"));
+          await pending;
+          await settle();
+          assert.equal(document.activeElement, refresh);
+        }
         h.answers[route] = answer;
         await button(home.page.querySelector(".read-problem"), "もう一度読み込む").onclick();
         await settle();
