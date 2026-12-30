@@ -27,6 +27,96 @@ function workspace(h, record, options = {}) {
   return {form, grid, panel, menu, field, members, edit, click, apply};
 }
 
+async function checkPrepList() {
+  const {content} = require("../runtime");
+  const h = rxWorkspaceHarness();
+  const sample = n => {
+    const lines = Array.from({length: n}, (_, i) => rxElectronicLine("合成錠" + (i + 1),
+      {drug_code: String(690000001 + i), timings: ["morning"], one_pack: true}));
+    const prep_groups = lines.map((_, i) => ({group_no: i + 1, kind: "one_pack", label: "合成包" + (i + 1),
+      timings: ["morning"], note: "", positions: [i + 1]}));
+    return rxPreviousRecord({prescription_id: null, lines, rp_numbers: lines.map(() => 1), prep_groups, mixes: [], instructions: []});
+  };
+  try {
+    const small = workspace(h, sample(3));
+    await settle();
+    assert.equal(small.grid.legend.querySelector("details"), null);
+    small.edit("合成包3");
+    assert.equal(small.field("label").value, "合成包3");
+    small.click("やめる");
+
+    const mixed = sample(4);
+    mixed.prep_groups.pop();
+    Object.assign(mixed.lines[3], {one_pack: false, pack_exclusion: "preference"});
+    const boundary = workspace(h, mixed);
+    await settle();
+    assert.match(content(boundary.grid.legend.querySelector("summary")), /一包化 3件・包外 1件/);
+    h.run("rxProblems")(boundary.form, ["lines.4.pack_exclusion_note"]);
+    assert.equal(boundary.grid.legend.querySelector("details"), null);
+    assert.ok(boundary.grid.legend.contains(boundary.grid.prepTarget("exclusions", 4)));
+
+    const {grid, form, field, click, members} = workspace(h, sample(6));
+    await settle();
+    const list = () => grid.legend.querySelector(".rx-prep-list");
+    const edit = n => grid.prepTarget("prep_groups", n);
+    const before = JSON.stringify(grid.collect());
+    assert.equal(list().open, false);
+    assert.match(content(list().firstElementChild), /一包化 6件\s+一覧を開く/);
+    list().open = true;
+    grid.changed();
+    assert.equal(list().open, true);
+    edit(6).focus();
+    h.press(form, "Escape");
+    assert.equal(list().open, false);
+    assert.ok(document.activeElement === list().firstElementChild);
+    list().open = true;
+    edit(6).click();
+    assert.ok(!list().open && !list().contains(edit(6)));
+    assert.equal(field("label").value, "合成包6");
+    assert.deepEqual(members().map(input => input.checked), [false, false, false, false, false, true]);
+    grid.changed();
+    assert.ok(!list().contains(edit(6)));
+    click("やめる");
+    assert.ok(document.activeElement === grid.rows()[5].inputs.drug_name);
+    assert.equal(JSON.stringify(grid.collect()), before);
+
+    h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 400,
+      data: {error: "invalid_fields", fields: ["prep_groups.5.note"]}});
+    await form.onsubmit({preventDefault() {}});
+    delete h.writes["pharmacy/prescription.preview"];
+    assert.ok(!list().contains(edit(5)));
+    assert.ok(!grid.prepInput);
+    assert.ok(h.press(form, "F8").defaultPrevented);
+    assert.ok(document.activeElement === field("note"));
+    click("やめる");
+    grid.removeRow(grid.rows()[0]);
+    assert.ok(!list().contains(grid.legend.querySelector(".chip-warn")));
+    assert.match(content(grid.legend.querySelector(".chip-warn")), /対象の薬を確認/);
+    assert.equal(edit(1).prepItem, grid.prep.groups[1]);
+    grid.undo();
+    assert.equal(JSON.stringify(grid.collect()), before);
+    const original = sample(6);
+    const draft = await draftWorkspace(h, original);
+    draft.edit("合成包4");
+    draft.field("kind").value = "separate";
+    draft.apply();
+    const restored = await draftWorkspace(h, original);
+    await restored.restore(draft.snapshot());
+    const legend = restored.grid.legend;
+    const outside = node => legend.contains(node) && !node.closest(".rx-prep-list");
+    assert.match(content(legend.querySelector("summary")), /一包化 5件/);
+    assert.ok(outside(restored.grid.prepTarget("prep_groups", 4)));
+    assert.ok(outside(button(legend, "通常の変更にする")));
+    const once = button(legend, "今回だけ");
+    assert.ok(outside(once));
+    once.click();
+    assert.ok(outside(button(legend, "印を外す")));
+    assert.ok(outside(legend.querySelector(".hc-note")));
+    assert.equal(JSON.stringify(restored.grid.onetime.request()), '{"onetime":{"group_nos":[4]}}');
+    assert.equal(h.created().length, 0);
+  } finally {h.restore();}
+}
+
 async function checkOnetimePackaging() {
   const {content, sandbox} = require("../runtime");
   const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
@@ -4100,6 +4190,7 @@ module.exports = [
   whenPharmacy(collected("x12 checkPcaReconfirmation", checkPcaReconfirmation)),
   whenPharmacy(collected("x03_x15 checkPreparationTargetChanges", checkPreparationTargetChanges)),
   whenPharmacy(collected("x03_x15 checkInstructionFields", checkInstructionFields)),
+  whenPharmacy(collected("1734 調剤の一覧と訂正先", checkPrepList)),
   whenPharmacy(collected("1867 checkOnetimePackaging", checkOnetimePackaging)),
   whenPharmacy(collected("1867 復元した別包の再指定と取消", () => checkRestoredPackaging(false))),
   whenPharmacy(collected("1867 復元した本人希望の包外の再指定と取消", () => checkRestoredPackaging(true))),

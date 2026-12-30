@@ -676,26 +676,62 @@ function rxPrepEditor(grid, unmark) {
     }
     for (const field of serverFields) {
       const [name, index, part] = field.split(".");
-      if (name === groups || name === mixes) {
-        const label = name === groups ? "調剤グループ" : "混合";
-        const hint = {label: "名前は20字以内です。", note: "指示は100字以内です。", ratio_text: "比率は40字以内です。",
-          positions: "対象の薬を選んでください。", timings: "服用時点を確認してください。", rp_no: "同じ剤の薬を選んでください。"};
-        const target = grid.prepTarget(name, index || 1);
-        const message = hint[part] || (index ? "対象の薬と指示を確認してください。" : "20件まで入力できます。");
-        const prefix = label + (index || "") + "　";
-        if (!target && index) {
-          // The action cell is only as wide as its button. Keep the full guidance in the error list.
-          const command = name === groups ? "調剤をまとめる" : "混合にする";
-          issue(grid.rows()[0]?.op, "要確認", prefix + `行の操作で「${command}」を開き、${message}　`);
-        } else issue(target || grid.rows()[0]?.op, message, prefix, target && (() => target.openProblem(part)));
-      }
+      const exclusion = name === "lines" && (part === "pack_exclusion" || part === "pack_exclusion_note");
+      if (!exclusion && name !== groups && name !== mixes) continue;
+      const target = grid.prepTarget(exclusion ? "exclusions" : name, index || 1);
+      target?.closest(".rx-prep-list")?.showPrepTarget(target);
+      if (exclusion) continue; // The row menu owns the validation message.
+      const label = name === groups ? "調剤グループ" : "混合";
+      const hint = {label: "名前は20字以内です。", note: "指示は100字以内です。", ratio_text: "比率は40字以内です。",
+        positions: "対象の薬を選んでください。", timings: "服用時点を確認してください。", rp_no: "同じ剤の薬を選んでください。"};
+      const message = hint[part] || (index ? "対象の薬と指示を確認してください。" : "20件まで入力できます。");
+      const prefix = label + (index || "") + "　";
+      if (!target && index) {
+        // The action cell is only as wide as its button. Keep the full guidance in the error list.
+        const command = name === groups ? "調剤をまとめる" : "混合にする";
+        issue(grid.rows()[0]?.op, "要確認", prefix + `行の操作で「${command}」を開き、${message}　`);
+      } else issue(target || grid.rows()[0]?.op, message, prefix, target && (() => target.openProblem(part)));
     }
   };
+  // Only ordinary edit buttons still standing alone after the one-time choices
+  // were paired can move into the list. Keep the original targets for navigation.
+  function prepList(buttons, methods) {
+    const directLimit = 3;
+    const edits = buttons.filter(button => methods.has(button));
+    if (edits.length <= directLimit) return buttons;
+    const counts = el("span");
+    const summary = el("summary", null, "button", counts,
+      el("span", "一覧を開く", "rx-prep-expand"), el("span", "一覧を閉じる", "rx-prep-collapse"));
+    const list = el("div", null, "rx-prep-fields", edits);
+    const details = el("details", null, "board-options rx-prep-list", summary, list);
+    details.open = !!grid.legend.querySelector(".rx-prep-list")?.open;
+    const describe = () => {
+      const totals = new Map();
+      for (const button of list.children) {
+        const method = methods.get(button);
+        totals.set(method, (totals.get(method) || 0) + 1);
+      }
+      counts.textContent = [...totals].map(([method, n]) => method + " " + n + "件").join("・");
+    };
+    describe();
+    // A server error or an editor can arrive after rendering. Keep its target
+    // visible even if the reader closes the list before finishing the correction.
+    details.showPrepTarget = button => {
+      if (!list.contains(button)) return;
+      details.before(button);
+      if (list.children.length <= directLimit) {
+        details.before(...list.children);
+        details.remove();
+      } else describe();
+    };
+    return [...buttons.filter(button => !methods.has(button)), details];
+  }
+
   grid.drawPrepLegend = (changes, numbers) => {
     grid.refreshPrepUndo?.();
     for (const target of targets.values()) unmark?.(target);
     targets.clear();
-    const buttons = [], rows = named(), model = rxDoseProjection(grid.displayRx());
+    const buttons = [], methods = new Map(), rows = named(), model = rxDoseProjection(grid.displayRx());
     function entry(key, title, type, row, item, needs = false) {
       const button = action(title, () => open(type, row, item), "chip rx-prep-edit" + (needs ? " chip-warn" : ""));
       button.prepItem = item;
@@ -704,6 +740,9 @@ function rxPrepEditor(grid, unmark) {
       button.openProblem = part => open(type, row, item, part, button);
       if (type === "group") button.openCell = (drug, cell) => open(type, drug, item, null, button, cell);
       if (key) targets.set(key, button);
+      if (!needs && item !== grid.prepInput?.prepItem) {
+        methods.set(button, type === "group" ? RX_PREP_KINDS[item.kind] : type === "mix" ? "混合" : "包外");
+      }
       buttons.push(button);
     }
     let number = 0;
@@ -732,7 +771,8 @@ function rxPrepEditor(grid, unmark) {
         "exclude", row, row.line);
     }
     once.draw(buttons);
-    grid.legend.replaceChildren(...(buttons.length ? [el("span", "調剤の指示", "rx-legend-title"), ...buttons] : []));
+    grid.legend.replaceChildren(...(buttons.length ? [el("span", "調剤の指示", "rx-legend-title"),
+      ...prepList(buttons, methods)] : []));
     grid.legend.hidden = !buttons.length;
     grid.drawInstructions(model, {changes, numbers});
   };
@@ -969,6 +1009,16 @@ function rxPrepEditor(grid, unmark) {
       const model = rxDoseProjection(grid.displayRx());
       opening = {model, matches: rxPrepSnapshot(model).matches};
     }
+    const list = grid.legend.querySelector(".rx-prep-list");
+    if (list) {
+      list.open = false;
+      for (const button of targets.values()) {
+        if (button.prepItem === item) {
+          list.showPrepTarget(button);
+          break;
+        }
+      }
+    }
     grid.prepInput = target || kind || reason || members[0]?.input || ratio;
     grid.prepInput.prepField = fieldFor;
     grid.prepInput.prepItem = item;
@@ -979,7 +1029,7 @@ function rxPrepEditor(grid, unmark) {
     grid.prepInput.rxLabel = group ? "調剤グループ" : mix ? "混合" : "包外";
     const description = source?.getAttribute("aria-describedby");
     if (description) grid.prepInput.setAttribute("aria-describedby", description);
-    if (part) member?.scrollIntoView?.({block: "center", inline: "nearest", container: "nearest"});
+    if (part || list && item) member?.scrollIntoView?.({block: "center", inline: "nearest", container: "nearest"});
     const openedSelection = grid.readSelection();
     grid.prepInput.focus();
   }
