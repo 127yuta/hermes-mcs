@@ -1000,10 +1000,9 @@ function rxDaySelection(candidates, prior, {input, accept, edit}) {
   let from = prior?.from || "";
   const omitted = prior?.omitted || new Set(items.filter(item => !item.preselect).map(item => item.rp));
   const checks = new Map(), radios = [];
-  const choices = el("div", null, "hc-inline", {role: "radiogroup", "aria-label": "現在の処方日数"});
-  const rows = el("div", null, "rx-day-rows");
+  const choices = el("div", null, "rx-day-choices", {role: "radiogroup", "aria-label": "現在の処方日数"});
+  const rows = el("div", null, "rx-day-rows", {role: "group", "aria-label": "変更する剤"});
   const status = el("p", null, "state-note", {role: "status"});
-  const note = el("p", null, "hc-caution", {role: "alert"});
   const matching = entry => {
     const old = prior?.original.get(entry.rp);
     return !prior || old && old.stamp === entry.stamp && old.rows.length === entry.rows.length &&
@@ -1018,6 +1017,7 @@ function rxDaySelection(candidates, prior, {input, accept, edit}) {
     const value = input.value;
     const error = !radios.length ? "元の対象がありません。いったん閉じて選び直してください。" :
       !from ? "現在の日数を選んでください。" : !targets.length ? "変更する剤を選んでください。" :
+      !value && !composing && !input.validity?.badInput ? "変更後は未入力" :
       composing || !/^[1-9][0-9]{0,2}$/.test(value) || input.validity?.badInput ? "変更後の日数を1〜999の整数で入力してください。" :
       value === from ? "日数は同じです。" : "";
     preview = {targets, count, from, value};
@@ -1039,7 +1039,7 @@ function rxDaySelection(candidates, prior, {input, accept, edit}) {
       });
       const fix = el("button", "個別に直す", "text-button", {type: "button", "aria-label": "剤" + rp.number + "を個別に直す"});
       fix.onclick = () => {if (checks.get(entry) === box && !composing) edit(entry, draft());};
-      rows.append(el("div", null, "hc-inline", el("label", null, "rx-batch-check", box,
+      rows.append(el("div", null, "rx-day-row", el("label", null, "rx-batch-check", box,
         el("span", null, "rx-batch-caption", el("strong", label), el("br"), el("span", detail))), fix));
     }
     update();
@@ -1053,15 +1053,24 @@ function rxDaySelection(candidates, prior, {input, accept, edit}) {
       if (radio.checked) {from = days; choose();}
     });
     const drugs = group.reduce((n, entry) => n + entry.rows.length, 0);
-    choices.append(el("label", null, "rx-batch-check", radio, el("span", days + "日分　" + group.length + "剤・" + drugs + "薬")));
+    choices.append(el("label", null, "rx-batch-check", radio, el("span", null, "",
+      el("strong", days + "日分　"), el("span", group.length + "剤・" + drugs + "薬"))));
   }
   const excluded = items.filter(item => item.reason || !matching(item));
-  const outside = el("div", null, "rx-batch-body");
+  const outside = el("details", null, "rx-day-excluded");
   if (excluded.length) {
-    outside.append(el("strong", "対象外 " + excluded.length + "剤"));
+    // After an individual edit, mention the changed target before unrelated courses.
+    const first = excluded.find(item => prior?.original.has(item.rp)) || excluded[0];
+    const reason = item => {
+      if (item.reason) return item.reason;
+      const old = prior.original.get(item.rp);
+      if (!old) return "元の対象外";
+      return old.before !== item.before ? "日数を変更済み（" + old.before + "日 → " + item.before + "日）" : "前の案から変更";
+    };
+    outside.append(el("summary", "対象外 " + excluded.length + "剤　剤" + first.rp.number + " " + reason(first)));
     for (const item of excluded) {
-      const reason = item.reason || (prior.original.has(item.rp) ? "前の案から変更" : "元の対象外");
-      outside.append(el("p", [item.label, item.detail, reason, item.source].filter(Boolean).join("　"), "rx-batch-caption"));
+      outside.append(el("p", null, "rx-batch-caption", el("strong", item.label), el("br"),
+        [reason(item), item.detail, item.source].filter(Boolean).join("　")));
     }
   }
   input.value = prior?.value || "";
@@ -1075,13 +1084,13 @@ function rxDaySelection(candidates, prior, {input, accept, edit}) {
   });
   accept.className = "button button-primary";
   choose();
-  if (prior) note.textContent = "対象を確認し直しました。変更した剤と新しい薬は選んでいません。";
   return {
     show(body) {
-      if (prior) body.append(note);
-      body.append(el("strong", "現在の処方日数"), choices, rows);
+      if (prior) body.append(el("p", "変更した剤と新しい薬は対象外です。", "hc-caution", {role: "alert"}));
+      body.append(el("strong", "現在の処方日数"), choices,
+        rxLabeled("変更後の日数", input, "rx-field rx-day-value"), status);
       if (excluded.length) body.append(outside);
-      body.append(rxLabeled("変更後の日数（日分）", input), status);
+      body.append(rows);
       return !radios.length ? body.closest("dialog").querySelector("button") : from ? input : radios[0];
     },
     read() {
