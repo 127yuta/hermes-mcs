@@ -1,6 +1,7 @@
 """処方の旧行と今回の行を適用順に照合する。原指示や服用量は生成・変更しない。"""
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -656,34 +657,76 @@ def _period_decisions(courses, recorded, referenced, days):
         yield day, events, decisions
 
 
-def blocked_courses(db, patient, periods, *, draft=None):
-    """処方IDと表示順ごとに、予定期間の一部でも中止・休止や判断待ちがある行を返す。"""
-    if not periods:
-        return set()
+def _course_decisions(db, patient, ids, bounds, *, draft=None):
+    """期間ごとの判断を一括して読み、読めない根拠と変更がない場合を区別する。"""
     try:
         courses = _active(db, patient, set())
-        if not courses:
-            return set()
-        courses.update(load_courses(db, patient, {pid for pid, _ in periods} - courses.keys()))
+        if not courses and not (draft and draft.get("medication_changes")):
+            return ()
+        courses.update(load_courses(db, patient, ids - courses.keys()))
         if not history.readable_changes(courses):
-            return set(periods)
+            return None
         if draft is not None:
             _include_draft(courses, {}, draft)
         recorded, referenced = _events(db, patient, courses)
     except (json.JSONDecodeError, RecursionError):
-        return set(periods)
+        return None
+    days = sorted(bounds.union(_review_days(recorded, courses.values(), min(bounds), max(bounds), (), None)))
+    windows = _period_decisions(courses, recorded, referenced, days)
+    return ((day, following, slot, pid, position, row)
+            for (day, _, decisions), following in zip(windows, days[1:] + [None], strict=True)
+            for slot, rows in decisions.items()
+            for (pid, version, position), row in rows.items()
+            if pid in courses and version == courses[pid]["version"] and (row.blocked or row.pending))
+
+
+def blocked_courses(db, patient, periods):
+    """残薬では、処方IDと表示順ごとに、期間の一部でも中止・休止や判断待ちがある行を返す。"""
+    if not periods:
+        return set()
     bounds = {day for period in periods.values() for day in period}
-    days = bounds.union(_review_days(recorded, courses.values(), min(bounds), max(bounds), (), None))
+    windows = _course_decisions(db, patient, {pid for pid, _ in periods}, bounds)
+    if windows is None:
+        return set(periods)
+    return {(pid, pos) for day, _, _, pid, pos, _ in windows
+            if (pid, pos) in periods and periods[pid, pos][0] <= day <= periods[pid, pos][1]}
+
+
+def blocked_schedules(db, current, lines, plans):
+    """試算では実際に服用する時点だけを調べる。切替先や明示された再開を元の薬の中止と混同しない。"""
+    editing = current.get("prescription_id") or 0
+    targets = defaultdict(list)
+    bounds = set()
+    for line, plan in zip(lines, plans, strict=True):
+        if not plan["schedule"]:
+            continue
+        pos, basis = line["position"], line["basis"]
+        slots = defaultdict(list)
+        for dose in plan["schedule"]:
+            for slot in dose["timings"]:
+                slots[slot].append(dose["date"])
+        bounds.update((plan["schedule"][0]["date"], plan["schedule"][-1]["date"]))
+        targets[editing, pos].append((pos, slots))
+        if basis.get("previous_prescription_id") and basis.get("previous_position"):
+            targets[basis["previous_prescription_id"], basis["previous_position"]].append((pos, slots))
+    ids = {pid for pid, _ in targets if pid}
+    if not bounds or not ids and not current.get("medication_changes"):
+        return set()
+    windows = _course_decisions(db, current["patient_id"], ids, bounds, draft=current)
+    if windows is None:
+        return {pos for pid, pos in targets if pid == editing}
     blocked = set()
-    for day, _, decisions in _period_decisions(courses, recorded, referenced, sorted(days)):
-        for rows in decisions.values():
-            for (pid, version, position), row in rows.items():
-                key = pid, position
-                if key not in periods or version != courses[pid]["version"]:
-                    continue
-                start, end = periods[key]
-                if start <= day <= end and (row.blocked or row.pending):
-                    blocked.add(key)
+    for day, following, slot, pid, position, row in windows:
+        # 前回の終了や、再開で置き換えられた旧行は今回の服用を妨げない。
+        if pid != editing and not row.pending and not any(
+                reason in ("stop", "hold", "switch", "replace", "awaiting_resume", "continuation_unknown")
+                for reason in row.blocked.values()):
+            continue
+        for pos, slots in targets.get((pid, position), ()):
+            days = slots.get(slot, ())
+            i = bisect_left(days, day)
+            if i < len(days) and (following is None or days[i] < following):
+                blocked.add(pos)
     return blocked
 
 

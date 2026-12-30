@@ -5,7 +5,7 @@ import re
 from homecare_records import InvalidFields, calendar_date
 from mcs_util import payload_hash, positive
 import pharmacy_dispensing_sources as sources
-from pharmacy_medication_review import blocked_courses
+from pharmacy_medication_review import blocked_schedules
 from pharmacy_paper_lifecycle import PAPER_SCHEDULE_UNTRANSCRIBED
 import pharmacy_regular_continuation as continuation
 from pharmacy_residuals import continuation_day_reasons
@@ -134,40 +134,37 @@ def _verified_days(db, draft, ctx, changes, *, supply):
 def _snapshot(db, draft, ctx, lines, *, revision, protected):
     """同じ読取りで全行の変更・旧期間・入退院を照合する。包装の保留と服用期間は分ける。"""
     roles = continuation._roles(draft)
-    # 原処方の日数は表示用に残し、履歴は服用予定と同じ日数まで調べる。
-    courses = [schedules.schedule_line(line) for line in lines]
-    current = dict(draft, lines=courses)
-    plan = continuation.read(db, current, ctx)
-    # 前回の処方がなくても、訂正対象そのものに後から届いた中止等を見落とさない。
-    key = current.get("prescription_id")
-    periods = {}
-    if key:
-        for row in plan["lines"]:
-            ext = row["extension"]
-            if ext["starts_on"] and ext["ends_on"]:
-                periods[key, row["position"]] = (ext["starts_on"], ext["ends_on"])
-    blocked = blocked_courses(db, current["patient_id"], periods, draft=current)
+    rows = [dict(line, position=n, rp_no=draft["rp_numbers"][n - 1], role=roles.get(n),
+                 fixed_end=line.get("ended_on"), manual_override=n in protected)
+            for n, line in enumerate(lines, 1)]
     # 前回の未転記は引継ぎだけを止める。今回の予定には今回の原本だけを照合する。
-    holds = continuation_day_reasons(current) if current.get("paper_origin") else [None] * len(lines)
-    unchecked = any(status in ("failed", "unknown") for status in plan["history"].values())
-    rows = []
-    for n, (line, facts) in enumerate(zip(lines, plan["lines"], strict=True), 1):
-        _require(facts["position"] == n)
-        if holds[n - 1] == PAPER_SCHEDULE_UNTRANSCRIBED:
-            line = {**line, PAPER_SCHEDULE_UNTRANSCRIBED: True}
+    if draft.get("paper_origin"):
+        holds = continuation_day_reasons(dict(draft, lines=[schedules.schedule_line(line) for line in rows]))
+        for line, reason in zip(rows, holds, strict=True):
+            if reason == PAPER_SCHEDULE_UNTRANSCRIBED:
+                line[PAPER_SCHEDULE_UNTRANSCRIBED] = True
+    state = dict(patient_id=draft["patient_id"], prescription_id=draft.get("prescription_id"),
+                 prescription_version=draft.get("current_version"), issued_on=draft["issued_on"], lines=rows,
+                 instructions=draft.get("instructions") or [], groups=draft["prep_groups"], mixes=draft["mixes"],
+                 medication_changes=draft.get("medication_changes") or [])
+    expanded = schedules.expand_state(state)
+    # 隔日などでは服用日数と暦日数が異なる。履歴の検索期間だけを広げ、入力済みの固定末は変えない。
+    courses = [dict(row, started_on=plan["starts_on"], ended_on=plan["ends_on"])
+               if plan["status"] == "resolved" else row
+               for row, plan in zip(expanded.courses, expanded.plans, strict=True)]
+    current = dict(draft, lines=courses)
+    history = continuation.read(db, current, ctx)
+    unchecked = any(status in ("failed", "unknown") for status in history["history"].values())
+    for row, facts in zip(expanded.state["lines"], history["lines"], strict=True):
+        _require(facts["position"] == row["position"])
         reasons = set(facts["reasons"])
         if unchecked:
             reasons.add("history_unchecked")
-        if (key, n) in blocked:
-            reasons.add("schedule_change_unconfirmed")
-        ext = {"fixed_end": line.get("ended_on"), "findings": facts["extension"]["findings"]}
-        rows.append(dict(line, position=n, rp_no=draft["rp_numbers"][n - 1], role=roles.get(n),
-                         basis=facts["basis"], reasons=sorted(reasons), extension=ext, manual_override=n in protected))
-    return dict(patient_id=draft["patient_id"], prescription_id=draft.get("prescription_id"),
-                prescription_version=draft.get("current_version"), issued_on=draft["issued_on"],
-                revision=payload_hash([revision, plan["revision"]]), lines=rows,
-                instructions=draft.get("instructions") or [], groups=draft["prep_groups"], mixes=draft["mixes"],
-                medication_changes=draft.get("medication_changes") or [])
+        row.update(basis=facts["basis"], reasons=sorted(reasons),
+                   extension={"fixed_end": row["fixed_end"], "findings": facts["extension"]["findings"]})
+    expanded.state["revision"] = payload_hash([revision, history["revision"]])
+    expanded.blocked = blocked_schedules(db, current, expanded.state["lines"], expanded.plans)
+    return expanded
 
 
 def _inquiry_revisions(db, draft):
@@ -219,9 +216,9 @@ def preview(db, draft, request, ctx):
             row["effective_days_confirmed"] = True
         proposed.append(row)
     after = _snapshot(db, draft, ctx, proposed, revision=revision, protected=protected)
-    result = schedules.build_schedule_preview(before, after, operation=operation)
-    before["inquiry_revisions"] = _inquiry_revisions(db, draft)
-    current, reasons = recheck(draft, ctx, before, after, result, request)
+    result = schedules.compare_expanded(before, after, operation=operation)
+    before.state["inquiry_revisions"] = _inquiry_revisions(db, draft)
+    current, reasons = recheck(draft, ctx, before.state, after.state, result, request)
     stale = bool(reasons)
     eligible = {row["position"] for row in result["lines"] if row["decision"] == "eligible"}
     unverified = sorted(supply - confirmed)

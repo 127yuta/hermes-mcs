@@ -134,6 +134,80 @@ class ScheduleProposal(TestCase):
         row, = self.lookup(self.changes)["lines"]
         self.assertEqual((row["before"]["planned_doses"], row["after"]["planned_doses"]), (56, 28))
 
+    def test_saved_first_evening_counts_only_actual_doses_in_an_edit(self):
+        event = _item(role="new", start="2027-01-01", first_timing="evening")
+        saved = self.w.create("2027-01-01", self.values["lines"], changes=[event])
+        self.values.pop("patient_id")
+        self.values["medication_changes"] = [event]
+        result = self.lookup(self.changes, id=saved["prescription_id"], expected_version=saved["version"])
+        row, = result["lines"]
+        self.assertEqual((row["before"]["planned_doses"], row["after"]["planned_doses"]), (55, 27))
+        self.assertTrue(result["validation"]["applicable"])
+
+    def test_later_stop_uses_the_last_dose_of_an_alternate_day_course(self):
+        self.values["lines"] = [_bid(days=14)]
+        rule = dict(kind="schedule", origin=dict(kind="manual"), status="confirmed",
+                    targets=[dict(scope="line", number=1)], ends_on="2027-01-28", value=dict(pattern="every_other_day"))
+        self.values["instructions"] = [rule]
+        saved = self.w.create("2027-01-01", self.values["lines"], instructions=[rule])
+        self.values.pop("patient_id")
+        edit = dict(id=saved["prescription_id"], expected_version=saved["version"])
+        previous = dict(prescription_id=edit["id"], version=edit["expected_version"], position=1)
+        for day, count in (("2027-01-28", 28), ("2027-01-20", None)):
+            with self.subTest(day=day):
+                stop = self.w.create("2027-01-03", [_drug("C", days=1)], kind="temporary",
+                                     changes=[_item("stop", previous=previous, start=day)])
+                result = self.lookup(self.changes, **edit)
+                row, = result["lines"]
+                self.assertEqual((row["before"]["planned_doses"], row["after"]["planned_doses"]), (count, count))
+                self.assertEqual(result["validation"]["applicable"], count is not None)
+                self.w.write("prescription.void", dict(id=stop["prescription_id"], kind="wrong_patient",
+                                                       expected_version=stop["version"]))
+
+    def test_previous_stop_reaches_the_last_week_of_an_alternate_day_course(self):
+        prior = self.previous()
+        self.values["lines"] = [_bid(days=14)]
+        self.values["instructions"] = [dict(kind="schedule", origin=dict(kind="manual"), status="confirmed",
+                                            targets=[dict(scope="line", number=1)], ends_on="2027-01-28",
+                                            value=dict(pattern="every_other_day"))]
+        before = self.lookup(self.changes)
+        self.assertEqual(before["lines"][0]["before"]["planned_doses"], 28)
+        self.w.create("2027-01-16", [_drug("C", days=1)], kind="temporary",
+                      changes=[_item("stop", previous=prior, start="2027-01-20")])
+        changed = self.lookup(dict(self.changes, expected_revision=before["revision"], expected_recheck=before["recheck"]))
+        self.assertIsNone(changed["lines"][0]["after"]["planned_doses"])
+        self.assertTrue(changed["validation"]["stale"])
+
+    def test_edited_last_morning_skips_evening_even_if_a_stop_starts_then(self):
+        event = _item(role="new", start="2027-01-01", ends_on="2027-01-28", last_timing="morning")
+        saved = self.w.create("2027-01-01", self.values["lines"], changes=[event])
+        self.values.pop("patient_id")
+        self.values["medication_changes"] = [event]
+        previous = dict(prescription_id=saved["prescription_id"], version=saved["version"], position=1)
+        self.w.create("2027-01-03", [_drug("C", days=1)], kind="temporary",
+                      changes=[_item("stop", previous=previous, start="2027-01-28", first_timing="evening")])
+        result = self.lookup(_request(dict(position=1, days=28)), id=saved["prescription_id"], expected_version=saved["version"])
+        self.assertEqual(result["lines"][0]["after"]["planned_doses"], 55)
+        self.assertTrue(result["validation"]["applicable"])
+
+    def test_resumed_course_does_not_inherit_the_resolved_hold(self):
+        prior = self.previous()
+        self.w.create("2026-12-29", [_drug("C", days=1)], kind="temporary",
+                      changes=[_item("hold", previous=prior, start="2026-12-30")])
+        self.values["medication_changes"] = [_item("resume", role="continue", previous=prior, start="2027-01-01")]
+        result = self.lookup(self.changes)
+        row, = result["lines"]
+        self.assertEqual((row["before"]["planned_doses"], row["after"]["planned_doses"]), (56, 28))
+        self.assertTrue(result["validation"]["applicable"])
+
+    def test_continuation_of_the_switch_destination_is_not_the_stopped_drug(self):
+        self.w.create("2026-12-18", [_bid("B", days=14, start="2026-12-18"), _bid("A", 2, days=14, start="2026-12-18")],
+                      changes=[_item("switch", role="new", position=2, previous={"position": 1}, start="2026-12-18")])
+        result = self.lookup(self.changes)
+        row, = result["lines"]
+        self.assertEqual((row["before"]["planned_doses"], row["after"]["planned_doses"]), (56, 28))
+        self.assertTrue(result["validation"]["applicable"])
+
     def test_later_stop_targeting_the_edited_prescription_invalidates_the_preview(self):
         saved = self.w.create("2027-01-01", self.values["lines"])
         self.values.pop("patient_id")
