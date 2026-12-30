@@ -489,7 +489,7 @@ def _retained_for_drug(targets, rows, courses):
         if dates := _remaining_dates(item, changed):
             claimed.update(dates)
             yield item, dates, True
-    if len(claimed) > len(missing) or any(len(by_course[rows[n][1]]) != 1 for n in claimed):
+    if len(claimed) > len(missing):
         raise Conflict("version_conflict")
     # 元と同じ内容で日付だけ違う行が追加されても、別の行に残った採用日を見落とさない。
     unclaimed = {n: row for n, row in changed.items() if n not in claimed}
@@ -499,6 +499,9 @@ def _retained_for_drug(targets, rows, courses):
                 raise Conflict("version_conflict")
             claimed.update(dates)
             yield item, dates, True
+    # 日付だけを直した行と、用量や時点を変えた行の両方を調べてから重複を判定する。
+    if any(len(by_course[rows[n][1]]) != 1 for n in claimed):
+        raise Conflict("version_conflict")
 
 
 def _assessment(db, record, ctx, carried):

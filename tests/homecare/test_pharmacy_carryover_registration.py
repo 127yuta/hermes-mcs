@@ -608,6 +608,24 @@ class CarryoverRegistration(TestCase):
                         self.assertIsNone(self.period_review(saved))
                         self.confirm(saved)
 
+    def test_changed_course_duplicated_with_a_different_date_cannot_be_reviewed(self):
+        for order in ((1, 2, 3), (3, 1, 2)):
+            with self.subTest(order=order):
+                self.setUp()
+                record = self.mixed_course(confirm=True)
+                rows = [
+                    _drug("D", 1, days=7, slots=("morning",), started_on="2026-12-09", ended_on="2026-12-15"),
+                    _drug("D", 2, days=7, slots=("evening",), started_on=START, ended_on=END),
+                    _drug("D", 3, days=7, slots=("evening",), started_on="2026-12-09", ended_on="2026-12-15"),
+                ]
+                saved = self.shifted(record, [dict(rows[i - 1], rp_no=rp) for rp, i in enumerate(order, 1)])
+                self.assertIsNone(saved["period_confirmed_at"])
+                writes = self.db.total_changes
+                with self.assertRaises(Conflict):
+                    self.period_review(saved)
+                self.confirm_refused(saved)
+                self.assertEqual(self.db.total_changes, writes)
+
     def test_one_new_course_cannot_claim_two_dates_of_displaced_targets(self):
         record = self.mixed_course(confirm=True, evening_amount="1", adopt=(1, 2))
         manual = [_drug("D", rp, days=7, slots=(slot,), started_on="2026-12-09", ended_on="2026-12-15")
