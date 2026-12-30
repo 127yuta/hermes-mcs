@@ -962,7 +962,7 @@ function rxGrid(record, options = {}) {
       const name = rpLabel + " 薬剤" + index;
       row.drugLabel = name;
       const labels = {drug_name: "薬剤名", drug_code: "薬品コード", code_system: "コード種別", potency: "力価区分",
-        unit: "単位", single: "1回量", standard_unit: "標準単位", conversion: "単位変換係数", comment: "コメント"};
+        unit: "単位", standard_unit: "標準単位", conversion: "単位変換係数", comment: "コメント"};
       row.portions.forEach((input, n) => {labels[input.name] = (n + 1) + "回目の量";});
       for (const [key, label] of Object.entries(labels)) {
         const input = row.inputs[key] || row.more[key];

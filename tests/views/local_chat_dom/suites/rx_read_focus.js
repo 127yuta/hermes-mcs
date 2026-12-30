@@ -778,6 +778,82 @@ function checkNeighbourLabels(form, first, last) {
   }
 }
 
+async function checkPrnDoseDestinations() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = [rxElectronicLine("合成薬", {single: "1"})];
+    const record = rxPreviousRecord({lines, rp_numbers: [1], prep_groups: [], mixes: [],
+      direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}});
+    const form = h.run("rxForm")(1, record, () => assert.fail("navigation cannot save"));
+    await settle();
+    const [row] = form.grid.rows(), kind = form.grid.rps()[0].inputs.form;
+    const {amount} = row.inputs, {single} = row.more;
+    const names = (main, detail) => {
+      assert.equal(amount.getAttribute("aria-label"), "剤1 薬剤1 " + main);
+      assert.equal(single.getAttribute("aria-label"), "剤1 薬剤1 " + detail);
+      assert.equal(amount.rxFieldName, main);
+      assert.equal(single.closest("label").firstChild.textContent, detail);
+    };
+    names("1日量", "1回量");
+    h.type(form, "2", kind);
+    h.type(form, "", amount);
+    visit(amount);
+    h.press(form, "F8");
+    focused(row.amountCheck);
+    names("頓服の1回量", "内訳の1回量");
+    checkNeighbourLabels(form, "頓服の1回量", "内訳の1回量");
+    const errors = content(form.querySelector(".form-problems"));
+    assert.match(errors, /頓服の1回量を入力/);
+    assert.match(errors, /内訳の1回量を空に/);
+    assert.match(content(row.querySelector(".rx-amount-summary")), /内訳の1回量 1錠/);
+    form.querySelector(".rx-read-prev").click();
+    focused(amount);
+    h.press(form, "F8");
+    focused(row.amountCheck);
+    form.querySelector(".rx-read-next").click();
+    focused(single);
+    h.press(form, "F8", {shiftKey: true});
+    focused(row.amountCheck);
+    assert.equal(single.value, "1");
+    assert.equal(amount.value, "");
+    h.type(form, "1", amount);
+    h.type(form, "1", kind);
+    names("1日量", "1回量");
+    assert.equal(single.value, "1");
+    assert.equal(status(form), "要入力1件（不足0件・再確認1件）", content(form.querySelector(".form-problems")));
+    h.type(form, "2", kind);
+    h.type(form, "", single);
+    assert.equal(amount.getAttribute("aria-label"), "剤1 薬剤1 1回量");
+    assert.equal(amount.value, "1");
+    assert.ok(row.amountCheck);
+    assert.equal(h.created().length + h.updated().length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkPrnAmounts() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = [1, 2, 3].map(i => rxElectronicLine("合成薬" + i, {form: "2", amount: "", drug_code: "69000000" + i}));
+    const record = rxPreviousRecord({lines, rp_numbers: [1, 1, 1], prep_groups: [], mixes: [],
+      direction_masters: {[RX_TEST_PRN.code]: RX_TEST_PRN}});
+    const form = h.run("rxForm")(1, record, () => assert.fail("navigation cannot save"));
+    await settle();
+    const [a, b, c] = form.grid.rows().map(row => row.inputs.amount);
+    visit(b);
+    checkNeighbourLabels(form, "剤1 薬剤1 1回量", "剤1 薬剤3 1回量");
+    h.press(form, "F8", {shiftKey: true});
+    focused(a);
+    h.press(form, "F8", {shiftKey: true});
+    focused(c);
+    for (const field of [a, c]) h.type(form, "1", field);
+    assert.equal(status(form), "要入力1件");
+    assert.ok(form.querySelector(".rx-read-prev").hidden);
+    assert.equal(form.querySelector(".rx-read-next").querySelector(".rx-read-short").textContent, "1回量へ");
+    h.press(form, "F8", {shiftKey: true});
+    focused(b);
+  } finally {h.restore();}
+}
+
 async function checkPortionDestinations() {
   const h = rxWorkspaceHarness();
   try {
@@ -1801,5 +1877,5 @@ module.exports = [
   checkReadEnteredPotency, checkReadBlankCrushTarget, checkReadCarriedInstructions, checkReadClearedPotency, checkReadFocusFirstTap, checkReadFocusReorder,
   checkReadLastErrorReturn, checkReadCountReturn, checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse,
   checkReadFocusDatesAndStop, checkReadUnresolvedInstructions, checkReadFocusSharedNotes, checkReadMissingAndAdditional,
-  checkPortionDestinations, checkSupplementDestinations, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check))),
+  checkPrnDoseDestinations, checkPrnAmounts, checkPortionDestinations, checkSupplementDestinations, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check))),
 ];

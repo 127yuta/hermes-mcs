@@ -841,18 +841,20 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     const targets = [destination(true), destination(false)];
     const shared = targets[0] === targets[1];
     const names = targets.map(issue => issue && (issue.input.dateName || issue.input.rxFieldName || issue.recheck && "再確認"));
-    const duplicate = !shared && names[0] && names[0] === names[1] && targets[0].prefix !== targets[1].prefix;
-    const checks = !shared && names[0] !== names[1] && targets.every(issue => issue.recheck);
-    bar.classList.toggle("rx-read-pair", Boolean(duplicate || checks));
+    const bases = targets.map((issue, index) => issue?.input.rxFieldBase || names[index]);
+    const sameFieldName = !shared && bases[0] && bases[0] === bases[1];
+    const numbered = sameFieldName && targets[0].prefix !== targets[1].prefix;
+    const pair = numbered || !shared && names[0] !== names[1] && (sameFieldName || targets.every(issue => issue.recheck));
+    bar.classList.toggle("rx-read-pair", Boolean(pair));
     const transfer = shared && targets[1] && document.activeElement === controls[0].button;
     for (const [index, {button, key, short, long}] of controls.entries()) {
       const issue = targets[index];
       button.hidden = !issue || shared && !index;
       if (button.hidden) continue;
-      const name = names[index], where = duplicate && issue.prefix?.trim();
+      const name = names[index], where = numbered && issue.prefix?.trim();
       const compact = where ? where + " " + name + "へ" :
-        !index && !checks ? "前へ" : name ? name + "へ" : shared ? "未入力へ" : "次へ";
-      const caption = where || checks ? (index ? "次の欄　" : "前の欄　") + compact :
+        !index && !pair ? "前へ" : name ? name + "へ" : shared ? "未入力へ" : "次へ";
+      const caption = pair ? (index ? "次の欄　" : "前の欄　") + compact :
         index && name && !shared ? "次は" + compact : compact;
       const shortcuts = shared ? "F8 Shift+F8" : key;
       if (short.textContent !== compact) short.textContent = compact;
