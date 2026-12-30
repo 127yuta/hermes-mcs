@@ -5,7 +5,7 @@
   調整記録の保存とAPI接続（#1856）は製品にない。
 - 製品のAPI: 調整記録なしで、次回見通し・保存・再読・前回Doを通す。
 
-次の二つは現在できないことで、正しい動作として固定しない。
+次の三つは現在できないことで、正しい動作として固定しない。
 - 調整記録がない製品の経路は欠落理由を示せない。L02は直前版にAがないため、欠落自体も出ない。
 - C05の定期候補（`regular_copy`）はAも候補に含み、Zだけを指定した保存を受け付けない。
 - C05の正解表は12/7より前の処方を持たない。12/7の処方そのものを元処方にすると、純粋判定は候補にできない。
@@ -21,6 +21,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import homecare_testkit as kit
+from pharmacy_prescriptions import period_end
 from pharmacy_zero_dispense_followups import evaluate
 from rx_separate_testkit import separate_decision
 from rx_testkit import line
@@ -34,11 +35,10 @@ REF = dict(source_prescription_id=31, source_prescription_version=1, source_posi
 BUCKETS = ("candidates", "references", "excluded", "unresolved")
 
 
-def _drugs(case, *keys, dated=False):
+def _drugs(case, *keys, period={}):
     rows = []
     for number, key in enumerate(keys, 1):
         spec = case["lines"][key]
-        period = {k: case["previous"][k] for k in ("started_on", "ended_on")} if dated else {}
         rows.append(line(spec["name"], number, drug_code=CODES[spec["product"]], amount=spec["daily"],
                          unit=spec["unit"], days=spec["days"], timings=spec["timings"], per_day=1,
                          one_pack=True if spec["pack"] == "one_pack" else None, usage="1日1回朝食後", **period))
@@ -158,9 +158,17 @@ class OmissionWithoutRecordProductRoute(TestCase):
     def site(self, case):
         return {key: case["entry"][key] for key in ("institution", "department")}
 
-    def create_previous(self, case, day):
-        return self.w.create(day, _drugs(case, "A", "Z", dated=True), prep_groups=_groups(case, "A", "Z"),
+    def create_previous(self, case, day, period):
+        return self.w.create(day, _drugs(case, "A", "Z", period=period), prep_groups=_groups(case, "A", "Z"),
                              **self.site(case))
+
+    def previous_period(self, case):
+        return {key: case["previous"][key] for key in ("started_on", "ended_on")}
+
+    def reread(self, rx):
+        """APIで再読した薬・日数・期間。"""
+        item, = self.w.read(id=rx["prescription_id"])["items"]
+        return [(row["drug_name"], row["days"], row["started_on"], row["ended_on"]) for row in item["lines"]]
 
     def current_values(self, case):
         return self.w.values(case["entry"]["issued_on"], _drugs(case, "Z"), prep_groups=_groups(case, "Z"),
@@ -212,6 +220,7 @@ class OmissionWithoutRecordProductRoute(TestCase):
         """手入力と前回Do（copied_from）でZだけを保存し、再読しても以前の版が変わらない。"""
         day = case["entry"]["issued_on"]
         stored = [self.w.saved_course(rx) for rx in (previous, *others)]
+        shown = [self.reread(rx) for rx in (previous, *others) if rx["patient_id"] == self.w.pid]
         routes = {"manual": lambda: {"values": self.current_values(case)},
                   "do": lambda: _copy(self.w, previous, day, _drugs(case, "Z"), prep_groups=_groups(case, "Z"),
                                       **self.site(case))}
@@ -224,6 +233,8 @@ class OmissionWithoutRecordProductRoute(TestCase):
                     self.assertEqual((saved["entry_method"], saved["copied_from"]),
                                      ("copy", previous["prescription_id"]))
                 self.assertEqual([self.w.saved_course(rx) for rx in (previous, *others)], stored)
+                self.assertEqual([self.reread(rx) for rx in (previous, *others) if rx["patient_id"] == self.w.pid],
+                                 shown)
                 # 次の経路が同じ前回版を使えるように、保存した分は取り消す。
                 self.void(saved)
 
@@ -233,7 +244,7 @@ class OmissionWithoutRecordProductRoute(TestCase):
 
     def test_c05_previous_listing_shows_only_the_missing_drug_and_never_revives_it(self):
         case = replay("C05")
-        previous = self.create_previous(case, case["previous"]["issued_on"])
+        previous = self.create_previous(case, case["previous"]["issued_on"], self.previous_period(case))
         # 別患者・別診療科・取消済みの新しい処方は比較元にしない。
         others = []
         for day, extra in (("2026-12-21", dict(patient_id=kit.patient(self.db, self.w.actor)["patient_id"])),
@@ -255,9 +266,15 @@ class OmissionWithoutRecordProductRoute(TestCase):
 
     def test_l02_missing_drug_is_not_restored_from_an_older_prescription(self):
         case = replay("L02")
-        source = self.create_previous(case, SOURCE_DAY)
-        previous = self.create_previous(case, case["previous"]["issued_on"])
-        previous = self.w.update(previous, lines=_drugs(case, "Z", dated=True), prep_groups=_groups(case, "Z"),
+        first = case["events"][0]["detail"]
+        # 前々回は固定例の継続指示どおり11/9から28日。前回の版の期間とは重ねない。
+        earlier = {"started_on": SOURCE_DAY, "ended_on": period_end(SOURCE_DAY, first["days"])}
+        self.assertEqual(earlier["ended_on"], "2026-12-06")
+        source = self.create_previous(case, SOURCE_DAY, earlier)
+        later = self.previous_period(case)
+        self.assertEqual(later, {"started_on": "2026-12-07", "ended_on": "2027-01-03"})
+        previous = self.create_previous(case, case["previous"]["issued_on"], later)
+        previous = self.w.update(previous, lines=_drugs(case, "Z", period=later), prep_groups=_groups(case, "Z"),
                                  mixes=[])
         self.assertEqual(previous["version"], case["previous"]["version"])
 
@@ -265,4 +282,8 @@ class OmissionWithoutRecordProductRoute(TestCase):
         self.assertEqual(shown["previous"]["prescription_id"], previous["prescription_id"])
         offered, = self.w.regular(case["entry"]["issued_on"])
         self.assertEqual([row["line"]["drug_name"] for row in offered["rows"]], [case["lines"]["Z"]["name"]])
+        kept = [(case["lines"]["A"]["name"], first["days"], *earlier.values()), (case["lines"]["Z"]["name"], first["days"], *earlier.values())]
+        latest = [(case["lines"]["Z"]["name"], case["lines"]["Z"]["days"], *later.values())]
+        self.assertEqual((self.reread(source), self.reread(previous)), (kept, latest))
         self.assert_saved_routes(case, previous, [source], regular=True)
+        self.assertEqual((self.reread(source), self.reread(previous)), (kept, latest))
