@@ -468,20 +468,42 @@ def continuations(rx):
     return dict(found)
 
 
-def followed_changes(changes, scope, slots):
-    """届く服用時点 scope(None は行の全時点)に関係する指示と、その先へ届く服用時点を返す。
+# 系譜は (今回の行の服用時点, 辿っている行の服用時点) の組で辿る。None は時点を特定できないことを表す。
+def own_slots(line):
+    return frozenset((slot, slot) for slot in line_timings(line) or (None,))
 
-    時点を指定した指示はその時点の元の行だけへ辿る。どれも重ならない場合は服用時点を移した行とみなす。
+
+def carried_slots(pairs, here, there):
+    """行の時点 here で辿っている組を、引き継ぎ元の行の時点 there へ移す。
+
+    同じ時点があればその時点だけに対応させる。無い時点は、元の行にだけある時点から移したとみなし、
+    それも無ければ(時点を増やした)元の行の全時点に対応させる。
     """
-    wanted = frozenset(slots) if scope is None else scope
-    named = [(ref, change, frozenset(change.get("timings") or ())) for ref, change in changes]
-    matched = [item for item in named if not item[2] or item[2] & wanted] or named
-    return [(ref, change, times & wanted or scope) for ref, change, times in matched]
+    there = frozenset(there)
+    if not there:
+        return frozenset((slot, None) for slot, _ in pairs)
+    moved = there - frozenset(here)
+    found = set()
+    for slot, at in pairs:
+        if at in there:
+            found.add((slot, at))
+        else:
+            found.update((slot, other) for other in (at and moved) or there)
+    return frozenset(found)
 
 
-def in_scope(scope, slot, slots):
-    """今回の行の服用時点 slot が、届く服用時点に含まれるか。移した時点は行全体に及ぼす。"""
-    return scope is None or slot in scope or not scope & frozenset(slots)
+def split_changes(changes, pairs):
+    """確認した指示が受け持つ時点と、どの指示も及ばない時点に分ける。
+
+    時点を指定した指示は、その時点の組だけを受け持つ。どれも重ならない場合は服用時点を移した行とみなす。
+    """
+    parts = [(ref, change, frozenset(pair for pair in pairs
+                                     if not (times := change.get("timings")) or pair[1] in (None, *times)))
+             for ref, change in changes]
+    if not any(covered for _, _, covered in parts):
+        return [(ref, change, pairs) for ref, change in changes], frozenset()
+    return ([part for part in parts if part[2]],
+            pairs - frozenset().union(*(covered for _, _, covered in parts)))
 
 
 def since_continued(change, before, after):
@@ -496,44 +518,46 @@ def stops_after(events, index, since):
 
 
 def _copy_stops(ancestors, unread, prescription_id, events, editions):
-    """系譜の行に及び得る別の処方の指示を、今回の行番号、指示の添字、元の行、その服用時点、届く時点で返す。
+    """系譜の行に及び得る別の処方の指示を、今回の行番号、指示の添字、元の行、今回の時点と元の行の時点で返す。
 
     指示が直接指した行と、継続などで判断を引き継いだ行の両方を、時点別の判定で後から絞る。
     """
     for anchor in ancestors.keys() | unread.keys():
-        rows, reached = {}, defaultdict(dict)
+        reached = defaultdict(dict)
 
-        def add(key, slots, since, scope):
-            rows[key] = slots
-            if scope not in reached[key] or since < reached[key][scope]:
-                reached[key][scope] = since
+        def add(key, pairs, since):
+            for pair in pairs:
+                if pair not in reached[key] or since < reached[key][pair]:
+                    reached[key][pair] = since
 
-        for source, position, since, scope in ancestors.get(anchor, ()):
-            add((source["prescription_id"], source["version"], position),
-                line_timings(source["lines"][position - 1]), since, scope)
+        def add_named(before, pairs, slots, since):
+            add(_row_key(before), carried_slots(pairs, slots, line_timings(before["line"])), since)
+
+        for source, position, since, pairs in ancestors.get(anchor, ()):
+            slots = line_timings(source["lines"][position - 1])
+            add((source["prescription_id"], source["version"], position), pairs, since)
             for event in events:
                 before = event["before"]
                 if before and _same_row(source, position, before, editions):
-                    add(_row_key(before), line_timings(before["line"]), since, scope)
-        for drug, since, scope in unread.get(anchor, ()):
+                    add_named(before, pairs, slots, since)
+        for drug, slots, since, pairs in unread.get(anchor, ()):
             # 系譜を読めない行は、同じ製品の行への指示を時点に限って確認する。
             for event in events:
                 if event["before"] and medication.product(event["before"]["line"]) == drug:
-                    add(_row_key(event["before"]), line_timings(event["before"]["line"]), since, scope)
+                    add_named(event["before"], pairs, slots, since)
         for index, event in enumerate(events):
             relation, after = event["item"]["relation"], event["after"]
             if event["prescription_id"] == prescription_id or relation not in _CHANGING:
                 continue
             # 系譜の行そのものが指示の変更後の行なら、その指示は今回の薬を止めていない。
-            if after and relation not in ("stop", "hold") and (_row_key(after) in rows or any(
+            if after and relation not in ("stop", "hold") and (_row_key(after) in reached or any(
                     _same_row(source, position, after, editions)
                     for source, position, *_ in ancestors.get(anchor, ()))):
                 continue
-            for key, slots in rows.items():
-                for scope, since in reached[key].items():
+            for key, pairs in reached.items():
+                for (slot, at), since in pairs.items():
                     if stops_after(events, index, since):
-                        # 時点を指定しない指示は、服用時点を移した今回の行にも元の行の時点で及ぶ。
-                        yield anchor, index, key, () if event["item"]["timings"] else tuple(slots), scope
+                        yield anchor, index, key, slot, at
 
 
 def _adopted(db, rx, first):
@@ -555,11 +579,10 @@ def _adopted(db, rx, first):
     return found and (source, found[0], [rows.get(n) for n in range(1, len(first["lines"]) + 1)])
 
 
-def holds(decisions, timing, index, row, row_timings):
-    """指示 index が、今回の服用時点に対して元の行を外すか判断待ちにしているか。"""
-    timings = (timing,) if not row_timings or timing in row_timings else row_timings
-    return any(index in state.blocked or index in state.pending
-               for slot in timings if (state := decisions[slot].get(row)))
+def holds(decisions, timing, index, row):
+    """指示 index が、その服用時点で元の行を外すか判断待ちにしているか。"""
+    state = decisions[timing].get(row)
+    return bool(state and (index in state.blocked or index in state.pending))
 
 
 def _edition(db, patient, prescription_id, version):
@@ -647,14 +670,14 @@ def check_copied_rows(db, rx, events, editions):
         return set(), []
     flagged_anchor, ancestors, unread = set(), defaultdict(list), defaultdict(set)
     links_of, continued_of, flagged_of = {}, {}, {}
-    # (今回の行, 版, 行, 全行複製の区間か, 写しを経由したか, 継続の時点, 届く服用時点, 辿った処方)
-    pending = [(pos, rx, pos, True, False, ("", -1), None, frozenset({rx["prescription_id"]}))
-               for pos in range(1, len(rx["lines"]) + 1)]
+    # (今回の行, 版, 行, 全行複製の区間か, 写しを経由したか, 継続の時点, 時点の組, 辿った処方)
+    pending = [(pos, rx, pos, True, False, ("", -1), own_slots(line), frozenset({rx["prescription_id"]}))
+               for pos, line in enumerate(copying.registered_lines(rx), 1)]
     seen = set()
     while pending:
-        anchor, cur, pos, strict, via_copy, since, scope, path = pending.pop()
+        anchor, cur, pos, strict, via_copy, since, pairs, path = pending.pop()
         key = cur["prescription_id"], cur["version"]
-        if (state := (anchor, key, pos, strict, via_copy, since, scope)) in seen:
+        if (state := (anchor, key, pos, strict, via_copy, since, pairs)) in seen:
             continue
         seen.add(state)
         line = copying.registered_lines(cur)[pos - 1]
@@ -662,10 +685,11 @@ def check_copied_rows(db, rx, events, editions):
         if key not in continued_of:
             continued_of[key] = continuations(cur)
         if pos in continued_of[key]:
-            # 新規の確認はそこで終わる。継続・再開は指定した元の行をすべて辿り、確認した時点以後の指示を見る。
+            # 継続・再開は指定した元の行をすべて辿り、確認した時点以後の指示を見る。新規はそこで終わる。
             if not stopping:
                 continue
-            for ref, change, reached in followed_changes(continued_of[key][pos], scope, line_timings(line)):
+            followed, pairs = split_changes(continued_of[key][pos], pairs)
+            for ref, change, covered in followed:
                 if not ref:
                     continue
                 ref_key = ref["prescription_id"], ref["version"]
@@ -673,14 +697,19 @@ def check_copied_rows(db, rx, events, editions):
                        or _edition(db, cur["patient_id"], *ref_key))
                 if not src or ref["position"] > len(src["lines"]):
                     if via_copy and drug:
-                        unread[anchor].add((drug, since, reached))
+                        unread[anchor].add((drug, tuple(line_timings(line)), since, covered))
                     continue
-                started = max(since, since_continued(change, src["lines"][ref["position"] - 1], line))
+                before = src["lines"][ref["position"] - 1]
+                started = max(since, since_continued(change, before, line))
+                moved = carried_slots(covered, line_timings(line), line_timings(before))
                 if via_copy:
-                    ancestors[anchor].append((src, ref["position"], started, reached))
-                pending.append((anchor, src, ref["position"], False, via_copy, started, reached,
+                    ancestors[anchor].append((src, ref["position"], started, moved))
+                pending.append((anchor, src, ref["position"], False, via_copy, started, moved,
                                 path | {ref["prescription_id"]}))
-            continue
+            if not pairs:
+                continue
+            # どの指示も及ばない時点は、指示のない行と同じく写し元を辿る。元の指示の見直しはしない。
+            strict = False
         copied = cur.get("copied_from") is not None
         strict = strict and copied
         if not (copied or stopping) or not strict and targets <= path:
@@ -695,7 +724,7 @@ def check_copied_rows(db, rx, events, editions):
             if strict:
                 flagged_anchor.add(anchor)
             elif stopping and copied and drug:
-                unread[anchor].add((drug, since, scope))
+                unread[anchor].add((drug, tuple(line_timings(line)), since, pairs))
         if status != "linked":
             continue
         strict = strict and not row_copy
@@ -714,8 +743,9 @@ def check_copied_rows(db, rx, events, editions):
                 flagged_anchor.add(anchor)
                 continue
         for src_pos in sorted(positions):
-            ancestors[anchor].append((src, src_pos, since, scope))
-            pending.append((anchor, src, src_pos, strict, True, since, scope, path | {src["prescription_id"]}))
+            moved = carried_slots(pairs, line_timings(line), line_timings(src["lines"][src_pos - 1]))
+            ancestors[anchor].append((src, src_pos, since, moved))
+            pending.append((anchor, src, src_pos, strict, True, since, moved, path | {src["prescription_id"]}))
     return flagged_anchor, list(_copy_stops(ancestors, unread, rx["prescription_id"], events, editions))
 
 

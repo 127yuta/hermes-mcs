@@ -643,12 +643,13 @@ def _hold_changed_references(references, events, decisions, day):
         decisions[slot][key].pending[index] = "previous_changed"
 
 
-def _lineage_holds(events, decisions, day, slot, index, row, row_timings):
-    """引き継いだ元の行への指示が、その日の服用時点で今回の行を保留するか。"""
+def _lineage_holds(events, decisions, day, slot, index, row, at):
+    """引き継いだ元の行への指示が、その日の服用時点 slot で今回の行を保留するか。at は元の行の時点。"""
+    # 時点を指定した指示は今回の時点のまま、指定しない指示は移す前の元の行の時点で照合する。
+    check = slot if events[index]["item"]["timings"] else at
     # 参照先の版が変わっても、予約した指示の発効前は引き継いだ行を保留しない。
-    return any(_period(events[index], day, timing) != "future"
-               and history.holds(decisions, timing, index, row, row_timings)
-               for timing in (decisions if slot == "unknown" else (slot,)))
+    return any(_period(events[index], day, timing) != "future" and history.holds(decisions, timing, index, row)
+               for timing in (decisions if check in (None, "unknown") else (check,)))
 
 
 def _copy_warning(ref, event, slot, overlaps, index, reason):
@@ -1279,13 +1280,12 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                     ref["checks"][slot].update(issues)
                 ref["references"].update(row["references"])
             # 複製元の行が今回の時点で外れていても中止とは断定せず、継続の確認を求める。
-            for position, index, old, old_timings, scope in stops:
+            for position, index, old, anchor_slot, at in stops:
                 ref = item["rows"][position - 1]
                 if day > source_ends.get(_key(ref), through):
                     continue
                 for slot, issues in ref["checks"].items():
-                    if (history.in_scope(scope, slot, ref["checks"])
-                            and _lineage_holds(events, decisions, day, slot, index, old, old_timings)):
+                    if anchor_slot in (None, slot) and _lineage_holds(events, decisions, day, slot, index, old, at):
                         issues.add("continuation_unknown")
                         event = events[index]
                         ref["references"].add((event["prescription_id"], event["version"], event["number"]))

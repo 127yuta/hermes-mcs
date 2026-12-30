@@ -363,23 +363,26 @@ class Evidence:
         known = {**editions, **{(r["prescription_id"], r["version"]): r for r in courses.values()}}
         confirmed = history.continuations(current)
 
-        def reached(pos, index, scope):
-            """今回の行 pos へ指示が届く服用時点。届かなければ空。"""
-            if pos not in confirmed:
-                return [scope]
+        def reached(pos, index):
+            """指示が届く (今回の行 pos の時点, 前回の行の時点)。"""
             line = current["lines"][pos - 1]
-            found = []
-            for ref, change, times in history.followed_changes(confirmed[pos], scope, expected.line_timings(line)):
-                source = ref and (current if ref["prescription_id"] == current["prescription_id"]
-                                  else known.get((ref["prescription_id"], ref["version"])))
-                before = source["lines"][ref["position"] - 1] if source else None
-                if ref and history.stops_after(events, index, history.since_continued(change, before, line)):
-                    found.append(times)
-            return found
+            own = history.own_slots(line)
+            followed, open_slots = history.split_changes(confirmed[pos], own) if pos in confirmed else ((), own)
+            for ref, change, covered in followed:
+                if ref:
+                    source = (current if ref["prescription_id"] == current["prescription_id"]
+                              else known.get((ref["prescription_id"], ref["version"])))
+                    before = source["lines"][ref["position"] - 1] if source else None
+                    if history.stops_after(events, index, history.since_continued(change, before, line)):
+                        open_slots |= covered
+            old = {new: old for old, new in self.links.items()}[pos]
+            return history.carried_slots(open_slots, expected.line_timings(line),
+                                         expected.line_timings(rx["lines"][old - 1]))
 
-        stops = [(self.links[old], index, row, timings, times)
-                 for old, index, row, timings, scope in history.check_copied_rows(db, rx, events, known)[1]
-                 if old in self.links for times in reached(self.links[old], index, scope)]
+        stops = [(self.links[old], index, row, slot, at)
+                 for old, index, row, old_slot, at in history.check_copied_rows(db, rx, events, known)[1]
+                 if old in self.links for slot, via in reached(self.links[old], index)
+                 if old_slot in (None, via)]
         self._events(events, courses, current, editions, source_keys, previous, pairs, stops)
 
     def _event_checks(self, events, decisions, overlaps, day, watched, previous):
@@ -458,11 +461,9 @@ class Evidence:
         spans = defaultdict(list)
         for day, following, resolved, decisions, overlaps in windows:
             checks = self._event_checks(resolved, decisions, overlaps, day, watched, previous)
-            for pos, i, row, timings, scope in stops:
-                slots = expected.line_timings(self.current["lines"][pos - 1]) or SLOTS
-                for slot in slots:
-                    if (history.in_scope(scope, slot, slots)
-                            and review._lineage_holds(events, decisions, day, slot, i, row, timings)):
+            for pos, i, row, current_slot, at in stops:
+                for slot in (current_slot,) if current_slot else SLOTS:
+                    if review._lineage_holds(events, decisions, day, slot, i, row, at):
                         checks.setdefault(("medication_change", i, slot, pos), set()).add("continuation_unknown")
             for row, slot, other in review._overlapping_lines(pairs, overlaps):
                 pos = watched[review._key(row)]

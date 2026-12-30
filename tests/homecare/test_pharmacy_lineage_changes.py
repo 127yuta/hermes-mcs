@@ -225,6 +225,16 @@ class LineageChanges(TestCase):
         self.stop(old)
         self.assertEqual(self.held(following), ["morning"])
 
+    def automatic(self, current, day, lines):
+        """次の処方を入力したときに、行ごとに開始日が自動で入るかを返す照会。"""
+        key = self.db.execute("SELECT source_id FROM pharmacy_prescriptions WHERE prescription_id=?",
+                              (current["prescription_id"],)).fetchone()[0]
+        body = {"values": self.w.values(day, lines, copied_from=current["prescription_id"]),
+                "expected_source_version": current["version"], "expected_previous_key": f"source:{key}",
+                "regular_starts": True}
+        return lambda: [row["decision"] == "auto_initial"
+                        for row in self.w.write("prescription.preview", body)["regular_starts"]["lines"]]
+
     def test_the_automatic_start_date_after_the_merged_row_sees_both_timings(self):
         # まとめた行そのものは対応未確認で自動にならないため、一度複製した次の処方で確かめる。
         for position in (1, 2):
@@ -237,15 +247,7 @@ class LineageChanges(TestCase):
                     return [_drug("A", 1, slots=("morning", "evening"), **dates), _drug("B", 2, **dates)]
 
                 current = self.confirm(self.previous_do(current, "2027-02-26", lines(started_on="2027-02-26")))
-                key = self.db.execute("SELECT source_id FROM pharmacy_prescriptions WHERE prescription_id=?",
-                                      (current["prescription_id"],)).fetchone()[0]
-                body = {"values": self.w.values("2027-03-26", lines(), copied_from=current["prescription_id"]),
-                        "expected_source_version": current["version"], "expected_previous_key": f"source:{key}",
-                        "regular_starts": True}
-
-                def decisions():
-                    shown = self.w.write("prescription.preview", body)["regular_starts"]["lines"]
-                    return [row["decision"] == "auto_initial" for row in shown]
+                decisions = self.automatic(current, "2027-03-26", lines())
 
                 self.assertEqual(decisions(), [True, True])
                 self.stop(old, position=position)
@@ -277,6 +279,87 @@ class LineageChanges(TestCase):
         self.assertEqual(self.held(current), [])
         self.stop(old)
         self.assertEqual(self.held(current), ["evening"])
+
+    # 継続・再開の指示が行の一部の時点だけに及ぶ場合と、写しで時点が増減した場合。
+
+    def both(self, start, slots=("morning", "evening"), **fields):
+        dates = {"started_on": start, **fields}
+        return [_drug("A", 1, slots=slots, **dates), _drug("B", 2, **dates)]
+
+    def stop_timing(self, target, timing, *, position=1):
+        return self.w.create(copied.STOPPED_ON, [_drug("C", days=3)], institution="合成別院", changes=[
+            _item("stop", start=STARTS_ON, previous=_ref(target, position), timings=[timing])])
+
+    def resumed_in_the_morning(self):
+        old = self.first(self.both(FIRST))
+        self.w.create("2026-12-19", [_drug("C", days=3)], institution="合成別院", changes=[
+            _item("hold", start="2026-12-20", previous=_ref(old, 1), timings=["morning"])])
+        middle = self.confirm(self.previous_do(old, SECOND, self.both(SECOND), changes=[
+            _item("resume", start=SECOND, position=1, role="continue", previous=_ref(old, 1), timings=["morning"])]))
+        current = self.previous_do(middle, THIRD, self.both(THIRD))
+        self.assertEqual(self.held(current), [])
+        return old, current
+
+    def test_a_partial_resume_leaves_the_other_timing_to_the_copy(self):
+        for timing in ("evening", "morning"):
+            with self.subTest(stopped=timing):
+                self.setUp()
+                old, current = self.resumed_in_the_morning()
+                self.stop_timing(old, timing)
+                self.assertEqual(self.held(current), [timing])
+
+    def reduced(self, order):
+        old, middle = self.merged(order=order)
+        current = self.previous_do(middle, "2027-02-02", self.both("2027-02-02", ("morning",)))
+        self.assertEqual(self.held(current), [])
+        return old, current
+
+    def test_a_timing_dropped_by_the_copy_does_not_spread_to_the_kept_one(self):
+        for order in (("morning", "evening"), ("evening", "morning")):
+            for position, expected in ((2, []), (1, ["morning"])):
+                with self.subTest(order=order, stopped=position):
+                    self.setUp()
+                    old, current = self.reduced(order)
+                    self.stop(old, position=position)
+                    self.assertEqual(self.held(current), expected)
+
+    def test_the_automatic_start_date_follows_the_same_timings(self):
+        def lines(slots):
+            return [_drug("A", 1, slots=slots), _drug("B", 2)]
+
+        old, current = self.resumed_in_the_morning()
+        dated = self.automatic(self.confirm(current), "2027-02-26", lines(("morning", "evening")))
+        self.assertEqual(dated(), [True, True])
+        self.stop_timing(old, "evening")
+        self.assertEqual(dated(), [False, True])
+
+        self.setUp()
+        old, current = self.reduced(("morning", "evening"))
+        dated = self.automatic(self.confirm(current), "2027-03-02", lines(("morning",)))
+        self.assertEqual(dated(), [True, True])
+        self.stop(old, position=2)
+        self.assertEqual(dated(), [True, True])
+        self.stop(old)
+        self.assertEqual(dated(), [False, True])
+
+    def test_a_timing_added_by_the_copy_follows_only_a_whole_row_stop(self):
+        for timing, expected in ((None, ["morning", "evening"]), ("morning", ["morning"])):
+            with self.subTest(stopped=timing):
+                self.setUp()
+                old = self.first()
+                current = self.previous_do(old, SECOND, self.both(SECOND))
+                self.stop_timing(old, timing) if timing else self.stop(old)
+                self.assertEqual(self.held(current), expected)
+
+    def test_rows_without_timings_on_both_sides_are_held(self):
+        def lines(start):
+            return [{**line, "timings": []} for line in self.drugs(start)]
+
+        old = self.first(lines(FIRST))
+        current = self.previous_do(old, SECOND, lines(SECOND))
+        self.assertEqual(self.held(current), [])
+        self.stop(old)
+        self.assertEqual(self.held(current), ["unknown"])
 
 class CarriedLineageDates(TestCase):
     """同じ照合を、引継ぎで登録した処方の開始日の自動候補でも確かめる。"""
