@@ -118,6 +118,40 @@ class PharmacyDoseScheduleTests(TestCase):
         separate = _item(free_text="朝食直前と夕食直後に服用")
         self.assertEqual(dose_schedule.expand_drug_schedule(separate)["planned_doses"], 56)
 
+    def test_site_or_amount_only_must_be_a_complete_description(self):
+        for kind, prefix in (("6", "右腕"), ("7", "1錠")):
+            for condition in ("寝る直前", "就床前", "発熱時", "中断", "十二時間おき"):
+                text = prefix + "、" + condition
+                with self.subTest(text=text):
+                    direction = _dir(supplements=[{"kind": kind, "text": text}])
+                    out = dose_schedule.expand_drug_schedule(_item(direction=direction))
+                    self.assertIsNone(out["planned_doses"])
+        for kind, text in (("6", "左"), ("7", "0.5g"), ("7", "１回量：１／２錠。"),
+                           ("2", "分包"), ("4", "粉砕して一包化"), ("4", "半錠に分割"), ("2", "一包化、服用日を印字")):
+            direction = _dir(supplements=[{"kind": kind, "text": text}])
+            self.assertEqual(dose_schedule.expand_drug_schedule(_item(direction=direction))["planned_doses"], 56, text)
+
+    def test_meal_phase_must_agree_across_instruction_fields(self):
+        def continuation(text):
+            return {"kind": "5", "text": text}
+
+        before, after = "朝食直前", "朝食直後"
+        am = _item(timings=["morning"], per_day=1, ends_on=None, consecutive_days=14)
+        single = {"form": "1", "supplements": [continuation(after)]}
+        for case in ({**am, "usage": before, "free_text": after},
+                     {**am, "usage": before, "direction": single},
+                     {**am, "direction": {"form": "1", "supplements": [continuation(before), continuation(after)]}},
+                     _item(direction=_dir(), usage=_BID_NAME, free_text="朝夕食直前"),
+                     _item(direction=_dir(), free_text="朝夕食直前"),
+                     _item(usage="朝食前、夕食後", free_text="朝夕食後")):
+            with self.subTest(case=case):
+                out = dose_schedule.expand_drug_schedule(case)
+                self.assertIsNone(out["planned_doses"])
+                self.assertTrue(set(out["unresolved_reasons"]) & {"usage_free_text_conflict", "supplement_conflict"})
+        for a, b in (("朝", before), (after, "朝"), (before, before)):
+            out = dose_schedule.expand_drug_schedule({**am, "usage": a, "free_text": b})
+            self.assertEqual(out["planned_doses"], 14)
+
     def test_an_hour_interval_is_not_a_fixed_morning_and_evening(self):
         out = dose_schedule.expand_drug_schedule(_item(direction=_dir(code="1022000000000000"),
                                                        ends_on=None, consecutive_days=14))
