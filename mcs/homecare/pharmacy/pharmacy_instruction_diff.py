@@ -874,6 +874,9 @@ def compare_prior_instructions(previous, current, pairs, *, include_numbers=Fals
         item = {**item, **prn_interval_review(entry)}
         if include_numbers:
             item.update(previous_number=old.get(id(entry["prescribed"])), current_number=new.get(id(entry["dispensed"])))
+            for side, key in (("prescribed", "before_timings"), ("dispensed", "timings")):
+                if slots := (entry[side] or {}).get("timings"):
+                    item[key] = list(slots)
         items.append(item)
     if include_numbers:
         items.sort(key=lambda item: item["current_number"] or len(new) + item["previous_number"])

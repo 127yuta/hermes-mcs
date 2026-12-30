@@ -1,6 +1,6 @@
 """処方のプレビューで照合済みの行と期間を、調剤・服用の要約に渡す（#1876）。"""
 
-from pharmacy_entry_summary import summarize_entry
+from pharmacy_change_summary import summarize_change_comparison
 from pharmacy_regular_continuation import _roles
 
 
@@ -56,4 +56,5 @@ def summarize(draft, shown, *, unpaired=None):
                                   auto_started_on=automatic, reasons=offer.get("reasons", ())))
         else:
             decisions.append(dict(position=n, decision="reference_only", reasons=["period_unknown"]))
-    return summarize_entry(dict(draft, lines=lines), comparison=comparison, continuation={"lines": decisions})
+    return summarize_change_comparison(dict(draft, lines=lines), patient_id=draft["patient_id"],
+                                       comparison=comparison, continuation={"lines": decisions})

@@ -1,0 +1,15 @@
+{
+  "category": "added",
+  "title": "前回との変更理由ごとに該当する薬と服用時点を整理",
+  "summary": "同じ変更理由が複数の薬にあるとき、今回の処方で対応を確認できた薬と服用時点を入力順にたどれるようにしました。",
+  "upgrade": "追加の操作は不要です。処方や確認の状態は変わりません。",
+  "details": [
+    "同じ別包の注記を変えると、対象の薬が3つでも変更理由は1件です。別の指示は分けて数えます。",
+    "前回だけの薬や対応が不明な薬は、同じ行番号にある別の薬に結び付けません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_change_navigation.py",
+    "tests/homecare/test_pharmacy_change_destinations.py",
+    "docs/specs/pharmacy-change-navigation.md"
+  ]
+}

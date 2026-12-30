@@ -308,10 +308,10 @@ def _context_reason(record, source_key, base_ed, cur_ed, expected_seq, exp_sourc
 
 
 def _u_entry(reason, detail, *, drug_key=None, rp_no=None, source_key=None, base_ed=None, cur_ed=None, inst_ref=None,
-             before_ref=None, after_ref=None):
+             before_ref=None, after_ref=None, comparison=None):
     return {"reason": reason, "detail_reason": detail, "drug_key": drug_key, "rp_no": rp_no, "source_key": source_key,
             "base_edition": base_ed, "current_edition": cur_ed, "instruction_ref": inst_ref,
-            "before_ref": before_ref, "after_ref": after_ref}
+            "before_ref": before_ref, "after_ref": after_ref, **(comparison or {})}
 
 
 def _build_group(group_key, unit_kind, unproved, meta, items):
@@ -353,8 +353,8 @@ def _result(pid, buckets=None, diffs_out=(), uncomparable=(), *, fetch_count=0, 
 
 
 def _ingest_records(pid, records, buckets, diffs_out, uncomparable, unkeyed_seen, *, allowed_patients, allowed_sources,
-                    expected_seq, exp_source, exp_base, exp_cur, inherited_seq=None):
-    visible = 0
+                    expected_seq, exp_source, exp_base, exp_cur, inherited_seq=None, draft_comparison=False):
+    visible, by_detail = 0, {}
     for raw in records:
         if not isinstance(raw, dict):
             uncomparable.append(_u_entry("undecidable", "invalid_record", source_key=exp_source, base_ed=exp_base,
@@ -392,6 +392,13 @@ def _ingest_records(pid, records, buckets, diffs_out, uncomparable, unkeyed_seen
         refs = {"source_key": source_key, "base_ed": base_ed, "cur_ed": cur_ed,
                 "before_ref": before_ref, "after_ref": after_ref}
         ctx = {"drug_key": drug_key, "rp_no": rp_no, "inst_ref": inst_ref, **refs}
+        ref = raw.get("comparison_item")
+        detail = None
+        if (isinstance(ref, tuple) and len(ref) == 2 and positive(ref[1])
+                and ref[0] in ("groups", "mixes", "instruction_comparison", "standalone_preparation_comparison")):
+            detail = {"collection": ref[0], "number": ref[1]}
+            if draft_comparison:
+                ctx["comparison"] = {"comparison_item": detail, "change_kind": change_kind, "timings": slots}
         ref_bad = _ref_mismatch(raw_b, before_ref, base_ed) or _ref_mismatch(raw_a, after_ref, cur_ed)
         mismatch = "ref_edition_mismatch" if ref_bad else ("alias_mismatch" if alias_bad else None)
         if bad := _status_reason(raw) or _context_reason(
@@ -433,13 +440,26 @@ def _ingest_records(pid, records, buckets, diffs_out, uncomparable, unkeyed_seen
             buckets.setdefault("inst:" + payload_hash(key), (meta, []))[1].append(item)
         else:
             key = [stable_key, change_kind, relation, inst_ref, period_info, slots, diffs, unproved]
+            # 同じ画面の比較明細を区別する。保存された指示とみなす根拠にはしない。
+            if detail:
+                meta["comparison_item"] = detail
+                if draft_comparison:
+                    # 同じ下書きの同じ比較明細だけを束ねる。保存版や指示の根拠は補わない。
+                    scope = payload_hash([meta, unproved, diffs])
+                    by_detail.setdefault(scope, (meta, unproved, []))[2].append(item)
+                    continue
+                key.append(ref)
             diffs_out.append(_build_group("diff:" + payload_hash(key), UNIT_DIFF, unproved, meta, [item]))
+    for scope, (meta, unproved, items) in by_detail.items():
+        key = [scope, sorted(item["stable_key"] for item in items)]
+        diffs_out.append(_build_group("diff:" + payload_hash(key), UNIT_DIFF, unproved, meta, items))
     return visible
 
 
 def group_change_records(patient_id, records, *, allowed_patients=None, allowed_sources=None, expected_seq=None,
                          expected_base_edition=None, expected_origin_edition=None, expected_current_edition=None,
-                         expected_source_key=None, comparison_status=STATUS_READY, comparison_reason=None):
+                         expected_source_key=None, comparison_status=STATUS_READY, comparison_reason=None,
+                         draft_comparison=False):
     """証明一致する複数薬の変更だけを1指示へ束ね、指示数と影響薬集合を副作用なしで集計する。"""
     pid, exp_base, exp_origin, exp_cur, exp_source = (
         _ident(patient_id), _edition(expected_base_edition) if expected_base_edition is not None else None,
@@ -464,7 +484,7 @@ def group_change_records(patient_id, records, *, allowed_patients=None, allowed_
         uncomparable.append(_u_entry(reason, detail, source_key=exp_source, base_ed=exp_base, cur_ed=exp_cur))
     vis = _ingest_records(pid, records, buckets, diffs_out, uncomparable, {}, allowed_patients=allowed_patients,
                           allowed_sources=allowed_sources, expected_seq=expected_seq, exp_source=exp_source,
-                          exp_base=exp_base, exp_cur=exp_cur)
+                          exp_base=exp_base, exp_cur=exp_cur, draft_comparison=draft_comparison)
     confirmed = comparison_status in _UNCHANGED_STATUSES and not uncomparable and vis == len(records)
     return _result(pid, buckets, diffs_out, uncomparable, no_change_ok=confirmed)
 
