@@ -192,18 +192,50 @@ def _links(db, rx):
                    inquiry_id=cause["inquiry_id"], visit_id=cause["visit_id"])
 
 
-def _observations(db, rx):
+def _observations(db, rx, gaps):
+    import pharmacy_pack_review_input as pack_input
+
+    try:
+        entries = home.history(db, rx["patient_id"], include_old=True, include_instruction=True)
+    except (sqlite3.OperationalError, KeyError, TypeError, ValueError):
+        entries = []
+        gaps.update(("home", "pack_review"))
+    reviews = {}
+    if entries:
+        try:
+            reviews, incomplete = pack_input.collect(db, rx, entries)
+            if incomplete:
+                gaps.add("pack_review")
+        except (sqlite3.OperationalError, KeyError, TypeError, ValueError, RuntimeError):
+            gaps.add("pack_review")
+    yield from _home_rows(rx, entries, reviews)
+
+
+def _home_rows(rx, entries, reviews):
     key = rx["prescription_id"]
-    for entry in home.history(db, rx["patient_id"], prescription=key):
+    for entry in entries:
+        pack_review = reviews.get((entry["observation_id"], entry["version"]), [])
         targets = [t for t in entry["targets"] if t["prescription_id"] == key]
+        if not pack_review and (not targets or not entry["current"]):
+            continue
         versions = {t["prescription_version"] for t in targets}
         saved = next(iter(versions)) if len(versions) == 1 else None
         reasons, group = _compare(rx, saved, any(t["stale"] for t in targets))
         if entry["stale"] and group == "history":
             reasons, group = ["basis"], "review"
+        if pack_review:
+            groups = [item["group"] for item in pack_review]
+            if targets and entry["current"]:
+                groups.append(group)
+            group = min(groups, key=_BUCKET.get)
+        values = {k: entry[k] for k in ("place", "place_kind", "source", "starts_on", "ends_on", "timing", "result",
+                                        "witnessed", "stale", "current", "visit_id")}
+        if pack_review:
+            values["pack_review"] = pack_review
         row = _row("home", entry["observation_id"], entry["version"], entry["created_at"], saved, reasons, group,
-                   **{k: entry[k] for k in ("place", "place_kind", "source", "starts_on", "ends_on", "timing", "result",
-                                              "witnessed", "stale", "current", "visit_id")})
+                   **values)
+        for target in entry["targets"]:
+            target.pop("instruction_version", None)
         yield row, entry
 
 
@@ -273,7 +305,7 @@ def _plans(db, rx, ctx, links, uses):
 
 def _clinical(db, rx, ctx, rows, params, gaps):
     selected, uses, links = {}, {}, {}
-    for kind, entries in (("home", _observations(db, rx)), ("problem", _problems(db, rx, links)),
+    for kind, entries in (("home", _observations(db, rx, gaps)), ("problem", _problems(db, rx, links)),
                           ("intervention", _interventions(db, rx, uses)), ("plan", _plans(db, rx, ctx, links, uses))):
         try:
             for row, detail in entries:
@@ -339,23 +371,35 @@ def audited_prescriptions(db, rx, through, *, version=None, retained_rows=False)
     """指定版までの一意な監査記録を、登録時や訂正時の行対応も含めて読む。"""
     if through < 1 or rx.get("void_kind") == "wrong_patient":
         return {}
+    key = rx["prescription_id"]
+    return audit_batch(db, rx["patient_id"], {key: through}, version=version, retained_rows=retained_rows).get(key, {})
+
+
+def audit_batch(db, patient, limits, *, version=None, retained_rows=False):
+    """同じ患者の処方ごとに指定版までの監査を一括取得する。"""
+    wanted = [[key, through] for key, through in limits.items() if through > 0]
+    if not wanted:
+        return {}
     kinds = ["pharmacy.prescription." + name for name in _EVENTS]
-    rows = db.execute(
-        "SELECT after_json,kind,json_extract(after_json,'$.version') FROM audit_events "
-        "WHERE entity_id=? AND kind IN (SELECT value FROM json_each(?)) "
-        "AND CASE WHEN json_valid(after_json) THEN json_extract(after_json,'$.patient_id')=? AND "
-        "json_extract(after_json,'$.prescription_id')=? AND json_extract(after_json,'$.version')<=? "
-        "AND (? IS NULL OR json_extract(after_json,'$.version')=?) END",
-        (rx["prescription_id"], json.dumps(kinds), rx["patient_id"], rx["prescription_id"], through, version, version))
-    editions, seen = {}, set()
-    for raw, kind, v in rows:
+    rows = db.execute("""
+        SELECT a.entity_id,a.after_json,a.kind,json_extract(a.after_json,'$.version')
+        FROM json_each(?) w JOIN audit_events a ON a.entity_id=json_extract(w.value,'$[0]')
+        WHERE a.kind IN (SELECT value FROM json_each(?))
+          AND CASE WHEN json_valid(a.after_json) THEN json_extract(a.after_json,'$.patient_id')=?
+            AND json_extract(a.after_json,'$.prescription_id')=a.entity_id
+            AND json_extract(a.after_json,'$.version')<=json_extract(w.value,'$[1]')
+            AND (? IS NULL OR json_extract(a.after_json,'$.version')=?) END""",
+        (json.dumps(wanted), json.dumps(kinds), patient, version, version))
+    result, seen = {}, set()
+    for key, raw, kind, v in rows:
+        editions = result.setdefault(key, {})
         # 読み取れない記録も同じ版の一意性の判定に含める。
         if type(v) is not int or v < 1:
             continue
-        if v in seen:
+        if (key, v) in seen:
             editions.pop(v, None)
             continue
-        seen.add(v)
+        seen.add((key, v))
         record = _audit_record(raw)
         lines = record.get("lines")
         if (type(record.get("version")) is int and record["version"] == v and record.get("void_kind") != "wrong_patient"
@@ -367,12 +411,12 @@ def audited_prescriptions(db, rx, through, *, version=None, retained_rows=False)
             if retained_rows and kind.rsplit(".", 1)[-1] in _RETAINED_COURSE:
                 record["copy_row_ids"] = list(range(1, len(lines) + 1))
             editions[v] = record
-    return editions
+    return result
 
 
-def archived_course(record):
+def archived_course(record, *, include_void=False):
     """処方変更の確認と残薬照合で、旧版を保存当時の行順で参照する。"""
-    if record.get("voided_at") is not None or not calendar_date(record.get("issued_on")):
+    if (record.get("voided_at") is not None and not include_void) or not calendar_date(record.get("issued_on")):
         return None
     lines = [dict(line, position=index) for index, line in enumerate(record["lines"], 1)]
     return dict(record, lines=lines, institution=record.get("institution") or "")
@@ -414,7 +458,7 @@ def _saved_prescription(db, rx, version):
     return saved
 
 
-def _matches_order(db, saved, order):
+def matches_order(db, saved, order):
     """A matching digest alone cannot identify the prescription edition used for a particular order."""
     if (not saved or not order["content_digest"] or saved.get("prescription_id") != order["prescription_id"]
             or saved.get("patient_id") != order["patient_id"] or saved.get("version") != order["content_version"]):
@@ -436,7 +480,7 @@ def _detail(db, rx, row, ctx, selected):
         order = dispensing.detail(db, {"id": key}, ctx)["record"]
         detail["order"] = order
         # An audit gap or digest mismatch must not silently substitute another edition.
-        if not _matches_order(db, detail["saved"], order):
+        if not matches_order(db, detail["saved"], order):
             detail["saved"] = None
     elif kind == "residual":
         entries = residuals.listing(db, patient, None, {"id": row["item_key"]})["items"]

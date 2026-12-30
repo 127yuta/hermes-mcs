@@ -99,6 +99,10 @@ def test_packet_members_are_only_the_observed_subset_in_the_original_instruction
     assert all(r["packet"]["packets_per_dose"] == 1 and r["packet"]["ends_on"] == "2026-12-23"
                and r["ends_on"] == "2026-12-27" for r in (pair, other))
     assert all("packet" not in r for r in home.history(db, patient, prescription=rx_id))
+    assert all("instruction_version" not in target for row in home.history(db, patient, prescription=rx_id)
+               for target in row["targets"])
+    with_instructions = home.history(db, patient, prescription=rx_id, include_instruction=True)
+    assert any("instruction_version" in target for row in with_instructions for target in row["targets"])
     for forged in (dict(b, instruction_version=None), dict(b, instruction_version=2), dict(b, prescription_version=1)):
         with pytest.raises(Conflict):
             _write(db, _with_packet(request, forged))
