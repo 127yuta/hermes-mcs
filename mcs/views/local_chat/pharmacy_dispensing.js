@@ -643,15 +643,23 @@ function showDispensingBoard(options = {}) {
   }
 
   const denied = "職員のログインと閲覧範囲を確認してください";
-  function changedEdition(present, recheck = null) {
+  function changedEdition(present, {recheck, savedOrder} = {}) {
     const scope = careScopeGuard(), {resident} = hc;
-    const refresh = button("一覧を更新", () => {
-      if (!refresh.isConnected || !current() || !scope() || hc.resident !== resident) return;
+    const live = () => current() && scope() && hc.resident === resident;
+    const refresh = button("一覧を更新", async () => {
+      if (!refresh.isConnected || !live()) return;
       reset();
       if (recheck) return recheck();
-      listFocus().focus();
+      const anchor = listFocus(), turn = selection, page = generation;
+      anchor.focus();
+      if (!savedOrder) return;
+      await pageRead;
+      // Return to the saved order only if it is still listed and the user hasn't moved on.
+      if (live() && turn === selection && page === generation && !document.hidden && document.activeElement === anchor)
+        entries.get(savedOrder)?.focus();
     });
-    present("指図または処方の版が変わりました", refresh);
+    const saved = savedOrder ? "指図 " + savedOrder + " を保存しました。" : "";
+    present(saved + "指図または処方の版が変わりました", refresh);
   }
 
   // A registration is already complete. Absence or ambiguity must never open the creation form.
@@ -1141,8 +1149,13 @@ function showDispensingBoard(options = {}) {
     const turn = ++selection, scope = careScopeGuard(), {resident} = hc;
     const sameScope = () => scope() && resident === hc.resident;
     const registration = expected?.fromRegistration;
-    const changed = () => changedEdition(present, registration && (() =>
-      registeredOrder(patient, prescription, registration.version, id)));
+    const changed = () => {
+      if (target?.order === id) selectTarget(visitFilter || {...target, order: null, orderKind: null, orderVersion: null});
+      return changedEdition(present, {
+        savedOrder: expected?.savedVersion != null ? id : null,
+        recheck: registration && (() => registeredOrder(patient, prescription, registration.version, id)),
+      });
+    };
     let heading, focusedStep;
     const result = el("span", "", "sr-only", {role: "status"});
     // Keep the loading heading and back button mounted, including while the tab is hidden.
@@ -1227,7 +1240,7 @@ function showDispensingBoard(options = {}) {
     } catch (error) {
       if (!current() || turn !== selection) return;
       if (!sameScope()) return present("表示範囲を確認してください");
-      if (error?.code === "version_conflict" && expected?.savedVersion == null) return changed();
+      if (error?.code === "version_conflict") return changed();
       if (registration && patientReadDenied(error)) return present(denied);
       if (registration && error?.code === "not_found") return present("登録した処方の指図が見つかりません");
       const notice = expected?.savedVersion != null ? "指図 " + id + " を保存しました。詳細を取得できませんでした。" :

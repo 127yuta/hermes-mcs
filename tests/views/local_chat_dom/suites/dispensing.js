@@ -2094,6 +2094,47 @@ async function checkOtherOrderVisit() {
   }
 }
 
+async function checkSavedOrderConflict() {
+  await withDispensingDraft(async ({root, row, model, posts}) => {
+    model.resident = true;
+    row.current_version = 3;
+    const read = sandbox.api, versions = [];
+    sandbox.api = async (route, params) => {
+      if (route.endsWith(".order")) {
+        versions.push(params.version);
+        if (params.version === 2) throw Object.assign(new Error("合成の版競合"), {code: "version_conflict"});
+      }
+      return read(route, params);
+    };
+    sandbox.showDispensingBoard({patient: 17, workTarget: {patient: 17, current: sandbox.careScopeGuard()}});
+    await settle();
+    const area = root.querySelector(".dispensing-detail");
+    await root.querySelector(".dispensing-entry").onclick();
+    const schedule = await openSchedule(root);
+    const delivery = schedule.querySelector("input"), picker = schedule.querySelector("select");
+    picker.selectedOptions = [picker.children[0]];
+    delivery.validity = {valid: true};
+    edit(delivery, "2026-12-23");
+    row.version = 2;
+    await button(schedule, "予定を保存").onclick();
+    await settle();
+    assert.match(content(area), /指図 8 を保存しました.*版が変わりました/);
+    assert.equal(button(area, "再読込"), null);
+    assert.equal(button(area, "予定を保存"), null);
+    row.version = 3;
+    await button(area, "一覧を更新").onclick();
+    await settle();
+    const fresh = root.querySelector(".dispensing-entry");
+    assert.equal(document.activeElement, fresh);
+    await fresh.onclick();
+    await settle();
+    assert.deepEqual(versions, [1, 2, 3]);
+    assert.match(content(area), /工程の記録/);
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0][0], "pharmacy/dispensing.schedule");
+  });
+}
+
 async function checkSavedOrder() {
   for (const create of [true, false]) {
     for (const change of [null, {visit_created_at: 126}, {version: 3}, {kind: "temporary"}]) {
@@ -2349,6 +2390,6 @@ async function checkMixedAuditRoles() {
 module.exports = [whenPharmacy(direct(checkDispensingBoard)), whenPharmacy(direct(checkRegistrationLink)),
   whenPharmacy(collected("1793 事務と薬剤師が同じ監査待ち指図を開く", checkMixedAuditRoles)),
   ...[checkRegisteredOrderResolution, checkPharmacistOrderReview, checkMissingInstructionTarget, checkInstructionPrescriptionVersion, checkEpisodeNavigation, checkPharmacyWorkflow,
-    checkSelectedVisit, checkOtherOrderVisit, checkResumeOrder, checkAuditDraft, checkOrderDraft, checkSavedOrder,
+    checkSelectedVisit, checkOtherOrderVisit, checkResumeOrder, checkAuditDraft, checkOrderDraft, checkSavedOrder, checkSavedOrderConflict,
     checkOlderDispensingPrescriptions, checkDispensingPageChanges, checkChangeImpactDispensingRegression]
     .map(check => whenPharmacy(collected(check.name, check)))];
