@@ -114,10 +114,10 @@ def _rows(db, rx, source, result):
             _values(by_key[book["line_key"]], "notebook_actual", dict(ref, issued_on=book["dispensed_on"]),
                     {"days": book["days"], "times": book["fields"]["times"]["source"]})
     for use in result["uses"]:
-        confirmed = use["state"] == "active"
-        # 元の行が変わった場合は、同名でも今回の行に使用量を付けない。
-        if confirmed or (use["state"] == "recheck" and "name_only" in use["reasons"] and use["line_key"] in by_key):
-            _values(by_key[use["line_key"]], "residual_applied", ref,
+        key = use.get("resolved_line_key") or use["line_key"]
+        confirmed = use["state"] == "active" or "resolved_line_key" in use
+        if confirmed or (use["state"] == "recheck" and "name_only" in use["reasons"] and key in by_key):
+            _values(by_key[key], "residual_applied", ref,
                     {"amount": use["used_quantity"], "unit": use["unit"]}, confirmed=confirmed)
     rows = list(by_key.values())
     _history(db, rx, source, rows)
