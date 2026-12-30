@@ -9,8 +9,13 @@ import homecare_api
 from homecare_records import InvalidFields
 import homecare_testkit as kit
 import local_chat_pharmacy_read
+import pharmacy_dispensing_lifecycle as lifecycle
 import pharmacy_evidence_resume as resume
+from homecare_store import transaction
+from techo_testkit import oral_rp
+from test_pharmacy_dispensing_ordered_pairs import _pairs
 from test_pharmacy_medication_changes import _drug, _world
+from test_pharmacy_residual_dispensing import ResidualDispensing, _drug as residual_drug
 
 
 class ResumeTest(TestCase):
@@ -179,3 +184,34 @@ class ResumeTest(TestCase):
             with self.assertRaises(InvalidFields):
                 self.send("compare", recheck_id=[])
         self.assertFalse(self.store._entries)
+
+    def test_unmatched_dispensing_rows_allow_prepare_capture_and_scoped_invalidation(self):
+        fixture = ResidualDispensing()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        pid = fixture.issue(residual_drug(), residual_drug(2, rp=2))
+        fixture.db.execute("UPDATE pharmacy_prescription_lines SET position=5 WHERE prescription_id=? AND position=2",
+                           (pid,))
+        pairs = [*_pairs(1), {"source_position": 2, "unmatched_reason": "added"},
+                 {"prescription_position": 5, "unmatched_reason": "missing"}]
+        source = fixture.link(pid, lines=oral_rp(1) + oral_rp(2), pairs=pairs)
+        base = dict(patient_id=fixture.patient, id=pid, expected_version=1)
+        session = dict(staff_id=fixture.actor, resident=True, auth_method="session", session_tag="signed-in-dispensing")
+        with (patch.object(self, "db", fixture.db), patch.object(self, "base", base),
+              patch.object(self, "session", session)):
+            prepared = self.send("prepare", allowed={11})
+            self.assertEqual(prepared["status"], "prepared")
+            self.assertEqual(prepared["positions"], [1, 5])
+            capture = self.send("capture", expected_revision=prepared["revision"], allowed={11},
+                                targets=[dict(position=1, sources=["changes"])])
+            self.assertEqual(capture["status"], "captured")
+            self.assertEqual(self.send("compare", recheck_id=capture["recheck_id"], allowed={11})["status"], "unchanged")
+
+            with transaction(fixture.db):
+                lifecycle.change_tx(fixture.db, kit.REGISTRY, fixture.patient, source,
+                                    **fixture.access, expected_patient_version=1, expected_version=2,
+                                    action="void", reason="duplicate")
+            result = self.send("compare", recheck_id=capture["recheck_id"], allowed={11})
+            self.assertEqual(set(result["targets"]), {1})
+            self.assertEqual(result["targets"][1]["invalidated_axes"], ["current_quantity"])
+            self.assertNotIn("evidence_refs", json.dumps(result))
