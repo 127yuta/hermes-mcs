@@ -1342,12 +1342,12 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
     choose(trigger, {plan, outside: "うち表示外 " + outside + "剤", current: () => current() && !stale()});
   };
   // The previous end explains the selection. It is never a proposed start.
-  const reference = (trigger, source, eligible, current, reveal) => {
+  const reference = (trigger, initial, current, reveal, refresh) => {
     const valid = grid.operationScope();
     const plan = rxBatchPlan(grid, "started_on");
     const stale = rxBatchStale(grid, "started_on", plan);
-    const items = plan.filter(item => eligible.has(item.rp) && !item.reason && !item.before);
-    if (!valid() || !current() || !items.length || items.length !== eligible.size) return;
+    const available = plan.filter(item => initial.candidates.has(item.rp) && !item.reason && !item.before);
+    if (!valid() || !current() || available.length !== initial.candidates.size) return;
     const reasons = {
       prn_not_eligible: "頓服", injection_not_eligible: "注射", mixed_rp: "対象外の薬を含む剤",
       different_previous_end: "前回の終了日が異なる", residual_conflict: "残薬と不一致", residual_unknown: "残薬が不明",
@@ -1355,67 +1355,111 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
       new_or_added_line: "新規・追加薬", duplicate: "重複あり", existing_period_preserved: "期間を入力済み",
       explicitly_cleared: "日付を消去済み", manual_edited: "手入力済み", original_start_specified: "原本指定あり",
     };
+    const {source} = initial;
     let impact;
     rxBatchDialog(trigger, "定期の開始日を指定", patientId, valid, (body, done) => {
       const label = source.unconfirmed_reason.has_non_regular_mix ? "頓服などを含む・期間未確定" : "期間未確定";
       const choices = el("div", null, "rx-prep-members", {role: "group", "aria-label": "開始日を入れる剤"});
+      const outside = el("p", "", "hc-quiet");
       const date = el("input", null, "", {type: "date"});
       const apply = el("button", "選んだ剤に反映", "button button-primary", {type: "button", disabled: true});
       const status = el("span", "", "hc-quiet", {role: "status"});
       const checks = new Map();
-      const selected = () => items.filter(item => checks.get(item).checked);
-      let requested = [];
+      const selected = () => available.filter(item => checks.get(item)?.checked);
+      const live = () => body.closest("dialog")?.open && valid() && current() && !stale();
+      let day = source.reference_previous_ended_on, generation = 0, requested = [];
       impact = grid.scheduleImpact.proposal(date, "started_on", () =>
-        valid() && current() && !stale() && requested.length === selected().length &&
-        selected().every((target, i) => target === requested[i]));
+        live() && requested.length === selected().length && selected().every((target, i) => target === requested[i]));
       const update = () => {
-        const count = selected().length;
-        status.textContent = count + " / " + items.length + "剤";
-        apply.disabled = !count || !date.value || date.validity?.valid === false;
+        generation++;
         requested = selected();
+        status.textContent = requested.length + " / " + checks.size + "剤";
+        apply.disabled = !requested.length || !date.value || date.validity?.valid === false;
         impact.show(requested, apply.disabled ? null : date.value);
       };
-      for (const item of items) {
-        const check = el("input", null, "", {type: "checkbox"});
-        checks.set(item, check);
-        check.addEventListener("change", update);
-        const names = item.rows.map(row => row.inputs.drug_name.value).join("、");
-        choices.append(el("label", null, "rx-batch-check", check, el("span", null, "rx-batch-caption",
-          el("strong", "剤" + item.rp.number + "　" + names), "　" + item.rp.inputs.days.value + "日分")));
-      }
-      const excluded = source.excluded_rps.map(row => {
-        const code = Object.keys(reasons).find(key => row.reasons.includes(key));
-        return "剤" + row.rp_no + "　" + (reasons[code] || "個別に確認");
-      });
-      body.append(el("strong", "前回の記録　" + source.reference_previous_ended_on + "まで"),
-        el("p", "処方" + source.reference_prescription_id + "・第" + source.reference_previous_version + "版　" + label, "hc-quiet"),
-        choices);
-      if (excluded.length) body.append(el("p", "対象外　" + excluded.join(" ／ "), "hc-quiet"));
-      body.append(rxLabeled("今回の開始日", date), impact.box, el("div", null, "hc-inline", status, apply));
+      const show = ({source, eligible}) => {
+        for (const item of available) {
+          if (!eligible.has(item.rp)) continue;
+          const check = el("input", null, "", {type: "checkbox"});
+          checks.set(item, check);
+          check.addEventListener("change", update);
+          const names = item.rows.map(row => row.inputs.drug_name.value).join("、");
+          choices.append(el("label", null, "rx-batch-check", check, el("span", null, "rx-batch-caption",
+            el("strong", "剤" + item.rp.number + "　" + names), "　" + item.rp.inputs.days.value + "日分")));
+        }
+        const excluded = source.excluded_rps.filter(row => day || !available.some(item => item.rp.number === row.rp_no))
+          .map(row => {
+            const code = Object.keys(reasons).find(key => row.reasons.includes(key));
+            return "剤" + row.rp_no + "　" + (reasons[code] || "個別に確認");
+          });
+        outside.textContent = excluded.length ? "対象外　" + excluded.join(" ／ ") : "";
+        date.disabled = !checks.size;
+        if (day) update();
+        else status.textContent = "前回の終了日を選んでください。";
+      };
+      // Switching dates retires both the schedule and any delayed preview, even on a round trip.
+      const verify = async proceed => {
+        const turn = ++generation;
+        apply.disabled = true;
+        status.textContent = "前回の記録と対象を照合しています…";
+        const latest = await refresh(day).catch(() => null);
+        if (turn !== generation || !body.closest("dialog")?.open) return;
+        if (!latest || !live()) {
+          status.textContent = "前回の記録と対象を照合できません。閉じて処方内容を確認してください。";
+          return;
+        }
+        proceed(latest);
+      };
+      const context = el("p", "処方" + source.reference_prescription_id + "・第" + source.reference_previous_version + "版　" + label, "hc-quiet");
+      let first;
+      if (source.reference_end_groups) {
+        const title = "前回の終了日";
+        const dates = el("div", null, "rx-prep-members", {role: "radiogroup", "aria-label": title});
+        body.append(el("strong", title), context, dates);
+        for (const {ended_on, rp_nos} of source.reference_end_groups) {
+          const radio = el("input", null, "", {type: "radio", name: "rx-reference-end", value: ended_on, checked: day === ended_on});
+          if (!first || radio.checked) first = radio;
+          dates.append(el("label", null, "rx-batch-check", radio,
+            el("span", ended_on + "まで　" + rp_nos.map(n => "剤" + n).join("・"))));
+          radio.addEventListener("change", () => {
+            if (!radio.checked || !live()) return;
+            day = ended_on;
+            impact.reset();
+            checks.clear();
+            choices.replaceChildren();
+            outside.textContent = "";
+            date.value = "";
+            date.disabled = true;
+            verify(show);
+          });
+        }
+      } else body.append(el("strong", "前回の記録　" + day + "まで"), context);
+      body.append(choices, outside, rxLabeled("今回の開始日", date), impact.box, el("div", null, "hc-inline", status, apply));
       date.addEventListener("input", update);
       date.addEventListener("change", update);
       apply.onclick = () => {
         if (apply.disabled || !date.value || date.validity?.valid === false || !selected().length) return;
-        if (!valid() || !current() || stale()) {
+        if (!live()) {
           status.textContent = "対象が変わりました。閉じて選び直してください。";
           apply.disabled = true;
           return;
         }
-        const targets = selected();
-        impact.apply(() => done(() => {
-          const changes = write(targets, date.value, false);
+        const targets = selected(), value = date.value;
+        const commit = () => done(() => {
+          const changes = write(targets, value, false);
           if (!changes.length) return;
           // This is a manual choice, but the operator consulted an unconfirmed record.
           grid.usedStartReference = true;
           const summary = changes.map(item => "剤" + item.rp.number).join("・") +
-            "　開始日 " + date.value + "（前回第" + source.reference_previous_version + "版を参照）";
+            "　開始日 " + value + "（前回第" + source.reference_previous_version + "版を参照）";
           rxRememberDates(grid, changes, summary, "開始日");
           grid.edited();
           reveal(changes[0].input);
-        }));
+        });
+        impact.apply(() => verify(commit));
       };
-      update();
-      return checks.get(items[0]);
+      show(initial);
+      return first || checks.values().next().value;
     }, {dismiss: () => impact.reset()});
   };
   return {refresh, apply, choose, continuation, changeGroup, reference};
