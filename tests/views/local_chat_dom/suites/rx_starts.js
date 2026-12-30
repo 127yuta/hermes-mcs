@@ -43,8 +43,9 @@ async function checkRxStarts() {
 async function checkRegularStarts() {
   const day = "2026-12-18", preview = "pharmacy/prescription.preview";
   for (const mode of ["same", "key", "preview", "keyAfter", "during", "remove", "restore", "group", "partial", "paper", "later", "manual", "end",
-    "clear", "clearEnd", "retype", "retypeEnd", "stale", "failure"]) {
-    const h = rxWorkspaceHarness();
+    "clear", "clearEnd", "retype", "retypeEnd", "stale", "failure", "empty", "link", "linkAfter"]) {
+    const linked = mode === "link" || mode === "linkAfter";
+    const h = rxWorkspaceHarness({pharmacist: linked});
     try {
       const lines = Array.from({length: 6}, (_, i) => rxElectronicLine("合成錠" + i, {
         rp_no: Math.floor(i / 2) + 1, drug_code: String(690000001 + i),
@@ -53,8 +54,17 @@ async function checkRegularStarts() {
       const source = rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), effective_source_id: 31,
         prep_groups: [], mixes: []});
       h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
+      const book = {patient_id: 1, read_source_id: 81, version: 4, state: "pending", read_source_kind: "techo",
+        dispensed_on: day, source_institution: "合成医院", lines: [{position: 1, drug_name: "合成錠0"}]};
+      h.answers["hc/pharmacy/dispensing-sources"] = {items: [book], revision: "1", more: false};
       let release;
       h.writes[preview] = async body => {
+        if (body.dispensing_link || mode === "empty") return rxChecked(body, {
+          ...(body.regular_starts && {regular_starts: {lines: [], carryover: null}}),
+          ...(body.dispensing_link && {digest: null, dispensing_link: {source: book, pairs: [], unmatched: [],
+            comparisons: [], proposals: [{source_position: 1, prescription_position: 1}]},
+            three_layer: {layers: {dispensed: {present: true, lines: book.lines}}}}),
+        });
         if (!body.regular_starts) return rxChecked(body);
         if (mode === "failure") throw new Error("合成の取得失敗");
         if (["during", "stale"].includes(mode)) await new Promise(resolve => {release = resolve;});
@@ -130,7 +140,20 @@ async function checkRegularStarts() {
         if (mode === "retype") h.type(form, day, started_on);
         if (mode === "retypeEnd") h.type(form, "2026-12-24", ended_on);
       }
-      if (mode === "key" || mode === "keyAfter") h.press(form, "Enter", {ctrlKey: true});
+      if (linked) {
+        if (mode === "linkAfter") {
+          h.flush();
+          await settle();
+          assert.equal(started_on.value, day);
+        }
+        const choice = form.querySelector(".rx-dispensing-choice");
+        choice.value = "load";
+        await choice.onchange();
+        choice.value = "held-81";
+        await choice.onchange();
+        h.review(() => null);
+      }
+      if (mode === "key" || mode === "keyAfter" || mode === "linkAfter") h.press(form, "Enter", {ctrlKey: true});
       else {
         const pending = button(form, "同じ内容").onclick();
         if (mode === "during") {
@@ -143,7 +166,17 @@ async function checkRegularStarts() {
       }
       await settle();
       assert.equal(form.querySelector('[name="start_all"]').value, "");
-      if (mode === "failure") {
+      if (linked) {
+        const body = h.posts.at(-1)[1];
+        assert.equal(body.dispensing_link.read_source_id, 81);
+        assert.equal(body.regular_starts, undefined);
+        assert.equal(body.carryover, undefined);
+        assert.ok(body.values.lines.every(line => !line.started_on && !line.ended_on));
+        assert.equal(h.reviews.length, 1);
+        assert.equal(h.created().length, 0);
+        continue;
+      }
+      if (mode === "failure" || mode === "empty") {
         assert.equal(h.reviews.length + h.created().length, 0);
         assert.equal(started_on.value, "");
         continue;

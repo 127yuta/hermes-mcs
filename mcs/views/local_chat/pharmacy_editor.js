@@ -2185,7 +2185,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       !invalidDate(started_on) && !invalidDate(ended_on) && !rp.carry().endCleared;
   };
   const wantsStarts = ({input, periods, submitted}) => !current && !read && !regularCopy && selectedSource &&
-    periods && !adopted && !startsRemoved && input.prescription_kind === "regular" && input.issued_on &&
+    periods && !adopted && !startsRemoved && !dispensingLink() && input.prescription_kind === "regular" && input.issued_on &&
     submitted.sent.some(({rp, row}) => row.loadedPosition && rp.inputs.form.value === "1" && canFill(rp));
   const retireStarts = () => {
     if (!selectedSource && !adopted || !startsRemoved && adopted?.matches()) return;
