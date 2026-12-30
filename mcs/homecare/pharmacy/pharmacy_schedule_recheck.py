@@ -13,7 +13,7 @@ def _digest(value):
 
 
 def _row_stamps(before, after, result):
-    """比較に使う根拠を薬ごとに限定する。処方全体の版は別に照合する。"""
+    """薬ごとの根拠に、全行に関係する処方の版と発行日を含める。"""
     left, right = before["lines"], after["lines"]
     details = [list(entries) for entries in before["inquiry_revisions"]]
     for item in before["instructions"]:
@@ -25,10 +25,13 @@ def _row_stamps(before, after, result):
         previous = item.get("previous") or {}
         if not previous.get("prescription_id") and previous.get("position"):
             details[previous["position"] - 1].append(item)
-    for collection in (before["groups"], before["mixes"]):
-        for item in collection:
-            for n in item.get("positions", ()):
-                details[n - 1].append(item)
+    for item in before["groups"]:
+        for n in item["positions"]:
+            details[n - 1].append(item)
+    mixes = {item["mix_no"]: item for item in before["mixes"]}
+    for line, items in zip(left, details, strict=True):
+        if mix := mixes.get(line.get("mix_no")):
+            items.append(mix)
     # 共有する剤の一部を別の剤に移した場合、残った行も元の一括操作から外す。
     members = {}
     for line in left:
@@ -40,8 +43,8 @@ def _row_stamps(before, after, result):
     stamps = []
     for old, new, items, row in zip(left, right, details, result["lines"], strict=True):
         # 同じ行に薬を入れ替えた場合と、同じ薬の条件だけを編集した場合を区別する。
-        course = payload_hash([old, new, items, members.get(row["rp_no"]), row["input"],
-                               row["before"], row["after"], row["reasons"]])
+        course = payload_hash([before["prescription_version"], before["issued_on"], old, new, items,
+                               members.get(row["rp_no"]), row["input"], row["before"], row["after"], row["reasons"]])
         # 日数を揃えた群の場合、新たに同じ日数になった行も未選択のまま案内する。
         candidate = (operation["kind"] != "line" and operation["days_input"] == "prescription_days"
                      and not row["reasons"] and (not match_days or old.get("days") in days))

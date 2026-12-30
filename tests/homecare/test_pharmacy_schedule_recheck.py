@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 from unittest import TestCase
+from unittest.mock import patch
 
 from homecare_records import InvalidFields
 import homecare_testkit as kit
@@ -95,6 +96,48 @@ class ScheduleRecheck(TestCase):
         self.assertIn("scope_mismatch", changed["validation"]["stale_reasons"])
         self.assertEqual(changed["continued_targets"], [])
         self.assertEqual(changed["newly_eligible_lines"], [])
+
+    def test_daily_instruction_keeps_fixed_end_when_shortening_days(self):
+        self.values["lines"] = [_bid(ended_on="2027-01-28")]
+        self.values["instructions"] = [dict(kind="schedule", origin=dict(kind="manual"), status="confirmed",
+                                            targets=[dict(scope="line", number=1)], value=dict(pattern="daily"))]
+        result = self.lookup(_request(dict(position=1, days=21), kind="line"))
+        row, = result["lines"]
+        self.assertEqual(row["after"]["ends_on"], "2027-01-28")
+        self.assertIn("manual_input_conflict", row["reasons"])
+        self.assertFalse(result["validation"]["applicable"])
+
+    def test_mix_notes_only_drop_the_mixed_rp(self):
+        self.values["lines"] = [_bid(mix_no=1), _bid("B", mix_no=1), _bid("C", 2)]
+        self.values["mixes"] = [dict(mix_no=1, rp_no=1, ratio_text="1:1", note="合成変更前")]
+        request = _request(*(dict(position=n, days=14) for n in (1, 2, 3)))
+        shown = self.lookup(request)
+        self.assertTrue(shown["validation"]["applicable"])
+        for key, value in (("note", "合成変更後"), ("ratio_text", "1:2")):
+            with self.subTest(key=key), patch.dict(self.values["mixes"][0], {key: value}):
+                changed = self.stale(shown, request)
+                self.assertIn("shared_mismatch", changed["validation"]["stale_reasons"])
+                self.assertEqual([g["positions"] for g in changed["dropped_targets"]], [[1, 2]])
+                self.assertEqual([g["positions"] for g in changed["continued_targets"]], [[3]])
+
+    def test_issue_date_changed_after_preview(self):
+        shown = self.lookup(self.plan)
+        self.values["issued_on"] = "2026-12-31"
+        changed = self.stale(shown)
+        self.assertEqual(changed["continued_targets"], [])
+        self.assertIn("change_date_mismatch", changed["validation"]["stale_reasons"])
+
+    def test_new_prescription_edition_does_not_inherit_old_selection(self):
+        w = self.case.w
+        saved = w.create("2027-01-01", self.values["lines"])
+        self.values.pop("patient_id")
+        key = saved["prescription_id"]
+        shown = self.lookup(self.plan, id=key, expected_version=saved["version"])
+        edited = w.update(saved, note="合成備考")
+        self.values["note"] = edited["note"]
+        changed = self.stale(shown, id=key, expected_version=edited["version"])
+        self.assertIn("versions_mismatch", changed["validation"]["stale_reasons"])
+        self.assertEqual(changed["continued_targets"], [])
 
     def test_future_stop_only_holds_the_affected_course(self):
         previous = self.case.previous()

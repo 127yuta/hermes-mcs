@@ -278,18 +278,48 @@ class ScheduleProposal(TestCase):
                                               registry=kit.REGISTRY, actor=self.w.actor)
         return dict(prescription_id=prior["prescription_id"], version=prior["version"], position=1)
 
+    def reflect_line(self, saved, other, line):
+        draft = self.inquiry("save", values={"patient_id": self.w.pid, "prescription_id": saved["prescription_id"],
+                             "category": "residual", "target_drug": line["drug_name"], "kind": "inquiry",
+                             "content": "合成の照会", "rationale": "合成の理由", "to_whom": "合成医", "channel": "phone"})
+        sent = self.inquiry("send", draft, sent_at="2027-01-01T08:00")
+        answered = self.inquiry("answer", sent, answered_at="2027-01-01T09:00", answer="合成回答", answer_source="合成医")
+        self.inquiry("resolve", answered, status="reflected", reflected_prescription_id=other["prescription_id"])
+
     def reflected(self, lines):
         saved = self.w.create("2027-01-01", self.values["lines"])
         self.values.pop("patient_id")
         other = self.w.create("2027-01-01", lines, institution="合成医療機関")
         for line in lines:
-            draft = self.inquiry("save", values={"patient_id": self.w.pid, "prescription_id": saved["prescription_id"],
-                                 "category": "residual", "target_drug": line["drug_name"], "kind": "inquiry",
-                                 "content": "合成の照会", "rationale": "合成の理由", "to_whom": "合成医", "channel": "phone"})
-            sent = self.inquiry("send", draft, sent_at="2027-01-01T08:00")
-            answered = self.inquiry("answer", sent, answered_at="2027-01-01T09:00", answer="合成回答", answer_source="合成医")
-            self.inquiry("resolve", answered, status="reflected", reflected_prescription_id=other["prescription_id"])
+            self.reflect_line(saved, other, line)
         return {"id": saved["prescription_id"], "expected_version": saved["version"]}
+
+    def check_inquiry_change(self, *, cancel):
+        saved = self.w.create("2027-01-01", self.values["lines"])
+        self.values.pop("patient_id")
+        original = {"id": saved["prescription_id"], "expected_version": saved["version"]}
+        line = _bid(days=21)
+        other = self.w.create("2027-01-01", [line], institution="合成医療機関")
+        self.reflect_line(saved, other, line)
+        request = _request(dict(position=1, effective_days=21), mode="effective_days")
+        shown = self.lookup(request, **original)
+        self.assertTrue(shown["validation"]["applicable"])
+        if cancel:
+            prescriptions.void(self.db, other["prescription_id"], "entry_error", "合成取消",
+                               expected_version=other["version"], actor=self.w.actor)
+        else:
+            self.reflect_line(saved, other, line)
+        result = self.lookup(dict(request, expected_revision=shown["revision"], expected_recheck=shown["recheck"]),
+                             **original)
+        self.assertTrue(result["validation"]["stale"])
+        self.assertFalse(result["validation"]["applicable"])
+        self.assertFalse(self.lookup(request, **original)["validation"]["applicable"])
+
+    def test_recheck_voided_reflection(self):
+        self.check_inquiry_change(cancel=True)
+
+    def test_recheck_conflicting_responses(self):
+        self.check_inquiry_change(cancel=False)
 
     def extension(self, event):
         prior = self.previous()

@@ -134,6 +134,14 @@ class PharmacySchedulePreviewTests(TestCase):
         moved = build([before], [moved_after], op=operation("started_on", rp_nos=(1,)))
         self.assertIn("fixed_end_moved", moved["lines"][0]["reasons"])
 
+    def test_interval_with_no_day_unit_never_treats_new_days_as_calendar_days(self):
+        before = line(days=14, interval_days=2, extension={"fixed_end": "2026-02-06", "findings": []})
+        result = build([before], [dict(before, days=28)], op=operation("line"))
+        row, = result["lines"]
+        self.assertEqual((row["before"]["dosing_days"], row["after"]["dosing_days"]), (14, 14))
+        self.assertIn("manual_input_conflict", row["reasons"])
+        self.assertFalse(result["auto_applicable"])
+
     def test_new_overlap_with_a_future_stop_holds_only_the_changed_line(self):
         finding = {"kind": "medication-change", "reference": "synthetic-stop", "reasons": ["stop"], "timing": None,
                    "starts_on": "2026-01-20", "ends_on": None}
@@ -244,7 +252,8 @@ class PharmacySchedulePreviewTests(TestCase):
         self.assertIn("added_after_selection", rows[3]["reasons"])
 
     def test_previous_end_difference_uses_only_after_first_dose_and_confirmed_previous_end(self):
-        for reason in ("period_conflict", "previous_period_unknown", "explicit_end_mismatch", "previous_days_invalid"):
+        for reason in ("period_conflict", "previous_period_unknown", "explicit_end_mismatch", "previous_days_invalid",
+                       "substituted_date_forbidden", "previous_period_reversed"):
             with self.subTest(reason=reason):
                 result = build([line()], [line(reasons=[reason])])
                 self.assertIsNone(result["lines"][0]["diff"]["previous_end_diff_days"])

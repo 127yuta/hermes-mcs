@@ -38,7 +38,8 @@ _BASIS_COMPARE_KEYS = (
     "end_derivation", "previous_started_on", "previous_ended_on", "previous_span_days", "previous_days",
 )
 _UNCONFIRMED_PREVIOUS = {"period_unconfirmed", "previous_voided", "previous_version_mismatch", "period_version_mismatch",
-                         "previous_period_unknown", "period_conflict", "explicit_end_mismatch", "previous_days_invalid"}
+                         "previous_period_unknown", "period_conflict", "explicit_end_mismatch", "previous_days_invalid",
+                         "substituted_date_forbidden", "previous_period_reversed"}
 
 
 def _require(ok, field):
@@ -333,6 +334,28 @@ def _comparison_status(before, after):
     return "changed"
 
 
+def _fixed_end_problems(before, after, fixed):
+    """展開結果は固定終了日で打ち切られるので、入力日数がその日と合うかも調べる。"""
+    plan = after["plan"]
+    days = after["schedule_days"]
+    changed = days != before["schedule_days"]
+    kind = after["line"].get("days_kind")
+    courses = plan["basis"].get("courses") or ()
+    if (plan["ends_on"] and plan["ends_on"] > fixed) or any(day > fixed for day, _ in after["doses"]):
+        return {"fixed_end_exceeded"}
+    if kind == "dose_days":
+        return {"manual_input_conflict"} if changed and days != plan["dosing_days"] else set()
+    if courses and not changed:
+        return set()
+    if not kind and any(c["pattern"] != "daily" or c["interval_days"] not in (None, 1) for c in courses):
+        # 非連日で日数の意味が明示されていない場合は、暦日数と仮定しない。
+        return {"manual_input_conflict"}
+    end = period_end(plan["starts_on"], days)
+    if end and end > fixed:
+        return {"fixed_end_exceeded"}
+    return {"manual_input_conflict"} if changed and end != fixed else set()
+
+
 def _pair_problems(before, after, operation, basis_changes):
     if before is None:
         return {"added_after_selection"}
@@ -359,14 +382,7 @@ def _pair_problems(before, after, operation, basis_changes):
     fixed = old["fixed_end"] or new["fixed_end"]
     plan = after["plan"]
     if fixed:
-        # 明示末で展開が止まっていても、連日分の入力が末を越える場合を見落とさない。
-        end = plan["ends_on"]
-        if new.get("days_kind") != "dose_days" and not plan["basis"].get("courses"):
-            end = period_end(plan["starts_on"], after["schedule_days"]) or end
-            if end and end < fixed and before["schedule_days"] != after["schedule_days"]:
-                reasons.add("manual_input_conflict")
-        if end and end > fixed or any(day > fixed for day, _ in after["doses"]):
-            reasons.add("fixed_end_exceeded")
+        reasons.update(_fixed_end_problems(before, after, fixed))
     if operation["days_input"] in ("on_hand_days", "dispensing_plan_days") and before["schedule_days"] != after["schedule_days"]:
         reasons.add("unconfirmed_shortening_basis")
     if after["overlaps"] - before["overlaps"]:
