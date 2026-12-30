@@ -9,6 +9,7 @@ from unittest.mock import patch
 from homecare_records import InvalidFields
 import homecare_store
 import homecare_testkit as kit
+import pharmacy_change_impact as impact
 import pharmacy_onetime_packaging as packaging
 import pharmacy_onetime_store as store
 import pharmacy_prep
@@ -431,6 +432,42 @@ class OnetimeStore(TestCase):
         self.assertEqual(self.carry(noted), {"action": "unset"})
         self.refused("onetime.expired", self.update, noted,
                      onetime={"echo": second["onetime"], "clear": True})
+
+    def test_unmarked_stop_does_not_expire_the_mark_after_a_note_correction(self):
+        second = self.three_drugs()
+        self.w.create("2026-11-10", _lines("2026-11-10", names="C"), kind="temporary", institution="合成別院",
+                      changes=[_item("stop", start="2026-11-10", previous=_ref(second, 3), confirmation="pending",
+                                     pending_reason="period")])
+        lines = _lines(THIRD, names="ABC")
+        self.assertEqual(self.carry(second, lines=lines)["action"], "restore")
+        noted = self.update(second, onetime={"echo": second["onetime"]}, note="合成の訂正")
+        self.assertEqual(self.carry(noted, lines=lines)["action"], "restore")
+        cleared = self.update(noted, onetime={"echo": second["onetime"], "clear": True}, note="合成の解除")
+        self.assertIsNone(self.column(cleared))
+        self.assertEqual(self.carry(cleared, lines=lines), {"action": "carry"})
+
+    def test_marked_stop_still_expires_the_mark_after_a_note_correction(self):
+        second = self.three_drugs()
+        self.w.create("2026-11-10", _lines("2026-11-10", names="C"), kind="temporary", institution="合成別院",
+                      changes=[_item("stop", start="2026-11-10", previous=_ref(second, 1), confirmation="pending",
+                                     pending_reason="period")])
+        self.assertEqual(self.carry(second), {"action": "unset"})
+        noted = self.update(second, onetime={"echo": second["onetime"]}, note="合成の訂正")
+        self.assertEqual(self.carry(noted), {"action": "unset"})
+        self.refused("onetime.expired", self.update, noted,
+                     onetime={"echo": second["onetime"], "clear": True})
+
+    def test_missing_prior_edition_keeps_the_stop_unknown_and_protected(self):
+        second = self.three_drugs()
+        self.w.create("2026-11-10", _lines("2026-11-10", names="C"), kind="temporary", institution="合成別院",
+                      changes=[_item("stop", start="2026-11-10", previous=_ref(second, 3), confirmation="pending",
+                                     pending_reason="period")])
+        noted = self.update(second, onetime={"echo": second["onetime"]}, note="合成の訂正")
+        lines = _lines(THIRD, names="ABC")
+        with patch.object(impact, "archived_prescriptions", return_value={}):
+            self.assertEqual(self.carry(noted, lines=lines), {"action": "unset"})
+            self.refused("onetime.expired", self.update, noted,
+                         onetime={"echo": second["onetime"], "clear": True})
 
     def test_evidence_never_overwrites_an_audited_field(self):
         second = self.marked()

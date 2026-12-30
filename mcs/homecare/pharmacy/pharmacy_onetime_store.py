@@ -37,17 +37,39 @@ def _on(rx, order, rows):
         return True  # 対象を解けない指示は、対象行に掛かるものとして守る。
 
 
+def _stop_reaches(source, position, rx, rows):
+    """別版の行を指す中止が対象行に及ぶか。確実に別の行のときだけ外す。"""
+    if not positive(position) or position > len(source["lines"]):
+        return True
+    import pharmacy_regular_history as history
+
+    try:
+        old_keys = history.correction_keys(source)
+        new_keys = history.correction_keys(rx)
+    except (IndexError, KeyError, TypeError, ValueError):
+        return True
+    for row in rows:
+        if not positive(row) or row > len(new_keys):
+            return True
+        old, origin = old_keys[position - 1]
+        new, target = new_keys[row - 1]
+        if not ((origin and target and origin != target) or (old and new and old != new)):
+            return True
+    return False
+
+
 def _stopped(db, rx, rows, changes):
     """対象行を指す中止・休薬があるか。確認待ちも含む。
 
     ``previous`` に処方がない指定は、その中止を持つ処方自身の行を指す。``changes`` は保存前の今回の下書きで、
-    他の処方を指す指定だけを見る。版が違う指定は行順が変わり得るので、対象行と同じに扱う。"""
+    他の処方を指す指定だけを見る。版が違う指定は指定された版の行と照合し、同じ行かどうか分からないときは
+    対象行に掛かるものとして守る。"""
     stored = db.execute("SELECT prescription_id,medication_changes FROM pharmacy_prescriptions "
                         "WHERE patient_id=? AND voided_at IS NULL AND medication_changes IS NOT NULL", (rx["patient_id"],))
     items = [(row[0], item) for row in stored for item in json.loads(row[1])]
     items += [(rx.get("prescription_id"), item) for item in rx.get("medication_changes", ())]
     items += [(None, item) for item in changes if "prescription_id" in item.get("previous", {})]
-    live = None
+    referenced = []
     for owner, item in items:
         previous = item.get("previous")
         if item.get("relation") not in ("stop", "hold") or not previous:
@@ -56,10 +78,24 @@ def _stopped(db, rx, rows, changes):
             if owner == rx.get("prescription_id") and previous["position"] in rows:
                 return True
         elif previous["prescription_id"] == rx.get("prescription_id"):
-            live = live or db.execute("SELECT version FROM pharmacy_prescriptions WHERE prescription_id=?",
-                                      (rx["prescription_id"],)).fetchone()[0]
-            if previous["version"] != live or previous["position"] in rows:
-                return True
+            if previous["version"] == rx.get("version"):
+                if previous["position"] in rows:
+                    return True
+            else:
+                referenced.append((previous["version"], previous["position"]))
+    if not referenced:
+        return False
+    if any(not positive(version) for version, _ in referenced):
+        return True
+    import pharmacy_medication_changes as medication
+
+    key = rx["prescription_id"]
+    courses = medication.load_courses(db, rx["patient_id"], {key})
+    editions = medication.source_editions(db, courses, {(key, version) for version, _ in referenced})
+    for version, position in referenced:
+        source = editions.get((key, version))
+        if source is None or _stop_reaches(source, position, rx, rows):
+            return True
     return False
 
 
