@@ -24,6 +24,8 @@ _EXCLUDED_KINDS = frozenset({"prn", "topical", "injection", "other"})
 _EXCLUDED_FORMS = frozenset({"2", "3", "4", "5", "6", "9"})
 _EXCLUDED_INST_KINDS = frozenset({"injection", "injection_mix", "continuous_infusion", "narcotic_pca", "topical_mix"})
 _NON_DAILY = frozenset(p for p in SCHEDULE_PATTERNS if p not in ("daily", "prn_conditional"))
+_HOURLY = re.compile(r"[0-9]+時間(?:毎|ごと|おき|置き)")
+_PRINT_WEEKDAY = re.compile(r"(?:(?:薬袋|袋|分包紙)に)?曜日を印(?:字|刷)(?:する|してください)?")
 _KNOWN_NON_DAILY_RE = re.compile(
     r"隔日|隔週|奇数日|偶数日|(?:[2-9]|[1-9][0-9]+)日(?:ごと|毎|に[0-9]+回)|[0-9一二三四五六七八九十]+日(?:おき|置き)|"
     r"週|曜|(?:[月火水木金土日][・、/]?){2,7}|漸減|漸増|休薬|中止|再開|交互|指定日|頓服|頓用|必要時|適宜|透析日|疼痛時|"
@@ -259,7 +261,8 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
             (usage_text and usage_text != entry["name"], "usage_direction_conflict"),
             (entry["per_day"] is not None and per_day not in (None, entry["per_day"]), "per_day_direction_conflict"),
             (explicit and master_slots and set(explicit) != set(master_slots), "timings_direction_conflict"),
-            (any(entry.get(k) for k in ("variable", "interval", "condition", "specify_count")), "usage_direction_unresolved"),
+            (any(entry.get(k) for k in ("variable", "interval", "condition", "specify_count"))
+             or _HOURLY.search(_compact_text(entry["name"])), "usage_direction_unresolved"),
         ):
             if bad:
                 _add(reasons, code)
@@ -295,6 +298,11 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
                 _add(reasons, "supplement_titration_unresolved")
             elif sup["kind"] == "5":
                 _check_text(sup["text"], slots, reasons, "supplement_non_daily_unresolved", "supplement_conflict", "supplement_daily_unconfirmed", per_day=per_day)
+            else:
+                # 包装などの補足にも、用法と両立しない服用条件が書かれる。
+                text = _compact_text(sup["text"])
+                if not _PRINT_WEEKDAY.fullmatch(text) and (_KNOWN_NON_DAILY_RE.search(text) or _HOURLY.search(text)):
+                    _add(reasons, "supplement_non_daily_unresolved")
     return slots, source
 
 

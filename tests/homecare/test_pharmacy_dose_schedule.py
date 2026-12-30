@@ -60,6 +60,26 @@ class PharmacyDoseScheduleTests(TestCase):
             os.environ.pop("TZ", None) if saved_tz is None else os.environ.__setitem__("TZ", saved_tz)
             time.tzset() if hasattr(time, "tzset") else None
 
+    def test_other_supplements_cannot_hide_a_non_daily_schedule(self):
+        for kind, text in (("2", "一包化、月水金のみ服用"), ("4", "一時中止"), ("7", "隔日")):
+            with self.subTest(kind=kind):
+                direction = _dir(supplements=[{"kind": kind, "text": text}])
+                out = dose_schedule.expand_drug_schedule(_item(direction=direction, usage=_BID_NAME,
+                                                               ends_on=None, consecutive_days=14))
+                self.assertEqual((out["status"], out["planned_doses"], out["ends_on"]), ("unresolved", None, None))
+                self.assertIn("supplement_non_daily_unresolved", out["unresolved_reasons"])
+        for text in ("一包化", "袋に患者名を印字", "服用量を印字", "袋に曜日を印字"):
+            direction = _dir(supplements=[{"kind": "2", "text": text}])
+            self.assertEqual(dose_schedule.expand_drug_schedule(_item(direction=direction))["planned_doses"], 56)
+        mixed = _dir(supplements=[{"kind": "2", "text": "袋に曜日を印字、月水金のみ服用"}])
+        self.assertIsNone(dose_schedule.expand_drug_schedule(_item(direction=mixed))["planned_doses"])
+
+    def test_an_hour_interval_is_not_a_fixed_morning_and_evening(self):
+        out = dose_schedule.expand_drug_schedule(_item(direction=_dir(code="1022000000000000"),
+                                                       ends_on=None, consecutive_days=14))
+        self.assertEqual((out["status"], out["planned_doses"], out["ends_on"]), ("unresolved", None, None))
+        self.assertIn("usage_direction_unresolved", out["unresolved_reasons"])
+
     def test_daily_text_requires_positive_confirmation(self):
         base = {"starts_on": "2026-01-10", "ends_on": "2026-01-23"}
         formal = {"usage": _BID_NAME, "direction": _dir()}
