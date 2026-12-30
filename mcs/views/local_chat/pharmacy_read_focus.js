@@ -817,14 +817,17 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     cursor.before = refs.slice(0, split).reverse();
     cursor.after = refs.slice(split);
   };
+  // Keep all validation results, but visit the required field before a
+  // confirmation that cannot yet be performed.
+  const available = issue => !issue.input.rxPrerequisite?.();
   const destination = reverse => {
     if (cursor?.edition()) {
       for (const ref of reverse ? cursor.before : cursor.after) {
         const hit = issues.find(issue => rxSameReference(issue.ref, ref));
-        if (hit) return hit;
+        if (hit && available(hit)) return hit;
       }
     }
-    return reverse ? issues.at(-1) : issues[0];
+    return reverse ? issues.findLast(available) : issues.find(available);
   };
   const title = ({input, prefix, text}) => {
     const name = input.getAttribute("aria-label") || prefix || input.closest("label")?.querySelector("span")?.textContent;
@@ -865,8 +868,10 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   const ready = target => navigation.ready() && [grid.prepInput, grid.instructionInput, grid.bulkDays]
     .every(input => !input || input === untouched || input === target);
   const focus = (issue, trigger, origin, reverse = false) => {
-    if (trigger && problems.linkFor(issue.input) !== trigger) return;
-    const index = currentIssues().findIndex(entry => rxSameReference(entry.ref, issue.ref));
+    if (!issue || trigger && problems.linkFor(issue.input) !== trigger) return;
+    let index = currentIssues().findIndex(entry => rxSameReference(entry.ref, issue.ref));
+    const required = issues[index]?.input.rxPrerequisite?.();
+    if (required) index = issues.findIndex(entry => entry.input === required);
     const live = issues[index];
     if (!live) return;
     // A row-level server error can still point at an item being edited.

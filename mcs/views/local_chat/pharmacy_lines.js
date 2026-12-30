@@ -1517,7 +1517,14 @@ function rxLineRow(line = {}) {
   const currentUnit = () => unit.value.trim().normalize("NFKC");
   const differentUnit = () => row.dataset.masterUnit && currentUnit() !== row.dataset.masterUnit.normalize("NFKC");
   // A dose cannot be confirmed between clearing the previous medicine and choosing its replacement.
-  const canConfirm = () => Boolean(name.value.trim() && system.value && code.value.trim() && currentUnit());
+  confirm.rxPrerequisite = () => {
+    if (!name.value.trim()) return name;
+    if (!system.value || !code.value.trim()) {
+      if (!row.manualEntry()) return name;
+      return system.value ? code : system;
+    }
+    return currentUnit() ? null : unit;
+  };
   let acceptedUnit = currentUnit();
   const amountWarning = () => {
     const changedUnit = acceptedUnit && row.hasAmount() && currentUnit() !== acceptedUnit;
@@ -1538,7 +1545,7 @@ function rxLineRow(line = {}) {
       if (preparation.size) changed.textContent += " " + [...preparation].join("・") + "も確認してください。";
     }
     check.hidden = !changed.textContent;
-    confirm.disabled = !canConfirm();
+    confirm.disabled = Boolean(confirm.rxPrerequisite());
     row.amountCheck = check.hidden ? null : confirm;
   };
   row.checkAmount = (reason, {product = false, reviewRead: resetPotency = false} = {}) => {
@@ -1562,7 +1569,7 @@ function rxLineRow(line = {}) {
     amountWarning();
   };
   confirm.onclick = () => {
-    if (!canConfirm()) return;
+    if (confirm.rxPrerequisite()) return;
     if (reviewRead && !potency.value) {potency.focus(); return;}
     // Some products allow alternate units without a conversion. Require an
     // explicit choice and leave the actual exceptions to the product validator.

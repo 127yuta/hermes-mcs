@@ -156,6 +156,10 @@ async function checkManualDrugFields() {
         assert.match(status(form), /^要入力3件（不足2件・再確認1件）/);
         h.press(form, "F8");
         focused(drug_code);
+        h.press(form, "F8");
+        focused(code_system);
+        h.press(form, "F8", {shiftKey: true});
+        focused(drug_code);
         h.press(form, "F8", {shiftKey: true});
         focused(code_system);
       }
@@ -585,6 +589,59 @@ async function checkReadRechecks() {
     h.type(form, "1", row.inputs.potency);
     h.type(form, "", row.inputs.potency);
     assert.deepEqual(counts(), [1, 1]);
+  } finally {h.restore();}
+}
+
+async function checkDosePrerequisite() {
+  const h = rxWorkspaceHarness({readBasis: "rx_51"});
+  try {
+    const form = await open(h, missing()), grid = form.grid, row = grid.rows()[3];
+    const {potency, unit} = row.inputs, days = grid.rps()[3].inputs.days;
+    const next = form.querySelector(".rx-read-next");
+    await chooseReadStrength(h, form, row);
+    h.type(form, "14", days);
+    h.type(form, "1", potency);
+    h.type(form, "", unit);
+    visit(unit);
+    const assertBlocked = () => {
+      assert.equal(row.amountCheck.disabled, true);
+      assert.match(status(form), /要入力2件（不足1件・再確認1件）/);
+      assert.equal(form.querySelector(".rx-read-prev").hidden, true);
+      assert.equal(next.querySelector(".rx-read-short").textContent, "単位へ");
+      assert.match(next.getAttribute("aria-label"), /単位へ/);
+    };
+    assertBlocked();
+    for (const shiftKey of [false, true]) {
+      visit(next);
+      h.press(form, "F8", {shiftKey});
+      focused(unit);
+      assertBlocked();
+    }
+    visit(next);
+    next.click();
+    focused(unit);
+    await submit(form);
+    focused(unit);
+    const links = form.querySelector(".form-problems").querySelectorAll("button");
+    const review = [...links].find(link => content(link).includes("変更後の薬品と用量"));
+    assert.ok(review);
+    visit(review);
+    review.click();
+    focused(unit);
+    h.type(form, "", days);
+    visit(unit);
+    h.press(form, "F8");
+    focused(days);
+    h.press(form, "F8");
+    focused(unit);
+    h.type(form, "14", days);
+    h.type(form, "錠", unit);
+    assert.equal(row.amountCheck.disabled, false);
+    assert.match(next.getAttribute("aria-label"), /用量確認へ/);
+    h.press(form, "F8");
+    focused(row.amountCheck);
+    assert.match(status(form), /不足0件・再確認1件/);
+    assert.equal(h.posts.length + h.reviews.length, 0);
   } finally {h.restore();}
 }
 
@@ -1668,7 +1725,7 @@ module.exports = [
   checkCorrectionConversion, checkReadConversion, checkCorrectionSupplementDose, checkSupplementUnitDependencies,
   checkIndependentDoseErrors,
   checkCorrectionComment, checkCorrectionRemainingDays, checkReadAdvisoryInstruction, checkCopiedInstructionCount,
-  checkReadMovedDirections, checkEditedHeadCounts, checkReadFocusCounts, checkReadRechecks, checkReadMissingPotency,
+  checkReadMovedDirections, checkEditedHeadCounts, checkReadFocusCounts, checkReadRechecks, checkDosePrerequisite, checkReadMissingPotency,
   checkReadEnteredPotency, checkReadBlankCrushTarget, checkReadCarriedInstructions, checkReadClearedPotency, checkReadFocusFirstTap, checkReadFocusReorder,
   checkReadLastErrorReturn, checkReadCountReturn, checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse,
   checkReadFocusDatesAndStop, checkReadUnresolvedInstructions, checkReadFocusSharedNotes, checkReadMissingAndAdditional, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check))),
