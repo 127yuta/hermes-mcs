@@ -1,0 +1,216 @@
+"""保存済み処方の採用根拠を同じ読取範囲から集める。スナップショットはサーバー内専用。"""
+from contextlib import nullcontext
+import sqlite3
+
+import homecare_links
+from homecare_records import record_id
+from homecare_store import read_snapshot
+from mcs_util import payload_hash, positive
+import pharmacy_carryover as carryover
+import pharmacy_evidence_recheck as recheck
+import pharmacy_home_observations as home
+from pharmacy_instructions import positions
+import pharmacy_medication_review as review
+import pharmacy_pack_review_scope as pack
+import pharmacy_packet_evidence as packets
+import pharmacy_prep as prep
+import pharmacy_prescriptions as prescriptions
+import pharmacy_regular_history as history
+import pharmacy_residual_dispensing as dispensing
+import pharmacy_residual_evidence as residual
+import pharmacy_sources as sources
+import pharmacy_staff as staff
+
+
+def _pick(row, fields):
+    return {name: row[name] for name in fields.split()}
+
+
+def _targets(rx):
+    for n, (line, rp) in enumerate(zip(rx["lines"], rx["rp_numbers"], strict=True), 1):
+        groups = [g["group_no"] for g in rx["prep_groups"] if n in g["positions"]]
+        if line.get("mix_no"):
+            groups.append(f"mix:{line['mix_no']}")
+        yield dict(target_id=line["position"], position=line["position"], line_no=n,
+                   prescription_id=rx["prescription_id"], shared_group_ids=groups, shared_rp_ids=[rp] if rp else [])
+
+
+def _counts(data, targets):
+    for row in data["counts"]:
+        lines = set(row["candidate_lines"])
+        uses = []
+        for use in row["uses"]:
+            if use["scope"] == "unknown":
+                raise ValueError
+            if use["scope"] == "selected":
+                lines.add(use["line_no"])
+            uses.append(dict(use_id=use["use_id"], cancelled_at=use["cancelled_at"], digest=payload_hash(use)))
+        if not lines or any(not positive(n) or n > len(targets) for n in lines):
+            raise ValueError
+        item = _pick(row, "item_key version visit_id visit_version visit_date visit_status recorded_at reasons")
+        item.update(candidate_lines=[{"position": targets[n - 1]["position"]} for n in sorted(lines)],
+                    uses=uses, removed="removed" in row["reasons"])
+        for field in "storage quantity remaining unit reuse taken_at taken_quantity recounted_on removals".split():
+            item[field] = payload_hash(row[field])
+        yield item
+
+
+def _inquiries(basis, scope):
+    effective = basis["effective_after_inquiry"]["lines"]
+    for row in basis["inquiries"]["items"]:
+        if any(key is not None and key not in scope for key in (row["prescription_id"], row["reflected_prescription_id"])):
+            raise ValueError
+        item = _pick(row, "inquiry_id version status answered_at reflected_version reflected_prescription_id")
+        matched = [line["position"] for line in effective if line["applied_inquiry_id"] == row["inquiry_id"]
+                   or row["inquiry_id"] in line["conflicting_inquiry_ids"]]
+        yield dict(item, prescription_id=basis["prescription_id"], answer_digest=payload_hash(row),
+                   **({"target_ids": matched} if matched else {}))
+
+
+def _supply(data):
+    supply = data["supply"]
+    for field, key in (("observations", "observation_id"), ("adjustments", "adjustment_id")):
+        for row in supply[field]:
+            yield {key: row[key], "prescription_id": data["prescription_id"], "digest": payload_hash(row)}
+    # A note-only prescription revision is a registration check, not a new forecast.
+    forecast = supply["forecast"] or {}
+    dates = {k: v for k, v in forecast.items() if k not in ("version", "issue_versions")}
+    yield dict(observation_id="forecast", prescription_id=data["prescription_id"], digest=payload_hash(dates))
+
+
+def _observations(db, data, rx, courses):
+    # Use the same packet-bearing rows as packet_evidence.collect, retaining superseded and cancelled records.
+    rows = home._rows(db, "o.patient_id=?", (data["patient_id"],), include_old=True, include_packet=True)
+    places = {p["observation_id"]: p for p in data["places"]}
+    selected = [r for r in rows if r["observation_id"] in places]
+    if len(selected) != len(places):
+        raise ValueError
+    impacts = {}
+    for result in pack.review_scope(rx, courses.values(), selected):
+        ref = result["reference"]
+        impacts.setdefault(ref.observation[0], []).append(result)
+    for row in selected:
+        key = row["observation_id"]
+        place = places[key]
+        if not place["targets"]:
+            if row["current"]:
+                raise ValueError
+            continue
+        item = _pick(place, "observation_id version visit_id visit_date current_visit_version recorded_visit_date "
+                     "visit_cancelled observed_at source place_kind result starts_on ends_on timing supersedes "
+                     "current stale witnessed cancelled targets")
+        packet = row["packet"]
+        if packet:
+            item["packet"] = packet
+            item["targets"] = [m for m in packet["members"] if m["prescription_id"] == rx["prescription_id"]]
+        reviews = impacts.get(key, [])
+        slots = [r["reference"].moment for r in reviews
+                 if r["reference"].moment[0] and r["reference"].moment[1] in home.TIMING_WORDS]
+        members = [_pick(t, "prescription_id prescription_version position instruction_version")
+                   for t in row["targets"] if t["prescription_id"] == rx["prescription_id"] and "instruction_version" in t]
+        evaluated = packets.evaluate(data["patient_id"], rows, members, slots) if members and slots and row["current"] else None
+        yield dict(item, place=payload_hash(row["place"]), impact_digest=payload_hash([reviews, evaluated]))
+
+
+def _changes(db, rx, courses, ctx, basis):
+    pid = rx["prescription_id"]
+    defaults = prep.defaults(db, rx["patient_id"], 1, end=rx["issued_on"])
+    yield dict(change_id="defaults", prescription_id=pid, axes=["packaging"], digest=payload_hash(defaults))
+    for row in (*basis["dispensing_records"], *basis["stale_unmatched"]):
+        pos = row.get("position") or row.get("reviewed_position")
+        if not pos:
+            raise ValueError
+        yield dict(change_id=f"dispensing:{row['read_source_id']}:{pos}:{row['source_position']}",
+                   target_ids=[pos], axes=["current_quantity"], digest=payload_hash(row))
+    events, _ = review._events(db, rx["patient_id"], courses)
+    for event in events:
+        item, ident = event["item"], event["prescription_id"]
+        prior = item.get("previous", {})
+        if prior.get("prescription_id", ident) == pid and prior and (
+                not event["before"] or prior.get("version", rx["version"]) != rx["version"]):
+            # The ordinal on a historical edition cannot be applied to a newly ordered prescription.
+            raise ValueError
+        lines = {ref["position"] for ref in (event["before"], event["after"]) if ref and ref["prescription_id"] == pid}
+        if lines:
+            yield dict(change_id=f"rx:{ident}:{event['number']}", kind=item["relation"],
+                       digest=payload_hash([item, event["issues"], event["slots"]]),
+                       target_ids=sorted(rx["lines"][n - 1]["position"] for n in lines))
+    if rx["prescription_kind"] != "regular":
+        return
+    refs = review.regular_references(db, rx["patient_id"], rx)
+    keys = [r["position"] for r in rx["lines"]]
+    carried = carryover.read(db, rx, refs, ctx, row_keys=keys)
+    if "failed" in carried["history"].values():
+        raise ValueError
+    for row in carried["rows"]:
+        pos = row["row_key"]
+        for field, axis in (("packing", "packaging"), ("period", "dates"), ("quantity", "current_quantity")):
+            yield dict(change_id=f"carry:{pos}:{axis}", target_ids=[pos], axes=[axis],
+                       digest=payload_hash([row["source"], row[field]]))
+
+
+def _read(db, patient, pid, ctx):
+    session = ctx.actor_context or {}
+    actor = session.get("staff_id")
+    if session.get("auth_method") != "session" or not positive(actor):
+        raise ValueError
+    staff.require_pharmacist(db, actor, ctx.registry)
+    homecare_links.require_patient_scope(db, patient, ctx.allowed)
+    data = residual.read(db, patient, pid, allowed=ctx.allowed)
+    rx = prescriptions.prescription(db, pid, for_review=True, positions=True, include_instruction_state=True,
+                                    include_empty_instructions=True)
+    if (not rx["lines"] or rx.get("unreadable_targets") or rx["instruction_state"] not in ("empty", "cleared", "present")
+            or any(line.get("unreadable_direction") for line in rx["lines"])):
+        raise ValueError
+    basis = dispensing.read_basis(db, patient, pid, actor=actor, allowed=ctx.allowed, expected_version=data["version"])
+    series = history.series_key(sources.key_of(db, rx), rx["institution"], rx["department"])
+    scope = {h["prescription_id"]: h for h in prescriptions.history_headers(db, patient)
+             if history.series_key(h["source_key"], h["institution"], h["department"]) == series}
+    if pid not in scope:
+        raise ValueError
+    courses = {k: r for k, r in review._active(db, patient, {pid}).items() if k in scope}
+    if not history.readable_changes(courses):
+        raise ValueError
+    receipts = [tuple(r) for r in db.execute(
+        "SELECT receipt_id,version,cancelled_at FROM pharmacy_rx_receipts "
+        "WHERE patient_id=? AND prescription_id=? ORDER BY receipt_id", (patient, pid))]
+    lines = []
+    for n, line in enumerate(rx["lines"], 1):
+        instructions = [i for i in rx["instructions"] if n in positions(i["targets"], rx["lines"], rx["prep_groups"])]
+        groups = [g for g in rx["prep_groups"] if n in g["positions"]]
+        mix = rx["mixes"][line["mix_no"] - 1] if line.get("mix_no") else None
+        lines.append(dict(position=line["position"], digest=payload_hash([line, instructions, groups, mix])))
+    paper = dict(prescription_id=pid, issued_on=rx["issued_on"], lines=lines,
+                 receipt_instruction=payload_hash([receipts, basis["original_instructions"]]),
+                 instruction_digest=payload_hash([rx.get(k) for k in ("prescription_kind", "paper_origin", "received_at")]))
+    papers = [paper, *(dict(prescription_id=k, issued_on=h["issued_on"], version=h["version"],
+                           target_ids=[line["position"] for line in lines])
+                       for k, h in scope.items() if k != pid and h["issued_on"] == rx["issued_on"])]
+    targets = list(_targets(rx))
+    return dict(patient_id=patient, prescription_id=pid, version=data["version"], staff_id=actor,
+                staff_role=staff.PHARMACIST, source_key=payload_hash(series),
+                authorized=True, source_in_scope=True, registered=True, fetch_status="ok",
+                revision=payload_hash([data["revision"], basis["revision"]]), targets=targets, prescriptions=papers,
+                counts=list(_counts(data, targets)), visits=data["visits"], supply=list(_supply(data)),
+                inquiries=list(_inquiries(basis, scope)), observations=list(_observations(db, data, rx, courses)),
+                changes=list(_changes(db, rx, courses, ctx, basis)))
+
+
+def read(db, patient, prescription, *, ctx):
+    """Return a trusted in-memory snapshot or None. Never serialize this as an API response."""
+    try:
+        with nullcontext() if db.in_transaction else read_snapshot(db):
+            return _read(db, record_id(patient), record_id(prescription), ctx)
+    except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, RuntimeError):
+        return None
+
+
+def compare(adopted, current):
+    """Only accept snapshots produced by read in the server's trusted context."""
+    if (adopted and current and adopted["prescription_id"] == current["prescription_id"]
+            and current["version"] >= adopted["version"]):
+        result = recheck.compare_snapshots(adopted, current)
+        if result["comparable"]:
+            return result
+    return dict(status="uncomparable", comparable=False, revision_changed=None,
+                boundary_reasons=["fetch_failed"], targets={}, groups={}, shared_rps={})
