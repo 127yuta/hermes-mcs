@@ -1,7 +1,11 @@
 """#1782 前回の定期に同じ製品が複数行あっても、試算の中止照合を落とさない。合成処方だけを使う。"""
 from unittest import TestCase
+from unittest.mock import patch
 
 import homecare_testkit as kit
+import pharmacy_medication_review as review
+import pharmacy_regular_history as history
+import pharmacy_rx_exclusions as exclusions
 from test_pharmacy_medication_changes import _drug, _item, _ref
 import test_pharmacy_schedule_proposal as proposal
 
@@ -30,16 +34,21 @@ class SameProductStop(TestCase):
     # `lookup` は下書きの不変とDB書込み0も確かめる。
     setUp, lookup = proposal.ScheduleProposal.setUp, proposal.ScheduleProposal.lookup
 
-    def scenario(self, previous, current, *, stop=None, other=None, relation="stop", event=None, **options):
+    def scenario(self, previous, current, *, stop=None, relation="stop", event=None):
         self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
         old = self.w.create("2026-12-18", previous)
-        if other:
-            self.w.create("2026-12-18", other)
-        self.values = self.w.values("2027-01-01", current, **options)
+        self.values = self.w.values("2027-01-01", current)
         if stop:
             self.w.create("2026-12-30", [_drug("C", days=1)], kind="temporary",
                           changes=[_item(relation, previous=_ref(old, stop), start="2027-01-01", **(event or {}))])
         return old
+
+    def references(self, *, for_schedule=True, **changes):
+        """試算が照合に渡す正規化後の下書きで、元行の照合結果を読み直す。"""
+        with patch.object(review, "preview_references", wraps=review.preview_references) as spy:
+            self.lookup(self.changes)
+        draft = dict(spy.call_args.args[1], **changes)
+        return review.preview_references(self.db, draft, {}, for_schedule=for_schedule)
 
     def planned(self, position=1):
         row = self.lookup(_request(dict(position=position, days=14)))["lines"][position - 1]
@@ -113,9 +122,54 @@ class SameProductStop(TestCase):
 
     def test_a_declared_previous_row_and_an_explicit_resume_exclude_the_sibling(self):
         rows = [_row(), _row(2, days=7)]
-        for relation, role in (("none", "continue"), ("resume", "continue")):
+        for relation in ("none", "resume"):
             with self.subTest(relation=relation):
                 old = self.scenario(rows, [_new()], stop=2, relation="hold")
+                self.assertEqual(self.planned(), (None, None))
                 self.values["medication_changes"] = [
-                    _item(relation, role=role, previous=_ref(old, 1), start="2027-01-01")]
+                    _item(relation, role="continue", previous=_ref(old, 1), start="2027-01-01")]
                 self.assertEqual(self.planned(), (28, 14))
+                # 明示した行だけを照合し、休止中の別の行は照合先に含めない。
+                self.assertEqual([row for _, _, row in self.references()["schedule_sources"][1]], [1])
+
+    def test_checking_both_rows_never_adopts_either_as_the_source(self):
+        old = self.scenario([_row(), _row(2, days=7)], [_new()], stop=2)
+        found = self.references()
+        self.assertEqual(found["schedule_sources"][1],
+                         [(old["prescription_id"], old["version"], row) for row in (1, 2)])
+        match, = found["matches"]
+        self.assertIsNone(match["source"])
+        self.assertIn("no_unique_match", match["reasons"])
+        # 中止を調べる元行は試算にだけ返し、引継ぎ元の照合結果は変えない。
+        adopted = self.references(for_schedule=False)
+        self.assertNotIn("schedule_sources", adopted)
+        self.assertEqual(adopted["matches"], found["matches"])
+
+    def test_a_stop_from_a_later_day_leaves_the_earlier_course(self):
+        old = self.scenario([_row(), _row(2, days=7)], [_new()])
+        self.w.create("2026-12-30", [_drug("C", days=1)], kind="temporary",
+                      changes=[_item("stop", previous=_ref(old, 2), start="2027-01-20")])
+        self.assertEqual(self.planned(), (None, 14))
+
+    def test_a_missing_issue_date_checks_no_previous_rows(self):
+        # 処方日がない照合は、引継ぎ元の行を読み出さない。同日の別紙がある場合も同じ。
+        for papers in (1, 2):
+            with self.subTest(papers=papers):
+                self.scenario([_row(), _row(2, days=7)], [_new()])
+                if papers == 2:
+                    self.w.create("2026-12-18", [_row(key="D")])
+                found = self.references(issued_on="")
+                self.assertEqual(found["schedule_sources"], {})
+                match, = found["matches"]
+                self.assertIsNone(match["source"])
+                self.assertIn("issued_on_required", match["reasons"])
+
+    def test_a_patient_choice_code_is_not_a_shared_product(self):
+        code = min(exclusions.unavailable_codes())
+        for system, drug, expected in (("mhlw_medicine", code, ()), ("mhlw_material", code, ()),
+                                       ("general_name", "1124017F1ZZZ", (1, 2))):
+            with self.subTest(system=system):
+                # 旧記録を想定し、登録を通さず照合する行だけを組み立てる。
+                rows = [dict(row, code_system=system, drug_code=drug) for row in (_row(), _row(2, days=7))]
+                current = [dict(_new(), code_system=system, drug_code=drug)]
+                self.assertEqual(list(history._stop_positions(rows, current)), [expected])
