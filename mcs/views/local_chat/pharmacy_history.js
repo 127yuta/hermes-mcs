@@ -1216,12 +1216,44 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     const panels = new Map([["read", otherTask("内容", () => {
       const action = readable && !rx.voided_at && el("button", writable ? "この処方で調剤" : "調剤ボードを見る",
         "button", {type: "button", onclick: dispense});
-      const impact = rxChangeImpact(rx.patient_id, rx.prescription_id, rx.version, current?.workTarget?.impact);
+      const work = current?.workTarget;
+      const ref = work?.orderReference;
+      const selected = ref && work.order && work.patient === rx.patient_id && ref.prescription === rx.prescription_id &&
+        ref.version === rx.version && !rx.voided_at && current() && work.current() && ref.current() && hc.resident && rxProfession();
+      const place = selected && ref.destination === "inquiry" ? {patient: work.patient, prescription: rx.prescription_id,
+        version: rx.version, kind: "inquiry", id: ref.inquiry, current: ref.current} : work?.impact;
+      const impact = rxChangeImpact(rx.patient_id, rx.prescription_id, rx.version, place);
       const view = rxReadView(rx, {dispense: action, details, impact});
       view.append(rxChartReference(impact, rx.patient_id, current, item),
         rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
         () => true, receiptEntry, null, {prescription: rx.prescription_id}));
       if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest, period));
+      // A line link has no orderReference. It still belongs to the order we came from.
+      const samePrescription = !ref && work?.patient === rx.patient_id && work.prescription === rx.prescription_id &&
+        work.prescriptionVersion === rx.version;
+      if (action && (selected || samePrescription) && current() && work.current() &&
+          [work.order, work.orderVersion].every(n => Number.isSafeInteger(n) && n > 0)) {
+        action.textContent = "指図 " + work.order + " に戻る";
+        action.onclick = () => action.isConnected && current() && current.workTarget === work && work.current() &&
+          (!ref || ref.current() && hc.resident && rxProfession()) && scopeAllowsPatient(work.patient) &&
+          pharmacyDispensingTarget(work);
+      }
+      if (selected) {
+        delete work.orderReference;
+        const panel = {change_history: view.querySelector(".rx-med-details"),
+          period_confirmation: view.querySelector(".rx-period-status"), inquiry: impact, residual: impact,
+          pack_review: impact, followup: impact}[ref.destination];
+        if (panel) {
+          if (panel.matches("details")) panel.open = true;
+          Promise.resolve().then(() => {
+            if (!item.open || !panel.isConnected || !current() || !work.current() || current.workTarget !== work) return;
+            const focus = panel.querySelector("summary") || panel;
+            if (focus === panel) focus.tabIndex = -1;
+            focus.focus();
+            focus.scrollIntoView?.({block: "nearest"});
+          });
+        }
+      }
       // A period confirmation owns its safety band. Reference-only rows can
       // share the note already checked in the active handbook, including a deletion.
       if (!view.reviewPatient) {
@@ -1873,13 +1905,14 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
     if (register && rx?.patient_id === patientId && registerRecordKey(rx, "prescription_id")) {
       const previous = pharmacyTarget(patientId, current);
       const target = {...previous, prescription: rx.prescription_id, prescriptionVersion: rx.version, order: null, orderKind: null,
-        sourceOnly: Boolean(previous.visit), current: scope};
+        sourceOnly: Boolean(previous.visit), registeredOrder: rx.prescription_id, current: scope};
       pharmacySelectWork(current, target);
       // The write already succeeded. Keep its destination even if the history read fails or waits for another draft.
       const open = el("button", "登録した処方を調剤ボードで開く", "button button-primary", {type: "button", onclick: () => {
         if (!open.isConnected || !current() || !scope() || !scopeAllowsPatient(patientId)) return;
         const selected = pharmacyTarget(patientId, current);
-        if (selected.prescription === rx.prescription_id) return pharmacyDispensingTarget(selected);
+        if (selected.prescription === rx.prescription_id && selected.prescriptionVersion === rx.version)
+          return pharmacyDispensingTarget({...selected, registeredOrder: rx.prescription_id});
       }});
       receipt.dataset.prescription = String(rx.prescription_id);
       receipt.append(el("strong", "処方ID " + rx.prescription_id + " を登録しました"), open);

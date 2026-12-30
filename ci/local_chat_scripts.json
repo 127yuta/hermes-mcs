@@ -8262,6 +8262,8 @@
     "RX_COMPARE_REASONS",
     "RX_DISPENSING_AUDIT_REASONS",
     "RX_DISPENSING_STATES",
+    "RX_PAPER_FIELD_NAMES",
+    "RX_PAPER_VALUE_NAMES",
     "RX_RECONCILE_REASONS",
     "RX_UNMATCHED_REASONS",
     "rxCanConfirmDispensing",
@@ -9555,6 +9557,7 @@
      "rxPatientMatches",
      "rxPatientReview",
      "rxPreviousMenu",
+     "rxProfession",
      "rxSourceLabel",
      "rxWriteScope"
     ],
@@ -12413,6 +12416,7 @@
     "removalTargets",
     "rxInstructionLink",
     "rxInstructionSourceTarget",
+    "rxOrderReview",
     "rxWorkInstructionList",
     "rxWorkInstructionNotice",
     "rxWorkInstructionSource",
@@ -12426,7 +12430,9 @@
      "el",
      "fmt",
      "kv",
-     "readProblem"
+     "plainRow",
+     "readProblem",
+     "rowTable"
     ],
     "homecare_registry.js": [
      "HC_ERRORS",
@@ -12438,6 +12444,9 @@
      "hcMain",
      "hcScreen",
      "hcScreens",
+     "ledgerIdentity",
+     "ledgerPatient",
+     "patientReadDenied",
      "pickList",
      "recordActions",
      "scopeAllowsPatient",
@@ -12486,13 +12495,18 @@
      "pharmacyWithoutPrescription"
     ],
     "pharmacy_lines.js": [
-     "rxInstructionAxes"
+     "rxEqual",
+     "rxInstructionAxes",
+     "rxTimings"
     ],
     "pharmacy_rp_table.js": [
      "RX_MAX_LINES"
     ],
     "pharmacy_dose_view.js": [
      "RX_MISSING_TARGET_NOTICE"
+    ],
+    "pharmacy_read_matches.js": [
+     "RX_PAPER_FIELD_NAMES"
     ],
     "pharmacy_editor.js": [
      "rxProfession"

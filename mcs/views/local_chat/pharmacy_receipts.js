@@ -268,7 +268,7 @@ function receiptEntry(row, reload, office) {
 function pharmacyReceipts(patient, current) {
   if (!patient) return card("処方箋", [rxPaperList("未入力の処方箋", "receipts.pending", null, current,
     (row, reload) => receiptEntry(row, reload, true))], {wide: true});
-  return rxPaperList("処方箋の受取", "receipts", patient, current, receiptEntry, reload =>
+  const receipts = rxPaperList("処方箋の受取", "receipts", patient, current, receiptEntry, reload =>
     rxPaperAction("受取を記録", async () => rxPaperForm("受取を記録", "receipt.record", [
       ["received_at", "受取日時（必須）", "datetime-local"],
       ["channel", "経路（必須）", "select", {"": "選択してください", ...RECEIPT_CHANNELS}],
@@ -279,6 +279,8 @@ function pharmacyReceipts(patient, current) {
       if (values.channel.startsWith("visit_") !== Boolean(values.visit_id)) return "訪問で受け取った場合だけ、訪問を選択してください。";
       return {values: {...values, patient_id: patient, file_id: Number(values.file_id) || null, visit_id: Number(values.visit_id) || null, issued_on: values.issued_on || null}};
     }, [rxPatient(patient)], {draft: [patient, "create"], clock: "received_at"})));
+  receipts.dataset.patientReceipts = String(patient);
+  return receipts;
 }
 
 // Refresh the list independently so another unfinished entry stays in place.
