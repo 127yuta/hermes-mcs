@@ -320,48 +320,29 @@ _CLOCK_TIME = r"(?:朝|昼|夕|夜|午前|午後)?[0-9]{1,2}(?:時(?:半|[0-9]{1
 _CLOCK_NOTE = re.compile(rf"(?:毎日|連日)?{_CLOCK_TIME}(?:[・と/]{_CLOCK_TIME})*(?:に|から|まで)?")
 
 
-_AMOUNT_SLOT = re.compile(r"・?(?=" + "|".join(_SLOT_WORDS) + ")")
+def _note_directions(part):
+    """分量が時点の前後どちらにあっても、回数と時点は通常の用法と同じ文法で読む。"""
+    return pharmacy_dosage.without_note_amounts(_strip_dose_verb(part))
 
 
-def _listed_amounts(text, slots, phases):
-    """時点ごとの分量だけなら、各時点が用法に含まれ、食前・食後も矛盾しないことを確認する。"""
-    seen = set()
-    for piece in _AMOUNT_SLOT.split(text):
-        if not piece:
-            continue
-        parsed = _slot_timing(piece, 0)
-        if not parsed:
-            return False
-        end, named, phase = parsed
-        if len(named) != 1 or not pharmacy_dosage.single_amount_only(piece[end:]):
-            return False
-        slot = next(iter(named))
-        if slot not in slots or slot in seen or phase and phases.get(slot) != phase:
-            return False
-        seen.add(slot)
-    return bool(seen)
+def _note_group(text):
+    # 「朝1錠、夕1錠服用」は一組。「夕1錠のみ」の限定はほかの句に広げない。
+    return _parse_daily_text(_note_directions(text))
 
 
-def _dosing_note(part, timing, slots, phases):
-    """連絡文の一部にある時刻と、服用の時刻や量を指示する句を区別する。"""
-    amount_text = timing.removesuffix("ずつ")
-    if pharmacy_dosage.single_amount_only(amount_text):
+def _dosing_note(part, timing):
+    """分量を分けても読めない場合、連絡文と未確認の服用指示を区別する。"""
+    if not timing:
         return False
-    if part == timing and _listed_amounts(part, slots, phases):
-        return False
-    # 服用動詞の直前に用量や限定語があっても、時点や回数を見落とさない。
-    if (part.removesuffix("のみ").removesuffix("だけ").endswith(_DOSE_VERBS)
-            and schedule_text.has_administration_time(timing)):
+    if part.endswith(_DOSE_VERBS) and schedule_text.has_administration_time(timing):
         return True
     count = _DAILY_COUNT_PREFIX.match(timing)
     if _CLOCK_NOTE.fullmatch(timing, count.end() if count else 0):
         return True
-    amount = re.search(r"(?<![0-9])[0-9]+(?:[./][0-9]+)?[^0-9./]+$", amount_text)
-    if not amount or not pharmacy_dosage.single_amount_only(amount[0]):
-        return False
-    prefix = timing[:amount.start()]
     # 「分2 1錠」は空白を詰めると「分21錠」となり、分量の先頭を確定できない。
-    return prefix == "分" or schedule_text.has_administration_time(prefix) or bool(re.search(r"[0-9一]日$", prefix))
+    if timing == part or re.fullmatch(r"(?:朝|昼|夕|夜)?の?残薬(?:量|数)?|水分摂取(?:量)?(?:1日)?", timing):
+        return False
+    return timing == "分" or schedule_text.has_administration_time(timing) or bool(re.fullmatch(r"[0-9一]日", timing))
 
 
 def _check_comment(item, slots, checks, reasons, rules, changes):
@@ -372,9 +353,9 @@ def _check_comment(item, slots, checks, reasons, rules, changes):
     text = _PACKAGING_ONLY.sub("", schedule_text.compact_note(comment).rstrip("。．.")).strip("、,。;")
     if not text:
         return
-    for part in schedule_text.clauses(text, _parse_daily_text):
+    for part in schedule_text.clauses(text, _note_group):
         note = re.sub(r"(?:のみ|だけ)$", "", part)
-        timing = re.sub(r"(?:のみ|だけ)$", "", _strip_dose_verb(note))
+        timing = re.sub(r"(?:のみ|だけ)$", "", _note_directions(note))
         if match := re.fullmatch(r"(初日|最終日)は?(朝|昼|夕|起床時|就寝前|眠前)(から|まで)", part):
             key, marker = ("first_timing", "から") if match[1] == "初日" else ("last_timing", "まで")
             named = changes[0].get(key) if len(changes) == 1 else None
@@ -389,7 +370,7 @@ def _check_comment(item, slots, checks, reasons, rules, changes):
             if _HOURLY.search(part) or schedule_text.other_condition(part, item.get("ended_on") or item.get("ends_on")):
                 _add(reasons, "free_text_non_daily")
                 continue
-            if not _dosing_note(part, timing, slots, checks.phases):
+            if not _dosing_note(note, timing):
                 continue
         checks.check(timing, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed")
 
@@ -807,7 +788,9 @@ def fits_calendar_days(line, rules, slots, days):
     shortened = dict(line, days=days, ended_on=None, derived_end=None)
     reasons = []
     direction, entry = _direction_and_entry(shortened, reasons)
-    _, _, daily = _resolve_timings(shortened, direction, entry, reasons, rules, ())
+    # 備考の終了日だけを短縮後の期間と照合する。確定済みの日程や登録する終了日は変えない。
+    end = _resolve_dates(shortened, [], _MAX_PLAN_DAYS_HARD)[1]
+    _, _, daily = _resolve_timings(dict(shortened, ended_on=end), direction, entry, reasons, rules, ())
     interval = _checked_interval(shortened, direction, rules, slots, reasons)
     # 暦日だけの照合では、時点未入力や正式用法がないこと自体は不一致ではない。
     # 補足や備考に残る別の日程、時点や回数の矛盾は通常の服用予定と同じく保留する。

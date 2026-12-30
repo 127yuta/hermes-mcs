@@ -398,15 +398,21 @@ class CourseScheduleTests(TestCase):
 
     def test_amount_notes_preserve_matching_timings(self):
         for note in ("1回1錠", "1回1錠服用", "1回1錠ずつ", "1回1錠ずつ服用",
-                     "前回残薬14錠", "12/1現在残薬14錠", "牛乳と2時間あけて服用"):
+                     "朝食後1錠服用", "1回1錠 朝食後", "1錠 1日1回", "1日1回 1錠ずつ",
+                     "朝の残薬14錠", "水分摂取 1日1500mL", "前回残薬14錠", "12/1現在残薬14錠", "牛乳と2時間あけて服用"):
             with self.subTest(note=note):
                 self.assertEqual(_plan(comment=note, usage="朝食後")["planned_doses"], 7)
-        for note in ("朝1錠 夕1錠", "朝1錠・夕1錠", "朝食後1錠、夕食後1錠", "朝食後1錠 夕食後1錠"):
+        for note in ("朝1錠 夕1錠", "朝1錠・夕1錠", "朝食後1錠、夕食後1錠", "朝食後1錠 夕食後1錠",
+                     "朝夕1錠ずつ", "朝夕食後1錠", "朝1錠ずつ 夕1錠ずつ", "1日2回 1錠ずつ",
+                     "朝食後1錠、夕食後1錠服用", "1回1錠 朝夕食後", "1錠 1日2回"):
             with self.subTest(note=note):
                 self.assertEqual(_plan(comment=note, usage="朝夕食後", timings=["morning", "evening"])["planned_doses"], 14)
         for note in ("朝食前1錠、夕食後1錠", "朝1錠 昼1錠", "朝1錠、夕1錠のみ", "1回1錠、夜8時に服用"):
             with self.subTest(note=note):
                 self.assertIsNone(_plan(comment=note, usage="朝夕食後", timings=["morning", "evening"])["planned_doses"])
+
+        every = ["morning", "noon", "evening"]
+        self.assertEqual(_plan(comment="毎食後1錠", usage="毎食後", timings=every)["planned_doses"], 21)
 
     def test_dosing_comments_and_monitoring_notes(self):
         alternate = _inst(value={"pattern": "every_other_day"})
@@ -417,6 +423,8 @@ class CourseScheduleTests(TestCase):
                      "夕食後に1錠飲む", "夕食後に1錠飲んで", "夕食後に1錠服薬", "夕食後に飲む", "朝8時・夜8時に飲む",
                      "1日2回 朝8時・夜8時", "夕食後20時に服用", "朝・夜に服用", "食前に服用", "空腹時に服用",
                      "夕食後に半錠服用", "夕食後に1回服用", "分2 1錠ずつ", "分2 1錠服用",
+                     "1回1錠 夕食後", "1錠 夕食後", "1回1錠 1日2回", "1錠ずつ 夕食後に服用",
+                     "1錠 1日2回 夕食後", "1回1錠 20時", "朝の残薬14錠、1回1錠 夕食後",
                      "血圧測定は毎日朝8時のみ、夕食後に1錠服用", "毎日朝8時に体温測定、1日2回 1錠ずつ"):
             with self.subTest(note=note):
                 result = _plan(usage="朝食後", comment=note, per_day=1)
