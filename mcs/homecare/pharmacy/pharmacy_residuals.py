@@ -7,13 +7,11 @@ import time
 from homecare_records import (InvalidFields, get, page, record_id, require_actor, require_same_version,
                               text_field, unknown_fields)
 from homecare_store import Conflict, audit
-import pharmacy_directions
 import pharmacy_dispensing as dispensing
-import pharmacy_expected as expected
-from pharmacy_instruction_fields import FieldValueError, clean_targets
-import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
 from pharmacy_receipts import active_prescription, active_visit, local_minute, patient_reference
+import pharmacy_residual_adjustments as adjustments
+import pharmacy_residual_regimen as regimen
 from pharmacy_staff import require_pharmacist
 
 TEXT = {"drug_name": 180, "drug_code": 80, "code_system": 40, "unit": 18,
@@ -375,69 +373,12 @@ def matching_lines(row, rx):
     return {n: line for n, line in enumerate(rx["lines"], 1) if matches(line)}
 
 
-def _same_daily_dose(line, value):
-    """A daily schedule can still prescribe a different number of doses or a different amount."""
-    if "per_day" in value and value["per_day"] != line.get("per_day"):
-        return False
-    dose = value.get("quantity")
-    return dose is None or (dose.get("meaning") in ("day", "single") and dispensing.whole_line_quantity(line, dose))
-
-
-def _outside_course(item, start, end):
-    """Exclude an instruction only if its bounds or every specified date rule out overlap."""
-    first, last = item.get("starts_on"), item.get("ends_on")
-    if (last and start and last < start) or (first and end and first > end):
-        return True
-    value = item.get("value") or {}
-    if value.get("pattern") != "specific_dates" or not value.get("dates"):
-        return False
-    return all((start and day < start) or (end and day > end) for day in value["dates"])
-
-
-def _line_day_reason(line, target, schedules):
-    if target and paper.has_untranscribed_special_schedule(target, line, schedules):
-        return paper.PAPER_SCHEDULE_UNTRANSCRIBED
-    if line.get("unreadable_direction"):
-        return "unconfirmed"
-    if line.get("line_kind") != "regular" or not line.get("daily_quantity") or not line.get("quantity_unit"):
-        return "quantity"
-    supplements = (line.get("direction") or {}).get("supplements", ())
-    if any(pharmacy_directions.spacing(line)) or any(item["kind"] == "1" for item in supplements):
-        return "schedule"
-    # Free-text continuations can specify weekdays or pauses. Do not interpret them as daily.
-    if any(item["kind"] == "5" for item in supplements):
-        return "unconfirmed"
-    return ""
-
-
-def _day_reason(line, schedules, *, proposed_days=None, target=None):
-    if not schedules:
-        return _line_day_reason(line, target, schedules)
-    start = line.get("started_on")
-    end = line.get("ended_on") or prescriptions.period_end(start, line.get("days"))
-    proposed = prescriptions.period_end(start, proposed_days) if proposed_days else end
-    through = max(end, proposed) if end and proposed else None
-    slots = set(expected.line_timings(line)) if any(item.get("timings") for item in schedules) else set()
-    # 原本照合にも、換算期間と服用時点が重なる追加指示だけを使う。
-    applicable = [item for item in schedules
-                  if item.get("status") not in ("none", "not_applicable")
-                  and not (slots and item.get("timings") and slots.isdisjoint(item["timings"]))
-                  and not _outside_course(item, start, through)]
-    if reason := _line_day_reason(line, target, applicable):
-        return reason
-    for item in applicable:
-        timings = item.get("timings")
-        if item.get("status") != "confirmed" or not item.get("value"):
-            return "unconfirmed"
-        first, last = item.get("starts_on"), item.get("ends_on")
-        value = item["value"]
-        if (value.get("pattern") != "daily" or value.get("start_basis") == "unknown"
-                or (first and first != start) or (last and (last != end or not proposed or last < proposed))
-                or (timings and set(timings) != slots)
-                or any(value[key] != line.get("days") for key in ("calendar_days", "dose_days") if key in value)
-                or not _same_daily_dose(line, value)):
-            return "schedule"
-    return ""
+def attach_day_reasons(db, patient, records):
+    """Review holds once for the page, including prescriptions with no inquiry."""
+    page_courses = [adjustments.conversion_courses(db, rx) for rx in records]
+    regimen.check_holds(db, patient, [course for courses in page_courses for course in courses])
+    for rx, courses in zip(records, page_courses, strict=True):
+        rx["residual_day_reasons"] = [course.day_reason() for course in courses]
 
 
 def continuation_day_reasons(rx):
@@ -449,28 +390,10 @@ def continuation_day_reasons(rx):
 
 def day_reasons(rx, *, proposed_days=None):
     """One reason per ordered row. Only a completed read of this edition can establish an empty set."""
-    lines, instructions = rx["lines"], rx.get("instructions")
-    if not isinstance(instructions, list) or rx.get("unreadable_targets"):
-        return ["unconfirmed"] * len(lines)
-    schedules = [item for item in instructions if item["kind"] == "schedule"]
-    for item in schedules:
-        try:
-            refs = clean_targets(item.get("targets"), lines, (), ())
-        except FieldValueError:
-            return ["unconfirmed"] * len(lines)
-        if refs[0]["scope"] not in ("prescription", "line", "rp"):
-            return ["unconfirmed"] * len(lines)
-    origin = rx.get("paper_origin")
-    try:
-        targets = paper._paper_targets(origin, lines) if origin else [None] * len(lines)
-    except InvalidFields:
-        return ["unconfirmed"] * len(lines)
-    return [_day_reason(line, expected.line_schedules(schedules, pos, line.get("rp_no")),
-                        proposed_days=proposed_days, target=target)
-            for pos, (line, target) in enumerate(zip(lines, targets, strict=True), 1)]
+    return [regimen.line_day_reason(line, {}, proposed_days) for line in regimen.scheduled_lines(rx)]
 
 
-def _plan(db, row, rx, body, uses):
+def _plan(db, row, rx, body, uses, *, courses):
     if not row["reuse"] or row["removed"] or row["taken_at"] or not row["quantity"]:
         raise Conflict("bad_transition")
     if row["visit_id"] is not None and db.execute(
@@ -499,20 +422,21 @@ def _plan(db, row, rx, body, uses):
         raise InvalidFields(["unit"])
     daily = line.get("daily_quantity")
     amount = body.get("used_quantity")
+    course = courses[number - 1]
     if "days" in body:
         days = body["days"]
         if not daily or not unit or "used_quantity" in body or type(days) is not int or not 1 <= days <= 9999:
             raise InvalidFields(["days"])
-        if day_reasons(rx, proposed_days=days)[number - 1]:
+        if course.day_reason(days):
             raise Conflict("residual_days_unavailable")
         amount = float(Decimal(str(daily)) * days)
     if not quantity(amount) or not amount or Decimal(str(amount)) > _remaining(row, uses):
         raise InvalidFields(["used_quantity"])
     if "days" not in body:
         # An explicit quantity remains usable even when it cannot be expressed in whole days.
-        ratio = Decimal(str(amount)) / Decimal(str(daily)) if daily else None
+        ratio = Decimal(str(amount)) / Decimal(str(daily)) if daily and not course.reasons else None
         days = int(ratio) if ratio and ratio == int(ratio) and ratio <= 9999 else None
-        if days and day_reasons(rx, proposed_days=days)[number - 1]:
+        if days and course.day_reason(days):
             days = None
     return {"prescription_id": rx["prescription_id"], "prescription_version": rx["version"],
             "line_no": number, "rp_no": line.get("rp_no"), "drug_system": system, "drug_key": drug,
@@ -551,7 +475,9 @@ def use_tx(db, op, body, *, actor, registry):
         rx = active_prescription(db, patient, ident, include_empty_instructions=True)
         require_same_version(rx, body.get("prescription_version"))
         uses = db.execute("SELECT * FROM pharmacy_residual_uses WHERE item_key=? AND cancelled_at IS NULL", (key,)).fetchall()
-        plan = _plan(db, row, rx, body, uses)
+        courses = adjustments.conversion_courses(db, rx)
+        regimen.check_holds(db, patient, courses)
+        plan = _plan(db, row, rx, body, uses, courses=courses)
         if op == "residual.preview":
             return {"plan": plan}
         before = None

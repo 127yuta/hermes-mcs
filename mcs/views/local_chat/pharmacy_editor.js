@@ -436,6 +436,8 @@ function rxProfession() {
   const staff = hc.staff.find(row => row.staff_id === hc.actor);
   return !!staff?.active && staff.qualifications?.includes("pharmacy.pharmacist");
 }
+const rxCarryDay = day => typeof day === "string" && !day.startsWith("0000") &&
+  Number.isFinite(Date.parse(day + "T00:00:00Z")) && shiftDay(day, 0) === day;
 function rxPeriodConfirmed(record, actor) {
   return record.period_confirmed_by === actor && Number.isFinite(record.period_confirmed_at) && record.period_confirmed_at > 0;
 }
@@ -690,12 +692,10 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
     const notice = el("section", null, "hc-caution",
       el("strong", "前回から採用した日付の根拠が変わりました。"),
       el("p", "前回の日付を採用している次の薬をすべて、原本や最新の記録と照合してください。"));
-    const validDay = day => typeof day === "string" && !day.startsWith("0000") &&
-      Number.isFinite(Date.parse(day + "T00:00:00Z")) && shiftDay(day, 0) === day;
     for (const n of positions) {
       const {drug_name, started_on, ended_on} = record.lines[n - 1];
-      if (typeof drug_name !== "string" || !drug_name.trim() || !validDay(started_on) ||
-          ended_on != null && (!validDay(ended_on) || ended_on < started_on)) return null;
+      if (typeof drug_name !== "string" || !drug_name.trim() || !rxCarryDay(started_on) ||
+          ended_on != null && (!rxCarryDay(ended_on) || ended_on < started_on)) return null;
       const drug = [n + "行目", drug_name, rxPublicDrugCode(record.lines[n - 1])].filter(Boolean).join("　");
       notice.append(el("p", null, "", el("strong", drug), el("br"), started_on + (ended_on ? "〜" + ended_on : "から")));
     }
@@ -1875,7 +1875,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       discardView();
     };
     let revision = edits;
-    const suggestion = starts.querySelector(".rx-start-suggestion");
+    const suggestion = starts.querySelector(".rx-start-manual");
     if (suggestion) suggestion.hidden = suggestion.disabled = true;
     // Retire the shared read too: the first comparison after unlock needs a fresh response.
     checking = null;
@@ -2167,7 +2167,36 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   // A text field can fire change on blur after its input has already been compared.
   // Bind the links to the submitted values, rows and edition, not the event count.
-  let periodGeneration = 1;
+  let periodGeneration = 1, adopted = null, startsRemoved = false;
+  const regularNotice = el("span", "", "hc-quiet", {role: "status"});
+  const startGroups = el("div", null, "rx-starts");
+  const toggleStarts = el("button", "前回からの開始日を外す", "text-button", {type: "button", hidden: true,
+    onclick: () => {
+      if (toggleStarts.disabled || !starts.contains(toggleStarts) || form.refreshActorRead() ||
+          !resume.ready() || !grid.operationScope()() || !adopted && !startsRemoved) return;
+      startsRemoved = !startsRemoved;
+      toggleStarts.textContent = startsRemoved ? "前回の続きに戻す" : "前回からの開始日を外す";
+      changed();
+      if (!startsRemoved) focusField(issued);
+    }});
+  const canFill = rp => {
+    const {started_on, ended_on} = rp.inputs;
+    return rp.periodOrigin === "unknown_draft" && !started_on.value && !ended_on.value &&
+      !invalidDate(started_on) && !invalidDate(ended_on) && !rp.carry().endCleared;
+  };
+  const wantsStarts = ({input, periods, submitted}) => !current && !read && !regularCopy && selectedSource &&
+    periods && !adopted && !startsRemoved && input.prescription_kind === "regular" && input.issued_on &&
+    submitted.sent.some(({rp, row}) => row.loadedPosition && rp.inputs.form.value === "1" && canFill(rp));
+  const retireStarts = () => {
+    if (!selectedSource && !adopted || !startsRemoved && adopted?.matches()) return;
+    if (!adopted && !grid.rps().some(rp => rp.periodOrigin === "auto")) return;
+    adopted = null;
+    startGroups.replaceChildren();
+    toggleStarts.hidden = !startsRemoved;
+    regularNotice.textContent = "";
+    for (const rp of grid.rps()) if (rp.previousEnd || rp.periodOrigin === "auto") rp.retireRegularStart();
+    grid.refreshInstructionReview?.();
+  };
   const captureSubmission = input => {
     const before = snapshot(input), submitted = rxSubmittedPositions(grid);
     const positions = rxReadPositions(form, () => formValues(form, RX_FORM), rxEqual, submitted);
@@ -2176,6 +2205,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const origins = () => submitted.sent.map(({rp}) => ({origin: rp.periodOrigin || "unknown_draft"}));
     const periods = patient && hc.actor ? {
       actor: hc.actor, expected_patient_version: patient.expected_patient_version, period_origins: origins(),
+      ...(adopted && {carryover: adopted.carryover}),
       period_context: {generation: periodGeneration + edits + interruptions, auto_used: !!grid.usedStartReference},
     } : null;
     return {input, before, submitted, positions, rows, periods, matches: () => submitted.sameRows() && before === snapshot() &&
@@ -2261,6 +2291,90 @@ function rxForm(patientId, record, onSaved, options = {}) {
     });
     checking = {key, result, scope};
     return result;
+  };
+  // A position only identifies a line inside this preview. Never widen a partial
+  // decision to the other drugs sharing its dates, or to rows added after Do.
+  const applyStarts = (submission, result) => {
+    const {submitted, input} = submission;
+    if (!result) {
+      regularNotice.textContent = "前回の続きは未取得です。開始日は個別に指定できます。";
+      return false;
+    }
+    const {lines, carryover} = result;
+    const invalid = () => {throw new Error("前回の期間を照合できません。処方元と開始日を確認してください。");};
+    if (!Array.isArray(lines) || lines.length !== submitted.sent.length ||
+        lines.some((item, i) => item?.position !== i + 1 || item.rp_no !== input.lines[i].rp_no ||
+          !["auto_initial", "reference_only", "excluded"].includes(item.decision) || !Array.isArray(item.reasons))) invalid();
+    if (carryover !== null && (!Array.isArray(carryover?.targets) || carryover.patient_id !== patientId ||
+        carryover.prescription_id !== copiedFrom.id || carryover.version !== copiedFrom.version ||
+        carryover.source_key !== rxDoSourceKey(selectedSource))) invalid();
+    const matches = new Map(), positions = new Set(), targets = [], groups = new Map(), notes = [];
+    for (const item of carryover?.targets || []) {
+      const n = item?.target?.number, row = submitted.sent[n - 1]?.row;
+      if (!Number.isInteger(n) || !row || positions.has(n) || item.target.scope !== "line" ||
+          item.source?.scope !== "line" || !Number.isInteger(item.source.number) ||
+          !rxEqual(item.fields, ["started_on", "ended_on"]) || !rxEqual(item.manual, []) ||
+          !rxCarryDay(item.on) || !rxCarryDay(item.through) || item.through < item.on) invalid();
+      positions.add(n);
+      if (lines[n - 1].decision === "auto_initial" && !lines[n - 1].reasons.length && row.loadedPosition === item.source.number &&
+          rxCarryDay(lines[n - 1].previous_ended_on) && shiftDay(lines[n - 1].previous_ended_on, 1) === item.on &&
+          item.on >= input.issued_on && shiftDay(item.on, input.lines[n - 1].days - 1) === item.through) matches.set(row, item);
+    }
+    const accepted = [];
+    for (const {rp, rows, continueStart} of batchStarts.continuation(matches)) {
+      if (!canFill(rp)) continue;
+      const members = rows.filter(row => row.inputs.drug_name.value.trim());
+      const items = members.map(row => matches.get(row)), first = items[0];
+      if (!continueStart.eligible || !first || !items.every(item => item?.on === first.on && item.through === first.through)) {
+        for (const line of lines.filter(line => line.rp_no === rp.number)) {
+          const reason = line.reasons.includes("paper_schedule_untranscribed") ? "紙の原文で服用日を確認" :
+            line.decision === "reference_only" && rxCarryDay(line.reference_started_on) ?
+              "参考 " + line.reference_started_on + "から。原本で確認" : "";
+          if (reason) notes.push("剤" + rp.number + " " + input.lines[line.position - 1].drug_name + "　" + reason);
+        }
+        continue;
+      }
+      accepted.push({rp, first});
+      targets.push(...items);
+      const group = groups.get(first.on) || {count: 0, drugs: 0};
+      group.count++;
+      group.drugs += items.length;
+      groups.set(first.on, group);
+    }
+    for (const {rp, first} of accepted) rp.applyRegularStart(first, lines[first.target.number - 1].previous_ended_on);
+    regularNotice.textContent = [targets.length && "前回から（期間未確定）", ...notes].filter(Boolean).join("　");
+    if (!targets.length) return false;
+    grid.usedStartReference = true;
+    grid.refreshInstructionReview?.();
+    const applied = snapshot(), owner = rxWriteScope(form, patientId), turn = interruptions;
+    adopted = {carryover: {...carryover, targets}, matches: () => turn === interruptions && owner.current() &&
+      submitted.sameRows() && applied === snapshot() &&
+      accepted.every(({rp}) => rp.periodOrigin === "auto" && rp.carry().endDerived)};
+    const basis = adopted;
+    startGroups.replaceChildren(...Array.from(groups, ([date, {count, drugs}]) => {
+      const label = date + "開始 " + count + "剤" + drugs + "薬";
+      const current = () => basis === adopted && basis.matches() && resume.ready();
+      const button = el("button", label, "text-button", {type: "button", "aria-label": label + "の開始日を変更",
+        "aria-haspopup": "dialog", onclick: () => {
+          if (current()) batchStarts.changeGroup(button, date, current);
+        }});
+      return button;
+    }));
+    toggleStarts.hidden = false;
+    changed();
+    return true;
+  };
+  const inspectEntry = async (submission, active) => {
+    if (!wantsStarts(submission)) return inspect(submission);
+    const generation = edits, scope = rxWriteScope(form, patientId);
+    const data = await inspect(submission, {regular_starts: true});
+    if (!active() || generation !== edits || form.rxComposing || !scope.current() || !scope.writable() ||
+        !submission.matches() || !wantsStarts(submission)) throw new Error("入力が変わりました。もう一度確認してください。");
+    if (data.regular_starts?.carryover && (!data.period_review?.can_register || data.digest === null)) {
+      regularNotice.textContent = "服用期間を照合できないため、前回の開始日は保留しています。";
+      return data;
+    }
+    return applyStarts(submission, data.regular_starts) ? null : data;
   };
   const comparisonPosition = ({row, edition, sameEdition}) => {
     const valid = sameEdition() && comparisonList.edition === edition;
@@ -2382,6 +2496,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     previewPaused = !canUseRead() || !resume.ready() || busy && entryPhase === "reviewing";
     if (busy || blocked || form.rxComposing || previewPaused || !scope.writable() || !current && linkage?.problem()) return;
     if (!active()) return;
+    retireStarts();
     if (rxProblems(form).length) {
       // A pending day count can be dismissed without another input event.
       previewPaused = !!grid.bulkDays;
@@ -2391,7 +2506,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     const submission = captureSubmission(values());
     try {
-      const data = await inspect(submission);
+      const data = await inspectEntry(submission, () => !busy && active());
+      if (!data) return;
       if (!active() || !scope.current() || !scope.writable() || retireComparison(data.three_layer?.dispensing_sources)) return;
       receiveIssues();
       read?.duplicate(data.duplicate);
@@ -2430,6 +2546,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // A notification from the grid already invalidated the display. A calculated end is not another edit.
   function refreshForm(checked = false, initial = false) {
     if (!ready) return;
+    retireStarts();
+    if (!adopted) regularNotice.textContent = startsRemoved ? "前回からの開始日を外しました。" : "";
     if (entryPhase === "invalid" || entryPhase === "conflict" || entryPhase === "saved_history_failed") {
       entryPhase = "";
       showState();
@@ -2656,7 +2774,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   if (copySource?.onetime) grid.changed();
   const priorNotes = el("details", null, "rx-keys", {hidden: true});
   if (defaults) shortcuts.append(defaults, priorNotes);
-  const showStarts = (suggestedStart = "", lastEnd = "", same = true) => {
+  const showStarts = (previous, same = true) => {
     const action = (label, onclick) => el("button", label, "button", {type: "button", onclick});
     batchDays.close();
     const daysOnly = action("日数だけ違う", () => batchDays.begin(daysOnly));
@@ -2675,15 +2793,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
       daysOnly,
       editChanged,
     ];
-    if (suggestedStart) {
-      const suggestion = el("button", `開始日候補 ${dayLabel(suggestedStart)}（前回内服 ${dayLabel(lastEnd)} の翌日）`,
-        "text-button rx-start-suggestion", {type: "button", onclick: () => {
-          if (suggestion.disabled || !starts.contains(suggestion) || form.refreshActorRead() ||
-              !canWriteEntry() || !resume.ready() || !grid.changeScope()()) return;
-          batchStarts.suggest(suggestedStart);
-        }});
-      items.push(suggestion);
+    const ends = new Set(previous.lines.filter(line => line.line_kind === "regular" && line.ended_on).map(line => line.ended_on));
+    if (ends.size) {
+      const hint = ends.size === 1 ? "（前回内服 " + dayLabel([...ends][0]) + "まで）" : "（前回は終了日が異なります）";
+      const manual = el("button", "開始日を指定" + hint, "text-button rx-start-manual", {type: "button", onclick: () => {
+        if (manual.disabled || !starts.contains(manual) || form.refreshActorRead() ||
+            !canWriteEntry() || !resume.ready() || !grid.changeScope()()) return;
+        focusField(startAll);
+      }});
+      items.push(manual);
     }
+    startsRemoved = false;
+    toggleStarts.hidden = true;
+    toggleStarts.textContent = "前回からの開始日を外す";
+    items.push(regularNotice, startGroups, toggleStarts);
     starts.replaceChildren(...(same ? items : items.slice(1)));
   };
   const mixed = el("div", null, "rx-regular-option", {hidden: true});
@@ -2908,12 +3031,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     for (const row of grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
     receipt?.remove();
     counter?.previous(options.fromList && sameDoSource(latest, options.doFrom));
-    // Offer the day after the previous regular course ends as an explicit suggestion (design 3.6, #1655).
-    const ends = copied.lines.filter(line => line.line_kind === "regular" && line.ended_on).map(line => line.ended_on).sort();
-    const lastEnd = ends.at(-1) || "";
-    const suggestedStart = lastEnd ? shiftDay(lastEnd, 1) : "";
     if (!replacement?.follow.size) startAll.value = "";
-    showStarts(suggestedStart, lastEnd, !needsChoice);
+    showStarts(copied, !needsChoice);
     showSources();
     if (regular) {
       if (terms) {regular.sync(); regular.draw();}
@@ -3053,7 +3172,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     openingPrevious = false;
     finishPreviousRead(doReading);
     returningPatient = null;
-    if (changed) starts.querySelector(".rx-start-suggestion")?.remove();
+    if (changed) starts.querySelector(".rx-start-manual")?.remove();
     else {
       staffHold = {reloadSources: true};
       form.refreshDraftAvailability?.();
@@ -3376,6 +3495,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     showState();
     let choice;
     try {
+      retireStarts();
       // Committing from a field can start its blur read. Review the settled values, never a second live read.
       await approval.prepare(() => Promise.all(grid.rps().map(rp => rp.settleReads())));
       if (!stillReviewing()) return endReview("患者情報か操作者が変わりました。もう一度、入力内容を確認してください。");
@@ -3383,19 +3503,27 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (previewTimer) clearTimeout(previewTimer);
       previewTimer = null;
       previewTurn++;
-      const plan = grid.mixPlan();
+      const capture = () => {
+        const plan = grid.mixPlan(), submission = captureSubmission(values(plan));
+        const revision = grid.displayRevision();
+        return {plan, submission, reviewCurrent: () => stillReviewing() && revision() && submission.matches()};
+      };
+      let entry = capture();
+      if (!current && !entry.submission.periods) return endReview("患者情報と操作者を確認してください。");
+      // A later opening must not reuse this decision, even when every field was restored.
+      if (!current) periodGeneration++;
+      let checked = await approval.prepare(() => inspectEntry(entry.submission, entry.reviewCurrent));
+      if (!checked) {
+        if (!stillReviewing() || !adopted?.matches()) return endReview("入力が変わりました。もう一度確認してください。");
+        if (missing()) {entryPhase = "invalid"; showState(); if (busy) lock(false); return;}
+        entry = capture();
+        checked = await approval.prepare(() => inspect(entry.submission));
+      }
+      const {plan, submission, reviewCurrent} = entry;
       // A validated preview can omit an empty list. Keep the editor's distinction
       // between no instructions, a cleared list and a missing or unreadable history.
       const instructionState = rxInstructionState(grid.displayRx());
-      const submission = captureSubmission(values(plan)), revision = grid.displayRevision();
       const {input, before, submitted, positions, rows} = submission;
-      // A later opening must not reuse this decision, even when every field was restored.
-      if (!current) {
-        if (!submission.periods) return endReview("患者情報と操作者を確認してください。");
-        periodGeneration++;
-      }
-      const reviewCurrent = () => stillReviewing() && revision() && submission.matches();
-      const checked = await approval.prepare(() => inspect(submission));
       const books = checked?.three_layer?.dispensing_sources;
       const medicationReview = checked?.medication_changes && reviewCurrent() ?
         await approval.prepare(() => grid.medication.review(checked)) : [];

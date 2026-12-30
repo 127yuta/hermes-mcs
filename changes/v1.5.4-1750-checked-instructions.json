@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "前回の期間を確認するとき、追加指示が空の処方を正しく照合",
+  "summary": "前回から日付を引き継いだ処方に追加指示がない場合に、根拠が変わっていなくても期間の再確認を求める問題を直しました。",
+  "upgrade": "設定変更や登録済みの処方の修正は不要です。",
+  "details": ["空欄が省略されているときは、同じ患者・処方・版に指示がないことを確かめます。指示を取得できない場合や版が変わった場合は、引き続き確定を止めます。"],
+  "refs": [
+    "#1750",
+    "#1735",
+    "mcs/homecare/pharmacy/pharmacy_carryover_registration.py",
+    "tests/homecare/test_pharmacy_carryover_registration.py"
+  ]
+}
