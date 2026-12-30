@@ -32,9 +32,49 @@ async function orderReference() {
         assert.equal(target.orderReference, undefined);
         let next;
         sandbox.pharmacyDispensingTarget = work => {next = work;};
-        button(entry, related ? "元の指図に戻る" : "この処方で調剤").click();
+        const back = button(entry, "指図 13 に戻る");
+        assert.ok(back);
+        assert.equal(button(entry, "この処方で調剤"), null);
+        back.click();
         assert.deepEqual([next.order, next.orderVersion, next.prescription, next.prescriptionVersion],
           related ? [13, 5, 90, 4] : [13, 5, 2, 3]);
+        next = null;
+        current.workTarget = {...target, order: 99};
+        back.click();
+        assert.equal(next, null);
+      }
+      entry.remove();
+    }
+    assert.deepEqual(h.posts, []);
+  } finally {sandbox.pharmacyDispensingTarget = saved; h.restore();}
+}
+
+async function returnFromOrderLine() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const saved = sandbox.pharmacyDispensingTarget;
+  let next = null;
+  sandbox.pharmacyDispensingTarget = work => {next = work;};
+  try {
+    const work = {patient: 1, prescription: 2, prescriptionVersion: 3, order: 13, orderVersion: 5,
+      section: "prescriptions", current: sandbox.careScopeGuard()};
+    for (const patch of [{}, {prescription: 4}, {prescriptionVersion: 4}, {order: null}, {orderVersion: null}]) {
+      const target = {...work, ...patch};
+      const current = Object.assign(() => true, {workTarget: target});
+      const entry = sandbox.rxEntry(rxPreviousRecord(ref), () => {}, "read", null, current);
+      document.body.append(entry);
+      if (!Object.keys(patch).length) {
+        assert.ok(entry.openRegisterLine(target, 1));
+        const back = button(entry, "指図 13 に戻る");
+        assert.ok(back);
+        back.click();
+        assert.deepEqual([next.order, next.orderVersion, next.prescription, next.prescriptionVersion], [13, 5, 2, 3]);
+        next = null;
+        current.workTarget = {...target, order: 99};
+        back.click();
+        assert.equal(next, null);
+      } else {
+        await open(entry);
+        assert.equal(button(entry, "指図 13 に戻る"), null);
       }
       entry.remove();
     }
@@ -420,6 +460,7 @@ async function packetBoundaries() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1882 指図の番号を示し、処方行から同じ版の指図だけに戻る", returnFromOrderLine)),
   whenPharmacy(collected("1882 指図から指定した版の確認先を開き、同じ指図へ戻る", orderReference)),
   whenPharmacy(collected("1780 retain unlocated targets at the same dose time", partialPackets)),
   whenPharmacy(collected("1780 no extra regular read or inferred physical status", packetBoundaries)),

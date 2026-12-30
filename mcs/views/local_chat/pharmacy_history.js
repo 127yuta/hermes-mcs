@@ -1228,13 +1228,18 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
         rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
         () => true, receiptEntry, null, {prescription: rx.prescription_id}));
       if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest, period));
+      // A line link has no orderReference. It still belongs to the order we came from.
+      const samePrescription = !ref && work?.patient === rx.patient_id && work.prescription === rx.prescription_id &&
+        work.prescriptionVersion === rx.version;
+      if (action && (selected || samePrescription) && current() && work.current() &&
+          [work.order, work.orderVersion].every(n => Number.isSafeInteger(n) && n > 0)) {
+        action.textContent = "指図 " + work.order + " に戻る";
+        action.onclick = () => action.isConnected && current() && current.workTarget === work && work.current() &&
+          (!ref || ref.current() && hc.resident && rxProfession()) && scopeAllowsPatient(work.patient) &&
+          pharmacyDispensingTarget(work);
+      }
       if (selected) {
         delete work.orderReference;
-        if (action && work.prescription !== rx.prescription_id) {
-          action.textContent = "元の指図に戻る";
-          action.onclick = () => action.isConnected && current() && current.workTarget === work && work.current() &&
-            ref.current() && scopeAllowsPatient(work.patient) && pharmacyDispensingTarget(work);
-        }
         const panel = {change_history: view.querySelector(".rx-med-details"),
           period_confirmation: view.querySelector(".rx-period-status"), inquiry: impact, residual: impact,
           pack_review: impact, followup: impact}[ref.destination];
