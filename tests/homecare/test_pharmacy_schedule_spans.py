@@ -438,6 +438,88 @@ class StoredScheduleSpans(TestCase):
                 self.assertEqual(source["positions"], [1] if recreated else [])
                 self.assertEqual("stop" in source["rows"][0]["checks"][0]["reasons"], not recreated)
 
+    def test_a_row_continued_from_an_ended_total_change_receives_later_decisions_on_its_source(self):
+        cases = ((None, None, []), ("2027-01-08", "stop", ["stop"]), ("2027-01-04", "stop", []),
+                 ("2027-01-08", "resume", ["superseded"]))
+        for day, relation, reasons in cases:
+            for again in (False, True):
+                with self.subTest(day=day, relation=relation, again=again):
+                    w, old = self._new_patient_with_morning_evening_course()
+
+                    def change(prior, start, kind, end):
+                        item = _item(kind, previous=_ref(prior), role="continue", start=start,
+                                     **({"ends_on": end} if kind == "total" else {}))
+                        return w.create(start, [_bid(start=start, ended_on=end)], changes=[item])
+
+                    total = change(old, "2027-01-04", "total", "2027-01-05")
+                    target = change(total, "2027-01-05", "none", "2027-01-28")
+                    if again:
+                        target = change(total, "2027-01-06", "total", "2027-01-07")
+                    if relation:
+                        item = _item(relation, previous=_ref(old), start=day,
+                                     **({"role": "continue"} if relation == "resume" else {}))
+                        w.create(day, [_drug("A" if relation == "resume" else "C")], kind="temporary",
+                                 changes=[item])
+                    planned, found = self._planned_and_reasons(w, target)
+                    if again:
+                        # 続く総量変更は戻り先の行に同じ判断を受ける。置き換え自体は期間終了の理由を変えない。
+                        stopped = relation == "stop" and day == "2027-01-08"
+                        # 別の版の期限切れの行を経て戻るため、中止がなくても継続は未確認。
+                        self.assertEqual((planned, found), (None, ["stop" if stopped else "continuation_unknown"]))
+                    else:
+                        self.assertEqual(found, reasons)
+                        self.assertEqual(planned, None if "stop" in reasons else 28)
+
+    def test_every_ended_total_change_on_one_row_is_checked_after_the_rows_it_returns_to(self):
+        for first, stopped in (("morning", False), ("morning", True), ("evening", False), ("evening", True)):
+            with self.subTest(first=first, stopped=stopped):
+                w = _World(self.db, staff_and_patient=(self.actor, patient(self.db, self.actor)["patient_id"]))
+                period = dict(started_on="2027-01-01", ended_on="2027-01-28")
+                old = w.create("2027-01-01", [_drug("A", rp, slots=("morning", "evening"), amount="2", **period)
+                                              for rp in (1, 2)])
+
+                def total(prior, start, end, position=1, **fields):
+                    return _item("total", previous=_ref(prior, position), role="continue", start=start,
+                                 ends_on=end, **fields)
+
+                middle = w.create("2027-01-04", [_bid(start="2027-01-04", ended_on="2027-01-05")],
+                                  changes=[total(old, "2027-01-04", "2027-01-05", 2, first_timing=first)])
+                target = w.create("2027-01-05", [_bid(start="2027-01-04", ended_on="2027-01-07")], changes=[
+                    total(middle, "2027-01-04", "2027-01-05"), total(old, "2027-01-06", "2027-01-07")])
+                if stopped:
+                    w.create("2027-01-08", [_drug("C")], kind="temporary",
+                             changes=[_item("stop", previous=_ref(old, 2), start="2027-01-08")])
+                planned, reasons = self._planned_and_reasons(w, target)
+                self.assertEqual(planned, None if stopped else 28)
+                self.assertEqual("stop" in reasons, stopped)
+
+    def test_an_independent_instruction_keeps_the_source_of_a_continuation_still_in_effect(self):
+        for stopped in (False, True):
+            with self.subTest(stopped=stopped):
+                w, old = self._new_patient_with_morning_evening_course()
+                items = [_item(previous=_ref(old), role="continue", start="2027-01-03"),
+                         _item(role="new", start="2027-01-04")]
+                target = w.create("2027-01-03", [_bid(start="2027-01-03", ended_on="2027-01-28")], changes=items)
+                if stopped:
+                    w.create("2027-01-06", [_drug("C")], kind="temporary",
+                             changes=[_item("stop", previous=_ref(old))])
+                _, reasons = self._planned_and_reasons(w, target)
+                self.assertEqual("stop" in reasons, stopped)
+
+    def test_a_cycle_through_a_total_change_and_a_continuation_ends_with_the_stop_on_both_rows(self):
+        w = _World(self.db, staff_and_patient=(self.actor, patient(self.db, self.actor)["patient_id"]))
+        links = [_item("total", previous={"position": 2}, role="continue", start="2027-01-03", position=1,
+                       ends_on="2027-01-04"),
+                 _item(previous={"position": 1}, role="continue", start="2027-01-05", position=2)]
+        rx = w.create("2027-01-03", [_bid(rp=rp, start="2027-01-01", ended_on="2027-01-28") for rp in (1, 2)],
+                      changes=links)
+        w.create("2027-01-08", [_drug("C")], kind="temporary",
+                 changes=[_item("stop", previous=_ref(rx, 2), start="2027-01-08")])
+        source, = w.regular("2027-01-10")
+        self.assertEqual(source["positions"], [])
+        for row in source["rows"]:
+            self.assertIn("stop", row["checks"][0]["reasons"])
+
     def save(self, instructions, *lines, issued=FIRST):
         self.pid = patient(self.db, self.actor)["patient_id"]
         values = {"patient_id": self.pid, "issued_on": issued, "institution": "合成医院",
