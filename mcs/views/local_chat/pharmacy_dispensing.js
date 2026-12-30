@@ -294,7 +294,7 @@ function showDispensingBoard(options = {}) {
   if (condition) filters.querySelector(".board-tools-label").append(condition);
   const listFocus = () => byVisit ? releaseVisit : filters.open ? filter : filters.firstElementChild;
   let generation = 0, selection = 0, offset = 0, origin = null, shown = null;
-  let pendingLeave = null, choicePrescription = null;
+  let pendingLeave = null, choicePrescription = null, listedPatient = null;
   const leave = async (proceed, closing = false) => {
     const turn = selection, scope = careScopeGuard();
     const decision = leaveEditors(detail, proceed, {closing, current: () => current() && turn === selection && scope()});
@@ -328,6 +328,8 @@ function showDispensingBoard(options = {}) {
     const ixChip = ix.missingTarget ? chip(RX_MISSING_TARGET_LABEL, "warn") :
       ix.unconfirmed ? chip("追加指示の確認待ち", "warn") : ix.changed ?
       chip("追加指示の変更あり", "warn") : ix.items.length ? chip("追加指示を確認", "warn") : null;
+    const patient = fromRegistration ? ledgerIdentity(row.patient_name || fromRegistration.name, row.patient_id) :
+      "患者ID " + row.patient_id;
     const open = el("button", null, "button dispensing-entry", {type: "button", onclick: () => leave(() => {
       if (fromRegistration && (!fromRegistration.live() || !open.isConnected)) return;
       origin = open;
@@ -338,8 +340,8 @@ function showDispensingBoard(options = {}) {
         tone(row) && chip(tone(row) === "info" ? "作業中" : state(row), tone(row)),
         row.assignee && staffLabel(row.assignee)),
       due(row, "配達 "),
-      facts(inList ? kinds[row.kind] : row.patient_name, dayLabel(row.issued_on) + " 交付", row.institution, row.department),
-      facts("患者ID " + row.patient_id, "処方ID " + row.prescription_id,
+      facts(inList ? kinds[row.kind] : !fromRegistration && row.patient_name, dayLabel(row.issued_on) + " 交付", row.institution, row.department),
+      facts(patient, "処方ID " + row.prescription_id,
         "指図 " + row.order_id, row.visit_date && "訪問 " + visitWhen(row),
         row.visit_id ? "訪問ID " + row.visit_id : "関連訪問なし", row.visit_status === "cancelled" && "訪問取消済み"));
     if (inList) {
@@ -446,6 +448,7 @@ function showDispensingBoard(options = {}) {
     const back = [...entries].find(([, node]) => node === active)?.[0];
     list.replaceChildren();
     entries.clear();
+    listedPatient = null;
     if (target && !scopeAllowsPatient(target.patient)) {
       status.textContent = "訪問と患者の表示範囲を確認してください。";
       return;
@@ -467,6 +470,7 @@ function showDispensingBoard(options = {}) {
         throw new Error("visit_mismatch");
       }
       const rows = data.items.filter(row => (!target || row.patient_id === target.patient) && scopeAllowsPatient(row.patient_id));
+      if (byPatient) listedPatient = rows.find(row => row.patient_name);
       const columns = el("div", null, "dispensing-columns");
       const pageCount = (offset || data.more ? "このページに" : "全") + rows.length + "件";
       // On a narrow board share the first visible heading. Empty columns are hidden there.
@@ -512,7 +516,7 @@ function showDispensingBoard(options = {}) {
       if (current() && turn === generation) status.replaceChildren("一覧を取得できませんでした。", button("再読込", () => load()));
     }
   }
-  const reset = () => {offset = 0; ++selection; shown = null; detail.replaceChildren(); load();};
+  const reset = () => {offset = 0; ++selection; shown = null; detail.replaceChildren(); pageRead = load();};
 
   const activeEpisode = item => item.phase !== "cancelled" && item.visit_status !== "cancelled";
   async function draftEpisodes(patient, valid) {
@@ -617,10 +621,44 @@ function showDispensingBoard(options = {}) {
     return [open];
   }
 
+  // Without a resident session, only an unfiltered, complete page can identify the candidates.
+  async function registrationOrders(patient, prescription, version, local) {
+    if (!local) {
+      const {handoff} = await api("hc/pharmacy/prescriptions", {part: "dispensing-handoff", patient,
+        id: prescription, version, actor: hc.actor});
+      if (handoff === null) return {state: "denied"};
+      if (handoff?.create_new !== false) throw new Error();
+      return handoff;
+    }
+    const {items, more} = await readOrders({patient, prescription});
+    if (more !== false) return {state: "incomplete"};
+    if (!Array.isArray(items) || !items.every(row => row.patient_id === patient && row.prescription_id === prescription))
+      return {state: "read_failed"};
+    if (items.some(row => row.voided)) return {state: "voided"};
+    const candidates = items.filter(row => row.status !== "cancelled");
+    if (!candidates.length) return {state: items.length ? "cancelled" : "not_found"};
+    if (candidates.some(row => !Number.isSafeInteger(row.current_version) || row.current_version < 1)) return {state: "read_failed"};
+    if (candidates.some(row => row.current_version !== version)) return {state: "changed"};
+    return candidates.length === 1 ? {state: "resolved", target: candidates[0]} : {state: "choose", candidates};
+  }
+
+  const denied = "職員のログインと閲覧範囲を確認してください";
+  function changedEdition(present, recheck = null) {
+    const scope = careScopeGuard(), {resident} = hc;
+    const refresh = button("一覧を更新", () => {
+      if (!refresh.isConnected || !current() || !scope() || hc.resident !== resident) return;
+      reset();
+      if (recheck) return recheck();
+      listFocus().focus();
+    });
+    present("指図または処方の版が変わりました", refresh);
+  }
+
   // A registration is already complete. Absence or ambiguity must never open the creation form.
   async function registeredOrder(patient, prescription, version, reselect = null) {
     const turn = ++selection, scope = careScopeGuard();
-    const live = () => current() && turn === selection && scope() && scopeAllowsPatient(patient);
+    const {resident} = hc, local = resident === false;
+    const live = () => current() && turn === selection && scope() && hc.resident === resident && scopeAllowsPatient(patient);
     shown = null;
     choicePrescription = null;
     mark();
@@ -631,26 +669,34 @@ function showDispensingBoard(options = {}) {
       return panel("登録した処方の版を確認できません", button("一覧を更新", reset));
     panel("登録した処方の指図を照合中…");
     try {
-      const {handoff} = await api("hc/pharmacy/prescriptions", {part: "dispensing-handoff", patient,
-        id: prescription, version, actor: hc.actor});
+      const handoff = await registrationOrders(patient, prescription, version, local);
       if (!live()) return;
+      if (handoff.state === "denied") return panel(denied);
+      if (handoff.state === "changed") return changedEdition(panel);
       const candidate = row => row?.patient_id === patient && row.prescription_id === prescription &&
         Number.isSafeInteger(row.order_id) && row.order_id > 0 && Number.isSafeInteger(row.version) && row.version > 0 &&
         ["open", "ready"].includes(row.status) && !row.voided && Object.hasOwn(kinds, row.kind);
-      if (handoff?.create_new !== false) throw new Error();
       const {state, target: order, candidates, receipt_guidance: receipt} = handoff;
-      const fromRegistration = {version, receipt, live};
+      const fromRegistration = {version, receipt, live, local};
       if (state === "resolved" && candidate(order))
         return show(order.order_id, patient, prescription, {...candidateTarget(order), fromRegistration});
       if (state === "choose" && Array.isArray(candidates) && candidates.length > 1 && candidates.every(candidate) &&
-          new Set(candidates.map(row => row.order_id)).size === candidates.length)
-        return showChoices(candidates, reselect, fromRegistration);
+          new Set(candidates.map(row => row.order_id)).size === candidates.length) {
+        // The resident projection omits names. Use only this patient's already requested list or ledger.
+        if (!local && !ledgerPatient(patient)?.name) await pageRead;
+        if (!live()) return;
+        const name = listedPatient?.patient_id === patient ? listedPatient.patient_name : ledgerPatient(patient)?.name;
+        return showChoices(candidates, reselect, {...fromRegistration, name});
+      }
       const message = {not_found: "登録した処方の指図が見つかりません", cancelled: "指図は取消済みです",
         voided: "処方は取消済みです", incomplete: "指図の一覧をすべて取得できませんでした"}[state];
-      panel(message || "登録した処方の指図を照合できませんでした", retry,
+      panel(message || "登録した処方の指図を照合できませんでした", ...(local ? [] : [retry]),
         ...receiptLink(receipt, {patient, prescription, prescriptionVersion: version, registeredOrder: prescription}));
-    } catch {
-      if (live()) panel("登録した処方の指図を取得できませんでした", retry);
+    } catch (error) {
+      if (!live()) return;
+      if (error?.code === "version_conflict") return changedEdition(panel);
+      if (patientReadDenied(error)) return panel(denied);
+      panel("登録した処方の指図を取得できませんでした", retry);
     }
   }
 
@@ -1092,7 +1138,11 @@ function showDispensingBoard(options = {}) {
     return (row.visit_status === "cancelled") === Boolean(expected.visitCancelled) && pharmacyMatchesVisit(expected, row);
   }
   async function show(id, patient, prescription, expected = null) {
-    const turn = ++selection, sameScope = careScopeGuard();
+    const turn = ++selection, scope = careScopeGuard(), {resident} = hc;
+    const sameScope = () => scope() && resident === hc.resident;
+    const registration = expected?.fromRegistration;
+    const changed = () => changedEdition(present, registration && (() =>
+      registeredOrder(patient, prescription, registration.version, id)));
     let heading, focusedStep;
     const result = el("span", "", "sr-only", {role: "status"});
     // Keep the loading heading and back button mounted, including while the tab is hidden.
@@ -1114,7 +1164,8 @@ function showDispensingBoard(options = {}) {
     }
     shown = id;
     mark();
-    if (patient && !scopeAllowsPatient(patient)) return present("表示範囲を確認してください");
+    if ((patient && !scopeAllowsPatient(patient)) || (registration && registration.local !== (resident === false)))
+      return present("表示範囲を確認してください");
     try {
       const pending = pendingSchedules.get(id);
       if (pending) {
@@ -1126,10 +1177,9 @@ function showDispensingBoard(options = {}) {
       present("指図を読み込んでいます…");
       const pharmacist = () => hc.resident && rxProfession() && scopeRequest === settledScopeRequest;
       const requested = pharmacist();
-      const registration = expected?.fromRegistration;
       const edition = registration?.version ?? expected?.prescriptionVersion;
       const handoffRead = Boolean(registration || requested && expected?.orderVersion && edition && patient && prescription);
-      const params = handoffRead ? {id, patient, prescription, actor: hc.actor, part: "handoff",
+      const params = handoffRead ? {id, patient, prescription, ...(!registration?.local && {actor: hc.actor}), part: "handoff",
         version: expected.orderVersion, prescription_version: edition} :
         requested ? {id, patient, prescription, actor: hc.actor, part: "pharmacist-diff"} : {id};
       const {handoff, record: reply, ...rest} = await api("hc/pharmacy/dispensing.order", params);
@@ -1141,7 +1191,10 @@ function showDispensingBoard(options = {}) {
       if (menu?.contains(document.activeElement)) focusedStep = document.activeElement.dataset.pharmacyStep;
       if (patient && (data.record.order_id !== id || data.record.patient_id !== patient ||
           data.record.prescription_id !== prescription || data.prescription.patient_id !== patient ||
-          data.prescription.prescription_id !== prescription)) throw new Error("order_mismatch");
+          data.prescription.prescription_id !== prescription)) {
+        if (registration) return present("登録した処方の指図を照合できませんでした");
+        throw new Error("order_mismatch");
+      }
       if (!scopeAllowsPatient(data.record.patient_id)) return present("表示範囲を確認してください");
       if (byVisit && !linked(data.record)) {
         if (stopCancelledVisit([data.record])) return;
@@ -1162,17 +1215,21 @@ function showDispensingBoard(options = {}) {
       const live = () => current() && turn === selection && sameScope() && pharmacist() && scopeAllowsPatient(record.patient_id);
       if (handoffRead && (record.version !== expected.orderVersion || record.current_version !== edition ||
           data.prescription.version !== edition || registration && (record.voided || data.prescription.voided_at)))
-        return present("指図または処方の版が変わりました", button("一覧を更新", reset));
+        return changed();
       const summary = handoff?.order;
       const bound = handoffRead && handoff?.has_order === true && summary &&
         ["order_id", "patient_id", "prescription_id", "status", "step", "voided"].every(k => summary?.[k] === record[k]);
-      if (registration && !bound) throw new Error("order_mismatch");
+      if (registration && !bound && !(registration.local && handoff === null))
+        return present(handoff === null ? denied : "指図を照合できませんでした");
       const diff = handoffRead ? bound && handoff.role === "pharmacist" && handoff.diff : pharmacist_diff;
       render(data, {present, registration, review: requested && diff && {diff, current: live,
         links: bound && handoff.links, verified: bound && handoff.reference_state === "verified"}});
-    } catch {
+    } catch (error) {
       if (!current() || turn !== selection) return;
       if (!sameScope()) return present("表示範囲を確認してください");
+      if (error?.code === "version_conflict" && expected?.savedVersion == null) return changed();
+      if (registration && patientReadDenied(error)) return present(denied);
+      if (registration && error?.code === "not_found") return present("登録した処方の指図が見つかりません");
       const notice = expected?.savedVersion != null ? "指図 " + id + " を保存しました。詳細を取得できませんでした。" :
         "指図を取得できませんでした";
       present(notice, button("再読込", () => show(id, patient, prescription, expected)));
@@ -1206,12 +1263,12 @@ function showDispensingBoard(options = {}) {
   const focus = !byVisit && options.patient && options.prescription ? options : null;
   const resume = focus && target?.prescription === focus.prescription && target.order;
   const registered = focus && target?.registeredOrder === focus.prescription && target.prescription === focus.prescription;
-  const initialPage = load(resume || registered ? null : focus);
+  let pageRead = load(resume || registered ? null : focus);
   if (registered) registeredOrder(focus.patient, focus.prescription, target.prescriptionVersion);
   else if (resume) {
     choicePrescription = focus.prescription;
     show(resume, focus.patient, focus.prescription, target);
-  } else if (focus) begin(focus.patient, focus.prescription, {initialPage});
+  } else if (focus) begin(focus.patient, focus.prescription, {initialPage: pageRead});
   else if (byPatient && options.create && !readOnly) begin(target.patient);
 }
 hcScreens.register("pharmacy.dispensing", {

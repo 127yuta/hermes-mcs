@@ -856,17 +856,21 @@ async function withDispensingDraft(test) {
 
 async function checkRegisteredOrderResolution() {
   await withDispensingDraft(async ({root, row, model, rx, posts, reviews}) => {
+    model.mode = "pharmacy.dispensing";
     model.resident = true;
     model.staff[0].qualifications = ["core.clerk"];
     const order = {...row, current_version: 3}, other = {...order, order_id: 9, kind: "partial"};
     const receipt = {action: "link_receipt", optional: true, patient_id: 17, prescription_id: 23, receipt_ids: [19]};
     const requests = [];
-    let answer, detail = order;
+    let answer, detail = order, listed = [order], fail, noSession = false;
     sandbox.api = async (route, params) => {
       requests.push({...params});
-      if (route.endsWith(".board")) return {items: [order], focus_order_id: 8};
-      if (route.endsWith(".order")) return {record: detail, prescription: rx(23),
-        handoff: {role: "general", has_order: true, order: detail}};
+      if (route.endsWith(".board")) return params.prescription ? answer() : {items: listed, focus_order_id: 8};
+      if (route.endsWith(".order")) {
+        if (fail) throw Object.assign(new Error("合成のエラー"), {code: fail});
+        return {record: detail, prescription: rx(23),
+          handoff: noSession ? null : {role: "general", has_order: true, order: detail}};
+      }
       if (route.endsWith("/prescriptions") && params.part === "dispensing-handoff") return {handoff: await answer()};
       throw Error("unexpected request");
     };
@@ -876,7 +880,8 @@ async function checkRegisteredOrderResolution() {
       sandbox.showDispensingBoard({patient: 17, prescription: 23, workTarget: {patient: 17, prescription: 23,
         prescriptionVersion: 3, registeredOrder: 23, current: sandbox.careScopeGuard()}});
       await settle();
-      assert.deepEqual(requests[1], {part: "dispensing-handoff", patient: 17, id: 23, version: 3, actor: 1});
+      assert.deepEqual(requests[1], model.resident ?
+        {part: "dispensing-handoff", patient: 17, id: 23, version: 3, actor: 1} : {patient: 17, prescription: 23});
       assert.equal(button(root, "指図を作成"), null);
       return root.querySelector(".dispensing-detail");
     };
@@ -888,10 +893,13 @@ async function checkRegisteredOrderResolution() {
       assert.ok(button(area, "指図を再読込"));
       assert.equal(requests.length, 2);
     }
-    let area = await show({state: "choose", candidates: [order, other]});
+    const projected = [order, other].map(item => ({...item, patient_name: undefined}));
+    const choose = {state: "choose", candidates: projected};
+    let area = await show(choose);
     assert.equal(requests.length, 2);
     const choices = area.querySelectorAll(".dispensing-entry");
     assert.equal(choices.length, 2);
+    for (const choice of choices) assert.match(content(choice), /合成 花子（患者ID 17）/);
     await choices[0].onclick();
     await settle();
     assert.deepEqual(requests[2], {part: "handoff", patient: 17, prescription: 23, prescription_version: 3,
@@ -909,6 +917,78 @@ async function checkRegisteredOrderResolution() {
     detail = {...order, version: 2};
     area = await show({state: "resolved", target: order});
     assert.match(content(area), /版が変わりました/);
+
+    // The candidate projection carries no name. Never borrow another patient's identity.
+    listed = [{...order, patient_id: 41, patient_name: "合成 別人"}];
+    model.patients = [{patient_id: 17, name: "合成 台帳"}];
+    area = await show(choose);
+    assert.match(content(area), /合成 台帳（患者ID 17）/);
+    model.patients = [];
+    area = await show(choose);
+    assert.match(content(area), /氏名未取得（患者ID 17）/);
+    assert.doesNotMatch(content(area), /合成 別人/);
+
+    // An HTTP conflict must replace the candidate snapshot before a second read.
+    listed = [detail];
+    fail = "version_conflict";
+    area = await show(choose);
+    await area.querySelector(".dispensing-entry").onclick();
+    await settle();
+    assert.match(content(area), /版が変わりました/);
+    assert.equal(button(area, "再読込"), null);
+    fail = null;
+    answer = () => ({...choose, create_new: false, candidates: [projected[1], {...projected[0], version: 2}]});
+    await button(area, "一覧を更新").onclick();
+    await settle();
+    const refreshed = area.querySelectorAll(".dispensing-entry");
+    assert.equal(document.activeElement, refreshed[1]);
+    await refreshed[1].onclick();
+    await settle();
+    assert.deepEqual(requests.slice(3), [{status: "open", patient: 17, offset: 0}, requests[1],
+      {...requests[2], version: 2}]);
+    assert.match(content(area), /工程の記録/);
+    area = await show(() => {throw Object.assign(new Error(), {code: "version_conflict"});});
+    assert.match(content(area), /版が変わりました/);
+    await button(area, "一覧を更新").onclick();
+    await settle();
+    assert.equal(requests.length, 3);
+    assert.equal(requests[2].status, "open");
+
+    noSession = true;
+    for (const response of [() => null, () => {throw Object.assign(new Error(), {status: 403});},
+      {state: "resolved", target: detail}]) {
+      area = await show(response);
+      assert.match(content(area), /ログインと閲覧範囲/);
+      assert.doesNotMatch(content(area), /工程の記録/);
+      assert.equal(requests.filter(p => p.prescription && !p.part).length, 0);
+    }
+
+    model.resident = false;
+    const page = (...items) => ({items, more: false, focus_order_id: 8});
+    for (const response of [page(), {...page(order), more: true}, {items: [order]}, page(order, order),
+      page({...order, voided: 1}), page({...order, status: "cancelled"}), page({...order, patient_id: 41}),
+      page(order, {...other, prescription_id: 24}), page({...order, current_version: 4})]) {
+      area = await show(response);
+      assert.ok(button(area, "一覧に戻る"));
+      assert.equal(requests.length, 2);
+      assert.equal(area.querySelector(".dispensing-entry"), null);
+    }
+    area = await show(page({...other, status: "cancelled"}, detail));
+    assert.deepEqual(requests[2], {part: "handoff", patient: 17, prescription: 23, prescription_version: 3,
+      id: 8, version: 2});
+    assert.match(content(area), /工程の記録/);
+    assert.doesNotMatch(content(area), /薬剤師の確認点|受取を関連付ける/);
+    area = await show(page(detail, other));
+    assert.equal(requests.length, 2);
+    detail = other;
+    await area.querySelectorAll(".dispensing-entry")[1].onclick();
+    await settle();
+    assert.equal(requests[2].id, 9);
+    assert.match(content(area), /工程の記録/);
+    for (detail of [{...order, patient_id: 41}, {...order, current_version: 4}, {...order, version: 2}]) {
+      area = await show(page(order));
+      assert.doesNotMatch(content(area), /工程の記録/);
+    }
     assert.deepEqual(posts, []);
     assert.deepEqual(reviews, []);
   });
