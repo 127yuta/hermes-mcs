@@ -70,6 +70,7 @@ import pharmacy_brief_digest
 import pharmacy_outcomes
 import pharmacy_problems as problems
 import pharmacy_dispensing as dispensing
+import pharmacy_dispensing_order_review as order_review
 import pharmacy_usage_master as usage_master
 import pharmacy_usage_presets as usage_presets
 import pharmacy_copy as copying
@@ -1112,7 +1113,7 @@ READS = {
     "problem": homecare_registry.read(problems.detail, subject="patient"),
     "problem-sources": homecare_registry.read(problems.sources, subject="patient"),
     "dispensing.board": homecare_registry.read(dispensing.board, subject="office"),
-    "dispensing.order": homecare_registry.read(dispensing.detail, subject="patient"),
+    "dispensing.order": homecare_registry.read(order_review.review_detail, subject="patient"),
     "dispensing.by-visits": homecare_registry.read(dispensing.by_visits, subject="office"),
     "requirements": homecare_registry.read(_read_requirements, subject="office"),
     "building-candidates": homecare_registry.read(_read_building_candidates, subject="office"),
