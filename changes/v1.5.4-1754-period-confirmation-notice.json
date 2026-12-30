@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "薬を並べ替えたときの服用期間の注意を修正",
+  "summary": "処方を訂正するとき、薬の並べ替えで行番号だけが変わり、服用期間が確定済みのままなら、確認画面に「確定が解除されます」と表示しません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "指示の期間を変えたり、同じ行番号で別の薬を指定し直したりして確定が解除されるときは、薬ごとの変更にも注意を表示します。"
+  ],
+  "refs": [
+    "#1754",
+    "mcs/views/local_chat/pharmacy_change_reasons.js",
+    "tests/views/local_chat_dom/suites/rx_change_reasons.js"
+  ]
+}

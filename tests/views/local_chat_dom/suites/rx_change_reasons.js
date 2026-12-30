@@ -494,6 +494,57 @@ async function medicationCorrection() {
   } finally {done();}
 }
 
+async function medicationPeriodNotice() {
+  const plan = {...medPlan, relation: "replace"};
+  const hold = {relation: "hold", previous: {position: 2}, starts_on: medPlan.starts_on,
+    timings: [], evidence: "prescription", confirmation: "confirmed"};
+  for (const [edit, kept, warn] of [
+    ["retarget", false, true],
+    ["reorder", true, false], ["reorder", false, true], ["reorder", undefined, true],
+    ["period", false, true], ["target", false, true], ["memo", true, false], ["department", false, false],
+  ]) {
+    const {h, grid, med, set, form, submit, done} = medicationCase([edit === "retarget" ? hold : plan]);
+    try {
+      await settle();
+      const preview = h.writes["pharmacy/prescription.preview"];
+      h.writes["pharmacy/prescription.preview"] = body => {
+        const reply = preview(body);
+        if (!body.review_carryover && kept !== undefined) {
+          Object.assign(reply.data, {period_confirmation_kept: kept, carryover_invalidated: false});
+        }
+        return reply;
+      };
+      if (edit === "reorder" || edit === "retarget") {
+        const [a, b] = grid.rows();
+        a.before(b);
+        grid.edited();
+        if (edit === "reorder") assert.equal(med.collect().medication_changes[0].position, 2);
+        else assert.equal(med.collect().medication_changes[0].previous.position, 1);
+      }
+      if (edit === "period" || edit === "target" || edit === "retarget") {
+        med.targets()[0].click();
+        await settle();
+        set(edit === "period" ? {ends_on: "2027-01-09"} : {previous: JSON.stringify({position: 2})});
+        button(form, "訂正して反映").click();
+        assert.equal(med.collect().medication_withdrawals?.[0].reason, "correction", edit);
+        if (edit === "retarget") assert.deepEqual(structuredClone(med.collect().medication_changes[0]), hold);
+      } else if (edit === "memo" || edit === "department") {
+        h.type(form, "合成の訂正", form.querySelector(edit === "memo" ? '[name="note"]' : '[name="department"]'));
+      }
+      h.review(() => false);
+      await submit();
+      assert.equal(h.reviews.length, 1, edit);
+      const {fields, controls} = h.reviews[0];
+      const period = fields.find(([key]) => key === "訂正後の服用期間")?.[1];
+      assert.equal(period, kept === undefined ? undefined : kept ? "確定済みのままです。" : "処方全体が確定待ちに戻ります。", edit);
+      const text = controls.map(content).join(" ");
+      assert.match(text, /薬の変更1/);
+      assert.equal(text.includes("服用期間の確定が解除"), warn, edit + " kept=" + kept);
+      assert.equal(h.updated().length, 0);
+    } finally {done();}
+  }
+}
+
 async function medicationCorrectionUndo() {
   const hold = {relation: "hold", previous: medPlan.previous, starts_on: medPlan.starts_on,
     timings: [], evidence: "prescription", confirmation: "confirmed"};
@@ -2060,6 +2111,7 @@ module.exports = [
   whenPharmacy(collected("1760 show an old-only hold beside the saved timing table before confirming periods", medicationPeriodReview)),
   whenPharmacy(collected("1731 薬の変更を編集中は表から別の指示を開かない", medicationEditorBlocksJump)),
   whenPharmacy(collected("1760 correct a total to an addition and review the exact pair", medicationCorrection)),
+  whenPharmacy(collected("1754 訂正後の服用期間と薬ごとの解除の注意をそろえる", medicationPeriodNotice)),
   whenPharmacy(collected("1760 restore a registered decision without a correction or withdrawal", medicationCorrectionUndo)),
   whenPharmacy(collected("1760 undo only the matching correction across row moves and removals", medicationCorrectionTargets)),
   whenPharmacy(collected("1760 preserve both rows across reordering and require explicit withdrawal", medicationBinding)),
