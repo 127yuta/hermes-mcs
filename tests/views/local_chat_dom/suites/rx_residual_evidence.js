@@ -538,11 +538,12 @@ async function checkManualStockOnResume() {
     const grid = form.grid, [a, b] = grid.rows();
     const history = "hc/pharmacy/prescriptions";
     h.answers[history] = {items: [rx]};
+    let rejectSupply = false;
     h.writes["pharmacy/prescription.preview"] = body => {
       const reply = rxChecked(body);
       if (body.schedule_preview) {
         const preview = reply.data.schedule_preview;
-        preview.validation.unverified_supply_positions = [];
+        preview.validation.unverified_supply_positions = rejectSupply ? [1] : [];
         const [change] = body.schedule_preview.changes;
         preview.lines[change.position - 1].input.after.days_inputs = change;
       }
@@ -622,6 +623,72 @@ async function checkManualStockOnResume() {
     assert.match(content(a.moreBox), /手入力の交付試算 0日分/);
     assert.match(content(a.moreBox), /4錠（変更なし）/);
     await type(input, "21");
+    // Another stage hides the table, not the owner of the trial.
+    const priorReads = reads().length, priorPreviews = previews().length;
+    button(form, "差分・確認").click();
+    await resume();
+    assert.equal(form.dataset.stage, "review");
+    button(form, "処方内容").click();
+    assert.equal(trial(a), input);
+    assert.equal(input.value, "21");
+    assert.match(content(a.moreBox), /4錠（変更なし）/);
+    h.answers[route] = () => new Promise(resolve => {finish = resolve;});
+    await resume();
+    button(form, "受付・処方元").click();
+    finish(stock(3, 4));
+    await settle();
+    assert.equal(form.dataset.stage, "reception");
+    button(form, "処方内容").click();
+    assert.equal(trial(a), input);
+    assert.equal(input.value, "21");
+    assert.match(content(a.moreBox), /4錠 → 3錠/);
+    assert.equal(reads().length, priorReads + 2);
+    assert.equal(previews().length, priorPreviews);
+
+    // Re-reading a saved use cannot approve a changed prescription line.
+    const held = () => {
+      assert.equal(trial(a), input);
+      assert.equal(input.value, "21");
+      assert.match(content(a.moreBox), /手入力.*未確認/);
+      assert.doesNotMatch(content(a.moreBox), /3錠|4錠|7錠|合成居間|使用記録あり|服用予定は同じ/);
+    };
+    h.answers[route] = stock(3, 4);
+    a.before(b, b.amountRow);
+    await resume();
+    held();
+    b.before(a, a.amountRow);
+    await load.onclick();
+    assert.match(content(a.moreBox), /使用記録あり/);
+    const morning = grid.rpOf(a).querySelector('[name="timing-morning"]');
+    for (const [field, key, value] of [[a.inputs.amount, "value", "2"], [a.more.single, "value", "2"],
+      [morning, "checked", false], [a.more.comment, "value", "合成変更"]]) {
+      const old = field[key];
+      field[key] = value;
+      a.refreshEvidence();
+      held();
+      await resume();
+      held();
+      await load.onclick();
+      held();
+      field[key] = old;
+      await load.onclick();
+      assert.match(content(a.moreBox), /使用記録あり/);
+    }
+    assert.equal(previews().length, priorPreviews);
+    rejectSupply = true;
+    await type(input, "21");
+    held();
+    await resume();
+    held();
+    assert.equal(previews().length, priorPreviews + 1);
+    await load.onclick();
+    await flush();
+    held();
+    rejectSupply = false;
+    h.answers[route] = stock(4, 5);
+    await load.onclick();
+    await flush();
+    assert.match(content(a.moreBox), /3錠 → 4錠/);
     for (const change of [
       rec => {rec.uses[0].state = "cancelled"; rec.lines[0].use_id = null;},
       rec => {rec.lines[0].use_id = rec.uses[0].use_id = 32;},
@@ -630,7 +697,7 @@ async function checkManualStockOnResume() {
       rec => {rec.uses[0].item_key = "replacement";},
       null,
     ]) {
-      const latest = stock();
+      const latest = stock(4, 5);
       change?.(latest.reconciliation);
       h.answers[route] = change ? latest : () => {throw new Error("offline");};
       await resume();
@@ -639,13 +706,13 @@ async function checkManualStockOnResume() {
       assert.match(content(a.moreBox), /手入力.*未確認/);
       assert.doesNotMatch(content(a.moreBox), /4錠|7錠|合成居間|使用記録あり|服用予定は同じ/);
     }
-    h.answers[route] = stock();
+    h.answers[route] = stock(4, 5);
     await load.onclick();
     assert.equal(trial(a), input);
     assert.equal(input.value, "21");
     assert.match(content(a.moreBox), /4錠（変更なし）/);
     // Two open trials share one read but retain different fields and uses.
-    const both = h.answers[route] = stock(), rec = both.reconciliation;
+    const both = h.answers[route] = stock(4, 5), rec = both.reconciliation;
     const second = rec.lines[1], drug = rx.lines[1].drug_code;
     Object.assign(second, {use_id: 32, active_days: 5});
     rec.uses.push({...rec.uses[0], line_key: second.line_key, line_no: 2, item_key: "b", use_id: 32, drug_key: drug, used_quantity: 5});
