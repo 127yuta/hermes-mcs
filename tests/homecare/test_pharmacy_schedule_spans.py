@@ -520,6 +520,51 @@ class StoredScheduleSpans(TestCase):
         for row in source["rows"]:
             self.assertIn("stop", row["checks"][0]["reasons"])
 
+    def test_a_restart_of_an_ended_total_change_row_applies_to_what_returns_through_it(self):
+        for decision, day, continued, again in (
+                ("confirmed", "2027-01-08", False, False), ("confirmed", "2027-01-08", True, False),
+                ("pending", "2027-01-08", False, False), ("pending", "2027-01-08", True, False),
+                ("confirmed", "2027-01-08", False, True), ("confirmed", "2027-01-06", False, False),
+                ("confirmed", "2027-01-06", True, False)):
+            with self.subTest(decision=decision, day=day, continued=continued, again=again):
+                w, old = self._new_patient_with_morning_evening_course()
+                total = w.create("2027-01-04", [_bid(start="2027-01-04", ended_on="2027-01-05")], changes=[
+                    _item("total", previous=_ref(old), role="continue", start="2027-01-04", ends_on="2027-01-05")])
+                target = total
+                if continued:
+                    target = w.create("2027-01-05", [_bid(start="2027-01-05", ended_on="2027-01-28")], changes=[
+                        _item(previous=_ref(total), role="continue", start="2027-01-05")])
+                stop = _item("stop", previous=_ref(old), start="2027-01-06", confirmation=decision,
+                             **({"pending_reason": "evidence"} if decision == "pending" else {}))
+                w.create("2027-01-06", [_drug("C")], kind="temporary", changes=[stop])
+                w.create(day, [_drug("A", amount="3", slots=("morning", "evening"))], kind="temporary",
+                         changes=[_item("resume", previous=_ref(total), role="continue", start=day)])
+                if again:
+                    w.create("2027-01-09", [_drug("A", amount="3", slots=("morning", "evening"))], kind="temporary",
+                             changes=[_item(previous=_ref(total), role="continue", start="2027-01-09")])
+                _, reasons = self._planned_and_reasons(w, target)
+                held = sorted({"stop", "pending", "conflict"} & set(reasons))
+                self.assertEqual(held, ["conflict"] if day == "2027-01-06" else [], reasons)
+
+    def test_an_unconfirmed_continuation_does_not_drop_the_confirmed_source_of_a_row(self):
+        for confirmation, stopped, held in (("pending", 0, "stop"), ("pending", 1, "pending"), ("pending", None, None),
+                                            ("confirmed", 0, None), ("confirmed", 1, "stop")):
+            with self.subTest(confirmation=confirmation, stopped=stopped):
+                w, first = self._new_patient_with_morning_evening_course()
+                second = w.create("2027-01-02", [_bid(start="2027-01-02", ended_on="2027-01-28")])
+                extra = {"pending_reason": "evidence"} if confirmation == "pending" else {}
+                links = [_item(previous=_ref(first), role="continue", start="2027-01-03"),
+                         _item(previous=_ref(second), role="continue", start="2027-01-05",
+                               confirmation=confirmation, **extra)]
+                target = w.create("2027-01-03", [_bid(start="2027-01-03", ended_on="2027-01-28")], changes=links)
+                if stopped is not None:
+                    w.create("2027-01-06", [_drug("C")], kind="temporary",
+                             changes=[_item("stop", previous=_ref((first, second)[stopped]))])
+                planned, reasons = self._planned_and_reasons(w, target)
+                self.assertEqual("stop" in reasons, held == "stop", reasons)
+                if stopped is not None and held:
+                    self.assertIsNone(planned)
+
     def save(self, instructions, *lines, issued=FIRST):
         self.pid = patient(self.db, self.actor)["patient_id"]
         values = {"patient_id": self.pid, "issued_on": issued, "institution": "合成医院",
