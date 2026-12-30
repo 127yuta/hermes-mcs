@@ -327,7 +327,15 @@ button.chip:hover { filter: brightness(.96); }
 .review-reason span { font-size: var(--fs-sm); font-weight: 600; }
 .review-reason .field-problem { color: var(--danger); }
 .review-actions { display: flex; justify-content: end; gap: var(--space-10); flex-wrap: wrap; }
-.review-actions button { min-height: var(--size-44); white-space: normal; text-wrap: balance; }
+.review-actions button, .review-accept-size { min-height: var(--size-44); white-space: normal; text-wrap: balance; }
+/* Let the longer registration label size the same grid cell as the live button. */
+.review-actions:has(> .review-accept-size) {
+  display: grid; grid-template-columns: max-content minmax(0, max-content);
+}
+.review-actions:has(> .review-accept-size) > .button-primary,
+.review-accept-size { grid-area: 1 / 2; }
+.review-accept-size { visibility: hidden; }
+.review-accept-size::before { content: attr(data-label); }
 /* A decision adds a reason or a live comparison beside the buttons. Size both
    columns by the full status line, independent of the current verb and progress. */
 .review-actions:has(> .review-actions) {
@@ -358,7 +366,7 @@ button.chip:hover { filter: brightness(.96); }
   .review-actions [role="status"] { display: block; min-height: 2lh; }
 }
 @container review-form (max-width: 470px) or (width < 17rem) {
-  /* Reserve two lines for either verb so checking the box cannot move the page breaks. */
+  /* Share the available width, including when a removal warning wraps to three lines. */
   .action-review form:has([name="confirm_periods"]) .review-actions:has(> .button-primary) {
     display: grid; grid-template-columns: max-content minmax(0, 1fr);
   }

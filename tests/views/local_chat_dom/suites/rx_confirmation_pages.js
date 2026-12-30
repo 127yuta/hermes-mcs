@@ -20,6 +20,8 @@ function checkPeriodFocus() {
   header.offsetHeight = 90;
   label.offsetHeight = 93;
   const observer = fitReview(details, header, panel);
+  panel.dispatchEvent({type: "focusin", bubbles: true});
+  assert.equal(panel.scrollOptions, undefined, "do not move the tapped label when its tabpanel first receives focus");
   box.dispatchEvent({type: "focusin", bubbles: true});
   assert.equal(label.scrollOptions.block, "nearest", "reveal the entire wrapped confirmation");
   assert.equal(box.scrollOptions, undefined);
@@ -203,6 +205,9 @@ function checkNarrowReview() {
   assert.match(css, /\.review-actions:has\(> \.review-actions\)\s*\{[^}]*min-width:\s*0;[^}]*grid-template-columns:\s*repeat\(auto-fit/,
     "a registration reason and the changing comparison status must fit the dialog");
   assert.match(css, /\.review-actions \[role="status"\]\s*\{[^}]*min-height:\s*2lh/, "reserve the wrapped status while matching");
+  assert.match(css, /\.button-primary,\s*\.review-accept-size\s*\{[^}]*grid-area:\s*1 \/ 2/,
+    "the longest registration label sizes the live button's cell, including a third line");
+  assert.match(css, /\.review-accept-size::before\s*\{[^}]*content:\s*attr\(data-label\)/);
 }
 
 module.exports = [
