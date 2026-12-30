@@ -554,8 +554,19 @@ async function checkSplitReturn() {
     assert.equal(description(), "days-hint");
 
     link().click();
+    count.scrollOptions = null;
     h.type(form, "", count);
     assert.equal(description(), "days-hint " + drug().id + " " + issue().id);
+    assert.equal(issue().scrollOptions?.block, "nearest");
+    assert.equal(count.scrollOptions?.block, "nearest");
+    assert.ok(document.activeElement === count && drug());
+    // Automatic updates and a late comparison must not pull the user back.
+    count.scrollOptions = null;
+    h.run("rxNotify")(count);
+    assert.equal(count.scrollOptions, null);
+    h.flush();
+    await settle();
+    assert.equal(count.scrollOptions, null);
     button(rp.head, "照合結果に戻る").click();
     assert.equal(description(), "days-hint " + issue().id);
     h.type(form, "21", count);
