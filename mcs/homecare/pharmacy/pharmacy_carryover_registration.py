@@ -289,7 +289,13 @@ def start_preview(db, body, draft, ctx, *, read=None, offer=None):
     """
     shown = {"lines": [], "carryover": None}
     origin = draft.get("copy_origin") or {}
-    if draft.get("prescription_kind") != "regular" or body.get("dispensing_link") or not draft.get("digest"):
+    if draft.get("prescription_kind") != "regular" or not draft.get("digest"):
+        return shown
+    # 同じ自局の電子お薬手帳QRから作る調剤資料は、処方と同時に review_combined で照合済み。
+    # 別資料の関連付けは、今回の原指示との照合だけでは日付の対象を保証できない。
+    link = body.get("dispensing_link")
+    if link is not None and not (offer is not None and read and read.get("source_kind") == "techo"
+                                 and link.get("read_id") == read["id"]):
         return shown
     if offer is not None:
         prior = draft["selection"]["previous"]

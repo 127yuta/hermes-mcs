@@ -1712,6 +1712,8 @@ def _write_prescription_preview(db, body, op, ctx):
     if registration_evidence.requested(body) and digest is not None:
         digest, _, evidence_shown = registration_evidence.review(db, body, draft, read, ctx, base=digest)
         shown.update(evidence_shown)
+    elif combined is not None and digest is None:
+        shown.update(registration_evidence.unpaired_offers(db, body, draft, read, ctx))
     if "regular_starts" in body:
         shown["regular_starts"] = carryover_registration.start_preview(
             db, body, draft, ctx, read=read, offer=shown.get("read_carryover"))
