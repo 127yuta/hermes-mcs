@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "処方変更後に見直す旧包を場所と服用時点ごとに表示",
+  "summary": "薬剤師は処方履歴で、変更前の服用予定の回数と、現物を確認できた包数の候補を見比べられます。変更薬と同じ包の薬を区別し、未確認の範囲を残します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["変更の影響一覧から元の服用時点に戻れます。回収や再セットの記録は変更しません。"],
+  "refs": ["mcs/views/local_chat/pharmacy_history.js", "docs/specs/pharmacy-prescription-entry.md"]
+}

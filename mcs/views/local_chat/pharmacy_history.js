@@ -717,14 +717,126 @@ async function rxMedicationOriginals(rx, version = rx.version) {
   return {lines: data.lines, events: new Map(data.events.filter(e => e.prescription_id === id).map(e => [e.number, e]))};
 }
 
-function rxMedicationHistory(rx) {
-  let on = siteToday(), version = rx.version;
+// Packet evidence belongs to the saved edition. Never turn a dose count into a packet count.
+function rxPacketScope(data, events, visit) {
+  const {slots, places, pending, unconfirmed} = data;
+  if (!slots.length && !pending.length && !data.incomplete_history && !unconfirmed.length) return null;
+  const reason = {period_unknown: "期間不明", timing_unknown: "時点不明", place_unknown: "場所不明",
+    no_observation: "現物の記録なし", partial_target_confirmation: "一部の薬だけ確認",
+    place_overlap: "場所の記録が重複", not_direct: "現認なし", empty_packet: "空包の記録", unclear_result: "現物の区別がつきません",
+    legacy_without_packet: "包の内訳なし", packet_count_unknown: "包数不明", stale_observation: "旧記録",
+    schedule_unknown: "予定日不明", target_unknown: "対象薬不明", change_unknown: "変更内容を要確認"};
+  const reasons = rows => [...new Set(rows.map(row => reason[row.reason] || "現物を要確認"))].join("、");
+  const key = line => [line.prescription_id, line.prescription_version, line.position, line.instruction_version].join("/");
+  const names = new Map(data.companion_names.map(line => [key(line), line.drug_name]));
+  const companions = lines => [...new Set(lines.map(line => names.get(key(line)) ||
+    `処方${line.prescription_id}・第${line.prescription_version}版・${line.position}行目`))].join("、");
+  const moment = slot => slot.day + (RX_TIMINGS[slot.timing] || "（時点未確認）");
+  const range = rows => {
+    if (!rows.length) return "対象日未確認";
+    return moment(rows[0]) + (rows.length > 1 ? "〜" + moment(rows.at(-1)) : "");
+  };
+  // Medication events use display ordinals. Packet targets use stored positions, which can have gaps.
+  const eventKey = row => [row.prescription_id, row.version, row.number].join("/");
+  const byNumber = new Map(events.map(event => [eventKey(event), event]));
+  const slotKey = slot => slot.day + "/" + slot.timing;
+  const linesBySlot = new Map();
+  let first;
+  for (const slot of slots) {
+    const lines = new Map();
+    for (const {change, target, drug_name, planned_companions} of slot.changes) {
+      const event = byNumber.get(eventKey(change));
+      if (!event?.before || event.item.relation !== change.relation ||
+          event.before.prescription_id !== target.prescription_id || event.before.version !== target.prescription_version ||
+          (event.after?.line.drug_name ?? null) !== change.current_drug_name || event.before.line.drug_name !== drug_name) {
+        throw new Error();
+      }
+      first ||= event;
+      const other = companions(planned_companions);
+      lines.set(eventKey(change) + "/" + key(target), ["変更薬　" + drug_name + "　" + rxMedicationLabel(event.item) +
+        (event.after ? " → " + event.after.line.drug_name : ""), other && "予定上の同包薬　" + other].filter(Boolean));
+    }
+    if (!lines.size) throw new Error();
+    linesBySlot.set(slotKey(slot), lines);
+  }
+  const area = el("div", null, "rx-pack-scope");
+  if (slots.length) area.append(el("strong", "旧包の最初の対象時点　" + moment(slots[0])));
+  if (pending.length || data.incomplete_history) area.append(el("p",
+    "旧包の対象には未確認の範囲があります。" + reasons(pending), "hc-caution"));
+  const detail = el("details", null, "", el("summary", "変更薬と同包薬を確認"));
+  bindDisclosureEscape(detail);
+  const locations = el("div", null, "rx-pack-places");
+  const located = new Set();
+  const breakdown = (site, rows) => {
+    if (!rows.length) return;
+    const group = el("section", null, "", el("strong", site?.place || "場所未確認"));
+    const actual = new Map();
+    for (const packet of site?.candidates || []) {
+      const id = slotKey(packet);
+      if (!actual.has(id)) actual.set(id, []);
+      const seen = companions(packet.copacked_lines);
+      actual.get(id).push("現物　1回につき" + packet.packets + "包の候補" + (seen ? "　同包薬　" + seen : ""));
+    }
+    // Keep each date explicit even for an intermittent course. Share only identical explanations.
+    let previous, dates;
+    for (const slot of rows) {
+      const id = slotKey(slot), planned = linesBySlot.get(id);
+      located.add(id);
+      const lines = [];
+      for (const {change, target} of slot.changes) {
+        const description = planned.get(eventKey(change) + "/" + key(target));
+        if (!description) throw new Error();
+        lines.push(...description);
+      }
+      const packets = actual.get(id);
+      if (packets?.length > 1) lines.push("別包の記録");
+      lines.push(...(packets || ["予定のみ。現物の同包薬は未確認です。"]));
+      const signature = JSON.stringify(lines);
+      if (previous === signature) dates.append("、" + moment(slot));
+      else {
+        dates = el("p", moment(slot), "hc-note");
+        group.append(dates, ...lines.map(text => el("p", text)));
+        previous = signature;
+      }
+    }
+    detail.append(group);
+  };
+  for (const place of places) {
+    const known = place.candidate_packet_count;
+    const count = known == null ? "包数不明" : (place.unconfirmed.length || !data.complete ? "確認できた分で" : "") + "対象" + known + "包の候補";
+    const heading = el("strong", place.place);
+    if (place.slots.length) heading.append("　", el("span", "予定" + place.slots.length + "回"));
+    const site = el("section", null, "", heading, el("p", range(place.slots)), el("p", count));
+    const missing = reasons(place.unconfirmed);
+    if (missing && missing !== count) site.append(el("p", "未確認　" + missing, "hc-caution"));
+    const dates = [...new Set(place.candidates.map(c => c.observed_at?.slice(0, 10)).filter(Boolean))];
+    if (dates.length) site.append(el("p", "現物確認日　" + dates.join("、"), "hc-quiet"));
+    locations.append(site);
+    breakdown(place, place.slots);
+  }
+  if (places.length) area.append(locations);
+  if (!places.length && slots.length) area.append(el("p", "予定" + slots.length + "回　現物の場所・包数は未確認です。", "hc-caution"));
+  const unknown = unconfirmed.filter(row => !row.place);
+  if (unknown.length) area.append(el("p", "場所未確認　" + reasons(unknown), "hc-caution"));
+  breakdown(null, slots.filter(slot => !located.has(slotKey(slot))));
+  detail.append(el("p", "回収・再セット・服用の状況は未確認です。", "hc-quiet"));
+  const go = el("button", "影響一覧へ", "text-button", {type: "button", onclick: () => visit(go)});
+  if (slots.length) area.append(detail);
+  area.append(go);
+  return {first, area};
+}
+
+function rxMedicationHistory(rx, impact) {
+  let on = siteToday(), version = rx.version, resume;
   const states = {future: "適用前", unaffected: "対象外", active: "適用中", ended: "終了", awaiting_resume: "再開待ち",
     superseded: "後の指示に変更済み", pending: "未確認", conflict: "矛盾", unavailable: "参照不能"};
   const applies = {before: "旧指示", after: "今回", both: "旧指示と今回", none: "該当なし", review: "要確認"};
   const issues = {previous_changed: "旧指示の版が変わりました", missing_row: "対象の行を参照できません",
     unreadable_direction: "旧指示の用法や服用時点を読み取れません", reason_unavailable: "変更理由を再確認してください", voided: "取消済みの処方です"};
-  return pharmacyReadPanel(rx.patient_id, "薬ごとの変更と服用時点を照合", async (reload, valid, summary) => {
+  const panel = pharmacyReadPanel(rx.patient_id, "薬ごとの変更と服用時点を照合", async (reload, valid, summary) => {
+    impact?.clearPacketReturn?.();
+    const returning = resume;
+    resume = null;
     const date = el("input", null, "", {type: "date", value: on});
     const edition = el("input", null, "", {type: "number", min: "1", max: String(rx.version), value: String(version)});
     const result = el("div", null, "rx-med-events");
@@ -741,6 +853,7 @@ function rxMedicationHistory(rx) {
     };
     run.onclick = check;
     for (const field of [edition, date]) field.addEventListener("input", () => {
+      impact?.clearPacketReturn?.();
       result.replaceChildren(el("p", "「この日で照合」で指定した版と日の指示を確認できます。", "hc-quiet"));
     });
     box.append(el("div", null, "rx-med-fields", rxLabeled("照合日", date),
@@ -752,7 +865,36 @@ function rxMedicationHistory(rx) {
     result.append(el("p", `照合日 ${on}　処方${rx.prescription_id}・第${version}版` +
       (data.historical ? "（当時の記録）" : "") + (data.voided ? "（取消済み）" : ""), "hc-note"));
     if (!data.events.length) result.append(el("p", "この版に関連する薬ごとの変更は見つかりません。", "hc-quiet"));
-    for (const {prescription_id, version: recorded, number, item, before, after, issues: warnings, timings} of data.events) {
+    let packets;
+    if (impact && !data.historical && !data.voided && data.events.some(e => e.item.previous)) {
+      const allowed = () => !impact.hidden && impact.canReadPackets();
+      const unavailable = () => el("p", "旧包の範囲を取得できません。現物と処方の版を確認してください。", "hc-caution");
+      if (!allowed()) result.append(el("p", "旧包の照合には薬剤師のログインが必要です。", "hc-quiet"));
+      else try {
+        const response = await api("hc/pharmacy/change-impact", {patient: rx.patient_id,
+          prescription: rx.prescription_id, version, part: "packets"});
+        if (!valid() || !allowed()) return;
+        if (response.patient_id !== rx.patient_id || response.prescription_id !== rx.prescription_id ||
+            response.version !== version || response.voided_at || !response.revision) throw new Error();
+        packets = rxPacketScope(response, data.events, target => {
+          if (!valid() || !allowed() || !result.contains(target)) return;
+          const expanded = packets.area.querySelector("details")?.open;
+          impact.openFromPacket(target, () => {
+            if (!valid() || !allowed() || !result.contains(target)) return;
+            resume = {expanded};
+            summary.focus();
+            return reload();
+          });
+        });
+        if (packets && !packets.first) result.append(packets.area);
+      } catch (error) {
+        if (reload.onDenied(error) || !valid()) return;
+        if (error?.code === "version_conflict") throw error;
+        result.append(unavailable());
+      }
+    }
+    for (const event of data.events) {
+      const {prescription_id, version: recorded, number, item, before, after, issues: warnings, timings} = event;
       const entry = el("section", null, "rx-change-entry",
         el("strong", `処方${prescription_id}・第${recorded}版　変更${number}　照合日の服用時点`));
       for (const issue of warnings) entry.append(el("p", issues[issue] || "原指示を確認してください。", "hc-caution"));
@@ -763,14 +905,28 @@ function rxMedicationHistory(rx) {
           warning ? "hc-caution" : ""));
       }
       entry.append(el("p", "記録時の指示　" + rxMedicationLabel(item), "hc-note"),
-        el("p", rxMedicationTerms(item)), rxMedicationPair(item, before, after));
+        el("p", rxMedicationTerms(item)));
+      if (packets?.first === event) entry.append(packets.area);
+      entry.append(rxMedicationPair(item, before, after));
       result.append(entry);
     }
     for (const row of data.withdrawals) result.append(el("button",
       `第${row.version}版・変更${row.number}（${RX_MED_WITHDRAW[row.reason]}）の記録を見る`, "text-button", {
         type: "button", onclick: () => {edition.value = String(row.version); return check();}}));
+    if (returning && packets) box.afterMount = () => {
+      const detail = packets.area.querySelector("details");
+      if (detail && returning.expanded) detail.open = true;
+      const target = packets.area.querySelector("button");
+      target.focus();
+      target.scrollIntoView?.({block: "nearest"});
+    };
     return box;
   }, {className: "review-evidence rx-med-details"});
+  if (impact) {
+    panel.onReferenceInvalid = error => impact.onReferenceInvalid?.(error);
+    panel.addEventListener("toggle", () => {if (!panel.open) impact.clearPacketReturn();});
+  }
+  return panel;
 }
 
 // A referenced prescription or reason can change independently of this edition.
@@ -840,7 +996,7 @@ function rxSavedDoseTables(read, {history = false} = {}) {
   return tables;
 }
 
-function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarningShown = false, cautionNode, numbered = true} = {}) {
+function rxReadView(rx, {dispense, impact, details = rxHistoryDetails(rx), targetWarningShown = false, cautionNode, numbered = true} = {}) {
   rx = rxCheckedTargets(rx);
   const info = rxEntryInfo(rx);
   // The patient sheet names a prescription by its date and origin, not an internal number.
@@ -851,7 +1007,7 @@ function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarning
   const view = el("div", null, "rx-read", header, ...tables);
   if (!targetWarningShown) rxAppendInstructions(view, rx);
   if (rx.prescription_id && rx.version && rx.void_kind !== "wrong_patient") {
-    view.append(rxMedicationHistory(rx));
+    view.append(rxMedicationHistory(rx, impact));
   }
   if (rx.three_layer || (rx.paper_origin || rx.has_linked_dispensing) && !rx.lines.some(rxUnreadableTiming)) view.append(details.load(record => {
     // Keep the search hit, keyboard focus and an open timing table in place.
@@ -1034,8 +1190,8 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     const panels = new Map([["read", otherTask("内容", () => {
       const action = readable && !rx.voided_at && el("button", writable ? "この処方で調剤" : "調剤ボードを見る",
         "button", {type: "button", onclick: dispense});
-      const view = rxReadView(rx, {dispense: action, details});
       const impact = rxChangeImpact(rx.patient_id, rx.prescription_id, rx.version, current?.workTarget?.impact);
+      const view = rxReadView(rx, {dispense: action, details, impact});
       view.append(rxChartReference(impact, rx.patient_id, current, item),
         rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
         () => true, receiptEntry, null, {prescription: rx.prescription_id}));

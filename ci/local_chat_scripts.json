@@ -8508,6 +8508,7 @@
     "RX_KINDS",
     "RX_METHODS",
     "RX_PATIENT_CHANGED",
+    "rxCarryDay",
     "rxConfirmation",
     "rxDoLabel",
     "rxDoSourceKey",
@@ -9330,6 +9331,7 @@
     "rxMedicationOriginals",
     "rxMedicationPair",
     "rxMedicationTerms",
+    "rxPacketScope",
     "rxPeriodReferences",
     "rxPrepDetails",
     "rxPrescriptionDetail",
@@ -9366,6 +9368,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindDisclosureEscape",
      "el",
      "fail",
      "readProblem",

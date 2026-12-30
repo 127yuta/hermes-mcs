@@ -15,9 +15,22 @@
 .rx-impact h5, .rx-change-reasons h5 { margin-block: var(--space-12) var(--space-6); font-size: inherit; }
 .rx-change-entry + .rx-change-entry { border-top: 1px solid var(--line); margin-top: var(--space-10); }
 .rx-impact-source .rx-summary { overflow: auto; }
+.rx-pack-scope {
+  display: grid;
+  gap: var(--space-6);
+  border-inline-start: var(--space-4) solid var(--line-strong);
+  padding-inline-start: var(--space-8);
+  margin-block: var(--space-8);
+  min-width: 0;
+}
+.rx-pack-places strong span { display: inline-block; }
+.rx-pack-scope details section { margin-block: var(--space-8); }
+.rx-pack-places section { min-width: 0; background: var(--bg-soft); padding: var(--space-8); }
+.rx-pack-scope > button { justify-self: start; }
+.rx-pack-scope summary { cursor: pointer; color: var(--accent); align-content: center; }
 
 /* Compare within the available pane, including the narrower timeline detail. */
-.rx-impact-source .rx-change-pair, .rx-change-directions {
+.rx-impact-source .rx-change-pair, .rx-change-directions, .rx-pack-places {
   display: grid;
   gap: var(--space-12);
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
