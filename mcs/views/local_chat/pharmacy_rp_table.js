@@ -2212,6 +2212,22 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     const bottom = Math.min(edge + room, viewport ? viewport.offsetTop + viewport.height : Infinity);
     return {panel, edge, room, top, bottom};
   }
+  // Track the outer page from the start of the edit, including the wait for
+  // the comparison. A late result or reflow must not undo a scroll away.
+  let impactPosition = null;
+  function revealImpact(preview, summary, target) {
+    if (!preview || preview.input !== target || document.activeElement !== target) {
+      impactPosition = null;
+      return;
+    }
+    const panel = scroller();
+    if (impactPosition?.preview === preview && impactPosition.panel === panel && impactPosition.top !== panel.scrollTop) return;
+    if (summary) {
+      summary.scrollIntoView({block: "nearest", inline: "nearest"});
+      target.scrollIntoView({block: "nearest", inline: "nearest"});
+    }
+    impactPosition = {preview, panel, top: panel.scrollTop};
+  }
   function refresh(target = document.activeElement, step = 0) {
     if (closed || !port.clientHeight) return;
     // Clearing the error can make the page fit without another focusBox call.
@@ -2288,11 +2304,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
       reveal(port, {top: start, bottom: box.bottom}, bottom - pageRoom, bottom);
       align();
     }
-    // On small screens the page itself may scroll too. Keep the input visible at high zoom.
-    if (summary && preview.input === target && document.activeElement === target) {
-      summary.scrollIntoView({block: "nearest", inline: "nearest"});
-      target.scrollIntoView({block: "nearest", inline: "nearest"});
-    }
+    revealImpact(preview, summary, target);
     const span = (a, b) => a === b ? a : a + "〜" + b;
     const drugs = page.filter(item => item.drug);
     const label = drugs.length ? "薬" + span(drugs[0].drug, drugs.at(-1).drug) + " / " + number :
@@ -2330,6 +2342,7 @@ function rxTablePages(form, grid, controls, placeBack, waitForRelease) {
     requestAnimationFrame(() => revealWorkspace(target, true));
   };
   const focus = ({target}) => {
+    impactPosition = null;
     refresh(target);
     if (!form.fitWorkspace) return;
     resizeSource?.addEventListener("resize", resized);

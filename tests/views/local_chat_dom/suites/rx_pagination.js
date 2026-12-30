@@ -327,6 +327,46 @@ function checkCountViewport() {
   });
 }
 
+function checkScheduleViewport() {
+  withPageViewport(1, ({grid, focus, api, panel, bounds, frames, resize, viewport}) => {
+    const input = grid.rps()[1].inputs.days, box = new Element("section");
+    input.getBoundingClientRect = bounds(250, 294);
+    focus(input);
+    frames.shift()();
+    const status = new Element("p"), result = new Element("div"), summary = new Element("summary");
+    result.className = "rx-schedule-impact-item";
+    result.append(summary);
+    status.getBoundingClientRect = bounds(300, 330);
+    summary.getBoundingClientRect = bounds(380, 424);
+    const shown = [];
+    for (const node of [status, summary, input]) node.scrollIntoView = () => {
+      shown.push(node.tagName);
+      panel.scrollTop += Math.max(0, node.getBoundingClientRect().bottom - viewport.height);
+    };
+    grid.scheduleImpact = {direct: {input, box}};
+    api.refresh();
+    box.append(status);
+    api.refresh();
+    box.append(result);
+    api.refresh();
+    assert.deepEqual(shown, ["p", "input", "summary", "input"]);
+    assert.ok(input.getBoundingClientRect().top >= 87 && summary.getBoundingClientRect().bottom <= viewport.height);
+    panel.scrollTop = 0;
+    resize();
+    frames.shift()();
+    api.refresh();
+    assert.equal(panel.scrollTop, 0, "a layout refresh must not pull the return button out of view");
+    grid.scheduleImpact.direct = {input, box: new Element("section")};
+    api.refresh();
+    panel.scrollTop = 15;
+    grid.scheduleImpact.direct.box.append(result);
+    api.refresh();
+    assert.equal(panel.scrollTop, 15, "respect a scroll while the next comparison is still pending");
+    focus(input);
+    assert.deepEqual(shown.slice(4), ["summary", "input"], "explicit focus reveals the comparison again");
+  });
+}
+
 function checkPortionViewport() {
   withPageViewport(60, ({grid, port, measure, focus, next, panel, viewport, bounds, frames}) => {
     const row = grid.rows()[2];
@@ -410,4 +450,5 @@ function checkSplitRpHeadCountsAndJump() {
   });
 }
 
-module.exports = [checkRpPages, checkSplitRpPages, checkSameNameAcrossRps, checkCountViewport, checkPortionViewport, checkSplitRpHeadCountsAndJump].map(check => whenPharmacy(collected(check.name, check)));
+module.exports = [checkRpPages, checkSplitRpPages, checkSameNameAcrossRps, checkCountViewport, checkScheduleViewport,
+  checkPortionViewport, checkSplitRpHeadCountsAndJump].map(check => whenPharmacy(collected(check.name, check)));
