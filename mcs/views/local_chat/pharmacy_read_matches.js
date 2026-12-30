@@ -451,6 +451,14 @@ function rxChangeReferences(data, rows, extra) {
   }
 }
 
+const RX_PAPER_VALUE_NAMES = {drug_name: "薬品名", amount: "用量", single: "1回量", unit: "単位", days: "日数", times: "回数",
+  per_day: "1日の回数", usage: "用法", route: "経路"};
+const RX_PAPER_FIELD_NAMES = {...RX_PAPER_VALUE_NAMES, drug_code: "薬剤コード", code_system: "コード体系", code_type: "コード区分", potency: "力価区分",
+  portions: "不均等量", portion_codes: "服用時点", standard_unit: "基準単位", conversion: "換算",
+  usage_code: "用法コード", form: "剤形", split_current: "今回の分割量", split_total: "分割の総量",
+  change_restrictions: "変更制限", brand_preference: "先発医薬品の希望", prep: "調剤方法",
+  usage_supplements: "用法補足", supplements: "補足"};
+
 // Use the recorded trace, including removed rows. A new row with a reused
 // position (or the same product name) cannot recover a previous paper value.
 function rxPaperComparison(view, rows, extra, kinds) {
@@ -478,13 +486,7 @@ function rxPaperComparison(view, rows, extra, kinds) {
   if (ids.length !== paper.lines.length || new Set(ids).size !== ids.length ||
       ids.some(id => !Number.isSafeInteger(id) || id < 1 || id > ids.length) ||
       new Set(paper.lines.map(line => line.origin_key)).size !== ids.length) return unknown();
-  const names = {drug_name: "薬品名", amount: "用量", single: "1回量", unit: "単位", days: "日数", times: "回数",
-    per_day: "1日の回数", usage: "用法", route: "経路"};
-  const axes = {drug_code: "薬剤コード", code_system: "コード体系", code_type: "コード区分", potency: "力価区分",
-    portions: "不均等量", portion_codes: "服用時点", standard_unit: "基準単位", conversion: "換算",
-    usage_code: "用法コード", form: "剤形", split_current: "今回の分割量", split_total: "分割の総量",
-    change_restrictions: "変更制限", brand_preference: "先発医薬品の希望", prep: "調剤方法",
-    usage_supplements: "用法補足", supplements: "補足"};
+  const names = RX_PAPER_VALUE_NAMES;
   let changed = 0, moved = 0, added = 0, unable = 0;
   for (const change of diff.line_changes) {
     const {original_position: old, revised_position: pos, origin_key: key, status} = change;
@@ -504,7 +506,7 @@ function rxPaperComparison(view, rows, extra, kinds) {
     } else {
       changed++;
       const fields = change.fields.map(({field, original, revised}) => {
-        if (!Object.hasOwn(names, field)) return (Object.hasOwn(axes, field) ? axes[field] : "その他の項目") + "に変更";
+        if (!Object.hasOwn(names, field)) return (Object.hasOwn(RX_PAPER_FIELD_NAMES, field) ? RX_PAPER_FIELD_NAMES[field] : "その他の項目") + "に変更";
         const quantity = ["amount", "single"].includes(field);
         if (quantity && (!before.unit || !after.unit)) return names[field] + "は単位を確認";
         const suffix = {days: "日分", times: "回分", per_day: "回"}[field] || "";

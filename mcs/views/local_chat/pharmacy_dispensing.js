@@ -134,6 +134,27 @@ function rxOrderReview(order, rx, diff, work, current, links) {
     rows.push(["残薬使用 " + use.use_id, [matched ? match.line.drug_name : "対象薬未確認",
       matched && rxTimings(match.line.timings), action, reason].filter(Boolean).join("　")]);
   }
+  for (const target of diff.targets) {
+    const {target_key: key, original_diff: original} = target;
+    const points = Array.isArray(target.recheck_points) ? target.recheck_points : [];
+    if (!original && !points.length) continue;
+    const match = typeof key === "string" && matchingLine(Number(key.slice(5)), key);
+    const changes = [];
+    if (!match || points.includes("original_line_unmatched")) {
+      changes.push(match ? "原指示の対応行が不明" : "対象の行を照合できません");
+    } else if (original) {
+      const fields = Array.isArray(original.fields) && original.fields.map(field =>
+        typeof field === "string" && Object.hasOwn(RX_PAPER_FIELD_NAMES, field) ? RX_PAPER_FIELD_NAMES[field] : "その他の項目");
+      changes.push(fields?.length && Number.isSafeInteger(original.original_version) && original.original_version > 0 &&
+        original.original_version <= rx.version ?
+        "原指示 第" + original.original_version + "版と異なる項目　" + [...new Set(fields)].join("・") : "原指示との比較が必要です");
+    }
+    if (match && points.includes("residual_use_added")) changes.push("残薬使用の追加");
+    if (match && points.includes("residual_use_cancelled") && !target.residual_links?.some(use => use.cancelled))
+      changes.push("残薬使用の取消");
+    if (changes.length) rows.push([match ? [match.line.drug_name, rxTimings(match.line.timings)].filter(Boolean).join("　") :
+      "対象薬未確認", changes.join("　")]);
+  }
   const destinations = {on_hand: ["手持ちと交付", "residual"], change_first: ["変更初回", "change_history"],
     same_pack: ["同包", "pack_review"], not_dispensed: ["前回非交付", "followup"],
     period_unknown: ["期間未確定", "period_confirmation"], inquiry: ["照会", "inquiry"]};
@@ -164,8 +185,10 @@ function rxOrderReview(order, rx, diff, work, current, links) {
       existing[1] = el("div", null, "hc-inline", el("span", existing[1]), action);
     } else rows.push([label, action]);
   }
-  const reasons = {remand: "差し戻し", late_evidence: "後から届いた根拠", evidence_corrected: "根拠の訂正"};
-  for (const key of diff.status_flags || []) if (Object.hasOwn(reasons, key)) rows.push([reasons[key], "要確認"]);
+  const flags = new Set(diff.status_flags || []);
+  if (flags.has("remand")) rows.push(["差し戻し", "要確認"]);
+  if (flags.has("late_evidence")) rows.push(["指図作成後", "照会・残薬の更新を確認"]);
+  if (flags.has("evidence_corrected")) rows.push(["根拠の訂正", "要確認"]);
   if (diff.changed) rows.unshift(["処方変更", "作業開始後に調剤内容が変更"]);
   if (!rows.length && diff.review_status === "review_required") rows.push(["指図", "確認が必要です"]);
   if (!rows.length && diff.review_status === "no_review_needed" && !diff.unavailable_sources.length) return null;
@@ -178,8 +201,9 @@ function rxOrderReview(order, rx, diff, work, current, links) {
     for (const row of rows) body.append(plainRow(row));
     box.append(table, el("div", null, "hc-inline", rxInstructionLink(work, null, false, current)));
   }
-  const sources = {packaging_origin: "包装の由来", original_diff: "原本との差", old_pack_review: "旧包",
-    evidence_recheck: "後着の根拠", zero_dispense_confirmations: "非交付", registered_prescription: "登録版", period_origins: "日付の由来"};
+  const sources = {packaging_origin: "包装の由来", old_pack_review: "旧包",
+    original_diff: diff.targets.some(t => t.original_diff) ? "原指示との差の一部" : "原指示との差",
+    evidence_recheck: "採用時の根拠との照合", zero_dispense_confirmations: "非交付", registered_prescription: "登録版", period_origins: "日付の由来"};
   if (diff.review_status === "partial_unavailable" || diff.unavailable_sources.length) {
     const missing = new Set(diff.unavailable_sources.map(key => sources[key] || "その他の根拠"));
     box.append(el("p", "未取得　" + ([...missing].join("・") || "一部の根拠"), "hc-quiet"));

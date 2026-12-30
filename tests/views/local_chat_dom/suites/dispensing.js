@@ -942,6 +942,26 @@ async function checkPharmacistOrderReview() {
     assert.deepEqual(calls.at(-1), {id: 8, patient: 17, prescription: 23, actor: 1, part: "handoff", version: 1, prescription_version: 3});
     assert.match(content(panel()), /照会 18.*未回答.*合成薬A.*夕.*照会 42.*一部反映.*未取得.*旧包/s);
     assert.equal(button(panel(), "1行目を開く"), null);
+    let point = "residual_use_added";
+    read = id => {
+      const result = response(id);
+      const diff = result.record.pharmacist_diff;
+      diff.status_flags = ["late_evidence", "evidence_corrected"];
+      Object.assign(diff.targets[0], {recheck_points: [point], original_diff: {original_version: 1,
+        fields: ["days", "amount", "days", "合成の非公開メモ"], original: "合成の原文"}});
+      return result;
+    };
+    await open(0);
+    assert.match(content(panel()), /合成薬A.*夕.*原指示 第1版と異なる項目.*日数・用量・その他の項目.*残薬使用の追加.*指図作成後.*根拠の訂正/s);
+    assert.doesNotMatch(content(panel()), /非公開メモ|合成の原文/);
+    point = "residual_use_cancelled";
+    await open(0);
+    assert.match(content(panel()), /残薬使用の取消/);
+    point = "original_line_unmatched";
+    await open(0);
+    assert.match(content(panel()), /原指示の対応行が不明/);
+    assert.doesNotMatch(content(panel()), /日数・用量/);
+    read = response;
     const target = {patient: 17, prescription: 23, prescriptionVersion: 3};
     const position = {kind: "on_hand", destination: "line", target, target_key: "line:1", line: 1};
     const inquiry = {kind: "inquiry", destination: "inquiry", target, inquiry_id: 18, dated_on: "2026-12-01"};

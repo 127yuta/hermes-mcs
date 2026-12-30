@@ -8250,6 +8250,8 @@
     "RX_COMPARE_REASONS",
     "RX_DISPENSING_AUDIT_REASONS",
     "RX_DISPENSING_STATES",
+    "RX_PAPER_FIELD_NAMES",
+    "RX_PAPER_VALUE_NAMES",
     "RX_RECONCILE_REASONS",
     "RX_UNMATCHED_REASONS",
     "rxCanConfirmDispensing",
@@ -12456,6 +12458,9 @@
     ],
     "pharmacy_dose_view.js": [
      "RX_MISSING_TARGET_NOTICE"
+    ],
+    "pharmacy_read_matches.js": [
+     "RX_PAPER_FIELD_NAMES"
     ],
     "pharmacy_editor.js": [
      "rxProfession"
