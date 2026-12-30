@@ -134,15 +134,65 @@ class LineageChanges(TestCase):
         self.assert_rows(current, ["eligible", "eligible"])
 
 
+    # 写した後で、写した行を旧行にして継続を確認した順。
+
+    def copied_then_continued(self):
+        old = self.first()
+        middle = self.confirm(self.regular_copy(old, SECOND))
+        current = self.confirm(self.previous_do(middle, THIRD, changes=[
+            _item("none", start=THIRD, position=1, role="continue", previous=_ref(middle, 1))]))
+        self.assert_rows(current, ["eligible", "eligible"])
+        return old, current
+
+    def test_a_stop_reaches_a_continuation_confirmed_after_the_copy(self):
+        old, current = self.copied_then_continued()
+        self.stop(old)
+        self.assert_rows(current, ["review", "eligible"])
+
+    def test_a_stop_reaches_the_copy_of_that_continuation(self):
+        old, current = self.copied_then_continued()
+        following = self.regular_copy(current, "2027-02-02")
+        self.stop(old)
+        self.assert_rows(following, ["review", "eligible"])
+
+    def test_a_stop_before_the_continuation_is_not_applied(self):
+        old, current = self.copied_then_continued()
+        self.stop(old, start="2027-01-20", issued="2027-01-19")
+        self.assert_rows(current, ["eligible", "eligible"])
+
+    # 元の処方の版が進んでも、発効前の中止は保留にしない。
+
+    def test_a_future_stop_stays_future_after_the_source_version_moves(self):
+        old, current = self.pair()
+        self.stop(old, start="2027-04-01")
+        self.assert_rows(current, ["eligible", "eligible"])
+        lines = [dict(line) for line in old["lines"]]
+        self.assertEqual(self.w.update(old, lines=lines, prep_groups=[], mixes=[])["version"], old["version"] + 1)
+        self.assert_rows(current, ["eligible", "eligible"])
+        self.assert_rows(current, ["review", "eligible"], day="2027-04-02")
+
+    # 訂正で足した同じ薬の別時点。
+
+    def test_a_row_typed_at_another_timing_is_not_held_with_the_copied_row(self):
+        old, current = self.pair()
+        lines = [dict(line) for line in current["lines"]]
+        lines.append(_drug("A", 3, slots=("evening",), started_on=SECOND))
+        current = self.w.update(current, lines=lines, prep_groups=[], mixes=[])
+        self.assert_rows(current, ["eligible", "eligible", "eligible"])
+        self.stop(old)
+        self.assert_rows(current, ["review", "eligible", "eligible"])
+
 class CarriedLineageDates(TestCase):
     """同じ照合を、引継ぎで登録した処方の開始日の自動候補でも確かめる。"""
     setUp = copied.CarriedStop.setUp
     scan = copied.CarriedStop.scan
     confirm = copied.CarriedStop.confirm
     preview_next = copied.CarriedStop.preview_next
-    register = copied.CarriedStop.register
     today = copied.CarriedStop.today
     dated = copied.CarriedStop.dated
+    offered = copied.CarriedStop.offered
+    register = copied.CarriedStop.register
+    stop_old = copied.CarriedStop.stop
 
     def test_a_total_change_on_the_source_row_stops_only_that_automatic_date(self):
         current = self.confirm(self.today(None))
@@ -151,3 +201,20 @@ class CarriedLineageDates(TestCase):
             _item("total", start="2026-12-29", ends_on="2027-04-30", position=1, role="continue",
                   previous=_ref(self.old, 1))])
         self.assertEqual(self.dated(current), [2])
+
+    def continued(self, current):
+        """引き継いだ処方の薬 A を旧行にして、手入力の処方で継続を確認する。"""
+        lines = [_drug(key, pos, started_on="2027-01-20", ended_on="2027-03-31") for pos, key in enumerate("AB", 1)]
+        return self.w.create("2027-01-20", lines, changes=[
+            _item("none", start="2027-01-20", position=1, role="continue", previous=_ref(current, 1))])
+
+    def test_a_later_stop_passes_the_continuation_and_the_carried_date(self):
+        following = self.continued(self.confirm(self.today(None)))
+        self.assertEqual(self.offered(following, "2027-02-23"), [1, 2])
+        self.stop_old("2027-02-01")
+        self.assertEqual(self.offered(following, "2027-02-23"), [2])
+
+    def test_a_stop_before_the_continuation_does_not_pass_the_carried_date(self):
+        following = self.continued(self.confirm(self.today(None)))
+        self.stop_old("2026-12-29")
+        self.assertEqual(self.offered(following, "2027-02-23"), [1, 2])

@@ -643,6 +643,14 @@ def _hold_changed_references(references, events, decisions, day):
         decisions[slot][key].pending[index] = "previous_changed"
 
 
+def _lineage_holds(events, decisions, day, slot, index, row, row_timings):
+    """引き継いだ元の行への指示が、その日の服用時点で今回の行を保留するか。"""
+    # 参照先の版が変わっても、予約した指示の発効前は引き継いだ行を保留しない。
+    return any(_period(events[index], day, timing) != "future"
+               and history.holds(decisions, timing, index, row, row_timings)
+               for timing in (decisions if slot == "unknown" else (slot,)))
+
+
 def _copy_warning(ref, event, slot, overlaps, index, reason):
     """複製固有の制約だけを加える。旧行・今回の行の有効性は時点ごとの判定に従う。"""
     item, key = event["item"], _key(ref)
@@ -1276,7 +1284,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                 if day > source_ends.get(_key(ref), through):
                     continue
                 for slot, issues in ref["checks"].items():
-                    if history.holds(decisions, slot, index, old, old_timings):
+                    if _lineage_holds(events, decisions, day, slot, index, old, old_timings):
                         issues.add("continuation_unknown")
                         event = events[index]
                         ref["references"].add((event["prescription_id"], event["version"], event["number"]))

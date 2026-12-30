@@ -358,12 +358,14 @@ class Evidence:
                 skipped.extend(review._line(other, n) for n in range(1, len(other["lines"]) + 1) if n not in defined)
         pairs.extend(review._product_pairs(previous.values(), skipped))
         events, editions = review._events(db, self.patient, courses)
-        # 前回の行が引き継いだ元の行への中止。今回の行で継続・新規・再開を確認した薬には及ぼさない。
+        # 前回の行が引き継いだ元の行への中止。今回の行で新規を確認した薬には及ぼさず、
+        # 継続・再開を確認した薬には、その時点以後の指示だけを及ぼす。
         known = {**editions, **{(r["prescription_id"], r["version"]): r for r in courses.values()}}
-        confirmed = history._confirmed_anchor_positions(current)
+        confirmed = history.continuations(current)
         stops = [(self.links[old], index, row, timings)
                  for old, index, row, timings in history.check_copied_rows(db, rx, events, known)[1]
-                 if old in self.links and self.links[old] not in confirmed]
+                 if old in self.links and ((pos := self.links[old]) not in confirmed
+                                           or confirmed[pos] and history.stops_after(events, index, confirmed[pos][1]))]
         self._events(events, courses, current, editions, source_keys, previous, pairs, stops)
 
     def _event_checks(self, events, decisions, overlaps, day, watched, previous):
@@ -444,7 +446,7 @@ class Evidence:
             checks = self._event_checks(resolved, decisions, overlaps, day, watched, previous)
             for pos, i, row, timings in stops:
                 for slot in expected.line_timings(self.current["lines"][pos - 1]) or SLOTS:
-                    if history.holds(decisions, slot, i, row, timings):
+                    if review._lineage_holds(events, decisions, day, slot, i, row, timings):
                         checks.setdefault(("medication_change", i, slot, pos), set()).add("continuation_unknown")
             for row, slot, other in review._overlapping_lines(pairs, overlaps):
                 pos = watched[review._key(row)]
