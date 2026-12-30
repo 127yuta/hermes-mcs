@@ -2162,6 +2162,46 @@ function checkDoseDayRefresh() {
   } finally {h.restore();}
 }
 
+async function checkSummaryEdition() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = pairedLines(4);
+    for (const line of lines) line.dosage.amount = "10";
+    const record = rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: []});
+    const form = h.run("rxForm")(1, record, () => {});
+    document.body.append(form);
+    await settle();
+    let version = 4;
+    h.writes["pharmacy/prescription.preview"] = sent => {
+      const positions = version === 4 ? [1, 2] : [3, 4];
+      const previous = {prescription_id: 12, issued_on: "2026-10-01", version};
+      return rxChecked(sent, {previous, entry_summary: {status: "ready",
+        dispensing: {show_comparison: true, same_count: 2, changed_count: 2},
+        references: {dispensing_changed: positions.map(position => {
+          const {drug_name, rp_no} = sent.values.lines[position - 1];
+          return {position, bucket: "dispensing_changed", drug_name, rp_no, source: {...previous, position}};
+        })}}});
+    };
+    const summary = form.querySelector(".rx-entry-summary"), rows = form.grid.rows();
+    button(form, "処方内容").click();
+    form.grid.changed();
+    h.flush(); await settle();
+    button(summary, "変更 2薬").click();
+    assert.ok(document.activeElement === rows[0].inputs.drug_name);
+    version++;
+    h.type(form, "照合後も保持", rows[0].more.comment);
+    h.flush(); await settle();
+    const replacement = button(summary, "変更 2薬");
+    assert.ok(replacement);
+    button(form, "元の位置へ").click();
+    assert.equal(form.dataset.stage, "review");
+    assert.ok(document.activeElement !== replacement);
+    assert.match(content(form), /比較する処方か資料の版が変わりました/);
+    assert.equal(rows[0].more.comment.value, "照合後も保持");
+    assert.equal(h.updated().length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkSummaryReturn(length) {
   const h = rxWorkspaceHarness();
   try {
@@ -3059,6 +3099,7 @@ module.exports = [
   whenPharmacy(collected("調剤別と服用時点で同じ薬の剤・包・適用期間を混ぜない", checkScopedDoseViews)),
   whenPharmacy(collected("調剤の対象が欠けたら残りの薬に指示を移さない", checkUnresolvedDoseViews)),
   whenPharmacy(collected("1734 表示日を変えても適用範囲が同じ薬の詳細を開いたままにする", checkDoseDayRefresh)),
+  whenPharmacy(collected("1876 変更件数が同じでも前回の版が違えば比較に戻る", checkSummaryEdition)),
   ...[12, 60].map(n => whenPharmacy(collected("1876 調剤の変更から訂正して戻る " + n, () => checkSummaryReturn(n)))),
   whenPharmacy(collected("編集中と保存済みの60薬・240指示を同じ薬に結び付ける", checkFullPrescriptionProjection)),
   whenPharmacy(collected("行の削除・取消・挿入・移動後も同じ薬に指示を結び付ける", checkProjectionAfterRowEdits)),

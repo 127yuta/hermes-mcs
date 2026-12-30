@@ -1538,7 +1538,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     el("div", null, "rx-grid-scroll", grid.table), grid.missing, grid.undoBar);
   grid.history = rxBatchHistory(grid, lines);
   lines.append(grid.history.bar);
-  const navigation = rxInputNavigation(form, patientId, () => paging.bookmark(), () => ({lines, views, restoreComparison, position}));
+  const navigation = rxInputNavigation(form, patientId, () => paging.bookmark(), () => ({
+    lines, views, restoreComparison, position, comparisonList,
+  }));
   const views = rxEntryViews(form, grid, lines, pages, menu, () => paging.refresh(), navigation);
   const tools = el("div", null, "rx-table-tools", grid.count, views.bar, originalButton, pages);
   const extras = el("div", null, "rx-options", memo,

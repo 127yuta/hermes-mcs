@@ -297,7 +297,7 @@ function rxChangeNavigation(form, context, navigation) {
         const last = summary ? null : cursors.get(panel);
         const stale = last && (last.edition !== edition || !last.same());
         const start = last?.field === field ? refs.findIndex(ref => match(ref, last.ref)) : 0;
-        const {lines, views, restoreComparison, position} = context(), view = lines.dataset.rxView;
+        const {lines, views, restoreComparison, position, comparisonList} = context(), view = lines.dataset.rxView;
         const stage = form.dataset.stage, input = !view || view === "order" ? position.field : null;
         const restoreView = view && view !== "order" ? views.bookmark() : null;
         const caret = input?.selectionStart != null && [input.selectionStart, input.selectionEnd, input.selectionDirection];
@@ -306,12 +306,16 @@ function rxChangeNavigation(form, context, navigation) {
         for (let node = button.parentNode; node; node = node.parentNode) ports.add(node);
         const scroll = [...ports].filter(Boolean).map(node => [node, node.scrollTop, node.scrollLeft]);
         const valid = () => !stale && same() && current() && refs.every(live);
-        const fallback = () => {
+        const fallback = (reason = "比較する薬か入力欄が変わりました。差分・確認で最新の内容を確認してください。") => {
           cursors.delete(panel);
           restoreComparison("review");
-          return {heading: heading(), reason: "比較する薬か入力欄が変わりました。差分・確認で最新の内容を確認してください。"};
+          return {heading: heading(), reason};
         };
         const origin = {label: "元の位置へ", change: true, restorePage, restore: unchanged => {
+          // Redrawing the same comparison keeps its list. A new source can have identical counts.
+          if (summary && comparisonList !== context().comparisonList) {
+            return fallback("比較する処方か資料の版が変わりました。最新の内容を確認してください。");
+          }
           // An edit retires the summary and its links. The original input can still be live.
           if (!unchanged || !(summary ? same() : valid()) ||
               input && (!position.edition() || !form.contains(input) || input.disabled)) return fallback();
