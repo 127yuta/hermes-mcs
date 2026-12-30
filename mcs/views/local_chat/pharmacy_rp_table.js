@@ -761,8 +761,7 @@ function rxGrid(record, options = {}) {
     // periods it relies on. Elsewhere only a newly calculated end may differ.
     const samePrescription = (periodRows = null) => {
       const scope = {allowCalculatedEnd: periodRows !== null};
-      if (reason || !valid(scope) || !rx.displayCurrent(scope) ||
-          !same(refs, sources()) || !same(keys, all.map(row => row.dataset.key))) return false;
+      if (reason || !valid(scope) || !same(refs, sources()) || !same(keys, all.map(row => row.dataset.key))) return false;
       const data = grid.displayRx();
       if (periodRows && edition !== generation) data.lines.forEach((line, i) => {
         if (!rx.lines[i].ended_on && line.ended_on && !periodRows.includes(all[i])) {

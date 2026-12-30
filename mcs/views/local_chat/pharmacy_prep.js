@@ -57,6 +57,8 @@ function rxPrepEditor(grid, unmark) {
     function entry(key, title, type, row, item, needs = false) {
       const button = action(title, () => open(type, row, item), "chip rx-prep-edit" + (needs ? " chip-warn" : ""));
       button.prepItem = item;
+      button.rxTargets = () => named().filter(drug => type === "group" ? item.keys.includes(drug.dataset.key) :
+        type === "mix" ? drug.line.mix_no === item.mix_no : drug === row);
       button.openProblem = part => open(type, row, item, part, button);
       if (type === "group") button.openCell = (drug, cell) => open(type, drug, item, null, button, cell);
       if (key) targets.set(key, button);
@@ -165,6 +167,8 @@ function rxPrepEditor(grid, unmark) {
       return input;
     };
     const members = [], timings = [];
+    const exclusionIdentity = () => JSON.stringify(named().map(drug => [grid.mixMember(drug), grid.rpOf(drug).number]));
+    const originalExclusion = type === "exclude" ? exclusionIdentity() : null;
     panel.append(el("legend", mixLabel ? mixLabel + "を編集" : title));
     let kind, reason, label, ratio, opening;
     if (cell) {
@@ -219,8 +223,9 @@ function rxPrepEditor(grid, unmark) {
       };
     }
     const stale = () => {
-      const periodRows = [...operation.candidates, ...selectedRows()];
-      if (openedSelection.current({selection: !cell && operation.scope === "withOrigin", periodRows})) return false;
+      if (type === "exclude" ? grid.rows().includes(row) && exclusionIdentity() === originalExclusion :
+          openedSelection.current({selection: !cell && operation.scope === "withOrigin",
+            periodRows: [...operation.candidates, ...selectedRows()]})) return false;
       warn("薬剤や並びが変わりました。「やめる」を選び、もう一度開いてください。");
       return true;
     };
@@ -313,13 +318,16 @@ function rxPrepEditor(grid, unmark) {
     const member = members.find(entry => entry.input.checked)?.input;
     const fields = {ratio_text: ratio, label, note, positions: member, rp_no: member,
       timings: timings[0], pack_exclusion: reason, pack_exclusion_note: note};
-    const target = Object.hasOwn(fields, part) && fields[part];
+    const fieldFor = name => Object.hasOwn(fields, name) && fields[name];
+    const target = fieldFor(part);
     grid.prepStarted();
     if (cell) {
       const model = rxDoseProjection(grid.displayRx());
       opening = {model, matches: rxPrepSnapshot(model).matches};
     }
     grid.prepInput = target || kind || reason || members[0]?.input || ratio;
+    grid.prepInput.prepField = fieldFor;
+    grid.prepInput.prepItem = item;
     grid.prepInput.rxItem = item;
     const name = mixLabel || (group && item ? RX_PREP_KINDS[item.kind] + item.group_no : title);
     grid.prepInput.rxName = () => name;
@@ -779,8 +787,12 @@ function rxPrepEditor(grid, unmark) {
     }
     return out;
   };
-  grid.instructionUnconfirmedForRp = (rp, required) => grid.instructions.filter((item, index) =>
-    itemMatchesRp(item, rp) && (required ? required.has(itemButtons.get(index + 1)) : rxIxNeedsConfirm(item))).length;
+  grid.instructionUnconfirmedForRp = (rp, required) => grid.instructions.filter((item, index) => {
+    if (!itemMatchesRp(item, rp)) return false;
+    if (!required) return rxIxNeedsConfirm(item);
+    return required.has(itemButtons.get(index + 1)) ||
+      grid.instructionInput?.instructionItem === item && required.has(grid.instructionInput);
+  }).length;
 
   grid.clearInstructionEditor = () => {
     updatePrnInterval = null;
@@ -941,7 +953,10 @@ function rxPrepEditor(grid, unmark) {
         onclick: () => open(item.kind, null, item),
       });
       if (minuteReadOnly(item)) btn.setAttribute("aria-disabled", "true");
+      btn.instructionItem = item;
       btn.rxItem = item;
+      btn.rxTargets = () => changedTarget(item, namedRows()) === "target" ? [] :
+        grid.rps().flatMap(rp => itemRowsInRp(item, rp)).filter(row => row.inputs.drug_name.value.trim());
       itemButtons.set(index + 1, btn);
       nodes.push(btn);
     });
@@ -1337,6 +1352,7 @@ function rxPrepEditor(grid, unmark) {
       for (const [kind, detail] of details) if (rxIsInfusion({kind})) detail.update();
     };
     const updateTargets = () => {
+      grid.instructionTargetsChanged?.();
       if (!rxIsInfusion({kind: kindSelect.value})) fields?.update();
       updateInfusions();
       showComponents();
@@ -1477,11 +1493,15 @@ function rxPrepEditor(grid, unmark) {
     };
     const finish = () => {
       const current = picker.current();
-      const refresh = !current || form?.dataset.unsaved !== dirtyAtOpen || grid.instructionInput.getAttribute("aria-invalid");
+      const refresh = !current || form?.dataset.unsaved !== dirtyAtOpen ||
+        grid.instructionInput.getAttribute("aria-invalid") || [...itemButtons.values()].some(btn => btn.getAttribute("aria-invalid"));
       grid.clearInstructionEditor();
       grid.drawInstructions();
       if (refresh) grid.changed();
-      else grid.invalidateDisplay();
+      else {
+        grid.invalidateDisplay();
+        grid.refreshProblems?.();
+      }
       if (!component || current) returnFocus();
     };
     const withCurrentInstruction = action => () => {
@@ -1614,6 +1634,7 @@ function rxPrepEditor(grid, unmark) {
     const detail = control?.closest("details");
     if (detail && editor.contains(detail)) detail.open = true;
     grid.instructionInput = control || kindSelect;
+    grid.instructionInput.instructionItem = existing;
     grid.instructionInput.rxItem = existing;
     grid.instructionInput.rxTargets = selectedRows;
     grid.instructionInput.rxName = () => {

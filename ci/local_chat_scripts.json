@@ -7438,6 +7438,9 @@
      "rxDoseProjection",
      "rxGroupName",
      "rxKnownTimings"
+    ],
+    "pharmacy_read_focus.js": [
+     "rxSameReference"
     ]
    },
    "needs_at_load": {}
@@ -8375,6 +8378,7 @@
     "rxReadPositions",
     "rxReviewCorrections",
     "rxSameInput",
+    "rxSameReference",
     "rxSubmittedPositions",
     "rxViewReference"
    ],
@@ -8676,7 +8680,7 @@
      "rxReadFocus",
      "rxReadPositions",
      "rxReviewCorrections",
-     "rxSameInput",
+     "rxSameReference",
      "rxSubmittedPositions",
      "rxViewReference"
     ],

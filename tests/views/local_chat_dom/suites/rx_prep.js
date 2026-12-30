@@ -1635,7 +1635,7 @@ async function checkLegacyPaperPreview1719() {
     await settle();
     // Without trace, the registered layer may infer origin_position from the reused Rp number.
     h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {paper_origin: sent.values.paper_origin,
-      three_layer: {layers: {paper_origin: {present: true, ...paper}, registered: {present: true,
+      three_layer: {layers: {paper_origin: {present: true, header: {version: 1}, ...paper}, registered: {present: true,
         lines: sent.values.lines.map((line, i) => ({...line, origin_position: i ? null : 1}))}}}});
     const [evening, morning] = grid.rps();
     const check = () => {
