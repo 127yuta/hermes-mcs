@@ -110,20 +110,24 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
   // the same group values for undo, edit protection and adoption tracking.
   const signature = group => JSON.stringify([group.kind, group.label || "", group.note || "",
     [...(group.timings || [])].sort(), [...group.keys].sort()]);
+  const byKey = ([a], [b]) => a.localeCompare(b);
   // A restored mixture has no stored Rp number. Its members still carry
   // the row identities, products, doses and courses needed for comparison.
   const protectedState = () => JSON.stringify([grid.prep.groups.map(signature),
     grid.prep.mixes.map(mix => [mix.mix_no, mix.ratio_text || "", mix.note || "", mix.members]), grid.collectInstructions?.(),
     grid.rows().filter(row => row.line.one_pack || row.line.pack_exclusion || row.line.pack_exclusion_note)
-      .map(row => [row.dataset.key, grid.mixMember(row), !!row.line.one_pack, row.line.pack_exclusion || "", row.line.pack_exclusion_note || ""])]);
-  const rowState = input => JSON.stringify([input, grid.rows().map(row => row.dataset.key), protectedState()]);
-  const snapshot = () => JSON.stringify([issued.value, context(), rowState(grid.collect())]);
-  // A Do preview clears and refills the course dates. Undo restores only
-  // preparation groups and marks, and must not undo the dates themselves.
+      .map(row => [row.dataset.key, grid.mixMember(row), !!row.line.one_pack, row.line.pack_exclusion || "", row.line.pack_exclusion_note || ""])
+      .sort(byKey)]);
+  const snapshot = () => JSON.stringify([issued.value, context(), grid.collect(), grid.rows().map(row => row.dataset.key), protectedState()]);
+  // Review covers the whole prescription. Undo and draft recovery only
+  // restore preparation, so bind them to the affected products and slots.
   const undoState = () => {
-    const input = grid.collect();
-    input.lines = input.lines.map(({started_on, ended_on, ...line}) => line);
-    return rowState(input);
+    const members = grid.rows().filter(row => applied.targets.has(row.dataset.key)).map(row => {
+      const rp = grid.rpOf(row), line = rp.values();
+      const {slots, spaced} = rxDoseSlots(line, rp.directions.selected());
+      return [row.dataset.key, grid.mixMember(row), line.direction.form, line.line_kind, spaced, slots];
+    });
+    return JSON.stringify([protectedState(), members.sort(byKey)]);
   };
   let generation = 0, original = protectedState(), items = null, last, fromDo = false, applied = null;
   let edited = false;
@@ -325,7 +329,9 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
       }
       items = null;
       undo = null;
-      applied = {day: issued.value, version: {revision, effective_on}, groups, marks, prior, warnings: plan.warnings};
+      const targets = new Set([...prior.groups, ...plan.added].flatMap(group => group.keys));
+      for (const row of plan.marks.keys()) targets.add(row.dataset.key);
+      applied = {day: issued.value, version: {revision, effective_on}, groups, marks, prior, targets, warnings: plan.warnings};
       // prepEdited synchronizes the draft before rxApplyPrep returns.
       rxApplyPrep(grid, {...plan, onApplied: () => {applied.original = undoState();}});
       bar.refresh();

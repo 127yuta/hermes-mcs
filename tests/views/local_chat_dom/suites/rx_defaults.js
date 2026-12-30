@@ -619,7 +619,7 @@ async function checkAppliedDefaults() {
 
 async function checkDefaultDraft(mode) {
   const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
-  const copy = ["copy", "mix", "edit"].includes(mode);
+  const copy = !["blank", "withdraw", "spare"].includes(mode);
   const version = {revision: 2, effective_on: "2026-12-01"};
   const lines = rxPreviousRecord().lines.slice(0, 2);
   const previous = mode === "mix" ? rxPreviousRecord() : rxPreviousRecord({lines, rp_numbers: [1, 1], mixes: []});
@@ -677,10 +677,37 @@ async function checkDefaultDraft(mode) {
       grid.prepPanel.querySelector('[name="prep_label"]').value = "手直し";
       button(grid.prepPanel, "入力に反映").click();
     }
+    const rp = grid.rps()[0];
+    if (mode === "empty") rp.addDrug.click();
+    if (mode === "extra") grid.insertRow(rp, null, grid.rows()[0], {...manual.lines[0], drug_name: "別の薬", drug_code: "690000003"});
+    if (mode === "days") h.type(form, "21", rp.inputs.days);
+    if (mode === "start") h.type(form, "2026-12-19", rp.inputs.started_on);
+    if (mode === "usage") {
+      h.type(form, "朝食後に服用", rp.inputs.usage);
+      button(form, "前回の調剤方法に戻す").click();
+      assert.equal(grid.collect().prep_groups[0].label, "朝の薬");
+      rp.directions.close();
+    }
+    if (mode === "move") grid.moveRow(grid.rows()[0], null);
+    if (mode === "product") h.type(form, "別の製品", grid.rows()[0].inputs.drug_name);
+    if (mode === "code") h.type(form, "690000003", grid.rows()[0].inputs.drug_code);
+    if (mode === "interval") h.type(form, "2", rp.inputs.interval_days);
+    if (mode === "timing") {
+      for (const box of rp.timingBoxes) box.checked = box.name === "timing-evening";
+      grid.edited();
+    }
+    if (mode === "deleted") grid.removeRow(grid.rows()[0]);
+    await settle();
     rows.sync();
+    const saved = field.value;
+    if (["product", "code", "interval", "timing", "deleted"].includes(mode)) {
+      assert.doesNotMatch(saved, /包A/);
+      assert.ok(!grid.defaultPrep.withdrawal().groups.some(group => group.label === "包A"));
+      return;
+    }
     const restored = await open();
-    assert.ok(restored.field.draftAccept(field.value));
-    restored.field.value = field.value;
+    assert.ok(restored.field.draftAccept(saved));
+    restored.field.value = saved;
     restored.field.dispatchEvent({type: "input", bubbles: true, rxFilled: true, draftRestored: true});
     await settle();
     const draft = restored.grid;
@@ -688,6 +715,21 @@ async function checkDefaultDraft(mode) {
     if (copy) {
       assert.equal(draft.collect().prep_groups[0]?.label, mode === "edit" ? "手直し" : "包A");
       assert.deepEqual(structuredClone(draft.collect().mixes), structuredClone(grid.collect().mixes));
+      if (mode !== "edit") {
+        button(form, "前回の調剤方法に戻す").click();
+        for (const input of [grid, draft]) {
+          const {lines, prep_groups} = input.collect();
+          assert.deepEqual([...prep_groups[0].positions], mode === "extra" ? [2, 3] : [1, 2]);
+          assert.equal(prep_groups[0].label, "包A");
+          assert.ok(prep_groups[0].positions.every(position => lines[position - 1].one_pack));
+          if (mode === "empty") assert.equal(input.rows().length, 3);
+          if (mode === "extra") assert.equal(lines[0].one_pack, null);
+          if (mode === "days") assert.equal(lines[0].days, 21);
+          if (mode === "start") assert.equal(lines[0].started_on, "2026-12-19");
+          if (mode === "usage") assert.equal(lines[0].usage, "朝食後に服用");
+          if (mode === "move") assert.equal(lines[0].drug_code, "690000002");
+        }
+      }
       await apply(restored.form);
       if (mode === "edit") {
         assert.equal(draft.collect().prep_groups[0].label, "手直し");
@@ -1357,7 +1399,8 @@ module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryRes
 
 module.exports.push(whenPharmacy(collected("1750 checkDefaultUndo", checkDefaultUndo)));
 module.exports.push(whenPharmacy(collected("1750 checkDefaultMembership", checkDefaultMembership)));
-for (const mode of ["blank", "withdraw", "spare", "copy", "mix", "edit"]) {
+for (const mode of ["blank", "withdraw", "spare", "copy", "mix", "edit", "empty", "extra", "days", "start",
+  "usage", "move", "product", "code", "interval", "timing", "deleted"]) {
   module.exports.push(whenPharmacy(collected("1750 draft " + mode, () => checkDefaultDraft(mode))));
 }
 module.exports.push(whenPharmacy(collected("1750 checkAppliedDefaults", checkAppliedDefaults)));
