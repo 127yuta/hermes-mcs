@@ -1157,6 +1157,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage, navigation) {
     menu.close(false);
     if (!editing) grid.savedComparison?.clear();
     lines.dataset.rxView = key;
+    navigation.placeBack();
     bar.show(key);
     body.hidden = editing;
     pages.hidden = !editing;
@@ -1613,6 +1614,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     placeComparison(stage);
     tools.hidden = stage !== "lines";
     readFocus?.place();
+    navigation.placeBack();
     form.fitWorkspace?.();
     if (stage === "lines") paging?.refresh();
     if (stage === "review") readFocus?.review();
@@ -1735,7 +1737,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   context.append(origin, date, next);
   form.append(context, problems.summary, main);
   rxFitWorkspace(form);
-  const paging = rxTablePages(form, grid, pages);
+  const paging = rxTablePages(form, grid, pages, navigation.placeBack);
   const unreadable = record?.lines?.flatMap((line, i) => line.unreadable_direction ? [i + 1] : []);
   if (unreadable?.length) form.prepend(el("p",
     unreadable.join("・") + "行目の用法を読み取れません。原本で剤形と用法、補足を確認し、同じ剤の分も入力し直してください。", "hc-caution"));

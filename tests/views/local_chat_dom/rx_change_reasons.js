@@ -43,7 +43,7 @@ function comparison(sent, sets) {
   }});
 }
 
-async function openChanges(h, length, choices, editing = true) {
+async function openChanges(h, length, choices, editing = true, alter) {
   const lines = Array.from({length}, (_, i) => rxElectronicLine("同名錠", {rp_no: 1 + Math.floor(i / 2),
     drug_code: String(690000001 + i), timings: ["morning"], amount: "10"}));
   const record = rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: []});
@@ -54,7 +54,9 @@ async function openChanges(h, length, choices, editing = true) {
   const summary = form.querySelector(".rx-entry-summary");
   h.writes["pharmacy/prescription.preview"] = sent => {
     assert.equal(sent.entry_summary, true);
-    return comparison(sent, choices);
+    const reply = comparison(sent, choices);
+    alter?.(reply.data.entry_summary);
+    return reply;
   };
   button(form, "処方内容").click();
   if (editing) {
@@ -171,6 +173,50 @@ async function checkOverlap() {
   } finally {h.restore();}
 }
 
+async function checkHiddenReturn() {
+  const h = rxWorkspaceHarness();
+  try {
+    const {form, summary, grid} = await openChanges(h, 4, [{positions: [1, 2]}], false);
+    const link = button(summary, "朝の別包　1指示・2薬");
+    const body = JSON.stringify(grid.collect()), posts = h.posts.length;
+    for (const tab of ["調剤別", "服用・投与", "差分・確認", "受付・処方元"]) {
+      link.click();
+      assert.ok(form.querySelector(".rx-change-tour").contains(form.querySelector(".rx-input-back")));
+      button(form, tab).click();
+      const back = button(form.querySelector(".rx-next"), "元の位置へ");
+      assert.ok(back && !back.hidden, tab + "でも処方に戻れる");
+      assert.equal(form.querySelectorAll(".rx-input-back").length, 1);
+      back.click();
+      assert.equal(form.dataset.stage, "lines");
+      assert.equal(form.querySelector(".rx-lines").dataset.rxView, "order");
+      assert.ok(document.activeElement === link, "開いた理由を再度選べる");
+    }
+    assert.equal(JSON.stringify(grid.collect()), body);
+    assert.equal(h.posts.length, posts);
+    assert.equal(h.reviews.length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
+async function checkPartial() {
+  const h = rxWorkspaceHarness();
+  try {
+    const {form, summary, rows} = await openChanges(h, 3, [{positions: [1, 2, 3], proved: false}], true, s => {
+      s.change_references[1].match_status = "conflicting";
+      s.change_navigation.reasons[0].targets.splice(1, 1);
+    });
+    const link = Array.from(summary.querySelectorAll("button")).find(b => b.textContent.includes("差分"));
+    assert.match(content(link), /差分 1件・3薬.*1薬の移動先は未確認/);
+    link.click();
+    const tour = form.querySelector(".rx-change-tour");
+    assert.ok(document.activeElement === rows[0].inputs.drug_name);
+    assert.match(content(tour), /1\/2.*1薬の移動先は未確認/);
+    button(tour, "次へ").click();
+    assert.ok(document.activeElement === rows[2].inputs.drug_name);
+    assert.match(content(tour), /2\/2/);
+    assert.equal(h.reviews.length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
 function checkInvalidReferences() {
   const h = rxWorkspaceHarness();
   try {
@@ -182,6 +228,9 @@ function checkInvalidReferences() {
       (s, d) => d.lines[1].position = 2,
       (s, d) => d.lines[0].drug_code = "2",
       (s, d) => d.previous.version++,
+      s => s.grouped_changes.groups[0].timings = ["evening"],
+      s => s.grouped_changes.groups[0].items[0].timings = ["evening"],
+      s => s.change_references[0].timings = ["morning", "evening"],
       s => s.change_references[0].current_position++,
       s => s.change_references[0].previous_source.version++,
       s => s.change_references[1].match_status = "conflicting",
@@ -209,4 +258,6 @@ module.exports = [
   ["二つの理由を開いた後もそれぞれの理由に戻る", checkBackToReason],
   ["同じ薬の差分と指示・患者切替", checkOverlap],
   ["照合できない行・版・参照は移動しない", checkInvalidReferences],
+  ["一部の薬だけ照合できた理由で対象を区別", checkPartial],
+  ["表示の切替後も元の理由へ戻る", checkHiddenReturn],
 ];
