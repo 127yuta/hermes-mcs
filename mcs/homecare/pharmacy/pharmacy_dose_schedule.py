@@ -504,14 +504,8 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
     interval = item.get("interval_days") if "invalid_interval_days" not in reasons else None
     _, supplemental = pharmacy_directions.spacing({"interval_days": interval, "direction": direction if direction and direction.get("supplements") else None})
     if supplemental:
-        covered = set()
-        for rule in rules:
-            value = rule.get("value")
-            if rule.get("status") == "confirmed" and isinstance(value, dict) and value.get("pattern") == "every_other_day":
-                times = rule.get("timings")
-                covered.update(t for t in slots if times is None or isinstance(times, list) and t in times)
-        if interval not in (None, 2) or (interval is None and covered != set(slots)) or any(
-                _compact_text(t) != "隔日" for t in supplemental):
+        if (interval not in (None, 2) or not schedule_text.matches_spacing("alternate_day", item, rules, slots)
+                or any(_compact_text(t) != "隔日" for t in supplemental)):
             _add(reasons, "supplement_spacing_unresolved")
     if rules or interval and interval > 1 or item.get("interruptions") or item.get("holds"):
         basis["timing_source"] = timing_source
@@ -666,7 +660,11 @@ def _course(line, rule, timings, number, interval, reasons, pending):
     if value.get("calendar_days", span) != span and not (
             pattern == "specific_dates" and span < value["calendar_days"] and
             (not (rule.get("starts_on") or line["started_on"]) or not (rule.get("ends_on") or line["ended_on"]))):
-        return defer("days_end_conflict")
+        if (pattern != "titration" or span > value["calendar_days"]
+                or rule.get("ends_on") or line["ended_on"]):
+            return defer("days_end_conflict")
+        # 最後の段階の後を自動で延長しない。日付のある段階だけを残し、総数と最終回は未確定にする。
+        _add(reasons, "days_end_conflict")
     if pattern == "cycle":
         if value.get("phase") not in ("on", "off"):
             _add(reasons, "non_daily_schedule:cycle")

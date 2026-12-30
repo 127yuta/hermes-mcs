@@ -144,6 +144,74 @@ class ScheduleProposal(TestCase):
         self.assertEqual((row["before"]["planned_doses"], row["after"]["planned_doses"]), (55, 27))
         self.assertTrue(result["validation"]["applicable"])
 
+    def test_header_only_edit_keeps_the_first_evening_until_explicitly_withdrawn(self):
+        event = _item(role="new", start="2027-01-01", first_timing="evening")
+        saved = self.w.create("2027-01-01", self.values["lines"], changes=[event])
+        self.values = {}
+        result = self.lookup(self.changes, id=saved["prescription_id"], expected_version=saved["version"])
+        row, = result["lines"]
+        self.assertEqual((row["before"]["planned_doses"], row["after"]["planned_doses"]), (55, 27))
+        self.assertTrue(result["validation"]["applicable"])
+
+    def test_header_only_edit_does_not_ignore_an_explicit_last_day(self):
+        event = _item(role="new", start="2027-01-01", ends_on="2027-01-28")
+        saved = self.w.create("2027-01-01", self.values["lines"], changes=[event])
+        self.values = {}
+        result = self.lookup(self.changes, id=saved["prescription_id"], expected_version=saved["version"])
+        row, = result["lines"]
+        self.assertEqual(row["before"]["planned_doses"], 56)
+        self.assertIsNone(row["after"]["planned_doses"])
+        self.assertFalse(result["validation"]["applicable"])
+
+    def test_next_course_after_a_switch_does_not_inherit_the_destination_end(self):
+        prior = [_bid(key, i, days=14, start="2026-12-20", ended_on="2027-01-02")
+                 for i, key in enumerate("BA", 1)]
+        self.w.create("2026-12-20", prior,
+                      changes=[_item("switch", role="new", position=2, previous={"position": 1}, start="2026-12-20")])
+        self.values["lines"] = [_bid(start="2027-01-03")]
+        result = self.lookup(self.changes)
+        row, = result["lines"]
+        self.assertEqual((row["before"]["planned_doses"], row["after"]["planned_doses"]), (56, 28))
+        self.assertTrue(result["validation"]["applicable"])
+
+    def test_pending_stop_after_an_ended_switch_is_not_just_the_end_of_the_course(self):
+        prior = [_bid(key, i, days=14, start="2026-12-20", ended_on="2027-01-02")
+                 for i, key in enumerate("BA", 1)]
+        saved = self.w.create("2026-12-20", prior,
+                              changes=[_item("switch", role="new", position=2, previous={"position": 1}, start="2026-12-20")])
+        ref = dict(prescription_id=saved["prescription_id"], version=saved["version"], position=2)
+        self.values["lines"] = [_bid(start="2027-01-03")]
+        for status in ("confirmed", "pending"):
+            with self.subTest(status=status):
+                extra = {"pending_reason": "timing"} if status == "pending" else {}
+                stop = self.w.create("2027-01-02", [_drug("C", days=1)], kind="temporary",
+                                     changes=[_item("stop", previous=ref, start="2027-01-04",
+                                                    confirmation=status, timings=["evening"], **extra)])
+                result = self.lookup(self.changes)
+                self.assertIsNone(result["lines"][0]["after"]["planned_doses"])
+                self.assertFalse(result["validation"]["applicable"])
+                self.w.write("prescription.void", dict(id=stop["prescription_id"], kind="wrong_patient",
+                                                       expected_version=stop["version"]))
+
+    def test_alternate_day_comment_needs_consistent_rules_for_the_full_course(self):
+        self.values["lines"] = [_bid(comment="隔日")]
+        rule = dict(kind="schedule", origin=dict(kind="manual"), status="confirmed",
+                    targets=[dict(scope="line", number=1)], starts_on="2027-01-01",
+                    ends_on="2027-01-28", value=dict(pattern="every_other_day"))
+        short = dict(rule, ends_on="2027-01-07")
+        cases = (([short], None), ([rule], 28),
+                 ([dict(rule, timings=["morning"]), dict(short, timings=["evening"])], None),
+                 ([short, dict(rule, starts_on="2027-01-08")], None),
+                 ([dict(rule, ends_on="2027-01-08"), dict(rule, starts_on="2027-01-09")], 28))
+        for rules, count in cases:
+            with self.subTest(rules=rules):
+                self.values["instructions"] = rules
+                result = self.lookup(self.changes)
+                row, = result["lines"]
+                self.assertEqual(row["before"]["planned_doses"], count)
+                if count is None:
+                    self.assertFalse(result["validation"]["applicable"])
+
     def test_later_stop_uses_the_last_dose_of_an_alternate_day_course(self):
         self.values["lines"] = [_bid(days=14)]
         rule = dict(kind="schedule", origin=dict(kind="manual"), status="confirmed",

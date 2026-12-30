@@ -1019,7 +1019,12 @@ def has_untranscribed_special_schedule(target, line, schedules, *, slots):
     needed = _paper_schedule_kinds(target)
     if not needed:
         return False
-    needed -= _transcribed_schedule_kinds(line)
+    transcribed = _transcribed_schedule_kinds(line)
+    if schedules:
+        # 同じ種類の用法補足があっても、一部の期間・時点だけの追加指示では原文を満たさない。
+        transcribed.discard("alternate_day")
+        transcribed = {kind for kind in transcribed if not isinstance(kind, frozenset)}
+    needed -= transcribed
     needed.difference_update(map(_confirmed_schedule_kind, schedules))
     return any(not schedule_text.matches_spacing(kind, line, schedules, slots) for kind in needed)
 

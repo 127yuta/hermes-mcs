@@ -1096,6 +1096,9 @@ def _draft_record(values, row, lines, prep, copy_rows, shown, *, before=None, re
     result = {**row, **shown, "prescription_id": prescription_id, "lines": lines,
               "prep_groups": prep["prep_groups"], "mixes": prep["mixes"], "unverified_products": prep["unverified_products"],
               "rp_numbers": rp.rp_numbers(lines)}
+    if before and "medication_changes" not in prep and before.get("medication_changes"):
+        # 見出しだけの訂正で引き続き有効な指示。入力や応答に追加せず、試算で照合する。
+        result["retained_medication_changes"] = before["medication_changes"]
     if "paper_origin" in prep:
         result["paper_origin"] = prep["paper_origin"]
         # 照合には保存後の根拠を使う。入力内容や確認用の digest には書き戻さない。

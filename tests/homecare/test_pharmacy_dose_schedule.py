@@ -541,6 +541,34 @@ class CourseScheduleTests(TestCase):
                                  _inst(value={"pattern": "weekdays", "weekdays": ["mon", "wed"]})):
                     self.assertIsNone(_plan(mismatch, comment=comment, **fields)["planned_doses"])
 
+    def test_calendar_note_does_not_require_doses_on_rest_days(self):
+        mwf = dict(_inst(value={"pattern": "weekdays", "weekdays": ["mon", "wed", "fri"]}), ends_on=_day(8))
+        # 1/4～10 の末尾は土日。金曜まであれば全服用日を照合できる。
+        self.assertEqual(_plan(mwf, comment="月水金")["planned_doses"], 3)
+        for rule in (dict(mwf, starts_on=_day(5)), dict(mwf, ends_on=_day(7))):
+            self.assertIsNone(_plan(rule, comment="月水金")["planned_doses"])
+        rule = _inst(value={"pattern": "every_other_day"})
+        for period, count in ((14, 7), (28, 14), (7, None)):
+            with self.subTest(period=period):
+                item = dict(rule, value=dict(rule["value"], calendar_days=period))
+                plan = _plan(item, ends_on=None, days=14, comment="隔日")
+                self.assertEqual(plan["planned_doses"], count)
+
+    def test_alternate_day_supplement_and_comment_reject_a_short_schedule_alike(self):
+        alt = dict(_inst(value={"pattern": "every_other_day"}), ends_on=_day(6))
+        item = dict(direction=_dir(supplements=[{"kind": "3", "text": "隔日"}]),
+                    timings=["morning", "evening"], usage=_BID_NAME)
+        self.assertIsNone(_plan(alt, **item)["planned_doses"])
+        self.assertEqual(_plan(dict(alt, ends_on=_day(10)), **item)["planned_doses"], 8)
+
+    def test_titration_shorter_than_calendar_retains_only_the_known_days(self):
+        value = {"pattern": "titration", "steps": [_step(4, 5), _step(6, 8)], "calendar_days": 7}
+        plan = _plan(_inst(value=value), starts_on=None, ends_on=None)
+        self.assertEqual([row["date"] for row in plan["schedule"]], list(map(_day, range(4, 9))))
+        self.assertIn("days_end_conflict", plan["unresolved_reasons"])
+        self.assertIsNone(plan["planned_doses"])
+        self.assertIsNone(plan["last_dose"])
+
     def test_registered_course_limits_and_explicit_spacing_are_preserved(self):
         event = {"position": 3, "confirmation": "confirmed", "starts_on": _day(4), "ends_on": _day(10),
                  "first_timing": "evening", "last_timing": "morning"}

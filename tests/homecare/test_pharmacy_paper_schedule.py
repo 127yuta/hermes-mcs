@@ -112,6 +112,20 @@ def test_days_of_the_week_must_match_each_timing_of_the_source_drug():
     assert day_reasons(rx) == [HOLD, ""]
 
 
+def test_alternate_day_direction_does_not_cover_a_partial_schedule():
+    rx = _rx()
+    line = rx["lines"][0]
+    line.update(started_on="2027-01-01", timings=["morning", "evening"], per_day=2, days=28)
+    rule = {"kind": "schedule", "status": "confirmed", "targets": [{"scope": "line", "number": 1}],
+            "starts_on": "2027-01-01", "ends_on": "2027-01-07", "value": {"pattern": "every_other_day"}}
+    rx["instructions"] = [rule]
+    assert day_reasons(rx) == [HOLD, ""]
+    line["direction"]["supplements"] = [{"kind": "3", "text": "隔日"}]
+    assert day_reasons(rx) == [HOLD, ""]
+    rule["ends_on"] = "2027-01-28"
+    assert day_reasons(rx) == ["schedule", ""]
+
+
 def test_current_or_previous_paper_holds_period_only():
     for side in ("previous", "current", None):
         previous, current = _rx(), _rx()

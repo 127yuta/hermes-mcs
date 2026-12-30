@@ -200,6 +200,8 @@ def _inquiry_revisions(db, draft):
 
 def preview(db, draft, request, ctx):
     """適用前も一から試算する。前の案は保存せず、表示した版との一致が必要な場合だけ照合する。"""
+    if "retained_medication_changes" in draft:
+        draft = dict(draft, medication_changes=draft["retained_medication_changes"])
     operation, changes, protected = _changes(request, len(draft["lines"]))
     supply = {n for n, row in changes.items() if "on_hand_days" in row}
     if supply or operation.get("days_input") == "effective_days":

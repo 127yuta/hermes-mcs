@@ -1,7 +1,9 @@
 """処方せんQRと薬の備考にある日程を照合する。日程の生成や日付の補完はしない。"""
+from datetime import date, timedelta
 import re
 
-from pharmacy_instruction_fields import WEEKDAYS
+from homecare_records import calendar_date
+from pharmacy_instruction_fields import WEEKDAYS, count_weekdays
 
 ALTERNATE_DAY = re.compile(r"隔日|(?<![0-9一二三四五六七八九十])(?:[1一]日(?:おき|置き)|[2二]日(?:ごと|毎|に[1一]回))")
 STOP = re.compile(r"中止|服薬休止|服用休止")
@@ -40,15 +42,74 @@ def rule_key(rule):
     return None
 
 
-def matches_spacing(kind, line, rules, slots):
-    """原文に時点の限定がない場合は、対象の全時点について照合する。"""
-    remaining = set(slots)
-    for rule in rules:
-        timings = rule.get("timings") or slots
-        if rule_key(rule) != kind or not isinstance(timings, (list, tuple, set)) or any(t not in slots for t in timings):
+def _window(line, rule):
+    start = rule.get("starts_on") or line.get("started_on") or line.get("starts_on")
+    end = rule.get("ends_on") or line.get("ended_on") or line.get("ends_on")
+    if start is not None and not calendar_date(start) or end is not None and not calendar_date(end):
+        raise ValueError("invalid schedule date")
+    first = date.fromisoformat(start) if start else None
+    last = date.fromisoformat(end) if end else None
+    days = rule.get("value", {}).get("calendar_days")
+    if first and not last and type(days) is int and days > 0:
+        last = first + timedelta(days=days - 1)
+    return first, last
+
+
+def _covers(kind, line, windows):
+    """薬の期間内に指示のない服用日が残らないかを照合する。原文から予定は作らない。"""
+    start, end = _window(line, {})
+    start = start or min((a for a, _ in windows if a), default=None)
+    if not start:
+        # 期間が未入力なら、日程自体の判定（開始日未定）に委ねる。
+        return True
+    days = line.get("days")
+    if end is None and type(days) is int and days > 0:
+        # 服用日数か暦日数かが未定でも、少なくともこの日までは確認が必要。
+        end = start + timedelta(days=days - 1)
+    if not end:
+        end = max((b for _, b in windows if b), default=start)
+    if start > end:
+        return False
+
+    def due(first, last):
+        if first > last:
             return False
-        remaining.difference_update(timings)
-    return (bool(rules) and not remaining) or (kind == "alternate_day" and line.get("interval_days") == 2)
+        if kind == "alternate_day":
+            return first < last or (first - start).days % 2 == 0
+        return count_weekdays(first.isoformat(), last.isoformat(), kind) > 0
+
+    cursor = start
+    for first, last in sorted((a or start, b or end) for a, b in windows):
+        if first > last or kind == "alternate_day" and (first - start).days % 2:
+            return False
+        if first > cursor and due(cursor, min(end, first - timedelta(days=1))):
+            return False
+        if last >= cursor:
+            if last == date.max:
+                return True
+            cursor = last + timedelta(days=1)
+    return not due(cursor, end)
+
+
+def matches_spacing(kind, line, rules, slots):
+    """原文に時点の限定がない場合は、対象の全時点について期間と間隔を照合する。"""
+    if not rules:
+        return kind == "alternate_day" and line.get("interval_days") == 2
+    if slots is None:
+        return False
+    windows = {slot: [] for slot in slots or [None]}
+    try:
+        for rule in rules:
+            timings = rule.get("timings") or list(windows)
+            if (rule_key(rule) != kind or rule["value"].get("start_basis") == "unknown"
+                    or not isinstance(timings, (list, tuple, set)) or any(t not in windows for t in timings)):
+                return False
+            window = _window(line, rule)
+            for slot in timings:
+                windows[slot].append(window)
+        return all(spans and _covers(kind, line, spans) for spans in windows.values())
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def has_weekdays(text):

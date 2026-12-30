@@ -242,6 +242,7 @@ class _LineState:
     active: set[int] = field(default_factory=set)
     blocked: dict[int, str] = field(default_factory=dict)
     pending: dict[int, str] = field(default_factory=dict)
+    past_end: set[int] = field(default_factory=set)
 
 
 def _define_row(row, indices, events, states, on):
@@ -263,8 +264,12 @@ def _define_row(row, indices, events, states, on):
             unknown = states[i] == "ended" and _needs_continuation(events[i], on)
             row.blocked[i] = "continuation_unknown" if unknown else states[i]
     for i in row.active:
-        if not _within_line_period(events[i]["after"]["line"], on):
+        line = events[i]["after"]["line"]
+        if not _within_line_period(line, on):
             row.pending[i] = "period"
+            if (line.get("ended_on") and line["ended_on"] < on
+                    and events[i]["item"]["relation"] in ("none", "switch", "resume")):
+                row.past_end.add(i)
 
 
 def _line_states(events, states, on, slot):
@@ -718,7 +723,8 @@ def blocked_schedules(db, current, lines, plans):
     blocked = set()
     for day, following, slot, pid, position, row in windows:
         # 前回の終了や、再開で置き換えられた旧行は今回の服用を妨げない。
-        if pid != editing and not row.pending and not any(
+        pending = any(reason != "period" or i not in row.past_end for i, reason in row.pending.items())
+        if pid != editing and not pending and not any(
                 reason in ("stop", "hold", "switch", "replace", "awaiting_resume", "continuation_unknown")
                 for reason in row.blocked.values()):
             continue

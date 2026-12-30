@@ -165,7 +165,7 @@ def line_day_reason(line, period, proposed_days=None):
     exceptions = list(_exceptions(line, period, proposed_days))
     target = line.get("paper_target")
     if target and paper.has_untranscribed_special_schedule(target, line, [item for item, _ in exceptions],
-                                                          slots=expected.line_timings(line)):
+                                                          slots=expected.resolve_line_timings(line)):
         return paper.PAPER_SCHEDULE_UNTRANSCRIBED
     if line.get("unreadable_direction"):
         return "unconfirmed"
