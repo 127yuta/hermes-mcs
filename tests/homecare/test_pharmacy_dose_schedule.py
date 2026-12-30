@@ -164,6 +164,28 @@ class PharmacyDoseScheduleTests(TestCase):
                 self.assertIsNone(conflict["planned_doses"])
                 self.assertIn("usage_free_text_conflict", conflict["unresolved_reasons"])
 
+    def test_known_amount_and_print_instructions_do_not_change_the_schedule(self):
+        for kind, text in (("7", "1回3丸"), ("7", "１回につき２袋"), ("7", "1/2瓶"),
+                           ("2", "薬袋に患者名と薬品名を印字"), ("2", "日付・曜日及び氏名を印刷してください"),
+                           ("2", "分包紙に服用日、薬品名を印字")):
+            for suffix in ("", "、隔日", "月水金のみ服用", "、起床時"):
+                with self.subTest(text=text, suffix=suffix):
+                    direction = _dir(supplements=[{"kind": kind, "text": text + suffix}])
+                    out = dose_schedule.expand_drug_schedule(_item(direction=direction))
+                    self.assertEqual(out["planned_doses"], None if suffix else 56)
+
+    def test_special_meal_phases_require_matching_master_evidence(self):
+        for code, text in (("1011000600000000", "朝食事中"), ("1011000500000000", "朝食2時間後")):
+            for extra, ok in ((text, True), (text + "、1日2回", False), ("昼" + text[1:], False),
+                              (text + "、休薬", False), ("朝食前", False)):
+                for kind in ("2", "5"):
+                    with self.subTest(code=code, text=extra, kind=kind):
+                        direction = _dir(code=code, supplements=[{"kind": kind, "text": extra}])
+                        row = _item(direction=direction, timings=["morning"], per_day=1, free_text=text)
+                        self.assertEqual(dose_schedule.expand_drug_schedule(row)["planned_doses"], 28 if ok else None)
+            row = _item(timings=["morning"], per_day=1, usage=text, free_text=text)
+            self.assertIsNone(dose_schedule.expand_drug_schedule(row)["planned_doses"])
+
     def test_an_hour_interval_is_not_a_fixed_morning_and_evening(self):
         out = dose_schedule.expand_drug_schedule(_item(direction=_dir(code="1022000000000000"),
                                                        ends_on=None, consecutive_days=14))

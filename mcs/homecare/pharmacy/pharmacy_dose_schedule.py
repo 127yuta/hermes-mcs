@@ -11,6 +11,7 @@ import unicodedata
 
 from homecare_records import calendar_date
 import pharmacy_directions
+import pharmacy_dosage
 from pharmacy_drug_links import drug_key as line_drug_key
 import pharmacy_expected as expected
 from pharmacy_instructions import SCHEDULE_PATTERNS, START_BASES, positions as target_positions
@@ -25,11 +26,12 @@ _EXCLUDED_FORMS = frozenset({"2", "3", "4", "5", "6", "9"})
 _EXCLUDED_INST_KINDS = frozenset({"injection", "injection_mix", "continuous_infusion", "narcotic_pca", "topical_mix"})
 _NON_DAILY = frozenset(p for p in SCHEDULE_PATTERNS if p not in ("daily", "prn_conditional"))
 _HOURLY = re.compile(r"[0-9]+時間(?:毎|ごと|おき|置き)")
+_PRINT_TARGET = r"(?:曜日|日付|服用日|患者名|氏名|服用量|薬品名)"
 _PACKAGING_ONLY = re.compile(
-    r"(?:一包化|粉砕|分包|粉砕して一包化|半錠に分割|"
-    r"(?:(?:薬袋|袋|分包紙)に)?(?:曜日|日付|服用日|患者名|氏名|服用量|薬品名)を印(?:字|刷))(?:する|してください)?")
+    r"(?:^|(?<=[、,。;]))(?:一包化|粉砕|分包|粉砕して一包化|半錠に分割|"
+    rf"(?:(?:薬袋|袋|分包紙)に)?{_PRINT_TARGET}(?:(?:と|及び|並びに|・|、|,){_PRINT_TARGET})*を印(?:字|刷))"
+    r"(?:する|してください)?(?=$|[、,。;])")
 _SITE_ONLY = re.compile(r"[左右両](?:側)?|(?:[左右両](?:側)?)?(?:上腕|前腕|腕|肩|眼|耳|鼻|手|足|下肢|腹部|背部|胸部|患部)")
-_AMOUNT_ONLY = re.compile(r"(?:1回(?:につき|量)?:?)?[0-9]+(?:[./][0-9]+)?(?:錠|カプセル|包|粒|個|枚|本|滴|単位|mg|g|μg|mL|ml)")
 _MEAL_SUFFIX = re.compile(r"直?[前後]|事中|2時間後")
 _KNOWN_NON_DAILY_RE = re.compile(
     r"隔日|隔週|奇数日|偶数日|(?:[2-9]|[1-9][0-9]+)日(?:ごと|毎|に[0-9]+回)|[0-9一二三四五六七八九十]+日(?:おき|置き)|"
@@ -252,12 +254,12 @@ def _check_text(text: str, slots: list[str], reasons: list[str], non_daily_code:
     if parsed := _parse_daily_text(compact):
         count, mentioned = parsed
         for slot, phase in mentioned.items():
+            if not authoritative and phase in ("事中", "2時間後") and phases.get(slot) != phase:
+                _add(reasons, unconfirmed_code)
             if phase and phases.setdefault(slot, phase) != phase:
                 _add(reasons, conflict_code)
         if authoritative:
             return
-        if any(phase in ("事中", "2時間後") for phase in mentioned.values()):
-            return _add(reasons, unconfirmed_code)
         counts = ({len(slots)} if slots else set()) | ({per_day} if type(per_day) is int else set()) | ({len(mentioned)} if mentioned else set())
         if (count is not None and any(count != n for n in counts)) or (slots and mentioned and mentioned.keys() != set(slots)):
             _add(reasons, conflict_code)
@@ -270,9 +272,11 @@ def _supplement_instruction(sup: dict) -> str:
     """包装の説明と併記された服用条件も、用法の続きと同じ経路で照合する。"""
     if sup["kind"] == "5":
         return sup["text"]
-    clauses = re.split(r"[、,。;]", _compact_text(sup["text"]))
-    non_dosing = {"6": _SITE_ONLY, "7": _AMOUNT_ONLY}.get(sup["kind"], _PACKAGING_ONLY)
-    return "、".join(part for part in clauses if part and not non_dosing.fullmatch(part))
+    text = _compact_text(sup["text"])
+    non_dosing = {"6": _SITE_ONLY.fullmatch, "7": pharmacy_dosage.single_amount_only}.get(sup["kind"])
+    if non_dosing is None:
+        text = _PACKAGING_ONLY.sub("", text)
+    return "、".join(part for part in re.split(r"[、,。;]", text) if part and not (non_dosing and non_dosing(part)))
 
 
 def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, reasons: list[str]):

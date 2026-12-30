@@ -43,9 +43,7 @@ _TEXT_LIMITS = {"institution": 100, "department": 60, "prescriber": 60}
 PRICE_CODE_TYPES = frozenset({"mhlw", "yj"})
 CANDIDATE_CODE_TYPES = frozenset({"mhlw", "yj", "hot", "none"})
 COMMENT_LIMIT = 200
-# 医薬品マスターの単位のうち、数で数えるもの。力価で量を書くことはない。
-_COUNTED_UNITS = frozenset(("錠", "カプセル", "丸", "包", "枚", "個", "本", "瓶", "管", "筒", "袋", "缶", "容器", "キット", "組",
-                            "セット", "シート", "カセット", "シリンジ", "ブリスター"))
+_COUNTED_UNITS = dosage.COUNTED_UNITS
 
 
 def _name_key(text):
