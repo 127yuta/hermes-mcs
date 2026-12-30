@@ -18,6 +18,7 @@ function rxPrepEditor(grid, unmark) {
     panel.replaceChildren();
     panel.hidden = true;
     grid.prepInput = null;
+    grid.editorClosed?.();
   };
   grid.clearPrepEditor();
   grid.prepProblems = (issue, serverFields) => {
@@ -274,6 +275,7 @@ function rxPrepEditor(grid, unmark) {
       opening = {model, matches: rxPrepSnapshot(model).matches};
     }
     grid.prepInput = target || kind || reason || members[0]?.input || ratio;
+    grid.prepInput.rxItem = item;
     grid.prepInput.rxTargets = reason ? () => [row] : selectedRows;
     grid.prepInput.rxLabel = group ? "調剤グループ" : mix ? "混合" : "包外";
     const description = source?.getAttribute("aria-describedby");
@@ -706,6 +708,7 @@ function rxPrepEditor(grid, unmark) {
     editor.hidden = true;
     addButton.setAttribute("aria-expanded", "false");
     grid.instructionInput = null;
+    grid.editorClosed?.();
   };
   grid.clearInstructions = () => {
     grid.clearInstructionEditor();
@@ -855,6 +858,7 @@ function rxPrepEditor(grid, unmark) {
         onclick: () => open(item.kind, null, item),
       });
       if (minuteReadOnly(item)) btn.setAttribute("aria-disabled", "true");
+      btn.rxItem = item;
       itemButtons.set(index + 1, btn);
       nodes.push(btn);
     });
@@ -1461,7 +1465,7 @@ function rxPrepEditor(grid, unmark) {
     editor.hidden = false;
     addButton.setAttribute("aria-expanded", "true");
     if (change === "pca" && !part) part = "reconfirm";
-    const correction = {targets: "scope", conflict: "scope", duplicate: "scope", diluent: "extra_mode",
+    const correction = {targets: "scope", conflict: "scope", duplicate: "scope", diluent: "extra_mode", packing: "pack_method",
       rate: initialKind === "narcotic_pca" ? "basal_amount" : "rate_amount", basal_rate: "basal_amount",
       concentration: initialKind === "injection" ? "inj_concentration_amount" : "conc_numerator_amount",
       reconfirm: "confirm_status"}[part];
@@ -1471,6 +1475,7 @@ function rxPrepEditor(grid, unmark) {
     const detail = control?.closest("details");
     if (detail && editor.contains(detail)) detail.open = true;
     grid.instructionInput = control || kindSelect;
+    grid.instructionInput.rxItem = existing;
     grid.instructionInput.rxTargets = selectedRows;
     if (change === "pca" && control) warn(pcaMessage(existing), control);
     else if (Object.hasOwn(RX_PRN_INTERVALS, part) && control) warn(intervalWarning, control);

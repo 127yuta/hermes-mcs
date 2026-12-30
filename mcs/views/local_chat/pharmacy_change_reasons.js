@@ -740,6 +740,7 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
       editor.hidden = true;
       editor.replaceChildren();
       feedback.textContent = "";
+      grid.editorClosed?.();
     };
     const cancel = button("やめる", () => {
       if (drafting !== session) return;

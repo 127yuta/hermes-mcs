@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {content, settle, button} = require("../runtime");
+const {content, settle, button, document, StubEvent} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord, rxChecked} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -72,4 +72,374 @@ async function checkRxMarks() {
     assert.equal(h.created().length, 0);
   } finally {h.restore();}
 }
-module.exports = [whenPharmacy(collected("1423 checkRxMarks", checkRxMarks))];
+
+async function checkComparedSourcesAndReturn() {
+  const h = rxWorkspaceHarness();
+  const form = h.run("rxForm")(1, rxPreviousRecord({issued_on: "2026-12-25"}), () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    const [first, second, third] = form.grid.rows(), outlook = form.querySelector(".rx-outlook");
+    const lines = form.grid.collect().lines;
+    const previous = {prescription_id: 5, version: 4, issued_on: "2026-12-01", institution: "合成医院", department: "内科"};
+    const marks = {lines: [
+      {state: "changed", position: 1, previous_position: 2, fields: [{key: "daily", label: "1日量", before: "2錠", after: "1錠"}]},
+      {state: "uncertain", position: 2, fields: []}, {state: "added", position: 3, fields: []}],
+      missing: [{position: 1, state: "uncertain", text: "対応未確定　前回1行目 見本錠B 5mg"},
+        {position: 5, state: "missing", text: "今回の処方に記載なし　見本錠C"}], groups: [], mixes: []};
+    const instruction = {kind: "continuous_infusion", status: "different", previous_positions: [2], current_positions: [1],
+      changed_axes: ["concentration"], uncomparable_axes: ["duration"], value: {note: "非表示の注記", amount: "912.37"},
+      confirmation: "非表示の確認記録"};
+    const layer = (position, origin, amount, days) => ({position, origin_key: "pos:" + origin, origin_position: origin,
+      drug_name: lines[[1, 0, 2, 3][origin - 1]].drug_name, amount, unit: "錠", days});
+    const paper = {present: true, header: {issued_on: "2026-12-25", version: 2},
+      lines: [layer(1, 1, "1", 7), layer(2, 2, "3", 28), layer(3, 3), layer(4, 4)]};
+    const registered = {present: true, header: {prescription_id: 7, version: 3},
+      lines: [layer(1, 2, "1", 28), layer(2, 1, "1", 28), layer(3, 3), layer(4, 4)],
+      trace: {row_ids: [2, 1, 3, 4], excluded: []}};
+    const diff = {original_version: 2, revised_version: 3, header_changes: [
+      {field: "department", original: "内科", revised: "総合内科"}, {field: "note", original: "非表示の備考"}],
+      line_changes: [
+        {original_position: 1, revised_position: 2, status: "changed", origin_key: "pos:1",
+          fields: [{field: "days", original: 7, revised: 28}]},
+        {original_position: 2, revised_position: 1, status: "changed", origin_key: "pos:2",
+          fields: [{field: "amount", original: "3", revised: "1"}]}]};
+    const compared = {previous, comparison_state: "ok", marks, instruction_comparison: {status: "different", items: [instruction]},
+      three_layer: {layers: {paper_origin: paper, registered}, comparisons: {origin_vs_registered: diff}}};
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, compared);
+    const edit = async text => {h.type(form, text, first.more.comment); h.flush(); await settle();};
+    await edit("比較");
+    button(form, "差分・確認").click();
+    const text = content(outlook);
+    assert.match(text, /交付日 .*12\/1.*合成医院 内科 処方ID 5 第4版.*変更1薬.*比較不能2薬.*今回だけ1薬.*前回だけ1薬/s);
+    assert.match(text, /紙の原指示と今回の入力.*交付日 .*12\/25.*第2版.*変更2薬.*受付1欄.*診療科 内科 → 総合内科/s);
+    assert.match(text, /前回5行目だけ.*見本錠C/s);
+    assert.doesNotMatch(text, /中止|実施済み|非表示|912\.37|指示なし|変更なし/);
+    const buttons = outlook.querySelectorAll(".rx-compare-jump");
+    assert.equal(buttons.length, 4);
+    assert.match(content(buttons[0].parentNode), /前回2行目.*2錠 → 1錠.*濃度に変更.*投与時間は比較不能.*紙2行目.*3錠 → 1錠/s);
+    assert.match(content(buttons[1].parentNode), /対応不明.*紙1行目.*7日分 → 28日分/s);
+    assert.match(content(buttons[2].parentNode), /今回だけ/);
+    assert.equal(buttons[3].parentNode.hidden, true);
+    const before = [h.reads.length, h.posts.length], snapshot = JSON.stringify(form.grid.collect());
+    const filter = outlook.querySelector(".rx-compare-filter");
+    assert.match(content(outlook), /表示対象外 1薬/);
+    filter.click();
+    assert.equal(buttons[3].parentNode.hidden, false);
+    buttons[1].click();
+    assert.equal(document.activeElement, second.inputs.drug_name);
+    assert.equal(form.dataset.stage, "lines");
+    button(form, "差分・確認").click();
+    filter.click();
+    assert.equal(buttons[1].parentNode.hidden, false);
+    assert.equal(buttons[1].getAttribute("aria-current"), "true");
+    filter.click();
+    assert.match(content(outlook), /選択中.*見本錠B 10mg/);
+    assert.deepEqual([h.reads.length, h.posts.length], before);
+    assert.equal(JSON.stringify(form.grid.collect()), snapshot);
+    const level = h.model.meta.write_level;
+    h.model.meta.write_level = "read";
+    buttons[2].click();
+    assert.notEqual(document.activeElement, third.inputs.drug_name);
+    h.model.meta.write_level = level;
+    // A paper or registered layer without an integer header version cannot be compared.
+    for (const [layer, key] of [[paper, "original_version"], [registered, "revised_version"]]) {
+      const {header} = layer, version = diff[key];
+      const unusable = [undefined, {...header, version: undefined}, {...header, version: String(version)}];
+      for (const [index, broken] of unusable.entries()) {
+        layer.header = broken;
+        diff[key] = broken?.version;
+        await edit(key + "の版を使えない" + index);
+        assert.match(content(outlook), /紙と比較不能/);
+        assert.doesNotMatch(content(outlook), /3錠 →|7日分 →/);
+      }
+      layer.header = header;
+      diff[key] = version;
+    }
+    diff.revised_version++;
+    await edit("版が異なる");
+    assert.match(content(outlook), /紙と比較不能/);
+    assert.doesNotMatch(content(outlook), /3錠 →|7日分 →/);
+    buttons[0].click();
+    assert.equal(form.dataset.stage, "review");
+    diff.revised_version--;
+    registered.trace.row_ids = [1, 1, 3, 4];
+    await edit("元行が重複");
+    assert.doesNotMatch(content(outlook), /3錠 →|7日分 →/);
+    registered.trace.row_ids = [2, null, 3, 4];
+    registered.trace.excluded = [1];
+    registered.lines[1].origin_key = "registered:2";
+    diff.line_changes = [diff.line_changes[1], {status: "removed", original_position: 1, origin_key: "pos:1"},
+      {status: "added", revised_position: 2, origin_key: "registered:2"}];
+    await edit("同名の別行に差し替え");
+    assert.match(content(outlook), /紙1行目だけ.*入力から外した薬.*紙になく今回の入力に追加/s);
+    assert.doesNotMatch(content(outlook), /7日分 →|中止/);
+    assert.equal(outlook.querySelectorAll(".rx-compare-jump").length, 4);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkCorrectionReturn() {
+  const h = rxWorkspaceHarness(), record = rxPreviousRecord();
+  const form = h.run("rxForm")(1, record, () => assert.fail("only navigating"));
+  document.body.append(form);
+  try {
+    await settle();
+    const previous = {prescription_id: 5, version: 4, issued_on: "2026-11-01"};
+    let positions = [1, 2, 3];
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {
+      previous: {...previous}, comparison_state: "ok", marks: {groups: [], mixes: [], missing: [],
+        lines: positions.map(position => ({position, state: "added", fields: []}))},
+    });
+    const second = form.grid.rows()[1], outlook = form.querySelector(".rx-outlook");
+    const jumps = () => outlook.querySelectorAll(".rx-compare-jump");
+    const change = text => h.type(form, text, second.more.comment);
+    const render = async () => {h.flush(); await settle();};
+    const back = () => button(form, "前回との差に戻る").click();
+    const selectSecond = () => {
+      button(form, "差分・確認").click();
+      assert.equal(jumps().filter(b => !b.parentNode.hidden).length, 3);
+      const filter = outlook.querySelector(".rx-compare-filter");
+      filter.click();
+      assert.ok(!jumps()[3].parentNode.hidden);
+      filter.click();
+      jumps()[1].click();
+      assert.ok(document.activeElement === second.inputs.drug_name);
+    };
+    change("比較"); await render();
+    // A text field fires change on blur, even if the preview for its last input has already arrived.
+    second.more.comment.dispatchEvent(new StubEvent("change", {bubbles: true}));
+    selectSecond();
+    for (const [stage, name, value] of [["差分・確認", "note", "処方全体の合成メモ"],
+      ["受付・処方元", "received_at", "2026-11-19T11:05"]]) {
+      back();
+      assert.ok(document.activeElement === jumps()[1]);
+      button(form, stage).click();
+      const input = form.querySelector(`[name="${name}"]`), before = h.posts.length;
+      h.type(form, value, input);
+      assert.equal(jumps().length, 0, name + " retires the previous comparison");
+      await render();
+      input.dispatchEvent(new StubEvent("change", {bubbles: true}));
+      await render();
+      assert.equal(h.posts.length, before + 1, "blur must not repeat the comparison");
+      assert.equal(h.posts.at(-1)[1].values[name], value);
+      selectSecond();
+    }
+    change("訂正");
+    back();
+    assert.ok(document.activeElement === outlook, "wait on the comparison while its preview is outstanding");
+    await render();
+    assert.ok(document.activeElement === jumps()[1]);
+    jumps()[1].click();
+    positions = [1, 3];
+    change("解消"); await render();
+    back();
+    assert.ok(document.activeElement === outlook.querySelector("h3"));
+    assert.match(content(form.querySelector(".rx-next")), /差は解消/);
+    assert.ok(jumps()[1].parentNode.hidden);
+    outlook.querySelector(".rx-compare-filter").click();
+    jumps()[1].click();
+    change("表示を維持"); await render();
+    back();
+    assert.ok(document.activeElement === jumps()[1] && !jumps()[1].parentNode.hidden);
+    jumps()[1].click();
+    previous.version++;
+    change("別の版"); await render();
+    back();
+    assert.ok(document.activeElement === outlook.querySelector("h3"));
+    assert.match(content(form.querySelector(".rx-next")), /版が変わり/);
+    // Reject stale links even without a fresh input event or a drug name change.
+    const key = second.dataset.key;
+    for (const changed of [() => {second.more.comment.value = "未比較";},
+      () => {second.dataset.key = key + "-new";}, () => {record.version++;}]) {
+      changed();
+      jumps()[2].click();
+      assert.equal(form.dataset.stage, "review");
+      assert.match(content(form.querySelector(".rx-next")), /もう一度比較/);
+      second.more.comment.value = "別の版";
+      second.dataset.key = key;
+    }
+    assert.equal(h.created().length + h.updated().length + h.reviews.length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkSavedDispensingCorrection() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const trace = {row_ids: [1, 2, 3, 4], excluded: []};
+  const record = rxPreviousRecord({paper_origin: {version: 1, basis: "rx_original", trace}});
+  const form = h.run("rxForm")(1, record, () => assert.fail("preview only"));
+  document.body.append(form);
+  try {
+    await settle();
+    assert.ok(record.lines.every(line => !Object.hasOwn(line, "position")));
+    const header = {read_source_id: 9, version: 2, dispensed_on: "2026-11-20"};
+    const edge = {prescription_position: 2, source_position: 1};
+    const source = {...header, layer: {header}, prescription_id: 7, prescription_version: 3,
+      pairs: [4, 1, 3].map(prescription_position => ({prescription_position, unmatched_reason: "missing"})).concat(edge),
+      comparisons: [{...edge, fields: {days: {status: "different", prescription: 28, source: 14},
+        usage: {status: "unknown", reason: "unverified_usage"}}}]};
+    const registered = {present: true, header: {prescription_id: 7}, trace};
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {
+      paper_origin: sent.values.paper_origin, previous: {issued_on: "2026-11-01"}, comparison_state: "ok",
+      marks: {lines: [], missing: [], groups: [], mixes: []},
+      three_layer: {layers: {registered}, dispensing_sources: [source]},
+    });
+    h.review(() => false);
+    button(form, "差分・確認").click();
+    h.type(form, "メモだけ訂正", form.querySelector('[name="note"]'));
+    await form.onsubmit({preventDefault() {}});
+    const outlook = form.querySelector(".rx-outlook"), jumps = outlook.querySelectorAll(".rx-compare-jump");
+    assert.match(content(outlook), /相違1薬.*比較不能1薬.*未照合3薬.*表示対象外 0薬/s);
+    assert.equal(jumps.length, 4);
+    for (const [i, jump] of jumps.entries()) {
+      assert.equal(jump.parentNode.hidden, false);
+      assert.match(content(jump.parentNode), i === 1 ? /資料ID 9 第2版.*調剤1行目/ : /手帳と未照合/);
+    }
+    const calls = [h.reads.length, h.posts.length];
+    jumps[1].click();
+    assert.equal(document.activeElement, form.grid.rows()[1].inputs.drug_name);
+    button(form, "差分・確認").click();
+    assert.deepEqual([h.reads.length, h.posts.length], calls);
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.updated().length + h.created().length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkDebouncedReturnToSameDate() {
+  const h = rxWorkspaceHarness();
+  const form = h.run("rxForm")(1, rxPreviousRecord(), () => assert.fail("preview only"));
+  document.body.append(form);
+  try {
+    await settle();
+    const date = form.querySelector('[name="issued_on"]'), outlook = form.querySelector(".rx-outlook"), pending = [];
+    h.writes["pharmacy/prescription.preview"] = sent => new Promise(resolve => pending.push(version => resolve(rxChecked(sent, {
+      previous: {prescription_id: 5, version, issued_on: "2026-11-01"}, comparison_state: "ok",
+      marks: {lines: [{position: 1, state: "added", fields: []}], missing: [], groups: [], mixes: []},
+    }))));
+    h.type(form, "2026-11-20", date);
+    h.flush(); await settle();
+    assert.equal(pending.length, 1);
+    h.type(form, "2026-11-21", date);
+    h.type(form, "2026-11-20", date);
+    h.flush(); await settle();
+    assert.equal(pending.length, 2, "the intermediate date never reached the server");
+    pending[0](4);
+    await settle();
+    assert.doesNotMatch(content(outlook), /第4版/);
+    assert.equal(outlook.querySelector(".rx-compare-jump"), null);
+    h.review(() => false);
+    const review = form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(pending.length, 2, "the same edit still shares the outstanding preview with review");
+    pending[1](5);
+    await review;
+    assert.match(content(outlook), /第5版/);
+    assert.ok(outlook.querySelector(".rx-compare-jump"));
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.updated().length + h.created().length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkPriorEditionAndScope() {
+  const h = rxWorkspaceHarness();
+  try {
+    const copy = rxPreviousRecord({issued_on: "2026-12-15", department: "外科", prescription_kind: "temporary",
+      effective_source_id: 10, dispensed_on: "2026-12-17"});
+    h.answers["hc/pharmacy/prescriptions"] = {items: [copy], previous: [copy], more: false};
+    const form = h.run("rxForm")(1, null, () => {}, {doFrom: copy});
+    await settle();
+    const outlook = form.querySelector(".rx-outlook"), pending = [];
+    const prior = {issued_on: "2026-12-01", prescription_id: 2, version: 4, institution: "合成医院", department: "内科"};
+    const base = {previous: prior, comparison_state: "ok", marks: {lines: [], groups: [], mixes: [], missing: []}};
+    h.writes["pharmacy/prescription.preview"] = sent => new Promise(resolve => pending.push(fields => resolve(rxChecked(sent, fields))));
+    const issue = form.querySelector('[name="issued_on"]');
+    h.type(form, "regular", form.querySelector('[name="prescription_kind"]'));
+    for (const date of ["2026-12-25", "2026-12-26", "2026-12-25"]) {
+      h.type(form, date, issue);
+      h.flush();
+      await settle();
+    }
+    assert.equal(pending.length, 3);
+    pending[2](base);
+    await settle();
+    assert.match(content(outlook), /前回との違い.*12\/1.*内科.*第4版.*前回Doの写し元（臨時）.*12\/15.*外科.*第3版.*調剤日.*12\/17/s);
+    assert.doesNotMatch(content(outlook), /定期|中止|別紙|実施済み/);
+    for (const resolve of pending.slice(0, 2)) resolve({...base, previous: {...prior, version: 9}});
+    await settle();
+    assert.doesNotMatch(content(outlook), /第9版/);
+    // The preview must echo the submitted medication changes, so the editor submits the one under test.
+    const changes = [
+      {relation: "stop", previous: {prescription_id: 2, version: 3, position: 5}, confirmation: "confirmed", evidence: "非表示"}];
+    form.grid.medication.collect = () => ({medication_changes: changes});
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {...base, medication_changes: changes});
+    h.type(form, "指示", form.grid.rows()[0].more.comment);
+    h.flush(); await settle();
+    assert.match(content(outlook), /中止指示の参照先.*処方ID 2 第3版 5行目.*別の版/);
+    assert.doesNotMatch(content(outlook), /非表示|実施済み|今回5行目/);
+    assert.equal(form.grid.collect().lines.length, 4);
+    assert.equal(h.created().length, 0);
+  } finally {h.restore();}
+}
+
+async function checkHistoryCopyDates() {
+  const h = rxWorkspaceHarness();
+  const source = rxPreviousRecord({issued_on: "2024-12-15", dispensed_on: "2024-12-17", entry_method: "read"});
+  const box = h.run("rxDraftFrom")(source, async () => {});
+  document.body.append(box);
+  try {
+    await button(box, "下書きを作る").onclick();
+    await settle();
+    const form = box.querySelector("form"), issued = form.querySelector('[name="issued_on"]');
+    assert.equal(issued.value, "");
+    h.type(form, "2026-12-25", issued);
+    h.flush(); await settle();
+    button(form, "差分・確認").click();
+    const text = content(form.querySelector(".rx-outlook"));
+    assert.match(text, /写し元の処方.*交付日 2024\/12\/15.*処方ID 7 第3版.*手帳の調剤日 2024\/12\/17/s);
+    h.review(() => false);
+    await form.onsubmit({preventDefault() {}});
+    const [review] = h.reviews;
+    assert.match(review.fields.find(([label]) => label === "履歴で選んだ写し元の処方")[1], /2024\/12\/15.*手帳の調剤日 2024\/12\/17/);
+    assert.match(review.controls.map(content).join(""), /交付日 2024\/12\/15.*手帳の調剤日 2024\/12\/17/s);
+    const {values} = h.posts.at(-1)[1];
+    assert.equal(values.issued_on, "2026-12-25");
+    assert.equal(values.dispensed_on, undefined, "the book's date belongs to the source only");
+    assert.equal(h.created().length, 0);
+  } finally {box.remove(); h.restore();}
+}
+
+function checkComparisonWithoutInventedLinks() {
+  const h = rxWorkspaceHarness();
+  try {
+    const compare = h.run("rxPrescriptionComparison");
+    const prior = {prescription_id: 2, version: 4, issued_on: "2026-12-01", department: "内科"};
+    const copy = {...prior, prescription_kind: "regular", label: "前回Doの写し元"};
+    const render = (values, source = copy) => {
+      const root = document.createElement("div");
+      root.append(...compare({lines: [{drug_name: "合成錠"}, {drug_name: "合成錠"}], ...values},
+        {copy: source, kinds: h.run("RX_KINDS"), defaults: "いつもの調剤方法（2026-12-20の版）"}));
+      return root;
+    };
+    const marks = {lines: [1, 2].map(position => ({position, previous_position: 1, state: "changed",
+      fields: [{key: "daily", label: "1日量", before: "913錠", after: "2錠"}]})), missing: [], groups: [], mixes: []};
+    const section = render({marks, previous: prior, regular_copy: {positions: [1, 2]}});
+    assert.match(content(section), /比較不能2薬.*定期内服の写し元（定期）.*処方ID 2 第4版.*患者の初期値.*12-20/s);
+    assert.doesNotMatch(content(section), /913錠|変更なし/);
+    const other = render({comparison_state: "no_same_source", unchosen: prior}, {...copy, prescription_id: 8,
+      department: "外科", prescription_kind: ""});
+    assert.match(content(other), /処方元の違う処方とは比べていません.*比較対象外.*内科.*区分未確認.*外科/s);
+    assert.doesNotMatch(content(other), /定期|中止|記載なし/);
+    const none = render({comparison_state: "first", unchosen: null}, null);
+    assert.match(content(none), /比べる前回の処方はありません/);
+    assert.doesNotMatch(content(none), /処方ID 2|中止|交付済み|実施済み/);
+    assert.equal(none.querySelector(".rx-compare-jump"), null);
+  } finally {h.restore();}
+}
+
+module.exports = [whenPharmacy(collected("1423 checkRxMarks", checkRxMarks)),
+  whenPharmacy(collected("1730 checkComparisonWithoutInventedLinks", checkComparisonWithoutInventedLinks)),
+  whenPharmacy(collected("1731 前回差の同じ薬へ戻り、差の解消と別版を区別する", checkCorrectionReturn)),
+  whenPharmacy(collected("1730 checkSavedDispensingCorrection", checkSavedDispensingCorrection)),
+  whenPharmacy(collected("1730 checkDebouncedReturnToSameDate", checkDebouncedReturnToSameDate)),
+  whenPharmacy(collected("1730 checkComparedSourcesAndReturn", checkComparedSourcesAndReturn)),
+  whenPharmacy(collected("1730 checkHistoryCopyDates", checkHistoryCopyDates)),
+  whenPharmacy(collected("1730 checkPriorEditionAndScope", checkPriorEditionAndScope))];

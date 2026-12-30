@@ -179,6 +179,13 @@ function rxPreviousRecord(extra = {}) {
     mixes: [{mix_no: 1, rp_no: 2, ratio_text: "1:1", note: ""}], ...extra};
 }
 
+// reviewAction renders the field values alongside the table. Preserve the raw
+// values for checks that verify the evidence or the outgoing prescription.
+function rxReviewLinks({fields, controls}) {
+  const values = fields.flatMap(([, , render]) => typeof render === "function" ? [render()] : []);
+  return [...values, ...controls.flatMap(node => node.querySelectorAll(".rx-review-jump"))];
+}
+
 // Bind the mixture or instruction to the completed period. Re-entering the same
 // days temporarily changes its review state, without editing the instruction.
 async function rxBindSecondPeriod(h, form, kind) {
@@ -207,5 +214,5 @@ async function rxBindSecondPeriod(h, form, kind) {
   };
 }
 
-module.exports = {leavingEditors, RX_TEST_AM, RX_TEST_12H, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine, rxBindSecondPeriod,
+module.exports = {rxReviewLinks, leavingEditors, RX_TEST_AM, RX_TEST_12H, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine, rxBindSecondPeriod,
   rxFillLine, rxChecked, rxWorkspaceHarness, rxRps, rxPreviousRecord, rxSplitFill};
