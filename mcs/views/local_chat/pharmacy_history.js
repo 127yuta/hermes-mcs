@@ -1924,10 +1924,14 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
       if (!initial && box.querySelector(".rx-history")) throw error;
       const notice = readProblem("処方の記録を読み込めませんでした。", error, async () => {
         const follow = notice.retryHit && watchActionFocus(document.activeElement, {reading: true});
+        let canFocus;
         try {await reload();}
-        finally {
-          if (follow?.() && box.firstChild !== notice && sameChart() && actor === hc.actor) await notice.retryHit();
-        }
+        finally {canFocus = follow?.();}
+        if (!notice.retryHit || box.firstChild === notice || !sameChart() || actor !== hc.actor) return;
+        // Carry the request through another failure even if the reader moved on.
+        const failure = box.querySelector('[data-retry-history="prescription_id"]');
+        if (failure) failure.retryHit = notice.retryHit;
+        else if (canFocus && box.querySelector(".rx-history")) await notice.retryHit();
       });
       notice.dataset.retryHistory = "prescription_id";
       box.replaceChildren(notice);

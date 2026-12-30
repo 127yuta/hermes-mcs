@@ -598,6 +598,29 @@ async function checkTodayPrescriptionReturn() {
         assert.doesNotMatch(content(home.page), /一覧で確認できません/);
         await backTo("rx:7");
       }
+      for (const failOnRetry of [false, true]) {
+        const route = "hc/pharmacy/prescriptions", answer = h.answers[route];
+        let reject;
+        const pending = () => new Promise((_, fail) => {reject = fail;});
+        h.answers[route] = failOnRetry ? () => {throw new Error("合成の読込失敗");} : pending;
+        await row("rx:7").onclick();
+        await settle();
+        if (failOnRetry) {
+          h.answers[route] = pending;
+          button(home.page.querySelector(".read-problem"), "もう一度読み込む").onclick();
+          await settle();
+        }
+        const back = document.getElementById("patient-chips").querySelector(".notice-return");
+        back.focus();
+        reject(new Error("合成の読込失敗"));
+        await settle();
+        assert.equal(document.activeElement, back);
+        h.answers[route] = answer;
+        await button(home.page.querySelector(".read-problem"), "もう一度読み込む").onclick();
+        await settle();
+        expectSelected();
+        await backTo("rx:7");
+      }
       {
         const route = "hc/pharmacy/prescriptions", answer = h.answers[route];
         h.answers[route] = () => {throw new Error("合成の読込失敗");};

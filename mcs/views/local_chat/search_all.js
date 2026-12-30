@@ -274,7 +274,7 @@ async function focusRegisterHit(section, record, current) {
   const active = () => current() && section.isConnected && !document.hidden && !signal?.aborted &&
     signal === heading.registerFocus && document.activeElement === heading;
   await section.registerReady;
-  if (!active()) return;
+  if (!current() || !section.isConnected) return;
   // A failed history read gives no evidence that the selected record is missing.
   const failure = section.querySelector('[data-retry-history="' + field + '"]');
   if (failure) {
@@ -285,6 +285,7 @@ async function focusRegisterHit(section, record, current) {
     };
     return;
   }
+  if (!active()) return;
   const selector = '[data-register-record="' + key + '"]';
   let matches = section.querySelectorAll(selector);
   let older = false, unavailable = false;
