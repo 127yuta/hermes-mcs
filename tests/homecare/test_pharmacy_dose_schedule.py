@@ -529,6 +529,24 @@ class CourseScheduleTests(TestCase):
         self.assertEqual(_plan(comment="初日は夕から", first_timing="evening", **fields)["planned_doses"], 13)
         self.assertIsNone(_plan(comment="1/10まで", ends_on=None, calendar_days=7)["planned_doses"])
 
+    def test_labels_and_spacing_in_comments_do_not_change_the_dosing_days(self):
+        fields = dict(timings=["morning", "evening"])
+        for text in ("服用年月日を印字", "調剤年月日を印刷", "生年月日を確認"):
+            with self.subTest(printing=text):
+                self.assertEqual(_plan(comment=text, **fields)["planned_doses"], 14)
+        for text in ("隔日服用", "隔日に服用", "１日おきに内服する"):
+            with self.subTest(alternate=text):
+                self.assertEqual(_plan(comment=text, interval_days=2, **fields)["planned_doses"], 8)
+                self.assertIsNone(_plan(comment=text, **fields)["planned_doses"])
+        weekend = _inst(value={"pattern": "weekdays", "weekdays": ["sat", "sun"]})
+        sat = _inst(value={"pattern": "weekdays", "weekdays": ["sat"]})
+        for text in ("土曜 日曜", "土曜日・日曜日", "土曜 日曜日に服用", "土日"):
+            with self.subTest(weekend=text):
+                self.assertIsNone(_plan(sat, comment=text, **fields)["planned_doses"])
+                self.assertEqual(_plan(weekend, comment=text, **fields)["planned_doses"], 4)
+        self.assertEqual(_plan(sat, comment="土曜日", **fields)["planned_doses"], 2)
+        self.assertIsNone(_plan(comment="服用年月日を印字、月水金", **fields)["planned_doses"])
+
     def test_comment_spacing_requires_the_same_rule_for_every_timing(self):
         fields = dict(timings=["morning", "evening"])
         alt = _inst(value={"pattern": "every_other_day"})
@@ -560,6 +578,9 @@ class CourseScheduleTests(TestCase):
                     timings=["morning", "evening"], usage=_BID_NAME)
         self.assertIsNone(_plan(alt, **item)["planned_doses"])
         self.assertEqual(_plan(dict(alt, ends_on=_day(10)), **item)["planned_doses"], 8)
+        item["direction"]["supplements"][0]["text"] = "隔日に服用"
+        self.assertEqual(_plan(dict(alt, ends_on=_day(10)), **item)["planned_doses"], 8)
+        self.assertIsNone(_plan(**item)["planned_doses"])
 
     def test_titration_shorter_than_calendar_retains_only_the_known_days(self):
         value = {"pattern": "titration", "steps": [_step(4, 5), _step(6, 8)], "calendar_days": 7}

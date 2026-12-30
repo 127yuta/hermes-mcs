@@ -35,7 +35,7 @@ def line_keys(rx, *, same_prescription=False):
 def packing_references(db, current, matches):
     """行全体が中止などで除外されても、時点を特定できる指示の照合用に元行を保持する。"""
     refs = {m["position"]: m["source"] for m in matches if m["source"] and not m["reasons"]}
-    timed = {"intervening_change", "stop", "hold", "replace", "switch", "resume", "superseded", "awaiting_resume",
+    timed = {"intervening_change", "stop", "hold", "replace", "switch", "resume", "total", "superseded", "awaiting_resume",
              "pending", "conflict", "previous_changed", "future", "ended", "relation_missing", "bridge_overlap"}
     withheld = {m["position"] for m in matches if not m["source"] and m["reasons"] and set(m["reasons"]) <= timed}
     if not withheld:

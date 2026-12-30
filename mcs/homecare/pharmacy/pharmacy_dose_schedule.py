@@ -505,7 +505,7 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
     _, supplemental = pharmacy_directions.spacing({"interval_days": interval, "direction": direction if direction and direction.get("supplements") else None})
     if supplemental:
         if (interval not in (None, 2) or not schedule_text.matches_spacing("alternate_day", item, rules, slots)
-                or any(_compact_text(t) != "隔日" for t in supplemental)):
+                or any(not schedule_text.ALTERNATE_DAY.fullmatch(_compact_text(t)) for t in supplemental)):
             _add(reasons, "supplement_spacing_unresolved")
     if rules or interval and interval > 1 or item.get("interruptions") or item.get("holds"):
         basis["timing_source"] = timing_source

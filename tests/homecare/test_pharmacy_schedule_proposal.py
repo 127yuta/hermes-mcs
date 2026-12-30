@@ -232,6 +232,59 @@ class ScheduleProposal(TestCase):
                 self.w.write("prescription.void", dict(id=stop["prescription_id"], kind="wrong_patient",
                                                        expected_version=stop["version"]))
 
+    def test_a_successor_of_the_previous_line_holds_only_the_overlapping_plan(self):
+        prior = self.previous()
+        for relation in ("none", "total", "resume"):
+            with self.subTest(relation=relation):
+                other = self.w.create("2027-01-08", [_bid(start="2027-01-10")], kind="temporary",
+                                      changes=[_item(relation, previous=prior, role="continue", start="2027-01-10")])
+                row, = self.lookup(_request(dict(position=1, days=9)))["lines"]
+                self.assertIsNone(row["before"]["planned_doses"])
+                self.assertEqual(row["after"]["planned_doses"], 18)
+                self.w.write("prescription.void", dict(id=other["prescription_id"], kind="wrong_patient",
+                                                       expected_version=other["version"]))
+
+    def test_prior_total_still_applies_but_a_total_on_this_draft_counts_its_own_line(self):
+        prior = self.previous()
+        self.values["medication_changes"] = [_item("total", previous=prior, role="continue", start="2027-01-01")]
+        self.assertEqual(self.lookup(self.changes)["lines"][0]["before"]["planned_doses"], 56)
+        del self.values["medication_changes"]
+        self.w.create("2026-12-26", [_bid(start="2026-12-28")], kind="temporary",
+                      changes=[_item("total", previous=prior, start="2026-12-28")])
+        result = self.lookup(self.changes)
+        self.assertIsNone(result["lines"][0]["before"]["planned_doses"])
+        self.assertFalse(result["validation"]["applicable"])
+
+    def test_this_prescriptions_replacement_counts_the_new_line_and_not_the_old_one(self):
+        prior = self.previous()
+        for relation in ("switch", "replace"):
+            with self.subTest(relation=relation):
+                bounds = {"ends_on": "2027-01-28"} if relation == "replace" else {}
+                self.values["medication_changes"] = [
+                    _item(relation, role="continue", previous=prior, start="2027-01-01", **bounds)]
+                row, = self.lookup(self.changes)["lines"]
+                self.assertEqual(row["before"]["planned_doses"], 56)
+
+    def test_previous_adjusted_total_with_an_explicit_end_has_no_effect_on_the_next_course(self):
+        prior = self.previous()
+        self.w.create("2026-12-30", [_bid(start="2027-01-01", days=14, ended_on="2027-01-14")],
+                      changes=[_item("total", previous=prior, role="continue", start="2027-01-01")])
+        self.values = self.w.values("2027-01-15", [_bid(start="2027-01-15")])
+        row, = self.lookup(self.changes)["lines"]
+        self.assertEqual(row["before"]["planned_doses"], 56)
+
+    def test_another_total_for_the_previous_line_invalidates_its_schedule(self):
+        prior = self.previous()
+        before = self.lookup(self.changes)
+        self.assertEqual(before["lines"][0]["before"]["planned_doses"], 56)
+        self.w.create("2027-01-08", [_bid(start="2027-01-10")], kind="temporary",
+                      changes=[_item("total", previous=prior, start="2027-01-10")])
+        result = self.lookup(dict(self.changes, expected_revision=before["revision"], expected_recheck=before["recheck"]))
+        self.assertIsNone(result["lines"][0]["before"]["planned_doses"])
+        self.assertIsNone(result["lines"][0]["after"]["planned_doses"])
+        self.assertFalse(result["validation"]["applicable"])
+        self.assertTrue(result["validation"]["stale"])
+
     def test_previous_stop_reaches_the_last_week_of_an_alternate_day_course(self):
         prior = self.previous()
         self.values["lines"] = [_bid(days=14)]

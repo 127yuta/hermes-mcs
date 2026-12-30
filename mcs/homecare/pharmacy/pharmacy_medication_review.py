@@ -678,8 +678,8 @@ def _course_decisions(db, patient, ids, bounds, *, draft=None):
         return None
     days = sorted(bounds.union(_review_days(recorded, courses.values(), min(bounds), max(bounds), (), None)))
     windows = _period_decisions(courses, recorded, referenced, days)
-    return ((day, following, slot, pid, position, row)
-            for (day, _, decisions), following in zip(windows, days[1:] + [None], strict=True)
+    return ((day, following, slot, pid, position, row, events)
+            for (day, events, decisions), following in zip(windows, days[1:] + [None], strict=True)
             for slot, rows in decisions.items()
             for (pid, version, position), row in rows.items()
             if pid in courses and version == courses[pid]["version"] and (row.blocked or row.pending))
@@ -693,8 +693,20 @@ def blocked_courses(db, patient, periods):
     windows = _course_decisions(db, patient, {pid for pid, _ in periods}, bounds)
     if windows is None:
         return set(periods)
-    return {(pid, pos) for day, _, _, pid, pos, _ in windows
+    return {(pid, pos) for day, _, _, pid, pos, _, _ in windows
             if (pid, pos) in periods and periods[pid, pos][0] <= day <= periods[pid, pos][1]}
+
+
+def _blocks_previous(event, reason, target, old, day, slot):
+    if reason in ("stop", "hold", "awaiting_resume", "continuation_unknown"):
+        return True
+    # 同じ旧行でも、今回の切替先・変更後の量は旧行の停止対象に含まれない。
+    prior, current = event["before"], event["after"]
+    if not prior or (prior["prescription_id"], prior["position"]) != old:
+        return False
+    if current and (current["prescription_id"], current["position"]) == target:
+        return False
+    return (_successor(event) or event["item"]["relation"] in _REPLACEMENTS) and _period(event, day, slot) == "active"
 
 
 def blocked_schedules(db, current, lines, plans):
@@ -721,14 +733,14 @@ def blocked_schedules(db, current, lines, plans):
     if windows is None:
         return {pos for pid, pos in targets if pid == editing}
     blocked = set()
-    for day, following, slot, pid, position, row in windows:
+    for day, following, slot, pid, position, row, events in windows:
         # 前回の終了や、再開で置き換えられた旧行は今回の服用を妨げない。
         pending = any(reason != "period" or i not in row.past_end for i, reason in row.pending.items())
-        if pid != editing and not pending and not any(
-                reason in ("stop", "hold", "switch", "replace", "awaiting_resume", "continuation_unknown")
-                for reason in row.blocked.values()):
-            continue
         for pos, slots in targets.get((pid, position), ()):
+            if pid != editing and not pending and not any(
+                    _blocks_previous(events[i], reason, (editing, pos), (pid, position), day, slot)
+                    for i, reason in row.blocked.items()):
+                continue
             days = slots.get(slot, ())
             i = bisect_left(days, day)
             if i < len(days) and (following is None or days[i] < following):

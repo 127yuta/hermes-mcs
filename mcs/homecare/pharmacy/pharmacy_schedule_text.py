@@ -5,10 +5,12 @@ import re
 from homecare_records import calendar_date
 from pharmacy_instruction_fields import WEEKDAYS, count_weekdays
 
-ALTERNATE_DAY = re.compile(r"隔日|(?<![0-9一二三四五六七八九十])(?:[1一]日(?:おき|置き)|[2二]日(?:ごと|毎|に[1一]回))")
+ALTERNATE_DAY = re.compile(
+    r"(?:隔日|(?<![0-9一二三四五六七八九十])(?:[1一]日(?:おき|置き)|[2二]日(?:ごと|毎|に[1一]回)))"
+    r"(?:に?(?:服用|内服)(?:する)?)?")
 STOP = re.compile(r"中止|服薬休止|服用休止")
 _DAY_KEYS = dict(zip("月火水木金土日", WEEKDAYS, strict=True))
-_DAY = r"[月火水木金土日](?:曜日?)?"
+_DAY = r"[月火水木金土日](?:曜(?:日(?!曜))?)?"
 _WEEKDAYS = re.compile(rf"(?:毎週)?({_DAY}(?:[・、,/と]?{_DAY}){{0,6}})(?:のみ|だけ)?(?:に)?(?:服用|内服)?")
 _DAY_LIST = re.compile(rf"{_DAY}(?:[・、,/と]?{_DAY}){{1,6}}")
 _END = re.compile(r"(?:(\d{4})[年/])?(\d{1,2})[月/](\d{1,2})日?まで(?:服用|内服)?")
@@ -23,7 +25,8 @@ def weekday_key(text):
     """曜日の列が句全体を占める場合だけ、構造化指示と比較する集合を返す。"""
     match = _WEEKDAYS.fullmatch(text)
     if match:
-        names = re.findall(r"[月火水木金土日]", match[1].replace("曜日", ""))
+        # 「土曜 日曜」を詰めた「土曜日曜」の日を、土曜日の末尾として消さない。
+        names = [token[0][0] for token in re.finditer(_DAY, match[1])]
         if len(names) == len(set(names)):
             return frozenset(_DAY_KEYS[name] for name in names)
     return None
@@ -113,8 +116,8 @@ def matches_spacing(kind, line, rules, slots):
 
 
 def has_weekdays(text):
-    """生年月日の印字と服用する曜日の列を区別する。"""
-    return _DAY_LIST.search(text.replace("生年月日", ""))
+    """年月日の印字と服用する曜日の列を区別する。"""
+    return _DAY_LIST.search(text.replace("年月日", " "))
 
 
 def other_condition(text, end):
