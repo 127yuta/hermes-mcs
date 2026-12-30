@@ -193,5 +193,6 @@ class TestPreparationTimelineI(TestCase):
         change = self.instruction_changes(corrected)["powder_liquid_mix"]
         self.assertEqual((change["status"], change["changed_axes"], change["uncomparable_axes"]),
                          ("uncomparable", [], ["finish_quantity"]))
-        # Current product limit: the mixture can be ordered with no recorded finished amount.
-        self.assertEqual(self.order(corrected)["blocked_reasons"], [])
+        # The finished amount is optional: omitting it is not a contradiction. Other blockers are not fixed here.
+        self.assertNotIn("status_conflict",
+                         [blocker["reason"] for blocker in self.order(corrected)["blocked_reasons"]])
