@@ -11,7 +11,7 @@ function rxDrawDoseView(body, rx, view, jump, context) {
   if (rx.pending) body.append(el("p", "編集中の指示はまだ表示に反映されていません。", "hc-caution"));
   for (const mix of model.mixes) {
     if (!mix.change) continue;
-    body.append(el("p", ["混合" + mix.mix_no + "　解除の確認が必要です。", mix.change,
+    body.append(el("p", [rxMixLabel(mix.mix_no, rx.mixNumbers) + "　解除の確認が必要です。", mix.change,
       mix.ratio_text && "元の比率 " + mix.ratio_text].filter(Boolean).join("　"), "hc-caution"));
   }
   let shown;

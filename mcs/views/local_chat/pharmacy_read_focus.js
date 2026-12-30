@@ -141,8 +141,10 @@ function rxViewReference(grid, ref, submitted) {
   if (ref.exclusion) return {kind: "exclusions", item: submitted.prep.get("exclusions." + ref.exclusion)?.item};
   // A time narrows the target only together with its medicine.
   const at = member && {timing, member: source(member)};
-  if (number) return {item: (submitted ? submitted.references : grid.instructions)[number - 1],
-    kind: "instructions", rule: ref.rule, ...at};
+  const item = number && (submitted ? submitted.references : grid.instructions)[number - 1];
+  // A material of a mixture is one field of its instruction.
+  if (ref.component) return {item, kind: "instructions", component: source(ref.component), field: ref.field};
+  if (number) return {item, kind: "instructions", rule: ref.rule, ...at};
   const kind = group ? "prep_groups" : "mixes";
   const index = group?.group_no ?? mix?.mix_no;
   return {kind, item: submitted ? submitted.prep.get(kind + "." + index)?.item : (group || mix)?.source,
@@ -151,7 +153,7 @@ function rxViewReference(grid, ref, submitted) {
 
 // A drug has one input even if several sections of the preparation view show it.
 function rxSameInput(a, b) {
-  return a && b && ["row", "key", "period", "item", "rule", "timing", "member", "cell", "input"].every(key => a[key] === b[key]);
+  return a && b && ["row", "key", "period", "item", "rule", "timing", "member", "cell", "input", "component"].every(key => a[key] === b[key]);
 }
 
 // Keep the reviewed texts intact. The same renderer supplies corrections in
@@ -212,6 +214,9 @@ function rxInputTarget(grid, ref) {
     const input = index >= 0 && grid.instructionTarget(index + 1);
     if (ref.timing && (!grid.table.contains(ref.member) ||
         item.timings?.length && !item.timings.includes(ref.timing))) return null;
+    const {component, field} = ref;
+    if (component) return input && grid.table.contains(component) ? {input, open: restore =>
+      grid.openInstruction(item.kind, null, item, null, {source: component, field, restore})} : null;
     return input && {input, open: () => grid.openInstruction(item.kind, null, item,
       item.kind === "packing" && item.status === "confirmed" ? "packing" : null)};
   }
@@ -269,6 +274,18 @@ function rxInputNavigation(form, patientId, bookmark) {
     if (field && form.contains(field) && rxShown(field)) focus(field);
     else explain(reason || "対象の薬か指示が変わりました。表示を確認してください。", heading);
   };
+  // A redraw can detach the original detail field while the instruction stays open.
+  const editorField = input => input && !form.contains(input) ?
+    grid.instructionPanel.querySelector('[name="ix_kind"]') : input;
+  const explainEditing = origin => {
+    const name = editors()[0].rxName?.();
+    explain((name ? name + "を編集中です。" : "") + "編集中の指示を反映するか、「やめる」を選んでから、別の指示を開いてください。");
+    notice.append(el("button", "編集欄へ移る", "text-button", {type: "button", onclick: () => {
+      const input = editorField(editors()[0]);
+      if (input) move({input}, origin);
+    }}));
+    blocked = true;
+  };
   const move = (ref, origin) => {
     if (!ready()) return false;
     const target = rxInputTarget(grid, ref);
@@ -278,10 +295,9 @@ function rxInputNavigation(form, patientId, bookmark) {
     }
     // The instruction already being edited is only focused again, keeping what was entered.
     const item = ref.item || target.input.prepItem || target.input.rxItem;
-    let same = item && editors().find(editor => editor.rxItem === item);
+    const same = item && editorField(editors().find(editor => editor.rxItem === item));
     if (target.open && !same && editors().length) {
-      explain("編集中の指示を反映するか、「やめる」を選んでから、別の指示を開いてください。");
-      blocked = true;
+      explainEditing(origin);
       return false;
     }
     clear();
@@ -292,11 +308,11 @@ function rxInputNavigation(form, patientId, bookmark) {
       back.textContent = origin.label + "に戻る";
       back.hidden = false;
     }
-    // Redrawn detail fields leave the remembered input outside the page.
-    if (same && !form.contains(same)) same = grid.instructionPanel.querySelector('[name="ix_kind"]');
     revealEditorField(same || target.input);
-    if (target.open && !same) target.open();
-    const field = same || (target.open ? editors()[0] : target.input);
+    // A material opens on its own field and returns to the table when the editor closes.
+    // The open editor itself finds the field of another material.
+    const opened = target.open && (!same || ref.component) && target.open(restore);
+    const field = ref.component && opened || same || (target.open ? editors()[0] : target.input);
     if (field) focus(field);
     return Boolean(field);
   };

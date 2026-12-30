@@ -11,12 +11,6 @@ function rxRowAction(action) {RX_ROW_ACTIONS.push(action);}
 // Preparation hooks: init(grid, unmark), cell(row, grid), legend(node, grid, changes, numbers).
 function rxPrepHooks(hooks) {Object.assign(RX_PREP, hooks);}
 
-// Only mixtures kept in the review have a current number. Keep the original ID for editing and undo.
-function rxMixLabel(original, numbers) {
-  const current = numbers.get(original);
-  return current ? `混合${current}` : `元の混合${original}`;
-}
-
 function rxShown(node, root) {
   for (let at = node; at && at !== root; at = at.parentNode) if (at.hidden) return false;
   return !node.disabled;
@@ -712,8 +706,10 @@ function rxGrid(record, options = {}) {
       snapshot >= (allowCalculatedEnd ? lastEdit : generation) && same();
   };
   grid.displayScope = () => {
+    // The view also expires with the reader and the permissions, not only the edition.
     const current = grid.displayRevision(), available = grid.changeScope?.();
-    return options => current(options) && (!available || available());
+    const sameReader = rxEditionScope(() => grid.viewSource?.());
+    return options => current(options) && sameReader() && (!available || available());
   };
   // Selection is local to the table. It never invalidates a prescription view, a Do source or undo.
   let selectionGeneration = 0;

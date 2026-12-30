@@ -172,7 +172,7 @@ function rxViewTargets(item, rx, rows, groups, mixes) {
     for (const n of rxTargetLines([target], rx).positions) {
       const line = rows[n - 1]?.line;
       if (!line?.drug_name?.trim()) {
-        if (rx.rows && (scope === "prescription" || scope === "rp")) continue;
+        if (rx.rows && (scope === "prescription" || scope === "rp") && line?.spare) continue;
         return null;
       }
       if (injection && !rxInjectionLine(line)) return null;
@@ -213,6 +213,18 @@ function rxInstructionState(rx) {
   return rx.instruction_state || (Array.isArray(rx.instructions) ? "empty" : "unavailable");
 }
 
+// A lazily opened table and a dialog returning to the editor must keep the
+// edition and permissions of the original action, even if the source is replaced.
+function rxEditionScope(read) {
+  const {patient_id, prescription_id, version, voided_at} = read() || {};
+  const {resident} = hc, level = hc.meta?.write_level;
+  return () => {
+    const source = read();
+    return hc.resident === resident && hc.meta?.write_level === level && source?.patient_id === patient_id &&
+      source?.prescription_id === prescription_id && source?.version === version && source?.voided_at === voided_at;
+  };
+}
+
 function rxDoseValidDay(date) {
   return typeof date === "string" && isDayValue(date) && !date.startsWith("0000") &&
     Number.isFinite(dayOf(date).getTime()) && shiftDay(date, 0) === date;
@@ -225,11 +237,9 @@ function rxDisplayIndex(rx, rows, groups, mixes, instructions) {
   const {patient_id, prescription_id, version} = source || {};
   const edition = [patient_id, prescription_id, version].every(n => Number.isSafeInteger(n) && n > 0)
     ? {patient_id, prescription_id, version} : null;
-  const {patient, mode, view, resident} = hc, level = hc.meta?.write_level, scope = careScopeGuard();
+  const {patient, mode, view} = hc, scope = careScopeGuard(), sameEdition = rxEditionScope(() => source);
   const current = () => scope() && hc.patient === patient && hc.mode === mode && hc.view === view &&
-    hc.resident === resident && hc.meta?.write_level === level &&
-    (!patient || !patient_id || patient === patient_id) && (!rx.displayCurrent || rx.displayCurrent()) &&
-    (!source || source.version === version && source.prescription_id === prescription_id && source.patient_id === patient_id);
+    sameEdition() && (!patient || !patient_id || patient === patient_id) && (!rx.displayCurrent || rx.displayCurrent());
   const byKey = new Map(), byGroup = new Map(), byMix = new Map(), byDate = new Map();
   const on = (date, change) => {
     if (!rxDoseValidDay(date)) return;
@@ -302,7 +312,10 @@ function rxDoseProjection(rx, {dailyOnly = true, paper = null} = {}) {
         mixes.filter(m => m.mix_no === mix.mix_no).length !== 1 ||
         members.some(row => !row.line.drug_name?.trim() || row.rp !== members[0].rp ||
           (!rx.rows && mix.rp_no != null && mix.rp_no !== row.rp))) return false;
-    for (const row of members) row.mix = mix;
+    for (const row of members) {
+      row.mix = mix;
+      row.mixLabel = rxMixLabel(mix.mix_no, rx.mixNumbers);
+    }
     return true;
   });
   const instructions = (rx.unreadable_targets ? [] : rx.instructions || []).map((item, i) => {
@@ -406,10 +419,6 @@ function rxMethodText(item, scope = true) {
     item._needsReconfirm && item.kind !== "processing" && "再確認"].filter(Boolean).join(" ");
 }
 
-function rxPeriodsOverlap(a, b) {
-  return !(a.ends_on && b.starts_on && a.ends_on < b.starts_on || b.ends_on && a.starts_on && b.ends_on < a.starts_on);
-}
-
 function rxDoseOnDay(period, day) {
   return !day || rxPeriodsOverlap(period, {starts_on: day, ends_on: day});
 }
@@ -442,7 +451,7 @@ function rxDoseEntries(row, timing, day) {
     packing.push({method: "one_pack", rule: {}});
   }
   if (row.standaloneMix) parts.push({text: "混合（組み合わせの記録なし）"});
-  if (row.mix) parts.push({text: "混合" + row.mix.mix_no});
+  if (row.mix) parts.push({text: row.mixLabel});
   for (const group of groups.filter(applies)) {
     if (group.kind !== "crush") packing.push({method: group.kind, rule: group});
     const mark = {text: groupMark(group), kind: group.kind === "crush" ? "processing" : "packing", group};
@@ -510,13 +519,6 @@ function rxDoseMarks(row, timing, onMethod) {
   return [...labels];
 }
 
-function rxViewAction(text, jump, ref, cls = "text-button") {
-  if (!jump) return el("span", text);
-  const button = el("button", text, cls, {type: "button", onclick: () => jump(ref, button)});
-  button.rxViewRef = ref;
-  return button;
-}
-
 function rxViewDrug(row, jump, section) {
   const label = [row.rp && "剤" + row.rp, row.position + "行目", row.line.drug_name || "薬品名未入力"].filter(Boolean).join("　");
   const button = rxViewAction(label, jump, {row, section}, "text-button rx-view-drug");
@@ -557,6 +559,11 @@ function rxViewInstructions(model, jump, shown) {
 
 function rxViewGroups(body, model, jump) {
   const {rx, rows, groups} = model;
+  const {active, conflicts} = rxMixtureEntries(model);
+  if (conflicts.length) {
+    const labels = conflicts.join("、");
+    body.append(el("p", labels + "で同じ処方行が別の混合に含まれています。薬の組み合わせを原本で確認してください。", "hc-caution"));
+  }
   const listed = new Set();
   function section(title, members, note, ref, methods) {
     const heading = ref && jump ? rxViewAction(title, jump, ref) : el("span", title);
@@ -573,6 +580,7 @@ function rxViewGroups(body, model, jump) {
         el("span", notes.join("　"), "rx-pack-method")));
     }
     body.append(block);
+    return block;
   }
   for (const group of groups) {
     section(rxGroupName(group), model.index.byGroup.get(group)?.rows || [],
@@ -580,10 +588,12 @@ function rxViewGroups(body, model, jump) {
         .filter(({item}) => item.targets.some(t => t.scope === "group" && t.number === group.group_no))
         .map(({item, number}) => "追加指示" + number + " " + rxMethodText(item)).join("　"));
   }
-  for (const mix of model.mixes) {
-    if (mix.change) continue;
-    section("混合" + mix.mix_no, model.index.byMix.get(mix)?.rows || [],
-      [mix.ratio_text && "原本の比率 " + mix.ratio_text, mix.note].filter(Boolean).join("　"), {mix});
+  for (const group of rxMixtureGroups(model, active)) {
+    const {mix, rows: members, entries: [entry]} = group;
+    const block = mix ? section(rxMixLabel(mix.mix_no, rx.mixNumbers), members,
+      [mix.ratio_text && "原本の比率 " + mix.ratio_text, mix.note].filter(Boolean).join("　"), {mix}) :
+      section("追加指示" + entry.number + "　" + rxMethodLabel(entry.item), members, null, {number: entry.number});
+    rxViewMixture(block, group, jump);
   }
   // Keep a timed or dated exception with its own targets. A morning exclusion must
   // never appear as an all-day line mark or as a member of an evening group.
@@ -600,7 +610,7 @@ function rxViewGroups(body, model, jump) {
   if (marked.length) section("行ごとの指示", marked, null, null, row =>
     [row.standalonePack && "一包化（包みの記録なし）", row.standaloneMix && "混合（組み合わせの記録なし）"].filter(Boolean).join("　"));
   const remaining = rows.filter(row => !listed.has(row));
-  if (remaining.length) section(model.missing ? "調剤グループを確認" : "調剤グループの指定なし", remaining);
+  if (remaining.length) section(model.missing || conflicts.length ? "調剤グループを確認" : "調剤グループの指定なし", remaining);
 }
 
 // Each column uses its own periods. Keep the other columns in the source
