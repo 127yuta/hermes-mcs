@@ -234,6 +234,72 @@ function checkEntryMarks() {
       return data;
     };
     const unit = data => h.run("rxEntryChanges")(data, [{}, {}], h.run("rxEntryPositions")(data.lines)).units[0];
+    const method = (kind, collection, detail) => {
+      const data = comparison(sent, [{positions: [1], kind, proved: false}]).data;
+      data.line_pairs = [[1, 1], [2, 2]];
+      data.entry_summary.references.dispensing_changed[0].basis_kinds = [kind];
+      data.entry_summary.grouped_changes.groups[0].comparison_item = {collection, number: 1};
+      data[collection] = {items: [{kind, status: "different", current_positions: [1], previous_positions: [1], ...detail}]};
+      return data;
+    };
+    const instruction = () => {
+      const data = method("packing", "instruction_comparison", {current_number: 2, previous_number: 1,
+        timings: ["morning"], before_timings: ["evening"]});
+      data.instructions = [2, 1].map(number => ({
+        kind: "packing", targets: [{scope: "line", number}], timings: ["morning"],
+      }));
+      const summary = data.entry_summary;
+      for (const ref of [...summary.grouped_changes.groups[0].items, ...summary.change_references]) {
+        ref.before_timings = ["evening"];
+      }
+      return data;
+    };
+    assert.equal(unit(instruction()).items.length, 1);
+    // A removed instruction has no current ordinal. Its former morning
+    // instruction is reachable through one unique pair in this comparison.
+    const removed = instruction();
+    const prior = removed.instruction_comparison.items[0];
+    Object.assign(prior, {current_number: null, current_positions: [], before_timings: ["morning"]});
+    delete prior.timings;
+    const refs = removed.entry_summary;
+    for (const item of [...refs.grouped_changes.groups[0].items, ...refs.change_references]) item.before_timings = ["morning"];
+    assert.equal(unit(removed).items.length, 1);
+    removed.line_pairs = [];
+    assert.equal(unit(removed).items.length, 0);
+    for (const change of [
+      detail => detail.current_number = 1,
+      detail => detail.current_number = null,
+      detail => detail.timings = ["evening"],
+      detail => detail.before_timings = ["morning"],
+      detail => detail.current_positions.push(2),
+      detail => detail.uncomparable_axes = ["targets"],
+    ]) {
+      const data = instruction();
+      change(data.instruction_comparison.items[0]);
+      assert.equal(unit(data).items.length, 0, String(change));
+    }
+    const mark = () => {
+      const data = method("one_pack", "standalone_preparation_comparison", {before: false, after: true});
+      data.lines[0].one_pack = true;
+      const summary = data.entry_summary;
+      for (const ref of [...summary.grouped_changes.groups, ...summary.grouped_changes.groups[0].items, ...summary.change_references]) {
+        ref.timings = [];
+      }
+      summary.change_navigation.reasons[0].targets[0].timing = null;
+      return data;
+    };
+    assert.equal(unit(mark()).items.length, 1);
+    for (const change of [
+      d => d.line_pairs = [],
+      d => d.lines[0].one_pack = null,
+      d => d.standalone_preparation_comparison.items[0].before = true,
+      d => d.standalone_preparation_comparison.items[0].previous_positions = [2],
+      d => d.entry_summary.references.dispensing_changed[0].basis_kinds = ["mixing"],
+    ]) {
+      const data = mark();
+      change(data);
+      assert.equal(unit(data).items.length, 0, String(change));
+    }
     assert.equal(unit(sample()).items.length, 2);
     for (const change of [
       d => d.marks.groups[0].fields[0].after = "夕",

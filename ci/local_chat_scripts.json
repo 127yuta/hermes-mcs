@@ -8427,8 +8427,11 @@
     "rxChangeNavigation",
     "rxDirectSupplement",
     "rxEntryChanges",
+    "rxEntryInstruction",
+    "rxEntryMarkMatches",
     "rxEntryPositions",
     "rxEntryReasonTitle",
+    "rxEntrySameSet",
     "rxEntryTarget",
     "rxInputNavigation",
     "rxInputTarget",
@@ -8461,6 +8464,7 @@
      "rxInput",
      "rxPeriodText",
      "rxPortionCheck",
+     "rxTargetLines",
      "rxTimings"
     ],
     "pharmacy_rp_table.js": [
@@ -8691,8 +8695,7 @@
      "rxReviewedAmount",
      "rxReviewedDosage",
      "rxRpNumbers",
-     "rxSupplementText",
-     "rxTargetLines"
+     "rxSupplementText"
     ],
     "pharmacy_directions.js": [
      "rxDirectionFormConflict"
@@ -8758,6 +8761,8 @@
      "rxThreeLayerView"
     ],
     "pharmacy_read_focus.js": [
+     "rxEntryInstruction",
+     "rxEntryMarkMatches",
      "rxEntryPositions",
      "rxEntryTarget",
      "rxInputNavigation",

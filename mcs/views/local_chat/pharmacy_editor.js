@@ -2820,7 +2820,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
         const position = ordinals.get(ref?.position), line = data.lines[position - 1];
         if (!line || !Number.isSafeInteger(position) || ref.bucket !== bucket || ref.drug_name !== line.drug_name ||
             ref.rp_no !== line.rp_no || !Array.isArray(ref.basis_kinds)) continue;
-        const {paired} = rxEntryTarget(data, {...ref, position});
         for (const [kind, label] of [["one_pack", "一包化"], ["mixing", "混合"]]) {
           // A group or an extra instruction can share the basis code. Only the
           // standalone comparison establishes whether the mark itself changed.
@@ -2828,11 +2827,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
           const item = items.find(item => item.kind === kind &&
             item.current_positions?.length === 1 && item.current_positions[0] === position);
           if (!item) continue;
-          const {before, after, previous_positions: prior} = item;
-          const uncertain = item.status !== "different" || !paired || prior?.length !== 1 ||
-            prior[0] !== ref.source.position || typeof before !== "boolean" || typeof after !== "boolean" ||
-            before === after || !Object.hasOwn(line, kind) || after !== Boolean(line[kind]);
-          const change = uncertain ? "比較不能" : after ? "前回なし → 今回あり" : "前回あり → 今回なし";
+          const uncertain = !rxEntryMarkMatches(data, {...ref, position}, item);
+          const change = uncertain ? "比較不能" : item.after ? "前回なし → 今回あり" : "前回あり → 今回なし";
           result.push({position, text: label + "の印　" + change, uncertain});
         }
       }
@@ -2856,14 +2852,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     let priorOnly = false;
     for (const entry of data.instruction_comparison?.items || []) {
       if (entry.status === "same" || !applies(entry.current_positions, entry.previous_positions)) continue;
-      // The number indexes the submitted instructions, not the editor's buttons
-      // (which may also include instructions without a resolved target).
-      const number = entry.current_number;
-      const item = Number.isSafeInteger(number) && number > 0 && data.instructions?.[number - 1];
-      if (entry.current_positions?.length && item?.kind === entry.kind &&
-          ["packing", "processing", "mixing", "topical_mix", "powder_liquid_mix", "injection_mix"].includes(entry.kind) &&
-          rxTargetLines(item.targets || [], data).positions.has(position)) {
-        methods.push(rxInstructionLine("追加指示" + number, rxInstructionSummary(item, data)));
+      const item = rxEntryInstruction(data, entry);
+      if (item && ["packing", "processing", "mixing", "topical_mix", "powder_liquid_mix", "injection_mix"].includes(entry.kind)) {
+        methods.push(rxInstructionLine("追加指示" + entry.current_number, rxInstructionSummary(item, data)));
       }
       const {kind, status, axes, interval, where} = rxPriorInstructionLabel(entry);
       const previous = !entry.current_positions?.length;

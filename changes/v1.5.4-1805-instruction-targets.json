@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "追加指示と調剤の印を確かめてから対象の薬へ移動",
+  "summary": "変更の内訳と移動先で、追加指示の番号・対象薬・服用時点や、一包化と混合の印を同じ方法で照合します。根拠が合わないときは別の薬への案内を止めます。",
+  "upgrade": "追加の操作は不要です。処方の登録方法や保存内容は変わりません。",
+  "details": [
+    "同名の薬が並んでも、指示が指定した薬と比較した薬が食い違う場合は、その指示から移動できません。",
+    "印だけが変わったときは、前回と今回の薬の対応も確認します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_read_focus.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom/rx_change_reasons.js",
+    "docs/specs/pharmacy-change-navigation.md"
+  ]
+}

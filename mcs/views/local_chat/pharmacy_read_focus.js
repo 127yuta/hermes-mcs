@@ -276,6 +276,33 @@ function rxEntryTarget(data, {position, source}) {
   return {sameSource, paired, applies};
 }
 
+// A comparison ordinal identifies an instruction in the same preview. Match
+// its complete set of medicines, not just the row currently on screen.
+function rxEntrySameSet(values, expected) {
+  return Array.isArray(values) && Array.isArray(expected) && values.length === expected.length &&
+    new Set(values).size === values.length && values.every(value => expected.includes(value));
+}
+
+function rxEntryInstruction(data, entry) {
+  const {current_number: number, current_positions: current, timings} = entry;
+  const item = Number.isSafeInteger(number) && number > 0 && data.instructions?.[number - 1];
+  if (!item || item.kind !== entry.kind || !current?.length || !Array.isArray(item.targets)) return;
+  if ((timings || data.entry_summary?.grouped_changes) && !rxEntrySameSet(timings ?? [], item.timings ?? [])) return;
+  const {positions} = rxTargetLines(item.targets, data);
+  if (rxEntrySameSet(current, [...positions])) return item;
+}
+
+function rxEntryMarkMatches(data, ref, item) {
+  const {position, source, basis_kinds: kinds} = ref;
+  const {kind, before, after, current_positions: current, previous_positions: prior} = item;
+  const line = data.lines[position - 1];
+  return (kind === "one_pack" || kind === "mixing") && item.status === "different" &&
+    Array.isArray(kinds) && kinds.includes(kind) && rxEntryTarget(data, ref).paired &&
+    rxEntrySameSet(current, [position]) && rxEntrySameSet(prior, [source.position]) &&
+    typeof before === "boolean" && typeof after === "boolean" && before !== after &&
+    Object.hasOwn(line, kind) && after === Boolean(line[kind]);
+}
+
 function rxEntryChanges(data, rows, ordinals) {
   const {change_summary: counts, grouped_changes: grouped, change_references: references,
     change_navigation: navigation, reverse_index: index, dispensing} = data.entry_summary;
@@ -309,8 +336,7 @@ function rxEntryChanges(data, rows, ordinals) {
   }
   // A reason, its member and the reverse reference describe the same slots.
   // Only the medicine as a whole may have additional administration times.
-  const sameSlots = (slots, other) => Array.isArray(slots) && Array.isArray(other) &&
-    slots.length === other.length && slots.every(slot => other.includes(slot));
+  const sameSlots = rxEntrySameSet;
   const sameRef = (a, b) => ["prescription_id", "version", "position", "stored_position", "origin_position", "line_id", "rp_no"]
     .every(key => (a?.[key] ?? null) === (b?.[key] ?? null));
   const matchesRow = (item, ref, n, pos, line) => {
@@ -332,6 +358,21 @@ function rxEntryChanges(data, rows, ordinals) {
   // mark with its group first, then intersect the group's slots with each row.
   const matchesMark = (group, detail, items) => {
     const collection = group.comparison_item?.collection;
+    const coversRows = slots => items.every(item => {
+      const times = data.lines[item.info.position - 1].timings || [];
+      return sameSlots(group.timings, slots.filter(slot => times.includes(slot)));
+    });
+    if (collection === "standalone_preparation_comparison") {
+      return !group.timings.length && items.every(item => rxEntryMarkMatches(data, item.info, detail));
+    }
+    if (collection === "instruction_comparison") {
+      if (detail.uncomparable_axes?.length) return false;
+      const before = detail.before_timings ?? [], current = detail.current_positions?.length;
+      if (current ? !rxEntryInstruction(data, detail) : detail.current_number != null) return false;
+      const slots = current ? detail.timings ?? [] : before;
+      return Array.isArray(slots) && group.items.every(item =>
+        sameSlots(item.before_timings || [], item.before_ref ? before : [])) && coversRows(slots);
+    }
     if (collection !== "groups" && collection !== "mixes") return true;
     const missing = detail.state === "missing";
     if (!Array.isArray(detail.positions) || !Array.isArray(detail.fields)) return false;
@@ -369,10 +410,7 @@ function rxEntryChanges(data, rows, ordinals) {
     if (!Array.isArray(slots) || slots.some(slot => !Object.hasOwn(RX_TIMINGS, slot))) return false;
     if (field && group.items.some(item => (missing || item.before_timings) &&
         (rxTimings(item.before_timings) || "（空）") !== field.before)) return false;
-    return items.every(item => {
-      const times = data.lines[item.info.position - 1].timings || [];
-      return sameSlots(group.timings, slots.filter(slot => times.includes(slot)));
-    });
+    return coversRows(slots);
   };
   const resolve = (group, target, members, reached) => {
     const {current_comparison_position: n, current_position: pos, timing, reference_ids: ids} = target;
