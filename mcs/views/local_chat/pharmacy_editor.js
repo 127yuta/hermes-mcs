@@ -1278,10 +1278,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const usedSources = new Set(options.used || []);
   const counter = current || options.origin ? null : rxEntryCounter(form, copiedFrom ? "copy" : "blank");
   // The table reports changes while it is built; the rail listens once it exists.
-  let ready = false;
+  let ready = false, temporaryWarning = null;
   const grid = rxGrid(record, {patientId, copied: Boolean(copiedFrom), changed: refreshForm, unmark: problems.unmark, edited: () => {edits++;},
     leave: () => {memo.open = true; focusField(note);}, reviewTarget: () => save,
-    message: warn, advance: target => advance(target),
+    message: (text, {untilChange = false} = {}) => {
+      message.dataset.tone = "warn";
+      message.textContent = text;
+      temporaryWarning = untilChange ? text : null;
+    }, advance: target => advance(target),
     excludeId: () => current?.prescription_id ?? null});
   form.grid = grid;
   grid.viewSource = () => {
@@ -1374,7 +1378,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     ...(grid.instructionPanel ? [grid.instructionPanel] : []));
   const lines = el("div", null, "rx-lines", shortcuts, instructions, original,
     el("div", null, "rx-grid-scroll", grid.table), grid.missing, grid.undoBar);
-  grid.history = rxBatchHistory(grid, () => {edits++; changed();}, lines);
+  grid.history = rxBatchHistory(grid, lines);
   lines.append(grid.history.bar);
   const navigation = rxInputNavigation(form, patientId, () => paging.bookmark());
   const views = rxEntryViews(form, grid, lines, pages, menu, () => paging.refresh(), navigation);
@@ -1563,8 +1567,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     unreadable.join("・") + "行目の用法を読み取れません。原本で剤形と用法、補足を確認し、同じ剤の分も入力し直してください。", "hc-caution"));
 
   let read = options.read ? rxReadNotes(form, options.read) : null;
-  grid.unresolvedPaperPrep = () => read?.source.draft.checks.some(c => c.kind === "prep" ||
-    c.kind === "instruction_unresolved" && ["packing", "processing"].includes(c.instruction_kind));
+  grid.prepContext = () => ({read, receipt: options.receipt, header: formValues(form, RX_FORM), link: dispensingLink()});
+  grid.unresolvedPaperPrep = ({batch = false} = {}) => read?.source.draft.checks.some(c => c.kind === "prep" ||
+    c.kind === "instruction_unresolved" && (batch || ["packing", "processing"].includes(c.instruction_kind)));
   grid.paperSource = () => read?.source.draft.source_kind === "rx" ? read.source : null;
   // A parked form remains connected, but belongs to its original scan and operator.
   const canUseRead = () => (!read || !document.documentElement?.hidden && options.canEnterRead?.() !== false) &&
@@ -2282,7 +2287,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!checked) {rowDraft?.sync(); reset.compare(); markUnsaved();}
     if (issued.value && message.textContent === "処方日を入力してください。") message.textContent = "";
     defaults?.refresh();
-    if (message.textContent === RX_EARLY_DISPENSING || message.textContent === referenceError) message.textContent = "";
+    if (message.textContent === RX_EARLY_DISPENSING || message.textContent === referenceError || message.textContent === temporaryWarning) message.textContent = "";
+    temporaryWarning = null;
     batchStarts.refresh();
     if (regularCopy && !doReading && canUseRead()) regular.sync();
     refreshNext();
@@ -2878,6 +2884,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // A submitted write still owns its receipt when the same staff ID is deactivated.
     if (changed || !busy && !pending) form.actorTurn++;
     grid.setPrnMinutes(false);
+    grid.refreshPrepUndo?.();
     openingPrevious = false;
     finishPreviousRead(doReading);
     returningPatient = null;

@@ -258,14 +258,26 @@ function rxBatchState(grid, rp, cachedFacts = null, {forUndo = false} = {}) {
   return rxBatchInputs(grid, rp, extra);
 }
 
-function rxBatchHistory(grid, edited, home = null) {
+function rxBatchPendingInput(grid) {
+  return grid.table.closest("form")?.rxComposing || grid.prepInput || grid.instructionInput || grid.bulkDays || grid.pendingChoice();
+}
+
+function rxBatchHistory(grid, home = null) {
   const bar = el("div", null, "rx-undo-bar rx-change-undo", {role: "status", hidden: true});
-  const clear = () => {bar.hidden = true; bar.replaceChildren();};
+  const hint = el("span");
+  const clear = ({prepEdited = false} = {}) => {
+    // Keep the preparation recovery message until another operation replaces it.
+    const undo = bar.querySelector("button");
+    if (prepEdited && undo?.checkPrepUndo) return undo.checkPrepUndo();
+    bar.hidden = true;
+    bar.replaceChildren();
+  };
   const warn = text => bar.replaceChildren(el("span", text));
   const remember = (summary, operation, groups, apply) => {
     if (home && bar.parentNode !== home) home.append(bar);
     const scope = grid.operationScope();
     const snapshot = () => {
+      if (!groups.length) return new Map();
       const facts = rxBatchInstructionFacts(grid);
       return new Map(groups.filter(rp => grid.table.contains(rp)).map(rp =>
         [rp, rxBatchState(grid, rp, facts, {forUndo: true})]));
@@ -276,9 +288,15 @@ function rxBatchHistory(grid, edited, home = null) {
     bar.hidden = false;
     let running = false;
     undo.onclick = () => {
-      if (running || !bar.contains(undo) || !scope()) return;
-      if (grid.prepInput || grid.instructionInput || grid.pendingChoice()) {
-        bar.firstChild.textContent = "選択中の候補や調剤方法・追加指示を確定するか、閉じてから戻してください。";
+      if (running || bar.querySelector("button") !== undo) return;
+      if (!scope()) return undo.checkPrepUndo?.();
+      const pending = rxBatchPendingInput(grid);
+      if (pending) {
+        hint.textContent = pending === grid.instructionInput ? "追加指示の「やめる」を選び、閉じてから戻してください。" :
+          pending === grid.bulkDays ? "「一括入力をやめる」を選んでから戻してください。" :
+          pending === grid.table.closest("form")?.rxComposing ? "文字の変換を終えてから戻してください。" :
+          "選択中の候補や調剤方法を確定するか、閉じてから戻してください。";
+        bar.append(hint);
         return;
       }
       running = true;
@@ -289,7 +307,7 @@ function rxBatchHistory(grid, edited, home = null) {
         if (note) warn(note);
         else clear();
         if (focus) {
-          edited();
+          grid.edited();
           revealEditorField(focus);
           focus.focus({preventScroll: true});
         }
@@ -297,18 +315,28 @@ function rxBatchHistory(grid, edited, home = null) {
     };
   };
   const order = (label, groups, focus, restore) => {
+    // A read in progress can finish without invalidating undo. A later edit
+    // can start a different read even when the day count returns to its old value.
+    const after = groups.map(rp => ({rp, read: rp.periodRead, end: rp.inputs.ended_on.value}));
     const reasons = [...grid.mixPlan().changes.values()].map(({mix, reason}) => "元の混合" + mix.mix_no + " " + reason);
     const summary = [label, ...reasons, reasons.length ? "調剤欄で確認してください。" : ""].filter(Boolean).join("　");
     remember(summary, "行の操作", groups, unchanged => {
       if (!groups.every(unchanged)) {
         return {note: "対象の薬や用法が変わったため戻せません。剤の内容を確認し、行の操作から直してください。"};
       }
+      const retry = after.find(({rp, read, end}) => rp.periodRead && rp.periodRead !== read &&
+        (!rp.inputs.ended_on.value || rp.inputs.ended_on.value !== end));
+      if (retry) {
+        const {rp} = retry;
+        revealEditorField(rp.inputs.days);
+        rp.inputs.days.focus();
+        return {note: `剤${rp.number}の終了日を計算し直したため、行の操作を戻せません。日数と開始日を確認してください。`};
+      }
       restore();
-      grid.changed?.();
       return {focus};
     });
   };
-  return {bar, remember, order, clear};
+  return {bar, remember, order, clear, clearHint: () => hint.remove()};
 }
 
 function rxBatchRegularReason(rp, rows) {
@@ -410,10 +438,12 @@ function rxBatchOperation(grid, field, selection, range) {
   // A finder result shows pending drugs too; a page or table selection cannot include them.
   const candidates = selection.targets(range), scope = new Set(range === "search" ? [...candidates, ...selection.unnamed] : candidates);
   const plan = rxBatchPlan(grid, field, scope, range);
-  const {targets, count, excluded, common} = rxBatchSummary(plan);
+  // Keep the original plan for stale checks and the uniform-days restriction.
+  const days = field === "days";
+  const {targets, count, excluded} = rxBatchSummary(days ? rxDayCandidates(grid.table.closest("form"), plan).items : plan);
   const reason = selection.reason || selection.pending || plan.blocked?.reason ||
     (!targets.length ? excluded || "対象の剤がありません。" :
-      field === "days" && !common ? "日数がそろっていません。" : "");
+      days && !rxBatchSummary(plan).common ? "日数がそろっていません。" : "");
   // Day counts already follow the entered end in rxBatchState. For a start
   // change keep the periods of the whole Rps that will actually be changed.
   const periodRows = field === "days" ? [] : targets.flatMap(item => item.rows);
@@ -437,7 +467,9 @@ function rxBatchSummary(plan) {
 
 function rxBatchPeriod(rp, rows = []) {
   const {started_on, days} = rp.inputs;
+  const {calculationFailed, warning} = rp.carry();
   return {start: started_on.value, days: days.value, startFromBand: rp.startFromBand,
+    failure: calculationFailed ? warning : "",
     batchDays: rows.map(row => [row, row.rxBatchDays]),
     edits: {days: days.rxIndividualEdit, started_on: started_on.rxIndividualEdit}};
 }
@@ -491,6 +523,7 @@ function rxRememberDates(grid, targets, summary, action, restoreBand) {
       for (const [row, value] of original.batchDays) row.rxBatchDays = value;
       rxNotify(input, {byStaff: true});
       if (input.name === "started_on") rp.startFromBand = original.startFromBand;
+      if (unchanged(rp) && original.failure) rp.restorePeriodFailure(original.failure);
       restored.push(input);
     }
     if (restored.length) grid.drawInstructions?.();
@@ -1000,6 +1033,7 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, resume, message, foc
     dialog = draft = null;
     if (grid.bulkDays) unmark(grid.bulkDays);
     grid.bulkDays = null;
+    grid.history.clearHint();
     bulk.replaceChildren();
     bulk.remove();
     if (current?.open) current.close();

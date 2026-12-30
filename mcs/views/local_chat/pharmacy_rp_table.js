@@ -793,7 +793,7 @@ function rxGrid(record, options = {}) {
   // A row operation by the staff is an edit, as typing is (a read laid over the form waits for it).
   const edited = () => {options.edited?.(); notify();};
   grid.edited = edited;
-  grid.history = {order() {}, remember() {}, clear() {}};
+  grid.history = {order() {}, remember() {}, clear() {}, clearHint() {}};
 
   // A period end depends only on the start and the number of days. Share in-flight reads
   // within this prescription, but let each rp change its mind independently.
@@ -824,7 +824,9 @@ function rxGrid(record, options = {}) {
     options.unmark?.(ended);
     periodUpdate ??= Promise.resolve().then(() => {
       periodUpdate = null;
-      if (table.isConnected) options.changed?.();
+      if (!table.isConnected) return;
+      grid.refreshInstructionReview?.();
+      options.changed?.();
     });
     return periodUpdate;
   }
@@ -847,7 +849,7 @@ function rxGrid(record, options = {}) {
     dropUndo();
     const live = new Set(allRows().map(row => row.dataset.key));
     for (const group of prep.groups) group.keys = group.keys.filter(key => live.has(key));
-    grid.history?.clear();
+    grid.history.clear({prepEdited: true});
     edited();
   };
   function mixChange(mix, members) {
@@ -1232,9 +1234,14 @@ function rxGrid(record, options = {}) {
     });
     rp.hasSpacing = () => Number(interval.value) > 1 || supplements.fields.some(field => field.kind.value === "3");
     // ---- The period: the end follows the start and the days unless it was typed (the server keeps the same rule).
-    let calculatedEnd = "", endCleared = false, periodRequest, periodPaused = false;
+    let calculatedEnd = "", endCleared = false, calculationFailed = false, periodRequest, periodPaused = false;
     // A value can be replaced without an input event. Only the actual result follows the start and days.
     const isCalculated = () => !!calculatedEnd && ended.value === calculatedEnd;
+    // Cancelling a read (including removal of this rp) must not erase a completed failure.
+    const setPeriodWarning = (text = "", failed = false) => {
+      rp.periodWarning.textContent = text;
+      calculationFailed = failed;
+    };
     rp.cancelPeriod = () => {
       periodRequest?.cancel();
       periodRequest = null;
@@ -1247,7 +1254,11 @@ function rxGrid(record, options = {}) {
       rp.cancelPeriod();
       periodPaused = pending;
     };
-    rp.resumePeriod = () => {if (periodPaused) rp.refreshPeriod(true);};
+    // Returning to the form resumes a paused read. Restoring rows can also
+    // reattach an rp, but must not retry a completed failure or a live read.
+    rp.resumePeriod = state => {
+      if ((periodPaused || state?.calculating) && !periodRequest && !ended.value && !calculationFailed) rp.refreshPeriod(true);
+    };
     rp.refreshPeriod = (onlyDerived = false) => {
       const count = rxNumber(days.value);
       const eligible = form.value === "1" && !rp.hasSpacing() && started.value && Number.isInteger(count) &&
@@ -1260,15 +1271,11 @@ function rxGrid(record, options = {}) {
       if (isCalculated()) ended.value = "";
       calculatedEnd = "";
       periodNote.textContent = "";
-      rp.periodWarning.textContent = "";
+      if (ended.value) setPeriodWarning("終了日は入力済みです。期間を確認してください。");
+      else if (rp.hasSpacing() && form.value === "1") setPeriodWarning("間隔指定あり。見込みには詳細の終了日が必要です。");
+      else setPeriodWarning();
       show();
-      if (ended.value) {rp.periodWarning.textContent = "終了日は入力済みです。期間を確認してください。"; rp.refreshHead(); return;}
-      if (rp.hasSpacing() && form.value === "1") {
-        rp.periodWarning.textContent = "間隔指定あり。見込みには詳細の終了日が必要です。";
-        rp.refreshHead();
-        return;
-      }
-      if (!eligible || endCleared) return;
+      if (ended.value || !eligible || endCleared) return;
       const asked = {started_on: started.value, days: String(count)};
       const read = readPeriod(asked);
       periodRequest = read;
@@ -1285,7 +1292,7 @@ function rxGrid(record, options = {}) {
           await periodFilled(ended);
         } catch {
           if (periodRequest === read && rp.isConnected) {
-            rp.periodWarning.textContent = "終了日を計算できません。日数と開始日を確認してください。";
+            setPeriodWarning("終了日を計算できません。日数と開始日を確認してください。", true);
             rp.refreshHead();
           }
         } finally {
@@ -1298,7 +1305,7 @@ function rxGrid(record, options = {}) {
       if (event?.rxFilled) return;
       rp.cancelPeriod();
       endCleared = !ended.value && !ended.validity?.badInput;
-      calculatedEnd = ""; periodNote.textContent = ""; rp.periodWarning.textContent = "";
+      calculatedEnd = ""; periodNote.textContent = ""; setPeriodWarning();
       periodText.textContent = rxPeriodText(started.value, ended.value);
       rp.refreshHead();
     });
@@ -1315,11 +1322,11 @@ function rxGrid(record, options = {}) {
       if (calculated && ended.value) {
         calculatedEnd = ended.value;
         periodNote.textContent = "開始日から計算";
-        rp.periodWarning.textContent = "";
+        setPeriodWarning();
       }
     };
     rp.carry = () => ({startFromBand: rp.startFromBand, startFromCarried: Boolean(rp.startFromCarried), endDerived: isCalculated(), endCleared,
-      calculating: Boolean(periodRequest && !ended.value), warning: rp.periodWarning.textContent,
+      calculating: Boolean(periodRequest && !ended.value), calculationFailed, warning: rp.periodWarning.textContent,
       direction: directions.save(), review: rp.reviewState()});
     rp.adopt = (state, {keepDirection = false} = {}) => {
       rp.startFromBand = state.startFromBand;
@@ -1327,20 +1334,15 @@ function rxGrid(record, options = {}) {
       endCleared = state.endCleared;
       calculatedEnd = state.endDerived ? ended.value : "";
       periodNote.textContent = calculatedEnd ? "開始日から計算" : "";
-      rp.periodWarning.textContent = state.warning;
+      setPeriodWarning(state.warning, state.calculationFailed);
       if (!keepDirection && state.direction.selected?.name === usage.value) directions.restore(state.direction);
       rp.restoreReview(state.review);
     };
-    rp.restorePeriod = original => {
+    // Date undo owns only one field. Retain a prior failure only for an unchanged course.
+    rp.restorePeriodFailure = warning => {
       rp.cancelPeriod();
-      started.value = original.start;
-      ended.value = original.end;
-      days.value = original.days;
-      rp.adopt(original.state, {keepDirection: true});
-      periodText.textContent = rxPeriodText(started.value, ended.value);
+      setPeriodWarning(warning, true);
       rp.refreshHead();
-      showCounts();
-      if (original.state.calculating && !ended.value) rp.refreshPeriod(true);
     };
     // Equal dates can have different origins. An explicit choice on either
     // course must survive a later change of the common start or day count.
@@ -1405,7 +1407,7 @@ function rxGrid(record, options = {}) {
     applyKind();
     periodText.textContent = rxPeriodText(started.value, ended.value);
     if (rp.hasSpacing() && !ended.value && form.value === "1") {
-      rp.periodWarning.textContent = "間隔指定あり。見込みには詳細の終了日が必要です。";
+      setPeriodWarning("間隔指定あり。見込みには詳細の終了日が必要です。");
     }
     return rp;
   }
@@ -1601,8 +1603,7 @@ function rxGrid(record, options = {}) {
     restoreRp(rp, removedAt);
     rp.insertBefore(removed.row, rowsOf(rp)[removed.index] || rp.usageRow);
     rp.applyKind();
-    // Restore only an interrupted calculation. A saved blank end is intentional.
-    if (removed.state.calculating && !rp.inputs.ended_on.value) rp.refreshPeriod(true);
+    rp.resumePeriod(removed.state);
     edited();
     removed.row.inputs.drug_name.focus();
     rxNotify(removed.row.inputs.drug_name);
@@ -1619,6 +1620,13 @@ function rxGrid(record, options = {}) {
     if (!target) return true;
     const carry = from.checkInstructions();
     if (carry) {carry.focus(); return false;}
+    // A failed calculation and an untouched end both serialize as a blank date.
+    const state = from.carry(), destination = target.carry();
+    if (state.calculationFailed !== destination.calculationFailed) {
+      const failed = state.calculationFailed ? from : target;
+      options.message?.(`薬を移しませんでした。剤${failed.number}の${failed.periodWarning.textContent}`, {untilChange: true});
+      return false;
+    }
     const given = from.values(), to = target.values();
     if (!from.hasInstructions() && rows.every(row => !row.hasAmount())) return true;
     if (given.direction.form !== to.direction.form) {
@@ -1629,8 +1637,7 @@ function rxGrid(record, options = {}) {
       options.message?.("投与経路や投与方法が異なります。注射の指示を確認してください。");
       return false;
     }
-    const state = from.carry();
-    if (state.calculating !== target.carry().calculating) {
+    if (state.calculating !== destination.calculating) {
       options.message?.("終了日の計算が終わってから移してください。");
       return false;
     }
@@ -1646,15 +1653,14 @@ function rxGrid(record, options = {}) {
     const rp = grid.rpOf(rows[0]);
     if (!prepareMove(rp, target, rows)) return false;
     const fromRows = rowsOf(rp), fromState = rp.carry();
-    const targetRows = target ? rowsOf(target) : null, targetState = target ? target.carry() : null;
+    const targetRows = target ? rowsOf(target) : null, targetReview = target?.reviewState();
     const to = target || rpBody([{...rp.values()}]);
     if (!target) rowsOf(to).forEach(blank => blank.remove());
     for (const row of rows) to.insertBefore(row, to.usageRow);
     if (!target) {
-      const state = rp.carry();
-      to.adopt(state);
+      to.adopt(fromState);
       place(to);
-      if (state.calculating) to.refreshPeriod(true);
+      to.resumePeriod(fromState);
     }
     if (!rowsOf(rp).length) {
       rp.before(movedFrom);
@@ -1669,13 +1675,15 @@ function rxGrid(record, options = {}) {
     grid.history?.order(label, groups, rows[0].inputs.drug_name, () => {
       restoreRp(rp, movedFrom);
       for (const row of fromRows) rp.insertBefore(row, rp.usageRow);
-      rp.adopt(fromState, {keepDirection: true});
-      if (fromState.calculating && !rp.inputs.ended_on.value) rp.refreshPeriod(true);
+      // The history has already checked the shared inputs. Restore the row
+      // review without replacing a newer period result with the old snapshot.
+      rp.restoreReview(fromState.review);
+      rp.resumePeriod(fromState);
       rp.applyKind();
       if (!target) removeRp(to);
       else {
         for (const row of targetRows) target.insertBefore(row, target.usageRow);
-        target.adopt(targetState, {keepDirection: true});
+        target.restoreReview(targetReview);
         target.applyKind();
       }
     });
