@@ -1,0 +1,243 @@
+"""#1777 の現物観察・実包契約に基づく実包根拠照合・未確認分離・重複排除の一時DB合成試験。"""
+import time
+import uuid
+
+import pytest
+
+import homecare_links
+from homecare_records import InvalidFields
+import homecare_testkit as kit
+import homecare_visits
+import pharmacy_api
+import pharmacy_home_observations as home
+import pharmacy_packet_evidence as evidence
+import pharmacy_prescriptions
+from rx_testkit import line
+
+_FIVE = [(f"2026-01-{day:02d}", "evening") for day in range(10, 15)]
+
+
+def _key():
+    return f"{int(time.time() * 1000)}-{uuid.uuid4().hex}"
+
+
+def _read(db, patient):
+    return pharmacy_api.read(db, "home-observations", {"patient": str(patient)}, registry=kit.REGISTRY)
+
+
+def _save(db, request):
+    return pharmacy_api.write(db, "home-observation.save", request, actor=request["actor"], staff_id=request["actor"], registry=kit.REGISTRY)["record"]
+
+
+def _member(row):
+    return {k: row.get(k) for k in ("prescription_id", "prescription_version", "position", "instruction_version")}
+
+
+def _setup(db, *, actor=None, names=("B", "E", "F"), institution="合成医院A"):
+    actor, patient = kit.staff_and_patient(db) if actor is None else (actor, kit.patient(db, actor)["patient_id"])
+    visit = homecare_visits.create(db, kit.REGISTRY, {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": "2026-01-10"}, actor=actor)
+    rx = pharmacy_prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-01-09", "institution": institution, "lines": [line("合成薬" + n, i, days=7, started_on="2026-01-10") for i, n in enumerate(names, 1)]}, actor=actor)
+    return actor, patient, visit, rx, sorted((t for t in _read(db, patient)["targets"] if t["prescription_id"] == rx["prescription_id"]), key=lambda t: t["position"])
+
+
+def _obs(actor, patient, visit, targets, *, place_kind="calendar", place="自宅 居間", timing="evening", starts_on="2026-01-10", ends_on="2026-01-14", result="set", source="direct", packet=None):
+    values = dict(patient_id=patient, visit_id=visit["visit_id"], visit_version=visit["version"], place_kind=place_kind, place=place, timing=timing, starts_on=starts_on, ends_on=ends_on, result=result, source=source, precision="minute", observed_at="2026-01-10T10:00", targets=[{k: t[k] for k in (*home._IDS, "digest")} for t in targets])
+    return dict(actor=actor, request_key=_key(), expected_version=0, values={**values, **({"packet": packet} if packet is not None else {})})
+
+
+def _packet(*members, packets_per_dose=1, starts_on="2026-01-10", ends_on="2026-01-14"):
+    return {"members": [_member(m) for m in members], "packets_per_dose": packets_per_dose, "starts_on": starts_on, "ends_on": ends_on}
+
+
+def _day_save(db, actor, patient, visit, targets, day, *, pkt=None, count=1, **kw):
+    return _save(db, _obs(actor, patient, visit, targets, starts_on=day, ends_on=day, packet=_packet(*pkt, packets_per_dose=count, starts_on=day, ends_on=day) if pkt is not None else None, **kw))
+
+
+def test_five_evenings_legacy_one_pack_two_packs_and_subset(db):
+    actor, patient, visit, _, (b, e, f) = _setup(db)
+    legacy = _save(db, _obs(actor, patient, visit, [b, e, f]))
+    before = db.total_changes
+    res_legacy = evidence.collect(db, patient, [_member(b)], _FIVE)
+    assert db.total_changes == before and res_legacy["scheduled_dose_count"] == 5 and res_legacy["candidate_packet_count"] is None and not res_legacy["complete"]
+    assert len(res_legacy["unconfirmed"]) == 5 and all(u["reason"] == "legacy_without_packet" and u["observations"][0]["observation_id"] == legacy["observation_id"] for u in res_legacy["unconfirmed"])
+    p_be = _save(db, _obs(actor, patient, visit, [b, e, f], packet=_packet(b, e, packets_per_dose=1)))
+    _save(db, _obs(actor, patient, visit, [b, e, f], packet=_packet(f, packets_per_dose=1)))
+    res_one = evidence.collect(db, patient, [_member(b)], _FIVE)
+    assert (res_one["candidate_packet_count"], res_one["confirmed_slot_count"], res_one["complete"], res_one["confirmed_copacked_lines"]) == (5, 5, True, [_member(e)])
+    place, = res_one["places"]
+    assert all(c["observation_id"] == p_be["observation_id"] and c["version"] == 1 and c["packet_id"] and c["matched_targets"] == [_member(b)] and c["copacked_lines"] == [_member(e)] for c in place["candidates"])
+    assert evidence.collect(db, patient, [_member(b), _member(e)], _FIVE)["candidate_packet_count"] == 5
+    revised = {**_obs(actor, patient, visit, [b, e, f], packet=_packet(b, e, packets_per_dose=2)), "supersedes": p_be["observation_id"], "expected_version": 1, "reason": "合成の包数訂正"}
+    p_two = _save(db, revised)
+    res_two = evidence.collect(db, patient, [_member(b)], _FIVE)
+    assert res_two["candidate_packet_count"] == 10 and all(c["observation_id"] == p_two["observation_id"] and c["version"] == 2 for c in res_two["places"][0]["candidates"])
+
+
+def test_morning_evening_nine_doses_resubmission_and_cancellation(db):
+    actor, patient, visit, _, (b, e, _) = _setup(db)
+    slots = [("2026-01-10", "evening")] + [(f"2026-01-{day:02d}", t) for day in range(11, 15) for t in ("morning", "evening")]
+    req_ev = _obs(actor, patient, visit, [b, e], timing="evening", packet=_packet(b, e))
+    req_am = _obs(actor, patient, visit, [b, e], timing="morning", starts_on="2026-01-11", ends_on="2026-01-14", packet=_packet(b, e, starts_on="2026-01-11", ends_on="2026-01-14"))
+    assert _save(db, req_ev) == _save(db, req_ev)
+    _save(db, dict(req_ev, request_key=_key()))
+    _save(db, req_am)
+    res = evidence.collect(db, patient, [_member(b), _member(e)], slots)
+    assert (res["scheduled_dose_count"], res["confirmed_slot_count"], res["candidate_packet_count"]) == (9, 9, 9)
+    extra = _day_save(db, actor, patient, visit, [b, e], "2026-01-10", timing="morning", pkt=[b, e])
+    _save(db, dict(actor=actor, request_key=_key(), supersedes=extra["observation_id"], expected_version=1, cancelled=True, reason="合成の取消", values={"patient_id": patient, "visit_id": visit["visit_id"], "visit_version": visit["version"]}))
+    res_after = evidence.collect(db, patient, [_member(b)], [("2026-01-10", "morning")])
+    assert res_after["candidate_packet_count"] is None and res_after["unconfirmed"][0]["reason"] == "no_observation"
+
+
+def test_place_overlap_conflicts_coexistence_prn_and_unknowns(db):
+    actor, patient, visit, _, (b, e, f) = _setup(db)
+    _save(db, _obs(actor, patient, visit, [b, e], place="自宅 居間", packet=_packet(b, e)))
+    _save(db, _obs(actor, patient, visit, [b, e], place_kind="box", place="施設", starts_on="2026-01-12", packet=_packet(b, e, starts_on="2026-01-12", ends_on="2026-01-14")))
+    res_ov = evidence.collect(db, patient, [_member(b)], _FIVE)
+    assert (res_ov["confirmed_slot_count"], res_ov["unconfirmed_slot_count"], res_ov["candidate_packet_count"]) == (2, 3, 2)
+    assert {u["day"] for u in res_ov["unconfirmed"] if u["reason"] == "place_overlap"} == {"2026-01-12", "2026-01-13", "2026-01-14"}
+    assert any(u["reason"] == "partial_target_confirmation" for u in evidence.collect(db, patient, [_member(b), _member(f)], [("2026-01-10", "evening")])["unconfirmed"])
+
+    _, p2, v2, _, (d1, d2, d3) = _setup(db, actor=actor)
+    o1 = _day_save(db, actor, p2, v2, [d1, d2], "2026-01-10", place="自宅", pkt=[d1, d2], count=1)
+    o2 = _day_save(db, actor, p2, v2, [d1, d3], "2026-01-10", place="自宅", pkt=[d1, d3], count=2)
+    o3 = _day_save(db, actor, p2, v2, [d2], "2026-01-10", place_kind="box", place="施設", pkt=[d2], count=1)
+    r_ch = evidence.collect(db, p2, [_member(d1), _member(d2), _member(d3)], [("2026-01-10", "evening")])
+    assert r_ch["candidate_packet_count"] is None and len(r_ch["unconfirmed"]) == 1 and r_ch["unconfirmed"][0]["reason"] == "place_overlap"
+    assert {r["observation_id"] for r in r_ch["unconfirmed"][0]["observations"]} == {o1["observation_id"], o2["observation_id"], o3["observation_id"]}
+    r_d23 = evidence.collect(db, p2, [_member(d2), _member(d3)], [("2026-01-10", "evening")])
+    assert r_d23["candidate_packet_count"] is None
+    places_d23 = {p["place"]: p for p in r_d23["places"]}
+    assert places_d23["自宅"]["target_lines"] == [_member(d2), _member(d3)] and places_d23["施設"]["target_lines"] == [_member(d2)]
+    r_d3 = evidence.collect(db, p2, [_member(d3)], [("2026-01-10", "evening")])
+    assert r_d3["candidate_packet_count"] is None and not r_d3["complete"] and len(r_d3["unconfirmed"]) == 1
+    assert r_d3["unconfirmed"][0]["reason"] == "place_overlap" and r_d3["unconfirmed"][0]["target_lines"] == [_member(d3)]
+    assert {r["observation_id"] for r in r_d3["unconfirmed"][0]["observations"]} == {o1["observation_id"], o2["observation_id"], o3["observation_id"]}
+    places_d3 = {p["place"]: p for p in r_d3["places"]}
+    assert places_d3["自宅"]["target_lines"] == [_member(d3)] and places_d3["施設"]["target_lines"] == []
+    assert places_d3["施設"]["unconfirmed"][0]["target_lines"] == [] and {r["observation_id"] for r in places_d3["施設"]["unconfirmed"][0]["observations"]} == {o1["observation_id"], o2["observation_id"], o3["observation_id"]}
+    for line_row, kw, exp in ((d1, dict(place_kind="box", place="施設", timing="unknown"), "place_overlap"), (d2, dict(place="場所不明", result="unclear"), "place_unknown"), (d3, dict(place="自宅", result="empty", timing="unknown"), "timing_unknown")):
+        _day_save(db, actor, p2, v2, [line_row], "2026-01-11", place="自宅", pkt=[line_row])
+        _day_save(db, actor, p2, v2, [line_row], "2026-01-11", **kw)
+        r = evidence.collect(db, p2, [_member(line_row)], [("2026-01-11", "evening")])
+        assert r["candidate_packet_count"] is None and not r["complete"] and r["unconfirmed"][0]["reason"] == exp
+    _day_save(db, actor, p2, v2, [d1, d2, d3], "2026-01-12", pkt=[d1, d2])
+    _day_save(db, actor, p2, v2, [d1, d2, d3], "2026-01-12", pkt=[d1, d3])
+    assert evidence.collect(db, p2, [_member(d1)], [("2026-01-12", "evening")])["unconfirmed"][0]["reason"] == "conflicting_packets"
+    _day_save(db, actor, p2, v2, [d2, d3], "2026-01-13", pkt=[d2, d3])
+    _day_save(db, actor, p2, v2, [d2, d3], "2026-01-13", result="empty")
+    r_ce = evidence.collect(db, p2, [_member(d2), _member(d3)], [("2026-01-13", "evening")])
+    assert r_ce["candidate_packet_count"] is None and r_ce["unconfirmed"][0]["reason"] == "empty_packet" and len(r_ce["unconfirmed"][0]["observations"]) == 2
+    _day_save(db, actor, p2, v2, [d2], "2026-01-14", pkt=[d2], count=1)
+    _day_save(db, actor, p2, v2, [d2], "2026-01-14", pkt=[d2], count=None)
+    assert evidence.collect(db, p2, [_member(d2)], [("2026-01-14", "evening")])["candidate_packet_count"] is None
+    _day_save(db, actor, p2, v2, [d3], "2026-01-14", place="自宅", result="empty")
+    _day_save(db, actor, p2, v2, [d3], "2026-01-14", place="施設", source="family")
+    assert {u["reason"] for u in evidence.collect(db, p2, [_member(d3)], [("2026-01-14", "evening")])["unconfirmed"]} == {"empty_packet", "not_direct"}
+    _, p3, v3, _, (x1, x2, x3) = _setup(db, actor=actor)
+    _save(db, _obs(actor, p3, v3, [x1], starts_on="", ends_on="", timing="evening"))
+    assert home.history(db, p3, start="2026-01-10", end="2026-01-14") == []
+    assert evidence.collect(db, p3, [_member(x1)], [("2026-01-10", "evening")])["unconfirmed"][0]["reason"] == "period_unknown"
+    _day_save(db, actor, p3, v3, [x2], "2026-01-10", timing="prn")
+    _save(db, _obs(actor, p3, v3, [x2], timing="prn", starts_on="", ends_on=""))
+    assert evidence.collect(db, p3, [_member(x2)], [("2026-01-10", "evening")])["unconfirmed"][0]["reason"] == "no_observation"
+    for day, kw, ok in (("2026-01-11", dict(result="unclear"), False), ("2026-01-12", dict(result="unclear", timing="unknown"), False), ("2026-01-13", dict(result="empty"), True)):
+        _day_save(db, actor, p3, v3, [x2], day, place="自宅", pkt=[x2])
+        _day_save(db, actor, p3, v3, [x2], day, place_kind="box", place="施設", **kw)
+        r = evidence.collect(db, p3, [_member(x2)], [(day, "evening")])
+        assert (r["candidate_packet_count"] == 1 and r["complete"]) if ok else (r["candidate_packet_count"] is None and not r["complete"])
+    _save(db, _obs(actor, p3, v3, [x2], starts_on="", ends_on="", source="family", timing="evening"))
+    v3_old = homecare_visits.create(db, kit.REGISTRY, {"patient_id": p3, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": "2026-01-13"}, actor=actor)
+    _day_save(db, actor, p3, v3_old, [x2], "2026-01-13", place="施設", result="unclear")
+    db.execute("UPDATE visits SET status='cancelled' WHERE visit_id=?", (v3_old["visit_id"],))
+    assert evidence.collect(db, p3, [_member(x2)], [("2026-01-13", "evening")])["complete"]
+    w_obs = _save(db, _obs(actor, p3, v3, [x1, x3], place="自宅", starts_on="2026-01-11", ends_on="2026-01-13", packet=_packet(x1, starts_on="2026-01-12", ends_on="2026-01-12")))
+    _day_save(db, actor, p3, v3, [x1], "2026-01-11", place_kind="box", place="施設", pkt=[x1])
+    _day_save(db, actor, p3, v3, [x3], "2026-01-12", place_kind="box", place="施設", pkt=[x3])
+    r_wide = evidence.collect(db, p3, [_member(x1)], [(f"2026-01-{d}", "evening") for d in (11, 12, 13)])
+    by_day = {u["day"]: u for u in r_wide["unconfirmed"]}
+    assert r_wide["candidate_packet_count"] == 1 and by_day["2026-01-11"]["reason"] == "place_overlap" and by_day["2026-01-13"]["observations"][0]["observation_id"] == w_obs["observation_id"]
+    r_x3 = evidence.collect(db, p3, [_member(x3)], [(f"2026-01-{d}", "evening") for d in (11, 12, 13)])
+    assert r_x3["candidate_packet_count"] is None and {u["day"]: u["reason"] for u in r_x3["unconfirmed"]} == {"2026-01-11": "legacy_without_packet", "2026-01-12": "place_overlap", "2026-01-13": "legacy_without_packet"}
+    r_both = evidence.collect(db, p3, [_member(x1), _member(x3)], [("2026-01-12", "evening")])
+    assert r_both["candidate_packet_count"] == 1 and any(u["reason"] == "place_overlap" for u in r_both["unconfirmed"])
+
+
+def test_same_drug_different_prescription_stale_and_patient_scope(db):
+    actor, patient, visit, rx1, (b1, e1) = _setup(db, names=("B", "E"), institution="合成医院A")
+    rx2 = pharmacy_prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-01-09", "institution": "合成医院B", "lines": [line("合成薬B", 1, days=7, started_on="2026-01-10")]}, actor=actor)
+    b2, = [t for t in _read(db, patient)["targets"] if t["prescription_id"] == rx2["prescription_id"]]
+    _save(db, _obs(actor, patient, visit, [b1, e1], packet=_packet(b1)))
+    assert evidence.collect(db, patient, [_member(b2)], _FIVE)["candidate_packet_count"] is None and evidence.collect(db, patient, [dict(_member(b1), instruction_version=1)], _FIVE)["candidate_packet_count"] is None
+    pharmacy_prescriptions.update(db, rx1["prescription_id"], {"note": "合成の版更新"}, expected_version=1, actor=actor)
+    b1_v2, _ = sorted((t for t in _read(db, patient)["targets"] if t["prescription_id"] == rx1["prescription_id"]), key=lambda t: t["position"])
+    assert evidence.collect(db, patient, [_member(b1_v2)], _FIVE)["unconfirmed"][0]["reason"] == "no_observation"
+    for target in (b1, e1):
+        res_stale = evidence.collect(db, patient, [_member(target)], _FIVE)
+        assert res_stale["candidate_packet_count"] is None and all(u["reason"] == "stale_observation" for u in res_stale["unconfirmed"])
+    other = kit.patient(db, actor)["patient_id"]
+    homecare_links.link(db, patient, 11, actor=actor)
+    homecare_links.link(db, other, 12, actor=actor)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        evidence.collect(db, patient, [_member(b1)], _FIVE, allowed={12})
+    assert evidence.evaluate(other, home._rows(db, "o.patient_id=?", (patient,), include_old=False, include_packet=True), [_member(b1)], _FIVE)["candidate_packet_count"] is None
+    with pytest.raises(InvalidFields):
+        evidence.collect(db, patient, [], _FIVE, allowed={11})
+    for table in ("pharmacy_residual_items", "pharmacy_residual_uses", "pharmacy_supply_observations", "pharmacy_supply_adjustments", "pharmacy_rx_receipts", "pharmacy_visit_records"):
+        assert not db.execute(f"SELECT 1 FROM {table}").fetchone()
+
+
+def test_copacked_conflict_via_non_target_and_deferred_periodless_union(db):
+    actor, patient, visit, _, (b, e, f, g) = _setup(db, names=("B", "E", "F", "G"))
+    o_be = _day_save(db, actor, patient, visit, [b, e, f], "2026-01-10", place="自宅", pkt=[b, e], count=1)
+    o_ef = _day_save(db, actor, patient, visit, [b, e, f], "2026-01-10", place="自宅", pkt=[e, f], count=1)
+    _day_save(db, actor, patient, visit, [g], "2026-01-10", place="自宅", pkt=[g], count=1)
+    r_b = evidence.collect(db, patient, [_member(b)], [("2026-01-10", "evening")])
+    assert r_b["candidate_packet_count"] is None and not r_b["complete"] and len(r_b["unconfirmed"]) == 1
+    assert r_b["unconfirmed"][0]["reason"] == "conflicting_packets" and r_b["unconfirmed"][0]["target_lines"] == [_member(b)]
+    assert {r["observation_id"] for r in r_b["unconfirmed"][0]["observations"]} == {o_be["observation_id"], o_ef["observation_id"]}
+    r_g = evidence.collect(db, patient, [_member(g)], [("2026-01-10", "evening")])
+    assert (r_g["candidate_packet_count"], r_g["complete"], r_g["unconfirmed"]) == (1, True, [])
+    _day_save(db, actor, patient, visit, [f], "2026-01-10", place_kind="box", place="施設", pkt=[f], count=1)
+    assert evidence.collect(db, patient, [_member(g)], [("2026-01-10", "evening")])["complete"]
+
+    _day_save(db, actor, patient, visit, [b, e], "2026-01-11", place="自宅", pkt=[b, e], count=1)
+    _day_save(db, actor, patient, visit, [e, f], "2026-01-11", place="自宅", pkt=[e, f], count=None)
+    r_unk = evidence.collect(db, patient, [_member(b)], [("2026-01-11", "evening")])
+    assert r_unk["candidate_packet_count"] is None and r_unk["unconfirmed"][0]["reason"] == "packet_count_unknown"
+
+    _day_save(db, actor, patient, visit, [b, e], "2026-01-12", place="自宅", pkt=[b, e], count=1)
+    _day_save(db, actor, patient, visit, [e], "2026-01-12", place="自宅", result="empty")
+    r_emp = evidence.collect(db, patient, [_member(b)], [("2026-01-12", "evening")])
+    assert r_emp["candidate_packet_count"] is None and r_emp["unconfirmed"][0]["reason"] == "empty_packet"
+
+    o_home_u = _day_save(db, actor, patient, visit, [b, e], "2026-01-13", place="自宅", pkt=[b, e], count=1)
+    o_fac_u = _day_save(db, actor, patient, visit, [e], "2026-01-13", place_kind="box", place="施設", result="unclear")
+    r_u_b = evidence.collect(db, patient, [_member(b)], [("2026-01-13", "evening")])
+    places_u_b = {p["place"]: p for p in r_u_b["places"]}
+    assert r_u_b["candidate_packet_count"] is None and r_u_b["unconfirmed"][0]["reason"] == "unclear_result"
+    assert places_u_b["自宅"]["target_lines"] == [_member(b)] and places_u_b["施設"]["target_lines"] == []
+    assert places_u_b["施設"]["unconfirmed"][0]["target_lines"] == [] and {r["observation_id"] for r in places_u_b["施設"]["unconfirmed"][0]["observations"]} == {o_home_u["observation_id"], o_fac_u["observation_id"]}
+    r_u_be = evidence.collect(db, patient, [_member(b), _member(e)], [("2026-01-13", "evening")])
+    assert {p["place"]: p["target_lines"] for p in r_u_be["places"]} == {"自宅": [_member(b), _member(e)], "施設": [_member(e)]}
+
+    _, p2, v2, _, (x, y) = _setup(db, actor=actor, names=("B", "E"))
+    _save(db, _obs(actor, p2, v2, [x, y], starts_on="", ends_on="", source="family", timing="evening"))
+    _day_save(db, actor, p2, v2, [x], "2026-01-10", place="自宅", pkt=[x], count=1)
+    r_one = evidence.collect(db, p2, [_member(x), _member(y)], [("2026-01-10", "evening")])
+    assert r_one["candidate_packet_count"] == 1 and not r_one["complete"] and len(r_one["unconfirmed"]) == 1
+    assert r_one["unconfirmed"][0]["reason"] == "period_unknown" and r_one["unconfirmed"][0]["target_lines"] == [_member(y)]
+    _day_save(db, actor, p2, v2, [y], "2026-01-11", place="自宅", pkt=[y], count=1)
+    r_two = evidence.collect(db, p2, [_member(x), _member(y)], [("2026-01-10", "evening"), ("2026-01-11", "evening")])
+    assert r_two["candidate_packet_count"] == 2 and not r_two["complete"] and len(r_two["unconfirmed"]) == 1
+    assert r_two["unconfirmed"][0]["reason"] == "period_unknown" and r_two["unconfirmed"][0]["target_lines"] == [_member(x), _member(y)]
+    o_fac = _save(db, _obs(actor, p2, v2, [y], starts_on="", ends_on="", place_kind="box", place="施設", source="facility", timing="evening"))
+    v2_can = homecare_visits.create(db, kit.REGISTRY, {"patient_id": p2, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": "2026-01-10"}, actor=actor)
+    o_stale = _save(db, _obs(actor, p2, v2_can, [y], starts_on="", ends_on="", place_kind="box", place="施設", source="direct", timing="evening"))
+    db.execute("UPDATE visits SET status='cancelled' WHERE visit_id=?", (v2_can["visit_id"],))
+    rows_p2 = home._rows(db, "o.patient_id=?", (p2,), include_old=False, include_packet=True)
+    r_fwd = evidence.evaluate(p2, rows_p2, [_member(x), _member(y)], [("2026-01-10", "evening")])
+    r_rev = evidence.evaluate(p2, list(reversed(rows_p2)), [_member(x), _member(y)], [("2026-01-10", "evening")])
+    assert r_fwd["unconfirmed"] == r_rev["unconfirmed"] and len(r_fwd["unconfirmed"]) == 3
+    assert {u["observations"][0]["observation_id"] for u in r_fwd["unconfirmed"]} >= {o_fac["observation_id"], o_stale["observation_id"]}
+    assert all(u["target_lines"] == [_member(y)] for u in r_fwd["unconfirmed"])
