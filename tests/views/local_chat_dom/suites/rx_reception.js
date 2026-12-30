@@ -1183,6 +1183,9 @@ async function checkPrescriptionEnterRules() {
     assert.equal(event.defaultPrevented, false, "Alt+↓ opens the select natively");
     h.press(form, "Enter");
     assert.notEqual(document.activeElement, kind, "Enter on a closed select goes on");
+    const hints = content(form.querySelector(".rx-options").querySelector(".rx-keys"));
+    assert.match(hints, /行のメニューの先頭で Space .*選択を切り替え/);
+    assert.match(hints, /ほかの項目で Space .*その操作を実行/);
     // Alt+Enter, the menu key and Shift+F10 open the row's menu; Esc closes it and goes back to the row.
     const first = form.querySelector('[name="drug_name"]');
     for (const [key, mods] of [["Enter", {altKey: true}], ["ContextMenu", {}], ["F10", {shiftKey: true}]]) {

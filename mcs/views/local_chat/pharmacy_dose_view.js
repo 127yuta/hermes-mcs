@@ -692,6 +692,9 @@ function rxDoseMarkView(mark, row, {key: timing, periods}, {day, model, jump, sc
   details.rxCell = {source: row.source, timing};
   details.ontoggle = () => {
     if (!details.open || details.children.length > 1 || !model.index.current()) return;
+    const selection = jump && model.rx.readSelection?.();
+    const current = () => !selection || selection.current({selection: false});
+    if (jump) details.append(el("strong", `この薬の${RX_TIMINGS[timing]}　${row.position}行目　${row.line.drug_name || "薬品名未入力"}`));
     if (group) {
       const members = model.index.byGroup.get(group).rows;
       const scope = [rxScopeText(group), group.note].filter(Boolean).join("　");
@@ -719,12 +722,22 @@ function rxDoseMarkView(mark, row, {key: timing, periods}, {day, model, jump, sc
       details.append(el("div", original + rxInstructionSummary(item, model.rx), "hc-note"));
     }
     if (!jump) return;
+    const expired = () => {
+      details.append(el("p", "処方順に戻り、薬と編集権限を確認してください。", "hc-caution", {role: "status"}));
+    };
+    if (!current()) return expired();
+    const edit = (ref, button) => {
+      if (current()) return jump(ref, button);
+      for (const action of details.querySelectorAll("button")) action.remove();
+      expired();
+      details.querySelector("summary").focus();
+    };
     const count = entry ? entry.keys.size : group.positions.length;
     const target = entry ? "追加指示" + number : rxGroupName(group);
     const scope = item || group;
     const range = scope.starts_on || scope.ends_on ? rxScopeText({...scope, timings: []}) : "全期間";
     if (!entry && group.kind !== "crush") {
-      details.append(rxViewAction(`この薬の${RX_TIMINGS[timing]}だけを編集（${range}）`, jump,
+      details.append(rxViewAction(`この薬の${RX_TIMINGS[timing]}だけを編集（${range}）`, edit,
         {group, member: row, timing, cell: true, key: row.key, position: row.position,
           starts_on: scope.starts_on, ends_on: scope.ends_on}));
     }
@@ -736,7 +749,7 @@ function rxDoseMarkView(mark, row, {key: timing, periods}, {day, model, jump, sc
     const ref = entry ? {number, member: row, key: row.key, timing, starts_on: item.starts_on, ends_on: item.ends_on} :
       {group, member: row, timing};
     const title = entry ? target + (shared ? "全体を開く" : "を開く") : target + "の組全体を編集";
-    const open = rxViewAction(`${title}（対象${count}薬・${range}）`, jump, ref);
+    const open = rxViewAction(`${title}（対象${count}薬・${range}）`, edit, ref);
     if (jump && item?.kind === "packing") {
       // Name the medicine and time, so the same instruction stays distinct between cells.
       open.setAttribute("aria-label", [row.position + "行目", row.line.drug_name, RX_TIMINGS[timing],
