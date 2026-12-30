@@ -143,18 +143,40 @@ class NextRegularOutlookTest(unittest.TestCase):
         self.assertEqual(res["summary"]["packaging_plan"]["clear_exclusion_positions"], [1])
         self.assertTrue(all(it["axes"]["packaging"]["reverts_to_previous"] for it in res["items"]))
 
-    def test_temporary_instruction_only_affects_its_slot_and_never_clears_a_line(self):
+    def test_temporary_instruction_is_not_removed_by_the_outlook(self):
+        for kind in ("manual", "corrected"):
+            order = dict(kind="packing", status="confirmed", origin={"kind": kind}, timings=["evening"],
+                         targets=[dict(scope="line", number=1)], value=dict(method="excluded", exclusion_reason="preference"))
+            rx = dict(self.second, prep_groups=[self.second_groups[0], grp(2, "one_pack", ["evening"], 2)],
+                      instructions=[order], instruction_state="present", onetime_exclusion_positions=[1])
+            with self.subTest(origin=kind):
+                res = self.run_eval(rx, normal=self.normal)
+                plan = res["summary"]["packaging_plan"]
+                self.assertEqual((plan["action"], plan["reasons"]), ("unset", ["onetime_restore_blocked"]))
+                self.assertNotIn("clear_exclusion_positions", plan)
+            for edit in (dict(status="pending"), dict(starts_on="2026-02-01"), dict(origin={"kind": "dispensing"}),
+                         dict(value={"method": "excluded", "exclusion_reason": "physician"})):
+                self.assert_no_exclusion_restore(dict(rx, instructions=[order | edit]))
+
+    def test_line_and_instruction_duplicate_stays_unset(self):
         order = dict(kind="packing", status="confirmed", origin={"kind": "manual"}, timings=["evening"],
                      targets=[dict(scope="line", number=1)], value=dict(method="excluded", exclusion_reason="preference"))
-        rx = dict(self.second, prep_groups=[self.second_groups[0], grp(2, "one_pack", ["evening"], 2)],
-                  instructions=[order], instruction_state="present", onetime_exclusion_positions=[1])
-        res = self.run_eval(rx, normal=self.normal)
+        rx = dict(self.preference(), instructions=[order], instruction_state="present", onetime_exclusion_positions=[1])
+        self.assert_no_exclusion_restore(rx)
+
+    def test_line_preference_restore_keeps_unrelated_instruction_and_independent_line(self):
+        third = regular_line("合成薬C錠1mg", "690000003", rp_no=2)
+        normal = dict(self.normal, lines=[*self.normal["lines"], deepcopy(third)])
+        rx = self.preference()
+        unrelated = dict(kind="packing", status="confirmed", origin={"kind": "manual"}, timings=["morning"],
+                         targets=[dict(scope="line", number=3)], value=dict(method="separate"))
+        rx.update(lines=[*rx["lines"], deepcopy(third)], copy_row_ids=[1, 2, 3], instructions=[unrelated],
+                  instruction_state="present", onetime_exclusion_positions=[1])
+        res = self.run_eval(rx, normal=normal)
         plan = res["summary"]["packaging_plan"]
-        self.assertEqual(plan["clear_exclusion_positions"], [])
-        self.assertEqual(plan["prep_groups"], [self.second_groups[0], grp(2, "one_pack", ["evening"], 1, 2)])
-        for edit in (dict(status="pending"), dict(starts_on="2026-02-01"), dict(origin={"kind": "dispensing"}),
-                     dict(value={"method": "excluded", "exclusion_reason": "physician"})):
-            self.assert_no_exclusion_restore(dict(rx, instructions=[order | edit]))
+        self.assertEqual((plan["action"], plan["clear_exclusion_positions"], plan["one_pack"]), ("restore", [1], [True, True, None]))
+        self.assertEqual([it["axes"]["packaging"]["action"] for it in res["items"]], ["restore", "restore", "carry"])
+        self.assertEqual((res["items"][2]["classification"], res["items"][2]["next_addition_allowed"]), (outlook.CANDIDATE, True))
 
     def assert_no_exclusion_restore(self, draft, **kw):
         res = self.run_eval(draft, **{"normal": self.normal, **kw})
