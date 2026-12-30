@@ -97,7 +97,7 @@ function rxDefaultDifferences(grid, plan) {
   return fields;
 }
 
-function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, continuation, readOnly}) {
+function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, invalidateOutlook, continuation, readOnly}) {
   if (continuation) grid.readCarry = rxReadCarry(grid, continuation);
   if (readOnly) return null;
   grid.prepDifferences = plan => rxDefaultDifferences(grid, plan);
@@ -158,6 +158,7 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
     offer("");
   };
   const read = async apply => {
+    invalidateOutlook();
     const turn = ++generation, {current: inScope, visible} = scope(), version = edits(), before = snapshot();
     const current = () => turn === generation && bar.isConnected && inScope();
     const unchanged = () => current() && visible() && active() && version === edits() && before === snapshot() &&

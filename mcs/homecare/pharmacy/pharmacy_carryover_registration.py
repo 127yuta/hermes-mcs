@@ -9,6 +9,7 @@ from pharmacy_instruction_fields import FieldValueError
 import pharmacy_medication_review as review
 from pharmacy_paper_lifecycle import PAPER_SCHEDULE_UNTRANSCRIBED
 import pharmacy_prescriptions as prescriptions
+import pharmacy_read_session as read_session
 import pharmacy_read_sources as reads
 import pharmacy_regular_continuation as continuation
 import pharmacy_regular_start_plan as start_plan
@@ -135,13 +136,19 @@ def review_registration(db, body, draft, read, ctx, *, base):
         (key, patient)).fetchone())
     homecare_links.require_patient_scope(db, patient, ctx.allowed)
     source = _source(db, key)
-    # 紙の原指示の未解決一覧は保存していないので、紙に由来する処方は解決済みとみなさない。
+    # 前回の紙の未解決一覧は保存していない。今回の紙には検証済みの読取がある場合だけ照合できる。
     current = {**draft, "effective_source_id": draft["source_id"], "voided_at": None,
                "entry_method": "read" if read is not None else "copy" if draft.get("copied_from") else "manual"}
     if read is not None:
         fields = reads.prescription_fields(read, draft["issued_on"])
         current.update({name: fields[name] for name in ("read_source_kind", "read_source_version")})
-    _require(not from_paper(current) and not from_paper(source))
+    _require(not from_paper(source))
+    if from_paper(current):
+        _require(read is not None and read.get("source_kind") == "rx" and "read_carryover" in body)
+    if read is not None:
+        requested = [item["target"]["number"] for item in request["targets"]]
+        read_session.verify_carryover(read, [{"positions": requested}])
+        _require(all(read["terms"]["row_ids"][n - 1] is not None for n in requested))
     proposals, windows = _proposals(db, draft, ctx), []
     events = _events(db, source, None, draft["issued_on"])
     residual = pharmacy_residual_evidence.read(db, patient, key)
@@ -275,15 +282,34 @@ def _unconfirmed_response(plan, blocked_positions):
             "next_continuation_basis": plan["next_continuation_basis"]}
 
 
-def start_preview(db, body, draft, ctx):
-    """前回Doで確認済みの写し元と同じ処方に限り、採用できる剤の期間を返す。
+def start_preview(db, body, draft, ctx, *, read=None, offer=None):
+    """前回Doの写し元か、読取り・手入力で照合した前回処方から、採用できる剤の期間を返す。
 
     表示用の行には日付と理由だけを添える。登録には従来どおり carryover の再照合が必要。
     """
     shown = {"lines": [], "carryover": None}
     origin = draft.get("copy_origin") or {}
-    if (draft.get("prescription_kind") != "regular" or origin.get("kind") != "previous_do"
-            or body.get("read") or body.get("dispensing_link") or not draft.get("digest")):
+    if draft.get("prescription_kind") != "regular" or not draft.get("digest"):
+        return shown
+    # 同じ自局の電子お薬手帳QRから作る調剤資料は、処方と同時に review_combined で照合済み。
+    # 別資料の関連付けは、今回の原指示との照合だけでは日付の対象を保証できない。
+    link = body.get("dispensing_link")
+    if link is not None and not (offer is not None and read and read.get("source_kind") == "techo"
+                                 and link.get("read_id") == read["id"]):
+        return shown
+    if offer is not None:
+        prior = draft["selection"]["previous"]
+        if not prior or not offer.get("candidate_digest"):
+            return shown
+        key, version = prior["prescription_id"], prior["version"]
+        source_key = sources.group_key(sources.key_of(db, prior), prior["institution"], prior["department"])
+        eligible = {row["position"]: row["previous_position"] for row in offer["continuation"] if row["eligible"]}
+        if read is not None:
+            eligible = {n: p for n, p in eligible.items() if read["terms"]["row_ids"][n - 1] is not None}
+    elif origin.get("kind") == "previous_do" and not body.get("read"):
+        key, version = draft["copied_from"], origin["source_version"]
+        source_key, eligible = body["expected_previous_key"], None
+    else:
         return shown
     current = draft
     if "period_origins" in body:
@@ -303,7 +329,6 @@ def start_preview(db, body, draft, ctx):
         return start_plan.plan_regular_starts(current_rx, rows)
 
     plan = continuation.read(db, current, ctx, planner=regular_start_planner)
-    key, version = draft["copied_from"], origin["source_version"]
     source_cache, paper = None, None
 
     def copied_source():
@@ -319,11 +344,12 @@ def start_preview(db, body, draft, ctx):
         return paper
 
     request = {"patient_id": draft["patient_id"], "prescription_id": key, "version": version,
-               "source_key": body["expected_previous_key"], "targets": []}
+               "source_key": source_key, "targets": []}
     selected, matched = {}, set()
     for row in plan["lines"]:
         basis = row["basis"]
-        same = basis["previous_prescription_id"] == key and basis["previous_version"] == version
+        same = (basis["previous_prescription_id"] == key and basis["previous_version"] == version
+                and (eligible is None or eligible.get(row["position"]) == basis["previous_position"]))
         if same:
             matched.add(row["position"])
         shown["lines"].append({**{name: row[name] for name in ("position", "rp_no", "decision", "reasons")},
@@ -335,7 +361,7 @@ def start_preview(db, body, draft, ctx):
             continue
         if group["decision"] == continuation.REFERENCE_ONLY and _late_start_options(rows):
             # 自動案の登録検査を通らない選択肢も、紙の未解決指示が残る可能性を除外できない。
-            if paper_source():
+            if offer is not None or paper_source():
                 continue
             for row in rows:
                 shown["lines"][row["position"] - 1].update(
@@ -358,7 +384,7 @@ def start_preview(db, body, draft, ctx):
         lines = [{**line, **selected.get(n, {})} for n, line in enumerate(draft["lines"], 1)]
         try:
             _, recorded = review_registration(db, {**body, "carryover": request}, {**draft, "lines": lines},
-                                              None, ctx, base=draft["digest"])
+                                              read, ctx, base=draft["digest"])
         except InvalidFields:
             recorded = None
         if recorded and len(recorded["targets"]) == len(selected):
@@ -368,6 +394,8 @@ def start_preview(db, body, draft, ctx):
     for row in shown["lines"]:
         if row["decision"] == continuation.AUTO_INITIAL and row["position"] not in selected:
             row.update(decision=continuation.REFERENCE_ONLY, reasons=[*row["reasons"], "source_validation_failed"])
+    if offer is not None:
+        return shown
     confirmed_positions = {row["position"] for row in shown["lines"] if "start_choices" in row} | set(selected)
     candidate_plan = _unconfirmed_candidate_plan(current, entries, plan, copied_source(), key, version,
                                                  body.get("period_origins") or ())

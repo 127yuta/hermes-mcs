@@ -358,7 +358,7 @@ function paperPortions({known = true, count, codes = ["C1", "", "C3"], conflict 
 
 async function openPaperPortions(h, options) {
   const read = paperPortions(options);
-  const form = h.run("rxForm")(1, read.record, () => {}, {origin: {kind: "read", label: "処方箋のコード"}, read});
+  const form = h.run("rxForm")(1, read.record, () => {}, {origin: {kind: "read", label: "処方せんQR"}, read});
   await settle();
   return form;
 }
@@ -371,7 +371,7 @@ async function openReadDoses(h, doses, details = []) {
   const record = {lines, issued_on: "2026-12-17", direction_masters: Object.fromEntries(masters.map(entry => [entry.code, entry]))};
   if (details.length) record.paper_instruction_extract = {dosage_details: details};
   const read = {read_id: "synthetic", source_kind: "rx", source_version: "11", date_basis: "issued", record, checks: []};
-  const form = h.run("rxForm")(1, record, () => {}, {read, origin: {kind: "read", label: "処方箋のコード"}});
+  const form = h.run("rxForm")(1, record, () => {}, {read, origin: {kind: "read", label: "処方せんQR"}});
   await settle();
   return form;
 }

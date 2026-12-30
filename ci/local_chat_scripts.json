@@ -8356,15 +8356,19 @@
     "rxReadNeedsDrugSelection",
     "rxReadNotes",
     "rxReadText",
+    "rxSavedComparison",
+    "rxSavedEvidence",
     "rxThreeLayerView"
    ],
    "needs": {
     "ui_kit.js": [
      "card",
      "el",
-     "readProblem"
+     "readProblem",
+     "sectionRuntime"
     ],
     "homecare_registry.js": [
+     "hc",
      "recordActions"
     ],
     "app_runtime.js": [
@@ -8390,6 +8394,10 @@
      "RX_USAGE_PREPARATIONS",
      "rxUsageHasSchedule",
      "rxUsageInstructionConflict"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxEditingKey",
+     "rxShown"
     ],
     "pharmacy_dose_view.js": [
      "rxViewTargets"
@@ -8464,11 +8472,15 @@
     "rxDispensingLinkReview",
     "rxDispensingReceipt",
     "rxJoinedDecision",
+    "rxNextRegularOutlook",
     "rxRegistrationReview"
    ],
    "needs": {
     "ui_kit.js": [
+     "bindDisclosureEscape",
      "el",
+     "plainRow",
+     "rowTable",
      "sectionRuntime"
     ],
     "homecare_registry.js": [
@@ -8484,9 +8496,16 @@
     "pharmacy_parts.js": [
      "isDayValue"
     ],
+    "pharmacy_lines.js": [
+     "RX_TIMINGS",
+     "rxEqual"
+    ],
     "pharmacy_rp_table.js": [
      "rxLabeled",
      "rxSelect"
+    ],
+    "pharmacy_dose_view.js": [
+     "RX_DOSE_TIMING_ORDER"
     ],
     "pharmacy_read_matches.js": [
      "rxCanConfirmDispensing",
@@ -8711,6 +8730,7 @@
      "rxReadDates",
      "rxReadNeedsDrugSelection",
      "rxReadNotes",
+     "rxSavedComparison",
      "rxThreeLayerView"
     ],
     "pharmacy_read_focus.js": [
@@ -8729,6 +8749,7 @@
      "rxDispensingChoice",
      "rxDispensingReceipt",
      "rxJoinedDecision",
+     "rxNextRegularOutlook",
      "rxRegistrationReview"
     ],
     "pharmacy_history.js": [

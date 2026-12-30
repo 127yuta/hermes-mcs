@@ -838,7 +838,11 @@ async function checkConditionAllergyDisplay() {
     assert.match(content(notice), /読み込めません/);
     assert.doesNotMatch(content(notice), /確認してなし/);
     notice.updateFor(12, {items: [], none: {}});
-    assert.match(content(notice), /アレルギー：確認の記録なし/);
+    assert.match(content(notice), /アレルギー・副作用：確認の記録なし/);
+    assert.equal(notice.children.length, 1);
+    notice.updateFor(12, {items: [], none: {allergy: {confirmed_on: "2026-12-12"}}});
+    assert.equal(notice.children.length, 2);
+    assert.match(content(notice), /アレルギー：確認してなし[\s\S]*副作用：確認の記録なし/);
     assert.doesNotMatch(content(notice), /合成ペニシリン/);
   } finally {sandbox.api = prior;}
   // The visit card carries the primary condition and the allergy causes where staff look first.

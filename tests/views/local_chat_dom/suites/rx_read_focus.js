@@ -462,6 +462,9 @@ async function checkReadFocusCounts() {
     row.amountCheck.onclick();
     assert.deepEqual(headCounts(grid), [0, 0, 0, 1, 0]);
     assert.equal(status(form), "要入力1件・差を確認2薬");
+    assert.ok(form.querySelector(".rx-read-prev").hidden);
+    assert.equal(jump.querySelector(".rx-read-short").textContent, "未入力へ");
+    assert.match(jump.getAttribute("aria-label"), /^未入力へ.*日数/);
     jump.click();
     focused(days);
     h.type(form, "14", days);
@@ -738,6 +741,8 @@ async function checkReadCountReturn() {
         Object.assign(item, {source_kind: "techo", source_version: "08", date_basis: "dispensed", dispensed_on: "2026-12-20"});
         item.record.issued_on = "";
         const form = await open(h, item), issued = form.querySelector('[name="issued_on"]');
+        assert.equal(form.querySelector(".rx-read-next").querySelector(".rx-read-short").textContent, "交付日へ");
+        assert.ok(form.querySelector(".rx-read-prev").hidden);
         tab(form, stage);
         h.press(form, "F8");
         focused(issued);
@@ -812,7 +817,7 @@ async function checkReadFocusComparison() {
     const matched = () => comparison.querySelectorAll("li").find(li => content(li).includes("元の9行目")).querySelector("button");
     matched().click();
     focused(second.inputs.drug_name);
-    button(form, "処方箋との差に戻る").click();
+    button(form, "処方せんQRとの差に戻る").click();
     focused(matched());
     assert.equal(comparison.querySelectorAll("li").length, 12);
     button(comparison, "変更だけ").click();
@@ -821,7 +826,7 @@ async function checkReadFocusComparison() {
     assert.ok(grid.rows()[0] === first && grid.rows().at(-1) === second);
     matched().click();
     grid.removeRow(second);
-    button(form, "処方箋との差に戻る").click();
+    button(form, "処方せんQRとの差に戻る").click();
     focused(comparison.querySelector("h3"));
     assert.match(content(form.querySelector(".rx-next")), /外されています/);
     assert.match(content(comparison), /外した薬 1件.*元の9行目/s);

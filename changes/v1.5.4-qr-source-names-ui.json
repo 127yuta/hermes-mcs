@@ -1,0 +1,10 @@
+{
+  "category": "changed",
+  "title": "読み取り元を「処方せんQR」「電子お薬手帳QR」に統一",
+  "summary": "撮影画面や処方入力、処方履歴で、どちらのQRから読み取ったかを同じ名称で確認できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "「QRを読む」から両方を読み取れます。登録済みのデータや確認の手順は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_scan.js", "mcs/views/local_chat/pharmacy_history.js", "tests/views/local_chat_dom/suites/rx_scan.js"]
+}

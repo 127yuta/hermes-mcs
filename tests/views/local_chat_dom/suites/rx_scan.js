@@ -41,6 +41,8 @@ async function checkScan() {
     };
     sandbox.navigator = {mediaDevices: {getUserMedia: async () => {throw new Error("refused");}}};
     const noCamera = open();
+    assert.equal(noCamera.getAttribute("aria-label"), "処方せんQR・電子お薬手帳QR");
+    assert.equal(content(noCamera.querySelector("h3")), "処方せんQR・電子お薬手帳QR");
     await button(noCamera, "コードを撮る").onclick();
     assert.match(content(noCamera), /カメラを使えません.*手入力/);
     noCamera.leave();
@@ -102,7 +104,7 @@ async function checkScan() {
     }
     answer = {...fixture.mixed, reason: "unrelated", ignored: 1, unreadable: 0, logical_count: 0, detected: 1};
     await send(tailOnly);
-    assert.match(content(tailOnly), /対象外1個.*お薬手帳か処方箋/);
+    assert.match(content(tailOnly), /対象外1個.*処方せんQRか電子お薬手帳QR/);
     answer = {...answer, reason: "no_codes", ignored: 0, detected: 0};
     await send(tailOnly);
     assert.match(content(tailOnly), /コードが見つかりません/);
@@ -144,8 +146,8 @@ async function checkScan() {
     await send(done);
     assert.match(content(done), /分割 全2回の1回目.*今回14日分／全28日分.*リフィル 総使用3回.*何回目かは原本で確認/);
     assert.doesNotMatch(content(done), /撮り直す/);
-    assert.match(content(done), /今回読み取った紙.*総使用2回.*登録済みの指示.*総使用3回/);
-    assert.match(content(done), /今回読み取った紙.*剤1 今回14日分.*登録済みの指示.*訂正後の指示.*剤1 今回8日分.*剤2 今回10日分.*登録 1行目 7日分、2行目 10日分/);
+    assert.match(content(done), /今回読み取った処方せんQR.*総使用2回.*登録済みの指示.*総使用3回/);
+    assert.match(content(done), /今回読み取った処方せんQR.*剤1 今回14日分.*登録済みの指示.*訂正後の指示.*剤1 今回8日分.*剤2 今回10日分.*登録 1行目 7日分、2行目 10日分/);
     assert.ok(button(done, "登録済みの処方を開く（交付日 2024-12-01・処方ID 8）"));
     const jump = button(done, "登録済みの処方を開く（交付日 2024-12-01・処方ID 1）");
     for (const version of [1, 3, undefined]) {
@@ -180,7 +182,7 @@ async function checkScan() {
       registered: [{position: 1, days: 14, times: null}]};
     answer = {...fixture.already_registered, drafts: [{...registered, scanned_fill: scanned, fill: cancelledSplit}]};
     await send(done);
-    assert.match(content(done), /今回読み取った紙.*今回14日分／全28日分.*登録済みの指示.*分割・リフィルの記載なし.*登録 14日分/);
+    assert.match(content(done), /今回読み取った処方せんQR.*今回14日分／全28日分.*登録済みの指示.*分割・リフィルの記載なし.*登録 14日分/);
     assert.equal(content(done).match(/今回14日分/g).length, 1);
     assert.ok(button(done, "処方入力へ").hidden);
     answer = {...answer, drafts: [{...registered, scanned_fill: scanned, fill: null}]};
@@ -603,7 +605,7 @@ async function checkScanQueue() {
     assert.equal(panel.querySelector("form"), null, "choosing a later prescription does not require opening the first");
     assert.equal(document.activeElement, action("A"));
     assert.match(content(panel), /未保存の処方が3件/);
-    assert.match(content(panel), /合成B医院[\s\S]*処方箋[\s\S]*交付日 2026-12-17[\s\S]*RP1・薬品1行/);
+    assert.match(content(panel), /合成B医院[\s\S]*処方せんQR[\s\S]*交付日 2026-12-17[\s\S]*RP1・薬品1行/);
     assert.equal(h.run("editingControls")(panel).length, 3);
     const first = await open("A"), rp = first.grid.rps()[0];
     h.type(first, "13", rp.inputs.days);
@@ -891,6 +893,13 @@ async function checkScanQueueLifetime() {
 }
 
 async function checkScanQueueOrigins() {
+  await withReads([scanDraft("A", "rx")], async ({h, panel}) => {
+    const form = panel.querySelector(".rx-workspace");
+    h.type(form, "", form.querySelector('[name="issued_on"]'));
+    const name = form.querySelector(".rx-read-next").getAttribute("aria-label");
+    assert.match(name, /^交付日へ.*原本の交付日を入力/);
+    assert.doesNotMatch(name, /処方日/);
+  });
   await withReads([scanDraft("A", "techo"), scanDraft("B")], async ({h, panel, action}) => {
     const form = panel.querySelector(".rx-workspace");
     assert.equal(form.querySelector('[name="institution"]').value, "合成B医院");

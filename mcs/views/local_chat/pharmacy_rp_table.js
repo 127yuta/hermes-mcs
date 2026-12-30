@@ -2119,6 +2119,12 @@ function rxTablePages(form, grid, controls) {
     }
     if (!groups.length) return;
     const head = first - table.getBoundingClientRect().top;
+    // In a narrow editor the header can leave room for only one field.
+    // Keep a medicine with its usage, including the spare row for a single prescription.
+    const firstGroup = groups[0], lastDrug = firstGroup.findLast(item => item.drug);
+    const endRow = number === 1 ? groups.at(-1).at(-1) : firstGroup.at(-1);
+    const unit = Math.ceil(head + endRow.bottom - (lastDrug || firstGroup[0]).top);
+    port.style.setProperty("--rx-unit-height", unit + "px");
     const room = Math.floor(port.clientHeight - head);
     if (room <= 0) return;
     const pages = rxTableBreaks(groups, room);
@@ -2169,6 +2175,7 @@ function rxTablePages(form, grid, controls) {
     const part = continued || continues ? "　剤" + start.rp.number + (continued ? "の続き" : "は次へ続く") : "";
     const text = label + part + "　" + (index + 1) + "/" + pages.length + "頁";
     if (range.textContent !== text) range.textContent = text;
+    controls.dataset.singlePage = String(pages.length === 1);
     previous.setAttribute("aria-disabled", String(!index));
     next.setAttribute("aria-disabled", String(index + 1 === pages.length));
   }
@@ -2207,7 +2214,12 @@ function rxTablePages(form, grid, controls) {
     if (!form.isConnected) {disconnect(); return;}
     refresh();
   };
-  const layout = globalThis.ResizeObserver && new ResizeObserver(resize);
+  // Reflow can change the height of the table and the number of page buttons.
+  // Measure after the observer has finished delivering the current layout.
+  const layout = globalThis.ResizeObserver && new ResizeObserver(() => {
+    if (!form.isConnected || !globalThis.requestAnimationFrame) resize();
+    else requestAnimationFrame(resize);
+  });
   // A replacement or a different expanded row can keep exactly the same
   // total height. Only observe changes that pagination itself never writes.
   const changes = globalThis.MutationObserver && new MutationObserver(() => refresh());

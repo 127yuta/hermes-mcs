@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const {StubEvent, document, sandbox, content, find, findAll, button, settle} = require("../runtime");
 const {RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, rxOfficial, rxElectronicLine, rxFillLine, rxChecked,
-  rxWorkspaceHarness, rxRps, rxPreviousRecord} = require("../rx_support");
+  rxOutlookEditor, rxOutlookReply, rxWorkspaceHarness, rxRps, rxPreviousRecord} = require("../rx_support");
 const {collected, whenPharmacy} = require("../registry");
 
 async function checkPrescriptionAutoValuesAfterSaving() {
@@ -811,7 +811,57 @@ async function checkUsagePresetsReviewConcurrentEdit() {
   } finally {h.restore();}
 }
 
+async function checkNextRegularSave() {
+  async function save(expand) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    try {
+      const {form, node, open, grid} = await rxOutlookEditor(h);
+      document.body.append(form);
+      const amount = grid.rows()[0].inputs.amount;
+      h.type(form, "", amount);
+      if (expand) {
+        await open();
+        assert.match(content(node), /必要な欄を確認/);
+        assert.equal(h.posts.length, 0);
+      }
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(h.reviews.length, 0);
+      assert.equal(amount.getAttribute("aria-invalid"), "true");
+      assert.ok(document.activeElement === form.querySelector(".form-problems"));
+      const required = content(document.activeElement);
+      assert.match(required, /用量|1日量/);
+      h.type(form, "1", amount);
+      h.writes["pharmacy/prescription.preview"] = body => rxChecked(body, body.next_regular_outlook ?
+        {next_regular_outlook: rxOutlookReply(body)} : {});
+      let checked, shown;
+      h.review(async options => {
+        const field = options.fields.find(([name]) => name === "次回の定期");
+        const rendered = field[2]();
+        const box = options.controls.map(item => item.querySelector('[name="confirm_periods"]')).find(Boolean);
+        checked = box.checked;
+        if (expand) {
+          node.open = true;
+          await node.ontoggle();
+          shown = content(rendered);
+        }
+        assert.equal(box.checked, checked);
+        return options.collect();
+      });
+      await form.onsubmit({preventDefault() {}});
+      if (expand) assert.match(shown, /次回に照合する/);
+      assert.equal(h.reviews.length, 1);
+      assert.equal(h.created().length, 1);
+      const {request_key, ...sent} = h.created()[0][1];
+      assert.doesNotMatch(JSON.stringify(sent), /next_regular_outlook|candidate_if_same_composition/);
+      form.remove();
+      return {sent, required};
+    } finally {h.restore();}
+  }
+  assert.deepEqual(await save(true), await save(false));
+}
+
 module.exports = [
+  whenPharmacy(collected("1887 checkNextRegularSave", checkNextRegularSave)),
   whenPharmacy(collected("1084-2 checkPrescriptionDailyCount", checkPrescriptionDailyCount)),
   whenPharmacy(collected("1084-2 checkPrescriptionUsageRecovery", checkPrescriptionUsageRecovery)),
   whenPharmacy(collected("1084-2 checkPrescriptionAfterSaving", checkPrescriptionAfterSaving)),

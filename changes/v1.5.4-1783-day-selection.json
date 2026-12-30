@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "処方日数の一括変更で入力欄と対象外の理由を一覧の上に表示",
+  "summary": "「日数だけ違う」で現在の日数を選ぶと、薬が多いときもすぐ下に変更後の日数を入力できます。対象の剤数・薬数と、対象外になった剤の理由も一覧の前で確認できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "個別に日数を直して戻ると、対象から外れた剤を優先して変更前後の日数を表示します。",
+    "対象外の剤は見出しを開くと、薬名と理由をまとめて確認できます。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_rx_batches.js", "docs/specs/pharmacy-prescription-entry.md"]
+}

@@ -462,7 +462,7 @@ function rxPrepEditor(grid, unmark) {
         }
       }
     }
-    return {start, request, matches, review, draw,
+    return {start, request, matches, review, draw, hasControls: () => Boolean(saved || controls.size),
       proposal: (carry, submission) => copying?.proposal(carry, submission),
       copyProblem: carry => copying?.copyProblem(carry),
       editing: plan => copying?.editing(plan),
@@ -833,7 +833,7 @@ function rxPrepEditor(grid, unmark) {
   const comparisonBox = el("div", null, "rx-instruction-comparison", {"aria-live": "polite"});
   comparisonBox.hidden = true;
 
-  const addButton = el("button", "＋ 複雑な調製・投与指示を追加", "text-button rx-ix-add", {type: "button", "aria-expanded": "false"});
+  const addButton = el("button", "＋ 調製・投与指示", "text-button rx-ix-add", {type: "button", "aria-expanded": "false"});
   bar.append(addButton, triggerHint);
   box.append(bar, list, editor);
 

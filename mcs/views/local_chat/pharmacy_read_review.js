@@ -128,7 +128,8 @@ function rxIssueChoice(form, draft) {
     type: "button", "aria-pressed": "false", title: "交付日が調剤日と同じ場合だけ使います（" + date + "）"});
   const box = el("div", null, "rx-kind-field rx-issue-choice");
   field.parentNode.insertBefore(box, field);
-  box.append(field, pick);
+  box.append(field, el("div", null, "rx-issue-source",
+    el("span", "原本で同日と確認したら", "hc-quiet"), pick));
   issued.max = date;
   let chosen = false;
   const sync = selected => {
@@ -154,7 +155,7 @@ function rxIssueChoice(form, draft) {
   };
 }
 function rxIssueBasisLabel(basis) {
-  return {manual: "手入力", same_as_dispensed: "調剤日と同日を指定", rx_51: "処方箋のコード",
+  return {manual: "手入力", same_as_dispensed: "調剤日と同日を指定", rx_51: "処方せんQR",
     corrected: "訂正"}[basis] || "由来の記録なし";
 }
 function rxReadDates(header, source) {
@@ -587,6 +588,184 @@ function rxReadMappings(current) {
       if (expected === turn && current()) box.replaceChildren(readProblem("用法の対応を読めませんでした。", error, load));
     }
   };
-  return card("用法の対応", [el("p", "お薬手帳や処方箋から読み取った用法と、登録のときに選んだ用法の組み合わせです。次から自動で入ります。", "hc-quiet"),
+  return card("用法の対応", [el("p", "処方せんQRや電子お薬手帳QRから読み取った用法と、登録のときに選んだ用法の組み合わせです。次から自動で入ります。", "hc-quiet"),
     el("button", "一覧を開く", "button", {type: "button", onclick: load}), box]);
+}
+
+// Only the server decides which evidence can be compared. Keep equal values, warnings and unknowns visible.
+function rxSavedEvidence(item, data) {
+  const roles = {previous_regular: "前回の定期", previous_temporary: "前回の臨時", do_source: "Do元", paper_qr: "処方せんQR",
+    original: "原指示", effective: "照会後の指示", draft: "入力", saved: "保存版", proposal: "交付案", actual: "調剤実績",
+    notebook_actual: "手帳の実績", residual_applied: "残薬充当", supply_reduction: "交付減"};
+  const flags = {cancelled: "取消済み", same_day_cancelled: "同日取消", other_source: "処方元が異なる",
+    other_prescription: "別の処方・版", unidentified: "対応未確認", latest_is_other_temporary: "直近の臨時とは別",
+    temporary_order_unknown: "臨時との順序は未確認"};
+  const fields = {days: "日数", quantity: "数量", times: "回数", dose: "1回量"};
+  const states = {blank: "空欄", unfetched: "未取得", unconfirmed: "未確認"};
+  const reasons = {no_base: "原指示を確認できません", no_input: "入力を確認できません",
+    type_mismatch: "形式が異なります", value_conflict: "記録が一致しません"};
+  const title = {manual_only: "手入力のみ", notebook_only: "手帳の実績のみ"}[item.input_path];
+  const result = title ? [el("strong", title)] : [];
+  const table = el("div", null, "rx-evidence-table", {role: "table", "aria-label": "根拠別の記録"},
+    el("div", null, "", {role: "row"}, el("span", "根拠・日付", "", {role: "columnheader"}),
+      el("span", "項目・値", "", {role: "columnheader"})));
+  for (const e of item.evidence) {
+    const source = el("div", null, "", {role: "rowheader"}, el("strong", roles[e.role] || "種別未確認"),
+      el("small", e.issued_on || "日付未確認", "hc-quiet"));
+    if (e.prescription_id) source.append(el("small", "処方" + e.prescription_id +
+      (e.prescription_version ? "・第" + e.prescription_version + "版" : ""), "hc-quiet"));
+    for (const key of e.flags) source.append(el("span", flags[key] || "要確認", "hc-caution"));
+    const value = e.state === "recorded" || e.state === "explicit_zero" ?
+      String(e.value) + (e.unit || "") + (e.state === "explicit_zero" ? "（明示ゼロ）" : "") : states[e.state] || "未確認";
+    table.append(el("div", null, "", {role: "row"}, source,
+      el("div", null, "", {role: "cell"}, el("small", fields[e.field] || e.field, "hc-quiet"), el("strong", value))));
+  }
+  if (item.evidence.length) result.push(table);
+  for (const entry of item.not_compared) result.push(el("p", (fields[entry.field] || entry.field) + "　" +
+    (reasons[entry.reason] || "比較できません"), "hc-caution"));
+  if (item.excluded_entries) result.push(el("p", "対象外の記録 " + item.excluded_entries + "件", "hc-quiet"));
+  // This section never adds an editable row or assumes the earlier prescription was regular.
+  if (data.unlisted_status === "ok" && (data.unlisted.length || data.unlisted_held)) {
+    const heading = el("summary", "今回記載のない薬");
+    const box = el("details", null, "", heading);
+    for (const entry of data.unlisted) {
+      const src = entry.source;
+      box.append(el("strong", "元の処方" + src.source_prescription_id + "・第" + src.source_prescription_version +
+        "版・" + src.source_position + "行目"));
+      for (const basis of entry.non_dispensed_basis) box.append(el("p", "処方" + basis.prescription_id + "・第" +
+        basis.prescription_version + "版　非交付（調整" + basis.adjustment_id + "・第" + basis.version + "版）"));
+      box.append(el("p", "今回記載なし"));
+    }
+    if (data.unlisted_held) box.append(el("p", "照合保留 " + data.unlisted_held + "件", "hc-caution"));
+    box.append(el("button", "今回記載のない薬に戻る", "text-button", {type: "button", onclick: () => {
+      box.open = false;
+      heading.focus();
+    }}));
+    result.push(box);
+  } else if (data.unlisted_status !== "ok") result.push(el("p", "今回記載のない薬　未取得", "hc-quiet"));
+  return result;
+}
+
+// A saved position can have gaps. Match the original ordinal through the edition's position map,
+// never by the order of the edited table, a name search, or the index of the returned summary.
+function rxSavedComparison(grid, rail, record) {
+  const reads = sectionRuntime({turn: 0}, "turn");
+  let active;
+  const collapse = () => {
+    active.panel.remove();
+    active.button.setAttribute("aria-expanded", "false");
+    active.button.removeAttribute("aria-controls");
+  };
+  const clear = () => {
+    if (!active) return;
+    reads.cancel();
+    collapse();
+    active.summary.textContent = "";
+    active = null;
+  };
+  const check = () => {
+    if (active && !active.live()) clear();
+  };
+  const place = () => {
+    check();
+    if (!active?.panel.parentNode) return;
+    const {panel, host} = active;
+    const destination = typeof getComputedStyle === "function" && getComputedStyle(rail).display !== "none" ? rail : host;
+    if (panel.parentNode === destination) return;
+    const field = panel.contains(document.activeElement) ? document.activeElement :
+      document.activeElement === document.body && active.displaced;
+    active.displaced = null;
+    destination.insertBefore(panel, destination === rail ? rail.firstElementChild : null);
+    if (field) field.focus({preventScroll: true});
+    if (field) field.scrollIntoView?.({block: "nearest"});
+  };
+  const bind = (row, eligible, residual) => {
+    const rx = record(), ordinal = row.loadedPosition, saved = rx.lines[ordinal - 1];
+    const button = el("button", "保存版を比較", "text-button", {type: "button", "aria-expanded": "false"});
+    const summary = el("span", "", "", {role: "status"});
+    const host = el("div", null, "rx-evidence-host", summary, button);
+    row.moreLabel.after(host);
+    const panel = el("section", null, "rx-evidence", {id: "rx-evidence-" + ++recordControlId, "aria-label": saved.drug_name + "の根拠"});
+    const allowed = () => hc.resident && hc.staff.some(staff => staff.staff_id === hc.actor && staff.active) && eligible();
+    let shown = false;
+    const back = field => {
+      if (active?.panel !== panel) return;
+      if (!active.live()) return clear();
+      collapse();
+      if (rxShown(field)) {
+        field.focus({preventScroll: true});
+        field.scrollIntoView?.({block: "nearest", inline: "nearest"});
+      }
+    };
+    const close = el("button", "薬に戻る", "text-button", {type: "button", onclick: () => back(button)});
+    // A container query can hide the rail and blur its button before the resize observer runs.
+    panel.addEventListener("focusout", event => {
+      if (active?.panel === panel && !event.relatedTarget && panel.parentNode === rail &&
+          getComputedStyle(rail).display === "none") active.displaced = event.target;
+    });
+    panel.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || rxEditingKey(event) || event.target.closest("details")?.open) return;
+      event.preventDefault();
+      back(button);
+    });
+    async function load(expand) {
+      const scope = grid.operationScope();
+      const live = () => scope() && allowed() && record() === rx && rxShown(button) && grid.table.contains(row) &&
+        row.closest("form")?.entryResume.ready();
+      if (!live()) return;
+      const revision = active?.panel === panel && active.revision;
+      clear();
+      active = {host, panel, summary, button, live};
+      const read = reads.begin();
+      summary.textContent = "保存版を照合中…";
+      try {
+        const data = await api("hc/pharmacy/prescriptions", {part: "source-comparison", patient: rx.patient_id,
+          id: rx.prescription_id, version: rx.version, ...(revision && {revision})}, {signal: read.signal});
+        if (!read.current()) return;
+        if (!live()) return clear();
+        const {positions, rows} = data;
+        if (data.disabled !== false || data.patient_id !== rx.patient_id || data.prescription_id !== rx.prescription_id ||
+            data.version !== rx.version || typeof data.revision !== "string" || !data.revision || revision && data.revision !== revision ||
+            positions.length !== rx.lines.length || rows.length !== positions.length || data.row_count !== rows.length ||
+            new Set(positions).size !== positions.length || positions.some((p, i) => !Number.isSafeInteger(p) || p < 1 ||
+              rx.lines[i].position != null && rx.lines[i].position !== p)) throw new Error();
+        const position = positions[ordinal - 1], matches = rows.filter(r => r.line_no === position), [item] = matches;
+        if (matches.length !== 1 || item.drug_name !== saved.drug_name) throw new Error();
+        active.revision = data.revision;
+        summary.textContent = item.summary || (item.summary_status === "unchanged" ? "比較した項目は同じです" : "比較できません");
+        if (!expand) return;
+        const ref = item.return_ref;
+        panel.replaceChildren(el("div", null, "rx-evidence-head", el("strong", saved.drug_name), close),
+          ...rxSavedEvidence(item, data));
+        if (rxShown(residual) && ref && ref.prescription_id === rx.prescription_id && ref.version === rx.version && ref.old_line === position)
+          panel.append(el("button", "残薬調整へ", "text-button", {type: "button", onclick: () => back(residual)}));
+        button.setAttribute("aria-controls", panel.id);
+        button.setAttribute("aria-expanded", "true");
+        host.append(panel);
+        place();
+        if (document.activeElement === button) {
+          close.focus({preventScroll: true});
+          panel.scrollIntoView?.({block: "start", inline: "nearest"});
+        }
+      } catch {
+        if (!read.current()) return;
+        if (!live()) return clear();
+        active.revision = null;
+        summary.textContent = "照合できません。処方の版を確認し、再度比較してください。";
+      }
+    }
+    button.onclick = () => panel.parentNode ? back(button) : load(true);
+    const refresh = () => {
+      host.hidden = !allowed() || record() !== rx;
+      button.setAttribute("aria-label", row.drugLabel + " " + saved.drug_name + "の保存版を比較");
+      if (!host.hidden && !shown && rxShown(button)) load(false);
+      shown = !host.hidden;
+      check();
+    };
+    return {refresh, dispose: () => {
+      if (active?.panel === panel) clear();
+      host.remove();
+    }};
+  };
+  return {record, bind, place, check, clear};
 }

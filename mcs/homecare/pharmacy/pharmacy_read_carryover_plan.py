@@ -1,4 +1,4 @@
-"""紙QR・手帳QR・手入力の未指示調剤案に対し、前回調剤構成照合と未解決81/181/281保護を純粋計算で返す（#1873 / #1752-1）。"""
+"""処方せんQR・電子お薬手帳QR・手入力の未指示調剤案に対し、前回調剤構成照合と未解決81/181/281保護を純粋計算で返す（#1873 / #1752-1）。"""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -248,7 +248,7 @@ def _continuation(current, cur_lines, cur_to_prev):
                 else "non_regular_line_excluded" if r.get("line_kind") != "regular" else "no_confirmed_previous_line" if r["position"] not in cur_to_prev else None,)]
 
 def plan_read_carryover(current, previous, *, entry_route, protected=None, line_matches=None, disabled=False, read=None):
-    """紙QR・手帳QR・手入力・前回Doの未指示調剤案を副作用なしで算出する。"""
+    """処方せんQR・電子お薬手帳QR・手入力・前回Doの未指示調剤案を副作用なしで算出する。"""
     _req(isinstance(current, dict) and isinstance(current.get("lines"), list) and (current.get("mixes") is None or isinstance(current.get("mixes"), list)) and current.get("prescription_kind") in (None, "", "regular", "temporary") and all(current.get(k) is None or positive(current.get(k)) for k in ("patient_id", "source_key")) and all(current.get(k) is None or isinstance(current.get(k), str) for k in ("institution", "department")) and all(_mix_shape(m) for m in (current.get("mixes") or ())), "current")
     _req((previous is None or isinstance(previous, dict)) and isinstance(entry_route, str) and entry_route in ENTRY_ROUTES and type(disabled) is bool, "entry_route")
     protected, cur_lines, by_pos, by_rp = _validate_protected(protected), current["lines"], {}, {}
