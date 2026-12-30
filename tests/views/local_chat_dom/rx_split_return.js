@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {button, content, document, settle} = require("./runtime");
+const {button, content, document, listeners, settle, StubEvent} = require("./runtime");
 const {rxWorkspaceHarness, rxPreviousRecord} = require("./rx_support");
 
 function comparison(status) {
@@ -101,6 +101,48 @@ async function checkSplitReturn() {
       assert.equal(control("proc_method").value, "crush");
       assert.equal(JSON.stringify(grid.collect()), state);
     }
+
+    // A browser scrolls the composing memo into view on blur. Only the validated
+    // click may focus the link and end composition, never the press or release.
+    memo.focus();
+    form.listeners.compositionstart({target: memo});
+    h.writes[route] = () => comparison("changed");
+    await resume();
+    const jump = notice.querySelector("button"), days = grid.rpOf(a).inputs.days;
+    const pointer = (type, pointerId) => Object.assign(new StubEvent(type, {bubbles: true, cancelable: true}),
+      {button: 0, pointerId, pointerType: "touch"});
+    const composing = () => assert.ok(document.activeElement === memo && form.rxComposing === memo);
+    assert.equal(jump.dispatchEvent(pointer("pointerdown", 1)), false);
+    listeners.pointercancel.at(-1)(pointer("pointercancel", 1));
+    composing();
+    for (const [key, value] of [["patient", 2], ["readOnly", true]]) {
+      const original = h.model[key];
+      assert.equal(jump.dispatchEvent(pointer("pointerdown", 2)), false);
+      h.model[key] = value;
+      listeners.pointerup.at(-1)(pointer("pointerup", 2));
+      jump.click();
+      composing();
+      h.model[key] = original;
+    }
+    const focus = jump.focus;
+    jump.focus = function() {
+      composing();
+      form.listeners.compositionend({target: memo});
+      focus.call(this);
+    };
+    assert.equal(jump.dispatchEvent(pointer("pointerdown", 3)), false);
+    listeners.pointerup.at(-1)(pointer("pointerup", 3));
+    composing();
+    jump.click();
+    jump.focus = focus;
+    assert.ok(document.activeElement === days && !form.rxComposing);
+    assert.deepEqual([memo.value, memo.selectionStart, memo.selectionEnd], ["合成の加工メモ", 1, 4]);
+    assert.equal(JSON.stringify(grid.collect()), state);
+    button(grid.rpOf(a), "照合結果に戻る").click();
+    assert.ok(document.activeElement === jump);
+    assert.equal(jump.dispatchEvent(pointer("pointerdown", 4)), true);
+    listeners.pointercancel.at(-1)(pointer("pointercancel", 4));
+    memo.focus();
 
     // A later interruption owns the comparison. A stale reply cannot hide its warning or revive the old cursor.
     let finish;

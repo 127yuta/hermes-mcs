@@ -1951,6 +1951,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const {pointerId} = event, controller = new AbortController();
     const options = {capture: true, signal: controller.signal};
     const held = {};
+    // Blurring a composing field can scroll it into view before mouseup,
+    // moving the evidence link away from the pointer. Leave focus in the
+    // editor until a real click passes the link's ownership checks.
+    const jump = form.rxComposing && event.target?.closest("button");
+    if (jump?.closest(".rx-evidence-status")) {
+      held.jump = jump;
+      event.preventDefault();
+    }
     held.done = new Promise(resolve => {
       held.finish = () => {
         controller.abort();
@@ -2185,8 +2193,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
   };
   form.entryResume = {...resume, beginEdition, deferConflict,
-    toEvidence: (input, button) => navigation.move({input}, {label: "照合結果", heading: message,
-      restore: same => ({field: same && button, heading: message})})};
+    toEvidence: (input, button) => {
+      if (press?.jump === button && form.rxComposing) button.focus({preventScroll: true});
+      if (!form.contains(button) || !resume.ready()) return;
+      // Keep the focused control visible even when its context cannot fit at high zoom.
+      const showTogether = (context, field) => {
+        context.scrollIntoView?.({block: "nearest", inline: "nearest"});
+        field.scrollIntoView?.({block: "nearest", inline: "nearest"});
+      };
+      const actions = input.closest(".rx-usage")?.querySelector(".rx-instruction-meta");
+      const restore = same => ({field: same && button, heading: message,
+        afterFocus: () => showTogether(button.closest(".rx-evidence-status"), button)});
+      if (navigation.move({input}, {label: "照合結果", heading: message, actions, restore}) &&
+          actions?.contains(navigation.back)) showTogether(navigation.back, input);
+    }};
   form.usageSearchScope = () => rxWriteScope(form, patientId).visible;
   form.drugSearchScope = () => {
     const scope = rxWriteScope(form, patientId), version = edits;
