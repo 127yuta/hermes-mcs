@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {document, sandbox, content, button, settle} = require("../runtime");
+const {document, sandbox, content, button, settle, StubEvent} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxFillLine, rxOfficial, rxChecked,
   RX_TEST_AM, RX_TEST_MEALS} = require("../rx_support");
@@ -487,6 +487,51 @@ async function medicationBinding() {
     await submit();
     assert.deepEqual(h.updated()[0][1].values.medication_changes, []);
     assert.deepEqual(h.updated()[0][1].values.medication_withdrawals, [{number: 1, reason: "withdrawn"}]);
+  } finally {done();}
+}
+
+async function medicationReturnAfterEdit() {
+  const {h, grid, med, form, field, set, rx, done} = medicationCase([], false);
+  const remember = node => {
+    assert.ok(document.activeElement === node);
+    node.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+  };
+  try {
+    await settle();
+    button(form, "処方内容").click();
+    const previous = {prescription_id: 31, version: 2, issued_on: "2027-01-01"};
+    const refs = rx.lines.map((line, i) => ({position: i + 1, rp_no: line.rp_no, bucket: "dispensing_changed",
+      drug_name: line.drug_name, source: {...previous, position: i + 1}, basis_kinds: ["one_pack"]}));
+    h.writes["pharmacy/prescription.preview"] = request => rxChecked(request, {
+      medication_changes: request.values.medication_changes, medication_withdrawals: request.values.medication_withdrawals,
+      previous, comparison_state: "ok", line_pairs: [[1, 1], [2, 2]],
+      marks: {lines: [], missing: [], groups: [], mixes: []},
+      entry_summary: {status: "ready", dispensing: {show_comparison: true, changed_count: 2},
+        references: {dispensing_changed: refs}},
+    });
+    med.open(grid.rows()[1]);
+    set({role: "unknown", relation: "unknown", evidence: "unknown", pending_reason: "relation"});
+    button(form, "変更を反映").click();
+    h.flush(); await settle();
+    for (const action of ["変更を反映", "やめる"]) {
+      med.targets()[0].click();
+      remember(field("previous"));
+      button(form.querySelector(".rx-med-editor"), action).click();
+      const origin = med.targets()[0];
+      remember(origin);
+      h.flush(); await settle();
+      const before = JSON.stringify(grid.collect()), calls = h.posts.length;
+      const summary = form.querySelector(".rx-entry-summary");
+      assert.match(content(summary), /変更 2薬/);
+      button(summary, "変更 2薬").click();
+      assert.ok(document.activeElement === grid.rows()[0].inputs.drug_name);
+      button(form.querySelector(".rx-change-tour"), "次へ").click();
+      assert.ok(document.activeElement === grid.rows()[1].inputs.drug_name);
+      button(form, "元の位置へ").click();
+      assert.ok(document.activeElement === origin, action);
+      assert.equal(JSON.stringify(grid.collect()), before);
+      assert.equal(h.posts.length, calls);
+    }
   } finally {done();}
 }
 
@@ -1786,6 +1831,7 @@ async function medicationOverlap() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1793 薬の変更を閉じて比較した後もその薬の操作に戻る", medicationReturnAfterEdit)),
   whenPharmacy(collected("1760 reopen a saved reason without withdrawing the unchanged judgment", medicationRetainedReason)),
   whenPharmacy(collected("1760 retain a start reason without a previous prescription", medicationStartReason)),
   whenPharmacy(collected("1760 a late original cannot reset an edited, cleared or switched reason", medicationLateOriginal)),
