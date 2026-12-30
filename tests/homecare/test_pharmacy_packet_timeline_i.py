@@ -122,14 +122,14 @@ class PacketTimelineI(TestCase):
         self.assertEqual(old["entry_method"], "copy" if copy else "manual")
         if copy:
             self.assertEqual(old["copy_origin"], dict(kind="previous_do", source_version=prior["version"]))
-        key, = self.db.execute("SELECT order_id FROM pharmacy_dispensing_orders WHERE prescription_id=?",
+        (order_id,), = self.db.execute("SELECT order_id FROM pharmacy_dispensing_orders WHERE prescription_id=?",
                                (old["prescription_id"],))
-        order = homecare_api.read(self.db, "pharmacy/dispensing.order", dict(id=key[0]), **self.options)["record"]
+        order = homecare_api.read(self.db, "pharmacy/dispensing.order", dict(id=order_id), **self.options)["record"]
         started = self.write("dispensing.step", id=order["order_id"], step="packaging", action="start",
                              expected_digest=order["current_digest"], expected_version=order["version"])["record"]
         self.assertEqual(started["content_version"], old["version"])
-        key = old["prescription_id"]
-        working = load_courses(self.db, self.patient, {key})[key]
+        rx_id = old["prescription_id"]
+        working = load_courses(self.db, self.patient, {rx_id})[rx_id]
         event, = case["events"]
         lot, = case["stock"]
         self.assertEqual((event["detail"]["old_pack"], lot["lines"], lot["amount"], lot["unit"]),
@@ -185,13 +185,20 @@ class PacketTimelineI(TestCase):
         self.assertEqual(revised["lines"][1], original["lines"][1])
         for field in ("started_on", "ended_on", "dosage"):
             self.assertEqual(revised["lines"][0][field], original["lines"][0][field])
-        # 再分包を中止などに置き換えない。現行の処方変更にはロット・回収の保存経路がない。
+        # 他の欄が有効なことを確かめ、再分包を処方変更の種類としては登録できないことを試す。
         before = self.db.total_changes
-        with self.assertRaises(InvalidFields) as error:
-            self.write("prescription.preview", id=revised["prescription_id"], expected_version=revised["version"],
-                       values=dict(medication_changes=[dict(relation=event["action"], previous=dict(position=1),
-                                                            confirmation="pending", pending_reason="relation")]))
-        self.assertEqual(error.exception.fields, ["medication_changes.1"])
+        base = dict(id=revised["prescription_id"], expected_version=revised["version"])
+        previous = dict(prescription_id=original["prescription_id"], version=original["version"], position=1)
+        item = dict(position=1, previous=previous, role="continue", evidence="unknown",
+                    confirmation="pending", pending_reason="relation")
+        control = self.write("prescription.preview", **base,
+                             values=dict(medication_changes=[dict(item, relation="unknown")]))
+        values = dict(medication_changes=[dict(item, relation=event["action"])])
+        for operation, extra in (("preview", {}), ("update", {"expected_digest": control["digest"]})):
+            with self.subTest(operation=operation):
+                with self.assertRaises(InvalidFields) as error:
+                    self.write("prescription." + operation, **base, values=values, **extra)
+                self.assertEqual(error.exception.fields, ["medication_changes.1"])
         self.assertEqual(self.db.total_changes, before)
         result = self.impact(revised)
         self.assertEqual(result["slots"], [])
