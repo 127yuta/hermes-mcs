@@ -102,7 +102,7 @@ class SupplyTimelineB(TestCase):
         return source
 
     def test_b02_b03_only_a_confirmed_count_gives_the_tabled_dates(self):
-        # 観測は処方元ごとに1件で、薬ごとの残り日数は保存できない。正解表の「A だけが対象」は確かめられない。
+        # 同じ訪問で数えた残り日数は処方元ごとに記録し、薬ごとには保存できない。正解表の「A だけが対象」は確かめられない。
         for case_id in ("B02", "B03"):
             for variant in ("base", "other"):
                 with self.subTest(case_id, variant=variant):
