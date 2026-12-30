@@ -1,0 +1,166 @@
+"""紙の特殊日程を転記するまでの残薬換算・継続案。すべて合成の処方。"""
+from copy import deepcopy
+from unittest.mock import Mock, patch
+
+from homecare_store import Conflict
+from pharmacy_carryover_evidence import Evidence
+import pharmacy_regular_continuation as continuation
+from pharmacy_residuals import _plan, day_reasons
+from pharmacy_rp_split_plan import _amount
+
+
+HOLD = "paper_schedule_untranscribed"
+
+
+def _rx(text="隔日"):
+    lines = [{"rp_no": n, "position": n, "line_kind": "regular", "daily_quantity": 1, "quantity_unit": "錠",
+              "days": 14, "direction": {"form": "1", "supplements": []},
+              "drug_code": f"99999999{n}", "code_system": "mhlw_medicine"} for n in (1, 2)]
+    original = [{"origin_position": n, "origin_key": f"synthetic-{n}", "drug_code": line["drug_code"],
+                 "code_system": line["code_system"]} for n, line in enumerate(lines, 1)]
+    original[0]["usage_supplements"] = [{"kind": "5", "text": text}]
+    return {"lines": lines, "paper_origin": {"lines": original, "trace": {"row_ids": [1, 2], "excluded": []}},
+            "instructions": [], "prescription_kind": "regular", "issued_on": "2026-12-28", "patient_id": 1,
+            "version": 1, "prescription_id": 1}
+
+
+def test_untranscribed_only_on_original_line():
+    for text in ("隔日", "１日おき", "２日に１回", "休 薬", "漸減", "交互"):
+        rx = _rx(text)
+        original = deepcopy(rx)
+        assert day_reasons(rx, proposed_days=21) == [HOLD, ""]
+        assert rx == original
+        rx["lines"].reverse()
+        trace = rx["paper_origin"]["trace"]
+        trace["row_ids"] = [2, 1]
+        assert day_reasons(rx) == ["", HOLD]
+        trace.update(row_ids=[2, None], excluded=[1])
+        assert day_reasons(rx) == ["", ""]
+    for text in ("１日に１回", "毎日", "一包化", "12日ごと"):
+        assert day_reasons(_rx(text)) == ["", ""]
+    rx = _rx()
+    del rx["paper_origin"]["trace"]
+    assert day_reasons(rx) == [HOLD, ""]
+    rx["lines"][1].update(drug_code=rx["lines"][0]["drug_code"])
+    assert day_reasons(rx) == ["", ""]
+    del rx["paper_origin"]
+    assert day_reasons(rx) == ["", ""]
+    rx["copy_origin"] = {"kind": "previous_do"}
+    assert day_reasons(rx) == ["", ""]
+
+
+def test_supplement_kinds_and_spacing():
+    rx = _rx()
+    line, target = rx["lines"][0], rx["paper_origin"]["lines"][0]
+    target["usage_supplements"] = []
+    target["supplements"] = [{"kind": "1", "text": "一包化"}, {"kind": "3", "text": "変更不可"}]
+    assert day_reasons(rx) == ["", ""]
+    target["usage"] = "朝食後 隔日"
+    assert day_reasons(rx)[0] == HOLD
+    line["interval_days"] = 2
+    assert day_reasons(rx)[0] == "schedule"
+    del target["usage"]
+    target["supplements"].append({"kind": "5", "text": "休薬"})
+    assert day_reasons(rx)[0] == HOLD
+    del line["interval_days"]
+    for kind, text in (("1", "漸減"), ("3", "隔日")):
+        target["usage_supplements"] = [{"kind": kind}]
+        line["direction"]["supplements"] = [{"kind": kind, "text": text}]
+        assert day_reasons(rx)[0] == HOLD
+        line["direction"]["supplements"].append({"kind": "5", "text": "休薬"})
+        assert day_reasons(rx)[0] == "schedule"
+        line["direction"]["supplements"] = [{"kind": "5", "text": "水で服用"}]
+        assert day_reasons(rx)[0] == HOLD
+
+
+def test_only_applicable_confirmed_schedule_counts():
+    for text, pattern in (("隔日", "every_other_day"), ("休薬", "cycle"), ("交互", "alternating"), ("漸減", "titration")):
+        rx = _rx(text)
+        rx["lines"][0]["started_on"] = "2027-01-01"
+        rule = {"kind": "schedule", "targets": [{"scope": "line", "number": 2}],
+                "status": "confirmed", "value": {"pattern": pattern}}
+        rx["instructions"] = [rule]
+        assert day_reasons(rx) == [HOLD, "schedule"]
+        rule["targets"] = [{"scope": "rp", "number": 1}]
+        assert day_reasons(rx) == ["schedule", ""]
+        rule["starts_on"] = "2027-02-01"
+        assert day_reasons(rx)[0] == HOLD
+        del rule["starts_on"]
+        rule["status"] = "pending"
+        assert day_reasons(rx)[0] == HOLD
+        rule["status"] = "confirmed"
+        for other in ("daily", "weekdays"):
+            rule["value"] = {"pattern": other}
+            assert day_reasons(rx)[0] == HOLD
+
+
+def test_current_or_previous_paper_holds_period_only():
+    for side in ("previous", "current", None):
+        previous, current = _rx(), _rx()
+        previous.update(period_confirmed_by=1, period_confirmed_at=1.0)
+        for line in previous["lines"]:
+            line.update(started_on="2026-12-18", ended_on="2026-12-31")
+        if side != "previous":
+            del previous["paper_origin"]
+        if side != "current":
+            del current["paper_origin"]
+        before, now = day_reasons(previous), day_reasons(current)
+        evidence = Evidence(previous, current, {1: 1, 2: 2}, [None, None])
+        evidence._schedules()
+        if side:
+            fact, = evidence.items[1]
+            assert fact["reference"]["scope"] == side and fact["reasons"] == [HOLD]
+            assert fact["period"] and not fact["packing"]
+        assert not evidence.items[2]
+        for n in (1, 2):
+            entry = {"current_line": continuation._judged_line(current, n, {}, now),
+                     "previous_line": continuation._judged_line(previous, n, {}, before),
+                     "previous_prescription": previous}
+            result = continuation.evaluate_line(current, entry)
+            if n == 1 and side:
+                assert result["decision"] == continuation.REFERENCE_ONLY and HOLD in result["reasons"]
+                assert result["auto_started_on"] is result["auto_ended_on"] is None
+            else:
+                assert result["auto_started_on"] == "2027-01-01"
+
+
+def test_missing_draft_instructions_without_previous_match():
+    rx = _rx()
+    for key in ("instructions", "version", "prescription_id"):
+        del rx[key]
+    rx["lines"][0]["direction"]["supplements"] = [{"kind": "5", "text": "水で服用"}]
+    original = deepcopy(rx)
+    matches = [{"source": None, "reasons": ["ambiguous_line"]} for _ in rx["lines"]]
+    rows = [{"position": pos, "source": None, "packing": [], "period": {"reasons": []}, "evidence": []}
+            for pos in (1, 2)]
+    carried = {"revision": "r", "history": {"source": "ok"}, "rows": rows}
+    with (patch.object(continuation.homecare_links, "require_patient_scope"),
+          patch.object(continuation.review, "preview_references", return_value={"matches": matches}),
+          patch.object(continuation.carryover, "read", return_value=carried),
+          patch.object(continuation, "_previous_products", return_value=frozenset())):
+        a, b = continuation.read(Mock(in_transaction=True), rx, Mock())["lines"]
+    assert rx == original
+    assert a["decision"] == continuation.REFERENCE_ONLY and HOLD in a["reasons"], a
+    assert a["auto_started_on"] is a["auto_ended_on"] is None and HOLD not in b["reasons"]
+    assert day_reasons(dict(rx, version=1)) == ["unconfirmed", "unconfirmed"]
+
+
+def test_residual_quantity_preserved_without_days_or_end():
+    rx = _rx("休薬")
+    rx.update(institution="", department="", prescriber="", prep_groups=[], mixes=[])
+    line = rx["lines"][0]
+    line.update(started_on="2027-01-01", drug_name="合成薬A")
+    count = dict(item_key=1, reuse=True, removed=False, taken_at=None, taken_quantity=None, visit_id=None,
+                 quantity=7, unit="錠", drug_code=line["drug_code"], code_system=line["code_system"])
+    db = Mock()
+    db.execute.return_value.fetchone.side_effect = [(0,), None, (0,), None]
+    try:
+        _plan(db, count, rx, {"days": 7}, [])
+    except Conflict as error:
+        assert str(error) == "residual_days_unavailable"
+    else:
+        raise AssertionError("未転記の薬で日数を受け付けた")
+    plan = _plan(db, count, rx, {"used_quantity": 7}, [])
+    assert plan["used_quantity"] == 7 and plan["suggested_days"] is plan["suggested_end"] is None
+    assert _amount(count, rx, 1, True) == {"quantity": 7, "unit": "錠", "days": None}
+    assert _amount(count, rx, 2, True)["days"] == 7

@@ -941,6 +941,82 @@ def _paper_targets(current, lines):
     return _unique_targets([_paper_candidates(line, paper_lines, registered) for line in lines])
 
 
+PAPER_SCHEDULE_UNTRANSCRIBED = "paper_schedule_untranscribed"
+_PAPER_USAGE_SCHEDULE_KINDS = {"1": "taper", "3": "alternate_day"}
+_PAPER_SCHEDULE_TEXT = (
+    ("alternate_day", re.compile(r"隔日|(?<![0-9一二三四五六七八九十])(?:[1一]日(?:おき|置き)|[2二]日(?:ごと|毎|に[1一]回))")),
+    ("drug_holiday", re.compile(r"休薬|服薬休止|服用休止")),
+    ("taper", re.compile(r"漸減")),
+    ("alternating", re.compile(r"交互")),
+)
+
+
+def _paper_schedule_text_kinds(text):
+    """用法の続きや補足用法にある日程語だけを種類へ写す。日付や周期はここで作らない。"""
+    if not isinstance(text, str):
+        return set()
+    compact = "".join(unicodedata.normalize("NFKC", text).split())
+    return {kind for kind, pattern in _PAPER_SCHEDULE_TEXT if pattern.search(compact)}
+
+
+def _paper_schedule_kinds(target):
+    """紙原行に残る隔日・休薬・漸減・交互の種類。一包化や変更不可の補足区分と混ぜない。"""
+    kinds = set()
+    if not isinstance(target, dict):
+        return kinds
+    kinds.update(_paper_schedule_text_kinds(target.get("usage")))
+    for item in target.get("usage_supplements") or ():
+        if not isinstance(item, dict):
+            continue
+        if kind := _PAPER_USAGE_SCHEDULE_KINDS.get(item.get("kind")):
+            kinds.add(kind)
+        kinds.update(_paper_schedule_text_kinds(item.get("label")))
+        kinds.update(_paper_schedule_text_kinds(item.get("text")))
+    for item in target.get("supplements") or ():
+        if not isinstance(item, dict):
+            continue
+        # 薬品補足区分の1・3は一包化・変更不可なので、種別番号だけでは日程とみなさない。
+        kinds.update(_paper_schedule_text_kinds(item.get("label")))
+        kinds.update(_paper_schedule_text_kinds(item.get("text")))
+    return kinds
+
+
+def _transcribed_schedule_kinds(line):
+    """登録行の用法補足と服用間隔に写された日程の種類。無関係な自由文では埋めない。"""
+    kinds = set()
+    interval, alternate = directions.spacing(line)
+    if interval == 2 or alternate:
+        kinds.add("alternate_day")
+    for item in (line.get("direction") or {}).get("supplements", ()):
+        if item["kind"] == "1":
+            kinds.add("taper")
+        if item["kind"] in ("1", "3", "5"):
+            kinds.update(_paper_schedule_text_kinds(item.get("text")))
+    return kinds
+
+
+def _confirmed_schedule_kind(rule):
+    """同じ日程の確定指示だけを転記とみなす。毎日や漸増では原文の未転記を消さない。"""
+    if rule.get("kind") != "schedule" or rule.get("status") != "confirmed":
+        return None
+    value = rule.get("value") or {}
+    pattern = value.get("pattern")
+    if pattern == "titration" and value.get("direction") == "increase":
+        return None
+    return {"every_other_day": "alternate_day", "cycle": "drug_holiday",
+            "alternating": "alternating", "titration": "taper"}.get(pattern)
+
+
+def has_untranscribed_special_schedule(target, line, schedules):
+    """登録行とその対象期間・時点に絞った追加指示を照合する。原本から日程は生成しない。"""
+    needed = _paper_schedule_kinds(target)
+    if not needed:
+        return False
+    needed -= _transcribed_schedule_kinds(line)
+    needed.difference_update(map(_confirmed_schedule_kind, schedules))
+    return bool(needed)
+
+
 def _legacy_codes(target, line):
     """旧版は薬と用法、内訳まで一致しなければ、元のコードを現在の量に割り当てない。"""
     if target and (line.get("dosage") or {}).get("portions") and _same_legacy_dose(target, line):
