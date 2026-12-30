@@ -369,7 +369,7 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
   } else {
     if (!canLink && !books?.size) return null;
     if (canLink) container.append(rxLabeled("一緒に登録する調剤資料", select));
-    select.append(el("option", "登録する資料を選択", "", {value: "choose", disabled: true, hidden: true}), load);
+    select.append(el("option", "資料を選択", "", {value: "choose", disabled: true, hidden: true}), load);
     const add = (key, label, link, date, unknown = false) => {
       const option = el("option", label, "", {value: key});
       select.insertBefore(option, load);
