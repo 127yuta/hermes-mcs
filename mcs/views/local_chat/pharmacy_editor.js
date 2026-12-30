@@ -2513,9 +2513,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const response = await csrfPost("api/hc/pharmacy/prescription.preview", body, hc.csrf);
     return candidate ? {...response, candidate} : response;
   };
+  const packetViewer = () => hc.resident && rxProfession() ? hc.actor : null;
   const inspect = (submission, selected = {}) => {
     const {input, positions, periods} = submission;
     const body = {...asRequest(submission), ...periods, ...selected};
+    if (body.entry_summary && packetViewer() && !body.rp_split_preview && !body.review_carryover) {
+      body.packet_references = true;
+    }
     if (input.prescription_kind === "regular") {
       const days = input.lines.map(row => row.started_on || input.issued_on).sort();
       // 訂正では保存済みの版を照合し、後続の受付で使った行を混ぜない。
@@ -2940,7 +2944,37 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     return result;
   };
-  const entryBasis = (data, ref, standalone) => {
+  const priorPackets = (data, {sources, timing, period}, paired) => {
+    const records = data.entry_summary.packet_references;
+    if (!packetViewer() || !Array.isArray(records) || !sources?.length) return [];
+    const active = (id, slot) => sources.some(ref => {
+      if (id !== ref.reference_id) return false;
+      // Keep a shared instruction on this stop. Only a one-to-one move
+      // establishes a different prior time without guessing.
+      const before = ref.before_timings;
+      if (!before?.length || before.includes(timing)) return slot === timing;
+      return before.length === 1 && ref.timings.length === 1 && slot === before[0];
+    });
+    const notes = [], byId = new Map();
+    // The service returns one observation even when it covers several drugs.
+    // Never pick a version if the same observation is reported twice.
+    if (paired) for (const row of records) {
+      const id = row?.observation_id;
+      if (Number.isSafeInteger(id) && id > 0) byId.set(id, byId.has(id) ? null : row);
+    }
+    for (const record of byId.values()) {
+      const {reference_ids: ids, observation_id: id, observation_version: version,
+        timing: slot, starts_on: first, ends_on: last} = record || {};
+      if (!Array.isArray(ids) || !Object.hasOwn(RX_TIMINGS, slot) || !ids.some(key => active(key, slot)) ||
+          !Number.isSafeInteger(version) || version < 1 ||
+          !rxCarryDay(first) || !rxCarryDay(last) || first > last ||
+          period?.starts_on && last < period.starts_on || period?.ends_on && first > period.ends_on) continue;
+      notes.push({timing: RX_TIMINGS[slot], first, last, id, version});
+    }
+    return notes.length ? notes : ["旧包のセット　未確認"];
+  };
+  const entryBasis = (data, target, standalone) => {
+    const ref = target.info;
     const {position, source, bucket} = ref, marks = data.marks;
     const line = data.lines[position - 1];
     const methods = rxPrepDetails({...line, drug_code: null, comment: ""}, position, data);
@@ -2980,7 +3014,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     if (methods.length) notes.unshift("今回　" + methods.join("、"));
     else if (!priorOnly && !standalone.length && !exclusion) notes.unshift("今回　包装・加工の欄を確認");
-    return notes;
+    return notes.concat(priorPackets(data, target, paired));
   };
   const drawComparison = (data, submission) => {
     navigation.changes.clearSummary();
@@ -3004,7 +3038,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const standalone = standaloneMarks(data);
       outlook.replaceChildren(...comparisonParts(data, submission, {standalone}));
       navigation.changes.entry(entrySummary, data, submission, comparison,
-        ref => entryBasis(data, ref, standalone.filter(mark => mark.position === ref.position)));
+        target => entryBasis(data, target, standalone.filter(mark => mark.position === target.info.position)));
     }
     if (comparisonReturn && data && document.activeElement === outlook && navigation.ready()) {
       navigation.land(comparisonPosition(comparisonReturn));
@@ -3779,12 +3813,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
 
   // A patient tab can survive selection of an operator. Retire the previous operator's reads
   // even when the same person is chosen again before their request completes.
-  let operator = hc.actor;
+  let operator = hc.actor, viewer = packetViewer();
   form.refreshActorRead = () => {
     grid.scheduleImpact?.refresh();
     grid.savedComparison.check();
     grid.splitEvidence?.refresh();
     const changed = operator !== hc.actor;
+    // A qualification can change while the operator and the editor stay put.
+    const nextViewer = packetViewer();
+    if (viewer && viewer !== nextViewer) navigation.changes.clear();
+    viewer = nextViewer;
     if (!changed && activeOperator()) {nextRegular.sync(); return false;}
     nextRegular.clear();
     operator = hc.actor;
