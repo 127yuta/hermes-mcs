@@ -308,6 +308,13 @@ class CarryoverRegistration(TestCase):
                       issued_on="2026-12-10", prep_groups=[], mixes=[])
         self.confirm_refused(record)
 
+    def test_a_changed_temporary_start_date_alone_stops_the_confirmation(self):
+        other = self.temporary()
+        record = self.create(self.body())
+        self.w.update(other, lines=[_drug("C", days=3, started_on="2026-12-10", ended_on="2026-12-12")],
+                      prep_groups=[], mixes=[])
+        self.confirm_refused(record)
+
     def test_a_second_row_of_the_adopted_drug_stops_the_confirmation(self):
         record = self.create(self.body(self.adopted(lines=(1,))))
         record = self.shifted(record, [self.line("A"), self.line("B"),
@@ -330,7 +337,7 @@ class CarryoverRegistration(TestCase):
         self.create(self.body())
         shown = homecare_history.audit_log(self.db, registry=kit.REGISTRY)
         self.assertIn("pharmacy.prescription.create", json.dumps(shown))
-        self.assertNotIn("proofs", json.dumps(shown))
+        self.assertNotIn("carryover", json.dumps(shown))
 
     def test_invalid_evidence_rows_stop_as_a_version_conflict(self):
         record = self.create(self.body())

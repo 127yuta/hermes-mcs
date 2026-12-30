@@ -56,7 +56,9 @@ def _events(db, source, current_id, issued_on):
         row = {"id": rx["prescription_id"], "version": 1, "department": rx["department"],
                "kind": rx["prescription_kind"], "issued_on": rx["issued_on"],
                "source_key": sources.group_key(sources.key_of(db, rx), rx["institution"], rx["department"]),
-               "starts_on": min([rx["issued_on"], *(line["started_on"] for line in rx["lines"] if line["started_on"])])}
+               "starts_on": min([rx["issued_on"], *(line["started_on"] for line in rx["lines"] if line["started_on"])]),
+               # starts_on は発行日より後の開始日を区別しないため、行の開始日も比べる。
+               "line_starts": [line["started_on"] for line in rx["lines"]]}
         if rx["prescription_kind"] == "temporary":
             events["temporary"].append(row)
         elif source["issued_on"] <= rx["issued_on"] <= issued_on:
