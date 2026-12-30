@@ -109,9 +109,17 @@ def _collect_unresolved(current, by_pos, by_rp):
         if src == "paper" and code == "81":
             unk = scope in (None, "prescription", "unknown") or (not positive(rp_no) and not positive(pos))
             _add("paper", "81", scope or "unknown", rp_no, pos, kind, "paper_81_target_unknown" if unk else "paper_81_unresolved", "all" if unk else "auto")
+        elif src == "paper" and code == "63":
+            _add(src, code, scope, rp_no, pos, kind, "split_dispensing_quantity_unknown")
         elif src == "paper" and code == "181":
-            excl = any(_norm(r.get("pack_exclusion")) for r in (by_rp.get(rp_no, ()) if positive(rp_no) else ())) or bool(rec.get("conflicts_pack_exclusion"))
-            _add("paper", "181", "rp" if positive(rp_no) else (scope or "unknown"), rp_no, pos, kind, "paper_181_pack_exclusion_conflict" if (kind == "one_pack" and excl) else "paper_181_unresolved", "rp" if positive(rp_no) else "all")
+            # セッションで元の剤を行に展開した場合は、現在の剤の分割・統合で対象を変えない。
+            target = "rp" if positive(rp_no) else "line" if scope == "line" and positive(pos) else "all"
+            if target == "line":
+                _req(pos in by_pos, "unresolved_records")
+            rows = [by_pos[pos]] if target == "line" else by_rp.get(rp_no, ())
+            excl = any(_norm(r.get("pack_exclusion")) for r in rows) or rec.get("conflicts_pack_exclusion")
+            reason = "paper_181_pack_exclusion_conflict" if kind == "one_pack" and excl else "paper_181_unresolved"
+            _add(src, code, "rp" if target == "rp" else (scope or "unknown"), rp_no, pos, kind, reason, target)
         elif src == "paper" and code == "281":
             _add("paper", "281", "line" if positive(pos) else (scope or "unknown"), rp_no, pos, kind, "paper_281_drug_unresolved")
         elif src == "techo" and code in ("281", "311"):
@@ -234,7 +242,7 @@ def _continuation(current, cur_lines, cur_to_prev):
                 else "same_ingredient_prn_excluded" if r.get("line_kind") == "prn" else "temporary_in_regular_excluded" if _norm(r.get("role")) in _NON_CONT_ROLES
                 else "non_regular_line_excluded" if r.get("line_kind") != "regular" else "no_confirmed_previous_line" if r["position"] not in cur_to_prev else None,)]
 
-def plan_read_carryover(current, previous, *, entry_route, protected=None, line_matches=None, disabled=False):
+def plan_read_carryover(current, previous, *, entry_route, protected=None, line_matches=None, disabled=False, read=None):
     """紙QR・手帳QR・手入力・前回Doの未指示調剤案を副作用なしで算出する。"""
     _req(isinstance(current, dict) and isinstance(current.get("lines"), list) and (current.get("mixes") is None or isinstance(current.get("mixes"), list)) and current.get("prescription_kind") in (None, "", "regular", "temporary") and all(current.get(k) is None or positive(current.get(k)) for k in ("patient_id", "source_key")) and all(current.get(k) is None or isinstance(current.get(k), str) for k in ("institution", "department")) and all(_mix_shape(m) for m in (current.get("mixes") or ())), "current")
     _req((previous is None or isinstance(previous, dict)) and isinstance(entry_route, str) and entry_route in ENTRY_ROUTES and type(disabled) is bool, "entry_route")
@@ -244,6 +252,12 @@ def plan_read_carryover(current, previous, *, entry_route, protected=None, line_
         by_pos[row["position"]] = row
         (by_rp.setdefault(row["rp_no"], []).append(row) if positive(row.get("rp_no")) else None)
     issued_on, disp_on, pkind = (current.get("issued_on") if calendar_date(current.get("issued_on")) else None), (current.get("dispensed_on") if calendar_date(current.get("dispensed_on")) else None), _norm(current.get("prescription_kind"))
+    if read is not None:
+        terms = read["terms"]
+        _req((read["source_kind"], entry_route) in (("rx", "paper_qr"), ("techo", "techo_qr"))
+             and list(by_pos) == list(range(1, len(terms["row_ids"]) + 1)), "read")
+        # 登録時と同じ原本だけを採用し、画面からの解決済み指定では解除しない。
+        current = {**current, "unresolved_records": terms["unresolved_records"]}
     unresolved, resolved, rx_blocks, blocked_rps, blocked_lines = _collect_unresolved(current, by_pos, by_rp)
     result = {"disabled": disabled, "header": {"entry_route": entry_route, "issued_on": issued_on, "dispensed_on": disp_on, "dispensed_on_not_used_as_issued_on": bool(disp_on and issued_on is None), "prescription_kind": pkind, "prescription_kind_unspecified": pkind == ""},
               "proposals": {"prep_groups": [], "pack_exclusions": [], "processing_candidates": []}, "comparisons": [], "conflicts": [], "holds": [], "unresolved_checks": unresolved, "resolved_records": resolved, "day_reconciliations": _reconcile_days(cur_lines), "continuation": _continuation(current, cur_lines, {})}
@@ -274,9 +288,17 @@ def plan_read_carryover(current, previous, *, entry_route, protected=None, line_
         (occupied if packing else processing_positions).update(cells if packing else g["positions"])
     prev_excl = {_pkey(pl) for pl in prev_lines if _norm(pl.get("pack_exclusion")) and _pkey(pl)}
     for it in unresolved:
-        if it["source"] == "paper" and it["record"] == "181" and it["kind"] == "one_pack" and positive(it["rp_no"]) and any(_pkey(r) in prev_excl for r in by_rp.get(it["rp_no"], ())):
+        if (it["source"], it["record"], it["kind"]) != ("paper", "181", "one_pack"):
+            continue
+        if positive(it["rp_no"]):
+            rows, reasons = by_rp.get(it["rp_no"], ()), blocked_rps[it["rp_no"]]
+        elif it["scope"] == "line" and positive(it["position"]):
+            rows, reasons = [by_pos[it["position"]]], blocked_lines[it["position"]]
+        else:
+            continue
+        if any(_pkey(r) in prev_excl for r in rows):
             it["reason"] = "paper_181_pack_exclusion_conflict"
-            blocked_rps.setdefault(it["rp_no"], set()).add("paper_181_pack_exclusion_conflict")
+            reasons.add(it["reason"])
     matched, cur_to_prev, comps, holds, prev_by_key = _match_lines(cur_lines, prev_lines, line_matches, entry_route, current, previous, rx_blocks, blocked_rps, blocked_lines)
     result["continuation"] = _continuation(current, cur_lines, cur_to_prev)
     onetime_nos, onetime_lines = _onetime_exclusions(previous, prev_lines)
