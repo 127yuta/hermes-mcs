@@ -107,6 +107,48 @@ class ScheduleRecheck(TestCase):
         self.assertIn("manual_input_conflict", row["reasons"])
         self.assertFalse(result["validation"]["applicable"])
 
+    def test_instruction_alone_limits_shorter_and_longer_courses(self):
+        self.values["lines"] = [_bid()]
+        for bounds in ({"ends_on": "2027-01-28", "value": {"pattern": "daily"}},
+                       {"value": {"pattern": "daily", "calendar_days": 28}},
+                       {"value": {"pattern": "every_other_day", "calendar_days": 28}}):
+            self.values["instructions"] = [dict(kind="schedule", origin=dict(kind="manual"), status="confirmed",
+                                                targets=[dict(scope="line", number=1)], **bounds)]
+            for kind, days in (("days", 14), ("line", 35)):
+                with self.subTest(bounds=bounds, kind=kind):
+                    result = self.lookup(_request(dict(position=1, days=days), kind=kind))
+                    row, = result["lines"]
+                    self.assertEqual(row["after"]["ends_on"], "2027-01-28")
+                    self.assertEqual(row["decision"], "hold")
+                    self.assertTrue({"fixed_end_exceeded", "manual_input_conflict"}.intersection(row["reasons"]))
+                    self.assertFalse(result["validation"]["applicable"])
+
+    def test_later_start_cannot_hide_excess_days_behind_a_schedule_end(self):
+        self.values["lines"] = [_bid(ended_on="2027-01-28")]
+        self.values["instructions"] = [dict(kind="schedule", origin=dict(kind="manual"), status="confirmed",
+                                            targets=[dict(scope="line", number=1)], value=dict(pattern="daily"))]
+        request = _request(dict(position=1, started_on="2027-01-05"), kind="started_on")
+        result = self.lookup(request)
+        self.assertIn("fixed_end_exceeded", result["lines"][0]["reasons"])
+        self.assertFalse(result["validation"]["applicable"])
+
+    def test_derived_calendar_end_tracks_a_new_start(self):
+        self.values["lines"] = [_bid()]
+        self.values["instructions"] = [dict(kind="schedule", origin=dict(kind="manual"), status="confirmed",
+                                            targets=[dict(scope="line", number=1)],
+                                            value=dict(pattern="daily", calendar_days=28))]
+        result = self.lookup(_request(dict(position=1, started_on="2027-01-05"), kind="started_on"))
+        row, = result["lines"]
+        self.assertEqual(row["after"]["ends_on"], "2027-02-01")
+        self.assertTrue(result["validation"]["applicable"], row["reasons"])
+
+    def test_only_one_eligible_rp_is_not_a_ready_plan(self):
+        self.values["lines"][0]["ended_on"] = "2027-01-28"
+        result = self.lookup(self.plan)
+        self.assertEqual([row["decision"] for row in result["lines"]], ["hold", "eligible"])
+        self.assertFalse(result["validation"]["applicable"])
+        self.assertEqual(result["status"], "hold")
+
     def test_mix_notes_only_drop_the_mixed_rp(self):
         self.values["lines"] = [_bid(mix_no=1), _bid("B", mix_no=1), _bid("C", 2)]
         self.values["mixes"] = [dict(mix_no=1, rp_no=1, ratio_text="1:1", note="合成変更前")]

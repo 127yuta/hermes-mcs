@@ -210,5 +210,5 @@ def preview(db, draft, request, ctx):
     validation = {"current_revision": current, "stale": stale, "stale_reasons": reasons,
                   "applicable": applicable, "partial_allowed": False, "unverified_supply_positions": unverified}
     return {**{k: v for k, v in result.items() if k != "snapshot"}, "revision": current,
-            "status": "hold" if stale or unverified else result["status"], "auto_applicable": applicable,
+            "status": result["status"] if applicable else "hold", "auto_applicable": applicable,
             "requires_review": stale or result["requires_review"], "validation": validation}
