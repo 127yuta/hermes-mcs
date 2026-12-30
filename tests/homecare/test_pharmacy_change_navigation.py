@@ -107,8 +107,8 @@ def test_contracts():
         "starts_on": "2027-01-10", "ends_on": "2027-01-23", "timings": ["evening"], "drug_code": f"1111001F000{n}", "drug_name": f"合成薬{n}",
         "before_ref": {"prescription_id": 499, "version": 1, "line_id": f"ln-{n}", "position": n}, "after_ref": {"prescription_id": 500, "version": 1, "line_id": f"ln-{n}", "position": n},
         "differences": {"timing": {"before": ["morning"], "after": ["evening"]}}} for n in (1, 2)])
-    summary = es.summarize_entry({"prescription_kind": "regular", "lines": [{"row_key": f"rk-{n}", "drug_name": f"合成薬{n}", "position": n} for n in (1, 2, 3)]},
-                                 missing_inputs=[{"position": 3, "field": "days", "timings": ["morning"]}])
+    missing = [dict(position=3, field=f, timings=["morning"]) for f in ("days", "dose")]
+    summary = es.summarize_entry(ctx, missing_inputs=missing[:1])
     zdf_out = zdf.evaluate(101, 500, prescriptions=[_rx(498, "2026-12-01", "9999001F0001", "非交付F"), _rx(499, "2026-12-15", "1111001F0001", "合成薬1"), _rx(500, "2027-01-10", "1111001F0001", "合成薬1")],
         adjustments=[{"adjustment_id": 1, "version": 1, "patient_id": 101, "authorized": True, "cancelled_at": None, "category": "residual", "outcome": "not_dispensed",
                       "scope": "linked", "role": "continue", "prescription_id": 499, "prescription_version": 1, "source_prescription_id": 498, "source_prescription_version": 1, "source_position": 1}],
@@ -118,7 +118,9 @@ def test_contracts():
     plan = nav.build_navigation_plan(ctx, open_panel="origin_diff", grouped_changes=grouped, entry_summary=summary, zero_dispense=zdf_out, reasons=reasons)
     assert len(plan["required_targets"]) == 1 and len(plan["active_reasons"]) == 1
     assert next(r for k, r in plan["reasons"].items() if k.startswith("previous_diff:inst:"))["count"] == 2
-    state, _ = nav.open_comparison_panel(nav.create_navigation_state(ctx), plan, QR)
+    state, move = nav.open_comparison_panel(nav.create_navigation_state(ctx), plan, PREV)
+    assert move["announcement"] == "服用時点の変更 1/2"
+    state, _ = nav.open_comparison_panel(state, plan, QR)
     state, _ = nav.step_comparison(state, plan)
     state, _ = nav.open_comparison_panel(state, plan, PREV, reason_key="previous_diff:zero_dispense")
     state, f8 = nav.step_required(state, plan)
@@ -128,4 +130,10 @@ def test_contracts():
     state, detail = nav.open_comparison_panel(state, plan, PREV)
     assert detail["target"]["explain_ref"]["source_prescription_id"] == 498
     state, qr = nav.open_comparison_panel(state, plan, QR)
-    assert qr["target"]["row_key"] == "rk-3" and state["required_cursor"]["target_id"] == "line:rk-3:morning"
+    assert qr["target"]["row_key"] == "rk-3" and state["required_cursor"]["target_id"] == "line:rk-3:morning:days"
+    both = nav.build_navigation_plan(ctx, reasons=reasons, entry_summary=es.summarize_entry(ctx, missing_inputs=missing))
+    second, dose = nav.step_required(state, both)
+    first, days = nav.step_required(second, both, "prev")
+    assert [m["target"]["field"] for m in (days, dose)] == ["days", "dose"]
+    assert first["compare_cursor"] == second["compare_cursor"] == state["compare_cursor"]
+    assert nav.step_required(second, plan)[1]["focus_target"] == "summary"

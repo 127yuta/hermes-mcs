@@ -2,17 +2,16 @@
 
 from copy import deepcopy
 import math
+import re
 
 from homecare_records import InvalidFields
 from mcs_util import positive
-from pharmacy_medication_changes import SLOTS
-from pharmacy_usage import TIMING_WORDS
+from pharmacy_entry_summary import _SLOT_RANK, _timings
 
 PANELS = ("origin_diff", "previous_diff", "optional_candidate")
 _SCOPE = ("patient_id", "prescription_id", "version")
 _SOURCE = ("source_prescription_id", "source_prescription_version", "source_position")
-_WORDS = {word: slot for slot, word in TIMING_WORDS.items()}
-_RANK = {slot: i for i, slot in enumerate(SLOTS)}
+_LABELS = dict(timing="服用時点の変更", dose="用量の変更", date="期間の変更", period="期間の変更", days="日数の変更")
 _IDLE = dict(active=False, expand_filter=False, target_page=None, expand_axis=None)
 
 
@@ -62,11 +61,9 @@ def _context(context):
 
 def _match(ctx, ref):
     if _allowed(ctx, ref):
-        for key, index in ctx["indexes"].items():
-            value = ref.get(key)
-            if value is None and key == "position":
-                value = ref.get("stored_position")
-            if value is not None:
+        for key in (*ctx["indexes"], "stored_position"):
+            if (value := ref.get(key)) is not None:
+                index = ctx["indexes"]["position" if key == "stored_position" else key]
                 return index.get(value) if _id(value) else None
 
 
@@ -81,25 +78,29 @@ def _targets(ctx, item, timings=()):
                     drug_name=item.get("drug_name"), explain_ref={k: item.get(k) for k in (*_SOURCE, "revision")})
         prefix = "zero_dispense:" + ":".join(map(str, source))
     else:
-        row = _match(ctx, item.get("after_ref", item))
-        if not row:
+        if not (row := _match(ctx, item.get("after_ref", item))):
             return
-        base = dict(row, target_kind="line", field=item.get("field"))
+        bases = set(item.get("basis_kinds", ())) - {"missing_required"}
+        fields = bases if len(bases) == 1 else bases & {"days", "dose"}
+        field = item.get("field") or (fields.pop() if len(fields) == 1 else None)
+        base = dict(row, target_kind="line", field=field)
         prefix = f"line:{row['row_key']}"
     slots = item.get("timings") or item.get("timing") or timings
-    parts = (slots,) if isinstance(slots, str) else slots or ()
-    words = [s.strip() for part in parts for s in part.replace("、", "・").replace(",", "・").split("・") if s.strip()]
-    for slot in words or (None,):
-        timing = _WORDS.get(slot, slot)
+    for timing in _timings(slots) or (None,):
         yield dict(base, timing=timing, target_id=f"{prefix}:{timing or '*'}")
 
 
-def _ordered(items):
+def _ordered(items, *, required=False):
     def order(t):
         source = t.get("explain_ref", {})
         return (t.get("order", math.inf), *(source.get(k) for k in _SOURCE),
-                _RANK.get(t["timing"], 99), t["target_id"])
-    return sorted({t["target_id"]: t for t in items}.values(), key=order)
+                _SLOT_RANK.get(t["timing"], 99), t["target_id"])
+    unique = {}
+    for t in items:
+        if required and t["field"]:
+            t = dict(t, target_id=f"{t['target_id']}:{t['field']}")
+        unique[t["target_id"]] = t
+    return sorted(unique.values(), key=order)
 
 
 def _groups(ctx, grouped, zero):
@@ -139,7 +140,9 @@ def build_navigation_plan(context, *, open_panel=None, grouped_changes=None, ent
             if not _allowed(ctx, group):
                 continue
             key, panel = group["reason_key"], group["panel"]
-            label = group.get("label") or group.get("change_kind") or key
+            label = group.get("label") or _LABELS.get(group.get("change_kind"))
+            if not label:
+                label = key if re.fullmatch(r"[ぁ-んァ-ヶ一-龯ー]+", key) else "処方の変更"
             reason = groups.setdefault(key, dict(panel=panel, reason_key=key, label=label, targets=[]))
             _check(panel in PANELS and reason["panel"] == panel, "reasons")
             for item in group["targets"]:
@@ -147,16 +150,14 @@ def build_navigation_plan(context, *, open_panel=None, grouped_changes=None, ent
                     reason["targets"].append(target)
                     if target["target_kind"] == "line" and item.get("differences", {}).get("input_required"):
                         required.append(target)
-    active = []
     for reason in groups.values():
         targets = _ordered(reason["targets"])
         enabled = reason["panel"] == open_panel and bool(targets)
         reason.update(targets=targets, count=len(targets), active=enabled, show_navigation=enabled,
                       show_prev_next=enabled and len(targets) > 1, show_return=enabled)
-        if enabled:
-            active.append(reason)
+    active = [r for r in groups.values() if r["active"]]
     return dict(ctx, line_keys=tuple(ctx["indexes"]["row_key"]), open_panel=open_panel, reasons=groups,
-                active_reasons=active, has_persistent_controls=bool(active), required_targets=_ordered(required))
+                active_reasons=active, has_persistent_controls=bool(active), required_targets=_ordered(required, required=True))
 
 
 def _snapshot(ctx, view):
@@ -198,18 +199,14 @@ def _boundary(state, ctx):
 
 
 def _find(plan, cursor):
-    reason = plan["reasons"].get(cursor.get("reason_key"))
+    targets = plan["required_targets"]
     if "panel" in cursor:
-        if not reason or reason["panel"] != cursor["panel"]:
-            return []
-        targets = reason["targets"]
-    else:
-        targets = plan["required_targets"]
+        reason = plan["reasons"].get(cursor["reason_key"], {})
+        targets = reason["targets"] if reason.get("panel") == cursor["panel"] else ()
     for i, target in enumerate(targets):
         if target["target_id"] == cursor["target_id"]:
             cursor.update(index=i, total=len(targets))
-            return targets
-    return []
+            return target
 
 
 def reconcile_navigation(state, new_plan, *, redraw_only=False):
@@ -222,13 +219,12 @@ def reconcile_navigation(state, new_plan, *, redraw_only=False):
     for kind in ("compare", "required"):
         key = kind + "_cursor"
         if cursor := nxt[key]:
-            targets = _find(new_plan, cursor)
-            if not targets:
+            if not (target := _find(new_plan, cursor)):
                 nxt[key] = None
                 if kind == "compare":
                     nxt["panel_cursors"].pop(cursor["panel"], None)
             elif kind == nxt["active_cursor"]:
-                current = dict(target=targets[cursor["index"]], position_text=f"{cursor['index'] + 1}/{len(targets)}")
+                current = dict(target=target, position_text=f"{cursor['index'] + 1}/{cursor['total']}")
     if nxt["active_cursor"] and not current:
         return _fallback(nxt, "target_removed")
     return _result(nxt, "keep", **current)
@@ -246,10 +242,8 @@ def _focus(state, plan, targets, index, reason=None):
     origin = state["origin_snapshot"] or plan
     page, axis = target.get("page"), target.get("view_axis")
     hidden = target.get("filtered_out", False) or not target.get("visible", True)
-    if page == origin.get("page", plan["current_page"]):
-        page = None
-    if axis == origin["view_axis"]:
-        axis = None
+    page = None if page == origin.get("page", plan["current_page"]) else page
+    axis = None if axis == origin["view_axis"] else axis
     expansion = dict(active=bool(hidden or page or axis), expand_filter=hidden, target_page=page, expand_axis=axis)
     state["temp_expansion"] = expansion
     position = f"{index + 1}/{len(targets)}"
@@ -266,10 +260,9 @@ def open_comparison_panel(state, plan, panel, *, reason_key=None, origin_view=No
     if result["action"] != "keep":
         return nxt, result
     nxt["open_panel"] = panel
-    prev = state["panel_cursors"].get(panel)
+    prev = state["panel_cursors"].get(panel, {}).copy()
     index = 0
     if prev and reason_key in (None, prev["reason_key"]):
-        prev = prev.copy()
         if not _find(plan, prev):
             nxt["panel_cursors"].pop(panel, None)
             return _fallback(nxt, "target_removed")
@@ -321,7 +314,7 @@ def return_to_origin(state, current_context):
     """戻り先を確認して一時展開を解く。"""
     ctx = _context(current_context)
     nxt = deepcopy(state)
-    snap = nxt.pop("origin_snapshot", None)
+    snap = nxt.get("origin_snapshot")
     _check(snap is None or isinstance(snap, dict), "origin_snapshot")
     if reason := _boundary(state, ctx) or (snap and _boundary(snap, ctx)):
         return _fallback(create_navigation_state(current_context), reason)
