@@ -1,0 +1,22 @@
+{
+  "category": "fixed",
+  "title": "残薬調整後の確定期間から次回の開始日を提案",
+  "summary": "残薬を使った記録と自局の電子お薬手帳の調剤記録が、同じ薬の確定期間に一致するときは、その翌日を次回の開始日案にします。残薬の日数をもう一度足したり引いたりしません。",
+  "upgrade": "設定変更は不要です。保存済みの処方や調剤記録は変更しません。",
+  "details": [
+    "残薬の照会回答を反映した後に期間だけを確定した場合も、訂正後の期間を確認して開始日を提案します。",
+    "残薬の内訳が合わない場合や、調剤記録が複数ある場合は該当する薬の開始日案を保留します。調剤記録だけで交付や服用の実績は確定しません。"
+  ],
+  "refs": [
+    "#1749",
+    "#1764",
+    "#1757",
+    "mcs/homecare/pharmacy/pharmacy_carryover_evidence.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_adjustments.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_evidence.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_dispensing.py",
+    "tests/homecare/test_pharmacy_carryover.py",
+    "tests/homecare/test_pharmacy_regular_continuation.py",
+    "docs/specs/pharmacy-carryover.md"
+  ]
+}
