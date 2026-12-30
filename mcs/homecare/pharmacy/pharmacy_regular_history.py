@@ -492,16 +492,26 @@ def carried_slots(pairs, here, there):
     return frozenset(found)
 
 
+def carried_to_rows(pairs, here, rows):
+    """引き継ぎ元の候補 rows(行番号と服用時点)ごとに、対応する組を返す。
+
+    候補全体の時点と対応させるので、同じ時点を持つ行がある時点は別の時点の行へ結び付けない。同じ時点の
+    候補が複数あればすべてに、時点の無い候補には全部の組に対応させる。
+    """
+    mapped = carried_slots(pairs, here, {slot for slots in rows.values() for slot in slots})
+    found = {key: frozenset(pair for pair in mapped if pair[1] in slots) if slots
+             else carried_slots(pairs, here, ()) for key, slots in rows.items()}
+    return {key: matched for key, matched in found.items() if matched}
+
+
 def split_changes(changes, pairs):
     """確認した指示が受け持つ時点と、どの指示も及ばない時点に分ける。
 
-    時点を指定した指示は、その時点の組だけを受け持つ。どれも重ならない場合は服用時点を移した行とみなす。
+    時点を指定した指示は、その時点の組だけを受け持つ。指定する時点は保存時の検査で今回の行に含まれる。
     """
     parts = [(ref, change, frozenset(pair for pair in pairs
                                      if not (times := change.get("timings")) or pair[1] in (None, *times)))
              for ref, change in changes]
-    if not any(covered for _, _, covered in parts):
-        return [(ref, change, pairs) for ref, change in changes], frozenset()
     return ([part for part in parts if part[2]],
             pairs - frozenset().union(*(covered for _, _, covered in parts)))
 
@@ -742,8 +752,8 @@ def check_copied_rows(db, rx, events, editions):
             if positions & flagged_of[src_key]:
                 flagged_anchor.add(anchor)
                 continue
-        for src_pos in sorted(positions):
-            moved = carried_slots(pairs, line_timings(line), line_timings(src["lines"][src_pos - 1]))
+        candidates = {src_pos: line_timings(src["lines"][src_pos - 1]) for src_pos in sorted(positions)}
+        for src_pos, moved in carried_to_rows(pairs, line_timings(line), candidates).items():
             ancestors[anchor].append((src, src_pos, since, moved))
             pending.append((anchor, src, src_pos, strict, True, since, moved, path | {src["prescription_id"]}))
     return flagged_anchor, list(_copy_stops(ancestors, unread, rx["prescription_id"], events, editions))

@@ -361,6 +361,103 @@ class LineageChanges(TestCase):
         self.stop(old)
         self.assertEqual(self.held(current), ["unknown"])
 
+    # 指示が時点を指定する行を、指示のない時点だけに減らした写し。
+
+    def narrowed(self, kind, keep):
+        """朝だけに新規または再開を確認した朝夕の行を、keep の時点だけに写す。"""
+        old = self.first(self.both(FIRST, ("evening",) if kind == "new" else ("morning", "evening")))
+        if kind == "new":
+            change = {"relation": "none", "role": "new", "position": 1, "timings": ["morning"], "starts_on": SECOND,
+                      "confirmation": "confirmed", "evidence": "prescription"}
+        else:
+            self.w.create("2026-12-19", [_drug("C", days=3)], institution="合成別院", changes=[
+                _item("hold", start="2026-12-20", previous=_ref(old, 1), timings=["morning"])])
+            change = _item("resume", start=SECOND, position=1, role="continue", previous=_ref(old, 1),
+                           timings=["morning"])
+        middle = self.confirm(self.previous_do(old, SECOND, self.both(SECOND), changes=[change]))
+        current = self.previous_do(middle, THIRD, self.both(THIRD, (keep,)))
+        self.assertEqual(self.held(current), [])
+        return old, current
+
+    def test_an_instruction_for_the_dropped_timing_does_not_cover_the_kept_one(self):
+        # 再開の場合の中止は、再開日より前に発効している。
+        for kind, start in (("new", STARTS_ON), ("resume", "2026-12-25")):
+            for keep, expected in (("evening", ["evening"]), ("morning", [])):
+                with self.subTest(kind=kind, kept=keep):
+                    self.setUp()
+                    old, current = self.narrowed(kind, keep)
+                    self.stop(old, start=start, issued="2026-12-24" if kind == "resume" else copied.STOPPED_ON)
+                    self.assertEqual(self.held(current), expected)
+
+    def test_the_automatic_start_date_of_the_kept_timing_sees_the_stop(self):
+        for kind, start in (("new", STARTS_ON), ("resume", "2026-12-25")):
+            with self.subTest(kind=kind):
+                self.setUp()
+                old, current = self.narrowed(kind, "evening")
+                dated = self.automatic(self.confirm(current), "2027-02-26",
+                                       [_drug("A", 1, slots=("evening",)), _drug("B", 2)])
+                self.assertEqual(dated(), [True, True])
+                self.stop(old, start=start, issued="2026-12-24" if kind == "resume" else copied.STOPPED_ON)
+                self.assertEqual(dated(), [False, True])
+
+    # 朝と夕の行を前回Doで1行にまとめ、夕だけ継続を確認してから写す。
+
+    def merged_by_do(self):
+        def two(start):
+            return [_drug("A", 1, started_on=start), _drug("A", 2, slots=("evening",), started_on=start),
+                    _drug("B", 3, started_on=start)]
+
+        old = self.first(two(FIRST))
+        middle = self.confirm(self.previous_do(old, SECOND, self.both(SECOND), changes=[
+            _item("none", start=SECOND, position=1, role="continue", previous=_ref(old, 2), timings=["evening"])]))
+        current = self.previous_do(middle, THIRD, self.both(THIRD))
+        self.assertEqual(self.held(current), [])
+        return old, current
+
+    def test_each_merged_timing_stays_with_the_source_row_that_has_it(self):
+        for position, slot in ((2, "evening"), (1, "morning")):
+            with self.subTest(stopped=slot):
+                self.setUp()
+                old, current = self.merged_by_do()
+                self.stop(old, position=position)
+                self.assertEqual(self.held(current), [slot])
+
+    def test_a_row_corrected_to_both_timings_takes_the_other_from_the_row_that_has_it(self):
+        def two(start):
+            return [_drug("A", 1, started_on=start), _drug("A", 2, slots=("evening",), started_on=start),
+                    _drug("B", 3, started_on=start)]
+
+        # 写した行の対応は残したまま、訂正で朝の行を消して夕の行を朝夕にする(逆も同じ)。
+        for copy in ("previous_do", "regular_copy"):
+            for kept, position, slot in (("evening", 2, "evening"), ("evening", 1, "morning"),
+                                         ("morning", 2, "evening"), ("morning", 1, "morning")):
+                with self.subTest(copy=copy, kept=kept, stopped=slot):
+                    self.setUp()
+                    old = self.first(two(FIRST))
+                    current = getattr(self, copy)(old, SECOND, two(SECOND))
+                    lines = [dict(line) for line in current["lines"]]
+                    keep = 0 if kept == "morning" else 1
+                    both = {**lines[keep], "timings": ["morning", "evening"], "per_day": 2, "rp_no": 1}
+                    current = self.w.update(current, lines=[both, {**lines[2], "rp_no": 2}], prep_groups=[], mixes=[])
+                    self.assertEqual(self.held(current), [])
+                    self.stop(old, position=position)
+                    self.assertEqual(self.held(current), [slot])
+
+    def test_two_source_rows_with_the_same_timing_are_both_checked(self):
+        def two(start):
+            return [_drug("A", 1, started_on=start), _drug("A", 2, amount="2", started_on=start),
+                    _drug("B", 3, started_on=start)]
+
+        for position in (1, 2):
+            with self.subTest(stopped=position):
+                self.setUp()
+                old = self.first(two(FIRST))
+                current = self.previous_do(old, SECOND, [_drug("A", 1, amount="3", started_on=SECOND),
+                                                         _drug("B", 2, started_on=SECOND)])
+                self.assertEqual(self.held(current), [])
+                self.stop(old, position=position)
+                self.assertEqual(self.held(current), ["morning"])
+
 class CarriedLineageDates(TestCase):
     """同じ照合を、引継ぎで登録した処方の開始日の自動候補でも確かめる。"""
     setUp = copied.CarriedStop.setUp
