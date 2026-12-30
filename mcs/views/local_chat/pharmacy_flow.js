@@ -31,6 +31,10 @@ function pharmacyOpenRegister(target, section, line = null) {
     return openRegisterSearchHit({source: "prescriptions", patient_id: patient, prescription_id: prescription},
       section, {caption: "選んだ処方", workTarget, expectedVersion: target.prescriptionVersion, line});
   }
+  // Staying in the chart keeps the exact Today row as the return target.
+  if (hc.mode === "patients" && hc.patient === patient && patientChartOrigin(patient)?.screen === "today") {
+    return openPatientTab(patient, "edit", section, workTarget);
+  }
   return setScreen("patients", {patient, tab: "edit", section, workTarget});
 }
 
@@ -257,7 +261,7 @@ function pharmacyFlow(active, target, current) {
     } finally {reading = false;}
   }
   const steps = [
-    ["prescriptions", "処方登録", () => pharmacyOpenRegister(target, "prescriptions")],
+    ["prescriptions", canWriteNonclinical() ? "処方登録" : "処方履歴", () => pharmacyOpenRegister(target, "prescriptions")],
     ["dispensing", "調剤", () => pharmacyDispensingTarget(target)],
     ["schedule", "スケジュール", schedule],
     ["records", "訪問記録", () => pharmacyOpenRegister(target, "records")],

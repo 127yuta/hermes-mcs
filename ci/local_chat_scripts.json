@@ -6585,7 +6585,9 @@
      "careRangeGuard",
      "careScopeGuard",
      "explainPatientScope",
+     "hc",
      "openPatient",
+     "openPatientTab",
      "patientWriteGuard",
      "scopeAllowsPatient",
      "setScreen",
@@ -6593,6 +6595,9 @@
     ],
     "app_runtime.js": [
      "api"
+    ],
+    "record_forms.js": [
+     "canWriteNonclinical"
     ],
     "schedule.js": [
      "visitActionLabel"

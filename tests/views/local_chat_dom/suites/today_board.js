@@ -130,6 +130,7 @@ async function checkBoardParts() {
     const tasks = part(page, "やること");
     assert.deepEqual({...h.reads("hc/pharmacy/work-items").find(params => params.through)}, {through: DAY, order: "due", offset: 0});
     const [late, open, stopped] = tasks.querySelectorAll(".today-board-row");
+    assert.equal(late.querySelector(".today-item-open").querySelector(".chip-link").textContent, "訪問の用件・集金を開く");
     assert.match(content(late), /合成 患者1（患者ID 1）[\s\S]*合成の作業1[\s\S]*監査　期限[\s\S]*優先度 緊急[\s\S]*期限超過[\s\S]*未着手[\s\S]*詳細/);
     assert.match(content(open), /期限 なし　担当 未定/);
     assert.match(content(stopped), /中断[\s\S]*中断の理由　合成の中断/);
@@ -502,6 +503,49 @@ async function checkTodayWorkDetail() {
   });
 }
 
+async function checkTodayPrescriptionReturn() {
+  const navigate = sandbox.setScreen;
+  for (const readOnly of [true, false]) await withBoard(async h => {
+    const {home, run} = h, nav = run("hcNav"), register = nav.registerView, state = run("state"), prior = {...state};
+    const patient = {patient_id: 2, name: "合成 患者2", status: "active", version: 8};
+    h.answers["hc/schedule"] = () => ({visits: [visit(1), visit(2)]});
+    h.answers["hc/patient"] = () => ({patient});
+    h.answers["hc/visits"] = () => ({items: [visit(2)], more: false});
+    const row = () => home.page.querySelectorAll(".today-board-row").find(node => node.dataset.boardRow === "visit:2");
+    const label = readOnly ? "処方履歴" : "処方登録";
+    try {
+      sandbox.setScreen = navigate;
+      sandbox.hcPost = async route => {h.posts.push(route);};
+      // Keep the real screen, patient tabs and heading. Only the register contents are irrelevant here.
+      nav.registerView = (id, data, current) => sandbox.pharmacyPatientFlow(id, current, current.workTarget?.section);
+      await navigate("today");
+      await settle();
+      const open = row().querySelector(".today-item-open");
+      assert.equal(open.querySelector(".chip-link").textContent, "訪問を開く");
+      await open.onclick();
+      await settle();
+      assert.equal(home.chartOrigin.row, "visit:2");
+      await button(home.page.querySelector(".pharmacy-flow"), label).onclick();
+      await settle();
+      assert.equal(home.patient, 2);
+      const step = home.page.querySelector("[aria-current]");
+      assert.deepEqual([step.getAttribute("aria-current"), step.textContent], ["step", label]);
+      assert.equal(h.reads("hc/patient").at(-1).register_focus, "work");
+      const back = document.getElementById("patient-chips").querySelector(".notice-return");
+      assert.equal(back.textContent, "今日に戻る");
+      // The DOM stub retains focus on detached controls after the patient header is removed.
+      document.activeElement = document.body;
+      await back.onclick();
+      await settle();
+      assert.equal(document.activeElement, row().querySelector(".today-item-open"));
+      assert.deepEqual(h.posts, []);
+    } finally {
+      nav.registerView = register;
+      Object.assign(state, prior);
+    }
+  }, {readOnly});
+}
+
 async function checkBoardFilterAndReturn() {
   await withBoard(async h => {
     const rows = Array.from({length: 8}, (_, index) => work(index + 1, {due_date: "2026-06-10", assignee_staff_id: null, assignee_name: null}));
@@ -585,6 +629,7 @@ async function checkBoardReturnWaitsForListsAbove() {
       Object.assign(h.answers, answers);
       h.home.staff = [{staff_id: 1, name: "合成 一", active: true, qualifications}];
       await h.open();
+      if (route === rx) assert.equal(line(tasks(), "rx:7").querySelector(".chip-link").textContent, "処方を開く");
       line(list(), key).onclick();
       let release;
       const held = new Promise(resolve => {release = resolve;});
@@ -1181,6 +1226,7 @@ module.exports = [
   collected("today detail follows only its own record and receipt", checkTodayDetailReceipt),
   whenPharmacy(collected("today board parts", checkBoardParts)),
   whenPharmacy(collected("today work detail and filter", checkTodayWorkDetail)),
+  whenPharmacy(collected("today visit to prescription and back to the same row", checkTodayPrescriptionReturn)),
   whenPharmacy(collected("today board filter and return", checkBoardFilterAndReturn)),
   whenPharmacy(collected("today board return waits for the lists above", checkBoardReturnWaitsForListsAbove)),
   whenPharmacy(collected("today board failures stay apart", checkBoardFailuresStayApart)),
