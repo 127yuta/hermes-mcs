@@ -214,27 +214,39 @@ class StaleTimelineL(TestCase):
         self.refused(Conflict, "version_conflict", lambda: self.read(
             first, part="previous-regular", current=key, current_version=str(old["version"] + 1)))
         # 一覧と前回Doの候補は、指定した患者の処方だけを返す。
-        self.assertEqual(self.ids(second), [own["prescription_id"]])
-        self.assertEqual([row["prescription_id"] for row in self.read(second, previous="1")["items"]],
-                         [own["prescription_id"]])
+        for patient, expected in ((first, old), (second, own)):
+            answer = self.read(patient, previous="1")
+            self.assertEqual([row["prescription_id"] for row in answer["items"]], [expected["prescription_id"]])
+            self.assertEqual([row["prescription_id"] for row in answer["previous"]], [expected["prescription_id"]])
 
-    def test_l05_a_scanned_prescription_stays_with_the_patient_it_was_read_for(self):
-        case = replay("L05")
+    def check_scan(self, case, code, check_draft):
+        """first 用に読んだ内容は second で使えない。second は本人の原本を読めば登録できる。
+
+        ``code(day)`` は 2027-01 の発行日（調剤日）だけが違う合成コードを返す。
+        """
         with transaction(self.db):
             homecare_settings.update_tx(self.db, kit.REGISTRY, self.actor, [
                 {"key": read_session.SETTING_ENABLED, "value": True, "expected_version": 0},
                 {"key": read_session.SETTING_CODE, "value": "1349000001", "expected_version": 0}],
                 reason="合成の理由", admin=True, resident=True)
-        first, second = self.patient(), self.patient()
-        spec = case["lines"]["A"]
-        raw = example(date="R090104")[:7] + oral_rp(1, name=spec["name"], amount=spec["daily"],
-                                                     code=CODES[spec["product"]], usage=USAGE, days=spec["days"])
-        draft, = self.write("prescription.scan", patient_id=first, unreadable=0,
-                            symbols=[(encode(raw), None)])["drafts"]
-        values = self.values(first, case["entry"], self.rows(case)[:1])
-        values.update(issued_on=draft["dispensed_on"], institution=draft["record"]["institution"],
-                      department=draft["record"]["department"])
-        read = {"id": draft["read_id"], "row_ids": [1], "excluded": [], "selected_usage_rows": []}
+        first, second, old, own = self.same_named_pair(case)
+
+        def scan(patient, day):
+            draft, = self.write("prescription.scan", patient_id=patient, unreadable=0,
+                                symbols=[(code(day), None)])["drafts"]
+            return draft
+
+        def scanned(patient, day):
+            draft = scan(patient, day)
+            check_draft(draft, f"2027-01-{day:02}")
+            values = {key: draft["record"][key]
+                      for key in ("institution", "department", "prescriber", "issued_on", "lines")}
+            values.update(patient_id=patient, prescription_kind="regular")
+            # 電子お薬手帳の調剤日は処方日の欄に入らないので、読み取った調剤日を使う。
+            values["issued_on"] = values["issued_on"] or draft["dispensed_on"]
+            return values, {"id": draft["read_id"], "row_ids": [1], "excluded": [], "selected_usage_rows": []}
+
+        values, read = scanned(first, 4)
         ready = self.request(values, read=read)
         switched = dict(values, patient_id=second)
         for call in (lambda: self.send(dict(ready, values=switched)),
@@ -242,4 +254,44 @@ class StaleTimelineL(TestCase):
             self.refused(ValueError, "scan_expired", call)
         record = self.send(ready)
         self.assertEqual((record["patient_id"], record["entry_method"]), (first, "read"))
-        self.assertEqual(self.ids(second), [])
+        self.assertEqual(self.ids(second), [own["prescription_id"]])
+
+        # 登録済みの原本を切替先で読むと、内容も前の患者の登録も返さずに止める。
+        blocked = scan(second, 4)
+        self.assertEqual((blocked["blocked"], blocked["record"], blocked["read_id"], blocked["duplicate"]),
+                         ("check_original", None, None, None))
+        values, read = scanned(second, 5)
+        mine = self.send(self.request(values, read=read))
+        self.assertEqual((mine["patient_id"], mine["entry_method"], mine["lines"][0]["drug_code"]),
+                         (second, "read", CODES["test-A-1"]))
+        self.assertEqual(sorted(self.ids(second)), [own["prescription_id"], mine["prescription_id"]])
+        self.assertEqual(sorted(self.ids(first)), [old["prescription_id"], record["prescription_id"]])
+
+    def test_l05_an_electronic_notebook_scan_stays_with_its_patient(self):
+        """電子お薬手帳の QR（JAHISTC08）。"""
+        case = replay("L05")
+        spec = case["lines"]["A"]
+
+        def code(day):
+            return encode(example(date=f"R0901{day:02}")[:7] + oral_rp(
+                1, name=spec["name"], amount=spec["daily"], code=CODES[spec["product"]], usage=USAGE,
+                days=spec["days"]))
+
+        self.check_scan(case, code, lambda draft, day: self.assertEqual(draft["dispensed_on"], day))
+
+    def test_l05_a_paper_prescription_scan_stays_with_its_patient(self):
+        """院外処方箋の QR（JAHIS11）。"""
+        case = replay("L05")
+        spec = case["lines"]["A"]
+
+        def code(day):
+            rows = ["JAHIS11", "1,1,9100001,13,合成医療法人 合成病院", "4,1,,内科", "5,,,合成 医師", "11,,合成 花子,",
+                    "12,2", "13,3300101", "22,L05INSURE", "23,L05POLICY,L05MEMBER,1,01", f"51,50901{day:02}",
+                    f"101,1,1,,{spec['days']}", f"111,1,1,,{USAGE},1",
+                    f"201,1,1,1,2,{CODES[spec['product']]},{spec['name']},{spec['daily']},1,{spec['unit']}"]
+            return ("\r\n".join(rows) + "\r\n\x1a").encode("cp932")
+
+        def check(draft, day):
+            self.assertEqual((draft["dispensed_on"], draft["record"]["issued_on"]), (None, day))
+
+        self.check_scan(case, code, check)
