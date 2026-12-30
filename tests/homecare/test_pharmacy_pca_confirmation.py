@@ -12,9 +12,11 @@ from homecare_testkit import REGISTRY, connect, first_staff, patient
 import pharmacy_api
 import pharmacy_dispensing as dispensing
 import pharmacy_instruction_diff as diff
+import pharmacy_instruction_store as instruction_store
 import pharmacy_instructions as instructions
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import line
+import rx_timeline_cases as catalog
 
 
 def _instruction(kind, number, **value):
@@ -24,6 +26,10 @@ def _instruction(kind, number, **value):
 
 def _concentration(amount):
     return {"numerator_amount": amount, "numerator_unit": "mg", "denominator_amount": "1", "denominator_unit": "mL"}
+
+
+def _volume(amount):
+    return {"amount": str(amount), "unit": "mL", "basis": "product", "meaning": "preparation"}
 
 
 class TestPcaConfirmation(TestCase):
@@ -61,6 +67,50 @@ class TestPcaConfirmation(TestCase):
         digest = self.preview(*items)["digest"]
         self.record = prescriptions.update(self.db, self.rid, {"instructions": list(items)}, actor=self.actor,
                                            expected_version=self.record["version"], expected_digest=digest)
+
+    def pharmacy_write(self, op, body):
+        return pharmacy_api.write(self.db, op, body, actor=self.actor, staff_id=self.actor,
+                                  registry=REGISTRY, allowed=None)
+
+    def save_created(self, values):
+        digest = self.pharmacy_write("prescription.preview", {"values": values})["digest"]
+        key = f"{int(time.time() * 1000)}-synthetickey{time.monotonic_ns() % 10 ** 12:012d}"
+        return self.pharmacy_write("prescription.create", {"values": values, "expected_digest": digest,
+                                                           "request_key": key})["record"]
+
+    def update_saved(self, record, values):
+        request = {"id": record["prescription_id"], "expected_version": record["version"]}
+        digest = self.pharmacy_write("prescription.preview", {"values": values, **request})["digest"]
+        return self.pharmacy_write("prescription.update", {"values": values, "expected_digest": digest,
+                                                           **request})["record"]
+
+    def refused_update(self, record, values, field="instructions.1.reconfirm"):
+        request = {"id": record["prescription_id"], "expected_version": record["version"]}
+        with self.assertRaises(InvalidFields) as preview:
+            self.pharmacy_write("prescription.preview", {"values": values, **request})
+        self.assertEqual(preview.exception.fields, [field])
+        with self.assertRaises(InvalidFields) as write:
+            self.pharmacy_write("prescription.update", {"values": values, "expected_digest": "0" * 64, **request})
+        self.assertEqual(write.exception.fields, [field])
+        self.assertEqual(prescriptions.prescription(self.db, record["prescription_id"]), record)
+
+    def dispensing_step(self, order, action="done", **body):
+        return self.pharmacy_write("dispensing.step", {"id": order["order_id"], "expected_version": order["version"],
+                                                       "step": order["step"], "action": action, **body})["record"]
+
+    def disabled_pca(self, *, applied_at, rate, evidence_version, evidence_date, route="continuous_sc",
+                     device_kind="合成ポンプ1", scope="line", number=1):
+        item = deepcopy(self.pca)
+        item.pop("ends_on", None)
+        item["targets"] = [{"scope": scope, "number": number}]
+        value = item["value"]
+        value.update(route=route, device_kind=device_kind, applied_at=applied_at, pca_status="disabled")
+        value["basal_rate"] = {**value["basal_rate"], "amount": str(rate)}
+        for key in ("bolus", "lockout_minutes", "hourly_limit"):
+            value.pop(key, None)
+        value["confirmation"] = {"status": "confirmed", "evidence_version": evidence_version,
+                                 "evidence_date": evidence_date, "confirmed_by": self.actor}
+        return item
 
     def refused(self, *items, field="reconfirm"):
         with self.assertRaises(InvalidFields) as error:
@@ -244,3 +294,125 @@ class TestPcaConfirmation(TestCase):
         later["value"]["concentration"] = _concentration("5")
         self.update(other, self.infusion, later, self.pca)
         self.assertEqual(self.record["instructions"][-1]["value"]["confirmation"]["status"], "confirmed")
+
+    def test_k02_changed_diluent_restarts_started_mixture_work(self):
+        scenario = catalog.replay("K02")
+        detail = scenario["events"][0]["detail"]
+        issued_on = scenario["entry"]["issued_on"]
+        lines = [
+            line("合成主薬", 1, form="5", amount="1", unit="袋", route="continuous_sc",
+                 total_quantity=1, total_unit="袋", mix_no=1),
+            line("合成希釈液", 1, form="5", amount="1", unit="袋", route="continuous_sc",
+                 total_quantity=1, total_unit="袋", mix_no=1),
+            line("合成内服Z", 2, form="1", amount="1", unit="錠", days=7),
+        ]
+        mixture = _instruction("injection_mix", 1, prep_mode="dilute_add", bags=1, container="bag",
+                               components=[{"line_no": 1, "role": "active", "withdraw_volume": _volume(10)}],
+                               diluent={"name": detail["from"], "line_no": 2, "volume": _volume(40), "mode": "added"},
+                               total_volume=_volume(50))
+        mixture["targets"][0]["scope"] = "mix"
+        pca = self.disabled_pca(applied_at=scenario["events"][0]["effective"], rate=1,
+                                evidence_version="K02初回確認", evidence_date=issued_on, scope="mix")
+        values = {"patient_id": self.record["patient_id"], "issued_on": issued_on,
+                  "institution": scenario["entry"]["institution"], "department": scenario["entry"]["department"],
+                  "lines": lines, "prep_groups": [], "mixes": [{"mix_no": 1, "rp_no": 1, "ratio_text": "", "note": ""}],
+                  "instructions": [pca, mixture]}
+        created = self.save_created(values)
+        order, = dispensing.for_prescription(self.db, created)
+        self.assertEqual((order["step"], order["blocked_reasons"]), ("packaging", []))
+        started = self.dispensing_step(order, "start")
+        self.assertTrue(started["started"])
+
+        corrected = deepcopy(mixture)
+        corrected["value"]["diluent"]["name"] = detail["to"]
+        self.refused_update(created, {"instructions": [pca, corrected]})
+        checked = deepcopy(pca)
+        checked["value"]["confirmation"]["evidence_version"] = "K02再確認"
+        updated = self.update_saved(created, {"instructions": [checked, corrected]})
+        self.assertEqual(updated["instructions"][1]["value"]["diluent"]["name"], detail["to"])
+        self.assertEqual(updated["instructions"][1]["value"]["components"], mixture["value"]["components"])
+        self.assertEqual(updated["lines"][2], created["lines"][2])
+
+        stale, = dispensing.for_prescription(self.db, updated)
+        self.assertTrue(stale["changed"] and stale["stale"])
+        with self.assertRaises(Conflict):
+            self.dispensing_step(stale)
+        restarted = self.dispensing_step(stale, "restart", expected_digest=stale["current_digest"])
+        input_done = self.dispensing_step(restarted)
+        restarted_work = self.dispensing_step(input_done, "start")
+        finished = self.dispensing_step(restarted_work)
+        self.assertEqual([(event["step"], event["action"]) for event in finished["events"]],
+                         [("input", "done"), ("packaging", "start"), ("input", "restart"),
+                          ("input", "done"), ("packaging", "start"), ("packaging", "done")])
+        self.assertEqual(finished["blocked_reasons"], [])
+
+    def test_k03_disabled_pca_rate_change_keeps_effective_times_and_rereads_editions(self):
+        scenario = catalog.replay("K03")
+        first, second = scenario["events"]
+        issued_on = scenario["entry"]["issued_on"]
+        rows = [line("合成麻薬持続注", 1, form="5", amount="1", unit="袋", route=scenario["entry"]["route"],
+                     total_quantity=1, total_unit="袋"),
+                line("合成内服Z", 2, form="1", amount="1", unit="錠", days=7)]
+        initial = self.disabled_pca(applied_at=first["effective"], rate=first["detail"]["value"],
+                                    evidence_version="K03初回確認", evidence_date=issued_on)
+        values = {"patient_id": self.record["patient_id"], "issued_on": issued_on,
+                  "institution": scenario["entry"]["institution"], "department": scenario["entry"]["department"],
+                  "lines": rows, "prep_groups": [], "mixes": [], "instructions": [initial]}
+        created = self.save_created(values)
+        changed = self.disabled_pca(applied_at=second["effective"], rate=second["detail"]["value"],
+                                    evidence_version="K03流量変更確認", evidence_date=issued_on)
+        updated = self.update_saved(created, {"instructions": [initial, changed]})
+
+        self.assertEqual([(item["value"]["applied_at"], item["value"]["basal_rate"]["amount"])
+                          for item in updated["instructions"]],
+                         [(first["effective"], str(first["detail"]["value"])),
+                          (second["effective"], str(second["detail"]["value"]))])
+        self.assertTrue(all(item["value"]["pca_status"] == "disabled" and "bolus" not in item["value"]
+                            for item in updated["instructions"]))
+        self.assertEqual(updated["lines"][1], created["lines"][1])
+        self.assertTrue(all(item["targets"] == [{"scope": "line", "number": 1}] for item in updated["instructions"]))
+
+        def edition(version):
+            row = {"prescription_id": updated["prescription_id"], "patient_id": updated["patient_id"],
+                   "version": version, "instruction_version": version}
+            instruction_store.attach(self.db, "prescription", [row])
+            return row["instructions"]
+
+        self.assertEqual(edition(1), [initial])
+        self.assertEqual(edition(2), updated["instructions"])
+        versions = list(self.db.execute("SELECT version,instruction_count,created_at FROM pharmacy_instruction_versions "
+                                        "WHERE owner_kind='prescription' AND owner_id=? ORDER BY version",
+                                        (updated["prescription_id"],)))
+        self.assertEqual([(row["version"], row["instruction_count"]) for row in versions], [(1, 1), (2, 2)])
+        self.assertLessEqual(versions[0]["created_at"], versions[1]["created_at"])
+
+    def test_k06_device_and_route_change_requires_new_evidence(self):
+        scenario = catalog.replay("K06")
+        detail = scenario["events"][0]["detail"]
+        issued_on = scenario["entry"]["issued_on"]
+        rows = [line("合成麻薬持続注", 1, form="5", amount="1", unit="袋", route=detail["route_from"],
+                     total_quantity=1, total_unit="袋"),
+                line("合成内服Z", 2, form="1", amount="1", unit="錠", days=7)]
+        pca = self.disabled_pca(applied_at=scenario["events"][0]["effective"], rate=1,
+                                evidence_version="K06初回確認", evidence_date=issued_on,
+                                route=detail["route_from"], device_kind=detail["from"])
+        values = {"patient_id": self.record["patient_id"], "issued_on": issued_on,
+                  "institution": scenario["entry"]["institution"], "department": scenario["entry"]["department"],
+                  "lines": rows, "prep_groups": [], "mixes": [], "instructions": [pca]}
+        created = self.save_created(values)
+
+        changed_lines = deepcopy(rows)
+        changed_lines[0]["route"] = detail["route_to"]
+        changed = deepcopy(pca)
+        changed["value"].update(route=detail["route_to"], device_kind=detail["to"])
+        correction = {"lines": changed_lines, "prep_groups": [], "mixes": [], "instructions": [changed]}
+        self.refused_update(created, correction)
+
+        checked = deepcopy(changed)
+        checked["value"]["confirmation"]["evidence_version"] = "K06再確認"
+        updated = self.update_saved(created, {**correction, "instructions": [checked]})
+        value = updated["instructions"][0]["value"]
+        self.assertEqual((value["route"], value["device_kind"], value["confirmation"]["evidence_version"]),
+                         (detail["route_to"], detail["to"], "K06再確認"))
+        self.assertEqual(updated["lines"][0]["route"], detail["route_to"])
+        self.assertEqual(updated["lines"][1], created["lines"][1])
