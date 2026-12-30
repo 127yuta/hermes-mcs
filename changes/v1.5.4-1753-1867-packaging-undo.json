@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "包装の変更を戻すときに「今回だけ」の選択も復元",
+  "summary": "下書きの復元後に別包の指示や包外の理由の補足を編集し、「直前の包装変更を戻す」を押すと、次回に引き継ぐかを選ばずに登録できる問題を修正しました。未選択だった組や薬では、登録前に「今回だけ」か「通常の変更にする」を選べます。",
+  "upgrade": "設定変更は不要です。登録済みの処方や下書きの保存形式は変わりません。",
+  "details": [
+    "すでに選んでいた場合は、変更を戻した組や薬だけを編集前の選択に戻します。別の薬について後から選んだ内容は残ります。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "mcs/views/local_chat/pharmacy_prep_batch.js",
+    "tests/views/local_chat_dom/suites/rx_prep.js"
+  ]
+}

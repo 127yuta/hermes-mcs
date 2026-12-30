@@ -243,32 +243,70 @@ function rxPrepEditor(grid, unmark) {
   // different bag after a removal, and a row key alone survives product changes.
   const once = grid.onetime = (() => {
     let saved, copying, manual, initial, stored, cleared, problem;
-    const chosen = new Map(), controls = new Map(), changed = new WeakMap();
+    const chosen = new Map(), controls = new Map();
+    const displayedDraft = new Set(), decisions = new Set();
+    let manualEdits, appliedBase, draft;
     const target = ({group_no, kind, timings, positions}) => ({group_no, kind, timings, positions});
     const shape = group => JSON.stringify([group.kind, [...group.keys].sort(), [...(group.timings || [])].sort()]);
-    const binding = (group, members) => JSON.stringify([shape(group), group.label || "", group.note || "",
-      members.map(row => [row.dataset.key, ...["drug_name", "drug_code", "code_system"].map(k => row.inputs[k].value.trim())])]);
-    function entries() {
-      const rows = named();
-      const list = grid.prep.groups.flatMap(group => {
-        const members = rows.filter(row => group.keys.includes(row.dataset.key));
-        if (!members.length) return [];
-        const key = binding(group, members);
+    const baseline = groups => new Map(groups.map(group => [shape(group), {...group, keys: [...group.keys]}]));
+    function binding(group, members) {
+      const drugs = members.map(row => [row.dataset.key, !saved && row.selectionDigest,
+        ...["drug_name", "drug_code", "code_system"].map(k => row.inputs[k].value.trim())]);
+      // Draft decisions follow the same drugs across row moves. A saved mark refers to its edition's row order.
+      if (!saved) drugs.sort(([a], [b]) => a.localeCompare(b));
+      return JSON.stringify([shape(group), group.label || "", group.note || "", drugs]);
+    }
+    // A restored bag can move to another time. A new bag for the same drug
+    // is independent. Exclusions belong to the row across all its times.
+    function restoredKeys(owner, group = owner) {
+      const source = draft?.targets.get(owner);
+      return source?.kind === group.kind ? group.keys.filter(key => source.keys.includes(key)) : [];
+    }
+    function trackReplacements(groups) {
+      if (!draft || !groups) return;
+      // Splits, defaults and copy plans can rebuild groups. Transfer only
+      // the drug/time pairs of the bags that the plan actually replaces.
+      const prior = grid.prep.groups;
+      const replaced = prior.filter(group => !groups.includes(group) && draft.targets.has(group));
+      for (const group of groups) {
+        if (prior.includes(group) || draft.targets.has(group)) continue;
+        const keys = replaced.filter(old => old.kind === group.kind && rxPrepTimingsOverlap(old, group))
+          .flatMap(old => restoredKeys(old)).filter(key => group.keys.includes(key));
+        if (keys.length) draft.targets.set(group, {kind: group.kind, keys});
+      }
+    }
+    function entries(rows = named()) {
+      const list = [];
+      function add(owner, group, members, position) {
+        const restored = restoredKeys(owner, group).length > 0;
         const text = members.map(row => row.drugLabel + " " + row.inputs.drug_name.value).join("・") +
-          "の" + rxTimings(group.timings) + "は" + RX_PREP_KINDS[group.kind];
-        return [{group, members, key, text, owner: group}];
-      });
+          "の" + rxTimings(group.timings) + "は" + (position ? "包外" : RX_PREP_KINDS[group.kind]);
+        list.push({owner, group, members, position, restored, text, key: binding(group, members)});
+      }
+      for (const group of grid.prep.groups) {
+        const members = rows.filter(row => group.keys.includes(row.dataset.key));
+        if (!members.length) continue;
+        // grid.collect skips removed and blank rows. Preserve the full original
+        // membership for saved marks, which cannot be reassigned to a subset.
+        const live = draft && members.length < group.keys.length ?
+          {...group, keys: members.map(row => row.dataset.key)} : group;
+        add(group, live, members);
+      }
       rows.forEach((row, i) => {
         if (row.line.pack_exclusion !== "preference") return;
-        const group = {kind: "excluded", keys: [row.dataset.key], timings: grid.rpOf(row).values().timings,
-          note: row.line.pack_exclusion_note};
-        const text = row.drugLabel + " " + row.inputs.drug_name.value + "の" + rxTimings(group.timings) + "は包外";
-        list.push({group, members: [row], key: binding(group, [row]), text, owner: row, position: i + 1});
+        add(row, {kind: "excluded", keys: [row.dataset.key], timings: grid.rpOf(row).values().timings,
+          note: row.line.pack_exclusion_note}, [row], i + 1);
       });
       return list;
     }
     function exclusion(line, position) {
       return {position, timings: [...line.timings].sort(), reason: "preference", source: "line", instruction: null};
+    }
+    function resetChoices() {
+      chosen.clear();
+      decisions.clear();
+      manualEdits = new WeakMap();
+      draft = null;
     }
     function start({current, copy, origin, loaded = false, previousDo = false}) {
       saved = current?.onetime;
@@ -276,13 +314,14 @@ function rxPrepEditor(grid, unmark) {
       const source = current || copy;
       manual = !origin && !source?.paper_origin && !source?.read_source_kind &&
         (!source || ["manual", "copy"].includes(source.entry_method));
-      chosen.clear();
-      initial = loaded && !saved ? new Set(entries().map(item => shape(item.group))) : null;
+      resetChoices();
+      initial = loaded && !saved ? baseline(entries().map(item => item.group)) : null;
+      appliedBase = null;
       stored = null;
       cleared = false;
     }
     function load(list) {
-      initial = new Set(list.map(item => shape(item.group)));
+      initial = baseline(list.map(item => item.group));
       if (!saved) return;
       const source = grid.viewSource();
       if (saved.prescription_id !== source?.prescription_id || !Array.isArray(saved.targets) ||
@@ -297,6 +336,49 @@ function rxPrepEditor(grid, unmark) {
           list.find(item => item.position === e.position));
       }
       if (items.length && items.every(Boolean)) stored = items;
+    }
+    function restoreDraft() {
+      if (!manual || saved) return;
+      resetChoices();
+      // Compare every restore with the source, even after applying a copy
+      // plan that also contained the user's own changes.
+      const changed = entries(grid.rows()).filter(({group}) => !initial?.has(shape(group)));
+      if (!changed.length) return;
+      const targets = new WeakMap(changed.map(({owner, group}) => [owner, {kind: group.kind, keys: [...group.keys]}]));
+      const sameEdition = grid.editionScope(), actor = grid.actorInfo();
+      draft = {targets, current: () => sameEdition() && rxEqual(actor, grid.actorInfo())};
+    }
+    // A decision is valid only for the complete current bag, products and
+    // timings. Several bags can require independent decisions after a split.
+    const undecided = ({restored, key}) => restored && !decisions.has(key);
+    function rememberChoices() {
+      if (!manual || saved) return;
+      const marks = new Map(chosen);
+      const previous = new Set(decisions);
+      const eligible = currentEligibility();
+      const before = new Map(entries().map(item =>
+        [item.key, {owner: item.owner, binding: manualEdits.get(item.owner), eligible: !!eligible(item)}]));
+      // Run after the revision check, while the edited groups are still live.
+      // Decisions made on unrelated drugs since this edit stay in place.
+      return () => {
+        const current = currentEligibility();
+        for (const item of entries()) {
+          const {key} = item;
+          // Excluding a member can revoke a choice without changing the bag.
+          if (before.get(key)?.eligible === !!current(item)) {
+            before.delete(key);
+            continue;
+          }
+          if (!marks.has(key)) chosen.delete(key);
+          decisions.delete(key);
+        }
+        for (const [key, {owner, binding}] of before) {
+          if (binding) manualEdits.set(owner, binding);
+          else manualEdits.delete(owner);
+          if (previous.has(key)) decisions.add(key);
+          if (marks.has(key)) chosen.set(key, marks.get(key));
+        }
+      };
     }
     const detached = "「今回だけ」の対象が変わりました。指定を外して、包装を確認してください。";
     function syncStored(list) {
@@ -328,19 +410,56 @@ function rxPrepEditor(grid, unmark) {
     // Row positions and stop/switch references can change before the legend redraws.
     function currentEligibility() {
       const blocked = protectedRows(named());
-      return ({group, members, key, owner, position}) => changed.get(owner) === key && !initial.has(shape(group)) &&
-        ["one_pack", "separate", "excluded"].includes(group.kind) && group.timings?.length &&
-        ["present", "empty", "cleared"].includes(grid.instructionState()) &&
-        !grid.instructions.some(item => ["packing", "processing", "mixing", "powder_liquid_mix", "topical_mix", "injection_mix"].includes(item.kind) &&
-          grid.instructionRows(item, members).length && (item.kind !== "packing" || !item.timings?.length || item.timings.some(t => group.timings.includes(t)))) &&
-        members.length === group.keys.length && members.every(row => {
-          const line = grid.rpOf(row).values();
-          return !blocked.has(row) && row.inputs.drug_code.value.trim() && row.inputs.code_system.value &&
-            (position ? !grid.prep.groups.some(g => g.keys.includes(row.dataset.key)) : !row.line.pack_exclusion) &&
-            !row.line.mix_no && !row.line.unreadable_direction && group.timings.every(t => line.timings.includes(t)) &&
-            !line.direction?.supplements?.some(s => ["2", "4"].includes(s.kind)) &&
-            !grid.prep.groups.some(g => g.kind === "crush" && g.keys.includes(row.dataset.key));
-        });
+      const changed = ({group, key, owner, restored}) => {
+        if (restored) return !initial?.has(shape(group));
+        return manualEdits.get(owner) === key && !(appliedBase || initial)?.has(shape(group));
+      };
+      return item => {
+        const {group, members, position} = item;
+        return changed(item) &&
+          ["one_pack", "separate", "excluded"].includes(group.kind) && group.timings?.length &&
+          ["present", "empty", "cleared"].includes(grid.instructionState()) &&
+          !grid.instructions.some(item => ["packing", "processing", "mixing", "powder_liquid_mix", "topical_mix", "injection_mix"].includes(item.kind) &&
+            grid.instructionRows(item, members).length && (item.kind !== "packing" || !item.timings?.length || item.timings.some(t => group.timings.includes(t)))) &&
+          members.length === group.keys.length && members.every(row => {
+            const line = grid.rpOf(row).values();
+            return !blocked.has(row) && row.inputs.drug_code.value.trim() && row.inputs.code_system.value &&
+              (position ? !grid.prep.groups.some(g => g.keys.includes(row.dataset.key)) : !row.line.pack_exclusion) &&
+              !row.line.mix_no && !row.line.unreadable_direction && group.timings.every(t => line.timings.includes(t)) &&
+              !line.direction?.supplements?.some(s => ["2", "4"].includes(s.kind)) &&
+              !grid.prep.groups.some(g => g.kind === "crush" && g.keys.includes(row.dataset.key));
+          });
+      };
+    }
+    function choices(list = entries()) {
+      const live = list.filter(currentEligibility());
+      // Expire choices as soon as the bag changes or becomes ineligible.
+      // Only the explicit undo operation can restore the previous choice.
+      if (decisions.size) {
+        const current = new Set(live.map(item => item.key));
+        for (const key of decisions) if (!current.has(key)) decisions.delete(key);
+      }
+      const pending = live.filter(undecided);
+      // Offer a joint decision only for an unambiguous one-row reduction.
+      // Both controls name the outcome for the remaining group.
+      const bags = pending.filter(item => item.group.kind === "one_pack");
+      const pairs = [];
+      for (const item of pending.filter(item => item.position)) {
+        for (const bag of bags) {
+          const group = bag.group;
+          const original = initial?.get(shape({...group, keys: [...group.keys, ...item.group.keys]}));
+          if (original && (original.label || "") === (group.label || "") && (original.note || "") === (group.note || "")) {
+            pairs.push({item, bag});
+          }
+        }
+      }
+      for (const pair of pairs) {
+        if (pairs.some(other => pair !== other && (other.item === pair.item || other.bag === pair.bag))) continue;
+        pair.item.bag = pair.bag;
+        pair.item.joint = "一包化は通常の変更になります（" + pair.bag.text + "）。";
+        pair.bag.paired = true;
+      }
+      return live;
     }
     function request() {
       // The server checks clear against the previous edition. Recheck the live rows even before redraw.
@@ -349,9 +468,12 @@ function rxPrepEditor(grid, unmark) {
       const source_binding = copying?.binding();
       const source = source_binding ? {source_binding} : {};
       if (!chosen.size) return source_binding ? {onetime: source} : {};
+      if (draft && !draft.current()) return {onetime: {group_nos: []}};
       const numbers = [], positions = [], eligible = currentEligibility();
       entries().forEach((item, i) => {
-        if (chosen.has(item.key) && eligible(item)) (item.position ? positions : numbers).push(item.position || i + 1);
+        if (chosen.has(item.key) && !undecided(item) && eligible(item)) {
+          (item.position ? positions : numbers).push(item.position || i + 1);
+        }
       });
       // Never submit a surviving subset if a member disappeared before the redraw.
       if (numbers.length + positions.length !== chosen.size) return {onetime: {group_nos: []}};
@@ -389,6 +511,7 @@ function rxPrepEditor(grid, unmark) {
       (controls.get(key) || grid.rows()[0]?.op)?.focus();
     }
     function canToggle(key, button) {
+      if (draft && !draft.current()) return false;
       if (controls.get(key) !== button || !grid.legend.contains(button) || !grid.operationScope()()) return false;
       const pending = grid.prepInput || grid.instructionInput;
       pending?.focus();
@@ -396,10 +519,15 @@ function rxPrepEditor(grid, unmark) {
     }
     function draw(buttons) {
       controls.clear();
+      displayedDraft.clear();
       problem = null;
+      // 前回Do loads the source rows after start(). Capture them even while
+      // the previous one-time packaging is waiting for a choice.
+      if (!manual && !saved && !copying) return;
+      if (!initial) load(entries());
       if (copying) {
         copying.draw(buttons, canToggle, controls, (plan, undoing) => {
-          if (!undoing) initial = new Set(plan.groups.map(shape));
+          if (!undoing) appliedBase = baseline(plan.groups);
           grid.history.clear();
           grid.prepStarted();
           rxApplyPrep(grid, plan);
@@ -407,10 +535,9 @@ function rxPrepEditor(grid, unmark) {
         if (!copying.binding()) return;
       }
       if (!manual && !saved) return;
-      if (initial && !saved && !chosen.size && !grid.prep.groups.some(group => changed.has(group)) &&
-          !named().some(row => changed.has(row))) return;
+      if (!saved && !chosen.size && !draft && !grid.prep.groups.some(group => manualEdits.has(group)) &&
+          !named().some(row => manualEdits.has(row))) return;
       const list = entries();
-      if (!initial) load(list);
       if (saved) {
         buttons.push(el("span", "今回だけ　" + review(list), "hc-note"));
         if (stored) {
@@ -425,55 +552,102 @@ function rxPrepEditor(grid, unmark) {
         return;
       }
       const missing = new Map(chosen);
-      const eligible = currentEligibility();
-      function toggle(key, text, owner, stale = false) {
+      const live = choices(list);
+      function toggle({key, text, owner, bag, joint = ""}, regular = false) {
+        const stale = !owner;
         const selected = chosen.has(key);
-        const control = action(stale ? "指定を外す" : selected ? "印を外す" : "今回だけ", () => {
-          if (!canToggle(key, control)) return;
+        const label = stale ? "指定を外す" : bag ? (regular ? "両方を通常の変更にする" : "今回だけ（包外のみ）") :
+          regular ? "通常の変更にする" : selected ? "印を外す" : "今回だけ";
+        const id = regular ? "regular:" + key : key;
+        const control = action(label, () => {
+          if (!canToggle(id, control)) return;
           if (!stale) {
-            const allowed = currentEligibility();
-            if (!entries().some(item => item.owner === owner && item.key === key && allowed(item))) return;
+            const current = choices().find(item => item.owner === owner && item.key === key);
+            if (!current || current.bag?.key !== bag?.key || current.bag?.owner !== bag?.owner) return;
+            if (bag) decisions.add(bag.key);
+            if (current.restored) decisions.add(key);
+          } else {
+            decisions.delete(key);
           }
-          if (selected) chosen.delete(key);
+          if (selected || regular) chosen.delete(key);
           else chosen.set(key, text);
           refresh(key);
         }, "chip rx-prep-edit" + (selected ? " chip-info" : ""));
-        control.setAttribute("aria-label", (stale ? "指定を外す　" : selected ? "印を外す　今回だけ　" : "今回だけ　") + text +
+        control.setAttribute("aria-label", label + (selected && !stale ? "　今回だけ　" : "　") + text +
+          (joint && "　" + joint) +
           (selected && !stale ? "　次回はこの変更を引き継ぎません。" : ""));
-        control.setAttribute("aria-pressed", String(selected));
-        controls.set(key, control);
+        if (!regular) control.setAttribute("aria-pressed", String(selected));
+        controls.set(id, control);
         return control;
       }
       for (const [i, item] of list.entries()) {
-        const {owner, key, text, position} = item;
-        if (!eligible(item)) continue;
+        const {key, text, position} = item;
+        if (!live.includes(item)) continue;
         const edit = grid.prepTarget(position ? "exclusions" : groups, position || i + 1);
         const at = buttons.indexOf(edit);
         if (at < 0) continue;
-        if (missing.delete(key)) chosen.set(key, text);
-        const pair = el("div", null, "rx-prep-fields", edit, toggle(key, text, owner));
+        if (missing.delete(key)) {
+          if (undecided(item)) chosen.delete(key);
+          else chosen.set(key, text);
+        }
+        const control = toggle(item);
+        const pair = el("div", null, "rx-prep-fields", edit);
+        if (item.restored) displayedDraft.add(key);
+        if (undecided(item)) {
+          control.rxTargets = edit.rxTargets;
+          pair.append(el("span", "下書きの変更　" + text, "hc-note"));
+          if (item.bag) pair.append(el("span", item.joint, "hc-note"));
+          pair.append(el("div", null, "rx-prep-fields", control, toggle(item, true)));
+        } else {
+          pair.append(control);
+          if (item.restored && !chosen.has(key)) pair.append(el("span", "通常の変更", "hc-note"));
+        }
         buttons.splice(at, 1, pair);
         if (chosen.has(key)) buttons.splice(at + 1, 0, el("span", "今回だけ　" + text + " → 次回はこの変更を引き継ぎません", "hc-note"));
       }
       if (missing.size) {
         for (const [key, text] of missing) {
-          problem = toggle(key, text, null, true);
+          problem = toggle({key, text});
           buttons.push(el("span", detached + "（変更前　" + text + "）", "hc-caution"), problem);
         }
       }
     }
-    return {start, request, matches, review, draw, hasControls: () => Boolean(saved || controls.size),
+    return {start, restoreDraft, rememberChoices, request, matches, review, draw, hasControls: () => Boolean(saved || controls.size),
       proposal: (carry, submission) => copying?.proposal(carry, submission),
       copyProblem: carry => copying?.copyProblem(carry),
-      editing: plan => copying?.editing(plan),
+      editing(plan) {
+        trackReplacements(plan.groups);
+        copying?.editing(plan);
+      },
       applied(plan) {
         if (!manual || saved || plan.remove || !["group", "cell", "batch", "exclude"].includes(plan.type)) return;
         if (plan.type === "batch" && !plan.packaging) return;
         const edited = plan.type === "exclude" ? plan.row : plan.type === "cell" ? plan.values : plan.item || grid.prep.groups.at(-1);
-        const item = entries().find(entry => entry.owner === edited);
-        if (item) changed.set(edited, item.key);
+        const item = entries().find(entry => entry.group === edited || entry.owner === edited);
+        if (item && !item.restored) manualEdits.set(item.owner, item.key);
       },
       validate(issue, fields) {
+        if (draft && !draft.current()) {
+          if (decisions.size) {
+            decisions.clear();
+            displayedDraft.clear();
+          }
+          issue(grid.rows()[0]?.op, "復元した包装の処方か入力権限が変わりました。処方を開き直してください。");
+        }
+        if (draft && (!copying || copying.binding())) {
+          // Product selection and timing edits need not redraw the legend.
+          // Validate the live targets, refreshing controls only when they changed.
+          const live = choices().filter(item => item.restored);
+          if (live.length !== displayedDraft.size || live.some(item => !displayedDraft.has(item.key))) {
+            const {changes, numbers} = grid.mixPlan();
+            grid.drawPrepLegend(changes, numbers);
+          }
+          for (const item of live) if (undecided(item) && !item.paired) {
+            const message = item.bag ? "「今回だけ（包外のみ）」か「両方を通常の変更にする」を選んでください。" :
+              "「今回だけ」か「通常の変更にする」を選んでください。";
+            issue(controls.get(item.key) || item.members[0].op, message, item.text + "　");
+          }
+        }
         if (problem) issue(problem, detached);
         else if (chosen.size && request().onetime.group_nos?.length === 0) issue(grid.rows()[0]?.op, detached);
         if (fields.some(field => field === "onetime" || field.startsWith("onetime."))) {
