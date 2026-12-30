@@ -105,7 +105,7 @@ function rxEntryInfo(rx) {
   else if (rx.read_source_kind === "techo") details.push("調剤日　記録なし");
   let method = rx.entry_method ? RX_METHODS[rx.entry_method] : "登録方法　未入力";
   if (rx.entry_method === "read") {
-    const source = {techo: "お薬手帳", rx: "処方箋"}[rx.read_source_kind];
+    const source = {techo: "電子お薬手帳QR", rx: "処方せんQR"}[rx.read_source_kind];
     method += `（${source || "読取元の記録なし"}）`;
   }
   const kind = rx.prescription_kind ? RX_KINDS[rx.prescription_kind] : "定期・臨時　未入力";

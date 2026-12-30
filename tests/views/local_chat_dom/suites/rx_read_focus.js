@@ -812,7 +812,7 @@ async function checkReadFocusComparison() {
     const matched = () => comparison.querySelectorAll("li").find(li => content(li).includes("元の9行目")).querySelector("button");
     matched().click();
     focused(second.inputs.drug_name);
-    button(form, "処方箋との差に戻る").click();
+    button(form, "処方せんQRとの差に戻る").click();
     focused(matched());
     assert.equal(comparison.querySelectorAll("li").length, 12);
     button(comparison, "変更だけ").click();
@@ -821,7 +821,7 @@ async function checkReadFocusComparison() {
     assert.ok(grid.rows()[0] === first && grid.rows().at(-1) === second);
     matched().click();
     grid.removeRow(second);
-    button(form, "処方箋との差に戻る").click();
+    button(form, "処方せんQRとの差に戻る").click();
     focused(comparison.querySelector("h3"));
     assert.match(content(form.querySelector(".rx-next")), /外されています/);
     assert.match(content(comparison), /外した薬 1件.*元の9行目/s);

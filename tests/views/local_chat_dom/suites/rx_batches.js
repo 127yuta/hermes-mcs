@@ -1003,7 +1003,7 @@ function readForm(h, lines) {
   const read = {read_id: "synthetic", source_kind: "rx", source_version: "07", date_basis: "issued", checks: [],
     record: {issued_on: "2026-12-20", institution: "合成医院", lines, rp_numbers: lines.map(item => item.rp_no),
       direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}, prep_groups: [], mixes: []}};
-  return h.run("rxForm")(1, read.record, () => {}, {origin: {kind: "read", label: "処方箋のコード"}, read});
+  return h.run("rxForm")(1, read.record, () => {}, {origin: {kind: "read", label: "処方せんQR"}, read});
 }
 
 async function checkCalculatedEndDuringBatch() {
@@ -1722,7 +1722,7 @@ async function withPaperBatch(paper, check) {
   try {
     Element.prototype.showModal = function() {dialog = this; this.open = true;};
     Element.prototype.close = function() {this.open = false; this.onclose?.();};
-    const form = h.run("rxForm")(1, paper.record, () => {}, {origin: {kind: "read", label: "処方箋のコード"}, read: paper});
+    const form = h.run("rxForm")(1, paper.record, () => {}, {origin: {kind: "read", label: "処方せんQR"}, read: paper});
     await settle();
     const begin = () => {
       form.querySelector(".rx-page-find").click();

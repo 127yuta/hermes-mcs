@@ -3856,7 +3856,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (link) {
         const {source} = checked.dispensing_link;
         details.push(["調剤資料の関連付け", [`調剤日 ${source.dispensed_on}`, source.source_institution, source.source_department,
-          source.read_source_id ? `資料ID ${source.read_source_id}・第${source.version}版` : "撮影した手帳"].filter(Boolean).join("　")]);
+          source.read_source_id ? `資料ID ${source.read_source_id}・第${source.version}版` : "撮影した電子お薬手帳QR"].filter(Boolean).join("　")]);
       }
       grid.instructionReviewFields().forEach((pair, i) => {
         details.push(corrections.field(pair, {kind: "instructions", item: grid.instructions[i]}));
@@ -3916,7 +3916,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const separate = later?.length ? el("input", null, "", {type: "checkbox", name: "separate_prescription", required: true}) : null;
       if (separate) {
         const reminder = el("section", null, "hc-caution",
-          el("p", "交付後に手帳から登録した処方があります。同じ処方なら登録を中止し、処方履歴から訂正してください。"),
+          el("p", "交付後に電子お薬手帳QRから登録した処方があります。同じ処方なら登録を中止し、処方履歴から訂正してください。"),
           ...later.map(match => rxMatchSummary(match, true)),
           el("label", null, "rx-confirm-periods", separate, el("span", "原本で別の処方と確認しました")));
         controls.unshift(reminder);

@@ -31,7 +31,7 @@ function savedEvidenceStates() {
   const render = (row, data = {}) => sandbox.rxSavedEvidence(row, data).map(content).join(" ");
   const text = render(item);
   assert.match(text, /前回の定期.*7日分.*前回の臨時.*同日取消.*Do元.*直近の臨時とは別.*処方元が異なる/s);
-  assert.match(text, /紙のQR.*空欄.*照会後の指示.*未取得.*手帳の実績.*未確認.*残薬充当.*0日分（明示ゼロ）.*交付減.*7日分/s);
+  assert.match(text, /処方せんQR.*空欄.*照会後の指示.*未取得.*手帳の実績.*未確認.*残薬充当.*0日分（明示ゼロ）.*交付減.*7日分/s);
   assert.match(text, /原指示を確認できません/);
   assert.match(render({...item, evidence: [], input_path: "manual_only"}), /手入力のみ/);
   assert.match(render({...item, evidence: [item.evidence[5]], input_path: "notebook_only"}), /手帳の実績のみ/);
