@@ -319,6 +319,41 @@ class RealEvidence(TestCase):
         self.assertIn("packaging_origin", changed["unavailable_sources"])
         self.assertTrue(all(target["packaging_origin"] == "basis_unrecorded" for target in changed["targets"]))
 
+    def test_missing_previous_for_pending_change_does_not_prove_there_was_no_old_pack(self):
+        unknown = {"role": "unknown", "relation": "unknown", "position": 1,
+                   "confirmation": "pending", "evidence": "unknown", "pending_reason": "relation"}
+        drugs = [_drug("A"), _drug("B")]
+        group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning"]}
+        old = self.w.create("2026-12-01", drugs, prep_groups=[group])
+        self.start_order(old)
+        amended = self.w.update(old, medication_changes=[unknown])
+        current = self.w.create("2026-12-08", [_drug("C")], changes=[unknown])
+        for rx in (amended, current):
+            before = self.db.total_changes
+            diff = self.diff(rx)
+            self.assertEqual(self.db.total_changes, before)
+            self.assertIn("old_pack_review", diff["unavailable_sources"])
+            self.assertTrue(all(row["old_pack_scope"] is None for row in diff["targets"]))
+
+    def test_an_unresolved_prior_does_not_hide_an_independent_verified_change(self):
+        old = self.w.create("2026-12-01", [_drug("A", days=14, started_on="2026-12-01", ended_on="2026-12-14"),
+                                           _drug("B", days=14, started_on="2026-12-01", ended_on="2026-12-14")],
+                            prep_groups=[{"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning"]}])
+        self.start_order(old)
+        change = _item("replace", position=1, role="temporary", previous=_ref(old), timings=["morning"],
+                       start="2026-12-08", ends_on="2026-12-10", first_timing="morning", last_timing="morning")
+        unknown = dict(role="unknown", relation="unknown", position=2, confirmation="pending",
+                       evidence="unknown", pending_reason="relation")
+        rx = self.w.create("2026-12-08", [_drug("C", days=3), _drug("D", rp=2)], changes=[change, unknown])
+        before = self.db.total_changes
+        diff = self.diff(rx)
+        self.assertEqual(self.db.total_changes, before)
+        self.assertIn("old_pack_review", diff["unavailable_sources"])
+        first, second = diff["targets"]
+        self.assertTrue(first["old_pack_scope"]["slots"])
+        self.assertFalse(first["old_pack_scope"]["complete"])
+        self.assertIsNone(second["old_pack_scope"])
+
     def test_stop_without_a_matching_old_order_keeps_the_change_unavailable(self):
         # 調剤指図が作られるようになる前の台帳を再現する。
         with patch("pharmacy_dispensing.from_registration_tx"):

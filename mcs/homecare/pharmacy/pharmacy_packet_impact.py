@@ -150,22 +150,26 @@ def project(patient, editions, observations, *, incomplete=False):
 
 def _order_origins(rx):
     """指図の差分では、今回の変更が参照する処方だけを照合する。同じ処方内の参照は調剤した版で解決する。"""
-    required = set()
+    required, incomplete = set(), False
     for item in rx.get("medication_changes") or ():
-        if item.get("relation") not in scope._CHANGE_RELS or not (prior := item.get("previous")):
+        if item.get("relation") not in scope._CHANGE_RELS:
+            continue
+        if not (prior := item.get("previous")):
+            # 変更前の薬をまだ指定していない入力では、旧包の有無を確かめられない。
+            incomplete = True
             continue
         required.add((prior.get("prescription_id", rx["prescription_id"]), prior.get("version")))
-    return required
+    return required, incomplete
 
 
 def collect(db, rx, *, for_order=False):
     """認可済み処方と明示参照で結ばれ、調剤時の内容を検証できる版だけを使う。"""
     patient, key = rx["patient_id"], rx["prescription_id"]
-    required = _order_origins(rx) if for_order else set()
+    required, incomplete = _order_origins(rx) if for_order else (set(), False)
     if for_order:
         origins, changes = {pid for pid, _ in required}, {key}
         if not origins:
-            return project(patient, [], [])
+            return project(patient, [], [], incomplete=incomplete)
     else:
         origins, changes = review_input._related(db, patient, key)
     courses = review_input.load_courses(db, patient, origins | changes)
@@ -173,7 +177,7 @@ def collect(db, rx, *, for_order=False):
     if not origins:
         return project(patient, [], [], incomplete=bool(required))
     archives = impact.audit_batch(db, patient, {k: courses[k]["version"] - 1 for k in origins})
-    editions, incomplete = [], False
+    editions = []
     for order in review_input._orders(db, patient, origins):
         if order["cancelled"]:
             continue
