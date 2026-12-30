@@ -138,7 +138,11 @@ async function checkSplitReturn() {
     assert.ok(document.activeElement === days && !form.rxComposing);
     assert.deepEqual([memo.value, memo.selectionStart, memo.selectionEnd], ["合成の加工メモ", 1, 4]);
     assert.equal(JSON.stringify(grid.collect()), state);
-    button(grid.rpOf(a), "照合結果に戻る").click();
+    const heading = grid.rpOf(a).head;
+    assert.equal(heading.getAttribute("aria-label"), "剤2・1薬の要約");
+    assert.equal(heading.scrollOptions?.block, "nearest", "include the Rp above the days field at high zoom");
+    assert.equal(days.scrollOptions?.block, "nearest");
+    button(heading, "照合結果に戻る").click();
     assert.ok(document.activeElement === jump);
     assert.equal(jump.dispatchEvent(pointer("pointerdown", 4)), true);
     listeners.pointercancel.at(-1)(pointer("pointercancel", 4));

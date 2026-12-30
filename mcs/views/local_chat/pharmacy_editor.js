@@ -2201,11 +2201,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
         context.scrollIntoView?.({block: "nearest", inline: "nearest"});
         field.scrollIntoView?.({block: "nearest", inline: "nearest"});
       };
-      const actions = input.closest(".rx-usage")?.querySelector(".rx-instruction-meta");
+      // Keep the return link with the Rp identity, above the fields and
+      // independent of how many lines the other actions wrap onto.
+      const actions = input.closest(".rx-usage")?.querySelector(".rx-rp-head");
       const restore = same => ({field: same && button, heading: message,
         afterFocus: () => showTogether(button.closest(".rx-evidence-status"), button)});
       if (navigation.move({input}, {label: "照合結果", heading: message, actions, restore}) &&
-          actions?.contains(navigation.back)) showTogether(navigation.back, input);
+          actions?.contains(navigation.back)) showTogether(actions, input);
     }};
   form.usageSearchScope = () => rxWriteScope(form, patientId).visible;
   form.drugSearchScope = () => {
