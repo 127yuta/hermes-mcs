@@ -120,7 +120,7 @@ function rxEntryInfo(rx) {
     details.map(text => el("span", text))));
 }
 function rxChangeImpact(patient, prescription, version, place) {
-  return rxImpactPanel(patient, prescription, version, rxSummary, place);
+  return rxImpactPanel(patient, prescription, version, rxSummary, place, watchActionFocus);
 }
 function rxSummary(rx, comparison) {
   rx = rxCheckedTargets(rx);
@@ -1215,21 +1215,18 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     const matches = candidate => unique && sameChange(candidate) &&
       (saved.previous?.prescription_id == null || candidate.origin_position === saved.previous.position);
     return {...ref.change, patient: work.patient, prescription: rx.prescription_id, version: rx.version,
-      kind: "pack_review", label: `変更${number}　${day}${RX_TIMINGS[timing]}`, current: active, matches, read, watch};
+      kind: "pack_review", label: `変更${number}　${day}${RX_TIMINGS[timing]}`, current: active, matches, read, focus};
 
     // Keep the loading position stable. Only reveal the result (or the retry below the
     // summary) if the operator is still waiting here, including on a manual retry.
-    function watch() {
-      const follow = watchActionFocus(document.activeElement, {reading: true});
-      return () => follow() && active() && !item.closest("[hidden]") ? target => {
-        if (!active() || !target?.isConnected) return;
-        target.tabIndex = -1;
-        focusReadingStart(target);
-      } : null;
+    function focus(target) {
+      if (!active() || item.closest("[hidden]") || !target?.isConnected) return;
+      target.tabIndex = -1;
+      focusReadingStart(target);
     }
     async function read(summary, valid, render) {
       const origin = document.activeElement;
-      const finish = watch();
+      const finish = watchActionFocus(origin, {reading: true});
       let result;
       try {
         if (!active()) throw new Error("指図の確認先を開き直してください。");
@@ -1237,8 +1234,8 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
         if (!active()) throw new Error("指図の確認先を開き直してください。");
         return result;
       } finally {
-        const focus = finish();
-        if (focus && valid() && (origin === summary || origin === document.body || origin?.closest(".read-problem"))) {
+        if (finish() && valid() && active() && !item.closest("[hidden]") &&
+            (origin === summary || origin === document.body || origin?.closest(".read-problem"))) {
           if (!result) focusReadingStart(summary);
           else if (result.orderFocus) result.afterMount = () => focus(result.orderFocus);
         }

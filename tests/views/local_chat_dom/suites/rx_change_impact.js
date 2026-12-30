@@ -355,6 +355,54 @@ function packetCase() {
   return {rx, packets, history};
 }
 
+async function impactPageLifetime() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const panel = sandbox.rxChangeImpact(1, 2, 3), other = sandbox.el("button", "別の操作");
+  const parent = sandbox.el("details", null, "rx-record", panel);
+  parent.open = true;
+  document.body.append(parent, other);
+  try {
+    let finish;
+    const more = () => button(panel, "続きを表示");
+    const result = {...page, items: [{...item, id: 9}]};
+    const request = () => new Promise((resolve, reject) => {finish = error => error ? reject(error) : resolve(result);});
+    h.answers[route] = p => p.offset || p.detail ? request() : {...page, more: true};
+    await open(panel);
+    const folded = more().onclick();
+    parent.open = false;
+    finish();
+    await folded;
+    parent.open = true;
+    assert.equal(more().disabled, false);
+    assert.equal(panel.querySelectorAll("details").length, 1);
+    const next = more().onclick();
+    other.focus();
+    finish();
+    await next;
+    assert.equal(document.activeElement, other);
+    assert.equal(panel.querySelectorAll("details").length, 2);
+    assert.equal(more(), null);
+    const detail = panel.querySelector("details");
+    detail.querySelector("summary").focus();
+    const loading = open(detail);
+    other.focus();
+    finish(Object.assign(new Error("一覧の版が変わりました"), {code: "version_conflict"}));
+    await loading;
+    assert.equal(document.activeElement, other);
+    assert.ok(!panel.querySelector("details").open);
+    assert.deepEqual(h.reads.at(-1), [route, {patient: 1, prescription: 2, version: 3}]);
+    const delayed = more().onclick();
+    h.model.staff[0].qualifications = ["core.clerk"];
+    panel.refreshActorRead();
+    finish();
+    await delayed;
+    assert.equal(panel.hidden, true);
+    assert.equal(panel.querySelector(".rx-impact"), null);
+    assert.equal(document.activeElement, other);
+    assert.deepEqual(h.posts, []);
+  } finally {parent.remove(); other.remove(); h.restore();}
+}
+
 async function orderChangeTargets() {
   const h = rxWorkspaceHarness({pharmacist: true}), {rx, history, packets} = packetCase();
   const first = rx.medication_changes[0], second = {...first, starts_on: "2027-01-11", previous: {...first.previous, position: 2}};
@@ -531,6 +579,47 @@ async function orderChangeTargets() {
     assert.match(content(failed), /「続きを表示」/);
     await more(failed).onclick();
     assert.match(content(document.activeElement), marked);
+    // A folded prescription retains this panel. The pending page must not
+    // advance the offset or leave its action disabled when the row reopens.
+    for (const failWhileFolded of [false, true]) {
+      let complete;
+      const folded = await pages(fillers, () => new Promise((resolve, reject) => {
+        complete = () => failWhileFolded ? reject(new Error("合成通信エラー")) : resolve(last);
+      }));
+      const count = h.reads.length;
+      const loading = more(folded).onclick();
+      entry.open = false;
+      await entry.ontoggle();
+      complete();
+      await loading;
+      await open(entry);
+      assert.equal(h.reads.length, count + 1);
+      assert.equal(more(folded).disabled, false);
+      assert.doesNotMatch(content(folded), marked);
+      h.answers[route] = last;
+      await more(folded).onclick();
+      assert.equal(h.reads.at(-1)[1].offset, 50);
+      assert.match(content(document.activeElement), marked);
+    }
+    const inspect = async (panel, close) => {
+      const detail = panel.querySelector("details");
+      const initial = h.answers[route];
+      h.answers[route] = p => p.detail ? {...last, item: fillers[0], detail: {target_unavailable: true}} : initial(p);
+      await open(detail);
+      assert.match(content(detail), /本文は表示していません/);
+      if (close) {
+        detail.open = false;
+        await detail.ontoggle();
+      }
+    };
+    const inspected = await pages(fillers, () => {throw new Error("合成通信エラー");});
+    await inspect(inspected, true);
+    await more(inspected).onclick();
+    await button(inspected, "もう一度読み込む").onclick();
+    assert.match(content(inspected), /「続きを表示」/);
+    h.answers[route] = last;
+    await more(inspected).onclick();
+    assert.match(content(document.activeElement), marked);
     let resolvePage;
     const delayed = () => new Promise(resolve => {resolvePage = resolve;});
     const heldPage = await pages(fillers, delayed);
@@ -545,6 +634,7 @@ async function orderChangeTargets() {
     assert.equal(document.activeElement, elsewhere);
     assert.match(content(heldPage), marked);
     const interrupted = await pages(fillers, () => new Promise((_, reject) => {resolvePage = reject;}));
+    await inspect(interrupted, false);
     const refresh = more(interrupted).onclick();
     const stay = button(entry, "指図 13 に戻る");
     stay.focus();
@@ -552,7 +642,20 @@ async function orderChangeTargets() {
     await refresh;
     assert.equal(document.activeElement === stay, true, "an interrupted page refresh must not take focus");
     assert.match(content(interrupted), /「続きを表示」/);
+    assert.ok(!interrupted.querySelector("details").open);
     assert.deepEqual(h.reads.at(-1), [route, {patient: 1, prescription: 7, version: 3}]);
+    const revoked = await pages(fillers, delayed);
+    const response = more(revoked).onclick();
+    h.model.staff[0].qualifications = ["core.clerk"];
+    revoked.refreshActorRead();
+    resolvePage(last);
+    await response;
+    assert.equal(revoked.querySelector(".rx-impact"), null);
+    h.model.staff[0].qualifications = ["pharmacy.pharmacist"];
+    revoked.refreshActorRead();
+    h.answers[route] = last;
+    await open(revoked);
+    assert.doesNotMatch(content(revoked), marked);
     const retired = await pages(fillers, delayed);
     const previous = more(retired).onclick();
     const live = await visit(1);
@@ -701,6 +804,7 @@ async function packetBoundaries() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1882 変更影響の追加取得と明細の再取得で別の操作から移動しない", impactPageLifetime)),
   whenPharmacy(collected("1882 指図から変更日と現物を照合して同じ指図に戻る", orderChangeTargets)),
   whenPharmacy(collected("1882 指図の番号を示し、処方行から同じ版の指図だけに戻る", returnFromOrderLine)),
   whenPharmacy(collected("1882 指図から指定した版の確認先を開き、同じ指図へ戻る", orderReference)),

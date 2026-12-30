@@ -266,10 +266,14 @@ function rxPackReview(row, prescription, locate) {
   return area;
 }
 
-function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
+function rxImpactPanel(patient, prescription, version, renderRx, place = null, watchFocus) {
   const returnToEdit = place?.returnToEdit;
   const label = returnToEdit ? "登録済みの処方の影響一覧を開く" : "処方の変更で見直す箇所";
   const restore = () => place?.patient === patient && place.prescription === prescription && place.version === version && place.current();
+  // The order identifies a packet across list reloads. Only a detail owns
+  // the place to resume when returning from that detail.
+  let orderPack = place?.kind === "pack_review" && restore() ? place : null;
+  if (orderPack) place = null;
   let keepPosition = false;
   const render = async (read, reload, current, summary, invalidate, pack) => {
     const data = await read({});
@@ -284,6 +288,24 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
           ref.origin.prescription_id === pack.origin && ref.origin.version === pack.originVersion &&
           ref.observation.observation_id === pack.observation && ref.observation.version === pack.observationVersion &&
           ref.timing === pack.timing && dates.includes(pack.day) && pack.matches(change)) matches.push(line);
+    };
+    const visible = () => current() && panel.closest(".rx-record")?.open !== false && (!pack || pack.current());
+    const watchRead = () => {
+      const origin = document.activeElement;
+      const follow = watchFocus?.(origin, {reading: true}) || (() => document.activeElement === origin);
+      let done = false;
+      const finish = () => {
+        if (done) return false;
+        done = true;
+        return follow() && visible();
+      };
+      const followRefresh = () => {
+        // A stale list cannot authorize reopening a row by its old ID.
+        place = null;
+        keepPosition = !finish();
+        return !keepPosition;
+      };
+      return {finish, followRefresh};
     };
     const groups = {};
     const append = rows => {
@@ -306,7 +328,10 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
           continue;
         }
         const evidence = pharmacyReadPanel(patient, rxImpactLabel(row), async (_reload, valid) => {
-          const result = await read({revision: data.revision, detail: row.kind, id: row.id});
+          const watch = watchRead();
+          let result;
+          try {result = await read({revision: data.revision, detail: row.kind, id: row.id}, watch.followRefresh);}
+          finally {watch.finish();}
           if (!valid() || result.item.id !== row.id || result.item.kind !== row.kind || result.item.version !== row.version) {
             throw new Error("参照先が変わりました。画面を更新してください。");
           }
@@ -315,11 +340,12 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
           return source;
         }, {current, failure: "参照先を確認できませんでした。"});
         const toggle = evidence.ontoggle;
-        const resume = restore() && place.kind === row.kind && place.id === row.id;
+        let resume = restore() && place.kind === row.kind && place.id === row.id;
         evidence.ontoggle = () => {
           if (current() && evidence.open) {
             place = {patient, prescription, version, kind: row.kind, id: row.id, current: careScopeGuard()};
-            if (resume && evidence.isConnected) {
+            if (resume && evidence.isConnected && visible()) {
+              resume = false;
               const target = evidence.querySelector("summary");
               target.focus({preventScroll: true});
               target.scrollIntoView({block: "nearest"});
@@ -368,42 +394,41 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
       let offset = data.items.length;
       const more = el("button", "続きを表示", "button", {type: "button"});
       more.onclick = async () => {
-        const valid = () => current() && (!pack || pack.current());
-        if (!valid() || more.disabled || !more.isConnected) return;
-        let finish = pack?.watch(), target;
-        // A revision conflict refreshes the list. Carry the user's focus decision
-        // through that refresh, even when scrolling left focus on the document.
-        const followRefresh = () => {
-          keepPosition = !finish();
-          finish = null;
-          return !keepPosition;
-        };
+        if (!visible() || more.disabled || !more.isConnected) return;
+        const watch = watchRead();
+        let target;
         more.disabled = true;
         try {
-          const next = await read({revision: data.revision, offset}, pack && followRefresh);
-          if (!valid()) return;
+          const next = await read({revision: data.revision, offset}, watch.followRefresh);
+          if (!visible()) return;
           if (next.revision !== data.revision || !!next.voided_at !== !!data.voided_at)
             throw new Error("処方か参照先が変わりました。画面を更新してください。");
           append(next.items);
           offset += next.items.length;
           target = reconcile(next.more);
-          if (next.more) {
-            area.append(more);
-            more.disabled = false;
-          } else {
+          if (next.more) area.append(more);
+          else {
             more.remove();
-            if (!pack) summary.focus();
+            if (!pack) target = summary;
           }
         } catch (error) {
-          if (!valid()) return;
-          const problem = readProblem("続きを読み込めませんでした。", error, reload, valid);
+          if (!visible()) return;
+          const problem = readProblem("続きを読み込めませんでした。", error, () => {
+            place = null;
+            return reload();
+          }, visible);
           more.before(problem);
           more.remove();
           reconcile(false, true);
-          target = problem.problemLabel;
+          if (pack) target = problem.problemLabel;
         } finally {
-          const focus = finish?.();
-          if (target && valid()) focus?.(target);
+          // A folded prescription keeps the same list. A discarded response
+          // must leave its unchanged offset available for an explicit retry.
+          if (current() && area.contains(more)) more.disabled = false;
+          if (watch.finish() && target) {
+            if (pack) pack.focus(target);
+            else target.focus();
+          }
         }
       };
       area.append(more);
@@ -412,14 +437,18 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
     return area;
   };
   const panel = rxChangePanel(patient, prescription, version, "change-impact", label, (read, reload, current, summary, invalidate) => {
-    const pack = place?.kind === "pack_review" && restore() ? place : null;
+    const pack = orderPack;
     const show = () => render(read, reload, current, summary, invalidate, pack);
     const hold = keepPosition;
     keepPosition = false;
     return pack ? pack.read(summary, () => !hold && current(), show) : show();
   });
   const reset = panel.refreshActorRead;
-  panel.refreshActor = panel.refreshActorRead = () => {place = null; reset();};
+  panel.refreshActor = panel.refreshActorRead = () => {
+    orderPack = place = null;
+    keepPosition = false;
+    reset();
+  };
   if (returnToEdit) return rxChartReference(panel, patient, place.current, place.owner);
   // Keep the return action outside the replaceable page, including while loading or retrying.
   let back;
@@ -439,9 +468,9 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
   };
   panel.addEventListener("toggle", () => {
     if (panel.open) return;
-    if (place?.kind === "pack_review") place = null;
+    orderPack = null;
     panel.clearPacketReturn();
   });
-  if (restore()) panel.open = true;
+  if (orderPack || restore()) panel.open = true;
   return panel;
 }
