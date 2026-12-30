@@ -970,24 +970,42 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
     field.focus({preventScroll: true});
     field.scrollIntoView?.({block: "nearest", inline: "nearest"});
   };
-  const jump = ({row, group, mix, number}) => {
+  // A review uses submitted positions (without blank rows). In both views
+  // resolve the actual drug node and group object before leaving the table.
+  function locate({row, group, mix, number, key, position, timing, starts_on, ends_on}, submitted) {
+    if (row) return {target: (submitted ? submitted[row.position - 1] : row.source)?.inputs.drug_name};
+    let target;
+    if (number) target = grid.instructionTarget(number);
+    else if (submitted) target = group ? grid.prepTarget("prep_groups", group.group_no) : grid.prepTarget("mixes", mix.mix_no);
+    else {
+      const item = (group || mix)?.source;
+      target = item && [...grid.legend.querySelectorAll("button")].find(button => button.prepItem === item);
+    }
+    if (group && timing) {
+      const drug = submitted ? submitted[position - 1] : grid.rows().find(node => node.dataset.key === key);
+      const source = target?.prepItem;
+      if (!drug || !source?.keys.includes(drug.dataset.key)) return {};
+      const cell = {key: drug.dataset.key, timing, starts_on, ends_on};
+      return {target, open: () => target.openCell(drug, cell)};
+    }
+    return {target, open: () => target.click()};
+  }
+  const jump = ref => {
     const unfinished = grid.prepInput || grid.instructionInput;
-    const item = (group || mix)?.source;
-    const target = unfinished || row?.source?.inputs.drug_name || (number ? grid.instructionTarget(number) :
-      item && [...grid.legend.querySelectorAll("button")].find(button => button.prepItem === item));
+    const {target, open} = unfinished ? {target: unfinished} : locate(ref);
     select("order");
     if (!target || !lines.contains(target)) {
       bar.querySelector("button").focus();
       return;
     }
-    if (unfinished || row) focus(target);
-    else target.click();
+    if (open) open();
+    else focus(target);
   };
   function draw(key) {
     const current = ++turn, visible = grid.changeScope();
     rxDrawDoseView(body, grid.displayRx(), key, ref => {
       if (current === turn && visible() && rxCanEnter(hc.patient)) jump(ref);
-    });
+    }, grid.viewContext());
     const matches = [...body.querySelectorAll(".rx-view-drug")].filter(button => row && button.rxSource === row);
     for (const button of matches) {
       button.setAttribute("aria-current", "true");
@@ -1058,7 +1076,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
       }
     };
   };
-  return {bar, reset, captureOrigin, rememberOrigin, isRestoring: target => target === restoring,
+  return {bar, locate, reset, captureOrigin, rememberOrigin, isRestoring: target => target === restoring,
     refresh: () => {if (!body.hidden) draw(lines.dataset.rxView);}};
 }
 
@@ -1271,6 +1289,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (Object.keys(edition).some(key => copySource[key] != null && copySource[key] !== edition[key])) return null;
     return {...copySource, ...edition};
   };
+  grid.viewContext = review => {
+    const stage = review ? (current ? "保存前の確認" : "登録前の確認") : "編集中";
+    const source = rxPrescriptionEditionLabel(grid.viewSource());
+    return rxInstructionLine(stage, source && (current ? "訂正元 " : "写し元 ") + source);
+  };
   // A stored breakdown is meaningful only in this editor's original patient and edition.
   grid.portionSource = row => {
     if (hc.patient !== patientId) return null;
@@ -1446,7 +1469,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   let busy = false, blocked = false, pending = null, entryPhase = "";
   const showState = () => {
     let statusCode = current ? (form.dataset.unsaved === "true" ? "unsaved" : "saved") : "unsaved";
-    let text = current ? `処方ID ${current.prescription_id}・第${current.version}版` +
+    let text = current ? rxPrescriptionEditionLabel(current) +
       (form.dataset.unsaved === "true" ? "・変更は未保存" : "") : "未登録";
     if (pending) {
       statusCode = "unknown";
@@ -1459,7 +1482,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       text = "確認中";
     } else if (entryPhase === "saved_history_failed" && current) {
       statusCode = "saved_history_failed";
-      text = `処方ID ${current.prescription_id}・第${current.version}版・登録済み（履歴更新に失敗）`;
+      text = rxPrescriptionEditionLabel(current) + "・登録済み（履歴更新に失敗）";
     } else if (entryPhase === "conflict") {
       statusCode = "conflict";
       text += "・競合あり";
@@ -1524,6 +1547,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     unreadable.join("・") + "行目の用法を読み取れません。原本で剤形と用法、補足を確認し、同じ剤の分も入力し直してください。", "hc-caution"));
 
   let read = options.read ? rxReadNotes(form, options.read) : null;
+  grid.unresolvedPaperPrep = () => read?.source.draft.checks.some(c => c.kind === "prep" ||
+    c.kind === "instruction_unresolved" && ["packing", "processing"].includes(c.instruction_kind));
   grid.paperSource = () => read?.source.draft.source_kind === "rx" ? read.source : null;
   // A parked form remains connected, but belongs to its original scan and operator.
   const canUseRead = () => (!read || !document.documentElement?.hidden && options.canEnterRead?.() !== false) &&
@@ -3150,16 +3175,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }));
       const reviewed = {...input, ...checked, lines: displayLines, instruction_state: instructionState};
       let editTarget = null, openDetail = null;
-      const inspection = rxDoseTable(() => reviewed, ({row, group, mix, number}) => {
+      const inspection = rxDoseTable(() => reviewed, ref => {
         // Same submitted ordering and version guard as the other actions in this dialog.
-        const target = row ? rows[row.position - 1]?.inputs.drug_name :
-          group ? grid.prepTarget("prep_groups", group.group_no) :
-          mix ? grid.prepTarget("mixes", mix.mix_no) : grid.instructionTarget(number);
+        const {target, open} = views.locate(ref, rows);
         if (!target || !form.contains(target)) return;
         editTarget = target;
-        openDetail = row ? null : () => target.click();
+        openDetail = open;
         inspection.closest("dialog")?.close();
-      });
+      }, grid.viewContext(true));
       const controls = [rxTable(displayLines, reviewed), inspection, ...comparisonParts(checked, true)];
       if (!link && checked.three_layer) {
         controls.unshift(rxThreeLayerView(checked.three_layer, true, checked));

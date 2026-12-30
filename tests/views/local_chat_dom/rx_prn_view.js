@@ -53,9 +53,14 @@ function checkPrnProjection() {
     assert.match(content(c), /左側.*1回量 0\.50g（力価）.*交付 5回分/s);
     assert.doesNotMatch(content(c), /右側|追加指示3|1回量 2包/);
     for (const item of items) assert.doesNotMatch(content(item), /PCA|注射だけ|ロックアウト|0\.07|17分|791|792|日分|実績|残薬/);
-    assert.match(content(root.querySelector(".rx-view-rules")), /PCA.*17分/s);
+    const rules = root.querySelectorAll(".rx-view-rule");
+    assert.equal(rules.length, rx.instructions.length - 1);
+    assert.match(content(rules[3]), /追加指示4.*PCA.*17分/s);
     assert.match(content(root.querySelector(".rx-injections")), /追加指示5.*注射だけの条件/s);
     assert.doesNotMatch(content(root.querySelector(".rx-view-rules")), /注射だけの条件/);
+    const days = content(root.querySelector(".rx-schedule-view"));
+    assert.match(days, /剤6.*2日ごと.*開始日が未定です/s);
+    assert.doesNotMatch(days, /PCA|17分|注射だけの条件/);
     a.querySelector(".rx-view-drug").click();
     right.querySelector("button").click();
     assert.equal(jumps[0].row.line, rx.lines[2]);
@@ -147,6 +152,9 @@ function checkPrnGaps() {
       assert.match(text, /原本/);
       assert.doesNotMatch(text, /最短間隔 6時間|投与可能回数 5回/);
     }
+    const other = show(schedule(2, limits, {stale: "course"}), prn(), {lines: [prn(), prn({rp_no: 2})]});
+    assert.match(other, /記録なし/);
+    assert.doesNotMatch(other, /対象や期間を特定できない/);
     assert.equal(h.posts.length, 0);
   } finally {h.restore();}
 }

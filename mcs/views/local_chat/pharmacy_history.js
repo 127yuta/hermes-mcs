@@ -779,11 +779,13 @@ function rxSavedDoseTables(read, {history = false} = {}) {
   return tables;
 }
 
-function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarningShown = false, cautionNode} = {}) {
+function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarningShown = false, cautionNode, numbered = true} = {}) {
   rx = rxCheckedTargets(rx);
   const info = rxEntryInfo(rx);
-  const header = dispense ? el("div", null, "rx-dispense", el("div", null, "",
-    el("strong", "処方ID " + rx.prescription_id), info), dispense) : info;
+  // The patient sheet names a prescription by its date and origin, not an internal number.
+  const edition = numbered ? rxPrescriptionEditionLabel(rx) : "";
+  const heading = [edition ? el("strong", edition) : null, info];
+  const header = dispense ? el("div", null, "rx-dispense", el("div", null, "", heading), dispense) : heading;
   const tables = rxSavedDoseTables(() => rx, {history: true});
   const view = el("div", null, "rx-read", header, ...tables);
   if (!targetWarningShown) rxAppendInstructions(view, rx);
@@ -814,7 +816,7 @@ function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarning
   return view;
 }
 function rxSheetEntry(rx, expanded) {
-  const entry = el("details", null, "rx-record", rxHeadline(rx), rxReadView(rx));
+  const entry = el("details", null, "rx-record", rxHeadline(rx), rxReadView(rx, {numbered: false}));
   entry.open = expanded;
   return entry;
 }

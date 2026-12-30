@@ -7079,6 +7079,7 @@
     "rxPortionText",
     "rxPortions",
     "rxPrescriptionChoice",
+    "rxPrescriptionEditionLabel",
     "rxPriorInstructionLabel",
     "rxPrnInterval",
     "rxPrnIntervalComparison",
@@ -7254,8 +7255,11 @@
    "provides": [
     "RX_EP_DUMMY",
     "RX_EP_EDITION",
+    "rxDirectionCountConflict",
     "rxDirectionFields",
     "rxDirectionFormConflict",
+    "rxDirectionFormWarning",
+    "rxDirectionMasterMatches",
     "rxExtraLabels",
     "rxSupplementFields",
     "rxUsageHints",
@@ -7595,6 +7599,9 @@
      "rxPrnNumber",
      "rxRecordedQuantity",
      "rxTimings"
+    ],
+    "pharmacy_directions.js": [
+     "rxDirectionFormWarning"
     ]
    },
    "needs_at_load": {}
@@ -7602,18 +7609,30 @@
   {
    "name": "pharmacy_dose_view.js",
    "provides": [
+    "RX_DOSE_TIMING_ORDER",
     "RX_MISSING_TARGET_NOTICE",
     "rxAdministration",
     "rxAsNeeded",
     "rxDisplayIndex",
     "rxDose",
+    "rxDoseAllocation",
+    "rxDoseCell",
+    "rxDoseCellQuantity",
+    "rxDoseDayCheck",
+    "rxDoseEntries",
     "rxDoseGroupMethod",
+    "rxDoseMarkView",
     "rxDoseMarks",
+    "rxDoseOnDay",
+    "rxDoseOverlapsCourse",
     "rxDoseParts",
+    "rxDosePeriodCheck",
+    "rxDosePeriodState",
+    "rxDosePeriods",
     "rxDoseProjection",
+    "rxDoseRemaining",
     "rxDoseSlots",
-    "rxDoseTable",
-    "rxDrawDoseView",
+    "rxDoseValidDay",
     "rxDrugCaption",
     "rxExclusionText",
     "rxGroupName",
@@ -7631,7 +7650,6 @@
     "rxShownForm",
     "rxUsageDetails",
     "rxViewAction",
-    "rxViewButtons",
     "rxViewDrug",
     "rxViewGroups",
     "rxViewInstructions",
@@ -7651,14 +7669,12 @@
      "hc",
      "shiftDay"
     ],
-    "record_forms.js": [
-     "canWriteNonclinical"
-    ],
     "pharmacy_parts.js": [
      "isDayValue"
     ],
     "pharmacy_lines.js": [
      "RX_EP_BASIS",
+     "RX_EP_ERRORS",
      "RX_EP_FORMS",
      "RX_IX_CONFIRM_STATES",
      "RX_IX_KINDS",
@@ -7671,9 +7687,12 @@
      "RX_TIMINGS",
      "rxCheckedTargets",
      "rxConversionDetails",
+     "rxDoseRatio",
      "rxEqual",
      "rxInjectionModeLabel",
      "rxInstructionConfirmation",
+     "rxInstructionDose",
+     "rxInstructionLine",
      "rxInstructionSummary",
      "rxPeriodText",
      "rxPortionText",
@@ -7685,9 +7704,9 @@
      "rxTimings"
     ],
     "pharmacy_directions.js": [
-     "RX_EP_DUMMY",
-     "RX_EP_EDITION",
-     "rxDirectionFormConflict"
+     "rxDirectionCountConflict",
+     "rxDirectionFormConflict",
+     "rxDirectionMasterMatches"
     ],
     "pharmacy_injection_view.js": [
      "rxInjectionLine",
@@ -7700,12 +7719,161 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_schedule_view.js",
+   "provides": [
+    "RX_SCHEDULE_RECHECK",
+    "rxScheduleCount",
+    "rxScheduleCourse",
+    "rxScheduleDayText",
+    "rxScheduleDetails",
+    "rxScheduleForRow",
+    "rxScheduleIntervalIssue",
+    "rxScheduleLabel",
+    "rxSchedulePeriod",
+    "rxSchedulePeriods",
+    "rxScheduleReason",
+    "rxScheduleSpan",
+    "rxScheduleTimes",
+    "rxViewSchedule"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "bindDisclosureEscape",
+     "el"
+    ],
+    "homecare_registry.js": [
+     "WEEKDAYS",
+     "dayOf",
+     "longDay",
+     "shiftDay"
+    ],
+    "pharmacy_lines.js": [
+     "RX_IX_BASES",
+     "RX_IX_SCHED_PATTERNS",
+     "RX_IX_STATES",
+     "RX_IX_WEEKDAYS",
+     "rxInstructionDose",
+     "rxInstructionLine",
+     "rxSupplementText",
+     "rxTimings"
+    ],
+    "pharmacy_directions.js": [
+     "rxDirectionFormWarning"
+    ],
+    "pharmacy_dose_view.js": [
+     "rxAsNeeded",
+     "rxDoseAllocation",
+     "rxDoseOnDay",
+     "rxDoseParts",
+     "rxDoseRemaining",
+     "rxDoseValidDay",
+     "rxKnownTimings",
+     "rxViewAction",
+     "rxViewDrug"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_schedule_diff.js",
+   "provides": [
+    "rxChangeDose",
+    "rxChangePreparation",
+    "rxChangeSameDose",
+    "rxChangeSide",
+    "rxChangedAxes",
+    "rxScheduleChangeDates",
+    "rxScheduleDiff",
+    "rxViewScheduleDiff"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "bindDisclosureEscape",
+     "el"
+    ],
+    "homecare_registry.js": [
+     "shiftDay"
+    ],
+    "pharmacy_lines.js": [
+     "RX_IX_PROC_METHODS",
+     "RX_IX_PROC_ROUTES",
+     "RX_IX_STATES",
+     "RX_PACK_EXCLUSIONS",
+     "RX_PREP_KINDS",
+     "RX_TIMINGS",
+     "rxDoseRatio",
+     "rxEqual",
+     "rxInstructionConfirmation",
+     "rxInstructionDose",
+     "rxInstructionLine",
+     "rxPrescriptionEditionLabel",
+     "rxTimings"
+    ],
+    "pharmacy_dose_view.js": [
+     "RX_DOSE_TIMING_ORDER",
+     "rxDoseAllocation",
+     "rxDoseEntries",
+     "rxDoseOnDay",
+     "rxDosePeriodCheck",
+     "rxDosePeriods",
+     "rxDoseValidDay",
+     "rxDrugCaption",
+     "rxGroupName",
+     "rxProcessingCheckLabel",
+     "rxScopeText",
+     "rxViewAction",
+     "rxViewDrug"
+    ],
+    "pharmacy_schedule_view.js": [
+     "RX_SCHEDULE_RECHECK",
+     "rxScheduleForRow",
+     "rxScheduleReason",
+     "rxScheduleTimes"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_dose_table.js",
+   "provides": [
+    "rxDoseTable",
+    "rxDrawDoseView",
+    "rxViewButtons"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "record_forms.js": [
+     "canWriteNonclinical"
+    ],
+    "pharmacy_dose_view.js": [
+     "RX_MISSING_TARGET_NOTICE",
+     "rxDoseProjection",
+     "rxViewGroups",
+     "rxViewInstructions",
+     "rxViewTiming"
+    ],
+    "pharmacy_schedule_view.js": [
+     "rxSchedulePeriods",
+     "rxViewSchedule"
+    ],
+    "pharmacy_schedule_diff.js": [
+     "rxViewScheduleDiff"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_prep_plan.js",
    "provides": [
+    "rxPrepCellPlan",
+    "rxPrepChanges",
     "rxPrepPlan",
     "rxPrepPlanProblem",
     "rxPrepPlanState",
     "rxPrepPlanSupported",
+    "rxPrepSnapshot",
     "rxPrepTimingsOverlap"
    ],
    "needs": {
@@ -7726,8 +7894,12 @@
      "RX_MAX_LINES"
     ],
     "pharmacy_dose_view.js": [
+     "rxDoseDayCheck",
      "rxKnownTimings",
      "rxPeriodsOverlap"
+    ],
+    "pharmacy_schedule_view.js": [
+     "rxSchedulePeriods"
     ]
    },
    "needs_at_load": {}
@@ -7799,6 +7971,10 @@
      "rxMethodLabel",
      "rxScopeText",
      "rxShownForm"
+    ],
+    "pharmacy_prep_plan.js": [
+     "rxPrepCellPlan",
+     "rxPrepSnapshot"
     ]
    },
    "needs_at_load": {
@@ -8262,6 +8438,7 @@
      "rxInstructionLine",
      "rxIsInfusion",
      "rxNotify",
+     "rxPrescriptionEditionLabel",
      "rxPriorInstructionLabel",
      "rxPublicDrugCode",
      "rxReadDoseCounts",
@@ -8299,13 +8476,15 @@
      "rxAdministration",
      "rxAsNeeded",
      "rxDose",
-     "rxDoseTable",
-     "rxDrawDoseView",
      "rxInstructionState",
      "rxLineCount",
      "rxShownForm",
-     "rxViewButtons",
      "rxViewPortionCodes"
+    ],
+    "pharmacy_dose_table.js": [
+     "rxDoseTable",
+     "rxDrawDoseView",
+     "rxViewButtons"
     ],
     "pharmacy_prep.js": [
      "RX_PRN_READ_ONLY"
@@ -9049,6 +9228,7 @@
      "rxInstructionSummary",
      "rxIsInfusion",
      "rxPeriodText",
+     "rxPrescriptionEditionLabel",
      "rxPriorInstructionLabel",
      "rxPublicDrugCode",
      "rxRpNumbers",
@@ -9074,7 +9254,6 @@
      "RX_MISSING_TARGET_NOTICE",
      "rxAsNeeded",
      "rxDoseParts",
-     "rxDoseTable",
      "rxInstructionState",
      "rxLineCount",
      "rxPortionLabel",
@@ -9082,6 +9261,9 @@
      "rxRegisteredPortionRow",
      "rxShownForm",
      "rxUsageDetails"
+    ],
+    "pharmacy_dose_table.js": [
+     "rxDoseTable"
     ],
     "pharmacy_scan.js": [
      "rxReadQueue",
