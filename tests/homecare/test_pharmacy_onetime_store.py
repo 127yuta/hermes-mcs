@@ -104,6 +104,36 @@ class OnetimeStore(TestCase):
             "action": "restore", "one_pack": [True, True],
             "prep_groups": [EVENING_APART[0], _group(2, "one_pack", ["evening"], 1, 2)]})
 
+    def test_exclusion_is_audited_and_protects_the_other_member_after_switch(self):
+        groups = [_group(1, "one_pack", ["evening", "morning"], 2)]
+        lines, draft = _lines(SECOND), _lines(THIRD)
+        lines[0]["pack_exclusion"] = draft[0]["pack_exclusion"] = "preference"
+        second = self.register(self.first, SECOND, lines=lines, groups=groups, onetime={"exclusion_positions": [1]})
+        marker = second["onetime"]
+        self.assertEqual((marker["targets"], marker["exclusions"][0]["position"]), ([], 1))
+        self.assertEqual(self.audited(second)["onetime"], marker)
+        self.assertEqual(self.carry(second, groups=groups, lines=draft), {
+            "action": "restore", "clear_exclusion_positions": [1], "one_pack": [True, True], "prep_groups": ONE_PACK})
+        self.assertEqual(self.carry(second)["clear_exclusion_positions"], [])
+        self.refused("stale_client", self.update, second, note="旧画面")
+        self.w.create("2026-11-10", _lines("2026-11-10", names="C"), kind="temporary", institution="合成別院",
+                      changes=[_item("switch", start="2026-11-10", role="new", previous=_ref(second, 2))])
+        self.assertEqual(self.carry(second, groups=groups, lines=draft), {"action": "unset"})
+        self.assertEqual(json.loads(self.column(second)), marker)
+
+    def test_exclusion_with_group_can_be_remade_and_cleared_without_changing_lines(self):
+        groups = [_group(1, "separate", ["evening", "morning"], 2)]
+        lines = _lines(SECOND)
+        lines[0]["pack_exclusion"] = "preference"
+        selection = {"group_nos": [1], "exclusion_positions": [1]}
+        second = self.register(self.first, SECOND, lines=lines, groups=groups, onetime=selection)
+        self.assertEqual(self.carry(second)["prep_groups"], ONE_PACK)
+        remade = self.update(second, onetime=selection)
+        cleared = self.update(remade, onetime={"echo": remade["onetime"], "clear": True})
+        self.assertIsNone(self.column(cleared))
+        self.assertEqual(cleared["lines"][0]["pack_exclusion"], "preference")
+        self.assertEqual(cleared["prep_groups"], groups)
+
     def three_drugs(self, extra=(), *, mixing=False):
         first = self.update(self.first, lines=_lines(FIRST, names="ABC"), prep_groups=ONE_PACK, mixes=[])
         lines = _lines(SECOND, names="ABC")

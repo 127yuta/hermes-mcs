@@ -27,7 +27,8 @@ def _read(db, prescription_id):
 
 
 def _targets(marker):
-    return {position for group in marker["targets"] for position in group["positions"]}
+    rows = {position for group in marker["targets"] for position in group["positions"]}
+    return rows | {item["position"] for item in marker.get("exclusions", ())}
 
 
 def _on(rx, order, rows):
@@ -142,23 +143,26 @@ def _row_ids(source, rx):
     return [old.index(key) + 1 for key in new]
 
 
-def _saved_inputs(db, rx, *, changes=()):
+def _saved_inputs(db, rx, *, changes=(), peers=()):
     """保存した印を読む入力。版と行対応は印を作った時の値を使い、内容の変化は印のダイジェストが見つける。
 
     期間確定や取消の戻しは版だけを進めるので、印を失効させない。"""
     saved = rx["onetime"]
     normal = saved["normal"]
-    return _inputs(db, rx, _targets(saved), version=saved["version"], row_ids=normal["positions"] if normal else None,
+    return _inputs(db, rx, _targets(saved).union(peers), version=saved["version"], row_ids=normal["positions"] if normal else None,
                    changes=changes)
 
 
-def _mark(db, rx, group_nos, previous=None):
+def _mark(db, rx, request, previous=None):
     """登録・訂正した版に印を作る。``previous`` は訂正前の印。"""
     source = _read(db, rx["copied_from"]) if rx.get("copied_from") else None
     origin = rx.get("copy_origin") or {}
     groups = {group["group_no"]: group["positions"] for group in rx["prep_groups"]}
-    rows = {p for number in group_nos if positive(number) for p in groups.get(number, ())} \
-        if isinstance(group_nos, list) else set()
+    selection = {key: request[key] for key in _SELECTION if key in request}
+    rows = {p for number in selection.get("group_nos", ()) for p in groups.get(number, ())}
+    rows.update(selection.get("exclusion_positions", ()))
+    if any(p > len(rx["lines"]) for p in rows):
+        raise _refused("invalid_packaging")
     ids = normal = None
     if source and origin.get("kind") == "previous_do" and (ids := _row_ids(source, rx)):
         normal = _inputs(db, source, {ids[p - 1] for p in rows}, version=origin["source_version"], row_ids=None)
@@ -167,7 +171,7 @@ def _mark(db, rx, group_nos, previous=None):
         current["original_specified"] = True
     current["onetime"] = None
     try:
-        marker = packaging.mark(current, group_nos, normal=normal)
+        marker = packaging.mark(current, **selection, normal=normal)
         # 写し元が後から直されていたら、写した時の通常版と同じ内容だと確かめられる場合だけ参照を残す。
         if marker["normal"] and source["version"] != origin["source_version"]:
             try:
@@ -175,25 +179,33 @@ def _mark(db, rx, group_nos, previous=None):
             except _UNREADABLE:  # 訂正前の印や通常版の参照がない、または読めない。
                 kept = None
             if kept != marker["normal"]["digest"]:
-                marker = packaging.mark(current, group_nos)
+                marker = packaging.mark(current, **selection)
         # 参照を残さない印は、行対応も持たない形で読み直せるようにする。
         if not marker["normal"]:
             current["copy_row_ids"] = None
-            marker = packaging.mark(current, group_nos)
+            marker = packaging.mark(current, **selection)
     except ValueError as error:
         raise _refused(error) from None
     return marker
+
+
+_SELECTION = {"group_nos", "exclusion_positions"}
+_MARKS = ({"group_nos"}, {"exclusion_positions"}, _SELECTION)
 
 
 def _request(request, shapes):
     if request is not None and (not isinstance(request, dict) or set(request) not in shapes
                                 or "clear" in request and request["clear"] is not True):
         raise InvalidFields(["onetime"])
+    for key in _SELECTION.intersection(request or {}):
+        values = request[key]
+        if not isinstance(values, list) or not all(positive(n) for n in values):
+            raise _refused("invalid_packaging")
     return request or {}
 
 
 def _creation_request(request):
-    return _request(request, ({"group_nos"}, {"source_binding"}, {"group_nos", "source_binding"}))
+    return _request(request, (*_MARKS, {"source_binding"}, *(keys | {"source_binding"} for keys in _MARKS)))
 
 
 def review(db, body, draft, read, ctx, *, base):
@@ -222,17 +234,17 @@ def write_tx(db, prescription_id, request, *, before=None, copy_origin=None):
         raise RuntimeError("prescription write outside transaction")
     saved = before.get("onetime") if before else None
     if before:
-        request = _request(request, ({"group_nos"}, {"echo"}, {"echo", "clear"}))
+        request = _request(request, (*_MARKS, {"echo"}, {"echo", "clear"}))
         if saved is None and not request:
             return
     else:
         request = _creation_request(request)
         _check_source_binding(db, prescription_id, request.get("source_binding"))
-    if "group_nos" in request:
+    if _SELECTION.intersection(request):
         rx = _read(db, prescription_id)
         if not before:
             rx["copy_origin"] = copy_origin
-        marker = _mark(db, rx, request["group_nos"], saved)
+        marker = _mark(db, rx, request, saved)
     elif before:
         if saved is not None and "clear" not in request:
             # 失効した印も内容の訂正は止めない。列は書き換えないので、次回の包装は未設定のままになる。
@@ -278,13 +290,21 @@ def carry_proposal(db, draft):
 def _restoration(db, previous, draft):
     saved, origin = previous["onetime"], draft["copy_origin"]
     changes = draft.get("medication_changes", ())
-    before = _saved_inputs(db, previous, changes=changes)
     normal, ids = None, _row_ids(previous, draft)
+    targets = _targets(saved)
     if reference := saved["normal"]:
         source = _read(db, reference["prescription_id"])
-        normal = _inputs(db, source, {reference["positions"][p - 1] for p in _targets(saved)},
+        positions = reference["positions"]
+        # 包外を戻すと、印を付けなかった同包薬も組み直す。元の組の全員を各版で守る。
+        cells = {(positions[e["position"] - 1], t) for e in saved.get("exclusions", ()) for t in e["timings"]}
+        members = {p for group in source["prep_groups"] if group["kind"] == "one_pack"
+                   and any((q, t) in cells for q in group["positions"] for t in group["timings"])
+                   for p in group["positions"]}
+        targets.update(n for n, old in enumerate(positions, 1) if old in members)
+        normal = _inputs(db, source, {positions[p - 1] for p in targets},
                          version=reference["version"], row_ids=None, changes=changes)
-    rows = {n for n, old in enumerate(ids or (), 1) if old in _targets(saved)}
+    before = _saved_inputs(db, previous, changes=changes, peers=targets)
+    rows = {n for n, old in enumerate(ids or (), 1) if old in targets}
     current = _inputs(db, {**draft, "voided_at": None, "entry_method": "copy", "onetime": None}, rows,
                       version=None, row_ids=ids)
     # 写し元の現行版は下書き作成時に確認済み。群は明示的な変更の照合に使う。
