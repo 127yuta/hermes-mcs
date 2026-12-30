@@ -217,6 +217,47 @@ async function checkOnetimePackaging() {
     button(draft.grid.legend, "通常の包装案を取り消す").click();
     assert.equal(draft.grid.collect().lines[1].one_pack, null);
     assert.equal(draft.grid.collect().lines[0].one_pack, true);
+    for (const reason of ["light", "moisture", null]) {
+      const w = workspace(h, source, {copiedFrom: {id: 7, version: 4, issued_on: source.issued_on}});
+      await settle();
+      const {onetime, legend} = w.grid;
+      onetime.start({copy: source, previousDo: true, loaded: true});
+      onetime.proposal(carry, same);
+      button(legend, "通常の包装案を反映").click();
+      if (reason) {
+        w.menu(1, "x");
+        w.field("reason").value = reason;
+        w.field("note").value = "今回の指示";
+      } else {
+        w.edit("包A");
+        w.field("kind").value = "separate";
+        w.field("note").value = "今回の別包";
+      }
+      w.apply();
+      const edited = w.grid.collect();
+      if (reason) {
+        assert.equal(edited.lines[1].pack_exclusion, reason);
+        assert.equal(edited.lines[1].pack_exclusion_note, "今回の指示");
+      } else assert.equal(edited.prep_groups[0].note, "今回の別包");
+      assert.match(onetime.copyProblem({...carry, clear_exclusion_positions: []}), /取り消し/);
+      const cancel = button(legend, "通常の包装案を取り消す");
+      const target = w.grid.rows()[1], code = target.inputs.drug_code.value;
+      for (const value of ["", "690000009"]) {
+        target.inputs.drug_code.value = value;
+        cancel.click();
+        assert.match(onetime.copyProblem(), /照合できません/);
+      }
+      target.inputs.drug_code.value = code;
+      const key = target.dataset.key;
+      target.dataset.key = "replacement";
+      cancel.click();
+      assert.match(onetime.copyProblem(), /照合できません/);
+      target.dataset.key = key;
+      cancel.click();
+      assert.equal(onetime.copyProblem(), "");
+      assert.equal(JSON.stringify(w.grid.collect()), JSON.stringify(edited));
+      assert.equal(onetime.request().onetime.source_binding, source.onetime.binding);
+    }
     const split = workspace(h, {...record, lines: record.lines.map(line => ({...line, timings: ["morning", "evening"], per_day: 2})),
       prep_groups: [{...record.prep_groups[0], timings: ["evening", "morning"]}]});
     await settle();

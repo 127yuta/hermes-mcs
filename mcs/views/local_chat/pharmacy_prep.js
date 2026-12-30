@@ -17,8 +17,9 @@ function rxOnetimeCopy(grid, source, previousDo) {
   const state = () => {
     const {lines, prep_groups} = grid.collect();
     const drugs = rows();
-    return {prep_groups, lines: lines.map(({drug_code, code_system, drug_name, one_pack, pack_exclusion, pack_exclusion_note}, i) =>
-      ({key: drugs[i]?.dataset.key, drug_code, code_system, drug_name, one_pack, pack_exclusion, pack_exclusion_note}))};
+    return {prep_groups, lines: lines.map(({drug_code, code_system, drug_name, timings, one_pack, pack_exclusion, pack_exclusion_note}, i) =>
+      ({identity: [drugs[i]?.dataset.key, drugs[i]?.loadedPosition, drug_code, code_system, drug_name, timings],
+        one_pack, pack_exclusion, pack_exclusion_note}))};
   };
   const sameSource = () => {
     const live = grid.viewSource();
@@ -77,7 +78,7 @@ function rxOnetimeCopy(grid, source, previousDo) {
       if (g.kind === "crush" || !g.timings.length) return [g];
       const parts = [];
       for (const t of g.timings) {
-        const positions = g.positions.filter(n => !marked(n, t));
+        const positions = g.positions.filter(n => !marked(n, t, g));
         if (!positions.length) continue;
         const part = parts.find(p => rxEqual(p.positions, positions));
         if (part) part.timings.push(t);
@@ -138,9 +139,18 @@ function rxOnetimeCopy(grid, source, previousDo) {
   function undo(live) {
     const {affected, marked} = applied;
     if (!appliedState || grid.prep.groups.length !== live.prep_groups.length ||
-        [...affected].some(n => !rxEqual(live.lines[n - 1], appliedState.lines[n - 1]))) return null;
-    const next = withoutMarked(live.prep_groups, marked);
-    return build(next, {drugs: rows(), lines: live.lines, affected, clear: [], currentGroups: live.prep_groups});
+        [...affected].some(n => !rxEqual(live.lines[n - 1]?.identity, appliedState.lines[n - 1].identity))) return null;
+    // Remove only cells still carrying the proposal. An exclusion can remove a
+    // member from a bag, while a newly entered bag must survive cancellation.
+    const remaining = appliedState.prep_groups.map(group => ({...group,
+      positions: group.positions.filter(n => !live.lines[n - 1]?.pack_exclusion)}));
+    const removed = new Set();
+    const next = withoutMarked(live.prep_groups, (n, t, group) => {
+      if (!marked(n, t) || !remaining.some(old => rxEqual({...old, group_no: group.group_no}, group))) return false;
+      removed.add(n);
+      return true;
+    });
+    return build(next, {drugs: rows(), lines: live.lines, affected: removed, clear: [], currentGroups: live.prep_groups});
   }
   function copyProblem(carry) {
     if (!sameSource()) return stale;
@@ -168,7 +178,8 @@ function rxOnetimeCopy(grid, source, previousDo) {
         if (!live || !rxEqual(differences, grid.prepDifferences?.(live))) return;
         const undoing = !!applied;
         applied = restore ? {...offer.carry, affected: live.affected, marked: live.marked} : "manual";
-        notice = restore ? "通常の包装案を反映しました。登録前にもう一度照合します。" : "前回だけの包装を外しました。今回の包装を原本で確認してください。";
+        notice = restore ? "通常の包装案を反映しました。登録前にもう一度照合します。" :
+          (undoing ? "通常の包装案を取り消しました。" : "前回だけの包装を外しました。") + "今回の包装を原本で確認してください。";
         offer = null;
         accept(live, undoing);
         appliedState = state();
