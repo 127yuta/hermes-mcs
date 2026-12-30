@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "頓服の最短間隔を分で扱う場合の登録確認を修正",
+  "summary": "頓服の間隔を分で扱える環境で、新規処方の登録確認ができない場合を修正しました。開始日が未入力の薬があるときは、服用期間を確定せずに登録できます。",
+  "upgrade": "分単位の入力は引き続き既定で無効です。設定や保存済みの処方は変わりません。",
+  "details": [
+    "サーバーと入力画面の両方が対応している場合だけ、登録前の照合でも分単位の指示を受け付けます。時間と分を変換せず、元の指定を保持します。"
+  ],
+  "refs": [
+    "#1863",
+    "#1732",
+    "mcs/homecare/pharmacy/pharmacy_period_confirmation_guard.py",
+    "tests/homecare/test_pharmacy_period_origins.py"
+  ]
+}

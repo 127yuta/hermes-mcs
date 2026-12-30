@@ -7,7 +7,7 @@ from homecare_records import InvalidFields, calendar_date
 from mcs_util import payload_hash, positive
 import pharmacy_instructions as instructions
 import pharmacy_medication_changes as medication
-from pharmacy_prescriptions import FIELDS, LINE_FIELDS, _clean_line
+from pharmacy_prescriptions import FIELDS, LINE_FIELDS, _clean_line, _prn_minutes_supported
 import pharmacy_rp as rp
 
 
@@ -65,11 +65,16 @@ def _course(values, periods, read):
     groups, mixes = rp.clean_prep(values.get("prep_groups", []), values.get("mixes", []), refs, bad)
     if bad or not isinstance(items, list):
         return values, None
+    allow_minutes = _prn_minutes_supported(values)
     try:
-        items = [instructions._one(item, lines, groups, mixes, None, values.get("copied_from"), read)[0] for item in items]
+        items = [instructions._one(item, lines, groups, mixes, None, values.get("copied_from"), read,
+                                   allow_prn_interval_minutes=allow_minutes)[0] for item in items]
     except ValueError:
         return values, None
     course = dict(values, lines=lines, prep_groups=groups, mixes=mixes, instructions=items)
+    if allow_minutes:
+        # Only the negotiated request marker is outside the course. Keep the original request in the review digest.
+        course.pop("prn_interval_minutes")
     keys = [payload_hash([key, p.origin, p.previous_end, p.basis])
             for key, p in zip(instructions.course_line_keys(lines), periods, strict=True)] if items else ()
     return course, tuple(payload_hash(instructions._signature(item, lines, groups, mixes, keys)) for item in items)
