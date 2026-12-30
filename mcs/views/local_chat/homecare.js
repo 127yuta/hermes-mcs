@@ -944,8 +944,8 @@ hcNav.modulePatientTabs = function() {
     .map(tab => [tab.key, tab.label, tab.render])
     .filter(([key]) => !["timeline", "sheet", "visits", "edit"].includes(key));
 };
-hcNav.openPatientTab = function(patientId, tab, section = "", workTarget = null) {
-  return showHcPatient(patientId, tab, section, focusPatientTab, null, workTarget);
+hcNav.openPatientTab = function(patientId, tab, section = "", workTarget = null, onShown = focusPatientTab) {
+  return showHcPatient(patientId, tab, section, onShown, null, workTarget);
 };
 hcNav.focusPatientTab = function(tab) {
   const active = $("heading-actions").querySelector(".tab[aria-selected=true]");

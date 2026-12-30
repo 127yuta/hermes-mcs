@@ -6560,6 +6560,7 @@
     "pharmacyOpenRegister",
     "pharmacyPatientFlow",
     "pharmacyPreparation",
+    "pharmacyPrescriptionLabel",
     "pharmacyRegisterFlow",
     "pharmacyRunMatches",
     "pharmacyRunVersions",
@@ -10191,6 +10192,9 @@
     ],
     "pharmacy_care_reviews.js": [
      "careHoldReason"
+    ],
+    "search_all.js": [
+     "openRegisterSearchHit"
     ]
    },
    "needs_at_load": {
@@ -12466,6 +12470,7 @@
      "pharmacyFlow",
      "pharmacyMatchesVisit",
      "pharmacyOpenRegister",
+     "pharmacyPrescriptionLabel",
      "pharmacyUpdateReturn",
      "pharmacyWithoutPrescription"
     ],

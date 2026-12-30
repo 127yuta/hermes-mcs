@@ -332,7 +332,7 @@ async function focusRegisterHit(section, record, current) {
   } else hit.prepend(bar);
   focusRegisterSection(section, line || target);
 }
-function openRegisterSearchHit(item, section, {caption, openDocument, workTarget, expectedVersion, line} = {}) {
+function openRegisterSearchHit(item, section, {caption, openDocument, workTarget, expectedVersion, line, navigate} = {}) {
   const patient = item.patient_id, field = searchRegisterField(item);
   const key = field && registerRecordKey(item, field);
   // A profession can have both register entries and shared documents with the same number.
@@ -366,7 +366,7 @@ function openRegisterSearchHit(item, section, {caption, openDocument, workTarget
       return focusRegisterHit(card, record, active).catch(error => {if (active()) fail(error);});
     };
   }
-  return setScreen("patients", options);
+  return navigate ? navigate(options) : setScreen("patients", options);
 }
 function searchHitAction(item) {
   const {source, patient_id: patient, project_id: project, message_id: message} = item;

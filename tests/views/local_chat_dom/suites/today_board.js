@@ -511,16 +511,44 @@ async function checkTodayPrescriptionReturn() {
     h.answers["hc/schedule"] = () => ({visits: [visit(1), visit(2)]});
     h.answers["hc/patient"] = () => ({patient});
     h.answers["hc/visits"] = () => ({items: [visit(2)], more: false});
-    const row = () => home.page.querySelectorAll(".today-board-row").find(node => node.dataset.boardRow === "visit:2");
+    const selected = {patient_id: 2, prescription_id: 7, issued_on: DAY, version: 3, lines: []};
+    const confirmed = {...selected, prescription_id: 1, period_confirmed_at: 1};
+    let items = [confirmed], saved;
+    h.answers["hc/pharmacy/pending-periods"] = () => ({truncated: false, items: [{...selected, name: patient.name,
+      institution: "合成医院", missing_start: readOnly}]});
+    h.answers["hc/pharmacy/prescriptions"] = () => ({items, more: false});
+    const row = key => home.page.querySelectorAll(".today-board-row").find(node => node.dataset.boardRow === key)
+      .querySelector(".today-item-open");
+    const backTo = async key => {
+      const back = document.getElementById("patient-chips").querySelector(".notice-return");
+      assert.equal(back.textContent, "今日に戻る");
+      // The DOM stub retains focus on detached controls after the patient header is removed.
+      document.activeElement = document.body;
+      await back.onclick();
+      await settle();
+      assert.equal(document.activeElement, row(key));
+    };
+    const expectSelected = () => {
+      const hits = home.page.querySelectorAll(".rx-record").filter(item => item.open);
+      assert.deepEqual(hits.map(item => item.dataset.registerRecord), ["2:prescription_id:7"]);
+      assert.equal(document.activeElement, hits[0].querySelector("summary"));
+    };
+    const {rxEntry, reviewAction} = sandbox;
     const label = readOnly ? "処方履歴" : "処方登録";
     try {
       sandbox.setScreen = navigate;
       sandbox.hcPost = async route => {h.posts.push(route);};
-      // Keep the real screen, patient tabs and heading. Only the register contents are irrelevant here.
-      nav.registerView = (id, data, current) => sandbox.pharmacyPatientFlow(id, current, current.workTarget?.section);
+      // Use the real history and its post-registration callback, without submitting a prescription.
+      sandbox.rxEntry = (rx, reload, ...args) => {saved = reload; return rxEntry(rx, reload, ...args);};
+      nav.registerView = (id, data, current) => {
+        if (current.workTarget?.section === "records") return sandbox.pharmacyPatientFlow(id, current, "records");
+        const card = sandbox.rxHistory(id, current);
+        card.dataset.registerSection = "prescriptions";
+        return card;
+      };
       await navigate("today");
       await settle();
-      const open = row().querySelector(".today-item-open");
+      const open = row("visit:2");
       assert.equal(open.querySelector(".chip-link").textContent, "訪問を開く");
       await open.onclick();
       await settle();
@@ -531,15 +559,43 @@ async function checkTodayPrescriptionReturn() {
       const step = home.page.querySelector("[aria-current]");
       assert.deepEqual([step.getAttribute("aria-current"), step.textContent], ["step", label]);
       assert.equal(h.reads("hc/patient").at(-1).register_focus, "work");
-      const back = document.getElementById("patient-chips").querySelector(".notice-return");
-      assert.equal(back.textContent, "今日に戻る");
-      // The DOM stub retains focus on detached controls after the patient header is removed.
-      document.activeElement = document.body;
-      await back.onclick();
-      await settle();
-      assert.equal(document.activeElement, row().querySelector(".today-item-open"));
+      if (!readOnly) {
+        items = [confirmed, selected];
+        await saved(selected, {registered: true});
+        await button(home.page.querySelector(".pharmacy-flow"), "訪問記録").onclick();
+        await settle();
+        const reopen = button(home.page.querySelector(".pharmacy-flow"), label);
+        const draft = document.createElement("input");
+        home.page.append(draft);
+        draft.value = "合成の入力";
+        sandbox.trackEditor(draft, true, "訪問記録");
+        sandbox.reviewAction = () => false;
+        await reopen.onclick();
+        assert.ok(sandbox.hasEditors(home.page) && home.page.contains(draft));
+        assert.equal(home.chartOrigin.row, "visit:2");
+        sandbox.trackEditor(draft, false);
+        await reopen.onclick();
+        await settle();
+        expectSelected();
+      }
+      await backTo("visit:2");
+      for (const available of [true, false]) {
+        items = available ? [confirmed, selected] : [confirmed];
+        await row("rx:7").onclick();
+        await settle();
+        assert.equal(home.chartOrigin.row, "rx:7");
+        if (available) expectSelected();
+        else {
+          assert.match(content(home.page), /処方ID 7.*一覧で確認できません/);
+          assert.equal(home.page.querySelector(".register-search-hit"), null);
+          assert.ok(!home.page.querySelector(".rx-record").open);
+          assert.doesNotMatch(content(home.page.querySelector(".pharmacy-flow")), /処方ID/);
+        }
+        await backTo("rx:7");
+      }
       assert.deepEqual(h.posts, []);
     } finally {
+      Object.assign(sandbox, {rxEntry, reviewAction});
       nav.registerView = register;
       Object.assign(state, prior);
     }

@@ -696,7 +696,13 @@ function todayVisitWork(board) {
           person: {patient_name: row.name, patient_id: row.patient_id}, subject: row.missing_start ? "服用開始日" : "服用期間",
           facts: pharmacyRxLabel(row), chips: [chip(row.missing_start ? "未入力" : "確定待ち")], current,
           fields: () => [["処方", pharmacyRxLabel(row)], ["状態", title]],
-          action: "処方を開く", open: back => openPatient(row.patient_id, {back, tab: "edit", section: "prescriptions"})})));
+          // The pending list identifies a record, not a verified selection for dispensing.
+          action: "処方を開く", open: back => openRegisterSearchHit(
+            {source: "prescriptions", patient_id: row.patient_id, prescription_id: row.prescription_id}, "prescriptions", {
+              caption: `「今日」で選んだ処方（処方ID ${row.prescription_id}）`,
+              workTarget: {patient: row.patient_id, section: "prescriptions", current: careScopeGuard()},
+              navigate: options => openPatient(row.patient_id, {...options, back})
+            })})));
         parts[key].replaceChildren(...(own.length || data.truncated ? [el("h4", title + " " + own.length + "件"),
           ...(data.truncated ? [el("p", "処方の新しい順に" + data.items.length + "件だけを調べています。ほかにもあります。", "visit-caution")] : []),
           ...board.fold(list, key, own.length).filter(Boolean)] : []));
