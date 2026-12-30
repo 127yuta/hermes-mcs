@@ -85,6 +85,24 @@ class PharmacyDoseScheduleTests(TestCase):
             result = dose_schedule.expand_drug_schedule({**daily, "free_text": text})
             self.assertIsNone(result["planned_doses"], text)
 
+    def test_single_weekday_or_repeated_slots_cannot_confirm_daily_doses(self):
+        for day in "月火水木金土日":
+            for text in (f"袋に曜日を印字、（{day}）のみ服用", f"一包化、{day}だけ", f"({day})朝"):
+                with self.subTest(text=text):
+                    direction = _dir(supplements=[{"kind": "2", "text": text}])
+                    out = dose_schedule.expand_drug_schedule(_item(direction=direction))
+                    self.assertIn("supplement_non_daily_unresolved", out["unresolved_reasons"])
+                    self.assertIsNone(out["planned_doses"])
+        for text, slots in (("朝食直前と朝食直後に服用", ["morning"]), ("朝・朝食後", ["morning"]),
+                            ("朝夕食前、夕食後", ["morning", "evening"]), ("就寝前と眠前", ["bedtime"]),
+                            ("毎食後と朝食前", ["morning", "noon", "evening"])):
+            with self.subTest(text=text):
+                data = _item(ends_on=None, consecutive_days=14, per_day=len(slots), timings=slots, free_text=text)
+                out = dose_schedule.expand_drug_schedule(data)
+                self.assertEqual((out["status"], out["planned_doses"], out["ends_on"]), ("unresolved", None, None))
+        separate = _item(free_text="朝食直前と夕食直後に服用")
+        self.assertEqual(dose_schedule.expand_drug_schedule(separate)["planned_doses"], 56)
+
     def test_an_hour_interval_is_not_a_fixed_morning_and_evening(self):
         out = dose_schedule.expand_drug_schedule(_item(direction=_dir(code="1022000000000000"),
                                                        ends_on=None, consecutive_days=14))

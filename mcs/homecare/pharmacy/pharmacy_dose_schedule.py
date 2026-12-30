@@ -29,7 +29,9 @@ _PRINT_WEEKDAY = re.compile(r"(?:(?:薬袋|袋|分包紙)に)?曜日を印(?:字
 _MEAL_SUFFIX = re.compile(r"直?[前後]")
 _KNOWN_NON_DAILY_RE = re.compile(
     r"隔日|隔週|奇数日|偶数日|(?:[2-9]|[1-9][0-9]+)日(?:ごと|毎|に[0-9]+回)|[0-9一二三四五六七八九十]+日(?:おき|置き)|"
-    r"週|曜|(?:[月火水木金土日][・、/]?){2,7}|漸減|漸増|休薬|中止|再開|交互|指定日|頓服|頓用|必要時|適宜|透析日|疼痛時|"
+    r"週|曜|(?:[月火水木金土日][・、/]?){2,7}|[(【\[][月火水木金土日][)】\]]|"
+    r"[月火水木金土日](?:のみ|だけ|に(?:限|服用|内服|飲))|(?:^|[、・/])[月火水木金土日](?:は|[、・/]|$)|"
+    r"漸減|漸増|休薬|中止|再開|交互|指定日|頓服|頓用|必要時|適宜|透析日|疼痛時|"
     r"[0-9]+[～〜~-][0-9]+回")
 _DAILY_COUNT_PREFIX = re.compile(r"(?:(?:1|一)日に?|毎日)([0-9]{1,2}|[一二三四五六七八九十]{1,3})回")
 _DOSE_VERBS = ("を服用する", "服用する", "を内服する", "内服する", "を飲用する", "飲用する", "を服用", "を内服", "を飲用", "服用", "内服", "飲用")
@@ -191,7 +193,7 @@ def _meal_timing(text: str, pos: int):
         end += 1
         if end + 1 < len(text) and text[end] in "、・" and text[end + 1] in _MEAL_SLOTS:
             end += 1
-    if meals and end < len(text) and text[end] == "食":
+    if meals and len(set(meals)) == len(meals) and end < len(text) and text[end] == "食":
         end += 1
         suffix = _MEAL_SUFFIX.match(text, end)
         return suffix.end() if suffix else end, {_MEAL_SLOTS[meal] for meal in meals}
@@ -226,6 +228,9 @@ def _parse_daily_text(text: str):
         if not (parsed := _slot_timing(rest, pos)):
             return None
         pos, slots = parsed
+        # 同じ時点の複数指示（朝食直前と直後など）は1回にまとめられない。
+        if mentioned & slots:
+            return None
         mentioned |= slots
     return (count, mentioned) if count is not None or daily or mentioned else None
 
