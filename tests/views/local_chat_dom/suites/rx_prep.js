@@ -27,6 +27,116 @@ function workspace(h, record, options = {}) {
   return {form, grid, panel, menu, field, members, edit, click, apply};
 }
 
+async function checkOnetimePackaging() {
+  const {content, sandbox} = require("../runtime");
+  const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
+  const record = rxPreviousRecord({instructions: [], mixes: [], rp_numbers: [1, 1], lines: rxPreviousRecord().lines.slice(0, 2)});
+  const get = grid => grid.legend.querySelector("[aria-pressed]");
+  const submit = async form => {await form.onsubmit({preventDefault() {}}); await settle();};
+  const change = async (source = record, options = {}, kind = "separate") => {
+    const w = workspace(h, source, options);
+    await settle();
+    assert.equal(get(w.grid), null);
+    w.edit("包A");
+    w.field("kind").value = kind;
+    w.apply();
+    return w;
+  };
+  try {
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000001867"};
+    const {form, grid} = await change({...record, prescription_id: null});
+    const original = JSON.stringify(grid.collect());
+    get(grid).click();
+    assert.match(content(grid.legend), /見本錠A.*見本錠B.*朝は別包。次回はこの変更を引き継ぎません/);
+    assert.equal(get(grid).getAttribute("aria-pressed"), "true");
+    assert.equal(document.activeElement, get(grid));
+    get(grid).click();
+    assert.equal(JSON.stringify(grid.onetime.request()), "{}");
+    assert.equal(JSON.stringify(grid.collect()), original);
+    get(grid).click();
+    let saved;
+    h.writes["pharmacy/prescription.create"] = sent => {
+      const {group_no, kind, positions, timings} = sent.values.prep_groups[0];
+      const onetime = {prescription_id: 50, version: 1, binding: "a".repeat(64), digest: "b".repeat(64), normal: null,
+        targets: [{group_no, kind, positions, timings}]};
+      saved = {...sent.values, onetime, prescription_id: 50, version: 1, entry_method: "manual", rp_numbers: [1, 1],
+        instructions: [], period_confirmed_at: null, voided_at: null};
+      return {ok: true, data: {record: saved}};
+    };
+    await submit(form);
+    const created = h.created()[0]?.[1];
+    assert.ok(created);
+    assert.deepEqual(created.onetime, {group_nos: [1]});
+    assert.equal(created.values.onetime, undefined);
+    assert.ok(created.request_key && created.expected_digest);
+    assert.deepEqual(h.posts.filter(([path]) => path.endsWith(".preview")).at(-1)[1].onetime, created.onetime);
+    assert.match(h.reviews.at(-1).fields.find(([name]) => name === "今回だけの包装")[1], /朝は別包/);
+    assert.match(content(grid.legend), /保存済みの指定/);
+    assert.ok(!grid.onetime.matches({...saved, onetime: null}, created.onetime));
+    assert.ok(!grid.onetime.matches({...saved, onetime: {...saved.onetime, targets: []}}, created.onetime));
+    assert.match(content(h.run("rxSummary")(saved)), /今回だけ（第1版）.*1・2行目の朝は別包/);
+    const reopened = workspace(h, saved);
+    await settle();
+    assert.match(content(reopened.grid.legend), /見本錠B.*朝は別包/);
+    h.type(reopened.form, "合成の訂正", reopened.form.querySelector('[name="note"]'));
+    h.writes["pharmacy/prescription.update"] = sent => ({ok: true, data: {record: {
+      ...saved, ...sent.values, version: sent.expected_version + 1, onetime: sent.onetime.clear ? null : saved.onetime}}});
+    await submit(reopened.form);
+    assert.deepEqual(h.updated()[0][1].onetime, {echo: saved.onetime});
+    button(reopened.grid.legend, "「今回だけ」をすべて解除").click();
+    button(reopened.grid.legend, "解除を取り消す").click();
+    button(reopened.grid.legend, "「今回だけ」をすべて解除").click();
+    await submit(reopened.form);
+    assert.deepEqual(h.updated()[1][1].onetime, {echo: saved.onetime, clear: true});
+    assert.deepEqual(h.updated()[1][1].values.prep_groups, created.values.prep_groups);
+    assert.doesNotMatch(content(reopened.grid.legend), /今回だけ/);
+    const copied = workspace(h, saved, {copiedFrom: {id: 50, version: 1, issued_on: saved.issued_on}});
+    await settle();
+    assert.ok(h.run("rxProblems")(copied.form).some(issue => issue.text.includes("写し元に「今回だけ」")));
+    assert.equal(JSON.stringify(copied.grid.onetime.request()), "{}");
+    const split = workspace(h, {...record, lines: record.lines.map(line => ({...line, timings: ["morning", "evening"], per_day: 2})),
+      prep_groups: [{...record.prep_groups[0], timings: ["evening", "morning"]}]});
+    await settle();
+    const row = split.grid.rows()[1];
+    split.grid.prepTarget("prep_groups", 1).openCell(row, {key: row.dataset.key, timing: "evening"});
+    split.field("kind").value = "separate";
+    split.apply();
+    assert.equal(split.grid.legend.querySelectorAll("[aria-pressed]").length, 1);
+    get(split.grid).click();
+    assert.match(get(split.grid).getAttribute("aria-label"), /見本錠B.*夕は別包/);
+    const selected = split.grid.onetime.request().onetime.group_nos;
+    assert.equal(selected.length, 1);
+    const bag = split.grid.collect().prep_groups[selected[0] - 1];
+    assert.equal(JSON.stringify([bag.kind, bag.timings, bag.positions]), '["separate",["evening"],[2]]');
+    const second = await change();
+    const stale = get(second.grid);
+    h.model.patient = 2;
+    stale.click();
+    assert.equal(stale.getAttribute("aria-pressed"), "false");
+    h.model.patient = 1;
+    stale.click();
+    assert.equal(get(second.grid).getAttribute("aria-pressed"), "true");
+    h.type(second.form, "別の合成錠", second.grid.rows()[0].inputs.drug_name);
+    second.grid.changed();
+    assert.match(content(second.grid.legend), /対象が変わりました/);
+    assert.ok(h.run("rxProblems")(second.form).some(issue => issue.text.includes("対象が変わりました")));
+    await submit(second.form);
+    assert.equal(h.updated().length, 2);
+    button(second.grid.legend, "指定を外す").click();
+    assert.equal(JSON.stringify(second.grid.onetime.request()), "{}");
+    const packed = await change({...record, lines: record.lines.map(line => ({...line, one_pack: null})),
+      prep_groups: [{...record.prep_groups[0], kind: "separate"}]}, {}, "one_pack");
+    assert.match(get(packed.grid).getAttribute("aria-label"), /朝は一包化/);
+    for (const source of [{entry_method: "read"}, {paper_origin: {lines: record.lines}}, {instruction_state: "unreadable"},
+      {instructions: [{kind: "packing", origin: {kind: "manual"}, targets: [{scope: "line", number: 1}], status: "confirmed",
+        value: {method: "one_pack"}, starts_on: "2026-11-20", ends_on: "2026-11-23"}]},
+      {prep_groups: [{...record.prep_groups[0], timings: []}]}]) {
+      const w = await change({...record, ...source});
+      assert.equal(get(w.grid), null);
+    }
+  } finally {sandbox.crypto = crypto; h.restore();}
+}
+
 async function checkPrepEntry() {
   const h = rxWorkspaceHarness();
   try {
@@ -2928,6 +3038,7 @@ module.exports = [
   whenPharmacy(collected("x12 checkPcaReconfirmation", checkPcaReconfirmation)),
   whenPharmacy(collected("x03_x15 checkPreparationTargetChanges", checkPreparationTargetChanges)),
   whenPharmacy(collected("x03_x15 checkInstructionFields", checkInstructionFields)),
+  whenPharmacy(collected("1867 checkOnetimePackaging", checkOnetimePackaging)),
   whenPharmacy(collected("1426 checkPrepEntry", checkPrepEntry)),
   whenPharmacy(collected("1426 checkPrepUndoAndSupplement", checkPrepUndoAndSupplement)),
   whenPharmacy(collected("x06 checkMixDoseAndCourse", checkMixDoseAndCourse)),

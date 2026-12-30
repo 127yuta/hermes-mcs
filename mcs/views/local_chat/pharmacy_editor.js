@@ -11,6 +11,7 @@ const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・
   " Shift+F10 またはメニューキーでも行や剤の操作を開けます。Esc で元の欄に戻ります。" +
   " 行のメニューの先頭で Space を押すと、その薬の選択を切り替えます。ほかの項目で Space を押すと、その操作を実行します。G（調剤）と C（混合）はこの薬と選択中の薬、I（追加指示）と X（包外）はこの薬だけが対象です。" +
   " 夕だけを変えるときは「服用・投与」の夕の欄を開きます。X はこの薬を全時点で一包化から外す操作です。" +
+  " 時点を指定して一包化や別包を変えたら、調剤の指示で「今回だけ」を選べます。もう一度押すと指定を外せます。いつもの調剤方法は変わりません。" +
   " F8 次の要入力　Shift+F8 前の要入力。" +
   " 薬品を選び、用量・単位・力価区分、剤形・用法、日数か回数の順に入力します。Enter で空行を追加せず、次の剤へ進みます。" +
   " 同じ剤に続けて入力するには、力価区分で Shift+Enter を押すか「＋ 薬品を追加」を選びます。";
@@ -1331,6 +1332,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (Object.keys(edition).some(key => copySource[key] != null && copySource[key] !== edition[key])) return null;
     return {...copySource, ...edition};
   };
+  grid.onetime?.start({current, copy: copySource, origin: options.read || options.origin, loaded: true});
+  if (record?.onetime) grid.changed();
   grid.viewContext = review => {
     const stage = review ? (current ? "保存前の確認" : "登録前の確認") : "編集中";
     const source = rxPrescriptionEditionLabel(grid.viewSource());
@@ -1732,7 +1735,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // are deliberately absent from the persisted field list.
   form.draftRestoreBlock = () => grid.prepInput || grid.instructionInput || grid.medication.editing ?
     "前の下書きがあります。入力中の指示を反映するか「やめる」を選んでから、下書きを確認してください。" : "";
-  form.draftRestoredNote = "一時保存した項目を復元しました（未登録）。追加指示と薬剤師の確認は下書きに含まれません。薬ごとの変更も対象外です。原本から再確認してください。";
+  form.draftRestoredNote = "一時保存した項目を復元しました（未登録）。「今回だけ」の指定、追加指示と薬剤師の確認は下書きに含まれません。薬ごとの変更も対象外です。原本から再確認してください。";
   const bindPrescription = () => {
     // The scan owns all unsaved documents in memory. Only a confirmed record
     // can later use the normal correction draft path.
@@ -1959,7 +1962,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const scope = rxWriteScope(form, patientId), version = edits;
     return () => scope.visible() && edits === version;
   };
-  const snapshot = (input = values()) => JSON.stringify([input, read?.terms(), dispensingLink(), grid.medication.canSubmit()]);
+  const snapshot = (input = values()) => JSON.stringify([input, grid.onetime?.request(), read?.terms(), dispensingLink(), grid.medication.canSubmit()]);
   const markUnsaved = () => {
     if (!ready) return;
     if (!draft && form.dataset.unsaved === "true") return showState();
@@ -2081,13 +2084,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!grid.prnMinutes) throw new Error(RX_PRN_READ_ONLY);
       input = {...input, prn_interval_minutes: true};
     }
-    if (current) return {id: current.prescription_id, expected_version: current.version, values: input,
+    const packaging = grid.onetime?.request();
+    if (current) return {id: current.prescription_id, expected_version: current.version, values: input, ...packaging,
       ...(hc.actor ? {actor: hc.actor} : {})};
     const link = linkOverride || dispensingLink();
     const reviewInfo = link ? form.reviewPatient?.() : null;
     return {
       values: {...input, patient_id: patientId, ...(copiedFrom ? {copied_from: copiedFrom.id} : {})},
-      ...read?.terms(),
+      ...packaging, ...read?.terms(),
       ...(copiedFrom ? {expected_source_version: copiedFrom.version} : {}),
       ...(selectedSource ? {expected_previous_key: rxDoSourceKey(selectedSource)} : {}),
       ...(link ? {actor: hc.actor, dispensing_link: link, expected_patient_version: reviewInfo?.expected_patient_version} : {}),
@@ -2790,6 +2794,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     retainedStarts = null;
     const copied = projection || previous;
     const lines = projection?.lines || rxStoredLines(previous).map(line => ({...line, started_on: null, ended_on: null}));
+    grid.onetime?.start({copy: previous});
     grid.load(lines, copied.prep_groups, copied.mixes, copied.rp_numbers, projection && latest.positions);
     if (replacement) {
       for (const rp of grid.rps()) if (rp.inputs.started_on.value) {
@@ -3334,6 +3339,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       grid.instructionReviewFields().forEach((pair, i) => {
         details.push(corrections.field(pair, {kind: "instructions", item: grid.instructions[i]}));
       });
+      const packaging = grid.onetime?.review();
+      if (packaging) details.push(["今回だけの包装", packaging]);
       if (read) details.push(...read.review(checked));
       if (!current && defaults?.review) details.push(["調剤の初期値", defaults.review]);
       if (!current && !priorNotes.hidden) {
@@ -3484,7 +3491,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (sample) body.entry_stats = sample;
       if (!current && choice?.confirm) body.confirm_periods = true;
       const key = !current && newRequestKey();
-      if (input.regular_copy && !key) throw new Error("登録の再送に必要な識別子を作成できません。画面を開き直してください。");
+      if (!current && (input.regular_copy || body.onetime) && !key) throw new Error("登録の再送に必要な識別子を作成できません。画面を開き直してください。");
       const at = Date.now();
       if (key) body.request_key = at + "-" + key;
       return send({op, body, scope, actor, before, review, checked, at, positions});
@@ -3576,7 +3583,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     showState();
     try {
       const result = await rxWrite(form, save, () => saveRecord(op, body, "prescription_id", current, patientId, (record, response) =>
-        rxMatchesReview(record, checked) && (!body.values.regular_copy || record.copied_from === body.values.copied_from &&
+        rxMatchesReview(record, checked) && (!grid.onetime || grid.onetime.matches(record, body.onetime)) &&
+          (!body.values.regular_copy || record.copied_from === body.values.copied_from &&
           record.copy_origin?.kind === "previous_do" && record.copy_origin.source_version === body.expected_source_version) && (!body.dispensing_link ||
           rxDispensingReceipt(response.dispensing_source, record, body.dispensing_link)) && (!body.read || record.entry_method === "read" &&
           record.dispensed_on === options.read.dispensed_on && record.read_source_kind === options.read.source_kind &&
@@ -3643,6 +3651,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     readFocus.reset();
     comparedBooks = current.three_layer?.dispensing_sources;
     drawComparison(null);
+    grid.onetime?.start({current});
     grid.saved(current);
     grid.loadInstructions?.(current.instructions, {mode: "edit"});
     grid.medication.load(current);
