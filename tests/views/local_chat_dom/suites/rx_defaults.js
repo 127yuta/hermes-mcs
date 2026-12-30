@@ -388,6 +388,107 @@ async function checkDefaultUndo() {
   } finally {h.restore();}
 }
 
+async function checkDefaultDispensing(copy) {
+  const h = rxWorkspaceHarness({pharmacist: true}), crypto = sandbox.crypto;
+  const version = {revision: 2, effective_on: "2026-12-01"};
+  const proof = {...version, group_nos: [], exclusion_positions: [1]};
+  const source = {patient_id: 1, read_source_id: 81, version: 4, state: "pending", read_source_kind: "techo",
+    dispensed_on: "2026-12-18", source_institution: "合成医院", lines: [{position: 1, drug_name: "見本錠A 5mg"}]};
+  const pairs = [{source_position: 1, prescription_position: 1}];
+  const link = {read_source_id: 81, expected_version: 4};
+  try {
+    sandbox.crypto = {randomUUID: () => "11111111-1111-4111-8111-000000000001"};
+    const line = {...rxPreviousRecord().lines[0], one_pack: null};
+    const prior = rxPreviousRecord({lines: [line], rp_numbers: [1], prep_groups: [], mixes: []});
+    h.answers[historyRoute] = {items: [prior], previous: [prior], more: false};
+    h.answers[prepRoute] = {items: [{...version, values: {packs: [], print: [], drugs: [
+      {kind: "exclude", code_system: line.code_system, drug_code: line.drug_code, drug_name: line.drug_name,
+        reason: "preference", note: "本人希望"}]}}]};
+    h.answers["hc/pharmacy/dispensing-sources"] = {items: [source], revision: "4", more: false};
+    const form = h.run("rxForm")(1, copy ? null : {...prior, prescription_id: null, period_confirmed_at: null,
+      period_confirmed_by: null, issued_on: "2026-12-18", received_at: "2026-12-18T09:00",
+      lines: [{...line, started_on: null, ended_on: null}]}, () => {});
+    await settle();
+    if (copy) {
+      await form.querySelector(".rx-do").onclick();
+      await settle();
+      h.type(form, "2026-12-18", form.querySelector('[name="issued_on"]'));
+    }
+    await button(form, "いつもの調剤方法を入れる").onclick();
+    const select = form.querySelector(".rx-dispensing-choice");
+    select.value = "load";
+    await select.onchange();
+    select.value = "held-81";
+    await select.onchange();
+    const submit = () => form.onsubmit({preventDefault() {}});
+    const previews = [], digest = "c".repeat(64);
+    const invalid = [{digest}, {digest, prep_default: {...proof, revision: 3}},
+      {digest, prep_default: {...proof, exclusion_positions: []}}, {digest: null, prep_default: proof},
+      {digest: "bad", prep_default: proof}];
+    let proposal = {}, checked;
+    h.writes["pharmacy/prescription.preview"] = body => {
+      previews.push(body);
+      const chosen = body.dispensing_link.pairs;
+      return rxChecked(body, {dispensing_link: {source, proposals: [], pairs: chosen || [], unmatched: [], comparisons: []},
+        three_layer: {layers: {dispensed: {present: true, lines: source.lines}}},
+        ...(chosen ? checked : {digest: null, ...proposal})});
+    };
+    const reviews = h.reviews.length;
+    for (proposal of [{digest}, {prep_default: proof}, {dispensing_link: null},
+      {dispensing_link: {source, proposals: [], pairs, unmatched: [], comparisons: []}}]) {
+      await submit();
+      assert.equal(h.reviews.length, reviews);
+      assert.equal(h.created().length, 0);
+    }
+    proposal = {};
+    previews.length = 0;
+    h.review(async opts => {
+      const root = document.createElement("div"), accept = document.createElement("button");
+      root.append(...opts.decision.evidence, opts.decision.field, accept);
+      document.body.append(root);
+      try {
+        opts.decision.bind(accept);
+        await settle();
+        const box = root.querySelector('[name="pair-1-1"]');
+        assert.ok(accept.disabled && !opts.collect());
+        for (checked of invalid) {
+          box.checked = true;
+          box.onchange();
+          await settle();
+          assert.ok(accept.disabled && !opts.collect());
+          box.checked = false;
+          box.onchange();
+        }
+        checked = {digest, prep_default: proof};
+        box.checked = true;
+        box.onchange();
+        await settle();
+        assert.equal(accept.disabled, false);
+        return opts.collect();
+      } finally {root.remove();}
+    });
+    h.writes["pharmacy/prescription.create"] = ({values}) => ({ok: true, data: {
+      record: {...values, prescription_id: 61, version: 1, rp_numbers: [1], entry_method: copy ? "copy" : "manual"},
+      dispensing_source: {...source, version: 5, state: "linked", prescription_id: 61, prescription_version: 1}}});
+    await submit();
+    assert.equal(previews.length, 1 + invalid.length + 1);
+    assert.deepEqual(previews[0].dispensing_link, link);
+    for (const body of previews.slice(1)) assert.deepEqual(body.dispensing_link, {...link, pairs});
+    assert.equal(h.created().length, 1);
+    const sent = h.created()[0][1];
+    for (const body of [...previews, sent]) assert.deepEqual(body.prep_default, proof);
+    assert.deepEqual(sent.dispensing_link, {...link, pairs});
+    assert.equal(sent.expected_digest, digest);
+    assert.equal(sent.expected_period_digest, "9".repeat(64));
+    assert.equal(sent.values.lines[0].pack_exclusion, "preference");
+    assert.equal(sent.values.copied_from, copy ? prior.prescription_id : undefined);
+  } finally {
+    if (crypto === undefined) delete sandbox.crypto;
+    else sandbox.crypto = crypto;
+    h.restore();
+  }
+}
+
 async function checkAppliedDefaults() {
   const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
   const preview = "pharmacy/prescription.preview", create = "pharmacy/prescription.create";
@@ -1131,6 +1232,8 @@ module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryRes
 module.exports.push(whenPharmacy(collected("1750 checkDefaultUndo", checkDefaultUndo)));
 module.exports.push(whenPharmacy(collected("1750 checkDefaultMembership", checkDefaultMembership)));
 module.exports.push(whenPharmacy(collected("1750 checkAppliedDefaults", checkAppliedDefaults)));
+module.exports.push(whenPharmacy(collected("1750 manual dispensing", () => checkDefaultDispensing(false))));
+module.exports.push(whenPharmacy(collected("1750 Do dispensing", () => checkDefaultDispensing(true))));
 module.exports.push(whenPharmacy(collected("1874 continuation manual", () => require("../rx_carryover").checkCarryover("manual"))));
 module.exports.push(whenPharmacy(collected("1887 checkNextRegularRetirement", checkNextRegularRetirement)));
 for (const mode of ["blank", "split", "exclude", "instructions", "exclude-dates", "auto-exclusion", "undo-dates", "change-kind", "change-course", "book-dates",

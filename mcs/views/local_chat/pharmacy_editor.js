@@ -2498,9 +2498,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
         error.dispensingChanged = await request?.confirmedChange(error);
         throw error;
       }
-      const proposal = link && !link.pairs;
+      const proposal = link && !Object.hasOwn(link, "pairs");
       const digestMatches = proposal ? data?.digest === null : typeof data?.digest === "string" && /^[a-f0-9]{64}$/.test(data.digest);
-      if (body.prep_default && (!rxEqual(data?.prep_default, body.prep_default) || !digestMatches)) {
+      // The server checks the applied defaults only after the dispensing rows have been paired.
+      if (body.prep_default && (!digestMatches ||
+          (proposal ? Object.hasOwn(data, "prep_default") : !rxEqual(data.prep_default, body.prep_default)))) {
         throw Object.assign(new Error("いつもの調剤方法を照合できません。"), {fields: ["prep_default"], positions});
       }
       if (current && data && ("period_confirmation_kept" in data || "carryover_invalidated" in data) &&
