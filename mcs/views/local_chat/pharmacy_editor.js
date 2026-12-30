@@ -3126,6 +3126,17 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     return Object.hasOwn(reasons, error.code) ? reasons[error.code] : "";
   };
+  // A delayed comparison can add or remove a summary above the table after
+  // navigation. Preserve the position at paint time, not when the request began.
+  const paintPreview = draw => {
+    const field = document.activeElement;
+    if (!grid.table.contains(field)) return draw();
+    const panel = scroller(), top = postStart(panel, field);
+    draw();
+    if (top != null && top >= 0 && top < panel.clientHeight && document.activeElement === field && field.isConnected) {
+      panel.scrollTop += postStart(panel, field) - top;
+    }
+  };
   const preview = async (canCompare = comparisonScope()) => {
     const turn = ++previewTurn, scope = rxWriteScope(form, patientId);
     // Either the editor or minute support can become unavailable while a comparison is in flight.
@@ -3164,16 +3175,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
       await waitForRelease();
       if (!active() || form.rxComposing || !scope.current() || !scope.writable() ||
           retireComparison(data.three_layer?.dispensing_sources)) return;
-      receiveIssues();
-      read?.duplicate(data.duplicate);
-      showMatches(data);
-      drawComparison(data, submission);
+      paintPreview(() => {
+        receiveIssues();
+        read?.duplicate(data.duplicate);
+        showMatches(data);
+        drawComparison(data, submission);
+      });
       if (data.period_review?.can_register === true) await compareExplicitStarts(submission, () => !busy && active());
     } catch (error) {
       await waitForRelease();
       if (!active() || form.rxComposing || !scope.current() || !scope.writable()) return;
-      comparisonFailed();
-      if (!error.fields?.length) entrySummary.append(el("strong", "調剤・服用"), el("span", "照合できません", "hc-quiet"));
+      paintPreview(() => {
+        comparisonFailed();
+        if (!error.fields?.length) entrySummary.append(el("strong", "調剤・服用"), el("span", "照合できません", "hc-quiet"));
+      });
       const reason = readError(error);
       if (!blocked && error.fields?.length) receiveIssues(error.positions, error.fields);
       if (reason) {

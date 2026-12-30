@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {button, content, document, listeners, settle, StubEvent} = require("./runtime");
+const {button, content, document, listeners, sandbox, settle, StubEvent} = require("./runtime");
 const {rxWorkspaceHarness, rxPreviousRecord} = require("./rx_support");
 
 function comparison(status) {
@@ -383,8 +383,31 @@ async function checkSplitReturn() {
     const rp = grid.rpOf(a), {days: count, form: kind} = rp.inputs;
     const link = () => notice.querySelector("button");
     const orig = kind.value;
+    h.type(form, "21", count);
     link().click();
     assert.ok(document.activeElement === count && drug());
+    {
+      // The delayed comparison inserts its message above the focused days.
+      const {scroller, readingEdge} = sandbox, panel = {scrollTop: 0, clientHeight: 700};
+      const summary = form.querySelector(".rx-entry-summary");
+      const height = () => content(summary).includes("照合できません") ? 101 : 0;
+      try {
+        sandbox.scroller = () => panel;
+        sandbox.readingEdge = () => 86;
+        count.getBoundingClientRect = () => ({top: 608 + height() - panel.scrollTop});
+        h.writes["pharmacy/prescription.preview"] = () => {throw new Error("offline");};
+        assert.equal(height(), 0);
+        h.flush();
+        await settle();
+        assert.equal(height(), 101);
+        assert.equal(count.getBoundingClientRect().top, 608);
+        assert.ok(document.activeElement === count && drug());
+      } finally {
+        Object.assign(sandbox, {scroller, readingEdge});
+        delete count.getBoundingClientRect;
+        delete h.writes["pharmacy/prescription.preview"];
+      }
+    }
     h.type(form, "", count);
     kind.focus();
     h.type(form, "2", kind);
