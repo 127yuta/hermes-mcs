@@ -2384,10 +2384,17 @@ function rxForm(patientId, record, onSaved, options = {}) {
     toggleStarts.textContent = "開始日の自動分を外す";
     regularNotice.textContent = "";
   };
+  // An empty period can be protected by clearing just the end. Send that
+  // protection for every line so the server groups only the remaining RPs.
+  const periodOrigin = rp => {
+    if (rp.periodOrigin !== "unknown_draft" || rp.inputs.started_on.value || rp.inputs.ended_on.value) return rp.periodOrigin;
+    const [, , endCleared] = rp.draftDates();
+    return endCleared ? "cleared" : "unknown_draft";
+  };
   const canFill = rp => {
     const {started_on, ended_on} = rp.inputs;
-    return rp.periodOrigin === "unknown_draft" && !started_on.value && !ended_on.value &&
-      !invalidDate(started_on) && !invalidDate(ended_on) && !rp.carry().endCleared;
+    return periodOrigin(rp) === "unknown_draft" && !started_on.value && !ended_on.value &&
+      !invalidDate(started_on) && !invalidDate(ended_on);
   };
   const offerStart = (rp, choice, unchanged) => {
     const next = choice.reference_started_on;
@@ -2442,7 +2449,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const positions = rxReadPositions(form, () => formValues(form, RX_FORM), rxEqual, submitted);
     const rows = submitted.sent.map(item => item.row);
     const patient = !current && form.reviewPatient();
-    const origins = () => submitted.sent.map(({rp}) => ({origin: rp.periodOrigin || "unknown_draft"}));
+    const origins = () => submitted.sent.map(({rp}) => ({origin: periodOrigin(rp) || "unknown_draft"}));
     const periods = patient && hc.actor ? {
       actor: hc.actor, expected_patient_version: patient.expected_patient_version, period_origins: origins(),
       ...(adopted && {carryover: adopted.carryover}),
@@ -2649,47 +2656,95 @@ function rxForm(patientId, record, onSaved, options = {}) {
       source === copySource && source?.version === copiedFrom?.version && source?.prescription_id === copiedFrom?.id;
     return current;
   };
-  const offerManualReference = (submission, result) => {
-    const source = result.unconfirmed, trigger = starts.querySelector(".rx-start-manual");
-    if (source && trigger && !copySource?.period_confirmed_at) trigger.hidden = true;
-    if (!source || !trigger || !copySource || copySource.period_confirmed_at || copySource.voided_at ||
+  // A date only selects a preview. Check all its RPs against the same submitted
+  // rows, even the ones which are not in the currently displayed group.
+  const manualPlan = ({submitted, input}, result) => {
+    const source = result?.unconfirmed;
+    if (!source || !copySource || copySource.period_confirmed_at || copySource.voided_at || result.carryover !== null ||
         source.reference_prescription_id !== copiedFrom?.id || source.reference_previous_version !== copiedFrom?.version ||
-        !rxCarryDay(source.reference_previous_ended_on) || !source.unconfirmed_reason ||
-        !Array.isArray(source.eligible_rps) || !Array.isArray(source.excluded_rps) ||
-        source.excluded_rps.some(row => !row || !Number.isInteger(row.rp_no) || !Array.isArray(row.reasons)) ||
-        source.initial_filled_count !== 0 || source.preselected_rp_nos?.length !== 0 ||
+        !source.unconfirmed_reason || !Array.isArray(source.eligible_rps) || !Array.isArray(source.excluded_rps) ||
+        source.initial_filled_count !== 0 || !rxEqual(source.preselected_rp_nos, []) ||
         source.initial_confirm_periods !== false || source.confirm_periods !== false) return;
-    const {submitted, input} = submission;
-    const eligible = new Set();
-    for (const group of source.eligible_rps) {
-      if (!group) return;
-      const {positions, rp_no: number, previous_ended_on: end} = group;
-      const members = submitted.sent.map(({rp}, i) => rp.number === number ? i + 1 : null).filter(Boolean);
-      if (!members.length || !rxEqual(members, positions) || group.selected !== false ||
-          group.previous_prescription_id !== copiedFrom.id || group.previous_version !== copiedFrom.version ||
-          end !== source.reference_previous_ended_on || source.excluded_rps.some(row => row.rp_no === number)) continue;
-      const {rp} = submitted.sent[members[0] - 1];
-      if (!canFill(rp) || rp.inputs.form.value !== "1" || !members.every(n => {
+    const {reference_previous_ended_on: end, reference_end_groups: groups, eligible_rps, excluded_rps} = source;
+    if (groups !== undefined && (!Array.isArray(groups) || groups.length < 2)) return;
+    const members = new Map(), candidates = new Set(), eligible = new Set();
+    submitted.sent.forEach(({rp}, i) => {
+      if (!members.has(rp.number)) members.set(rp.number, []);
+      members.get(rp.number).push(i + 1);
+    });
+    // Groups describe every selectable RP. Only eligible_rps authorizes the displayed subset.
+    const dates = new Map();
+    let previousDay = "";
+    for (const group of groups || []) {
+      if (!rxCarryDay(group?.ended_on) || group.ended_on <= previousDay ||
+          !Array.isArray(group.rp_nos) || !group.rp_nos.length ||
+          !rxEqual(group.positions, group.rp_nos.flatMap(n => members.get(n) || []))) return;
+      previousDay = group.ended_on;
+      for (const n of group.rp_nos) {
+        if (!members.has(n) || dates.has(n)) return;
+        dates.set(n, group.ended_on);
+      }
+    }
+    for (const item of [...eligible_rps, ...excluded_rps]) {
+      const positions = members.get(item?.rp_no);
+      if (!positions || !rxEqual(positions, item.positions)) return;
+      members.delete(item.rp_no);
+      const day = groups ? dates.get(item.rp_no) : end;
+      const {rp} = submitted.sent[positions[0] - 1];
+      if (excluded_rps.includes(item)) {
+        if (!Array.isArray(item.reasons)) return;
+        if (!groups || !day) continue;
+        if (day === end || !rxEqual(item.reasons, ["different_previous_end"])) return;
+      } else {
+        if (day !== end || item.selected !== false || item.previous_prescription_id !== copiedFrom.id ||
+            item.previous_version !== copiedFrom.version || item.previous_ended_on !== end ||
+            !positions.every(n => item.days === input.lines[n - 1].days)) return;
+        eligible.add(rp);
+      }
+      if (!rxCarryDay(day) || !canFill(rp) || rp.inputs.form.value !== "1" || !positions.every(n => {
         const {row} = submitted.sent[n - 1], record = copySource.lines[row.loadedPosition - 1];
         const line = result.lines[n - 1];
-        return line.decision !== "auto_initial" && line.previous_ended_on === end && record?.ended_on === end &&
-          group.days === input.lines[n - 1].days && !input.lines[n - 1].started_on && !input.lines[n - 1].ended_on;
-      })) continue;
-      eligible.add(rp);
+        // An end date alone is a manual reference, never a continuation basis.
+        const endOnly = record?.started_on === null && line.previous_ended_on === null;
+        return line.decision !== "auto_initial" && !line.start_choices && record?.ended_on === day &&
+          (endOnly || line.previous_ended_on === day) && !input.lines[n - 1].started_on && !input.lines[n - 1].ended_on;
+      })) return;
+      candidates.add(rp);
     }
-    if (!eligible.size) return;
-    const owns = startScope(submitted);
-    const current = () => owns() && submission.matches() && starts.contains(trigger) &&
-      [...eligible].every(canFill) && !startsRemoved;
+    if (members.size || !candidates.size || (end === null ? eligible.size : !eligible.size)) return;
+    return {source, eligible, candidates};
+  };
+  const offerManualReference = (submission, {regular_starts: result, digest}) => {
+    const trigger = starts.querySelector(".rx-start-manual");
+    if (!trigger || !result?.unconfirmed || copySource?.period_confirmed_at) return;
+    trigger.hidden = true;
+    const plan = manualPlan(submission, result);
+    if (!plan) return;
+    const {source, candidates} = plan, groups = source.reference_end_groups;
+    const owns = startScope(submission.submitted), evidence = grid.evidenceScope(), generation = edits + periodGeneration;
+    const current = () => generation === edits + periodGeneration && owns() && evidence() && submission.matches() &&
+      starts.contains(trigger) && [...candidates].every(canFill) && !startsRemoved && !copySource.period_confirmed_at;
     if (!current()) return;
+    const active = () => manualReference?.current === current && current() && resume.ready() && canWriteEntry() && !form.rxComposing;
+    const refresh = async day => {
+      if (!active() || groups && !groups.some(group => group.ended_on === day)) return;
+      const data = await inspect(submission, {regular_starts: true, ...(groups && {reference_ended_on: day})});
+      await waitForRelease();
+      const latest = data.regular_starts;
+      if (!active() || data.digest !== digest || data.period_review?.can_register !== true ||
+          latest?.unconfirmed?.reference_previous_ended_on !== day ||
+          !rxEqual(latest.unconfirmed.reference_end_groups, groups) ||
+          !groups && !rxEqual(latest.unconfirmed.eligible_rps, source.eligible_rps)) return;
+      startPlan(submission, latest, canFill);
+      return manualPlan(submission, latest);
+    };
     trigger.hidden = false;
-    trigger.textContent = "開始日を指定（未確定・定期" + eligible.size + "剤）";
+    trigger.textContent = "開始日を指定（未確定・定期" + candidates.size + "剤）";
     trigger.setAttribute("aria-haspopup", "dialog");
-    manualReference = {trigger, current, open: () => batchStarts.reference(trigger, source, eligible,
-      () => manualReference?.current === current && current() && resume.ready() && canWriteEntry(), field => {
-        revealEditorField(field);
-        field.focus();
-      })};
+    manualReference = {trigger, current, open: () => batchStarts.reference(trigger, plan, active, field => {
+      revealEditorField(field);
+      field.focus();
+    }, refresh)};
   };
   const applyStarts = (submission, result, previous = null) => {
     const {submitted, input} = submission;
@@ -2714,7 +2769,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (choice) offerStart(rp, choice, () => current() && applied === snapshot());
     }
     startBasis = dates.size ? {dates, current, key, applied} : null;
-    if (!targets.length && !previous) offerManualReference(submission, result);
     if (!targets.length) return false;
     adopted = {carryover: {...carryover, targets},
       keepDates: () => {if (previous && current()) applied = snapshot();},
@@ -2796,7 +2850,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
       regularNotice.textContent = "服用期間を照合できないため、前回の開始日は保留しています。";
       return data;
     }
-    return applyStarts(submission, data.regular_starts) ? null : data;
+    if (applyStarts(submission, data.regular_starts)) return null;
+    offerManualReference(submission, data);
+    return data;
   };
   const restoreComparison = (stage, view, restoreView) => {
     if (view && view !== "order") {
