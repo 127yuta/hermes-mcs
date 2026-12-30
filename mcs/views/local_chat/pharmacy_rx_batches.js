@@ -1349,11 +1349,12 @@ function rxBatchStarts(grid, band, input, changed, patientId) {
     const available = plan.filter(item => initial.candidates.has(item.rp) && !item.reason && !item.before);
     if (!valid() || !current() || available.length !== initial.candidates.size) return;
     const reasons = {
-      prn_not_eligible: "頓服", injection_not_eligible: "注射", mixed_rp: "対象外の薬を含む剤",
+      prn_not_eligible: "頓服", injection_not_eligible: "注射", explicitly_cleared: "日付を消去済み",
+      mixed_rp: "対象外の薬を含む剤",
       different_previous_end: "前回の終了日が異なる", residual_conflict: "残薬と不一致", residual_unknown: "残薬が不明",
       schedule_unknown: "服用日が不明", schedule_unconfirmed: "日程が未確定", mid_course_change: "途中変更あり",
       new_or_added_line: "新規・追加薬", duplicate: "重複あり", existing_period_preserved: "期間を入力済み",
-      explicitly_cleared: "日付を消去済み", manual_edited: "手入力済み", original_start_specified: "原本指定あり",
+      manual_edited: "手入力済み", original_start_specified: "原本指定あり",
     };
     const {source} = initial;
     let impact;

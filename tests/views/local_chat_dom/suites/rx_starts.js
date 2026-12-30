@@ -515,8 +515,20 @@ function captureStartDialog() {
     },
   };
 }
+async function clearReferenceEnd(h, form, rp) {
+  const trigger = form.querySelector(".rx-start-manual");
+  assert.ok(!trigger.hidden);
+  for (const value of ["2026-01-29", ""]) {
+    h.type(form, value, rp.inputs.ended_on);
+    h.flush();
+    await settle();
+    assert.ok(!trigger.hidden);
+    assert.equal(rp.inputs.ended_on.value, value);
+  }
+  assert.ok(rp.carry().endCleared && !rp.inputs.started_on.value && !rp.inputs.ended_on.value);
+}
 async function checkUnconfirmedStarts() {
-  for (const mode of ["manual", "clerk", "version", "partial", "missing", "changed", "closed", "revised", "endOnly", "lostEnd"]) {
+  for (const mode of ["manual", "clerk", "version", "partial", "missing", "changed", "closed", "revised", "endOnly", "lostEnd", "clearEnd"]) {
     const h = rxWorkspaceHarness({pharmacist: mode !== "clerk"});
     const modal = captureStartDialog();
     try {
@@ -538,6 +550,11 @@ async function checkUnconfirmedStarts() {
             previous_ended_on: end, previous_prescription_id: 7, previous_version: 3, selected: false})),
           excluded_rps: [{rp_no: 3, positions: [3], reasons: ["direction", "prn_not_eligible"]}],
           preselected_rp_nos: [], initial_filled_count: 0, initial_confirm_periods: false, confirm_periods: false};
+        const cleared = body.period_origins[0].origin === "cleared";
+        if (cleared || body.values.lines[0].ended_on) {
+          const {rp_no, positions} = unconfirmed.eligible_rps.shift();
+          unconfirmed.excluded_rps.unshift({rp_no, positions, reasons: [cleared ? "explicitly_cleared" : "existing_period_preserved"]});
+        }
         if (mode === "revised" && previews > 1) unconfirmed.eligible_rps.pop();
         return rxChecked(body, {regular_starts: {carryover: null, unconfirmed: mode === "missing" ? null : unconfirmed,
           lines: lines.map(({rp_no, started_on}, i) => ({rp_no, position: i + 1,
@@ -552,6 +569,8 @@ async function checkUnconfirmedStarts() {
       h.flush();
       await settle();
       const {grid} = form, [one, two, prn] = grid.rps();
+      const clearEnd = mode === "clearEnd";
+      if (clearEnd) await clearReferenceEnd(h, form, one);
       const trigger = form.querySelector(".rx-start-manual");
       assert.ok(grid.rps().every(rp => !rp.inputs.started_on.value));
       assert.doesNotMatch(content(form.querySelector(".rx-starts")), /参考 2026-01-15から/);
@@ -567,13 +586,14 @@ async function checkUnconfirmedStarts() {
         continue;
       }
       assert.ok(!trigger.hidden);
-      assert.match(content(trigger), /開始日を指定.*2剤/);
+      assert.match(content(trigger), clearEnd ? /開始日を指定.*1剤/ : /開始日を指定.*2剤/);
       trigger.click();
       const dialog = modal.opened();
       assert.match(content(dialog), /2026-01-14まで.*第3版.*期間未確定.*対象外.*頓服/s);
       const inputs = [...dialog.querySelectorAll("input")];
       const checks = inputs.filter(node => node.type === "checkbox"), date = inputs.find(node => node.type === "date");
-      assert.equal(checks.length, 2);
+      assert.equal(checks.length, clearEnd ? 1 : 2);
+      if (clearEnd) assert.match(content(dialog), /剤2.*対象外.*剤1　日付を消去済み/s);
       assert.ok([...checks].every(check => !check.checked));
       assert.ok(!date.value);
       const apply = button(dialog, "選んだ剤に反映");
@@ -605,6 +625,20 @@ async function checkUnconfirmedStarts() {
         continue;
       }
       await settle();
+      if (clearEnd) {
+        assert.ok(!dialog.open && one.carry().endCleared && !one.inputs.started_on.value && !one.inputs.ended_on.value);
+        assert.equal(two.inputs.started_on.value, "2026-01-15");
+        assert.equal(two.inputs.ended_on.value, "2026-01-28");
+        assert.equal(prn.inputs.started_on.value, "");
+        h.type(form, "2026-01-17", one.inputs.started_on);
+        await button(form, "同じ内容").onclick();
+        await settle();
+        const [[, saved]] = h.created();
+        assert.equal(saved.period_origins[0].origin, "manual");
+        assert.equal(saved.values.lines[0].started_on, "2026-01-17");
+        assert.equal(saved.values.lines[0].ended_on, null);
+        continue;
+      }
       for (const rp of [one, two]) {
         assert.equal(rp.inputs.started_on.value, "2026-01-15");
         assert.equal(rp.periodOrigin, "manual");
@@ -630,14 +664,15 @@ async function checkUnconfirmedStarts() {
 }
 async function checkReferenceDates() {
   const early = "2026-01-12", late = "2026-01-14", start = "2026-01-15";
-  for (const mode of ["switch", "tie", "endOnly", "wrongEnd", "retry", "reverse", "incomplete", "missing", "digest", "id", "version",
+  for (const mode of ["switch", "tie", "clearEnd", "endOnly", "wrongEnd", "retry", "reverse", "incomplete", "missing", "digest", "id", "version",
     "date", "unselected", "members", "dropped", "drug", "period", "patient", "permission", "input", "cleared", "cancel", "retype", "changeDay"]) {
     const h = rxWorkspaceHarness({pharmacist: mode !== "switch"});
     const modal = captureStartDialog();
     let release;
     try {
       const endOnly = mode === "endOnly" || mode === "wrongEnd";
-      const tie = mode === "tie", numbers = tie ? [1, 1, 2, 3] : [1, 1, 2, 3, 4];
+      const tie = mode === "tie" || mode === "clearEnd";
+      const numbers = mode === "tie" ? [1, 1, 2, 3] : mode === "clearEnd" ? [1, 1, 2, 3, 3, 4] : [1, 1, 2, 3, 4];
       const lines = numbers.map((rp_no, i) => rxElectronicLine("合成薬" + (i + 1), {rp_no, drug_code: "69000000" + (i + 1),
         ...(i === numbers.length - 1 ? {form: "2", times: 3} :
           {days: 14, started_on: endOnly ? null : rp_no === 1 ? "2025-12-30" : "2026-01-01", ended_on: rp_no === 1 ? early : late})}));
@@ -647,9 +682,13 @@ async function checkReferenceDates() {
       const requests = [];
       h.writes["pharmacy/prescription.preview"] = async body => {
         if (!body.regular_starts) return rxChecked(body);
-        const day = body.reference_ended_on ?? (tie ? null : late);
+        const cleared = body.period_origins[3]?.origin === "cleared" && body.period_origins[4]?.origin === "cleared";
+        const protectedEnd = cleared || body.values.lines[3]?.ended_on;
+        const sameCount = mode === "tie" || protectedEnd;
+        const lateRps = sameCount ? [2] : [2, 3];
+        const day = body.reference_ended_on ?? (sameCount ? null : late);
         const groups = [{ended_on: early, rp_nos: [1], positions: [1, 2]},
-          {ended_on: late, rp_nos: tie ? [2] : [2, 3], positions: tie ? [3] : [3, 4]}];
+          {ended_on: late, rp_nos: lateRps, positions: numbers.flatMap((n, i) => lateRps.includes(n) ? [i + 1] : [])}];
         const source = {reference_prescription_id: 7, reference_previous_version: 3, reference_previous_ended_on: day,
           reference_end_groups: groups, unconfirmed_reason: {code: "non_regular_mixed", has_non_regular_mix: true},
           eligible_rps: [], excluded_rps: [], preselected_rp_nos: [], initial_filled_count: 0,
@@ -657,7 +696,9 @@ async function checkReferenceDates() {
         for (const rp_no of new Set(numbers)) {
           const positions = numbers.flatMap((n, i) => rp_no === n ? [i + 1] : []);
           const end = lines[positions[0] - 1].ended_on;
-          if (day && end === day) source.eligible_rps.push({rp_no, positions, days: 14, previous_ended_on: day,
+          if (protectedEnd && rp_no === 3) source.excluded_rps.push({rp_no, positions,
+            reasons: [cleared ? "explicitly_cleared" : "existing_period_preserved", "mixed_rp"]});
+          else if (day && end === day) source.eligible_rps.push({rp_no, positions, days: 14, previous_ended_on: day,
             previous_prescription_id: 7, previous_version: 3, selected: false});
           else source.excluded_rps.push({rp_no, positions, reasons: [end ? "different_previous_end" : "prn_not_eligible"]});
         }
@@ -698,6 +739,10 @@ async function checkReferenceDates() {
       await settle();
       const trigger = form.querySelector(".rx-start-manual"), {grid} = form;
       if (mode === "incomplete") {assert.ok(trigger.hidden); continue;}
+      if (mode === "clearEnd") {
+        await clearReferenceEnd(h, form, grid.rps()[2]);
+        assert.match(content(trigger), /定期2剤/);
+      }
       trigger.click();
       const dialog = modal.opened();
       const inputs = type => dialog.querySelectorAll("input").filter(node => node.type === type);
@@ -710,6 +755,7 @@ async function checkReferenceDates() {
         await settle();
       };
       const enter = value => {date.value = value; date.dispatchEvent(new StubEvent("input", {bubbles: true}));};
+      if (mode === "clearEnd") assert.match(content(dialog), /剤3　日付を消去済み/);
       assert.equal(requests.length, 0);
       assert.deepEqual(radios.map(r => r.checked), [false, !tie]);
       assert.equal(document.activeElement, radios[tie ? 0 : 1]);
@@ -764,6 +810,11 @@ async function checkReferenceDates() {
         assert.ok(!saved.confirm_periods && !saved.carryover && !Object.hasOwn(saved, "reference_ended_on"));
         assert.ok(!Object.hasOwn(saved.values, "reference_ended_on"));
         assert.ok(saved.period_origins.slice(0, 2).every(item => item.origin === "manual"));
+        if (mode === "clearEnd") {
+          assert.ok(grid.rps()[2].carry().endCleared);
+          assert.ok(saved.period_origins.slice(3, 5).every(item => item.origin === "cleared"));
+          assert.ok(saved.values.lines.slice(3, 5).every(line => !line.started_on && !line.ended_on));
+        }
       } else {
         assert.equal(one.inputs.started_on.value, "", mode);
         assert.equal(two.inputs.started_on.value, mode === "input" ? "2026-01-18" : "");

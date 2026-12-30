@@ -2359,10 +2359,17 @@ function rxForm(patientId, record, onSaved, options = {}) {
     toggleStarts.textContent = "開始日の自動分を外す";
     regularNotice.textContent = "";
   };
+  // An empty period can be protected by clearing just the end. Send that
+  // protection for every line so the server groups only the remaining RPs.
+  const periodOrigin = rp => {
+    if (rp.periodOrigin !== "unknown_draft" || rp.inputs.started_on.value || rp.inputs.ended_on.value) return rp.periodOrigin;
+    const [, , endCleared] = rp.draftDates();
+    return endCleared ? "cleared" : "unknown_draft";
+  };
   const canFill = rp => {
     const {started_on, ended_on} = rp.inputs;
-    return rp.periodOrigin === "unknown_draft" && !started_on.value && !ended_on.value &&
-      !invalidDate(started_on) && !invalidDate(ended_on) && !rp.carry().endCleared;
+    return periodOrigin(rp) === "unknown_draft" && !started_on.value && !ended_on.value &&
+      !invalidDate(started_on) && !invalidDate(ended_on);
   };
   const offerStart = (rp, choice, unchanged) => {
     const next = choice.reference_started_on;
@@ -2417,7 +2424,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const positions = rxReadPositions(form, () => formValues(form, RX_FORM), rxEqual, submitted);
     const rows = submitted.sent.map(item => item.row);
     const patient = !current && form.reviewPatient();
-    const origins = () => submitted.sent.map(({rp}) => ({origin: rp.periodOrigin || "unknown_draft"}));
+    const origins = () => submitted.sent.map(({rp}) => ({origin: periodOrigin(rp) || "unknown_draft"}));
     const periods = patient && hc.actor ? {
       actor: hc.actor, expected_patient_version: patient.expected_patient_version, period_origins: origins(),
       ...(adopted && {carryover: adopted.carryover}),
