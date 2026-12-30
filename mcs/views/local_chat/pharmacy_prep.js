@@ -355,13 +355,20 @@ function rxPrepEditor(grid, unmark) {
       if (!manual || saved) return;
       const marks = new Map(chosen);
       const previous = new Set(decisions);
-      const before = new Map(entries().map(({owner, key}) =>
-        [key, {owner, binding: manualEdits.get(owner)}]));
+      const eligible = currentEligibility();
+      const before = new Map(entries().map(item =>
+        [item.key, {owner: item.owner, binding: manualEdits.get(item.owner), eligible: !!eligible(item)}]));
       // Run after the revision check, while the edited groups are still live.
       // Decisions made on unrelated drugs since this edit stay in place.
       return () => {
-        for (const {key} of entries()) {
-          if (before.delete(key)) continue;
+        const current = currentEligibility();
+        for (const item of entries()) {
+          const {key} = item;
+          // Excluding a member can revoke a choice without changing the bag.
+          if (before.get(key)?.eligible === !!current(item)) {
+            before.delete(key);
+            continue;
+          }
           if (!marks.has(key)) chosen.delete(key);
           decisions.delete(key);
         }

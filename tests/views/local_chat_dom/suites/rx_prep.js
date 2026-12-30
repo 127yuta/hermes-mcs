@@ -613,6 +613,72 @@ async function checkRestoredPackagingUndo(excluded) {
   } finally {h.restore();}
 }
 
+async function checkRestoredEligibilityUndo() {
+  const h = rxWorkspaceHarness();
+  const lines = rxPreviousRecord().lines.slice(0, 2);
+  lines.push({...lines[0], drug_name: "見本錠C", drug_code: "690000003", one_pack: null});
+  const record = rxPreviousRecord({prescription_id: null, instructions: [], mixes: [], rp_numbers: [1, 1, 1], lines});
+  try {
+    const first = await draftWorkspace(h, record);
+    first.edit("包A");
+    first.field("kind").value = "separate";
+    first.apply();
+    button(first.grid.legend, "今回だけ").click();
+    first.menu(2, "x");
+    first.field("reason").value = "preference";
+    first.apply();
+    const value = first.snapshot();
+    const w = await draftWorkspace(h, record), {form, grid} = w;
+    const pending = () => h.run("rxProblems")(form).filter(issue => issue.text.includes("通常の変更"));
+    const request = () => JSON.parse(JSON.stringify(grid.onetime.request()));
+    const undo = () => button(grid.history.bar, "直前の包装変更を戻す").click();
+    const exclude = reason => {
+      w.menu(1, "x");
+      w.field("reason").value = reason;
+      if (reason === "other") w.field("note").value = "合成の理由";
+      w.apply();
+      assert.equal(grid.collect().lines[1].pack_exclusion, reason);
+      assert.equal(draftChoice(grid, false), undefined);
+    };
+    for (const choice of ["once", "regular", "pending"]) {
+      await w.restore(value);
+      if (choice !== "pending") draftChoice(grid, false, choice === "regular").click();
+      for (const reason of ["light", "moisture", "size", "shape", "physician", "prn", "other"]) {
+        exclude(reason);
+        if (choice === "once" && reason === "physician") button(grid.legend, "指定を外す").click();
+        if (reason === "light") draftChoice(grid, true).click();
+        undo();
+        assert.equal(document.activeElement, grid.rows()[1].inputs.drug_name);
+        assert.equal(grid.collect().lines[1].pack_exclusion, "");
+        assert.equal(pending().length, choice === "pending" ? 1 : 0, choice + " / " + reason);
+        assert.deepEqual(request(), {onetime: {...(choice === "once" && {group_nos: [1]}), exclusion_positions: [3]}});
+      }
+    }
+    // A mark set after lifting a restriction cannot survive undo of that release.
+    exclude("light");
+    grid.prepTarget("exclusions", 2).click();
+    w.click("包外を解除");
+    draftChoice(grid, false).click();
+    assert.deepEqual(request(), {onetime: {group_nos: [1], exclusion_positions: [3]}});
+    undo();
+    assert.equal(grid.collect().lines[1].pack_exclusion, "light");
+    assert.deepEqual(request(), {onetime: {exclusion_positions: [3]}});
+    for (const changed of ["version", "permission"]) {
+      await w.restore(value);
+      draftChoice(grid, false).click();
+      exclude("light");
+      const source = grid.viewSource, level = h.model.meta.write_level;
+      if (changed === "version") grid.viewSource = () => ({...record, version: record.version + 1});
+      else h.model.meta.write_level = "read_only";
+      undo();
+      assert.equal(grid.collect().lines[1].pack_exclusion, "light");
+      assert.deepEqual(request(), {onetime: {group_nos: []}});
+      grid.viewSource = source;
+      h.model.meta.write_level = level;
+    }
+  } finally {h.restore();}
+}
+
 async function checkRestoredProduct(excluded) {
   const h = rxWorkspaceHarness();
   const source = rxPreviousRecord({instructions: [], mixes: [], rp_numbers: [1, 1], lines: rxPreviousRecord().lines.slice(0, 2)});
@@ -4040,6 +4106,7 @@ module.exports = [
   whenPharmacy(collected("1867 下書きの変更ごとに包装の引継ぎを選ぶ", checkRestoredChoices)),
   whenPharmacy(collected("1867 復元した別包の補足を戻す", () => checkRestoredPackagingUndo(false))),
   whenPharmacy(collected("1867 復元した包外の補足を戻す", () => checkRestoredPackagingUndo(true))),
+  whenPharmacy(collected("1867 包外の変更を戻すと指定可否が変わった組の選択も戻る", checkRestoredEligibilityUndo)),
   whenPharmacy(collected("1867 復元後に薬を選び直して別包の引継ぎを決める", () => checkRestoredProduct(false))),
   whenPharmacy(collected("1867 復元後に薬を選び直して包外の引継ぎを決める", () => checkRestoredProduct(true))),
   whenPharmacy(collected("1867 服用・投与で分けた後も残る別包を選び直す", () => checkRestoredCells(false))),
