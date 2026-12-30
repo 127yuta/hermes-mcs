@@ -12,6 +12,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_read_session as read_session
 import pharmacy_read_sources as reads
 import pharmacy_regular_continuation as continuation
+from pharmacy_regular_history import continuation_keys
 import pharmacy_regular_start_plan as start_plan
 import pharmacy_residual_evidence
 import pharmacy_sources as sources
@@ -44,11 +45,6 @@ def _prescriptions(db, source, current_id):
 def _drug(line):
     """訂正で行が移っても同じ薬を探すキー。今回の行は、登録でも訂正でも薬剤コードが必須。"""
     return [line.get("code_system"), line.get("drug_code")]
-
-
-def _course_identity(line):
-    """同じ薬の別の服用経過と区別する、用法・時点・用量の組。日付・薬名・行の順序は含めない。"""
-    return {"course": list(prescriptions._period_course(line)), "dose": list(prescriptions._period_dose(line))}
 
 
 def _events(db, source, current_id, issued_on):
@@ -433,26 +429,21 @@ def _saved(db, record):
 
 
 def _with_course_identity(saved, carried):
-    """作成監査の写しから、採用対象だった行の用法・時点・用量を復元して添える。"""
+    """監査に残っている作成時の行を参照する。明細のない旧形式では行を推定しない。"""
     if (not isinstance(carried, dict) or not isinstance(carried.get("targets"), list)
-            or not all(isinstance(item, dict) for item in carried["targets"])):
+            or not all(isinstance(item, dict) for item in carried["targets"]) or "lines" not in saved):
         return carried
-    lines = saved.get("lines")
-    legacy = not isinstance(lines, list)
+    lines = saved["lines"]
+    keys = continuation_keys(lines) if isinstance(lines, list) and all(isinstance(row, dict) for row in lines) else []
     targets = []
     for item in carried["targets"]:
-        course = None
         number = item.get("target")
-        if type(number) is int and not legacy and 1 <= number <= len(lines):
-            created = lines[number - 1]
-            if isinstance(created, dict) and _drug(created) == item.get("drug"):
-                course = _course_identity(created)
-        if course is not None:
-            targets.append({**item, "course": course})
-        elif legacy:
-            targets.append(item)
-        else:
-            targets.append({**item, "course": None})
+        # 重複行に付いた順番には頼らず、作成時と訂正後の両方で行が一つに定まることを求める。
+        course = None
+        if (type(number) is int and 1 <= number <= len(keys) and len(keys[number - 1]) == 1
+                and _drug(lines[number - 1]) == item.get("drug")):
+            course = keys[number - 1][0]
+        targets.append({**item, "course": course})
     return {**carried, "targets": targets}
 
 
@@ -462,15 +453,14 @@ def _assessment(db, record, ctx, carried):
         raise RuntimeError("carryover confirmation needs the caller's scope")
     current = record["prescription_id"]
     adopted, kept = [], {}
+    by_course = {}
+    for n, key in enumerate(continuation_keys(record["lines"]), 1):
+        by_course.setdefault(key[0], {})[n] = record["lines"][n - 1]
     for item in carried["targets"]:
-        # 訂正で行が移るため、作成監査に残る薬と用法・時点・用量で対象行をたどる。
         if "course" in item:
-            if not isinstance(item["course"], dict):
-                raise Conflict("version_conflict")
-            lines = {n: line for n, line in enumerate(record["lines"], 1)
-                     if _drug(line) == item["drug"] and _course_identity(line) == item["course"]}
+            lines = by_course.get(item["course"])
         else:
-            # 監査に対象行の内容を復元できない旧形式だけ、従来の薬と行数で照合する。
+            # 作成時の明細がない旧形式は、従来どおり薬と行数で照合する。
             lines = {n: line for n, line in enumerate(record["lines"], 1) if _drug(line) == item["drug"]}
         if not lines:
             raise Conflict("version_conflict")

@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "同じ薬を異なる間隔で服用するときも元の行を再確認",
+  "summary": "前回から日付を引き継いだ後、同じ薬の隔日分を別の行に加えても、薬剤師が元の行の期間を再確認できるようにしました。",
+  "upgrade": "追加の操作は不要です。保存済みの処方や監査記録は書き換えません。",
+  "details": [
+    "薬剤コードや用法に加え、服用間隔や内訳の時点コードも継続の候補と同じ方法で照合します。対応する行を特定できないときは確定を止めます。"
+  ],
+  "refs": [
+    "#1754",
+    "#1750",
+    "mcs/homecare/pharmacy/pharmacy_carryover_registration.py",
+    "mcs/homecare/pharmacy/pharmacy_regular_history.py",
+    "docs/specs/pharmacy-carryover-validation.md"
+  ]
+}

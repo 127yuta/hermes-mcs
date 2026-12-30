@@ -518,6 +518,31 @@ class CarryoverRegistration(TestCase):
                                         invalidated=False)
         self.assertIsNotNone(changed["period_confirmed_at"])
 
+    def test_new_same_product_course_can_be_reviewed_only_for_the_original_adoption(self):
+        for change, reversed_order in (({"interval_days": 2}, False), ({"interval_days": 2}, True),
+                                       ({"drug_name": "合成薬D別表記"}, False)):
+            with self.subTest(change=change, reversed_order=reversed_order):
+                self.setUp()
+                self.old = self.confirm(self.w.create("2026-12-02", [
+                    _drug("D", days=6, started_on="2026-12-02", ended_on="2026-12-07")]))
+                first = self.line("D")
+                params = self.declared(self.adopted(lines=(1,)))
+                params["period_origins"].pop()
+                record = self.create(self.w.request(self.w.values(START, [first]), **params))
+                second = dict(self.line("D", 2, "2026-12-09", "2026-12-15"), **change)
+                lines = [dict(second, rp_no=1), dict(first, rp_no=2)] if reversed_order else [first, second]
+                corrected = self.shifted(record, lines)
+                self.confirm_refused(corrected)
+                writes = self.db.total_changes
+                review = self.period_review(corrected)
+                self.assertEqual(self.db.total_changes, writes)
+                self.assertEqual(review["positions"], [2 if reversed_order else 1])
+                self.assertEqual(review["reason"], "basis_changed")
+                confirmed = self.w.write("prescription.confirm-periods", {
+                    **self.period_request(corrected), "carryover_review_digest": review["digest"]})["record"]
+                self.assertEqual(confirmed["period_confirmed_by"], self.w.actor)
+                self.assertEqual(confirmed["lines"], corrected["lines"])
+
     def test_mixed_course_keeps_adopted_row_protections(self):
         for name in ("dose", "missing", "duplicated"):
             with self.subTest(change=name):

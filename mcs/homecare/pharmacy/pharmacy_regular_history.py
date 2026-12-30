@@ -306,11 +306,16 @@ def dosage_issue(line, slots, *, shared):
     return None
 
 
+def continuation_keys(lines):
+    """日数・期間・原本の行番号を外し、継続候補と採用後の再確認で同じ条件を比べる。"""
+    projected = [dict(line, days=None, started_on=None, ended_on=None, origin_position=None) for line in lines]
+    return course_line_keys(projected)
+
+
 def _identities(lines):
     """日数と期間を外しても前後で一意な行だけを使う。重複の並び順は対応の根拠にならない。"""
-    projected = [dict(line, days=None, started_on=None, ended_on=None, origin_position=None) for line in lines]
     shared = shared_rps(lines)
-    for line, key in zip(lines, course_line_keys(projected), strict=True):
+    for line, key in zip(lines, continuation_keys(lines), strict=True):
         direction = line.get("direction")
         if (line.get("code_system") not in ("mhlw_medicine", "yj")
                 or not valid_product_code(line["code_system"], line.get("drug_code")) or not line.get("drug_name")):
