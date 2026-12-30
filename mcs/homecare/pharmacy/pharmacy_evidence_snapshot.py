@@ -9,7 +9,7 @@ from mcs_util import payload_hash, positive
 import pharmacy_carryover as carryover
 import pharmacy_evidence_recheck as recheck
 import pharmacy_home_observations as home
-from pharmacy_instructions import positions
+from pharmacy_instructions import _signature, positions
 import pharmacy_medication_review as review
 import pharmacy_pack_review_scope as pack
 import pharmacy_packet_evidence as packets
@@ -115,7 +115,75 @@ def _observations(db, data, rx, courses):
         yield dict(item, place=payload_hash(row["place"]), impact_digest=payload_hash([reviews, evaluated]))
 
 
-def _changes(db, rx, courses, ctx, basis):
+_PACKING = ("one_pack", "mixing", "pack_exclusion", "pack_exclusion_note")
+_AMOUNT = ("days", "times", "total_quantity", "total_unit")
+# 剤と混合の番号は並べ替えで変わるため、行の同一性に含めない。
+_IDENTITY = tuple(k for k in prescriptions.LINE_FIELDS
+                  if k not in (*_PACKING, *_AMOUNT, "started_on", "ended_on", "rp_no", "mix_no"))
+
+
+# 指示の種類ごとの影響軸。ここにない注射系の指示は投与方法なので、3軸すべてで比べる。
+_ORDER_AXES = {"schedule": ("dates", "current_quantity"),
+               **dict.fromkeys(("packing", "processing", "mixing", "topical_mix", "powder_liquid_mix"), ("packaging",))}
+_AXES = ("packaging", "dates", "current_quantity")
+
+
+def _edition(previous):
+    """前回版の行と指示を、番号でなく中身で表す。"""
+    lines, groups, mixes = previous["lines"], previous["prep_groups"], previous["mixes"]
+    keys = [payload_hash([line.get(k) for k in _IDENTITY]) for line in lines]
+    orders = [(item["kind"], positions(item["targets"], lines, groups),
+               payload_hash(_signature(item, lines, groups, mixes, keys))) for item in previous["instructions"]]
+    return previous, keys, orders
+
+
+def _source_row(edition, n):
+    """引継ぎ元の1行を軸ごとの中身で表す。版番号と、混合の外の行や指示の並び順は変化にしない。"""
+    previous, keys, orders = edition
+    line = previous["lines"][n - 1]
+    groups = sorted(payload_hash([g.get("kind"), g.get("label"), g.get("timings"), g.get("note"),
+                                  sorted(keys[m - 1] for m in g["positions"])])
+                    for g in previous["prep_groups"] if n in g["positions"])
+    mix = previous["mixes"][line["mix_no"] - 1] if line.get("mix_no") else {}
+    # 混合の比率は構成薬の並び順に対応する。
+    partners = [key for key, other in zip(keys, previous["lines"], strict=True)
+                if mix and other.get("mix_no") == line["mix_no"]]
+    parts = dict(packaging=[[line.get(k) for k in _PACKING], groups, partners, mix.get("ratio_text"), mix.get("note")],
+                 dates=[previous["issued_on"], [line.get(k) for k in ("days", "started_on", "ended_on")]],
+                 current_quantity=[[line.get(k) for k in _AMOUNT]])
+    return {axis: [previous["prescription_id"], keys[n - 1], parts[axis],
+                   sorted(sig for kind, members, sig in orders
+                          if n in members and axis in _ORDER_AXES.get(kind, _AXES))] for axis in _AXES}
+
+
+def _carried(db, rx, refs, rows):
+    """引継ぎの行ごとの照合値と、参照した前回版。出所を公開しない行も、対応した前回行と比べる。"""
+    # 引継ぎの計算と同じ呼出しで、前回版と行の対応を1組だけ受け取る。
+    previous, links = carryover._bindings(db, rx, refs)
+    edition = _edition(previous) if previous else None
+    linked = {new: _source_row(edition, old) for old, new in links.items()}
+
+    def packing(parts, source):
+        for part in parts:
+            numbers = part["previous_instructions"]
+            if numbers and not source:
+                raise ValueError
+            yield dict(part, source=part["source"] is not None,
+                       previous_instructions=sorted(edition[2][n - 1][2] for n in numbers))
+
+    changes = []
+    for row in rows:
+        pos, source = row["row_key"], linked.get(row["position"])
+        if row["source"] and not source:
+            raise ValueError
+        for field, axis in zip(("packing", "period", "quantity"), _AXES, strict=True):
+            value = list(packing(row[field], source)) if field == "packing" else row[field]
+            changes.append(dict(change_id=f"carry:{pos}:{axis}", target_ids=[pos], axes=[axis],
+                                digest=payload_hash([source and source[axis], row["source"] is not None, value])))
+    return changes, [(previous["prescription_id"], previous["version"])] if previous else []
+
+
+def _changes(db, rx, courses, ctx, basis, editions):
     pid = rx["prescription_id"]
     defaults = prep.defaults(db, rx["patient_id"], 1, end=rx["issued_on"])
     yield dict(change_id="defaults", prescription_id=pid, axes=["packaging"], digest=payload_hash(defaults))
@@ -152,11 +220,9 @@ def _changes(db, rx, courses, ctx, basis):
     carried = carryover.read(db, rx, refs, ctx, row_keys=keys)
     if "failed" in carried["history"].values():
         raise ValueError
-    for row in carried["rows"]:
-        pos = row["row_key"]
-        for field, axis in (("packing", "packaging"), ("period", "dates"), ("quantity", "current_quantity")):
-            yield dict(change_id=f"carry:{pos}:{axis}", target_ids=[pos], axes=[axis],
-                       digest=payload_hash([row["source"], row[field]]))
+    changes, used = _carried(db, rx, refs, carried["rows"])
+    editions.extend(used)
+    yield from changes
 
 
 def _read(db, patient, pid, ctx):
@@ -198,13 +264,15 @@ def _read(db, patient, pid, ctx):
                            target_ids=[line["position"] for line in lines])
                        for k, h in scope.items() if k != pid and h["issued_on"] == rx["issued_on"])]
     targets = list(_targets(rx))
+    editions = []
+    changes = list(_changes(db, rx, courses, ctx, basis, editions))
     return dict(patient_id=patient, prescription_id=pid, version=data["version"], staff_id=actor,
                 staff_role=staff.PHARMACIST, source_key=payload_hash(series),
                 authorized=True, source_in_scope=True, registered=True, fetch_status="ok",
-                revision=payload_hash([data["revision"], basis["revision"]]), targets=targets, prescriptions=papers,
+                revision=payload_hash([data["revision"], basis["revision"], editions]), targets=targets, prescriptions=papers,
                 counts=list(_counts(data, targets)), visits=data["visits"], supply=list(_supply(data)),
                 inquiries=list(_inquiries(basis, scope)), observations=list(_observations(db, data, rx, courses)),
-                changes=list(_changes(db, rx, courses, ctx, basis)))
+                changes=changes)
 
 
 def read(db, patient, prescription, *, ctx):
