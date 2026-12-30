@@ -217,13 +217,39 @@ async function checkOnetimePackaging() {
     button(draft.grid.legend, "通常の包装案を取り消す").click();
     assert.equal(draft.grid.collect().lines[1].one_pack, null);
     assert.equal(draft.grid.collect().lines[0].one_pack, true);
-    for (const reason of ["light", "moisture", null]) {
+    for (const reason of ["light", "moisture", null, "other", "release", "readd", "split"]) {
       const w = workspace(h, source, {copiedFrom: {id: 7, version: 4, issued_on: source.issued_on}});
       await settle();
       const {onetime, legend} = w.grid;
       onetime.start({copy: source, previousDo: true, loaded: true});
       onetime.proposal(carry, same);
       button(legend, "通常の包装案を反映").click();
+      if (["other", "release", "readd", "split"].includes(reason)) {
+        const row = w.grid.rows()[0];
+        if (reason === "split") {
+          w.grid.prepTarget("prep_groups", 1).openCell(row, {key: row.dataset.key, timing: "morning"});
+          w.field("kind").value = "separate";
+          w.apply();
+        } else if (reason === "readd") {
+          for (const checked of [false, true]) {
+            w.edit("包A");
+            w.members()[1].checked = checked;
+            w.apply();
+          }
+        } else {
+          w.menu(0, "x");
+          w.field("reason").value = "light";
+          w.apply();
+          if (reason === "release") {w.menu(0, "x"); w.click("包外を解除");}
+        }
+        button(legend, "通常の包装案を取り消す").click();
+        const {lines, prep_groups} = w.grid.collect();
+        assert.equal(onetime.copyProblem(), "");
+        assert.equal(lines[0].pack_exclusion, reason === "other" ? "light" : "");
+        assert.equal(lines[1].one_pack, reason === "readd" ? true : null);
+        assert.equal(JSON.stringify(prep_groups.map(g => g.positions)), reason === "readd" ? "[[1,2]]" : reason === "split" ? "[[1]]" : "[]");
+        continue;
+      }
       if (reason) {
         w.menu(1, "x");
         w.field("reason").value = reason;
@@ -255,6 +281,7 @@ async function checkOnetimePackaging() {
       target.dataset.key = key;
       cancel.click();
       assert.equal(onetime.copyProblem(), "");
+      assert.equal(w.grid.history.bar.querySelector("button"), null);
       assert.equal(JSON.stringify(w.grid.collect()), JSON.stringify(edited));
       assert.equal(onetime.request().onetime.source_binding, source.onetime.binding);
     }
