@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 from unittest import TestCase
 
+import homecare_api
 import homecare_auth
 from homecare_store import Conflict
 import homecare_testkit as kit
@@ -28,7 +29,8 @@ class SourceComparisonLoaderTest(TestCase):
         changes = db.total_changes
         try:
             with homecare_auth.bounded("read_only"):
-                return loader.read(db, query | params, self.ctx)
+                return homecare_api.read(db, "pharmacy/prescriptions", query | params, registry=kit.REGISTRY,
+                                         actor_context=self.ctx.actor_context, allowed=self.ctx.allowed)
         finally:
             self.assertEqual(db.total_changes, changes)
 

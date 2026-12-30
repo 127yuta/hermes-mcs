@@ -30,6 +30,7 @@ import pharmacy_read_session as read_session
 import pharmacy_evidence_resume as evidence_resume
 import pharmacy_read_matches as read_matches
 import pharmacy_registration as registration
+import pharmacy_source_comparison_loader
 import pharmacy_sources as sources
 import pharmacy_checklist
 import pharmacy_staff
@@ -813,6 +814,8 @@ def _write_prep_default(db, body, op, ctx):
 
 
 def _read_prescriptions(db, params, ctx):
+    if params.get("part") == "source-comparison":
+        return pharmacy_source_comparison_loader.read(db, params, ctx)
     patient_id = _id(params.get("patient"))
     if params.get("part") in ("medication-changes", "previous-regular"):
         if "actor" in params:
