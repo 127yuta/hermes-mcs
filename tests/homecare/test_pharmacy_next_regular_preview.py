@@ -1,5 +1,6 @@
 """次回定期の参考表示と登録後の前回Doの照合。合成処方と一時DBだけを使う。"""
 from copy import deepcopy
+import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -8,6 +9,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import homecare_testkit as kit
+import pharmacy_change_impact as impact
 import pharmacy_next_regular_preview as projection
 import pharmacy_onetime_store as store
 import pharmacy_prescriptions as prescriptions
@@ -178,15 +180,26 @@ class NextRegularPreview(TestCase):
 
     def test_unmarked_line_stays_held_when_product_dose_or_strength_is_ambiguous(self):
         day = "2026-11-10"
-        for case in ("same_product", "dose_changed", "strength_changed"):
+        cases = ("same_product", "same_name_different_system", "dose_changed", "strength_changed", "out_of_range")
+        for case in cases:
             with self.subTest(case=case):
                 self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
                 first_lines = _lines(FIRST)
                 if case == "same_product":
                     first_lines[1].update(drug_name=first_lines[0]["drug_name"], drug_code=first_lines[0]["drug_code"])
+                elif case == "same_name_different_system":
+                    first_lines[1].update(drug_name=first_lines[0]["drug_name"], code_system="yj",
+                                          drug_code="1234567A1234")
                 first = self.w.create(FIRST, first_lines, prep_groups=ONE_PACK)
-                self.w.create(day, _lines(day, names="C"), kind="temporary", institution="合成別院",
-                              changes=[_item("stop", start=day, previous=_ref(first, 2))])
+                change = self.w.create(day, _lines(day, names="C"), kind="temporary", institution="合成別院",
+                                       changes=[_item("stop", start=day, previous=_ref(first, 2))])
+                if case == "out_of_range":
+                    items = json.loads(self.db.execute(
+                        "SELECT medication_changes FROM pharmacy_prescriptions WHERE prescription_id=?",
+                        (change["prescription_id"],)).fetchone()[0])
+                    items[0]["previous"]["position"] = 3
+                    self.db.execute("UPDATE pharmacy_prescriptions SET medication_changes=? WHERE prescription_id=?",
+                                    (json.dumps(items), change["prescription_id"]))
                 copied = self.copy(first, SECOND, [])
                 copied_lines = _lines(SECOND, names="A")
                 if case == "dose_changed":
@@ -195,7 +208,38 @@ class NextRegularPreview(TestCase):
                     copied_lines[0]["dosage"] = dict(copied_lines[0]["dosage"], potency="2")
                 copied["values"]["lines"] = copied_lines
                 result = self.project(copied, prescriptions.draft(self.db, **copied))
-                self.assertTrue(any("medication_change_recheck" in row["reasons"] for row in result["details"]))
+                self.assertTrue(all("medication_change_recheck" in row["reasons"] for row in result["details"]))
+
+    def test_unmarked_line_stays_held_for_replace_or_uncertain_change(self):
+        day = "2026-11-10"
+        for case in ("replace", "pending"):
+            with self.subTest(case=case):
+                self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
+                first = self.w.create(FIRST, _lines(FIRST), prep_groups=ONE_PACK)
+                if case == "replace":
+                    change = _item("replace", start=day, ends_on="2026-11-16", role="new", position=1,
+                                   previous=_ref(first, 2))
+                else:
+                    change = _item("unknown", start=day, role="unknown", position=1, previous=_ref(first, 2),
+                                   confirmation="pending", pending_reason="relation")
+                self.w.create(day, _lines(day, names="C"), kind="temporary", institution="合成別院", changes=[change])
+                copied = self.copy(first, SECOND, [])
+                copied["values"]["lines"] = _lines(SECOND, names="A")
+                result = self.project(copied, prescriptions.draft(self.db, **copied))
+                self.assertTrue(result["details"])
+                self.assertTrue(all("medication_change_recheck" in row["reasons"] for row in result["details"]))
+
+    def test_missing_prior_edition_holds_every_line(self):
+        day = "2026-11-10"
+        self.w.create(day, _lines(day, names="C"), kind="temporary", institution="合成別院",
+                      changes=[_item("stop", start=day, previous=_ref(self.first, 2))])
+        updated = self.w.update(self.first, note="合成の訂正")
+        copied = self.copy(updated, SECOND, [])
+        draft = prescriptions.draft(self.db, **copied)
+        with patch.object(impact, "archived_prescriptions", return_value={}):
+            result = self.project(copied, draft)
+        self.assertTrue(result["details"])
+        self.assertTrue(all("medication_change_recheck" in row["reasons"] for row in result["details"]))
 
     def test_wrong_patient_stale_source_and_failed_read(self):
         body = self.copy(self.first, SECOND, ONE_PACK)

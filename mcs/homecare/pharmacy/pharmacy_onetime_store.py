@@ -2,6 +2,7 @@
 
 印を作る入力はすべて同じ取引の台帳から読む。読めない事実は「なし」で補わず、指定を断る。"""
 import json
+from collections import Counter
 
 from homecare_records import InvalidFields
 from mcs_util import canonical, payload_hash, positive
@@ -41,64 +42,160 @@ def _on(rx, order, rows):
         return True  # 対象を解けない指示は、対象行に掛かるものとして守る。
 
 
-def _stop_reaches(source, position, rx, rows):
-    """別版の行を指す中止が対象行に及ぶか。確実に別の行のときだけ外す。"""
+def _course_index(rx):
+    """版の行キーと製品・薬名の重複判定。行ごとの再構築を避けて版ごとに保持する。"""
     from pharmacy_medication_changes import product
     import pharmacy_regular_history as history
 
+    lines = rx["lines"]
+    keys = history.correction_keys(rx)
+    if len(keys) != len(lines):
+        raise ValueError("unreadable_lines")
+    courses = [entry[0] for entry in keys]
+    products = [product(line) for line in lines]
+    names = [line.get("drug_name") for line in lines]
+    product_rows = {}
+    for position, item in enumerate(products, 1):
+        product_rows.setdefault(item, set()).add(position)
+    return {"keys": keys, "key_counts": Counter(keys),
+            "key_positions": {key: position for position, key in enumerate(keys, 1)},
+            "courses": courses, "course_counts": Counter(courses),
+            "course_positions": {course: position for position, course in enumerate(courses, 1)},
+            "products": products, "product_counts": Counter(products), "product_rows": product_rows,
+            "unkeyed_rows": {position for position, key in enumerate(keys, 1) if not key[0]},
+            "names": names, "name_counts": Counter(names)}
+
+
+def _stop_impact_rows(source, rx, indexes=None):
+    """中止元の行番号ごとに、別版で影響を受ける行番号を返す。読めない版は None。"""
     try:
-        if not positive(position) or any(not positive(row) or row > len(rx["lines"]) for row in rows):
-            return True
-        # 用量・用法の訂正でもキーが変わる。中止された行が印の外に残っていることを確かめる。
-        prior = history.correction_keys(source)[position - 1]
-        keys = history.correction_keys(rx)
-        if not prior[0] or keys.count(prior) != 1 or keys.index(prior) + 1 in rows:
-            return True
-        stopped = product(source["lines"][position - 1])
-        return any(not keys[row - 1][0] or product(rx["lines"][row - 1]) == stopped for row in rows)
+        old, current = indexes or (_course_index(source), _course_index(rx))
+        rows = set(range(1, len(rx["lines"]) + 1))
+        impacts = {}
+        for position in range(1, len(source["lines"]) + 1):
+            prior = old["keys"][position - 1]
+            if not prior[0] or current["key_counts"][prior] != 1:
+                impacts[position] = set(rows)
+                continue
+            matched = current["key_positions"][prior]
+            stopped = old["products"][position - 1]
+            impacts[position] = {matched} | current["unkeyed_rows"] | current["product_rows"].get(stopped, set())
+        return impacts
     except (*_UNREADABLE, ValueError):
+        return None
+
+
+def _stop_reaches(source, position, rx, rows):
+    """別版の行を指す中止が対象行に及ぶか。確実に別の行のときだけ外す。"""
+    try:
+        targets = set(rows)
+    except TypeError:
         return True
+    if not positive(position) or any(not positive(row) or row > len(rx["lines"]) for row in targets):
+        return True
+    impacts = _stop_impact_rows(source, rx)
+    if impacts is None or position not in impacts:
+        return True
+    return bool(targets & impacts[position])
+
+
+def _clearly_ended(change):
+    """確定した中止・休薬・切替だけを、無関係な行の継続判定に使える変更とする。"""
+    return change.get("relation") in ("stop", "hold", "switch") and not packaging._uncertain(change)
+
+
+def _previous_impact(db, rx, changes, restoring):
+    """対象版で保留が必要な行番号と、例外を使えない行番号、全保留の要否を返す。"""
+    stored = db.execute("SELECT prescription_id,medication_changes FROM pharmacy_prescriptions "
+                        "WHERE patient_id=? AND voided_at IS NULL AND medication_changes IS NOT NULL", (rx["patient_id"],))
+    items = [(row[0], item) for row in stored for item in json.loads(row[1])]
+    items += [(rx.get("prescription_id"), item) for item in rx.get("medication_changes", ())]
+    items += [(None, item) for item in changes if "prescription_id" in item.get("previous", {})]
+    all_rows = set(range(1, len(rx["lines"]) + 1))
+    impacted, strict, referenced, invalid = set(), set(), set(), False
+    strict_references = set()
+    for owner, item in items:
+        try:
+            previous = item.get("previous")
+            if not previous or not packaging.blocks_previous(item, restoring=restoring):
+                continue
+            if (not isinstance(previous, dict)
+                    or previous.keys() not in ({"position"}, {"prescription_id", "version", "position"})):
+                raise ValueError("bad_previous")
+            position = previous["position"]
+            if not positive(position):
+                raise ValueError("bad_previous_position")
+            if "prescription_id" not in previous:
+                if owner == rx.get("prescription_id"):
+                    if position > len(rx["lines"]):
+                        raise ValueError("bad_previous_position")
+                    impacted.add(position)
+                    if not _clearly_ended(item):
+                        strict.add(position)
+            elif previous["prescription_id"] == rx.get("prescription_id"):
+                version = previous["version"]
+                if version == rx.get("version"):
+                    if position > len(rx["lines"]):
+                        raise ValueError("bad_previous_position")
+                    impacted.add(position)
+                    if not _clearly_ended(item):
+                        strict.add(position)
+                elif positive(version):
+                    referenced.add((version, position))
+                    if not _clearly_ended(item):
+                        strict_references.add((version, position))
+                else:
+                    raise ValueError("bad_previous_version")
+        except (*_UNREADABLE, ValueError):
+            invalid = True
+    if invalid:
+        return all_rows, all_rows, True
+    if referenced:
+        import pharmacy_medication_changes as medication
+
+        key = rx["prescription_id"]
+        courses = medication.load_courses(db, rx["patient_id"], {key})
+        editions = medication.source_editions(db, courses, {(key, version) for version, _ in referenced})
+        target = None
+        impacts_by_version = {}
+        for version, position in sorted(referenced):
+            source = editions.get((key, version))
+            try:
+                if source is None or position > len(source["lines"]):
+                    raise ValueError("missing_previous_edition")
+                if target is None:
+                    target = _course_index(rx)
+                if version not in impacts_by_version:
+                    impacts_by_version[version] = _stop_impact_rows(
+                        source, rx, (_course_index(source), target))
+                impacts = impacts_by_version[version]
+                if impacts is None:
+                    raise ValueError("unreadable_previous_edition")
+            except (*_UNREADABLE, ValueError):
+                invalid = True
+                break
+            impacted.update(impacts[position])
+            if (version, position) in strict_references:
+                strict.update(impacts[position])
+        if invalid:
+            return all_rows, all_rows, True
+    return impacted, strict, False
 
 
 def _previous_blocked(db, rx, rows, changes, restoring):
     """対象行が中止・休薬・切替元になったか。復元時は置換元や未確認の参照先も守る。
 
     ``previous`` に処方がない指定は、その中止を持つ処方自身の行を指す。``changes`` は保存前の今回の下書きで、
-    他の処方を指す指定だけを見る。版が違う指定は指定された版の行と照合し、同じ行かどうか分からないときは
+    他の処方を指す指定だけを見る。版が違う指定は指定された版の行と照合し、参照が不正または読めないときは
     対象行に掛かるものとして守る。"""
-    stored = db.execute("SELECT prescription_id,medication_changes FROM pharmacy_prescriptions "
-                        "WHERE patient_id=? AND voided_at IS NULL AND medication_changes IS NOT NULL", (rx["patient_id"],))
-    items = [(row[0], item) for row in stored for item in json.loads(row[1])]
-    items += [(rx.get("prescription_id"), item) for item in rx.get("medication_changes", ())]
-    items += [(None, item) for item in changes if "prescription_id" in item.get("previous", {})]
-    referenced = []
-    for owner, item in items:
-        previous = item.get("previous")
-        if not previous or not packaging.blocks_previous(item, restoring=restoring):
-            continue
-        if "prescription_id" not in previous:
-            if owner == rx.get("prescription_id") and previous["position"] in rows:
-                return True
-        elif previous["prescription_id"] == rx.get("prescription_id"):
-            if previous["version"] == rx.get("version"):
-                if previous["position"] in rows:
-                    return True
-            else:
-                referenced.append((previous["version"], previous["position"]))
-    if not referenced:
-        return False
-    if any(not positive(version) for version, _ in referenced):
-        return True
-    import pharmacy_medication_changes as medication
-
-    key = rx["prescription_id"]
-    courses = medication.load_courses(db, rx["patient_id"], {key})
-    editions = medication.source_editions(db, courses, {(key, version) for version, _ in referenced})
-    for version, position in referenced:
-        source = editions.get((key, version))
-        if source is None or _stop_reaches(source, position, rx, rows):
+    try:
+        targets = set(rows)
+        if any(not positive(row) or row > len(rx["lines"]) for row in targets):
             return True
-    return False
+    except (*_UNREADABLE, ValueError):
+        return True
+    impacted, _strict, invalid = _previous_impact(db, rx, changes, restoring)
+    return invalid or bool(targets & impacted)
 
 
 def _inputs(db, rx, rows, *, version, row_ids, changes=(), restoring=False):

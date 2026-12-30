@@ -7,7 +7,6 @@ import pharmacy_medication_changes as medication
 import pharmacy_next_regular_disclosure as disclosure
 import pharmacy_onetime_packaging as packaging
 import pharmacy_onetime_store as store
-import pharmacy_regular_history as history
 
 
 def _unavailable(status):
@@ -75,24 +74,21 @@ def _packaging(db, rx, source):
     return {**rx, **current}, normal
 
 
-def _clearly_outside_later_change(record, rx, position, blocked):
+def _clearly_outside_later_change(record, rx, position, blocked, indexes=None):
     """印のない行が、用法・用量まで同じ非対象行へ一意に対応するときだけ True。"""
     if rx.get("onetime") is not None:
         return False
     try:
-        old_courses = [entry[0] for entry in history.correction_keys(record)]
-        new_courses = [entry[0] for entry in history.correction_keys(rx)]
-        course = new_courses[position - 1] if position <= len(new_courses) else None
-        if course is None or new_courses.count(course) != 1 or old_courses.count(course) != 1:
+        old, new = indexes or (store._course_index(record), store._course_index(rx))
+        course = new["courses"][position - 1] if position <= len(new["courses"]) else None
+        if course is None or new["course_counts"][course] != 1 or old["course_counts"][course] != 1:
             return False
-        if old_courses.index(course) + 1 in blocked:
+        if old["course_positions"][course] in blocked:
             return False
         target = medication.product(rx["lines"][position - 1])
-        if target is None:
-            return False
-        old_products = [medication.product(line) for line in record["lines"]]
-        new_products = [medication.product(line) for line in rx["lines"]]
-        return old_products.count(target) == new_products.count(target) == 1
+        name = rx["lines"][position - 1].get("drug_name")
+        return bool(target and name and old["product_counts"][target] == new["product_counts"][target] == 1
+                    and old["name_counts"][name] == new["name_counts"][name] == 1)
     except (KeyError, TypeError, AttributeError, IndexError, ValueError):
         return False
 
@@ -100,16 +96,34 @@ def _clearly_outside_later_change(record, rx, position, blocked):
 def _check_later_changes(db, rx, before, source):
     """訂正前と写し元のどちらも対象。薬を一意に対応できない場合は候補を保留する。"""
     held = set()
+    current_rows = set(range(1, len(rx["lines"]) + 1))
     for record in (before, source):
         if not record:
             continue
-        rows = set(range(1, len(record["lines"]) + 1))
-        if not store._previous_blocked(db, record, rows, (), True):
+        blocked, strict, invalid = store._previous_impact(db, record, (), True)
+        if invalid:
+            held.update(current_rows)
             continue
-        blocked = {p for p in rows if store._previous_blocked(db, record, {p}, (), True)}
-        held.update(p for p in range(1, len(rx["lines"]) + 1)
-                    if not _clearly_outside_later_change(record, rx, p, blocked)
-                    and any(store._stop_reaches(record, old, rx, {p}) for old in blocked))
+        if not blocked:
+            continue
+        try:
+            indexes = store._course_index(record), store._course_index(rx)
+        except (KeyError, TypeError, AttributeError, IndexError, ValueError):
+            held.update(current_rows)
+            continue
+        impacts = store._stop_impact_rows(record, rx, indexes)
+        if impacts is None:
+            held.update(current_rows)
+            continue
+        affected, strict_affected = set(), set()
+        for old in blocked:
+            rows = impacts.get(old, current_rows)
+            affected.update(rows)
+            if old in strict:
+                strict_affected.update(rows)
+        held.update(strict_affected & current_rows)
+        held.update(p for p in (affected - strict_affected) & current_rows
+                    if not _clearly_outside_later_change(record, rx, p, blocked, indexes))
     if held:
         rx["lines"] = [{**line, "later_change_recheck": p in held}
                        for p, line in enumerate(rx["lines"], 1)]
