@@ -1223,7 +1223,7 @@ async function checkNextRegularReasons() {
 }
 
 async function checkNextRegularComparisonRace() {
-  for (const first of ["comparison", "outlook", "pending"]) {
+  for (const first of ["comparison", "outlook", "pending", "defaults", "dispensing"]) {
     const h = rxWorkspaceHarness();
     try {
       const {form, node, open, grid} = await rxOutlookEditor(h);
@@ -1240,7 +1240,13 @@ async function checkNextRegularComparisonRace() {
       await settle();
       assert.equal(requests.length, 1);
       const compare = async () => {requests[0](1); await settle();};
-      if (first === "comparison") await compare();
+      if (first !== "outlook" && first !== "pending") await compare();
+      // Refreshing either source closes the explanation but leaves the comparison visible.
+      if (first === "defaults") {
+        h.answers["hc/pharmacy/prep-defaults"] = {items: []};
+        await form.querySelector(".rx-default-bar").apply();
+      }
+      if (first === "dispensing") form.refreshDispensing();
       const reading = open();
       assert.equal(requests.length, 2);
       if (first === "pending") await compare();
@@ -1252,7 +1258,7 @@ async function checkNextRegularComparisonRace() {
       }
       const outlook = form.querySelector(".rx-outlook");
       assert.match(content(outlook), /第1版/);
-      assert.match(content(node), /比較元が変わりました/);
+      assert.match(content(node), /比較元が変わりました/, first);
       assert.doesNotMatch(content(node), /次回に照合する|一包化が候補/);
       node.open = false;
       await node.ontoggle();

@@ -32,7 +32,7 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
   const retry = el("button", "前回ともう一度比較する", "button", {type: "button", onclick: () => {
     if (review || !active?.mismatch || !active.current()) return;
     summary.focus();
-    close();
+    clear();
     return retryPreview();
   }});
   function place() {
@@ -41,12 +41,9 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
     if (inline && node.parentNode !== grid.legend.parentNode) grid.legend.after(node);
     if (!inline && node.parentNode !== comparison) comparison.append(node);
   }
-  // Collapsing the disclosure leaves the ordinary comparison on screen.
+  // A defaults or dispensing refresh retires the optional read, not the displayed
+  // comparison. Only sync(data) and sync(null) replace or retire its basis.
   function clear() {
-    compared = review?.basis ?? null;
-    close();
-  }
-  function close() {
     active = null;
     node.open = false;
     status.textContent = "";
@@ -89,13 +86,13 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
   function sync(data) {
     // null retires the displayed comparison. A scope check without data does not.
     if (data !== undefined) compared = data ? basis(data) : null;
-    if (active && !active.current()) close();
+    if (active && !active.current()) clear();
     if (active && (active.mismatch || compared && active.basis && active.basis !== compared)) mismatch();
     else if (active && compared) active.basis = compared;
     place();
   }
   node.ontoggle = async () => {
-    if (!node.open) return close();
+    if (!node.open) return clear();
     const attempt = active = {current: () => false};
     rows.replaceChildren();
     status.textContent = "次回の見通しを確認しています…";
@@ -109,7 +106,7 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
       attempt.basis = compared;
       const result = await inspect(request.submission, {next_regular_outlook: true});
       if (attempt !== active || attempt.mismatch || !node.open) return;
-      if (!attempt.current() || review && !review.current()) return close();
+      if (!attempt.current() || review && !review.current()) return clear();
       attempt.basis = basis(result);
       if (compared && attempt.basis !== compared) return mismatch();
       paint(result.next_regular_outlook);
@@ -119,7 +116,7 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
   };
   return {place, clear, sync,
     register(checked, submission, current) {
-      review = {submission, current, basis: basis(checked)};
+      review = {submission, current};
       sync(checked);
       return node;
     },
