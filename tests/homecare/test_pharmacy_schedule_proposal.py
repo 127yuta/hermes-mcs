@@ -111,6 +111,22 @@ class ScheduleProposal(TestCase):
         self.assertFalse(result["validation"]["applicable"])
         self.assertIn("unverified_supply", result["lines"][0]["reasons"])
 
+    def test_shortening_at_the_same_ordinal_does_not_reactivate_an_old_use(self):
+        saved = self.w.create("2027-01-01", self.values["lines"])
+        pid, medicine = saved["prescription_id"], self.values["lines"][0]
+        item = self.w.write("residual.save", {"values": dict(patient_id=self.w.pid, drug_name=medicine["drug_name"],
+                            quantity=14, unit="錠", reuse=True, code_system=medicine["code_system"],
+                            drug_code=medicine["drug_code"])})["record"]
+        used = self.w.write("residual.use", dict(item_key=item["item_key"], prescription=pid, expected_version=1,
+                                                 days=7, prescription_version=saved["version"]))["record"]
+        self.values = {"lines": [_bid(days=21)], "prep_groups": [], "mixes": []}
+        after = self.w.update(saved, **self.values)
+        request = _request(dict(position=1, on_hand_days=7, dispensing_plan_days=14, use_id=used["uses"][0]["use_id"],
+                                current_item_version=used["version"]), kind="line", mode="on_hand_days")
+        result = self.lookup(request, id=pid, expected_version=after["version"])
+        self.assertEqual(result["validation"]["unverified_supply_positions"], [1])
+        self.assertFalse(result["validation"]["applicable"])
+
     def test_saved_stock_days_require_the_active_use_of_the_same_drug_and_edition(self):
         saved = self.w.create("2027-01-01", self.values["lines"])
         self.values.pop("patient_id")

@@ -58,7 +58,7 @@ def _reduced(original, effective, delivered):
 
 
 def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item, uncertain, pending_answer,
-              registered_guard=False):
+              registered_guard=False, historical_match=False):
     original = Decimal(eff["original_total_quantity"]) if eff["original_total_quantity"] else None
     total = Decimal(eff["total_quantity"]) if eff["total_quantity"] else None
     use = active or draft
@@ -71,7 +71,7 @@ def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item
     comparable = use and not eff["conflict"] and not eff["regimen_unconfirmed"] and "medication_change" not in reasons
     full = bool(comparable and required is not None and use["unit"] == line["unit"] and Decimal(str(use["used_quantity"])) >= required)
     # A smaller supply alone cannot prove which stock was already counted.
-    if (pending_answer or registered_guard and (uncertain or reduced_supply)
+    if (pending_answer or registered_guard and (uncertain or reduced_supply and not historical_match)
             or comparable and (uncertain or reduced_supply and not matched_item)):
         reasons.append("residual_item_unconfirmed")
         full = False
@@ -102,63 +102,19 @@ def _use_matches_line(use, line):
             or use["drug_system"] == "" and use["drug_key"] == line["drug_name"])
 
 
-def _coded_use_matches_line(use, line):
-    return bool(line["drug_code"] and use["drug_system"] == line["code_system"] and use["drug_key"] == line["drug_code"])
-
-
-def _rebind_use(use, target, item):
-    # This payload exposes the resolved allocation. The stored use keeps its original edition and digest.
-    use.update(line_key=target["line_key"], line_no=target["ordinal"], rp_no=target["rp_no"])
-    reasons = [reason for reason in use["reasons"] if reason not in {"target_changed", "check_unit"}]
-    if use["unit"] != item["unit"] or not target["unit"] or target["unit"] != item["unit"]:
-        index = reasons.index("check_balance") if "check_balance" in reasons else len(reasons)
-        reasons.insert(index, "check_unit")
-    use["reasons"] = reasons
-    use["state"] = "recheck" if reasons else "active"
-
-
-def _reallocate_product_uses(registered, lines, items):
-    """Rebind a coded use only when the corrected edition has one matching product line."""
-    occupied = {use["line_key"] for use in registered if use["cancelled_at"] is None and use["line_key"]}
-    valid = {use["line_key"] for use in registered if use["state"] == "active" and use["line_key"]}
-    movable, unresolved, wanted = [], set(), defaultdict(list)
+def _recheck_guards(registered, lines):
+    """訂正前の行順を現在の行順とはみなさず、同じ製品の重複使用を防ぐ。"""
+    guards = defaultdict(list)
     for use in registered:
-        if (use["cancelled_at"] is not None or use["line_key"] is not None or "target_changed" not in use["reasons"]
-                or {"name_only", "item_version_unknown"} & set(use["reasons"])):
-            continue
-        matches = [line for line in lines if _coded_use_matches_line(use, line)]
-        if matches:
-            movable.append((use, matches))
-    for use, matches in movable:
-        if len(matches) == 1:
-            wanted[matches[0]["line_key"]].append((use, matches[0]))
-        else:
-            unresolved.update(line["line_key"] for line in matches)
-    for key, pairs in wanted.items():
-        if len(pairs) == 1 and key not in occupied:
-            use, target = pairs[0]
-            _rebind_use(use, target, items[use["item_key"]])
-        else:
-            unresolved.add(key)
-    return unresolved - valid
-
-
-def _name_only_guards(registered, lines):
-    """Keep the duplicate-use guard after an edit, without moving the recorded quantity."""
-    keys, unresolved = set(), []
-    for use in registered:
-        if use["cancelled_at"] is not None or "name_only" not in use["reasons"]:
+        if use["state"] != "recheck":
             continue
         if use["line_key"] is not None:
-            keys.add(use["line_key"])
+            guards[use["line_key"]].append(use)
         else:
-            unresolved.append(use)
-    # Match the product (or a legacy uncoded name) exactly as in residuals._plan.
-    # A corrected line can move, and its old ordinal can now belong to a different drug.
-    for line in lines:
-        if any(_use_matches_line(use, line) for use in unresolved):
-            keys.add(line["line_key"])
-    return keys
+            for line in lines:
+                if _use_matches_line(use, line):
+                    guards[line["line_key"]].append(use)
+    return guards
 
 
 def _course(raw, eff, active, assessment, reasons):
@@ -181,13 +137,12 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
     confirmed = _bound(checks, original["lines"], "checks")
     regimen.check_regimen(courses, original["lines"], entered=entered, checks=confirmed)
     regimen.check_holds(db, rx["patient_id"], courses)
-    registered = allocation.registered(db, rx, original, items)
+    registered, historical = allocation.registered(db, rx, original, items)
     by_item = {row["item_key"]: row for row in items}
-    unresolved_product = _reallocate_product_uses(registered, original["lines"], by_item)
     drafts = allocation.drafts(db, rx, original, items, draft_uses, courses=courses)
     active = {u["line_key"]: u for u in registered if u["state"] == "active"}
     pending = {u["line_key"]: u for u in drafts if u["state"] == "draft"}
-    name_only_keys = _name_only_guards(registered, original["lines"])
+    guards = _recheck_guards(registered, original["lines"])
     recheck_reasons = defaultdict(set)
     for use in (*registered, *drafts):
         if use["state"] == "recheck":
@@ -209,8 +164,8 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
         use, draft, delivery = active.get(key), pending.get(key), deliveries.get(key, {})
         checked = confirmed.get(key, {})
         reasons = [reason for reason in ("name_only", "check_unit") if reason in recheck_reasons[key]]
-        name_only_guard = key in name_only_keys
-        if name_only_guard and "name_only" not in reasons:
+        guarded = guards.get(key, ())
+        if any("name_only" in u["reasons"] for u in guarded) and "name_only" not in reasons:
             reasons.insert(0, "name_only")
         reasons += assessment.reasons
         course = _course(raw, eff, use, assessment, reasons)
@@ -220,10 +175,20 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
         inquiry = supply if (supply and supply["kind"] == "inquiry" and supply["inquiry_id"] == eff["applied_inquiry_id"]
                              and (not supply_item or not item or supply_item == item["item_key"])) else None
         uncertain = refs["uncertain"].get(line["ordinal"], set()) - {eff.get("supply_inquiry_id")}
+        # 照会と元の明細が一致しても、旧版の使用は今回の日数や全量残の計算に使わない。
+        prior = historical.get(key)
+        pending_answer = line["ordinal"] in refs["pending"]
+        matched = bool(prior and not use and len(guarded) == 1 and inquiry and not uncertain and not pending_answer
+                       and not eff["conflict"]
+                       and supply_item == prior["item_key"] and not eff["regimen_changed"] and not eff["regimen_unconfirmed"]
+                       and positive(inquiry["sent_prescription_version"])
+                       and prior["prescription_version"] <= inquiry["sent_prescription_version"]
+                       and inquiry["prescription_id"] == inquiry["reflected_prescription_id"] == rx["prescription_id"])
+        if matched:
+            prior["resolved_line_key"] = key
         comparison = _delivery(line, eff, use, draft, delivery, records[key],
                                reasons=reasons, supply_item=supply_item, uncertain=uncertain,
-                               pending_answer=line["ordinal"] in refs["pending"],
-                               registered_guard=name_only_guard or key in unresolved_product)
+                               pending_answer=pending_answer, registered_guard=bool(guarded), historical_match=matched)
         review = followup.review(refs, basis["original_instructions"]["status"], eff, inquiry=inquiry, item=item,
                                  delivery=delivery, checked=checked, books=records[key], comparison=comparison,
                                  registered=bool(use), reasons=reasons)

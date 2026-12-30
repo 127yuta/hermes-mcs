@@ -15,10 +15,12 @@ from homecare_store import Conflict, transaction
 import homecare_testkit as kit
 import homecare_visits as visits
 import pharmacy_api as api
+import pharmacy_change_impact as impact
 import pharmacy_home_observations as home
 import pharmacy_inquiries as inquiries
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as reports
+import pharmacy_residual_adjustments as adjustments
 import pharmacy_residual_reconciliation as reconciliation
 import pharmacy_residuals as residuals
 from rx_testkit import historical, line
@@ -1262,13 +1264,16 @@ class ResidualReconciliation(TestCase):
         self.inquiry("resolve", answer, status="reflected", reflected_prescription_id=rx["prescription_id"])
         result = self.read(revised)
         use, = result["uses"]
-        self.assertEqual((use["state"], use["reasons"], use["line_no"], use["rp_no"]), ("active", [], 2, 2))
-        self.assertIsNotNone(use["line_key"])
+        self.assertEqual((use["state"], use["reasons"], use["line_no"], use["rp_no"]),
+                         ("recheck", ["target_changed"], 1, 1))
+        self.assertEqual((use["line_key"], use["prescription_version"], use["current_version"]), (None, 1, 2))
+        self.assertEqual(use["use_id"], used["uses"][0]["use_id"])
         other_row, changed = result["lines"]
+        self.assertEqual(use["resolved_line_key"], changed["line_key"])
         self.assertIsNone(other_row["use_id"])
         self.assertFalse(other_row["double_reduction_guard"])
-        self.assertEqual(changed["use_id"], used["uses"][0]["use_id"])
-        self.assertEqual(changed["active_days"], 7)
+        self.assertIsNone(changed["use_id"])
+        self.assertIsNone(changed["active_days"])
         self.assertTrue(changed["double_reduction_guard"])
         self.assertNotIn("residual_item_unconfirmed", changed["reasons"])
 
@@ -1282,22 +1287,77 @@ class ResidualReconciliation(TestCase):
                                        actor=self.actor)
         result = self.read(revised)
         use, = result["uses"]
-        self.assertEqual((use["state"], use["reasons"]), ("active", []))
+        self.assertEqual((use["state"], use["reasons"]), ("recheck", ["target_changed"]))
         _, moved = result["lines"]
-        self.assertEqual((moved["use_id"], moved["active_days"]), (use["use_id"], 7))
+        self.assertEqual((moved["use_id"], moved["active_days"]), (None, None))
+        self.assertTrue(moved["double_reduction_guard"])
+        self.assertNotIn("residual_item_unconfirmed", moved["reasons"])
 
-    def test_an_orphaned_use_does_not_displace_a_valid_use_on_the_same_line(self):
-        line = {"line_key": "rx:1:pos:2", "ordinal": 2, "rp_no": 2, "code_system": "mhlw_medicine",
-                "drug_code": "690000001", "drug_name": "合成薬A", "unit": "錠"}
-        valid = {"use_id": 1, "item_key": 1, "line_key": line["line_key"], "state": "active", "reasons": [],
-                 "cancelled_at": None, "drug_system": "mhlw_medicine", "drug_key": "690000001", "unit": "錠"}
-        orphan = {"use_id": 2, "item_key": 2, "line_key": None, "state": "recheck", "reasons": ["target_changed"],
-                  "cancelled_at": None, "drug_system": "mhlw_medicine", "drug_key": "690000001", "unit": "錠"}
-        items = {1: {"unit": "錠"}, 2: {"unit": "錠"}}
-        unresolved = reconciliation._reallocate_product_uses([orphan, valid], [line], items)
-        self.assertEqual(unresolved, set())
-        self.assertEqual((orphan["state"], orphan["line_key"], orphan["reasons"]), ("recheck", None, ["target_changed"]))
-        self.assertEqual((valid["state"], valid["line_key"]), ("active", line["line_key"]))
+    def test_earlier_stock_requires_the_same_product_dose_and_a_complete_history(self):
+        other = drug(drug_name="合成薬B", drug_code="690000002")
+
+        def update(rx, *lines):
+            return prescriptions.update(self.db, rx["prescription_id"], dict(lines=list(lines), mixes=[], prep_groups=[]),
+                                        expected_version=rx["version"], actor=self.actor)
+
+        for case in ("other_line", "unit", "potency", "dose", "balance", "audit", "missing", "broken", "digest", "void", "removed"):
+            with self.subTest(case=case):
+                rx = self.issue(drug(), dict(other, rp_no=2), institution="合成" + case)
+                pid = rx["prescription_id"]
+                item = self.count(21)
+                if case == "audit":
+                    digest = self.read(rx)["basis"]["original_prescription"]["content_digest"]
+                    self.db.execute("""
+                        INSERT INTO pharmacy_residual_uses(item_key,patient_id,prescription_id,prescription_version,
+                            prescription_digest,line_no,rp_no,drug_system,drug_key,used_quantity,created_by,created_at,updated_at)
+                        VALUES(?,?,?,1,?,1,1,'mhlw_medicine','690000001',21,?,1,1)""",
+                        (item["item_key"], self.patient, pid, digest, self.actor))
+                else:
+                    used = self.use(rx, item, line_no=1, used_quantity=21)
+                if case == "void":
+                    prescriptions.void(self.db, pid, "entry_error", "合成の取消", expected_version=1, actor=self.actor)
+                    rx = prescriptions.restore(self.db, pid, "合成の復元", expected_version=2, actor=self.actor)
+                if case == "removed":
+                    rx = update(rx, other)
+                detail = {"unit": dict(unit="g"), "dose": dict(amount="2"), "potency": dict(potency="2")}.get(case, {})
+                source = update(rx, other, drug(rp_no=2, **detail))
+                question = self.ask(source, residual_item_key=item["item_key"])
+                answer = self.inquiry("answer", question, answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
+                current = update(source, other, drug(rp_no=2, days=7, ended_on=None, **detail))
+                self.inquiry("resolve", answer, status="reflected", reflected_prescription_id=pid)
+                if case == "balance":
+                    self.db.execute("UPDATE pharmacy_residual_items SET quantity=20 WHERE item_key=?", (item["item_key"],))
+                if case == "digest":
+                    self.db.execute("UPDATE pharmacy_residual_uses SET prescription_digest='' WHERE use_id=?",
+                                    (used["uses"][0]["use_id"],))
+                if case == "missing":
+                    editions = impact.audited_prescriptions(self.db, current, current["version"])
+                    del editions[1]
+                    with patch.object(impact, "audited_prescriptions", return_value=editions):
+                        result = self.read(current)
+                elif case == "broken":
+                    revisions = adjustments._revision_events
+
+                    def broken_history(db, record, version):
+                        for event in revisions(db, record, version):
+                            if json.loads(event["after_json"])["version"] == 2:
+                                yield dict(event, before_json="{}")
+                            else:
+                                yield event
+
+                    with patch.object(adjustments, "_revision_events", broken_history):
+                        result = self.read(current)
+                else:
+                    result = self.read(current)
+                history, = result["uses"]
+                self.assertEqual((history["state"], history["line_no"], history["line_key"]), ("recheck", 1, None))
+                first, second = result["lines"]
+                self.assertFalse(first["double_reduction_guard"])
+                self.assertTrue(second["double_reduction_guard"])
+                self.assertFalse(second["zero_delivery_check"])
+                self.assertIsNone(second["active_days"])
+                self.assertEqual("residual_item_unconfirmed" in second["reasons"], case != "other_line")
+                self.assertEqual(history.get("resolved_line_key"), second["line_key"] if case == "other_line" else None)
 
     def test_repeated_product_lines_keep_a_reordered_use_unallocated_and_the_reduction_unconfirmed(self):
         morning = drug(timings=["morning"])
