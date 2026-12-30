@@ -462,13 +462,18 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
   function problems(issue, fields) {
     if (drafting) issue(drafting.first, "薬の変更を反映するか「やめる」を選んでください。");
     if (!entries.length && !removed.size) return;
-    const rows = rxMedicationRows(grid), clinical = rxMedicationClinical();
+    const rows = rxMedicationRows(grid), clinical = rxMedicationClinical(), currentRows = grid.displayRevision();
     for (const [index, entry] of entries.entries()) {
       const target = buttons.get(entry);
       const value = rxMedicationValue(entry, rows);
       const changed = value ? "" : "薬・用量・用法か対象行が変わりました。";
+      // Search the same named rows that passed validation. A previous edition's
+      // ordinal never identifies a row in this prescription.
+      const positions = [value?.position, !value?.previous?.prescription_id && value?.previous?.position].filter(Boolean);
+      target.rxTargets = () => currentRows() && buttons.get(entry) === target ?
+        positions.map(position => rows[position - 1].source) : [];
       if (!clinical && needsPharmacist(entry)) {
-        const where = value?.position ? value.position + "行目" : "薬の変更" + (index + 1);
+        const where = positions.length ? positions.map(n => n + "行目").join("・") : "薬の変更" + (index + 1);
         issue(target, changed + "確定権限のある薬剤師に訂正を依頼してください。",
           where + "　", null, {pharmacistTarget: "対象の薬"});
       } else if (changed) issue(target, changed + unlinked(entry));
