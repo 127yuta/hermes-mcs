@@ -77,68 +77,78 @@ class SupplyTimelineB(TestCase):
         record, facts = self.current(), self.case["expected"]["facts"]
         report, count = (event["detail"] for event in self.case["events"])
         seen = self.visit(self.case["entry"]["issued_on"])
-        # 申告数量の欄はないので、申告は自由記述に残し、数量欄には実測だけを入れる。
+        # 申告数量の欄はなく、申告と実測を項目として併記できない。ここで入れる自由記述は計算に使われないことだけを確かめる。
         note = f"本人申告{report['quantity']}{report['unit']}"
         self.save(count["quantity"], count["unit"], visit_id=seen["visit_id"], note=note)
         row, = self.items()
         self.assertEqual((row["quantity"], row["remaining"], row["unit"], row["note"], row["uses"]),
                          (facts["measured"], facts["measured"], "錠", note, []))
-        # 申告を同じ訪問の別の現物として足すことはできない。
+        # 同じ訪問・同じ薬の2行目を拒否する制約で、申告と実測を区別する処理ではない。別の訪問なら2行目が入る（B04）。
         with self.assertRaisesRegex(ValueError, "residual_duplicate"):
             self.save(report["quantity"], report["unit"], visit_id=seen["visit_id"])
         self.assertEqual(self.items(), [row])
         self.assertEqual(self.use_rows(), 0)
         self.assertEqual(prescriptions.prescription(self.db, record["prescription_id"]), record)
 
-    def observe(self, variant, case_id):
-        """残り日数を保存し、処方の計算値を変えずに観測から出る日付を返す。"""
-        self.fresh(case_id, variant)
-        previous, entry = self.case["previous"], self.case["entry"]
-        self.prescribe(previous, started_on=previous["started_on"], ended_on=previous["ended_on"])
-        record = self.current()
+    def save_count(self, record, visit_id, version, *, covers, confirm):
         detail = self.case["events"][0]["detail"]
-        seen = self.visit(detail["visit"])
-        source, = expected.correctable(self.db, self.pid)
-        calculated = source["dates"]
         self.write("supply-observation.save", {
-            "expected_version": 0, "expected_basis_version": record["version"], "confirm": detail["verified"],
-            "values": {"patient_id": self.pid, "visit_id": seen["visit_id"],
+            "expected_version": version, "expected_basis_version": record["version"], "confirm": confirm,
+            "values": {"patient_id": self.pid, "visit_id": visit_id,
                        "basis_prescription_id": record["prescription_id"],
                        "remaining_days": detail["remaining_days"],
-                       "includes_visit_day": entry["includes_visit_day"], "covers": entry["covers"]}})
+                       "includes_visit_day": self.case["entry"]["includes_visit_day"], "covers": covers}})
         source, = expected.correctable(self.db, self.pid)
-        self.assertEqual(source["dates"], calculated)
-        self.assertEqual(source["dates"]["runout"],
-                         {"calculated": (date.fromisoformat(entry["started_on"])
-                                         + timedelta(days=entry["course_days"])).isoformat(), "correction": None})
-        self.assertEqual(prescriptions.prescription(self.db, record["prescription_id"]), record)
-        self.assertEqual(source["observed"]["remaining_days"], detail["remaining_days"])
-        return source["observed"]["dates"]
+        return source
 
-    def test_b02_b03_seven_days_left_give_the_tabled_dates(self):
+    def test_b02_b03_only_a_confirmed_count_gives_the_tabled_dates(self):
+        # 観測は処方元ごとに1件で、薬ごとの残り日数は保存できない。正解表の「A だけが対象」は確かめられない。
         for case_id in ("B02", "B03"):
             for variant in ("base", "other"):
                 with self.subTest(case_id, variant=variant):
-                    dates = self.observe(variant, case_id)
-                    facts = self.case["expected"]["facts"]
+                    self.fresh(case_id, variant)
+                    previous, entry, facts = (self.case["previous"], self.case["entry"],
+                                              self.case["expected"]["facts"])
+                    self.prescribe(previous, started_on=previous["started_on"], ended_on=previous["ended_on"])
+                    record = self.current()
+                    detail = self.case["events"][0]["detail"]
+                    visit_id = self.visit(detail["visit"])["visit_id"]
+                    source, = expected.correctable(self.db, self.pid)
+                    calculated = source["dates"]
+                    self.assertEqual(calculated["runout"], {"calculated": (
+                        date.fromisoformat(entry["started_on"])
+                        + timedelta(days=entry["course_days"])).isoformat(), "correction": None})
+
+                    held = self.save_count(record, visit_id, 0, covers=entry["covers"], confirm=False)
+                    self.assertNotIn("observed", held)
+                    waiting = held["waiting"]
+                    with self.assertRaises(InvalidFields) as refused:
+                        self.write("supply.adjust", {
+                            "patient": self.pid, "kind": "runout", "date": facts["next"], "reason": "合成の残薬",
+                            "basis_prescription": record["prescription_id"],
+                            "expected_basis_version": record["version"],
+                            "observation": waiting["observation_id"],
+                            "expected_observation_version": waiting["version"]})
+                    self.assertEqual(refused.exception.fields, ["observation_id"])
+                    self.assertEqual(held["dates"], calculated)
+
+                    source = self.save_count(record, visit_id, waiting["version"], covers=entry["covers"],
+                                             confirm=detail["verified"])
+                    dates = source["observed"]["dates"]
                     self.assertEqual(dates, {"next": facts["next"], "runout": facts["next"]})
                     self.assertEqual(day_before(dates["runout"]), facts["forecast_end"])
-                    # 数えた分だけの最終日は、同じ観測を「手元全部」にして製品に計算させる。
-                    entry = self.case["entry"]
-                    observed, = self.db.execute(
-                        "SELECT visit_id,basis_prescription_id,basis_version,version,remaining_days "
-                        "FROM pharmacy_supply_observations")
-                    self.write("supply-observation.save", {
-                        "expected_version": observed["version"], "confirm": True,
-                        "expected_basis_version": observed["basis_version"],
-                        "values": {"patient_id": self.pid, "visit_id": observed["visit_id"],
-                                   "basis_prescription_id": observed["basis_prescription_id"],
-                                   "remaining_days": observed["remaining_days"],
-                                   "includes_visit_day": entry["includes_visit_day"], "covers": "all"}})
-                    source, = expected.correctable(self.db, self.pid)
+                    self.assertEqual(source["dates"], calculated)
+                    # 「前回分だけ」の応答に、数えた分だけの最終日の欄はない。同じ観測を「手元全部」に訂正して求める。
+                    if entry["covers"] != "all":
+                        source = self.save_count(record, visit_id, source["observed"]["version"], covers="all",
+                                                 confirm=True)
                     self.assertEqual(day_before(source["observed"]["dates"]["runout"]), facts["counted_end"])
+                    self.assertEqual(prescriptions.prescription(self.db, record["prescription_id"]), record)
 
     def test_b04_a_later_count_replaces_the_old_one_before_any_deduction(self):
+        # 新旧は訪問日（訪問がなければ入力日の日本時間）と登録順で決まり、数えた時刻も訪問の開始時刻も使わない。
+        # 「別の行」は同じ日の後の登録が後の数え直しになる範囲だけを確かめる。正解表の訪問外の数え直しは、
+        # 訪問なしで入れると実行日しだいで新旧が変わるため扱わない。
         for route in ("manual", "correction"):
             with self.subTest(route):
                 self.fresh("B04")
@@ -146,7 +156,7 @@ class SupplyTimelineB(TestCase):
                 first, later = (event["detail"] for event in self.case["events"])
                 used = self.case["entry"]["used_quantity"]
                 old = self.save(first["quantity"], visit_id=self.visit(first["visit"])["visit_id"])
-                if route == "manual":  # 同じ日の後の訪問で別の行として数え直す
+                if route == "manual":  # 同じ日の2件目の訪問に、後から別の行を登録する
                     new = self.save(later["quantity"], visit_id=self.visit(first["visit"])["visit_id"])
                     refused = "residual_recounted"
                 else:  # 同じ行を訂正する
@@ -165,6 +175,8 @@ class SupplyTimelineB(TestCase):
                 self.assertEqual(prescriptions.prescription(self.db, record["prescription_id"]), record)
 
     def test_b05_moving_one_bag_keeps_one_item(self):
+        # 現物の ID と確認した場所の欄はない。重複の拒否は同じ訪問・同じ薬の単位で、移動は呼出側が
+        # 既存の item_key を指定して保管場所を上書きする場合にだけ同じ行になる。
         self.fresh("B05")
         record = self.current()
         located, moved = (event["detail"] for event in self.case["events"])
@@ -200,13 +212,12 @@ class SupplyTimelineB(TestCase):
         kept, = self.items()
         self.assertEqual((kept["quantity"], kept["unit"], kept["version"]), (5, "錠", old["version"]))
 
-        # 単位があっても名称だけの現物は、使用日数から数量への換算をしない。
+        # 名称だけの現物で製品が拒むのは日数からの換算まで。薬剤師が数量を明示した使用は保存できる
+        # （test_pharmacy_residual_uses.py の test_name_only_match_never_converts_days_but_keeps_quantity_and_cancel）。
+        # 正解表の「名称だけで使用量を引かない」より狭い。残薬に規格の欄もない。
         for op in ("residual.preview", "residual.use"):
             with self.subTest(op), self.assertRaisesRegex(ValueError, "residual_days_unavailable"):
                 self.use(kept, record, op, days=1)
-        # 数量を薬剤師が明示した下書きでも、日数案は出さない。
-        plan = self.use(kept, record, "residual.preview", used_quantity=1)["plan"]
-        self.assertEqual((plan["suggested_days"], plan["suggested_end"]), (None, None))
         self.assertEqual(self.use_rows(), 0)
         self.assertEqual(self.items(), [kept])
         self.assertEqual(prescriptions.prescription(self.db, record["prescription_id"]), record)
@@ -215,13 +226,19 @@ class SupplyTimelineB(TestCase):
         self.fresh("B06")
         record = self.current()
         old = self.save(5)
-        with self.assertRaises(InvalidFields) as refused:
-            values = {"patient_id": self.pid, "issued_on": record["issued_on"], "institution": "合成病院",
-                      "prescription_kind": "regular",
-                      "lines": [line(self.case["lines"]["A"]["name"], unit="", days=28)]}
-            prescriptions.create(self.db, values, actor=self.actor,
-                                 expected_digest=prescriptions.draft(self.db, values)["digest"])
-        self.assertEqual(refused.exception.fields, ["lines.1.dosage.unit"])
+        values = {"patient_id": self.pid, "issued_on": record["issued_on"], "institution": "合成病院",
+                  "prescription_kind": "regular",
+                  "lines": [line(self.case["lines"]["A"]["name"], unit="", days=28)]}
+        before = self.db.total_changes
+        # 下書きと保存を別々に呼ぶ。引数に下書きを書くと、下書きの拒否で保存まで届かない。
+        for name, attempt in (
+                ("draft", lambda: prescriptions.draft(self.db, values)),
+                ("create", lambda: prescriptions.create(self.db, values, actor=self.actor,
+                                                        expected_digest="0" * 64))):
+            with self.subTest(name), self.assertRaises(InvalidFields) as refused:
+                attempt()
+            self.assertEqual(refused.exception.fields, ["lines.1.dosage.unit"])
+        self.assertEqual(self.db.total_changes, before)
         self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0], 1)
         row, = self.items()
         self.assertEqual((row["quantity"], row["unit"], row["version"]), (5, "錠", old["version"]))
