@@ -733,7 +733,7 @@ async function checkScheduleEvidence() {
       first_dose: {date: "2026-11-20", timing: "morning"}, last_dose: {date, timing: "evening"}, planned_doses: count});
     const before = period("2026-12-17", 56), after = period("2026-12-10", 42);
     const removed = Array.from({length: 14}, (_, i) => ({date: "2026-12-" + (11 + Math.floor(i / 2)), timing: i % 2 ? "evening" : "morning"}));
-    let confirmed = true;
+    let confirmed = true, unverified = [];
     h.writes["pharmacy/prescription.preview"] = body => {
       if (!body.schedule_preview) return rxChecked(body);
       const {operation, changes} = body.schedule_preview;
@@ -744,24 +744,56 @@ async function checkScheduleEvidence() {
         diff: {comparison_status: shorter ? "changed" : "same", removed_doses: shorter ? removed : [], added_doses: [], previous_end_diff_days: null},
       });
       return rxChecked(body, {schedule_preview: {operation, lines, revision: "a".repeat(64),
-        validation: {applicable: true, partial_allowed: false, stale: false}}});
+        validation: {applicable: !unverified?.length, unverified_supply_positions: unverified, partial_allowed: false, stale: false}}});
     };
-    const inspect = async (field, value) => {
-      await load.onclick();
+    const inspect = async (field, value, planDays) => {
+      if (planDays === undefined) await load.onclick();
+      else {
+        trial().value = planDays;
+        trial().dispatchEvent({type: "input", bubbles: true});
+      }
       h.flush(); await settle();
       const query = h.posts.filter(([, body]) => body.schedule_preview).at(-1)?.[1];
-      assert.equal(query?.schedule_preview.operation.days_input, field);
-      assert.deepEqual(query.schedule_preview.changes, [{position: 1, [field]: value}]);
+      assert.deepEqual(query.schedule_preview.operation, {kind: "line", days_input: field, targets: {positions: [1]}});
+      assert.deepEqual(query.schedule_preview.changes, [{position: 1, [field]: value,
+        ...(planDays !== undefined && planDays !== "" && {dispensing_plan_days: Number(planDays)})}]);
       assert.equal(query.values.lines[0].days, 28);
       assert.deepEqual(form.grid.collect().lines, source);
       return content(row.moreBox);
     };
-    assert.match(await inspect("on_hand_days", 7), /使用記録あり.*14錠.*7日分.*手持ちの使用記録で試算.*服用予定は同じ.*56回/s);
+    const trial = () => row.moreBox.querySelectorAll("label").find(label => content(label).includes("交付日数"))?.querySelector("input");
+    assert.match(await inspect("on_hand_days", 7), /交付案　28日分.*使用記録あり.*14錠.*7日分.*手持ちの使用記録で試算.*服用予定は同じ.*56回/s);
+    assert.equal(trial().value, "");
+    assert.match(await inspect("on_hand_days", 7, "21"), /手持ち7日分・交付案21日分で試算.*服用予定は同じ.*56回/s);
+    assert.equal(plan.days, 28);
+    assert.match(await inspect("on_hand_days", 7, "0"), /交付案0日分で試算.*56回/s);
+    const count = () => h.posts.filter(([, body]) => body.schedule_preview).length, sent = count();
+    for (const invalid of ["-1", "1.5", "1000"]) {
+      trial().value = invalid;
+      trial().dispatchEvent({type: "input", bubbles: true});
+      h.flush(); await settle();
+      assert.equal(count(), sent);
+      assert.match(content(row.moreBox), /0〜999の整数/);
+      assert.doesNotMatch(content(row.moreBox), /服用予定は同じ/);
+    }
+    assert.match(await inspect("on_hand_days", 7, ""), /手持ちの使用記録で試算.*56回/s);
+    // A cancellation between the first read and the trial retires both the
+    // old comparison and the assertion that this medicine was used.
+    unverified = [1];
+    assert.match(await inspect("on_hand_days", 7, "21"), /使用記録を確認できません/);
+    assert.equal(trial(), undefined);
+    assert.doesNotMatch(content(row.moreBox), /使用記録あり|使用後|服用予定は同じ/);
+    unverified = undefined;
+    assert.match(await inspect("on_hand_days", 7), /使用記録を確認できません/);
+    assert.equal(trial(), undefined);
+    assert.doesNotMatch(content(row.moreBox), /使用記録あり|使用後|服用予定は同じ/);
+    unverified = [];
+    data.counts = rec.uses = [];
+    Object.assign(rec.lines[0], {prior_inquiry_id: 11, effective_days: 21, active_days: null, use_id: null});
     plan.days = 21;
-    assert.match(await inspect("dispensing_plan_days", 21), /交付案　21日分.*交付案のみ.*服用予定は同じ.*56回/s);
-    Object.assign(rec.lines[0], {prior_inquiry_id: 11, effective_days: 21});
     Object.assign(rec.basis.effective_after_inquiry.lines[0], {applied_inquiry_id: 11, days: 21});
     assert.match(await inspect("effective_days", 21), /照会後の処方日数で試算.*減る 14回.*56回.*42回/s);
+    assert.equal(trial(), undefined);
     confirmed = false;
     assert.match(await inspect("effective_days", 21), /照合できません/);
     assert.doesNotMatch(content(row.moreBox), /服用予定は同じ|減る 14回/);

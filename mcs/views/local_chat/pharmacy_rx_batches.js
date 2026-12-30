@@ -895,9 +895,8 @@ function rxScheduleImpact(form, capture) {
   function refresh() {
     if (active && !active.live()) clear();
   }
-  function proposal(input, field, valid) {
-    const evidence = {effective_days: "照会後の処方日数で試算", dispensing_plan_days: "交付案のみを変更した場合（処方日数は同じ）",
-      on_hand_days: "手持ちの使用記録で試算（処方日数は同じ）"}[field];
+  function proposal(input, field, valid, verified) {
+    const evidence = field === "effective_days" || field === "on_hand_days";
     let last;
     const box = el("section", null, "rx-schedule-impact", {"aria-label": "服用予定の変化"});
     const status = el("p", "", "hc-quiet", {role: "status"});
@@ -915,6 +914,7 @@ function rxScheduleImpact(form, capture) {
       const current = () => active === run && run.live();
       function explain(text) {
         run.state = "blocked";
+        verified?.(false);
         status.textContent = text;
         box.replaceChildren(status);
         if (!run.direct) box.append(el("button", "現在の内容で再試算", "text-button", {type: "button", onclick: () => {
@@ -940,13 +940,13 @@ function rxScheduleImpact(form, capture) {
             if (prior) baseline[i] = {...lines[i], ...prior.get(rp)};
             if (rxEqual(baseline[i][field], value)) return;
             positions.push(position);
-            changes.push({position, [field]: value});
+            changes.push(evidence ? {position, ...value} : {position, [field]: value});
           });
           if (!positions.length) return explain("変更する薬がありません。対象を選び直してください。");
           if (keys.some(([row]) => row.inputs.drug_name.value.trim() && !sent.some(item => item.row === row))) throw new Error();
-          const kind = evidence ? "days" : field === "days" || field === "started_on" ? field : "line";
+          const kind = field === "days" || field === "started_on" ? field : "line";
           const operation = {kind, targets: {positions}};
-          if (kind === "days") operation.days_input = evidence ? field : "prescription_days";
+          if (kind === "days" || evidence) operation.days_input = evidence ? field : "prescription_days";
           const query = {operation, changes};
           if (accept) query.expected_revision = run.revision;
           run.live = () => live() && request.current();
@@ -954,13 +954,17 @@ function rxScheduleImpact(form, capture) {
           const result = await request.read(baseline, query);
           if (!current()) {if (active === run) clear(); return;}
           const validation = result?.validation;
+          if (field === "on_hand_days" && (validation?.stale || !Array.isArray(validation?.unverified_supply_positions) ||
+              validation.unverified_supply_positions.length)) {
+            return explain("手持ちの使用記録を確認できません。残薬調整を再読み込みしてください。");
+          }
           if (validation?.stale || accept && result?.revision !== run.revision) {
             explain("根拠が変わりました。変更は反映していません。");
             return;
           }
           if (!/^[a-f0-9]{64}$/.test(result?.revision) || !Array.isArray(result.lines) || validation?.partial_allowed !== false ||
               validation.stale !== false || typeof validation.applicable !== "boolean" || result.lines.length !== lines.length ||
-              (result.operation && (result.operation.kind !== kind || kind === "days" && result.operation.days_input !== operation.days_input ||
+              (result.operation && (result.operation.kind !== kind || operation.days_input && result.operation.days_input !== operation.days_input ||
                 !rxEqual([...result.operation.targets.positions].sort((a, b) => a - b), positions))) ||
               result.lines.some((line, i) => line?.position !== i + 1 ||
                 !positions.includes(i + 1) && line.decision !== "outside_scope")) throw new Error();
@@ -971,28 +975,44 @@ function rxScheduleImpact(form, capture) {
               !Array.isArray(line.diff?.added_doses) || !Array.isArray(line.diff?.removed_doses))) throw new Error();
           if (evidence) {
             const line = selected[0], days = line.input?.after?.days_inputs;
-            if (days?.[field] !== value || field === "effective_days" && days.effective_days_confirmed !== true) {
+            if (days?.[field] !== value[field] || (days.dispensing_plan_days ?? null) !== (value.dispensing_plan_days ?? null) ||
+                field === "effective_days" && days.effective_days_confirmed !== true) {
               return explain("日数と服用予定を照合できません。残薬調整を再読み込みしてください。");
             }
-            status.textContent = evidence;
+            verified?.(true);
+            status.textContent = field === "effective_days" ? "照会後の処方日数で試算" :
+              value.dispensing_plan_days == null ? "手持ちの使用記録で試算（処方日数は同じ）" :
+                `手持ち${value.on_hand_days}日分・交付案${value.dispensing_plan_days}日分で試算（処方日数は同じ）`;
             box.replaceChildren(status, rxScheduleResult(selected, sent));
             return;
           }
-          const applicable = validation.applicable && selected.every(line => line.decision === "eligible" && !line.reasons.length &&
-            ["same", "changed"].includes(line.diff.comparison_status) && line.before.status === "resolved" && line.after.status === "resolved");
-          const manual = !applicable && !prior && selected.some(line => line.decision === "hold") && selected.every(line =>
-            line.decision === "eligible" || line.decision === "hold" && !line.before.starts_on &&
+          const eligible = line => line.decision === "eligible" && !line.reasons.length &&
+            ["same", "changed"].includes(line.diff.comparison_status) && line.before.status === "resolved" && line.after.status === "resolved";
+          const applicable = validation.applicable && selected.every(eligible);
+          // Only a missing start can leave a row for manual entry. Recheck the
+          // whole selection, including dated medicines, against the same revision.
+          const undated = selected.filter(line => line.decision === "hold");
+          const missingStart = (period, reasons) => period.status === "unresolved" && !period.starts_on &&
+            Array.isArray(reasons) && reasons.length && reasons.every(code => ["start_unknown", "start_missing", "issue_day_not_start"].includes(code));
+          const manual = !prior && !validation.applicable && undated.length && selected.every(line => eligible(line) ||
+            line.decision === "hold" && !baseline[line.position - 1].started_on && line.diff.comparison_status === "unresolved" &&
             line.reasons.length === 1 && line.reasons[0] === "comparison_unresolved" &&
-            !line.input?.before?.unresolved_reasons?.some(code => !["start_unknown", "start_missing", "issue_day_not_start"].includes(code)));
+            missingStart(line.before, line.input?.before?.unresolved_reasons) &&
+            (field === "started_on" ? line.after.status === "resolved" && line.after.starts_on === value :
+              missingStart(line.after, line.input?.after?.unresolved_reasons)));
+          const manualPositions = undated.map(line => line.position);
           if (accept) {
-            if (!applicable) return explain("服用予定が変わりました。変更は反映していません。");
+            if (!(applicable || manual) || !rxEqual(manualPositions, run.manualPositions))
+              return explain("服用予定が変わりました。変更は反映していません。");
             clear();
             accept();
             return;
           }
           run.revision = result.revision;
-          run.state = applicable ? "ready" : manual ? "manual" : "blocked";
+          run.manualPositions = manualPositions;
+          run.state = applicable || manual ? "ready" : "blocked";
           status.textContent = prior ? "服用予定の変化（未保存）" : applicable ? "服用予定の試算" :
+            manual && undated.length < selected.length ? "開始日が未入力の薬は服用予定が未確定です。" :
             manual ? "服用予定は未確定。" + (field === "days" ? "日数" : "開始日") + "だけを入力します。" :
               "まとめて反映できません。対象の剤を個別に確認してください。";
           box.replaceChildren(status, rxScheduleResult(selected, sent));
@@ -1006,17 +1026,17 @@ function rxScheduleImpact(form, capture) {
     }
     function apply(accept) {
       const run = active;
-      // Before a projection exists this is an explicit manual entry, just as for
-      // an undated prescription. Never fall back to it after an answer or a failed recheck.
-      if (!last) return accept();
-      if (run !== last) {
+      if (!last || run !== last) {
         status.textContent = "処方が変わりました。対象を選び直してください。";
         box.replaceChildren(status);
         return;
       }
       if (!run.live()) {reset(); return;}
       if (run.state === "ready") return run.read(accept);
-      if (run.state === "waiting" || run.state === "manual") {clear(); return accept();}
+      if (run.state === "waiting") {
+        clearTimeout(run.timer);
+        run.read();
+      }
       box.scrollIntoView?.({block: "nearest"});
     }
     return {box, show, apply, reset};
@@ -1653,24 +1673,27 @@ function rxBatchDays(form, bulk, {counter, unmark, changed, resume, message, foc
         input.focus();
         return;
       }
+      if (input.value === original) {
+        message.textContent = "日数は同じです。";
+        finish();
+        return;
+      }
       impact.apply(() => {
         applied = true;
-        if (input.value !== original) {
-          const chosen = choice?.targets || targets;
-          grid.applyingDays = true;
-          try {
-            for (const item of chosen) {
-              item.original = rxBatchPeriod(item.rp, item.rows);
-              // A known batch value is not a manual edit, even if it differs from the source.
-              for (const row of item.rows) row.rxBatchDays = input.value;
-              item.input.value = input.value;
-            }
-            // Synchronous listeners must see the same complete set as the preview.
-            for (const item of chosen) rxNotify(item.input, {byStaff: true});
-          } finally {grid.applyingDays = false;}
-          rxRememberDates(grid, chosen, (choice?.count || count) + "　" + original + "日 → " + input.value + "日", "日数");
-        }
-        message.textContent = input.value === original ? "日数は同じです。" : "服用期間を確認してください。";
+        const chosen = choice?.targets || targets;
+        grid.applyingDays = true;
+        try {
+          for (const item of chosen) {
+            item.original = rxBatchPeriod(item.rp, item.rows);
+            // A known batch value is not a manual edit, even if it differs from the source.
+            for (const row of item.rows) row.rxBatchDays = input.value;
+            item.input.value = input.value;
+          }
+          // Synchronous listeners must see the same complete set as the preview.
+          for (const item of chosen) rxNotify(item.input, {byStaff: true});
+        } finally {grid.applyingDays = false;}
+        rxRememberDates(grid, chosen, (choice?.count || count) + "　" + original + "日 → " + input.value + "日", "日数");
+        message.textContent = "服用期間を確認してください。";
         finish();
       });
     };

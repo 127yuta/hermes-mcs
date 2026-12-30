@@ -294,12 +294,15 @@ async function checkShortcutsWhilePending() {
     h.press(form, "F8");
     form.querySelector(".rx-read-prev").click();
     focused(input);
-    button(form, "日数を反映").click();
+    await h.applyBatch(button(form, "日数を反映"));
+    const trials = h.posts.filter(([, body]) => body.schedule_preview);
+    assert.equal(trials.length, 2);
+    assert.equal(trials[1][1].schedule_preview.expected_revision, "a".repeat(64));
     let release;
     h.writes["pharmacy/prescription.preview"] = sent => new Promise(resolve => {release = () => resolve(rxChecked(sent));});
     confirm(); await settle();
     confirm(); await settle();
-    assert.equal(h.posts.filter(([path]) => path.endsWith("prescription.preview")).length, 1);
+    assert.equal(h.posts.filter(([path, body]) => path.endsWith("prescription.preview") && !body.schedule_preview).length, 1);
     assert.equal(h.reviews.length, 0);
     assert.equal(h.created().length, 0);
     release(); await settle();

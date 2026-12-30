@@ -127,7 +127,7 @@ async function checkPreviousDates() {
     h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
     button(form, "日数だけ違う").click();
     h.type(form, "14", form.grid.bulkDays);
-    button(form, "日数を反映").click();
+    await h.applyBatch(button(form, "日数を反映"));
     await settle();
     await form.onsubmit({preventDefault() {}});
     await settle();

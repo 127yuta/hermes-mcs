@@ -26,7 +26,7 @@ async function checkRxStarts() {
     assert.equal(document.activeElement, form.grid.rows()[0].inputs.drug_name);
     button(form, "日数だけ違う").click();
     h.type(form, "14", form.querySelector('[name="bulk_days"]'));
-    button(form, "日数を反映").click();
+    await h.applyBatch(button(form, "日数を反映"));
     assert.equal(JSON.stringify(form.grid.collect().lines.map(line => line.days)), "[14,14,7,null,null]");
     const mixed = await open(8);
     button(mixed, "日数だけ違う").click();
@@ -161,7 +161,7 @@ async function checkRegularStarts() {
             const date = document.activeElement;
             date.value = "2026-12-20";
             date.dispatchEvent(new StubEvent("input", {bubbles: true}));
-            button(dialog, "開始日を反映").click();
+            await h.applyBatch(button(dialog, "開始日を反映"));
             await settle();
             assert.ok(form.grid.collect().lines.every(line => line.started_on === "2026-12-20"));
             button(form, "開始日を戻す").click();
@@ -354,7 +354,7 @@ async function checkStartDifferences() {
         assert.equal(probes(), 1);
         button(form, "日数だけ違う").click();
         h.type(form, "28", form.querySelector('[name="bulk_days"]'));
-        button(form, "日数を反映").click();
+        await h.applyBatch(button(form, "日数を反映"));
         assert.doesNotMatch(content(rp), /空白2日/);
         await preview();
         assert.equal(ended_on.value, "2027-01-16");
@@ -534,7 +534,7 @@ async function checkUnconfirmedStarts() {
       date.value = "2026-01-15";
       date.dispatchEvent(new StubEvent("input", {bubbles: true}));
       if (mode === "changed") h.type(form, "2026-01-16", one.inputs.started_on);
-      apply.click();
+      await h.applyBatch(apply);
       if (mode === "changed") {
         assert.equal(one.inputs.started_on.value, "2026-01-16");
         assert.equal(two.inputs.started_on.value, "");

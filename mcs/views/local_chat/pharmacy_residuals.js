@@ -413,9 +413,35 @@ function residualCorrection(row) {
   const reads = sectionRuntime({turn: 0}, "turn");
   const button = el("button", "残薬調整を確認", "text-button", {type: "button"});
   const result = el("div", null, "", {role: "status", "aria-atomic": "true"});
+  const trial = el("div");
+  // This hypothetical delivery is local to the comparison, never a field in
+  // the prescription draft. Empty, zero and an invalid value are distinct.
+  function planInput(update) {
+    const input = el("input", null, "", {type: "text", inputMode: "numeric", autocomplete: "off"});
+    const error = el("span", "", "field-problem", {role: "status"});
+    input.addEventListener("input", event => {
+      event.stopPropagation?.();
+      const value = input.value.trim();
+      const invalid = !event.isComposing && value !== "" && !/^(0|[1-9]\d{0,2})$/.test(value);
+      input.setAttribute("aria-invalid", String(invalid));
+      error.textContent = invalid ? "交付日数は0〜999の整数で入力してください。" : "";
+      update(invalid || event.isComposing ? undefined : value === "" ? null : Number(value));
+    });
+    input.addEventListener("change", event => event.stopPropagation());
+    input.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      event.stopPropagation();
+      trial.querySelector(".rx-schedule-impact")?.scrollIntoView?.({block: "nearest"});
+    });
+    const label = el("label", "交付日数（日分・任意・試算のみ）", "rx-field", {hidden: true}, input, error);
+    trial.append(label);
+    return {input, label};
+  }
+
   // Evidence follows the last save. The split plan is bound to the edition opened in this grid.
   const split = grid.record === rx ? residualSplit(row, grid, rx, eligible) : null;
-  const area = el("div", null, "actor-restricted", button, result, split);
+  const area = el("div", null, "actor-restricted", button, result, trial, split);
   // The last column is the right side on desktop and the only column on a narrow screen.
   area.style.gridColumn = "-2 / -1";
   row.moreBox.append(area);
@@ -425,6 +451,7 @@ function residualCorrection(row) {
     reads.cancel();
     impact?.reset();
     impact = null;
+    trial.replaceChildren();
     result.replaceChildren();
     button.textContent = "残薬調整を確認";
     guard = null;
@@ -457,7 +484,6 @@ function residualCorrection(row) {
           saved.position != null && saved.position !== line.position || original.lines.some(l => l !== line && l.position === line.position) ||
           line.unit !== saved.dosage.unit || line.days !== saved.days) throw new Error();
       const facts = residualCorrectionFacts(data, line);
-      result.replaceChildren(...facts.items);
       // Only compare the matched medicine, never the other members of its Rp.
       // Used quantities and actual deliveries are not inputs to the schedule.
       const rp = grid.rpOf(row);
@@ -468,11 +494,43 @@ function residualCorrection(row) {
           (values.ended_on === saved.ended_on || !saved.ended_on && !rp.enteredEnd()) &&
           values.timings.length === saved.timings.length && values.timings.every(time => saved.timings.includes(time));
       };
-      if (facts.change && originalSchedule()) {
-        const {field, days} = facts.change;
-        impact = grid.scheduleImpact.proposal(button, field, () => read.current() && guard() && originalSchedule());
-        result.append(impact.box);
-        impact.show([{rp, rows: [row]}], days);
+      const change = facts.change && originalSchedule() ? facts.change : null;
+      const usage = change?.usage;
+      result.replaceChildren(...(usage ? facts.items.filter(item => !usage.includes(item)) : facts.items));
+      if (change) {
+        const {field, days} = change;
+        const visible = guard;
+        guard = () => visible() && originalSchedule();
+        const current = () => read.current() && guard();
+        const preview = (input, values, verified) => {
+          if (!current()) return;
+          impact = grid.scheduleImpact.proposal(input, field, current, verified);
+          trial.append(impact.box);
+          impact.show([{rp, rows: [row]}], values);
+        };
+        if (field === "effective_days") preview(button, {effective_days: days});
+        else {
+          // Recheck the active use before showing its amount or offering a trial.
+          const {input, label} = planInput(value => {
+            if (!current()) return;
+            impact?.reset();
+            if (value === undefined) return;
+            const values = {on_hand_days: days};
+            if (value !== null) values.dispensing_plan_days = value;
+            preview(input, values, verified);
+          });
+          const verified = ok => {
+            if (ok) {
+              if (label.hidden) result.append(...usage);
+              label.hidden = false;
+            } else {
+              for (const item of usage) item.remove();
+              if (document.activeElement === input) button.focus({preventScroll: true});
+              label.remove();
+            }
+          };
+          preview(input, {on_hand_days: days}, verified);
+        }
       }
     } catch {
       if (read.current() && guard()) result.replaceChildren(el("p",
@@ -861,9 +919,10 @@ function residualCorrectionFacts(data, line) {
     add("照会後の処方", days(check.effective_days), effective.started_on && effective.started_on + "から");
     add("根拠", "照会" + check.prior_inquiry_id, effective.reason);
   }
-  if (!conflict) add("交付案", days(plan.days));
+  if (!conflict) add("現在の交付案", days(plan.days));
   if (delivery) add("交付実績", days(delivery.days), amount(delivery.amount, delivery.unit),
     delivery.times != null && delivery.times + "回分");
+  const usageStart = facts.length;
   if (use) add("手持ち（使用後）", stock ? amount(item.remaining, item.unit) : "未確認");
   if (use) {
     add("使用記録あり", amount(use.used_quantity, use.unit), stock && days(check.active_days), "使用記録" + use.use_id);
@@ -871,12 +930,11 @@ function residualCorrectionFacts(data, line) {
   }
   let change;
   if (!conflict && !check.reasons.length && (!linked.length || stock) && line.days > 0) {
-    const inquiry = Boolean(check.prior_inquiry_id);
-    const value = inquiry ? effective.days : plan.days;
-    if (Number.isSafeInteger(value) && value > 0 && value !== line.days && (inquiry || effective.days === line.days)) {
-      change = {field: inquiry ? "effective_days" : "dispensing_plan_days", days: value};
-    } else if (!inquiry && stock && Number.isSafeInteger(check.active_days) && check.active_days > 0 && effective.days === line.days) {
-      change = {field: "on_hand_days", days: check.active_days};
+    if (check.prior_inquiry_id && Number.isSafeInteger(effective.days) && effective.days > 0 && effective.days !== line.days) {
+      change = {field: "effective_days", days: effective.days};
+    } else if (!check.prior_inquiry_id && stock && Number.isSafeInteger(check.active_days) && check.active_days > 0 &&
+        effective.days === line.days && plan.days === line.days) {
+      change = {field: "on_hand_days", days: check.active_days, usage: facts.slice(usageStart)};
     }
   }
   return {items: facts, change};

@@ -27,10 +27,11 @@ async function copy(h, old = twelve()) {
   await form.querySelector(".rx-do").onclick();
   return form;
 }
-function setDays(h, form, days = "14") {
+async function setDays(h, form, days = "14") {
+  await settle();
   button(form, "日数だけ違う").click();
   h.type(form, days, form.grid.bulkDays);
-  button(form, "日数を反映").click();
+  await h.applyBatch(button(form, "日数を反映"));
 }
 async function checkDates() {
   const h = rxWorkspaceHarness();
@@ -44,14 +45,14 @@ async function checkDates() {
     assert.match(content(bulk), /2剤4薬/);
     for (const reason of ["隔日", "頓服", "外用", "漸減"]) assert.ok(content(bulk).includes(reason));
     h.type(form, "14", grid.bulkDays);
-    button(form, "日数を反映").click();
+    await h.applyBatch(button(form, "日数を反映"));
     await settle();
     assert.equal(JSON.stringify(grid.collect().lines.map(item => item.days)), "[14,14,14,14,7,7,null,null,null,null,7,7]");
     assert.equal(second.inputs.started_on.value, "2026-12-24");
     button(form, "日数を戻す").click();
     await settle();
     assert.equal(values(grid), before);
-    setDays(h, form);
+    await setDays(h, form);
     h.type(form, "21", second.inputs.days);
     await settle();
     button(form, "日数を戻す").click();
@@ -113,7 +114,7 @@ async function checkStale() {
     assert.equal(rp.inputs.days.value, "7");
     assert.match(content(form), /対象の薬や指示が変わりました/);
     button(form, "一括入力をやめる").click();
-    setDays(h, form);
+    await setDays(h, form);
     const obsolete = button(form, "日数を戻す");
     grid.load(twelve().lines);
     h.type(form, "5", grid.rps()[0].inputs.days);
@@ -224,7 +225,7 @@ async function checkChosenInstructions() {
 }
 
 async function withFinder(test) {
-  const h = rxWorkspaceHarness();
+  const h = rxWorkspaceHarness({readBasis: "rx_51"});
   const active = document.activeElement;
   let dialog;
   const restore = batchDialogs(node => {dialog = node;});
@@ -292,7 +293,7 @@ async function checkNavigationAndOrigin() {
     h.type(dialog, "剤30", dialog.querySelector("input"));
     button(dialog, "該当する剤の日数を変更").click();
     h.type(form, "14", grid.bulkDays);
-    button(form, "日数を反映").click();
+    await h.applyBatch(button(form, "日数を反映"));
     assert.ok(grid.collect().lines.every((item, i) => item.days === (i < 58 ? 7 : 14)));
     button(form, "日数を戻す").click();
     assert.equal(values(grid), changed);
@@ -304,7 +305,7 @@ async function checkNavigationAndOrigin() {
       h.type(dialog, "2026-12-28", dialog.querySelector("input"));
     };
     selectDate();
-    button(dialog, "開始日を反映").click();
+    await h.applyBatch(button(dialog, "開始日を反映"));
     await settle();
     assert.ok(grid.collect().lines.every((item, index) => item.started_on === (index < 58 ? null : "2026-12-28")));
     assert.equal(form.querySelector('[name="start_all"]').value, "");
@@ -750,13 +751,13 @@ async function checkInstructionRules() {
     const gState = () => h.run("rxBatchState")(grid, rps[4]);
     grid.loadInstructions([pk([{scope: "group", number: 1}])]); const beforeGrp = gState();
     grid.loadInstructions([pk([{scope: "group", number: 2}])]); assert.notEqual(gState(), beforeGrp);
-    grid.loadInstructions([pack]); setDays(h, form, "14"); button(form, "日数を戻す").click();
+    grid.loadInstructions([pack]); await setDays(h, form, "14"); button(form, "日数を戻す").click();
     assert.ok(!grid.instructionTarget(1).className.includes("chip-warn"));
     // Out-of-period schedule entered by extending days excludes RP1 and keeps independent RPs eligible.
     h.type(form, "2026-12-01", rps[0].inputs.started_on);
     grid.loadInstructions([mk({targets: [{scope: "rp", number: 1}], starts_on: "2026-12-10", ends_on: "2026-12-20", value: {pattern: "daily"}})]);
     assert.ok(reasons(grid)[0] === "期間指定の日程" && reasons(grid)[1] === "");
-    setDays(h, form, "14"); assert.ok(rps[0].inputs.days.value === "7" && rps[1].inputs.days.value === "14"); button(form, "日数を戻す").click();
+    await setDays(h, form, "14"); assert.ok(rps[0].inputs.days.value === "7" && rps[1].inputs.days.value === "14"); button(form, "日数を戻す").click();
     // Dialog reason & jump, same-count replacement stale check, pending editor guidance, renumbering stale check.
     grid.loadInstructions([mk({targets: [{scope: "rp", number: 1}], value: {pattern: "weekdays", weekdays: ["mon"]}})]);
     button(form, "日数だけ違う").click(); button(form, "5剤5薬の内訳").click();
@@ -774,7 +775,7 @@ async function checkInstructionRules() {
     button(form, "一括入力をやめる").click(); button(form, "行の操作を戻す").click();
     // View switch + return, double-click apply, individual edit on 1 RP + undo preserves edited RP.
     button(form, "調剤別").click(); button(form, "処方順").click(); button(form, "日数だけ違う").click();
-    h.type(form, "14", grid.bulkDays); const applyBtn = button(form, "日数を反映"); applyBtn.click(); applyBtn.click();
+    h.type(form, "14", grid.bulkDays); const applyBtn = button(form, "日数を反映"); await h.applyBatch(applyBtn, true);
     assert.ok(rps[0].inputs.days.value === "14" && rps[1].inputs.days.value === "14");
     h.type(form, "21", rps[1].inputs.days); button(form, "日数を戻す").click();
     assert.ok(rps[0].inputs.days.value === "7" && rps[1].inputs.days.value === "21" && /剤2は個別の変更を残しました/.test(content(grid.history.bar)));
@@ -829,7 +830,7 @@ async function checkInstructionRules() {
     await form3.querySelector(".rx-do").onclick();
     const g3 = form3.grid, [u1, u2] = g3.rps(), [row1, row2] = g3.rows();
     assert.deepEqual(reasons(g3), ["", ""]);
-    setDays(h, form3, "14");
+    await setDays(h, form3, "14");
     assert.ok(u1.inputs.days.value === "14" && u2.inputs.days.value === "14");
     h.type(form3, "2", row2.inputs.amount);
     button(form3, "日数を戻す").click();
@@ -858,7 +859,7 @@ async function checkInstructionRules() {
       assert.ok(!apply.disabled);
       return apply;
     };
-    editedDays("14", "7").click();
+    await h.applyBatch(editedDays("14", "7"));
     h.type(form3, "2", row2.inputs.amount);
     button(form3, "日数を戻す").click();
     assert.equal(u1.inputs.days.value, "14");
@@ -868,7 +869,7 @@ async function checkInstructionRules() {
     h.type(form3, "7", u1.inputs.days); h.type(form3, "7", u2.inputs.days);
     h.type(form3, "1", row2.inputs.amount);
     g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
-    editedDays("7", "14").click();
+    await h.applyBatch(editedDays("7", "14"));
     g3.loadInstructions([pk([{scope: "prescription"}], {timings: ["morning"], value: {method: "one_pack"}})]);
     button(form3, "日数を戻す").click();
     assert.ok(u1.inputs.days.value === "14" && u2.inputs.days.value === "14");
@@ -882,7 +883,7 @@ async function checkInstructionRules() {
     // Re-confirming (re-saving) the same instruction after bulk days also updates _binding and blocks undo on RP1.
     h.type(form3, "1", row2.inputs.amount);
     g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
-    editedDays("7", "14").click();
+    await h.applyBatch(editedDays("7", "14"));
     g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
     button(form3, "日数を戻す").click();
     assert.ok(u1.inputs.days.value === "14" && u2.inputs.days.value === "14");
@@ -964,14 +965,14 @@ async function checkVoidedHistoryDraft() {
       form.querySelector(".rx-page-find").click();
       button(dialog, "該当する剤の日数を変更").click();
       h.type(form, "14", grid.bulkDays);
-      button(form, "日数を反映").click();
+      await h.applyBatch(button(form, "日数を反映"));
       assert.equal(days.value, "14");
       button(form, "日数を戻す").click();
       assert.equal(days.value, "7");
       form.querySelector(".rx-page-find").click();
       button(dialog, "開始日を変更").click();
       h.type(dialog, "2026-12-25", dialog.querySelector("input"));
-      button(dialog, "開始日を反映").click();
+      await h.applyBatch(button(dialog, "開始日を反映"));
       assert.equal(started_on.value, "2026-12-25");
       await grid.rps()[0].periodRead;
       button(form, "開始日を戻す").click();
@@ -1034,7 +1035,7 @@ async function checkCalculatedEndDuringBatch() {
     };
     await settle();
     await open(23);
-    button(form, "日数を反映").click();
+    await h.applyBatch(button(form, "日数を反映"));
     assert.deepEqual(days(), ["14", "7"]);
     assert.equal(second.inputs.ended_on.value, "2026-12-29");
     button(form, "日数を戻す").click();
@@ -1091,7 +1092,7 @@ async function checkCalculatedEndDuringStart() {
     };
     for (const scope of ["page", "selected", "search"]) for (const inFinder of [true, false]) {
       await open(scope, inFinder);
-      button(dialog, "開始日を反映").click();
+      await h.applyBatch(button(dialog, "開始日を反映"));
       assert.equal(first.inputs.started_on.value, "2026-12-25");
       await first.periodRead;
       assert.equal(first.inputs.ended_on.value, "2026-12-31");
@@ -1130,7 +1131,7 @@ async function checkRecalculatedInstructions() {
         assert.ok(button(dialog, label + "を反映"), kind + label + "を開く");
         h.type(dialog, value, days ? grid.bulkDays : dialog.querySelector("input"));
         if (!inFinder) await second.periodRead;
-        button(dialog, label + "を反映").click();
+        await h.applyBatch(button(dialog, label + "を反映"));
         assert.equal(first.inputs[field].value, value, kind + label);
         assert.equal(second.inputs.ended_on.value, "2026-12-29");
         await first.periodRead;
@@ -1278,7 +1279,7 @@ async function checkBatchStartExclusions() {
     active().close();
     source.medication_changes.pop();
     open();
-    button(active(), "開始日を反映").click();
+    await h.applyBatch(button(active(), "開始日を反映"));
     check();
     h.type(form, date, grid.rps()[2].inputs.started_on);
     assert.deepEqual(starts(), ["", "", date, "", ""]);
@@ -1314,7 +1315,7 @@ async function checkSelectedDayExclusions() {
       box.checked = true; box.listeners.change();
     }
     h.type(dialog, "14", grid.bulkDays);
-    button(dialog, "日数を反映").click();
+    await h.applyBatch(button(dialog, "日数を反映"));
     const amounts = () => [first, second, third].map(rp => rp.inputs.days.value);
     assert.deepEqual(amounts(), ["14", "14", "28"]);
     h.type(form, "17", second.inputs.days);
@@ -1424,7 +1425,7 @@ async function checkSelectedBatches() {
       if (peer.dataset.selected === "1") {grid.toggleSelection(peer); grid.toggleSelection(c);}
     }
     openDays("page");
-    button(dialog, "日数を反映").click();
+    await h.applyBatch(button(dialog, "日数を反映"));
     assert.deepEqual(Array.from(grid.collect().lines.slice(0, 6), drug => drug.days), [14, 14, 7, 7, 7, 7]);
     h.model.meta.write_level = "read_only";
     button(form, "日数を戻す").click();
@@ -1441,7 +1442,7 @@ async function checkSelectedBatches() {
     dialog.close();
     grid.toggleSelection(peer); grid.toggleSelection(a);
     openDays("selected");
-    button(dialog, "日数を反映").click();
+    await h.applyBatch(button(dialog, "日数を反映"));
     assert.deepEqual(Array.from(grid.collect().lines.slice(0, 6), drug => drug.days), [14, 14, 7, 7, 14, 14]);
     button(form, "日数を戻す").click();
     for (const row of rows.slice(6)) grid.toggleSelection(row);
@@ -1464,7 +1465,7 @@ async function checkRenumberedUndo() {
     const form = await copy(h, three()), grid = form.grid;
     const [first, second, third] = grid.rps();
     grid.loadInstructions([pk([{scope: "line", number: 1}]), pk([{scope: "rp", number: 2}])]);
-    setDays(h, form);
+    await setDays(h, form);
     grid.removeRow(grid.rows()[0]);
     button(form, "日数を戻す").click();
     assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 7]);
@@ -1493,7 +1494,7 @@ async function checkRemainingPackMember() {
     grid.removeRow(grid.rows()[0]);
     assert.deepEqual([...grid.collect().prep_groups[0].positions], [1]);
     assert.equal(h.run("rxBatchPlan")(grid, "days")[0].reason, "範囲衝突");
-    setDays(h, form);
+    await setDays(h, form);
     assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 14]);
     grid.undo();
     assert.deepEqual([...grid.collect().prep_groups[0].positions], [1, 2]);
@@ -1516,7 +1517,7 @@ async function checkLostPackTarget() {
     const plan = h.run("rxBatchPlan")(grid, "days");
     assert.equal(plan.blocked, null);
     assert.deepEqual(Array.from(plan, p => p.reason), ["対象不明の追加指示", ""]);
-    setDays(h, form);
+    await setDays(h, form);
     assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 14]);
   } finally {h.restore();}
 }
@@ -1549,7 +1550,7 @@ async function checkProcessingConflicts() {
     assert.deepEqual(reasons(), ["範囲衝突", "", ""]);
     h.type(form, "2026-12-23", grid.rps()[0].inputs.started_on);
     assert.deepEqual(reasons(), ["範囲衝突", "", ""]);
-    setDays(h, form);
+    await setDays(h, form);
     assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 14, 14]);
     grid.loadInstructions([{...rules[0], ends_on: "2026-12-24"}, {...rules[1], starts_on: "2026-12-25"}]);
     assert.equal(reasons()[0], "期間指定の追加指示");
@@ -1657,7 +1658,7 @@ async function checkPackingScopes() {
     const plan = h.run("rxBatchPlan")(grid, "days");
     assert.deepEqual(Array.from(plan, p => p.reason), ["範囲衝突", "範囲衝突", "範囲衝突", "", ""]);
     assert.ok(plan[0].fix().prepItem === grid.prep.groups[0]);
-    setDays(h, form);
+    await setDays(h, form);
     assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 7, 7, 14, 14]);
     grid.loadInstructions([pk([{scope: "group", number: 1}])]);
     assert.equal(h.run("rxBatchPlan")(grid, "days")[3].reason, "", "a group instruction follows its group's timings");
@@ -1681,7 +1682,7 @@ async function checkBlankPackMember() {
     grid.openInstruction("packing", grid.rows()[1]);
     assert.match(content(grid.instructionPanel), /組の構成を確認/);
     button(grid.instructionPanel, "やめる").click();
-    setDays(h, form);
+    await setDays(h, form);
     assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 14]);
     h.type(form, original, name);
     assert.deepEqual([...grid.collect().prep_groups[0].positions], [1, 2]);
@@ -1707,7 +1708,7 @@ async function checkProcessingTargets() {
     const plan = h.run("rxBatchPlan")(grid, "days");
     assert.deepEqual(Array.from(plan, p => p.reason), ["用法・期間を再確認", "", "用法・期間を再確認"]);
     assert.ok(plan[0].fix() === grid.instructionTarget(1) && plan[2].fix() === grid.instructionTarget(3));
-    setDays(h, form);
+    await setDays(h, form);
     assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 14, 7, 7]);
   } finally {h.restore();}
 }
@@ -1722,7 +1723,7 @@ function alternatePaper(lines = three().lines) {
 }
 
 async function withPaperBatch(paper, check) {
-  const h = rxWorkspaceHarness(), show = Element.prototype.showModal, close = Element.prototype.close;
+  const h = rxWorkspaceHarness({readBasis: "rx_51"}), show = Element.prototype.showModal, close = Element.prototype.close;
   let dialog;
   try {
     Element.prototype.showModal = function() {dialog = this; this.open = true;};
@@ -1753,7 +1754,7 @@ async function checkPaperSchedules() {
     const grid = form.grid, plan = () => h.run("rxBatchPlan")(grid, "days");
     const before = values(grid);
     begin();
-    button(form, "日数を反映").click();
+    await h.applyBatch(button(form, "日数を反映"));
     assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 7, 14]);
     assert.equal(grid.collectInstructions().length, 0);
     assert.equal(JSON.stringify(paper), original);
@@ -1805,6 +1806,7 @@ async function choosePendingDrug(h, grid, pending) {
   await pending.reselectDrug();
   pending.querySelector(".rx-choices").firstChild.onclick();
   assert.equal(pending.inputs.drug_name.value, "合成未確定錠");
+  h.type(grid.table, "1", pending.inputs.potency);
 }
 
 async function checkHiddenPendingDrug() {
@@ -1825,7 +1827,7 @@ async function checkHiddenPendingDrug() {
     assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 7]);
     assert.equal(JSON.stringify(paper), original);
     begin();
-    button(form, "日数を反映").click();
+    await h.applyBatch(button(form, "日数を反映"));
     assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [14, 14]);
   });
 }
@@ -1840,7 +1842,7 @@ async function checkMovedPaperDrug() {
     grid.appendDrug(independent);
     assert.match(content(target), /読取 隔日/);
     begin();
-    button(form, "日数を反映").click();
+    await h.applyBatch(button(form, "日数を反映"));
     const days = () => Array.from(grid.rps(), rp => rp.inputs.days.value);
     assert.deepEqual(days(), ["7", "7", "14"]);
     const plan = h.run("rxBatchPlan")(grid, "days");
@@ -1865,7 +1867,7 @@ async function checkLostPaperTargetUndo() {
       const isDays = field === "days", start = form.querySelector('[name="start_all"]');
       if (isDays) {
         begin();
-        button(form, "日数を反映").click();
+        await h.applyBatch(button(form, "日数を反映"));
       } else {
         h.type(form, "2026-12-23", start);
         await settle();
@@ -1909,7 +1911,7 @@ async function checkSpareRowScopes() {
     assert.ok(stale());
     h.type(form, "", spare.inputs.amount);
     assert.equal(h.run("rxBatchSummary")(plan(rows)).count, "3剤3薬");
-    setDays(h, form);
+    await setDays(h, form);
     assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [14, 14, 14]);
     button(form, "日数を戻す").click();
     assert.ok(grid.rows().every((row, i) => row === rowsBefore[i]));
@@ -1943,7 +1945,7 @@ async function checkCopiedPackingConflict() {
     const plan = h.run("rxBatchPlan")(grid, "days");
     assert.deepEqual(Array.from(plan, p => p.reason), ["範囲衝突", "", ""]);
     assert.ok(plan[0].fix().prepItem === grid.prep.groups[0]);
-    setDays(h, form);
+    await setDays(h, form);
     assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 14, 14]);
     assert.ok(grid.instructions.every(item => item._needsReconfirm));
   } finally {h.restore();}
@@ -1967,7 +1969,7 @@ async function checkUntimedPackingConflict(time = null, entry = null) {
       assert.deepEqual(reasons(), ["範囲衝突", "", ""]);
       const course = h.run("rxBatchCourseAssessment")(grid, {previousMatch: () => true});
       assert.deepEqual(Array.from(course.items, item => item.continueStart.eligible), [false, true, true]);
-      setDays(h, form);
+      await setDays(h, form);
       assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 14, 14]);
       button(form, "日数を戻す").click();
       assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 7, 7]);
@@ -2026,7 +2028,7 @@ async function checkCrushGroupConflict() {
     const plan = h.run("rxBatchPlan")(grid, "days");
     assert.deepEqual(Array.from(plan, p => p.reason), ["範囲衝突", "", ""]);
     assert.ok(plan[0].fix().prepItem === grid.prep.groups[0]);
-    setDays(h, form);
+    await setDays(h, form);
     assert.deepEqual(Array.from(grid.collect().lines, l => l.days), [7, 14, 14]);
   } finally {h.restore();}
 }
@@ -2053,7 +2055,7 @@ async function checkChangedPrepDetails() {
       assert.equal(grid.rps()[1].inputs.days.value, "7");
       button(form, "一括入力をやめる").click();
     }
-    setDays(h, form);
+    await setDays(h, form);
     assert.equal(grid.rps()[1].inputs.days.value, "14");
   } finally {h.restore();}
 }
@@ -2068,14 +2070,14 @@ async function checkFinderPendingDrug() {
     const grid = form.grid, [rp] = grid.rps(), [first, pending] = grid.rows();
     assert.ok(grid.needsName(pending));
     begin();
-    button(form, "日数を反映").click();
+    await h.applyBatch(button(form, "日数を反映"));
     assert.equal(rp.inputs.days.value, "14");
     button(form, "日数を戻す").click();
     form.querySelector(".rx-page-find").click();
     assert.ok(!button(dialog(), "開始日を変更").disabled);
     button(dialog(), "開始日を変更").click();
     h.type(dialog(), "2026-12-25", dialog().querySelector("input"));
-    button(dialog(), "開始日を反映").click();
+    await h.applyBatch(button(dialog(), "開始日を反映"));
     assert.equal(rp.inputs.started_on.value, "2026-12-25");
     button(form, "開始日を戻す").click();
     // A table selection cannot name the pending medicine, so its rp stays whole and untouched.
@@ -2130,7 +2132,7 @@ async function checkFinderSpareRowStarts() {
     for (const scope of ["", "search", "selected", "page"]) {
       if (scope === "search") for (const row of named) grid.toggleSelection(row);
       open(scope);
-      button(dialog, "開始日を反映").click();
+      await h.applyBatch(button(dialog, "開始日を反映"));
       assert.equal(rp.inputs.started_on.value, "2026-12-25", scope);
       await settle();
       button(form, "開始日を戻す").click();
