@@ -433,6 +433,20 @@ class OnetimeStore(TestCase):
         self.refused("onetime.expired", self.update, noted,
                      onetime={"echo": second["onetime"], "clear": True})
 
+    def test_switch_protects_the_previous_drug_even_if_the_new_one_is_elsewhere(self):
+        second = self.marked()
+        self.w.create("2026-11-10", _lines("2026-11-10", names="C"), kind="temporary", institution="合成別院",
+                      changes=[_item("switch", start="2026-11-10", role="new", previous=_ref(second))])
+        self.assertEqual(self.carry(second), {"action": "unset"})
+        self.refused("onetime.expired", self.update, second,
+                     onetime={"echo": second["onetime"], "clear": True})
+
+    def test_switch_away_from_an_unmarked_drug_does_not_move_the_mark(self):
+        second = self.three_drugs()
+        self.w.create("2026-11-10", _lines("2026-11-10", names="D"), kind="temporary", institution="合成別院",
+                      changes=[_item("switch", start="2026-11-10", role="new", previous=_ref(second, 3))])
+        self.assertEqual(self.carry(second, lines=_lines(THIRD, names="ABC"))["action"], "restore")
+
     def test_unmarked_stop_does_not_expire_the_mark_after_a_note_correction(self):
         second = self.three_drugs()
         self.w.create("2026-11-10", _lines("2026-11-10", names="C"), kind="temporary", institution="合成別院",

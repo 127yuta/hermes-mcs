@@ -57,7 +57,7 @@ def _stop_reaches(source, position, rx, rows):
 
 
 def _stopped(db, rx, rows, changes):
-    """対象行を指す中止・休薬があるか。確認待ちも含む。
+    """対象行が中止・休薬・切替元になったか。確認待ちも含む。
 
     ``previous`` に処方がない指定は、その中止を持つ処方自身の行を指す。``changes`` は保存前の今回の下書きで、
     他の処方を指す指定だけを見る。版が違う指定は指定された版の行と照合し、同じ行かどうか分からないときは
@@ -70,7 +70,7 @@ def _stopped(db, rx, rows, changes):
     referenced = []
     for owner, item in items:
         previous = item.get("previous")
-        if item.get("relation") not in ("stop", "hold") or not previous:
+        if item.get("relation") not in ("stop", "hold", "switch") or not previous:
             continue
         if "prescription_id" not in previous:
             if owner == rx.get("prescription_id") and previous["position"] in rows:
