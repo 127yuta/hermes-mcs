@@ -1392,6 +1392,17 @@ async function checkPreviousReason() {
     assert.equal(lines.dataset.rxView, "prep");
     assert.equal(view.scrollTop, 37);
     focused(button(outlook, "用量の変更 2件へ"));
+
+    // The same comparison moves from the side column to the review tab at narrow widths.
+    tab(form, "処方内容");
+    button(form, "服用・投与").click();
+    button(outlook, "用量の変更 2件へ").click();
+    focused(rows[1].inputs.amount);
+    outlook.getClientRects = () => form.dataset.stage === "review" ? [{}] : [];
+    button(form, "元の位置へ").click();
+    assert.equal(form.dataset.stage, "review");
+    assert.equal(lines.dataset.rxView, "dose");
+    focused(button(outlook, "用量の変更 2件へ"));
     assert.equal(h.updated().length, 0);
   } finally {h.restore();}
 }

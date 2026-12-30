@@ -295,7 +295,7 @@ function rxChangeNavigation(form, context, navigation) {
         const last = cursors.get(panel);
         const stale = last && (last.edition !== edition || !last.same());
         const start = last?.field === field ? refs.findIndex(ref => match(ref, last.ref)) : 0;
-        const {lines, views, stages, position} = context(), view = lines.dataset.rxView;
+        const {lines, restoreComparison, position} = context(), view = lines.dataset.rxView;
         const stage = form.dataset.stage, input = position.field;
         const caret = input?.selectionStart != null && [input.selectionStart, input.selectionEnd, input.selectionDirection];
         const restorePage = navigation.bookmark(), filter = restoreFilter();
@@ -305,20 +305,15 @@ function rxChangeNavigation(form, context, navigation) {
         const valid = () => !stale && same() && current() && refs.every(live);
         const fallback = () => {
           cursors.delete(panel);
-          stages.select("review");
+          restoreComparison("review");
           return {heading: heading(), reason: "比較する薬か入力欄が変わりました。差分・確認で最新の内容を確認してください。"};
         };
         const origin = {label: "元の位置へ", change: true, restorePage, restore: unchanged => {
           if (!unchanged || !valid() || input && (!position.edition() || !form.contains(input) || input.disabled)) return fallback();
           filter();
-          const axis = view && view !== "order";
-          if (axis) {
-            stages.select("lines");
-            views.show(view);
-          }
-          const resume = input && !axis;
+          const resume = input && (!view || view === "order");
           if (resume) revealEditorField(input);
-          else stages.select(stage);
+          else restoreComparison(stage, view);
           const destination = resume ? input : form.contains(button) ? button :
             [...form.querySelectorAll(".rx-change-reasons")].find(node => node.dataset.panel === panel)
               ?.querySelector('[data-reason="' + field + '"]');
@@ -329,7 +324,7 @@ function rxChangeNavigation(form, context, navigation) {
               node.scrollTop = top;
               node.scrollLeft = left;
             }
-            if (resume) input.scrollIntoView?.({block: "nearest", inline: "nearest"});
+            destination.scrollIntoView?.({block: "nearest", inline: "nearest"});
           }};
         }};
         let index = start;

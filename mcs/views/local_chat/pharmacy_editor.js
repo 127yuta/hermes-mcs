@@ -1039,7 +1039,8 @@ function rxFitWorkspace(form) {
     const space = bottom - readingEdge(scroll) - (parseFloat(getComputedStyle(scroll).scrollPaddingBottom) || 0);
     if (space > 0) form.style.setProperty("--rx-room", Math.floor(space) + "px");
   };
-  const observer = new ResizeObserver(fit);
+  // Changing --rx-room can resize the observed form when the scrolling surface switches.
+  const observer = new ResizeObserver(() => requestAnimationFrame(fit));
   observer.observe(form);
   form.fitWorkspace = fit;
 }
@@ -1489,7 +1490,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     el("div", null, "rx-grid-scroll", grid.table), grid.missing, grid.undoBar);
   grid.history = rxBatchHistory(grid, lines);
   lines.append(grid.history.bar);
-  const navigation = rxInputNavigation(form, patientId, () => paging.bookmark(), () => ({lines, views, stages, position}));
+  const navigation = rxInputNavigation(form, patientId, () => paging.bookmark(), () => ({lines, restoreComparison, position}));
   const views = rxEntryViews(form, grid, lines, pages, menu, () => paging.refresh(), navigation);
   const tools = el("div", null, "rx-table-tools", grid.count, views.bar, originalButton, pages);
   const extras = el("div", null, "rx-options", memo,
@@ -2499,6 +2500,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     return applyStarts(submission, data.regular_starts) ? null : data;
   };
+  const restoreComparison = (stage, view) => {
+    if (view && view !== "order") {
+      stages.select("lines");
+      views.show(view);
+    }
+    stages.select(stage);
+    // Resizing or zooming can hide the side column. The review tab owns the same list.
+    if (stage === "lines" && outlook.getClientRects && !outlook.getClientRects().length) stages.select("review");
+  };
   const comparisonPosition = ({row, edition, sameEdition}) => {
     const valid = sameEdition() && comparisonList.edition === edition;
     const link = valid && comparisonList.links?.get(row);
@@ -2535,10 +2545,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         if (!row || row.inputs.drug_name.value.trim() !== data.lines[index].drug_name) return false;
         const position = {row, edition, sameEdition: grid.sameEdition()};
         return navigation.move({row}, {label: "前回との差", heading: outlook, restore: same => {
-          stages.select(stage);
-          if (stage === "lines" && view && view !== "order") views.show(view);
-          // The side column disappears at narrow widths. The review tab owns the same list.
-          if (outlook.getClientRects && !outlook.getClientRects().length) stages.select("review");
+          restoreComparison(stage, stage === "lines" && view);
           if (same && !comparisonList.links && (previewTimer || checking)) {
             // Keep focus on the comparison while the normal preview finishes.
             // Do not follow a late result after the operator has moved on.
