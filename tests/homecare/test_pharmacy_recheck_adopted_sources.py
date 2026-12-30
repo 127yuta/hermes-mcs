@@ -1,0 +1,182 @@
+"""中断後の再照合で、患者既定（#1750）と継続採用（#1764）の変化が採用した薬と対象軸だけに届くか。すべて合成。
+
+公開APIの ``pharmacy/prescription.recheck`` を薬剤師本人のセッションで使い、毎回書込み0件を確かめる。
+前回処方はA・Bを別の剤にして確定し、今回処方は前回の期間を引き継ぎ、Aだけに患者既定の包外を採用して登録する。
+"""
+import json
+import sqlite3
+from unittest import TestCase
+from unittest.mock import patch
+
+import homecare_api
+from homecare_records import InvalidFields
+import homecare_testkit as kit
+import pharmacy_evidence_resume as resume
+import pharmacy_prep as prep
+import test_pharmacy_carryover_registration as carryover
+from test_pharmacy_medication_changes import _drug, _item, _ref
+
+DEFAULT_DAY = "2026-12-01"
+OLD = ("2026-12-01", "2026-12-07")
+RP = {"A": 1, "B": 2}
+
+
+def _separate_rp(key, rp=1, **extra):
+    return _drug(key, RP.get(key, rp), **extra)
+
+
+def _lines(start, end):
+    return [_separate_rp(key, days=7, started_on=start, ended_on=end) for key in "AB"]
+
+
+class RecheckAdoptedSources(TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(carryover, "_drug", _separate_rp))
+        self.case = carryover.CarryoverRegistration()
+        self.addCleanup(self.case.doCleanups)
+        self.case.setUp()
+        self.w, self.db = self.case.w, self.case.db
+        self.store = resume.Store()
+        self.addCleanup(self.store.discard_staff, self.w.actor)
+        self.enterContext(patch.object(resume, "STORE", self.store))
+        self.enterContext(patch.object(self.store, "_arm"))
+        self.save_default(0, DEFAULT_DAY, self.exclude_a())
+        values = self.case.values()
+        values["lines"][0].update(pack_exclusion="preference", pack_exclusion_note="合成補足")
+        self.proof = dict(revision=1, effective_on=DEFAULT_DAY, group_nos=[], exclusion_positions=[1])
+        self.rx = self.case.create(self.w.request(values, prep_default=self.proof,
+                                                  **self.case.declared(self.case.adopted())))
+
+    # ---- 患者既定と再照合の操作 ----
+    def exclude_a(self):
+        drug = _drug("A")
+        return [dict(kind="exclude", reason="preference", note="合成補足",
+                     **{key: drug[key] for key in ("code_system", "drug_code", "drug_name")})]
+
+    def save_default(self, revision, day, drugs):
+        self.w.write("prep-default.save", dict(
+            patient=self.w.pid, expected_revision=revision, effective_on=day, reason="合成の改訂",
+            values=dict(packs=[], crush_all=False, holder="", print=[], note="", drugs=drugs)))
+
+    def send(self, action, **params):
+        before = self.db.total_changes
+        try:
+            return homecare_api.write(
+                self.db, "pharmacy/prescription.recheck",
+                dict(patient_id=self.w.pid, id=self.rx["prescription_id"], expected_version=self.rx["version"],
+                     action=action, **params),
+                registry=kit.REGISTRY, allowed=None,
+                actor_context=dict(staff_id=self.w.actor, resident=True, auth_method="session",
+                                   session_tag="synthetic-session"))
+        finally:
+            self.assertEqual(self.db.total_changes, before)
+
+    def targets(self, sources):
+        return [dict(position=position, sources=list(kinds)) for position, kinds in sources.items()]
+
+    def capture(self, sources):
+        revision = self.send("prepare")["revision"]
+        reply = self.send("capture", expected_revision=revision, targets=self.targets(sources))
+        self.assertEqual(reply["status"], "captured")
+        return reply["recheck_id"]
+
+    def invalidated(self, recheck_id):
+        """保存位置ごとの、失効した軸と理由。返答に資料番号・薬名・照合番号がないことも確かめる。"""
+        result = self.send("compare", recheck_id=recheck_id)
+        self.assertIs(result["comparable"], True)
+        raw = json.dumps(result, ensure_ascii=False)
+        for hidden in ("evidence_refs", "合成", recheck_id, "synthetic-session"):
+            self.assertNotIn(hidden, raw)
+        return {position: {axis: cell["reasons"] for axis, cell in target["axes"].items()
+                           if cell["status"] != "unchanged"}
+                for position, target in result["targets"].items()}
+
+    BOTH = {1: ("changes", "counts"), 2: ("changes", "counts")}
+    UNCHANGED = {1: {}, 2: {}}
+
+    def test_unchanged_evidence_stays_unchanged_on_repeated_reads(self):
+        key = self.capture(self.BOTH)
+        for _ in range(2):
+            self.assertEqual(self.invalidated(key), self.UNCHANGED)
+
+    def test_same_day_default_revision_reaches_only_the_packaging_axis_of_the_adopting_target(self):
+        # Bは患者既定を含む「変更」を採用していない。
+        key = self.capture({1: ("changes",), 2: ("prescriptions", "counts")})
+        only_b = self.capture({2: ("prescriptions",)})
+        request = self.w.request(self.w.values("2026-12-15", self.rx_lines_excluding_a()), prep_default=self.proof)
+        self.save_default(1, DEFAULT_DAY, [])
+        self.assertEqual(self.invalidated(key), {1: {"packaging": ["change_updated"]}, 2: {}})
+        self.assertEqual(self.invalidated(only_b), {2: {}})
+        # 再照合の後も、登録直前の根拠の確かめ直しは残る。
+        before = self.case.counts()
+        with self.assertRaises(InvalidFields) as refused:
+            self.case.create(request)
+        self.assertEqual(refused.exception.fields, ["prep_default"])
+        self.assertEqual(self.case.counts(), before)
+
+    def rx_lines_excluding_a(self):
+        lines = _lines("2026-12-15", "2026-12-21")
+        lines[0].update(pack_exclusion="preference", pack_exclusion_note="合成補足")
+        return lines
+
+    def test_default_effective_after_the_issue_date_is_not_applied(self):
+        key = self.capture(self.BOTH)
+        self.save_default(1, "2026-12-09", [])
+        self.assertEqual(self.invalidated(key), self.UNCHANGED)
+
+    def test_counted_residual_of_one_drug_does_not_reach_the_other(self):
+        key = self.capture(self.BOTH)
+        self.count_a()
+        self.assertEqual(self.invalidated(key), {
+            1: {"dates": ["change_updated"], "current_quantity": ["count_added"]}, 2: {}})
+
+    def count_a(self):
+        drug = _drug("A")
+        self.w.write("residual.save", {"values": dict(
+            patient_id=self.w.pid, quantity=7, unit="錠", reuse=True,
+            **{key: drug[key] for key in ("drug_name", "code_system", "drug_code")})})
+
+    def test_stop_recorded_for_one_previous_drug_does_not_reach_the_other(self):
+        key = self.capture(self.BOTH)
+        self.w.create("2026-12-09", [_drug("C", days=3)], kind="temporary",
+                      changes=[_item("stop", start="2026-12-10", previous=_ref(self.case.old, 1))])
+        self.assertEqual(self.invalidated(key), {
+            1: {"packaging": ["change_updated"], "dates": ["change_updated"]}, 2: {}})
+
+    def test_change_between_display_and_adoption_cannot_be_captured(self):
+        for change in (lambda: self.save_default(1, DEFAULT_DAY, []), self.count_a):
+            revision = self.send("prepare")["revision"]
+            change()
+            reply = self.send("capture", expected_revision=revision, targets=self.targets(self.BOTH))
+            self.assertEqual(reply, resume.snapshot.compare(None, None))
+            self.assertFalse(self.store._entries or self.store._pending)
+
+    def test_failed_evidence_read_is_never_reported_as_unchanged(self):
+        key = self.capture(self.BOTH)
+        revision = self.send("prepare")["revision"]
+        closed = resume.snapshot.compare(None, None)
+        # 患者既定の読取りだけを失敗させる。例外の本文は返さない。
+        with patch.object(prep, "defaults", side_effect=sqlite3.OperationalError("合成の読取失敗")):
+            for reply in (self.send("compare", recheck_id=key), self.send("prepare"),
+                          self.send("capture", expected_revision=revision, targets=self.targets(self.BOTH))):
+                self.assertEqual(reply, closed)
+                self.assertNotIn("合成", json.dumps(reply, ensure_ascii=False))
+        self.assertEqual(len(self.store._entries), 1)
+        self.assertEqual(self.invalidated(key), self.UNCHANGED)
+
+    # ---- 以下2件は現行の実装では失敗する（意図した赤） ----
+    # pharmacy_evidence_snapshot._changes の継続採用の照合値が前回処方の版番号を含むため、
+    # 前回処方のどんな訂正でも、全薬の包装・期間・今回量が失効する。
+
+    def test_memo_only_correction_of_previous_keeps_carried_evidence(self):
+        """仕様: 版や全体の更新だけで全行を失効させない。前回のメモだけの訂正では失効しない。"""
+        key = self.capture(self.BOTH)
+        self.w.update(self.case.old, note="合成メモ")
+        self.assertEqual(self.invalidated(key), self.UNCHANGED)
+
+    def test_packaging_correction_of_one_previous_drug_stays_on_its_packaging(self):
+        key = self.capture(self.BOTH)
+        lines = _lines(*OLD)
+        lines[0].update(pack_exclusion="preference", pack_exclusion_note="合成の前回訂正")
+        self.w.update(self.case.old, lines=lines, prep_groups=[], mixes=[])
+        self.assertEqual(self.invalidated(key), {1: {"packaging": ["change_updated"]}, 2: {}})
