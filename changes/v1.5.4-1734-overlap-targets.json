@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "同じ薬の照合候補が多いときも処方の入力欄を見やすく",
+  "summary": "同じ薬の指示を照合できる行が複数あるときは、行数と薬品名をまとめて表示します。候補が多くても、一覧の中をスクロールして目的の薬を選べます。",
+  "upgrade": "追加操作は不要です。照合候補の判定と処方の保存条件は変わりません。",
+  "details": ["狭い画面では調製・投与と中止・休止の操作を、幅に応じて同じ行に並べます。読み上げ用のボタン名には行番号、薬品名、照合の操作を含めます。"],
+  "refs": ["mcs/views/local_chat/pharmacy_change_reasons.js", "mcs/views/local_chat/pharmacy_change_review.css"]
+}

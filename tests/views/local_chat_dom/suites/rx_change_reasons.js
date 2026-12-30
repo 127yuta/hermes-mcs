@@ -1680,6 +1680,28 @@ async function medicationOverlapTimings() {
   } finally {done();}
 }
 
+async function medicationOverlapTargets() {
+  const lines = Array.from({length: 60}, (_, i) =>
+    rxElectronicLine("見本薬" + (i + 1), {rp_no: 1 + Math.floor(i / 4), timings: ["morning"]}));
+  const {med, grid, field, done} = medicationCase([], true, lines);
+  try {
+    await settle();
+    const hints = med.panel.querySelector(".rx-med-hints");
+    const targets = hints.querySelector(".rx-med-targets");
+    assert.equal(targets.getAttribute("aria-label"), "同じ薬の指示を照合　59行");
+    const actions = targets.querySelectorAll("button");
+    assert.equal(actions.length, 59);
+    assert.equal(actions[0].textContent, "2行目 見本薬2");
+    assert.equal(actions[58].getAttribute("aria-label"), "60行目 見本薬60　同じ薬の指示を照合");
+    actions[58].click();
+    assert.equal(document.activeElement, field("previous"));
+    assert.equal(field("relation").value, "");
+    button(med.panel, "やめる").click();
+    assert.equal(document.activeElement, grid.rows()[59].inputs.drug_name);
+    assert.equal(med.collect().medication_changes, undefined);
+  } finally {done();}
+}
+
 async function medicationOverlap() {
   const {h, grid, med, form, field, set, prior, done} = medicationCase([]);
   try {
@@ -1762,6 +1784,7 @@ module.exports = [
   whenPharmacy(collected("1760 compare changed injection routes and methods on the same row", medicationInjectionOverlap)),
   whenPharmacy(collected("1760 retain the injection route and method through each review", medicationInjection)),
   whenPharmacy(collected("1760 an explicit resumption uses only an exact current reason pair", medicationReasonPair)),
+  whenPharmacy(collected("照合候補の件数と対象を示し、末尾の薬に戻る", medicationOverlapTargets)),
   whenPharmacy(collected("1760 product overlap offers comparison only, stop follows the old row", medicationOverlap)),
   whenPharmacy(collected("1760 compare timing sets but keep portions and their codes in order", medicationOverlapTimings)),
   whenPharmacy(collected("1760 compare times resolved by the display master without recording them", medicationMasterTimings)),
