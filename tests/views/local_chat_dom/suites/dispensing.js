@@ -2095,13 +2095,18 @@ async function checkOtherOrderVisit() {
 }
 
 async function checkSavedOrderConflict() {
-  await withDispensingDraft(async ({root, row, model, posts}) => {
-    model.resident = true;
+  for (const resident of [true, false]) await withDispensingDraft(async ({root, row, model, posts}) => {
+    model.resident = resident;
     row.current_version = 3;
     const read = sandbox.api, versions = [];
     sandbox.api = async (route, params) => {
       if (route.endsWith(".order")) {
         versions.push(params.version);
+        if (!resident && row.version === 2) {
+          const result = await read(route, params);
+          result.record.version = 3;
+          return result;
+        }
         if (params.version === 2) throw Object.assign(new Error("合成の版競合"), {code: "version_conflict"});
       }
       return read(route, params);
@@ -2122,13 +2127,16 @@ async function checkSavedOrderConflict() {
     assert.equal(button(area, "再読込"), null);
     assert.equal(button(area, "予定を保存"), null);
     row.version = 3;
-    await button(area, "一覧を更新").onclick();
+    const refresh = button(area, "一覧を更新");
+    assert.match(refresh.className, /\bbutton-primary\b/);
+    assert.doesNotMatch(button(area, "一覧に戻る").className, /\bbutton-primary\b/);
+    await refresh.onclick();
     await settle();
     const fresh = root.querySelector(".dispensing-entry");
     assert.equal(document.activeElement, fresh);
     await fresh.onclick();
     await settle();
-    assert.deepEqual(versions, [1, 2, 3]);
+    assert.deepEqual(versions, resident ? [1, 2, 3] : [undefined, undefined, undefined]);
     assert.match(content(area), /工程の記録/);
     assert.equal(posts.length, 1);
     assert.equal(posts[0][0], "pharmacy/dispensing.schedule");
@@ -2137,8 +2145,10 @@ async function checkSavedOrderConflict() {
 
 async function checkSavedOrder() {
   for (const create of [true, false]) {
-    for (const change of [null, {visit_created_at: 126}, {version: 3}, {kind: "temporary"}]) {
+    for (const change of [null, {visit_created_at: 126}, {version: 3, current_version: null}, {kind: "temporary"},
+      {version: 1}, {visit_created_at: 126, version: 3}, {kind: "temporary", version: 3}, {version: 3, voided: true}]) {
       await withDispensingDraft(async ({root, row, posts}) => {
+        row.current_version = 3;
         const workTarget = {patient: 17, current: sandbox.careScopeGuard()};
         const read = sandbox.api;
         sandbox.api = async (route, params) => route.endsWith("/episodes") ?

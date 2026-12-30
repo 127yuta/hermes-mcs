@@ -657,7 +657,7 @@ function showDispensingBoard(options = {}) {
       // Return to the saved order only if it is still listed and the user hasn't moved on.
       if (live() && turn === selection && page === generation && !document.hidden && document.activeElement === anchor)
         entries.get(savedOrder)?.focus();
-    });
+    }, Boolean(savedOrder));
     const saved = savedOrder ? "指図 " + savedOrder + " を保存しました。" : "";
     present(saved + "指図または処方の版が変わりました", refresh);
   }
@@ -1214,8 +1214,12 @@ function showDispensingBoard(options = {}) {
         if (target.order === id) selectTarget(visitFilter);
         return present("この訪問の指図か確認できませんでした", button("一覧を更新", reset));
       }
-      if (expected && (!matchesSelection(expected, data.record) ||
-          (expected.savedVersion != null && expected.savedVersion !== data.record.version))) {
+      const matches = !expected || matchesSelection(expected, record);
+      if (!matches || (expected?.savedVersion != null && expected.savedVersion !== record.version)) {
+        // A plain detail read can return the newer order instead of a version_conflict.
+        if (matches && Number.isSafeInteger(record.version) && record.version > expected.savedVersion &&
+            Number.isSafeInteger(edition) && record.current_version === edition && data.prescription.version === edition &&
+            !record.voided && !data.prescription.voided_at) return changed();
         if (target?.order === id) {
           const cancelled = data.record.visit_status === "cancelled" && data.record.visit_created_at != null &&
             pharmacyMatchesVisit(target, data.record);
