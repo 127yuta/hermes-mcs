@@ -443,18 +443,21 @@ async function residualSchedule() {
     assert.match(content(form), /服用日程が未転記/);
     // Never interpret a restored day count as a quantity, even if the names match.
     set("prescription", "");
-    const fields = [input("prescription"), measure, amount];
-    // The small DOM stub exposes options even on inputs and has no :enabled selector.
-    Object.defineProperty(amount, "options", {value: undefined});
-    for (const option of form.querySelectorAll("option")) {
-      const matches = option.matches.bind(option);
-      option.matches = selector => selector === ":enabled" ? !option.disabled : matches(selector);
-    }
-    const draft = [[0, "2:1"], [1, "days"], [2, "3"]];
-    const values = sandbox.draftRestoreValues(form, fields, draft);
-    assert.ok(values);
-    assert.ok(sandbox.applyDraftValues(form, values, () => true,
-      () => sandbox.draftRestoreValues(form, fields, draft), action => action === "restore"));
+    const restoreDays = () => {
+      const fields = ["prescription", "measure", "amount"].map(input);
+      // The small DOM stub exposes options even on inputs and has no :enabled selector.
+      Object.defineProperty(input("amount"), "options", {value: undefined});
+      for (const option of form.querySelectorAll("option")) {
+        const matches = option.matches.bind(option);
+        option.matches = selector => selector === ":enabled" ? !option.disabled : matches(selector);
+      }
+      const draft = [[0, "2:1"], [1, "days"], [2, "3"]];
+      const resolve = () => sandbox.draftRestoreValues(form, fields, draft);
+      const values = resolve();
+      assert.ok(values);
+      assert.ok(sandbox.applyDraftValues(form, values, () => true, resolve, action => action === "restore"));
+    };
+    restoreDays();
     assert.equal(measure.closest(".hc-field").hidden, false);
     assert.equal(measure.getAttribute("aria-invalid"), "true");
     assert.equal(amount.value, "3");
@@ -477,6 +480,29 @@ async function residualSchedule() {
     assert.equal(reviews.length, 1);
     assert.match(content(form), /差し引く数量が入力と一致しません/);
     assert.equal(amount.value, "5");
+
+    // A previous inventory can be recorded in 日分 without any known prescription unit.
+    form.remove();
+    sandbox.api = async () => ({items: [{...rx, lines: [{drug_name: drug.drug_name}], residual_day_reasons: ["quantity"]}]});
+    form = await sandbox.residualUseForm({...row, drug_code: "", code_system: "", unit: "日分"}, () => {});
+    host.append(form);
+    const mode = input("measure");
+    restoreDays();
+    assert.equal(mode.value, "days");
+    assert.equal(input("amount").value, "3");
+    assert.deepEqual([...mode.querySelectorAll("option")].map(o => content(o)), ["数量（日分）", "日数から換算"]);
+    assert.match(content(mode.closest(".hc-field")), /入力単位を「数量（日分）」/);
+    await submit();
+    assert.equal(posts.length, 2);
+    assert.equal(document.activeElement, mode);
+    set("measure", "quantity");
+    assert.equal(input("amount").value, "");
+    assert.equal(document.activeElement, input("amount"));
+    set("amount", "6");
+    await submit();
+    assert.equal(posts.length, 3);
+    assert.equal(posts[2][1].used_quantity, 6);
+    assert.ok(!("days" in posts[2][1]));
   } finally {
     host.remove();
     Object.assign(sandbox, saved);

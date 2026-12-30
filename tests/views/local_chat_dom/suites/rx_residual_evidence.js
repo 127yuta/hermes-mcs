@@ -153,6 +153,39 @@ async function checkEvidence() {
     assert.equal(h.posts.length, 0);
     form.remove();
 
+    // An older line has neither a dose nor a stored Rp number. Only the server's
+    // explicit mapping identifies its Rp, and the stock unit says nothing about dosage.
+    const legacy = rxPreviousRecord({rp_numbers: [1], mixes: [], prep_groups: []});
+    legacy.lines = [{drug_name: "合成薬A", dosage: null, direction: null, days: null, timings: [], rp_no: null,
+      drug_code: null, code_system: null, quantity_unit: "", total_unit: ""}];
+    const older = h.run("rxForm")(1, legacy, () => assert.fail("read only"));
+    document.body.append(older);
+    await settle();
+    button(older, "処方内容").click();
+    const [line] = older.grid.rows();
+    line.openMore();
+    const read = button(line.moreBox, "残薬調整を確認");
+    assert.ok(read && !read.parentNode.hidden);
+    const legacyData = h.answers[route] = evidence({...legacy, lines: [{...legacy.lines[0], rp_no: 1,
+      drug_code: "", code_system: "", dosage: {unit: null}}]});
+    const reasons = ["name_only", "check_unit"];
+    Object.assign(legacyData.counts[0], {drug_name: "合成薬A", unit: "日分", reasons});
+    Object.assign(legacyData.reconciliation.uses[0], {state: "recheck", unit: "日分", drug_key: "合成薬A", reasons});
+    Object.assign(legacyData.reconciliation.lines[0], {use_id: null, double_reduction_guard: false, reasons});
+    await read.onclick();
+    assert.match(content(line.moreBox), /規格と処方の単位.*使用量　7日分.*服用日数未確認/s);
+    assert.doesNotMatch(content(line.moreBox), /手持ち（使用後）|使用記録あり|交付日数を試算/);
+    const target = legacyData.reconciliation.basis.original_prescription.lines[0];
+    for (const field of [{unit: "錠"}, {rp_no: 2}, {line_key: "rx:7:pos:5"}]) {
+      const saved = {...target};
+      Object.assign(target, field);
+      await read.onclick();
+      assert.doesNotMatch(content(line.moreBox), /7日分/);
+      Object.assign(target, saved);
+    }
+    assert.equal(h.posts.length, 0);
+    older.remove();
+
     // The saved prescription was edited while the inquiry was still pending.
     const edited = rxPreviousRecord();
     Object.assign(edited.lines[0], {days: 7, ended_on: "2026-11-26"});
