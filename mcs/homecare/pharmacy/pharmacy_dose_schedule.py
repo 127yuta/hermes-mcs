@@ -27,7 +27,6 @@ _NON_DAILY = frozenset(p for p in SCHEDULE_PATTERNS if p not in ("daily", "prn_c
 _HOURLY = re.compile(r"[0-9]+時間(?:毎|ごと|おき|置き)")
 _PACKAGING_ONLY = re.compile(
     r"(?:(?:一包化|粉砕)|(?:(?:薬袋|袋|分包紙)に)?(?:曜日|日付|患者名|氏名|服用量|薬品名)を印(?:字|刷))(?:する|してください)?")
-_DOSING_HINT = re.compile(r"月|朝|昼|夕|夜|食|就寝|起床|眠前|毎|日[に常]|[0-9]時|服用|内服|飲む|限り|のみ")
 _MEAL_SUFFIX = re.compile(r"直?[前後]")
 _KNOWN_NON_DAILY_RE = re.compile(
     r"隔日|隔週|奇数日|偶数日|(?:[2-9]|[1-9][0-9]+)日(?:ごと|毎|に[0-9]+回)|[0-9一二三四五六七八九十]+日(?:おき|置き)|"
@@ -39,6 +38,8 @@ _DAILY_COUNT_PREFIX = re.compile(r"(?:(?:1|一)日に?|毎日)([0-9]{1,2}|[一�
 _DOSE_VERBS = ("を服用する", "服用する", "を内服する", "内服する", "を飲用する", "飲用する", "を服用", "を内服", "を飲用", "服用", "内服", "飲用")
 _TEXT_CONNECTORS = ("及び", "並びに", "、", "・", "と", "に")
 _MEAL_SLOTS = {"朝": "morning", "昼": "noon", "夕": "evening"}
+_SLOT_WORDS = {**_MEAL_SLOTS, "起床時": "waking", "就寝前": "bedtime", "寝る前": "bedtime", "眠前": "bedtime", "就寝": "bedtime"}
+_DOSING_HINT = re.compile(r"月|夜|食|起床|毎|日[に常]|[0-9]時|服用|内服|飲|限り|のみ|" + "|".join(map(re.escape, _SLOT_WORDS)))
 _FIRST_BLOCKERS = ("non_daily_", "supplement_", "free_text_", "usage_", "timings_", "per_day_", "first_timing", "same_day_", "schedule_",
                    "unreadable_", "spacing_", "start_", "invalid_start", "issue_day_", "invalid_timings", "invalid_per_day", "invalid_interval_days",
                    "invalid_usage", "invalid_free_text", "direction_form_", "unknown_direction_", "mixed_timing_", "end_before_start")
@@ -205,10 +206,10 @@ def _meal_timing(text: str, pos: int):
 def _slot_timing(text: str, pos: int):
     if meal := _meal_timing(text, pos):
         return meal
-    for word, slot in (("起床時", "waking"), ("就寝前", "bedtime"), ("寝る前", "bedtime"), ("眠前", "bedtime"), ("就寝", "bedtime")):
+    for word, slot in _SLOT_WORDS.items():
         if text.startswith(word, pos):
             return pos + len(word), {slot}
-    return (pos + 1, {_MEAL_SLOTS[text[pos]]}) if text[pos] in _MEAL_SLOTS else None
+    return None
 
 
 def _parse_daily_text(text: str):

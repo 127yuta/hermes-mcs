@@ -80,7 +80,8 @@ class PharmacyDoseScheduleTests(TestCase):
         for kind, text in (("2", "一包化、月に1回"), ("2", "袋に曜日を印字、月1回"),
                            ("2", "一包化、月を服用"), ("2", "一包化、月朝のみ"), ("2", "一包化、〈月〉のみ"),
                            ("2", "一包化、月（朝）"), ("2", "一包化、朝食のみ"), ("4", "粉砕、1日1回"),
-                           ("6", "右腕、毎月1回"), ("7", "1錠、朝食後")):
+                           ("6", "右腕、毎月1回"), ("7", "1錠、朝食後"), ("7", "1錠、寝る前"),
+                           ("6", "右腕、寝る前"), ("7", "1回1錠、起床時"), ("6", "右腕、就寝前")):
             with self.subTest(kind=kind, text=text):
                 direction = _dir(supplements=[{"kind": kind, "text": text}])
                 out = dose_schedule.expand_drug_schedule(_item(direction=direction, ends_on=None, consecutive_days=14))
