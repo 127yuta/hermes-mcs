@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -11,8 +12,13 @@ from unittest.mock import patch
 
 import homecare_api
 import homecare_testkit as kit
+import homecare_visits
+import pharmacy_api
 import pharmacy_dispensing_order_review as review
-from test_pharmacy_medication_changes import _drug, _world
+import pharmacy_home_observations as home
+import pharmacy_order_packet_evidence as order_packets
+import pharmacy_prescriptions
+from test_pharmacy_medication_changes import _drug, _item, _ref, _world
 
 
 def _db():
@@ -136,3 +142,200 @@ class OrderDetail(TestCase):
         self.assertEqual(self.db.total_changes, before)
         self.db.execute("DELETE FROM staff_qualifications WHERE staff_id=?", (self.w.actor,))
         self.assertNotIn("pharmacist_diff", self.read())
+
+
+def _packet_member(row):
+    return {key: row.get(key) for key in ("prescription_id", "prescription_version", "position", "instruction_version")}
+
+
+class PacketProjection(TestCase):
+    def fixture(self, *, relation="replace", position=1, lines=None, positions=None, version=1,
+                current_position=3, current_drug="合成薬C", day="2026-12-08"):
+        target = {"prescription_id": 100, "prescription_version": 1, "position": 3, "instruction_version": 4}
+        item = {"relation": relation, "confirmation": "confirmed"}
+        if position is not None:
+            item["position"] = position
+        lines = [{"drug_name": "合成薬C"}] if lines is None else lines
+        rx = {"patient_id": 7, "prescription_id": 200, "version": version, "lines": lines,
+              "medication_changes": [item]}
+        change = {"prescription_id": 200, "version": version, "number": 1, "relation": relation,
+                  "current_position": current_position, "current_drug_name": current_drug}
+        projection = {"patient_id": 7, "slots": [{"day": day, "timing": "morning", "target_lines": [target],
+                      "changes": [{"change": change, "target": target, "drug_name": "合成薬A",
+                                   "planned_companions": []}]}],
+                      "places": [], "unconfirmed": [], "pending": [], "incomplete_history": False,
+                      "companion_names": []}
+        return target, rx, projection, [3] if positions is None else positions
+
+    def test_line_scopes_keep_exact_old_positions_and_do_not_infer_handling(self):
+        target, rx, projection, positions = self.fixture()
+        projection["unconfirmed"] = [
+            {"day": "2026-12-08", "timing": "morning", "reason": "no_observation",
+             "target_lines": [target], "observations": []},
+            {"day": None, "timing": "morning", "reason": "period_unknown",
+             "target_lines": [target], "observations": []}]
+        projection["pending"] = [{"reason": "change_unknown", "change": {"prescription_id": 200, "version": 1},
+                                  "target": target, "day": "2026-12-11", "timing": "morning", "observations": []}]
+        scopes, incomplete = order_packets.line_scopes(projection, rx, positions)
+        assert incomplete is False and set(scopes) == {"line:1"}
+        scope = scopes["line:1"]
+        row, = scope["slots"]
+        assert (row["target"]["position"], row["target"]["prescription_version"], row["evidence"]["state"]) == (3, 1, "unconfirmed")
+        assert row["evidence"]["unconfirmed"][0]["reason"] == "no_observation"
+        assert scope["indefinite_unconfirmed"][0]["reason"] == "period_unknown"
+        assert len(scope["pending"]) == 1 and "handling" not in scope
+
+    def test_line_scopes_use_change_key_only_for_stop_or_hold_without_a_current_line(self):
+        target, rx, projection, positions = self.fixture(
+            relation="stop", position=None, lines=[], positions=[], current_position=None, current_drug=None)
+        scopes, incomplete = order_packets.line_scopes(projection, rx, positions)
+        assert incomplete is False and set(scopes) == {"change:1"}
+        assert scopes["change:1"]["slots"][0]["change"] == {"number": 1, "relation": "stop"}
+
+    def test_line_scopes_refuse_a_current_line_that_no_longer_matches(self):
+        for description, update in (
+                ("version", {"version": 2}),
+                ("same_name_wrong_position", {"same_name": True})):
+            with self.subTest(description):
+                target, rx, projection, positions = self.fixture()
+                if "version" in update:
+                    rx["version"] = 2
+                    rx["medication_changes"][0]["position"] = 1
+                else:
+                    rx["lines"] = [{"drug_name": "合成薬C"}, {"drug_name": "合成薬C"}]
+                    positions = [1, 2]
+                    slot_change = projection["slots"][0]["changes"][0]["change"]
+                    slot_change["current_position"] = 2
+                assert order_packets.line_scopes(projection, rx, positions) == ({}, True)
+
+
+class RealEvidence(TestCase):
+    def setUp(self):
+        self.enterContext(patch("mcs_util.load_config", return_value={}))
+        self.db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.w = self.enterContext(_world(self.db))
+        self.serial = 0
+
+    def key(self, label):
+        self.serial += 1
+        return f"{int(time.time() * 1000)}-synthetic-order-review-{label}-{self.serial}"
+
+    def order_id(self, rx):
+        row = self.db.execute("SELECT order_id FROM pharmacy_dispensing_orders WHERE prescription_id=?",
+                              (rx["prescription_id"],)).fetchone()
+        return row[0]
+
+    def read_order(self, order_id, **params):
+        session = {"auth_method": "session", "resident": True, "staff_id": self.w.actor}
+        return homecare_api.read(self.db, "pharmacy/dispensing.order", {"id": order_id, **params},
+                                 registry=kit.REGISTRY, allowed=None, actor_context=session)["record"]
+
+    def diff(self, rx):
+        return self.read_order(self.order_id(rx), part="pharmacist-diff")["pharmacist_diff"]
+
+    def start_order(self, rx):
+        order_id = self.order_id(rx)
+        order = self.read_order(order_id)
+        self.w.write("dispensing.step", {"id": order_id, "expected_version": order["version"],
+                                         "step": order["step"], "action": "start"})
+
+    def create_carryover(self, *, confirm=False):
+        group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning"]}
+        before_lines = [_drug("A", started_on="2026-12-01", ended_on="2026-12-28"),
+                        _drug("B", started_on="2026-12-01", ended_on="2026-12-28")]
+        lines = [_drug("A", started_on="2026-12-29", ended_on="2027-01-25"),
+                 _drug("B", started_on="2026-12-29", ended_on="2027-01-25")]
+        source = self.w.create("2026-12-01", before_lines, prep_groups=[group])
+        values = self.w.values("2026-12-29", lines)
+        request = {"entry_route": "manual",
+                   "previous": {key: source[key] for key in ("prescription_id", "version")}}
+        offer = self.w.write("prescription.preview", {"values": values, "read_carryover": request})["read_carryover"]
+        self.assertTrue(offer["proposals"]["prep_groups"])
+        request.update(adopted=offer["proposals"], candidate_digest=offer["candidate_digest"])
+        values["prep_groups"] = [group]
+        patient_version = self.db.execute("SELECT version FROM patients WHERE patient_id=?", (self.w.pid,)).fetchone()[0]
+        params = {"read_carryover": request, "period_origins": [{"origin": "manual"}] * 2,
+                  "period_context": {"generation": 1, "auto_used": True}, "expected_patient_version": patient_version}
+        if confirm:
+            params["confirm_periods"] = True
+        body = self.w.request(values, **params)
+        return source, self.w.write("prescription.create", body)["record"]
+
+    def observe_packet(self, rx, day):
+        visit = homecare_visits.create(self.db, kit.REGISTRY, {"patient_id": self.w.pid, "staff_id": self.w.actor,
+                                                               "kind": "pharmacy.home_visit", "visit_date": day},
+                                       actor=self.w.actor)
+        catalog = pharmacy_api.read(self.db, "home-observations", {"patient": str(self.w.pid)}, registry=kit.REGISTRY)
+        rows = sorted((row for row in catalog["targets"] if row["prescription_id"] == rx["prescription_id"]),
+                      key=lambda row: row["position"])
+        targets = [{key: row[key] for key in (*home._IDS, "digest")} for row in rows]
+        packet = {"members": [_packet_member(row) for row in rows], "packets_per_dose": 1,
+                  "starts_on": day, "ends_on": day}
+        values = {"patient_id": self.w.pid, "visit_id": visit["visit_id"], "visit_version": visit["version"],
+                  "place_kind": "calendar", "place": "自宅 居間", "timing": "morning", "starts_on": day,
+                  "ends_on": day, "result": "set", "source": "direct", "precision": "minute",
+                  "observed_at": day + "T10:00", "targets": targets, "packet": packet}
+        request = {"actor": self.w.actor, "request_key": self.key("observation"), "expected_version": 0,
+                   "values": values}
+        return pharmacy_api.write(self.db, "home-observation.save", request, actor=self.w.actor,
+                                  staff_id=self.w.actor, registry=kit.REGISTRY)["record"]
+
+    def test_read_carryover_packaging_origin_survives_only_content_preserving_versions(self):
+        source, record = self.create_carryover(confirm=True)
+        self.assertEqual(record["version"], 2)
+        before = self.db.total_changes
+        diff = self.diff(record)
+        self.assertEqual(self.db.total_changes, before)
+        self.assertNotIn("packaging_origin", diff["unavailable_sources"])
+        for position, target in enumerate(diff["targets"], 1):
+            origin = target["packaging_origin"]
+            self.assertIsNotNone(origin)
+            self.assertEqual((origin["origin"], origin["evidence"], origin["prescription_version"]),
+                             ("previous_carryover_proposal", "read_carryover", 2))
+            self.assertEqual((origin["previous"]["prescription_id"], origin["previous"]["version"], origin["previous"]["position"]),
+                             (source["prescription_id"], source["version"], position))
+            self.assertEqual(origin["forms"][0]["kind"], "one_pack")
+
+        lines = [_drug("A", days=7, started_on="2026-12-29", ended_on="2027-01-04", one_pack=False),
+                 _drug("B", days=7, started_on="2026-12-29", ended_on="2027-01-04", one_pack=False)]
+        self.w.update(record, lines=lines, prep_groups=[], mixes=[])
+        changed = self.diff(record)
+        self.assertIn("packaging_origin", changed["unavailable_sources"])
+        self.assertTrue(all(target["packaging_origin"] == "basis_unrecorded" for target in changed["targets"]))
+
+    def test_old_packet_scope_uses_same_version_real_packets_and_voiding_holds_it(self):
+        group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning"]}
+        old_lines = [_drug("A", days=14, started_on="2026-12-01", ended_on="2026-12-14"),
+                     _drug("B", days=14, started_on="2026-12-01", ended_on="2026-12-14")]
+        old = self.w.create("2026-12-01", old_lines, prep_groups=[group])
+        self.start_order(old)
+        change = _item("replace", position=1, role="temporary", previous=_ref(old), timings=["morning"],
+                       start="2026-12-08", ends_on="2026-12-10", first_timing="morning", last_timing="morning")
+        current_lines = [_drug("C", days=3, started_on="2026-12-08", ended_on="2026-12-10")]
+        current = self.w.create("2026-12-08", current_lines, changes=[change])
+        self.observe_packet(old, "2026-12-08")
+
+        before = self.db.total_changes
+        diff = self.diff(current)
+        self.assertEqual(self.db.total_changes, before)
+        target, = diff["targets"]
+        scope = target["old_pack_scope"]
+        self.assertIsNotNone(scope)
+        self.assertNotIn("old_pack_review", diff["unavailable_sources"])
+        confirmed = [row for row in scope["slots"] if row["evidence"]["state"] == "confirmed"]
+        self.assertTrue(confirmed)
+        first = confirmed[0]
+        self.assertEqual((first["day"], first["target"]["prescription_id"], first["target"]["prescription_version"],
+                          first["target"]["position"]), ("2026-12-08", old["prescription_id"], old["version"], 1))
+        self.assertEqual(first["evidence"]["candidates"][0]["packets"], 1)
+        self.assertEqual(first["evidence"]["candidates"][0]["copacked_lines"][0]["drug_name"], "合成薬B")
+        self.assertTrue(any(row["evidence"]["state"] == "unconfirmed" for row in scope["slots"]))
+        self.assertNotIn("handling", scope)
+        self.assertFalse(any(key in scope for key in ("collected", "re_setting", "delivered")))
+
+        pharmacy_prescriptions.void(self.db, current["prescription_id"], "other", "合成の取消",
+                                    expected_version=current["version"], actor=self.w.actor)
+        voided = self.diff(current)
+        self.assertIn("old_pack_review", voided["unavailable_sources"])
+        self.assertTrue(all(row["old_pack_scope"] is None for row in voided["targets"]))
