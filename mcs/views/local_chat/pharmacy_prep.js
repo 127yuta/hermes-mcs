@@ -256,13 +256,29 @@ function rxPrepEditor(grid, unmark) {
       if (!saved) drugs.sort(([a], [b]) => a.localeCompare(b));
       return JSON.stringify([shape(group), group.label || "", group.note || "", drugs]);
     }
-    // Packaging survives a change of schedule, even if no time is set yet.
-    // Track the restored rows by method. Only the decision needs exact times.
-    const subjects = group => group.keys.map(key => JSON.stringify([key, group.kind]));
+    // A restored bag can move to another time. A new bag for the same drug
+    // is independent. Exclusions belong to the row across all its times.
+    function restoredKeys(owner, group = owner) {
+      const source = draft?.targets.get(owner);
+      return source?.kind === group.kind ? group.keys.filter(key => source.keys.includes(key)) : [];
+    }
+    function trackReplacements(groups) {
+      if (!draft || !groups) return;
+      // Splits, defaults and copy plans can rebuild groups. Transfer only
+      // the drug/time pairs of the bags that the plan actually replaces.
+      const prior = grid.prep.groups;
+      const replaced = prior.filter(group => !groups.includes(group) && draft.targets.has(group));
+      for (const group of groups) {
+        if (prior.includes(group) || draft.targets.has(group)) continue;
+        const keys = replaced.filter(old => old.kind === group.kind && rxPrepTimingsOverlap(old, group))
+          .flatMap(old => restoredKeys(old)).filter(key => group.keys.includes(key));
+        if (keys.length) draft.targets.set(group, {kind: group.kind, keys});
+      }
+    }
     function entries(rows = named()) {
       const list = [];
       function add(owner, group, members, position) {
-        const restored = draft && subjects(group).some(subject => draft.targets.has(subject));
+        const restored = restoredKeys(owner, group).length > 0;
         const text = members.map(row => row.drugLabel + " " + row.inputs.drug_name.value).join("・") +
           "の" + rxTimings(group.timings) + "は" + (position ? "包外" : RX_PREP_KINDS[group.kind]);
         list.push({owner, group, members, position, restored, text, key: binding(group, members)});
@@ -327,8 +343,8 @@ function rxPrepEditor(grid, unmark) {
       // Compare every restore with the source, even after applying a copy
       // plan that also contained the user's own changes.
       const changed = entries(grid.rows()).filter(({group}) => !initial?.has(shape(group)));
-      const targets = new Set(changed.flatMap(({group}) => subjects(group)));
-      if (!targets.size) return;
+      if (!changed.length) return;
+      const targets = new WeakMap(changed.map(({owner, group}) => [owner, {kind: group.kind, keys: [...group.keys]}]));
       const sameEdition = grid.editionScope(), actor = grid.actorInfo();
       draft = {targets, current: () => sameEdition() && rxEqual(actor, grid.actorInfo())};
     }
@@ -592,7 +608,10 @@ function rxPrepEditor(grid, unmark) {
     return {start, restoreDraft, rememberChoices, request, matches, review, draw, hasControls: () => Boolean(saved || controls.size),
       proposal: (carry, submission) => copying?.proposal(carry, submission),
       copyProblem: carry => copying?.copyProblem(carry),
-      editing: plan => copying?.editing(plan),
+      editing(plan) {
+        trackReplacements(plan.groups);
+        copying?.editing(plan);
+      },
       applied(plan) {
         if (!manual || saved || plan.remove || !["group", "cell", "batch", "exclude"].includes(plan.type)) return;
         if (plan.type === "batch" && !plan.packaging) return;

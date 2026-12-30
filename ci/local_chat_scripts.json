@@ -8086,6 +8086,7 @@
      "rxIsInfusion",
      "rxIsMinutePrn",
      "rxMixLabel",
+     "rxPrepTimingsOverlap",
      "rxPriorInstructionLabel",
      "rxRateNeedsWeight",
      "rxReviewedDosage",
