@@ -8427,6 +8427,13 @@
    "provides": [
     "rxChangeNavigation",
     "rxDirectSupplement",
+    "rxEntryChanges",
+    "rxEntryInstruction",
+    "rxEntryMarkMatches",
+    "rxEntryPositions",
+    "rxEntryReasonTitle",
+    "rxEntrySameSet",
+    "rxEntryTarget",
     "rxInputNavigation",
     "rxInputTarget",
     "rxReadComparison",
@@ -8450,11 +8457,15 @@
      "revealEditorField"
     ],
     "pharmacy_lines.js": [
+     "RX_IX_KINDS",
+     "RX_PREP_KINDS",
+     "RX_TIMINGS",
      "rxDoseProblems",
      "rxDrugValues",
      "rxInput",
      "rxPeriodText",
      "rxPortionCheck",
+     "rxTargetLines",
      "rxTimings"
     ],
     "pharmacy_rp_table.js": [
@@ -8685,8 +8696,7 @@
      "rxReviewedAmount",
      "rxReviewedDosage",
      "rxRpNumbers",
-     "rxSupplementText",
-     "rxTargetLines"
+     "rxSupplementText"
     ],
     "pharmacy_directions.js": [
      "rxDirectionFormConflict"
@@ -8752,6 +8762,10 @@
      "rxThreeLayerView"
     ],
     "pharmacy_read_focus.js": [
+     "rxEntryInstruction",
+     "rxEntryMarkMatches",
+     "rxEntryPositions",
+     "rxEntryTarget",
      "rxInputNavigation",
      "rxInputTarget",
      "rxReadFocus",

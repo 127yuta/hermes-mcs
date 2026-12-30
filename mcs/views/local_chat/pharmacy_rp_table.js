@@ -2090,7 +2090,7 @@ function rxTableBreaks(groups, room) {
 
 // Leave the original rows, fields and tab order intact. Clipping changes only
 // presentation: Enter, validation and draft restore can still focus any row.
-function rxTablePages(form, grid, controls) {
+function rxTablePages(form, grid, controls, placeBack) {
   const table = grid.table, port = table.parentElement;
   const button = (key, label) => el("button", label, "text-button rx-page-" + key,
     {type: "button", "aria-label": "処方の" + label + "のページ"});
@@ -2155,6 +2155,7 @@ function rxTablePages(form, grid, controls) {
       if (showing.has(row) && row.dataset.pageAway) delete row.dataset.pageAway;
       else if (!showing.has(row) && !row.dataset.pageAway) row.dataset.pageAway = "1";
     }
+    placeBack?.();
     port.dataset.rxPages = upper > lower ? "scroll" : "fit";
     // Let even a short final page align just below the sticky heading.
     const tail = index + 1 === pages.length ? Math.max(0, lower + room - end.bottom + 1) : 0;

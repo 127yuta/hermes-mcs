@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "処方の変更理由から対象の薬を順に確認",
+  "summary": "「処方内容」で、前回と調剤方法が違う薬の数と、指示や差分の件数を分けて表示します。変更理由を選ぶと、対象の薬と服用時点を順にたどれます。",
+  "upgrade": "追加の設定は不要です。処方の登録や薬剤師の確認の条件は変わりません。",
+  "details": [
+    "「元の位置へ」で入力欄や選んだ理由に戻れます。狭い画面では薬名の下から移動や根拠の確認ができます。",
+    "同名の薬や保存時の行番号に欠番がある薬も照合し、対象が決まらなければ該当の行に移りません。前回だけの薬は今回の薬数に含めません。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_read_focus.js", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_read_matches.js", "mcs/views/local_chat/homecare.css", "tests/views/local_chat_dom/rx_change_reasons.js"]
+}

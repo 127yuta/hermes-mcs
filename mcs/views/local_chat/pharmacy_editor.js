@@ -8,7 +8,7 @@ const RX_FORM = [["issued_on", "処方日（必須）", "date"], ["received_at",
   ["prescription_kind", "定期・臨時", "select", RX_KINDS], ["institution", "医療機関"], ["department", "診療科"],
   ["prescriber", "処方医"], ["note", "メモ", "textarea"]];
 const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・Shift+Tab 次・前の操作　Alt+Enter 行の操作　Esc 候補や詳細を閉じる（編集中の指示は残ります）　Ctrl+Enter（⌘+Enter）確認へ。" +
-  " 処方内容の調剤は薬数、服用は剤数です。変更の薬数を押すと根拠が開き、「元の位置へ」で入力に戻ります。" +
+  " 調剤は薬数、服用は剤数です。変更の薬数で根拠を、指示や差分で対象の薬を開けます。" +
   " Shift+F10 またはメニューキーでも行や剤の操作を開けます。Esc で元の欄に戻ります。" +
   " 行のメニューの先頭で Space を押すと、その薬の選択を切り替えます。ほかの項目で Space を押すと、その操作を実行します。G（調剤）と C（混合）はこの薬と選択中の薬、I（追加指示）と X（包外）はこの薬だけが対象です。" +
   " 日数や開始日は「探す」で変更範囲を選びます。「選択済み全体」には別のページの薬も含みます。包装・加工は2薬以上を選んで行のメニューから開き、表示外の薬も含めるか確認します。" +
@@ -18,7 +18,7 @@ const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・
   " 「次回の定期に何が残る？」は「今回だけ」のそば、差分・確認、登録前の確認で開けます。次回の候補を見ても、今回の入力や確定状態は変わりません。" +
   " 前回の期間が未確定なら「開始日を指定」で定期の剤を選び、今回の開始日を入力します。" +
   " 登録後は「登録した処方を調剤ボードで開く」で指図を確認できます。候補が複数なら種別と訪問日で選びます。" +
-  " F8 次の要入力　Shift+F8 前の要入力。差分・確認で変更理由を選ぶと該当欄へ移り、「元の位置へ」で入力を再開できます。" +
+  " F8 次の要入力　Shift+F8 前の要入力。調剤の要約や差分・確認で変更理由を選ぶと該当欄へ移ります。「元の位置へ」で入力を再開できます。" +
   " 薬品を選び、用量・単位・力価区分、剤形・用法、日数か回数の順に入力します。Enter で空行を追加せず、次の剤へ進みます。" +
   " 同じ剤に続けて入力するには、力価区分で Shift+Enter を押すか「＋ 薬品を追加」を選びます。" +
   " 登録後は「薬ごとの変更と服用時点を照合」で旧包の予定と現物を見比べ、「影響一覧へ」から元の時点に戻れます。";
@@ -1157,6 +1157,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage, navigation) {
     menu.close(false);
     if (!editing) grid.savedComparison?.clear();
     lines.dataset.rxView = key;
+    navigation.placeBack();
     bar.show(key);
     body.hidden = editing;
     pages.hidden = !editing;
@@ -1614,6 +1615,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     placeComparison(stage);
     tools.hidden = stage !== "lines";
     readFocus?.place();
+    navigation.placeBack();
     form.fitWorkspace?.();
     if (stage === "lines") paging?.refresh();
     if (stage === "review") readFocus?.review();
@@ -1689,7 +1691,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const rememberPosition = event => {
     const {target} = event;
-    if (views.isRestoring(target)) return;
+    // A visit moves focus for reading. Only a click or actual edit makes it a new input origin.
+    if (views.isRestoring(target) || event.type === "focusin" && navigation.visitingChange()) return;
     // Applying or cancelling a medication change closes its temporary fields.
     // The editor returns focus to the exact change button, even for a duplicate drug.
     const field = isField(target) && !sourcePicker.contains(target) ||
@@ -1738,7 +1741,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   context.append(origin, date, next);
   form.append(context, problems.summary, main);
   rxFitWorkspace(form);
-  const paging = rxTablePages(form, grid, pages);
+  const paging = rxTablePages(form, grid, pages, navigation.placeBack);
   const unreadable = record?.lines?.flatMap((line, i) => line.unreadable_direction ? [i + 1] : []);
   if (unreadable?.length) form.prepend(el("p",
     unreadable.join("・") + "行目の用法を読み取れません。原本で剤形と用法、補足を確認し、同じ剤の分も入力し直してください。", "hc-caution"));
@@ -2817,32 +2820,17 @@ function rxForm(patientId, record, onSaved, options = {}) {
         }});
       }});
   };
-  const entryTarget = (data, {position, source}) => {
-    // Previous-only targets use the same one-to-one row correspondence as the
-    // summary. A reused row or group number is not evidence of a match.
-    const prior = source?.position;
-    const pairs = data.line_pairs || [];
-    const sameSource = source && data.previous && source.prescription_id === data.previous.prescription_id &&
-      source.version === data.previous.version;
-    // Display marks can contradict a pair but cannot establish one on their own.
-    const conflict = (p, c) => p === prior ? c !== position : c === position;
-    const paired = sameSource && Number.isSafeInteger(prior) && prior > 0 &&
-      pairs.some(([p, c]) => p === prior && c === position) && !pairs.some(([p, c]) => conflict(p, c)) &&
-      !data.marks?.lines.some(m => m.previous_position && conflict(m.previous_position, m.position));
-    const applies = (current, previous) => current?.length ? current.includes(position) : paired && previous?.includes(prior);
-    return {sameSource, paired, applies};
-  };
   const standaloneMarks = data => {
     const summary = data.entry_summary, result = [], items = data.standalone_preparation_comparison?.items;
     if (!items?.length || summary?.status !== "ready" || summary.disabled || !summary.dispensing?.show_comparison) return result;
+    const ordinals = rxEntryPositions(data.lines);
     for (const bucket of ["dispensing_changed", "dispensing_uncomparable"]) {
       const refs = summary.references?.[bucket];
       if (!Array.isArray(refs)) continue;
       for (const ref of refs) {
-        const position = ref?.position, line = data.lines[position - 1];
+        const position = ordinals.get(ref?.position), line = data.lines[position - 1];
         if (!line || !Number.isSafeInteger(position) || ref.bucket !== bucket || ref.drug_name !== line.drug_name ||
             ref.rp_no !== line.rp_no || !Array.isArray(ref.basis_kinds)) continue;
-        const {paired} = entryTarget(data, ref);
         for (const [kind, label] of [["one_pack", "一包化"], ["mixing", "混合"]]) {
           // A group or an extra instruction can share the basis code. Only the
           // standalone comparison establishes whether the mark itself changed.
@@ -2850,11 +2838,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
           const item = items.find(item => item.kind === kind &&
             item.current_positions?.length === 1 && item.current_positions[0] === position);
           if (!item) continue;
-          const {before, after, previous_positions: prior} = item;
-          const uncertain = item.status !== "different" || !paired || prior?.length !== 1 ||
-            prior[0] !== ref.source.position || typeof before !== "boolean" || typeof after !== "boolean" ||
-            before === after || !Object.hasOwn(line, kind) || after !== Boolean(line[kind]);
-          const change = uncertain ? "比較不能" : after ? "前回なし → 今回あり" : "前回あり → 今回なし";
+          const uncertain = !rxEntryMarkMatches(data, {...ref, position}, item);
+          const change = uncertain ? "比較不能" : item.after ? "前回なし → 今回あり" : "前回あり → 今回なし";
           result.push({position, text: label + "の印　" + change, uncertain});
         }
       }
@@ -2866,7 +2851,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const line = data.lines[position - 1];
     const methods = rxPrepDetails({...line, drug_code: null, comment: ""}, position, data);
     const notes = [];
-    const {sameSource, paired, applies} = entryTarget(data, ref);
+    const {sameSource, paired, applies} = rxEntryTarget(data, ref);
     if (bucket === "new_only") notes.push("前回の対応行なし");
     else if (bucket === "dispensing_uncomparable") notes.push("前回の方法と照合できません");
     else if (sameSource) notes.push("前回　" + data.previous.issued_on + "　" + source.position + "行目");
@@ -2878,14 +2863,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     let priorOnly = false;
     for (const entry of data.instruction_comparison?.items || []) {
       if (entry.status === "same" || !applies(entry.current_positions, entry.previous_positions)) continue;
-      // The number indexes the submitted instructions, not the editor's buttons
-      // (which may also include instructions without a resolved target).
-      const number = entry.current_number;
-      const item = Number.isSafeInteger(number) && number > 0 && data.instructions?.[number - 1];
-      if (entry.current_positions?.length && item?.kind === entry.kind &&
-          ["packing", "processing", "mixing", "topical_mix", "powder_liquid_mix", "injection_mix"].includes(entry.kind) &&
-          rxTargetLines(item.targets || [], data).positions.has(position)) {
-        methods.push(rxInstructionLine("追加指示" + number, rxInstructionSummary(item, data)));
+      const item = rxEntryInstruction(data, entry);
+      if (item && ["packing", "processing", "mixing", "topical_mix", "powder_liquid_mix", "injection_mix"].includes(entry.kind)) {
+        methods.push(rxInstructionLine("追加指示" + entry.current_number, rxInstructionSummary(item, data)));
       }
       const {kind, status, axes, interval, where} = rxPriorInstructionLabel(entry);
       const previous = !entry.current_positions?.length;

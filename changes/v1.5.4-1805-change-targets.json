@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "調剤の変更理由から移動する前に、指示の対象と時点を照合",
+  "summary": "一包化や別包で、画面に示す服用時点と指示の対象が一致しない場合は、移動を止めます。混合比を変えたときは、混合の番号と「比率」を表示します。",
+  "upgrade": "追加の設定は不要です。処方や調剤指示の保存内容は変わりません。",
+  "details": [
+    "比較元と今回の薬の位置を照合し、同名の薬や保存位置に欠番がある場合の取り違えを防ぎます。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_read_focus.js", "tests/views/local_chat_dom/rx_change_reasons.js"]
+}

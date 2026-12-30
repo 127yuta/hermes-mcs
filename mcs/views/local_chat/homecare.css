@@ -2278,6 +2278,23 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-entry-summary:empty { display: none; }
 .rx-entry-summary > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-12); }
 .rx-entry-summary .rx-review-jump { padding-inline: 0; text-decoration: underline; }
+.rx-entry-reasons > summary { display: list-item; align-content: center; cursor: pointer; }
+.rx-entry-reasons { min-width: 0; max-width: 100%; }
+.rx-entry-reasons .rx-differences {
+  margin-block: 0; padding-inline: var(--space-4); list-style: none; overflow-y: auto;
+  max-height: min(36dvh, calc(4 * var(--size-44) + 3 * var(--space-2)));
+  scroll-padding-block: var(--space-4);
+}
+.rx-entry-reasons .rx-change-reasons { display: inline-flex; max-width: 100%; }
+.rx-grid .rx-change-tour {
+  gap: var(--space-2) var(--space-8); color: var(--ink); font-weight: 600;
+  font-size: var(--fs-sm); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.rx-grid .rx-change-tour > span { flex-basis: 100%; color: var(--ink); }
+.rx-grid .rx-change-tour > button { padding-inline: 0; min-width: var(--size-44); justify-content: center; }
+.rx-grid .rx-change-tour > .rx-input-back { margin-inline-start: auto; }
+.rx-grid details.rx-entry-basis { padding-block: 0; }
+.rx-grid details.rx-entry-basis > summary { display: list-item; align-content: center; cursor: pointer; }
 .rx-entry-basis {
   padding: var(--space-8); border-inline-start: var(--space-4) solid var(--accent);
   font-size: var(--fs-sm); overflow-wrap: anywhere; white-space: normal; background: var(--accent-soft);
@@ -3026,6 +3043,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-drug > .rx-c-qty { grid-column: 1 / -1; }
   .rx-drug > .rx-c-potency { grid-column: 1 / 3; grid-row: 3; }
   .rx-drug > .rx-c-prep { grid-column: 3 / -1; grid-row: 3; }
+  .rx-drug > .rx-c-prep:has(.rx-prep-cell > :nth-child(2)) { grid-column: 1 / -1; grid-row: 4; }
 }
 @container rx-main (width < 21rem) {
   .rx-grid .rx-product-codes, .rx-instructions, .rx-instructions:has(.rx-days:not([hidden]) + .rx-times:not([hidden])) { grid-template-columns: minmax(0, 1fr); }

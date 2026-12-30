@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "前回だけの包装から薬へ移るときの照合を強化",
+  "summary": "今回の処方にない包装について、前回の服用時点が明細と違うときや、前回と今回の薬の対応が一つに決まらないときは、移動先を照合できないことを示します。",
+  "upgrade": "追加の設定は不要です。登録内容や確認の条件は変わりません。",
+  "details": [
+    "調剤の内訳と変更理由の両方で、同じ処方の版と行の対応を使います。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_read_focus.js",
+    "tests/views/local_chat_dom/rx_change_reasons.js"
+  ]
+}

@@ -236,6 +236,278 @@ function rxInputTarget(grid, ref) {
   return input && {input, open: () => input.openProblem(part)};
 }
 
+// A comparison position addresses the submitted array. A saved position (which
+// can skip numbers) only identifies the corresponding reference in this preview.
+// Summary references use stored positions. The comparison and the editor use
+// 1-based array ordinals, including blank rows. Never guess through gaps or ties.
+function rxEntryPositions(lines) {
+  const ordinals = new Map();
+  lines.forEach((line, i) => {
+    const pos = line.position ?? i + 1;
+    if (Number.isSafeInteger(pos) && pos > 0) ordinals.set(pos, ordinals.has(pos) ? null : i + 1);
+  });
+  return ordinals;
+}
+
+function rxEntryTarget(data, {position, source}) {
+  // Previous-only targets use the same one-to-one row correspondence as the
+  // summary. A reused row or group number is not evidence of a match.
+  const prior = source?.position;
+  const pairs = data.line_pairs || [];
+  const summary = data.entry_summary, previous = data.previous;
+  const isPrior = row => row && row.position === prior &&
+    (row.prescription_id ?? previous.prescription_id) === previous.prescription_id &&
+    (row.version ?? previous.version) === previous.version;
+  // A previous-only or unresolved medicine can never establish a link, even
+  // when a stale pair still says otherwise. Check identities within one edition.
+  const excluded = source && previous && (data.marks?.missing?.some(isPrior) ||
+    data.omitted_candidates?.some(isPrior) ||
+    [summary?.previous_only?.items, summary?.references?.previous_only_omitted,
+      summary?.references?.previous_only_uncertain].some(list => list?.some(item => isPrior(item.source))) ||
+    data.marks?.lines?.some(mark => mark.position === position && ["added", "uncertain"].includes(mark.state)));
+  const sameSource = !excluded && source && previous && source.prescription_id === previous.prescription_id &&
+    source.version === previous.version;
+  // Display marks can contradict a pair but cannot establish one on their own.
+  const conflict = (p, c) => p === prior ? c !== position : c === position;
+  const paired = sameSource && Number.isSafeInteger(prior) && prior > 0 &&
+    pairs.some(([p, c]) => p === prior && c === position) && !pairs.some(([p, c]) => conflict(p, c)) &&
+    !data.marks?.lines?.some(m => m.previous_position && conflict(m.previous_position, m.position));
+  const applies = (current, before) => current?.length ? !excluded && current.includes(position) : paired && before?.includes(prior);
+  return {sameSource, paired, applies};
+}
+
+// A comparison ordinal identifies an instruction in the same preview. Match
+// its complete set of medicines, not just the row currently on screen.
+function rxEntrySameSet(values, expected) {
+  return Array.isArray(values) && Array.isArray(expected) && values.length === expected.length &&
+    new Set(values).size === values.length && values.every(value => expected.includes(value));
+}
+
+function rxEntryInstruction(data, entry) {
+  const {current_number: number, current_positions: current, timings} = entry;
+  const item = Number.isSafeInteger(number) && number > 0 && data.instructions?.[number - 1];
+  if (!item || item.kind !== entry.kind || !current?.length || !Array.isArray(item.targets)) return;
+  if ((timings || data.entry_summary?.grouped_changes) && !rxEntrySameSet(timings ?? [], item.timings ?? [])) return;
+  const {positions} = rxTargetLines(item.targets, data);
+  if (rxEntrySameSet(current, [...positions])) return item;
+}
+
+function rxEntryMarkMatches(data, ref, item) {
+  const {position, source, basis_kinds: kinds} = ref;
+  const {kind, before, after, current_positions: current, previous_positions: prior} = item;
+  const line = data.lines[position - 1];
+  return (kind === "one_pack" || kind === "mixing") && item.status === "different" &&
+    Array.isArray(kinds) && kinds.includes(kind) && rxEntryTarget(data, ref).paired &&
+    rxEntrySameSet(current, [position]) && rxEntrySameSet(prior, [source.position]) &&
+    typeof before === "boolean" && typeof after === "boolean" && before !== after &&
+    Object.hasOwn(line, kind) && after === Boolean(line[kind]);
+}
+
+function rxEntryChanges(data, rows, ordinals) {
+  const {change_summary: counts, grouped_changes: grouped, change_references: references,
+    change_navigation: navigation, reverse_index: index, dispensing} = data.entry_summary;
+  if (!counts && !grouped) return;
+  const unavailable = {notice: "変更理由を照合できません"};
+  if (!counts || !grouped) return unavailable;
+  const groups = grouped.groups;
+  if (counts.counts_consistent !== true || !Array.isArray(groups) ||
+      counts.total_drugs !== dispensing.total_drugs || counts.total_change_units !== groups.length ||
+      !["instruction_count", "diff_count", "affected_drug_count", "affected_timing_count"].every(key =>
+        Number.isSafeInteger(counts[key]) && counts[key] >= 0) ||
+      counts.instruction_count + counts.diff_count !== groups.length ||
+      counts.instruction_count !== groups.filter(group => group?.proved).length) return unavailable;
+  if (!groups.length) return;
+  const byKey = (items, key) => {
+    const map = new Map();
+    if (Array.isArray(items)) for (const item of items) {
+      const id = item?.[key];
+      if (id) map.set(id, map.has(id) ? null : item);
+    }
+    return map;
+  };
+  const reasons = byKey(navigation?.reasons, "group_key"), refs = byKey(references, "reference_id");
+  const lines = byKey(index?.current_lines, "comparison_position");
+  const methods = new Map();
+  for (const bucket of ["dispensing_changed", "dispensing_same", "dispensing_uncomparable", "new_only"]) {
+    const items = data.entry_summary.references?.[bucket];
+    if (Array.isArray(items)) for (const item of items) {
+      if (item?.bucket === bucket) methods.set(item.position, methods.has(item.position) ? null : item);
+    }
+  }
+  // A reason, its member and the reverse reference describe the same slots.
+  // Only the medicine as a whole may have additional administration times.
+  const sameSlots = rxEntrySameSet;
+  const sameRef = (a, b) => ["prescription_id", "version", "position", "stored_position", "origin_position", "line_id", "rp_no"]
+    .every(key => (a?.[key] ?? null) === (b?.[key] ?? null));
+  const matchesRow = (item, ref, n, pos, line) => {
+    const {after_ref: current, before_ref: previous} = item, source = ref.previous_source;
+    if (!sameRef(current, ref.after_ref) || !sameRef(previous, ref.before_ref)) return false;
+    if (current?.position != null && current.position !== n ||
+        current?.stored_position != null && current.stored_position !== pos ||
+        current?.rp_no != null && current.rp_no !== line.rp_no) return false;
+    if (current?.line_id != null) {
+      const matches = data.lines.filter(row => (row.line_id || row.row_key) === current.line_id);
+      if (matches.length !== 1 || matches[0] !== line) return false;
+    }
+    if (previous?.position != null && (previous.position !== source?.position ||
+        previous.prescription_id !== source.prescription_id || previous.version !== source.version ||
+        previous.stored_position != null && previous.stored_position !== source.stored_position)) return false;
+    return current?.position != null || current?.stored_position != null || current?.line_id != null || source != null;
+  };
+  // A displayed change can cover more times than any one member. Compare the
+  // mark with its group first, then intersect the group's slots with each row.
+  const matchesMark = (group, detail, items) => {
+    const collection = group.comparison_item?.collection;
+    const coversRows = slots => items.every(item => {
+      const times = data.lines[item.info.position - 1].timings || [];
+      return sameSlots(group.timings, slots.filter(slot => times.includes(slot)));
+    });
+    if (collection === "standalone_preparation_comparison") {
+      return !group.timings.length && items.every(item => rxEntryMarkMatches(data, item.info, detail));
+    }
+    if (collection === "instruction_comparison") {
+      if (detail.uncomparable_axes?.length) return false;
+      const before = detail.before_timings ?? [], current = detail.current_positions?.length;
+      if (current ? !rxEntryInstruction(data, detail) : detail.current_number != null) return false;
+      const slots = current ? detail.timings ?? [] : before;
+      return Array.isArray(slots) && group.items.every(item =>
+        sameSlots(item.before_timings || [], item.before_ref ? before : [])) && coversRows(slots);
+    }
+    if (collection !== "groups" && collection !== "mixes") return true;
+    const missing = detail.state === "missing";
+    if (!Array.isArray(detail.positions) || !Array.isArray(detail.fields)) return false;
+    if (missing ? detail.number != null || detail.positions.length :
+        !Number.isSafeInteger(detail.number) || detail.number < 1) return false;
+    const matchesText = entry => detail.fields.every(({key, after}) => {
+      if (collection === "groups" && key === "timings") return true;
+      return (key === "note" || key === (collection === "mixes" ? "ratio_text" : "label")) &&
+        after === (entry?.[key] || "（空）");
+    });
+    if (collection === "mixes") {
+      if (missing) return matchesText(null);
+      const entries = data.mixes?.filter(mix => mix.mix_no === detail.number);
+      if (entries?.length !== 1 || !matchesText(entries[0])) return false;
+      // A ratio follows the order of medicines within the current RP.
+      const positions = data.lines.flatMap((line, i) => line.mix_no === detail.number ? [i + 1] : []);
+      return positions.length >= 2 && positions.length === detail.positions.length &&
+        positions.every((pos, i) => pos === detail.positions[i] && data.lines[pos - 1].rp_no === entries[0].rp_no);
+    }
+    const field = detail.fields?.find(f => f.key === "timings");
+    // A removed group has no current instruction. Only its checked prior
+    // time slots can explain why it appears in this row's comparison.
+    let slots;
+    if (missing) {
+      if (!field || field.after !== "（空）" || !matchesText(null)) return false;
+      slots = group.items[0].before_timings || [];
+    } else {
+      const entries = data.prep_groups?.filter(item => item.group_no === detail.number);
+      if (entries?.length !== 1) return false;
+      const [prep] = entries;
+      if (prep.kind !== group.change_kind || !matchesText(prep) || !sameSlots(prep.positions, detail.positions) ||
+          field && field.after !== (rxTimings(prep.timings) || "（空）")) return false;
+      slots = prep.timings;
+    }
+    if (!Array.isArray(slots) || slots.some(slot => !Object.hasOwn(RX_TIMINGS, slot))) return false;
+    if (field && group.items.some(item => (missing || item.before_timings) &&
+        (rxTimings(item.before_timings) || "（空）") !== field.before)) return false;
+    return coversRows(slots);
+  };
+  const resolve = (group, target, members, reached) => {
+    const {current_comparison_position: n, current_position: pos, timing, reference_ids: ids} = target;
+    const row = rows[n - 1], line = data.lines[n - 1], lookup = lines.get(n), info = methods.get(pos);
+    if (!Number.isSafeInteger(n) || !Number.isSafeInteger(pos) || pos < 1 || !row || !line || !info ||
+        ordinals.get(pos) !== n || lookup?.position !== pos || !Array.isArray(lookup.reference_ids) ||
+        line.drug_name !== info.drug_name || line.rp_no !== info.rp_no ||
+        timing !== null && (!Object.hasOwn(RX_TIMINGS, timing) || !line.timings?.includes(timing)) ||
+        !Array.isArray(ids) || !ids.length) return;
+    for (const id of ids) {
+      const ref = refs.get(id), item = members.get(ref?.stable_key);
+      if (!ref || !item || !lookup.reference_ids.includes(id) || ref.match_status !== "current_line" ||
+          ref.group_key !== group.group_key || ref.unit_kind !== group.unit_kind || ref.dispensing_bucket !== info.bucket ||
+          ref.current_comparison_position !== n || ref.current_position !== pos || ref.rp_no !== info.rp_no ||
+          !matchesRow(item, ref, n, pos, line) || !sameSlots(item.before_timings || [], ref.before_timings || []) ||
+          item.drug_key !== ref.drug_key || item.drug?.drug_name !== info.drug_name ||
+          item.drug.drug_code && item.drug.drug_code !== line.drug_code ||
+          item.drug.code_system && item.drug.code_system !== line.code_system ||
+          !sameSlots(group.timings, ref.timings) ||
+          (timing === null ? ref.timings.length : !ref.timings.includes(timing))) return;
+      const source = ref.previous_source;
+      if (source && (!data.previous || source.prescription_id !== data.previous.prescription_id ||
+          source.version !== data.previous.version || source.position !== info.source?.position ||
+          source.prescription_id !== info.source?.prescription_id || source.version !== info.source?.version)) return;
+      reached.add(item.stable_key);
+    }
+    return {row, timing, info: {...info, position: n}};
+  };
+  const units = [], seen = new Set(), drugs = new Set();
+  const order = ["groups", "mixes", "instruction_comparison", "standalone_preparation_comparison"];
+  for (const group of groups) {
+    if (!group?.group_key || seen.has(group.group_key) ||
+        !["instruction", "diff"].includes(group.unit_kind) || (group.unit_kind === "instruction") !== group.proved ||
+        !Number.isSafeInteger(group.drug_count) || group.drug_count < 1 || !Array.isArray(group.items) ||
+        !Array.isArray(group.timings) || new Set(group.timings).size !== group.timings.length ||
+        group.timings.some(time => !Object.hasOwn(RX_TIMINGS, time))) return unavailable;
+    const keys = new Set(group.items.map(item => item?.drug_key));
+    if (keys.size !== group.drug_count || keys.has(undefined) || keys.has(null)) return unavailable;
+    for (const key of keys) drugs.add(key);
+    seen.add(group.group_key);
+    const targets = reasons.get(group.group_key)?.targets, members = byKey(group.items, "stable_key");
+    const {base_edition: base, comparison_item: pointer} = group;
+    const rank = order.indexOf(pointer?.collection);
+    let detail;
+    if (pointer) {
+      const {collection, number} = pointer;
+      if (rank < 0 || !Number.isSafeInteger(number) || number < 1) return unavailable;
+      detail = (rank < 2 ? data.marks?.[collection] : data[collection]?.items)?.[number - 1];
+      if (!detail || (detail.kind || collection) !== group.change_kind ||
+          (rank < 2 ? !["changed", "added", "missing"].includes(detail.state) : detail.status !== "different")) return unavailable;
+    }
+    const editionMatches = !base || data.previous && base.prescription_id === data.previous.prescription_id &&
+      base.version === data.previous.version;
+    const reached = new Set();
+    const items = editionMatches && Array.isArray(targets) ?
+      targets.map(target => target && resolve(group, target, members, reached)) : [];
+    const distinct = new Set(items.map(item => item && item.info.position + "/" + item.timing));
+    const number = pointer?.number ?? items[0]?.info.position;
+    const current = detail?.positions || detail?.current_positions;
+    const prior = detail?.previous_positions;
+    const belongs = item => item && (!detail || rxEntryTarget(data, item.info).applies(current, prior));
+    // A conflict may have removed an entire member from the server's tour.
+    // Keep the affected count separate from the number we can actually visit.
+    const missed = new Set(group.items.filter(item => !reached.has(item.stable_key)).map(item => item.drug_key));
+    const valid = group.items.every(item => sameSlots(group.timings, item.timings)) &&
+      items.every(belongs) && distinct.size === items.length && matchesMark(group, detail, items);
+    units.push({group, detail, rank, number, valid, missed: missed.size, items: valid ? items : []});
+  }
+  if (drugs.size !== counts.affected_drug_count) return unavailable;
+  // The API groups by identity. Present its comparison items in document order.
+  units.sort((a, b) => a.rank - b.rank || a.number - b.number);
+  return {counts, units};
+}
+
+function rxEntryReasonTitle({change_kind: kind, timings, comparison_item: pointer}, detail) {
+  const labels = {dose: "用量", date: "日付", timing: "服用時点", added: "追加", changed: "処方の変更",
+    mix: "混合", mixes: "混合", mixing: "混合", pack_exclusion: "包外"};
+  const label = RX_PREP_KINDS[kind] || labels[kind] || RX_IX_KINDS[kind]?.split("（")[0] || "変更";
+  const title = [rxTimings(timings), label].filter(Boolean).join("の");
+  if (!detail) return title;
+  if (detail.state === "missing" || !detail.current_positions?.length && detail.previous_positions?.length && !detail.positions?.length) {
+    return title + "（今回は記載なし）";
+  }
+  // Use the comparison's actual values, including a time the new group no longer covers.
+  const field = detail.fields?.find(f => f.key === "timings");
+  if (detail.state === "changed" && field?.before && field.after) return label + " " + field.before + " → " + field.after;
+  if (detail.state === "added") return title + "を追加";
+  if (detail.state === "changed" && ["groups", "mixes"].includes(pointer.collection) && detail.number) {
+    const changes = detail.fields?.filter(f => f.before !== f.after).map(f => f.label);
+    return title + detail.number + (changes?.length ? "（" + changes.join("・") + "）" : "");
+  }
+  if (pointer.collection === "instruction_comparison" && detail.current_number) return title + "（追加指示" + detail.current_number + "）";
+  if (pointer.collection === "standalone_preparation_comparison") return title + "の印";
+  return title;
+}
+
+
 // The preview owns the comparison. Bind only its unambiguous changes to this
 // editor's live rows, in prescription order, without comparing names or notes.
 function rxChangeNavigation(form, context, navigation) {
@@ -248,6 +520,7 @@ function rxChangeNavigation(form, context, navigation) {
   controls.append(prev, next);
   let active = null, summaryTurn = 0;
   const clear = () => {
+    if (controls.contains(navigation.back)) navigation.notice.before(navigation.back);
     active?.dispose?.();
     active = null;
     controls.hidden = true;
@@ -257,7 +530,7 @@ function rxChangeNavigation(form, context, navigation) {
     usage: "用法", per_day: "1日の回数", interval_days: "服用間隔", drug_name: "薬品名", timings: "服用時点"};
   const groups = entries => {
     const reasons = new Map();
-    for (const {row, fields, timings} of entries) {
+    for (const {row, fields, timings, target} of entries) {
       const rp = grid.rpOf(row);
       for (const field of fields) {
         if (!Object.hasOwn(labels, field)) continue;
@@ -267,8 +540,10 @@ function rxChangeNavigation(form, context, navigation) {
         for (const timing of slots.length ? slots : [null]) {
           const input = timing ? rp.timingBoxes.find(box => box.name === "timing-" + timing) :
             field === "timings" ? rp.inputs.usage : row.inputs[field] || rp.inputs[field];
-          if (input && !input.disabled && !refs.has(input)) {
-            refs.set(input, {row, key: row.dataset.key, rp, input, timing});
+          // A marked packing time belongs to the drug, not the shared usage input.
+          const id = target || input;
+          if (input && !input.disabled && !refs.has(id)) {
+            refs.set(id, {row, key: row.dataset.key, rp, input, timing, target});
           }
         }
         if (refs.size) reasons.set(field, refs);
@@ -311,7 +586,7 @@ function rxChangeNavigation(form, context, navigation) {
           restoreComparison("review");
           return {heading: target || heading(), reason};
         };
-        const origin = {label: "元の位置へ", change: true, restorePage, restore: unchanged => {
+        const origin = {label: "元の位置へ", change: true, actions: summary && controls, restorePage, restore: unchanged => {
           // Redrawing the same comparison keeps its list. A new source can have identical counts.
           if (summary && comparisonList !== context().comparisonList) {
             return fallback("比較する処方か資料の版が変わりました。最新の内容を確認してください。", navigation.notice);
@@ -319,20 +594,23 @@ function rxChangeNavigation(form, context, navigation) {
           // An edit retires the summary and its links. The original input can still be live.
           if (!unchanged || !(summary ? same() : valid()) ||
               input && (!position.edition() || !form.contains(input) || input.disabled)) return fallback();
+          if (summary?.reason && !current() && !input && !restoreView) return fallback();
           filter?.();
+          if (summary?.reason?.menu && !input) summary.reason.menu.open = true;
           if (input) revealEditorField(input);
           else if (summary && restoreView) {
             lines.closest(".tabbed-panel").reveal();
             views.show(view);
             if (!restoreView()) return fallback();
-          } else if (!summary && !restoreComparison(stage, view, restoreView)) return fallback();
+          } else if (summary) {
+            lines.closest(".tabbed-panel").reveal();
+            views.show("order");
+          } else if (!restoreComparison(stage, view, restoreView)) return fallback();
           // While rechecking, the restored view is still a valid focus target even without a count button.
           let destination = input || form.querySelector('.rx-change-reasons[data-panel="' + panel + '"]')
             ?.querySelector('[data-reason="' + field + '"]') || (summary && restoreView && lines.querySelector(".rx-view-body"));
           // Before the first field is visited, the order switch is the stable page anchor.
           if (summary && !input && !restoreView && (!destination || !rxShown(destination))) {
-            lines.closest(".tabbed-panel").reveal();
-            views.show("order");
             destination = views.bar.querySelector('[data-rx-view="order"]');
           }
           if (!destination || !form.contains(destination) || !rxShown(destination)) return fallback();
@@ -355,14 +633,21 @@ function rxChangeNavigation(form, context, navigation) {
           }
           const at = (index + delta + refs.length) % refs.length, ref = refs[at];
           if (!navigation.move(ref, origin)) return;
+          if (summary?.reason?.menu) summary.reason.menu.open = false;
           index = at;
           if (!summary) cursors.set(panel, {field, ref, same, edition});
           active?.dispose?.();
-          active = {go, dispose: summary?.visit(ref.row)};
-          if (!lines.contains(controls)) lines.prepend(controls);
+          controls.remove();
+          active = {go, dispose: summary?.visit(ref)};
+          if (summary) controls.append(navigation.back);
+          else lines.prepend(controls);
           prev.hidden = next.hidden = refs.length === 1;
           controls.hidden = false;
-          const text = [title, ref.timing && rxTimings([ref.timing]), (at + 1) + "/" + refs.length].filter(Boolean).join("　");
+          const reason = summary?.reason?.title, timing = ref.timing || ref.target?.timing;
+          const slot = timing && (!reason || summary.reason.timings.length > 1) && rxTimings([timing]);
+          const text = [reason || title, slot,
+            (!reason || refs.length > 1) && (at + 1) + "/" + refs.length,
+            summary?.reason?.notice].filter(Boolean).join("　");
           status.textContent = text;
           for (const [action, name] of [[prev, "前へ"], [next, "次へ"]]) action.setAttribute("aria-label", text + "　" + name);
           ref.input.scrollIntoView?.({block: "center", inline: "nearest"});
@@ -387,42 +672,50 @@ function rxChangeNavigation(form, context, navigation) {
       return;
     }
     if (!prep?.show_comparison || result.status !== "ready") return;
-    const methods = [], dates = [];
+    const methods = [], dates = [], ordinals = rxEntryPositions(data.lines);
+    const jump = (panel, text, items, name, reason) => {
+      const entries = items.map(item => ({row: item.row, fields: ["drug_name"], target: item}));
+      return buttons(panel, entries, {
+        current: () => turn === summaryTurn && matches(), heading: () => comparison,
+        summary: {comparison, title: text, reason, visit: ({row, target}) => {
+          const {info, timing} = target, notes = basis(info);
+          const time = reason ? timing && reason.timings.length > 1 && rxTimings([timing]) : rxTimings(info.timings);
+          const heading = [info.drug_name, time, name].filter(Boolean).join("　");
+          const details = () => el("div", null, "rx-entry-basis", el("strong", heading),
+            notes.map(note => el("div", note)));
+          const side = details(), input = row.inputs.drug_name;
+          const inline = reason ? el("details", null, "rx-entry-basis",
+            el("summary", "変更の内訳", "text-button rx-review-jump"), notes.map(note => el("div", note))) : details();
+          const previous = input.getAttribute("aria-description");
+          const description = [previous, heading, ...notes].filter(Boolean).join("　");
+          input.setAttribute("aria-description", description);
+          if (!reason) inline.tabIndex = 0;
+          row.querySelector(".rx-c-name").append(controls, inline);
+          comparison.prepend(side);
+          comparison.scrollTop = 0;
+          return () => {
+            controls.remove();
+            inline.remove();
+            side.remove();
+            if (input.getAttribute("aria-description") !== description) return;
+            if (previous != null) input.setAttribute("aria-description", previous);
+            else input.removeAttribute("aria-description");
+          };
+        }},
+      });
+    };
     const count = (name, n, bucket) => {
       if (!Number.isSafeInteger(n) || n < 1) return;
       const text = name + " " + n + "薬", items = references?.[bucket];
       const targets = new Map();
       if (Array.isArray(items) && items.length === n) for (const item of items) {
-        const index = item?.position - 1, row = rows[index], line = data.lines[index];
-        if (!row || !Number.isSafeInteger(item.position) || line.drug_name !== item.drug_name ||
+        const position = ordinals.get(item?.position), row = rows[position - 1], line = data.lines[position - 1];
+        if (!position || !row || line.drug_name !== item.drug_name ||
             line.rp_no !== item.rp_no || item.bucket !== bucket) break;
-        targets.set(row, item);
+        targets.set(row, {...item, position});
       }
       if (targets.size === n) {
-        const entries = [...targets.keys()].map(row => ({row, fields: ["drug_name"]}));
-        const links = buttons(bucket, entries, {current: () => turn === summaryTurn && matches(), heading: () => comparison, summary: {
-          comparison, title: text, visit: row => {
-            const info = targets.get(row), notes = basis(info);
-            const heading = [info.drug_name, rxTimings(info.timings), name].filter(Boolean).join("　");
-            const details = () => el("div", null, "rx-entry-basis", el("strong", heading),
-              notes.map(note => el("div", note)));
-            const side = details(), inline = details(), input = row.inputs.drug_name;
-            const previous = input.getAttribute("aria-description");
-            const description = [previous, heading, ...notes].filter(Boolean).join("　");
-            input.setAttribute("aria-description", description);
-            inline.tabIndex = 0;
-            row.querySelector(".rx-c-name").append(inline);
-            comparison.prepend(side);
-            comparison.scrollTop = 0;
-            return () => {
-              inline.remove();
-              side.remove();
-              if (input.getAttribute("aria-description") !== description) return;
-              if (previous != null) input.setAttribute("aria-description", previous);
-              else input.removeAttribute("aria-description");
-            };
-          },
-        }});
+        const links = jump(bucket, text, [...targets].map(([row, info]) => ({row, info})), name);
         if (links.length) return methods.push(...links);
       }
       methods.push(el("span", text));
@@ -432,6 +725,47 @@ function rxChangeNavigation(form, context, navigation) {
     count("今回のみ", prep.new_only_count, "new_only");
     count("比較不能", prep.uncomparable_count, "dispensing_uncomparable");
     count("うち残薬調整", prep.residual_adjustment_count, "residual_adjustment");
+    const detail = rxEntryChanges(data, rows, ordinals);
+    if (detail?.notice) methods.push(el("span", detail.notice, "hc-quiet"));
+    if (detail?.units) {
+      const {counts, units} = detail;
+      const total = [counts.instruction_count && counts.instruction_count + "指示",
+        counts.diff_count && "差分 " + counts.diff_count + "件"].filter(Boolean).join("・");
+      const impact = ["対象 " + counts.affected_drug_count + "薬", counts.affected_timing_count &&
+        counts.affected_timing_count + "時点"].filter(Boolean).join("・");
+      const multiple = units.length > 1;
+      const menu = multiple && el("details", null, "rx-entry-reasons",
+        el("summary", total + "　" + impact, "text-button rx-review-jump"));
+      const list = multiple && el("ol", null, "rx-differences");
+      if (menu) {
+        menu.append(list);
+        methods.push(menu);
+      }
+      const names = new Set(), repeated = new Set();
+      for (const {drug_name} of data.lines) {
+        if (names.has(drug_name)) repeated.add(drug_name);
+        names.add(drug_name);
+      }
+      units.forEach(({group, items, detail, missed, valid}, i) => {
+        const title = valid ? rxEntryReasonTitle(group, detail) : "";
+        const {starts_on: start, ends_on: end, first_timing: first, last_timing: last} = group.effective_period || {};
+        const boundary = (day, slot, suffix) => day && day + (RX_TIMINGS[slot] || "") + suffix;
+        const drug = items[0]?.info.drug_name;
+        const firstDrug = drug && (repeated.has(drug) ? items[0].row.drugLabel + " " : "") + drug;
+        const affected = firstDrug ? firstDrug + (group.drug_count > 1 ? " ほか" + (group.drug_count - 1) + "薬" : "") :
+          group.drug_count + "薬";
+        const notice = items.length && missed && missed + "薬の移動先は未確認";
+        const label = [multiple && counts.diff_count && counts.instruction_count && (group.proved ? "指示" : "差分"),
+          title, multiple ? affected : total + "・" + group.drug_count + "薬",
+          valid && boundary(start, first, "から"), valid && boundary(end, last, "まで"), notice]
+          .filter(Boolean).join("　");
+        const links = items.length && jump("change-" + i, label, items, title, {title, menu, notice, timings: group.timings});
+        const link = links?.length ? links[0] : el("span", label + "　移動先を照合できません", "hc-quiet");
+        if (list) list.append(el("li", null, "", link));
+        else methods.push(link);
+      });
+    }
+
     // A prior-only position must never open a current drug with the same ordinal.
     const prior = result.previous_only;
     if (prior?.total_count > 0 && prior.items?.length === prior.total_count) {
@@ -453,13 +787,13 @@ function rxChangeNavigation(form, context, navigation) {
       for (const group of admin.start_date_groups || []) {
         const {started_on: day, show_year: year, rp_count: n, positions} = group;
         if (!/^\d{4}-\d\d-\d\d$/.test(day) || !n || !positions?.length) continue;
-        const applied = positions.every(pos => data.lines[pos - 1]?.started_on === day);
+        const applied = positions.every(pos => data.lines[ordinals.get(pos) - 1]?.started_on === day);
         const date = day.slice(year ? 0 : 5).split("-").map(Number).join("/");
         dates.push(el("span", (applied ? "前回の続き " : "継続候補 ") + date + "から " + n + "剤"));
       }
       const individual = references?.admin_individual;
       const specified = Array.isArray(individual) && individual.length === admin.individual_count &&
-        individual.every(ref => data.lines[ref.position - 1]?.started_on);
+        individual.every(ref => data.lines[ordinals.get(ref.position) - 1]?.started_on);
       for (const [name, n] of [[specified ? "個別指定" : "個別確認", admin.individual_count],
         ["未決", admin.undecided_count], ["臨時", admin.temporary_count], ["継続対象外", admin.excluded_count]]) {
         if (n > 0) dates.push(el("span", name + " " + n + "剤"));
@@ -522,8 +856,20 @@ function rxInputNavigation(form, patientId, bookmark, context) {
     const allowed = grid.changeScope(), level = hc.meta?.write_level, resident = hc.resident;
     return () => allowed() && level === hc.meta?.write_level && resident === hc.resident;
   };
+  // One return button follows its owner. A different tab, view or table page
+  // can hide the visited row without ending the comparison.
+  const placeBack = () => {
+    if (!point) return;
+    const actions = point.origin.actions;
+    const besideRow = actions && form.contains(actions) && rxShown(actions) &&
+      (context().lines.dataset.rxView || "order") === "order" && !actions.closest("tr")?.dataset.pageAway;
+    if (besideRow) {
+      if (back.parentNode !== actions) actions.append(back);
+    } else if (back.parentNode !== notice.parentNode) notice.before(back);
+  };
   const remember = position => {
     point = position;
+    placeBack();
     back.textContent = point.origin.change ? point.origin.label : point.origin.label + "に戻る";
     back.hidden = false;
   };
@@ -599,9 +945,9 @@ function rxInputNavigation(form, patientId, bookmark, context) {
     return true;
   };
   back.onclick = restore;
-  const changes = rxChangeNavigation(form, context, {scope, ready, move, land, clear, bookmark, notice});
-  return {back, notice, changes, canFocus, ready, scope, move, restore, land, explain, clear,
-    arriving: field => moving || arrival === field};
+  const changes = rxChangeNavigation(form, context, {scope, ready, move, land, clear, bookmark, notice, back});
+  return {back, notice, changes, canFocus, ready, scope, move, restore, land, explain, clear, placeBack,
+    visitingChange: () => moving && point?.origin.change, arriving: field => moving || arrival === field};
 }
 
 // This is the scan, not a previous prescription or a candidate for linking. Display

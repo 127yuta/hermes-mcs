@@ -1572,6 +1572,7 @@ async function checkMixedAttention(size, positions) {
 }
 
 module.exports = [
+  ...require("../rx_change_reasons").map(([title, check]) => whenPharmacy(collected("1805 " + title, check))),
   whenPharmacy(collected("1793 定期3剤と頓服・能動候補と受付不足", checkMixedOptionalFields)),
   whenPharmacy(collected("1793 6薬の原本差と要入力", () => checkMixedAttention(6, [1, 2, 3, 4, 5]))),
   whenPharmacy(collected("1793 60薬の原本差と要入力", () => checkMixedAttention(60, [1, 2, 3, 4, 5, 60]))),
