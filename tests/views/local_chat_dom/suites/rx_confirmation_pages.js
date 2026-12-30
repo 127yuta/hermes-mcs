@@ -32,14 +32,17 @@ function checkPeriodFocus() {
 }
 
 async function checkPrescriptionReviewPages() {
-  const {el, reviewAction, rxTable, ResizeObserver} = sandbox, focused = document.activeElement;
-  const {showModal, close} = Element.prototype, observers = new Set();
+  const {el, reviewAction, rxTable, ResizeObserver, requestAnimationFrame} = sandbox, focused = document.activeElement;
+  const {showModal, close, getBoundingClientRect} = Element.prototype, observers = new Set(), frames = [];
   let dialog, capacity = 5, collected = 0, measurements = 0;
-  const resize = size => {
+  const notify = size => {
     capacity = size;
     for (const run of observers) run();
   };
+  const paint = () => frames.splice(0).forEach(run => run());
+  const resize = size => {notify(size); paint();};
   try {
+    sandbox.requestAnimationFrame = run => frames.push(run);
     // Measure whole items in this DOM. The Chrome check separately measures wrapped rows in pixels.
     sandbox.ResizeObserver = class {
       constructor(run) {this.run = run;}
@@ -91,10 +94,52 @@ async function checkPrescriptionReviewPages() {
     const beforeResize = measurements;
     resize(capacity);
     assert.equal(selected(), first, "the initial resize notification must not rebuild the tab bar");
+    assert.equal(frames.length, 0);
     assert.ok(measurements <= beforeResize + 1, "an unchanged screen only checks the active viewport");
     document.activeElement.click();
     assert.equal(selected(), tabs()[1]);
+    const details = dialog.querySelector(".review-details"), second = selected();
+    // The pager scrolls under the sticky header. Include replacement tabs after a resize.
+    details.getBoundingClientRect = () => ({bottom: 272});
+    details.querySelector(".review-header").getBoundingClientRect = () => ({bottom: 99});
+    Element.prototype.getBoundingClientRect = function() {
+      assert.ok(nav.contains(this));
+      return {top: 105 - details.scrollTop, bottom: 154 - details.scrollTop};
+    };
+    next.focus();
+    notify(6);
+    notify(100);
+    assert.equal(selected(), second, "do not resize the observed panel during delivery");
+    assert.equal(frames.length, 1, "fit once at the final size");
+    paint();
+    assert.ok(nav.hidden && document.activeElement === details);
+    resize(7);
+    resize(5);
+    assert.equal(selected(), tabs()[1], "keep the same item through a single page and different page breaks");
+    selected().focus();
+    resize(4);
+    assert.equal(document.activeElement, selected());
+    resize(5);
+    panel.focus();
+    resize(3);
+    assert.equal(document.activeElement, panel);
+    resize(5);
     back.click();
+    next.focus();
+    details.scrollTop = 2;
+    resize(4);
+    assert.equal(details.scrollTop, 2, "preserve reading position even when the pager has focus");
+    assert.equal(document.activeElement, next);
+    details.scrollTop = 68;
+    resize(5);
+    assert.equal(document.activeElement, details, "Space must not activate Next behind the patient header");
+    assert.equal(details.scrollTop, 68);
+    selected().focus();
+    resize(4);
+    assert.equal(document.activeElement, details, "a replacement tab can be obscured too");
+    assert.equal(selected(), tabs()[0]);
+    details.scrollTop = 0;
+    resize(5);
     const drugs = [], diffs = [];
     for (const tab of tabs()) {
       assert.equal(selected(), tab);
@@ -141,8 +186,11 @@ async function checkPrescriptionReviewPages() {
     resize(5);
     assert.equal(nav.hidden, false);
     assert.equal(collected, 0);
+    notify(100);
     submit();
     assert.equal(await result, "合成の理由");
+    paint();
+    assert.equal(nav.hidden, false, "a queued fit must not change the closed dialog");
     assert.equal(collected, 1);
     assert.equal(observers.size, 0);
 
@@ -187,7 +235,11 @@ async function checkPrescriptionReviewPages() {
   } finally {
     if (dialog?.open) dialog.close();
     Object.assign(Element.prototype, {showModal, close});
+    if (getBoundingClientRect === undefined) delete Element.prototype.getBoundingClientRect;
+    else Element.prototype.getBoundingClientRect = getBoundingClientRect;
     sandbox.ResizeObserver = ResizeObserver;
+    if (requestAnimationFrame === undefined) delete sandbox.requestAnimationFrame;
+    else sandbox.requestAnimationFrame = requestAnimationFrame;
     document.activeElement = focused;
   }
 }
