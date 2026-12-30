@@ -232,9 +232,11 @@ function rxDefaultBar(grid, patientId, issued, {active, edits, scope, identity, 
     offer(full ? "入れる前の調剤方法に戻しました。" : "いつもの調剤方法の反映分を外しました。手入力は残っています。");
     enter.focus();
   };
-  bar.error = "いつもの調剤方法を照合できません。「処方内容」で反映分を戻してください。";
-  bar.conflict = () => {
-    if (applied && bar.review) label.textContent = "照合できません　" + bar.review;
+  bar.undoTarget = () => active() && applied && undo && !undo.hidden ? undo : null;
+  bar.conflict = error => {
+    if (!error.fields?.includes("prep_default") || !bar.request()) return "";
+    if (bar.review) label.textContent = "照合できません　" + bar.review;
+    bar.error = `いつもの調剤方法を照合できません。「処方内容」で「${undo.textContent}」を押してください。`;
     return bar.error;
   };
   bar.refresh = () => {

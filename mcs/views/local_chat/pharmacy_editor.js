@@ -2950,7 +2950,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   let referenceError;
   const readError = error => {
-    if (!current && error.fields?.includes("prep_default") && defaults?.request()) return defaults.conflict();
+    const preparation = defaults?.conflict(error);
+    if (preparation) return preparation;
     if (carry && !current && !copiedFrom && error.code === "invalid_fields" && error.fields?.includes("read_carryover.disabled")) {
       return "処方は未登録です。" + carry.stop();
     }
@@ -4224,7 +4225,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         return fresh;
       };
       const joined = link && rxJoinedDecision(patientId, checked, link, decision, periods,
-        () => reviewCurrent() && canSendChoice(box?.checked, true), recheck, rxEqual);
+        () => reviewCurrent() && canSendChoice(box?.checked, true), recheck, rxEqual, defaults?.conflict);
       activeReview = joined || (current && {invalidate: () => inspection.closest("dialog")?.close()});
       choice = await approval.review({
         prescriptionPages: true,
@@ -4360,7 +4361,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     lock(false);
     if (reason && blocked && active() && (canFocusCareTarget() || form.contains(document.activeElement))) {
       focusReadingStart(next);
-    } else if (!blocked && active()) receiveIssues(positions, error.fields, true);
+    } else if (!blocked && active()) {
+      receiveIssues(positions, error.fields, true);
+      if (reason && reason === defaults?.error && navigation.ready()) focusField(defaults.undoTarget());
+    }
   };
   const stopResending = reason => {
     resend.hidden = true;

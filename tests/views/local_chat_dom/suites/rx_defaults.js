@@ -388,7 +388,7 @@ async function checkDefaultUndo() {
   } finally {h.restore();}
 }
 
-async function checkDefaultDispensing(copy) {
+async function checkDefaultDispensing(copy, recover = false) {
   const h = rxWorkspaceHarness({pharmacist: true}), crypto = sandbox.crypto;
   const version = {revision: 2, effective_on: "2026-12-01"};
   const proof = {...version, group_nos: [], exclusion_positions: [1]};
@@ -422,19 +422,20 @@ async function checkDefaultDispensing(copy) {
     await select.onchange();
     const submit = () => form.onsubmit({preventDefault() {}});
     const previews = [], digest = "c".repeat(64);
-    const invalid = [{digest}, {digest, prep_default: {...proof, revision: 3}},
+    const invalid = recover ? [] : [{digest}, {digest, prep_default: {...proof, revision: 3}},
       {digest, prep_default: {...proof, exclusion_positions: []}}, {digest: null, prep_default: proof},
       {digest: "bad", prep_default: proof}];
-    let proposal = {}, checked;
+    let proposal = {}, checked, stale = recover;
     h.writes["pharmacy/prescription.preview"] = body => {
       previews.push(body);
       const chosen = body.dispensing_link.pairs;
+      if (chosen && stale) return {ok: false, status: 400, data: {error: "invalid_fields", fields: ["prep_default"]}};
       return rxChecked(body, {dispensing_link: {source, proposals: [], pairs: chosen || [], unmatched: [], comparisons: []},
         three_layer: {layers: {dispensed: {present: true, lines: source.lines}}},
         ...(chosen ? checked : {digest: null, ...proposal})});
     };
     const reviews = h.reviews.length;
-    for (proposal of [{digest}, {prep_default: proof}, {dispensing_link: null},
+    for (proposal of recover ? [] : [{digest}, {prep_default: proof}, {dispensing_link: null},
       {dispensing_link: {source, proposals: [], pairs, unmatched: [], comparisons: []}}]) {
       await submit();
       assert.equal(h.reviews.length, reviews);
@@ -442,6 +443,8 @@ async function checkDefaultDispensing(copy) {
     }
     proposal = {};
     previews.length = 0;
+    const undo = copy ? "前回の調剤方法に戻す" : "反映分を戻す";
+    let failure;
     h.review(async opts => {
       const root = document.createElement("div"), accept = document.createElement("button");
       root.append(...opts.decision.evidence, opts.decision.field, accept);
@@ -459,10 +462,15 @@ async function checkDefaultDispensing(copy) {
           box.checked = false;
           box.onchange();
         }
-        checked = {digest, prep_default: proof};
+        checked = recover ? {digest} : {digest, prep_default: proof};
         box.checked = true;
         box.onchange();
         await settle();
+        if (stale) {
+          assert.ok(accept.disabled && !opts.collect());
+          failure = content(opts.decision.field);
+          return null;
+        }
         assert.equal(accept.disabled, false);
         return opts.collect();
       } finally {root.remove();}
@@ -471,16 +479,33 @@ async function checkDefaultDispensing(copy) {
       record: {...values, prescription_id: 61, version: 1, rp_numbers: [1], entry_method: copy ? "copy" : "manual"},
       dispensing_source: {...source, version: 5, state: "linked", prescription_id: 61, prescription_version: 1}}});
     await submit();
+    if (recover) {
+      assert.equal(h.created().length, 0);
+      assert.deepEqual(previews.at(-1).prep_default, proof);
+      assert.deepEqual(previews.at(-1).dispensing_link, {...link, pairs});
+      assert.ok(failure.includes(undo) && failure.includes("戻る"));
+      assert.ok(content(form.querySelector(".rx-next")).includes(undo));
+      const target = button(form, undo);
+      assert.equal(document.activeElement, target);
+      assert.equal(form.grid.collect().lines[0].pack_exclusion, "preference");
+      target.click();
+      assert.equal(select.value, "held-81");
+      assert.equal(form.grid.collect().lines[0].pack_exclusion, "");
+      assert.doesNotMatch(content(form.querySelector(".rx-next")), /照合できません/);
+      previews.length = 0;
+      stale = false;
+      await submit();
+    }
     assert.equal(previews.length, 1 + invalid.length + 1);
     assert.deepEqual(previews[0].dispensing_link, link);
     for (const body of previews.slice(1)) assert.deepEqual(body.dispensing_link, {...link, pairs});
     assert.equal(h.created().length, 1);
     const sent = h.created()[0][1];
-    for (const body of [...previews, sent]) assert.deepEqual(body.prep_default, proof);
+    for (const body of [...previews, sent]) assert.deepEqual(body.prep_default, recover ? undefined : proof);
     assert.deepEqual(sent.dispensing_link, {...link, pairs});
     assert.equal(sent.expected_digest, digest);
     assert.equal(sent.expected_period_digest, "9".repeat(64));
-    assert.equal(sent.values.lines[0].pack_exclusion, "preference");
+    assert.equal(sent.values.lines[0].pack_exclusion, recover ? "" : "preference");
     assert.equal(sent.values.copied_from, copy ? prior.prescription_id : undefined);
   } finally {
     if (crypto === undefined) delete sandbox.crypto;
@@ -1234,6 +1259,8 @@ module.exports.push(whenPharmacy(collected("1750 checkDefaultMembership", checkD
 module.exports.push(whenPharmacy(collected("1750 checkAppliedDefaults", checkAppliedDefaults)));
 module.exports.push(whenPharmacy(collected("1750 manual dispensing", () => checkDefaultDispensing(false))));
 module.exports.push(whenPharmacy(collected("1750 Do dispensing", () => checkDefaultDispensing(true))));
+module.exports.push(whenPharmacy(collected("1750 manual dispensing recovery", () => checkDefaultDispensing(false, true))));
+module.exports.push(whenPharmacy(collected("1750 Do dispensing recovery", () => checkDefaultDispensing(true, true))));
 module.exports.push(whenPharmacy(collected("1874 continuation manual", () => require("../rx_carryover").checkCarryover("manual"))));
 module.exports.push(whenPharmacy(collected("1887 checkNextRegularRetirement", checkNextRegularRetirement)));
 for (const mode of ["blank", "split", "exclude", "instructions", "exclude-dates", "auto-exclusion", "undo-dates", "change-kind", "change-course", "book-dates",
