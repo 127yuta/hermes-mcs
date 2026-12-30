@@ -79,6 +79,24 @@ class NextRegularOutlookTest(unittest.TestCase):
         self.assertNotIn("clear_exclusion_positions", ordinary["summary"]["packaging_plan"])
         self.assertEqual(ordinary["items"][0]["axes"]["packaging"]["action"], "unset")
 
+    def test_only_members_of_the_restored_pack_can_block_it_as_temporary(self):
+        third = regular_line("合成薬C錠1mg", "690000003", rp_no=2)
+        normal = dict(self.normal, lines=[*self.normal["lines"], third])
+        rx = self.preference()
+        rx.update(lines=[*rx["lines"], third], copy_row_ids=[1, 2, 3], onetime_exclusion_positions=[1])
+        for role in ("temporary", "bridge"):
+            for pos in (1, 2, 3):
+                with self.subTest(role=role, pos=pos):
+                    change = shaped(dict(role=role, position=pos, relation="none", confirmation="confirmed",
+                                         evidence="prescription", starts_on="2026-02-01", ends_on="2026-02-10"))
+                    result = self.run_eval(dict(rx, medication_changes=[change]), normal=normal)
+                    plan = result["summary"]["packaging_plan"]
+                    self.assertEqual(plan["action"], "restore" if pos == 3 else "unset")
+                    if pos == 3:
+                        self.assertEqual(plan["clear_exclusion_positions"], [1])
+                        self.assertEqual(plan["prep_groups"][0]["positions"], [1, 2])
+                        self.assertEqual(result["items"][2]["axes"]["packaging"]["action"], "none")
+
     def test_exclusion_and_separate_group_can_be_marked_together(self):
         rx = self.preference()
         rx["lines"][1] = dict(rx["lines"][1], one_pack=None)
@@ -126,7 +144,7 @@ class NextRegularOutlookTest(unittest.TestCase):
 
     def test_exclusion_checks_stops_on_both_members_in_draft_and_history(self):
         rx = dict(self.preference(), onetime_exclusion_positions=[1])
-        for rel in ("stop", "hold", "switch"):
+        for rel in ("stop", "hold", "switch", "replace"):
             for p in (1, 2):
                 change = dict(relation=rel, previous=dict(position=p), confirmation="pending")
                 self.assert_no_exclusion_restore(dict(rx, medication_changes=[change]))

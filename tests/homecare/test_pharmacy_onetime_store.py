@@ -120,6 +120,54 @@ class OnetimeStore(TestCase):
                       changes=[_item("switch", start="2026-11-10", role="new", previous=_ref(second, 2))])
         self.assertEqual(self.carry(second, groups=groups, lines=draft), {"action": "unset"})
         self.assertEqual(json.loads(self.column(second)), marker)
+        self.update(second, onetime={"echo": marker, "clear": True})
+        self.assertIsNone(self.column(second))
+
+    def check_temporary_member(self, change):
+        groups = [_group(1, "one_pack", ["evening", "morning"], 2)]
+        lines = _lines(SECOND)
+        lines[0]["pack_exclusion"] = "preference"
+        values, params = self.copy(self.first, SECOND, lines=lines, groups=groups, onetime={"exclusion_positions": [1]})
+        values["medication_changes"] = [change]
+        second = self.w.write("prescription.create", self.w.request(values, **params))["record"]
+        marker = second["onetime"]
+        self.assertIsNotNone(marker["normal"])
+        self.assertEqual(self.carry(second), {"action": "unset"})
+        self.assertEqual(json.loads(self.column(second)), marker)
+        self.update(second, onetime={"echo": marker, "clear": True})
+        self.assertIsNone(self.column(second))
+
+    def test_temporary_exclusion_keeps_the_mark_without_restoring_the_pair(self):
+        self.check_temporary_member(_item(start=SECOND))
+
+    def test_bridge_partner_cannot_be_restored(self):
+        self.check_temporary_member(_item(position=2, role="bridge", start=SECOND, ends_on="2026-11-10"))
+
+    def test_replacement_partner_cannot_be_restored(self):
+        self.check_temporary_member(_item("replace", role="new", position=2, previous=_ref(self.first, 2),
+                                          start=SECOND, ends_on="2026-11-10"))
+
+    def test_replacement_of_another_member_only_blocks_restoration(self):
+        second = self.marked()
+        self.w.create("2026-11-10", _lines("2026-11-10", names="C"), kind="temporary", institution="合成別院",
+                      changes=[_item("replace", start="2026-11-10", ends_on="2026-11-16", previous=_ref(second, 2))])
+        self.assertEqual(self.carry(second), {"action": "unset"})
+        self.update(second, onetime={"echo": second["onetime"], "clear": True})
+        self.assertIsNone(self.column(second))
+
+    def test_temporary_prescription_cannot_restore_a_group(self):
+        values, params = self.copy(self.first, SECOND, groups=EVENING_APART, onetime={"group_nos": [2, 3]})
+        values["prescription_kind"] = "temporary"
+        second = self.w.write("prescription.create", self.w.request(values, **params))["record"]
+        self.assertIsNotNone(second["onetime"]["normal"])
+        self.assertEqual(self.carry(second), {"action": "unset"})
+
+    def test_empty_draft_does_not_revive_the_unmarked_partner(self):
+        groups = [_group(1, "one_pack", ["evening", "morning"], 2)]
+        lines = _lines(SECOND)
+        lines[0]["pack_exclusion"] = "preference"
+        second = self.register(self.first, SECOND, lines=lines, groups=groups, onetime={"exclusion_positions": [1]})
+        self.assertEqual(self.carry(second, groups=[]), {"action": "unset"})
 
     def test_exclusion_with_group_can_be_remade_and_cleared_without_changing_lines(self):
         groups = [_group(1, "separate", ["evening", "morning"], 2)]
