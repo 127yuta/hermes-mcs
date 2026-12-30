@@ -4140,11 +4140,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
           sourceVersions: dispensingReads, patientCaution: form.patientCaution, submission, pharmacist: canConfirmNew(),
         });
       const box = periods?.box;
-      const accept = () => {
-        if (decision) return (removed.length ? "項目を外して" : "") + "別処方として登録" + (box?.checked ? "・期間確定" : "");
-        if (removed.length) return current ? "項目を外して保存" : box?.checked ? "項目を外して登録・期間確定" : "項目を外して登録";
-        if (link) return box?.checked ? "一緒に登録・期間確定" : "一緒に登録";
-        return current ? "変更を保存" : box?.checked ? "登録して服用期間を確定" : "処方を登録";
+      const accept = (confirm = box?.checked) => {
+        if (decision) return (removed.length ? "項目を外して" : "") + "別処方として登録" + (confirm ? "・期間確定" : "");
+        if (removed.length) return current ? "項目を外して保存" : confirm ? "項目を外して登録・期間確定" : "項目を外して登録";
+        if (link) return confirm ? "一緒に登録・期間確定" : "一緒に登録";
+        return current ? "変更を保存" : confirm ? "登録して服用期間を確定" : "処方を登録";
       };
       const displayLines = checked.lines.map((line, index) => ({
         ...line, selectedIngredient: rows[index].selectedIngredient, selectedProduct: rows[index].selectedProduct,
@@ -4216,7 +4216,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       choice = await approval.review({
         prescriptionPages: true,
         title: current ? "処方の変更を確認" : "処方の登録を確認", fields: details, controls,
-        accept: accept(), decision: joined || decision,
+        accept: accept(), acceptSize: box ? accept(true) : null, decision: joined || decision,
         collect: problems => {
           if ((release && !release.checked) || (carry && !carry.checked) || (separate && !separate.checked)) return null;
           const registration = (joined || decision)?.collect(problems);

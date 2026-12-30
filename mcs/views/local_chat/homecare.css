@@ -1399,7 +1399,7 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 .rx-registration-reason select { min-height: var(--size-44); max-width: 100%; }
 @media (max-width: 560px) {
   .rx-registration-reason { flex-basis: 100%; }
-  .rx-registration-reason select { flex: auto; }
+  .rx-registration-reason select { flex: auto; height: auto; padding-inline: var(--space-2); }
 }
 /* Use the available desktop width for the seven columns in prescription reviews. */
 .action-review:has(.rx-table) { width: min(66rem, calc(100% - 24px)); }

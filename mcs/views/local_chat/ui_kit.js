@@ -244,9 +244,15 @@ function reviewDate(label, day, {min = "", max = ""} = {}) {
 // before it can cover the reason being typed. Keep the patient's identity when it fits.
 function fitReview(details, header, content) {
   const subject = header.querySelector(".review-subject"), notes = [...content.querySelectorAll("textarea")];
+  let available;
   function reveal(target) {
-    if (target && content.contains(target) && target.closest("dialog") === details.closest("dialog"))
-      target.scrollIntoView({block: "nearest", inline: "nearest"});
+    // The tabpanel can take focus between pressing a label and releasing it.
+    // Scrolling the panel itself then moves the label out from under the pointer.
+    if (!target || target === content || !content.contains(target) || target.closest("dialog") !== details.closest("dialog")) return;
+    // A centered checkbox can be visible while the last line of its label is still below the actions.
+    const label = target.closest(".rx-confirm-periods");
+    const field = label && label.offsetHeight <= available ? label : target;
+    field.scrollIntoView({block: "nearest", inline: "nearest"});
   }
   // Native date controls can focus an internal segment while leaving the bottom of the field clipped.
   details.addEventListener("focusin", event => {
@@ -257,6 +263,7 @@ function fitReview(details, header, content) {
     const patient = subject && subject.offsetHeight <= height - 96 ? subject.offsetHeight : 0;
     const required = Math.max(96, ...notes.map(note => note.offsetHeight + 14));
     const keep = header.offsetHeight <= height - required ? header.offsetHeight : patient;
+    available = height - keep - 4;
     for (const note of notes) note.style.maxHeight = `${Math.max(44, height - patient - 14)}px`;
     header.style.top = `${keep - header.offsetHeight}px`;
     details.style.scrollPaddingBlockStart = `${keep + 4}px`;
@@ -563,7 +570,7 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
   return observer;
 }
 
-function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null,
+function reviewAction({title, fields, description = "", estimate = "", accept, acceptSize = null, reason = null, controls = [], collect = null,
   owner = reviewOwner(), prescriptionPages = false, decision = null, signal = null}) {
   if (signal?.aborted) return Promise.resolve(null);
   const seq = ++reviewSequence;
@@ -608,6 +615,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
   details.tabIndex = -1;
   details.autofocus = true;
   const actions = el("div", null, "review-actions", cancel, send);
+  if (acceptSize) actions.append(el("span", null, "button review-accept-size", {"aria-hidden": "true", "data-label": acceptSize}));
   if (decision) {
     cancel.textContent = decision.cancel;
     decision.bind(send);
