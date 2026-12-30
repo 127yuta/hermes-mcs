@@ -5,8 +5,20 @@ const RX_EP_DUMMY = "0X0XXXXXXXXX0000";
 const RX_EP_EDITION = "20251101";
 const rxUsageKey = value => value.normalize("NFKC").toUpperCase().replace(/\s+/g, "");
 const rxUsageNumber = value => /^[0-9０-９]{1,3}$/.test(value) ? Number(rxUsageKey(value)) : 0;
+function rxDirectionMasterMatches(line, entry) {
+  const dir = line.direction;
+  return Boolean(dir?.edition === RX_EP_EDITION && dir.code && dir.code !== RX_EP_DUMMY &&
+    entry?.code === dir.code && entry.name === line.usage);
+}
 function rxDirectionFormConflict(entry, form) {
   return Boolean(form && entry?.forms?.length && !entry.forms.includes(form));
+}
+function rxDirectionCountConflict(entry, count) {
+  return count != null && count !== "" &&
+    Boolean(entry?.per_day && Number(count) !== entry.per_day || entry?.variable || entry?.as_needed);
+}
+function rxDirectionFormWarning(editing) {
+  return "用法と剤形が一致しません。" + (editing ? "用法か剤形を選び直してください。" : "原本を確認してください。");
 }
 function rxExtraLabels(entry) {
   if (!entry) return [];
@@ -287,8 +299,7 @@ function rxSupplementFields(saved, changed) {
 function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOneDrug}) {
   const dir = first.direction;
   const entry = first.direction_master;
-  const official = dir?.edition === RX_EP_EDITION && dir.code !== RX_EP_DUMMY && entry?.code === dir.code &&
-    entry?.name === first.usage && Array.isArray(entry?.forms) && entry.forms.length > 0;
+  const official = rxDirectionMasterMatches(first, entry) && Array.isArray(entry.forms) && entry.forms.length > 0;
   let selected = dir?.code ? {...(official ? entry : {}), code: dir.code, name: first.usage, edition: dir.edition} : null;
   // Only a pick in this list applies to these rows. A copied direction carries no such choice.
   let chosenFor = null;
@@ -306,8 +317,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOne
   const supplements = rxSupplementFields(dir?.supplements, periodChanged);
   const warn = el("p", "", "rx-direction-warning hc-caution", {role: "status"});
   const shortcut = el("span", "", "rx-usage-number");
-  const countConflict = () => perDay.value && (selected?.per_day && Number(perDay.value) !== selected.per_day ||
-    selected?.variable || selected?.as_needed);
+  const countConflict = () => rxDirectionCountConflict(selected, perDay.value);
   const countProblem = () => {
     if (countConflict()) return RX_EP_ERRORS.per_day;
     if (selected?.specify_count && !(Number(perDay.value) >= 11)) {
@@ -348,7 +358,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOne
     code.textContent = text;
     if (shortcut.textContent) usage.setAttribute("aria-description", shortcut.textContent);
     else usage.removeAttribute("aria-description");
-    warn.textContent = conflict ? "用法と剤形が一致しません。用法か剤形を選び直してください。" :
+    warn.textContent = conflict ? rxDirectionFormWarning(true) :
       countConflict() ? "用法と1日の回数を確認してください。" : "";
     status.textContent = "";
     perDay.readOnly = fixed;
@@ -414,10 +424,11 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOne
   });
   // Keep known form conflicts visible. Free text and unverified codes need a
   // new choice when the form changes, including when a draft sets it directly.
-  // Returning to the original form restores the cleared choice unless the text was edited.
+  // Returning to the original form restores cleared original text unless it was edited.
+  // A code that could not be verified against the current master is never restored.
   const checkForm = () => {
     if (selected && selectedForm !== form.value && !selected.forms?.length) {
-      cleared = {selected, form: selectedForm, shortcut: shortcut.textContent};
+      if (selected.code === RX_EP_DUMMY) cleared = {selected, form: selectedForm, shortcut: shortcut.textContent};
       clear();
     } else if (!composing && !selected && cleared && form.value === cleared.form && usage.value === cleared.selected.name) {
       selected = cleared.selected;

@@ -13,6 +13,59 @@ export const chatLabels = release => shows("mcsChat", release)
   ? {button: /^MCS ?チャット$/, heading: "MCSチャット"}
   : {button: /^チャット$/, heading: "チャット"};
 
+// Match the actual synthetic copy source, not just text beginning with "前回".
+// HEAD may exercise either the old main or the newer release-branch UI.
+export function previousDoOrigin(release, source, today, versionedMode = false) {
+  const {issued_on: issued, version} = source ?? {};
+  const day = new Date(issued + "T00:00:00Z");
+  assert(typeof issued === "string" && /^\d{4}-\d{2}-\d{2}$/.test(issued)
+    && Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === issued, "invalid previous prescription date");
+  assert(Number.isSafeInteger(version) && version > 0, "invalid previous prescription version");
+  const asOf = new Date(today + "T00:00:00Z");
+  assert(typeof today === "string" && /^\d{4}-\d{2}-\d{2}$/.test(today) && Number.isFinite(asOf.getTime())
+    && asOf.toISOString().slice(0, 10) === today, "invalid check date");
+  const year = day.getUTCFullYear(), label = (year === Number(today.slice(0, 4)) ? "" : year + "/")
+    + (day.getUTCMonth() + 1) + "/" + day.getUTCDate() + "(" + "日月火水木金土"[day.getUTCDay()] + ")";
+  const old = "前回 " + label + " から作成";
+  const current = old + "（全行・第" + version + "版）";
+  const forms = versionedMode || release !== "HEAD" && number(release) >= number("v1.5.4") ? [current]
+    : release === "HEAD" ? [old, current] : [old];
+  const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Unlike $, this also rejects a trailing newline or any appended text.
+  return new RegExp("^(?:" + forms.map(escape).join("|") + ")(?![\\s\\S])");
+}
+
+// The browser operates on the demo's own isolated worker and its synthetic patient.
+// Keep only the fields required to check the copy's identity and history.
+async function demoPrescriptionHistory(page) {
+  return page.evaluate(async () => {
+    const reply = await fetch("api/hc/pharmacy/prescriptions?patient=1");
+    if (!reply.ok) throw new Error("could not read demo prescription history");
+    const {items} = await reply.json();
+    return items.map(({prescription_id, patient_id, issued_on, version, copied_from, copy_origin, voided_at}) =>
+      ({prescription_id, patient_id, issued_on, version, copied_from: copied_from ?? null,
+        copy_origin: copy_origin ?? null, voided_at: voided_at ?? null}));
+  });
+}
+
+export function checkPreviousDoSaved(before, after, release, hasVersionedLabel) {
+  assert.equal(before.length, 3, "wrong number of source prescriptions");
+  assert.equal(after.length, 4, "wrong number of saved prescriptions");
+  const [source] = before, [created, ...unchanged] = after;
+  assert(before.every(item => item.patient_id === 1) && created.patient_id === 1, "wrong demo prescription patient");
+  const positive = value => Number.isSafeInteger(value) && value > 0;
+  assert([...before, created].every(item => positive(item.prescription_id) && positive(item.version))
+    && new Set(before.map(item => item.prescription_id)).size === before.length, "invalid demo prescription identity");
+  assert.equal(created.version, 1, "the copied prescription is not a new edition");
+  assert(!before.some(item => item.prescription_id === created.prescription_id), "the previous prescription was overwritten");
+  assert.equal(created.copied_from, source.prescription_id, "incorrect previous prescription source");
+  if (hasVersionedLabel || release !== "HEAD" && number(release) >= number("v1.5.3") || created.copy_origin !== null) {
+    assert.equal(created.copy_origin?.kind, "previous_do", "incorrect previous prescription copy kind");
+    assert.equal(created.copy_origin?.source_version, source.version, "incorrect previous prescription version");
+  }
+  assert.deepEqual(unchanged, before, "the previous prescriptions were changed");
+}
+
 const entered = {name: "見本 つばさ", phone: "000-0000-0000", memo: "見本の訪問メモ", clinic: "見本外来クリニック"};
 export const contextOptions = {viewport: {width: 1366, height: 850}, locale: "ja-JP", timezoneId: "Asia/Tokyo", serviceWorkers: "block"};
 const narrow = {width: 390, height: 844};
@@ -132,6 +185,10 @@ export function board(page, version, release = version.tag) {
   }
   async function addPrescription() {
     await openPrescriptions(3);
+    const before = await demoPrescriptionHistory(page);
+    assert.equal(before.length, 3, "wrong number of source prescriptions");
+    assert(before.every(item => item.patient_id === 1 && !item.voided_at), "unexpected demo prescription history");
+    const source = before[0];
     await page.getByRole("button", {name: /処方を受け付ける/}).click();
     const linesTab = page.getByRole("tab", {name: "処方内容"});
     const receptionTab = page.getByRole("tab", {name: "受付・処方元"});
@@ -141,9 +198,16 @@ export function board(page, version, release = version.tag) {
     await page.getByRole("listbox", {name: "薬剤の候補"}).getByRole("option").nth(7).waitFor();
     await medicine.fill("");
     if (await receptionTab.count()) await receptionTab.click();
-    await page.getByRole("button", {name: /前回Do/}).first().click();
+    const previousDo = page.getByRole("button", {name: /前回Do/}).first();
+    // HEAD can use either UI, but an explicit full-copy button promises the new edition label.
+    const versionedMode = await previousDo.getByText("前回Do（全行）", {exact: true}).count() > 0;
+    const originLabel = previousDoOrigin(release, source, today, versionedMode);
+    await previousDo.click();
     // Copying checks the patient and prescription asynchronously. An edit during that read cancels the copy.
-    await page.locator(".rx-origin-note").filter({hasText: /^前回 .+ から作成$/}).waitFor({state: "attached"});
+    const origin = page.locator(".rx-origin-note").filter({hasText: originLabel});
+    await origin.waitFor({state: "attached"});
+    const copiedLabel = await origin.textContent();
+    assert.match(copiedLabel, originLabel, "incorrect previous prescription origin label");
     if (await linesTab.count()) await linesTab.click();
     assert((await medicine.inputValue()).trim(), "previous prescription was not copied");
     if (await receptionTab.count()) await receptionTab.click();
@@ -152,6 +216,7 @@ export function board(page, version, release = version.tag) {
     await button(/^(登録前に確認|登録内容を確認して登録|登録)$/).click();
     await button("処方を登録").click();
     await prescriptions(4);
+    checkPreviousDoSaved(before, await demoPrescriptionHistory(page), release, copiedLabel.includes("（全行・第"));
   }
   // The visit screen is used on a phone. Come back to it through the start screen each time.
   async function openMemo(expected) {

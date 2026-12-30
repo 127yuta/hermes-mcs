@@ -378,6 +378,10 @@ def append_version_tx(db, registry, patient_id, read_source_id, *, actor, allowe
                                        prescription_version=prescription_version, pairs=pairs)
     cleaned_instructions = None
     if instructions is not None:
+        # Notebook edits have no minute-capable writer. Linking without replacing the edition stays possible.
+        instruction_store.attach(db, "dispensing", [header])
+        if instruction_rules.has_prn_interval_minutes(header.get("instructions")):
+            raise ValueError("stale_client")
         source_rows = [dict(row) for row in db.execute(
             "SELECT rp_no,form FROM pharmacy_dispensing_source_lines WHERE read_source_id=? ORDER BY position",
             (read_source_id,))]

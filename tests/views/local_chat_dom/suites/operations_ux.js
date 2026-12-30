@@ -1269,7 +1269,11 @@ async function checkPrescriptionDraftGuard() {
       if (scenario === "renamed") h.model.patientIdentity = {...h.patient, name: "合成 変更後"};
       finish({patient});
       await read;
-      assert.match(content(form), /患者の情報が変わったため写していません/);
+      // A patient switched during the read is reported on the form that asked (9b775b2edc).
+      assert.match(content(form), /患者の情報が変わったため写していません/, scenario);
+      if (scenario === "switch") assert.equal(h.model.patient, 2);
+      assert.doesNotMatch(content(form), /前回の処方を読み込んでいます/);
+      assert.equal(form.querySelector(".rx-do").disabled, false);
       assert.equal(form.querySelector('[name="drug_name"]').value, "入力中の薬");
       assert.equal(form.querySelector('[name="institution"]').value, "");
       assert.equal(h.created().length, 0);
