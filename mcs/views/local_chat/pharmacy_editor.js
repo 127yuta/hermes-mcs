@@ -2449,8 +2449,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     changed();
     return true;
   };
-  // A start typed before the first preview has no basis yet. Ask what the server
-  // would have offered for those blank periods. Never use this preview for saving.
+  // A course edit invalidates the comparison even for a retyped suggestion.
+  // Probe blank periods for display only, preserving the actual origin for saving.
+  const manuallyEntered = rp => ["manual", "manual_retype_auto"].includes(rp.periodOrigin);
   const compareManualStarts = async (submission, active) => {
     const {input, periods, submitted} = submission;
     if (!canCompareStarts(submission) || copySource?.voided_at || !copySource?.period_confirmed_at || !copySource.period_confirmed_by ||
@@ -2458,7 +2459,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const manual = new Set();
     for (const {rp, row} of submitted.sent) {
       const end = copySource.lines[row.loadedPosition - 1]?.ended_on;
-      if (rp.periodOrigin === "manual" && rp.inputs.form.value === "1" && rxCarryDay(rp.inputs.started_on.value) &&
+      if (manuallyEntered(rp) && rp.inputs.form.value === "1" && rxCarryDay(rp.inputs.started_on.value) &&
           !startBasis?.dates.has(rp) && rxCarryDay(end)) manual.add(rp);
     }
     if (!manual.size) return;

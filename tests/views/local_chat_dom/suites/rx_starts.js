@@ -241,38 +241,42 @@ async function checkRegularStarts() {
 async function checkStartDifferences() {
   const next = "2026-12-18";
   for (const mode of ["choose", "manual", "stale", "mixed", "missing", "invalid", "blocked", "unverified", "auto",
+    "retypeAuto", "retypeChoice",
     "earlyGap", "earlyOverlap", "earlyClear", "earlyChange", "earlyPatient", "earlyVersion", "earlyUnconfirmed",
     "earlyAutoBefore", "earlyAutoMixed", "earlyAutoVersion", "earlyAutoPartial",
     "earlyExcluded", "earlyFailure", "earlySame", "earlyKey"]) {
     const h = rxWorkspaceHarness({pharmacist: true});
     try {
+      const retype = mode.startsWith("retype");
       const lines = [1, 2].map(i => rxElectronicLine("合成錠" + i, {drug_code: String(690000001 + i),
-        started_on: "2026-12-11", ended_on: "2026-12-17"}));
+        days: retype ? 14 : 7, started_on: retype ? "2026-12-04" : "2026-12-11", ended_on: "2026-12-17"}));
       const source = rxPreviousRecord({lines, rp_numbers: [1, 1], effective_source_id: 31, prep_groups: [], mixes: []});
       if (mode === "earlyUnconfirmed") source.period_confirmed_at = null;
-      const early = mode.startsWith("early"), auto = mode === "auto" || mode.startsWith("earlyAuto");
+      const early = mode.startsWith("early"), auto = mode === "auto" || mode === "retypeAuto" || mode.startsWith("earlyAuto");
       let release;
       h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
       h.writes["pharmacy/prescription.preview"] = async body => {
         if (!body.regular_starts) return rxChecked(body);
         if (mode === "earlyFailure") throw new Error("合成の照合失敗");
-        if (!release && ["earlyClear", "earlyChange", "earlyPatient", "earlyVersion", "earlySame", "earlyKey"].includes(mode)) {
+        const moved = retype && body.values.lines[1].rp_no === 2;
+        if (!release && (moved || ["earlyClear", "earlyChange", "earlyPatient", "earlyVersion", "earlySame", "earlyKey"].includes(mode))) {
           await new Promise(resolve => {release = resolve;});
         }
-        const entries = lines.map((line, i) => ({position: i + 1, rp_no: 1, previous_ended_on: line.ended_on,
+        const entries = lines.map((line, i) => ({position: i + 1, rp_no: body.values.lines[i].rp_no, previous_ended_on: line.ended_on,
           reference_started_on: next, decision: auto ? "auto_initial" : "reference_only",
           reasons: auto ? [] : ["issued_on_after_next_day", "period_conflict", "shared_period"],
           ...(!auto && {before_issued_diff: 1, paper_source_check_required: true, start_choices: [
             {kind: "from_previous_next_day", label: "前回終了翌日から", started_on: next},
             {kind: "specify_start_date", label: "開始日を指定", started_on: null}]})}));
-        if (mode === "earlyExcluded") entries[1].decision = "excluded";
+        if (mode === "earlyExcluded" || retype && body.values.lines[0].days === 28) entries[1].decision = "excluded";
         if (mode === "mixed") entries[1].start_choices[0].started_on = "2026-12-16";
         if (mode === "missing") delete entries[1].start_choices;
         if (mode === "invalid") entries[1].previous_ended_on = "2026-11-31";
         if (mode === "blocked") entries[1].reasons.push("period_unconfirmed");
         const carryover = auto ? {patient_id: 1, source_key: "source:31", prescription_id: 7, version: 3,
           targets: [1, 2].map(number => ({target: {scope: "line", number}, source: {scope: "line", number},
-            on: next, through: "2026-12-24", fields: ["started_on", "ended_on"], manual: []}))} : null;
+            on: next, through: body.values.lines[0].days === 28 ? "2027-01-14" : retype ? "2026-12-31" : "2026-12-24",
+            fields: ["started_on", "ended_on"], manual: []}))} : null;
         if (mode === "earlyAutoMixed") entries[1].decision = "excluded";
         if (mode === "earlyAutoVersion") carryover.version++;
         if (mode === "earlyAutoPartial") carryover.targets.pop();
@@ -331,11 +335,71 @@ async function checkStartDifferences() {
       }
       h.flush();
       await settle();
-      assert.equal(started_on.value, mode === "auto" ? next : "", mode);
+      assert.equal(started_on.value, auto ? next : "", mode);
       if (["mixed", "missing", "invalid", "blocked", "unverified"].includes(mode)) {
         assert.doesNotMatch(content(band), /前回終了翌日から/);
         h.type(form, "2026-12-20", started_on);
         assert.doesNotMatch(content(rp), /空白2日/);
+        continue;
+      }
+      if (retype) {
+        if (!auto) button(band, "前回終了翌日から").click();
+        const preview = async () => {await settle(); h.flush(); await settle();};
+        const probes = () => h.posts.filter(([, body]) => body.regular_starts).length;
+        await preview();
+        assert.equal(started_on.value, next);
+        h.type(form, "2026-12-20", started_on);
+        await preview();
+        assert.match(content(rp), /空白2日/);
+        assert.equal(probes(), 1);
+        button(form, "日数だけ違う").click();
+        h.type(form, "28", form.querySelector('[name="bulk_days"]'));
+        button(form, "日数を反映").click();
+        assert.doesNotMatch(content(rp), /空白2日/);
+        await preview();
+        assert.equal(ended_on.value, "2027-01-16");
+        assert.doesNotMatch(content(rp), /空白2日/);
+        if (auto) h.type(form, "14", rp.inputs.days);
+        else button(form, "日数を戻す").click();
+        await preview();
+        assert.equal(started_on.value, "2026-12-20");
+        assert.equal(ended_on.value, "2027-01-02");
+        assert.equal(rp.periodOrigin, "manual_retype_auto");
+        assert.match(content(rp), /空白2日.*原本で確認/s);
+        assert.equal(probes(), 3);
+        assert.doesNotMatch(content(band), /前回終了翌日から/);
+        if (auto) {
+          form.grid.moveRow(form.grid.rows()[1], null);
+          await preview();
+          assert.equal(form.grid.rps().length, 2);
+          assert.doesNotMatch(content(rp), /空白2日/);
+          button(form, "行の操作を戻す").click();
+          release();
+          await settle();
+          assert.doesNotMatch(content(rp), /空白2日/);
+          await preview();
+          assert.match(content(rp), /空白2日/);
+          await button(form, "同じ内容").onclick();
+          await settle();
+          const [[, saved]] = h.created();
+          assert.ok(saved.period_origins.every(item => item.origin === "manual_retype_auto"));
+          assert.ok(saved.values.lines.every(line => line.started_on === "2026-12-20" && line.ended_on === "2027-01-02"));
+          assert.equal(saved.carryover, undefined);
+          assert.equal(!!saved.confirm_periods, false);
+          continue;
+        }
+        h.type(form, "", ended_on);
+        await preview();
+        assert.equal(ended_on.value, "");
+        assert.equal(probes(), 3);
+        h.type(form, "", started_on);
+        h.type(form, "28", rp.inputs.days);
+        await preview();
+        assert.equal(started_on.value, "");
+        assert.equal(ended_on.value, "");
+        assert.equal(rp.periodOrigin, "cleared");
+        assert.doesNotMatch(content(rp), /空白2日/);
+        assert.equal(probes(), 3);
         continue;
       }
       if (mode !== "auto") {
