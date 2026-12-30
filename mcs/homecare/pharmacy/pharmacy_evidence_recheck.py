@@ -14,7 +14,8 @@ _CHECKED = {"confirmed_at", "checked_at", "rechecked_at", "reviewed_at", "last_v
 _ANSWER = "version status answered_at answer_digest reflected_version reflected_scope cancelled_at withdrawn"
 _COUNT = {"quantity_changed": "quantity remaining", "unit_changed": "unit", "scope_changed": "scope confirmed_scope candidate_lines",
           "place_changed": "storage place place_kind", "version_changed": "version effective_version valid_version visit_version",
-          "observed_at_changed": "observed_at recorded_at visit_date", "count_state_changed": "reuse taken_at taken_quantity recounted_on cleared reasons removals"}
+          "observed_at_changed": "observed_at recorded_at visit_date",
+          "count_state_changed": "reuse taken_at taken_quantity recounted_on cleared reasons removals"}
 
 
 def _id(value):
@@ -50,9 +51,9 @@ def _boundary(a, b):
     if b.get("fetched_at") is not None or b.get("resumed_at") is not None:
         try:
             aware, when = _stamp(b.get("fetched_at"))
-            for value in (b.get("resumed_at"), a.get("captured_at")):
-                if value is not None and (_stamp(value)[0] != aware or when < _stamp(value)[1]):
-                    return "stale_response"
+            dates = (b.get("resumed_at"), a.get("captured_at"))
+            if any(zone != aware or when < t for zone, t in map(_stamp, (v for v in dates if v is not None))):
+                return "stale_response"
         except (ValueError, TypeError, OverflowError):
             return "stale_response"
 
@@ -69,8 +70,8 @@ def _ids(values):
     return set(values)
 
 
-def _position(row):
-    return row.get("position") if row.get("line_no") is None else row["line_no"]
+def _position(row, key="line_no"):
+    return row.get(key) if row.get(key) is not None else row.get("position" if key == "line_no" else "line_no")
 
 
 def _match(row, targets, links, rx=None):
@@ -99,7 +100,7 @@ def _match(row, targets, links, rx=None):
         for k, t in targets.items():
             if rid is not None and (not _id(rid) or rid != t.get("prescription_id")):
                 continue
-            target_line = _position(t) if ref.get("line_no") is not None else t.get("position", _position(t))
+            target_line = _position(t, "position" if ref.get("line_no") is None else "line_no")
             if line is not None and (not _id(line) or line != target_line):
                 continue
             if drug is None or _id(drug) and drug == t.get("drug_key"):
@@ -149,18 +150,17 @@ def _index(snap, section, targets, links, visits, days):
     return indexed
 
 
-def _uses(row):
-    uses = _rows(row.get("uses", ()))
-    by_id = {use.get("use_id"): use for use in uses}
-    if len(uses) != len(by_id) or not all(map(_id, by_id)):
+def _unique(rows, field, numbered=False):
+    result = {r.get(field, i if numbered else None): r for i, r in enumerate(_rows(rows), 1)}
+    if len(result) != len(rows) or not all(map(_id, result)):
         raise ValueError("invalid_evidence")
-    return by_id
+    return result
 
 
 def _diff(section, a, b):
     old, new = a or {}, b or {}
     if section == "counts":
-        left, right = _uses(old), _uses(new)
+        left, right = (_unique(r.get("uses", ()), "use_id") for r in (old, new))
         if not a or not b:
             return ["count_added" if b else "evidence_cancelled"]
         reasons = [r for r, names in _COUNT.items() if _fields(a, names) != _fields(b, names)]
@@ -181,34 +181,31 @@ def _diff(section, a, b):
             return ["inquiry_answered_pending"]
         return ["inquiry_changed" if a else "inquiry_added"]
     if section == "observations":
-        if not b or b.get("cancelled") and not old.get("cancelled"):
-            return ["observation_cancelled"]
-        if not a:
-            return ["observation_added"]
+        if not a or not b or b.get("cancelled") and not old.get("cancelled"):
+            return ["observation_added" if not a else "observation_cancelled"]
         before, after = a.get("packet") or {}, b.get("packet") or {}
-        reasons = []
-        if sorted(_rows(before.get("members", ())), key=repr) != sorted(_rows(after.get("members", ())), key=repr):
-            reasons.append("packet_members_changed")
-        if before.get("packets_per_dose") != after.get("packets_per_dose"):
-            reasons.append("packets_per_dose_changed")
+
+        def members(packet):
+            return sorted(_rows(packet.get("members", ())), key=lambda r: repr(sorted(r.items())))
+        reasons = [r for r, x, y in (("packet_members_changed", members(before), members(after)),
+                                     ("packets_per_dose_changed", before.get("packets_per_dose"), after.get("packets_per_dose")))
+                   if x != y]
         if _fields(a, "observed_at recorded_visit_date visit_date") != _fields(b, "observed_at recorded_visit_date visit_date"):
             reasons.append("observed_at_changed")
         if b.get("stale") and not a.get("stale"):
             reasons.append("observation_stale")
         names = "starts_on ends_on timing result place place_kind source current witnessed targets stale cancelled visit_cancelled"
+        names += " version current_visit_version"
         if _fields(a, names) != _fields(b, names) or _fields(before, "starts_on ends_on") != _fields(after, "starts_on ends_on"):
             reasons.append("old_packet_revised")
         return reasons
     if not b or b.get("status") == "cancelled" and old.get("status") != "cancelled":
         return ["evidence_cancelled"]
     if section == "prescriptions":
-        if not a:
-            return ["prescription_added"]
-        fields = "instruction_version instruction_digest receipt_instruction"
-        if _fields(a, fields) != _fields(b, fields):
-            return ["receipt_instruction_changed"]
-        fields = "version content_digest issued_on voided_at cancelled"
-        return ["prescription_changed"] if _fields(a, fields) != _fields(b, fields) else []
+        fields = (("instruction_version instruction_digest receipt_instruction", "receipt_instruction_changed"),
+                  ("issued_on voided_at cancelled status", "prescription_changed"), ("lines", "lines_changed"),
+                  ("version content_digest", "prescription_changed"))
+        return ["prescription_added"] if not a else next(([r] for f, r in fields if _fields(a, f) != _fields(b, f)), [])
     if section == "visits":
         visit = "visit_date status state leftover_none has_report visit_version check_version record_version target_ids"
         return ["visit_changed"] if not a or _fields(a, visit) != _fields(b, visit) else []
@@ -245,20 +242,23 @@ def _compare(a, b, targets, board):
                     raise ValueError("invalid_evidence")
                 tids = before | after
                 try:
-                    reasons = _diff(section, old, new)
+                    reasons = _diff(section, old, new) or (["scope_changed"] if before != after else [])
                 except (ValueError, TypeError, AttributeError):
                     reasons = ["invalid_evidence"]
-                if not reasons and before != after:
-                    reasons = ["scope_changed"]
                 if section == "prescriptions":
                     if not old:
                         peers = days.get((new.get("source_key", b["source_key"]), new.get("issued_on")), set())
                         if peers or new.get("same_day_sheet"):
                             reasons = ["same_day_sheet_added"]
                             tids.update(peers)
-                    elif new and old.get("lines") != new.get("lines") and "receipt_instruction_changed" not in reasons:
-                        by_line = [{_position(r): r for r in _rows(rx.get("lines", ()))} for rx in (old, new)]
-                        tids = {k for k in tids if by_line[0].get(_position(targets[k])) != by_line[1].get(_position(targets[k]))}
+                    elif reasons == ["lines_changed"]:
+                        def affected(rx):
+                            rows = _rows(rx.get("lines", ()))
+                            field = "position" if rows and all(_id(r.get("position")) for r in rows) else "line_no"
+                            indexed = _unique(rows, field, numbered=True)
+                            return {k: indexed.get(_position(targets[k], field)) for k in tids}
+                        l_rows, r_rows = affected(old), affected(new)
+                        tids = {k for k in tids if l_rows[k] != r_rows[k]}
                         reasons = ["prescription_changed"]
                 ref = {"kind": "count" if section == "counts" else key[0].removesuffix("_id"), "id": key[1]}
                 for tid in tids & selected.keys():
@@ -279,30 +279,27 @@ def _compare(a, b, targets, board):
 
 
 def _summarize(targets, board):
-    groups, neighbours = {k: defaultdict(list) for k in _GROUPS}, defaultdict(dict)
+    groups = {key: defaultdict(list) for key in _GROUPS}
     for k, target in targets.items():
         for field, buckets in groups.items():
             for group in _ids(target.get(field, ())):
                 buckets[group].append(k)
-    for field, buckets in groups.items():
-        for members in buckets.values():
-            for k in members:
-                neighbours[k].update(dict.fromkeys(members, _GROUPS[field]))
     for axis in AXES:
         direct = {k: axes[axis]["status"] for k, axes in board.items()}
         for src in sorted((k for k in direct if direct[k] != "unchanged"), key=repr):
             queue, seen = [src], {src}
             for k in queue:
-                for dest, reason in neighbours[k].items():
-                    if dest not in seen:
-                        queue.append(dest)
-                        seen.add(dest)
-                        if _RANK[direct[dest]] < _RANK[direct[src]]:
-                            cell = board[dest][axis]
-                            cell["status"] = max(cell["status"], direct[src], key=_RANK.get)
-                            cell["propagated_from"].append(src)
-                            if reason not in cell["reasons"]:
-                                cell["reasons"].append(reason)
+                peers = {p: reason for field, reason in _GROUPS.items()
+                         for group in targets[k].get(field, ()) for p in groups[field][group] if p not in seen}
+                seen.update(peers)
+                queue.extend(peers)
+                for dest, reason in peers.items():
+                    if _RANK[direct[dest]] < _RANK[direct[src]]:
+                        cell = board[dest][axis]
+                        cell["status"] = max(cell["status"], direct[src], key=_RANK.get)
+                        cell["propagated_from"].append(src)
+                        if reason not in cell["reasons"]:
+                            cell["reasons"].append(reason)
     rows = {}
     for k, axes in board.items():
         keep = {ax: cell["status"] == "unchanged" for ax, cell in axes.items()}
@@ -324,14 +321,10 @@ def compare_snapshots(adopted, current):
     try:
         if reason := _boundary(adopted, current):
             return dict(closed, boundary_reasons=[reason])
-        targets = {}
-        for item in _rows(adopted["targets"]):
-            k = item["target_id"]
-            if not _id(k) or k in targets or not _ids(item.get("confirmed_manual_axes", ())) <= set(AXES):
+        targets = _unique(adopted["targets"], "target_id")
+        for item in targets.values():
+            if _ids(item.get("confirmed_manual_axes", ())) - set(AXES) or _ids(item.get("adopted_sources", ())) - _SCOPES.keys():
                 raise ValueError
-            if _ids(item.get("adopted_sources", ())) - _SCOPES.keys():
-                raise ValueError
-            targets[k] = item
         board = {k: {axis: dict(status="unchanged", reasons=[], evidence_refs=[], propagated_from=[]) for axis in AXES}
                  for k in targets}
         _compare(adopted, current, targets, board)

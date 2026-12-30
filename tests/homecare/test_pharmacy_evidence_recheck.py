@@ -46,6 +46,12 @@ def test_count_variations_and_adopted_source_isolation():
     positions = _base(observations=[dict(observation_id=1, targets=[dict(prescription_id="rx-1", position=2)])])
     positions["targets"][0]["position"], positions["targets"][1]["position"] = 2, 3
     _check(positions, dict(positions, observations=[]), "observation_cancelled", P)
+    rx = dict(prescription_id="rx-1", lines=[dict(position=2, dose=1), dict(position=3, dose=2)])
+    positions["prescriptions"] = [rx]
+    changed = dict(rx, lines=[dict(position=2, dose=3), rx["lines"][1]])
+    _check(positions, dict(positions, prescriptions=[changed]), "prescription_changed")
+    changed["issued_on"] = "2026-12-21"
+    assert compare_snapshots(positions, dict(positions, prescriptions=[changed]))["targets"][B]["status"] == "changed"
     for link in (dict(drug_key=A), dict(candidate_lines=[1]), dict(target_ids=[A])):
         old = _base(prescription_id="rx-1", counts=[dict(item_key="x", quantity=7, **link)])
         old["targets"][1].update(prescription_id="rx-2", line_no=1)
@@ -103,6 +109,7 @@ def test_affected_evidence_only():
     _check(old, dict(old, prescriptions=[rx, dict(rx, prescription_id=3)]), "same_day_sheet_added", "packaging", single=False)
     _check(old, dict(old, observations=[dict(obs, observed_at=2)]), "observed_at_changed", P)
     _check(old, dict(old, observations=[dict(obs, cancelled=True)]), "observation_cancelled", P)
+    _check(old, dict(old, observations=[dict(obs, version=2)]), "old_packet_revised", P)
     hist = dict(old, observations=[dict(obs, current=False), dict(obs, observation_id=2, supersedes=1)])
     assert compare_snapshots(hist, deepcopy(hist))["status"] == "unchanged"
     hist["observations"].append(dict(obs, observation_id=3, supersedes=1))
