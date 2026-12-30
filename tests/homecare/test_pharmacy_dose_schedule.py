@@ -407,6 +407,32 @@ class CourseScheduleTests(TestCase):
                              [["evening"] if 6 <= n <= 8 else ["morning", "evening"] for n in range(4, 11)])
             self.assertIn({"kind": "check", "timings": ["morning"]}, plan["basis"]["days"][_day(6)])
 
+    def test_reversed_line_bound_keeps_only_explicit_instruction_side(self):
+        daily = dict(_inst(value={"pattern": "daily"}), starts_on=_day(1), ends_on=_day(20))
+        alt = dict(_inst(value={"pattern": "every_other_day"}), timings=["morning"])
+        for field, boundary, blocked in [("starts_on", 12, range(12, 21)), ("ends_on", 2, range(1, 3))]:
+            with self.subTest(field=field):
+                plan = _plan(daily, dict(alt, **{field: _day(boundary)}), timings=["morning", "evening"])
+                self.assertIn("end_before_start", plan["unresolved_reasons"])
+                self.assertIsNone(plan["planned_doses"])
+                self.assertEqual(plan["schedule"], [
+                    {"date": _day(n), "timings": ["evening"] if n in blocked else ["morning", "evening"]}
+                    for n in range(1, 21)])
+
+    def test_hold_prevents_only_consecutive_end_inference(self):
+        holds = [{"starts_on": _day(6), "ends_on": _day(7)}]
+        for fields in ({"consecutive_days": 7}, {"days_kind": "consecutive_days", "days": 7}):
+            plan = _plan(ends_on=None, holds=holds, **fields)
+            self.assertIn("end_missing", plan["unresolved_reasons"])
+            self.assertEqual((plan["ends_on"], plan["planned_doses"], plan["schedule"]), (None, None, []))
+        for fields in ({"ends_on": _day(10)}, {"ends_on": None, "calendar_days": 7}):
+            plan = _plan(holds=holds, **fields)
+            self.assertIn("schedule_overlap", plan["unresolved_reasons"])
+            self.assertEqual(plan["basis"]["courses"][0]["ends_on"], _day(10))
+            self.assertEqual([d["date"] for d in plan["schedule"]], [_day(n) for n in (4, 5, 8, 9, 10)])
+        outside = [{"starts_on": _day(11), "ends_on": _day(12)}]
+        self.assertEqual(_plan(ends_on=None, consecutive_days=7, holds=outside)["planned_doses"], 7)
+
     def test_derived_end_requires_matching_start_and_day_kind(self):
         alt = _inst(value={"pattern": "every_other_day"})
         shifted = dict(alt, starts_on=_day(5))

@@ -532,6 +532,11 @@ def _course(line, rule, timings, number, interval, reasons, pending):
             pending.append((start, end, timings))
         return None
 
+    if start and end and start > end:
+        # 行から補った日付が指示と矛盾するときは、指示に明記された側だけで保留する。
+        start, end = rule.get("starts_on"), rule.get("ends_on")
+        return defer("end_before_start")
+
     try:
         value = _validated_value(rule, reasons)
         pattern = value["pattern"]
@@ -548,6 +553,10 @@ def _course(line, rule, timings, number, interval, reasons, pending):
     derivation = detail["derivation"] if detail else "schedule_titration_end"
     if not end and start and start == line["started_on"] and line["derived_end"] and (
             line["derivation"] == "calendar_days" or pattern == "daily" and (interval or 1) == 1):
+        if line["derivation"] == "consecutive_days" and any(
+                a <= line["derived_end"] and start <= b and set(timings).intersection(times)
+                for a, b, times in line["rests"]):
+            return defer("end_missing")
         end, derivation = line["derived_end"], line["derivation"]
     steps = value.get("steps", ())
     if pattern == "titration":
@@ -751,11 +760,15 @@ def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval):
     result = _result(key, item, "unresolved", basis, timings=slots, starts_on=start, ends_on=end, unresolved_reasons=reasons)
     if reasons or not slots:
         return result
+    interruptions = []
+    rests = _exceptions(item, slots, interruptions, reasons)
+    if rests is None:
+        return result
     line = {"started_on": start, "ended_on": end, "days": None, "interval_days": interval,
-            "derived_end": derived_end, "derivation": derivation}
+            "derived_end": derived_end, "derivation": derivation, "rests": rests}
     courses, pending = _courses(line, rules, slots, interval, reasons)
-    rests = _exceptions(item, slots, pending, reasons)
-    if not courses or rests is None:
+    pending.extend(interruptions)
+    if not courses:
         if "start_missing" in reasons and "issue_day_not_start" in local:
             _add(reasons, "issue_day_not_start")
         if "end_missing" in reasons and any(n is not None for n in counts):
