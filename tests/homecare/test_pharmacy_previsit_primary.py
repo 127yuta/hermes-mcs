@@ -141,9 +141,12 @@ def test_selected_visit_limits_only_the_prior_record_not_the_complete_patient_sh
     for ref in (outside, outside + 1):
         with pytest.raises(ValueError, match="project_not_allowed"):
             homecare_api.read(db, "pharmacy/previsit-sheet", query | {"visit": ref}, registry=kit.REGISTRY, allowed={11})
-    for values in ({"visit_version": None}, {"visit": None}, {"part": "prescription_diff"}):
+    for values in ({"visit_version": None}, {"visit": None}):
         with pytest.raises(ValueError, match="bad_request"):
             load(**values)
+    targeted_diff = load(part="prescription_diff")
+    assert targeted_diff["comparison_visit"] == sheet["comparison_visit"]
+    assert "carryover" not in targeted_diff
     db.execute("UPDATE visits SET version=version+1,actual_start_time=NULL,start_time=NULL WHERE visit_id=?", (key,))
     with pytest.raises(homecare_store.Conflict):
         load()
