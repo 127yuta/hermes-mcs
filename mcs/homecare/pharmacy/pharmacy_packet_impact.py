@@ -221,7 +221,16 @@ def _unjudged(version, live, required):
     if contents is None:
         return False
     own = contents.get(version)
-    return own is None or any(contents.get(v) in (None, own) for v in required)
+    for v in required:
+        other = contents.get(v)
+        if own is None or other is None:
+            return True
+        # 古い履歴にない調剤日や受付時刻は違いの根拠にならない。
+        # 指示・原本・今回だけの包装は、記録がないときに欄自体を省く。
+        fields = (own.keys() & other.keys()) | {"instructions", "paper_origin", "onetime", "copy_origin"}
+        if all(own.get(key) == other.get(key) for key in fields):
+            return True
+    return False
 
 
 def collect(db, rx, *, for_order=False):
