@@ -1,6 +1,6 @@
-"""#1762 #1865 #1795 手元の残薬を数量・日数で使った処方を、手帳QRから次回の前回Doまで通す。
+"""#1762 #1865 #1795 手元の残薬を数量・日数で使った処方を、電子お薬手帳QRから次回の前回Doまで通す。
 
-照会による処方の短縮はない。登録、QRの読取りと関連付け、残薬の使用は公開APIだけを使う。すべて合成。
+照会による訂正の有無を分けて確かめる。登録、QRの読取りと関連付け、残薬の使用は公開APIだけを使う。すべて合成。
 Aは1日2錠28日分(56錠)、対照のBは1日1錠28日分。
 """
 from pathlib import Path
@@ -58,6 +58,11 @@ class CountedSupplyTransfer(TestCase):
         rx = self.w.create(FIRST, self.drugs(started_on=FIRST, ended_on=LAST))
         rx = self.w.write("prescription.confirm-periods",
                           {"id": rx["prescription_id"], "expected_version": rx["version"]})["record"]
+        if a_days is not None:
+            self.link_record(rx, a_days)
+        return rx
+
+    def link_record(self, rx, a_days):
         book = example(date="R090104")[:7]
         for number, amount, days, usage in ((1, "2", a_days, TWICE["usage"]), (2, "1", 28, ONCE["usage"])):
             book += oral_rp(number, name="合成薬" + "AB"[number - 1], code=f"6900000{number:02}",
@@ -75,7 +80,70 @@ class CountedSupplyTransfer(TestCase):
             "expected_digest": preview["digest"]})["record"]
         self.assertEqual(linked["state"], "linked")
         self.w.write("prescription.scan-discard", {"scan_id": scanned["scan_id"]})
-        return rx
+
+    def prior_course(self, *, linked=True):
+        """薬剤師が A の手持ちを先に使うと選び、回答を反映して期間を確定する。"""
+        old = self.previous(None)
+        item = self.count("A", 14)
+        key = old["prescription_id"]
+        row = self.w.write("inquiry.save", {"values": {
+            "patient_id": self.w.pid, "prescription_id": key, "kind": "inquiry", "category": "residual",
+            "target_drug": "合成薬A", "content": "合成の照会", "rationale": "合成の残薬",
+            **({"residual_item_key": item["item_key"]} if linked else {}),
+            "to_whom": "合成医", "channel": "phone"}})["record"]
+        sent = self.w.write("inquiry.send", {
+            "id": row["inquiry_id"], "expected_version": row["version"], "sent_at": FIRST + "T09:00",
+            "prescription_version": old["version"]})["record"]
+        answered = self.w.write("inquiry.answer", {
+            "id": sent["inquiry_id"], "expected_version": sent["version"], "answered_at": FIRST + "T10:00",
+            "answer": "合成薬Aのみ21日", "answer_source": "合成医"})["record"]
+        target = {"id": key, "expected_version": old["version"]}
+        basis = {"inquiry_id": answered["inquiry_id"], "expected_version": answered["version"]}
+        offer = self.w.write("prescription.preview", {
+            **target, "residual_course_preview": dict(basis, position=1, days=21)})["residual_course"]
+        self.assertEqual((offer["requested_days"], offer["item_key"]), (21, item["item_key"]))
+        req = dict(basis, days_by_line=[{"position": 1, "days": 21, "course_action": "residual_first",
+                                         "course_revision": offer["revision"]}])
+        split = self.w.write("prescription.preview", {**target, "rp_split_preview": req})["rp_split"]
+        self.assertIsNone(split["error"], split)
+        values = {name: split["plan"][name] for name in ("lines", "prep_groups", "mixes")}
+        saved = self.w.write("prescription.update", self.w.request(values, editing=old, rp_split=req))["record"]
+        self.w.write("inquiry.resolve", {
+            "id": answered["inquiry_id"], "expected_version": answered["version"], "status": "reflected",
+            "reflected_prescription_id": key, "prescription_version": saved["version"], "reflected_scope": "合成薬A"})
+        return self.w.write("prescription.confirm-periods", {
+            "id": key, "expected_version": saved["version"]})["record"], item
+
+    def test_reconciled_selected_course_uses_the_full_end_only_with_exact_count_and_dispensing(self):
+        rx, item = self.prior_course()
+        self.assertEqual(self.next_starts(rx), B_ONLY)
+        used = self.use(rx, item, days=7)
+        self.assertEqual(self.next_starts(rx), B_ONLY)
+        self.link_record(rx, 21)
+        checked = self.evidence(rx)["reconciliation"]
+        a, b = checked["lines"]
+        self.assertEqual((a["planned_days"], a["effective_days"], a["active_days"]), (28, 21, 7))
+        self.assertEqual((a["started_on"], a["ended_on"], b["ended_on"]), (FIRST, LAST, LAST))
+        decision = a["course_decision"]
+        self.assertEqual((decision["item_key"], decision["item_version"]), (item["item_key"], item["version"]))
+        self.assertEqual((decision["action"], decision["status"], a["reasons"]), ("residual_first", "selected", []))
+        self.assertEqual(used["remaining"], 0)
+        self.assertEqual(self.next_starts(rx), BOTH)
+
+    def test_an_unlinked_inquiry_does_not_explain_usage_by_day_count_alone(self):
+        rx, item = self.prior_course(linked=False)
+        self.use(rx, item, days=7)
+        self.link_record(rx, 21)
+        a, b = self.evidence(rx)["reconciliation"]["lines"]
+        self.assertEqual(a["reasons"], ["residual_item_unconfirmed"])
+        self.assertEqual(b["reasons"], [])
+        self.assertEqual(self.next_starts(rx), B_ONLY)
+
+    def test_a_different_dispensing_period_cannot_confirm_the_chosen_supply(self):
+        rx, item = self.prior_course()
+        self.use(rx, item, days=7)
+        self.link_record(rx, 28)
+        self.assertEqual(self.next_starts(rx), B_ONLY)
 
     def count(self, key, quantity, unit="錠"):
         return self.w.write("residual.save", {"values": {
