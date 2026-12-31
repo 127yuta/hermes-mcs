@@ -498,7 +498,13 @@ hc.registerModule("pharmacy", {
   openDocuments: patient => pharmacyOpenRegister({patient}, "documents"),
   contactTopicHandoffs({patient, inquiry, guard, place}) {
     const go = section => {
-      if (guard()) return setScreen("patients", {patient: patient.patient_id, tab: "edit", section});
+      if (!guard()) return;
+      const options = {patient: patient.patient_id, tab: "edit", section};
+      if (section === "inquiries" && inquiry) {
+        options.workTarget = {patient: patient.patient_id, current: careScopeGuard(),
+          inquiry: {id: inquiry.inquiry_id, version: inquiry.version}};
+      }
+      return setScreen("patients", options);
     };
     const actions = [];
     if (inquiry || place === "form") {
@@ -600,6 +606,7 @@ hc.registerModule("pharmacy", {
   registerProfile: true,
   showsCoverages: true,
   registerWork: ["prescriptions", "records", "reports"],
+  registerParents: {receipts: "prescriptions", inquiries: "prescriptions"},
   patient(patientId, current, readPart = api, patient = null, readWork = readPart, entry = null) {
     const previsit = previsitReview(patientId, current, readPart);
     const timeline = drugTimeline(patientId, current, readPart);

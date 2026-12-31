@@ -123,17 +123,32 @@ function planReviewMaterials(patientId) {
   });
   const outcomes = pharmacyEvidence("未評価の介入・再評価を参照（見直し材料）", async () => {
     const current = rxPaperReadGuard();
-    const data = await api("hc/pharmacy/outcomes", {patient: patientId, filter: "pending", offset: 0});
-    if (!current() || !Array.isArray(data?.items) || data.items.some(row => row.patient_id !== patientId)) return null;
+    const fetchPage = async offset => {
+      const page = await api("hc/pharmacy/outcomes", {patient: patientId, filter: "pending", offset});
+      if (!current() || !Array.isArray(page?.items) || page.items.some(row => row.patient_id !== patientId ||
+          !Number.isSafeInteger(row.inquiry_id) || !Number.isSafeInteger(row.inquiry_version) || !row.sent_at)) {
+        throw new Error("提案の対象と版を確認できません。");
+      }
+      return page;
+    };
+    const data = await fetchPage(0);
+    const list = el("div"), status = el("p", "", "hc-quiet", {role: "status"});
     const view = el("div", null, "plan-compare",
       el("p", `未評価の介入 ${data.count ?? data.items.length}件。見直し材料としての参照のみです。確認だけで計画の変更・予約・報告は行いません。`, "hc-quiet"));
     if (!data.items.length) view.append(el("p", "未評価の介入はありません。", "hc-quiet"));
-    for (const row of data.items) {
-      view.append(proposalOutcomes({patient_id: patientId, inquiry_id: row.inquiry_id,
-        version: row.inquiry_version, fromProblem: true}, null, current));
-    }
+    let shown = 0;
+    const active = () => current() && view.isConnected && outcomes.open;
+    const render = row => {
+      shown++;
+      const remaining = data.count - shown;
+      status.textContent = remaining > 0 ? `残り${remaining}件` : "";
+      return proposalOutcomes({patient_id: patientId, inquiry_id: row.inquiry_id, version: row.inquiry_version,
+        caption: [row.sent_at.slice(0, 10), row.target_drug || row.content, "提案" + row.inquiry_id].filter(Boolean).join("　"),
+        fromProblem: true}, null, active);
+    };
+    view.append(list, status, historyPages(list, data, render, fetchPage, "さらに表示", active, outcomes.ontoggle));
     view.append(el("button", "提案・照会と再評価を開く", "text-button", {type: "button", onclick: () => {
-      if (current()) setScreen("patients", {patient: patientId, tab: "edit", section: "inquiries"});
+      if (active()) setScreen("patients", {patient: patientId, tab: "edit", section: "inquiries"});
     }}));
     return view;
   });

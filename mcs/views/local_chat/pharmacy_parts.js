@@ -69,7 +69,7 @@ function pharmacyRegisterSettings(patientId) {
 }
 
 // Independent register reads. An unavailable part must not turn into an empty list or erase a sibling draft.
-function pharmacyPart(title, current, read, render) {
+function pharmacyPart(title, current, read, render, locate = null) {
   const box = el("div", null, "pharmacy-part");
   let generation = 0;
   async function load(focus) {
@@ -77,6 +77,8 @@ function pharmacyPart(title, current, read, render) {
     const turn = ++generation;
     box.replaceChildren(el("p", `${title}を読み込んでいます…`, "state-note"));
     const before = document.activeElement;
+    const follow = locate ? watchActionFocus(before, {reading: true}) : null;
+    let canFollow;
     try {
       const data = await read();
       if (!current() || turn !== generation) return;
@@ -84,10 +86,13 @@ function pharmacyPart(title, current, read, render) {
     } catch (error) {
       if (!current() || turn !== generation) return;
       box.replaceChildren(readProblem(`${title}を読み込めませんでした。`, error, reload));
+    } finally {
+      canFollow = follow?.();
     }
-    if (focus && box.isConnected && !document.hidden && document.activeElement === before) {
+    const picked = canFollow && box.isConnected && locate(box, focus);
+    if (picked || (focus && !locate && box.isConnected && !document.hidden && document.activeElement === before)) {
       // The whole list may be taller than the viewport. Return to the open entry itself.
-      const heading = box.querySelector(".pharmacy-selected")?.querySelector(".pharmacy-entry[open]")?.querySelector("summary");
+      const heading = picked || box.querySelector(".pharmacy-selected")?.querySelector(".pharmacy-entry[open]")?.querySelector("summary");
       if (!heading) box.tabIndex = -1;
       const target = heading || box;
       target.focus({preventScroll: true});

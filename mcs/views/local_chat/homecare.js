@@ -873,6 +873,13 @@ hcNav.invalidatePatient = function() {
 };
 hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "", onShown = null, answer = null, workTarget = null) {
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab, section, onShown, null, workTarget));
+  // A child list belongs to a work card even when the rest of the register is deferred.
+  const parent = tab === "edit" && typeof section === "string" && section &&
+    hc.meta.modules?.map(({name}) => hc.modules[name]?.registerParents?.[section]).find(key => typeof key === "string");
+  if (parent) {
+    if (workTarget && (workTarget.patient !== patientId || !workTarget.current())) return;
+    workTarget = {...workTarget, section: parent, patient: patientId, current: careScopeGuard()};
+  }
   const current = hcScreen();
   // Keep the selection within this patient's tabs, outside the URL and other charts.
   if (workTarget?.patient === patientId && workTarget.current()) current.workTarget = workTarget;
@@ -940,7 +947,15 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
       return;
     }
     if (tab === "edit" && section) {
-      const card = hc.page?.querySelector(`[data-register-section="${section}"]`);
+      const card = hc.page?.querySelector(`[data-register-section="${parent || section}"]`);
+      if (parent && card) {
+        const panel = card.querySelector(`[data-register-child="${section}"]`);
+        if (panel && workTarget.current() && hc.patientIdentity?.patient_id === patientId && scopeAllowsPatient(patientId)) {
+          panel.open = true;
+          if (canFocus) hcNav.focusRegisterSection(card, panel.querySelector("summary"));
+        }
+        return;
+      }
       // An explicit retry belongs to this card even if the reader moved during the patient read.
       if (card && onShown?.retryRegisterHit) card.retryRegisterHit = onShown.retryRegisterHit;
       if (canFocus) hcNav.focusRegisterSection?.(card);

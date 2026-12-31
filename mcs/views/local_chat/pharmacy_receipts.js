@@ -186,19 +186,35 @@ async function rxReceiptFile(patient) {
 
 function rxPaperList(title, route, patient, current, render, create = null, params = {}, count = null) {
   const root = el("details", null, "rx-estimate-source");
+  if (patient && !params.prescription && Object.hasOwn(hc.modules.pharmacy.registerParents, route)) {
+    root.dataset.registerChild = route;
+  }
   const summary = el("summary", count == null ? title : title + "（" + count + "件）");
   summary.style.minHeight = "44px";
   root.append(summary);
   root.ontoggle = () => {
     if (!root.open || root.children.length > 1) return;
-    const key = route === "residual.history" ? "version" : "receipt_id";
-    const tracked = route === "residual.history" || ["receipts", "receipts.pending", "receipts.of-prescription"].includes(route);
+    const key = route === "residual.history" ? "version" : route === "inquiries" ? "inquiry_id" : "receipt_id";
+    const tracked = ["residual.history", "inquiries", "receipts", "receipts.pending", "receipts.of-prescription"].includes(route);
+    const work = current.workTarget;
+    let selected = route === "inquiries" && !params.prescription && work?.inquiry;
     let samePage, restore;
+    const locate = selected && ((box, retry) => root.open && (retry || document.activeElement === summary) &&
+      samePage() && work.current() && (box.querySelector(".rx-record[open]")?.querySelector("summary") ||
+        box.querySelector(".read-problem")?.querySelector("button") || summary));
     const fetchPage = async offset => {
       const same = samePage;
       const valid = () => current() && same === samePage && same?.();
       if (!valid()) throw new Error("画面を更新して記録を確認してください。");
-      const page = await api("hc/pharmacy/" + route, {patient, offset, ...params});
+      const query = {patient, offset, ...params};
+      if (selected) {
+        if (!work.current() || work.patient !== patient ||
+            ![selected.id, selected.version].every(n => Number.isSafeInteger(n) && n > 0)) {
+          throw new Error("照会の対象を確認できません。連絡から開き直してください。");
+        }
+        query.id = selected.id;
+      }
+      const page = await api("hc/pharmacy/" + route, query);
       if (!valid() || patient && page.items.some(row => row.patient_id !== patient) ||
           params.item_key && page.items.some(row => row.item_key !== params.item_key))
         throw new Error("画面を更新して記録を確認してください。");
@@ -222,6 +238,18 @@ function rxPaperList(title, route, patient, current, render, create = null, para
       return {...first, items: rows, more: page.more};
     };
     const part = pharmacyPart(title, current, read, (data, reload) => {
+      if (selected) {
+        const [row] = data.items;
+        if (!work.current() || data.more || data.items.length !== 1 ||
+            row.inquiry_id !== selected.id || row.version !== selected.version) {
+          return readProblem("連絡で選んだ提案・照会の版を照合できません。連絡から開き直してください。", null, reload);
+        }
+        const entry = render(row, reload);
+        // A subsequent edit or an explicit return to the list must read the current edition.
+        selected = null;
+        entry.open = true;
+        return el("div", null, "", entry, el("button", "提案・照会を一覧で見る", "text-button", {type: "button", onclick: reload}));
+      }
       const list = el("div");
       const countRows = (n, more) => {
         if (params.prescription) summary.textContent = title + "（" + n + (more ? "件以上" : "件") + "）";
@@ -261,7 +289,7 @@ function rxPaperList(title, route, patient, current, render, create = null, para
       };
       const more = historyPages(list, data, draw, next, "さらに表示", current, tracked ? resync : reload);
       return el("div", null, "", list, more);
-    });
+    }, locate);
     if (tracked) {
       root.classList.add("actor-restricted");
       root.refreshActor = () => {
@@ -334,7 +362,7 @@ function receiptEntry(row, reload, office) {
 function pharmacyReceipts(patient, current) {
   if (!patient) return card("処方箋", [rxPaperList("処方入力・紐付けの確認", "receipts.pending", null, current,
     (row, reload) => receiptEntry(row, reload, true))], {wide: true});
-  const receipts = rxPaperList("処方箋の受取", "receipts", patient, current, receiptEntry, reload =>
+  return rxPaperList("処方箋の受取", "receipts", patient, current, receiptEntry, reload =>
     rxPaperAction("受取を記録", async () => rxPaperForm("受取を記録", "receipt.record", [
       ["received_at", "受取日時（必須）", "datetime-local"],
       ["channel", "経路（必須）", "select", {"": "選択してください", ...RECEIPT_CHANNELS}],
@@ -345,8 +373,6 @@ function pharmacyReceipts(patient, current) {
       if (values.channel.startsWith("visit_") !== Boolean(values.visit_id)) return "訪問で受け取った場合だけ、訪問を選択してください。";
       return {values: {...values, patient_id: patient, file_id: Number(values.file_id) || null, visit_id: Number(values.visit_id) || null, issued_on: values.issued_on || null}};
     }, [rxPatient(patient)], {draft: [patient, "create"], clock: "received_at"})));
-  receipts.dataset.patientReceipts = String(patient);
-  return receipts;
 }
 
 // Refresh the list independently so another unfinished entry stays in place.

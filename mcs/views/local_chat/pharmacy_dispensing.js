@@ -651,15 +651,8 @@ function showDispensingBoard(options = {}) {
     const scope = careScopeGuard(), patient = work.patient, turn = selection;
     const open = button("処方箋の受取を関連付ける（任意）", () => {
       if (!open.isConnected || !current() || !scope() || turn !== selection || !scopeAllowsPatient(patient)) return;
-      return setScreen("patients", {patient, tab: "edit", section: "prescriptions",
-        workTarget: {...work, current: careRangeGuard()}, onShown: tab => {
-          if (tab !== "edit" || !scope() || hc.mode !== "patients" || hc.patient !== patient ||
-              hc.patientIdentity?.patient_id !== patient || !scopeAllowsPatient(patient)) return;
-          const panel = hc.page?.querySelector('[data-patient-receipts="' + patient + '"]');
-          if (!panel) return;
-          panel.open = true;
-          panel.querySelector("summary").focus();
-        }});
+      return setScreen("patients", {patient, tab: "edit", section: "receipts",
+        workTarget: {...work, current: scope}});
     });
     return [open];
   }
