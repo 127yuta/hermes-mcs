@@ -1412,18 +1412,18 @@ def _make_prebinding_legacy(ledger, reservation):
                 "UPDATE artifacts SET meta=json_remove(meta,'$.logical_request_fp','$.input_binding') "
                 "WHERE kind=? AND json_extract(meta,'$.reservation_id')=?",
                 (kind, reservation['reservation_id']))
-        ledger.db.execute(
-            "UPDATE artifacts SET created_at=? WHERE kind='cloud_usage_reserve' "
-            "AND json_extract(meta,'$.reservation_id')=?",
-            (cloud_request_guard.SEMANTIC_MEMBER_BINDING_START_EPOCH - 1, reservation['reservation_id']))
 
 
 def test_prebinding_semantic_success_is_migration_evidence_not_duplicate_proof(tmp_path, monkeypatch):
-    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
+    # Keep both sides of the old charge in the same accounting window across the migration.
+    boundary = cloud_request_guard.SEMANTIC_MEMBER_BINDING_START_EPOCH
+    now = boundary - 1
+    monkeypatch.setattr(time, 'time', lambda: now)
     with closing(_db(tmp_path)) as ledger:
         previous = _reserve(ledger, 'synthetic prompt', unit='semantic:1:abc123', owner={})
         _settled_success(ledger, previous)
         _make_prebinding_legacy(ledger, previous)
+        now = boundary + 1
         current = _reserve(ledger, 'synthetic prompt', unit='semantic:2:current',
                            owner=_semantic_owner('new-generation'))
         assert current['owner']['semantic_generation'] == 'new-generation'

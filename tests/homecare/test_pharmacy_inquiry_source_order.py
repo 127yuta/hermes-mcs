@@ -170,6 +170,13 @@ class InquirySourceOrder(TestCase):
     def days(self, row):
         return {e["role"]: (e["value"], e["state"]) for e in row["evidence"] if e["field"] == "days"}
 
+    def assert_period_pending(self, line):
+        """調剤案の日数から服用開始日や終了日を推定しない。"""
+        choice = line["course_decision"]
+        self.assertEqual((choice["status"], choice["reason"]), ("review", "course_unselected"))
+        self.assertIsNone(choice["course"])
+        self.assertEqual((line["planned_days"], line["started_on"], line["ended_on"]), (None, None, None))
+
     def assert_unresolved(self, quantity, views, *, sent_days, saved_days, held):
         """回答はあるが反映を確定していない段階。回答や手修正を、照会による減量として示さない。"""
         item, evidence, compared = views
@@ -182,8 +189,12 @@ class InquirySourceOrder(TestCase):
         self.assertEqual([line["applied_inquiry_id"] for line in basis["effective_after_inquiry"]["lines"]],
                          [None, None])
         self.assertEqual(basis["dispensing_records"], [])
-        # 保留中でも、予定は保存されている日数からさらに引かない。
-        self.assertEqual(review["lines"][0]["planned_days"], saved_days)
+        # 手持ちを二度引かず、回答後に訂正した薬は期間を選ぶまで予定に入れない。
+        self.assertEqual([row["days"] for row in basis["dispensing_plan"]], [saved_days, 28])
+        if held:
+            self.assert_period_pending(review["lines"][0])
+        else:
+            self.assertEqual(review["lines"][0]["planned_days"], saved_days)
         # 回答後に直した版は、反映を決めるまで提案を未確認として保留する。
         self.assertEqual(review["lines"][0]["reasons"], ["residual_item_unconfirmed"] if held else [])
         saved = {"paper_qr": (28, "recorded"), "original": (28, "recorded")}
@@ -255,9 +266,13 @@ class InquirySourceOrder(TestCase):
                           for line in basis["effective_after_inquiry"]["lines"]],
                          [(sent_days, 21, resolved["inquiry_id"]), (28, 28, None)])
         self.assertEqual([line["days"] for line in basis["dispensing_plan"]], [21, 28])
-        self.assertEqual([(line["planned_days"], line["reasons"]) for line in review["lines"]], [(21, []), (28, [])])
+        self.assertEqual([line["reasons"] for line in review["lines"]], [[], []])
+        self.assertEqual(review["lines"][1]["planned_days"], 28)
         if sent_days == 28:
+            self.assert_period_pending(review["lines"][0])
             self.assertIs(review["lines"][0]["double_reduction_guard"], True)
+        else:
+            self.assertEqual(review["lines"][0]["planned_days"], 21)
 
         # 原本比較。紙の原本28日、現行21日、手帳20日を別の根拠として示す。
         expected_a = {"paper_qr": 28, "original": 28, "effective": 21, "saved": 21, "proposal": 21,
