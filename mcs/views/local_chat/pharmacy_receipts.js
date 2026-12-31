@@ -532,7 +532,9 @@ function receiptEntryBacklog(current, request = null) {
     const byId = new Map(rows.map(node => [Number(node.dataset.receiptId), node]));
     let target = byId.get(resume.receipt);
     if (!target) {
-      notice.textContent = "受取 " + resume.receipt + " は一覧にありません。紐付け済みか取消された可能性があります。一覧を再取得しました。";
+      if ((resume.filter || "") === (place.filter || "")) {
+        notice.textContent = "受取 " + resume.receipt + " は一覧にありません。紐付け済みか取消された可能性があります。一覧を再取得しました。";
+      }
       target = byId.get(resume.order[resume.index + 1]) || rows[resume.index] || null;
     }
     const focus = target || title;

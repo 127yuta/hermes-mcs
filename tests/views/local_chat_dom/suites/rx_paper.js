@@ -483,9 +483,11 @@ async function receiptBacklogFilterKeepsUnsavedEditor() {
   const host = document.createElement("div"), priorPlaces = h.model.receiptBacklogPlaces;
   try {
     delete h.model.receiptBacklogPlaces;
-    const rows = [backlogRow(1, {assignment: "unassigned", assignee_staff_id: null}),
+    const rows = [backlogRow(1, {assignment: "unassigned", assignee_staff_id: null, prescription_id: 10}),
       ...Array.from({length: 50}, (_, index) => backlogRow(index + 2))];
     h.answers["hc/pharmacy/receipts.entry-backlog"] = backlogAnswer(rows);
+    h.writes["pharmacy/receipt.unlink"] = () => ({ok: true,
+      data: {record: {...rows[0], prescription_id: null, version: rows[0].version + 1}}});
     const current = h.run("careScopeGuard")();
     current.signal = new AbortController().signal;
     const box = h.run("receiptEntryBacklog")(current);
@@ -493,14 +495,14 @@ async function receiptBacklogFilterKeepsUnsavedEditor() {
     host.append(box);
     await settle();
     const row = box.querySelector(".rx-entry-backlog-row");
-    button(row, "受取を取り消す").onclick();
+    button(row, "処方との紐付けを解除").onclick();
     await settle();
     const form = row.querySelector("form"), reason = form.querySelector('[name="reason"]');
-    h.type(form, "合成の取消理由", reason);
+    h.type(form, "合成の解除理由", reason);
     const reads = h.reads.filter(([route]) => route === "hc/pharmacy/receipts.entry-backlog").length;
     button(box, "自分 50件").onclick();
     await settle();
-    assert.equal(reason.value, "合成の取消理由");
+    assert.equal(reason.value, "合成の解除理由");
     assert.ok(box.contains(form), "changing the filter does not discard the unsaved cancellation");
     assert.ok(box.querySelector(".draft-refresh"));
     assert.match(content(box), /入力待ちの受取の再表示を保留しています/);
@@ -510,12 +512,15 @@ async function receiptBacklogFilterKeepsUnsavedEditor() {
     const pages = h.reads.filter(([route]) => route === "hc/pharmacy/receipts.entry-backlog");
     assert.equal(pages.at(-1)[1].assignment, undefined, "the held filter does not change pagination of the shown list");
     assert.ok(box.querySelector('[data-receipt-id="51"]'), "the next row of the shown filter is not skipped");
-    h.run("trackEditor")(form, false);
-    await box.refreshActor();
+    await form.onsubmit({preventDefault() {}});
     await settle();
+    assert.equal(h.posts.length, 1);
+    assert.deepEqual(h.posts[0][1], {id: 1, expected_version: 2, reason: "合成の解除理由", actor: 1});
     const filtered = h.reads.filter(([route]) => route === "hc/pharmacy/receipts.entry-backlog").at(-1);
     assert.equal(filtered[1].assignment, "mine", "saving or finishing the edit applies the held filter");
     assert.equal(box.querySelector('[data-receipt-id="1"]'), null, "the row outside the new filter leaves the list");
+    assert.doesNotMatch(content(box), /紐付け済みか取消された可能性があります/,
+      "absence caused only by the newly applied filter is not reported as a completed cancellation or link");
   } finally {
     host.remove();
     h.model.receiptBacklogPlaces = priorPlaces;
