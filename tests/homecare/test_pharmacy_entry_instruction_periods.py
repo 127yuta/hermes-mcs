@@ -89,6 +89,37 @@ class EntryInstructionPeriods(TestCase):
         self.assertEqual([(p["observation_id"], p["reference_ids"]) for p in packets],
                          [(saved["observation_id"], references)])
 
+    def assert_one_sided(self, instructions):
+        # 前回だけ・今回だけの記載を、解除や変更の確定根拠にしない。
+        summary, packets = self.preview(instructions)
+        self.assertEqual(summary["grouped_changes"]["status"], "uncomparable")
+        self.assertEqual(summary["change_summary"]["uncomparable_count"], 1)
+        self.assertEqual(summary["grouped_changes"]["groups"], [])
+        ref, = summary["change_references"]
+        self.assertEqual((ref["unit_kind"], ref["group_key"]), ("uncomparable", None))
+        self.assertEqual(ref["comparison_item"], {"collection": "instruction_comparison", "number": 1})
+        self.assertEqual(packets, [])
+
+    def test_missing_current_instruction_does_not_prove_removal(self):
+        self.previous("A", [_separate("合成甲", "2026-12-02", "2026-12-06")])
+        self.assert_one_sided([])
+
+    def test_missing_previous_instruction_does_not_prove_addition(self):
+        self.previous("A", [])
+        self.assert_one_sided([_separate("合成乙", "2026-12-02", "2026-12-06")])
+
+    def test_same_targets_and_dates_reordered_keep_their_own_periods(self):
+        earlier = _separate("合成甲", "2026-12-01", "2026-12-07")
+        later = _separate("合成乙", "2026-12-08", "2026-12-14")
+        saved = self.previous("A", [earlier, later])
+        summary, packets = self.preview([_separate("合成丙", "2026-12-08", "2026-12-14"),
+                                         _separate("合成丁", "2026-12-01", "2026-12-07")])
+        found = self.changes(summary)
+        self.assertEqual({n: period for n, (period, _) in found.items()},
+                         {1: _period("2026-12-08", "2026-12-14"), 2: _period("2026-12-01", "2026-12-07")})
+        self.assertEqual([(p["observation_id"], p["reference_ids"]) for p in packets],
+                         [(saved["observation_id"], found[2][1])])
+
     def test_two_evening_instructions_with_different_starts_link_only_the_overlapping_one(self):
         saved = self.previous("AB", [_separate("合成甲", "2026-12-01", "2026-12-07", n) for n in (1, 2)])
         summary, packets = self.preview([_separate("合成乙", "2026-12-07", "2026-12-14", 1),
