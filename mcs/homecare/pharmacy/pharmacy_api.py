@@ -1539,6 +1539,8 @@ def _write_prescription_create(db, body, op, ctx):
     """Recheck the caller on every attempt. Never replay a subsequently edited or voided record."""
     if "schedule_preview" in body:
         raise InvalidFields(["schedule_preview"])
+    if "mix_recheck" in body:
+        raise InvalidFields(["mix_recheck"])  # 照合は保存済みの処方の訂正だけ
     if "reference_ended_on" in body:
         raise InvalidFields(["reference_ended_on"])
     if "rp_split" in body or "rp_split_preview" in body:
@@ -1675,6 +1677,8 @@ def _write_prescription_preview(db, body, op, ctx):
         raise InvalidFields(["packet_references"])
     if "prep_default" in body and (prescription_id is not None or "rp_split_preview" in body or "review_carryover" in body):
         raise InvalidFields(["prep_default"])
+    if "mix_recheck" in body and ("rp_split_preview" in body or "review_carryover" in body):
+        raise InvalidFields(["mix_recheck"])
     if "rp_split_preview" in body:
         return {"rp_split": split_review.preview(db, prescription_id, body, ctx)}
     if "rp_split" in body and (prescription_id is None or "review_carryover" in body):
@@ -1704,7 +1708,8 @@ def _write_prescription_preview(db, body, op, ctx):
                                 expected_version=body.get("expected_version", prescriptions.UNREVIEWED),
                                 expected_source_version=body.get("expected_source_version"),
                                 expected_previous_key=body.get("expected_previous_key"), read=read, documents=documents,
-                                include_instruction_numbers=body.get("entry_summary") is True)
+                                include_instruction_numbers=body.get("entry_summary") is True,
+                                mix_recheck=body.get("mix_recheck"))
     if "rp_split" in body:
         split_review.review(db, draft, body.get("expected_version"), body["rp_split"], ctx, onetime=body.get("onetime"))
     registration_evidence.check_recovery(body, draft)
@@ -1712,7 +1717,7 @@ def _write_prescription_preview(db, body, op, ctx):
     selection = draft["selection"]
     previous = selection["previous"]
     shown = read_matches.display(draft) if "matches" in draft else {}
-    for field in ("registration", "instructions", *medication.INPUTS):
+    for field in ("registration", "instructions", "mix_recheck", *medication.INPUTS):
         if field in draft:
             shown[field] = draft[field]
     if "instruction_comparison" in selection:
@@ -1814,6 +1819,7 @@ def _write_prescription_update(db, body, op, ctx):
                                          expected_digest=body.get("expected_digest", prescriptions.UNREVIEWED),
                                          evidence=registration_evidence.columns(body),
                                          rp_split=body.get("rp_split", prescriptions.UNREVIEWED),
+                                         mix_recheck=body.get("mix_recheck"),
                                          expected_allergies_digest=_allergies_review(body),
                                          actor=ctx.actor, **_prescription_review(body))
         pharmacy_prep.reason_tx(db, record, body, ctx.actor, before)
