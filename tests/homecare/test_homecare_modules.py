@@ -432,7 +432,8 @@ PHARMACY_ERRORS = ("prescription_voided", "not_voided", "pharmacist_required", "
                    "office_profile_missing", "report_form_disabled", "report_form_replaced",
                    "scan_unavailable", "scan_image_invalid", "scan_expired", "scan_limit",
                    "scan_timeout", "scan_too_many", "scan_too_large",
-                   "read_rows", "read_registered", "unconfirmed_instruction", "zero_dispense_adjustment_exists")
+                   "read_rows", "read_registered", "unconfirmed_instruction", "zero_dispense_adjustment_exists",
+                   "provision_before_visit", "provision_date_unknown")
 
 
 @pytest.mark.parametrize("code", PHARMACY_ERRORS)
