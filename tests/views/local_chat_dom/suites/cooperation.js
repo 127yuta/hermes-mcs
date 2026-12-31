@@ -1822,13 +1822,14 @@ async function checkCoopScopeReturn(run, main) {
       template_no: 6, event_kind: "urgent", organization: i === 100 ? "合成の元投稿" : "別の投稿"}));
     const reads = [], older = "以前の患者未確定の投稿を表示";
     const origin = () => find(main, node => node.tagName === "tr" && content(node).includes("合成の元投稿"));
-    let result = "initial", options;
+    let result = "initial", options, finishOlder;
     sandbox.api = async (path, params = {}) => {
       if (path !== "hc/pharmacy/cooperation/events/unlinked") return prior.api(path, params);
       const offset = params.offset || 0;
       reads.push(offset);
       if (offset === 100 && result === "failed") throw Object.assign(Error("offline"), {status: 503});
       if (offset === 100 && result === "denied") throw Object.assign(Error("forbidden"), {status: 403});
+      if (offset === 100 && result === "waiting") await new Promise(resolve => {finishOlder = resolve;});
       const items = rows.slice(offset, offset + 50).map(row => ({...row}));
       if (!offset && result === "recent") items[0] = {...rows.at(-1)};
       if (offset === 100 && result === "moved") items[0].project_id = 102;
@@ -1868,9 +1869,31 @@ async function checkCoopScopeReturn(run, main) {
     await run("showCooperationScreen")(options);
     assert.match(content(main), /元の投稿.*読み込めません/);
     assert.match(content(main), /別の投稿/);
+    await button(main, older).onclick();
+    result = "waiting";
+    const stale = button(main, older).onclick();
+    await settle();
     result = "back";
     await button(main, "もう一度読み込む").onclick(); await settle();
     assert.ok(origin());
+    finishOlder(); await stale;
+    assert.ok(origin(), "a detached pager must not clear the post found by retry");
+    const scopeChange = sandbox.applyScope, other = document.createElement("button");
+    document.body.append(other);
+    try {
+      await button(origin(), "全体に切り替えて開く").onclick();
+      sandbox.applyScope = async (...args) => {
+        await settle();
+        other.focus();
+        return scopeChange(...args);
+      };
+      await button(host.querySelector(".coop-scope-return"), "範囲を元に戻す").onclick();
+      assert.ok(origin());
+      assert.ok(document.activeElement === other, "moving focus during scope restoration cancels automatic focus");
+    } finally {
+      other.remove();
+      sandbox.applyScope = scopeChange;
+    }
     result = "recent";
     reads.length = 0;
     await run("showCooperationScreen")(options);

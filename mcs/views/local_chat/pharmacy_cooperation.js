@@ -896,7 +896,7 @@ async function showCooperationScreen(options = {}) {
   };
   const readParts = async keys => Object.fromEntries(await Promise.all(keys.map(async key =>
     [key, await coopCaptureRead(reads[key]())])));
-  const finishFocus = target && watchActionFocus(document.activeElement, {reading: true});
+  const finishFocus = target && target.allowFocus !== false ? watchActionFocus(document.activeElement, {reading: true}) : null;
   const officeParts = await readParts(Object.keys(reads));
   const focusReturn = finishFocus?.();
   if (!active()) return;
@@ -904,7 +904,6 @@ async function showCooperationScreen(options = {}) {
     closed = true;
     show(readProblem("在宅協力薬局の記録を読み込めませんでした。", error, () => showCooperationScreen(place)));
   };
-  const readPage = coopPageReader(api, active, failOffice);
   const officeDenied = coopDeniedError(Object.values(officeParts));
   if (officeDenied || !Object.values(officeParts).some(res => res.ok)) {
     failOffice(officeDenied || Object.values(officeParts).find(res => !res.ok)?.error || null);
@@ -1051,23 +1050,14 @@ async function showCooperationScreen(options = {}) {
   drawWork();
   const workCard = card("滞留の確認", [workBody], {wide: true});
 
-  let postTarget;
   const unlinkedRow = (event, offset) => {
     const line = el("tr");
     const first = el("td");
     const {project_id: projectId, event_id: eventId} = event;
     first.append(...coopScopedOpen(`テンプレート${event.template_no}`, scopeAllowsProject(event.project_id),
-      () => openMcs(projectId).catch(fail), {projectId, returnToList: () => setScreen("pharmacy.cooperation", {
-        month: place.month, unlinkedReturn: Number.isSafeInteger(eventId) && eventId > 0 ? {eventId, projectId, offset} : null,
+      () => openMcs(projectId).catch(fail), {projectId, returnToList: allowFocus => setScreen("pharmacy.cooperation", {
+        month: place.month, unlinkedReturn: Number.isSafeInteger(eventId) && eventId > 0 ? {eventId, projectId, offset, allowFocus} : null,
       })}));
-    if (isTarget(event)) {
-      // Reaching the verified post via ordinary pagination replaces its pinned copy.
-      postTarget?.remove();
-      postTarget = line;
-      line.classList.add("register-search-hit");
-      line.tabIndex = -1;
-      first.append(el("span", "元の投稿", "hit-reason"));
-    }
     const excerpt = el("td", COOP_EVENT_KIND[event.event_kind] || "MCS投稿");
     if (event.body_excerpt?.trim()) {
       excerpt.append(el("details", null, "coop-excerpt", el("summary", "原文の抜粋"), el("p", event.body_excerpt)));
@@ -1080,7 +1070,7 @@ async function showCooperationScreen(options = {}) {
   linkReview.onclick = () => setScreen("patients", {section: "links"});
   const unlinkedBody = el("div");
   const drawUnlinked = () => {
-    postTarget = null;
+    let postTarget;
     const intro = el("p", "自動登録された患者は「登録内容」の「MCS の患者」で対応付けを確認してください。次の定期処理で案件に反映します。カルテや返信先の患者が異なる投稿と、施設の共用部屋の投稿は対象外です。", "hc-note");
     if (!officeParts.unlinked.ok) {
       unlinkedBody.replaceChildren(intro,
@@ -1092,14 +1082,28 @@ async function showCooperationScreen(options = {}) {
     const unlinked = officeParts.unlinked.data;
     const unlinkedRows = rowTable(["種類", "日時", "投稿元", "内容"], {label: "患者未確定のMCS投稿"});
     if (!unlinked.items.length) unlinkedRows.body.append(emptyRow("患者未確定のMCS投稿はありません。", 4));
-    const renderPage = (page, offset) => ({items: page.items.map(event => unlinkedRow(event, offset)), more: page.more});
-    if (unlinked.pinned) unlinkedRows.body.append(unlinkedRow(unlinked.pinned, target.offset));
+    // A retry replaces the entire table. Only this pager can retire its own pinned row.
+    const live = () => active() && unlinkedRows.table.isConnected;
+    const readPage = coopPageReader(api, live, failOffice);
+    const render = (event, offset) => {
+      const line = unlinkedRow(event, offset);
+      if (isTarget(event)) {
+        postTarget?.remove();
+        postTarget = line;
+        line.classList.add("register-search-hit");
+        line.tabIndex = -1;
+        line.firstElementChild.append(el("span", "元の投稿", "hit-reason"));
+      }
+      return line;
+    };
+    const renderPage = (page, offset) => ({items: page.items.map(event => render(event, offset)), more: page.more});
+    if (unlinked.pinned) unlinkedRows.body.append(render(unlinked.pinned, target.offset));
     const more = async offset => {
       const page = await readPage(posts, {offset});
-      if (active()) return renderPage(page, offset);
+      if (live()) return renderPage(page, offset);
     };
     const unlinkedMore = historyPages(unlinkedRows.body, renderPage(unlinked, 0), line => line, more,
-      "以前の患者未確定の投稿を表示", active);
+      "以前の患者未確定の投稿を表示", live);
     const notes = [];
     if (target && !postTarget) {
       postTarget = unlinked.problem ? readProblem("元の投稿を読み込めませんでした。", unlinked.problem,
@@ -1109,8 +1113,9 @@ async function showCooperationScreen(options = {}) {
       notes.push(postTarget);
     }
     unlinkedBody.replaceChildren(intro, ...notes, unlinkedRows.table, unlinkedMore, linkReview);
+    return postTarget;
   };
-  drawUnlinked();
+  const initialPost = drawUnlinked();
   const unlinkedCard = card("患者未確定のMCS投稿", [unlinkedBody], {wide: true});
   const month = el("input"); month.type = "month"; month.value = options.month || monthValue(); month.setAttribute("aria-label", "対象月");
   const settlementBox = el("div");
@@ -1199,9 +1204,9 @@ async function showCooperationScreen(options = {}) {
     ["patients", "利用患者", [enrollmentHolder]],
     ["settlement", "精算・報告", [periodBar, settlementCard, performanceCard]]], place.tab || "work", {onSelect: tab => {place.tab = tab;}}).node);
   show(page);
-  if (focusReturn && postTarget?.isConnected) {
-    postTarget.focus({preventScroll: true});
-    postTarget.scrollIntoView({block: "center", inline: "nearest"});
+  if (focusReturn && initialPost?.isConnected) {
+    initialPost.focus({preventScroll: true});
+    initialPost.scrollIntoView({block: "center", inline: "nearest"});
   }
 }
 hcScreens.register("pharmacy.cooperation", {

@@ -135,7 +135,7 @@ function opsSameOperator(back) {
 function opsOfferScopeReturn(back) {
   offerRoomScopeReturn(back, {
     listName: "MCS依頼", className: "ops-scope-return", sameOperator: () => opsSameOperator(back),
-    returnToList: () => setScreen("operations", {opsReturn: back}),
+    returnToList: allowFocus => setScreen("operations", {opsReturn: {...back, allowFocus}}),
   });
 }
 // A room has no hc.page until an editor opens. Its return must survive panel changes and cancelled edits.
@@ -179,9 +179,14 @@ function offerRoomScopeReturn(back, {listName, className, sameOperator, returnTo
     if (!stillValid()) {dismiss(); return;}
     restore.disabled = true;
     try {
-      if (changedScope && !await applyScope(back.scope, {current: stillValid})) return;
+      let allowFocus = true;
+      if (changedScope) {
+        const finish = watchActionFocus(document.activeElement, {reading: true});
+        try {if (!await applyScope(back.scope, {current: stillValid})) return;}
+        finally {allowFocus = finish();}
+      }
       // Installing the old scope can clear the room and its reader on the patient states panel.
-      if (sameScreen() && hc.scope === back.scope) await returnToList();
+      if (sameScreen() && hc.scope === back.scope) await returnToList(allowFocus);
     } catch (error) {
       if (stillValid()) fail(error);
     } finally {
@@ -315,7 +320,8 @@ function opsRequestsAllCard(current, returnTarget = null) {
     const editTurn = filterEdits;
     const origin = document.activeElement;
     const alreadyInFilter = Boolean(origin && origin !== document.body && form.contains(origin));
-    const finishFocus = targetReturn && !alreadyInFilter ? watchActionFocus(origin, {reading: true}) : null;
+    const finishFocus = targetReturn && returnTarget.allowFocus !== false && !alreadyInFilter
+      ? watchActionFocus(origin, {reading: true}) : null;
     let focusSettled = false;
     const settleFocus = () => {
       if (!finishFocus || focusSettled) return false;
