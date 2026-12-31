@@ -643,6 +643,15 @@ def _hold_changed_references(references, events, decisions, day):
         decisions[slot][key].pending[index] = "previous_changed"
 
 
+def _lineage_holds(events, decisions, day, slot, index, row, at):
+    """引き継いだ元の行への指示が、その日の服用時点 slot で今回の行を保留するか。at は元の行の時点。"""
+    # 時点を指定した指示は今回の時点のまま、指定しない指示は移す前の元の行の時点で照合する。
+    check = slot if events[index]["item"]["timings"] else at
+    # 参照先の版が変わっても、予約した指示の発効前は引き継いだ行を保留しない。
+    return any(_period(events[index], day, timing) != "future" and history.holds(decisions, timing, index, row)
+               for timing in (decisions if check in (None, "unknown") else (check,)))
+
+
 def _copy_warning(ref, event, slot, overlaps, index, reason):
     """複製固有の制約だけを加える。旧行・今回の行の有効性は時点ごとの判定に従う。"""
     item, key = event["item"], _key(ref)
@@ -1238,6 +1247,9 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
         for pos, window in current_windows.items():
             if window.end and on <= window.end < through:
                 current_ends[pos] = source_ends[window.source] = window.end
+    # 複製の系譜は日ごとに読み直さず、ここで一度だけ辿る。
+    editions = {**referenced, **{(rx["prescription_id"], rx["version"]): rx for rx in courses.values()}}
+    copied = [history.check_copied_rows(db, courses[item["prescription_id"]], recorded, editions) for item in items]
     windows = _review_intervals(courses, recorded, referenced, source_keys, on, through, bounded)
     for day, _, events, decisions, overlaps in windows:
         if current:
@@ -1248,7 +1260,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
             for pos, issues in reasons.items():
                 if day <= current_ends.get(pos, through):
                     result["current_reasons"][pos].update(issues)
-        for item in items:
+        for item, (_, stops) in zip(items, copied, strict=True):
             source = group(item)
             rows = _review_rows(item["rows"], item["skipped"], events, decisions, overlaps, day)
             if day in renewals[source]:
@@ -1267,10 +1279,22 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                 for slot, issues in row["checks"].items():
                     ref["checks"][slot].update(issues)
                 ref["references"].update(row["references"])
-    for item in items:
+            # 複製元の行が今回の時点で外れていても中止とは断定せず、継続の確認を求める。
+            for position, index, old, anchor_slot, at in stops:
+                ref = item["rows"][position - 1]
+                if day > source_ends.get(_key(ref), through):
+                    continue
+                for slot, issues in ref["checks"].items():
+                    if anchor_slot in (None, slot) and _lineage_holds(events, decisions, day, slot, index, old, at):
+                        issues.add("continuation_unknown")
+                        event = events[index]
+                        ref["references"].add((event["prescription_id"], event["version"], event["number"]))
+    for item, (held, _) in zip(items, copied, strict=True):
         source = group(item)
         history.check_fills(item, regulars[source], courses)
-        history.check_copied_rows(db, item, courses[item["prescription_id"]])
+        for position in held:
+            for checks in item["rows"][position - 1]["checks"].values():
+                checks.add("continuation_unknown")
         if issued_on is not None:
             history.check_rows(item, courses[item["prescription_id"]], recorded, through, source_ends)
         prescription_issues = {ref["reason"] for ref in item.get("issues", ())}
