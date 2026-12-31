@@ -58,6 +58,121 @@ const fillReceipt = form => button(form, "医療機関・処方医を空欄に�
 const header = form => ["institution", "department", "prescriber", "issued_on", "received_at"]
   .map(name => form.querySelector('[name="' + name + '"]').value);
 
+async function receiptContinuations() {
+  const {document} = require("../runtime");
+  const h = require("../rx_support").rxWorkspaceHarness(), previous = document.activeElement;
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    let rows = [], version = "one", wait;
+    const list = async (route = "receipts.pending", prescription) => {
+      h.answers["hc/pharmacy/" + route] = ({offset}) => {
+        const page = {items: rows.slice(offset, offset + 50), more: offset + 50 < rows.length, history_revision: version};
+        return wait ? new Promise(resolve => {wait.finish = () => resolve(page);}) : page;
+      };
+      const view = sandbox.rxPaperList("この処方の受取", route, 1, () => true, row => {
+        const entry = document.createElement("p");
+        entry.className = "synthetic-receipt";
+        entry.textContent = "受取 " + row.receipt_id;
+        return entry;
+      }, null, {prescription}, 0);
+      host.replaceChildren(view);
+      view.open = true;
+      view.ontoggle();
+      await settle();
+      return view;
+    };
+    const ids = () => [...host.querySelectorAll(".synthetic-receipt")].map(n => Number(n.textContent.split(" ")[1]));
+    const more = () => button(host, "さらに表示");
+    const populate = size => Array.from({length: size}, (_, i) => ({receipt_id: i + 1, patient_id: 1}));
+    for (const n of [0, 49, 50, 51, 101]) {
+      rows = populate(n);
+      const view = await list("receipts.of-prescription", 4);
+      if (n > 50) assert.match(content(view.querySelector("summary")), /50件以上/);
+      for (let offset = 50; offset < n; offset += 50) await more().onclick();
+      assert.deepEqual(ids(), rows.map(r => r.receipt_id));
+      assert.equal(more(), null);
+      assert.equal(view.querySelector("summary").textContent, "この処方の受取（" + n + "件）");
+    }
+    for (const n of [51, 101]) {
+      rows = populate(n);
+      await list();
+      if (n > 51) await more().onclick();
+      rows.shift();
+      version += "x";
+      await more().onclick();
+      assert.match(content(host), /表示中に履歴が変わりました/);
+      assert.equal(ids().length, n - 1);
+      await button(host, "もう一度読み込む").onclick();
+      assert.deepEqual(ids(), rows.map(r => r.receipt_id));
+      assert.equal(document.activeElement.textContent, "受取 " + (n - 1));
+      assert.equal(more(), null);
+    }
+    rows = populate(51);
+    await list();
+    rows.unshift({receipt_id: 52, patient_id: 1});
+    version += "x";
+    await more().onclick();
+    await button(host, "もう一度読み込む").onclick();
+    assert.equal(document.activeElement.textContent, "受取 50");
+    assert.equal(more(), null);
+    assert.deepEqual(ids(), rows.map(r => r.receipt_id));
+    const v = await list();
+    wait = {};
+    const pending = more().onclick();
+    const stale = wait.finish;
+    wait = null;
+    h.model.actor++;
+    rows = [{receipt_id: 90, patient_id: 1}];
+    v.refreshActor();
+    await settle();
+    stale();
+    await pending;
+    assert.deepEqual(ids(), [90]);
+    v.open = false;
+    const reads = h.reads.length;
+    h.model.actor++;
+    rows = [{receipt_id: 91, patient_id: 1}];
+    v.refreshActor();
+    await settle();
+    assert.equal(h.reads.length, reads);
+    assert.deepEqual(ids(), []);
+    v.open = true;
+    v.ontoggle();
+    await settle();
+    assert.deepEqual(ids(), [91]);
+    assert.equal(h.reads.length, reads + 1);
+    const old = {item_key: 5, patient_id: 1, drug_name: "合成薬", version: 8, quantity: 20, unit: "錠",
+      updated_at: 1796000000, use_id: 17, removed: 0};
+    const history = "hc/pharmacy/residual.history";
+    let events = Array.from({length: 51}, (_, i) => ({...old, version: 51 - i}));
+    h.answers[history] = ({offset}) => ({items: events.slice(offset, offset + 50),
+      more: events.length > offset + 50, history_revision: String(events.length)});
+    const changes = sandbox.rxPaperList("変更履歴", "residual.history", 1, () => true,
+      sandbox.residualChange, null, {item_key: 5});
+    host.replaceChildren(changes);
+    changes.open = true;
+    changes.ontoggle();
+    await settle();
+    assert.match(content(host), /記録日時.*使用記録 17/);
+    assert.doesNotMatch(content(host), /取消理由/);
+    events.unshift({...old, version: 52, use_id: null, removed: 1, removal_reason: "別の合成記録"});
+    await more().onclick();
+    assert.match(content(host), /表示中に履歴が変わりました/);
+    await button(host, "もう一度読み込む").onclick();
+    assert.equal(more(), null);
+    assert.match(content(document.activeElement), /明細 5 ・ 第2版/);
+    assert.equal(content(host).match(/取消理由 別の合成記録/g)?.length, 1);
+    assert.deepEqual([...content(host).matchAll(/明細 5 ・ 第(\d+)版/g)].map(m => Number(m[1])), events.map(r => r.version));
+    assert.equal(h.posts.length, 0);
+  } finally {
+    host.remove();
+    document.activeElement = previous;
+    h.restore();
+  }
+}
+module.exports.push(whenPharmacy(collected("受付履歴を同じ版でつなぎ、受取の消込と追加後は元の場所で読み直す", receiptContinuations)));
+
 async function receiptToPrescription() {
   const {document} = require("../runtime"), h = require("../rx_support").rxWorkspaceHarness();
   const original = sandbox.setScreen, page = h.model.page, active = document.activeElement;
@@ -714,7 +829,7 @@ async function visitPaperInputs() {
     assert.equal(sent.body.values.channel, "visit_family");
     assert.equal(sent.body.values.visit_id, 5);
     assert.equal(sent.body.values.file_id, 6);
-    assert.match(content(host), /未入力の処方箋/);
+    assert.match(content(host), /処方入力・紐付けの確認/);
     episode = {...visit, episode_id: 2};
     host.replaceChildren(sandbox.visitReceipts(visit, () => true, changed));
     await settle();

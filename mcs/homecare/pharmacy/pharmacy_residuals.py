@@ -304,7 +304,7 @@ def listing(db, patient, visit, params):
 
 
 def history(db, key, params):
-    item(db, key)
+    current = item(db, key)
 
     def fetch(limit, offset):
         return [json.loads(r[0]) for r in db.execute(
@@ -312,7 +312,8 @@ def history(db, key, params):
             "('pharmacy.residual.save','pharmacy.residual.take-back','pharmacy.residual.remove','pharmacy.residual.balance') "
             "ORDER BY event_id DESC LIMIT ? OFFSET ?", (key, limit, offset))]
 
-    return page(fetch, params, size=50)
+    # A use or its cancellation increments the same item version as a correction or a removal.
+    return {**page(fetch, params, size=50), "history_revision": str(current["version"])}
 
 
 def _remaining(row, uses):

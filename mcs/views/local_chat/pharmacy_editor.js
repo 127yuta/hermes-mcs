@@ -1019,7 +1019,7 @@ function rxReceiptReference(row, fields, canUse, edits) {
     if (!item || ["patient_id", "receipt_id", "version", "received_at", "channel", "issued_on", "institution", "prescriber"]
         .some(key => (item[key] ?? null) !== (row[key] ?? null))) {
       const follow = document.activeElement === use;
-      const warning = el("p", "受取が変わった可能性があります。「未入力の処方箋」の表示を更新してください。", "hc-caution",
+      const warning = el("p", "受取が変わった可能性があります。「処方入力・紐付けの確認」の表示を更新してください。", "hc-caution",
         {role: "status", tabIndex: -1});
       panel.replaceChildren(warning);
       if (follow) warning.focus();

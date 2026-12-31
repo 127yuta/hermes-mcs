@@ -248,13 +248,21 @@ function residualDescription(row) {
       RESIDUAL_DESTINATIONS[row.disposition], row.disposition_to].filter(Boolean).join("・")));
 }
 
+function residualChange(row) {
+  const node = residualDescription(row);
+  const fields = [row.updated_at != null && "記録日時 " + fmt(row.updated_at),
+    row.use_id && "使用記録 " + row.use_id, row.removed && row.removal_reason && "取消理由 " + row.removal_reason];
+  if (fields.some(Boolean)) node.append(el("p", fields.filter(Boolean).join(" ・ ")));
+  return node;
+}
+
 function residualEntry(row, reload) {
   const patient = row.patient_id, node = residualDescription(row), base = residualBase(row);
   const context = [rxPatient(patient), ["薬剤", row.drug_name]];
   if (!row.visit_cancelled && !row.removed) node.append(pharmacyHomeObservations(patient, () => node.isConnected,
     {visit: row.visit_id, target: {item_key: row.item_key, version: row.version}}));
   node.append(...removalHistory(row));
-  node.append(rxPaperList("変更履歴", "residual.history", patient, () => true, residualDescription, null, {item_key: row.item_key}));
+  node.append(rxPaperList("変更履歴", "residual.history", patient, () => true, residualChange, null, {item_key: row.item_key}));
   const uses = row.uses || [];
   const active = uses.some(use => !use.cancelled_at);
   if (row.remaining != null) node.append(el("p", "残り " + row.remaining + row.unit));
