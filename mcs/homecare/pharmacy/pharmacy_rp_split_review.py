@@ -42,6 +42,15 @@ def _local_refs(change):
         yield previous
 
 
+def _renumbered_changes(rx, numbers):
+    """分けた後の行番号に合わせた薬の扱い。他の処方への参照は変えない。"""
+    changes = deepcopy(rx.get("medication_changes", []))
+    for change in changes:
+        for ref in _local_refs(change):
+            ref["position"] = numbers[ref["position"]]
+    return changes
+
+
 def _check_shortening(rx, days):
     # 転院の記録は次回の要確認だけに使い、今回の服用期間を指さないので短縮を妨げない。
     if any(ref["position"] in days for change in medication.dose_changes(rx.get("medication_changes"))
@@ -95,6 +104,12 @@ def _candidate(db, key, version, request, ctx):
     if result["error"]:
         raise InvalidFields([result["error"]])
     plan = result["plan"]
+    # 保存で取下げを求める案は返さない。同じ内容の行は、分けた後にどの行の記録か分からないことがある。
+    numbers = {link["old_line"]: link["line_no"] for link in plan["trace"]}
+    try:
+        medication.check_retained(rx, _renumbered_changes(rx, numbers), plan["lines"])
+    except InvalidFields:
+        raise InvalidFields(["rp_split.medication_changes"]) from None
     # Every requested row must actually shorten and belong to an Rp that branches.
     branches = {}
     for link in plan["trace"]:
@@ -130,11 +145,7 @@ def _check_sources(rx, plan, draft):
     if draft.get("paper_origin") != origin:
         raise InvalidFields(["rp_split.paper_origin"])
     numbers = {row["old_line"]: row["line_no"] for row in ordered}
-    changes = deepcopy(rx.get("medication_changes", []))
-    for change in changes:
-        for ref in _local_refs(change):
-            ref["position"] = numbers[ref["position"]]
-    if draft.get("medication_changes", []) != changes or draft.get("medication_withdrawals"):
+    if draft.get("medication_changes", []) != _renumbered_changes(rx, numbers) or draft.get("medication_withdrawals"):
         raise InvalidFields(["rp_split.medication_changes"])
     orders = instructions.ordered_targets(rx["instructions"], numbers)
     for item, link in zip(orders, plan["review_instructions"], strict=True):
