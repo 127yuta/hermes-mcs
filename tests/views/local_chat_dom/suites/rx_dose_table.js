@@ -3057,8 +3057,44 @@ function checkPeriodViewOpensAndReturns() {
   } finally {h.restore();}
 }
 
+// #2039 期間の表は時点の表の「この薬だけ」の選択と同じ対象に同期する。
+function checkPeriodViewSyncsSelection() {
+  const h = rxWorkspaceHarness();
+  try {
+    const entry = {code: "1012040400000000", name: "１日２回朝夕食後　服用", per_day: 2};
+    const lines = [rxElectronicLine("合成甲", {entry, amount: "2", timings: ["morning", "evening"],
+        portions: ["1", "1"], started_on: "2026-12-01", ended_on: "2026-12-07"}),
+      rxElectronicLine("合成乙", {entry, amount: "1", timings: ["morning"],
+        portions: ["1"], started_on: "2026-12-01", ended_on: "2026-12-14"})];
+    const rx = rxPreviousRecord({lines, rp_numbers: [1, 2], prep_groups: [], instructions: [], mixes: [], issued_on: "2026-12-01"});
+    const panel = h.run("rxDoseTable")(() => rx);
+    panel.open = true;
+    panel.ontoggle();
+    const view = findAll(panel, node => String(node.className).split(" ").includes("rx-period-view"))[0];
+    view.open = true;
+    view.dispatchEvent(new StubEvent("toggle"));
+    let grid = view.querySelector(".rx-period-grid");
+    assert.match(content(grid), /合成甲/);
+    assert.match(content(grid), /合成乙/);
+    // 「この薬だけ」を選ぶと、期間の表も同じ1薬だけになる。再度の薬選択は要らない。
+    const only = findAll(panel, node => String(node.className).split(" ").includes("rx-dose-only"))[0];
+    only.onclick();
+    grid = view.querySelector(".rx-period-grid");
+    assert.ok(grid, "期間の表は描き直される");
+    assert.match(content(grid), /合成甲/);
+    assert.doesNotMatch(content(grid), /合成乙/, "選択した薬だけが期間の表に残る");
+    // 解除すると全対象へ復帰する。
+    only.onclick();
+    grid = view.querySelector(".rx-period-grid");
+    assert.match(content(grid), /合成甲/);
+    assert.match(content(grid), /合成乙/);
+    assert.equal(h.created().length + h.updated().length, 0, "開閉と同期だけでは書込がない");
+  } finally {h.restore();}
+}
+
 module.exports = [
   whenPharmacy(collected("1821 checkPeriodViewOpensAndReturns", checkPeriodViewOpensAndReturns)),
+  whenPharmacy(collected("2039 checkPeriodViewSyncsSelection", checkPeriodViewSyncsSelection)),
   whenPharmacy(collected("1722 編集・最終確認・履歴で時点ごとの期間、用法補足、組の薬数を照合する", checkDoseScheduleReview)),
   whenPharmacy(collected("1722 同じ時点の指示の間を埋めず、ほかの時点の服用を残す", checkDoseScheduleGaps)),
   whenPharmacy(collected("1722 暦日数の境界と起点不明を時点別に判定し、期間要確認の薬を重複して数えない", checkDosePeriodBounds)),

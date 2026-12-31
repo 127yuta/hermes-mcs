@@ -948,6 +948,7 @@ function rxViewTiming(body, model, jump, schedules) {
       unknown && "期間要確認" + unknown + "薬を含む", excluded,
       !visible && "該当する薬はありません", exceptions.length && "他の時点の包装・加工　" + exceptions.join("、")].filter(Boolean).join("　");
     reset.hidden = !timing && !selected && !day;
+    body.syncPeriodView?.();
   }
   if (timed.length) {
     // A trip to the editor rebuilds the table. Only live row identities can
@@ -985,11 +986,23 @@ function rxViewTiming(body, model, jump, schedules) {
     // Opening or closing it never touches the timing filters, the inputs or the visit's write paths.
     const periodView = el("details", null, "rx-period-view");
     periodView.append(el("summary", "期間で見る"));
+    // #2039 期間の表は時点の表と同じ行の対象集合を使う。薬名や並び順ではなく行そのものの同一性で絞り、
+    // 「この薬だけ」の選択と同期する。再度の薬選択は要らず、開閉だけでは再取得・再計算しない。
+    const periodRows = () => rows.filter(row => !rxInjectionLine(row.line) && (!selected || row === selected));
     const drawPeriods = () => {
+      periodView.querySelector(".rx-dose-scroll")?.remove();
+      periodView.querySelector(".rx-period-empty")?.remove();
+      const target = periodRows();
+      if (!target.length) {
+        // 対象0なら空の見出しを出さず、注射だけの時は注射欄を示す短い理由だけを出す。
+        const why = rows.some(row => rxInjectionLine(row.line)) && (!selected || rxInjectionLine(selected.line)) ?
+          "注射は注射の欄に表示しています。" : "期間で見る対象の薬はありません。";
+        periodView.append(el("p", why, "hc-quiet rx-period-empty"));
+        return;
+      }
       const {table: ptable, body: plist} = rowTable(["薬品名・用法", "開始", "終了", "時点", "確認"],
         {label: "期間で見る服用・投与", className: "rx-period-grid"});
-      for (const row of rows) {
-        if (rxInjectionLine(row.line)) continue;
+      for (const row of target) {
         const periods = schedules.get(row) || [];
         const name = row.line.drug_name || "薬品名未入力";
         if (!periods.length) {
@@ -1017,6 +1030,10 @@ function rxViewTiming(body, model, jump, schedules) {
     periodView.addEventListener("toggle", () => {
       if (periodView.open && !drawn) {drawn = true; drawPeriods();}
     });
+    // 時点の表の絞り込み（この薬だけ）が変わったら、開いている期間の表も同じ対象に描き直す。
+    body.syncPeriodView = () => {
+      if (periodView.open && drawn) drawPeriods();
+    };
     body.append(periodView);
 
     if (outside.children.length) body.append(el("h4", "時点の表に入らない薬（" + outside.children.length + "薬）"), outside);
