@@ -28,6 +28,7 @@ CASE_FIELDS = ("patient_id", "status", "requested_at", "needed_by", "reason", "r
                "nonbillable_reason", "note")
 CASE_STATUSES = ("requested", "accepted", "declined", "reported", "settled", "cancelled")
 OPEN_CASE_STATUSES = ("requested", "accepted")
+SHEET_EVENT_KINDS = ("urgent", "plan_change")
 ACCEPTED_CASE_STATUSES = ("accepted", "reported", "settled")
 URGENCIES = ("unknown", "low", "medium", "high")
 SETTLEMENT_STATUSES = ("unconfirmed", "confirmed", "invoiced", "paid")
@@ -785,6 +786,35 @@ def events_for_patient(db, patient_id, *, limit=20, offset=0):
         "sender_name,organization,posted_at,posted_at_ts,parsed_json,imported_at "
         "FROM pharmacy_cooperation_events WHERE patient_id=? ORDER BY event_id DESC LIMIT ? OFFSET ?",
         (patient_id, limit, offset))]
+
+
+def sheet_summary(db, patient_id, *, limit=5):
+    """The visit sheet's open cases and the urgent or plan-change posts not yet tied to a case, each chosen before
+    the limit. The ``_more`` counts say what the limit left out, so the sheet can point to the register for the rest.
+
+    Posts go by the time they were posted, then by import; a post whose time is unknown comes last."""
+    get(db, "patient", patient_id)
+    cases = (f"FROM pharmacy_cooperation_cases WHERE patient_id=? AND status IN ({','.join('?' * len(OPEN_CASE_STATUSES))})",
+             (patient_id, *OPEN_CASE_STATUSES))
+    events = (f"FROM pharmacy_cooperation_events WHERE patient_id=? AND case_id IS NULL "
+              f"AND event_kind IN ({','.join('?' * len(SHEET_EVENT_KINDS))})", (patient_id, *SHEET_EVENT_KINDS))
+
+    def summary(columns, source, order, key, names):
+        clause, values = source
+        rows = [dict(row) for row in db.execute(f"SELECT {columns} {clause} ORDER BY {order} LIMIT ?", (*values, limit))]
+        more = dict.fromkeys(names, 0) | dict(db.execute(f"SELECT {key},COUNT(*) {clause} GROUP BY {key}", values).fetchall())
+        for row in rows:
+            more[row[key]] -= 1
+        return rows, more
+
+    case_rows, more_cases = summary("case_id,patient_id,status,reason,request_details", cases, "case_id DESC", "status",
+                                    OPEN_CASE_STATUSES)
+    event_rows, more_events = summary(
+        "event_id,case_id,patient_id,event_kind,posted_at", events,
+        "COALESCE(posted_at_ts,CAST(strftime('%s',NULLIF(posted_at,'')) AS INTEGER)) DESC,event_id DESC",
+        "event_kind", SHEET_EVENT_KINDS)
+    return {"cooperation_cases": case_rows, "cooperation_cases_more": more_cases,
+            "cooperation_events": event_rows, "cooperation_events_more": more_events}
 
 
 def list_unlinked_events(db, *, visible_projects, limit=50, offset=0):

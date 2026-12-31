@@ -2507,14 +2507,10 @@ def sheet(db, patient_id):
     import homecare_visits
     today = homecare_visits.site_today()
     enrollment = cooperation.enrollment_for_sheet(db, patient_id)
-    cases = []
-    for status in cooperation.OPEN_CASE_STATUSES:
-        cases.extend(cooperation.list_cases(db, patient_id=patient_id, status=status, limit=5))
     return {"label": "最近の処方", "prescriptions": prescriptions.effective_for_patient(db, patient_id, limit=3),
             "coverage": coverages.on_day(db, patient_id, today), "coverage_on": today,
             "billing": care_reviews.of_patient(db, patient_id, today),
             "count_exception": patient_id in count_exceptions.on_day_of(db, [patient_id], today),
             "cooperation_enrollment": enrollment,
             "cooperation_profile": cooperation.profile_of(db, patient_id),
-            "cooperation_cases": sorted(cases, key=lambda row: row["case_id"], reverse=True)[:5],
-            "cooperation_events": cooperation.events_for_patient(db, patient_id, limit=5)}
+            **cooperation.sheet_summary(db, patient_id)}
