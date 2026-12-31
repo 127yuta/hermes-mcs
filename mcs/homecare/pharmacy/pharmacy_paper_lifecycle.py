@@ -981,7 +981,7 @@ def _paper_schedule_text_kinds(text, *, dose_range=True):
             continue
         past_dose = re.search(r"(?:増量|減量)(?:済み|済|した)", part)
         # 過去の経過（済み・した）だけの句は今後の指示ではない。「今回は休薬」のような進行の指定は残す。
-        past_only = re.search(r"済み|済|した(?!ら|り)|していた|してた", part) and not re.search(r"今回|今後|次回", part)
+        past_only = re.search(r"済み|済|した(?!ら|り)|していた|してた(?!ら)|繰り返し", part) and not re.search(r"今回|今後|次回", part)
         kinds.update(kind for kind, pattern in _PAPER_SCHEDULE_TEXT
                      if pattern.search(part) and not past_only and not (past_dose and kind in ("taper", "taper_increase")))
         frequency = schedule_text.has_frequency(part, dose_range=dose_range)

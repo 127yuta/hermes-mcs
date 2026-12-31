@@ -166,6 +166,8 @@ def test_staged_increase_detected_but_plain_dose_change_is_not():
     assert copying._untranscribed_positions(rx_with("発熱したら休薬")) == [1]
     assert copying._untranscribed_positions(rx_with("入院中は休薬したり再開したりしていた")) == []
     assert copying._untranscribed_positions(rx_with("発熱したり発疹が出たりしたら休薬")) == [1]
+    assert copying._untranscribed_positions(rx_with("発熱してたら休薬")) == [1]
+    assert copying._untranscribed_positions(rx_with("入院中は休薬したり再開したりの繰り返し")) == []
 
 
 def test_confirmed_increase_instruction_clears_the_original_note():
