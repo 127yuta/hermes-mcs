@@ -25,6 +25,13 @@ def _same_product(a, b):
     return pa == pb if pa and pb else bool(a.get("drug_name") and a.get("drug_name") == b.get("drug_name"))
 
 
+def _refers_to(old, change, source):
+    """旧指示の参照が old の行を指すか。別の処方からの参照は、同じ指示と確かめた版にも当てる。"""
+    return source == _edition(old) or (change["prescription_id"] != old["prescription_id"]
+                                       and source[0] == old["prescription_id"]
+                                       and source[1] in old.get("_same_instruction_versions", ()))
+
+
 def _changes(old, change):
     retained, active, resumes = None, [], []
     for item in change.get("medication_changes", ()):
@@ -38,7 +45,7 @@ def _changes(old, change):
             continue
         local = prior.keys() == {"position"}
         source = _edition(change) if local else (prior.get("prescription_id"), prior.get("version"))
-        entry = (number, item) if source == _edition(old) else None
+        entry = (number, item) if _refers_to(old, change, source) else None
         if entry is None and local and source[0] == old["prescription_id"] and source[1] > old["version"]:
             if retained is None:
                 original = {key: n for n, key in enumerate(course_line_keys(old["lines"]), 1)}
