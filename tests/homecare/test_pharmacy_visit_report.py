@@ -622,6 +622,237 @@ def test_correction_keeps_only_uncancelled_provisions_for_current_version(world,
     assert first_day() is None
 
 
+def test_provision_before_the_target_visit_is_refused_without_writing(world, monkeypatch):
+    import homecare_document_delivery as delivery
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    db = world.db
+    doc = world.confirm(drafted(world)[2])
+    before = db.total_changes
+    with pytest.raises(Conflict) as refused:
+        with homecare_store.transaction(db):
+            delivery.provide_tx(db, REGISTRY, doc["document_id"], 1, {"method": "fax", "provided_on": "2026-12-09"},
+                                expected_version=doc["version"], actor=world.clerk)
+    assert str(refused.value) == "provision_before_visit"
+    assert refused.value.fields == ["provided_on"]
+    assert refused.value.provision_target_date == VISIT_DAY
+    assert db.total_changes == before
+    assert db.execute("SELECT COUNT(*) FROM document_provisions WHERE document_id=?",
+                      (doc["document_id"],)).fetchone()[0] == 0
+
+
+def test_provision_date_refusal_serializes_the_target_date_for_the_same_date_field():
+    import homecare_api
+
+    error = Conflict("provision_before_visit")
+    error.fields = ["provided_on"]
+    error.provision_target_date = VISIT_DAY
+    error.module_error = True
+    assert homecare_api.error_body(error) == {"error": "provision_before_visit", "fields": ["provided_on"],
+                                              "provision_target_date": VISIT_DAY}
+
+
+def test_provision_accepts_the_visit_day_and_later_days_and_remains_idempotent(world, monkeypatch):
+    import homecare_document_delivery as delivery
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    db = world.db
+    doc = world.confirm(drafted(world)[2])
+
+    def provide(day):
+        with homecare_store.transaction(db):
+            return delivery.provide_tx(db, REGISTRY, doc["document_id"], 1,
+                                       {"method": "fax", "provided_on": day},
+                                       expected_version=doc["version"], actor=world.clerk)
+
+    same_day = provide(VISIT_DAY)
+    later = provide(TODAY)
+    count = db.execute("SELECT COUNT(*) FROM document_provisions WHERE document_id=?",
+                       (doc["document_id"],)).fetchone()[0]
+    assert provide(VISIT_DAY)["provision_id"] == same_day["provision_id"]
+    assert db.execute("SELECT COUNT(*) FROM document_provisions WHERE document_id=?",
+                      (doc["document_id"],)).fetchone()[0] == count
+    for row, day in ((same_day, VISIT_DAY), (later, TODAY)):
+        assert (row["provided_on"], row["provision_target_date"], row["provided_date_state"]) == (day, VISIT_DAY, "valid")
+
+
+def test_provision_date_boundary_follows_the_site_calendar_and_refuses_impossible_days(world, monkeypatch):
+    import homecare_document_delivery as delivery
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    db = world.db
+    doc = world.confirm(drafted(world)[2])
+    for day in ("2026-02-30", "2026-12-21"):
+        with pytest.raises(homecare_records.InvalidFields) as refused:
+            with homecare_store.transaction(db):
+                delivery.provide_tx(db, REGISTRY, doc["document_id"], 1, {"method": "fax", "provided_on": day},
+                                    expected_version=doc["version"], actor=world.clerk)
+        assert refused.value.fields == ["provided_on"]
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-21")
+    with homecare_store.transaction(db):
+        row = delivery.provide_tx(db, REGISTRY, doc["document_id"], 1, {"method": "fax", "provided_on": "2026-12-21"},
+                                  expected_version=doc["version"], actor=world.clerk)
+    assert row["provided_date_state"] == "valid"
+
+
+def test_recipients_and_same_day_visits_are_checked_as_their_own_targets(world, monkeypatch):
+    import homecare_document_delivery as delivery
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    db = world.db
+    visit = world.visit()
+    world.record(visit)
+    physician = world.confirm(world.generate(world.open(visit, "physician")))
+    manager = world.confirm(world.generate(world.open(visit, "caremanager")))
+    other_visit = world.visit()
+    world.record(other_visit)
+    other = world.confirm(world.generate(world.open(other_visit, "physician")))
+    assert physician["document_id"] != manager["document_id"] != other["document_id"]
+    assert physician["evidence"]["visit_date"] != other["evidence"]["visit_date"]
+    for doc in (physician, manager, other):
+        with pytest.raises(Conflict, match="provision_before_visit"):
+            with homecare_store.transaction(db):
+                delivery.provide_tx(db, REGISTRY, doc["document_id"], 1, {"method": "fax", "provided_on": "2026-12-09"},
+                                    expected_version=doc["version"], actor=world.clerk)
+        with homecare_store.transaction(db):
+            row = delivery.provide_tx(db, REGISTRY, doc["document_id"], 1, {"method": "fax", "provided_on": VISIT_DAY},
+                                      expected_version=doc["version"], actor=world.clerk)
+        assert row["provision_target_date"] == VISIT_DAY
+
+
+def test_provision_uses_the_confirmed_target_even_when_the_visit_moves_later(world, monkeypatch):
+    import homecare_document_delivery as delivery
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    db = world.db
+    visit, _, document = drafted(world)
+    doc = world.confirm(document)
+    homecare_visits.update(db, REGISTRY, visit["visit_id"], {"visit_date": "2026-12-11"},
+                           expected_version=visit["version"], actor=world.pharmacist)
+    with pytest.raises(Conflict, match="provision_before_visit"):
+        with homecare_store.transaction(db):
+            delivery.provide_tx(db, REGISTRY, doc["document_id"], 1, {"method": "fax", "provided_on": "2026-12-09"},
+                                expected_version=doc["version"], actor=world.clerk)
+    with homecare_store.transaction(db):
+        row = delivery.provide_tx(db, REGISTRY, doc["document_id"], 1, {"method": "fax", "provided_on": VISIT_DAY},
+                                  expected_version=doc["version"], actor=world.clerk)
+    assert (row["provision_target_date"], row["provided_date_state"]) == (VISIT_DAY, "valid")
+
+
+def test_each_confirmed_correction_version_uses_its_own_frozen_target_date(world, monkeypatch):
+    import homecare_document_delivery as delivery
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    db = world.db
+    visit, _, document = drafted(world)
+    first = world.confirm(document)
+    moved = homecare_visits.update(db, REGISTRY, visit["visit_id"], {"visit_date": "2026-12-11"},
+                                   expected_version=visit["version"], actor=world.pharmacist)
+    with homecare_store.transaction(db):
+        correction = lifecycle.start_correction_tx(db, REGISTRY, first["document_id"], "合成の訂正",
+                                                   expected_version=first["version"], actor=world.pharmacist, today=TODAY)
+    fresh = world.generate(correction)
+    assert fresh["values"]["visit_date"] == moved["visit_date"] == "2026-12-11"
+    second = world.confirm(fresh)
+    assert second["confirmed_version"] == 2
+
+    def provide(version, day):
+        with homecare_store.transaction(db):
+            return delivery.provide_tx(db, REGISTRY, first["document_id"], version,
+                                       {"method": "fax", "provided_on": day},
+                                       expected_version=second["version"], actor=world.clerk)
+
+    with pytest.raises(Conflict, match="provision_before_visit"):
+        provide(2, VISIT_DAY)
+    assert provide(1, VISIT_DAY)["provision_target_date"] == VISIT_DAY
+    assert provide(2, "2026-12-11")["provision_target_date"] == "2026-12-11"
+
+
+def test_existing_document_date_mismatch_is_kept_but_not_counted_as_valid_evidence(world, monkeypatch):
+    import homecare_document_delivery as delivery
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    db = world.db
+    doc = world.confirm(drafted(world)[2])
+    db.execute("INSERT INTO document_provisions(document_id,confirmed_version,method,provided_on,note,reverses,actor,created_at)"
+               " VALUES(?,?,?,?,?,NULL,?,?)",
+               (doc["document_id"], 1, "fax", "2026-12-09", "合成の既存記録", world.clerk, 1.0))
+    rows = delivery.provisions(db, doc["document_id"], registry=REGISTRY)
+    assert [(row["provided_on"], row["provision_target_date"], row["provided_date_state"]) for row in rows] == [
+        ("2026-12-09", VISIT_DAY, "before_visit")]
+    shown = db.execute(f"SELECT provided_on,recorded_provided_on,provided_date_state FROM {visit_report.report_rows(db)}").fetchone()
+    assert (shown["provided_on"], shown["recorded_provided_on"], shown["provided_date_state"]) == (
+        None, "2026-12-09", "before_visit")
+
+
+def test_communications_distinguish_a_document_provision_whose_date_needs_checking(world):
+    import homecare_communications as communications
+
+    db = world.db
+    doc = world.confirm(drafted(world)[2])
+    db.execute("INSERT INTO document_provisions(document_id,confirmed_version,method,provided_on,note,reverses,actor,created_at)"
+               " VALUES(?,?,?,?,?,NULL,?,?)",
+               (doc["document_id"], 1, "fax", "2026-12-09", "合成の既存記録", world.clerk, 1.0))
+    item, = communications.for_patient(db, REGISTRY, world.pid)["items"]
+    assert item["target"] == "provision" and item["done_on"] == "2026-12-09"
+    assert (item["provision_target_date"], item["provided_date_state"]) == (VISIT_DAY, "before_visit")
+
+
+def test_a_later_valid_provision_is_evidence_even_when_an_earlier_date_needs_checking(world, monkeypatch):
+    import pharmacy_change_documents as changes
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    db = world.db
+    doc = world.confirm(drafted(world)[2])
+    for day, at in (("2026-12-09", 1.0), ("2026-12-11", 2.0)):
+        db.execute("INSERT INTO document_provisions(document_id,confirmed_version,method,provided_on,note,reverses,actor,created_at)"
+                   " VALUES(?,?,?,?,?,NULL,?,?)",
+                   (doc["document_id"], 1, "fax", day, "合成の既存記録", world.clerk, at))
+    shown = db.execute(f"SELECT provided_on,recorded_provided_on,provided_date_state FROM {visit_report.report_rows(db)}").fetchone()
+    assert (shown["provided_on"], shown["recorded_provided_on"], shown["provided_date_state"]) == (
+        "2026-12-11", "2026-12-09", "valid")
+    row = next(row for row in changes.editions(db, {world.pid}, {doc["document_id"]}, history=True)
+               if row["confirmed_version"] == 1)
+    assert (row["provided_on"], row["recorded_provided_on"], row["provided_date_state"]) == (
+        "2026-12-11", "2026-12-09", "valid")
+
+
+def test_change_impact_editions_keep_date_mismatch_out_of_valid_delivery_evidence(world, monkeypatch):
+    import pharmacy_change_documents as changes
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    db = world.db
+    doc = world.confirm(drafted(world)[2])
+    db.execute("INSERT INTO document_provisions(document_id,confirmed_version,method,provided_on,note,reverses,actor,created_at)"
+               " VALUES(?,?,?,?,?,NULL,?,?)",
+               (doc["document_id"], 1, "fax", "2026-12-09", "合成の既存記録", world.clerk, 1.0))
+    row = next(row for row in changes.editions(db, {world.pid}, {doc["document_id"]}, history=True)
+               if row["confirmed_version"] == 1)
+    assert (row["provided_on"], row["recorded_provided_on"]) == (None, "2026-12-09")
+    assert (row["provision_target_date"], row["provided_date_state"]) == (VISIT_DAY, "before_visit")
+
+
+def test_unverifiable_document_version_keeps_history_and_cancellation_but_not_valid_evidence(world, monkeypatch):
+    import homecare_document_delivery as delivery
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    db = world.db
+    doc = world.confirm(drafted(world)[2])
+    with homecare_store.transaction(db):
+        row = delivery.provide_tx(db, REGISTRY, doc["document_id"], 1, {"method": "fax", "provided_on": VISIT_DAY},
+                                  expected_version=doc["version"], actor=world.clerk)
+    db.execute("DROP TRIGGER document_versions_append_only_update")
+    db.execute("UPDATE document_versions SET binding_json='{}' WHERE document_id=?", (doc["document_id"],))
+    rows = delivery.provisions(db, doc["document_id"], registry=REGISTRY)
+    assert [(row["provided_on"], row["provision_target_date"], row["provided_date_state"]) for row in rows] == [
+        (VISIT_DAY, None, "unknown")]
+    with homecare_store.transaction(db):
+        reversal = delivery.reverse_provision_tx(db, REGISTRY, row["provision_id"], actor=world.clerk)
+    assert reversal["reverses"] == row["provision_id"]
+    rows = delivery.provisions(db, doc["document_id"], registry=REGISTRY)
+    assert len(rows) == 2 and all(row["provided_date_state"] == "unknown" for row in rows)
+
+
 def report_search(world, *, allowed=None, patients=None):
     from unittest.mock import Mock
 

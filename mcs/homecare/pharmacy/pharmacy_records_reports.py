@@ -25,6 +25,7 @@ import pharmacy_conversation as conversation
 import pharmacy_instruction_diff as instruction_diff
 import pharmacy_instruction_store as instruction_store
 import pharmacy_memo_draft as memo
+import pharmacy_report_delivery
 import pharmacy_prescriptions as prescriptions
 from pharmacy_record_fields import CONTACT_FIELDS, LABELS, RECORD_CHOICES, RECORD_FIELDS, TEXT_LIMITS
 from pharmacy_staff import require_pharmacist
@@ -441,12 +442,19 @@ def revisions(db, record_id):
 
 # --- 報告（医師・ケアマネジャー。表は1つで相手の区分を持つ: #794 の決定） ---
 
+def _with_provision_date(db, row):
+    """旧様式の提供日の事実に、確定時の対象訪問日との関係を足す。事実の日付は書き換えない。"""
+    target = pharmacy_report_delivery.legacy_target_date(db, row)
+    return {**dict(row), "recorded_provided_on": row["provided_on"], "provision_target_date": target,
+            "provided_date_state": pharmacy_report_delivery.state(target, row["provided_on"])}
+
+
 def _report(db, report_id, expected_version=None, patient_id=None):
     row = db.execute("SELECT * FROM pharmacy_reports WHERE report_id=?", (report_id,)).fetchone()
     if row is None or patient_id is not None and row["patient_id"] != patient_id:
         raise ValueError("not_found")
     records.require_same_version(row, expected_version, optional=True)
-    return dict(row)
+    return _with_provision_date(db, row)
 
 
 def _source(db, record_id, patient_id=None, expected_record_version=None, expected_visit_version=None,
@@ -567,6 +575,7 @@ def record_provided_tx(db, report_id, values, *, expected_version, actor, expect
     note = records.text_field(values, bad, "provided_note", PROVIDED_NOTE_LIMIT)
     if bad:
         raise records.InvalidFields(bad)
+    pharmacy_report_delivery.validate_legacy(db, row, provided_on)
     db.execute("UPDATE pharmacy_reports SET provided_method=?,provided_on=?,provided_note=?,version=version+1,"
                "updated_at=? WHERE report_id=?", (method, provided_on, note, time.time(), report_id))
     audit(db, actor, "report.provided", report_id, None, {"method": method, "on": provided_on})
@@ -576,7 +585,7 @@ def record_provided_tx(db, report_id, values, *, expected_version, actor, expect
 def reports_of_patient(db, patient_id, *, summary=False):
     """The on-screen list needs no patient notes. Load the stored text when a report is opened."""
     if summary:
-        return [dict(row) for row in db.execute(
+        return [_with_provision_date(db, row) for row in db.execute(
             "SELECT p.report_id,p.record_id,p.patient_id,p.recipient_kind,p.recipient,p.status,p.created_at,"
             "p.confirmed_by,p.confirmed_at,p.provided_on,p.provided_method,p.provided_note,p.version,"
             "v.visit_id,v.created_at AS visit_created_at,v.visit_date,v.start_time,v.staff_id,v.status AS visit_status "
@@ -584,7 +593,7 @@ def reports_of_patient(db, patient_id, *, summary=False):
             "LEFT JOIN pharmacy_visit_records r ON r.record_id=p.record_id AND r.patient_id=p.patient_id "
             "LEFT JOIN visits v ON v.visit_id=r.visit_id AND v.patient_id=p.patient_id "
             "WHERE p.patient_id=? ORDER BY p.created_at DESC,p.report_id DESC", (patient_id,))]
-    return [dict(row) for row in db.execute(
+    return [_with_provision_date(db, row) for row in db.execute(
         "SELECT * FROM pharmacy_reports WHERE patient_id=? ORDER BY created_at DESC,report_id DESC", (patient_id,))]
 
 
@@ -719,7 +728,8 @@ def render_report_html(db, report_id, *, patient_id=None, expected_version=None)
     identity = {key: row[key] for key in ("report_id", "patient_id", "record_id", "version", "status")}
     changed = any(snapshot.get(key) != value for key, value in _report_snapshot(db, source).items())
     result = {**rendered, **identity, "source_changed": changed, "source_version": source["version"],
-              "digest": review_digest(identity, rendered)}
+              "digest": review_digest(identity, rendered),
+              "provision_target_date": row["provision_target_date"], "provided_date_state": row["provided_date_state"]}
     # The live visit is review context only for a selected patient and report version.
     # Keep it off the printed document and out of the existing document digest.
     if patient_id is not None and expected_version is not None:

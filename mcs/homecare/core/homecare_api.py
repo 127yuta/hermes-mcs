@@ -3163,6 +3163,8 @@ def error_body(exc):
         body = {"error": code if known else "bad_request"}
         if known and getattr(exc, "fields", None):
             body["fields"] = exc.fields
+        if known and getattr(exc, "provision_target_date", None):
+            body["provision_target_date"] = exc.provision_target_date
     if getattr(exc, "batch_index", None) is not None:
         body["batch_index"] = exc.batch_index
     if getattr(exc, "request_key_unused", False):

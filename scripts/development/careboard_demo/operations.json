@@ -227,6 +227,7 @@
     "GET api/hc/staff-offboarding",
     "GET api/hc/staff-security",
     "GET api/hc/stats",
+    "GET api/hc/stats-patients",
     "GET api/hc/suggestions",
     "GET api/hc/tags",
     "GET api/hc/task",

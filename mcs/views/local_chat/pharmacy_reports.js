@@ -5,6 +5,7 @@ function reportRef(report) {
 }
 function reportState(report) {
   if (report.status === "draft") return "下書き";
+  if (report.provided_on && ["before_visit", "unknown"].includes(report.provided_date_state)) return "提供日の確認が必要";
   return report.provided_on ? "提供を記録済み" : "確定 ・ 提供の記録なし";
 }
 function reportVisitLabel(visit) {
@@ -36,6 +37,7 @@ function reportOverview(report, data, doc) {
   const name = doc?.fields.find(([key]) => key === "患者")?.[1];
   const patient = name ? ["患者", ledgerIdentity(name, report.patient_id)] : rxPatient(report.patient_id);
   return [patient, ["対象", reportRef(report)],
+    ...(report.status === "confirmed" ? [["対象の訪問日", report.provision_target_date ? longDay(report.provision_target_date) : "確認できません"]] : []),
     ...(doc?.visit ? [["現在の訪問", reportVisitLabel(doc.visit)]] : []),
     ["宛先", [data.kinds[report.recipient_kind], report.recipient || "名称未入力"].join(" ・ ")]];
 }
@@ -237,6 +239,12 @@ function provisionForm(report, data, doc, reload, denied) {
         ["提供した方法", data.methods[values.provided_method]], ["提供した日", values.provided_on], ["メモ", values.provided_note]],
         description: "記録後は上書きできません。相手への送信や受け取りの確認は行いません。",
         accept: "提供を記録"},
+      failure: error => {
+        const text = provisionDateErrorText(error) || error.message;
+        if (["provision_before_visit", "provision_date_unknown"].includes(error.code) &&
+            error.fields?.includes("provided_on")) issues.show([{input: date.input, text}]);
+        return text;
+      },
       onResult: pharmacyFollowupSaved(action, reload, report, "報告を提供したことを記録しました。", reset)}, {guard});
   };
   return form;
@@ -383,7 +391,11 @@ function reportEntry(report, data, reload, denied) {
       body.replaceChildren(el("p", updated.join(" ・ "), "hc-quiet"));
       const contents = () => reportDetails(report, data, doc, reload, read, denied);
       if (report.provided_on) {
-        body.append(kv([["提供日", report.provided_on], ["方法", data.methods[report.provided_method]], ["メモ", report.provided_note]]));
+        body.append(kv([["提供日", report.provided_on], ["対象の訪問日", report.provision_target_date ? longDay(report.provision_target_date) : "確認できません"],
+          ["方法", data.methods[report.provided_method]], ["メモ", report.provided_note]]));
+        if (["before_visit", "unknown"].includes(report.provided_date_state)) {
+          body.append(el("p", "日付の確認が必要です。記録は残っています。", "hc-caution"));
+        }
       }
       if (report.status === "confirmed" && !report.provided_on && canWriteNonclinical()) {
         const panels = new Map([

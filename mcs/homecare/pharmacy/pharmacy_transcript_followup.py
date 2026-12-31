@@ -32,7 +32,9 @@ import pharmacy_hearing_evidence as hearing_evidence
 import pharmacy_hearing_spans as hearing_spans
 import pharmacy_hearings as hearings
 import pharmacy_plan_hearings as plan_hearings
+import pharmacy_report_delivery
 import pharmacy_reuse as reuse
+import pharmacy_visit_report as visit_report
 from pharmacy_reuse_writes import AppendedText, append_text
 import pharmacy_transcript_sources as transcript_sources
 import pharmacy_wishes as wishes
@@ -1802,14 +1804,15 @@ def _target_lifecycle(db, patient_id: int, target_kind: str, target_id: int, ope
             }
     if target_kind == "report" and table_exists(db, "documents"):
         row = db.execute(
-            "SELECT status,version,confirmed_version FROM documents WHERE document_id=? AND patient_id=?",
+            "SELECT status,version,confirmed_version,kind,visit_id,period_start,period_end,recipient_organization_id,"
+            "recipient_contact_id,recipient_relation FROM documents WHERE document_id=? AND patient_id=?",
             (target_id, patient_id),
         ).fetchone()
         if row is not None:
             provided_on = None
             if table_exists(db, "document_provisions"):
                 prov = db.execute(
-                    "SELECT p.provided_on FROM document_provisions p "
+                    "SELECT p.confirmed_version,p.provided_on FROM document_provisions p "
                     "WHERE p.document_id=? AND p.reverses IS NULL "
                     "AND NOT EXISTS (SELECT 1 FROM document_provisions r WHERE r.reverses=p.provision_id) "
                     "ORDER BY p.provision_id DESC LIMIT 1",
@@ -1818,12 +1821,31 @@ def _target_lifecycle(db, patient_id: int, target_kind: str, target_id: int, ope
                 if prov is not None:
                     provided_on = prov["provided_on"]
             if provided_on:
+                target = None
+                provision_state = pharmacy_report_delivery.VALID
+                if row["kind"] == visit_report.KIND:
+                    version = db.execute(
+                        "SELECT values_json,binding_json,schema_version FROM document_versions WHERE document_id=? AND confirmed_version=?",
+                        (target_id, prov["confirmed_version"]),
+                    ).fetchone()
+                    edition = {**dict(version or {}), "document_id": target_id, "patient_id": patient_id,
+                               "kind": row["kind"], "visit_id": row["visit_id"], "period_start": row["period_start"],
+                               "period_end": row["period_end"], "recipient_organization_id": row["recipient_organization_id"],
+                               "recipient_contact_id": row["recipient_contact_id"], "recipient_relation": row["recipient_relation"],
+                               "confirmed_version": prov["confirmed_version"]}
+                    target = pharmacy_report_delivery.document_target_date(db, edition)
+                    provision_state = pharmacy_report_delivery.state(target, provided_on)
+                needs_check = provision_state in (pharmacy_report_delivery.BEFORE, pharmacy_report_delivery.UNKNOWN)
                 return {
                     "target_status": "provided",
                     "target_version": row["version"],
                     "provided_on": provided_on,
+                    "recorded_provided_on": provided_on,
+                    "provision_target_date": target,
+                    "provided_date_state": provision_state,
                     "handling_mode": "provided_historical_ref",
-                    "handling_label": f"提供済み（{provided_on}）：当時の版と宛先を確認",
+                    "handling_label": (f"提供の記録あり（{provided_on}）：日付の確認が必要。当時の版と宛先を確認" if needs_check
+                                       else f"提供済み（{provided_on}）：当時の版と宛先を確認"),
                     "auto_overwrite_allowed": False,
                 }
             if row["status"] == "confirmed":

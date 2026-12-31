@@ -113,6 +113,7 @@ import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
 import pharmacy_visit_marks
 import pharmacy_report_status
+import pharmacy_report_delivery
 import pharmacy_visit_candidates
 import pharmacy_visit_report as visit_report
 import pharmacy_visit_report_set as visit_report_set
@@ -2204,6 +2205,7 @@ def _write_change_cause_remove(db, body, op, ctx):
 DRAFTERS = {visit_report.KIND: visit_report.DRAFTER}
 DOCUMENT_CHECKS = pharmacy_report_shorten.DOCUMENT_CHECKS
 DOCUMENT_REVIEWS = {visit_report.KIND: pharmacy_report_review.inputs}
+DOCUMENT_PROVISION_CHECKS = {visit_report.KIND: pharmacy_report_delivery}
 
 
 WRITES = {

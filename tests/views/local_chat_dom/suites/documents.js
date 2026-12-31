@@ -2942,21 +2942,25 @@ async function checkDocumentProvisions() {
     h.routes["hc/document-version"] = () => ({record: confirmed});
     h.routes["hc/document-provisions"] = () => ({methods: {hand: "手渡し", fax: "FAX"}, note_limit: 200, provisions: [
       {provision_id: 1, document_id: 12, confirmed_version: 1, method: "fax", provided_on: "2026-06-11", note: "",
-        reverses: null, reversed: true, superseded: false},
+        reverses: null, reversed: true, superseded: false, provided_date_state: "before_visit", provision_target_date: "2026-06-10"},
       {provision_id: 2, document_id: 12, confirmed_version: 1, method: "fax", provided_on: "2026-06-11", note: "記録 1 の打ち消し",
         reverses: 1, reversed: false, superseded: false, recipient: null},
       {provision_id: 3, document_id: 12, confirmed_version: 1, method: "hand", provided_on: "2026-06-12", note: "合成のメモ",
         reverses: null, reversed: false, superseded: false,
-        recipient: {organization: "合成 前の名前の居宅", contact: "合成 担当", contact_role: "ケアマネジャー"}}]});
+        recipient: {organization: "合成 前の名前の居宅", contact: "合成 担当", contact_role: "ケアマネジャー"}},
+      {provision_id: 4, document_id: 12, confirmed_version: 1, method: "fax", provided_on: "2026-02-30", note: "",
+        reverses: null, reversed: false, superseded: false, provided_date_state: "unknown", provision_target_date: null}]});
     const box = run("documentProvisions")(record);
     document.body.append(box);
     await settle();
     const items = findAll(box, node => node.className === "document-provision");
-    assert.equal(items.length, 3);
-    assert.match(content(items[0]), /FAX ・ 確定 第1版[\s\S]*打ち消し済み/);
+    assert.equal(items.length, 4);
+    assert.match(content(items[0]), /FAX ・ 確定 第1版[\s\S]*対象の訪問日　2026年6月10日[\s\S]*日付の確認が必要[\s\S]*打ち消し済み/);
     assert.match(content(items[1]), /宛先　確かめられません[\s\S]*打ち消しの記録/);
     // Each row names the recipient in the heading of the version it handed over, as that version was confirmed.
     assert.match(content(items[2]), /手渡し ・ 確定 第1版 ・ 宛先　合成 前の名前の居宅（合成 担当・ケアマネジャー）/);
+    assert.match(content(items[3]), /2026-02-30（不正な日付）[\s\S]*対象の訪問日　確認できません[\s\S]*日付の確認が必要/);
+    assert.doesNotMatch(content(items[3]), /2026年3月2日/);
     assert.doesNotMatch(content(items[0]), /宛先/, "a row without a recipient names none");
     assert.equal(button(items[0], "この記録を打ち消す"), null);
     h.write = async () => ({record: {}});
@@ -2983,11 +2987,24 @@ async function checkDocumentProvisions() {
     assert.ok(h.reviews.at(-1).fields.some(([label, value]) => label === "宛先" && value === "合成 居宅（合成 担当・ケアマネジャー）"));
     assert.ok(!content(box).includes("合成 別の居宅"), "the draft's recipient is never the one recorded");
 
-    // Another confirmed version arrived meanwhile: the refusal keeps the input, reading again names the new version,
-    // and the next review is for it.
     assert.equal(method.value, "", "a recorded provision empties the form");
     assert.equal(document.activeElement, find(box, node => node.className === "document-provision-items"),
       "the focus moves to the list where the record now stands");
+
+    // A provision before the visit is refused at the date field; the method and note remain exactly as typed.
+    h.write = async () => {throw Object.assign(new Error("合成の日付拒否"), {code: "provision_before_visit",
+      fields: ["provided_on"], provisionTargetDate: "2026-06-10"});};
+    method.value = "fax";
+    find(form, node => node.name === "note").value = "  合成の拒否後に残す備考  ";
+    form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.match(content(form), /訪問日は6\/10です。提供日を確認してください。/);
+    assert.equal(find(form, node => node.name === "provided_on")["aria-invalid"], "true");
+    assert.equal(method.value, "fax");
+    assert.equal(find(form, node => node.name === "note").value, "  合成の拒否後に残す備考  ");
+
+    // Another confirmed version arrived meanwhile: the refusal keeps the input, reading again names the new version,
+    // and the next review is for it.
     h.write = async () => {throw Object.assign(new Error("版が違います"), {code: "version_conflict", fields: []});};
     method.value = "fax";
     find(form, node => node.name === "note").value = "  合成の備考  ";
@@ -6937,6 +6954,13 @@ async function checkVisitReportSetKeepsEachProvision() {
     assert.equal(field("method", 0).value, "");
     assert.equal(field("method", 1).value, "hand");
     assert.equal(field("provided_on", 1).value, "2026-06-09");
+    h.write = () => {throw Object.assign(new Error("合成の日付拒否"), {code: "provision_before_visit",
+      fields: ["provided_on"], provisionTargetDate: "2026-06-10"});};
+    await sheet.querySelector("form").onsubmit({preventDefault() {}});
+    assert.match(content(sheet), /訪問日は6\/10です。提供日を確認してください。/);
+    assert.equal(field("provided_on", 1)["aria-invalid"], "true");
+    assert.equal(field("method", 1).value, "hand");
+    assert.equal(field("provided_on", 1).value, "2026-06-09");
     assert.ok(run("hasEditors")(box));
     doctor.confirmed_version++;
     await box.refresh();
@@ -7420,6 +7444,10 @@ async function checkDocumentWorklistReviewClaims() {
         {version: 3, confirmed_version: 1}, [], [/未確定でしたが、現在は確定 第1版/], /打ち消|への提供が記録/],
       ["提供の追加", "today", {version: 4, edition: 2, label: "訂正後の提供先を再確認"}, {},
         [given(1, 1, "2026-12-01"), given(2, 2, "2026-12-10")], [/確定 第2版への提供が記録されています（2026-12-10）/], /第4版から|打ち消/],
+      ["日付の確認が必要な提供は有効な提供に数えない", "today", {version: 4, edition: 2, label: "訂正後の提供先を再確認"},
+        {version: 5, confirmed_version: 2}, [given(1, 2, "2026-12-01", {provided_date_state: "before_visit"})],
+        [/第4版から第5版/, /確定 第2版の提供の記録はまだありません/, /日付の確認が必要な提供の記録があります（2026-12-01）/],
+        /への提供が記録されています/],
       ["月次の提供の追加", "outputs", {status: "confirmed", version: 4, confirmed_version: 2, provided_on: null,
         message: "出力の記録が見つかりません"}, {}, [given(1, 2, "2026-12-10")], [/確定 第2版への提供が記録されています（2026-12-10）/], /打ち消/],
       ["日付の分からない提供の打ち消し", "today", {version: 4, edition: 2, label: "提供先の再確認"}, {}, undone(1, 2, "2026-12-01"),

@@ -356,8 +356,10 @@ async function checkCommunications() {
       confirmed_on: "2026-06-02", confirmed_version: 1, confirmed_digest: "a".repeat(64), staff_name: "合成 乙", created_at: 1797000000,
       source_label: "職員の聞き取り", reversed: false}]};
   const none = {...told, id: 8, state: "none", state_label: "確認の記録が見つかりません", confirmations: []};
+  const provision = {...none, target: "provision", id: 10, done_on: "2026-02-30", label: "訪問報告書　確定 第1版",
+    method_label: "FAX", note: "", provided_date_state: "unknown", provision_target_date: null};
   const subject = {kind: "care.plan", kind_label: "合成の計画", subject_id: 4, patient_id: 3, label: "12月分", ...now, patient: "合成 花子"};
-  const page = {items: [told, none], omitted: 0, limits: {summary: 200, person: 60}, contacts: {"facility/5": [{id: 6, name: "合成 窓口", role: "相談員"}]},
+  const page = {items: [told, none, provision], omitted: 0, limits: {summary: 200, person: 60}, contacts: {"facility/5": [{id: 6, name: "合成 窓口", role: "相談員"}]},
     choices: {offered: true, subjects: [subject], unavailable: [], recipients: [{type: "facility", id: 5, name: "合成ホーム"}], methods: {phone: "電話"}}};
   const patient = {patient_id: 3, name: "合成 花子"};
   const show = async answer => {
@@ -379,6 +381,11 @@ async function checkCommunications() {
     sandbox.hcPost = async (op, data) => {posts.push([op, JSON.parse(JSON.stringify(data))]); throw Error("合成の保存失敗");};
     const box = await show(() => page), text = content(box);
     assert.match(text, /前の版への確認[^]*合成 看護（看護師）[^]*確認の記録が見つかりません[^]*渡した後に変更/);
+    assert.match(text, /2026-02-30（不正な日付）/);
+    assert.doesNotMatch(text, /2026年3月2日/);
+    const provided = find(box, node => node.dataset?.handed === "provision-10");
+    assert.match(content(provided), /日付の確認が必要/);
+    assert.match(content(provided), /対象の訪問日[\s\S]*確認できません/);
     assert.doesNotMatch(text, /届いた|読んだ|確認されなかった|未確認/);
 
     button(box, "この確認を打ち消す").onclick();

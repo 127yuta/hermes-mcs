@@ -2171,6 +2171,9 @@ def test_va46_lifecycle_modes_va39_block_and_scope_guards(tmp_path):
         modes = {item["target_kind"]: item["handling_mode"] for item in reconf["items"]}
         assert modes["record"] == "editing_diff"
         assert modes["report"] == "provided_historical_ref"
+        report = next(item for item in reconf["items"] if item["target_kind"] == "report")
+        assert report["provided_date_state"] == "unknown"
+        assert "日付の確認が必要" in report["handling_label"]
 
         # 3) 権限外スコープ・未サインインの fail-closed 確認
         with pytest.raises(ValueError, match="project_not_allowed"):

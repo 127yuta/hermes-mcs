@@ -121,9 +121,10 @@ def _recipient(db, document, number):
     return json.loads(version["header_json"]).get("recipient") if version else None
 
 
-def _read(db, document, where="1", params=()):
-    """1通の提供の記録を古い順に返す。確定時の宛先は版ごとに一度だけ照合する。"""
-    shown, recipients = [], {}
+def _read(db, document, where="1", params=(), *, registry=None, allowed=None):
+    """1通の提供の記録を古い順に返す。確定時の宛先と、種別が示す対象日との関係は版ごとに一度だけ照合する。"""
+    shown, recipients, editions = [], {}, {}
+    check = getattr(registry, "document_provision_checks", {}).get(document["kind"]) if registry is not None else None
     for row in db.execute(
             "SELECT p.*,EXISTS(SELECT 1 FROM document_provisions r WHERE r.reverses=p.provision_id) AS reversed "
             f"FROM document_provisions p WHERE p.document_id=? AND {where} ORDER BY p.provision_id",
@@ -131,12 +132,25 @@ def _read(db, document, where="1", params=()):
         number = row["confirmed_version"]
         if number not in recipients:
             recipients[number] = _recipient(db, document, number)
-        shown.append({**dict(row), "reversed": bool(row["reversed"]), "superseded": number < document["confirmed_version"],
-                      "recipient": recipients[number]})
+        item = {**dict(row), "reversed": bool(row["reversed"]), "superseded": number < document["confirmed_version"],
+                "recipient": recipients[number]}
+        if check is not None:
+            if number not in editions:
+                try:
+                    editions[number] = documents.version(db, registry, document["document_id"], number, allowed=allowed)
+                except (ContextError, ValueError):
+                    # 版を照合できない記録も履歴として返し、有効な提供の証拠にはしない。
+                    editions[number] = None
+            edition = editions[number]
+            target = check.document_target_date(db, edition) if edition is not None else None
+            item["provision_target_date"] = target
+            item["provided_date_state"] = check.state(target, row["provided_on"])
+        shown.append(item)
     return shown
 
 
-def _insert(db, document, confirmed_version, method, provided_on, note, *, reverses, actor):
+def _insert(db, document, confirmed_version, method, provided_on, note, *, reverses, actor, registry=None,
+            allowed=None):
     document_id = document["document_id"]
     provision_id = db.execute(
         "INSERT INTO document_provisions(document_id,confirmed_version,method,provided_on,note,reverses,actor,created_at) "
@@ -145,7 +159,7 @@ def _insert(db, document, confirmed_version, method, provided_on, note, *, rever
     audit(db, actor, "document.provided", document_id, None,
           {"provision_id": provision_id, "confirmed_version": confirmed_version, "method": method, "on": provided_on,
            "reverses": reverses})
-    return _read(db, document, "p.provision_id=?", (provision_id,))[0]
+    return _read(db, document, "p.provision_id=?", (provision_id,), registry=registry, allowed=allowed)[0]
 
 
 def provide_tx(db, registry, document_id, confirmed_version, values, *, expected_version, actor, allowed=None):
@@ -156,15 +170,19 @@ def provide_tx(db, registry, document_id, confirmed_version, values, *, expected
         raise ContextError("recipient_required")
     edition = documents.version(db, registry, document_id, confirmed_version, allowed=allowed)
     method, provided_on, note = _clean(values)
+    check = getattr(registry, "document_provision_checks", {}).get(row["kind"])
+    if check is not None:
+        check.validate_document(db, edition, provided_on)
     same = [held for held in _read(
         db, row, "p.confirmed_version=? AND p.method=? AND p.provided_on=? AND p.reverses IS NULL",
-        (confirmed_version, method, provided_on)) if not held["reversed"]]
+        (confirmed_version, method, provided_on), registry=registry, allowed=allowed) if not held["reversed"]]
     if same:
         if (same[0]["actor"], same[0]["note"]) != (actor, note):
             raise Conflict("already_provided")
         return same[0]
     review.require_shareable(registry, edition)
-    return _insert(db, row, confirmed_version, method, provided_on, note, reverses=None, actor=actor)
+    return _insert(db, row, confirmed_version, method, provided_on, note, reverses=None, actor=actor,
+                   registry=registry, allowed=allowed)
 
 
 def reverse_provision_tx(db, registry, provision_id, *, actor, allowed=None):
@@ -173,17 +191,18 @@ def reverse_provision_tx(db, registry, provision_id, *, actor, allowed=None):
                        (provision_id,)).fetchone() if positive(provision_id) else None
     # 記録が無いときも、職員の確認を先にしてから not_found で拒む。
     row, _schema = documents.operable(db, registry, found["document_id"] if found else None, actor=actor, allowed=allowed)
-    held = _read(db, row, "p.provision_id=?", (provision_id,))[0]
+    held = _read(db, row, "p.provision_id=?", (provision_id,), registry=registry, allowed=allowed)[0]
     records.require_reversible(db, "document_provisions", "provision_id", held)
     return _insert(db, row, held["confirmed_version"], held["method"], held["provided_on"],
-                   f"記録 {provision_id} の打ち消し", reverses=provision_id, actor=actor)
+                   f"記録 {provision_id} の打ち消し", reverses=provision_id, actor=actor,
+                   registry=registry, allowed=allowed)
 
 
-def provisions(db, document_id, *, allowed=None):
+def provisions(db, document_id, *, allowed=None, registry=None):
     """文書の提供の記録の一覧（古い順）。打ち消した記録と打ち消しの行も含む。"""
     row = documents.row(db, document_id)
     links.require_patient_scope(db, row["patient_id"], allowed)
-    return _read(db, row)
+    return _read(db, row, registry=registry, allowed=allowed)
 
 
 # 出力した版のうち最も新しいもの。旧版を後から出力しても、現行版の出力の記録は消えない。

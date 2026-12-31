@@ -161,6 +161,100 @@ class ResidualReconciliation(TestCase):
             reports.record_provided_tx(self.db, doc["report_id"], {"provided_method": "fax", "provided_on": "2027-01-06"},
                                        expected_version=doc["version"], actor=self.actor)
 
+    def provide_on(self, doc, day):
+        with transaction(self.db):
+            return reports.record_provided_tx(self.db, doc["report_id"],
+                                              {"provided_method": "fax", "provided_on": day},
+                                              expected_version=doc["version"], actor=self.actor)
+
+    def test_report_provision_before_the_target_visit_is_refused_without_writing(self):
+        doc = self.report(self.visit("2027-01-09"))
+        before = self.db.total_changes
+        with self.assertRaises(Conflict) as refused:
+            self.provide_on(doc, "2027-01-06")
+        self.assertEqual(str(refused.exception), "provision_before_visit")
+        self.assertEqual(refused.exception.fields, ["provided_on"])
+        self.assertEqual(refused.exception.provision_target_date, "2027-01-09")
+        self.assertEqual(self.db.total_changes, before)
+        row = self.db.execute("SELECT provided_on,version FROM pharmacy_reports WHERE report_id=?",
+                              (doc["report_id"],)).fetchone()
+        self.assertEqual((row["provided_on"], row["version"]), ("", doc["version"]))
+
+    def test_report_provision_accepts_the_visit_day_and_later_days(self):
+        for day in ("2027-01-09", "2027-01-10"):
+            with self.subTest(day=day):
+                doc = self.report(self.visit("2027-01-09"))
+                provided = self.provide_on(doc, day)
+                self.assertEqual((provided["provided_on"], provided["provided_date_state"]), (day, "valid"))
+                self.assertEqual(provided["provision_target_date"], "2027-01-09")
+
+    def test_report_provision_uses_the_visit_day_frozen_at_confirmation(self):
+        visit = self.visit("2027-01-09")
+        doc = self.report(visit)
+        visits.update(self.db, kit.REGISTRY, visit["visit_id"], {"visit_date": "2027-01-12"},
+                      expected_version=visit["version"], actor=self.actor)
+        with self.assertRaises(Conflict, msg="provision_before_visit"):
+            self.provide_on(doc, "2027-01-08")
+        self.assertEqual(self.provide_on(doc, "2027-01-09")["provided_on"], "2027-01-09")
+
+    def test_report_provision_rereads_a_visit_corrected_before_confirmation(self):
+        visit = self.visit("2027-01-09")
+        moved = visits.update(self.db, kit.REGISTRY, visit["visit_id"], {"visit_date": "2027-01-10"},
+                              expected_version=visit["version"], actor=self.actor)
+        doc = self.report(moved)
+        with self.assertRaises(Conflict, msg="provision_before_visit"):
+            self.provide_on(doc, "2027-01-09")
+        self.assertEqual(self.provide_on(doc, "2027-01-10")["provision_target_date"], "2027-01-10")
+
+    def test_existing_legacy_date_mismatch_is_kept_but_not_counted_as_valid_evidence(self):
+        import pharmacy_visit_report as visit_report
+
+        doc = self.report(self.visit("2027-01-09"))
+        self.db.execute("UPDATE pharmacy_reports SET provided_method='fax',provided_on='2027-01-06' WHERE report_id=?",
+                        (doc["report_id"],))
+        row = self.db.execute(
+            f"SELECT provided_on,recorded_provided_on,provision_target_date,provided_date_state FROM {visit_report.report_rows(self.db)}"
+        ).fetchone()
+        self.assertEqual((row["provided_on"], row["recorded_provided_on"]), (None, "2027-01-06"))
+        self.assertEqual((row["provision_target_date"], row["provided_date_state"]), ("2027-01-09", "before_visit"))
+        shown = reports.reports_of_patient(self.db, self.patient, summary=True)[0]
+        self.assertEqual((shown["provided_on"], shown["provided_date_state"]), ("2027-01-06", "before_visit"))
+
+    def test_existing_legacy_impossible_date_is_unknown_not_valid_evidence(self):
+        import pharmacy_visit_report as visit_report
+
+        doc = self.report(self.visit("2027-01-09"))
+        self.db.execute("UPDATE pharmacy_reports SET provided_method='fax',provided_on='2027-02-30' WHERE report_id=?",
+                        (doc["report_id"],))
+        row = self.db.execute(
+            f"SELECT provided_on,recorded_provided_on,provision_target_date,provided_date_state FROM {visit_report.report_rows(self.db)}"
+        ).fetchone()
+        self.assertEqual((row["provided_on"], row["recorded_provided_on"]), (None, "2027-02-30"))
+        self.assertEqual((row["provision_target_date"], row["provided_date_state"]), ("2027-01-09", "unknown"))
+        shown = reports.reports_of_patient(self.db, self.patient, summary=True)[0]
+        self.assertEqual((shown["provided_on"], shown["provided_date_state"]), ("2027-02-30", "unknown"))
+
+    def test_unverifiable_legacy_provision_is_preserved_but_not_counted_as_valid_evidence(self):
+        import pharmacy_visit_report as visit_report
+
+        doc = self.report(self.visit("2027-01-09"))
+        self.provide_on(doc, "2027-01-09")
+        self.db.execute("DROP TRIGGER audit_events_append_only_delete")
+        self.db.execute("DELETE FROM audit_events WHERE kind='report.confirm' AND entity_id=?", (doc["report_id"],))
+        row = self.db.execute(
+            f"SELECT provided_on,recorded_provided_on,provision_target_date,provided_date_state FROM {visit_report.report_rows(self.db)}"
+        ).fetchone()
+        self.assertEqual((row["provided_on"], row["recorded_provided_on"]), (None, "2027-01-09"))
+        self.assertEqual((row["provision_target_date"], row["provided_date_state"]), (None, "unknown"))
+        shown = reports.reports_of_patient(self.db, self.patient, summary=True)[0]
+        self.assertEqual((shown["provided_on"], shown["provided_date_state"]), ("2027-01-09", "unknown"))
+        other = self.report(self.visit("2027-01-09"))
+        self.db.execute("DELETE FROM audit_events WHERE kind='report.confirm' AND entity_id=?", (other["report_id"],))
+        with self.assertRaises(Conflict) as refused:
+            self.provide_on(other, "2027-01-10")
+        self.assertEqual(str(refused.exception), "provision_date_unknown")
+        self.assertEqual(refused.exception.fields, ["provided_on"])
+
     def test_c03_c04_explicit_course_is_not_a_sum_or_difference(self):
         fixture = Path(__file__).resolve().parents[1] / "fixtures/rx_timeline_cases_a_d.json"
         cases = {r["id"]: r for r in json.loads(fixture.read_text(encoding="utf-8"))["cases"]}
