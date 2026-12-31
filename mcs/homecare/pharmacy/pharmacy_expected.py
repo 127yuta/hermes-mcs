@@ -423,10 +423,20 @@ def _calendar_schedule(rule, *, line=None):
         return scoped
     if not dates and value["pattern"] not in ("daily", "every_other_day", "weekdays"):
         # 周期の開始相や初回の量が不明でも、指示の期限と暦日数から照合範囲だけは分かる。
-        # 薬品行の服用開始や周期の起点には使わない。漸減は段階の記載も合わせて調べる。
-        if line is not None or value["pattern"] not in ("cycle", "alternating", "prn_conditional"):
+        # 薬品行の服用開始や周期の起点には使わない。漸減の終端は各段階の記載も合わせて調べる。
+        if line is not None or value["pattern"] not in ("cycle", "alternating", "prn_conditional", "titration"):
+            return scoped
+        if value["pattern"] == "titration" and start:
             return scoped
     other = _calendar_boundary(start, end, days)
+    if value["pattern"] == "titration":
+        # 逆算した初日より前に段階の記載があれば、計算でその期間を切り捨てない。
+        for step in value.get("steps", ()):
+            first = step.get("starts_on")
+            if not first and step.get("ends_on"):
+                first = _calendar_boundary(None, step["ends_on"], step.get("days", 1))
+            if first and first < other:
+                return scoped
     # 指示単独の照合では、暦日数と矛盾していても指定された服用日を外さない。
     # 薬品行の確定期間を調べるときは、補った側の境界が行の記載を越えないようにする。
     if start:

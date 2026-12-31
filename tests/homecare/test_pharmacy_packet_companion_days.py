@@ -345,7 +345,9 @@ class CompanionDoseDaysTest(TestCase):
         steps = [dict(quantity=dict(amount=a, unit="錠", basis="product", meaning="single")) for a in ("2", "1")]
         for details in (dict(pattern="cycle", on_days=1, off_days=1, phase="unknown"),
                         dict(pattern="cycle", on_days=1, off_days=1, phase="on"),
-                        dict(pattern="alternating", steps=steps), dict(pattern="prn_conditional", condition="発熱時")):
+                        dict(pattern="alternating", steps=steps),
+                        dict(pattern="titration", direction="decrease", steps=[dict(s, days=2) for s in steps]),
+                        dict(pattern="prn_conditional", condition="発熱時")):
             for unanchored in (False, True):
                 with self.subTest(details=details, unanchored=unanchored):
                     rule = _schedule(dict(details, calendar_days=4), 2)
@@ -362,6 +364,20 @@ class CompanionDoseDaysTest(TestCase):
                                      [(d, PM, "schedule_unknown") for d in held])
                     self.assertEqual(result["candidate_packet_count"], 14)
                     self.assertIsNone(result["scheduled_dose_count"])
+
+    def test_titration_calendar_cannot_erase_earlier_recorded_steps(self):
+        steps = [dict(starts_on=DAYS[i], ends_on=DAYS[i + 1], days=2,
+                      quantity=dict(amount=amount, unit="錠", basis="product", meaning="single"))
+                 for i, amount in ((0, "2"), (2, "1"))]
+        rule = _schedule(dict(pattern="titration", direction="decrease", steps=steps, calendar_days=4), 2)
+        del rule["starts_on"]
+        self.course(rule)
+        self.observe(PM, "自宅", members=[self.a])
+        result = self.packets()
+        self.assertEqual(self.companions(result), self.expected(()))
+        self.assertEqual([(r["day"], r["timing"], r["reason"]) for r in result["pending"]],
+                         [(d, PM, "schedule_unknown") for d in DAYS])
+        self.assertIsNone(result["scheduled_dose_count"])
 
     def test_ambiguous_duration_does_not_end_at_the_unverified_line_count(self):
         rule = _schedule(dict(pattern="daily", dose_days=14), 2)
