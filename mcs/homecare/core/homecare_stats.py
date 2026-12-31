@@ -3,7 +3,10 @@
 集計は事実だけで、請求や算定の判断は人が行う。月末にまとめて苦しむ元（記録の未確定・メモの未記入・
 保険の未登録）を早く数で示すことが、この面の役目。
 """
+import base64
+import binascii
 import datetime
+import json
 
 import homecare_availability
 import homecare_locations as locations
@@ -140,6 +143,146 @@ def _module_parts(db, registry, day):
     return parts
 
 
+PATIENT_LIST_PAGE_SIZE = 20
+_PATIENT_LIST_CATEGORIES = frozenset({"no_next", "no_team", "stale"})
+_CURSOR_KEYS = frozenset({"v", "category", "day", "revision", "scope", "staff", "total", "last"})
+
+
+def _ledger_revision(db):
+    """The audit generation whose matching pages may be concatenated."""
+    row = db.execute("SELECT COALESCE(max(event_id),0) FROM audit_events").fetchone()
+    return row[0]
+
+
+def _no_next_where():
+    return ("FROM patients p WHERE p.status='active' "
+            f"AND NOT EXISTS (SELECT 1 FROM {visits.CARE_VISITS} v WHERE v.patient_id=p.patient_id "
+            "AND v.status='planned' AND v.visit_date>=?)")
+
+
+def _no_team_where():
+    return ("FROM patients p WHERE p.status='active' "
+            "AND NOT EXISTS (SELECT 1 FROM care_team ct JOIN staff s USING(staff_id) "
+            "WHERE ct.patient_id=p.patient_id AND ct.ended_at IS NULL AND s.active=1)")
+
+
+def _stale_cutoff(today):
+    return (today - datetime.timedelta(days=14)).isoformat()
+
+
+def _stale_rows(db, today, *, after=None, limit, include_total=False):
+    day = today.isoformat()
+    having = "HAVING MAX(v.visit_date)<=?"
+    args = [day, _stale_cutoff(today)]
+    if after is not None:
+        last_done, patient_id = after
+        having += " AND (MAX(v.visit_date)>? OR (MAX(v.visit_date)=? AND p.patient_id>?))"
+        args.extend((last_done, last_done, patient_id))
+    args.append(limit)
+    total = "COUNT(*) OVER () AS total_count," if include_total else ""
+    return db.execute(
+        "SELECT p.patient_id,p.name,MAX(v.visit_date) AS last_done, " + total +
+        f"EXISTS(SELECT 1 FROM {visits.CARE_VISITS} fv WHERE fv.patient_id=p.patient_id "
+        "AND fv.visit_date>=? AND fv.status='planned') AS has_planned "
+        "FROM patients p "
+        f"JOIN {visits.CARE_VISITS} v ON v.patient_id=p.patient_id AND v.status='done' "
+        "WHERE p.status='active' GROUP BY p.patient_id "
+        f"{having} ORDER BY last_done ASC, p.patient_id ASC LIMIT ?",
+        args).fetchall()
+
+
+def _patient_rows(db, category, today, *, after=None, limit, include_total=False):
+    if category == "stale":
+        return _stale_rows(db, today, after=after, limit=limit, include_total=include_total)
+    where = _no_next_where() if category == "no_next" else _no_team_where()
+    total = ",COUNT(*) OVER () AS total_count" if include_total else ""
+    sql = "SELECT p.patient_id,p.name" + total + " " + where
+    args = [today.isoformat()] if category == "no_next" else []
+    if after is not None:
+        sql += " AND p.patient_id>?"
+        args.append(after)
+    sql += " ORDER BY p.patient_id LIMIT ?"
+    args.append(limit)
+    return db.execute(sql, args).fetchall()
+
+
+def _patient_key(category, row):
+    if category == "stale":
+        return [row["last_done"], row["patient_id"]]
+    return row["patient_id"]
+
+
+def _patient_item(category, row, today):
+    item = {"patient_id": row["patient_id"], "name": row["name"]}
+    if category == "stale":
+        item.update(days_since=(today - datetime.date.fromisoformat(row["last_done"])).days,
+                    has_planned=bool(row["has_planned"]))
+    return item
+
+
+def _encode_page_cursor(category, day, revision, total, last):
+    payload = {"v": 1, "category": category, "day": day, "revision": revision,
+               "scope": "office", "staff": None, "total": total, "last": last}
+    raw = json.dumps(payload, separators=(",", ":")).encode("ascii")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_page_cursor(value):
+    if not isinstance(value, str) or not value or len(value) > 300 or not value.isascii():
+        raise ValueError("bad_request")
+    try:
+        padded = value + "=" * (-len(value) % 4)
+        payload = json.loads(base64.b64decode(padded, altchars=b"-_", validate=True).decode("ascii"))
+    except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        raise ValueError("bad_request") from None
+    if type(payload) is not dict or set(payload) != _CURSOR_KEYS or type(payload["v"]) is not int or payload["v"] != 1:
+        raise ValueError("bad_request")
+    category = payload["category"]
+    day = payload["day"]
+    revision = payload["revision"]
+    last = payload["last"]
+    if (category not in _PATIENT_LIST_CATEGORIES or not records.calendar_date(day)
+            or type(revision) is not int or not 0 <= revision <= 2**63 - 1
+            or type(payload["total"]) is not int or not 0 <= payload["total"] <= 2**63 - 1
+            or payload["scope"] != "office" or payload["staff"] is not None):
+        raise ValueError("bad_request")
+    if category == "stale":
+        if (type(last) is not list or len(last) != 2 or not records.calendar_date(last[0])
+                or type(last[1]) is not int or not 0 < last[1] <= 2**63 - 1):
+            raise ValueError("bad_request")
+    elif type(last) is not int or not 0 < last <= 2**63 - 1:
+        raise ValueError("bad_request")
+    return {"category": category, "day": day, "revision": revision, "total": payload["total"],
+            "last": tuple(last) if category == "stale" else last}
+
+
+def _list_metadata(category, total, rows, today, revision):
+    cursor = None
+    if total > len(rows) and rows:
+        cursor = _encode_page_cursor(category, today.isoformat(), revision, total, _patient_key(category, rows[-1]))
+    return {"total": total, "next_cursor": cursor}
+
+
+def patient_page(db, cursor, *, day=None, category=None):
+    """The next bounded page behind one patient count, tied to the ledger revision that opened the list."""
+    state = _decode_page_cursor(cursor)
+    if ((day not in (None, "") and day != state["day"])
+            or (category not in (None, "") and category != state["category"])):
+        raise ValueError("bad_request")
+    revision = _ledger_revision(db)
+    if revision != state["revision"]:
+        raise ValueError("stale_client")
+    today = datetime.date.fromisoformat(state["day"])
+    total = state["total"]
+    rows = _patient_rows(db, state["category"], today, after=state["last"], limit=PATIENT_LIST_PAGE_SIZE + 1)
+    page = rows[:PATIENT_LIST_PAGE_SIZE]
+    more = len(rows) > PATIENT_LIST_PAGE_SIZE
+    return {"category": state["category"], "day": state["day"], "revision": revision, "total": total,
+            "items": [_patient_item(state["category"], row, today) for row in page], "more": more,
+            "next_cursor": _encode_page_cursor(state["category"], state["day"], revision, total,
+                                               _patient_key(state["category"], page[-1])) if more and page else None}
+
+
 def _patient_stats(db, today, extra=None):
     """患者の数と、記録の穴（保険・位置・次の予定・担当・長期の空白）。"""
     day = today.isoformat()
@@ -150,41 +293,22 @@ def _patient_stats(db, today, extra=None):
             "WHERE p.status='active' AND a.started_on<=? "
             "AND (a.ended_on IS NULL OR a.ended_on>=?) AND a.kind='hospital'", (day, day))
     no_location = sum(point is None for _, point, _ in locations.patient_points(db, active_only=True))
-    no_next_where = ("FROM patients p WHERE p.status='active' "
-                     f"AND NOT EXISTS (SELECT 1 FROM {visits.CARE_VISITS} v WHERE v.patient_id=p.patient_id "
-                     "AND v.status='planned' AND v.visit_date>=?)")
-    no_team_where = ("FROM patients p WHERE p.status='active' "
-                     "AND NOT EXISTS (SELECT 1 FROM care_team ct JOIN staff s USING(staff_id) "
-                     "WHERE ct.patient_id=p.patient_id AND ct.ended_at IS NULL AND s.active=1)")
-    no_next = _scalar(db, "SELECT COUNT(*) " + no_next_where, (day,))
-    no_team = _scalar(db, "SELECT COUNT(*) " + no_team_where)
-
-    # The same sets as the counts, so the screen can open each patient; bounded like the stale list.
-    def first_patients(where, params=()):
-        return [{"patient_id": row["patient_id"], "name": row["name"]} for row in db.execute(
-            "SELECT p.patient_id,p.name " + where + " ORDER BY p.patient_id LIMIT 20", params)]
-    cutoff = (today - datetime.timedelta(days=14)).isoformat()
-    stale = []
-    for row in db.execute(
-            "SELECT p.patient_id,p.name,MAX(v.visit_date) AS last_done, "
-            f"EXISTS(SELECT 1 FROM {visits.CARE_VISITS} fv WHERE fv.patient_id=p.patient_id "
-            "AND fv.visit_date>=? AND fv.status='planned') AS has_planned "
-            "FROM patients p "
-            f"JOIN {visits.CARE_VISITS} v ON v.patient_id=p.patient_id AND v.status='done' "
-            "WHERE p.status='active' GROUP BY p.patient_id "
-            "HAVING MAX(v.visit_date)<=? "
-            "ORDER BY last_done ASC, p.patient_id ASC LIMIT 20",
-            (day, cutoff)):
-        gap = (today - datetime.date.fromisoformat(row["last_done"])).days
-        stale.append({"patient_id": row["patient_id"], "name": row["name"], "days_since": gap,
-                      "has_planned": bool(row["has_planned"])})
+    revision = _ledger_revision(db)
+    first = {category: _patient_rows(db, category, today, limit=PATIENT_LIST_PAGE_SIZE, include_total=True)
+             for category in ("no_next", "no_team", "stale")}
+    counts = {category: first[category][0]["total_count"] if first[category] else 0
+              for category in ("no_next", "no_team", "stale")}
+    lists = {category: _list_metadata(category, counts[category], first[category], today, revision)
+             for category in ("no_next", "no_team", "stale")}
     # The modules' items sit after the location count, where the screen has always read them.
     head = {"active": active, "hospitalized": hospitalized, "no_location": no_location}
     homecare_statistics.merge(head, extra or {}, "patients")
     return homecare_statistics.merge(head, {
-        "no_next": no_next, "no_team": no_team,
-        "no_next_patients": first_patients(no_next_where, (day,)), "no_team_patients": first_patients(no_team_where),
-        "stale": stale}, "patients")
+        "no_next": counts["no_next"], "no_team": counts["no_team"], "stale_total": counts["stale"],
+        "no_next_patients": [_patient_item("no_next", row, today) for row in first["no_next"]],
+        "no_team_patients": [_patient_item("no_team", row, today) for row in first["no_team"]],
+        "stale": [_patient_item("stale", row, today) for row in first["stale"]],
+        "patient_list_revision": revision, "patient_lists": lists}, "patients")
 
 
 def _record_stats(db, today, extra=None):

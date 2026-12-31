@@ -194,6 +194,12 @@ def _read_stats(db, params, ctx):
     return homecare_stats.overview(db, ctx.registry, today=day)
 
 
+def _read_stats_patients(db, params, ctx):
+    _require_office_wide(ctx)
+    return homecare_stats.patient_page(db, params.get("cursor"), day=params.get("day"),
+                                       category=params.get("category"))
+
+
 # ---- read route handlers: one function per route, gathered in READS below (#933) ----
 
 def _read_settings(db, params, ctx):
@@ -1451,6 +1457,7 @@ def _read_audit_log(db, params, ctx):
 
 READS = {
     "stats": homecare_registry.read(_read_stats, subject="office"),
+    "stats-patients": homecare_registry.read(_read_stats_patients, subject="office"),
     "settings": homecare_registry.read(_read_settings, subject="reference"),
     "settings-history": homecare_registry.read(_read_settings_history, subject="reference"),
     "inference-purposes": homecare_registry.read(inference_runs.purposes, subject="reference"),
