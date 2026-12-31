@@ -1676,6 +1676,7 @@ async function checkRestoredCorrection() {
     const memo = form.querySelector('[name="note"]'), query = form.querySelectorAll.bind(form), matches = form.matches.bind(form);
     form.querySelectorAll = selector => selector.includes("select:not([multiple])") ? [memo] : query(selector);
     form.matches = selector => selector === "[data-draft-bound]" ? Boolean(form.dataset.draftBound) : matches(selector);
+    Object.defineProperty(memo, "options", {value: undefined});
     memo.hasAttribute = name => memo.getAttribute(name) !== null;
     memo.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
     await settle();
