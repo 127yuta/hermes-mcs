@@ -5762,6 +5762,7 @@
     "mcsCard",
     "mcsRoomNotices",
     "memberReviewLink",
+    "nameSheetRecords",
     "openCarryovers",
     "patientReader",
     "preferredContact",
@@ -5778,10 +5779,13 @@
     "sheetBrief",
     "sheetBriefDataMatches",
     "sheetBriefMatches",
+    "sheetCardTitle",
+    "sheetDetails",
     "sheetDetailsKey",
     "sheetDetailsState",
     "sheetInUse",
     "sheetOverview",
+    "sheetRecordRows",
     "sheetStamp",
     "validSheetBriefPanel",
     "visitChangeValue",
@@ -6550,7 +6554,9 @@
     "pharmacyPatientOpen",
     "pharmacyReadPanel",
     "pharmacyReferenceDenied",
+    "pharmacyRegisterSettings",
     "pharmacyRxLabel",
+    "pharmacySettingsReads",
     "reportWriteDenied",
     "rxPatient",
     "rxPatientEdition",
@@ -8270,15 +8276,15 @@
      "careScopeGuard",
      "hc"
     ],
-    "app_runtime.js": [
-     "api"
-    ],
     "app.js": [
      "focusReadingStart"
     ],
     "record_forms.js": [
      "leaveEditors",
      "trackEditor"
+    ],
+    "pharmacy_parts.js": [
+     "pharmacyRegisterSettings"
     ],
     "pharmacy_rp_table.js": [
      "rxShown"
@@ -9433,6 +9439,7 @@
     "RX_MED_WITHDRAW",
     "RX_MISSING_TARGET_LABEL",
     "RX_MOBILE_NOTE",
+    "RX_NUMBER_MISSING",
     "RX_REGULAR_REASONS",
     "rxAppendInstructions",
     "rxCanDraftFrom",
@@ -9443,6 +9450,7 @@
     "rxCopyButtons",
     "rxDifferentDepartment",
     "rxDraftFrom",
+    "rxEditionKey",
     "rxEntry",
     "rxEntryActions",
     "rxEntryInfo",
@@ -9482,7 +9490,10 @@
     "rxRegularSources",
     "rxRegularUnresolved",
     "rxRestore",
+    "rxReviewDetail",
     "rxReviewEvents",
+    "rxReviewMoved",
+    "rxSameHeading",
     "rxSavedDoseTables",
     "rxSheetEntry",
     "rxSourceEdition",
@@ -9664,6 +9675,9 @@
     "pharmacy_change_impact.js": [
      "rxChartReference",
      "rxImpactPanel"
+    ],
+    "chat_patient.js": [
+     "restoreReviewDisclosure"
     ]
    },
    "needs_at_load": {}
@@ -10270,6 +10284,7 @@
      "bindEditorDraft"
     ],
     "record_forms.js": [
+     "canWriteNonclinical",
      "field",
      "formProblems",
      "formValues",
@@ -12294,6 +12309,7 @@
      "sectionAdder"
     ],
     "pharmacy_parts.js": [
+     "pharmacyRegisterSettings",
      "rxPatient"
     ],
     "pharmacy_requirements.js": [
