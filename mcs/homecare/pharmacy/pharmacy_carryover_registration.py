@@ -298,7 +298,7 @@ def _unconfirmed_response(plan, blocked_positions):
 def start_preview(db, body, draft, ctx, *, read=None, offer=None):
     """前回Doの写し元か、読取り・手入力で照合した前回処方から、採用できる剤の期間を返す。
 
-    表示用の行には日付と理由だけを添える。登録には従来どおり carryover の再照合が必要。
+    表示用の行には日付と理由、処方日が遅れた参考の日数差を添える。登録には従来どおり carryover の再照合が必要。
     """
     shown = {"lines": [], "carryover": None}
     origin = draft.get("copy_origin") or {}
@@ -374,11 +374,13 @@ def start_preview(db, body, draft, ctx, *, read=None, offer=None):
             continue
         if group["decision"] == continuation.REFERENCE_ONLY and _late_start_options(rows):
             # 自動案の登録検査を通らない選択肢も、紙の未解決指示が残る可能性を除外できない。
-            if offer is not None or paper_source():
+            if read is not None or paper_source():
                 continue
+            # 照合した手入力（offer があり read がない）は、参考表示の日数差だけで日付の選択肢を出さない。
+            names = (("start_choices", "before_issued_diff", "paper_source_check_required") if offer is None
+                     else ("before_issued_diff",))
             for row in rows:
-                shown["lines"][row["position"] - 1].update(
-                    {name: row[name] for name in ("start_choices", "before_issued_diff", "paper_source_check_required")})
+                shown["lines"][row["position"] - 1].update({name: row[name] for name in names})
             continue
         if group["decision"] != continuation.AUTO_INITIAL or not all(
                 row["start_origin"] == row["end_origin"] == start_plan.ORIGIN_AUTO for row in rows):

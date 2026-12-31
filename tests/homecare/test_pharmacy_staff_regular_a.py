@@ -368,6 +368,10 @@ class StaffRegularA(TestCase):
                       "A03": [usual] * 2, "A04": [usual] * 2, "A06": [usual] * 2}
         stops = {"A02": {"A": "issued_on_after_next_day"}, "A03": {},
                  "A04": dict.fromkeys("AZ", "issued_on_after_next_day"), "A06": dict.fromkeys("AZ", "period_unconfirmed")}
+        # 処方日が参考の開始日より後の剤だけに、手入力でも日数差を返す。
+        gap = replay("A04")["expected"]["facts"]["gap_days"]
+        self.assertEqual(gap, 3)
+        gaps = {"A02": {"A": gap}, "A03": {}, "A04": dict.fromkeys("AZ", gap), "A06": {}}
         for ident, periods in expected.items():
             with self.subTest(ident):
                 self.patient()
@@ -383,11 +387,15 @@ class StaffRegularA(TestCase):
                 for key, reference in zip(keys, references[ident], strict=True):
                     reason = stops[ident].get(key)
                     self.check_start(rows[key], "reference_only" if reason else "auto_initial", *reference, reason)
+                # choose は事務と薬剤師の応答が一致することを確かめている。日数差は表示だけで、選択肢は出ない。
+                self.assertEqual({key: row["before_issued_diff"] for key, row in rows.items()
+                                  if "before_issued_diff" in row}, gaps[ident])
+                self.assertFalse(any("start_choices" in row or "paper_source_check_required" in row
+                                     for row in rows.values()))
                 filled = [n for n, dates in enumerate(periods, 1) if dates != blank]
                 self.assertEqual(sorted(self.proposed(plan)), filled)
                 saved = self.create(self.adopt(values, request, offered, plan))
                 found = self.reread(saved)
-                # A04の空白日数の表示は手入力では未充足(#1735)。ここでは照合せず、前後の日付と空欄だけを見る。
                 self.assertEqual((found["issued_on"], self.periods(found)), (data["entry"]["issued_on"], periods))
                 self.assertEqual(self.created_by(saved), (filled, [], None))
 
