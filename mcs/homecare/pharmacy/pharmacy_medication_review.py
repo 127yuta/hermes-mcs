@@ -94,6 +94,8 @@ def _events(db, patient, courses, fields=_LINE_FIELDS, *, include_transfers=Fals
                 if old != key and (old, version) in equivalent:
                     # 旧行への指示は記録した版のまま、時点別の判定だけを同一内容の現行行に結び付ける。
                     source = live[old]
+                    # 転院を撤回すると、指示を持つ処方だけを集めた courses に現行版がない場合がある。
+                    editions[old, source["version"]] = source
                 elif not source or live[old]["voided_at"] is not None or old != key and live[old]["version"] != version:
                     issues.append("previous_changed")
             before = _line(source, previous["position"], fields)

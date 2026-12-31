@@ -529,10 +529,18 @@ def since_continued(change, before, after):
     return _moment(change, line_timings(before) if before else (), line_timings(after))
 
 
-def stops_after(events, index, since):
-    """指示 index が、継続を確認した時点より前のものではないか。"""
+def stops_after(events, index, since, pair=()):
+    """同じ日なら最初の時点だけでなく、継続の対象になった時点にも指示が及ぶかを見る。"""
     event = events[index]
-    return _moment(event["item"], event["slots"]["before"], event["slots"]["after"]) >= since
+    item = event["item"]
+    start = _moment(item, event["slots"]["before"], event["slots"]["after"])
+    if start >= since:
+        return True
+    if start[0] != since[0]:
+        return False
+    times = item.get("timings")
+    return any(slot and (not times or slot in times) and medication.SLOTS.index(slot) >= since[1]
+               for slot in pair)
 
 
 def _copy_stops(ancestors, unread, mine, events, editions):
@@ -574,7 +582,7 @@ def _copy_stops(ancestors, unread, mine, events, editions):
                 continue
             for key, pairs in reached.items():
                 for (slot, at), since in pairs.items():
-                    if stops_after(events, index, since):
+                    if stops_after(events, index, since, (slot, at)):
                         yield anchor, index, key, slot, at
 
 
@@ -788,11 +796,12 @@ def _transfer(source, position, records, editions):
     return None
 
 
-def check_copied_rows(db, rx, events, editions, *, transfers=None, preset=None, own=()):
+def check_copied_rows(db, rx, events, editions, *, transfers=None, preset=None, own=(), include_direct=False):
     """全行複製で引き継いだ臨時薬・変更対象行の行番号と、引き継いだ元の行への中止を照合する対象を返す。
 
     行ごとに、確認した継続・再開は指定した元の行へ、指示のない行は複製や日付の引継ぎの写し元へ辿る。
-    継続の指示だけでつながる行は時点別の直接判定が扱うので、写しを経由した先の行だけを照合対象にする。
+    通常は写しを経由した先の行だけを対象にする。継続だけで結ぶ行を別に判定しない根拠の再照合では、
+    include_direct でその行も同じ経路に含める。
     全行複製の区間だけは元の処方自身の指示も見直し、ほかの区間では後から届いた指示のために系譜を辿る。
     登録前の下書きは、監査の代わりに ``_links`` と同じ形の preset で写し元を渡し、own に訂正前の処方を指定する。
     """
@@ -855,13 +864,13 @@ def check_copied_rows(db, rx, events, editions, *, transfers=None, preset=None, 
                 src = (cur if ref_key == key else editions.get(ref_key)
                        or _edition(db, cur["patient_id"], *ref_key))
                 if not src or ref["position"] > len(src["lines"]):
-                    if via_copy and drug:
+                    if (via_copy or include_direct) and drug:
                         unread[anchor].add((drug, tuple(line_timings(line)), since, covered))
                     continue
                 before = src["lines"][ref["position"] - 1]
                 started = max(since, since_continued(change, before, line))
                 moved = carried_slots(covered, line_timings(line), line_timings(before))
-                if via_copy:
+                if via_copy or include_direct:
                     ancestors[anchor].append((src, ref["position"], started, moved))
                 linked = unique and matches(src, ref["position"], cur, pos)
                 pending.append((anchor, src, ref["position"], False, via_copy, linked, started, moved,
