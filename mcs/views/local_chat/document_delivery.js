@@ -102,7 +102,7 @@ function documentPrint(record, {closed, read = params => api("hc/document-versio
 
 // Several confirmed documents of one patient on one paper run: one output record each, all or none.
 // `closed` runs once the paper is closed and the focus is back on the button, so a stage beside it can follow.
-function documentBundlePrint(rows, {load, read = api, closed = null, onReadError,
+function documentBundlePrint(rows, {load, read = api, closed = null, onReadError, lockSelection,
     label = `確定した${rows.length}件をまとめて印刷`}) {
   const action = recordActions("文書のまとめての出力", load);
   const print = el("button", label, "button", {type: "button"});
@@ -131,6 +131,14 @@ function documentBundlePrint(rows, {load, read = api, closed = null, onReadError
       const patient = versions[0].header?.patient?.name || `患者ID ${versions[0].patient_id}`;
       const documents = versions.map((v, index) => ({...outputBody(v), expected_check: checks[index]}));
       return {op: "document.output-bundle", body: documentOutputRequest("document.output-bundle", {documents}),
+        // Changing the selection replaces this action. Keep it mounted from confirmation through the reply.
+        hold: () => {
+          lockSelection?.(true);
+          return error => {
+            // When recordActions offers only a read-back, changing the selection must not bypass it.
+            if (action.box.isConnected && (!error || !action.controls.disabled)) lockSelection?.(false);
+          };
+        },
         onDenied: error => onReadError?.(error, false),
         review: {title: `${versions.length}件をまとめて印刷しますか`, fields: [["患者", patient], ...versions.map(version => [
           documentPaperTitle(version), [documentRecipientText(version.header?.recipient), `確定 第${version.confirmed_version}版`,
@@ -171,13 +179,14 @@ function documentPrintChoice(rows, choice, {describe, load, onReadError}) {
     count.textContent = (lost ? `内容が変わった${lost}件を選択から外しました。` : "") +
       (n > limit ? `${n}件を選択中。${limit}件以下にしてください。` : `${n}件を選択中（1回に1〜${limit}件）`);
     print.replaceChildren(...(n && n <= limit ?
-      [documentBundlePrint(selected, {load, onReadError, label: `選んだ${n}件を印刷`})] : []));
+      [documentBundlePrint(selected, {load, onReadError, lockSelection, label: `選んだ${n}件を印刷`})] : []));
   };
   const list = el("fieldset", null, "report-group", el("legend", "印刷する文書"));
   const checks = rows.map(row => {
     const check = el("input", null, "", {type: "checkbox", checked: picked.has(row.document_id),
       "data-print-document": String(row.document_id)});
     check.onchange = () => {
+      if (check.disabled) {check.checked = picked.has(row.document_id); return;}
       if (check.checked) picked.set(row.document_id, edition(row));
       else picked.delete(row.document_id);
       lost = 0;
@@ -190,6 +199,10 @@ function documentPrintChoice(rows, choice, {describe, load, onReadError}) {
   });
   list.append(count, print);
   const toggle = el("button", null, "button", {type: "button"});
+  const lockSelection = locked => {
+    toggle.disabled = locked;
+    for (const check of checks) check.disabled = locked;
+  };
   const show = open => {
     choice.open = open;
     list.hidden = !open;
@@ -198,12 +211,14 @@ function documentPrintChoice(rows, choice, {describe, load, onReadError}) {
     update();
   };
   const clear = () => {
+    lockSelection(false);
     picked.clear();
     lost = 0;
     for (const check of checks) check.checked = false;
     show(false);
   };
   toggle.onclick = () => {
+    if (toggle.disabled) return;
     if (list.hidden) return show(true);
     clear();
     if (rows.length <= limit) return load();

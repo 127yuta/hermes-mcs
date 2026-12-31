@@ -2172,9 +2172,10 @@ async function checkDocumentPrintChoice() {
         return {record: confirmedVersion({document_id: params.id, confirmed_version: item.confirmed_version, version: item.version})};
       } finally {active--;}
     };
-    let refuse = null;
+    let refuse = null, postWait = null;
     sandbox.hcPost = async (op, body) => {
       posts.push([op, JSON.parse(JSON.stringify(body))]);
+      if (postWait) await postWait;
       if (refuse) {
         const error = refuse;
         refuse = null;
@@ -2282,6 +2283,60 @@ async function checkDocumentPrintChoice() {
         assert.deepEqual([reviews.length, posts.length, papers.length], [0, 0, 0]);
         assert.deepEqual(buttons(view), ["選んだ9件を印刷"]);
       });
+      await wrong("準備中に選択をやめる", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        pick(view, 2); pick(view, 31);
+        const preparing = button(view, "選んだ2件を印刷").onclick();
+        button(view, "選択をやめる").onclick();
+        await preparing;
+        assert.ok(button(view, "対象を選ぶ"));
+        assert.deepEqual([reviews.length, posts.length, papers.length], [0, 0, 0]);
+      });
+      for (const code of ["record_refused", "outcome_unknown", null]) {
+        await wrong(`出力記録の応答待ちと選択の保護（${code || "成功"}）`, async () => {
+          const view = await start(31);
+          button(view, "対象を選ぶ").onclick();
+          pick(view, 2); pick(view, 31);
+          const pair = () => boxes(view).flatMap((box, i) => box.checked ? [i + 1] : []);
+          const cancel = button(view, "選択をやめる"), print = button(view, "選んだ2件を印刷");
+          let release;
+          postWait = new Promise(done => {release = done;});
+          if (code) refuse = Object.assign(new Error("合成の出力記録の応答"), {code});
+          const recording = print.onclick();
+          try {
+            await settle();
+            assert.deepEqual(posts.map(([, body]) => body.documents.map(doc => doc.id)), [[2, 31]]);
+            assert.ok(cancel.disabled && boxes(view).every(box => box.disabled));
+            pick(view, 2, false); pick(view, 3); cancel.onclick();
+            assert.deepEqual(pair(), [2, 31]);
+            assert.equal(button(view, "選んだ2件を印刷"), print);
+            assert.match(content(view), /出力を記録しています/);
+            assert.equal(papers.length, 0);
+          } finally {
+            release();
+            await recording;
+            postWait = refuse = null;
+          }
+          assert.deepEqual(pair(), [2, 31]);
+          assert.deepEqual([reviews.length, posts.length, papers.length], [1, 1, code ? 0 : 1]);
+          if (code) assert.match(content(view), /合成の出力記録の応答/);
+          if (code === "outcome_unknown") {
+            pick(view, 3); cancel.onclick(); await print.onclick();
+            assert.deepEqual(pair(), [2, 31]);
+            assert.equal(posts.length, 1);
+            await button(view, "画面を更新する").onclick();
+            await settle();
+            assert.deepEqual(pair(), [2, 31]);
+          }
+          assert.ok(boxes(view).every(box => !box.disabled));
+          pick(view, 2, false);
+          assert.deepEqual(pair(), [31]);
+          button(view, "選択をやめる").onclick();
+          assert.ok(button(view, "対象を選ぶ"));
+          assert.equal(posts.length, 1);
+        });
+      }
       await wrong("準備後に1件更新", async () => {
         const view = await start(31);
         button(view, "対象を選ぶ").onclick();
