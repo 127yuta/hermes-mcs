@@ -105,7 +105,7 @@ async function receiptContinuations() {
     };
     const ids = () => [...host.querySelectorAll(".synthetic-receipt")].map(n => Number(n.textContent.split(" ")[1]));
     const more = () => button(host, "さらに表示");
-    const populate = size => Array.from({length: size}, (_, i) => ({receipt_id: i + 1, patient_id: 1}));
+    const populate = size => Array.from({length: size}, (_, i) => ({receipt_id: i + 1, patient_id: 1, version: 1}));
     for (const n of [0, 49, 50, 51, 101]) {
       rows = populate(n);
       const view = await list("receipts.of-prescription", 4);
@@ -130,9 +130,9 @@ async function receiptContinuations() {
       assert.equal(more(), null);
     }
     for (const [route, id, label] of [["receipts.pending", "receipt_id", "受取"], ["inquiries", "inquiry_id", "照会"]]) {
-      rows = Array.from({length: 51}, (_, i) => ({[id]: i + 1, patient_id: 1}));
+      rows = Array.from({length: 51}, (_, i) => ({[id]: i + 1, patient_id: 1, version: 1}));
       await list(route);
-      rows.unshift({[id]: 52, patient_id: 1});
+      rows.unshift({[id]: 52, patient_id: 1, version: 1});
       version += "x";
       await more().onclick();
       assert.match(content(host), /表示中に履歴が変わりました/);
@@ -142,19 +142,47 @@ async function receiptContinuations() {
       assert.equal(more(), null);
       assert.deepEqual(ids(), rows.map(r => r[id]));
     }
-    // Only the request to recover the old position may fetch more than the first page.
-    for (const failure of ["offline", "changed"]) {
+    for (const change of ["insert", "removed", "edited", "distant"]) {
       rows = populate(51);
       await list();
+      if (change === "removed") rows.splice(49, 1);
+      if (change === "edited") rows[49] = {...rows[49], version: 2};
+      if (change === "insert" || change === "distant") {
+        rows.unshift(...populate(change === "insert" ? 51 : 500).map(row => ({...row, receipt_id: row.receipt_id + 51})));
+      }
+      version += "x";
+      await more().onclick();
+      const start = h.reads.length;
+      await button(host, "もう一度読み込む").onclick();
+      assert.ok(h.reads.length - start <= 3, change);
+      if (change === "insert") {
+        assert.equal(document.activeElement.textContent, "受取 50");
+      } else {
+        assert.match(content(host), /元の位置に戻れませんでした/, change);
+        assert.ok(!document.activeElement.classList.contains("synthetic-receipt"), change);
+      }
+      if (change === "distant") {
+        assert.match(content(host), /「さらに表示」/);
+        await more().onclick();
+        assert.doesNotMatch(content(host), /「さらに表示」/);
+      }
+      assert.deepEqual(ids(), rows.slice(0, change === "distant" ? 200 : rows.length).map(row => row.receipt_id));
+    }
+    // Only the request to recover the old position may fetch more than the first page.
+    for (const failure of ["offline", "changed", "denied"]) {
+      rows = populate(51);
+      const name = failure === "denied" ? "receipts.of-prescription" : "receipts.pending";
+      await list(name, failure === "denied" ? 4 : undefined);
       rows.unshift({receipt_id: 52, patient_id: 1});
       version += "x";
       await more().onclick();
-      const route = "hc/pharmacy/receipts.pending";
+      const route = "hc/pharmacy/" + name;
       const page = h.answers[route], offsets = [];
       h.answers[route] = args => {
         offsets.push(args.offset);
         if (offsets.length === 2) {
           if (failure === "offline") throw new Error("合成・続きの取得失敗");
+          if (failure === "denied") throw {status: 403, code: "connection_failed"};
           version += "x";
         }
         return page(args);
@@ -162,6 +190,10 @@ async function receiptContinuations() {
       await button(host, "もう一度読み込む").onclick();
       assert.deepEqual(offsets, [0, 50]);
       assert.equal(ids().length, 0);
+      if (failure === "denied") {
+        assert.doesNotMatch(content(host), /件以上/);
+        assert.match(content(host), /権限/);
+      }
       await button(host, "もう一度読み込む").onclick();
       assert.deepEqual(offsets, [0, 50, 0], failure);
       assert.deepEqual(ids(), rows.slice(0, 50).map(r => r.receipt_id));
@@ -223,6 +255,67 @@ async function receiptContinuations() {
   }
 }
 module.exports.push(whenPharmacy(collected("受付履歴を同じ版でつなぎ、受取の消込と追加後は元の場所で読み直す", receiptContinuations)));
+
+async function paperContinuationRefusals() {
+  const {document} = require("../runtime");
+  const h = require("../rx_support").rxWorkspaceHarness(), previous = document.activeElement;
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    const more = () => button(host, "さらに表示");
+    for (const route of ["receipts.of-prescription", "residual.history", "residuals", "inquiries", "inquiries.of-prescription"]) {
+      let reject, id = 7;
+      h.answers["hc/pharmacy/" + route] = ({offset}) => offset ? new Promise((_, fail) => {reject = fail;}) :
+        {items: [{patient_id: 1, item_key: 5, version: 1, receipt_id: id, inquiry_id: id}], more: true, history_revision: "a"};
+      const params = route === "residual.history" ? {item_key: 5} : route.endsWith(".of-prescription") ? {prescription: 4} : {};
+      const open = async () => {
+        const view = sandbox.rxPaperList("履歴", route, 1, () => true, row => {
+          const edit = document.createElement("button");
+          edit.textContent = "合成記録 " + row.receipt_id + " を訂正";
+          return edit;
+        }, null, params);
+        host.replaceChildren(view);
+        view.open = true;
+        view.ontoggle();
+        await settle();
+        return view;
+      };
+      for (const refusal of [{code: "project_not_allowed"}, {status: 403}]) {
+        const view = await open();
+        const offline = more().onclick();
+        reject({status: 503});
+        await offline;
+        assert.ok(button(view, "合成記録 7 を訂正"));
+        assert.match(content(view), /以前の記録を読み込めませんでした/);
+        const pending = more().onclick();
+        reject(refusal);
+        await pending;
+        assert.doesNotMatch(content(view), /合成記録|件以上|さらに表示/, route);
+        assert.match(content(view), /権限/, route);
+        await button(view, "もう一度読み込む").onclick();
+        assert.ok(button(view, "合成記録 7 を訂正"));
+      }
+      const view = await open();
+      for (const switchActor of [true, false]) {
+        const stale = more().onclick();
+        if (switchActor) h.model.actor++;
+        id++;
+        await view.refreshActor();
+        reject({status: 403});
+        await stale;
+        assert.doesNotMatch(content(view), /権限|以前の記録を読み込めませんでした/);
+        assert.ok(button(view, "合成記録 " + id + " を訂正"));
+        if (params.prescription) assert.match(content(view.querySelector("summary")), /1件以上/);
+      }
+    }
+    assert.equal(h.posts.length, 0);
+  } finally {
+    host.remove();
+    document.activeElement = previous;
+    h.restore();
+  }
+}
+module.exports.push(whenPharmacy(collected("履歴の続きで閲覧を拒否されたら現職員の一覧と操作だけを閉じる", paperContinuationRefusals)));
 
 async function receiptToPrescription() {
   const {document} = require("../runtime"), h = require("../rx_support").rxWorkspaceHarness();

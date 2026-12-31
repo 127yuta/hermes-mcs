@@ -194,17 +194,19 @@ function rxPaperList(title, route, patient, current, render, create = null, para
   root.append(summary);
   root.ontoggle = () => {
     if (!root.open || root.children.length > 1) return;
-    const key = route === "residual.history" ? "version" : route === "inquiries" ? "inquiry_id" : "receipt_id";
-    const tracked = ["residual.history", "inquiries", "receipts", "receipts.pending", "receipts.of-prescription"].includes(route);
+    const key = route.startsWith("residual") ? "item_key" : route.startsWith("inquiries") ? "inquiry_id" : "receipt_id";
     const work = current.workTarget;
     let selected = route === "inquiries" && !params.prescription && work?.inquiry;
     let samePage, restore;
     const locate = selected && ((box, retry) => root.open && (retry || document.activeElement === summary) &&
       samePage() && work.current() && (box.querySelector(".rx-record[open]")?.querySelector("summary") ||
         box.querySelector(".read-problem")?.querySelector("button") || summary));
-    const fetchPage = async offset => {
+    const pageGuard = () => {
       const same = samePage;
-      const valid = () => current() && same === samePage && same?.();
+      return () => current() && same === samePage && same?.();
+    };
+    const fetchPage = async (offset, onDenied = null) => {
+      const valid = pageGuard();
       if (!valid()) throw new Error("画面を更新して記録を確認してください。");
       const query = {patient, offset, ...params};
       if (selected) {
@@ -214,7 +216,19 @@ function rxPaperList(title, route, patient, current, render, create = null, para
         }
         query.id = selected.id;
       }
-      const page = await api("hc/pharmacy/" + route, query);
+      let page;
+      try {page = await api("hc/pharmacy/" + route, query);}
+      catch (error) {
+        // The server may have refused the read even when the response body was lost.
+        if (valid() && root.isConnected && ([401, 403].includes(error?.status) ||
+            ["bad_scope", "project_not_allowed"].includes(error?.code))) {
+          summary.textContent = title;
+          const refusal = new Error("この履歴を表示できません。閲覧範囲と権限を確認してください。");
+          onDenied?.(refusal);
+          throw refusal;
+        }
+        throw error;
+      }
       if (!valid() || patient && page.items.some(row => row.patient_id !== patient) ||
           params.item_key && page.items.some(row => row.item_key !== params.item_key))
         throw new Error("画面を更新して記録を確認してください。");
@@ -225,15 +239,19 @@ function rxPaperList(title, route, patient, current, render, create = null, para
       const resume = restore;
       restore = null;
       const first = await fetchPage(0);
-      // Refresh only on request. An insertion can move the last visible row onto the next page.
+      // Rebuild the visible range on request, searching at most two more pages for a displaced row.
       if (!resume) return {data: first};
+      const matches = row => Number.isSafeInteger(resume.id) && Number.isSafeInteger(resume.version) &&
+        row.patient_id === resume.patient && row[key] === resume.id && row.version === resume.version;
       const rows = [...first.items];
-      let page = first;
-      while (page.more && rows.length < resume.shown + first.items.length &&
-          (rows.length < resume.shown || !rows.some(row => row[key] === resume.key))) {
+      let page = first, extra = 2;
+      resume.row = rows.find(matches);
+      while (page.more && (rows.length < resume.shown || (!resume.row && extra > 0))) {
+        if (rows.length >= resume.shown) extra--;
         page = await fetchPage(rows.length);
         if (page.history_revision !== first.history_revision || !page.items.length)
           throw new Error("履歴が再び変わりました。表示を更新してください。");
+        resume.row ||= page.items.find(matches);
         rows.push(...page.items);
       }
       return {data: {...first, items: rows, more: page.more}, resume};
@@ -251,11 +269,17 @@ function rxPaperList(title, route, patient, current, render, create = null, para
         entry.open = true;
         return el("div", null, "", entry, el("button", "提案・照会を一覧で見る", "text-button", {type: "button", onclick: reload}));
       }
-      const list = el("div");
+      const list = el("div"), valid = pageGuard();
       const countRows = (n, more) => {
         if (params.prescription) summary.textContent = title + "（" + n + (more ? "件以上" : "件") + "）";
       };
       countRows(data.items.length, data.more);
+      if (resume && !resume.row) {
+        const reason = data.more ? "表示した範囲に同じ版の記録がありません。「さらに表示」で続きを確認してください。" :
+          "更新後の一覧に同じ版の記録がありません。一覧を確認してください。";
+        resume.target = el("p", "元の位置に戻れませんでした。" + reason, "hc-caution", {role: "status"});
+        list.append(resume.target);
+      }
       if (data.unanswered_count > 0) list.append(el("p", "回答の記録なし　" + data.unanswered_count + "件", "hc-quiet"));
       if (data.profile_status) list.append(el("p", "プロフィールでの処方箋の状況　" + data.profile_status, "hc-quiet"));
       if (create) list.append(create(reload));
@@ -263,21 +287,27 @@ function rxPaperList(title, route, patient, current, render, create = null, para
       let shown = 0, last;
       const draw = row => {
         const node = render(row, reload);
-        last = row[key];
+        last = row;
         shown++;
-        if (resume && !resume.found) {
-          if (shown <= resume.shown || last === resume.key) resume.target = node;
-          resume.found = last === resume.key;
-        }
+        if (resume?.row === row) resume.target = node;
         return node;
       };
+      const retire = error => {
+        if (!list.isConnected) return;
+        const focused = part.box.contains(document.activeElement);
+        part.box.replaceChildren(readProblem(error.message, null, reload, valid));
+        if (focused && root.open) part.box.querySelector("button").focus();
+      };
       const next = async offset => {
-        const page = await fetchPage(offset);
-        if (page.history_revision === data.history_revision && list.isConnected) countRows(offset + page.items.length, page.more);
+        const page = await fetchPage(offset, retire);
+        if (valid() && list.isConnected && page.history_revision === data.history_revision) {
+          countRows(offset + page.items.length, page.more);
+          if (resume && !resume.row) resume.target.remove();
+        }
         return page;
       };
       const resync = async () => {
-        const place = restore = {key: last, shown};
+        const place = restore = {id: last?.[key], version: last?.version, patient: last?.patient_id, shown};
         const loading = reload();
         // A sibling editor can postpone the read. A later manual retry starts from page one.
         if (restore === place) restore = null;
@@ -289,21 +319,19 @@ function rxPaperList(title, route, patient, current, render, create = null, para
           target.scrollIntoView({block: "start", inline: "nearest"});
         }
       };
-      const more = historyPages(list, data, draw, next, "さらに表示", current, tracked ? resync : reload);
+      const more = historyPages(list, data, draw, next, "さらに表示", valid, resync);
       return el("div", null, "", list, more);
     }, locate);
-    if (tracked) {
-      root.classList.add("actor-restricted");
-      root.refreshActor = () => {
-        restore = null;
-        if (!root.isConnected || !current()) return;
-        if (params.prescription) summary.textContent = title;
-        if (root.open || hasEditors(part.box)) return part.refresh();
-        // A closed list is read under the new scope the next time it is opened.
-        samePage = null;
-        part.box.remove();
-      };
-    }
+    root.classList.add("actor-restricted");
+    root.refreshActor = () => {
+      restore = null;
+      if (!root.isConnected || !current()) return;
+      if (params.prescription) summary.textContent = title;
+      if (root.open || hasEditors(part.box)) return part.refresh();
+      // A closed list is read under the new scope the next time it is opened.
+      samePage = null;
+      part.box.remove();
+    };
     root.append(part.box);
   };
   return root;
