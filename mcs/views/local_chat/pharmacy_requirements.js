@@ -69,9 +69,33 @@ function contactDocDisplay(doc) {
 
 // Keep the parent forms mounted. Only the contact-document status is shared by these four views.
 const contactDocSaving = new Set();
-function contactDocSlot(patientId, initial, current, render) {
+let contactDocSaves = 0;
+// Taken before a read: whether its answer can still be shown, or a delivery finished saving in the meantime.
+function contactDocReadGuard() {
+  const saves = contactDocSaves;
+  return () => saves === contactDocSaves;
+}
+// Use a fresh patient-scoped read, never the register's initial snapshot. All four routes
+// use contact_document_status; the enrollment and the care plan keep their own lifetimes.
+// Each entry takes the answer only while it still belongs to the operator who asked.
+async function refreshContactDocs(patientId) {
+  const inScope = careScopeGuard(), apply = [];
+  for (const {contact} of document.body.querySelectorAll(".contact-doc-slot")) {
+    if (contact?.patientId === patientId && contact.live()) apply.push(contact.invalidate());
+  }
+  if (!apply.length) return;
+  let latest;
+  try {
+    const {contact_document: row} = await api("hc/pharmacy/cooperation/enrollment", {patient: patientId});
+    if (inScope() && row?.patient_id === patientId && row.doc_kind === CONTACT_DOC_KIND &&
+        ["version_unknown", "before_first_visit", "missing", "delivered", "redelivery_candidate"].includes(row.status) &&
+        (row.status === "version_unknown" || validContactDocVersion(row.current_version))) latest = row;
+  } catch { /* Leave the stale buttons unavailable until the result has been verified. */ }
+  for (const update of apply) update(latest);
+}
+function contactDocSlot(patientId, initial, current, render, fresh = () => true) {
   const slot = el("div", null, "contact-doc-slot actor-restricted");
-  let doc = initial, guard = contactDocWriteGuard(patientId), turn = 0;
+  let doc = initial, guard = contactDocWriteGuard(patientId), turn = 0, unread = false;
   const live = () => current() && guard() && slot.isConnected;
   const draw = () => {
     const child = render(doc, refresh);
@@ -80,6 +104,7 @@ function contactDocSlot(patientId, initial, current, render) {
   };
   function invalidate() {
     const asked = ++turn;
+    unread = false;
     doc = null;
     const open = slot.querySelector(".contact-doc-history")?.open;
     const focus = slot.contains(document.activeElement);
@@ -106,34 +131,23 @@ function contactDocSlot(patientId, initial, current, render) {
       }
     };
   }
-  // Use a fresh patient-scoped read, never the register's initial snapshot. All four routes
-  // use contact_document_status; the enrollment and the care plan keep their own lifetimes.
-  async function refresh() {
-    const requested = guard;
-    if (!requested() || !current()) return;
-    const apply = [];
-    for (const other of document.body.querySelectorAll(".contact-doc-slot")) {
-      if (other.contact?.patientId === patientId && other.contact.live()) apply.push(other.contact.invalidate());
-    }
-    if (!apply.length) return;
-    let latest;
-    try {
-      const {contact_document: row} = await api("hc/pharmacy/cooperation/enrollment", {patient: patientId});
-      if (requested() && current() && row?.patient_id === patientId && row.doc_kind === CONTACT_DOC_KIND &&
-          ["version_unknown", "before_first_visit", "missing", "delivered", "redelivery_candidate"].includes(row.status) &&
-          (row.status === "version_unknown" || validContactDocVersion(row.current_version))) latest = row;
-    } catch { /* Leave the stale buttons unavailable until the result has been verified. */ }
-    for (const update of apply) update(latest);
-  }
+  const refresh = async () => {if (guard() && current()) await refreshContactDocs(patientId);};
   slot.contact = {patientId, live, invalidate};
-  slot.refreshActor = () => {
+  // The entries asked together share one read. ``ready`` is the parent's own read, which may replace this entry first.
+  const reread = ready => {
+    invalidate();
+    unread = true;
+    Promise.resolve(ready).then(() => {if (unread && slot.isConnected) refresh();});
+  };
+  // What the earlier operator read is not offered again. A delivery being saved is read when it ends.
+  slot.refreshActor = (ready = null) => {
     if (!slot.isConnected || !current() || guard()) return;
-    ++turn;
     guard = contactDocWriteGuard(patientId);
-    if (doc && guard() && !contactDocSaving.has(patientId)) draw();
+    if (guard() && !contactDocSaving.has(patientId)) reread(ready);
     else invalidate()(null);
   };
-  draw();
+  if (fresh()) draw();
+  else reread();
   return slot;
 }
 
@@ -148,7 +162,13 @@ function contactDocAction(patientId, label, reload) {
       blocked: () => contactDocSaving.has(patientId) ? "交付の記録を確認中です。" : blocked?.(),
       hold: () => {
         contactDocSaving.add(patientId);
-        return () => contactDocSaving.delete(patientId);
+        const inScope = careScopeGuard();
+        return () => {
+          contactDocSaving.delete(patientId);
+          ++contactDocSaves;
+          // recordActions tells only the operator who saved. For the present one it is a record like any other.
+          if (!inScope()) refreshContactDocs(patientId);
+        };
       },
       onDenied: error => {
         if (error.code === "outcome_unknown") {

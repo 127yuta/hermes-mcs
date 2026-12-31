@@ -1116,16 +1116,15 @@ async function checkCoopContactDocActor() {
     assert.equal(field.value, "未保存の合成メモ");
     drop();
 
-    // 5. Chosen again while that answer is on its way: it belongs to the operator before and is not shown.
+    // 5. Chosen again while that answer is on its way: it belongs to the operator before. The last one's is shown, unasked.
     ({section, old} = await mount(null));
     field = draft(section);
     release = wait();
     await choose(1);
-    await choose(2);
     doc = missing(5);
-    await release();
+    await choose(2);
     await held(old);
-    if (button(block(), "交付状況を再確認")) {await button(block(), "交付状況を再確認").onclick(); await settle();}
+    await release();
     await records(5);
     drop();
 

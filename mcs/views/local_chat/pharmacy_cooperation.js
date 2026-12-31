@@ -412,7 +412,7 @@ function coopPatientNotices(patientId, firstAnswer, readPart, active) {
 function coopPatientSection(patientId, current, readPart = api) {
   const title = "在宅協力薬局";
   // ``generation`` is the newest full read and ``shown`` the one on screen: its buttons work until it is replaced.
-  let generation = 0, shown = 0, reader = {}, operator = hc.actor, scopeGuard = careScopeGuard(), reread = null, holdContactDoc = null;
+  let generation = 0, shown = 0, reader = {}, operator = hc.actor, scopeGuard = careScopeGuard(), reread = null, refreshContactDoc = null;
   // An answer asked for under an earlier operator is dropped, a refusal included. Pressing again reads as the present one.
   const readCurrent = async (...args) => {
     const asked = reader, answer = await coopCaptureRead(readPart(...args));
@@ -446,6 +446,7 @@ function coopPatientSection(patientId, current, readPart = api) {
       box.replaceChildren(readProblem("在宅協力薬局の記録を確認できませんでした。", {code: "project_not_allowed"}, reload));
       return;
     }
+    const contactDocFresh = contactDocReadGuard();
     const [enrollmentRes, caseRes, eventRes, profileRes, contactRes, incidentRes] = await Promise.all([
       coopCaptureRead(readEnrollment()),
       coopCaptureRead(readCurrent("hc/pharmacy/cooperation/cases", {patient: patientId})),
@@ -538,9 +539,7 @@ function coopPatientSection(patientId, current, readPart = api) {
         out.push(el("p", "制度利用はまだ登録されていません。", "hc-quiet"));
       }
       if (contactDoc) {
-        let recheck = null;
         const block = contactDocSlot(patientId, contactDoc, current, (doc, refresh) => {
-          recheck = refresh;
           const {label, caution} = contactDocDisplay(doc);
           const {box: deliveryBox, button: deliveryButton} = contactDocDeliveryControl(patientId, doc, refresh, {
             buttonClass: "text-button", redeliveryLabel: "連絡先文書の渡し直しを記録",
@@ -550,15 +549,8 @@ function coopPatientSection(patientId, current, readPart = api) {
             contactDocHistoryDetails(patientId, doc, refresh, {
               readPart: readCurrent, onVersionMismatch: () => {if (deliveryButton) deliveryButton.disabled = true;},
             }));
-        });
-        // What the earlier operator read is not offered again. Returns the re-read for a block that outlives the
-        // section's own read. A block waiting for a delivery being saved, or for an earlier re-read, asks to be checked.
-        holdContactDoc = () => {
-          recheck = null;
-          block.refreshActor();
-          if (recheck) block.contact.invalidate();
-          return () => block.isConnected && recheck?.();
-        };
+        }, contactDocFresh);
+        refreshContactDoc = block.refreshActor;
         out.push(block);
       }
       if (!enrollment) out.push(enrollmentForm());
@@ -687,8 +679,9 @@ function coopPatientSection(patientId, current, readPart = api) {
   };
   section.refreshActor = () => {
     if (!section.refreshActorRead() || !section.isConnected || !current()) return;
-    const recheckContactDoc = holdContactDoc?.();
-    Promise.resolve(reread()).then(() => recheckContactDoc?.()).catch(fail);
+    const ready = Promise.resolve(reread()).catch(fail);
+    // It reads for itself only when a draft keeps it on the page.
+    refreshContactDoc?.(ready);
   };
   return section;
 }
