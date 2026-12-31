@@ -273,6 +273,26 @@ class ReferenceTest(Fixture):
         self.assertEqual([(row["place"], row["packet_state"], row.get("observation_id")) for row in refs],
                          [("自宅 居間", "confirmed", 11), ("施設 保管庫", "unconfirmed", None)])
 
+        aggregate_row = dict(missing_row)
+        overlapping_rows = dict(slot, evidence=dict(state="unconfirmed", candidates=[],
+                                                    unconfirmed=[aggregate_row, home_row, facility_row]))
+        target = _target(patient, rx, 2, 1, old_pack_scope=dict(scope, slots=[overlapping_rows]))
+        refs = self.refs({"targets": [target]}, changes=[item], proofs={proof})
+        self.assertEqual([(row.get("place_kind"), row.get("place"), row["packet_state"]) for row in refs],
+                         [("calendar", "自宅 居間", "unconfirmed"), ("calendar", "施設 保管庫", "unconfirmed")])
+
+        observed_and_aggregate = dict(slot, evidence=dict(state="unconfirmed", candidates=[confirmed],
+                                                          unconfirmed=[aggregate_row]))
+        target = _target(patient, rx, 2, 1, old_pack_scope=dict(scope, slots=[observed_and_aggregate]))
+        refs = self.refs({"targets": [target]}, changes=[item], proofs={proof})
+        self.assertEqual([(row.get("place_kind"), row.get("place"), row["packet_state"]) for row in refs],
+                         [("calendar", "自宅 居間", "confirmed")])
+
+        only_aggregate = dict(slot, evidence=dict(state="unconfirmed", candidates=[], unconfirmed=[aggregate_row]))
+        target = _target(patient, rx, 2, 1, old_pack_scope=dict(scope, slots=[only_aggregate]))
+        ref, = self.refs({"targets": [target]}, changes=[item], proofs={proof})
+        self.assertEqual((ref.get("place_kind"), ref.get("place"), ref["packet_state"]), (None, None, "unconfirmed"))
+
     def test_inquiries_use_only_sent_dates_ids_and_matching_versions(self):
         patient, rx = self.w.pid, self.rx["prescription_id"]
         sent = dict(inquiry_id=31, patient_id=patient, prescription_id=rx, status="sent",

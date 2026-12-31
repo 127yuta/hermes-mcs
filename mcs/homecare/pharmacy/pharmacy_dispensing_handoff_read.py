@@ -176,7 +176,7 @@ def _confirmed_slots(slot, key, changes, proofs, current_prescription):
 
 
 def _unconfirmed_slots(slot, key, changes, proofs, current_prescription):
-    """現物未確認の対象時点を場所ごとに分ける。観測済みと混ぜず、観測IDは付けない。"""
+    """現物未確認の対象時点を場所ごとに分ける。場所付き内訳へ吸収される場所なし集約はリンクにしない。"""
     base = _packet_slot_change(slot, key, changes, proofs, current_prescription)
     if base is None:
         return []
@@ -193,7 +193,7 @@ def _unconfirmed_slots(slot, key, changes, proofs, current_prescription):
         return [{**base, "packet_state": state}]
     if state == "confirmed" or not rows:
         return []
-    details, seen = [], set()
+    entries = []
     for row in rows:
         if (not isinstance(row, dict) or row.get("day") != slot["day"] or row.get("timing") != slot["timing"]
                 or not isinstance(row.get("target_lines"), list)):
@@ -205,7 +205,24 @@ def _unconfirmed_slots(slot, key, changes, proofs, current_prescription):
         targets = list(map(packets._try_line_key, row["target_lines"]))
         if None in targets or targets.count(old) > 1:
             return []
-        if targets.count(old) != 1:
+        if targets.count(old) == 1:
+            entries.append((place_kind, place, located))
+    located_match = any(located for _, _, located in entries)
+    if not located_match:
+        for row in candidates:
+            if (not isinstance(row, dict) or row.get("day") != slot["day"] or row.get("timing") != slot["timing"]
+                    or not positive(row.get("packets")) or not isinstance(row.get("matched_targets"), list)
+                    or not positive(row.get("observation_id")) or not positive(row.get("version"))
+                    or not isinstance(row.get("place_kind"), str) or not row["place_kind"]
+                    or not isinstance(row.get("place"), str) or not row["place"]):
+                continue
+            matched = list(map(packets._try_line_key, row["matched_targets"]))
+            if None not in matched and matched.count(old) == 1:
+                located_match = True
+                break
+    details, seen = [], set()
+    for place_kind, place, located in entries:
+        if not located and located_match:
             continue
         identity = (place_kind, place)
         if identity in seen:
