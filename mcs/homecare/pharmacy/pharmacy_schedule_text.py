@@ -23,7 +23,7 @@ _DAY_LIMIT = re.compile(
 _DAY_GROUP = rf"(?:平日|祝日|休日|{_DAY}(?:から|[〜~−-]){_DAY})"
 _DAY_GROUP_TEXT = re.compile(_DAY_GROUP)
 _PRINT_GROUP = re.compile(rf"(?:(?:袋|薬袋|ラベル|分包紙)に)?{_DAY_GROUP}を?印[字刷](?:してください)?")
-_WATER = re.compile(r"水(?:だけ|のみ)?で(?:服用|内服|飲む)(?:する|してください)?")
+_METHOD_ONLY = re.compile(r"(?:(?:多めの|コップ[1一]杯の)?水(?:だけ|のみ)?で|噛まずに|かまずに)(?:服用|内服|飲む)(?:する|してください)?")
 _VISIT = re.compile(r"(?:[1-9]|1[0-2])月[0-9]{1,2}回受診")
 _NUMBER = r"[0-9一二三四五六七八九十]{1,3}"
 _RANGE = rf"{_NUMBER}(?:[〜~−・-]|から){_NUMBER}"
@@ -56,7 +56,7 @@ _CLOSURE = re.compile(
     r"(?:は|が|の)?(?:お?休み|休業|休局)(?:です)?")
 _END = re.compile(r"(?:(\d{4})[年/])?(\d{1,2})[月/](\d{1,2})日?" + _FINISH)
 _ISO_END = re.compile(r"(\d{4}-\d{2}-\d{2})" + _FINISH)
-_VISIT_BY = re.compile(r"(?:[0-9]{4}[-/年])?[0-9]{1,2}[-/月][0-9]{1,2}日?までに受診(?:してください)?")
+_VISIT_BY = re.compile(r"(?:次回)?(?:[0-9]{4}[-/年])?[0-9]{1,2}[-/月][0-9]{1,2}日?までに(?:受診|再診)(?:してください)?")
 _SCHEDULE_CUE = re.compile(
     rf"初日|最終日|[0-9]+(?:月|/|-)[0-9]+日?(?:から|{_FINISH})|(?:服用|内服)休止|"
     r"漸減|漸増|休薬|再開|交互|必要時|適宜|疼痛時|頓[服用](?!と別包)")
@@ -205,7 +205,7 @@ def course_timing(part):
         if pattern is _CYCLE and ("毎日" in prefix or "連日" in prefix):
             continue
         parsed = parse_daily_text(prefix)
-        if parsed and parsed[1]:
+        if parsed:
             return prefix, match[0]
     return None
 
@@ -222,7 +222,7 @@ def clauses(text, daily=None):
 def _joined_clauses(text, daily):
     """「月、水、金」や「朝、夕食後」は一つの指示として残し、併記された別の句を分ける。"""
     parts = (part for part in re.split("[、,。;]", text)
-             if part and not (_CLOSURE.fullmatch(part) or _VISIT_BY.fullmatch(part) or _WATER.fullmatch(part)))
+             if part and not (_CLOSURE.fullmatch(part) or _VISIT_BY.fullmatch(part) or _METHOD_ONLY.fullmatch(part)))
     current = next(parts, None)
     for part in parts:
         combined = current + "、" + part
@@ -365,7 +365,7 @@ def matches_spacing(kind, line, rules, slots):
 def has_weekdays(text):
     """年月日の印字と服用する曜日の列を区別する。"""
     text = _DATE_LABEL.sub(" ", text)
-    if _PRINT_GROUP.fullmatch(text) or _WATER.fullmatch(text):
+    if _PRINT_GROUP.fullmatch(text) or _METHOD_ONLY.fullmatch(text):
         return False
     return _DAY_LIST.search(text) or _DAY_LIMIT.search(text) or _DAY_GROUP_TEXT.search(text)
 
@@ -412,9 +412,19 @@ def has_course_limit(text):
 def matches_course_timing(prefix, slots, usage):
     """時点欄が空なら用法の記載と比べる。服用時点の補完には使わない。"""
     claimed, named = parse_daily_text(prefix)
-    if slots is None or claimed not in (None, len(named)) or (slots and named.keys() != set(slots)):
+    if slots is None:
         return False
     parsed = parse_daily_text(usage) if isinstance(usage, str) else None
+    if not named:
+        # 回数だけなら時点を作らず、記録した時点数や用法に反しないか調べる。
+        if not slots or claimed not in (None, len(slots)):
+            return False
+        if not parsed:
+            return True
+        count, mentioned = parsed
+        return count in (None, len(slots)) and (not mentioned or mentioned.keys() == set(slots))
+    if claimed not in (None, len(named)) or (slots and named.keys() != set(slots)):
+        return False
     if not parsed or not parsed[1]:
         return bool(slots)
     count, mentioned = parsed

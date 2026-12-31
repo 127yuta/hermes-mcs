@@ -1030,6 +1030,11 @@ def has_untranscribed_special_schedule(target, line, schedules, *, slots, ends=(
         return False
     for kind in tuple(needed):
         if isinstance(kind, tuple) and kind[0] == "course_timings":
+            if "毎日" in kind[1] or "連日" in kind[1]:
+                if line.get("interval_days") not in (None, 1) or any(
+                        rule.get("status") not in ("none", "not_applicable")
+                        and (rule.get("value") or {}).get("pattern") != "daily" for rule in schedules or ()):
+                    return True
             if not slots or not schedule_text.matches_course_timing(kind[1], slots, line.get("usage")):
                 return True
             needed.remove(kind)

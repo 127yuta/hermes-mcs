@@ -63,7 +63,8 @@ class PaperScheduleNoticeTests(TestCase):
                 self.assertEqual(rx, original)
 
     def test_visit_and_pharmacy_closure_source_notes_do_not_hold(self):
-        for text in ("来週受診", "薬局は7日休み", "14日間休まず服用", "1月3日休診", "1/31までに受診"):
+        for text in ("来週受診", "薬局は7日休み", "14日間休まず服用", "1月3日休診", "1/31までに受診",
+                     "次回1/31までに受診", "1/31までに再診"):
             with self.subTest(text=text):
                 self.assertEqual(day_reasons(_rx(text)), ["", ""])
 
@@ -103,10 +104,12 @@ class PaperScheduleNoticeTests(TestCase):
         del rx["paper_origin"]
         row = rx["lines"][0]
         row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28, timings=["morning"])
-        for note in ("水で服用", "1/24まで、水で服用", "1/31までに受診"):
+        for note in ("水で服用", "1/24まで、水で服用", "1/31までに受診", "多めの水で服用", "噛まずに服用",
+                     "1日1回1/24まで", "次回1/31までに受診", "1/31までに再診"):
             row["direction"]["supplements"] = [dict(kind="5", text=note)]
             _check_shortening(rx, {1: 21}, {1: {}})
-        for note in ("水で服用、隔日", "水で服用、夕食後", "1/31までに受診、1/31まで服用", "合成の補足"):
+        for note in ("水で服用、隔日", "水で服用、夕食後", "1/31までに受診、1/31まで服用", "合成の補足",
+                     "1日2回1/24まで", "噛まずに服用、1/31までに終了", "1/31までに再診、隔日"):
             with self.subTest(note=note), self.assertRaises(InvalidFields):
                 row["direction"]["supplements"] = [dict(kind="5", text=note)]
                 _check_shortening(rx, {1: 21}, {1: {}})
@@ -149,6 +152,28 @@ class PaperScheduleNoticeTests(TestCase):
                         self.assertEqual(day_reasons(rx), [HOLD, ""])
                         with self.assertRaises(InvalidFields):
                             _check_shortening(rx, {1: 21}, {1: {"supply": supply}})
+
+    def test_original_daily_deadline_does_not_match_an_alternate_day_course(self):
+        rx = _rx("毎日1/31まで")
+        row = rx["lines"][0]
+        row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28, timings=["morning"])
+        self.assertEqual(day_reasons(rx), ["", ""])
+        row["interval_days"] = 2
+        self.assertEqual(day_reasons(rx), [HOLD, ""])
+        del row["interval_days"]
+        rx["instructions"] = [dict(kind="schedule", targets=[dict(scope="line", number=1)],
+                                   status="confirmed", value=dict(pattern="every_other_day"))]
+        self.assertEqual(day_reasons(rx), [HOLD, ""])
+
+    def test_deadline_with_a_count_cannot_supply_unrecorded_timings(self):
+        rx = _rx("1日1回1/31まで")
+        row = rx["lines"][0]
+        row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28)
+        for slots, reason in (([], HOLD), (["morning", "evening"], HOLD), (["morning"], "")):
+            row["timings"] = slots
+            self.assertEqual(day_reasons(rx), [reason, ""])
+        row["usage"] = "1日2回朝夕食後"
+        self.assertEqual(day_reasons(rx), [HOLD, ""])
 
     def test_only_a_matching_daily_note_can_be_used_to_convert_quantity_into_days(self):
         rx = _rx()
