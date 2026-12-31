@@ -76,7 +76,7 @@ def test_run_reply_matches_the_screen_contract(desk):
         assert all(type(key) is int for key in work["ids"])
         assert type(example["ids"]) is type(work["ids"]) is list
     assert shape(run | {"followup": []}) == shape(sample | {"followup": []})
-    assert all(set(work) == {"kind", "state", "ids"} and isinstance(work["state"], str) for work in run["followup"])
+    assert all(set(work) == {"kind", "state", "ids", "reason"} and isinstance(work["state"], str) for work in run["followup"])
     assert run["accompany"] == sample["accompany"] | {"external_id": call["external_id"],
                                                      "organization_id": org["organization_id"]}
     assert run["missing"] == ["receipt"]
@@ -100,7 +100,7 @@ def test_finish_without_departure_leaves_unobserved_times_empty(desk, kind):
     assert result["record"]["status"] == "done" and result["record"]["actual_start_time"] == "10:00"
     episode = result["run"]["episode"]
     assert episode["phase"] == "visit_finished" and episode["departed_at"] is episode["onsite_at"] is None
-    assert result["run"]["followup"][2] == {"kind": "delivery", "state": "none", "ids": []}
+    assert result["run"]["followup"][2] == {"kind": "delivery", "state": "none", "ids": [], "reason": "no_delivery_work"}
     with pytest.raises(store.Conflict):
         write(w, saved, "finish", values={})
 
@@ -209,7 +209,7 @@ def test_block_resume_and_cancel_untouched_entry(desk):
     assert run["missing"] == ["absence"]
     run = write(w, run, "save", accompany={"absence_note": "合成の理由"})["run"]
     finished = write(w, run, "finish", values={})["run"]
-    assert finished["followup"][2] == {"kind": "delivery", "state": "none", "ids": []}
+    assert finished["followup"][2] == {"kind": "delivery", "state": "none", "ids": [], "reason": "no_delivery_work"}
     assert {i["kind"]: i["status"] for i in episodes.work_items(w.db)} == {"entry": "cancelled", "delivery": "cancelled"}
     assert not w.db.execute("SELECT 1 FROM audit_events WHERE after_json LIKE '%合成の中断理由%'").fetchone()
 
@@ -272,6 +272,28 @@ def test_receipt_without_episode_and_rejected_no(desk):
     finished = write(w, run, "finish", values={})["run"]
     assert finished["followup"][2]["state"] == "open"
     assert set(start(w, "online")) == {"supported", "visit"}
+
+
+def test_followup_reasons_distinguish_receipt_states(desk):
+    """#2042 手入力済・受取未確認・受取なし明記で、旧 none/open のままでは分からない理由を分ける。"""
+    w = desk
+    # 受取未確認: 何も保存していない訪問では、入力の理由は受取未確認で「なし」とは読めない。
+    run = start(w)
+    entry, dispensing, delivery = read(w, run["visit"]["visit_id"])["followup"][:3]
+    assert entry["reason"] == "receipt_unconfirmed"
+    assert dispensing["reason"] == "no_dispensing_target"
+    assert delivery["reason"] == "no_delivery_work"
+    # 受取なし明記: 入力の対象がないのは明記によるもので、未確認とは分かれる。
+    declared = write(w, run, "save", receipt="no", accompany={"state": "no", "absence": "no_house_call"})["run"]
+    assert declared["followup"][0]["reason"] == "no_receipt_declared"
+    # 受取あり・入力はまだ: 原本は受け取っているのに指図がなければ「対象なし」ではなく未対応。
+    vid = run["visit"]["visit_id"]
+    with store.transaction(w.db):
+        receipts.record_tx(w.db, {"patient_id": w.patient, "visit_id": vid, "channel": "visit_family",
+                                  "received_at": "2026-11-24T09:00"}, actor=w.pharmacist)
+    waiting = read(w, vid)["followup"]
+    assert waiting[0]["reason"] == "entry_partial"
+    assert waiting[1]["reason"] == "order_not_linked"
 
 
 def test_unfinished_board_filters_before_paging(desk):
@@ -589,7 +611,9 @@ def test_cancelling_both_receipts_keeps_only_an_explicit_no_and_the_entry_histor
         current = read(w, vid)
         assert current["receipt"] == {"state": state, "count": len(ids), "waiting": waiting}
         assert ("receipt" in current["missing"]) == (state == "unknown")
-        assert current["followup"][0] == {"kind": "entry", "state": entry, "ids": ids}
+        reason = ("entry_partial" if waiting else "entered") if ids else (
+            "no_receipt_declared" if state == "no" else "receipt_unconfirmed")
+        assert current["followup"][0] == {"kind": "entry", "state": entry, "ids": ids, "reason": reason}
 
     def cancel(row):
         w.write("receipt.cancel", {"id": row["receipt_id"], "expected_version": row["version"],

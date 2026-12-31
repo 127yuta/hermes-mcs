@@ -50,14 +50,16 @@ def _missing(accompany, receipt):
     return missing
 
 
-def _work(kind, rows, *, required=False):
+def _work(kind, rows, *, required=False, reason=None):
     states = [row[1] for row in rows]
     state = "blocked" if "blocked" in states else "open" if "open" in states else "done" if states else (
         "open" if required else "none")
-    return {"kind": kind, "state": state, "ids": [row[0] for row in rows]}
+    # #2042 件数だけでは患者全体の完了や指図との未関連を断定できない。状態とは別に、
+    # 受取未確認・なし明記・指図未対応・対象なしなどの根拠を理由として添える。
+    return {"kind": kind, "state": state, "ids": [row[0] for row in rows], "reason": reason or state}
 
 
-def _followup(db, ctx, patient, visit, episode_id, receipts):
+def _followup(db, ctx, patient, visit, episode_id, receipts, receipt_state="unknown"):
     orders = dispensing.by_visits(db, {"visit_ids": [visit]}, ctx)["visits"][str(visit)]
     deliveries = db.execute("SELECT work_item_id,status FROM pharmacy_work_items WHERE patient_id=? AND episode_id=? "
                             "AND kind='delivery' AND status!='cancelled' ORDER BY work_item_id", (patient, episode_id)).fetchall()
@@ -66,11 +68,30 @@ def _followup(db, ctx, patient, visit, episode_id, receipts):
     reports = db.execute(f"SELECT COALESCE(p.document_id,p.report_id),p.status FROM {report.report_rows(db)} p "
                          "JOIN pharmacy_visit_records r USING(record_id,patient_id) WHERE r.patient_id=? AND r.visit_id=? "
                          "ORDER BY 1", (patient, visit)).fetchall()
+    # 入力は当該訪問の有効な受取だけを見る。受取未確認・なし明記・受取済みで入力作業中を分ける。
+    if receipts:
+        entry_reason = "entry_partial" if any(rx is None for _, rx in receipts) else "entered"
+    else:
+        entry_reason = {"yes": "receipt_without_entry", "no": "no_receipt_declared"}.get(receipt_state, "receipt_unconfirmed")
+    own_orders = [o for o in orders if o["patient_id"] == patient]
+    # 調剤は対応する有効指図だけを見る。原本を受け取っているのに指図がないのは「対象なし」ではなく未対応。
+    if own_orders:
+        order_reason = None
+    else:
+        # 受取（原本の受取）があれば調剤の対象はある。指図がないのは未対応であって対象なしではない。
+        order_reason = "order_not_linked" if receipts else "no_dispensing_target"
+    delivery_states = [state for _, state in deliveries]
+    delivery_reason = None
+    if deliveries and any(state in ("done",) for state in delivery_states) and any(state == "in_progress" for state in delivery_states):
+        delivery_reason = "delivery_partial"
+    elif not deliveries:
+        delivery_reason = "no_delivery_work"
     return [
-        _work("entry", [(key, "done" if rx else "open") for key, rx in receipts]),
+        _work("entry", [(key, "done" if rx else "open") for key, rx in receipts], reason=entry_reason),
         _work("dispensing", [(o["order_id"], "blocked" if o["stale"] else "done" if o["ready"] else "open")
-                             for o in orders if o["patient_id"] == patient]),
-        _work("delivery", [(key, "open" if state == "in_progress" else state) for key, state in deliveries]),
+                             for o in own_orders], reason=order_reason),
+        _work("delivery", [(key, "open" if state == "in_progress" else state) for key, state in deliveries],
+              reason=delivery_reason),
         *(_work(kind, [(key, "done" if state == "confirmed" else "open") for key, state in rows], required=True)
           for kind, rows in (("drug_history", history), ("report", reports)))]
 
@@ -95,7 +116,7 @@ def _run(db, visit, ctx, *, patient_version, change=None):
                   receipt=dict(state=state, count=len(receipts), waiting=sum(rx is None for _, rx in receipts)),
                   missing=_missing(accompany, state))
     if change is None:
-        result["followup"] = _followup(db, ctx, patient, vid, eid, receipts)
+        result["followup"] = _followup(db, ctx, patient, vid, eid, receipts, receipt_state=state)
         review = records_reports.instruction_summary_for_visit(db, patient, visit["visit_date"], section="visit_sheet")
         if review:
             result["instruction_summary"] = review

@@ -1,0 +1,1 @@
+{"category": "added", "title": "訪問の残り仕事に「受取未確認・受取なし明記・指図未対応」などの理由を表示", "summary": "在宅訪問の残り仕事（処方入力・調剤・配達）が、これまでは「まだ」「なし」の表示だけで理由が分かりませんでした。受取の確認がまだなのか、受取なしと明記したのか、原本は受け取ったのに指図にまだ対応していないのかを区別して表示するようになりました。予定一覧と訪問の画面で同じ根拠に同じ理由が出ます。", "upgrade": "追加操作は不要です。", "details": [], "refs": ["mcs/homecare/pharmacy/pharmacy_visit_run.py", "mcs/views/local_chat/pharmacy_visit_run.js"]}
