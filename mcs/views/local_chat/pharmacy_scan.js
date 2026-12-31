@@ -898,7 +898,7 @@ function rxScanEntry(section, patientId, current, onDraft) {
   const host = el("div", null, "rx-scan-entry");
   section.querySelector(".card-actions").prepend(open);
   section.insertBefore(host, section.firstChild.nextElementSibling);
-  api("hc/settings", {module: "pharmacy"}).then(data => {
+  pharmacyRegisterSettings(patientId).then(data => {
     if (!current() || !hc.resident || data.settings?.["pharmacy.read.enabled"]?.value !== true) return;
     section.scanEnabled = true;
     section.rxStart.refresh();

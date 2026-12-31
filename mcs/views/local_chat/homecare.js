@@ -1107,6 +1107,9 @@ async function drawPatient(patientId, tab, current, section = "", listed = null,
     if (work?.patient === patientId && work.section && work.current() &&
         hc.meta.modules?.some(({name}) => hc.modules[name]?.registerWork?.includes(work.section))) {
       params.register_focus = "work";
+      params.register_entry = work.section;
+    } else if (hc.meta.modules?.some(({name}) => hc.modules[name]?.registerWork)) {
+      params.register_entry = "all";
     }
     if (hc.meta.modules?.some(({name}) => hc.modules[name]?.registerProfile)) params.profile = "1";
   } else if (tab === "profile" || tab === "visits" && !patientVisitTarget(section)) params[tab] = "1";

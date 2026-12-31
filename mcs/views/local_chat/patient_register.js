@@ -220,7 +220,14 @@ function registerIndex(groups, workSection = "", prepare = null) {
         expand.disabled = false;
       }
     }
-    for (const entry of others) entry.hidden = false;
+    for (const entry of others) {
+      const card = entry.firstElementChild;
+      if (card?.registerExpand) {
+        card.before(card.registerExpand());
+        card.remove();
+      }
+      entry.hidden = false;
+    }
     problem.remove();
     expand.remove();
     if (focus) focusRegisterSection(target.firstElementChild);
@@ -379,6 +386,7 @@ function registerReads(patientId, data, current) {
     if (!live()) return false;
     const actor = hc.actor;
     const params = {patient: patientId, register: "1", register_focus: "rest"};
+    if (data.register_entry) params.register_entry = data.register_entry;
     if (actor != null) params.actor = actor;
     const fresh = await patientApi("hc/patient", params, current.signal);
     if (!live()) return false;
@@ -477,7 +485,8 @@ function registerView(patientId, data, current) {
   ].map(labels => labels.map(label => card(label))) : registerCore(patientId, data, current, readPart, sections);
   const parts = hc.meta.modules.filter(module => hc.modules[module.name]?.patient).map(module => {
     const entry = hc.modules[module.name];
-    return [module.label, entry.patient(patientId, current, readPart, entry.registerProfile ? data.patient : null, work)];
+    return [module.label, entry.patient(patientId, current, readPart, entry.registerProfile ? data.patient : null, work,
+      prepare && data.register_entry)];
   });
   function expand() {
     const versions = new Map(Array.from(page.querySelectorAll(".rx-allergies"), node => [node, node.readVersion()]));

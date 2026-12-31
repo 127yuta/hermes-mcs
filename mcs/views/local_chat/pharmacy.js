@@ -600,14 +600,22 @@ hc.registerModule("pharmacy", {
   registerProfile: true,
   showsCoverages: true,
   registerWork: ["prescriptions", "records", "reports"],
-  patient(patientId, current, readPart = api, patient = null, readWork = readPart) {
+  patient(patientId, current, readPart = api, patient = null, readWork = readPart, entry = null) {
     const previsit = previsitReview(patientId, current, readPart);
     const timeline = drugTimeline(patientId, current, readPart);
-    // A saved, voided or corrected prescription also redraws an open timeline beside it.
-    const defaults = rxDefaultsSection(patientId, current, readWork, patient);
-    const prescriptions = rxHistory(patientId, current, () => {previsit.refresh?.(); timeline.refresh();}, readWork, defaults.historyChanged);
-    prescriptions.append(defaults, pharmacyReceipts(patientId, current), pharmacyInquiries(patientId, current), pharmacyResiduals(patientId, current));
-    prescriptions.dataset.registerSection = "prescriptions";
+    function prescriptionCard(read) {
+      const defaults = rxDefaultsSection(patientId, current, read, patient);
+      const card = rxHistory(patientId, current, () => {previsit.refresh(); timeline.refresh();}, read, defaults.historyChanged);
+      card.append(defaults, pharmacyReceipts(patientId, current), pharmacyInquiries(patientId, current), pharmacyResiduals(patientId, current));
+      card.dataset.registerSection = "prescriptions";
+      return card;
+    }
+    const later = entry === "records" || entry === "reports";
+    const prescriptions = later ? registerCard("処方", []) : prescriptionCard(readWork);
+    if (later) {
+      prescriptions.dataset.registerSection = "prescriptions";
+      prescriptions.registerExpand = () => prescriptionCard(readPart);
+    }
     const requirements = pharmacyRequirements(patientId, current, readPart);
     const coverage = coveragePeriods(patientId, current, requirements.refresh, readPart);
     coverage.dataset.registerSection = "coverage";

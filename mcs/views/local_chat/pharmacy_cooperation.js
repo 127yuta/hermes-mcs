@@ -139,16 +139,17 @@ function coopCaseForm(patientId, record, onSaved, prepare = null) {
   return form;
 }
 // Read once per new enrollment. The office can change its default between patients, even from another screen.
-async function fillBackupPharmacy(input) {
+async function fillBackupPharmacy(patientId, input) {
   let touched = false;
   input.addEventListener("input", () => {touched = true;}, {once: true});
   try {
-    const data = await api("hc/settings", {module: "pharmacy"});
+    const data = await pharmacyRegisterSettings(patientId);
     const entry = data?.settings?.["pharmacy.cooperation.default_backup_pharmacy_name"];
     if (!Number.isInteger(entry?.version) || entry.version < 0 || typeof entry.value !== "string") throw new Error();
     // A manual edit, including a deliberate clear, takes precedence over a late reply.
     if (entry.version > 0 && !touched && !input.value) input.value = entry.value;
-  } catch {
+  } catch (error) {
+    if (error.name === "AbortError") return;
     input.after(el("span", "既定の協力薬局名を取得できませんでした。空欄で登録すると事業所の既定値が使われます。",
       "state-note", {role: "status"}));
   }
@@ -163,7 +164,7 @@ function coopEnrollmentForm(patientId, record, onSaved) {
   const form = recordForm("cooperation-enrollment", COOP_ENROLLMENT_FORM, record, onSaved, {
     createLabel: "制度利用を登録", defaults: {backup_pharmacy_name: ""},
     idField: "enrollment_id", request: coopSave("enrollment", patientId, coopEnrollmentValues)});
-  if (!record) fillBackupPharmacy(form.querySelector('[name="backup_pharmacy_name"]'));
+  if (!record) fillBackupPharmacy(patientId, form.querySelector('[name="backup_pharmacy_name"]'));
   return form;
 }
 function coopTriStateShape(record) {

@@ -1150,7 +1150,7 @@ async function checkPrepRegisterReferences() {
   await withPrepRegister(async ({open, reads, state}) => {
     const first = await open();
     assert.match(content(first), /プロフィールの服薬支援（参考）　一包化・カレンダー/);
-    assert.deepEqual(reads("hc/patient"), [{patient: 1, register: "1", profile: "1", actor: 1}]);
+    assert.deepEqual(reads("hc/patient"), [{patient: 1, register: "1", register_entry: "all", profile: "1", actor: 1}]);
     assert.deepEqual(reads(historyRoute), []);
     assert.deepEqual(reads(prepRoute), [{patient_id: 1}]);
     button(first, copyTitle).click();

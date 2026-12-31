@@ -49,6 +49,25 @@ function pharmacyFollowupSaved(action, reload, source, message, acknowledge = nu
   };
 }
 
+// Enrollment and QR controls can start together. Never reuse a completed office read.
+const pharmacySettingsReads = new Map();
+function pharmacyRegisterSettings(patientId) {
+  const pending = pharmacySettingsReads.get(patientId);
+  if (pending?.current()) return pending.request;
+  const scope = careScopeGuard(), selected = hc.patient, resident = hc.resident;
+  const current = () => selected === hc.patient && resident === hc.resident && scope();
+  const request = api("hc/settings", {module: "pharmacy"}).then(data => {
+    if (!current() || pharmacySettingsReads.get(patientId)?.request !== request) {
+      throw new DOMException("Staff or patient changed", "AbortError");
+    }
+    return data;
+  }).finally(() => {
+    if (pharmacySettingsReads.get(patientId)?.request === request) pharmacySettingsReads.delete(patientId);
+  });
+  pharmacySettingsReads.set(patientId, {current, request});
+  return request;
+}
+
 // Independent register reads. An unavailable part must not turn into an empty list or erase a sibling draft.
 function pharmacyPart(title, current, read, render) {
   const box = el("div", null, "pharmacy-part");

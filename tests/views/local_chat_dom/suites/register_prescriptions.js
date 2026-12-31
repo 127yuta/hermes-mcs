@@ -6,6 +6,83 @@ const {RX_TEST_AM, RX_TEST_MEALS, rxOfficial, rxElectronicLine, rxChecked, rxWor
   rxRps, rxPreviousRecord} = require("../rx_support");
 const {direct, collected, whenPharmacy} = require("../registry");
 
+async function checkShortcutExpansion() {
+  const h = rxWorkspaceHarness(), originals = {registerCore: sandbox.registerCore, patientApi: sandbox.patientApi};
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    const patient = {patient_id: 1, version: 1, name: "合成 花子"};
+    const rx = {"pharmacy/prescriptions": {params: {patient: "1", previous: "1", offset: "0"},
+      data: {items: [], previous: []}}, "pharmacy/sources": {params: {}, data: {items: [], candidates: []}}};
+    h.answers["hc/pharmacy/visit-records"] = () => ({items: []});
+    h.answers["hc/settings"] = () => ({settings: {}});
+    sandbox.registerCore = () => [7, 4, 4].map(count => Array.from({length: count}, () => sandbox.card("最新情報")));
+    const count = key => h.reads.filter(([kind]) => kind === key).length;
+    for (const section of ["records", "reports", "prescriptions"]) {
+      let active = true;
+      const current = () => active;
+      current.workTarget = {patient: 1, section, current};
+      const direct = section === "prescriptions";
+      const before = count("hc/pharmacy/prep-defaults"), scans = count("hc/settings");
+      let request;
+      sandbox.patientApi = async (kind, params) => {
+        request = params;
+        return {patient, register: direct ? {} : rx};
+      };
+      const view = sandbox.registerView(1, {patient, register: direct ? rx : {},
+        register_focus: "work", register_entry: section}, current);
+      host.replaceChildren(view);
+      await settle();
+      assert.equal(Boolean(view.querySelector(".rx-register")), direct, section);
+      assert.equal(count("hc/pharmacy/prep-defaults") - before, Number(direct));
+      assert.equal(count("hc/settings") - scans, Number(direct));
+      const opened = view.querySelector('[data-register-section="' + section + '"]');
+      opened.querySelector("h3").getBoundingClientRect = () => ({top: 0});
+      const draft = document.createElement("input");
+      draft.value = "入力を保持"; opened.append(draft);
+      button(view, "すべての登録内容を表示").click();
+      await settle();
+      assert.equal(request.register_entry, section);
+      assert.equal(request.register_focus, "rest");
+      assert.equal(view.querySelectorAll(".rx-register").length, 1);
+      assert.equal(count("hc/pharmacy/prep-defaults") - before, 1);
+      assert.equal(count("hc/pharmacy/prescriptions"), 0);
+      assert.equal(count("hc/pharmacy/sources"), 0);
+      assert.equal(draft.isConnected, true);
+      assert.equal(draft.value, "入力を保持");
+      active = false;
+    }
+    assert.ok(count("hc/pharmacy/visit-records") > 0);
+  } finally {
+    host.remove();
+    Object.assign(sandbox, originals);
+    h.restore();
+  }
+}
+
+async function checkRegisterSettings() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("coopEnrollmentForm"), pending = [], key = "pharmacy.cooperation.default_backup_pharmacy_name";
+    h.answers["hc/settings"] = () => new Promise(resolve => pending.push(value => resolve({settings: {[key]: {value, version: 1}}})));
+    const start = id => form(id, null, () => {}).querySelector('[name="backup_pharmacy_name"]');
+    const first = start(1), second = start(1), other = start(2);
+    assert.equal(pending.length, 2);
+    pending[0]("合成甲"); pending[1]("合成乙");
+    await settle();
+    assert.deepEqual([first.value, second.value, other.value], ["合成甲", "合成甲", "合成乙"]);
+    const old = start(1);
+    h.model.actor = 2;
+    const switched = start(1);
+    h.model.readOnly = true;
+    const restricted = start(1);
+    assert.equal(pending.length, 5);
+    pending[4]("合成新"); pending[3]("別の権限"); pending[2]("別の担当");
+    await settle();
+    assert.deepEqual([old.value, switched.value, restricted.value], ["", "", "合成新"]);
+  } finally {h.restore();}
+}
+
 async function checkRegisterReads() {
   const read = vm.runInContext("registerReader", sandbox);
   const original = sandbox.api;
@@ -1794,6 +1871,8 @@ async function checkContactDocRedeliveryList() {
 
 module.exports = [
   direct(checkRegisterReads),
+  whenPharmacy(collected("登録の入口から必要な欄だけを開き、残りの展開で入力を保つ", checkShortcutExpansion)),
+  whenPharmacy(collected("事業所の設定は同一患者・担当・権限の読取中だけ共有する", checkRegisterSettings)),
   direct(checkBulkLinkConfirmOnce),
   direct(checkHomecareCreateOutcomeUnknown),
   direct(checkPatientEditComparison),

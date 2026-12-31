@@ -575,6 +575,7 @@ async function checkTodayPrescriptionReturn() {
       const step = home.page.querySelector("[aria-current]");
       assert.deepEqual([step.getAttribute("aria-current"), step.textContent], ["step", label]);
       assert.equal(h.reads("hc/patient").at(-1).register_focus, "work");
+      assert.equal(h.reads("hc/patient").at(-1).register_entry, "prescriptions");
       if (!readOnly) {
         items = [confirmed, selected];
         await saved(selected, {registered: true});

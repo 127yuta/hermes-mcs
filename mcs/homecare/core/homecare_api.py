@@ -1098,7 +1098,7 @@ def _read_patients(db, params, ctx):
     return result
 
 
-def _register_sections(db, ctx, patient_id, *, visits_only=False, actor=None, focus=None):
+def _register_sections(db, ctx, patient_id, *, visits_only=False, actor=None, focus=None, entry=None):
     """Only the sections mounted by the chosen tab, scoped to one confirmed patient."""
     patient = {"patient": str(patient_id)}
     visit_query = {**patient, "actor": str(actor)} if actor is not None else patient
@@ -1110,6 +1110,10 @@ def _register_sections(db, ctx, patient_id, *, visits_only=False, actor=None, fo
     if focus not in ("work", "rest") or not providers or not all(
             getattr(module.api, "REGISTER_WORK_SECTIONS", None) for module in providers):
         focus = None
+    # A shortcut and its expansion must agree, including when a legacy module is enabled.
+    if (not isinstance(entry, str) or not providers or (entry == "all") != (focus is None)
+            or not all(entry in (getattr(module.api, "REGISTER_ENTRIES", None) or ()) for module in providers)):
+        entry = None
     pages = {}
     if focus != "work":
         requests = {key: patient for key in ("visits", "patient-preferences", "external-visits", "meetings", "series")}
@@ -1118,10 +1122,17 @@ def _register_sections(db, ctx, patient_id, *, visits_only=False, actor=None, fo
         requests["patient-organizations"] = {**patient, "professionals": "1"}
         pages = homecare_registry.initial_reads(db, ctx, READS, requests)
     options = {"focus": focus} if focus else {}
+    if entry:
+        options.update(entry=entry, actor=actor)
     for module in providers:
         for name, page in module.api.register_sections(db, ctx, patient_id, **options).items():
             pages[f"{module.name}/{name}"] = page
-    return {"register": pages, **({"register_focus": "work"} if focus == "work" else {})}
+    result = {"register": pages}
+    if focus == "work":
+        result["register_focus"] = "work"
+        if entry:
+            result["register_entry"] = entry
+    return result
 
 
 def _read_patient(db, params, ctx):
@@ -1164,7 +1175,7 @@ def _read_patient(db, params, ctx):
         # Keep the register on the same room identities used for this patient's channel.
         register_ctx = homecare_registry.context(**{**vars(ctx), "mcs_patients": lambda: list(scope.values())})
         sections = _register_sections(db, register_ctx, patient_id, visits_only=params.get("register") != "1",
-                                      focus=params.get("register_focus"),
+                                      focus=params.get("register_focus"), entry=params.get("register_entry"),
                                       actor=(ctx.actor_context or {}).get("staff_id") or _opt_int(params, "actor"))
     return {"patient": row, **link_data,
             **sections,

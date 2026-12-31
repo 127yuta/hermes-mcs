@@ -2453,9 +2453,15 @@ ROUTES = homecare_registry.ModuleRoutes(READS, WRITES, patient_keys=("patient_a"
 
 
 REGISTER_WORK_SECTIONS = frozenset({"prescriptions", "sources", "reports"})
+REGISTER_ENTRIES = {
+    "all": frozenset(),
+    "prescriptions": frozenset({"prescriptions", "sources"}),
+    "records": frozenset(),
+    "reports": frozenset({"reports"}),
+}
 
 
-def register_sections(db, ctx, patient_id, *, focus=None):
+def register_sections(db, ctx, patient_id, *, focus=None, entry=None, actor=None):
     """First pages shown together in the pharmacy part of the patient information tab."""
     patient = {"patient": str(patient_id)}
     by_id = {"patient_id": str(patient_id)}
@@ -2467,7 +2473,16 @@ def register_sections(db, ctx, patient_id, *, focus=None):
                      "care-plan-materials": {**patient, "summary": "1"},
                      "prescriptions": {**patient, "offset": "0", "previous": "1"}, "sources": {},
                      "reports": {**by_id, "summary": "1"}, "care-plans": by_id})
-    if focus in ("work", "rest"):
+    if entry is not None and entry in REGISTER_ENTRIES:
+        # Only the report shortcut shows a list. The normal register links to that page.
+        if entry != "reports":
+            del requests["reports"]
+        if actor is not None and not (ctx.actor_context or {}).get("staff_id"):
+            requests["prescriptions"]["actor"] = str(actor)
+        active = REGISTER_ENTRIES[entry]
+        requests = {name: params for name, params in requests.items()
+                    if (name in active) == (focus == "work")}
+    elif focus in ("work", "rest"):
         requests = {name: params for name, params in requests.items()
                     if (name in REGISTER_WORK_SECTIONS) == (focus == "work")}
     return homecare_registry.initial_reads(db, ctx, READS, requests)
