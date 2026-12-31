@@ -72,14 +72,10 @@ function homeObservationBasis(r, withPacket = false) {
     ["記録", "観察 " + r.observation_id + " ・ 第" + r.version + "版"], ["訂正・取消理由", r.reason]].filter(([, value]) => value));
 }
 // Editions share an identifier, but neither row numbers nor drug names establish a match across edits.
-function homePreviousEditions(items, target) {
-  const earlier = items.filter(row => row.targets.some(t => target.item_key ?
-    t.item_key === target.item_key && t.item_version < target.version :
-    t.prescription_id === target.prescription_id && t.prescription_version < target.version));
-  if (!earlier.length) return null;
-  const title = target.item_key ? "この残薬の以前の版" : "この処方の以前の版（現在の行との対応は未確認）";
+function homeEditionHistory(rows, title) {
+  if (!rows.length) return null;
   const history = el("details", null, "hc-details", el("summary", title));
-  for (const row of earlier) {
+  for (const row of rows) {
     const detail = el("details", null, "hc-details", homeObservationSummary(row, row, 1));
     detail.ontoggle = () => {
       if (detail.open && detail.childElementCount === 1) detail.append(homeObservationBasis(row, true));
@@ -87,6 +83,35 @@ function homePreviousEditions(items, target) {
     history.append(detail);
   }
   return history;
+}
+function homeLinkedPrescription(target) {
+  const linked = target?.prescription_target;
+  return linked && Number.isSafeInteger(linked.prescription_id) && linked.prescription_id > 0 &&
+    Number.isSafeInteger(linked.version) && linked.version > 0 &&
+    Number.isSafeInteger(linked.position) && linked.position > 0 ? linked : null;
+}
+function homePreviousEditions(items, target) {
+  const sections = [];
+  const visible = new Set(items.filter(row => row.targets.some(t => homeReferenceMatches(t, target))).map(row => row.observation_id));
+  const earlier = rows => rows.filter(row => !visible.has(row.observation_id));
+  if (target.item_key) {
+    const rows = earlier(items.filter(row => row.targets.some(t => t.item_key === target.item_key && t.item_version < target.version)));
+    sections.push(homeEditionHistory(rows, "この残薬の以前の版"));
+    const linked = homeLinkedPrescription(target);
+    if (linked) {
+      const shown = new Set(rows.map(row => row.observation_id));
+      const older = earlier(items.filter(row => !shown.has(row.observation_id) && row.targets.some(t =>
+        t.prescription_id === linked.prescription_id && t.prescription_version < linked.version)));
+      sections.push(homeEditionHistory(older, "参照した処方の以前の版（現在の行との対応は未確認）"));
+    }
+  } else {
+    const rows = earlier(items.filter(row => row.targets.some(t =>
+      t.prescription_id === target.prescription_id && t.prescription_version < target.version)));
+    sections.push(homeEditionHistory(rows, "この処方の以前の版（現在の行との対応は未確認）"));
+  }
+  const nodes = sections.filter(Boolean);
+  if (!nodes.length) return null;
+  return nodes.length === 1 ? nodes[0] : el("div", null, "", ...nodes);
 }
 function homeReference(target) {
   const {prescription_id, prescription_version, position, item_key, item_version, digest} = target;
@@ -97,6 +122,13 @@ function homeMatches(t, target) {
   if (target.item_key) return t.item_key === target.item_key && t.item_version === target.version;
   return t.prescription_id === target.prescription_id && t.prescription_version === target.version &&
     (!target.position || t.position === target.position);
+}
+// A counted residual may reference the one exact prescription line it was counted from.
+// The reference widens history lookup only; it never selects that line for a new direct observation.
+function homeReferenceMatches(t, target) {
+  if (homeMatches(t, target)) return true;
+  const linked = homeLinkedPrescription(target);
+  return Boolean(linked && homeMatches(t, linked));
 }
 function homePacketScope({visit, place_kind, place, timing, starts_on, ends_on, day, time}) {
   if (!visit) return "訪問を選んでください。";
@@ -531,7 +563,7 @@ function pharmacyHomeObservations(patient, current, options = {}) {
         const matches = found?.version === record.version && found.visit_id === visitId && found.visit_version === visitVersion &&
           homePacketMatches(found.packet, packet) && found.targets?.length === targets.length &&
           found.targets.every(t => sent.delete(reference(t)));
-        const outside = matches && target && !found.targets.some(t => homeMatches(t, target));
+        const outside = matches && target && !found.targets.some(t => homeReferenceMatches(t, target));
         const label = "観察 " + id + " ・ 第" + record.version + "版";
         const heading = byId && !matches ? "保存後の記録を確認できません（" + label + "）。画面を更新してください。" :
           "保存しました。 " + label;
@@ -596,8 +628,13 @@ function pharmacyHomeObservations(patient, current, options = {}) {
       return updated;
     };
     const shown = target ? data.targets.filter(t => homeMatches(t, target)) : [];
-    if (target) result.append(el("p", shown.length ? "絞り込み　" + shown.map(homeTargetText).join(" ／ ") :
-      "表示後に対象の版が変わりました。画面を更新してください。", "state-note"));
+    const linked = homeLinkedPrescription(target);
+    const referenced = linked ? data.targets.filter(t => homeMatches(t, linked)) : [];
+    if (target) {
+      result.append(el("p", shown.length ? "絞り込み　" + shown.map(homeTargetText).join(" ／ ") :
+        "表示後に対象の版が変わりました。画面を更新してください。", "state-note"));
+      if (referenced.length) result.append(el("p", "参照　" + referenced.map(homeTargetText).join(" ／ ") + " の現物確認も表示", "state-note"));
+    }
     const editable = hc.actor && canWriteNonclinical();
     if (editable && !observation && (!target || shown.length)) result.append(homeEditor(data, valid, refresh, {visit, target}));
     result.append(list);
@@ -622,7 +659,7 @@ function pharmacyHomeObservations(patient, current, options = {}) {
       const compare = Boolean(visit || latest && data.items.some(r => r.current && r.visit_id !== latest.visit_id));
       for (const group of data.groups) {
         const rows = group.ids.map(id => byId.get(id)).filter(r => r && (!observation || editions.has(r.observation_id)) &&
-          (!target || r.targets.some(t => homeMatches(t, target))));
+          (!target || r.targets.some(t => homeReferenceMatches(t, target))));
         if (!rows.length) continue;
         const first = rows[0], label = first.place + " ・ " + HOME_PLACE[first.place_kind];
         const detail = el("details", null, "hc-details", homeObservationSummary(first, observation ? first : group, rows.length));

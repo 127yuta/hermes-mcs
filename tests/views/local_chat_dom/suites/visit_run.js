@@ -1004,6 +1004,7 @@ module.exports = [
   whenPharmacy(collected("a quoted candidate keeps its place in the field", checkCandidateQuotePlace)),
   whenPharmacy(collected("autosave acknowledges only the candidate sources it stored", checkCandidateAutosave)),
   whenPharmacy(collected("visit residual counts, identity and explicit none", checkRunResiduals)),
+  whenPharmacy(collected("a reopened exact count keeps its prescription observation reference", checkRunResidualReference)),
   whenPharmacy(collected("residual counts inside the draft save by themselves", checkRunResidualsInDraft)),
   whenPharmacy(collected("blank, counted zero and delayed autosave during a visit", checkRunResidualDelay)),
   whenPharmacy(collected("a lost residual write cannot take over a different operator's count", checkRunResidualAuthor)),
@@ -1445,6 +1446,59 @@ async function checkVisitTodo() {
   }
 }
 
+async function checkRunResidualReference() {
+  const hc = vm.runInContext("hc", sandbox), actor = hc.actor;
+  const old = {api: sandbox.api, observations: sandbox.pharmacyHomeObservations};
+  const visit = {patient_id: 3, visit_id: 5, visit_date: "2026-12-20", version: 4};
+  const line = {drug_name: "合成参照薬", code_system: "synthetic", drug_code: "reference", quantity_unit: "錠", position: 2};
+  const rx = {patient_id: 3, prescription_id: 9, version: 3, issued_on: "2026-12-19", lines: [line]};
+  const saved = {...line, item_key: 6, version: 1, quantity: 0, unit: "錠", patient_id: 3, visit_id: 5};
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    hc.actor = 1;
+    sandbox.api = async (route, params) => {
+      assert.equal(params.patient, 3);
+      if (route === "hc/pharmacy/prescriptions") return {items: [rx], more: false};
+      assert.equal(route, "hc/pharmacy/residuals");
+      assert.equal(params.visit, 5);
+      return {items: [saved], more: false,
+        check: {patient_id: 3, visit_id: 5, state: "present", declared: "unchecked", version: 0}};
+    };
+    const seen = [];
+    sandbox.pharmacyHomeObservations = (patient, current, options) => {
+      seen.push(options);
+      return document.createElement("div");
+    };
+    const box = sandbox.visitResiduals(visit, () => true);
+    host.append(box);
+    box.open = true;
+    box.ontoggle();
+    await settle();
+    assert.equal(seen.length, 1);
+    assert.deepEqual([seen[0].target.item_key, seen[0].target.version], [6, 1]);
+    assert.deepEqual([seen[0].target.prescription_target.prescription_id, seen[0].target.prescription_target.version,
+      seen[0].target.prescription_target.position], [9, 3, 2]);
+    seen.length = 0;
+    host.replaceChildren();
+    sandbox.api = async (route, params) => {
+      if (route === "hc/pharmacy/prescriptions") return {items: [rx], more: false};
+      return {items: [], more: false,
+        check: {patient_id: 3, visit_id: 5, state: "unchecked", declared: "unchecked", version: 0}};
+    };
+    const unsaved = sandbox.visitResiduals(visit, () => true);
+    host.append(unsaved);
+    unsaved.open = true;
+    unsaved.ontoggle();
+    await settle();
+    assert.equal(seen.length, 1);
+    assert.deepEqual([seen[0].target.prescription_id, seen[0].target.version, seen[0].target.position], [9, 3, 2]);
+    assert.equal(seen[0].target.prescription_target, undefined, "the first count keeps the existing prescription-line route");
+  } finally {
+    finishRun(host, () => {hc.actor = actor; Object.assign(sandbox, old);});
+  }
+}
+
 async function checkRunResiduals() {
   const hc = vm.runInContext("hc", sandbox), actor = hc.actor;
   const old = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
@@ -1455,7 +1509,18 @@ async function checkRunResiduals() {
   assert.equal(rows.length, 2);
   assert.equal(rows[0].item_key, 6);
   assert.equal(rows[0].quantity, 0);
+  assert.equal(rows[0].prescription_target, undefined, "a repeated coded line is not an exact observation reference");
   assert.equal(rows[1].quantity, null);
+  const exactRx = {...rx, prescription_id: 9, version: 3, lines: [{...drug, position: 2}]};
+  const linked = sandbox.residualDrugRows(visit, exactRx, [{...drug, item_key: 6, quantity: 0, unit: "錠"}]);
+  assert.deepEqual([linked[0].prescription_target.prescription_id, linked[0].prescription_target.version,
+    linked[0].prescription_target.position], [9, 3, 2]);
+  const nameOnly = sandbox.residualDrugRows(visit, {...exactRx, lines: [{drug_name: "合成薬A", quantity_unit: "錠"}]},
+    [{drug_name: "合成薬A", item_key: 9, quantity: 0, unit: "錠"}]);
+  assert.equal(nameOnly[0].prescription_target, undefined, "a name-only match is not promoted to a confirmed reference");
+  const completed = sandbox.residualDrugRows(visit, exactRx, [{...drug, item_key: 10, quantity: 0, unit: ""}]);
+  assert.equal(completed[0].item_key, 10);
+  assert.equal(completed[0].prescription_target, undefined, "unit completion does not create a confirmed reference");
   const conflicting = unitFirst => ({patient_id: 3, lines: [
     {drug_name: "合成薬C", code_system: "synthetic", drug_code: "same", quantity_unit: unitFirst},
     {drug_name: "合成薬C", code_system: "synthetic", drug_code: "same", quantity_unit: unitFirst === "錠" ? "包" : "錠"},

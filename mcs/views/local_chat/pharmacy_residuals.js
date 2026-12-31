@@ -1821,22 +1821,31 @@ function residualDrugRows(visit, rx, items) {
   const baseKey = line => JSON.stringify([line.code_system || "", line.drug_code || line.drug_name]);
   const key = (line, unit) => JSON.stringify([line.code_system || "", line.drug_code || line.drug_name, unit || ""]);
   const saved = new Map(items.map(row => [key(row, row.unit), row]));
-  const rows = new Map(), units = new Map();
+  const rows = new Map(), units = new Map(), repetitions = new Map();
   const sourceUnit = (line, index) => rx.product_units?.[index + 1] || line.total_unit || line.quantity_unit || "";
   for (const [index, line] of (rx?.lines || []).entries()) {
     const unit = sourceUnit(line, index), base = baseKey(line);
     if (!units.has(base)) units.set(base, new Set());
     units.get(base).add(unit);
     const id = key(line, unit);
+    repetitions.set(id, (repetitions.get(id) || 0) + 1);
     if (rows.has(id)) continue;
     rows.set(id, {visit_id: visit.visit_id, drug_name: line.drug_name, rx_position: line.position || index + 1,
       drug_code: line.drug_code, code_system: line.code_system, quantity: null, unit});
   }
+  const reference = (candidate, row, id) => {
+    // The observation reference is stricter than the counting candidate: only
+    // one exact coded line may carry it. Name-only, repeated or unit-completed rows stay unlinked.
+    if (repetitions.get(id) !== 1 || !row.drug_code || !row.code_system ||
+        candidate.drug_code !== row.drug_code || candidate.code_system !== row.code_system) return null;
+    return {prescription_id: rx.prescription_id, version: rx.version, position: candidate.rx_position};
+  };
   const used = new Set();
   for (const [id, row] of rows) {
     const found = saved.get(id);
     if (!found) continue;
-    rows.set(id, found);
+    const linked = reference(row, found, id);
+    rows.set(id, {...found, ...(linked ? {prescription_target: linked} : {})});
     used.add(id);
   }
   for (const [id, row] of saved) {
@@ -1946,7 +1955,8 @@ function visitResiduals(visit, current, inDraft = false) {
             source: row.item_key ? null : [rx.prescription_id, rx.version, index]})));
       const forms = editors.flatMap((editor, index) => {
         const row = rows[index];
-        const target = row.item_key ? {item_key: row.item_key, version: row.version} :
+        const target = row.item_key ? {item_key: row.item_key, version: row.version,
+          ...(row.prescription_target ? {prescription_target: row.prescription_target} : {})} :
           {prescription_id: rx.prescription_id, version: rx.version, position: row.rx_position};
         return [editor, pharmacyHomeObservations(patient, current, {visit, target})];
       });
