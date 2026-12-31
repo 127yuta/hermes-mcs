@@ -2189,11 +2189,10 @@ function rxPrepEditor(grid, unmark) {
     const statusSelect = rxSelect("ix_status", {"": "状態を選択", ...RX_IX_STATES}, existing?._needsReconfirm ? "" : existing?.status);
     const change = existing && changedTarget(existing, rows);
     const blocked = existing && (unsupported(existing) ? unreadableWarning : change === "target" ? targetWarning(existing, true) : "");
-    if (component?.recheck && change === "amount") {
-      // A changed amount is absent from the dispensing view until it is checked.
-      // Use the exact material captured by the saving review, never its old position.
-      if (blocked || !targetRows(existing, rows).includes(component.source) ||
-          !topicalMaterial(existing, component.source.dataset.key)) return;
+    if (component?.recheck && existing && topicalMaterial(existing, component.source.dataset.key)) {
+      // The review identifies the material even when only part of an RP is
+      // mixed and there is no entry for the whole group in the dispensing view.
+      if (blocked || change && change !== "amount" || !targetRows(existing, rows).includes(component.source)) return;
     } else if (component) {
       const model = rxDoseProjection(grid.displayRx());
       const entry = rxMixtureEntries(model).active.get(grid.instructions.indexOf(existing) + 1);

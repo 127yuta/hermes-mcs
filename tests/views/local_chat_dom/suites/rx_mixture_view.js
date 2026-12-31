@@ -1249,6 +1249,35 @@ async function checkTopicalReturn(blocked, fromTable = false) {
   });
 }
 
+async function checkTopicalSubset() {
+  await topicalCorrection(async ({h, form, grid, row, check, submit}) => {
+    h.type(form, "25", row.inputs.amount);
+    const revisit = () => submit([check], ({controls}) => {
+      button(controls.find(node => node.querySelector?.('[name="mix_recheck_2_4"]')), "4行目の原料を直す").click();
+      return null;
+    });
+    await revisit();
+    assert.equal(document.activeElement.name, "ix_line_4_quantity_amount");
+    button(grid.instructionPanel, "指示を反映").click();
+    assert.ok(!grid.instructionInput);
+    await revisit();
+    assert.equal(h.reviews.length, 2);
+    assert.equal(h.updated().length, 0);
+    assert.ok(grid.instructionInput, "a subset of the RP still has an editable material");
+    assert.equal(document.activeElement.name, "ix_line_4_quantity_amount");
+    assert.equal(document.activeElement.value, "20");
+  }, true, rx => {
+    rx.instructions.length = 2;
+    rx.instructions[1].targets = [{scope: "rp", number: 2}];
+    rx.mixes.length = 1;
+    rx.lines.length = 4;
+    rx.lines.push({...rx.lines[2], drug_name: "合成軟膏C", drug_code: "690000003"});
+    for (const line of rx.lines.slice(2)) Object.assign(line, {mixing: false, mix_no: null});
+    rx.rp_numbers = rx.lines.map(line => line.rp_no);
+    rx.prep_groups = [];
+  });
+}
+
 async function checkTopicalTubes() {
   await topicalCorrection(async ({h, grid, row, check, submit}) => {
     h.type(grid.table, "2", row.inputs.amount);
@@ -1347,6 +1376,7 @@ module.exports = [
   whenPharmacy(collected("配合量が処方量を超えた原料の欄へ戻り、訂正後は確認を使い回さない", () => checkTopicalReturn(true))),
   whenPharmacy(collected("保存前の確認から空行や同名薬を飛ばして該当する配合量を直す", () => checkTopicalReturn(false))),
   whenPharmacy(collected("処方量の変更後も保存前の調剤別から同じ原料を直す", () => checkTopicalReturn(false, true))),
+  whenPharmacy(collected("剤の一部だけに配合量を書いた指示を反映後も、保存前の再照合から同じ原料に戻る", checkTopicalSubset)),
   whenPharmacy(collected("処方した本数を超えるときはチューブ数を直す", checkTopicalTubes)),
   whenPharmacy(collected("所属の違う原料、重複した照合、権限変更や薬の差し替えは保存しない", checkTopicalGuard)),
   whenPharmacy(collected("原文の混合比を先に照合し、変更した原料だけに部分使用を明示する", checkTopicalGroupRatio)),
