@@ -62,7 +62,7 @@ def _read_answer(answer_json):
     return parsed, "legacy"
 
 
-def once(db, op, body, run, *, staff_id=None, allowed=None, registry=None):
+def once(db, op, body, run, *, staff_id=None, allowed=None, registry=None, mark_replay=False):
     """Run ``run(body_without_key)`` once per request key; a repeat of the same request returns its answer.
 
     The replay is the create's answer, never a re-validation: it is only returned while the viewer's
@@ -128,6 +128,8 @@ def once(db, op, body, run, *, staff_id=None, allowed=None, registry=None):
             if op in DOCUMENT_OUTPUTS:
                 # Do not release potentially superseded or out-of-scope papers on a replay.
                 raise Conflict("output_already_recorded")
+            if mark_replay and isinstance(answer, dict):
+                return {**answer, "replayed": True}
             return answer
         if dated:
             # Once a receipt is pruned, even a browser clock ahead by the maximum skew must

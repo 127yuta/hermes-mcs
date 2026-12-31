@@ -46,6 +46,7 @@ import pharmacy_registration_evidence as registration_evidence
 from pharmacy_registration_evidence import recovery_features as recovery_features
 import pharmacy_carryover_registration as carryover_registration
 import pharmacy_inquiries as inquiries
+import pharmacy_zero_dispense_adjustments as zero_dispense
 from pharmacy_contact_topics import inquiries_for_contacts as inquiries_for_contacts
 import pharmacy_change_impact
 import pharmacy_change_reasons
@@ -684,6 +685,16 @@ def _read_pending_receipts(db, params, ctx):
     return receipts.listing(db, params, allowed=ctx.allowed, pending=True)
 
 
+def _read_zero_dispense_adjustments(db, params, ctx):
+    converted = dict(params)
+    if "id" in converted:
+        converted["id"] = _id(converted.get("id"))
+    if "prescription" in converted:
+        _paper_rx(db, params)
+        converted["prescription"] = _id(converted.get("prescription"))
+    return zero_dispense.listing(db, _id(converted.get("patient")), converted)
+
+
 def _read_missing_starts(db, params, ctx):
     clause, values = homecare_links.scope_clause(db, ctx.allowed, "p.patient_id")
     items, truncated = _office_list(db.execute(
@@ -1212,6 +1223,9 @@ READS = {
     "inquiries": homecare_registry.read(_read_inquiries, subject="patient"),
     "inquiries.of-prescription": homecare_registry.read(_read_rx_inquiries, subject="patient", row_refs=_PAPER_RX),
     "inquiries.timeline": homecare_registry.read(_read_inquiry_timeline, subject="patient"),
+    "zero-dispense-adjustments": homecare_registry.read(
+        _read_zero_dispense_adjustments, subject="patient",
+        row_refs=(*_PAPER_RX, ("id", "pharmacy_zero_dispense_adjustments", "adjustment_id", False))),
     "receipts": homecare_registry.read(_read_receipts, subject="patient"),
     "receipts.of-prescription": homecare_registry.read(_read_rx_receipts, subject="patient", row_refs=_PAPER_RX),
     "receipts.pending": homecare_registry.read(_read_pending_receipts, subject="office"),
@@ -1565,6 +1579,7 @@ def _write_prescription_create(db, body, op, ctx):
         values = body.get("values")
         if (body.get("read") is not None or body.get("dispensing_link") is not None
                 or registration_evidence.requested(body)
+                or body.get("zero_dispense_adjustments") is not None
                 or isinstance(values, dict) and (values.get("medication_changes") or "regular_copy" in values)):
             raise InvalidFields(["request_key"])
         return _register_prescription(db, body, ctx, sample)
@@ -1594,6 +1609,8 @@ def _write_prescription_create(db, body, op, ctx):
         result = _prescription_result(db, record)
         if "dispensing_source" in answer:
             result["dispensing_source"] = answer["dispensing_source"]
+        if "zero_dispense_adjustments" in answer:
+            result["zero_dispense_adjustments"] = answer["zero_dispense_adjustments"]
         return result
 
 
@@ -1650,6 +1667,11 @@ def _register_prescription(db, body, ctx, sample):
         result = _prescription_result(db, record)
         if linked_source is not None:
             result["dispensing_source"] = linked_source
+        adjusted = zero_dispense.save_many_tx(db, body.get("zero_dispense_adjustments"), patient_id=record["patient_id"],
+                                              prescription=record, actor=ctx.actor, registry=ctx.registry,
+                                              allowed=ctx.allowed)
+        if adjusted:
+            result["zero_dispense_adjustments"] = adjusted
         return result
 
 
@@ -1846,7 +1868,13 @@ def _write_prescription_update(db, body, op, ctx):
                                          expected_allergies_digest=_allergies_review(body),
                                          actor=ctx.actor, **_prescription_review(body))
         pharmacy_prep.reason_tx(db, record, body, ctx.actor, before)
-        return _prescription_result(db, record)
+        result = _prescription_result(db, record)
+        adjusted = zero_dispense.save_many_tx(db, body.get("zero_dispense_adjustments"), patient_id=record["patient_id"],
+                                              prescription=record, actor=ctx.actor, registry=ctx.registry,
+                                              allowed=ctx.allowed)
+        if adjusted:
+            result["zero_dispense_adjustments"] = adjusted
+        return result
 
 
 def _write_prescription_void(db, body, op, ctx):
@@ -1958,11 +1986,26 @@ def _write_residual(db, body, op, ctx):
 def _write_inquiry(db, body, op, ctx):
     # 伝えた相手を選んだときは、連絡の記録も同じ transaction で1件残す（#655）。照会の状態には影響しない。
     contact = body.get("contact") if op == "inquiry.send" else None
-    fields = {key: value for key, value in body.items() if key != "contact" or op != "inquiry.send"}
+    if op != "inquiry.resolve" and "zero_dispense_adjustments" in body:
+        raise InvalidFields(["zero_dispense_adjustments"])
+    zero_adjustments = body.get("zero_dispense_adjustments") if op == "inquiry.resolve" else None
+    fields = {key: value for key, value in body.items()
+              if (key != "contact" or op != "inquiry.send") and key != "zero_dispense_adjustments"}
     with transaction(db):
         if op == "inquiry.answer" and "reply_evidence" in fields:
             fields = pharmacy_matching.verified_answer(db, fields, ctx)
         record = inquiries.write_tx(db, op, fields, actor=ctx.actor, registry=ctx.registry)
+        result = {"record": record}
+        if zero_adjustments is not None:
+            target = {"prescription_id": record.get("reflected_prescription_id"),
+                      "version": record.get("reflected_version")}
+            if record.get("status") not in ("reflected", "partial") or not positive(target["prescription_id"]):
+                raise InvalidFields(["zero_dispense_adjustments"])
+            adjusted = zero_dispense.save_many_tx(
+                db, zero_adjustments, patient_id=record["patient_id"], prescription=target, actor=ctx.actor,
+                registry=ctx.registry, allowed=ctx.allowed, inquiry=record)
+            if adjusted:
+                result["zero_dispense_adjustments"] = adjusted
         if contact is not None:
             if not isinstance(contact, dict) or contact.keys() != {"recipient_kind", "recipient_id"}:
                 raise InvalidFields(["contact"])
@@ -1977,7 +2020,35 @@ def _write_inquiry(db, body, op, ctx):
             homecare_contacts.record_reply_tx(db, record["inquiry_id"], record["answered_at"], actor=ctx.actor)
         elif op == "inquiry.withdraw":
             homecare_contacts.end_inquiry_tx(db, record["inquiry_id"], actor=ctx.actor)
-        return {"record": record}
+        return result
+
+
+def _write_zero_dispense_save(db, body, op, ctx):
+    if unknown_fields(body, ("actor", "values", "request_key")):
+        raise InvalidFields(["values"])
+    with transaction(db):
+        pharmacy_staff.require_pharmacist(db, ctx.actor, ctx.registry)
+        return homecare_write_requests.once(
+            db, "pharmacy/" + op, {**body, "actor": ctx.actor},
+            lambda clean: {"record": zero_dispense.save_tx(db, clean.get("values"), actor=ctx.actor,
+                                                           registry=ctx.registry, allowed=ctx.allowed),
+                           "replayed": False},
+            staff_id=ctx.staff_id, allowed=ctx.allowed, registry=ctx.registry, mark_replay=True)
+
+
+def _write_zero_dispense_cancel(db, body, op, ctx):
+    if unknown_fields(body, ("actor", "id", "expected_version", "reason", "request_key")):
+        raise InvalidFields(["values"])
+    with transaction(db):
+        pharmacy_staff.require_pharmacist(db, ctx.actor, ctx.registry)
+        return homecare_write_requests.once(
+            db, "pharmacy/" + op, {**body, "actor": ctx.actor},
+            lambda clean: {"record": zero_dispense.cancel_tx(db, _id(clean.get("id")),
+                                                             expected_version=clean.get("expected_version"),
+                                                             actor=ctx.actor, registry=ctx.registry,
+                                                             reason=clean.get("reason", ""), allowed=ctx.allowed),
+                           "replayed": False},
+            staff_id=ctx.staff_id, allowed=ctx.allowed, registry=ctx.registry, mark_replay=True)
 
 
 def _write_receipt(db, body, op, ctx):
@@ -2405,6 +2476,14 @@ WRITES = {
     "inquiry.resolve": homecare_registry.write(_write_inquiry, level="clinical_confirm",
         row_refs=(_INQUIRY_REF, ("reflected_prescription_id", "pharmacy_prescriptions", "prescription_id", False))),
     "inquiry.withdraw": homecare_registry.write(_write_inquiry, level="nonclinical_write", row_refs=(_INQUIRY_REF,)),
+    "zero-dispense.save": homecare_registry.write(
+        _write_zero_dispense_save, level="clinical_confirm", dated_request_key=True,
+        row_refs=(("prescription_id", "pharmacy_prescriptions", "prescription_id", True),
+                  ("source_prescription_id", "pharmacy_prescriptions", "prescription_id", True),
+                  ("inquiry_id", "pharmacy_inquiries", "inquiry_id", True))),
+    "zero-dispense.cancel": homecare_registry.write(
+        _write_zero_dispense_cancel, level="clinical_confirm", dated_request_key=True,
+        row_refs=(("id", "pharmacy_zero_dispense_adjustments", "adjustment_id", False),)),
     "receipt.record": homecare_registry.write(_write_receipt, level="nonclinical_write",
         row_refs=(("visit_id", "visits", "visit_id", True), ("file_id", "patient_files", "file_id", True))),
     "receipt.link": homecare_registry.write(_write_receipt, level="nonclinical_write",

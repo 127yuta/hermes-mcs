@@ -120,6 +120,10 @@ AUDIT_FIELD_LABELS = {
     "drug_system": "薬剤コード体系", "drug_key": "薬剤識別子", "line_no": "処方の行",
     "rp_no": "剤番号", "prescription_version": "処方の版", "prescription_digest": "調剤内容の照合値",
     "declared": "申告結果", "conflict": "食い違い",
+    "source_prescription_id": "元の処方", "source_prescription_version": "元の処方の版",
+    "source_position": "元の処方の行", "source_digest": "元行の照合値", "outcome": "非交付の扱い",
+    "scope": "対象範囲", "role": "継続予定", "inquiry_version": "照会の版",
+    "inquiry_scope": "照会の反映範囲", "cancel_reason": "取消理由",
 }
 
 MODULE = Module(
@@ -203,7 +207,7 @@ MODULE = Module(
                       "prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
                       "source_merged", "episode_exists", "invalid_visit_kind",
                       "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
-                      "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked",
+                      "supply_adjustment_exists", "already_cancelled", "zero_dispense_adjustment_exists", "visit_not_done", "drug_already_linked",
                       "cause_already_linked", "office_profile_missing", "report_form_disabled",
                       "report_form_replaced", "unconfirmed_instruction", *pharmacy_read_session.ERRORS}),
     # The finding kinds pharmacy_checks writes; stored by these strings, so they keep the ``pharmacy_`` spelling (#1025).
@@ -223,6 +227,8 @@ MODULE = Module(
         "pharmacy.residual.balance": "残薬の残数更新",
         "pharmacy.residual.check": "残薬の確認", "pharmacy.residual.save": "薬ごとの残薬の記録",
         "pharmacy.residual.take-back": "残薬の持ち帰り・返納", "pharmacy.residual.remove": "残薬記録の取消し",
+        "pharmacy.zero-dispense.save": "残薬による非交付の明示記録",
+        "pharmacy.zero-dispense.cancel": "残薬による非交付の明示記録の取消し",
         "pharmacy.receipt.instruction": "残薬確認時の指示の訂正",
         "pharmacy.receipt.record": "処方箋の受取の記録", "pharmacy.receipt.link": "受取と処方の紐付け",
         "pharmacy.receipt.unlink": "受取と処方の紐付け解除", "pharmacy.receipt.cancel": "処方箋の受取の取消し",
