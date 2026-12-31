@@ -2843,7 +2843,28 @@ async function checkSuggestionDecisionFocus() {
     await run("showSuggestions()");
     const page = home.page.querySelector(".suggestion-page"), tools = page.querySelector(".suggestion-tools");
     const search = tools.querySelector("input"), category = tools.querySelector("select"), receipt = page.querySelector(".decision-receipt");
-    search.value = name; search.oninput();
+    const status = page.children.find(node => node.className === "hc-quiet");
+    let statusText = status.textContent, statusWrites = 0;
+    Object.defineProperty(status, "textContent", {configurable: true, get: () => statusText, set: value => {statusWrites++; statusText = value;}});
+    search.listeners.compositionstart();
+    for (const value of ["ご", "ごう", "ごうせい"]) {
+      search.value = value;
+      search.listeners.input({isComposing: true});
+    }
+    assert.equal(statusWrites, 0, "composing input never rewrites the result count");
+    search.value = name;
+    search.listeners.compositionend();
+    search.listeners.input({isComposing: false});
+    await runTimers();
+    assert.equal(statusWrites, 1, "the duplicate final input redraws once");
+    search.listeners.compositionstart();
+    search.value = "合成 別";
+    search.listeners.input({isComposing: true});
+    search.value = name;
+    search.listeners.compositionend();
+    await runTimers();
+    assert.equal(statusWrites, 1, "a cancelled conversion keeps the committed condition");
+    Object.defineProperty(status, "textContent", {configurable: true, writable: true, value: statusText});
     category.value = "manual"; category.onchange();
     await button(page, "次の候補を読み込む").onclick();
     const [first, target, otherName, otherKind, next, last] = page.querySelectorAll(".suggestion-row");

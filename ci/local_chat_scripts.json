@@ -3115,6 +3115,7 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindDebouncedSearch",
      "bindDirectoryArrows",
      "boardTools",
      "chip",
@@ -3540,6 +3541,7 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindDebouncedSearch",
      "chip",
      "el",
      "kv",
@@ -4330,6 +4332,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindDebouncedSearch",
      "chip",
      "el",
      "fail",

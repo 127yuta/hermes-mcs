@@ -238,9 +238,9 @@ async function showSuggestions(report = null) {
   page.append(tools, count, receipt, list, tail);
   hcMain(officePage("suggestions", page));
   const rows = new Map();
-  let before = null, busy = false, days = 0;
+  let before = null, busy = false, days = 0, appliedSearch = "";
   const filter = () => {
-    const key = directoryKey(search.value);
+    const key = directoryKey(appliedSearch);
     let visible = 0;
     for (const [row, item] of rows) {
       const group = item.kind_label ? item.kind : "other";
@@ -253,7 +253,11 @@ async function showSuggestions(report = null) {
       `${period}に確認待ちはありません。`;
     if (!visible && rows.size) count.textContent += "　読み込み済みの候補に一致するものがありません。";
   };
-  search.oninput = category.onchange = filter;
+  category.onchange = filter;
+  bindDebouncedSearch(search, () => appliedSearch, next => {
+    appliedSearch = next;
+    filter();
+  }, {delay: 0});
   const decided = (row, item, data, message) => {
     if (!current()) return;
     const warning = (data.result?.warnings || []).map(visitWarning).filter(Boolean).join("。");

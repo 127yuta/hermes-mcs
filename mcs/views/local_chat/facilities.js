@@ -114,8 +114,9 @@ async function showFacilities(selected = null, section = "") {
     };
     sortPick.onchange = arrange;
     arrange();
+    let appliedSearch = "";
     const filter = () => {
-      const key = directoryKey(search.value);
+      const key = directoryKey(appliedSearch);
       let shown = 0, editing = 0;
       for (const {key: name, card} of rows) {
         const matches = name.includes(key);
@@ -129,8 +130,11 @@ async function showFacilities(selected = null, section = "") {
           "該当する施設はありません。入力を短くしてお試しください。" :
         `${rows.filter(row => row.active).length}施設を利用中` + (rows.some(row => !row.active) ? `　利用終了 ${rows.filter(row => !row.active).length}施設` : "");
     };
-    search.oninput = filter;
-    clear.onclick = () => {search.value = ""; filter(); search.focus();};
+    const flushSearch = bindDebouncedSearch(search, () => appliedSearch, next => {
+      appliedSearch = next;
+      filter();
+    }, {delay: 0});
+    clear.onclick = () => {search.value = ""; flushSearch(); search.focus();};
     bindDirectoryArrows(host, (current, down) => {
       const sibling = down ? "nextElementSibling" : "previousElementSibling";
       let card;
