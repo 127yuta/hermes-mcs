@@ -5678,8 +5678,8 @@ main:has(.collab-form:focus-within) { scroll-padding-block-end: max(12px, var(--
 .collab-check-add { display: flex; gap: var(--space-6); align-items: center; margin-top: var(--space-2); }
 .collab-check-add input { flex: 1 1 0; min-width: 0; min-height: var(--size-34); font-size: var(--fs-sm); }
 .collab-check-add button { flex: none; white-space: nowrap; }
-.today-collab-slot, .today-visit-line { grid-column: 1 / -1; min-width: 0; }
-.today-collab-slot:empty { display: none; }
+.today-collab-slot, .today-visit-line, .today-section-links { grid-column: 1 / -1; min-width: 0; }
+.today-collab-slot:empty, .today-section-links[hidden] { display: none; }
 .today-collab-banner {
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-12);
   background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-6) var(--space-12);
@@ -5708,6 +5708,10 @@ main:has(.collab-form:focus-within) { scroll-padding-block-end: max(12px, var(--
   overflow-wrap: anywhere; word-break: keep-all; text-wrap: balance;
 }
 .today-visit-summary b { color: var(--ink); font-size: var(--fs); }
+.today-visit-past {
+  color: var(--warn-ink); background: var(--warn-bg); font-weight: 600; font-size: var(--fs-sm);
+  padding: 0 var(--space-6); border-radius: var(--radius-4); font-variant-numeric: tabular-nums;
+}
 .today-visit-next { gap: var(--space-2) var(--space-8); }
 .today-visit-next time { color: var(--planned-ink); font-weight: 700; font-variant-numeric: tabular-nums; }
 .today-visit-others { color: var(--accent-ink); font-weight: 600; font-variant-numeric: tabular-nums; }

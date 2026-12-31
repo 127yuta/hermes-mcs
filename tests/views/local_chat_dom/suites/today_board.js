@@ -1588,6 +1588,136 @@ async function checkRecordingReviewOpensItsStatement() {
       {visit: 4, date: DAY, audioResume: {audio_id: 5, version: 2, segment: 14}});
   });
 }
+// V02 / P2: top summary links expose unsettled contacts and failures in one click without writes,
+// distinguish past unconfirmed visits from upcoming ones, and return to the opened visit row.
+async function checkTodaySectionLinksAndPastVisits() {
+  await withBoard(async h => {
+    const {home, run} = h;
+    // 10:30 JST on 2026-06-16 (UTC 01:30).
+    run("Date.now = () => Date.UTC(2026, 5, 16, 1, 30)");
+    let releaseContacts = null, failVisitContacts = false, visitContactItems = [
+      {visit_id: 6, patient_id: 6, patient_name: "合成 患者6", visit_date: DAY, start_time: "14:00", kind: KIND,
+        staff_id: 1, staff_name: "合成 一", round_id: null, facility_name: "",
+        contact: {state: "none", recorded: false, ask_before_done: true}},
+      {visit_id: 7, patient_id: 7, patient_name: "合成 患者7", visit_date: "2026-06-17", start_time: "10:00", kind: KIND,
+        staff_id: 1, staff_name: "合成 一", round_id: null, facility_name: "",
+        contact: {state: "in_progress", recorded: true, result_label: "折返し待ち", recipient_name: "長女", contacted_at: "2026-06-15T16:00:00+09:00"}},
+    ];
+    let followupItems = [
+      {thread_id: 301, contact_id: 401, patient_id: 6, patient: "合成 患者6", purpose_label: "訪問日時の調整",
+        recipient_name: "本人", result_label: "折返し待ち", contacted_at: "2026-06-15T15:00:00+09:00",
+        next_staff_id: 1, due_date: "2026-06-15", overdue: true, visit_id: 6, visit_date: DAY, others: 0},
+    ];
+    let noticeItems = [
+      {notice_id: "n-dup", patient_id: 6, patient: "合成 患者6", rule: "core.visit_contact", visit_id: 6, priority: "high", label: "訪問前の連絡が未確定", detail: "重複抑制"},
+      {notice_id: "n-high", patient_id: 3, patient: "合成 患者3", rule: "core.no_next_visit", priority: "high", label: "次の訪問が決まっていない", detail: "要対応"},
+    ];
+    let urgentCount = 1;
+    h.answers["hc/schedule"] = () => ({visits: [
+      visit(1, {start_time: "09:30", progress: null}),
+      visit(2, {start_time: "09:45", progress: progress("onsite")}),
+      visit(3, {start_time: "11:00", progress: null}),
+      visit(4, {start_time: "11:00", progress: null}),
+      visit(5, {patient_id: 1, patient_name: "合成 患者1", start_time: "13:00", progress: null}),
+      visit(6, {start_time: "14:00", progress: null}),
+      visit(7, {start_time: null, progress: null}),
+      visit(8, {start_time: "10:00", status: "cancelled"}),
+      visit(9, {start_time: "10:10", kind: "pharmacy.task.collection"}),
+    ]});
+    h.answers["hc/visit-contacts"] = () => {
+      if (failVisitContacts) throw new Error("合成: 連絡取得失敗");
+      if (releaseContacts === "hold") return new Promise(resolve => {releaseContacts = () => resolve({items: visitContactItems});});
+      return {items: visitContactItems};
+    };
+    h.answers["hc/contact-followups"] = () => ({items: followupItems, omitted: 0});
+    h.answers["hc/notices"] = () => ({items: noticeItems, acked_items: [], tallies: [], unavailable: []});
+    h.answers.followups = () => ({items: [], counts: urgentCount ? {urgent: urgentCount} : {}, next_cursor: null, not_counted: [], computed: true});
+    sandbox.hcPost = async (...args) => {h.posts.push(args); return {};};
+
+    // Pending contact read must be shown as loading, never silently zero.
+    releaseContacts = "hold";
+    const loadingOpen = h.open();
+    await settle();
+    const pendingNav = home.page.querySelector(".today-section-links");
+    assert.equal(pendingNav.hidden, false);
+    assert.match(content(pendingNav), /未確定の連絡を確認中/);
+    releaseContacts();
+    await loadingOpen;
+
+    const page = home.page;
+    const visitLine = page.querySelector(".today-visit-line");
+    assert.match(content(visitLine), /今日の訪問 残り 7件[\s\S]*予定時刻を過ぎた記録未確認 1件[\s\S]*この先の予定 11:00[\s\S]*同時刻にほか1件/);
+
+    // Past unconfirmed chip appears only on 09:30 (not on 09:45 onsite, 11:00, or same patient's 13:00).
+    const rows = part(page, "今日の訪問の一覧").querySelectorAll(".today-board-row");
+    assert.match(content(rows[0]), /予定時刻経過/);
+    assert.doesNotMatch(content(rows[1]), /予定時刻経過/);
+    assert.doesNotMatch(content(rows[2]), /予定時刻経過/);
+    assert.doesNotMatch(content(rows[4]), /予定時刻経過/);
+
+    // Top links expose all 4 sections without breaking notice deduplication (1 high notice, not 2).
+    const links = page.querySelector(".today-section-links");
+    assert.equal(links.hidden, false);
+    assert.match(content(links), /未確定の連絡[\s\S]*2件/);
+    assert.match(content(links), /連絡の返事待ち[\s\S]*1件/);
+    assert.match(content(links), /要対応のお知らせ[\s\S]*1件/);
+    assert.match(content(links), /MCS緊急[\s\S]*1件/);
+
+    // One click jumps focus to the heading without any write.
+    links.querySelectorAll("button").find(node => content(node).includes("未確定の連絡")).onclick();
+    assert.equal(h.posts.length, 0);
+    assert.equal(document.activeElement.textContent, "今日・明日の連絡が未確定の訪問 2件");
+
+    // Starting the 6th (folded) visit carries checkReturn and returning unfolds and focuses that row.
+    const more = part(page, "今日の訪問の一覧").querySelector(".today-board-more");
+    more.onclick();
+    const sixth = part(page, "今日の訪問の一覧").querySelectorAll(".today-board-row").find(row => row.dataset.boardRow === "visit:6");
+    button(sixth, "訪問を始める").onclick();
+    const [dest, opts] = h.moves.at(-1);
+    assert.equal(dest, "visits");
+    assert.equal(opts.todayTarget.next.visit_id, 6);
+    assert.equal(opts.checkReturn.label, "今日に戻る");
+
+    // Clear unfolded memory and verify returning to visit:6 unfolds it and restores focus.
+    home.todayPlaces.clear();
+    let returnedOptions = null;
+    const origSetScreen = sandbox.setScreen;
+    sandbox.setScreen = async (_key, options) => {returnedOptions = options;};
+    opts.checkReturn.open();
+    sandbox.setScreen = origSetScreen;
+    await h.open(returnedOptions);
+    const landedSixth = part(home.page, "今日の訪問の一覧").querySelectorAll(".today-board-row").find(row => row.dataset.boardRow === "visit:6");
+    assert.equal(landedSixth.hidden, false, "returning to a folded visit row unfolds it");
+    assert.equal(document.activeElement, landedSixth.querySelector("button"));
+
+    // Operator switch clears the previous operator's link counts immediately.
+    const activeLinks = home.page.querySelector(".today-section-links");
+    assert.equal(activeLinks.hidden, false);
+    activeLinks.refreshActor();
+    assert.equal(activeLinks.hidden, true);
+    assert.equal(content(activeLinks).trim(), "");
+
+    // Rereading visit contacts down to 0 removes the link cleanly; failure shows failure, never zero.
+    const vcPanel = home.page.querySelectorAll(".contact-followups").find(node => !node.classList.contains("contact-replies"));
+    visitContactItems = [];
+    await vcPanel.reread();
+    assert.doesNotMatch(content(activeLinks), /未確定の連絡/);
+    failVisitContacts = true;
+    await vcPanel.reread();
+    assert.match(content(activeLinks), /未確定の連絡[\s\S]*取得失敗/);
+
+    // When every secondary section is empty, the top link bar stays hidden.
+    failVisitContacts = false;
+    followupItems = [];
+    noticeItems = [];
+    urgentCount = 0;
+    await h.open();
+    assert.equal(home.page.querySelector(".today-section-links").hidden, true);
+  }, {meta: {qualifications: {}, roles: {}, visit_kinds: {[KIND]: "訪問"}, modules: [{name: "pharmacy"}],
+    write_level: "nonclinical_write", contact_purposes: {visit: "訪問日時の調整"}}});
+}
+module.exports.push(collected("today section links, past unconfirmed visits, and return", checkTodaySectionLinksAndPastVisits));
+
 module.exports.push(collected("today recordings wait for a settled schedule", checkRecordingReviewWaitsForSchedule));
 module.exports.push(collected("today recordings expire old reads and actions with the schedule", checkRecordingReviewExpiresWithSchedule));
 module.exports.push(collected("today recordings open the statement in the chart", checkRecordingReviewOpensItsStatement));
