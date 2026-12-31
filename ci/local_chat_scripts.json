@@ -4546,6 +4546,7 @@
   {
    "name": "statistics.js",
    "provides": [
+    "STATS_PATIENT_RESOLUTION",
     "collabOverview",
     "countLink",
     "mcsStatsCards",
@@ -4553,16 +4554,20 @@
     "periodReport",
     "periodTrends",
     "renderPeriod",
+    "restoreStatsPatientReturn",
     "showStats",
     "staffOverview",
     "statsLookup",
     "statsMonday",
     "statsPatientList",
+    "statsPatientSource",
+    "statsResolutionReason",
     "trendBinKeys",
     "visitsOverview"
    ],
    "needs": {
     "ui_kit.js": [
+     "bindReadButton",
      "card",
      "el",
      "fail",
@@ -4597,7 +4602,8 @@
     ],
     "app_runtime.js": [
      "acquisitionLabel",
-     "api"
+     "api",
+     "scopeParams"
     ],
     "app.js": [
      "closeDetail",

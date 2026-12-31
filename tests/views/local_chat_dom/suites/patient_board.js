@@ -2738,8 +2738,181 @@ const checkHistoryClose = () => withPatientHistory(async h => {
   assert.equal(gone, 1);
 });
 
+async function checkStatsPatientContinuation() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const saved = {api: sandbox.api, openPatient: sandbox.openPatient, setScreen: sandbox.setScreen};
+  const day = "2026-11-03", person = (id, name = `合成 患者${id}`) => ({patient_id: id, name});
+  const rows = (from, to, same = false) => Array.from({length: to - from + 1}, (_, index) => {
+    const id = from + index;
+    return person(id, same && (id === 20 || id === 21) ? "同姓 患者" : undefined);
+  });
+  const statsData = ({revision, total, first, cursor, date = day}) => ({
+    date, visits: {}, staff_load: {items: []}, records: {}, outputs: {}, notices: {}, collaboration: {},
+    patients: {active: total, hospitalized: 0, no_location: 0, no_next: total, no_team: 0, stale: [], stale_total: 0,
+      no_next_patients: first, no_team_patients: [], patient_list_revision: revision,
+      patient_lists: {no_next: {total, next_cursor: cursor}, no_team: {total: 0, next_cursor: null}, stale: {total: 0, next_cursor: null}}},
+  });
+  const patientRows = box => box.querySelector(".stats-patient-items").querySelectorAll("p");
+  const continuation = box => box.querySelectorAll("button").find(node => node.textContent === "続きを表示");
+  try {
+    Object.assign(home, {mode: "office", officeSection: "stats", officeWide: true, statsView: 0});
+    // 0・20・21人の初回表示: 0は操作なし、20は続きなし、21は総数と続きを区別する。
+    const makeList = (count, total = count, cursor = null) => run("statsPatientList")("一覧", rows(1, count), total, "", undefined, undefined,
+      {category: "no_next", day, revision: 7, total, nextCursor: cursor});
+    assert.equal(makeList(0).querySelector("button"), null);
+    const twenty = makeList(20);
+    assert.equal(patientRows(twenty).length, 20);
+    assert.equal(continuation(twenty).hidden, true);
+    const twentyOne = makeList(20, 21, "c0");
+    assert.match(content(twentyOne), /21人のうち20人を表示しています/);
+    assert.equal(continuation(twentyOne).hidden, false);
+
+    // 3区分とも統計APIの対象日・版・続きを受け取る。14日以上は予定ありを未対応として強調しない。
+    const wiredData = statsData({revision: 7, total: 21, first: rows(1, 20), cursor: "c0"});
+    wiredData.patients.no_team = 21;
+    wiredData.patients.no_team_patients = rows(31, 50);
+    wiredData.patients.patient_lists.no_team = {total: 21, next_cursor: "team0"};
+    wiredData.patients.stale_total = 21;
+    wiredData.patients.stale = Array.from({length: 20}, (_, index) => ({patient_id: 61 + index, name: `合成 経過${index + 1}`,
+      days_since: 14 + index, has_planned: index === 0}));
+    wiredData.patients.patient_lists.stale = {total: 21, next_cursor: "stale0"};
+    const wired = run("el")("div", null, "", ...run("overviewCards")(wiredData));
+    for (const [category, cursor] of [["no_next", "c0"], ["no_team", "team0"], ["stale", "stale0"]]) {
+      const box = wired.querySelector(`[data-stats-category="${category}"]`);
+      assert.equal(continuation(box).hidden, false, category);
+      assert.equal(box.statsList.capture().nextCursor, cursor, category);
+    }
+    const staleRows = wired.querySelector('[data-stats-category="stale"]').querySelector(".stats-patient-items").querySelectorAll("p");
+    assert.deepEqual([staleRows[0].className, staleRows[1].className], ["hc-quiet", "hc-caution"]);
+    assert.match(content(staleRows[0]), /14日 ・ 予定あり/);
+
+    // 41人: 途中失敗は既に表示した20人を残し、再試行で21〜40人、もう一度で41人目まで読む。
+    const first20 = rows(1, 20, true), pages = {
+      c1: {category: "no_next", day, revision: 7, total: 41, items: rows(21, 40, true), next_cursor: "c2"},
+      c2: {category: "no_next", day, revision: 7, total: 41, items: rows(41, 41), next_cursor: null},
+    };
+    const calls = [];
+    let failFirst = true;
+    sandbox.api = async (kind, params) => {
+      assert.equal(kind, "hc/stats-patients");
+      calls.push({...params});
+      if (failFirst) {
+        failFirst = false;
+        throw new Error("合成の読取失敗");
+      }
+      return pages[params.cursor];
+    };
+    const list = run("statsPatientList")("一覧", first20, 20, "", undefined, undefined,
+      {category: "no_next", day, revision: 7, total: 41, nextCursor: "c1"});
+    const more = continuation(list);
+    await more.onclick();
+    assert.equal(patientRows(list).length, 20);
+    assert.match(content(list), /続きの患者を読み込めませんでした/);
+    await list.querySelector(".read-problem").querySelector("button").onclick();
+    assert.equal(patientRows(list).length, 40);
+    assert.equal(document.activeElement.dataset.statsPatient, "21");
+    assert.match(content(list), /41人のうち40人を表示しています/);
+    await more.onclick();
+    assert.equal(patientRows(list).length, 41);
+    assert.equal(more.hidden, true);
+    assert.match(content(list), /全41人を表示しています/);
+    assert.deepEqual(calls.map(call => [call.cursor, call.category, call.day]), [["c1", "no_next", day], ["c1", "no_next", day], ["c2", "no_next", day]]);
+    const sameNames = list.querySelectorAll("button").filter(node => node.dataset.statsPatient && node.textContent.startsWith("同姓 患者"));
+    assert.deepEqual(sameNames.map(node => node.dataset.statsPatient), ["20", "21"]);
+    assert.notEqual(sameNames[0].getAttribute("aria-label"), sameNames[1].getAttribute("aria-label"));
+
+    // 21人目を開く操作は、区分・日付・版・展開済みの範囲・患者IDだけをメモリ上の出発元へ入れる。
+    const opened = [];
+    sandbox.openPatient = (id, options) => opened.push({id, options});
+    sameNames[1].onclick();
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0].id, 21);
+    const back = opened[0].options.back;
+    assert.deepEqual([back.screen, back.section, back.label, back.category], ["office", "stats", "統計の一覧に戻る", "no_next"]);
+    assert.deepEqual([back.stats.day, back.stats.revision, back.stats.patientId, back.stats.rows.length, back.stats.nextCursor],
+      [day, 7, 21, 41, null]);
+    assert.equal(back.returnOptions.section, "stats");
+    assert.equal(back.returnOptions.statsReturn.patientId, 21);
+
+    // 患者画面の戻る操作は統計へ必要な復帰状態だけを渡す。別患者では同じ出発元を使わない。
+    home.chartOrigin = {...back, patientId: 21, current: () => true};
+    let requested = null;
+    sandbox.setScreen = (key, options) => {requested = {key, options};};
+    run("patientHeading")({patient_id: 21, name: "同姓 患者", status: "active", version: 1}, "sheet");
+    const returnButton = document.getElementById("patient-chips").querySelector("button");
+    assert.equal(returnButton.textContent, "統計の一覧に戻る");
+    returnButton.onclick();
+    assert.equal(requested.key, "office");
+    assert.equal(requested.options.section, "stats");
+    assert.equal(requested.options.statsReturn.patientId, 21);
+    assert.equal(run("patientChartOrigin")(22), null);
+
+    const statsReturn = back.returnOptions.statsReturn;
+    const renderStats = async (data, snapshot, replies = {}, failures = new Set()) => {
+      const reads = [];
+      sandbox.api = async (kind, params) => {
+        if (kind === "hc/stats") return data;
+        if (kind === "hc/stats-patients") {
+          reads.push({...params});
+          if (failures.delete(params.cursor)) throw new Error("合成の読取失敗");
+          return replies[params.cursor];
+        }
+        if (kind === "hc/sheet") return {patient: {patient_id: params.patient, status: "active"}, next_visits: [{visit_id: 91}],
+          team: [], recent_visits: []};
+        throw new Error(`unexpected ${kind}`);
+      };
+      await run("showStats")({statsReturn: snapshot});
+      return reads;
+    };
+    const statsBox = () => document.getElementById("panel-view").querySelector("[data-stats-category=\"no_next\"]");
+
+    // 版が変わっていなければ、開いていた41人分をメモリから戻し、続きの再取得は0回で21人目へ立つ。
+    let reads = await renderStats(statsData({revision: 7, total: 41, first: rows(1, 20, true), cursor: "c1"}), statsReturn);
+    assert.equal(reads.length, 0);
+    assert.equal(patientRows(statsBox()).length, 41);
+    assert.equal(document.activeElement.dataset.statsPatient, "21");
+
+    // 版が変わり、21人目が先頭頁へ移った例では、続きを読まずに初回の20人から見つける。
+    reads = await renderStats(statsData({revision: 8, total: 41, first: [person(21, "同姓 患者"), ...rows(1, 19)], cursor: "c3"}),
+      {...statsReturn, revision: 7}, {c3: pages.c1});
+    assert.equal(reads.length, 0);
+    assert.equal(document.activeElement.dataset.statsPatient, "21");
+
+    // 版が変わり、まだ21人目にいる例では、復帰時だけ必要な続きを読んで同じ患者へ立つ。
+    reads = await renderStats(statsData({revision: 9, total: 21, first: rows(1, 20), cursor: "fresh"}),
+      {...statsReturn, revision: 8}, {fresh: {category: "no_next", day, revision: 9, total: 21, items: [person(21)], next_cursor: null}});
+    assert.deepEqual(reads.map(call => [call.cursor, call.category, call.day]), [["fresh", "no_next", day]]);
+    assert.equal(document.activeElement.dataset.statsPatient, "21");
+
+    // 復帰時の続きが失敗したら、再試行は読み直しではなく中断した場所から再開し、同じ患者へ立つ。
+    reads = await renderStats(statsData({revision: 11, total: 21, first: rows(1, 20), cursor: "gap"}),
+      {...statsReturn, revision: 10}, {gap: {category: "no_next", day, revision: 11, total: 21, items: [person(21)], next_cursor: null}},
+      new Set(["gap"]));
+    assert.equal(reads.length, 1);
+    assert.match(content(statsBox()), /戻る前の患者を確認する続きを読み込めませんでした/);
+    await statsBox().querySelector(".read-problem").querySelector("button").onclick();
+    assert.equal(reads.length, 2);
+    assert.equal(document.activeElement.dataset.statsPatient, "21");
+
+    // 条件から外れた例では、次の患者を自動で開かず、外れた理由と更新後の件数を示す。
+    reads = await renderStats(statsData({revision: 10, total: 20, first: rows(1, 20), cursor: null}), {...statsReturn, revision: 9});
+    assert.equal(reads.length, 0);
+    assert.match(content(statsBox()), /同姓 患者（患者ID 21）は次の訪問予定が登録されたため、この一覧から外れました。現在は20人です/);
+    assert.equal(opened.length, 1, "復帰時に別の患者を自動で開かない");
+
+    // 日付を跨いだら旧一覧を現在の集計へ混ぜない。
+    await renderStats(statsData({revision: 10, total: 20, first: rows(1, 20), cursor: null, date: "2026-11-04"}), {...statsReturn, revision: 10});
+    assert.match(content(statsBox()), /集計日が変わりました/);
+  } finally {
+    if (!("chartOrigin" in before)) delete home.chartOrigin;
+    Object.assign(home, before);
+    Object.assign(sandbox, saved);
+  }
+}
+
 module.exports = [
   direct(checkOfficeSystem),
+  direct(checkStatsPatientContinuation),
   direct(checkPatientDirectory),
   direct(checkDirectoryPublication),
   direct(checkDirectPatientDirectory),
