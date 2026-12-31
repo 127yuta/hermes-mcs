@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "転院の撤回を取り消すと同じ薬に指定が重なる問題を修正",
+  "summary": "撤回後に同じ行で転院を指定し直した場合は、新しい指定を残し、元の指定に戻す手順を表示します。次回の見通しでは、薬剤師が指定したことを確認できた場合だけ転院の根拠を表示します。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["別の行の指定はそのまま残ります。新しい指定を外すと元の指定に戻せます。"],
+  "refs": ["mcs/views/local_chat/pharmacy_change_reasons.js", "mcs/views/local_chat/pharmacy_registration.js"]
+}

@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "継続した日に服用時点が移った薬の中止指示を再確認",
+  "summary": "朝から夕に服用時点を移した薬について、継続する日の朝を指定した中止指示が元の薬に届くと、入力を再開したときに再確認を促します。",
+  "upgrade": "移行操作は不要です。再確認する薬と服用時点を元の処方で確かめてください。",
+  "details": [
+    "服用時点を変えていない朝夕の薬で、朝だけを中止した場合は夕の指示を保ちます。",
+    "旧包の確認と入力再開時の照合で、転院の記録だけが変わった処方の版を同じ方法で確かめます。"
+  ],
+  "refs": [
+    "#1810",
+    "#1871",
+    "mcs/homecare/pharmacy/pharmacy_evidence_snapshot.py",
+    "mcs/homecare/pharmacy/pharmacy_regular_history.py",
+    "docs/specs/pharmacy-evidence-snapshot.md"
+  ]
+}

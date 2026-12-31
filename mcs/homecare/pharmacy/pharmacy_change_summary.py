@@ -263,6 +263,18 @@ def _medication_records(pid, current, rows, edition):
     return records
 
 
+def _instruction_period(current, change):
+    """同じ薬と時点に複数の指示があるため、比較済みの今回の指示番号を使う。"""
+    number = change.get("current_number")
+    instructions = current.get("instructions") or ()
+    if not positive(number) or number > len(instructions):
+        return {}
+    instruction = instructions[number - 1]
+    if instruction.get("kind") != change["kind"]:
+        return {}
+    return {key: instruction[key] for key in ("starts_on", "ends_on") if instruction.get(key)}
+
+
 def _draft_groups(pid, current, comparison, entry, rows, pairs):
     """未保存の今回版や指示IDは作らず、同じ比較明細の差だけをまとめる。"""
     previous = comparison.get("previous")
@@ -283,6 +295,11 @@ def _draft_groups(pid, current, comparison, entry, rows, pairs):
         if item:
             # 同じ薬・同じ時点でも、単独の印と追加指示は別の変更。今回の比較内だけで識別する。
             record["comparison_item"] = item
+            collection, number = item
+            if collection == "instruction_comparison" and not unknown:
+                change = comparison[collection]["items"][number - 1]
+                if period := _instruction_period(current, change):
+                    record["effective_period"] = period
         if before and not unknown and pos in inverse:
             previous_slots[item, pos] = [slot for slot in before if slot in SLOTS]
         if unknown:

@@ -1565,7 +1565,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const instructions = el("div", null, "rx-adjustments", grid.legend, grid.prepPanel,
     ...(grid.instructionPanel ? [grid.instructionPanel] : []));
   const entrySummary = el("div", null, "rx-entry-summary");
-  const lines = el("div", null, "rx-lines", entrySummary, shortcuts, instructions, original,
+  const transferNotes = el("div", null, "rx-regular-label", {hidden: true});
+  const showTransfers = source => {
+    const notes = rxWholeTransferNotes(source);
+    transferNotes.hidden = !notes.length;
+    transferNotes.replaceChildren(...notes.map(text => el("span", text, "hc-caution")));
+  };
+  if (copiedFrom) showTransfers(copySource);
+  const lines = el("div", null, "rx-lines", entrySummary, transferNotes, shortcuts, instructions, original,
     el("div", null, "rx-grid-scroll", grid.table), grid.missing, grid.undoBar);
   grid.history = rxBatchHistory(grid, lines);
   lines.append(grid.history.bar);
@@ -3590,17 +3597,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "用法を読み取れないため写していません。処方の履歴で用法を直してください。";
         return;
       }
-      const changes = previous.medication_changes || [];
-      const needsChoice = !terms && previous.prescription_kind === "regular" && changes.some(change =>
+      const wholeRegular = !terms && previous.prescription_kind === "regular";
+      const needsChoice = wholeRegular && rxDosingChanges(previous).some(change =>
         ["temporary", "bridge", "unknown"].includes(change.role) || change.relation !== "none" || change.confirmation !== "confirmed");
-      if (needsChoice && !explicitWhole) {
+      const transfers = wholeRegular && !explicitWhole ? rxWholeTransferNotes(previous) : [];
+      if ((needsChoice || transfers.length) && !explicitWhole) {
         stages.select("reception");
-        const warning = "定期処方に臨時薬や変更指示があります。定期薬だけを写すには、今回の処方日を入力して「前回の定期」を選んでください。全行を写す場合、薬ごとの変更指示は引き継ぎません。";
-        const whole = el("button", `${rxSourceEdition(previous)} の全行を写す（区分は空欄）`, "button", {type: "button",
+        const warning = needsChoice ?
+          "定期処方に臨時薬や変更指示があります。定期薬だけを写すには、今回の処方日を入力して「前回の定期」を選んでください。全行を写す場合、薬ごとの変更指示は引き継ぎません。" :
+          "今回の処方日を入力して「前回の定期」を選ぶと、転院の発効日をもとに対象の薬を確認できます。";
+        const whole = el("button", rxSourceEdition(previous) + " の全行を写す" + (needsChoice ? "（区分は空欄）" : ""), "button", {type: "button",
           onclick: () => doFrom(source, {explicitWhole: true,
             active: () => active() && (!scope || scope.current()) && mixed.contains(whole) && !mixed.hidden})});
         mixed.hidden = false;
-        mixed.replaceChildren(el("span", warning, "hc-caution", {role: "status"}), whole);
+        mixed.replaceChildren(el("span", [...transfers, warning].join("　"), "hc-caution", {role: "status"}), whole);
         message.textContent = "処方はまだ写していません。";
         if (!document.hidden) focusReadingStart(issued, form);
         return;
@@ -3725,6 +3735,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     issued.value = terms?.issued_on || "";
     // The grid reads the source while restoring dated instructions. Bind the whole edition first.
     copySource = previous;
+    showTransfers(terms ? null : previous);
     copiedFrom = {id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on,
       dispensed_on: previous.dispensed_on || null, requireKind: needsChoice};
     selectedSource = latest;
@@ -4340,6 +4351,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
         nextRegular.register(checked, submission, reviewCurrent))]);
       if (read) details.push(...read.review(checked));
       if (!current && defaults?.review) details.push(["調剤の初期値", defaults.review]);
+      if (!current && !transferNotes.hidden) {
+        for (const notice of transferNotes.children) details.push(["写し元の転院", notice.textContent]);
+      }
       if (!current && !priorNotes.hidden) {
         for (const row of priorNotes.querySelectorAll("p")) details.push(["前回の参考情報", row.textContent]);
       }
@@ -4693,6 +4707,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     defaults?.remove();
     delete grid.defaultPrep;
     priorNotes.remove();
+    transferNotes.remove();
     applicable = null;
     readFocus.reset();
     comparedBooks = current.three_layer?.dispensing_sources;

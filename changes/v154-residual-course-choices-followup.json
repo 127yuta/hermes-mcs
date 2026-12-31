@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "残薬を使う予定を訂正履歴と照合",
+  "summary": "回答を撤回した後は、同じ手持ちをもう一度差し引かず、元の期間に戻して照会し直した薬には新たに選んだ期間を使います。服用条件が変わった場合は、手持ちを使う日も含めてその薬の予定を確かめ直します。",
+  "upgrade": "移行操作は不要です。照会時の処方を読み取れない場合は、要確認の薬の回答と処方を確認してください。",
+  "details": [
+    "照会後に日数を変えた薬を訂正時の記録から特定し、後で別の薬を訂正しても両方の選択を区別します。",
+    "服用全体の期間に毎日服用できない日がある場合や、対象薬と元の処方の対応が不明な場合は、残薬の使用日を提案しません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_residual_course_history.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_regimen.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_proposal.py"
+  ]
+}

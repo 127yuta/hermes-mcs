@@ -12,6 +12,7 @@ import homecare_links
 from homecare_records import InvalidFields, calendar_date, record_id
 from homecare_store import Conflict, read_snapshot
 from mcs_util import payload_hash
+import pharmacy_care_transitions as transitions
 import pharmacy_carryover as carryover
 import pharmacy_directions as directions
 import pharmacy_expected as expected
@@ -389,6 +390,30 @@ def _extension(row, evidence, current_line):
     return {"starts_on": start, "ends_on": end, "fixed_end": current_line.get("ended_on") or None, "findings": findings}
 
 
+def _schedule_history(db, patient, rows, result):
+    """試算にだけ使う入院の照合と、前回末日そのものを信頼できるかの判定。"""
+    stays = None
+    for line in result["lines"]:
+        row = rows[line["position"]]
+        previous = row["period"]["previous"]
+        if previous:
+            # 今回の開始日が翌日と違っても、前回の各時点の確定期間と記載が一致すれば差を示せる。
+            basis = line["basis"]
+            basis["previous_end_confirmed"] = all(
+                c["confirmed"] and c["starts_on"] == basis.get("previous_started_on")
+                and c["ends_on"] == basis.get("previous_ended_on") for c in previous
+            ) and not any("period_conflict" in fact["reasons"] for fact in row["evidence"])
+            continue
+        # 対応済みの薬には退院時の照合がある。対象外と判明した薬に全員分の入院を重ねない。
+        if stays is None:
+            try:
+                stays = transitions.unmatched_hospital_periods(db, patient)
+            except carryover.READ_ERRORS:
+                result["history"]["transitions"] = "failed"
+                return
+        row["evidence"] = [*row["evidence"], *stays]
+
+
 def _previous_products(db, current, history):
     """未対応の行が前回の薬の変更かを、同じ処方元・診療科の直近の定期だけで確かめる。"""
     if history == "failed" or not current.get("issued_on"):
@@ -446,14 +471,15 @@ def read(db, current, ctx, *, revision=None, disabled=False, planner=plan_contin
             entry["match_status"] = _match_status(match, source, history, line, products or ())
             entries.append(entry)
         result = planner(current, entries)
+        result.update(patient_id=patient, history=carried["history"], disabled=False, approval=False, actual=False)
+        if for_schedule:
+            _schedule_history(db, patient, rows, result)
+            result["schedule_sources"] = references["schedule_sources"]
         for line in result["lines"]:
             pos = line["position"]
             line["extension"] = _extension(line, rows[pos]["evidence"], current["lines"][pos - 1])
             # 期間の保留と包装の可否は分ける。前回の包装は #1764 の結果のまま渡す。
             line["packing"] = rows[pos]["packing"]
-        result.update(patient_id=patient, history=carried["history"], disabled=False, approval=False, actual=False)
-        if for_schedule:
-            result["schedule_sources"] = references["schedule_sources"]
         result["revision"] = payload_hash([result, carried["revision"]])
         if revision is not None and result["revision"] != revision:
             raise Conflict("version_conflict")
