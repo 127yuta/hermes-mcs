@@ -6,6 +6,7 @@ import homecare_links
 from mcs_util import loads_dict, payload_hash, positive
 import pharmacy_carryover_validation as validation
 from pharmacy_instruction_fields import FieldValueError
+from pharmacy_medication_changes import dose_changes
 import pharmacy_medication_review as review
 from pharmacy_paper_lifecycle import PAPER_SCHEDULE_UNTRANSCRIBED
 import pharmacy_prescriptions as prescriptions
@@ -67,8 +68,8 @@ def _events(db, source, current_id, issued_on):
         elif source["issued_on"] <= rx["issued_on"] <= issued_on:
             # 今回より後に発行された定期は、前回から今回への引継ぎの根拠にしない。
             events["papers"].append(row)
-        if rx.get("medication_changes"):
-            events["stops"].append({**row, "starts_on": None, "changes": rx["medication_changes"]})
+        if changes := dose_changes(rx.get("medication_changes")):
+            events["stops"].append({**row, "starts_on": None, "changes": changes})
     for row in homecare_absences.for_patient(db, patient):
         if row["kind"] == "hospital":
             events["admissions"].append({"id": row["absence_id"], "version": row["version"],
@@ -586,8 +587,9 @@ def correction(db, before, draft, ctx):
     # 服薬変更の省略は保存済みの値を維持する。追加指示の消去とは区別する。
     if "medication_changes" in before and "medication_changes" not in draft:
         draft = {**draft, "medication_changes": before["medication_changes"]}
-    fields = (*prescriptions.FIELDS, "issued_on_basis", "instructions", "paper_origin", "medication_changes")
-    if "copy_row_ids" not in draft and all(draft.get(k) == before.get(k) for k in fields if k != "note"):
+    fields = (*prescriptions.FIELDS, "issued_on_basis", "instructions", "paper_origin")
+    if ("copy_row_ids" not in draft and all(draft.get(k) == before.get(k) for k in fields if k != "note")
+            and dose_changes(draft.get("medication_changes")) == dose_changes(before.get("medication_changes"))):
         return False, None
     try:
         previous = _checked(db, before, ctx, carried)

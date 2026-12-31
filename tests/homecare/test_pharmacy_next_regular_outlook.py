@@ -37,7 +37,9 @@ class NextRegularOutlookTest(unittest.TestCase):
         res = outlook.evaluate(draft, **kw)
         self.assertEqual((draft, kw), before)
         self.assertEqual(res["summary"]["generated_future_dates"], 0)
-        self.assertIsNone(_DATE_RE.search(json.dumps(res, ensure_ascii=False)))
+        # 結果に出してよい日付は、薬剤師が示した転院の発効日だけ。
+        undated = {**res, "items": [{k: v for k, v in it.items() if k != "transfer_on"} for it in res["items"]]}
+        self.assertIsNone(_DATE_RE.search(json.dumps(undated, ensure_ascii=False)))
         for it in res["items"]:
             pb = it["axes"]["period_basis"]
             self.assertEqual((pb["generated_start_on"], pb["generated_end_on"], pb["status"] == "confirmed"), (None, None, pb["confirmed"]))
@@ -300,11 +302,10 @@ class NextRegularOutlookTest(unittest.TestCase):
 
     def test_patient_scope_and_other_prescription_references_stay_safe(self):
         unsaved = rx_course(None, "2026-03-01", self.second["lines"])
-        for kind in ("stop", "transfer"):
-            for draft in (self.marked, unsaved):
-                res = self.run_eval(draft, normal=self.normal, latest_events=[dict(ACCESS, kind=kind, scope="patient", prescription_id=1)])
-                self.assertEqual([(it["classification"], it["next_addition_allowed"]) for it in res["items"]], [(outlook.ENDS_THIS_TIME, False)] * 2)
-                self.assertNotEqual(res["summary"]["packaging_plan"]["action"], "restore")
+        for draft in (self.marked, unsaved):
+            res = self.run_eval(draft, normal=self.normal, latest_events=[dict(ACCESS, kind="stop", scope="patient", prescription_id=1)])
+            self.assertEqual([(it["classification"], it["next_addition_allowed"]) for it in res["items"]], [(outlook.ENDS_THIS_TIME, False)] * 2)
+            self.assertNotEqual(res["summary"]["packaging_plan"]["action"], "restore")
         code = dict(drug_code="690000002", code_system="mhlw_medicine")
         for label, extra, hit in (("code", code, [1]), ("name", dict(drug_name="合成薬B錠1mg"), [1]), ("position", dict(position=2), [1]), ("unresolved", dict(position=9), [0, 1])):
             with self.subTest(case=label):
@@ -332,9 +333,8 @@ class NextRegularOutlookTest(unittest.TestCase):
 
     def test_source_position_only_events_are_not_dropped(self):
         unsaved = rx_course(None, "2026-03-01", self.second["lines"])
-        ends, recheck, second_only = [outlook.ENDS_THIS_TIME] * 2, [outlook.NEEDS_RECHECK] * 2, [outlook.CANDIDATE, outlook.NEEDS_RECHECK]
-        rows = (("transfer_position", dict(kind="transfer", source_position=1), ends, ends),
-                ("stop_source", dict(kind="stop", source_prescription_id=1, source_position=2), recheck, second_only),
+        recheck, second_only = [outlook.NEEDS_RECHECK] * 2, [outlook.CANDIDATE, outlook.NEEDS_RECHECK]
+        rows = (("stop_source", dict(kind="stop", source_prescription_id=1, source_position=2), recheck, second_only),
                 ("stop_both_ids", dict(kind="stop", prescription_id=2, source_prescription_id=1, source_position=2), recheck, second_only),
                 ("stop_no_id", dict(kind="stop", source_position=2), recheck, recheck))
         for label, extra, marked, plain in rows:
@@ -347,7 +347,7 @@ class NextRegularOutlookTest(unittest.TestCase):
     def test_current_position_never_reads_source_prescription(self):
         a, b = self.second["lines"]
         ends_b = [(outlook.ENDS_THIS_TIME, False), (outlook.CANDIDATE, True)]
-        for kind in ("stop", "transfer"):
+        for kind in ("stop",):  # 旧い転院は test_legacy_transfer_is_not_evidence で確かめる。
             for extra in (dict(), dict(source_position=2)):
                 for pid in (None, 5):
                     for lines, position, expected in (([b, a], 1, ends_b), ([a, b], 2, ends_b[::-1])):
@@ -362,7 +362,7 @@ class NextRegularOutlookTest(unittest.TestCase):
         src_f, prev_f = rx_course(10, "2026-02-01", [lf]), rx_course(11, "2026-03-01", [])
         zd = dict(prescriptions=[src_f, prev_f], adjustments=[dict(ACCESS, source_prescription_id=10, source_prescription_version=1, source_position=1, prescription_id=11, prescription_version=1,
                   adjustment_id=4, version=1, category="residual", outcome="not_dispensed", role="continue", scope="linked", cancelled_at=None)], decisions=[], confirmations=[], inquiries=[])
-        for extra, reason in ((dict(kind="strength_change", scope="patient"), "latest_strength_change"), (dict(kind="transfer", source_position=1), "latest_transfer")):
+        for extra, reason in ((dict(kind="strength_change", scope="patient"), "latest_strength_change"), (dict(kind="stop", source_position=1), "latest_stop")):
             with self.subTest(kind=extra["kind"]):
                 res = self.run_eval(self.second, previous=prev_f, zero_dispense_inputs=zd, latest_events=[dict(ACCESS, **extra)])
                 [item] = [it for it in res["items"] if it["source"] == "zero_dispense_followup"]
@@ -390,7 +390,7 @@ class NextRegularOutlookTest(unittest.TestCase):
     def test_latest_reconciliation_insufficient_basis_and_disabled_flag(self):
         ends, recheck = [outlook.ENDS_THIS_TIME] * 2, [outlook.NEEDS_RECHECK] * 2
         rows = (("line_stop", dict(event_id=1, version=1, kind="stop", position=1), [outlook.ENDS_THIS_TIME, outlook.NEEDS_RECHECK]),
-                ("patient_stop", dict(kind="stop", scope="patient"), ends), ("patient_transfer", dict(kind="transfer", scope="patient"), ends),
+                ("patient_stop", dict(kind="stop", scope="patient"), ends),
                 ("unscoped_stop", dict(kind="stop"), recheck), ("code_without_system", dict(kind="stop", drug_code="690000002"), recheck),
                 ("unknown_code", dict(kind="stop", drug_code="690000999"), recheck), ("position_out_of_range", dict(kind="stop", position=99), recheck),
                 ("strength_change", dict(kind="strength_change", drug_code="690000002", code_system="mhlw_medicine"), recheck))
@@ -408,6 +408,155 @@ class NextRegularOutlookTest(unittest.TestCase):
         for flag in (dict(disabled=True), dict(recovery=True)):
             off = self.run_eval(self.marked, normal=self.normal, **flag)
             self.assertEqual((off["status"], off["disabled"], off["items"]), ("disabled", True, []))
+
+    def care(self, position=1, starts_on="2026-04-01", **kw):
+        return {"relation": "care_transfer", "position": position, "starts_on": starts_on, "timings": [],
+                "confirmation": "confirmed", "evidence": "pharmacist", **kw}
+
+    def moved(self, lines, changes, **kw):
+        res = self.run_eval(rx_course(None, "2026-03-01", lines, medication_changes=changes), **kw)
+        self.assertEqual(res["status"], "ok", res)
+        return res
+
+    def test_legacy_transfer_is_not_evidence(self):
+        a, b = self.second["lines"]
+        twins = [a, deepcopy(a)]
+        events = (dict(position=1), dict(position=1, drug_name=b["drug_name"]), dict(drug_name=a["drug_name"]),
+                  dict(drug_code=a["drug_code"], code_system="other"), dict(scope="patient"), dict(source_position=1),
+                  dict(prescription_id=1, position=2))
+        for draft in (self.marked, rx_course(None, "2026-03-01", twins)):
+            kw = dict(normal=self.normal, history=[self.normal])
+            plain = self.run_eval(draft, **kw)
+            for extra in events:
+                with self.subTest(event=extra, draft=draft["prescription_id"]):
+                    self.assertEqual(self.run_eval(draft, latest_events=[dict(ACCESS, kind="transfer", **extra)], **kw), plain)
+            for previous in ({"position": 2}, {"prescription_id": 1, "version": 1, "position": 2},
+                             {"prescription_id": 9, "version": 1, "position": 2}):
+                for confirmation in ("confirmed", "pending", "conflict"):
+                    with self.subTest(previous=previous, confirmation=confirmation, draft=draft["prescription_id"]):
+                        change = dict(relation="transfer", previous=previous, confirmation=confirmation)
+                        self.assertEqual(self.run_eval({**draft, "medication_changes": [change]}, **kw), plain)
+
+    def test_defective_care_transfer_never_reaches_other_lines(self):
+        kw = dict(normal=self.normal)
+        plain = self.run_eval(self.marked, **kw)
+        for change in (self.care(confirmation="pending"), self.care(confirmation="conflict"), self.care(previous={"position": 2})):
+            with self.subTest(change=change):
+                res = self.run_eval({**self.marked, "medication_changes": [change]}, **kw)
+                self.assertEqual(res["summary"]["packaging_plan"], plain["summary"]["packaging_plan"])
+                self.assertEqual(res["items"][1], plain["items"][1])
+                self.assertIn("medication_change_recheck", res["items"][0]["reasons"])
+        for position in (99, None, 0):  # 今回の行を指していない指定は、どの薬にも反映しない。
+            with self.subTest(position=position):
+                self.assertEqual(self.run_eval({**self.marked, "medication_changes": [self.care(position)]}, **kw), plain)
+        # 通常版に残った未確定の指定も、今回の包装の復元を止めない。
+        normal = {**self.normal, "medication_changes": [self.care(confirmation="pending")]}
+        self.assertEqual(self.run_eval(self.marked, normal=normal), plain)
+
+    def test_multiple_care_transfers_on_one_line_are_held(self):
+        a, b = self.second["lines"]
+        for changes in ([self.care(), self.care()], [self.care(), self.care(starts_on="2026-05-01")]):
+            for line_a in (a, {**a, "care_transfer_on": "2026-03-20"}):
+                first, other = self.moved([line_a, b], changes)["items"]
+                self.assertEqual((first.get("transfer_on"), first.get("transfer_evidence")), (None, None))
+                self.assertIn("medication_change_recheck", first["reasons"])
+                self.assertEqual((first["classification"], other["classification"]), (outlook.NEEDS_RECHECK, outlook.CANDIDATE))
+
+    def test_care_transfer_marks_only_the_stated_line_and_keeps_packaging(self):
+        lines = self.second["lines"]
+        plain = self.moved(lines, [])
+        res = self.moved(lines, [self.care()])
+        first, other = res["items"]
+        self.assertEqual((first["classification"], first["next_addition_allowed"], first["transfer_on"], first["drug_name"]),
+                         (outlook.NEEDS_RECHECK, False, "2026-04-01", plain["items"][0]["drug_name"]))
+        self.assertIn("care_transfer", first["reasons"])
+        self.assertEqual((first["transfer_evidence"], "transfer_evidence" in other), ("pharmacist", False))
+        self.assertEqual(first["axes"]["packaging"], plain["items"][0]["axes"]["packaging"])
+        self.assertEqual(other, plain["items"][1])  # 同包の薬は変わらない。
+        self.assertEqual(res["summary"]["packaging_plan"], plain["summary"]["packaging_plan"])
+        twice = self.moved([lines[0], deepcopy(lines[0])], [self.care(2)])  # 同名の重複は指定した行だけ。
+        self.assertEqual([it.get("transfer_on") for it in twice["items"]], [None, "2026-04-01"])
+
+    def test_care_transfer_date_and_source_priority(self):
+        a, b = self.second["lines"]
+        carried = {**a, "care_transfer_on": "2026-03-20"}
+        for changes, kw, expected in (
+                ([], {}, "2026-03-20"), ([self.care()], {}, "2026-04-01"),
+                ([], dict(next_issued_on="2026-03-19"), None), ([], dict(next_issued_on="2026-03-20"), "2026-03-20"),
+                ([self.care()], dict(next_issued_on="2026-03-31"), None), ([self.care()], dict(next_issued_on="2026-04-02"), "2026-04-01")):
+            with self.subTest(changes=changes, **kw):
+                first, other = self.moved([carried, b], changes, **kw)["items"]
+                self.assertEqual((first.get("transfer_on"), "care_transfer" in first["reasons"]), (expected, expected is not None))
+                self.assertEqual(first["classification"], outlook.NEEDS_RECHECK if expected else outlook.CANDIDATE)
+                self.assertEqual(other["classification"], outlook.CANDIDATE)
+        bad = self.run_eval(self.second, next_issued_on="2026/04/01")
+        self.assertEqual((bad["status"], bad["reason"]), ("failed", "invalid_next_issued_on"))
+
+    def test_care_transfer_without_full_basis_is_not_presumed(self):
+        lines = self.second["lines"]
+        no_date = self.care()
+        del no_date["starts_on"]
+        for change in (no_date, self.care(starts_on="2026/04/01"), self.care(evidence="prescription"),
+                       self.care(confirmation="pending"), self.care(role="continue"), self.care(ends_on="2026-04-30"),
+                       self.care(timings=["morning"]), self.care(previous={"position": 1}),
+                       *(self.care(timings=invalid) for invalid in (None, "", {}, False))):
+            with self.subTest(change=change):
+                first, other = self.moved(lines, [change])["items"]
+                self.assertNotIn("transfer_on", first)
+                self.assertNotIn("care_transfer", first["reasons"])
+                self.assertIn("medication_change_recheck", first["reasons"])
+                self.assertEqual((first["classification"], other["classification"]), (outlook.NEEDS_RECHECK, outlook.CANDIDATE))
+                self.assertNotEqual(first["axes"]["packaging"]["action"], "unset")
+        unread, _ = self.moved([{**lines[0], "care_transfer_on": "不明"}, lines[1]], [])["items"]
+        self.assertEqual((unread.get("transfer_on"), "medication_change_recheck" in unread["reasons"]), (None, True))
+
+    def test_care_transfer_keeps_period_packaging_and_recovery(self):
+        draft = {**self.marked, "confirmed_period_saved": True}
+        moved = {**draft, "medication_changes": [self.care()]}
+        kw = dict(normal=self.normal, period_origins=[dict(origin="manual")] * 2, period_context=STAFF)
+        plain, res = self.run_eval(draft, **kw), self.run_eval(moved, **kw)
+        self.assertEqual(res["status"], "ok", res)
+        self.assertEqual(res["summary"]["packaging_plan"], plain["summary"]["packaging_plan"])
+        self.assertEqual(res["summary"]["period_guard"], plain["summary"]["period_guard"])
+        for before, after in zip(plain["items"], res["items"], strict=True):
+            self.assertEqual(after["axes"]["period_basis"], before["axes"]["period_basis"])
+        off = self.run_eval(moved, recovery=True, **kw)
+        self.assertEqual((off["status"], off["items"]), ("disabled", []))
+        self.assertEqual(self.run_eval(moved, **kw), res)
+
+    def test_carried_transfer_date_keeps_the_genuine_packaging_proof(self):
+        def carried(rx, value):
+            return {**rx, "lines": [{**rx["lines"][0], "care_transfer_on": value}, rx["lines"][1]]}
+        plain = self.run_eval(self.marked, normal=self.normal)
+        self.assertEqual(plain["summary"]["packaging_plan"]["action"], "restore")
+        cases = (("2026-03-20", {}, "2026-03-20", []), ("2026-03-20", dict(next_issued_on="2026-03-19"), None, []),
+                 ("不明", {}, None, ["medication_change_recheck"]), (None, {}, None, []))
+        for value, kw, applied, extra in cases:
+            for draft, normal in ((carried(self.marked, value), self.normal), (self.marked, carried(self.normal, value)),
+                                  (carried(self.marked, value), carried(self.normal, value))):
+                with self.subTest(value=value, on_draft=draft is not self.marked, on_normal=normal is not self.normal, **kw):
+                    res = self.run_eval(draft, normal=normal, history=[normal], **kw)  # 入力が不変なことも確かめる。
+                    self.assertEqual(res["summary"]["packaging_plan"], plain["summary"]["packaging_plan"])
+                    first, other = res["items"]
+                    self.assertEqual((other, first["axes"]["packaging"]), (plain["items"][1], plain["items"][0]["axes"]["packaging"]))
+                    on_draft = draft is not self.marked
+                    self.assertEqual(first.get("transfer_on"), applied if on_draft else None)
+                    self.assertEqual("medication_change_recheck" in first["reasons"], on_draft and bool(extra))
+        # 転院以外の明細の違いは、これまでどおり印の失効になる。
+        for key, value in (("days", 14), ("unknown_key", "x")):
+            changed = {**self.marked, "lines": [{**self.marked["lines"][0], key: value}, self.marked["lines"][1]]}
+            for draft in (changed, carried(changed, "2026-03-20")):
+                with self.subTest(changed=key):
+                    plan = self.run_eval(draft, normal=self.normal)["summary"]["packaging_plan"]
+                    self.assertEqual((plan["action"], plan["reasons"]), ("unset", ["onetime_expired"]))
+
+    def test_explicit_stop_wins_over_care_transfer(self):
+        a, b = self.second["lines"]
+        for changes, kw in (([self.care()], dict(latest_events=[dict(ACCESS, kind="stop", position=1)])),
+                            ([self.care(), dict(relation="stop", previous={"position": 1}, confirmation="confirmed")], {})):
+            first = self.moved([a, b], changes, **kw)["items"][0]
+            self.assertEqual((first["classification"], first.get("transfer_on")), (outlook.ENDS_THIS_TIME, None))
+            self.assertNotIn("care_transfer", first["reasons"])
 
 if __name__ == "__main__":
     unittest.main()

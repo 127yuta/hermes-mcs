@@ -13,7 +13,7 @@ import pharmacy_expected as expected
 import pharmacy_fill_basis as fill_basis
 import pharmacy_inquiries as inquiries
 import pharmacy_instructions
-from pharmacy_medication_changes import SLOTS
+from pharmacy_medication_changes import SLOTS, dose_changes
 import pharmacy_medication_review as review
 from pharmacy_paper_lifecycle import PAPER_SCHEDULE_UNTRANSCRIBED
 import pharmacy_prescriptions as prescriptions
@@ -354,7 +354,7 @@ class Evidence:
                     pairs.extend((previous[pos], peer) for pos in candidates)
             elif same_source:
                 # 旧行を指定した指示は処方元にかかわらず下の時点別照合で扱う。
-                defined = {item.get("position") for item in other.get("medication_changes", ())}
+                defined = {item.get("position") for item in dose_changes(other.get("medication_changes"))}
                 skipped.extend(review._line(other, n) for n in range(1, len(other["lines"]) + 1) if n not in defined)
         pairs.extend(review._product_pairs(previous.values(), skipped))
         events, editions = review._events(db, self.patient, courses)
@@ -380,7 +380,7 @@ class Evidence:
                                          expected.line_timings(rx["lines"][old - 1]))
 
         stops = [(self.links[old], index, row, slot, at)
-                 for old, index, row, old_slot, at in history.check_copied_rows(db, rx, events, known)[1]
+                 for old, index, row, old_slot, at in history.check_copied_rows(db, rx, events, known).stops
                  if old in self.links for slot, via in reached(self.links[old], index)
                  if old_slot in (None, via)]
         self._events(events, courses, current, editions, source_keys, previous, pairs, stops)

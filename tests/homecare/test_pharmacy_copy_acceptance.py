@@ -1,6 +1,7 @@
 """Acceptance of the copy specification (#931 item C, refs #684 #453): the review read names patient and
 scope before any output, the void mark is in every format, the audit record holds neither the patient name
 nor the copied text, and generation / device copy / provision stay separate facts — fully synthetic data."""
+from copy import deepcopy
 import json
 from pathlib import Path
 import sqlite3
@@ -339,3 +340,40 @@ def test_the_copy_panels_guidance_and_clipboard_fallback_match_the_recorded_beha
     fallback = fallback[:fallback.index("\n}\n")]
     assert "navigator.clipboard.writeText" in fallback
     assert "readOnly: true" in fallback and "field.select()" in fallback
+
+
+@pytest.mark.parametrize("kind", ["regular", "temporary"])
+def test_opening_the_outlook_after_a_copy_output_adds_no_record(db, kind):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    drug = {"amount": "1", "days": 14, "timings": ["morning"], "per_day": 1}
+    rx = _rx(db, patient, actor, "2026-12-22", lines=[rx_line("合成写し専用錠", started_on="2026-12-22", **drug)])
+    _output(db, rx["prescription_id"], "full", _review(db, rx["prescription_id"], "full"), actor)
+    values = {"patient_id": patient, "issued_on": "2027-01-05", "institution": "合成病院", "prescription_kind": kind,
+              "lines": [rx_line("合成写し専用錠", started_on="2027-01-05", **drug)]}
+    draft, stored = deepcopy(values), list(db.iterdump())
+
+    def preview(**opened):
+        return pharmacy_api.write(db, "prescription.preview", {"values": values, **opened},
+                                  actor=actor, registry=REGISTRY)
+
+    plain = preview()
+    assert "next_regular_outlook" not in plain
+    for _ in range(2):
+        shown = preview(next_regular_outlook=True)
+        outlook = shown.pop("next_regular_outlook")
+        assert shown == plain
+        row, = outlook["current"]
+        assert (row["position"], row["drug_name"], row["timing"]) == (1, "合成写し専用錠", "morning")
+        if kind == "regular":
+            assert (outlook["status"], outlook["expanded"]) == ("ready", True)
+            assert row["text"] == "今回の朝は包装指定なし。次回は同じ構成なら包装指定なしが候補"
+            detail, = outlook["details"]
+            assert (detail["drug_name"], detail["label"], detail["period_confirmed"]) == (
+                "合成写し専用錠", "次回に照合する", False)
+        else:
+            assert (outlook["status"], outlook["expanded"], outlook["details"]) == ("temporary_only", False, None)
+            assert row["text"] == "今回の朝は臨時・包装指定なし。次回の見通しは未判定"
+    # 写しの出力記録も処方も増えず、下書きも変わらない。
+    assert values == draft and list(db.iterdump()) == stored
+    assert len(_events(db)) == 1

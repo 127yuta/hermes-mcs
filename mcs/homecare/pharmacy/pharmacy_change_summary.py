@@ -15,7 +15,7 @@ from pharmacy_change_grouping import _edition, _is_visible, group_change_records
 from pharmacy_entry_summary import (
     _chk, _cmp_state, _line_pairs, _mark_meta, _rows, _timings, summarize_entry,
 )
-from pharmacy_medication_changes import SLOTS
+from pharmacy_medication_changes import SLOTS, dose_changes
 
 _GROUPING_OPTION_KEYS = frozenset({
     "allowed_patients", "allowed_sources", "expected_seq", "expected_base_edition", "expected_origin_edition",
@@ -225,7 +225,8 @@ def _medication_records(pid, current, rows, edition):
     raw_items = current.get("medication_changes") or ()
     if not isinstance(raw_items, (list, tuple)):
         raise InvalidFields(["medication_changes"])
-    for item in raw_items:
+    # 転院の記録は次回の確認のためで、服用の変更には数えない。
+    for item in dose_changes(raw_items):
         if not isinstance(item, dict):
             raise InvalidFields(["medication_changes"])
         if item.get("relation") == "none" and item.get("confirmation") == "confirmed":

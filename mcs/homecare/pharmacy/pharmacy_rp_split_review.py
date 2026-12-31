@@ -7,6 +7,7 @@ from mcs_util import payload_hash, positive
 import pharmacy_dose_schedule as schedules
 import pharmacy_expected as expected
 import pharmacy_instructions as instructions
+import pharmacy_medication_changes as medication
 import pharmacy_onetime_packaging as packaging
 import pharmacy_onetime_store as onetime_store
 import pharmacy_paper_lifecycle as paper
@@ -44,8 +45,19 @@ def _local_refs(change):
         yield previous
 
 
+def _renumbered_changes(rx, numbers):
+    """分けた後の行番号に合わせた薬の扱い。他の処方への参照は変えない。"""
+    changes = deepcopy(rx.get("medication_changes", []))
+    for change in changes:
+        for ref in _local_refs(change):
+            ref["position"] = numbers[ref["position"]]
+    return changes
+
+
 def _check_shortening(rx, days, edits):
-    if any(ref["position"] in days for change in rx.get("medication_changes", []) for ref in _local_refs(change)):
+    # 転院の記録は次回の要確認だけに使い、今回の服用期間を指さないので短縮を妨げない。
+    if any(ref["position"] in days for change in medication.dose_changes(rx.get("medication_changes"))
+           for ref in _local_refs(change)):
         raise InvalidFields(["rp_split.medication_changes"])
     for pos, line in enumerate(rx["lines"], 1):
         if pos not in days:
@@ -137,6 +149,12 @@ def _candidate(db, key, version, request, ctx):
     if result["error"]:
         raise InvalidFields([result["error"]])
     plan = result["plan"]
+    # 保存で取下げを求める案は返さない。同じ内容の行は、分けた後にどの行の記録か分からないことがある。
+    numbers = {link["old_line"]: link["line_no"] for link in plan["trace"]}
+    try:
+        medication.check_retained(rx, _renumbered_changes(rx, numbers), plan["lines"])
+    except InvalidFields:
+        raise InvalidFields(["rp_split.medication_changes"]) from None
     # An explicit course can change even when a single drug occupies the entire Rp.
     branches = {}
     for link in plan["trace"]:
@@ -200,11 +218,7 @@ def _check_sources(rx, plan, draft):
     if draft.get("paper_origin") != carried["paper_origin"]:
         raise InvalidFields(["rp_split.paper_origin"])
     numbers = {row["old_line"]: row["line_no"] for row in ordered}
-    changes = deepcopy(rx.get("medication_changes", []))
-    for change in changes:
-        for ref in _local_refs(change):
-            ref["position"] = numbers[ref["position"]]
-    if draft.get("medication_changes", []) != changes or draft.get("medication_withdrawals"):
+    if draft.get("medication_changes", []) != _renumbered_changes(rx, numbers) or draft.get("medication_withdrawals"):
         raise InvalidFields(["rp_split.medication_changes"])
     orders, saved = carried["instructions"], draft.get("instructions", [])
     if saved != orders:
