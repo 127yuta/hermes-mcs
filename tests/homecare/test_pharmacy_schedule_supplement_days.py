@@ -1,7 +1,7 @@
-"""用法の補足がある薬と連日・周期の追加指示を重ねた公開計算結果（#1801 #1727 #1740）。完全合成の純粋計算。
+"""用法の補足がある薬と連日・周期の追加指示を重ねた公開計算結果（#1801 #1727 #1740）。データは完全合成。
 
 日別表示は確定した追加指示の日付を示せるが、予定回数の計算は補足を照合できない薬だけを保留する。
-後半は登録・読み直し・試算の公開APIを一時DBで通し、元の記載が残ることを確かめる。
+前半はDBを使わない計算、後半は一時DBで公開APIの登録・読み直し・試算を通し、元の記載が残ることを確かめる。
 """
 from copy import deepcopy
 from pathlib import Path
@@ -22,12 +22,14 @@ _DIALYSIS = ({"kind": "5", "text": "透析日"}, "supplement_non_daily_unresolve
 
 def _line(position, supplement=None):
     direction = {"direction": {"form": "1", "supplements": [supplement]}} if supplement else {}
-    return _item(drug_key=f"code:yj:{position}111001F1020", position=position, starts_on=_day(4), ends_on=_day(10),
-                 timings=_SLOTS, **direction)
+    return _item(drug_key=f"code:yj:{position}111001F1020", position=position, rp_no=position, starts_on=_day(4),
+                 ends_on=_day(10), timings=_SLOTS, **direction)
 
 
-def _rule(value, scope="rp", *, timings=None):
-    rule = _inst(value=value, scope=scope)
+def _rule(value, *, line=None, timings=None):
+    """行を指定しなければ処方全体への指示。"""
+    targets = [{"scope": "line", "number": line}] if line else [{"scope": "prescription"}]
+    rule = dict(_inst(value=value), targets=targets)
     return dict(rule, timings=timings) if timings else rule
 
 
@@ -69,7 +71,7 @@ class SupplementedScheduleDays(TestCase):
                                                    ("透析日と周期指示", _DIALYSIS, _CYCLE)):
             with self.subTest(label):
                 held, other = expand_prescription_schedules([_line(1, supplement), _line(2)],
-                                                            instructions=[_rule(value, "line")])
+                                                            instructions=[_rule(value, line=1)])
                 self.assertEqual((held["unresolved_reasons"], held["planned_doses"]), ([reason], None))
                 # 指示のない薬は休薬もせず、行の期間の毎日を数える。
                 self.check(other, range(4, 11))
@@ -107,8 +109,7 @@ class SupplementedPrescriptionApi(TestCase):
 
     def check(self, w, supplement, reason, rules):
         # 補足は剤の用法に付くので同じ剤の2薬に及ぶ。追加指示は1行目だけを指す。
-        lines = [_bid(key, rp_no, note, ended_on=_day(17))
-                 for key, rp_no, note in (("A", 1, supplement), ("C", 1, supplement))] + [_bid("B", 2)]
+        lines = [_bid("A", 1, supplement), _bid("C", 1, supplement), _bid("B", 2)]
         sent = deepcopy((lines, rules))
         saved = w.create(_day(4), lines, instructions=rules)
 
@@ -126,12 +127,12 @@ class SupplementedPrescriptionApi(TestCase):
         values = w.values(_day(4), lines, instructions=rules)
         del values["patient_id"]
         editing = {"id": saved["prescription_id"], "expected_version": saved["version"]}
-        before = w.db.total_changes
+        total = w.db.total_changes
         shown = w.write("prescription.preview", {**editing, "values": values, "schedule_preview": {
             "operation": {"kind": "days", "targets": {"positions": [1, 2, 3]}},
             "changes": [{"position": n, "days": 7} for n in (1, 2, 3)]}})["schedule_preview"]
         for row in shown["lines"][:2]:
-            self.assertEqual(row["decision"], "hold")
+            self.assertEqual((row["decision"], row["reasons"]), ("hold", ["comparison_unresolved"]))
             for side in ("before", "after"):
                 self.assertEqual(row["input"][side]["unresolved_reasons"], [reason])
                 # 朝の指示があっても、未確定の薬に日別の朝1回は割り当てない。
@@ -139,18 +140,31 @@ class SupplementedPrescriptionApi(TestCase):
                                  ["unresolved", None, None, None])
             self.assertEqual((row["diff"]["added_doses"], row["diff"]["removed_doses"]), ([], []))
         other = shown["lines"][2]
-        self.assertEqual((other["decision"], other["before"]["planned_doses"], other["after"]["planned_doses"]),
-                         ("eligible", 28, 14))
+        self.assertEqual((other["decision"], other["reasons"], other["before"]["planned_doses"],
+                          other["after"]["planned_doses"]), ("eligible", [], 28, 14))
         self.assertEqual([(group["positions"], group["status"]) for group in shown["target_groups"]],
                          [([1, 2], "hold"), ([3], "eligible")])
 
-        # 夕の加工指示は時点と期間で照合できる。朝の同じ加工は重ならず、夕の2件目は番号を示して拒否する。
-        def again(slot):
-            added = _saved_rule("processing", dict(rules[1]["value"]), slot, first=11)
-            return w.write("prescription.preview", {**editing, "values": dict(values, instructions=[*rules, added])})
+        self.assertEqual(w.db.total_changes, total)
 
-        self.assertIn("digest", again("morning"))
-        with self.assertRaises(InvalidFields) as refused:
-            again("evening")
-        self.assertEqual(refused.exception.fields, ["instructions.3.conflict"])
-        self.assertEqual((w.db.total_changes, read(), (lines, rules)), (before, stored, sent))
+        # 夕の加工指示は時点と期間で照合できる。朝の同じ加工は重ならず、夕の2件目は試算でも保存でも拒否する。
+        def added(slot, base):
+            second = _saved_rule("processing", dict(rules[1]["value"]), slot, first=11)
+            return dict(base, instructions=[*rules, second])
+
+        def refused(op, body):
+            with self.assertRaises(InvalidFields) as error:
+                w.write(op, body)
+            self.assertEqual(error.exception.fields, ["instructions.3.conflict"])
+
+        morning = {**editing, "values": added("morning", values)}
+        update = dict(morning, expected_digest=w.write("prescription.preview", morning)["digest"])
+        create = w.request(added("morning", w.values(_day(4), lines)))
+        total = w.db.total_changes
+        for op, body in (("prescription.preview", morning), ("prescription.update", update),
+                         ("prescription.create", create)):
+            refused(op, dict(body, values=added("evening", body["values"])))
+        self.assertEqual((w.db.total_changes, read(), (lines, rules)), (total, stored, sent))
+        # 同じ要求は指示が朝なら保存できるので、拒否の理由は夕の重複だけ。
+        for op, body in (("prescription.create", create), ("prescription.update", update)):
+            self.assertEqual(len(w.write(op, body)["record"]["instructions"]), 3)
