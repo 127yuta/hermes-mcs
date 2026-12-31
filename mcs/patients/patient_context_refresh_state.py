@@ -331,9 +331,28 @@ def config_diagnosis(cfg):
     legacy_stop_shadowed = bool(
         has_new and new_shape is not None and not new_shape
         and old_shape is not None and old_shape.get("enabled") is False)
+    # #2036 生成と公開の停止を別々に診断する。解決（``options``）の新旧優先規則は変えず、
+    # 側面ごとに指定元・明示停止・実効値と、旧側の停止が引き継がれなかった理由を分離する。
+    aspects = {}
+    for key in ("enabled", "publication"):
+        old_stop = bool(has_old and old_shape is not None and old_shape.get(key) is False)
+        explicit_true_new = bool(has_new and new_shape is not None and new_shape.get(key) is True)
+        omitted_new = bool(has_new and new_shape is not None and key not in new_shape)
+        # 新しい辞書があると旧側は丸ごと読まれない。そこで旧側の停止が実効値に残らない時は引き継がれなかったと診断する。
+        not_carried = bool(has_new and not invalid and old_stop and effective.get(key) is not False)
+        aspects[key] = {
+            "source": ("current" if has_new else "legacy") if (has_new or has_old) else "default",
+            "explicitly_stopped": chosen is not None and chosen.get(key) is False,
+            "explicitly_enabled": chosen is not None and chosen.get(key) is True,
+            "effective": effective.get(key),
+            "legacy_stop_not_carried": not_carried,
+            # 新側の明示的な有効指定と、省略による既定値での上書きを区別する。意図は推測せず指定の差だけを返す。
+            "legacy_loss_reason": ("new_explicit_true" if explicit_true_new else "new_omitted") if not_carried else None,
+        }
     return {"source": source, "invalid": invalid, "effective": effective,
             "stopped_explicitly": chosen is not None and chosen.get("enabled") is False,
             "legacy_stop_shadowed": legacy_stop_shadowed,
+            "aspects": aspects,
             "legacy": old_shape if has_old else None, "current": new_shape if has_new else None}
 
 
