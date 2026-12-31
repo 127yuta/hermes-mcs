@@ -16,9 +16,9 @@ SHARED = ("setUp", "ok", "ledger", "reading", "refused", "stored", "evidence", "
 # A の服用を毎日と確かめられなくする備考と、期間内の 1/5〜8 だけの日程指示。
 CONDITIONAL_NOTES = ("不定期", "デイサービスの日のみ服用")
 INSIDE = ("2027-01-05", "2027-01-08")
-# 対照。服薬の条件ではない備考と、服用全体が終わった後の日程指示。
+# 対照。服薬の条件ではない備考と、服用全体の始まる前や終わった後の日程指示。
 PLAIN_NOTE = "受診は不定期"
-AFTER = ("2027-02-01", "2027-02-05")
+BEFORE, AFTER = ("2026-12-20", "2027-01-03"), ("2027-02-01", "2027-02-05")
 ORDERS = ("非連日", "未確認")
 
 
@@ -243,7 +243,8 @@ class ResidualCourseIdentity(TestCase):
                 self.assertEqual(corrected["lines"][0], saved["lines"][0])
 
     def test_a_note_or_schedule_that_does_not_touch_the_course_keeps_the_choice(self):
-        changes = [{"note": PLAIN_NOTE}] + [{"order": order, "dates": AFTER} for order in ORDERS]
+        changes = [{"note": PLAIN_NOTE}] + [{"order": order, "dates": dates}
+                                            for order in ORDERS for dates in (BEFORE, AFTER)]
         for change in changes:
             with self.subTest(**change):
                 self.setUp()
