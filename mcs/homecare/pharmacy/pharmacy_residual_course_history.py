@@ -147,26 +147,30 @@ def _split_rows(rx, history, first, split, reduced, closed_at, selected):
             source = after[dest - 1]
         key = prescriptions._period_product(source)
         # 薬名やコードを直した行も保留の対象にする。選択の引継ぎは _retained で別に確かめる。
-        numbers = [n for n, line in enumerate(rx["lines"], 1)
-                   if prescriptions._period_product(line) == key or pos in reduced.get(n, {})]
-        if closed_at is not None and pos <= len(before) and len(numbers) == 1:
-            # 途中で一度戻しても、再び短くなった薬から手持ちを重ねて引かない。
-            number = numbers[0]
-            days = source.get("days")
-            if positive(days) and (rx["lines"][number - 1].get("days") == days
-                                   or _replaced(selected, number, closed_at, days)):
+        days = source.get("days") if pos <= len(before) and closed_at is not None else None
+        for number, line in enumerate(rx["lines"], 1):
+            if prescriptions._period_product(line) != key and pos not in reduced.get(number, {}):
                 continue
-        for number in numbers:
+            # 元の日数に戻した行だけ保留を外す。再度短くした行は新しい選択が必要。
+            if positive(days) and (line.get("days") == days or _replaced(selected, number, closed_at, days)):
+                continue
             yield number, pos
 
 
-def decisions(rx, inquiry, history, courses, reduced, selected, *, reflected=(), closed_at=None):
-    """照会の反映と訂正時の期間選択は別の操作。どちらも他の行や別の処方には引き継がない。"""
-    first = inquiry["sent_prescription_version"] + 1
-    split = history.get(first, {}).get("rp_split")
-    closed = inquiry["status"] in ("withdrawn", "rejected")
+def split_for(inquiry, history):
+    """送信時の処方の次の版で、この照会を基に日数を訂正した記録だけを返す。"""
+    split = history.get(inquiry["sent_prescription_version"] + 1, {}).get("rp_split")
     if (isinstance(split, dict) and split.get("inquiry_id") == inquiry["inquiry_id"]
             and isinstance(split.get("days_by_line"), list) and split["days_by_line"]):
+        return split
+    return None
+
+
+def decisions(rx, inquiry, history, courses, reduced, selected, *, split, reflected=(), closed_at=None):
+    """照会の反映と訂正時の期間選択は別の操作。どちらも他の行や別の処方には引き継がない。"""
+    first = inquiry["sent_prescription_version"] + 1
+    closed = inquiry["status"] in ("withdrawn", "rejected")
+    if split:
         results = {n: _selection(rx, inquiry, history, first, split, pos, n, courses[n - 1].effective, reflected)
                    for n, pos in _split_rows(rx, history, first, split, reduced, closed_at, selected)}
     elif closed:

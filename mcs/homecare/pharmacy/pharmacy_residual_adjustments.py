@@ -485,19 +485,21 @@ def _answered_reductions(db, inquiry, rx, scoped, targets):
     if inquiry["prescription_id"] != rx["prescription_id"]:
         return set()
     sent = inquiries_mod._sent_prescription(db, inquiry)
-    return set(_reduced_sources(sent, inquiry, rx, scoped, targets))
+    return set(_reduced_sources(sent, rx, inquiry, scoped, targets))
 
 
-def _reduced_sources(sent, inquiry, rx, scoped, targets):
+def _reduced_sources(sent, rx, inquiry=None, scoped=(), targets=()):
     """日数が減った可能性のある行ごとに、保留の根拠となる送信時の行番号と日数を残す。"""
     if not sent or sent.get("unreadable_targets"):
         return {}
     before, _, old_meta = _rx_rows({"instructions": [], **sent}, positions=False)
     current, _, meta = _rx_rows(rx, positions=False)
-    sent_scope, _ = _resolve_scope(inquiry, before, has_stored_positions=False)
+    sent_scope = ()
+    if inquiry is not None:
+        sent_scope, _ = _resolve_scope(inquiry, before, has_stored_positions=False)
+        if scoped and not sent_scope:
+            targets = set(targets).union(line["ordinal"] for line in scoped)
     matches = _review_candidates(before, current, old_meta, meta)
-    if scoped and not sent_scope:
-        targets.update(line["ordinal"] for line in scoped)
     reduced = {}
     for line in current:
         if type(line["days"]) is not int or line["days"] <= 0:
@@ -964,7 +966,7 @@ def _reflected_positions(db, rx, row, history, saved):
 def _course_choices(db, rx, rows, lines, courses, evals):
     """同じ処方への回答後の訂正だけで監査を読み、薬剤師が選んだ期間を照合する。"""
     from pharmacy_change_impact import audited_prescriptions
-    from pharmacy_residual_course_history import closure_version, decisions
+    from pharmacy_residual_course_history import closure_version, decisions, split_for
 
     inquiries = [row for row in rows if row["category"] == "residual" and row["answered_at"]
                  and row["prescription_id"] == rx["prescription_id"]
@@ -976,9 +978,14 @@ def _course_choices(db, rx, rows, lines, courses, evals):
     # 有効な回答で選び直した期間を先に照合する。古い撤回・却下を読む順序で結果を変えない。
     selected = {}
     for inquiry in sorted(inquiries, key=lambda row: row["status"] in ("withdrawn", "rejected")):
-        scoped, _ = _resolve_scope(inquiry, lines, has_stored_positions=False)
         sent = history.get(inquiry["sent_prescription_version"])
-        reduced = _reduced_sources(sent, inquiry, rx, scoped, set())
+        split = split_for(inquiry, history)
+        if split:
+            # 日数を指定した元行は分離の記録で絞る。照会や一部反映の範囲でその行を除外しない。
+            reduced = _reduced_sources(sent, rx)
+        else:
+            scoped, _ = _resolve_scope(inquiry, lines, has_stored_positions=False)
+            reduced = _reduced_sources(sent, rx, inquiry, scoped)
         event_id, saved = records.get(inquiry["inquiry_id"], (None, None))
         closed_at, reflected = None, ()
         if saved:
@@ -986,7 +993,7 @@ def _course_choices(db, rx, rows, lines, courses, evals):
                 closed_at = closure_version(rx, history, inquiry, event_id, saved)
             else:
                 reflected = _reflected_positions(db, rx, inquiry, history, saved)
-        decisions(rx, inquiry, history, courses, reduced, selected, reflected=reflected, closed_at=closed_at)
+        decisions(rx, inquiry, history, courses, reduced, selected, split=split, reflected=reflected, closed_at=closed_at)
 
 
 def _evaluated_prescription(db, patient, pid, rows):

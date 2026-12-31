@@ -308,6 +308,54 @@ class ResidualCourseWithdrawal(TestCase):
                 self.assertEqual(self.decisions(self.evidence())[1]["status"], "review")
                 self.assert_held()
 
+    def test_an_unselected_split_of_a_is_not_lost_when_the_inquiry_named_b(self):
+        """照会で名指ししたのは B でも、薬剤師が実際に日数を減らしたのは A。"""
+        for how in ("withdraw", "rejected"):
+            with self.subTest(close=how):
+                self.setUp()
+                self.register(A, B)
+                self.answer_21_days(B)
+                target, spec, answer = self.split([{"position": 1, "days": 21}])
+                self.assertIsNone(answer["error"], answer)
+                body = {**target, "rp_split": spec,
+                        "values": {key: answer["plan"][key] for key in ("lines", "prep_groups", "mixes")}}
+                body["expected_digest"] = self.reading("薬剤師", "prescription.preview", body)["digest"]
+                self.ok("薬剤師", "prescription.update", body)
+                self.assertEqual(self.stored()["lines"][0]["days"], 21)
+                self.assert_held()
+                self.rewrite_a(drug_name=f"{A}「合成屋」")
+                with self.subTest("回答あり"):
+                    self.assert_held()
+                self.close(how)
+                self.assert_held()
+                self.assertEqual(self.decisions(self.evidence())[1]["reason"], "course_unselected")
+
+    def test_reflecting_only_b_does_not_release_the_stock_of_renamed_a(self):
+        self.register(A, B)
+        self.answer_21_days(A)
+        saved = self.save({1: "residual_first"})
+        self.ok("薬剤師", "inquiry.resolve", {
+            "id": self.inquiry["inquiry_id"], "expected_version": self.inquiry["version"],
+            "status": "partial", "reflected_scope": B,
+            "reflected_prescription_id": saved["prescription_id"], "prescription_version": saved["version"]})
+        self.rewrite_a(drug_name=f"{A}「合成屋」")
+        self.assert_held()
+        self.assertEqual(self.decisions(self.evidence())[1]["status"], "review")
+
+    def test_restoring_a_after_closure_does_not_release_a_second_shorter_row(self):
+        self.register(A, B)
+        self.answer_21_days(A)
+        self.save({1: "shorten"})
+        self.withdraw()
+        a, b = self.stored()["lines"]
+        self.correct([_line(a, 1, days=28, ended_on=END), _line(b, 2),
+                      _line(a, 3, drug_name=f"{A}「合成屋」")])
+        decisions = self.decisions(self.evidence())
+        self.assertNotIn(1, decisions)
+        self.assertNotIn(2, decisions)
+        self.assertEqual(decisions[3]["status"], "review")
+        self.assert_held(3)
+
     def test_another_code_after_closing_the_inquiry_does_not_inherit_the_hold(self):
         """対照。別の薬コードへの差し替えには、A の選択も保留も引き継がない。"""
         for action, how in ((a, h) for a in partition.SUPPLY for h in ("withdraw", "rejected")):
