@@ -42,12 +42,32 @@ function savedEvidenceStates() {
     source: {source_prescription_id: 4, source_prescription_version: 2, source_position: 6},
     non_dispensed_basis: [{prescription_id: 5, prescription_version: 1, adjustment_id: 9, version: 2}]}]};
   const box = sandbox.rxSavedEvidence(item, absent).at(-1);
-  assert.match(content(box), /元の処方4・第2版・6行目.*処方5・第1版.*非交付.*今回記載なし.*照合保留 1件/s);
+  assert.match(content(box.querySelector("summary")), /今回記載のない薬.*1薬.*照合保留 1件/);
+  assert.match(content(box), /今回記載のない薬.*薬名不明.*規格不明.*元の処方4・第2版・6行目.*処方5・第1版.*非交付/s);
   assert.doesNotMatch(content(box), /中止|再開|追加/);
   box.open = true;
-  button(box, "今回記載のない薬に戻る").onclick();
+  button(box, "今回記載のない薬を閉じる").onclick();
   assert.equal(box.open, false);
   assert.equal(sandbox.document.activeElement, box.querySelector("summary"));
+  const held = sandbox.rxSavedEvidence(item, {...absent, unlisted: []}).at(-1);
+  assert.match(content(held.querySelector("summary")), /今回記載のない薬.*照合保留 1件/);
+  assert.doesNotMatch(content(held), /0薬|非交付|調整9/);
+  const source = {source_prescription_id: 4, source_prescription_version: 2, issued_on: "2026-01-01"};
+  const basis = {prescription_id: 5, prescription_version: 1, version: 2, issued_on: "2026-02-01", outcome: "not_dispensed"};
+  const pair = {...absent, unlisted_held: 0, unlisted: [
+    {source: {...source, source_position: 1, drug_name: "合成錠A", strength: "10mg"},
+      non_dispensed_basis: [{...basis, adjustment_id: 9}, {...basis, adjustment_id: 10, outcome: "removed"}]},
+    {source: {...source, source_position: 3, drug_name: "合成錠C"}, non_dispensed_basis: [{...basis, adjustment_id: 11}]}]};
+  const section = sandbox.rxSavedEvidence(item, pair).at(-1);
+  assert.match(content(section.querySelector("summary")), /今回記載のない薬.*2薬/);
+  assert.match(content(section), /合成錠A.*10mg.*2026-02-01.*残薬調整.*非交付.*処方から除外.*調整9.*調整10.*合成錠C.*規格不明.*調整11/s);
+  assert.equal(content(section).split("合成錠A").length, 2);
+  assert.doesNotMatch(content(section), /中止|再開|追加|照合保留/);
+  for (const status of ["unfetched", "stale"]) {
+    const hidden = render(item, {...pair, unlisted_status: status});
+    assert.match(hidden, /今回記載のない薬　未取得/);
+    assert.doesNotMatch(hidden, /2薬|合成錠C|調整9|調整11/);
+  }
 }
 module.exports = [whenPharmacy(collected("1880 原指示と実績、未取得、今回記載のない薬を区別", savedEvidenceStates)),
   whenPharmacy(collected("436 receipt states", receiptStates))];

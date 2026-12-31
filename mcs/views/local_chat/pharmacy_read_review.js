@@ -592,6 +592,13 @@ function rxReadMappings(current) {
     el("button", "一覧を開く", "button", {type: "button", onclick: load}), box]);
 }
 
+function rxUnlistedSummary(data) {
+  if (data.unlisted_status !== "ok") return "";
+  const count = data.unlisted.length, held = data.unlisted_held;
+  return count || held ? ["今回記載のない薬", count && count + "薬", held && "照合保留 " + held + "件"]
+    .filter(Boolean).join("　") : "";
+}
+
 // Only the server decides which evidence can be compared. Keep equal values, warnings and unknowns visible.
 function rxSavedEvidence(item, data) {
   const roles = {previous_regular: "前回の定期", previous_temporary: "前回の臨時", do_source: "Do元", paper_qr: "処方せんQR",
@@ -629,21 +636,32 @@ function rxSavedEvidence(item, data) {
     (reasons[entry.reason] || "比較できません"), "hc-caution"));
   if (item.excluded_entries) result.push(el("p", "対象外の記録 " + item.excluded_entries + "件", "hc-quiet"));
   // This section never adds an editable row or assumes the earlier prescription was regular.
-  if (data.unlisted_status === "ok" && (data.unlisted.length || data.unlisted_held)) {
-    const heading = el("summary", "今回記載のない薬");
-    const box = el("details", null, "", heading);
+  const unlisted = rxUnlistedSummary(data);
+  if (unlisted) {
+    const heading = el("summary", unlisted, "text-button");
+    const box = el("details", null, "", {open: Boolean(data.unlisted.length)}, heading);
     for (const entry of data.unlisted) {
       const src = entry.source;
-      box.append(el("strong", "元の処方" + src.source_prescription_id + "・第" + src.source_prescription_version +
-        "版・" + src.source_position + "行目"));
-      for (const basis of entry.non_dispensed_basis) box.append(el("p", "処方" + basis.prescription_id + "・第" +
-        basis.prescription_version + "版　非交付（調整" + basis.adjustment_id + "・第" + basis.version + "版）"));
-      box.append(el("p", "今回記載なし"));
+      const origin = "元の処方" + src.source_prescription_id + "・第" + src.source_prescription_version +
+        "版・" + src.source_position + "行目";
+      const references = el("details", null, "", el("summary", "処方と調整の番号", "text-button",
+        {"aria-label": "処方と調整の番号　" + origin}));
+      box.append(el("p", null, "", el("strong", (src.drug_name || "薬名不明") + "　" + (src.strength || "規格不明"))),
+        el("p", "元の処方日　" + (src.issued_on || "不明"), "hc-quiet"));
+      (src.drug_name ? references : box).append(el("p", origin));
+      for (const basis of entry.non_dispensed_basis) {
+        const outcome = basis.outcome === "removed" ? "処方から除外" : "非交付";
+        box.append(el("p", (basis.issued_on || "処方日不明") + (basis.outcome ? "　残薬調整で" : "　") + outcome));
+        references.append(el("p", "処方" + basis.prescription_id + "・第" + basis.prescription_version +
+          "版　" + outcome + "（調整" + basis.adjustment_id + "・第" + basis.version + "版）"));
+      }
+      box.append(references);
     }
-    if (data.unlisted_held) box.append(el("p", "照合保留 " + data.unlisted_held + "件", "hc-caution"));
-    box.append(el("button", "今回記載のない薬に戻る", "text-button", {type: "button", onclick: () => {
+    if (data.unlisted_held) box.append(el("p", "照合保留の薬は元の処方と調整の記録を確認してください。", "hc-caution"));
+    box.append(el("button", "今回記載のない薬を閉じる", "text-button", {type: "button", onclick: () => {
       box.open = false;
-      heading.focus();
+      heading.focus({preventScroll: true});
+      heading.scrollIntoView?.({block: "nearest", inline: "nearest"});
     }}));
     result.push(box);
   } else if (data.unlisted_status !== "ok") result.push(el("p", "今回記載のない薬　未取得", "hc-quiet"));
@@ -736,7 +754,8 @@ function rxSavedComparison(grid, rail, record) {
         const position = positions[ordinal - 1], matches = rows.filter(r => r.line_no === position), [item] = matches;
         if (matches.length !== 1 || item.drug_name !== saved.drug_name) throw new Error();
         active.revision = data.revision;
-        summary.textContent = item.summary || (item.summary_status === "unchanged" ? "比較した項目は同じです" : "比較できません");
+        const comparison = item.summary || (item.summary_status === "unchanged" ? "比較した項目は同じです" : "比較できません");
+        summary.textContent = [comparison, rxUnlistedSummary(data)].filter(Boolean).join("　");
         if (!expand) return;
         const ref = item.return_ref;
         panel.replaceChildren(el("div", null, "rx-evidence-head", el("strong", saved.drug_name), close),
