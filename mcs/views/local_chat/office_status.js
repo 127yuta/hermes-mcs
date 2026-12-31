@@ -724,7 +724,7 @@ async function showLocalAI(options = {}) {
   const resolveTarget = () => {
     if (panel === "audio-ops") return audioOps?.node?.querySelector("h3") || null;
     if (panel === "models") return models.querySelector(".card")?.querySelector("h3") || models.querySelector("h3") || null;
-    if (panel === "cloud") return activity.box.querySelector(".llm-provider-details")?.querySelector("summary") || activity.box.querySelector("h3") || null;
+    if (panel === "cloud") return activity.box.querySelector(".llm-provider-details")?.querySelector("summary") || null;
     return null;
   };
   const land = (isFinal = false) => {

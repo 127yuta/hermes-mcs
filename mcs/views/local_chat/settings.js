@@ -408,7 +408,8 @@ async function showOfficeSettings(entry = null) {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("事業所の設定", "事業所全体で使う設定の確認・変更と変更履歴");
   officeLoading("settings");
-  let data;
+  const finishFocus = focusSetting && watchActionFocus(document.activeElement, {reading: true});
+  let data, canLand;
   try {
     data = await api("hc/settings");
     if (!current()) return;
@@ -416,6 +417,8 @@ async function showOfficeSettings(entry = null) {
   } catch {
     if (current()) officeReadProblem("settings", entry, current);
     return;
+  } finally {
+    canLand = finishFocus?.();
   }
   const isAdmin = hc.resident ? hc.staffAdmin === true : staffCanManage();
   const canEdit = isAdmin && canWriteNonclinical();
@@ -699,11 +702,12 @@ async function showOfficeSettings(entry = null) {
     if (document.activeElement === document.body) notice.focus();
   } else if (focusSetting) {
     const target = controls.get(focusSetting);
-    if (target) navRef.go?.(target.control);
-    else {
+    if (target) {
+      if (canLand) navRef.go?.(target.control);
+    } else {
       const missing = el("p", "指定された設定項目が見つかりませんでした。一覧から確認してください。", "hc-caution", {role: "status", tabIndex: -1});
       intro.prepend(missing);
-      missing.focus({preventScroll: true});
+      if (canLand) missing.focus({preventScroll: true});
     }
   } else if (deniedLocalAI && document.activeElement === document.body) {
     intro.querySelector(".hc-caution")?.focus({preventScroll: true});

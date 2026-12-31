@@ -963,6 +963,26 @@ async function checkLocalAIEntryDistinctionAndFallbacks() {
     await interrupted;
     assert.equal(document.activeElement, otherBtn, "利用者操作後は移動を中止してフォーカスを奪わない");
 
+    const otherReads = sandbox.api, lateCloud = defer();
+    sandbox.api = route => route === "ops/llm.status" ? lateCloud.promise : otherReads(route);
+    const pendingCloud = vm.runInContext('showLocalAI({panel: "cloud"})', sandbox);
+    await settle();
+    const activity = find(hc.page, n => String(n.className).split(" ").includes("card-llm-status"));
+    assert.equal(activity.querySelector("h3") === document.activeElement, false);
+    lateCloud.resolve({at: 1800000000, keys: {}, enabled: {}, stops: {}, policy: {}});
+    await pendingCloud;
+    const providers = activity.querySelector(".llm-provider-details");
+    assert.equal(providers.open, true);
+    assert.equal(document.activeElement === providers.querySelector("summary"), true);
+    sandbox.api = route => route === "ops/llm.status" ? Promise.reject(new Error("合成の通信断")) : otherReads(route);
+    await vm.runInContext('showLocalAI({panel: "cloud"})', sandbox);
+    assert.match(content(hc.page), /クラウドLLMの送信先と上限を表示できませんでした/);
+    button(hc.page, "事業所の設定に戻る").onclick();
+    assert.equal(JSON.stringify(screens.at(-1)), JSON.stringify(["office", {section: "settings"}]));
+    assert.deepEqual(posts.filter(([route, body]) =>
+      !["api/ops/audio.runs", "api/ops/model.runs"].includes(route) || body?.action !== "inspect"), []);
+    sandbox.api = otherReads;
+
     // 5) 対象消失時は理由と設定への復帰を表示
     sandbox.buildAudioOpsPanel = undefined;
     await vm.runInContext('showLocalAI({panel: "audio-ops"})', sandbox);
