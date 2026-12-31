@@ -958,7 +958,186 @@ async function checkStatementDrafts() {
   }
 }
 
+async function checkN08StopSummaryDeferReasonsAndBoundaries() {
+  const hc = run("hc");
+  const prevActor = hc.actor, prevScope = hc.scope;
+  const origAbort = sandbox.AbortController;
+  sandbox.AbortController = AbortController;
+  const fixedNowMs = Date.parse("2026-12-31T10:30:00+09:00");
+  const fixedNowSec = Math.floor(fixedNowMs / 1000);
+  const base = {
+    audio_id: 5, visit_id: 41, patient_id: 7, patient_name: "合成 花子",
+    audio_state: "sealed", sample_rate: 16000,
+    received_samples: 16000 * 60, received_seconds: 60,
+    client_sent_samples: 16000 * 60, unconfirmed_samples: 0, has_gap: false,
+    marks_visible: true, marks: [],
+  };
+  try {
+    hc.actor = 1; hc.scope = "all";
+
+    // 1. 既知8種の待機理由を区別表示し、同じ文言に潰さず、内部コードを出さない。
+    const llmBusy = content(sandbox.audioStopSummaryView({
+      ...base, transcript_state: "queued", job_stage: "deferred",
+      deferred_reason: "audio_deferred_llm_busy", next_attempt_at: fixedNowSec + 3600,
+    }, {now: fixedNowMs}));
+    const updating = content(sandbox.audioStopSummaryView({
+      ...base, transcript_state: "queued", job_stage: "deferred",
+      deferred_reason: "audio_deferred_update", next_attempt_at: fixedNowSec + 7200,
+    }, {now: fixedNowMs}));
+    assert.match(llmBusy, /処理枠の空き待ち（別のAI処理が終わり次第再開）/);
+    assert.match(llmBusy, /再試行の目安: 11:30頃/);
+    assert.match(updating, /更新中のため一時待機（更新・再起動後に再開）/);
+    assert.match(updating, /再試行の目安: 12:30頃/);
+    assert.notEqual(llmBusy, updating);
+    assert.doesNotMatch(llmBusy + updating, /audio_deferred_|完了時刻|完了予定/);
+
+    const reasonChecks = [
+      ["audio_deferred_memory", /資源待ち（空きメモリの回復待ち）/],
+      ["audio_deferred_swap", /資源待ち（システム負荷の落ち着き待ち）/],
+      ["audio_deferred_ocr", /資源待ち（添付ファイルの読み取り完了待ち）/],
+      ["audio_deferred_busy", /処理枠の空き待ち（別の音声処理が終わり次第再開）/],
+      ["audio_deferred_recovery", /復旧中のため一時待機（復旧確認後に再開）/],
+      ["audio_deferred_unverifiable", /状態を確認できないため一時待機/],
+    ];
+    for (const [code, pattern] of reasonChecks) {
+      const txt = content(sandbox.audioStopSummaryView({
+        ...base, transcript_state: "queued", job_stage: "deferred",
+        deferred_reason: code, next_attempt_at: null,
+      }, {now: fixedNowMs}));
+      assert.match(txt, pattern, code);
+      assert.doesNotMatch(txt, /audio_deferred_|再試行の目安/, code);
+    }
+
+    // 2. 未知コード・パス・理由欠落 deferred は「処理待ち・理由を確認できません」とし生値を出さない。
+    for (const raw of ["/private/var/secret/log.txt", "unexpected_code", "__proto__", null, ""]) {
+      const txt = content(sandbox.audioStopSummaryView({
+        ...base, transcript_state: "unprocessed", job_stage: "deferred",
+        deferred_reason: raw, next_attempt_at: null,
+      }, {now: fixedNowMs}));
+      assert.match(txt, /処理待ち・理由を確認できません/);
+      assert.doesNotMatch(txt, /secret|unexpected_code|__proto__/);
+    }
+
+    // 3. 過去・日またぎ未来・無効値（0, -1, 文字列）の next_attempt_at を区別する。
+    const pastTxt = content(sandbox.audioStopSummaryView({
+      ...base, transcript_state: "queued", job_stage: "deferred",
+      deferred_reason: "audio_deferred_recovery", next_attempt_at: fixedNowSec - 120,
+    }, {now: fixedNowMs}));
+    assert.match(pastTxt, /再試行の目安を過ぎています（最新の状態を再取得して確認してください）/);
+
+    const nextDayTxt = content(sandbox.audioStopSummaryView({
+      ...base, transcript_state: "queued", job_stage: "deferred",
+      deferred_reason: "audio_deferred_memory", next_attempt_at: fixedNowSec + 14 * 3600,
+    }, {now: fixedNowMs}));
+    assert.match(nextDayTxt, /再試行の目安: 1\/1 00:30頃/);
+
+    for (const badTs of [0, -10, NaN, "2026-12-31T12:00:00Z"]) {
+      const txt = content(sandbox.audioStopSummaryView({
+        ...base, transcript_state: "queued", job_stage: "deferred",
+        deferred_reason: "audio_deferred_memory", next_attempt_at: badTs,
+      }, {now: fixedNowMs}));
+      assert.doesNotMatch(txt, /再試行の目安/);
+    }
+
+    // 4. 失敗・完了・実処理中は古い deferred_reason / next_attempt_at を表示せず、欠落併存を維持する。
+    const failedGapTxt = content(sandbox.audioStopSummaryView({
+      ...base, audio_state: "interrupted", has_gap: true,
+      received_samples: 16000 * 40, received_seconds: 40,
+      client_sent_samples: 16000 * 48, unconfirmed_samples: 16000 * 8,
+      transcript_state: "failed", job_stage: "failed",
+      deferred_reason: "audio_deferred_llm_busy", next_attempt_at: fixedNowSec + 600,
+      marks: [{mark_id: 1, sample_offset: 16000 * 45, in_received_range: false, in_missing_range: true, label: "欠け確認"}],
+    }, {now: fixedNowMs}));
+    assert.match(failedGapTxt, /文字にできませんでした（手入力できます）/);
+    assert.match(failedGapTxt, /送信未確認あり/);
+    assert.match(failedGapTxt, /届いていない区間あり/);
+    assert.match(failedGapTxt, /未受領・欠け範囲/);
+    assert.doesNotMatch(failedGapTxt, /処理枠の空き待ち|再試行の目安/);
+
+    // 待機中＋欠落併存: 欠けと待機理由・再試行目安の両方が独立表示される。
+    const waitingGapTxt = content(sandbox.audioStopSummaryView({
+      ...base, audio_state: "interrupted", has_gap: true,
+      received_samples: 16000 * 40, received_seconds: 40,
+      client_sent_samples: 16000 * 48, unconfirmed_samples: 16000 * 8,
+      transcript_state: "queued", job_stage: "deferred",
+      deferred_reason: "audio_deferred_update", next_attempt_at: fixedNowSec + 1800,
+    }, {now: fixedNowMs}));
+    assert.match(waitingGapTxt, /届いていない区間あり/);
+    assert.match(waitingGapTxt, /更新中のため一時待機/);
+    assert.match(waitingGapTxt, /再試行の目安: 11:00頃/);
+
+    for (const nonWaiting of [
+      {transcript_state: "ready", job_stage: "done"},
+      {transcript_state: "running", job_stage: "asr"},
+      {transcript_state: "queued", job_stage: "diarize"},
+    ]) {
+      const txt = content(sandbox.audioStopSummaryView({
+        ...base, ...nonWaiting, deferred_reason: "audio_deferred_update", next_attempt_at: fixedNowSec + 600,
+      }, {now: fixedNowMs}));
+      assert.doesNotMatch(txt, /更新中のため一時待機|再試行の目安/);
+    }
+
+    // 5. 削除済みは待機理由・受領範囲・印を破棄する。
+    const deletedTxt = content(sandbox.audioStopSummaryView({
+      ...base, audio_state: "deleted", transcript_state: "queued", job_stage: "deferred",
+      deferred_reason: "audio_deferred_update", next_attempt_at: fixedNowSec + 600,
+      marks: [{mark_id: 2, sample_offset: 16000 * 10, in_received_range: true, in_missing_range: false, label: "削除済み印"}],
+    }, {now: fixedNowMs}));
+    assert.match(deletedTxt, /削除済みのため/);
+    assert.doesNotMatch(deletedTxt, /00:00〜|更新中のため|再試行の目安|削除済み印/);
+
+    // 6. 手動再取得での古い応答破棄・削除反映・職員切替での破棄（自動監視0回）。
+    let calls = 0, releaseOld;
+    const panel = sandbox.audioStopSummaryView({
+      ...base, transcript_state: "queued", job_stage: "deferred",
+      deferred_reason: "audio_deferred_update", next_attempt_at: fixedNowSec - 60,
+    }, {
+      now: fixedNowMs,
+      onRefresh: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return new Promise(resolve => {
+            releaseOld = () => resolve({...base, transcript_state: "queued", job_stage: "deferred",
+              deferred_reason: "audio_deferred_memory", next_attempt_at: fixedNowSec + 900});
+          });
+        }
+        if (calls === 2) {
+          return {...base, transcript_state: "ready", job_stage: "done", deferred_reason: null, next_attempt_at: null};
+        }
+        return {...base, audio_state: "deleted"};
+      },
+    });
+    document.body.append(panel);
+    try {
+      assert.equal(calls, 0, "初期描画だけでは再取得しない");
+      const refreshBtn = () => button(panel, "最新の状態を確認");
+      const pOld = refreshBtn().onclick();
+      const pNew = refreshBtn().onclick();
+      await pNew;
+      releaseOld();
+      await pOld;
+      assert.match(content(panel), /文字化済み（未確認）/);
+      assert.doesNotMatch(content(panel), /空きメモリの回復待ち/, "古い非同期応答で新しい結果を上書きしない");
+
+      await refreshBtn().onclick();
+      assert.match(content(panel), /削除済みのため/);
+      assert.doesNotMatch(content(panel), /文字化済み/);
+
+      hc.actor = 2;
+      panel.update({...base, transcript_state: "queued", job_stage: "deferred", deferred_reason: "audio_deferred_update"});
+      assert.match(content(panel), /表示範囲または職員が変わったため/);
+      assert.doesNotMatch(content(panel), /更新中のため一時待機|00:00〜/);
+    } finally {
+      panel.remove();
+    }
+  } finally {
+    hc.actor = prevActor; hc.scope = prevScope;
+    if (origAbort === undefined) delete sandbox.AbortController; else sandbox.AbortController = origAbort;
+  }
+}
+
 module.exports = [
+  collected("N08-1 audioStopSummaryView distinguishes defer reasons, attempt estimates, and stale/deleted/scope guards", checkN08StopSummaryDeferReasonsAndBoundaries),
   collected("VA37-5 a failed save after a jump keeps the draft and identifies the sender", checkFailedCorrectionAfterJump),
   collected("VA37-4 correction drafts, filters and shortcuts stay with each statement", checkStatementDrafts),
   collected("VA37-3 a correction stays with its statement, assigned speakers win", checkCorrectionStaysWithItsStatementAndAssignedSpeakers),

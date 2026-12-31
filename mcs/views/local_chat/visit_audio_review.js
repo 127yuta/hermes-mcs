@@ -901,95 +901,208 @@ function audioBandMarkControl({
   return wrap;
 }
 
-// 停止時に受領済み範囲・送信未確認・欠け・文字化待ち・この録音の印一覧を区別表示する。
-// 未確認を保存済みと表示しない。
-function audioStopSummaryView(summary) {
+// 停止時に受領済み範囲・送信未確認・欠け・文字化待ち（待機理由・再試行目安）・この録音の印一覧を区別表示する。
+// 未確認を保存済みと表示しない。削除・権限変更・古い応答では情報を破棄し、自動監視や音声再生は行わない。
+function audioStopSummaryView(summary, options = {}) {
+  const DEFER_LABELS = {
+    audio_deferred_memory: "資源待ち（空きメモリの回復待ち）",
+    audio_deferred_swap: "資源待ち（システム負荷の落ち着き待ち）",
+    audio_deferred_llm_busy: "処理枠の空き待ち（別のAI処理が終わり次第再開）",
+    audio_deferred_ocr: "資源待ち（添付ファイルの読み取り完了待ち）",
+    audio_deferred_busy: "処理枠の空き待ち（別の音声処理が終わり次第再開）",
+    audio_deferred_update: "更新中のため一時待機（更新・再起動後に再開）",
+    audio_deferred_recovery: "復旧中のため一時待機（復旧確認後に再開）",
+    audio_deferred_unverifiable: "状態を確認できないため一時待機",
+  };
+  const ACTIVE_STAGES = new Set(["diarize", "asr", "align", "merge", "saving"]);
+  const WAITING_STATES = new Set(["queued", "unprocessed"]);
+  const TERMINAL_STATES = new Set(["ready", "silent", "offsite_excluded", "recording"]);
+  const UNKNOWN_DEFER_LABEL = "処理待ち・理由を確認できません";
+
   const box = el("section", null, "visit-audio visit-audio-stop-summary", {"aria-label": "録音停止後の確認"});
-  if (!summary || typeof summary !== "object") {
-    box.append(
-      el("h4", "録音停止後の確認"),
-      el("p", "停止後の受領状況を確認できませんでした。手入力のメモはそのまま続けられます。", "state-note", {role: "status"})
-    );
-    return box;
+  const scopeGuard = typeof careScopeGuard === "function" ? careScopeGuard() : () => true;
+  const initialActor = typeof hc !== "undefined" ? hc.actor : null;
+  const stillCurrent = () => !options?.signal?.aborted && scopeGuard() &&
+    (typeof hc === "undefined" || hc.actor === initialActor);
+  const reads = typeof panelReads === "function" ? panelReads(options?.signal || null) : null;
+
+  function formatAttemptEstimate(tsSeconds, nowMs) {
+    if (typeof tsSeconds !== "number" || !Number.isFinite(tsSeconds) || tsSeconds <= 0) return "";
+    const attemptMs = tsSeconds * 1000;
+    const attemptDate = new Date(attemptMs);
+    if (Number.isNaN(attemptDate.getTime())) return "";
+    if (attemptMs <= nowMs) return "再試行の目安を過ぎています（最新の状態を再取得して確認してください）";
+    const dayFmt = new Intl.DateTimeFormat("ja-JP", {timeZone: "Asia/Tokyo", year: "numeric", month: "numeric", day: "numeric"});
+    const sameDay = dayFmt.format(attemptDate) === dayFmt.format(new Date(nowMs));
+    const clockFmt = sameDay
+      ? new Intl.DateTimeFormat("ja-JP", {timeZone: "Asia/Tokyo", hour: "2-digit", minute: "2-digit", hour12: false})
+      : new Intl.DateTimeFormat("ja-JP", {timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false});
+    return `再試行の目安: ${clockFmt.format(attemptDate)}頃`;
   }
 
-  const rate = Number.isFinite(summary.sample_rate) && summary.sample_rate > 0 ? summary.sample_rate : AUDIO_REVIEW_RATE;
-  const receivedSamples = Number.isInteger(summary.received_samples) && summary.received_samples >= 0 ? summary.received_samples : 0;
-  const receivedSeconds = Number.isInteger(summary.received_seconds)
-    ? summary.received_seconds
-    : Math.floor(receivedSamples / rate);
-  const unconfirmedSamples = Number.isInteger(summary.unconfirmed_samples) && summary.unconfirmed_samples > 0
-    ? summary.unconfirmed_samples
-    : 0;
-  const hasGap = Boolean(summary.has_gap || unconfirmedSamples > 0);
-
-  const receivedText = receivedSamples > 0
-    ? `00:00〜${audioReviewClock(receivedSeconds)}（受領済み）`
-    : "受領済みの音声はありません（00:00）";
-
-  let unconfirmedNode;
-  if (unconfirmedSamples > 0) {
-    const sec = Math.max(1, Math.ceil(unconfirmedSamples / rate));
-    unconfirmedNode = el("span", null, "chips",
-      chip("送信未確認あり", "warn"),
-      el("span", `約${sec}秒分は未確認のため受領確定していません`));
-  } else if (summary.client_sent_samples == null) {
-    unconfirmedNode = el("span", "端末の送信量と未照合（受領済み範囲のみ表示）", "hc-quiet");
-  } else if (summary.audio_state === "recording") {
-    unconfirmedNode = el("span", null, "chips", chip("停止反映待ち", "warn"), el("span", "最終区間の受領を確認中です"));
-  } else {
-    unconfirmedNode = chip("送信未確認なし", "done");
-  }
-
-  const gapNode = hasGap
-    ? el("span", null, "chips", chip("届いていない区間あり", "warn"), el("span", "録音に欠けがあります"))
-    : chip("欠け検出なし", "done");
-
-  const [tLabel, tTone] = AUDIO_REVIEW_STOP_TRANSCRIPT_LABELS[summary.transcript_state] || ["状態未確認", "muted"];
-  const transcriptNode = el("span", null, "chips",
-    chip(tLabel, tTone),
-    summary.deferred_reason ? el("span", "（処理枠の空き待ち）", "hc-quiet") : null);
-
-  const subjectPairs = [];
-  if (summary.patient_name || audioReviewPositiveId(summary.patient_id)) {
-    subjectPairs.push(["対象患者", audioReviewPatientLabel(
-      {patient_id: summary.patient_id, name: summary.patient_name},
-      summary.patient_id
-    )]);
-  }
-  const whenDate = summary.meeting_date || summary.visit_date || summary.date || "";
-  if (whenDate || summary.start_time) {
-    const datePart = whenDate && typeof longDay === "function" ? longDay(whenDate) : whenDate;
-    subjectPairs.push(["実施日時", [datePart, summary.start_time || ""].filter(Boolean).join(" ")]);
-  }
-  box.append(
-    el("h4", "録音停止後の確認"),
-    kv([
-      ...subjectPairs,
-      ["受領済み範囲", receivedText],
-      ["送信未確認", unconfirmedNode],
-      ["録音の欠け", gapNode],
-      ["文字化の状態", transcriptNode],
-    ])
-  );
-
-  if (summary.marks_visible === false) {
-    box.append(el("p", "この録音の印は表示できません。", "hc-quiet"));
-  } else if (Array.isArray(summary.marks) && summary.marks.length) {
-    const list = el("ol", null, "transcript-segments");
-    for (const mark of summary.marks) {
-      const missing = Boolean(mark.in_missing_range || mark.in_received_range === false);
-      const item = el("li", null, "transcript-segment",
-        el("span", audioReviewSampleTime(mark.sample_offset, rate), "transcript-time"),
-        el("span", null, "chips",
-          mark.label ? el("span", mark.label) : el("span", "訪問中の印"),
-          missing ? chip("未受領・欠け範囲", "warn") : chip("受領済み範囲内", "info")));
-      list.append(item);
+  function buildTranscriptNode(data) {
+    const tState = typeof data.transcript_state === "string" ? data.transcript_state : "";
+    const jStage = typeof data.job_stage === "string" ? data.job_stage : "";
+    if (tState === "failed" || jStage === "failed") {
+      return el("span", null, "chips", chip("文字にできませんでした（手入力できます）", "warn"));
     }
-    box.append(el("h5", `この録音の印（${summary.marks.length}件）`), list);
-  } else {
-    box.append(el("p", "この録音に付けた印はありません。", "hc-quiet"));
+    if (TERMINAL_STATES.has(tState) || jStage === "done") {
+      const [label, tone] = AUDIO_REVIEW_STOP_TRANSCRIPT_LABELS[tState] || ["状態未確認", "muted"];
+      return el("span", null, "chips", chip(label, tone));
+    }
+    if (tState === "running" || ACTIVE_STAGES.has(jStage)) {
+      return el("span", null, "chips", chip("文字にしています", "info"));
+    }
+    const isWaiting = WAITING_STATES.has(tState) || jStage === "deferred";
+    if (!isWaiting) {
+      const [label, tone] = AUDIO_REVIEW_STOP_TRANSCRIPT_LABELS[tState] || ["状態未確認", "muted"];
+      return el("span", null, "chips", chip(label, tone));
+    }
+    const [label, tone] = AUDIO_REVIEW_STOP_TRANSCRIPT_LABELS[tState] || ["処理待ち", "planned"];
+    const rawReason = typeof data.deferred_reason === "string" ? data.deferred_reason.trim() : "";
+    let reasonText = "";
+    if (rawReason) {
+      reasonText = Object.hasOwn(DEFER_LABELS, rawReason) ? DEFER_LABELS[rawReason] : UNKNOWN_DEFER_LABEL;
+    } else if (jStage === "deferred") {
+      reasonText = UNKNOWN_DEFER_LABEL;
+    }
+    const nowMs = typeof options?.now === "function"
+      ? options.now()
+      : (typeof options?.now === "number" && Number.isFinite(options.now) ? options.now : Date.now());
+    const attemptText = formatAttemptEstimate(data.next_attempt_at, nowMs);
+    return el("span", null, "chips",
+      chip(label, tone),
+      reasonText ? el("span", reasonText, "hc-quiet") : null,
+      attemptText ? el("span", attemptText, "hc-quiet") : null);
   }
+
+  function render(data) {
+    if (!stillCurrent()) {
+      box.replaceChildren(
+        el("h4", "録音停止後の確認"),
+        el("p", "表示範囲または職員が変わったため、停止後の状態表示を閉じました。", "hc-quiet", {role: "status"})
+      );
+      return;
+    }
+    if (!data || typeof data !== "object") {
+      box.replaceChildren(
+        el("h4", "録音停止後の確認"),
+        el("p", "停止後の受領状況を確認できませんでした。手入力のメモはそのまま続けられます。", "state-note", {role: "status"})
+      );
+      return;
+    }
+    if (data.audio_state === "deleted") {
+      box.replaceChildren(
+        el("h4", "録音停止後の確認"),
+        el("p", "この録音は削除済みのため、受領状況や待機状態は表示しません。手入力のメモはそのまま続けられます。", "hc-quiet", {role: "status"})
+      );
+      return;
+    }
+
+    const rate = Number.isFinite(data.sample_rate) && data.sample_rate > 0 ? data.sample_rate : AUDIO_REVIEW_RATE;
+    const receivedSamples = Number.isInteger(data.received_samples) && data.received_samples >= 0 ? data.received_samples : 0;
+    const receivedSeconds = Number.isInteger(data.received_seconds)
+      ? data.received_seconds
+      : Math.floor(receivedSamples / rate);
+    const unconfirmedSamples = Number.isInteger(data.unconfirmed_samples) && data.unconfirmed_samples > 0
+      ? data.unconfirmed_samples
+      : 0;
+    const hasGap = Boolean(data.has_gap || unconfirmedSamples > 0);
+
+    const receivedText = receivedSamples > 0
+      ? `00:00〜${audioReviewClock(receivedSeconds)}（受領済み）`
+      : "受領済みの音声はありません（00:00）";
+
+    let unconfirmedNode;
+    if (unconfirmedSamples > 0) {
+      const sec = Math.max(1, Math.ceil(unconfirmedSamples / rate));
+      unconfirmedNode = el("span", null, "chips",
+        chip("送信未確認あり", "warn"),
+        el("span", `約${sec}秒分は未確認のため受領確定していません`));
+    } else if (data.client_sent_samples == null) {
+      unconfirmedNode = el("span", "端末の送信量と未照合（受領済み範囲のみ表示）", "hc-quiet");
+    } else if (data.audio_state === "recording") {
+      unconfirmedNode = el("span", null, "chips", chip("停止反映待ち", "warn"), el("span", "最終区間の受領を確認中です"));
+    } else {
+      unconfirmedNode = chip("送信未確認なし", "done");
+    }
+
+    const gapNode = hasGap
+      ? el("span", null, "chips", chip("届いていない区間あり", "warn"), el("span", "録音に欠けがあります"))
+      : chip("欠け検出なし", "done");
+
+    const transcriptNode = buildTranscriptNode(data);
+
+    const subjectPairs = [];
+    if (data.patient_name || audioReviewPositiveId(data.patient_id)) {
+      subjectPairs.push(["対象患者", audioReviewPatientLabel(
+        {patient_id: data.patient_id, name: data.patient_name},
+        data.patient_id
+      )]);
+    }
+    const whenDate = data.meeting_date || data.visit_date || data.date || "";
+    if (whenDate || data.start_time) {
+      const datePart = whenDate && typeof longDay === "function" ? longDay(whenDate) : whenDate;
+      subjectPairs.push(["実施日時", [datePart, data.start_time || ""].filter(Boolean).join(" ")]);
+    }
+    const nodes = [
+      el("h4", "録音停止後の確認"),
+      kv([
+        ...subjectPairs,
+        ["受領済み範囲", receivedText],
+        ["送信未確認", unconfirmedNode],
+        ["録音の欠け", gapNode],
+        ["文字化の状態", transcriptNode],
+      ]),
+    ];
+
+    if (data.marks_visible === false) {
+      nodes.push(el("p", "この録音の印は表示できません。", "hc-quiet"));
+    } else if (Array.isArray(data.marks) && data.marks.length) {
+      const list = el("ol", null, "transcript-segments");
+      for (const mark of data.marks) {
+        const missing = Boolean(mark.in_missing_range || mark.in_received_range === false);
+        const item = el("li", null, "transcript-segment",
+          el("span", audioReviewSampleTime(mark.sample_offset, rate), "transcript-time"),
+          el("span", null, "chips",
+            mark.label ? el("span", mark.label) : el("span", "訪問中の印"),
+            missing ? chip("未受領・欠け範囲", "warn") : chip("受領済み範囲内", "info")));
+        list.append(item);
+      }
+      nodes.push(el("h5", `この録音の印（${data.marks.length}件）`), list);
+    } else {
+      nodes.push(el("p", "この録音に付けた印はありません。", "hc-quiet"));
+    }
+
+    if (typeof options?.onRefresh === "function") {
+      const refreshStatus = el("p", "", "hc-quiet", {role: "status"});
+      const refreshBtn = el("button", "最新の状態を確認", "text-button", {type: "button"});
+      refreshBtn.onclick = async () => {
+        if (!stillCurrent()) {render(null); return;}
+        const turn = reads ? reads.begin(() => stillCurrent() && box.isConnected) : {signal: null, current: () => stillCurrent() && box.isConnected};
+        refreshStatus.textContent = "最新の状態を確認しています…";
+        try {
+          const fresh = await options.onRefresh({signal: turn.signal});
+          if (!turn.current()) {
+            if (!stillCurrent() && box.isConnected) render(null);
+            return;
+          }
+          render(fresh);
+        } catch {
+          if (!turn.current()) {
+            if (!stillCurrent() && box.isConnected) render(null);
+            return;
+          }
+          refreshStatus.textContent = "最新の状態を読み込めませんでした。時間をおいて再度確認してください。";
+        }
+      };
+      nodes.push(el("div", null, "schedule-buttons", refreshBtn), refreshStatus);
+    }
+    box.replaceChildren(...nodes);
+  }
+
+  box.update = nextData => render(nextData);
+  render(summary);
   return box;
 }
 
