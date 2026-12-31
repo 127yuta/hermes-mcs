@@ -523,6 +523,32 @@ class NextRegularOutlookTest(unittest.TestCase):
         self.assertEqual((off["status"], off["items"]), ("disabled", []))
         self.assertEqual(self.run_eval(moved, **kw), res)
 
+    def test_carried_transfer_date_keeps_the_genuine_packaging_proof(self):
+        def carried(rx, value):
+            return {**rx, "lines": [{**rx["lines"][0], "care_transfer_on": value}, rx["lines"][1]]}
+        plain = self.run_eval(self.marked, normal=self.normal)
+        self.assertEqual(plain["summary"]["packaging_plan"]["action"], "restore")
+        cases = (("2026-03-20", {}, "2026-03-20", []), ("2026-03-20", dict(next_issued_on="2026-03-19"), None, []),
+                 ("不明", {}, None, ["medication_change_recheck"]), (None, {}, None, []))
+        for value, kw, applied, extra in cases:
+            for draft, normal in ((carried(self.marked, value), self.normal), (self.marked, carried(self.normal, value)),
+                                  (carried(self.marked, value), carried(self.normal, value))):
+                with self.subTest(value=value, on_draft=draft is not self.marked, on_normal=normal is not self.normal, **kw):
+                    res = self.run_eval(draft, normal=normal, history=[normal], **kw)  # 入力が不変なことも確かめる。
+                    self.assertEqual(res["summary"]["packaging_plan"], plain["summary"]["packaging_plan"])
+                    first, other = res["items"]
+                    self.assertEqual((other, first["axes"]["packaging"]), (plain["items"][1], plain["items"][0]["axes"]["packaging"]))
+                    on_draft = draft is not self.marked
+                    self.assertEqual(first.get("transfer_on"), applied if on_draft else None)
+                    self.assertEqual("medication_change_recheck" in first["reasons"], on_draft and bool(extra))
+        # 転院以外の明細の違いは、これまでどおり印の失効になる。
+        for key, value in (("days", 14), ("unknown_key", "x")):
+            changed = {**self.marked, "lines": [{**self.marked["lines"][0], key: value}, self.marked["lines"][1]]}
+            for draft in (changed, carried(changed, "2026-03-20")):
+                with self.subTest(changed=key):
+                    plan = self.run_eval(draft, normal=self.normal)["summary"]["packaging_plan"]
+                    self.assertEqual((plan["action"], plan["reasons"]), ("unset", ["onetime_expired"]))
+
     def test_explicit_stop_wins_over_care_transfer(self):
         a, b = self.second["lines"]
         for changes, kw in (([self.care()], dict(latest_events=[dict(ACCESS, kind="stop", position=1)])),
