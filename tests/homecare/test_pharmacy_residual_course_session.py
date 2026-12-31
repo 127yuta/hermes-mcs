@@ -155,6 +155,40 @@ class ResidualCourseSession(TestCase):
         b = seen["lines"][1]
         self.assertEqual((b["planned_days"], b["started_on"], b["ended_on"]), (28, DAY, END))
 
+    def assert_selected_periods(self, saved, seen, action):
+        """残薬照合の A の予定は服用全体、保存した処方の行は今回の分。"""
+        course, supply = PERIODS[action]["course"], PERIODS[action]["supply"]
+        a = seen["lines"][0]
+        self.assertEqual((a["planned_days"], a["started_on"], a["ended_on"]),
+                         (course["days"], course["started_on"], course["ended_on"]))
+        for row in (saved["lines"][0], self.stored()["lines"][0]):
+            self.assertEqual((row["days"], row["started_on"], row["ended_on"]),
+                             (supply["days"], supply["started_on"], supply["ended_on"]))
+
+    def assert_out_of_scope_refused(self, body):
+        """担当外の患者は、試算も分離案も保存も残薬照合の読取りもできない。"""
+        screen = self.screens["薬剤師"]
+        screen.server.allowed = {ROOM + 1}
+        target = {key: body[key] for key in ("id", "expected_version")}
+        for op, sent in (("prescription.preview", self.answered_request()),
+                         ("prescription.preview", {**target, "rp_split_preview": body["rp_split"]}),
+                         ("prescription.update", body),
+                         (f"residuals?patient={self.pid}&actor={self.pharmacist}&part=evidence"
+                          f"&prescription={self.rx['prescription_id']}", None)):
+            self.refused("薬剤師", op, sent, "project_not_allowed")
+        screen.server.allowed = {ROOM}
+
+    def assert_changed_choice_needs_a_new_preview(self, body, action, revision):
+        """選択と行を新しい案にそろえても、前の案で確認した digest では保存できない。"""
+        other, = set(PERIODS) - {action}
+        changed = self.split_body(other, revision)
+        self.assertNotEqual(changed["expected_digest"], body["expected_digest"])
+        changed["expected_digest"] = body["expected_digest"]
+        before = self.ledger()
+        code, data = self.screens["薬剤師"].call("prescription.update", changed)
+        self.assertEqual((code, data), (400, {"error": "invalid_fields", "fields": ["expected_digest"]}))
+        self.assertEqual(self.ledger(), before)
+
     def choose(self, action):
         self.register()
         self.answer_21_days()
@@ -167,6 +201,8 @@ class ResidualCourseSession(TestCase):
 
         body = self.split_body(action, shown["revision"])
         self.refused("事務", "prescription.update", body, "pharmacist_required")
+        self.assert_out_of_scope_refused(body)
+        self.assert_changed_choice_needs_a_new_preview(body, action, shown["revision"])
         saved = self.ok("薬剤師", "prescription.update", body)["record"]
         self.assertEqual(saved["version"], self.rx["version"] + 1)
         self.assertEqual(saved["lines"][0]["days"], 21)
@@ -177,6 +213,7 @@ class ResidualCourseSession(TestCase):
                     **PERIODS[action]}
         seen = self.evidence()
         self.assertEqual(self.decisions(seen), {1: selected})
+        self.assert_selected_periods(saved, seen, action)
         self.assert_b_unchanged(saved, seen)
         # 選んだことと、回答の反映は別。手持ちの使用と交付は自動で記録しない。
         pending, = seen["basis"]["inquiries"]["items"]
@@ -192,6 +229,7 @@ class ResidualCourseSession(TestCase):
         decision = self.decisions(seen)[1]
         self.assertEqual({key: decision[key] for key in ("status", "action", "course", "supply")},
                          {"status": "selected", "action": action, **PERIODS[action]})
+        self.assert_selected_periods(saved, seen, action)
         self.assert_b_unchanged(saved, seen)
         return saved
 
@@ -227,11 +265,12 @@ class ResidualCourseSession(TestCase):
         self.assertEqual(self.stored(), self.rx)
 
     def test_a_day_mismatch_offers_and_saves_only_shorten(self):
-        """手持ち12錠は6日分で、28日から21日を引いた7日と合わない。"""
+        """手持ち12錠は6日分で、28日から21日を引いた7日と合わない。依頼案は回答の21日と別に22日。"""
         self.register(stock=12)
         self.answer_21_days()
         shown = self.course()
-        self.assert_course(shown, days=21, remaining_quantity=12, on_hand_days=6, remainder_quantity=0,
+        self.assert_course(shown, days=21, requested_days=22, remaining_quantity=12, on_hand_days=6,
+                           remainder_quantity=0,
                            periods={"shorten": PERIODS["shorten"]})
         target = {"id": self.rx["prescription_id"], "expected_version": self.rx["version"]}
         spec = {"inquiry_id": self.inquiry["inquiry_id"], "expected_version": self.inquiry["version"],
