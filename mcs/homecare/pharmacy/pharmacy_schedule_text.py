@@ -38,6 +38,9 @@ _CYCLE = re.compile(
     rf"([0-9]{{1,3}})(日|週)間?は?{_REST}(?:を?繰り返す)?")
 # 服用期間の直後に限らず、休む期間の明記だけでも連日とは扱わない。
 _REST_SPAN = re.compile(rf"{_NUMBER}(?:日|週)間?は?{_REST}")
+# 自由文から開始日や期間を補わない。期間だけの休業案内は服用の指示に含めない。
+_TAKE_SPAN = re.compile(
+    rf"(?:[0-9]{{1,2}}[月/-][0-9]{{1,2}}日?から{_NUMBER}[日週]間$|{_NUMBER}[日週]間(?:は|連続)?{_TAKE})")
 _DOSE_RANGE = re.compile(rf"{_RANGE}回")
 _COUNT_LIST = re.compile(rf"(?:週|月)に?{_NUMBER}、{_NUMBER}[回度]")
 _FREQUENCY = re.compile(
@@ -475,7 +478,7 @@ def matches_end(stated, end):
 
 def has_course_limit(text):
     """日程が別の用法に続く場合も、周期や終了日を読み飛ばさない。"""
-    return _REST_SPAN.search(text) or _ISO_END.search(text) or _END.search(text)
+    return _REST_SPAN.search(text) or _TAKE_SPAN.search(text) or _ISO_END.search(text) or _END.search(text)
 
 
 class TimingAgreement:

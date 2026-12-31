@@ -820,6 +820,11 @@ class CourseScheduleTests(TestCase):
                 plan = _plan(comment=note)
                 self.assertEqual((plan["status"], plan["planned_doses"]), ("resolved", 7))
 
+    def test_duration_in_a_note_does_not_expand_to_every_prescribed_day(self):
+        for text in ("1/4から3日間", "3日間は服用", "朝食後3日間内服"):
+            with self.subTest(text=text):
+                self.assertIsNone(_plan(comment=text)["planned_doses"])
+
     def test_timing_before_end_date_is_checked_with_the_same_daily_rules(self):
         for text, count in (("朝食後1/10まで", 7), ("1/10まで服用してください", 7),
                             ("夕食後1/10まで", None), ("朝食後1/9まで", None)):

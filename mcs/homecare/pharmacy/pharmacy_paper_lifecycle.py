@@ -1036,6 +1036,19 @@ def _confirmed_schedule_kind(rule):
 def has_untranscribed_special_schedule(target, line, schedules, *, slots, ends=()):
     """登録行とその対象期間・時点に絞った追加指示を照合する。原本から日程は生成しない。"""
     needed = _paper_schedule_kinds(target, dose_range=line.get("line_kind") != "topical")
+    return _schedule_conflict(needed, line, schedules, slots, ends, accept_copy=True)
+
+
+def has_schedule_conflict(target, line, schedules, *, slots, ends):
+    """旧包では原本と登録欄の両方を照合する。転記した文だけでは服用日を確定しない。"""
+    needed = _paper_schedule_kinds(target)
+    for field in ("usage", "comment"):
+        needed.update(_paper_schedule_text_kinds(line.get(field)))
+    needed.update(_transcribed_schedule_kinds(line))
+    return _schedule_conflict(needed, line, schedules, slots, ends, accept_copy=False)
+
+
+def _schedule_conflict(needed, line, schedules, slots, ends, *, accept_copy):
     if not needed:
         return False
     if "daily" in needed:
@@ -1046,13 +1059,15 @@ def has_untranscribed_special_schedule(target, line, schedules, *, slots, ends=(
                 for rule in schedules or ()):
             return True
         needed.remove("daily")
-    transcribed = _transcribed_schedule_kinds(line)
+    transcribed = _transcribed_schedule_kinds(line) if accept_copy else set()
     original = {k for k in needed if isinstance(k, tuple) and k[0] == "course_timings"}
     if original:
         # 期限や周期と併記した時点は登録欄での照合が必要。独立した記載も同じ薬の全欄で比べる。
         if not slots and needed - original:
             return True
-        notes = original | transcribed | _paper_schedule_text_kinds(line.get("comment"))
+        notes = original | transcribed
+        if accept_copy:
+            notes.update(_paper_schedule_text_kinds(line.get("comment")))
         timings = {k[1] for k in notes if isinstance(k, tuple) and k[0] == "course_timings"}
         if not schedule_text.matches_course_timings(timings, slots, line, standalone=len(timings) == 1):
             return True

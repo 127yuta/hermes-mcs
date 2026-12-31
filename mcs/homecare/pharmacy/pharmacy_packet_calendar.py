@@ -1,8 +1,35 @@
 """調剤時の全期間で日数と時点を照合し、変更薬と同包薬で同じ服用日を用いる。"""
 from datetime import date
 
+from homecare_records import InvalidFields
 import pharmacy_expected as expected
+import pharmacy_paper_lifecycle as paper
 from pharmacy_instruction_fields import calendar_span, count_weekdays
+
+
+def checked_course(old):
+    """変更前の版で一度だけ照合する。時点の絞込みに使う仮の連日指示は根拠にしない。"""
+    if "_unverified_schedules" in old:
+        return old
+    lines, origin = old["lines"], old.get("paper_origin")
+    try:
+        targets = paper._paper_targets(origin, lines) if origin else [None] * len(lines)
+    except InvalidFields:
+        return dict(old, _unverified_schedules=frozenset(range(1, len(lines) + 1)))
+    unresolved = set()
+    for number, (line, target) in enumerate(zip(lines, targets, strict=True), 1):
+        if line.get("line_kind") != "regular":
+            continue
+        slots = expected.line_timings(line)
+        if not slots:
+            continue
+        schedules = expected.line_schedules(old.get("instructions"), number, line.get("rp_no"))
+        rules = [rule for rule in schedules if rule.get("status") == "confirmed"]
+        ends = {expected.timing_bounds(line, old["issued_on"], slots, selected)[1]
+                for _, _, selected in expected.split_timing_schedules(rules, slots)}
+        if paper.has_schedule_conflict(target, line, rules, slots=slots, ends=ends):
+            unresolved.add(number)
+    return dict(old, _unverified_schedules=frozenset(unresolved))
 
 
 def _cycle_calendar(period, value, span):

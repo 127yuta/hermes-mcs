@@ -11,7 +11,7 @@ import pharmacy_directions
 import pharmacy_expected as expected
 from pharmacy_instructions import course_line_keys, positions
 from pharmacy_medication_changes import SLOTS, product
-from pharmacy_packet_calendar import dose_calendar
+from pharmacy_packet_calendar import checked_course, dose_calendar
 from pharmacy_state_comparisons import unobserved
 
 _edition = itemgetter("prescription_id", "version")
@@ -69,6 +69,13 @@ def _changes(old, change):
     return active, resumes
 
 
+def _readable_schedule(old, number, slot, slots):
+    """変更薬にも同包薬にも、調剤時の版で同じ時点と日程の確認を求める。"""
+    line = old["lines"][number - 1]
+    return (slot in slots and not old.get("unreadable_targets") and line["line_kind"] == "regular"
+            and number not in old["_unverified_schedules"] and not any(pharmacy_directions.spacing(line)))
+
+
 def _spans(old, number, slot, start, end):
     """同じ服用時点の指示を個別に照合し、指示の合間を旧行の期間で埋めない。"""
     line = old["lines"][number - 1] if positive(number) and number <= len(old["lines"]) else None
@@ -90,8 +97,7 @@ def _spans(old, number, slot, start, end):
         lower, upper = max(start, first or start), min(end, last or end)
         if lower <= upper:
             daily = (period["mark"] == "period" and not period.get("start_substituted") and not period.get("non_daily")
-                     and slot in slots and not old.get("unreadable_targets") and line["line_kind"] == "regular"
-                     and not any(pharmacy_directions.spacing(line)))
+                     and _readable_schedule(old, number, slot, slots))
             yield lower, upper, daily
 
 
@@ -171,8 +177,7 @@ def _companion_periods(old, number, slot):
     slots = expected.line_timings(line)
     if slots and slot not in slots:
         return
-    readable = (slot in slots and not old.get("unreadable_targets") and line["line_kind"] == "regular"
-                and not any(pharmacy_directions.spacing(line)))
+    readable = _readable_schedule(old, number, slot, slots)
     # 時点が未入力でも、夕だけの指示を朝の包へ広げない。包の時点は指示を絞るためだけに使う。
     for timing, pending, rules in expected.timing_schedules(old, number, slots or [slot]):
         if timing and timing != slot:
@@ -410,6 +415,7 @@ def review_scope(old, changes, observations, *, handling=None, with_change_numbe
     """指定された各版を独立に照合する。訂正・取消・後着の記録で過去の参照を書き換えない。"""
     if old.get("void_kind") == "wrong_patient":
         return []
+    old = checked_course(old)
     patient = old["patient_id"]
     rows = [row for row in observations if row["patient_id"] == patient]
     editions = {_edition(rx): rx for rx in changes if rx["patient_id"] == patient and rx.get("void_kind") != "wrong_patient"}

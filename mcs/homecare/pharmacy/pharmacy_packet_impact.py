@@ -6,7 +6,7 @@ import pharmacy_expected as expected
 import pharmacy_home_observations as home
 import pharmacy_pack_review_input as review_input
 import pharmacy_pack_review_scope as scope
-from pharmacy_packet_calendar import dose_calendar
+from pharmacy_packet_calendar import checked_course, dose_calendar
 import pharmacy_packet_evidence as evidence
 
 
@@ -78,6 +78,7 @@ def _moments(old, change, items, number, target, source, pending):
 
 
 def _plan(old, changes, targets, details, pending, names):
+    old = checked_course(old)
     positions = scope.stored_positions(old)
     origin = old["prescription_id"], old["version"], old["instruction_version"]
     if not positions:

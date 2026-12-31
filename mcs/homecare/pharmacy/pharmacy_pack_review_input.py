@@ -259,7 +259,7 @@ def collect(db, rx, observations):
         if not matches_course(db, old, order):
             incomplete = True
             continue
-        old = dict(old, instruction_version=order["instruction_version"])
+        old = pack_scope.checked_course(dict(old, instruction_version=order["instruction_version"]))
         if courses[origin]["voided_at"] is not None:
             old["voided_at"] = courses[origin]["voided_at"]
         selected = changes if origin == key else {key}
