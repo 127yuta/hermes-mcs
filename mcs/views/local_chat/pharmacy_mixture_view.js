@@ -65,9 +65,15 @@ function rxMixtureGroups(model, active) {
   return [...numbered.values(), ...separate];
 }
 
-function rxMixtureField(part) {
+function rxMixtureField(part, dosage) {
   if (part?.product_quantity) return "product_quantity_amount";
   if (part?.ingredient_quantity) return "ingredient_quantity_amount";
+  // A tube's contents and the number prescribed are separate inputs.
+  const unit = dosage?.unit;
+  if (unit && part?.quantity?.unit !== unit) {
+    if (unit === "本" && part?.tube_count) return "tube_count";
+    if (part?.tube_size?.unit === unit) return "tube_size_amount";
+  }
   if (part?.quantity) return "quantity_amount";
   if (part?.ratio) return "ratio";
   if (part?.tube_size) return "tube_size_amount";
@@ -101,7 +107,7 @@ function rxReviewMixAmounts(checks, submitted, corrections) {
     const amount = rxRecordedQuantity(dosage.amount, dosage.unit);
     const amounts = rxInstructionLine("処方量 " + amount,
       ...rxInstructionComponentFields(part, order.value));
-    const field = !part.quantity && part.tube_size ? "tube_size_amount" : rxMixtureField(part);
+    const field = rxMixtureField(part, dosage);
     const target = {kind: "instructions", item, component: entry.row, field, recheck: true};
     if (comparison === "exceeds") {
       target.warning = rxInstructionLine(label, amounts, "配合量が処方量を超えています。原本を確認し、量を直してください。");
@@ -128,7 +134,7 @@ function rxReviewMixAmounts(checks, submitted, corrections) {
 
 function rxMixtureComponent(row, part, entry, jump, multiple) {
   const {item, number} = entry;
-  const field = rxMixtureField(part);
+  const field = rxMixtureField(part, row.line.dosage);
   const label = (multiple ? "追加指示" + number + "の" : "") + "原料";
   const text = part && rxInstructionComponentFields(part, item.value).join(" ");
   const detail = el("span", null, "rx-mix-detail");

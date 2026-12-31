@@ -2189,7 +2189,7 @@ function rxPrepEditor(grid, unmark) {
     const statusSelect = rxSelect("ix_status", {"": "状態を選択", ...RX_IX_STATES}, existing?._needsReconfirm ? "" : existing?.status);
     const change = existing && changedTarget(existing, rows);
     const blocked = existing && (unsupported(existing) ? unreadableWarning : change === "target" ? targetWarning(existing, true) : "");
-    if (component?.recheck) {
+    if (component?.recheck && change === "amount") {
       // A changed amount is absent from the dispensing view until it is checked.
       // Use the exact material captured by the saving review, never its old position.
       if (blocked || !targetRows(existing, rows).includes(component.source) ||

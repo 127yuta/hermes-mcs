@@ -1224,15 +1224,17 @@ async function checkTopicalPartial(pharmacist) {
   }, pharmacist);
 }
 
-async function checkTopicalReturn(blocked) {
+async function checkTopicalReturn(blocked, fromTable = false) {
   await topicalCorrection(async ({h, form, grid, row, check, submit}) => {
     h.type(form, blocked ? "15" : "25", row.inputs.amount);
     await submit([{...check, comparison: blocked ? "exceeds" : "partial"}], ({controls}) => {
-      button(controls.find(node => node.querySelector?.('[name="mix_recheck_2_4"]')), "4行目の原料を直す").click();
+      if (fromTable) mixture(reviewTable(controls), 2).querySelectorAll(".rx-mix-component")[1].click();
+      else button(controls.find(node => node.querySelector?.('[name="mix_recheck_2_4"]')), "4行目の原料を直す").click();
       return null;
     });
     assert.equal(h.reviews.length, blocked ? 0 : 1);
     assert.equal(h.updated().length, 0);
+    assert.ok(grid.instructionInput, "the review returned to the live instruction editor");
     assert.equal(document.activeElement.name, "ix_line_4_quantity_amount");
     assert.equal(document.activeElement.value, "20");
     if (blocked) assert.match(content(grid.instructionPanel), /処方量 15g.*配合量が処方量を超え/s);
@@ -1244,6 +1246,22 @@ async function checkTopicalReturn(blocked) {
     await submit(undefined, ({collect}) => collect());
     assert.equal(h.updated().length, 1);
     assert.ok(!Object.hasOwn(h.updated()[0][1], "mix_recheck"));
+  });
+}
+
+async function checkTopicalTubes() {
+  await topicalCorrection(async ({h, grid, row, check, submit}) => {
+    h.type(grid.table, "2", row.inputs.amount);
+    await submit([{...check, comparison: "exceeds"}]);
+    assert.equal(h.updated().length, 0);
+    assert.equal(document.activeElement.name, "ix_line_4_tube_count");
+    assert.equal(document.activeElement.value, "3");
+    assert.match(content(grid.instructionPanel), /処方量 2本.*チューブ数 3本.*配合量が処方量を超え/s);
+  }, true, rx => {
+    const material = rx.instructions[1].value.components[0];
+    delete material.quantity;
+    material.tube_count = 3;
+    Object.assign(rx.lines[3].dosage, {amount: "3", unit: "本"});
   });
 }
 
@@ -1328,6 +1346,8 @@ module.exports = [
     () => checkTopicalPartial(pharmacist)))),
   whenPharmacy(collected("配合量が処方量を超えた原料の欄へ戻り、訂正後は確認を使い回さない", () => checkTopicalReturn(true))),
   whenPharmacy(collected("保存前の確認から空行や同名薬を飛ばして該当する配合量を直す", () => checkTopicalReturn(false))),
+  whenPharmacy(collected("処方量の変更後も保存前の調剤別から同じ原料を直す", () => checkTopicalReturn(false, true))),
+  whenPharmacy(collected("処方した本数を超えるときはチューブ数を直す", checkTopicalTubes)),
   whenPharmacy(collected("所属の違う原料、重複した照合、権限変更や薬の差し替えは保存しない", checkTopicalGuard)),
   whenPharmacy(collected("原文の混合比を先に照合し、変更した原料だけに部分使用を明示する", checkTopicalGroupRatio)),
   whenPharmacy(collected("異なる単位やチューブの記載を換算せず、原料ごとの確認を全件求める", checkTopicalAlternatives)),

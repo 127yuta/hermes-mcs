@@ -143,7 +143,8 @@ function rxViewReference(grid, ref, submitted) {
   const at = member && {timing, member: source(member)};
   const item = number && (submitted ? submitted.references : grid.instructions)[number - 1];
   // A material of a mixture is one field of its instruction.
-  if (ref.component) return {item, kind: "instructions", component: source(ref.component), field: ref.field};
+  if (ref.component) return {item, kind: "instructions", component: source(ref.component), field: ref.field,
+    recheck: Boolean(submitted)};
   if (number) return {item, kind: "instructions", rule: ref.rule, ...at};
   const kind = group ? "prep_groups" : "mixes";
   const index = group?.group_no ?? mix?.mix_no;
