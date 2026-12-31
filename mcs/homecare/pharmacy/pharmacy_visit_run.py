@@ -93,10 +93,14 @@ def _followup(db, ctx, patient, visit, episode_id, receipts, receipt_state="unkn
         delivery_reason = "delivery_partial"
     elif not deliveries:
         delivery_reason = "no_delivery_work"
+    dispensing_work = _work("dispensing", [(o["order_id"], "blocked" if o["stale"] else "done" if o["ready"] else "open")
+                                           for o in own_orders], reason=order_reason)
+    # 指図のない入力済み処方が残るのに既存の指図だけ済みでも、調剤は終わっていない。
+    if unlinked and dispensing_work["state"] == "done":
+        dispensing_work["state"] = "open"
     return [
         _work("entry", [(key, "done" if rx else "open") for key, rx in receipts], reason=entry_reason),
-        _work("dispensing", [(o["order_id"], "blocked" if o["stale"] else "done" if o["ready"] else "open")
-                             for o in own_orders], reason=order_reason),
+        dispensing_work,
         _work("delivery", [(key, "open" if state == "in_progress" else state) for key, state in deliveries],
               reason=delivery_reason),
         *(_work(kind, [(key, "done" if state == "confirmed" else "open") for key, state in rows], required=True)
