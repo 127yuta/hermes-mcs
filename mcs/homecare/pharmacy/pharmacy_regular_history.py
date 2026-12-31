@@ -492,15 +492,18 @@ def carried_slots(pairs, here, there):
     return frozenset(found)
 
 
-def carried_to_rows(pairs, here, rows):
+def carried_to_rows(pairs, here, rows, declared=None):
     """引き継ぎ元の候補 rows(行番号と服用時点)ごとに、対応する組を返す。
 
     候補全体の時点と対応させるので、同じ時点を持つ行がある時点は別の時点の行へ結び付けない。同じ時点の
-    候補が複数あればすべてに、時点の無い候補には全部の組に対応させる。
+    候補が複数あればすべてに、時点の無い候補には全部の組に対応させる。元の番号で申告された行 declared の
+    時点が今回の行に残っていなければ、移した時点はその行にも対応させる。
     """
     mapped = carried_slots(pairs, here, {slot for slots in rows.values() for slot in slots})
     found = {key: frozenset(pair for pair in mapped if pair[1] in slots) if slots
              else carried_slots(pairs, here, ()) for key, slots in rows.items()}
+    if declared is not None and set(rows[declared]) - set(here):
+        found[declared] |= carried_slots(pairs, here, rows[declared])
     return {key: matched for key, matched in found.items() if matched}
 
 
@@ -606,7 +609,8 @@ def _links(db, cur, stopping):
 
     戻り値は (状態, 写し元の版, 行ごとの写し元の行, 行指定の写しか)。状態は "linked"・"lost"(監査や写し元を
     確認できない)・"end"。行の値は行番号、写していない行は None、対応を特定できない行は同じ製品の候補の集合、
-    製品も分からない行は "unknown"。
+    製品も分からない行は "unknown"。番号の行に無い時点を未使用の同じ製品の行が持つ場合は、番号の行を先頭に
+    その行を並べた組。
     """
     versions = audited_prescriptions(db, cur, cur["version"], retained_rows=True)
     if len(versions) != cur["version"] or not all(n in versions for n in range(1, cur["version"] + 1)):
@@ -658,9 +662,15 @@ def _links(db, cur, stopping):
         if (copied or index in raw_ids) and index not in claimed and (key := medication.product(line)) is not None:
             spare[key].add(index)
     for index, line in enumerate(cur_lines):
-        if links[index] is None and index not in new:
-            drug = medication.product(line)
-            links[index] = spare.get(drug, set()) if drug is not None else "unknown"
+        drug = medication.product(line)
+        if (linked := links[index]) is None:
+            if index not in new:
+                links[index] = spare.get(drug, set()) if drug is not None else "unknown"
+            continue
+        # 前回Doで行をまとめると番号は1行しか残らないので、その行に無い時点は持っている行で補う。
+        lacking = set(line_timings(line)) - set(line_timings(src_lines[linked - 1]))
+        if others := sorted(pos for pos in spare.get(drug, ()) if lacking & set(line_timings(src_lines[pos - 1]))):
+            links[index] = linked, *others
     return "linked", src, links, "regular_copy" in first
 
 
@@ -744,7 +754,8 @@ def check_copied_rows(db, rx, events, editions):
             if strict:
                 flagged_anchor.add(anchor)
             continue
-        positions = {found} if isinstance(found, int) else found or set()
+        declared = found[0] if isinstance(found, tuple) else None
+        positions = {found} if isinstance(found, int) else set(found or ())
         if strict:
             src_key = src["prescription_id"], src["version"]
             if src_key not in flagged_of:
@@ -753,7 +764,7 @@ def check_copied_rows(db, rx, events, editions):
                 flagged_anchor.add(anchor)
                 continue
         candidates = {src_pos: line_timings(src["lines"][src_pos - 1]) for src_pos in sorted(positions)}
-        for src_pos, moved in carried_to_rows(pairs, line_timings(line), candidates).items():
+        for src_pos, moved in carried_to_rows(pairs, line_timings(line), candidates, declared).items():
             ancestors[anchor].append((src, src_pos, since, moved))
             pending.append((anchor, src, src_pos, strict, True, since, moved, path | {src["prescription_id"]}))
     return flagged_anchor, list(_copy_stops(ancestors, unread, rx["prescription_id"], events, editions))

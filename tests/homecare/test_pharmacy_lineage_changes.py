@@ -225,11 +225,11 @@ class LineageChanges(TestCase):
         self.stop(old)
         self.assertEqual(self.held(following), ["morning"])
 
-    def automatic(self, current, day, lines):
+    def automatic(self, current, day, lines, **values):
         """次の処方を入力したときに、行ごとに開始日が自動で入るかを返す照会。"""
         key = self.db.execute("SELECT source_id FROM pharmacy_prescriptions WHERE prescription_id=?",
                               (current["prescription_id"],)).fetchone()[0]
-        body = {"values": self.w.values(day, lines, copied_from=current["prescription_id"]),
+        body = {"values": self.w.values(day, lines, copied_from=current["prescription_id"], **values),
                 "expected_source_version": current["version"], "expected_previous_key": f"source:{key}",
                 "regular_starts": True}
         return lambda: [row["decision"] == "auto_initial"
