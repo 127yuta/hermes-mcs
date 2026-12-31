@@ -1072,7 +1072,15 @@ function residualCourseControl(rx, position, current, answer, invalidate, eviden
   const read = async selected => {
     clear();
     const id = turn, days = answer?.days();
-    const live = () => id === turn && current() && open.isConnected && answer?.days() === days;
+    const owns = () => id === turn && open.isConnected && answer?.days() === days;
+    const live = () => owns() && current();
+    // Editing another medicine can temporarily prevent a split. Retire this comparison even then.
+    const received = () => {
+      if (!owns()) return false;
+      if (current()) return true;
+      fail("入力が変わりました。手持ちと期間をもう一度確認してください。");
+      return false;
+    };
     if (!live()) return;
     if (answer && !days) {
       report.append(el("p", "回答に合わせて変更後の日数を入力してください。", "hc-caution"));
@@ -1084,13 +1092,13 @@ function residualCourseControl(rx, position, current, answer, invalidate, eviden
     try {
       const {residual_course: offer} = await hcPost("pharmacy/prescription.preview",
         {id: rx.prescription_id, expected_version: rx.version, residual_course_preview: request}, {quiet: true});
-      if (!live()) return;
+      if (!received()) return;
       if (!residualOfferMatches(offer, rx, request, selected)) throw new Error();
       // Publish the choices together so a late failure cannot withdraw a period already used for comparison.
       let counts = [];
       if (offer.reason === "multiple_items" && !selected) {
         const data = evidence || await api("hc/pharmacy/residuals", {patient: rx.patient_id, prescription: rx.prescription_id, part: "evidence"});
-        if (!live()) return;
+        if (!received()) return;
         if (data.patient_id !== rx.patient_id || data.prescription_id !== rx.prescription_id ||
             data.version !== rx.version || data.reconciliation?.basis?.original_prescription?.voided !== false) throw new Error();
         counts = data.counts;
@@ -1104,7 +1112,7 @@ function residualCourseControl(rx, position, current, answer, invalidate, eviden
         report.append(select);
       }
     } catch {
-      if (live()) fail("処方・残薬・回答を照合できません。最新の記録を確認してください。");
+      if (owns()) fail("処方・残薬・回答を照合できません。最新の記録を確認してください。");
     }
   };
   open.onclick = () => read();

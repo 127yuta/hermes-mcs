@@ -649,29 +649,37 @@ async function checkResidualCourse() {
     assert.ok(!button(area, action));
 
     // Even when shortening is available, the record list can still reject the offered prescription.
-    let rejectCounts;
-    h.answers[route] = () => new Promise((_, reject) => {rejectCounts = reject;});
-    h.writes[preview] = () => reply({...answer, status: "review", reason: "multiple_items",
-      item_key: null, item_version: null, requested_days: null, periods: {shorten: offer.periods.shorten}});
-    const waiting = check.onclick();
-    await settle();
-    assert.match(content(area), /手持ちと処方を照合しています/);
-    assert.equal(options().length, 0);
-    // An ordinary split without a period can still be compared while the lookup is pending.
-    h.writes[preview] = () => splitResponse(rx);
-    await compare.onclick();
-    assert.deepEqual(h.posts.at(-1)[1].rp_split_preview.days_by_line, [{position: 1, days: 21}]);
-    const pendingApply = button(area, action);
-    assert.ok(pendingApply);
-    rejectCounts(new Error("offline"));
-    await waiting;
-    assert.match(content(area), /処方・残薬・回答を照合できません/);
-    assert.equal(options().length, 0);
-    assert.ok(!button(area, action));
-    await pendingApply.onclick();
-    assert.ok(!grid.rpSplit);
-    assert.equal(input.value, "21");
-    assert.deepEqual(grid.collect(), before);
+    for (const editing of [false, true]) {
+      let rejectCounts;
+      h.answers[route] = () => new Promise((_, reject) => {rejectCounts = reject;});
+      h.writes[preview] = () => reply({...answer, status: "review", reason: "multiple_items",
+        item_key: null, item_version: null, requested_days: null, periods: {shorten: offer.periods.shorten}});
+      const waiting = check.onclick();
+      await settle();
+      assert.match(content(area), /手持ちと処方を照合しています/);
+      assert.equal(options().length, 0);
+      // An ordinary split without a period can still be compared while the lookup is pending.
+      h.writes[preview] = () => splitResponse(rx);
+      await compare.onclick();
+      assert.deepEqual(h.posts.at(-1)[1].rp_split_preview.days_by_line, [{position: 1, days: 21}]);
+      const pendingApply = button(area, action);
+      assert.ok(pendingApply);
+      if (editing) {
+        h.type(form, "合成の変更中", comment);
+        assert.ok(!grid.canSplit());
+      }
+      rejectCounts(new Error("offline"));
+      await waiting;
+      if (editing) h.type(form, original, comment);
+      assert.ok(grid.canSplit());
+      assert.match(content(area), /処方・残薬・回答を照合できません/);
+      assert.equal(options().length, 0);
+      assert.ok(!button(area, action));
+      await pendingApply.onclick();
+      assert.ok(!grid.rpSplit);
+      assert.equal(input.value, "21");
+      assert.deepEqual(grid.collect(), before);
+    }
 
     h.answers[route] = data;
     h.writes[preview] = () => reply(answer);
