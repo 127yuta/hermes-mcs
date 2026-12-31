@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "前回交付しなかった薬の根拠と元の処方を照合",
+  "summary": "非交付の根拠を表示用に照合するときは、閲覧できる元の処方の薬名と規格、残薬調整をした処方の日付を使います。通常の保存版ではこの根拠をまだ取得できません。",
+  "upgrade": "追加の操作はありません。",
+  "details": [
+    "今回の薬の並びや別の版から規格を補いません。調整が複数あっても同じ元の薬を一つにまとめ、個別の記録は残します。",
+    "この照合で処方に薬を追加したり、確認済みにしたりすることはありません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_zero_dispense_followups.py",
+    "mcs/homecare/pharmacy/pharmacy_source_comparison_view.py",
+    "tests/homecare/test_pharmacy_source_comparison_view.py"
+  ]
+}
