@@ -122,6 +122,7 @@ CLINICAL_CONFIRM = {"pharmacy/visit-run.finish", "pharmacy/checklist.decide", "p
                     "pharmacy/care-plan.confirm", "pharmacy/care-plan.revise", "pharmacy/prescription.confirm-periods",
                     "pharmacy/residual.preview", "pharmacy/residual.use", "pharmacy/residual.cancel-use",
                     "pharmacy/inquiry.send", "pharmacy/inquiry.resolve",
+                    "pharmacy/zero-dispense.save", "pharmacy/zero-dispense.cancel",
                     "pharmacy/matching.review", "pharmacy/outcome.record",
                     "pharmacy/problem.create", "pharmacy/problem.update", "pharmacy/problem.close",
                     "pharmacy/problem.reopen", "pharmacy/problem.link", "pharmacy/problem.unlink",

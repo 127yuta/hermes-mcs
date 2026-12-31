@@ -8,7 +8,7 @@ from pharmacy_sources import group_key
 
 _SOURCE = ("source_prescription_id", "source_prescription_version", "source_position")
 _RESOLVED = ("stop", "switch", "replace", "transfer")
-_CLOSED = {"cancelled", "withdrawn", "ended"}
+_CLOSED = {"cancelled", "withdrawn", "ended", "not_continuing"}
 _EVIDENCE = ("adjustment_id", "version", "prescription_id", "prescription_version", "inquiry_id", "inquiry_version", "outcome")
 
 
@@ -62,6 +62,8 @@ def _basis(record, source, previous, current, inquiry):
         return "origin_unknown"
     if record.get("scope") != "linked":
         return "scope_unknown"
+    if record.get("role") == "not_continue":
+        return "not_continuing"
     if source["voided_at"] is not None or source["version"] != record["source_prescription_version"]:
         return "source_changed"
     if _unread(source) or _unread(current):
