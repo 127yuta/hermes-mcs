@@ -1044,6 +1044,13 @@ async function checkCareSearch() {
     top.rememberSearch("合成", "all", "relevance", null);
     timers.at(-1)();
     assert.equal(top.takeSearch(), null);
+    const savedGen = run("state.generation");
+    try {
+      run('state.generation = "gen-a"');
+      top.rememberSearch("合成", "all", "relevance", null);
+      run('state.generation = "gen-b"');
+      assert.equal(top.takeSearch(), null, "a snapshot generation change forgets remembered top search");
+    } finally {run("state").generation = savedGen;}
     tool.cancel();
   } finally {
     Object.assign(sandbox, previous);
@@ -1852,6 +1859,165 @@ async function checkLoopAdoptionCard() {
   run('hc.resident = false; hc.user = null; hc.enabled = false; state.project = null');
 }
 
+async function checkSummarySearchRetention() {
+  const run = code => vm.runInContext(code, sandbox);
+  const home = run("hc"), st = run("state");
+  const prevApi = sandbox.api, prevAbort = sandbox.AbortController, prevHidden = document.hidden;
+  const savedHc = {summary: home.summary, enabled: home.enabled, resident: home.resident, readOnly: home.readOnly,
+    actor: home.actor, user: home.user, staffAdmin: home.staffAdmin, scope: home.scope, scopeResolved: home.scopeResolved,
+    officeWide: home.officeWide, personalViewer: home.personalViewer, meta: home.meta};
+  const savedGen = st.generation;
+  const panel = document.getElementById("panel-view");
+  const select = text => button(panel, text).onclick();
+  const calls = [];
+  let searchSeq = 0, failSearch = false;
+  try {
+    sandbox.AbortController = AbortController;
+    Object.assign(home, {summary: true, enabled: true, resident: true, readOnly: false, actor: 10,
+      user: {staff_id: 10, admin: false}, staffAdmin: false, scope: "mine",
+      scopeResolved: {patients: [3], projects: [101]}, officeWide: false, personalViewer: false,
+      meta: {...home.meta, write_level: "clinical_confirm"}});
+    st.generation = "gen-1";
+    sandbox.api = async (kind, params = {}) => {
+      calls.push([kind, {...params}]);
+      if (kind === "summaries") return {items: [], next_cursor: null};
+      if (kind === "search-all") {
+        if (failSearch) throw new Error("合成の検索失敗");
+        const seq = ++searchSeq;
+        return {
+          items: [{source: "chat", patient_name: "合成 患者", project_id: 101, message_id: 500,
+            excerpt: `合成根拠#${seq}`}],
+          groups: [{source: "chat", count: 1, more: false}],
+        };
+      }
+      if (kind === "drug-search") return {items: [{name: "合成薬"}]};
+      return {items: []};
+    };
+
+    const visBefore = (listeners.visibilitychange || []).length;
+    await run("showSummaries()");
+    await tick();
+    const searchBox = find(panel, node => node.className.split(" ").includes("care-search"));
+    const drugBox = find(panel, node => node.className.split(" ").includes("summary-drug-search"));
+    const input = searchBox.querySelector("input");
+    const [group, order] = searchBox.querySelectorAll("select");
+
+    // 1. Search in 全体検索 -> switch to 薬剤辞書検索 -> return to 全体検索 within 120s:
+    //    results/excerpts are discarded immediately on leave, nothing sent to drug-search, and fresh search runs on return.
+    select("全体検索");
+    input.value = "合成";
+    input.oninput();
+    group.value = "chat";
+    await group.onchange();
+    order.value = "latest";
+    await order.onchange();
+    await tick();
+    assert.match(content(searchBox), /合成根拠#2/);
+    const searchCallsBeforeLeave = calls.filter(([k]) => k === "search-all").length;
+
+    select("薬剤辞書検索");
+    assert.equal(input.value, "", "hidden search input does not keep query text in DOM");
+    assert.doesNotMatch(content(searchBox), /合成根拠#2/, "previous excerpts are discarded immediately on leave");
+    assert.equal(drugBox.querySelector("input").value, "", "query is never copied to drug search");
+    assert.equal(calls.filter(([k]) => k === "drug-search").length, 0, "drug search is never auto-triggered");
+
+    select("全体検索");
+    await tick();
+    assert.equal(input.value, "合成");
+    assert.equal(group.value, "chat");
+    assert.equal(order.value, "latest");
+    assert.equal(calls.filter(([k]) => k === "search-all").length, searchCallsBeforeLeave + 1, "runs a fresh re-search on return");
+    assert.match(content(searchBox), /合成根拠#3/);
+    assert.doesNotMatch(content(searchBox), /合成根拠#2/);
+
+    // 2. Typed-only query (not submitted) restores inputs without unsolicited API search.
+    const countBeforeTyped = calls.filter(([k]) => k === "search-all").length;
+    input.value = "合成入力のみ";
+    input.oninput();
+    select("薬剤辞書検索");
+    select("全体検索");
+    await tick();
+    assert.equal(input.value, "合成入力のみ");
+    assert.equal(calls.filter(([k]) => k === "search-all").length, countBeforeTyped);
+
+    // 3. Explicit clear, screens group, 120s expiry, document.hidden, generation/actor/scope/permission changes all forget.
+    searchBox.querySelector(".search-clear").onclick();
+    select("薬剤辞書検索");
+    select("全体検索");
+    assert.equal(input.value, "", "explicit clear forgets");
+
+    input.value = "設定"; input.oninput();
+    group.value = "screens"; await group.onchange();
+    select("薬剤辞書検索");
+    select("全体検索");
+    assert.equal(input.value, "", "screens group is never retained");
+
+    input.value = "合成期限"; input.oninput();
+    select("薬剤辞書検索");
+    timers.at(-1)();
+    select("全体検索");
+    assert.equal(input.value, "", "120s timer expiry forgets");
+
+    input.value = "合成非表示"; input.oninput();
+    select("薬剤辞書検索");
+    document.hidden = true;
+    for (const handler of [...(listeners.visibilitychange || [])]) handler();
+    document.hidden = false;
+    select("全体検索");
+    assert.equal(input.value, "", "document.hidden forgets suspended query");
+
+    input.value = "合成表示中非表示"; input.oninput();
+    document.hidden = true;
+    for (const handler of [...(listeners.visibilitychange || [])]) handler();
+    document.hidden = false;
+    assert.equal(input.value, "", "document.hidden clears visible inline search");
+
+    for (const mutate of [
+      () => {st.generation = "gen-2";},
+      () => {home.actor = 11;},
+      () => {home.scopeResolved = {patients: [3], projects: [101]};},
+      () => {home.readOnly = true;},
+      () => {home.staffAdmin = true;},
+      () => {home.meta = {...home.meta, write_level: "read_only"};},
+    ]) {
+      st.generation = "gen-1"; home.actor = 10; home.readOnly = false; home.staffAdmin = false;
+      home.scopeResolved = {patients: [3], projects: [101]};
+      home.meta = {...home.meta, write_level: "clinical_confirm"};
+      searchBox.checkScope();
+      input.value = "合成境界"; input.oninput();
+      select("薬剤辞書検索");
+      mutate();
+      select("全体検索");
+      assert.equal(input.value, "", "guard mismatch must forget retained condition");
+    }
+
+    // 4. Failed fresh re-search on return shows readProblem and never revives previous excerpts.
+    st.generation = "gen-1"; home.actor = 10; home.readOnly = false; home.staffAdmin = false;
+    home.meta = {...home.meta, write_level: "clinical_confirm"};
+    searchBox.checkScope();
+    input.value = "合成失敗"; input.oninput();
+    await searchBox.querySelector("form").onsubmit({preventDefault() {}});
+    await tick();
+    select("薬剤辞書検索");
+    failSearch = true;
+    select("全体検索");
+    await tick();
+    assert.match(content(searchBox), /全体検索に失敗しました/);
+    assert.doesNotMatch(content(searchBox), /合成根拠#/);
+    failSearch = false;
+
+    // Leaving summary screen cleans up visibilitychange listener.
+    run("hcTurn()");
+    assert.equal((listeners.visibilitychange || []).length, visBefore, "summary screen exit removes visibilitychange listener");
+  } finally {
+    document.hidden = prevHidden;
+    sandbox.api = prevApi;
+    sandbox.AbortController = prevAbort;
+    Object.assign(home, savedHc);
+    st.generation = savedGen;
+  }
+}
+
 module.exports = [
   direct(checkOpenMcsMissingKeepsTarget),
   direct(checkDirectPatientTargets),
@@ -1859,6 +2025,7 @@ module.exports = [
   direct(checkSummaryScreen),
   direct(checkSummaryRequests),
   direct(checkCareSearch),
+  direct(checkSummarySearchRetention),
   direct(checkCareThreadSearch),
   direct(checkModuleSearchKinds),
   direct(checkRegisterSearch),

@@ -42,6 +42,22 @@ function careSearchGroups() {
   return groups;
 }
 
+const CARE_SEARCH_MEMORY_MS = 120000;
+function careSearchRetentionGuard() {
+  const inScope = careScopeGuard();
+  const generation = typeof state !== "undefined" ? state.generation : undefined;
+  const {staffAdmin, officeWide, summary, personalViewer} = hc;
+  const writeLevel = hc.meta?.write_level;
+  const groupsKey = careSearchGroups().join(",");
+  return () => inScope() &&
+    (typeof state === "undefined" || state.generation === generation) &&
+    hc.staffAdmin === staffAdmin &&
+    hc.officeWide === officeWide &&
+    hc.summary === summary &&
+    hc.personalViewer === personalViewer &&
+    hc.meta?.write_level === writeLevel &&
+    careSearchGroups().join(",") === groupsKey;
+}
 function checkCareSearchScope() {
   $("open-search-all")?.checkSearchScope?.();
   for (const box of document.querySelectorAll?.(".care-search") || []) box.checkScope?.();
@@ -68,9 +84,8 @@ function installCareSearch() {
   button.rememberSearch = (q, group, order, key) => {
     forget();
     if (closingSession || document.hidden || !q || group === "screens") return;
-    const lifetime = 120000;
-    recent = {q, group, order, key, current: careScopeGuard(), until: Date.now() + lifetime};
-    expiry = setTimeout(forget, lifetime);
+    recent = {q, group, order, key, current: careSearchRetentionGuard(), until: Date.now() + CARE_SEARCH_MEMORY_MS};
+    expiry = setTimeout(forget, CARE_SEARCH_MEMORY_MS);
     button.dataset.resume = "1";
     button.title = "直前の条件で再検索（⌘K / Ctrl+K）";
     button.setAttribute("aria-label", "全体検索・直前の条件で再検索");
@@ -719,9 +734,21 @@ function careSearchSection(current, close = null) {
   box.append(el("div", null, "search-toolbar", head, form), controls, body);
 
   let inScope, groups, requested, filterLayout, broad = null;
+  let suspended = null, suspendExpiry = null;
   const reads = sectionRuntime({index: 0}, "index");
   const active = () => box.isConnected && !box.hidden && current() && inScope();
   const lookup = bindDebouncedSearch(input, () => requested, () => search(), {delay: 300, enabled: active});
+  function forgetSuspended() {
+    if (!suspended) return;
+    clearTimeout(suspendExpiry);
+    suspendExpiry = null;
+    suspended = null;
+  }
+  function checkSuspended() {
+    if (suspended && (!suspended.current() || document.hidden || closingSession || Date.now() >= suspended.until)) {
+      forgetSuspended();
+    }
+  }
   function stopRead() {
     reads.cancel();
     filterLayout?.disconnect();
@@ -734,7 +761,29 @@ function careSearchSection(current, close = null) {
     broad = null;
     requested = "";
   }
-  current.signal?.addEventListener?.("abort", cancel, {once: true});
+  const onVisibility = () => {
+    if (document.hidden) {
+      forgetSuspended();
+      if (!box.hidden) start();
+    } else checkSuspended();
+  };
+  const onPageHide = () => {
+    forgetSuspended();
+    cancel();
+    start();
+  };
+  if (!close) {
+    document.addEventListener?.("visibilitychange", onVisibility);
+    globalThis.addEventListener?.("pagehide", onPageHide);
+  }
+  current.signal?.addEventListener?.("abort", () => {
+    forgetSuspended();
+    if (!close) {
+      document.removeEventListener?.("visibilitychange", onVisibility);
+      globalThis.removeEventListener?.("pagehide", onPageHide);
+    }
+    cancel();
+  }, {once: true});
   function start() {
     cancel();
     inScope = careScopeGuard();
@@ -746,6 +795,40 @@ function careSearchSection(current, close = null) {
         .map(([source, label]) => new Option(label, source)));
     group.value = "all"; order.value = "relevance"; input.value = "";
     syncGroup();
+    prompt();
+  }
+  function reset() {
+    forgetSuspended();
+    start();
+  }
+  // Temporarily hold only the search conditions across sibling tabs of まとめ配信
+  // under the same retention window and guards as the top bar; discard all results immediately.
+  function suspend() {
+    forgetSuspended();
+    const q = input.value.trim(), picked = group.value, sort = order.value;
+    const remember = !closingSession && !document.hidden && active() && Boolean(q) && picked !== "screens";
+    const searched = remember && requested === q;
+    start();
+    if (!remember) return;
+    suspended = {
+      q, group: picked, order: sort, searched,
+      current: careSearchRetentionGuard(),
+      until: Date.now() + CARE_SEARCH_MEMORY_MS,
+    };
+    suspendExpiry = setTimeout(forgetSuspended, CARE_SEARCH_MEMORY_MS);
+  }
+  function restore() {
+    checkSuspended();
+    const saved = suspended;
+    forgetSuspended();
+    if (!saved || !active() || saved.group !== "all" && !groups.has(saved.group)) return;
+    input.value = saved.q;
+    group.value = saved.group;
+    order.value = saved.order;
+    syncGroup();
+    clear.hidden = !input.value;
+    submit.disabled = !input.value.trim();
+    if (saved.searched) return search(false);
     prompt();
   }
   function prompt() {
@@ -768,7 +851,9 @@ function careSearchSection(current, close = null) {
     body.replaceChildren(help);
   }
   box.checkScope = () => {
+    checkSuspended();
     if (inScope()) return;
+    forgetSuspended();
     cancel();
     if (close) close(); else start();
   };
@@ -783,7 +868,7 @@ function careSearchSection(current, close = null) {
   }
   input.oninput = changed;
   clear.onclick = () => {
-    cancel(); input.value = ""; prompt(); input.focus();
+    forgetSuspended(); cancel(); input.value = ""; prompt(); input.focus();
   };
   function filter(source) {
     group.value = source;
@@ -1026,7 +1111,7 @@ function careSearchSection(current, close = null) {
     focusResult(choices[next] || input, "nearest");
   });
   start();
-  return {box, input, cancel, reset: start, resume};
+  return {box, input, cancel, reset, suspend, restore, resume};
 }
 hcNav.checkCareSearchScope = (...args) => checkCareSearchScope(...args);
 hcNav.installCareSearch = (...args) => installCareSearch(...args);
