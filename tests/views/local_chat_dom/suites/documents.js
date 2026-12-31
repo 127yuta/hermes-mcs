@@ -2144,6 +2144,237 @@ async function checkDocumentBundlePrint() {
   });
 }
 
+// 確定した文書が31件以上でも、対象を選べばまとめて印刷できる。選ぶまでは何も読まず、選んでいない文書は最後まで読まない。
+async function checkDocumentPrintChoice() {
+  await withList(async h => {
+    const hc = run("hc"), listApi = sandbox.api;
+    const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction,
+      showPrintPreview: sandbox.showPrintPreview, showNotice: sandbox.showNotice};
+    // ブラウザーと同じく、入れ替えで外れた部品は切り離された状態になる。
+    const proto = Object.getPrototypeOf(document.createElement("div")), replaceChildren = proto.replaceChildren;
+    const drop = node => {node.isConnected = false; for (const child of node.children || []) drop(child);};
+    proto.replaceChildren = function(...nodes) {for (const child of this.children) drop(child); return replaceChildren.apply(this, nodes);};
+    const row = id => summary({document_id: id, status: "confirmed", confirmed_version: 1, version: 3,
+      visit_id: 100 + id, visit_date: "2026-12-01"});
+    let calls, posts, papers, reviews, active, peak, answer, checkSheet;
+    const paths = path => calls.filter(([name]) => name === path).map(([, params]) => params.id);
+    sandbox.api = async (path, params) => {
+      if (!["hc/document-version", "hc/document-review"].includes(path)) return listApi(path, params);
+      calls.push([path, {...params}]);
+      peak = Math.max(peak, ++active);
+      try {
+        await new Promise(resolve => setImmediate(resolve));
+        if (params.bundle) return {digests: params.bundle.split(",").map(() => "a".repeat(64))};
+        const special = answer?.(path, params);
+        if (special) return special;
+        if (path === "hc/document-review") return {issues: [], notices: [], digest: "a".repeat(64)};
+        const item = h.rows.find(entry => entry.document_id === params.id);
+        return {record: confirmedVersion({document_id: params.id, confirmed_version: item.confirmed_version, version: item.version})};
+      } finally {active--;}
+    };
+    sandbox.hcPost = async (op, body) => {
+      posts.push([op, JSON.parse(JSON.stringify(body))]);
+      return {records: body.documents.map(entry => confirmedVersion({document_id: entry.id,
+        confirmed_version: entry.confirmed_version, version: entry.expected_version, output_id: entry.id}))};
+    };
+    sandbox.reviewAction = async review => {reviews.push(review); return checkSheet;};
+    sandbox.showPrintPreview = (title, trigger, ...sheets) => {
+      const sheet = {title, sheets, requirePrintCheck(check) {this.check = check;}};
+      papers.push(sheet);
+      return sheet;
+    };
+    sandbox.showNotice = () => {};
+    const start = async (count, options) => {
+      Object.assign(h, {rows: Array.from({length: count}, (_, i) => row(i + 1))});
+      calls = []; posts = []; papers = []; reviews = []; active = peak = 0; answer = null; checkSheet = true;
+      return list(options);
+    };
+    const boxes = view => findAll(view.querySelector(".document-bundle") || view, node => node.type === "checkbox");
+    const pick = (view, id, checked = true) => {
+      const box = boxes(view)[id - 1];
+      box.checked = checked;
+      box.onchange();
+    };
+    const buttons = view => findAll(view, node => /^button$/i.test(node.tagName) && /まとめて印刷|件を印刷/.test(content(node))).map(node => content(node).trim());
+    const wrong = async (name, check) => {
+      try {await check();}
+      catch (error) {failures.push(`${name}: ${error.message}`);}
+      finally {for (const node of [...document.body.querySelectorAll(".patient-documents")]) node.remove();}
+    };
+    const failures = [];
+    try {
+      await wrong("件数ごとの入口", async () => {
+        for (const [count, names] of [[1, []], [2, ["確定した2件をまとめて印刷"]], [30, ["確定した30件をまとめて印刷"]], [31, []]]) {
+          const view = await start(count);
+          assert.deepEqual(buttons(view), names, `${count}件`);
+          assert.equal(Boolean(button(view, "対象を選ぶ")), count === 31, `${count}件の「対象を選ぶ」`);
+          if (count === 31) assert.match(content(view), /確定した文書は31件です。まとめて印刷できるのは1回に30件までです。/);
+          view.remove();
+        }
+      });
+      await wrong("30件は同時に3件まで読む", async () => {
+        const view = await start(30);
+        checkSheet = false;
+        await button(view, "確定した30件をまとめて印刷").onclick();
+        const all = Array.from({length: 30}, (_, i) => i + 1);
+        assert.deepEqual([paths("hc/document-version"), paths("hc/document-review")], [all, all]);
+        assert.equal(peak, 3);
+        assert.deepEqual([reviews.length, posts.length, papers.length], [1, 0, 0], "取り消すと記録も印刷もしない");
+      });
+      await wrong("選んだ2件だけ", async () => {
+        const view = await start(31);
+        const choose = button(view, "対象を選ぶ");
+        choose.onclick();
+        assert.equal(choose.getAttribute("aria-expanded"), "true");
+        assert.equal(boxes(view).length, 31);
+        assert.equal(boxes(view).filter(box => box.checked).length, 0, "先頭から勝手に選ばない");
+        assert.deepEqual([calls.length, buttons(view)], [0, []], "選ぶ前は何も読まない");
+        assert.match(content(view), /0件を選択中（1回に1〜30件）/);
+        pick(view, 2); pick(view, 31);
+        assert.match(content(view), /2件を選択中/);
+        assert.equal(calls.length, 0);
+        checkSheet = false;
+        await button(view, "選んだ2件を印刷").onclick();
+        assert.deepEqual([paths("hc/document-version"), paths("hc/document-review")], [[2, 31], [2, 31]], "選んでいない文書は読まない");
+        assert.deepEqual([posts.length, papers.length], [0, 0]);
+        assert.equal(boxes(view).filter(box => box.checked).length, 2, "取り消しても選択を保つ");
+        checkSheet = true;
+        await button(view, "選んだ2件を印刷").onclick();
+        assert.equal(reviews.at(-1).title, "2件をまとめて印刷しますか");
+        assert.deepEqual(posts.map(([op, body]) => [op, body.documents.map(entry => entry.id)]), [["document.output-bundle", [2, 31]]]);
+        assert.equal(papers[0].sheets.length, 2);
+        calls = [];
+        assert.equal(await papers[0].check(), true);
+        assert.deepEqual(calls, [["hc/document-review", {bundle: "2.1,31.1"}]], "印刷の直前は1回で照合する");
+        assert.equal(posts.length, 1);
+      });
+      await wrong("31件目と選択の取消", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        for (let id = 1; id <= 30; id++) pick(view, id);
+        assert.deepEqual(buttons(view), ["選んだ30件を印刷"]);
+        pick(view, 31);
+        assert.deepEqual(buttons(view), []);
+        assert.match(content(view), /31件を選択中。30件以下にしてください。/);
+        assert.equal(boxes(view).filter(box => box.checked).length, 31, "印を勝手に外さない");
+        button(view, "選択をやめる").onclick();
+        assert.ok(button(view, "対象を選ぶ"));
+        assert.deepEqual(buttons(view), []);
+        button(view, "対象を選ぶ").onclick();
+        assert.equal(boxes(view).filter(box => box.checked).length, 0);
+        assert.deepEqual([calls.length, posts.length, papers.length], [0, 0, 0]);
+      });
+      await wrong("準備中に選び直す", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        for (let id = 1; id <= 10; id++) pick(view, id);
+        const preparing = button(view, "選んだ10件を印刷").onclick();
+        pick(view, 10, false);
+        await preparing;
+        await settle();
+        assert.ok(calls.length <= 3, `始めた読取だけで止める（${calls.length}件）`);
+        assert.deepEqual([reviews.length, posts.length, papers.length], [0, 0, 0]);
+        assert.deepEqual(buttons(view), ["選んだ9件を印刷"]);
+      });
+      await wrong("準備後に1件更新", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        pick(view, 4); pick(view, 7);
+        h.rows[6] = {...h.rows[6], version: 5, confirmed_version: 2};
+        await button(view, "選んだ2件を印刷").onclick();
+        assert.match(content(view), /表示の後に文書が変わりました/);
+        assert.deepEqual([reviews.length, posts.length, papers.length], [0, 0, 0]);
+        const again = button(view, "画面を更新する");
+        document.activeElement = again;
+        await again.onclick();
+        await settle();
+        assert.deepEqual(boxes(view).flatMap((box, i) => box.checked ? [i + 1] : []), [4], "変わった文書だけ選択から外す");
+        assert.match(content(view), /内容が変わった1件を選択から外しました。/);
+        assert.deepEqual(buttons(view), ["選んだ1件を印刷"]);
+        assert.equal(document.activeElement, button(view, "選択をやめる"));
+        h.rows.pop();
+        view.remove();
+      });
+      await wrong("30件に減っても選択を保つ", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        pick(view, 4);
+        h.rows[30] = {...h.rows[30], status: "correcting", version: 4};
+        answer = path => path === "hc/document-version" ? {record: null} : null;
+        await button(view, "選んだ1件を印刷").onclick();
+        answer = null;
+        await button(view, "画面を更新する").onclick();
+        await settle();
+        assert.deepEqual(buttons(view), ["選んだ1件を印刷"], "選んだ1件が30件すべての印刷に変わらない");
+        await button(view, "選択をやめる").onclick();
+        await settle();
+        assert.deepEqual(buttons(view), ["確定した30件をまとめて印刷"]);
+      });
+      await wrong("操作者が変わったら選択を残さない", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        pick(view, 4);
+        answer = path => path === "hc/document-version" ? {record: null} : null;
+        await button(view, "選んだ1件を印刷").onclick();
+        const again = button(view, "画面を更新する");
+        hc.actor = 2;
+        await again.onclick();
+        await settle();
+        assert.equal(boxes(view).filter(box => box.checked).length, 0);
+        assert.ok(button(view, "対象を選ぶ"));
+        hc.actor = 1;
+      });
+      await wrong("個別の要確認", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        pick(view, 1); pick(view, 2); pick(view, 3);
+        answer = (path, {id}) => path === "hc/document-review" && id === 2 ?
+          {issues: [{kind: "date", item: "memo", found: "12/1", against: "12/2"}], notices: [], digest: "b".repeat(64)} : null;
+        await button(view, "選んだ3件を印刷").onclick();
+        assert.equal(reviews[0].title, "個別に確かめる1件を外して印刷しますか");
+        assert.deepEqual(posts[0][1].documents.map(entry => entry.id), [1, 3]);
+      });
+      for (const stage of ["hc/document-version", "hc/document-review"]) {
+        await wrong(`途中の拒否 ${stage}`, async () => {
+          const view = await start(31);
+          button(view, "対象を選ぶ").onclick();
+          for (let id = 1; id <= 12; id++) pick(view, id);
+          answer = (path, {id}) => {
+            if (path === stage && id === 2) throw Object.assign(new Error("合成の拒否"), {status: 403, code: "project_not_allowed"});
+          };
+          await button(view, "選んだ12件を印刷").onclick();
+          await settle();
+          assert.ok(paths(stage).length <= 5, `拒否の後は新しく読まない（${paths(stage).length}件）`);
+          assert.deepEqual([reviews.length, posts.length, papers.length], [0, 0, 0]);
+          assert.doesNotMatch(content(view), /文書 2|件を選択中/, "見られなくなった文書を残さない");
+        });
+      }
+      await wrong("一時的な失敗は後の拒否を隠さない", async () => {
+        const view = await start(12);
+        answer = (path, {id}) => {
+          if (id <= 3) throw new Error("合成の一時的な失敗");
+          if (id === 11) throw Object.assign(new Error("合成の拒否"), {status: 403, code: "project_not_allowed"});
+        };
+        await button(view, "確定した12件をまとめて印刷").onclick();
+        for (let i = 0; i < 20; i++) await settle();
+        assert.equal(rows(view).length, 0);
+        assert.deepEqual([posts.length, papers.length], [0, 0]);
+      });
+      await wrong("閲覧だけ", async () => {
+        run('hc.meta.write_level = "read_only"');
+        const view = await start(31);
+        assert.equal(button(view, "対象を選ぶ"), null);
+        assert.equal(rows(view).length, 31);
+        run('hc.meta.write_level = "clinical_confirm"');
+      });
+      assert.equal(failures.join("\n"), "");
+    } finally {
+      proto.replaceChildren = replaceChildren;
+      Object.assign(sandbox, saved);
+    }
+  });
+}
+
 // Provisions list each record by day, method name and version; a wrong one is reversed. Recording asks for the method
 // and a day up to today, and sends the confirmed version shown.
 async function checkLegacyReportPrint() {
@@ -6944,6 +7175,7 @@ module.exports = [
   whenPharmacy(each(checkLegacyReportPrint)),
   whenPharmacy(each(checkWithdrawnReport)),
   each(checkDocumentBundlePrint),
+  each(checkDocumentPrintChoice),
   each(checkDocumentProvisions),
   each(checkReadOnlyDocumentDelivery),
   each(checkDeliveryRefusesStaleAccess),
