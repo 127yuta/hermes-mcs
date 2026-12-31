@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方の登録結果が分からないときの下書き表示を修正",
+  "summary": "処方の登録中や通信が途切れて登録結果が分からないときに、一時保存した下書きに「未登録」と表示しないようにしました。再送できる場合は、同じ受付番号を使うことを画面で案内します。",
+  "upgrade": "追加の操作は不要です。下書きの保存形式、再送の条件、服用期間の確定条件は変わりません。",
+  "details": ["一時保存の応答が処方の登録操作より後に届いた場合も、登録結果が分かるまでは下書きの保存状態だけを表示します。"],
+  "refs": ["#1863", "mcs/views/local_chat/editor_drafts.js", "mcs/views/local_chat/pharmacy_editor.js", "tests/views/local_chat_dom/suites/rx_reception.js"]
+}

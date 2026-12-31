@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "次回の定期処方の見通しで、表記が違う同名の薬にも番号を表示",
+  "summary": "薬名の全角と半角、英字の大文字と小文字、空白の有無が違っても、同じ名前の薬が複数あるときは、それぞれに入力欄と同じ剤番号と薬剤番号を添えます。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["入力した薬名の表記と登録内容は変わりません。番号は、送信した明細の位置と元の薬名がどちらも一致した行にだけ表示します。"],
+  "refs": ["mcs/views/local_chat/pharmacy_registration.js", "tests/views/local_chat_dom/suites/rx_review.js"]
+}

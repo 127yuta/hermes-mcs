@@ -9,17 +9,43 @@ ASSETS = Path(__file__).resolve().parents[2] / "views" / "local_chat"
 _HTML = "text/html; charset=utf-8"
 _JS = "text/javascript; charset=utf-8"
 _CSS = "text/css; charset=utf-8"
-# Only these files can be read. The HTML, not a directory listing, determines their order.
+# The server allowlist is also the load order for the generated block in index.html.
+_PHARMACY_SCRIPTS = (
+    "pharmacy_parts.js", "pharmacy_flow.js", "pharmacy_life.js",
+    "pharmacy_visit_effort.js", "pharmacy_onsite_checks.js", "pharmacy_visit_handoff.js",
+    "pharmacy_home_observations.js", "pharmacy_life_timeline.js", "pharmacy_lines.js",
+    "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js",
+    "pharmacy_rp_table.js", "pharmacy_rx_batches.js", "pharmacy_schedule_fields.js",
+    "pharmacy_infusion_fields.js", "pharmacy_preparation_fields.js", "pharmacy_injection_view.js", "pharmacy_prn_view.js", "pharmacy_dose_view.js",
+    "pharmacy_mixture_view.js",
+    "pharmacy_schedule_view.js", "pharmacy_schedule_diff.js", "pharmacy_dose_table.js",
+    "pharmacy_prep_plan.js", "pharmacy_prep_batch.js", "pharmacy_prep.js", "pharmacy_defaults.js", "pharmacy_scan.js",
+    "pharmacy_read_matches.js", "pharmacy_read_review.js", "pharmacy_read_focus.js",
+    "pharmacy_registration.js", "pharmacy_editor.js", "pharmacy_receipts.js",
+    "pharmacy_wishes.js", "pharmacy_rounds.js", "pharmacy_problem_candidates.js",
+    "pharmacy_goals.js", "pharmacy_outcomes.js", "pharmacy_inquiries.js",
+    "pharmacy_residuals.js", "pharmacy_matching.js", "pharmacy_history.js",
+    "pharmacy_change_impact.js", "pharmacy_change_worklist.js", "pharmacy_change_reasons.js",
+    "pharmacy_drug_timeline.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js",
+    "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_brief_digest.js",
+    "pharmacy_discharge.js", "pharmacy_problems.js", "pharmacy_symptoms.js",
+    "pharmacy_state.js", "pharmacy_transcript_followup.js", "pharmacy_previsit.js", "pharmacy_visit_run.js",
+    "pharmacy_routes.js", "pharmacy_visit_choices.js", "pharmacy_hearing_organize.js",
+    "pharmacy_reuse.js", "pharmacy_transcript_clinical.js", "pharmacy_hearings.js", "pharmacy_record_checklist.js",
+    "pharmacy_chart_copy.js", "pharmacy_report_outputs.js", "pharmacy_transcript_candidates.js", "pharmacy_conversation.js",
+    "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_report_set.js",
+    "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js",
+    "pharmacy.js", "pharmacy_dispensing.js",
+)
 _SCRIPTS = (
-    "ui_kit.js", "homecare_registry.js", "app_runtime.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js", "editor_drafts.js", "record_forms.js", "clinical.js", "patient_profile.js",
+    "ui_kit.js", "homecare_registry.js", "app_runtime.js", "app.js", "panels.js", "ops.js", "boot.js", "visit_audio_review.js", "today.js", "editor_drafts.js", "record_forms.js", "clinical.js", "patient_profile.js",
     "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "organizations.js", "professional_review.js",
     "relationships.js", "patient_files.js", "patient_workflows.js", "contact_topics.js", "contacts.js", "received_documents.js", "communications.js", "state_actions.js", "month_calendar.js", "visit_companions.js", "patient_visits.js", "visit_run.js", "facility_residents.js",
     "facility_sheet.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js",
-    "schedule_checks.js", "office_status.js", "llm_status.js", "llm_keys.js", "model_runs.js", "system_news.js", "map_settings.js", "office_calendar.js", "document_adaptations.js", "install_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "pharmacy_interventions.js",
-    "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule_slots.js", "schedule.js", "resident_session.js", "homecare.js", "link_intake.js", "patient_tags.js", "patient_sheet.js", "patient_coverages.js", "patient_register.js", "operations.js", "document_paper.js", "document_editor.js", "document_review.js", "document_delivery.js", "patient_documents.js", "patient_evidence_search.js", "pharmacy_parts.js", "pharmacy_flow.js", "pharmacy_life.js", "pharmacy_visit_effort.js", "pharmacy_onsite_checks.js", "pharmacy_visit_handoff.js", "pharmacy_home_observations.js", "pharmacy_life_timeline.js", "pharmacy_lines.js",
-    "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_rx_batches.js", "pharmacy_schedule_fields.js", "pharmacy_infusion_fields.js", "pharmacy_preparation_fields.js", "pharmacy_dose_view.js", "pharmacy_prep.js", "pharmacy_defaults.js", "pharmacy_scan.js", "pharmacy_read_matches.js", "pharmacy_read_review.js", "pharmacy_read_focus.js", "pharmacy_registration.js", "pharmacy_editor.js", "pharmacy_receipts.js", "pharmacy_wishes.js", "pharmacy_rounds.js", "pharmacy_problem_candidates.js", "pharmacy_goals.js", "pharmacy_outcomes.js", "pharmacy_inquiries.js", "pharmacy_residuals.js", "pharmacy_matching.js", "pharmacy_history.js", "pharmacy_change_impact.js", "change_worklist.js", "pharmacy_change_reasons.js", "pharmacy_drug_timeline.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js", "pharmacy_insurance.js", "pharmacy_requirements.js",
-    "pharmacy_brief_digest.js", "pharmacy_discharge.js", "pharmacy_problems.js", "pharmacy_symptoms.js", "pharmacy_state.js", "pharmacy_previsit.js", "pharmacy_visit_run.js", "pharmacy_routes.js", "pharmacy_visit_choices.js", "pharmacy_hearing_organize.js", "pharmacy_reuse.js", "pharmacy_hearings.js", "pharmacy_record_checklist.js", "pharmacy_chart_copy.js", "pharmacy_report_outputs.js", "pharmacy_conversation.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_report_set.js", "pharmacy_plans.js",
-    "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "pharmacy_dispensing.js", "search_all.js", "summary.js",
+    "schedule_checks.js", "audio_ops.js", "audio_manager.js", "office_status.js", "llm_status.js", "llm_keys.js", "model_runs.js", "system_news.js", "map_settings.js", "office_calendar.js", "document_adaptations.js", "install_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "pharmacy_interventions.js",
+    "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule_slots.js", "schedule.js", "resident_session.js", "homecare.js", "link_intake.js", "patient_tags.js", "patient_sheet.js", "patient_coverages.js", "patient_register.js", "operations.js", "document_paper.js", "document_editor.js", "document_review.js", "document_delivery.js", "patient_documents.js", "patient_evidence_search.js",
+    *_PHARMACY_SCRIPTS,
+    "search_all.js", "summary.js",
     "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js",
 )
 # A page outside the resident bundle has a global scope of its own: (served name, file) in load order. Only its
@@ -83,6 +109,13 @@ def build_hash():
 def _etag(data):
     """A strong tag of the exact bytes sent. Each content coding has its own representation."""
     return '"' + hashlib.sha256(data).hexdigest()[:32] + '"'
+
+
+def etag_matches(header, etag):
+    """Whether one If-None-Match header matches this strong tag under GET semantics."""
+    if not header:
+        return False
+    return any(part.strip() in ("*", etag, "W/" + etag) for part in header.split(","))
 
 
 def content(route, resident, encodings, *, bundled=False):

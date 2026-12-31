@@ -72,7 +72,9 @@ class PreviousPrescription(unittest.TestCase):
                 "AND kind IN ('pharmacy.prescription.create','pharmacy.prescription.update') ORDER BY event_id", (key,))
             expected = [("pharmacy.prescription.create", None, saved)]
             if kind == "previous_do":
-                expected.append(("pharmacy.prescription.update", previous, corrected))
+                expected.append(("pharmacy.prescription.update", dict(previous, instruction_positions=[1]), corrected))
+                self.assertNotIn("instruction_positions", previous)
+                self.assertNotIn("instruction_positions", corrected)
             self.assertEqual([(action, before and json.loads(before), json.loads(after))
                               for action, before, after in events], expected)
             order, = self.db.execute(
@@ -118,7 +120,8 @@ class PreviousPrescription(unittest.TestCase):
         query = {"patient": self.patient_id, "id": self.old["prescription_id"]}
         self.assertNotIn("previous", pharmacy_api.read(self.db, "prescriptions", query))
         result = pharmacy_api.read(self.db, "prescriptions", {**query, "previous": "1"})
-        self.assertEqual(result["items"], [{**self.old, "inquiry_count": 0}])
+        self.assertNotIn("instruction_state", self.old)
+        self.assertEqual(result["items"], [{**self.old, "inquiry_count": 0, "instruction_state": "empty"}])
         self.assertEqual(result["previous"][0]["prescription_id"], new["prescription_id"])
         with self.assertRaises(homecare_store.Conflict):
             self.register(expected_previous_key=self.key)

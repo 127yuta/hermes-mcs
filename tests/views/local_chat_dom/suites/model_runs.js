@@ -598,6 +598,116 @@ async function checkLLMRegistration() {
   }
 }
 
+async function checkJevSettings() {
+  const hc = vm.runInContext("hc", sandbox), prior = {...hc}, active = document.activeElement;
+  const original = {reviewAction: sandbox.reviewAction, csrfPost: sandbox.csrfPost, api: sandbox.api};
+  const calls = [], sample = "synthetic-local-only";
+  const policy = {state: "no_key", providers: [], jev: {state: "local", daily_requests: 80}};
+  let saved = false, enabled = false, accept = false, key;
+  try {
+    residentSession();
+    Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true, csrf: "test-only"});
+    sandbox.api = async () => ({keys: {jev: saved ? "saved" : "missing"}, enabled: {jev: enabled}, stops: enabled ? {jev: "paused"} : {}, policy});
+    sandbox.reviewAction = async review => {
+      const controls = review.controls.at(-1), confirm = find(controls, input => input.type === "checkbox");
+      assert.ok(confirm.required);
+      assert.equal(review.collect(), null);
+      if (!saved) {
+        assert.match(review.title, /TypeSafe JevのAPIキーを登録/);
+        assert.match(review.description, /保存だけでは送信を開始しません/);
+        key = find(controls, input => input.type === "password");
+        assert.ok(key.required && !key.name && !key.value);
+        key.value = "sk-" + sample;
+        key.oninput();
+        assert.match(content(controls), /他の提供元/);
+        key.value = sample;
+        key.oninput();
+        assert.doesNotMatch(content(controls), /他の提供元|synthetic-local-only/);
+      } else {
+        assert.match(review.title, /TypeSafe Jevの送信をオン/);
+        assert.equal(findAll(controls, input => input.type === "password").length, 0);
+        assert.match(content(review.controls[1]), /施設確認が必要.*1日最大80件/s);
+        assert.doesNotMatch(review.description, /自動選択/);
+      }
+      if (!accept) return null;
+      confirm.checked = true;
+      return review.collect();
+    };
+    sandbox.csrfPost = async (path, body) => {
+      const step = path.split(".").pop(), provider = "jev", ticket = "one-review";
+      calls.push(step);
+      assert.equal(body.provider, provider);
+      if (step === "preview") {
+        assert.deepEqual(Object.keys(body).sort(), saved ? ["enabled", "provider"] : ["provider"]);
+        if (saved) assert.equal(body.enabled, true);
+        return {ok: true, data: {ticket, provider, reason: saved ? "enable" : "register", enabled: saved,
+          policy: saved ? {...policy, jev: {...policy.jev, state: "review"}} : policy}};
+      }
+      assert.equal(body.ticket, ticket);
+      assert.equal(key.value, "");
+      if (step === "result") {
+        assert.deepEqual(Object.keys(body).sort(), ["provider", "ticket"]);
+        return {ok: true, data: {provider, state: "saved"}};
+      }
+      assert.equal(body.confirm_human, true);
+      if (!saved) {
+        assert.equal(body.api_key, sample);
+        saved = true;
+        return {ok: true, data: {provider, state: "saved"}};
+      }
+      assert.deepEqual(Object.keys(body).sort(), ["confirm_human", "provider", "reason", "ticket"]);
+      assert.equal(body.reason, "enable");
+      enabled = true;
+      policy.jev.state = "review";
+      return {ok: false, unknown: true, data: {}};
+    };
+    const {box, load} = vm.runInContext("llmStatusPanel", sandbox)(() => true);
+    await load();
+    box.querySelector("details").open = true;
+    const register = button(box, "APIキーを登録");
+    await register.onclick();
+    assert.equal(key.value, "");
+    accept = true;
+    await register.onclick();
+    assert.match(content(box), /送信はオフです/);
+    // A second administrator can change this provider after registration.
+    enabled = true;
+    await load();
+    assert.ok(!button(box, "送信をオフにする").hidden);
+    assert.match(content(box), /保存時の設定と一致しません/);
+    assert.match(content(box), /個別設定はオン/);
+    assert.match(content(box), /外部AIへの送信は一括停止中/);
+    assert.doesNotMatch(content(box), /送信はオフです/);
+    enabled = false;
+    await load();
+    const toggle = button(box, "送信をオンにする");
+    await Promise.all([toggle.onclick(), toggle.onclick()]);
+    assert.ok(toggle.hidden);
+    const build = vm.runInContext("llmStatusPanel", sandbox);
+    const again = build(() => true);
+    await again.load();
+    again.box.querySelector("details").open = true;
+    assert.match(content(again.box), /キーを再送せず/);
+    assert.ok(!findAll(again.box, child => child.tagName === "BUTTON" && !child.hidden &&
+      /送信をオンにする|送信をオフにする|APIキーを変更/.test(child.textContent)).length);
+    await button(again.box, "今回の保存結果を確認").onclick();
+    assert.match(content(again.box), /送信をオンにしました/);
+    assert.ok(!button(again.box, "送信をオフにする").hidden);
+    enabled = false;
+    await again.load();
+    assert.match(content(again.box), /保存時の設定と一致しません/);
+    assert.doesNotMatch(content(again.box), /送信をオンにしました/);
+    const plan = vm.runInContext("llmPolicySummary", sandbox)({state: "on", providers: ["openai"], routes: ["homecare"]});
+    assert.match(content(plan), /OpenAI.*在宅台帳.*用途ごとの有効化と評価の承認が必要/s);
+    assert.ok(!content(box).includes(sample));
+    assert.deepEqual(calls, ["preview", "preview", "save", "preview", "save", "result"]);
+  } finally {
+    Object.assign(sandbox, original);
+    Object.assign(hc, prior);
+    document.activeElement = active;
+  }
+}
+
 async function checkPatientProgress() {
   const savedAPI = sandbox.api, active = document.activeElement, hc = vm.runInContext("hc", sandbox);
   const prior = {...hc};
@@ -702,6 +812,40 @@ async function checkModelPollVisibility() {
   } finally {document.hidden = hidden;}
 }
 
+async function checkModelObservationOrder() {
+  const hc = vm.runInContext("hc", sandbox), prior = {...hc};
+  const {api, AbortController: controller} = sandbox, pending = [];
+  const screen = new AbortController(), current = Object.assign(() => !screen.signal.aborted, {signal: screen.signal});
+  try {
+    residentSession();
+    Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true});
+    sandbox.AbortController = AbortController;
+    sandbox.api = (_path, _params, {signal}) => new Promise((resolve, reject) => pending.push({signal, resolve, reject}));
+    const {box, load, update} = sandbox.modelProgressPanel(current);
+    const body = box.querySelector(".ai-progress-content");
+    const first = load(), second = load(), third = load();
+    pending[1].reject(new Error(MARKUP)); await second;
+    assert.equal(body.getAttribute("aria-busy"), "true");
+    assert.equal(update.disabled, true);
+    assert.doesNotMatch(content(body), /取得できません/);
+    pending[2].resolve({patients: {total: 0}, work: null}); await third;
+    assert.match(content(body), /集計対象の患者はいません/);
+    const newest = content(body);
+    pending[0].resolve({patients: null, work: null}); await first;
+    assert.equal(content(body), newest);
+    assert.deepEqual(pending.map(row => row.signal.aborted), [true, true, false]);
+    const last = load();
+    screen.abort();
+    assert.equal(pending[3].signal.aborted, true);
+    pending[3].reject(new Error(MARKUP)); await last;
+    assert.equal(content(body), newest);
+  } finally {
+    screen.abort();
+    Object.assign(sandbox, {api, AbortController: controller});
+    Object.assign(hc, prior);
+  }
+}
+
 async function checkModelScreenCancellation() {
   const hc = vm.runInContext("hc", sandbox), prior = {...hc}, original = sandbox.api;
   const controller = new AbortController(), current = Object.assign(() => !controller.signal.aborted, {signal: controller.signal});
@@ -730,10 +874,12 @@ async function checkModelScreenCancellation() {
 }
 
 module.exports = [
+  collected("LLM稼働状況: 更新が重なっても最新の応答と読込状態だけを反映", checkModelObservationOrder),
   collected("LLM稼働状況: 画面を離れたら4つの読み込みを中止", checkModelScreenCancellation),
   collected("LLM稼働状況: 非表示・再表示・手動更新と画面離脱で定期通信を重ねない", checkModelPollVisibility),
   collected("LLM稼働状況: 通信と設定・集計失敗・停止を区別", checkLLMStatus),
   collected("LLM稼働状況: APIキーの登録確認と応答不明時の結果照会", checkLLMRegistration),
+  collected("LLM稼働状況: Jevの初回登録・送信切替と結果確認", checkJevSettings),
   collected("ローカルAI: 患者単位の解析・公開と部屋単位の作業", checkPatientProgress),
   collected("ローカルAI: 選択から結果まで", checkChooseConfirmFollowRead),
   collected("ローカルAI: 使えない候補の理由", checkUnusableCandidates),

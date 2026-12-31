@@ -46,6 +46,17 @@ async function scenario(test, {pharmacist = true} = {}) {
   }
 }
 
+async function promiseNeedsFollowUpUse() {
+  await scenario(async ({view, open, fact}) => {
+    const offered = purposes => {
+      Object.assign(fact, {source_kind: "transcript", purposes});
+      return content(open()).includes("約束を既存用件として登録");
+    };
+    assert.deepEqual([offered(["record"]), offered(["record", "carryover"])], [false, true]);
+    assert.ok(view);
+  });
+}
+
 async function compareOnly() {
   await scenario(async ({h, view, picker}) => {
     const [source, extra] = view.querySelectorAll("textarea");
@@ -72,6 +83,18 @@ async function compareOnly() {
     assert.doesNotMatch(content(view), /以前の入力|再訪時に確認/);
     await view.ontoggle();
     assert.deepEqual([h.reads.length, h.posts.length], [1, 0]);
+  });
+}
+
+async function refusedQuote() {
+  await scenario(async ({h, view}) => {
+    h.writes["pharmacy/hearing-reuse.save"] = () => ({ok: false, status: 400, data: {error: "copy_not_allowed"}});
+    button(view, "引用する　朝に支援").onclick();
+    await button(view, "下書きに追記").onclick();
+    assert.equal(h.posts.length, 1);
+    assert.match(content(view), /未保存です。.*引用する範囲と反映先/);
+    assert.doesNotMatch(content(view), /別の患者の処方/);
+    assert.ok(sandbox.hasEditors(view));
   });
 }
 
@@ -504,4 +527,4 @@ async function chooseRemovedAgain() {
   });
 }
 
-module.exports = [clerkRecordAfterVisitChange, missedBeforeVisitChange, removeReportQuote, chooseRemovedAgain, removeVisitQuote, compareOnly, outcomeUnknown, remountAfterUnknown, changingActor, editionAndRecipient, automaticReportHistory].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));
+module.exports = [promiseNeedsFollowUpUse, clerkRecordAfterVisitChange, missedBeforeVisitChange, removeReportQuote, chooseRemovedAgain, removeVisitQuote, compareOnly, refusedQuote, outcomeUnknown, remountAfterUnknown, changingActor, editionAndRecipient, automaticReportHistory].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));

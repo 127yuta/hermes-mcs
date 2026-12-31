@@ -2,8 +2,7 @@
 from __future__ import annotations
 import json
 import time
-from mcs_util import positive
-from mcs_util import valid_hash
+from mcs_values import positive, valid_hash
 from snapshot_generation import mark_snapshot_dirty as mark_snapshot_dirty
 
 

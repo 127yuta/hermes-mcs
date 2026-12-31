@@ -26,8 +26,9 @@ from rx_testkit import line
 
 PAPER, BOOK = origin.legacy_key("legacy"), origin.legacy_key("book")
 PRIVATE = ("read_key", "read_key_version", "legacy_read_key", "read_source_id", "released_at")
-ADDED = {"read_source_kind", "read_source_version", "issued_on_basis", "read_key_version", "legacy_read_key",
-         "instruction_version"}
+READ_ONLY_ADDITIONS = {"read_source_kind", "read_source_version", "issued_on_basis", "read_key_version",
+                       "legacy_read_key", "instruction_version"}
+ADDED_SINCE_0047 = READ_ONLY_ADDITIONS | {"medication_changes", "onetime"}
 
 
 @pytest.fixture(autouse=True)
@@ -41,7 +42,8 @@ def _rows(db, table):
 
 
 def _ledger(db):
-    records = [{key: value for key, value in row.items() if key not in ADDED}
+    # 0047 にない列は NULL のときだけ旧行と同一とみなす。移行の再試行でも値の混入を見逃さない。
+    records = [{key: value for key, value in row.items() if value is not None or key not in ADDED_SINCE_0047}
                for row in _rows(db, "pharmacy_prescriptions")]
     digests = [dispensing.content_digest(prescriptions.prescription(db, row["prescription_id"])) for row in records]
     return records, digests, *(_rows(db, table) for table in (
@@ -71,7 +73,8 @@ def test_upgrade_preserves_content_and_maps_each_read_once_including_replacement
     for _ in range(2):
         with closing(connect(path)) as db:
             assert _ledger(db) == before
-            assert all(all(row[field] is None for field in ADDED) for row in _rows(db, "pharmacy_prescriptions"))
+            assert all(all(row[field] is None for field in ADDED_SINCE_0047)
+                       for row in _rows(db, "pharmacy_prescriptions"))
             assert len(_rows(db, "pharmacy_read_sources")) == len(_rows(db, "pharmacy_read_prescriptions")) == 4
             assert [tuple(row) for row in db.execute("""
                 SELECT p.prescription_id,s.patient_id,s.read_key,s.released_at
@@ -82,7 +85,8 @@ def test_upgrade_preserves_content_and_maps_each_read_once_including_replacement
                     (ids["active"], pid, PAPER, None), (ids["voided"], pid, BOOK, 1),
                     (previous, pid, PAPER, 1), (foreign, other, "e" * 64, None)]
             assert sources.registered(db, [PAPER, BOOK, "e" * 64], patient_id=pid) == ({
-                PAPER: {"patient_id": pid, "shown": {"prescription_id": ids["active"], "issued_on": origin.ISSUED}},
+                PAPER: {"patient_id": pid, "registered_version": 1,
+                        "shown": {"prescription_id": ids["active"], "issued_on": origin.ISSUED}},
                 "e" * 64: {"patient_id": None, "shown": None}}, {BOOK})
             assert sources.registered(db, [PAPER, BOOK], patient_id=other) == (
                 {PAPER: {"patient_id": None, "shown": None}}, set())
@@ -99,7 +103,7 @@ def test_upgrade_preserves_content_and_maps_each_read_once_including_replacement
             prescriptions.restore(db, previous, "合成の理由", expected_version=3, actor=ids["actor"])
         assert _ledger(db) == before
         restored = prescriptions.restore(db, ids["voided"], "合成の理由", expected_version=2, actor=ids["actor"])
-        assert restored["version"] == 3 and not (ADDED & restored.keys())
+        assert restored["version"] == 3 and not (ADDED_SINCE_0047 & restored.keys())
         assert sources.registered(db, [BOOK], patient_id=pid)[0][BOOK]["shown"]["prescription_id"] == ids["voided"]
 
 
@@ -161,6 +165,9 @@ def test_old_and_new_comparison_is_symmetric_including_restore(tmp_path, upgrade
             old_id = _create(db, actor, pid, {"read_key": PAPER, "dispensed_on": None, "terms": {}})["prescription_id"]
         other = patient(db, actor)["patient_id"]
         held = _paper("a" * 64, PAPER)
+        review = {"patient_id": pid, "shown": None, "legacy_only": True}
+        assert sources.registered(db, [held["read_key"]], patient_id=pid,
+                                  legacy_keys={held["read_key"]: PAPER}) == ({held["read_key"]: review}, set())
         effective, released = sources.registered(db, [held["read_key"]], patient_id=other,
                                                  legacy_keys={held["read_key"]: PAPER})
         assert effective == {held["read_key"]: {"patient_id": None, "shown": None}} and not released
@@ -168,6 +175,7 @@ def test_old_and_new_comparison_is_symmetric_including_restore(tmp_path, upgrade
             _create(db, actor, other, held)
         prescriptions.void(db, old_id, "entry_error", "", expected_version=1, actor=actor)
         new = _create(db, actor, other, held)
+        assert sources.registered(db, [PAPER], patient_id=other) == ({PAPER: dict(review, patient_id=other)}, set())
         assert sources.registered(db, [PAPER], patient_id=pid) == ({PAPER: {"patient_id": None, "shown": None}}, set())
         with pytest.raises(store.Conflict, match="^read_registered$"):
             prescriptions.restore(db, old_id, "合成の理由", expected_version=2, actor=actor)
@@ -223,7 +231,7 @@ def test_verified_origin_is_bound_to_review_and_only_public_fields_are_replayed(
     with closing(connect(tmp_path / "homecare.db")) as db:
         actor, pid = staff_and_patient(db)
         held, values = _paper("a" * 64, PAPER), _values(pid)
-        for name in (*ADDED, "read_key", "read_source_id", "dispensed_on"):
+        for name in (*READ_ONLY_ADDITIONS, "read_key", "read_source_id", "dispensed_on"):
             with pytest.raises(InvalidFields):
                 prescriptions.draft(db, {**values, name: None}, read=held)
         # 同じ日へ訂正しても、紙の 51 が違えば同じ確認として扱わない。

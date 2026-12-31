@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "前回の続きで手入力の下書きと包装の手直しを保つ",
+  "summary": "「定期（前回の続き）」を区分欄のそばのボタンにし、手入力の一時保存が止まる問題を直しました。自動で入った一包化の一部を別包にすると、手で指定した別包は残り、同じ組の残りの自動分は外れます。",
+  "upgrade": "区分の選択肢は従来どおりです。前回の続きにするときはボタンを押してください。",
+  "details": [
+    "薬の間に空行があっても、薬名のある行で前回と照合します。",
+    "直前の包装変更を戻したときや追加指示を変えたときは、残す案を再照合します。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_defaults.js", "mcs/views/local_chat/pharmacy_prep.js", "mcs/views/local_chat/pharmacy_prep_batch.js", "docs/specs/pharmacy-prescription-entry.md"]
+}

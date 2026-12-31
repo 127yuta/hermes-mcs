@@ -5,7 +5,6 @@ import errno
 import hashlib
 import html
 import json
-import math
 import os
 import re
 import shutil
@@ -18,6 +17,20 @@ import uuid
 from contextlib import suppress
 
 import error_codes
+# Preserve the public helpers here for existing callers. Pure consumers use mcs_values directly.
+from mcs_values import (
+    _finite_json_float,
+    canonical as canonical,
+    loads_dict as loads_dict,
+    payload_hash as payload_hash,
+    positive as positive,
+    reject_constant as reject_constant,
+    strict_json as strict_json,
+    text_sha256 as text_sha256,
+    unique_pairs as unique_pairs,
+    valid_hash as valid_hash,
+    valid_text as valid_text,
+)
 from safe_io import read_private_bytes, read_regular_nofollow
 
 
@@ -194,6 +207,10 @@ def _check_provider_config(path, *, final, expected=...):
                 os.close(fd)
         except (OSError, ValueError) as error:
             raise ProviderSettingsUnreadable("provider_settings_unreadable") from error
+
+
+class ConfigConflict(ValueError):
+    """Another configuration writer owns or changed this edit's base."""
 
 
 class ProviderSettingsUnreadable(RuntimeError):
@@ -436,7 +453,29 @@ def env_value(key: str, paths=None, check_env: bool = True) -> str | None:
     return None
 
 
-def _private_env_lookup(key: str, root=None) -> tuple:
+def provider_switches():
+    """Installation controls for dispatch only. They do not change the interpretation of saved results."""
+    return {
+        "TYPESAFE_API_KEY": "MCS_JEV_ENABLED",
+        "MCS_ANTHROPIC_API_KEY": "MCS_ANTHROPIC_ENABLED",
+        "MCS_OPENAI_API_KEY": "MCS_OPENAI_ENABLED",
+    }
+
+
+def _send_setting(lines, name):
+    """Existing installations have no switch. Ambiguous or damaged settings never enable sending."""
+    # A BOM is not whitespace to Python. Detect a prefixed assignment as
+    # damaged, not an absent opt-out, including when a second line says on.
+    assignment = re.compile(r"^[\s\ufeff]*(?:export[\s\ufeff]+)?" + re.escape(name) + r"\b")
+    entries = [line for line in lines if assignment.match(line)]
+    if not entries or entries == [name + "=on"]:
+        return True
+    if entries == [name + "=off"]:
+        return False
+    return None
+
+
+def _private_env_lookup(key: str, root=None, *, stored=False) -> tuple:
     """(value, None) or (None, fixed reason code); the code never carries file content."""
     from safe_io import fdopen_owned
     try:
@@ -465,6 +504,19 @@ def _private_env_lookup(key: str, root=None) -> tuple:
         return None, "env_file_unreadable"
     except UnicodeError:
         return None, "env_file_not_utf8"
+    # Inspect the switch and its credential in the same read, including for long-running workers.
+    switches = provider_switches()
+    if key in switches.values():
+        enabled = _send_setting(lines, key)
+        if enabled is None:
+            return None, "provider_switch_invalid"
+        return ("on" if enabled else "off"), None
+    if not stored and key in switches:
+        enabled = _send_setting(lines, switches[key])
+        if enabled is None:
+            return None, "provider_switch_invalid"
+        if not enabled:
+            return None, "provider_disabled"
     matches = [line.split("=", 1)[1] for line in lines if line.startswith(key + "=")]
     if not matches:
         exported = any(line.startswith("export " + key + "=") for line in lines)
@@ -504,9 +556,30 @@ def private_env_value(key: str, root=None) -> str | None:
     return _private_env_lookup(key, root)[0]
 
 
-def private_env_problem(key: str, root=None) -> str | None:
-    """Why private_env_value returns None for this key, as a fixed code; None when it is usable."""
-    return _private_env_lookup(key, root)[1]
+def private_env_problem(key: str, root=None, *, stored=False) -> str | None:
+    """Return a fixed problem code. Setup can inspect registration independently of dispatch."""
+    return _private_env_lookup(key, root, stored=stored)[1]
+
+
+def provider_enabled(key: str, root=None) -> bool | None:
+    """The local send switch, independent of key presence, facility approval and spending limits."""
+    value, problem = _private_env_lookup(provider_switches()[key], root)
+    if problem == "env_file_missing":
+        return True
+    return None if problem else value == "on"
+
+
+def stopped_provider_matches(key, root, expected):
+    """Match a sent request to its original credential without enabling a new send."""
+    return (bool(expected) and provider_enabled(key, root) is False
+            and _private_env_lookup(key, root, stored=True)[0] == expected)
+
+
+def saved_provider_key_matches(key, root, expected):
+    """Verify storage without making a disabled key available to transport clients."""
+    if provider_enabled(key, root) is False:
+        return _private_env_lookup(key, root, stored=True)[0] == expected
+    return private_env_value(key, root) == expected
 
 
 # 4xx statuses that mean "try again later", not a permanent refusal
@@ -541,27 +614,6 @@ def file_sha256(path) -> str:
     return h.hexdigest()
 
 
-def text_sha256(text: str) -> str:
-    """Hex sha256 of a string's UTF-8 bytes."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def canonical(value) -> bytes:
-    """Canonical JSON bytes (sorted keys, compact, UTF-8, no NaN/inf) —
-    the one serialization every stored payload hash is computed over."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False, allow_nan=False).encode("utf-8")
-
-
-def payload_hash(value) -> str:
-    return hashlib.sha256(canonical(value)).hexdigest()
-
-
-def positive(value) -> bool:
-    """A positive SQLite rowid-range int (bool excluded)."""
-    return type(value) is int and 0 < value < 2**63
-
-
 def sql_trim_whitespace() -> str:
     """Second argument to SQLite trim() when matching Python's str.strip()."""
     return (' \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680'
@@ -569,32 +621,11 @@ def sql_trim_whitespace() -> str:
             '\u2028\u2029\u202f\u205f\u3000')
 
 
-def valid_text(value, size, nullable=False):
-    return (nullable and value is None) or (
-        isinstance(value, str) and 0 < len(value) <= size
-        and bool(value.strip()) and "\x00" not in value)
-
-
-
 def valid_uuid(value):
     try:
         return isinstance(value, str) and str(uuid.UUID(value)) == value
     except (ValueError, AttributeError):
         return False
-
-
-def valid_hash(value):
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
-
-
-def loads_dict(raw) -> dict | None:
-    """``json.loads(raw)`` when it yields a dict, else None — for stored
-    JSON TEXT columns (not LLM output; that is ``json_object``)."""
-    try:
-        value = json.loads(raw)
-    except (TypeError, ValueError, RecursionError):
-        return None
-    return value if isinstance(value, dict) else None
 
 
 def json_object(text: str) -> dict | None:
@@ -636,50 +667,11 @@ def _model_object(text, *, locate):
     return None
 
 
-def unique_pairs(items):
-    """``object_pairs_hook`` that rejects a repeated key as ``duplicate_key``."""
-    result = {}
-    for key, value in items:
-        if key in result:
-            raise ValueError("duplicate_key")
-        result[key] = value
-    return result
-
-
-def reject_constant(_):
-    """``parse_constant`` hook that rejects NaN/Infinity as ``invalid_number``."""
-    raise ValueError("invalid_number")
-
-
-def _finite_json_float(value):
-    result = float(value)
-    if not math.isfinite(result):
-        raise ValueError("nonfinite_json_number")
-    return result
-
-
 def parse_config(raw: bytes):
     """The one strict config.json parse every reader shares: a repeated key
     or NaN/Infinity is a ValueError, never a silently kept value."""
     return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs,
                       parse_constant=reject_constant, parse_float=_finite_json_float)
-
-
-def strict_json(raw):
-    """Parse JSON rejecting duplicate keys and nonfinite numbers, including overflowing floats."""
-    # distinct codes from unique_pairs/reject_constant; semantic_candidate keeps its own copy
-    def pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError("duplicate_json_key")
-            result[key] = value
-        return result
-
-    def constant(_):
-        raise ValueError("nonfinite_json_number")
-
-    return json.loads(raw, object_pairs_hook=pairs, parse_constant=constant, parse_float=_finite_json_float)
 
 
 def safe_error_code(exc) -> str:

@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "包装・加工で選び直した薬の数を表示",
+  "summary": "一括変更の画面でチェックを外すと、別ページから追加できる薬の数が変わります。すべて外すと、表示外の薬を含めるボタンは消えます。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "表示外の薬を含めた後も、チェックを残した薬だけを数えます。処方画面で選んだ元の行と、一括変更を反映する条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_prep_batch.js",
+    "docs/specs/pharmacy-instruction-display.md",
+    "docs/guides/manual/prescriptions.md"
+  ]
+}

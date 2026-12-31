@@ -1,0 +1,881 @@
+{
+  "version": 1,
+  "synthetic": true,
+  "corpus_kind": "multiperson_diagnostic",
+  "purpose": "visit_audio_multiperson_diagnostic",
+  "meeting_recording_enabled": false,
+  "approval_eligible": false,
+  "voiceprint_matching_enabled": false,
+  "cross_recording_matching_enabled": false,
+  "control_speaker_counts": [1, 2, 3],
+  "multiperson_speaker_counts": [4, 6, 10],
+  "notes": "1/2/3人を対照に4/6/10人の多人数訪問場面を検証するための完全合成台本および手動修正用fixture。会議録音の有効化や承認根拠・人数上限の判定には使用しない。",
+  "cases": [
+    {
+      "id": "mp-01-solo-1p",
+      "speaker_count": 1,
+      "group": "control",
+      "title": "対照1人：訪問前の残薬確認メモ（訂正・無音・中断）",
+      "tags": ["control", "short_response", "correction", "recording_interruption", "silence"],
+      "leading_silence_ms": 500,
+      "trailing_silence_ms": 500,
+      "participants": [
+        {"acoustic_speaker": "spk_pharm_1", "script_role": "薬剤師", "role_instance": "薬剤師1", "talk_share_hint": "dominant"}
+      ],
+      "turns": [
+        {
+          "utterance_id": "mp01-u01",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_pharm_1",
+          "role_instance": "薬剤師1",
+          "text": "合成薬Aの残薬は5錠ではなく0.5錠に訂正します。",
+          "duration_ms": 3200,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬A", "kind": "drug", "critical": true},
+            {"term": "0.5錠", "kind": "dosage", "critical": true},
+            {"term": "5錠ではなく0.5錠", "kind": "correction", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp01-u02",
+          "kind": "silence",
+          "script_role": "無音",
+          "acoustic_speaker": null,
+          "role_instance": null,
+          "text": "",
+          "duration_ms": 1500,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp01-u03",
+          "kind": "dropout",
+          "script_role": "欠損",
+          "acoustic_speaker": null,
+          "role_instance": null,
+          "text": "",
+          "duration_ms": 1000,
+          "unscored_reason": "recording_interruption",
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": false,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp01-u04",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_pharm_1",
+          "role_instance": "薬剤師1",
+          "text": "はい。",
+          "duration_ms": 600,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": true,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp01-u05",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_pharm_1",
+          "role_instance": "薬剤師1",
+          "text": "ふらつきはありませんでした。",
+          "duration_ms": 2000,
+          "gap_before_ms": 300,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "ふらつきはありません", "kind": "negation", "critical": true}
+          ]
+        }
+      ],
+      "manual_fix_fixture": {
+        "hyp_segments": [
+          {"utterance_id": "mp01-h01", "speaker": "S1", "start_sec": 0.5, "end_sec": 3.7, "text": "合成薬Aの残薬は5錠ではなく0.5錠に訂正します。"},
+          {"utterance_id": "mp01-h02", "speaker": "S2", "start_sec": 6.4, "end_sec": 7.0, "text": "はい。"},
+          {"utterance_id": "mp01-h03", "speaker": "S1", "start_sec": 7.3, "end_sec": 9.3, "text": "ふらつきはありませんでした。"}
+        ],
+        "reference_manual_fix_seconds": 12.0,
+        "fallback_no_diarization_ok": true,
+        "fallback_manual_review_ok": true
+      }
+    },
+    {
+      "id": "mp-02-pair-2p",
+      "speaker_count": 2,
+      "group": "control",
+      "title": "対照2人：薬剤師と本人の通常確認（短い相づち・訂正・無音）",
+      "tags": ["control", "short_response", "correction", "silence"],
+      "leading_silence_ms": 400,
+      "trailing_silence_ms": 400,
+      "participants": [
+        {"acoustic_speaker": "spk_pharm_1", "script_role": "薬剤師", "role_instance": "薬剤師1", "talk_share_hint": "balanced"},
+        {"acoustic_speaker": "spk_patient", "script_role": "本人", "role_instance": "本人", "talk_share_hint": "balanced"}
+      ],
+      "turns": [
+        {
+          "utterance_id": "mp02-u01",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_pharm_1",
+          "role_instance": "薬剤師1",
+          "text": "合成薬Aは朝に1錠ずつ飲めていますか。",
+          "duration_ms": 2600,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬A", "kind": "drug", "critical": true},
+            {"term": "1錠", "kind": "dosage", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp02-u02",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "role_instance": "本人",
+          "text": "はい。",
+          "duration_ms": 500,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": true,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp02-u03",
+          "kind": "silence",
+          "script_role": "無音",
+          "acoustic_speaker": null,
+          "role_instance": null,
+          "text": "",
+          "duration_ms": 1200,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp02-u04",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "role_instance": "本人",
+          "text": "いえ、今朝は1錠ではなく0.5錠です。吐き気はありません。",
+          "duration_ms": 3400,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "1錠ではなく0.5錠", "kind": "correction", "critical": true},
+            {"term": "0.5錠", "kind": "dosage", "critical": true},
+            {"term": "吐き気はありません", "kind": "negation", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp02-u05",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_pharm_1",
+          "role_instance": "薬剤師1",
+          "text": "0.5錠ですね。確認しました。",
+          "duration_ms": 2000,
+          "gap_before_ms": 300,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "0.5錠", "kind": "dosage", "critical": true}
+          ]
+        }
+      ],
+      "manual_fix_fixture": {
+        "hyp_segments": [
+          {"utterance_id": "mp02-h01", "speaker": "S1", "start_sec": 0.4, "end_sec": 3.0, "text": "合成薬Aは朝に1錠ずつ飲めていますか。"},
+          {"utterance_id": "mp02-h02", "speaker": "S2", "start_sec": 3.2, "end_sec": 3.7, "text": "はい。"},
+          {"utterance_id": "mp02-h03", "speaker": "S2", "start_sec": 5.1, "end_sec": 8.5, "text": "いえ、今朝は1錠ではなく0.5錠です。吐き気はありません。"},
+          {"utterance_id": "mp02-h04", "speaker": "S1", "start_sec": 8.8, "end_sec": 10.8, "text": "0.5錠ですね。確認しました。"}
+        ],
+        "reference_manual_fix_seconds": 15.0,
+        "fallback_no_diarization_ok": true,
+        "fallback_manual_review_ok": true
+      }
+    },
+    {
+      "id": "mp-03-trio-3p",
+      "speaker_count": 3,
+      "group": "control",
+      "title": "対照3人：薬剤師・本人・家族（同時発話・離席復帰・偏り）",
+      "tags": ["control", "short_response", "overlap", "absence_return", "skewed_talk_ratio", "correction"],
+      "leading_silence_ms": 400,
+      "trailing_silence_ms": 400,
+      "participants": [
+        {"acoustic_speaker": "spk_pharm_1", "script_role": "薬剤師", "role_instance": "薬剤師1", "talk_share_hint": "dominant"},
+        {"acoustic_speaker": "spk_patient", "script_role": "本人", "role_instance": "本人", "talk_share_hint": "minimal"},
+        {"acoustic_speaker": "spk_family_1", "script_role": "家族", "role_instance": "家族1", "talk_share_hint": "moderate"}
+      ],
+      "turns": [
+        {
+          "utterance_id": "mp03-u01",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_pharm_1",
+          "role_instance": "薬剤師1",
+          "text": "合成薬Bの夕方の服用状況を教えてください。",
+          "duration_ms": 2800,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬B", "kind": "drug", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp03-u02",
+          "kind": "speech",
+          "script_role": "家族",
+          "acoustic_speaker": "spk_family_1",
+          "role_instance": "家族1",
+          "text": "少し席を外して薬箱を取ってきます。",
+          "duration_ms": 2200,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp03-u03",
+          "kind": "silence",
+          "script_role": "無音",
+          "acoustic_speaker": null,
+          "role_instance": null,
+          "text": "",
+          "duration_ms": 1800,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp03-u04",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "role_instance": "本人",
+          "text": "夕方は飲んでいません。",
+          "duration_ms": 1400,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "飲んでいません", "kind": "negation", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp03-u05",
+          "kind": "speech",
+          "script_role": "家族",
+          "acoustic_speaker": "spk_family_1",
+          "role_instance": "家族1",
+          "text": "戻りました。合成薬Bは2錠ではなく1錠残っています。",
+          "duration_ms": 3000,
+          "gap_before_ms": 0,
+          "overlap_ms": 350,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬B", "kind": "drug", "critical": true},
+            {"term": "2錠ではなく1錠", "kind": "correction", "critical": true},
+            {"term": "1錠", "kind": "dosage", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp03-u06",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_pharm_1",
+          "role_instance": "薬剤師1",
+          "text": "ええ。",
+          "duration_ms": 500,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": true,
+          "keywords": []
+        }
+      ],
+      "manual_fix_fixture": {
+        "hyp_segments": [
+          {"utterance_id": "mp03-h01", "speaker": "S1", "start_sec": 0.4, "end_sec": 3.2, "text": "合成薬Bの夕方の服用状況を教えてください。"},
+          {"utterance_id": "mp03-h02", "speaker": "S3", "start_sec": 3.4, "end_sec": 5.6, "text": "少し席を外して薬箱を取ってきます。"},
+          {"utterance_id": "mp03-h03", "speaker": "S2", "start_sec": 7.6, "end_sec": 9.0, "text": "夕方は飲んでいません。"},
+          {"utterance_id": "mp03-h04", "speaker": "S3", "start_sec": 8.65, "end_sec": 11.65, "text": "戻りました。合成薬Bは2錠ではなく1錠残っています。"},
+          {"utterance_id": "mp03-h05", "speaker": "S1", "start_sec": 11.85, "end_sec": 12.35, "text": "ええ。"}
+        ],
+        "reference_manual_fix_seconds": 24.0,
+        "fallback_no_diarization_ok": true,
+        "fallback_manual_review_ok": true
+      }
+    },
+    {
+      "id": "mp-04-quad-4p",
+      "speaker_count": 4,
+      "group": "multiperson",
+      "title": "多人数4人：薬剤師・本人・看護師2名（同職種2人・同時発話・偏り・訂正）",
+      "tags": ["multiperson", "same_role_two_people", "short_response", "overlap", "correction", "skewed_talk_ratio", "silence"],
+      "leading_silence_ms": 500,
+      "trailing_silence_ms": 500,
+      "participants": [
+        {"acoustic_speaker": "spk_pharm_1", "script_role": "薬剤師", "role_instance": "薬剤師1", "talk_share_hint": "dominant"},
+        {"acoustic_speaker": "spk_patient", "script_role": "本人", "role_instance": "本人", "talk_share_hint": "minimal"},
+        {"acoustic_speaker": "spk_nurse_1", "script_role": "看護師", "role_instance": "看護師1", "talk_share_hint": "moderate"},
+        {"acoustic_speaker": "spk_nurse_2", "script_role": "看護師", "role_instance": "看護師2", "talk_share_hint": "moderate"}
+      ],
+      "turns": [
+        {
+          "utterance_id": "mp04-u01",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_pharm_1",
+          "role_instance": "薬剤師1",
+          "text": "合成薬Cの貼付時間と皮膚の状態を共有できますか。",
+          "duration_ms": 3000,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬C", "kind": "drug", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp04-u02",
+          "kind": "speech",
+          "script_role": "看護師",
+          "acoustic_speaker": "spk_nurse_1",
+          "role_instance": "看護師1",
+          "text": "午前の訪問では右肩に1枚貼付しました。赤みはありません。",
+          "duration_ms": 3200,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "1枚", "kind": "dosage", "critical": true},
+            {"term": "赤みはありません", "kind": "negation", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp04-u03",
+          "kind": "speech",
+          "script_role": "看護師",
+          "acoustic_speaker": "spk_nurse_2",
+          "role_instance": "看護師2",
+          "text": "いえ、午後の交代時は右肩ではなく左肩に貼り替えています。",
+          "duration_ms": 3200,
+          "gap_before_ms": 0,
+          "overlap_ms": 400,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "右肩ではなく左肩", "kind": "correction", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp04-u04",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "role_instance": "本人",
+          "text": "かゆみはありません。",
+          "duration_ms": 1200,
+          "gap_before_ms": 250,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "かゆみはありません", "kind": "negation", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp04-u05",
+          "kind": "silence",
+          "script_role": "無音",
+          "acoustic_speaker": null,
+          "role_instance": null,
+          "text": "",
+          "duration_ms": 1000,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp04-u06",
+          "kind": "speech",
+          "script_role": "看護師",
+          "acoustic_speaker": "spk_nurse_1",
+          "role_instance": "看護師1",
+          "text": "はい。",
+          "duration_ms": 500,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": true,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp04-u07",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_pharm_1",
+          "role_instance": "薬剤師1",
+          "text": "では合成薬Cは左肩貼付で記録します。",
+          "duration_ms": 2400,
+          "gap_before_ms": 250,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬C", "kind": "drug", "critical": true}
+          ]
+        }
+      ],
+      "manual_fix_fixture": {
+        "hyp_segments": [
+          {"utterance_id": "mp04-h01", "speaker": "S1", "start_sec": 0.5, "end_sec": 3.5, "text": "合成薬Cの貼付時間と皮膚の状態を共有できますか。"},
+          {"utterance_id": "mp04-h02", "speaker": "S3", "start_sec": 3.7, "end_sec": 6.9, "text": "午前の訪問では右肩に1枚貼付しました。赤みはありません。"},
+          {"utterance_id": "mp04-h03", "speaker": "S3", "start_sec": 6.5, "end_sec": 9.7, "text": "いえ、午後の交代時は右肩ではなく左肩に貼り替えています。"},
+          {"utterance_id": "mp04-h04", "speaker": "unknown", "start_sec": 9.95, "end_sec": 11.15, "text": "かゆみはありません。"},
+          {"utterance_id": "mp04-h05", "speaker": "S3", "start_sec": 12.35, "end_sec": 12.85, "text": "はい。"},
+          {"utterance_id": "mp04-h06", "speaker": "S1", "start_sec": 13.1, "end_sec": 15.5, "text": "では合成薬Cは左肩貼付で記録します。"}
+        ],
+        "reference_manual_fix_seconds": 48.0,
+        "fallback_no_diarization_ok": true,
+        "fallback_manual_review_ok": true
+      }
+    },
+    {
+      "id": "mp-06-conference-6p",
+      "speaker_count": 6,
+      "group": "multiperson",
+      "title": "多人数6人：多職種同席訪問（同職種2人×2組・離席復帰・中断・偏り）",
+      "tags": ["multiperson", "same_role_two_people", "short_response", "absence_return", "overlap", "correction", "skewed_talk_ratio", "recording_interruption", "silence"],
+      "leading_silence_ms": 500,
+      "trailing_silence_ms": 500,
+      "participants": [
+        {"acoustic_speaker": "spk_pharm_1", "script_role": "薬剤師", "role_instance": "薬剤師1", "talk_share_hint": "dominant"},
+        {"acoustic_speaker": "spk_pharm_2", "script_role": "薬剤師", "role_instance": "薬剤師2", "talk_share_hint": "moderate"},
+        {"acoustic_speaker": "spk_patient", "script_role": "本人", "role_instance": "本人", "talk_share_hint": "minimal"},
+        {"acoustic_speaker": "spk_family_1", "script_role": "家族", "role_instance": "家族1", "talk_share_hint": "moderate"},
+        {"acoustic_speaker": "spk_family_2", "script_role": "家族", "role_instance": "家族2", "talk_share_hint": "low"},
+        {"acoustic_speaker": "spk_cm_1", "script_role": "ケアマネ", "role_instance": "ケアマネ1", "talk_share_hint": "moderate"}
+      ],
+      "turns": [
+        {
+          "utterance_id": "mp06-u01",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_pharm_1",
+          "role_instance": "薬剤師1",
+          "text": "本日は合成薬Dの夜間頓用と保管場所を確認します。",
+          "duration_ms": 3000,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬D", "kind": "drug", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp06-u02",
+          "kind": "speech",
+          "script_role": "家族",
+          "acoustic_speaker": "spk_family_1",
+          "role_instance": "家族1",
+          "text": "台所から一覧を取ってきます。少し抜けます。",
+          "duration_ms": 2200,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp06-u03",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_pharm_2",
+          "role_instance": "薬剤師2",
+          "text": "前回は1.5mLでお渡ししています。15mLではありません。",
+          "duration_ms": 3000,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "1.5mL", "kind": "dosage", "critical": true},
+            {"term": "15mLではありません", "kind": "negation", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp06-u04",
+          "kind": "speech",
+          "script_role": "家族",
+          "acoustic_speaker": "spk_family_2",
+          "role_instance": "家族2",
+          "text": "冷蔵庫の上段に保管しています。",
+          "duration_ms": 2000,
+          "gap_before_ms": 0,
+          "overlap_ms": 300,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp06-u05",
+          "kind": "dropout",
+          "script_role": "欠損",
+          "acoustic_speaker": null,
+          "role_instance": null,
+          "text": "",
+          "duration_ms": 1200,
+          "unscored_reason": "recording_interruption",
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": false,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp06-u06",
+          "kind": "speech",
+          "script_role": "ケアマネ",
+          "acoustic_speaker": "spk_cm_1",
+          "role_instance": "ケアマネ1",
+          "text": "火曜日の訪問看護と時間を調整します。",
+          "duration_ms": 2400,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp06-u07",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "role_instance": "本人",
+          "text": "はい。",
+          "duration_ms": 500,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": true,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp06-u08",
+          "kind": "speech",
+          "script_role": "家族",
+          "acoustic_speaker": "spk_family_1",
+          "role_instance": "家族1",
+          "text": "戻りました。昨夜は2回ではなく1回だけ使用しました。",
+          "duration_ms": 2800,
+          "gap_before_ms": 250,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "2回ではなく1回", "kind": "correction", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp06-u09",
+          "kind": "silence",
+          "script_role": "無音",
+          "acoustic_speaker": null,
+          "role_instance": null,
+          "text": "",
+          "duration_ms": 1000,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        }
+      ],
+      "manual_fix_fixture": {
+        "hyp_segments": [
+          {"utterance_id": "mp06-h01", "speaker": "S1", "start_sec": 0.5, "end_sec": 3.5, "text": "本日は合成薬Dの夜間頓用と保管場所を確認します。"},
+          {"utterance_id": "mp06-h02", "speaker": "S4", "start_sec": 3.7, "end_sec": 5.9, "text": "台所から一覧を取ってきます。少し抜けます。"},
+          {"utterance_id": "mp06-h03", "speaker": "S1", "start_sec": 6.1, "end_sec": 9.1, "text": "前回は1.5mLでお渡ししています。15mLではありません。"},
+          {"utterance_id": "mp06-h04", "speaker": "S4", "start_sec": 8.8, "end_sec": 10.8, "text": "冷蔵庫の上段に保管しています。"},
+          {"utterance_id": "mp06-h05", "speaker": "S6", "start_sec": 12.2, "end_sec": 14.6, "text": "火曜日の訪問看護と時間を調整します。"},
+          {"utterance_id": "mp06-h06", "speaker": "unknown", "start_sec": 14.8, "end_sec": 15.3, "text": "はい。"},
+          {"utterance_id": "mp06-h07", "speaker": "S7", "start_sec": 15.55, "end_sec": 18.35, "text": "戻りました。昨夜は2回ではなく1回だけ使用しました。"}
+        ],
+        "reference_manual_fix_seconds": 85.0,
+        "fallback_no_diarization_ok": true,
+        "fallback_manual_review_ok": true
+      }
+    },
+    {
+      "id": "mp-10-large-10p",
+      "speaker_count": 10,
+      "group": "multiperson",
+      "title": "多人数10人：退院前多職種同席（同職種2人×3組・離席復帰・同時発話・偏り・中断・無音）",
+      "tags": ["multiperson", "same_role_two_people", "short_response", "absence_return", "overlap", "correction", "skewed_talk_ratio", "recording_interruption", "silence"],
+      "leading_silence_ms": 500,
+      "trailing_silence_ms": 500,
+      "participants": [
+        {"acoustic_speaker": "spk_pharm_1", "script_role": "薬剤師", "role_instance": "薬剤師1", "talk_share_hint": "dominant"},
+        {"acoustic_speaker": "spk_pharm_2", "script_role": "薬剤師", "role_instance": "薬剤師2", "talk_share_hint": "moderate"},
+        {"acoustic_speaker": "spk_nurse_1", "script_role": "看護師", "role_instance": "看護師1", "talk_share_hint": "moderate"},
+        {"acoustic_speaker": "spk_nurse_2", "script_role": "看護師", "role_instance": "看護師2", "talk_share_hint": "low"},
+        {"acoustic_speaker": "spk_doctor_1", "script_role": "医師", "role_instance": "医師1", "talk_share_hint": "moderate"},
+        {"acoustic_speaker": "spk_patient", "script_role": "本人", "role_instance": "本人", "talk_share_hint": "minimal"},
+        {"acoustic_speaker": "spk_family_1", "script_role": "家族", "role_instance": "家族1", "talk_share_hint": "moderate"},
+        {"acoustic_speaker": "spk_family_2", "script_role": "家族", "role_instance": "家族2", "talk_share_hint": "low"},
+        {"acoustic_speaker": "spk_cm_1", "script_role": "ケアマネ", "role_instance": "ケアマネ1", "talk_share_hint": "low"},
+        {"acoustic_speaker": "spk_helper_1", "script_role": "介護職員", "role_instance": "介護職員1", "talk_share_hint": "low"}
+      ],
+      "turns": [
+        {
+          "utterance_id": "mp10-u01",
+          "kind": "speech",
+          "script_role": "医師",
+          "acoustic_speaker": "spk_doctor_1",
+          "role_instance": "医師1",
+          "text": "退院後の合成薬Eは朝2.5mgで継続します。",
+          "duration_ms": 2800,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬E", "kind": "drug", "critical": true},
+            {"term": "2.5mg", "kind": "dosage", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp10-u02",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_pharm_1",
+          "role_instance": "薬剤師1",
+          "text": "了解しました。一包化で準備します。",
+          "duration_ms": 2200,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp10-u03",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_pharm_2",
+          "role_instance": "薬剤師2",
+          "text": "合成薬Eは粉砕ではなく錠剤のままです。",
+          "duration_ms": 2400,
+          "gap_before_ms": 0,
+          "overlap_ms": 300,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬E", "kind": "drug", "critical": true},
+            {"term": "粉砕ではなく錠剤", "kind": "correction", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp10-u04",
+          "kind": "speech",
+          "script_role": "看護師",
+          "acoustic_speaker": "spk_nurse_1",
+          "role_instance": "看護師1",
+          "text": "血圧測定のタイミングを確認します。一旦電話対応で抜けます。",
+          "duration_ms": 3000,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp10-u05",
+          "kind": "speech",
+          "script_role": "看護師",
+          "acoustic_speaker": "spk_nurse_2",
+          "role_instance": "看護師2",
+          "text": "引き継ぎます。午前の測定記録は問題ありません。",
+          "duration_ms": 2500,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "問題ありません", "kind": "negation", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp10-u06",
+          "kind": "dropout",
+          "script_role": "欠損",
+          "acoustic_speaker": null,
+          "role_instance": null,
+          "text": "",
+          "duration_ms": 1500,
+          "unscored_reason": "recording_interruption",
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": false,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp10-u07",
+          "kind": "speech",
+          "script_role": "家族",
+          "acoustic_speaker": "spk_family_1",
+          "role_instance": "家族1",
+          "text": "平日の朝は私が声かけをします。",
+          "duration_ms": 2000,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp10-u08",
+          "kind": "speech",
+          "script_role": "家族",
+          "acoustic_speaker": "spk_family_2",
+          "role_instance": "家族2",
+          "text": "週末は私が確認します。",
+          "duration_ms": 1600,
+          "gap_before_ms": 0,
+          "overlap_ms": 250,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp10-u09",
+          "kind": "speech",
+          "script_role": "ケアマネ",
+          "acoustic_speaker": "spk_cm_1",
+          "role_instance": "ケアマネ1",
+          "text": "サービス担当者表に共有事項を反映します。",
+          "duration_ms": 2300,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp10-u10",
+          "kind": "speech",
+          "script_role": "介護職員",
+          "acoustic_speaker": "spk_helper_1",
+          "role_instance": "介護職員1",
+          "text": "朝の服薬見守りを確認しました。",
+          "duration_ms": 1800,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp10-u11",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "role_instance": "本人",
+          "text": "めまいはありません。",
+          "duration_ms": 1100,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "めまいはありません", "kind": "negation", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "mp10-u12",
+          "kind": "speech",
+          "script_role": "看護師",
+          "acoustic_speaker": "spk_nurse_1",
+          "role_instance": "看護師1",
+          "text": "戻りました。はい。",
+          "duration_ms": 900,
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": true,
+          "keywords": []
+        },
+        {
+          "utterance_id": "mp10-u13",
+          "kind": "silence",
+          "script_role": "無音",
+          "acoustic_speaker": null,
+          "role_instance": null,
+          "text": "",
+          "duration_ms": 1200,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        }
+      ],
+      "manual_fix_fixture": {
+        "hyp_segments": [
+          {"utterance_id": "mp10-h01", "speaker": "S1", "start_sec": 0.5, "end_sec": 3.3, "text": "退院後の合成薬Eは朝2.5mgで継続します。"},
+          {"utterance_id": "mp10-h02", "speaker": "S2", "start_sec": 3.5, "end_sec": 5.7, "text": "了解しました。一包化で準備します。"},
+          {"utterance_id": "mp10-h03", "speaker": "S2", "start_sec": 5.4, "end_sec": 7.8, "text": "合成薬Eは粉砕ではなく錠剤のままです。"},
+          {"utterance_id": "mp10-h04", "speaker": "S3", "start_sec": 8.0, "end_sec": 11.0, "text": "血圧測定のタイミングを確認します。一旦電話対応で抜けます。"},
+          {"utterance_id": "mp10-h05", "speaker": "S3", "start_sec": 11.2, "end_sec": 13.7, "text": "引き継ぎます。午前の測定記録は問題ありません。"},
+          {"utterance_id": "mp10-h06", "speaker": "S4", "start_sec": 15.4, "end_sec": 17.4, "text": "平日の朝は私が声かけをします。"},
+          {"utterance_id": "mp10-h07", "speaker": "S4", "start_sec": 17.15, "end_sec": 18.75, "text": "週末は私が確認します。"},
+          {"utterance_id": "mp10-h08", "speaker": "S5", "start_sec": 18.95, "end_sec": 21.25, "text": "サービス担当者表に共有事項を反映します。"},
+          {"utterance_id": "mp10-h09", "speaker": "S6", "start_sec": 21.45, "end_sec": 23.25, "text": "朝の服薬見守りを確認しました。"},
+          {"utterance_id": "mp10-h10", "speaker": "unknown", "start_sec": 23.45, "end_sec": 24.55, "text": "めまいはありません。"},
+          {"utterance_id": "mp10-h11", "speaker": "S7", "start_sec": 24.75, "end_sec": 25.65, "text": "戻りました。はい。"}
+        ],
+        "reference_manual_fix_seconds": 165.0,
+        "fallback_no_diarization_ok": true,
+        "fallback_manual_review_ok": true
+      }
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 """The status snapshot exports only listed numbers and machine codes. Synthetic files only."""
 import json
 import os
+import urllib.request
 
 import pytest
 
@@ -244,8 +245,11 @@ def test_host_probes_the_configured_llm_port(tmp_path, monkeypatch):
         response.status = 200
         return response
 
-    monkeypatch.setattr(status_snapshot.urllib.request, "build_opener",
-                        lambda *args: SimpleNamespace(open=open_url))
+    def build(proxy, redirect):
+        assert proxy.proxies == {} and redirect is status_snapshot.mcs_util.NoRedirect
+        return SimpleNamespace(open=open_url)
+
+    monkeypatch.setattr(urllib.request, "build_opener", build)
     host = status_snapshot.host_status(str(tmp_path))
     assert seen == ["http://127.0.0.1:18080/slots", "http://127.0.0.1:18080/health"]
     assert host["llm"] == {"health": "ok", "slots_total": 1, "slots_busy": 1}
@@ -256,7 +260,7 @@ def test_host_probes_the_configured_llm_port(tmp_path, monkeypatch):
     "http://user:secret@127.0.0.1:18080/v1/chat/completions",
 ])
 def test_llm_probe_refuses_unsafe_configuration_before_io(monkeypatch, endpoint):
-    monkeypatch.setattr(status_snapshot.urllib.request, "build_opener",
+    monkeypatch.setattr(urllib.request, "build_opener",
                         lambda *args: pytest.fail("unsafe endpoint reached HTTP"))
     assert status_snapshot._llm_get("/health", endpoint=endpoint) is None
 
@@ -270,7 +274,7 @@ def test_oversized_llm_response_is_not_a_valid_truncated_observation(monkeypatch
         response.status = 200
         return response
 
-    monkeypatch.setattr(status_snapshot.urllib.request, "build_opener",
+    monkeypatch.setattr(urllib.request, "build_opener",
                         lambda *args: SimpleNamespace(open=open_url))
     assert status_snapshot._llm_get("/health", endpoint="http://127.0.0.1:18080/") is None
 

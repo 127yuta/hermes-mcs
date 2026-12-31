@@ -1,0 +1,10 @@
+{
+  "category": "added",
+  "title": "調剤指図で薬剤師が未回答の照会や残薬使用の取消を確認",
+  "summary": "常駐モードの薬剤師が調剤ボードで指図を開くと、処方の版と照会・残薬使用の確認点を表で確認できます。取得できない根拠は「未取得」と表示します。",
+  "upgrade": "設定変更は不要です。",
+  "details": [
+    "一覧や事務の指図には薬剤師向けの差分を表示しません。指図の閲覧で作業や監査は進みません。"
+  ],
+  "refs": ["#1882", "#1819", "mcs/views/local_chat/pharmacy_dispensing.js", "tests/views/local_chat_dom/suites/dispensing.js"]
+}

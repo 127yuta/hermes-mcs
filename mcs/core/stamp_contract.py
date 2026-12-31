@@ -1,7 +1,7 @@
 """Define MCS stamp tokens, aggregate validation and display vocabulary without I/O."""
 import re
 
-from mcs_util import positive, valid_text
+from mcs_values import positive, valid_text
 from site_time import observation_timestamp
 
 # Known display kinds do not restrict forward-compatible read tokens.

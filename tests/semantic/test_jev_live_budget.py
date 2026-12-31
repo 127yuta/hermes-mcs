@@ -38,6 +38,51 @@ def _used(home):
         return jev_usage_today(db)
 
 
+@pytest.mark.parametrize("operation", ["models", "evaluate"])
+@pytest.mark.parametrize("when", ["before", "reserved", "replaced"])
+def test_jev_off_stops_live_calls_before_and_after_reservation(home, monkeypatch, operation, when):
+    env = home / ".env"
+    env.write_text("TYPESAFE_API_KEY=synthetic\n")
+    env.chmod(0o600)
+    original = jev._reserve_live_usage
+
+    def reserve(*args):
+        result = original(*args)
+        if when == "reserved":
+            env.write_text("TYPESAFE_API_KEY=synthetic\nMCS_JEV_ENABLED=off\n")
+        return result
+
+    def refused(*args, reservation_day=None, **kwargs):
+        pytest.fail("provider should be stopped")
+
+    monkeypatch.setattr(jev, "_reserve_live_usage", reserve)
+    with jev.live_client("synthetic", operation="jev_value", root=str(home), post_fn=refused) as client:
+        monkeypatch.setattr(client._client, "request", refused)
+        if when == "before":
+            env.write_text("TYPESAFE_API_KEY=synthetic\nMCS_JEV_ENABLED=off\n")
+        if when == "replaced":
+            env.write_text("TYPESAFE_API_KEY=other\n")
+        with pytest.raises(jev.JevError) as blocked:
+            if operation == "models":
+                client.models()
+            else:
+                _evaluate(client)
+        assert blocked.value.detail == "jev_key_changed"
+    assert _used(home) == (1 if when == "reserved" else 0)
+
+
+def test_explicit_key_does_not_bypass_existing_switch(home):
+    env = home / ".env"
+    env.write_text("MCS_JEV_ENABLED=off\n")
+    env.chmod(0o600)
+    with jev.live_client("synthetic", operation="semantic_bench", root=str(home),
+                         post_fn=lambda *args: pytest.fail("provider should be stopped")) as client:
+        with pytest.raises(jev.JevError) as blocked:
+            _evaluate(client)
+        assert blocked.value.detail == "jev_key_changed"
+    assert _used(home) == 0
+
+
 @pytest.mark.parametrize("cap", [None, 20000])
 def test_manual_post_and_models_get_cannot_exceed_shared_10000(home, monkeypatch, cap):
     if cap is not None:
@@ -139,6 +184,75 @@ def test_models_get_consumes_same_shared_reservation(home, monkeypatch):
             return 200, {}, json.dumps({"data": [{"id": jev.default_model()}]}).encode()
         monkeypatch.setattr(client._client, "request", request)
         assert client.models() == [jev.default_model()]
+    assert _used(home) == 1
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_standing_stop_blocks_manual_and_scheduled_jev_without_reserving(home, monkeypatch, restore):
+    import cloud_policy
+    from extract_testkit import _message
+
+    env = home / ".env"
+    env.write_text("TYPESAFE_API_KEY=synthetic\nMCS_JEV_ENABLED=off\n")
+    env.chmod(0o600)
+    with closing(Ledger(str(home / "data" / "ledger.db"))) as db:
+        if restore:
+            with db.db:
+                assert cloud_policy.pause_for_restore(db.db, 1790000000, {})
+        else:
+            db.artifact_add("cloud_control", "paused")
+        env.write_text("TYPESAFE_API_KEY=synthetic\nMCS_JEV_ENABLED=on\n")
+        db.save_messages([_message(1, body="synthetic stopped source")], project_id=1)
+        db.job_add("semantic", 1, 1, payload={"generation": "synthetic",
+                   inference_version.VERSION_KEY: inference_version.CURRENT_VERSION})
+        token = runtime.JobToken.from_row(db.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone())
+        reserve = runtime.usage_reserver(db, token, kind="semantic_usage", model=jev.default_model(),
+                                         project_id=1, message_id=1, config_path=home / "config.json")
+        with pytest.raises(jev.JevError) as blocked:
+            reserve({}, 1)
+        assert blocked.value.detail == "cloud_stopped"
+
+    def refused(*args, **kwargs):
+        pytest.fail("an installation-wide stop forbids every HTTP request")
+
+    with jev.live_client("synthetic", operation="jev_value", root=str(home), post_fn=refused) as client:
+        monkeypatch.setattr(client._client, "request", refused)
+        for action in (client.models, lambda: _evaluate(client)):
+            with pytest.raises(jev.JevError) as blocked:
+                action()
+            assert blocked.value.detail == "cloud_stopped"
+    assert _used(home) == 0
+
+
+@pytest.mark.parametrize("operation", ["models", "evaluate"])
+@pytest.mark.parametrize("restore", [False, True])
+def test_standing_stop_after_commit_preserves_one_reservation_without_http(home, monkeypatch, operation, restore):
+    import cloud_policy
+    original = jev._reserve_live_usage
+
+    def reserve(*args):
+        result = original(*args)
+        with closing(Ledger(str(home / "data" / "ledger.db"))) as writer:
+            if restore:
+                with writer.db:
+                    assert cloud_policy.pause_for_restore(writer.db, 1790000000, {})
+            else:
+                writer.artifact_add("cloud_control", "paused")
+        return result
+
+    def refused(*args, reservation_day=None, **kwargs):
+        pytest.fail("a committed stop must prevent dispatch after reservation")
+
+    monkeypatch.setattr(jev, "_reserve_live_usage", reserve)
+    with jev.live_client("synthetic", operation="jev_value", root=str(home), post_fn=refused) as client:
+        monkeypatch.setattr(client._client, "request", refused)
+        with pytest.raises(jev.JevError) as blocked:
+            if operation == "models":
+                client.models()
+            else:
+                _evaluate(client)
+        assert blocked.value.detail == "cloud_stopped"
+        assert client.requests_made == 0
     assert _used(home) == 1
 
 

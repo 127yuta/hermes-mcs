@@ -25,8 +25,9 @@ def write_reverse(db, body, op, ctx):
 READS = {"received-documents": homecare_registry.read(read_received, subject="patient")}
 WRITES = {
     "received-document.record": homecare_registry.write(write_record, level="nonclinical_write"),
-    "received-document.reverse": homecare_registry.write(write_reverse, level="nonclinical_write"),
+    "received-document.reverse": homecare_registry.write(write_reverse, level="nonclinical_write",
+        row_refs=(("id", "received_documents", "receipt_id", False),)),
 }
-ROW_REFS = {"received-document.reverse": (("id", "received_documents", "receipt_id", False),)}
+ROW_REFS = homecare_registry.row_references(WRITES)
 DIRECT = frozenset({"received-document.record"})
 ERRORS = frozenset()

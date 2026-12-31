@@ -25,7 +25,8 @@ def test_every_entry_carries_the_contract_metadata_and_a_handler():
                 # Reads additionally carry the declared patient-data subject of #1147 item 2 (#1206).
                 expected = {"handler", "actor", "transactional", "idempotent", "kind", "level", "effect"}
                 expected = expected | ({"subject"} if entry["kind"] == "read" else {"dated_request_key"})
-                assert set(entry) == expected, name
+                assert set(entry) == expected | {"scope"}, name
+                assert isinstance(entry["scope"], homecare_registry.Scope)
                 assert callable(entry["handler"])
                 assert entry["actor"] in ("none", "required", "first_optional")
                 assert entry["kind"] in ("read", "write")

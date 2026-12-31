@@ -281,27 +281,27 @@ def test_cloud_requires_its_own_approval():
 def private_profile(tmp_path_factory):
     path = tmp_path_factory.mktemp("cloud-private") / "homecare.db"
     with closing(kit.connect(path)) as db:
-        source, *_ = _cloud_source(db)
+        source, _, _, visit = _cloud_source(db)
         patient = source["patient"]
         db.execute("UPDATE patients SET address='合成都合成区桜丘町1-2-3',contact_note='合成の目印',access_note='合成の経路',"
                    "contact_phone='内線123' WHERE patient_id=?", (patient,))
         db.execute("INSERT INTO pharmacy_cooperation_patient_profiles(patient_id,shared_address,shared_contact,"
                    "emergency_contact,visit_caution,created_at,updated_at) VALUES(?,?,?,?,?,0,0)",
                    (patient, "合成通り", "連携の連絡手順", "連携の緊急手順", "連携の入室注意"))
-    return path, patient
+    return path, patient, visit["visit_id"]
 
 
 @pytest.fixture(scope="module")
 def generic_profile(tmp_path_factory):
     path = tmp_path_factory.mktemp("cloud-generic") / "homecare.db"
     with closing(kit.connect(path)) as db:
-        source, *_ = _cloud_source(db)
+        source, _, _, visit = _cloud_source(db)
         patient = source["patient"]
         db.execute("UPDATE patients SET phone='0',address='なし',contact_note='特になし',access_note='不明' "
                    "WHERE patient_id=?", (patient,))
         db.execute("INSERT INTO patient_keypersons(patient_id,name,phone,contact_order,note,created_at,updated_at) "
                    "VALUES(?,?,?,?,?,0,0)", (patient, "合成 家族", "－", 1, "未確認"))
-    return path, patient
+    return path, patient, visit["visit_id"]
 
 
 _TEXT_COLUMNS = ("body", "guidance", "consultation", "points")
@@ -309,7 +309,7 @@ _TEXT_COLUMNS = ("body", "guidance", "consultation", "points")
 
 @contextmanager
 def _text_source(profile, column, value):
-    path, patient = profile
+    path, patient, visit_id = profile
     with closing(homecare_store.connect_readonly(path)) as db:
         # Shadow just the requested source. Reading the other table must not reject the same text.
         if column == "body":
@@ -317,9 +317,10 @@ def _text_source(profile, column, value):
             db.execute("INSERT INTO visit_memos VALUES(1,?,?)", (patient, value))
         else:
             assert column in _TEXT_COLUMNS
-            db.execute("CREATE TEMP TABLE pharmacy_visit_records(record_id,patient_id,status,guidance,consultation,points)")
-            db.execute(f"INSERT INTO pharmacy_visit_records(record_id,patient_id,status,{column}) "
-                       "VALUES(1,?,'confirmed',?)", (patient, value))
+            db.execute("CREATE TEMP TABLE pharmacy_visit_records("
+                       "record_id,patient_id,visit_id,status,guidance,consultation,points)")
+            db.execute(f"INSERT INTO pharmacy_visit_records(record_id,patient_id,visit_id,status,{column}) "
+                       "VALUES(1,?,?,'confirmed',?)", (patient, visit_id, value))
         yield db, patient, 1
 
 

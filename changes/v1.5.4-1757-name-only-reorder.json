@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "処方を並べ替えた後も残薬の二重差し引きを防止",
+  "summary": "薬名だけで残薬の使用量を記録した後に処方を並べ替えても、同じ薬に二重の差し引きを防ぐ表示が残ります。",
+  "upgrade": "追加の操作は不要です。過去の使用記録はそのまま残ります。",
+  "details": [
+    "訂正で元の行を特定できないときは製品コードで照合し、以前の処方にコードがなければ薬名を使います。",
+    "照会後に日数が減り、残薬の使用との関係が分からない場合は交付案が未確認になります。訂正後の行に使用量は移しません。"
+  ],
+  "refs": [
+    "#1757",
+    "#1795",
+    "mcs/homecare/pharmacy/pharmacy_residual_reconciliation.py",
+    "tests/homecare/test_pharmacy_source_comparison_loader.py"
+  ]
+}

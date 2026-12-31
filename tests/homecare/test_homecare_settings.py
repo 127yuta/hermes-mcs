@@ -142,8 +142,8 @@ def test_settings_api_includes_topics_in_declaration_order(db, staff):
     assert (entries[key]["topic"], entries[key]["value"], entries[key]["version"]) == ("報告書", "合成の固定文言", 1)
     expected = {
         "core": {"事業所情報": 8, "操作権限とファイル管理": 3, "タスクと患者の管理": 2, "訪問予定": 6,
-                 "訪問前の連絡": 3, "記録と帳票": 2, "録音と文字起こし": 2},
-        "pharmacy": {"報告書": 2, "記録・報告の支援": 7, "訪問の間隔と計画": 3, "処方・調剤・配達": 4,
+                 "訪問前の連絡": 3, "記録と帳票": 2, "録音と文字起こし": 6},
+        "pharmacy": {"報告書": 2, "記録・報告の支援": 9, "訪問の間隔と計画": 3, "処方・調剤・配達": 4,
                      "処方のお知らせ": 4, "訪問薬剤管理の届出": 4, "協力薬局と連絡先": 6},
     }
     for name, counts in expected.items():
@@ -168,7 +168,8 @@ def test_the_pharmacy_keys_are_the_pharmacy_modules_declaration_and_keep_their_n
     pharmacy_keys = {key for key, meta in declared.items() if meta["module"] == "pharmacy"}
     assert pharmacy_keys == set(pharmacy_module.MODULE.settings) == {
         "pharmacy.inference.visit_conversation", "pharmacy.brief_digest.enabled",
-        "pharmacy.hearing_organize.enabled", "pharmacy.visit_memo.enabled",
+        "pharmacy.hearing_organize.enabled", "pharmacy.hearing.transcript_reuse_enabled",
+        "pharmacy.transcript_candidates.enabled", "pharmacy.visit_memo.enabled",
         "pharmacy.report_shorten.enabled",
         "pharmacy.visit_memo.cloud", "pharmacy.report_shorten.cloud",
         "pharmacy.spacing.six_days_for_all", "pharmacy.audit.allow_same_person_exception",
@@ -187,7 +188,12 @@ def test_the_pharmacy_keys_are_the_pharmacy_modules_declaration_and_keep_their_n
     assert {key for key, meta in declared.items() if meta["module"] == "core"} == set(homecare_modules.CORE.settings)
 
 
-@pytest.mark.parametrize("key", ["pharmacy.brief_digest.enabled", "pharmacy.hearing_organize.enabled"])
+@pytest.mark.parametrize("key", [
+    "pharmacy.brief_digest.enabled",
+    "pharmacy.hearing_organize.enabled",
+    "pharmacy.hearing.transcript_reuse_enabled",
+    "pharmacy.transcript_candidates.enabled",
+])
 def test_optional_organizing_is_off_until_a_resident_admin_explicitly_enables_it(db, staff, key):
     admin, plain = staff
     assert homecare_settings.value(db, REGISTRY, key) is False

@@ -128,7 +128,8 @@ function rxIssueChoice(form, draft) {
     type: "button", "aria-pressed": "false", title: "交付日が調剤日と同じ場合だけ使います（" + date + "）"});
   const box = el("div", null, "rx-kind-field rx-issue-choice");
   field.parentNode.insertBefore(box, field);
-  box.append(field, pick);
+  box.append(field, el("div", null, "rx-issue-source",
+    el("span", "原本で同日と確認したら", "hc-quiet"), pick));
   issued.max = date;
   let chosen = false;
   const sync = selected => {
@@ -154,7 +155,7 @@ function rxIssueChoice(form, draft) {
   };
 }
 function rxIssueBasisLabel(basis) {
-  return {manual: "手入力", same_as_dispensed: "調剤日と同日を指定", rx_51: "処方箋のコード",
+  return {manual: "手入力", same_as_dispensed: "調剤日と同日を指定", rx_51: "処方せんQR",
     corrected: "訂正"}[basis] || "由来の記録なし";
 }
 function rxReadDates(header, source) {
@@ -305,6 +306,9 @@ function rxThreeLayerView(view, preview = false, checked = null) {
   if (summary.children.length) root.append(summary);
   return root;
 }
+// The same evidence is required for a QR medicine at reuse and before preview.
+const rxReadNeedsDrugSelection = row => row.inputs.code_system.value === "mhlw_medicine" && !row.selectionDigest;
+
 function rxReadNotes(form, draft) {
   const grid = form.grid, lines = draft.record.lines;
   // Rows are DOM nodes: moves and undo retain identity, even when a different product is chosen.
@@ -426,7 +430,123 @@ function rxReadNotes(form, draft) {
       ...(selected.length ? {selected_usage_rows: selected} : {}),
       excluded: originals.filter(row => !kept.has(row)).map(row => ids.get(row))};
   };
+  const usageChecks = new Map(), formUnresolved = new Set(), specialRps = new Set(), specialLines = new Set();
+  // A 111 or 181 cannot identify one medicine in a multi-drug Rp, even
+  // after a split or deletion. A 281 stays attached to its original row.
+  const onlyDrug = new Map();
+  lines.forEach(({rp_no}, i) => onlyDrug.set(rp_no, onlyDrug.has(rp_no) ? null : originals[i]));
+  let specialPrescription = false;
+  const markSpecialTarget = (scope, rpNo, lineNo) => {
+    if (scope === "prescription" || (!rpNo && !lineNo)) specialPrescription = true;
+    else if (scope === "rp" && rpNo) specialRps.add(rpNo);
+    else if (scope === "line" && lineNo) specialLines.add(lineNo);
+    else if (rpNo) specialRps.add(rpNo);
+    else if (lineNo) specialLines.add(lineNo);
+  };
+  for (const c of draft.checks || []) {
+    if (c.kind === "usage" && c.rp) {
+      if (!usageChecks.has(c.rp)) usageChecks.set(c.rp, []);
+      usageChecks.get(c.rp).push(c);
+      if (c.has_special_supplement) specialRps.add(c.rp);
+    } else if (c.kind === "form" && c.rp) formUnresolved.add(c.rp);
+    else if (c.kind === "instruction_unresolved" && !RX_USAGE_PREPARATIONS.has(c.instruction_kind)) {
+      markSpecialTarget(c.scope, c.rp, c.line);
+    }
+  }
+  for (const item of draft.record?.paper_instruction_extract?.unresolved || []) {
+    if (!item || RX_USAGE_PREPARATIONS.has(item.kind)) continue;
+    markSpecialTarget(item.scope, item.scope === "rp" ? item.number : null, item.scope === "line" ? item.number : null);
+  }
+  for (const site of draft.record?.paper_instruction_extract?.sites || []) {
+    if (site?.rp_no) specialRps.add(site.rp_no);
+  }
+  const pendingProduct = row => !row.inputs.drug_name.value.trim() || !row.inputs.code_system.value ||
+    !row.inputs.drug_code.value.trim() || rxReadNeedsDrugSelection(row) || row.editingProduct || row.composingDrug || row.amountCheck;
+  // Resolve the entire instruction against the scan before checking live products.
+  // A deleted target loses the correspondence. An edit on that same row does not.
+  const instructionsFor = origLineNos => {
+    const {prep_groups = [], mixes = []} = draft.record, related = [];
+    for (const item of draft.record.instruction_drafts || []) {
+      if (!item?.targets?.length) return null;
+      const positions = rxViewTargets(item, draft.record, prep_groups, mixes, n => lines[n - 1], n => originals[n - 1]);
+      if (!positions) return null;
+      if (!item.targets.some(t => t.scope === "prescription") && !origLineNos.some(n => positions.has(n))) continue;
+      const targets = Array.from(positions, n => originals[n - 1]);
+      if (targets.some(target => !grid.table.contains(target))) return null;
+      const groups = prep_groups.filter(g => item.targets.some(t => t.scope === "group" && t.number === g.group_no));
+      related.push({item, targets, groups});
+    }
+    return related;
+  };
+  // A cleared 241 or 221 is still required by the scan. A conflicting 221
+  // may have left the draft blank, with only the original slot count known.
+  const missingDose = no => {
+    const row = originals[no - 1], dose = lines[no - 1].dosage;
+    const counts = rxReadDoseCounts(row);
+    if ((dose?.single || counts?.singleCount) && !row.more.single.value.trim()) return true;
+    const slots = dose?.portions?.length || counts?.readCount;
+    if (!slots) return false;
+    const parts = rxPortions(row);
+    return parts.length !== slots || parts.some(part => !part);
+  };
+  // Joining Rps changes which drugs share a field, not which QR readings it must agree with.
+  const usageOrigin = no => {
+    const line = lines[no - 1], srcRpNo = line?.rp_no;
+    const checks = usageChecks.get(srcRpNo) || [], [check] = checks;
+    const read = typeof check?.read === "string" ? check.read.trim() : "";
+    const form = line?.direction?.form || "", rawPerDay = check?.per_day ?? line?.per_day;
+    const perDay = Number.isInteger(rawPerDay) && rawPerDay > 0 ? rawPerDay : null;
+    const code = typeof check?.code === "string" ? check.code.trim() : "";
+    const matchKey = draft.read_id && srcRpNo && !formUnresolved.has(srcRpNo) && checks.length === 1 && read && form && perDay
+      ? JSON.stringify([draft.read_id, read, form, perDay, code]) : null;
+    return {srcRpNo, read, form, perDay, code, matchKey, reason: check?.reason, decidedByMapping: Boolean(check?.source)};
+  };
+  form.readUsageInfo = {
+    readId: draft.read_id || "",
+    contextOf: (rp, entry) => {
+      const rows = grid.rowsOf(rp), origRows = rows.filter(row => ids.has(row));
+      const origLineNos = origRows.map(row => ids.get(row));
+      const origins = origLineNos.map(usageOrigin);
+      const rpNos = new Set(origins.map(origin => origin.srcRpNo));
+      const [srcRpNo] = rpNos;
+      const row = rows.length === 1 ? onlyDrug.get(srcRpNo) : null;
+      const instructions = instructionsFor(origLineNos);
+      const specialDraft = perDay => !instructions || instructions.some(({item, targets, groups}) =>
+        targets.some(pendingProduct) || rxUsageInstructionConflict(item, targets, groups, perDay, entry));
+      const hasFreeInstructions = Array.isArray(draft.free_instructions);
+      const freeSource = hasFreeInstructions ? draft.free_instructions :
+        (draft.checks || []).filter(c => c.kind === "instruction").map(c => ({...c, text: c.read}));
+      const instructionNotes = freeSource.filter(c =>
+        (c.rp ? rpNos.has(c.rp) : c.line ? origLineNos.includes(c.line) : true));
+      // Paper QR 81 exposes only a label. It cannot rule out a dosing restriction.
+      const specialNote = perDay => instructionNotes.some(c =>
+        (hasFreeInstructions && draft.source_kind === "rx" && !c.rp && !c.line) ||
+        rxUsageHasSchedule(c.text, perDay, entry, {row: c.rp ? row : c.line ? originals[c.line - 1] : null}));
+      const restricted = perDay => specialPrescription || specialDraft(perDay) || specialNote(perDay);
+      if (!origRows.length) return {isRead: false, hasSpecial: restricted(null)};
+      const [origin] = origins;
+      const hasSpecial = restricted(origin.perDay) ||
+        rxUsageHasSchedule(origin.read, origin.perDay, entry, {original: true, row}) ||
+        origLineNos.some(no => specialLines.has(no) || missingDose(no)) || [...rpNos].some(no => specialRps.has(no));
+      // Only one unambiguous source can supply a suggestion. Keep every origin for conflict checks.
+      if (rpNos.size !== 1 || !origin.matchKey || origins.some(o => o.matchKey !== origin.matchKey)) {
+        return {isRead: true, eligible: false, hasSpecial, origins};
+      }
+      const corresponds = origRows.length === rows.length && !origin.reason && instructions !== null;
+      const eligible = corresponds && !hasSpecial && !origRows.some(pendingProduct);
+      // A 281 can be the only evidence for a rule. Keep its original row even
+      // when the rule conflicts with the pick and currently prevents reuse.
+      const instructionTargets = new Set(instructions?.flatMap(rule => rule.targets));
+      for (const note of instructionNotes) {
+        if (note.line) instructionTargets.add(originals[note.line - 1]);
+        else for (const target of note.rp ? origRows : originals) instructionTargets.add(target);
+      }
+      for (const no of origLineNos) if (specialLines.has(no)) instructionTargets.add(originals[no - 1]);
+      return {isRead: true, corresponds, eligible, hasSpecial, instructionTargets, readId: draft.read_id, origins, ...origin};
+    },
+  };
   const remove = () => {
+    delete form.readUsageInfo;
     choice?.remove();
     top.remove();
     for (const note of notes) note.remove();
@@ -468,6 +588,188 @@ function rxReadMappings(current) {
       if (expected === turn && current()) box.replaceChildren(readProblem("用法の対応を読めませんでした。", error, load));
     }
   };
-  return card("用法の対応", [el("p", "お薬手帳や処方箋から読み取った用法と、登録のときに選んだ用法の組み合わせです。次から自動で入ります。", "hc-quiet"),
+  return card("用法の対応", [el("p", "処方せんQRや電子お薬手帳QRから読み取った用法と、登録のときに選んだ用法の組み合わせです。次から自動で入ります。", "hc-quiet"),
     el("button", "一覧を開く", "button", {type: "button", onclick: load}), box]);
+}
+
+// Only the server decides which evidence can be compared. Keep equal values, warnings and unknowns visible.
+function rxSavedEvidence(item, data) {
+  const roles = {previous_regular: "前回の定期", previous_temporary: "前回の臨時", do_source: "Do元", paper_qr: "処方せんQR",
+    original: "原指示", effective: "照会後の指示", draft: "入力", saved: "保存版", proposal: "交付案", actual: "調剤実績",
+    notebook_actual: "電子お薬手帳QR", residual_applied: "残薬充当", supply_reduction: "交付減"};
+  const flags = {cancelled: "取消済み", same_day_cancelled: "同日取消", other_source: "処方元が異なる",
+    other_prescription: "別の処方・版", unidentified: "対応未確認", latest_is_other_temporary: "直近の臨時とは別",
+    temporary_order_unknown: "臨時との順序は未確認"};
+  const fields = {days: "日数", quantity: "数量", times: "回数", dose: "1回量"};
+  const states = {blank: "空欄", unfetched: "未取得", unconfirmed: "未確認"};
+  const reasons = {no_base: "原指示を確認できません", no_input: "入力を確認できません",
+    type_mismatch: "形式が異なります", value_conflict: "記録が一致しません"};
+  const title = {manual_only: "手入力のみ", notebook_only: "電子お薬手帳QRの調剤記録のみ"}[item.input_path];
+  const result = title ? [el("strong", title)] : [];
+  const table = el("div", null, "rx-evidence-table", {role: "table", "aria-label": "根拠別の記録"},
+    el("div", null, "", {role: "row"}, el("span", "根拠・日付", "", {role: "columnheader"}),
+      el("span", "項目・値", "", {role: "columnheader"})));
+  for (const e of item.evidence) {
+    const notebook = e.role === "notebook_actual";
+    const source = el("div", null, "", {role: "rowheader"}, el("strong", roles[e.role] || "種別未確認"),
+      el("small", notebook ? "調剤日 " + (e.issued_on || "未確認") : e.issued_on || "日付未確認", "hc-quiet"));
+    if (e.prescription_id) source.append(el("small", "処方" + e.prescription_id +
+      (e.prescription_version ? "・第" + e.prescription_version + "版" : ""), "hc-quiet"));
+    for (const key of e.flags) source.append(el("span", flags[key] || "要確認", "hc-caution"));
+    const value = e.state === "recorded" || e.state === "explicit_zero" ?
+      String(e.value) + (e.unit || "") + (e.state === "explicit_zero" ? "（明示ゼロ）" : "") : states[e.state] || "未確認";
+    const field = fields[e.field] || e.field;
+    const cell = el("div", null, "", {role: "cell"},
+      el("small", notebook ? "調剤記録・" + field : field, "hc-quiet"), el("strong", value));
+    if (notebook) cell.append(el("small", "交付実績", "hc-quiet"), el("strong", "未確認"));
+    table.append(el("div", null, "", {role: "row"}, source, cell));
+  }
+  if (item.evidence.length) result.push(table);
+  for (const entry of item.not_compared) result.push(el("p", (fields[entry.field] || entry.field) + "　" +
+    (reasons[entry.reason] || "比較できません"), "hc-caution"));
+  if (item.excluded_entries) result.push(el("p", "対象外の記録 " + item.excluded_entries + "件", "hc-quiet"));
+  // This section never adds an editable row or assumes the earlier prescription was regular.
+  if (data.unlisted_status === "ok" && (data.unlisted.length || data.unlisted_held)) {
+    const heading = el("summary", "今回記載のない薬");
+    const box = el("details", null, "", heading);
+    for (const entry of data.unlisted) {
+      const src = entry.source;
+      box.append(el("strong", "元の処方" + src.source_prescription_id + "・第" + src.source_prescription_version +
+        "版・" + src.source_position + "行目"));
+      for (const basis of entry.non_dispensed_basis) box.append(el("p", "処方" + basis.prescription_id + "・第" +
+        basis.prescription_version + "版　非交付（調整" + basis.adjustment_id + "・第" + basis.version + "版）"));
+      box.append(el("p", "今回記載なし"));
+    }
+    if (data.unlisted_held) box.append(el("p", "照合保留 " + data.unlisted_held + "件", "hc-caution"));
+    box.append(el("button", "今回記載のない薬に戻る", "text-button", {type: "button", onclick: () => {
+      box.open = false;
+      heading.focus();
+    }}));
+    result.push(box);
+  } else if (data.unlisted_status !== "ok") result.push(el("p", "今回記載のない薬　未取得", "hc-quiet"));
+  return result;
+}
+
+// A saved position can have gaps. Match the original ordinal through the edition's position map,
+// never by the order of the edited table, a name search, or the index of the returned summary.
+function rxSavedComparison(grid, rail, record) {
+  const reads = sectionRuntime({turn: 0}, "turn");
+  let active;
+  const collapse = () => {
+    active.panel.remove();
+    active.button.setAttribute("aria-expanded", "false");
+    active.button.removeAttribute("aria-controls");
+  };
+  const clear = () => {
+    if (!active) return;
+    reads.cancel();
+    collapse();
+    active.summary.textContent = "";
+    active = null;
+  };
+  const check = () => {
+    if (active && !active.live()) clear();
+  };
+  const place = () => {
+    check();
+    if (!active?.panel.parentNode) return;
+    const {panel, host} = active;
+    const destination = typeof getComputedStyle === "function" && getComputedStyle(rail).display !== "none" ? rail : host;
+    if (panel.parentNode === destination) return;
+    const field = panel.contains(document.activeElement) ? document.activeElement :
+      document.activeElement === document.body && active.displaced;
+    active.displaced = null;
+    destination.insertBefore(panel, destination === rail ? rail.firstElementChild : null);
+    if (field) field.focus({preventScroll: true});
+    if (field) field.scrollIntoView?.({block: "nearest"});
+  };
+  const bind = (row, eligible, residual) => {
+    const rx = record(), ordinal = row.loadedPosition, saved = rx.lines[ordinal - 1];
+    const button = el("button", "保存版を比較", "text-button", {type: "button", "aria-expanded": "false"});
+    const summary = el("span", "", "", {role: "status"});
+    const host = el("div", null, "rx-evidence-host", summary, button);
+    row.moreLabel.after(host);
+    const panel = el("section", null, "rx-evidence", {id: "rx-evidence-" + ++recordControlId, "aria-label": saved.drug_name + "の根拠"});
+    const allowed = () => hc.resident && hc.staff.some(staff => staff.staff_id === hc.actor && staff.active) && eligible();
+    let shown = false;
+    const back = field => {
+      if (active?.panel !== panel) return;
+      if (!active.live()) return clear();
+      collapse();
+      if (rxShown(field)) {
+        field.focus({preventScroll: true});
+        field.scrollIntoView?.({block: "nearest", inline: "nearest"});
+      }
+    };
+    const close = el("button", "薬に戻る", "text-button", {type: "button", onclick: () => back(button)});
+    // A container query can hide the rail and blur its button before the resize observer runs.
+    panel.addEventListener("focusout", event => {
+      if (active?.panel === panel && !event.relatedTarget && panel.parentNode === rail &&
+          getComputedStyle(rail).display === "none") active.displaced = event.target;
+    });
+    panel.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || rxEditingKey(event) || event.target.closest("details")?.open) return;
+      event.preventDefault();
+      back(button);
+    });
+    async function load(expand) {
+      const scope = grid.operationScope();
+      const live = () => scope() && allowed() && record() === rx && rxShown(button) && grid.table.contains(row) &&
+        row.closest("form")?.entryResume.ready();
+      if (!live()) return;
+      const revision = active?.panel === panel && active.revision;
+      clear();
+      active = {host, panel, summary, button, live};
+      const read = reads.begin();
+      summary.textContent = "保存版を照合中…";
+      try {
+        const data = await api("hc/pharmacy/prescriptions", {part: "source-comparison", patient: rx.patient_id,
+          id: rx.prescription_id, version: rx.version, ...(revision && {revision})}, {signal: read.signal});
+        if (!read.current()) return;
+        if (!live()) return clear();
+        const {positions, rows} = data;
+        if (data.disabled !== false || data.patient_id !== rx.patient_id || data.prescription_id !== rx.prescription_id ||
+            data.version !== rx.version || typeof data.revision !== "string" || !data.revision || revision && data.revision !== revision ||
+            positions.length !== rx.lines.length || rows.length !== positions.length || data.row_count !== rows.length ||
+            new Set(positions).size !== positions.length || positions.some((p, i) => !Number.isSafeInteger(p) || p < 1 ||
+              rx.lines[i].position != null && rx.lines[i].position !== p)) throw new Error();
+        const position = positions[ordinal - 1], matches = rows.filter(r => r.line_no === position), [item] = matches;
+        if (matches.length !== 1 || item.drug_name !== saved.drug_name) throw new Error();
+        active.revision = data.revision;
+        summary.textContent = item.summary || (item.summary_status === "unchanged" ? "比較した項目は同じです" : "比較できません");
+        if (!expand) return;
+        const ref = item.return_ref;
+        panel.replaceChildren(el("div", null, "rx-evidence-head", el("strong", saved.drug_name), close),
+          ...rxSavedEvidence(item, data));
+        if (rxShown(residual) && ref && ref.prescription_id === rx.prescription_id && ref.version === rx.version && ref.old_line === position)
+          panel.append(el("button", "残薬調整へ", "text-button", {type: "button", onclick: () => back(residual)}));
+        button.setAttribute("aria-controls", panel.id);
+        button.setAttribute("aria-expanded", "true");
+        host.append(panel);
+        place();
+        if (document.activeElement === button) {
+          close.focus({preventScroll: true});
+          panel.scrollIntoView?.({block: "start", inline: "nearest"});
+        }
+      } catch {
+        if (!read.current()) return;
+        if (!live()) return clear();
+        active.revision = null;
+        summary.textContent = "照合できません。処方の版を確認し、再度比較してください。";
+      }
+    }
+    button.onclick = () => panel.parentNode ? back(button) : load(true);
+    const refresh = () => {
+      host.hidden = !allowed() || record() !== rx;
+      button.setAttribute("aria-label", row.drugLabel + " " + saved.drug_name + "の保存版を比較");
+      if (!host.hidden && !shown && rxShown(button)) load(false);
+      shown = !host.hidden;
+      check();
+    };
+    return {refresh, dispose: () => {
+      if (active?.panel === panel) clear();
+      host.remove();
+    }};
+  };
+  return {record, bind, place, check, clear};
 }

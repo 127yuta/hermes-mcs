@@ -1,7 +1,7 @@
 "use strict";
 // Review keyboard, drafts, memos, badges, reports, admin screens, rounds and notification operations.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, sandbox, realApi, realOpsPost, content, find, button, tick, settle, runTimers, reply
+const {Element, document, listeners, sandbox, realApi, realOpsPost, content, find, button, tick, settle, runTimers, reply
 } = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
 const {residentSession} = require("../resident_support");
@@ -206,14 +206,14 @@ async function checkDailyWorkUx() {
     assert.doesNotMatch(content(page.querySelector(".today-read-warnings")), /直前の記録/);
     run('hcMain(el("div"))'); // A new trip to Today does not keep the previous screen's receipts.
     // Reconnection checks the whole document, while navigation checks the active page.
-    const mounted = document.body.contains(page);
-    if (!mounted) document.body.append(page);
-    // Two reasons for the same post must not become a second submission while a receipt is outstanding.
-    run("todayPlace().pages = 3");
-    failSecondPage = true;
-    await run("showToday()");
+    const mounted = document.body.contains(page), wasConnected = page.isConnected;
     const command = sandbox.runOpsCommand;
     try {
+      if (!mounted) document.body.append(page);
+      // Two reasons for the same post must not become a second submission while a receipt is outstanding.
+      run("todayPlace().pages = 3");
+      failSecondPage = true;
+      await run("showToday()");
       let calls = 0;
       sandbox.runOpsCommand = async () => {
         calls++;
@@ -307,7 +307,11 @@ async function checkDailyWorkUx() {
       assert.match(content(work().querySelector(".work-item-state")), /一部の記録を取得できません/);
       assert.equal(calls, 1);
     } finally {
-      if (!mounted) page.remove();
+      if (!mounted) {
+        page.remove();
+        // The mock shell keeps panel-view connected even when it lives outside body.
+        page.isConnected = wasConnected;
+      }
       sandbox.runOpsCommand = command;
     }
     const outsideApi = sandbox.api, submitOutside = sandbox.submitExternalDoneAction;
@@ -544,6 +548,24 @@ async function checkDailyWorkUx() {
     assert.equal(after.children[0].open, true, "an opened history survives the automatic re-read");
     assert.ok(!after.children[1].open);
   } finally {sandbox.__realNow = realNow; run("Date.now = __realNow; delete globalThis.__realNow; delete globalThis.__readAt");}
+}
+
+function checkProblemDescriptions() {
+  const form = new Element("form"), input = new Element("input"), problems = sandbox.formProblems(form);
+  form.append(input, problems.summary);
+  input.setAttribute("aria-describedby", "first second");
+  problems.show([{input, text: "入力を確認"}, {input, text: "形式を確認"}], {focus: false});
+  const message = problems.messageFor(input);
+  assert.equal(content(message), "入力を確認 形式を確認");
+  assert.equal(input.getAttribute("aria-describedby"), "first second " + message.id);
+  // Another control replaced one hint while this field was marked.
+  input.setAttribute("aria-describedby", [message.id, "second", message.id, message.id + "-hint", "later"].join("\t"));
+  problems.clear();
+  assert.equal(input.getAttribute("aria-describedby"), "second " + message.id + "-hint later");
+  problems.show([{input, text: "入力を確認"}], {focus: false});
+  input.removeAttribute("aria-describedby");
+  problems.unmark(input);
+  assert.equal(input.getAttribute("aria-describedby"), null);
 }
 
 async function checkNoticeReason() {
@@ -994,6 +1016,32 @@ async function checkEditorDraftComposition() {
 }
 
 async function checkDraftRecovery() {
+  for (const end of ["pointerup", "pointercancel", "actor"]) {
+    await draftCompositionInTabs(false, false, async ({form, field, calls, hc}) => {
+      const active = new Set(listeners.pointerup);
+      field.dispatchEvent(Object.assign(new sandbox.Event("pointerdown", {bubbles: true}), {pointerId: 7, button: 0}));
+      await settle();
+      assert.equal(calls.length, 1);
+      assert.equal(form.querySelector(".editor-draft"), null);
+      const release = (type, pointerId) => {
+        for (const listener of [...listeners[type]]) listener({type, pointerId});
+      };
+      release("pointerup", 9);
+      await runTimers();
+      assert.equal(form.querySelector(".editor-draft"), null);
+      if (end === "actor") {
+        hc.actor++;
+        form.refreshDraftActor();
+      } else {
+        release(end, 7);
+        if (end === "pointerup") assert.equal(form.querySelector(".editor-draft"), null);
+      }
+      await runTimers();
+      assert.equal(Boolean(form.querySelector(".editor-draft")), end !== "actor");
+      assert.deepEqual(new Set(listeners.pointerup), active);
+      assert.equal(calls.length, 1);
+    });
+  }
   await draftCompositionInTabs(false, false, async ({field, form, emit, calls}) => {
     field.value = "先に入力した合成記録";
     emit("input");
@@ -1058,7 +1106,26 @@ async function checkDraftRecovery() {
       assert.equal(calls[2].value, JSON.stringify([...date, [1, detail.value]]), choice);
     }, true);
   }
-  for (const change of ["input", "patient", "actor", "assignmentRevision", "version", "offline", "parked"]) {
+  await draftCompositionInTabs(false, false, async ({form, field, calls}) => {
+    await settle();
+    let editing = true;
+    form.draftRestoreBlock = () => editing ? "指示を入力中" : "";
+    form.draftRestoredNote = "一時保存した項目だけを復元しました。";
+    form.refreshDraftAvailability();
+    const restore = button(form, "下書きを復元"), discard = button(form, "前の下書きを破棄");
+    assert.ok(restore.hidden && restore.disabled && discard.hidden && discard.disabled);
+    assert.match(content(form), /指示を入力中/);
+    await restore.onclick();
+    discard.onclick();
+    assert.equal(calls.length, 1);
+    editing = false;
+    form.refreshDraftAvailability();
+    await restore.onclick();
+    assert.equal(field.value, "以前の合成記録");
+    assert.match(content(form), /一時保存した項目だけを復元/);
+    assert.deepEqual(calls.map(c => c.op), ["read", "read"]);
+  });
+  for (const change of ["input", "editor", "patient", "actor", "assignmentRevision", "version", "offline", "parked"]) {
     await draftCompositionInTabs(false, false, async ({hc, field, form, emit, calls}) => {
       await settle();
       let finish;
@@ -1075,6 +1142,7 @@ async function checkDraftRecovery() {
       discard.click();
       if (change === "parked") document.createElement("div").append(form);
       else if (change === "input") {field.value = "確認中の入力"; emit("input");}
+      else if (change === "editor") form.draftRestoreBlock = () => "指示を入力中";
       else if (!["version", "offline"].includes(change)) hc[change] = (hc[change] || 0) + 1;
       finish(); await checking;
       assert.deepEqual(calls.map(c => c.op), ["read", "read"]);
@@ -1084,6 +1152,7 @@ async function checkDraftRecovery() {
         assert.equal(button(form, "下書きを復元").disabled, false);
       }
       if (change === "input") assert.match(content(form), /今の入力は未保存/);
+      if (change === "editor") assert.match(content(form), /指示を入力中/);
       if (change === "offline") assert.match(content(form), /取得できません/);
       if (change === "version") assert.match(content(form), /状態を確認できません/);
     });
@@ -1218,7 +1287,11 @@ async function checkPrescriptionDraftGuard() {
       if (scenario === "renamed") h.model.patientIdentity = {...h.patient, name: "合成 変更後"};
       finish({patient});
       await read;
-      assert.match(content(form), /患者の情報が変わったため写していません/);
+      // A patient switched during the read is reported on the form that asked (9b775b2edc).
+      assert.match(content(form), /患者の情報が変わったため写していません/, scenario);
+      if (scenario === "switch") assert.equal(h.model.patient, 2);
+      assert.doesNotMatch(content(form), /前回の処方を読み込んでいます/);
+      assert.equal(form.querySelector(".rx-do").disabled, false);
       assert.equal(form.querySelector('[name="drug_name"]').value, "入力中の薬");
       assert.equal(form.querySelector('[name="institution"]').value, "");
       assert.equal(h.created().length, 0);
@@ -2925,6 +2998,7 @@ async function checkSystemNewsNotices() {
 }
 
 module.exports = [
+  direct(checkProblemDescriptions),
   direct(checkNoticeReason),
   direct(checkReviewKeyboard),
   direct(checkReviewViewport),

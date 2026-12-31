@@ -83,6 +83,11 @@ def destinations(cfg, present, review, now, *, jev_key_present: bool):
     mode = settings["mode"]
     excluded = set(settings["exclude_project_ids"])
     routes = (["patient_context"] if plan["context"] else []) + plan["backlog"]
+    # Homecare is opt-in and never a shadow route. Individual purposes and
+    # their approvals remain separate from this provider-level preview.
+    if (plan["offered"] and mode == "on" and "homecare" in settings["routes"]
+            and (cfg.get("cloud_llm") or {}).get("mode") == "on"):
+        routes.append("homecare")
     if cloud_policy.COST_LIMIT_REQUIRED in errors:
         state = "cost_limit_required"
     elif held:
@@ -167,6 +172,8 @@ def stops(db):
     for name in PROVIDERS:
         reason = cloud_policy.global_block_reason(ledger, model=cloud_policy.PROVIDERS[name])
         if reason:
+            if reason == "paused":
+                result["jev"] = reason
             result[name] = reason if reason in ("paused", "auth_error", "payment_required", "account_suspected",
                                                  "pricing_unverified") else "circuit_open"
     return result

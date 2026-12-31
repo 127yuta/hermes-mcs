@@ -11,7 +11,7 @@ import homecare_records as records
 import homecare_store as store
 import homecare_visits as visits
 from pharmacy_module import MODULE as PHARMACY
-from test_homecare_composition import first_staff, nursing_module, patient
+from module_testkit import first_staff, nursing_module, patient
 
 
 DAY = "2026-11-24"

@@ -1,0 +1,14 @@
+{
+  "category": "added",
+  "title": "前回Doで確定した期間の翌日を剤ごとに照合",
+  "summary": "定期処方を前回Doで入力する際、前回の終了日が異なる剤を分けて、開始日と終了日の案を返せるようにしました。案を確認しただけでは処方を保存せず、服用期間も確定しません。",
+  "upgrade": "設定変更は不要です。前回の期間を確認できない場合は、原本と服用状況を確認して日付を入力してください。",
+  "details": ["処方日より前になる開始日は参考にとどめます。根拠が変わったときは登録時に再確認し、手で入力または消去した日付は保護します。"],
+  "refs": [
+    "#1878",
+    "#1751",
+    "mcs/homecare/pharmacy/pharmacy_carryover_registration.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "tests/homecare/test_pharmacy_carryover_registration.py"
+  ]
+}

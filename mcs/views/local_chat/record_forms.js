@@ -19,6 +19,9 @@ const closedEditors = typeof MutationObserver === "undefined" ? null : new Mutat
   for (const control of changedEditors.keys()) if (!control.isConnected) trackEditor(control, false);
 });
 function hasEditors(root) {return changedEditors.size > 0 && editingControls(root).length > 0;}
+function editorAwaitingResult(control) {
+  return control.getAttribute("aria-busy") === "true" || control.dataset.awaitingResult === "true";
+}
 function editingControls(root) {
   for (const control of changedEditors.keys()) if (!control.isConnected) trackEditor(control, false);
   return [...changedEditors.keys()].filter(control => root?.contains?.(control));
@@ -49,7 +52,7 @@ function trackEditor(control, dirty, label) {
 function revealEditorField(input) {
   for (let parent = input.parentElement; parent; parent = parent.parentElement) {
     if (parent.tagName === "DETAILS") parent.open = true;
-    if (parent.classList.contains("tabbed-panel")) parent.reveal?.();
+    if (parent.matches(".tabbed-panel")) parent.reveal?.();
     // A part that hides its own fields (a closed rp detail row) opens itself.
     parent.revealField?.();
   }
@@ -100,14 +103,24 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
   // has been reviewed. A canceled second decision must not retire the original owner.
   const reviewAdded = () => rechecksEditors &&
     leaveEditors(root, proceed, {closing, reloading, current, also, rechecksEditors});
-  const active = controls.some(control => control.getAttribute("aria-busy") === "true") || drafts.some(([draft]) => draft.pending);
+  const waiting = controls.filter(editorAwaitingResult).length + drafts.filter(([draft]) => draft.pending).length;
+  // The same editor can hold both a submitted value and newer, unsent input.
+  const unsaved = controls.length + drafts.length - waiting +
+    controls.filter(control => editorAwaitingResult(control) && control.dataset.editedAfterSend === "true").length;
+  const active = waiting > 0;
+  const needsCheck = controls.some(control => control.dataset.awaitingResult === "true");
   const labels = [...new Set([...controls.map(control => changedEditors.get(control)), ...drafts.map(([, label]) => label)])];
+  const fields = [[active ? "対象" : "入力中", labels.join("、")]];
+  if (waiting) fields.push(["結果待ち", `${waiting}か所`]);
+  if (unsaved) fields.push(["未保存", `${unsaved}か所`]);
   shell.openList(false);
   const review = reviewAction({
-    title: locking ? "職員を切り替えますか" : active ? "保存結果を確認しています" : "未保存の入力があります",
-    fields: [["入力中", labels.join("、")], ["未保存", `${controls.length + drafts.length}か所`]],
+    title: locking ? "職員を切り替えますか" : needsCheck ? "保存結果が未確認です" :
+      active ? "保存結果を確認しています" : "未保存の入力があります",
+    fields,
     description: locking ? "このブラウザの各タブをロックします。未保存の入力は失われます。送信済みの内容は取り消せません。" :
-      active ? "送信済みの内容は取り消せません。結果を確認するには「戻る」を押してください。" :
+      active ? "送信済みの内容は取り消せません。" + (unsaved ? "未保存の入力は失われます。" : "") +
+        (needsCheck ? "画面を離れるとここで結果を確認できなくなります。" : "") + "結果を確認するには「戻る」を押してください。" :
       reloading ? "更新すると、ここでの入力は失われます。入力を残すには「戻る」を押してください。" :
         "このまま閉じると入力中の内容は失われます。入力を残すには「戻る」を押してください。",
     accept: locking ? "入力を閉じてロック" : active ? "結果を待たずに閉じる" :
@@ -303,7 +316,15 @@ function recordTasks(content, owner, kind, panels, initial, reload) {
     for (const [name, button] of buttons) button.setAttribute("aria-pressed", String(name === key));
     const [name, make] = panels.get(key);
     panel.setAttribute("aria-label", `${owner}の${name}`);
-    panel.replaceChildren(make(() => reload(key)));
+    // A superseded read can release its own selection before an editor opens.
+    const task = make(() => reload(key), () => {
+      if (panel.firstChild !== task || hasEditors(panel)) return;
+      active = "";
+      buttons.get(key).setAttribute("aria-pressed", "false");
+      panel.removeAttribute("aria-label");
+      panel.replaceChildren();
+    });
+    panel.replaceChildren(task);
   };
   for (const [key, [label]] of panels) {
     const button = el("button", label, "button", {type: "button",
@@ -566,11 +587,12 @@ function formProblems(form, jump = null) {
   summary.hidden = true;
   const heading = el("strong"), list = el("ul");
   summary.append(heading, list);
+  let headingText;
   const marked = new Map();
   if (jump) jump.onclick = () => marked.values().next().value?.link.click();
   function count() {
     summary.hidden = !marked.size;
-    heading.textContent = `入力を確認してください（${marked.size}か所）`;
+    heading.textContent = `${headingText}（${marked.size}か所）`;
     summary.setAttribute("aria-label", heading.textContent);
     if (jump) {
       jump.hidden = !marked.size;
@@ -580,9 +602,11 @@ function formProblems(form, jump = null) {
   }
   function unmark(input) {
     if (!marked.has(input)) return;
-    const {box, item, message, original} = marked.get(input);
+    const {box, item, message} = marked.get(input);
     box.classList.remove("invalid"); input.removeAttribute("aria-invalid");
-    if (original) input.setAttribute("aria-describedby", original);
+    // Other descriptions may have appeared or disappeared since validation.
+    const other = (input.getAttribute("aria-describedby") || "").split(/[ \t\n\f\r]+/).filter(id => id && id !== message.id);
+    if (other.length) input.setAttribute("aria-describedby", other.join(" "));
     else input.removeAttribute("aria-describedby");
     item.remove(); message.remove(); marked.delete(input); count();
   }
@@ -629,9 +653,10 @@ function formProblems(form, jump = null) {
       }
     }
   });
-  function show(problems, {focus = true, jump: open} = {}) {
+  function show(problems, {focus = true, jump: open, label = "入力を確認してください"} = {}) {
     clear();
     if (!problems.length) return false;
+    headingText = label;
     for (const problem of problems) {
       const {input, text, prefix = "", focusWhenDisabled} = problem;
       // One field can fail more than one rule. Keep every explanation under
@@ -661,13 +686,14 @@ function formProblems(form, jump = null) {
         target.scrollIntoView({block: "center"});
       };
       const item = el("li", null, "", link);
-      list.append(item); marked.set(input, {box, item, message, original, link});
+      list.append(item); marked.set(input, {box, item, message, link});
     }
     count();
     if (focus) {summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});}
     return true;
   }
-  return {summary, clear, unmark, show};
+  return {summary, clear, unmark, show, linkFor: input => marked.get(input)?.link,
+    messageFor: input => marked.get(input)?.message};
 }
 
 function recordProblems(form, spec, error, keypersons) {

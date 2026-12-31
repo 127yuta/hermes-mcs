@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const {StubEvent, document, sandbox, content, find, findAll, button, settle} = require("../runtime");
 const {RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, rxOfficial, rxElectronicLine, rxFillLine, rxChecked,
-  rxWorkspaceHarness, rxRps, rxPreviousRecord} = require("../rx_support");
+  rxOutlookEditor, rxOutlookReply, rxWorkspaceHarness, rxRps, rxPreviousRecord} = require("../rx_support");
 const {collected, whenPharmacy} = require("../registry");
 
 async function checkPrescriptionAutoValuesAfterSaving() {
@@ -38,6 +38,10 @@ async function checkPrescriptionAutoValuesAfterSaving() {
     assert.equal(created.lines[2].times, 10);
     assert.equal(created.lines[2].dosage.amount, "1");
     h.type(form, "2028-02-29", band);
+    await submit();
+    assert.equal(h.updated().length, 0, "do not register with an unverified band date");
+    assert.equal(form.grid.rps()[0].inputs.started_on.value, "2028-02-28");
+    await h.applyBatch(button(form, "開始日を反映"));
     h.type(form, "12", form.grid.rps()[2].inputs.times);
     await submit();
     const updated = h.updated()[0][1].values.lines;
@@ -811,7 +815,140 @@ async function checkUsagePresetsReviewConcurrentEdit() {
   } finally {h.restore();}
 }
 
+async function checkNextRegularSave() {
+  async function save(expand) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    try {
+      const {form, node, open, grid} = await rxOutlookEditor(h);
+      document.body.append(form);
+      const amount = grid.rows()[0].inputs.amount;
+      h.type(form, "", amount);
+      if (expand) {
+        await open();
+        assert.match(content(node), /必要な欄を確認/);
+        assert.equal(h.posts.length, 0);
+      }
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(h.reviews.length, 0);
+      assert.equal(amount.getAttribute("aria-invalid"), "true");
+      assert.ok(document.activeElement === form.querySelector(".form-problems"));
+      const required = content(document.activeElement);
+      assert.match(required, /用量|1日量/);
+      h.type(form, "1", amount);
+      h.writes["pharmacy/prescription.preview"] = body => rxChecked(body, body.next_regular_outlook ?
+        {next_regular_outlook: rxOutlookReply(body)} : {});
+      let checked, shown;
+      h.review(async options => {
+        const field = options.fields.find(([name]) => name === "次回の定期");
+        const rendered = field[2]();
+        const box = options.controls.map(item => item.querySelector('[name="confirm_periods"]')).find(Boolean);
+        checked = box.checked;
+        if (expand) {
+          node.open = true;
+          await node.ontoggle();
+          shown = content(rendered);
+        }
+        assert.equal(box.checked, checked);
+        return options.collect();
+      });
+      await form.onsubmit({preventDefault() {}});
+      if (expand) assert.match(shown, /次回に照合する/);
+      assert.equal(h.reviews.length, 1);
+      assert.equal(h.created().length, 1);
+      const {request_key, ...sent} = h.created()[0][1];
+      assert.doesNotMatch(JSON.stringify(sent), /next_regular_outlook|candidate_if_same_composition/);
+      form.remove();
+      return {sent, required};
+    } finally {h.restore();}
+  }
+  assert.deepEqual(await save(true), await save(false));
+}
+
+// #1793 L01/L02派生。無変更の定期で見通しを開かず、選択・表示だけを変える。
+async function checkRegularDisplayOnly() {
+  const h = rxWorkspaceHarness();
+  try {
+    const source = rxPreviousRecord({lines: rxPreviousRecord().lines.slice(0, 2).map((line, i) =>
+      ({...line, rp_no: i + 1, one_pack: null})), rp_numbers: [1, 2], prep_groups: [], mixes: []});
+    const form = h.run("rxForm")(1, source, () => assert.fail("閲覧中に保存"));
+    const {grid} = form;
+    await settle();
+    button(form, "処方内容").click();
+    assert.equal(grid.rows()[1].inputs.drug_name.value, "見本錠B 10mg");
+    h.flush(); await settle();
+    const counts = () => [h.reads.length, h.posts.length, h.reviews.length];
+    const before = counts(), values = JSON.stringify(grid.collect());
+    const unchanged = async () => {
+      h.flush(); await settle();
+      assert.deepEqual(counts(), before);
+      assert.ok(!form.querySelector(".rx-next-regular").open);
+      assert.equal(JSON.stringify(grid.collect()), values);
+      assert.equal(form.dataset.unsaved, undefined);
+    };
+    grid.rows()[1].op.click();
+    form.querySelector(".rx-menu-item").click();
+    assert.equal(grid.readSelection().selected.length, 1);
+    await unchanged();
+    for (const [label, view] of [["調剤別", "prep"], ["服用・投与", "dose"], ["処方順", "order"]]) {
+      button(form, label).click();
+      assert.equal(form.querySelector(".rx-lines").dataset.rxView, view);
+      await unchanged();
+    }
+    assert.equal(h.posts.some(([path, sent]) => !path.endsWith("prescription.preview") || sent.next_regular_outlook), false);
+  } finally {h.restore();}
+}
+
+async function checkMixedRetry(pharmacist, conflict) {
+  const h = rxWorkspaceHarness({pharmacist}), crypto = sandbox.crypto, saved = [];
+  const form = h.run("rxForm")(1, null, record => saved.push(record));
+  document.body.append(form);
+  try {
+    sandbox.crypto = {randomUUID: () => "11111111-1111-4111-8111-000000000001"};
+    await settle();
+    const issued = form.querySelector('[name="issued_on"]');
+    h.type(form, "2027-01-10", issued);
+    issued.dispatchEvent(new StubEvent("change", {bubbles: true}));
+    await rxFillLine(h, form, rxElectronicLine("合成薬D", {drug_code: "690000004"}));
+    const create = "pharmacy/prescription.create";
+    h.writes[create] = () => ({unknown: true});
+    const submit = () => form.onsubmit({preventDefault() {}});
+    await submit();
+    await settle();
+    const resend = form.querySelector(".rx-resend");
+    assert.equal(form.dataset.rxStatus, "unknown");
+    assert.ok(!resend.hidden && h.created()[0][1].request_key);
+    await submit();
+    assert.equal(h.created().length, 1);
+    assert.equal(saved.length, 0);
+    if (conflict) h.writes[create] = () => ({ok: false, status: 409, data: {error: "version_conflict"}});
+    else delete h.writes[create];
+    await resend.onclick();
+    await settle();
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.created().length, 2);
+    assert.deepEqual(h.created()[0], h.created()[1]);
+    assert.equal(saved.length, conflict ? 0 : 1);
+    assert.ok(resend.hidden);
+    if (conflict) {
+      assert.match(content(form.querySelector(".rx-next")), /再登録せず、処方履歴を確認/);
+      await submit();
+      assert.equal(h.created().length, 2);
+    }
+    assert.equal(h.updated().length, 0);
+  } finally {
+    if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
+    form.remove();
+    h.restore();
+  }
+}
+
 module.exports = [
+  whenPharmacy(collected("1793 独立した定期を表示・選択", checkRegularDisplayOnly)),
+  whenPharmacy(collected("1793 事務の再送成功", () => checkMixedRetry(false, false))),
+  whenPharmacy(collected("1793 事務の再送競合", () => checkMixedRetry(false, true))),
+  whenPharmacy(collected("1793 薬剤師の再送成功", () => checkMixedRetry(true, false))),
+  whenPharmacy(collected("1793 薬剤師の再送競合", () => checkMixedRetry(true, true))),
+  whenPharmacy(collected("1887 checkNextRegularSave", checkNextRegularSave)),
   whenPharmacy(collected("1084-2 checkPrescriptionDailyCount", checkPrescriptionDailyCount)),
   whenPharmacy(collected("1084-2 checkPrescriptionUsageRecovery", checkPrescriptionUsageRecovery)),
   whenPharmacy(collected("1084-2 checkPrescriptionAfterSaving", checkPrescriptionAfterSaving)),

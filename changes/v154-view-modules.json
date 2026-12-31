@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "確認を続ける作業の表示を職種ごとに管理",
+  "summary": "「今日」と訪問予定で薬局の確認作業を開く手順や、作業の表示対象は変わりません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "「今日」と訪問予定は利用中の職種が登録した処理を呼び出します。患者や施設、訪問目的の表示も共通の処理にまとめました。",
+    "画面のスクリプトを読み込む順番は、配信を許可したファイルの一覧から生成します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_change_worklist.js",
+    "mcs/views/local_chat/today.js",
+    "mcs/views/local_chat/schedule.js",
+    "mcs/ops/local_chat/local_chat_assets.py"
+  ]
+}

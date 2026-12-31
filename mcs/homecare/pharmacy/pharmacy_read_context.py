@@ -6,6 +6,7 @@ import json
 import re
 import secrets
 from types import MappingProxyType
+from typing import NamedTuple
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +51,29 @@ class SourceLine:
     single_count: int | None = None  # 241 があるときだけ、111 または 241 に明記された回数。
 
 
+class PaperRow(NamedTuple):
+    """読取・登録・訂正で共通の照合値。None は未確定で、指示がないと確認できた空欄とは区別する。"""
+    product: tuple[str, str] | None
+    master_name: str | None  # 読取時の辞書名。原本の空欄を埋めず、取り違えの検出にだけ使う。
+    form: str | None
+    form_name: str | None
+    route: str | None
+    usage: tuple[str, str] | None
+    supplements: tuple[tuple[str, str], ...] | None
+    timings: tuple[str, ...] | None
+    interval_days: int | None
+    per_day: int | None
+    days: int | None
+    times: int | None
+    amount: str | None
+    unit: str | None
+    potency: str | None
+    standard_unit: str | None
+    conversion: str | None
+    single: str | None
+    portions: tuple[str, ...] | None
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class Read:
     """登録時の照合条件。入力画面に返す辞書や写真と参照を共有しない。"""
@@ -79,6 +103,11 @@ class Read:
     legacy_read_key: str | None = None
     paper_origin_json: str | None = None
     pending_prep: tuple[str, ...] = ()  # 81 で対象を特定できなかった一包化・粉砕の種別だけ。
+    paper_rows: tuple[PaperRow, ...] = ()  # 除外前の原行順。原文を書き換えずに読取時の判断を固定する。
+    # 読取時にコードで特定した品目だけ。原コードの種別・値、レセプトコード、辞書の薬名。
+    price_links: tuple[tuple[str, str, str, str], ...] = ()
+    # 原本のレコード番号、元行（処方全体なら None）、調剤の種別。保存・送信しない。
+    carryover_guards: tuple[tuple[str, int | None, str], ...] = ()
 
     @property
     def patient_version(self):
@@ -208,6 +237,7 @@ class Draft:
         record = draft["record"]
         shown = {"record": {**record, "prescriber": ""} if record is not None else None,
                  "checks": draft.get("checks", []), "blocked": draft["blocked"],
+                 **({"free_instructions": draft["free_instructions"]} if "free_instructions" in draft else {}),
                  "dispensed_on": draft.get("dispensed_on"), "source_kind": kind, "source_version": version,
                  "date_basis": date_basis(kind), "patient": match, "rp_count": len(rx["rps"]),
                  "line_count": sum(len(block["drugs"]) for block in rx["rps"])}
@@ -230,3 +260,4 @@ class Document:
     patient: str
     blocked: str | None
     drafts: tuple[Draft, ...]
+    information_only_421: int = 0

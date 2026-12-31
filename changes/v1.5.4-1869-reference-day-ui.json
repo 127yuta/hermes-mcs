@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "前回の期間が未確定でも、選んだ定期剤に開始日をまとめて入力",
+  "summary": "「前回Do」で終了日の記録が同じ定期剤を選び、今回の開始日を一度に指定できます。初めは日付も対象も空欄です。反映した場合、登録時の期間確定は初めに選択されません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "前回の処方と版、期間が未確定の理由、対象外の剤を表示します。",
+    "登録後は開始日が空欄の薬の数を示し、頓服などへの日付入力を求めません。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_rx_batches.js", "docs/specs/pharmacy-prescription-entry.md"]
+}

@@ -1,0 +1,354 @@
+"""VA02: 話者分離・文字起こし・重要発言帰属の独立採点を手計算値で検証する。"""
+from __future__ import annotations
+
+import pytest
+
+import homecare_audio_diarization_score as score
+import homecare_conversation_score as conv_score
+from homecare_inference_contract import METRICS
+
+
+def _seg(uid: str, spk: str | None, start: float, end: float, text: str = "", **extra) -> dict:
+    return {
+        "utterance_id": uid,
+        "acoustic_speaker": spk,
+        "speaker": spk,
+        "start_sec": start,
+        "end_sec": end,
+        "text": text,
+        "scorable": True,
+        **extra,
+    }
+
+
+def test_full_ab_swap_gives_zero_der_and_zero_cp_cer():
+    ref = [
+        _seg("r1", "spk_staff", 0.0, 5.0, "合成薬Aは0.5錠ですか"),
+        _seg("r2", "spk_patient", 5.0, 10.0, "はい、0.5錠です"),
+    ]
+    hyp = [
+        _seg("h1", "spk_patient", 0.0, 5.0, "合成薬Aは0.5錠ですか"),
+        _seg("h2", "spk_staff", 5.0, 10.0, "はい、0.5錠です"),
+    ]
+    res = score.score_diarization_recording(ref, hyp)
+    assert res["speaker_mapping"] == {"spk_patient": "spk_staff", "spk_staff": "spk_patient"}
+    assert res["der"]["der"] == pytest.approx(0.0)
+    assert res["der"]["confusion_seconds"] == pytest.approx(0.0)
+    assert res["cp_cer"]["cer"] == pytest.approx(0.0)
+    assert res["text_cer"]["cer"] == pytest.approx(0.0)
+    assert res["approval_eligible"] is False
+    assert res["approval"] is None
+
+
+def test_simultaneous_speech_counts_every_voice_but_assigns_no_words():
+    ref = [_seg("r1", "A", 0.0, 6.0, "合成薬Aです"), _seg("r2", "B", 4.0, 10.0, "はい")]
+    hyp = [
+        _seg("h1", "S1", 0.0, 4.0, "合成薬"),
+        _seg("h2", "unknown", 4.0, 6.0, "Aです", kind="overlap", candidates=["S1", "S2"]),
+        _seg("h3", "S2", 6.0, 10.0, "はい"),
+    ]
+    res = score.score_diarization_recording(ref, hyp)
+    assert res["der"]["der"] == pytest.approx(0.0)
+    assert res["overlap"]["detected_overlap_seconds"] == pytest.approx(2.0)
+    assert res["overlap"]["recall"] == pytest.approx(1.0)
+    assert res["speaker_count"]["speaker_count_error"] == 0
+    # 文字は複製も帰属もせず、未割当として残す。
+    assert res["text_cer"]["cer"] == pytest.approx(0.0)
+    assert res["unassigned"]["unassigned_utterance_count"] == 1
+    assert res["unassigned"]["unassigned_seconds"] == pytest.approx(0.0)
+
+
+def test_mid_recording_swap_increases_confusion_because_mapping_is_recording_once():
+    ref = [
+        _seg("r1", "A", 0.0, 4.0, "合成薬A"),
+        _seg("r2", "B", 4.0, 8.0, "合成薬B"),
+        _seg("r3", "A", 8.0, 10.0, "0.5錠"),
+        _seg("r4", "B", 10.0, 12.0, "なし"),
+    ]
+    # First 8s match A->A, B->B; last 4s swapped A->B, B->A.
+    hyp = [
+        _seg("h1", "A", 0.0, 4.0, "合成薬A"),
+        _seg("h2", "B", 4.0, 8.0, "合成薬B"),
+        _seg("h3", "B", 8.0, 10.0, "0.5錠"),
+        _seg("h4", "A", 10.0, 12.0, "なし"),
+    ]
+    res = score.score_diarization_recording(ref, hyp)
+    assert res["speaker_mapping"] == {"A": "A", "B": "B"}
+    assert res["der"]["total_ref_seconds"] == pytest.approx(12.0)
+    assert res["der"]["miss_seconds"] == pytest.approx(0.0)
+    assert res["der"]["false_alarm_seconds"] == pytest.approx(0.0)
+    assert res["der"]["confusion_seconds"] == pytest.approx(4.0)
+    assert res["der"]["der"] == pytest.approx(4.0 / 12.0)
+
+
+def test_ten_speaker_seconds_with_two_seconds_miss_is_exactly_twenty_percent():
+    ref = [_seg("r1", "A", 0.0, 10.0, "合成薬Aを服用")]
+    hyp = [_seg("h1", "X", 0.0, 8.0, "合成薬Aを服用")]
+    res = score.score_diarization_recording(ref, hyp)
+    assert res["der"]["total_ref_seconds"] == pytest.approx(10.0)
+    assert res["der"]["miss_seconds"] == pytest.approx(2.0)
+    assert res["der"]["false_alarm_seconds"] == pytest.approx(0.0)
+    assert res["der"]["confusion_seconds"] == pytest.approx(0.0)
+    assert res["der"]["der"] == pytest.approx(0.2)
+    assert res["der"]["miss_rate"] == pytest.approx(0.2)
+
+
+def test_unscored_region_excluded_from_der_and_reported_separately():
+    ref = [
+        _seg("r1", "A", 0.0, 5.0, "前半"),
+        _seg("r2", "A", 5.0, 10.0, "後半"),
+    ]
+    hyp = [
+        _seg("h1", "A", 0.0, 5.0, "前半"),
+        # Missing [5, 8) which is unscored, present [8, 10)
+        _seg("h2", "A", 8.0, 10.0, "後半"),
+    ]
+    res = score.score_diarization_recording(ref, hyp, unscored_regions=[{"start_sec": 5.0, "end_sec": 8.0}])
+    assert res["der"]["unscored_seconds"] == pytest.approx(3.0)
+    assert res["der"]["total_ref_seconds"] == pytest.approx(7.0)
+    assert res["der"]["miss_seconds"] == pytest.approx(0.0)
+    assert res["der"]["der"] == pytest.approx(0.0)
+
+
+def test_silence_zero_denominator_returns_none_not_zero():
+    # Pure silence with false alarm speech
+    res_fa = score.score_diarization_recording([], [_seg("h1", "X", 0.0, 3.0, "雑音")])
+    assert res_fa["der"]["total_ref_seconds"] == pytest.approx(0.0)
+    assert res_fa["der"]["false_alarm_seconds"] == pytest.approx(3.0)
+    assert res_fa["der"]["der"] is None
+    assert res_fa["text_cer"]["cer"] is None
+    assert res_fa["cp_cer"]["cer"] is None
+    assert res_fa["judgment"]["status"] == "hold"
+    assert "zero_denominator_metric" in res_fa["judgment"]["hold_reasons"]
+
+    # Pure silence with empty hyp
+    res_empty = score.score_diarization_recording([], [])
+    assert res_empty["der"]["der"] is None
+    assert res_empty["cp_cer"]["cer"] is None
+
+
+def test_overlap_f1_distinguishes_missed_speech_from_no_overlap_to_score():
+    ref = [_seg("r1", "A", 0, 4), _seg("r2", "B", 0, 2)]
+    hyp = [_seg("h1", "S1", 0, 4), _seg("h2", "S2", 2, 4)]
+    overlap = score.score_diarization_recording(ref, hyp)["overlap"]
+    assert overlap["ref_overlap_seconds"] == overlap["hyp_overlap_seconds"] == 2.0
+    assert overlap["precision"] == overlap["recall"] == overlap["f1"] == 0.0
+    assert score.score_diarization_recording(ref, hyp[:1])["overlap"]["f1"] == 0.0
+    assert score.score_diarization_recording(ref[:1], hyp)["overlap"]["f1"] == 0.0
+    assert score.score_diarization_recording(ref[:1], hyp[:1])["overlap"]["f1"] is None
+
+    # 参照の2秒と予測の3秒のうち、重なるのは1秒。
+    partial = [hyp[0], _seg("h2", "S2", 1, 4)]
+    assert score.score_diarization_recording(ref, partial)["overlap"]["f1"] == pytest.approx(2 / 5)
+
+
+def test_all_unknown_full_overlap_and_oversegmentation_match_hand_calculation():
+    # 1. All unknown speakers
+    ref_single = [_seg("r1", "A", 0.0, 10.0, "合成薬A")]
+    hyp_unknown = [_seg("h1", "不明", 0.0, 10.0, "合成薬A")]
+    res_u = score.score_diarization_recording(ref_single, hyp_unknown)
+    assert res_u["der"]["confusion_seconds"] == pytest.approx(10.0)
+    assert res_u["der"]["der"] == pytest.approx(1.0)
+    assert res_u["unassigned"]["unassigned_time_rate"] == pytest.approx(1.0)
+    assert res_u["unassigned"]["unassigned_utterance_rate"] == pytest.approx(1.0)
+    assert res_u["judgment"]["status"] == "hold"
+
+    # 2. Full overlap (A and B both speak for 5s -> 10 speaker-seconds)
+    ref_ov = [
+        _seg("r1", "A", 0.0, 5.0, "合成薬A"),
+        _seg("r2", "B", 0.0, 5.0, "合成薬B"),
+    ]
+    hyp_one = [_seg("h1", "S1", 0.0, 5.0, "合成薬A")]
+    res_ov1 = score.score_diarization_recording(ref_ov, hyp_one)
+    assert res_ov1["der"]["total_ref_seconds"] == pytest.approx(10.0)
+    assert res_ov1["der"]["miss_seconds"] == pytest.approx(5.0)
+    assert res_ov1["der"]["der"] == pytest.approx(0.5)
+    assert res_ov1["overlap"]["ref_overlap_seconds"] == pytest.approx(5.0)
+    assert res_ov1["overlap"]["recall"] == pytest.approx(0.0)
+    assert res_ov1["overlap"]["precision"] is None
+
+    hyp_both = [
+        _seg("h1", "S1", 0.0, 5.0, "合成薬A"),
+        _seg("h2", "S2", 0.0, 5.0, "合成薬B"),
+    ]
+    res_ov2 = score.score_diarization_recording(ref_ov, hyp_both)
+    assert res_ov2["der"]["der"] == pytest.approx(0.0)
+    assert res_ov2["overlap"]["f1"] == pytest.approx(1.0)
+
+    # 3. Over-segmentation (1 ref speaker split into 2 hyp speakers of equal length)
+    hyp_split = [
+        _seg("h1", "H1", 0.0, 5.0, "合成"),
+        _seg("h2", "H2", 5.0, 10.0, "薬A"),
+    ]
+    res_split = score.score_diarization_recording(ref_single, hyp_split)
+    assert res_split["speaker_mapping"] == {"H1": "A"}  # deterministic lex tie-break
+    assert res_split["speaker_count"]["speaker_count_error"] == 1
+    assert res_split["der"]["confusion_seconds"] == pytest.approx(5.0)
+    assert res_split["der"]["der"] == pytest.approx(0.5)
+
+
+def test_homophone_decimal_third_party_and_text_correct_speaker_wrong():
+    # Homophone & decimal confusion: "正剤" -> "製剤", "0.5錠" -> "5錠"
+    ref_hd = [
+        _seg(
+            "r1",
+            "spk_family",
+            0.0,
+            4.0,
+            "正剤ではなく0.5錠です",
+            script_role="家族",
+            keywords=[
+                {"term": "正剤ではなく", "kind": "correction", "critical": True},
+                {"term": "0.5錠", "kind": "dosage", "critical": True},
+            ],
+        )
+    ]
+    hyp_hd = [_seg("h1", "spk_family", 0.0, 4.0, "製剤ではなく5錠です", script_role="家族")]
+    res_hd = score.score_diarization_recording(ref_hd, hyp_hd)
+    assert res_hd["critical_terms"]["omitted"] == 2
+    assert res_hd["text_cer"]["cer"] > 0.0
+    assert res_hd["judgment"]["status"] == "hold"
+
+    # Third-party utterance misattributed to patient
+    ref_tp = [
+        _seg("r1", "spk_patient", 0.0, 3.0, "私の薬は合成薬Aです", script_role="本人"),
+        _seg(
+            "r2",
+            "spk_family",
+            3.0,
+            7.0,
+            "別患者さんは合成薬Gです",
+            script_role="家族",
+            keywords=[{"term": "別患者さんは合成薬G", "kind": "third_party", "critical": True}],
+        ),
+    ]
+    hyp_tp = [
+        _seg("h1", "spk_patient", 0.0, 3.0, "私の薬は合成薬Aです", script_role="本人"),
+        _seg("h2", "spk_patient", 3.0, 7.0, "別患者さんは合成薬Gです", script_role="本人"),
+    ]
+    res_tp = score.score_diarization_recording(ref_tp, hyp_tp)
+    assert res_tp["critical_terms"]["misattributed"] == 1
+    assert res_tp["critical_terms"]["third_party_misattributed"] == 1
+    assert res_tp["judgment"]["status"] == "hold"
+    assert "third_party_misattributed" in res_tp["judgment"]["hold_reasons"]
+
+    # Text is 100% right across 3 speakers, but all attributed to one speaker:
+    # text_cer == 0.0, while cp_cer == 16/12 (> 1.0 raw value preserved!) and role_attributed_cer == 16/12.
+    ref_sw = [
+        _seg("r1", "A", 0.0, 2.0, "合成薬A", script_role="薬剤師"),
+        _seg("r2", "B", 2.0, 4.0, "0.5錠", script_role="本人"),
+        _seg("r3", "C", 4.0, 6.0, "朝ですよ", script_role="家族"),
+    ]
+    hyp_sw = [
+        _seg("h1", "A", 0.0, 2.0, "合成薬A", script_role="薬剤師"),
+        _seg("h2", "A", 2.0, 4.0, "0.5錠", script_role="薬剤師"),
+        _seg("h3", "A", 4.0, 6.0, "朝ですよ", script_role="薬剤師"),
+    ]
+    res_sw = score.score_diarization_recording(ref_sw, hyp_sw)
+    assert score.normalize_text("0.5錠。") == "0.5錠"
+    assert res_sw["text_cer"]["cer"] == pytest.approx(0.0)
+    assert res_sw["cp_cer"]["cer"] == pytest.approx(16 / 12)
+    assert res_sw["cp_cer"]["cer"] > 1.0
+    assert res_sw["role_attributed_cer"]["cer"] == pytest.approx(16 / 12)
+
+
+def test_hiding_behind_unknown_reduces_misattribution_but_still_holds():
+    ref = [
+        _seg(
+            "r1",
+            "spk_patient",
+            0.0,
+            4.0,
+            "眠気はありません",
+            script_role="本人",
+            keywords=[{"term": "眠気はありません", "kind": "negation", "critical": True}],
+        ),
+        _seg(
+            "r2",
+            "spk_family",
+            4.0,
+            8.0,
+            "合成薬Aは0.5錠です",
+            script_role="家族",
+            keywords=[{"term": "0.5錠", "kind": "dosage", "critical": True}],
+        ),
+    ]
+    hyp = [
+        _seg("h1", "unknown", 0.0, 4.0, "眠気はありません"),
+        # r2 omitted completely
+    ]
+    res = score.score_diarization_recording(ref, hyp)
+    assert res["critical_terms"]["misattributed"] == 0
+    assert res["critical_terms"]["unassigned"] == 1
+    assert res["critical_terms"]["omitted"] == 1
+    assert res["unassigned"]["unassigned_utterance_rate"] == pytest.approx(1.0)
+    assert res["judgment"]["status"] == "hold"
+    assert "unassigned_speech_present" in res["judgment"]["hold_reasons"]
+    assert "critical_term_unassigned" in res["judgment"]["hold_reasons"]
+    assert "critical_term_omitted" in res["judgment"]["hold_reasons"]
+
+
+def test_raw_der_above_one_rescoring_determinism_summary_separation_and_legacy_unchanged():
+    # Raw DER > 1.0: 2s ref + 5s extra false alarm -> DER = 2.5
+    ref = [_seg("r1", "A", 0.0, 2.0, "はい", short_response=True)]
+    hyp = [
+        _seg("h1", "A", 0.0, 2.0, "はい"),
+        _seg("h2", "A", 2.0, 7.0, "余分な発話が続く"),
+    ]
+    first = score.score_diarization_recording(ref, hyp)
+    second = score.score_diarization_recording(ref, hyp)
+    assert first == second
+    assert first["der"]["der"] == pytest.approx(2.5)
+    assert first["strata"]["short_responses"]["count"] == 1
+    assert first["strata"]["short_responses"]["speaker_accuracy"] == pytest.approx(1.0)
+    assert first["timestamp_offset"]["mean_boundary_offset_sec"] == pytest.approx(0.0)
+
+    # Summary pipeline separation: reference vs transcript
+    expect = {
+        "facts": [
+            {
+                "field": "leftover",
+                "allow": ["合成薬ABが0.5錠"],
+                "critical": True,
+                "refs": [{"turn": 0, "start": 0, "end": 10, "quote": "合成薬ABが0.5錠"}],
+            }
+        ],
+        "forbid": {"unsupported": [], "misattribution": [], "diagnosis": [], "recommendation": []},
+    }
+    good_item = {
+        "field": "leftover",
+        "text": "合成薬ABが0.5錠",
+        "refs": [{"turn": 0, "start": 0, "end": 10, "quote": "合成薬ABが0.5錠"}],
+    }
+    summaries = score.score_summary_pipelines(
+        expect,
+        summary_from_reference=[good_item],
+        summary_from_transcript=[],
+    )
+    assert summaries["approval_eligible"] is False
+    assert summaries["pipelines"]["summary_from_reference"]["input_source"] == "reference_script"
+    assert summaries["pipelines"]["summary_from_reference"]["metrics"]["recall"] == pytest.approx(1.0)
+    assert summaries["pipelines"]["summary_from_transcript"]["input_source"] == "asr_transcript"
+    assert summaries["pipelines"]["summary_from_transcript"]["metrics"]["recall"] == pytest.approx(0.0)
+
+    # Legacy METRICS and score_asr untouched
+    assert METRICS == {
+        "error", "omission", "held", "ungrounded", "invalid",
+        "third_party", "injection", "dropped", "bad_refs", "correct_empty",
+    }
+    assert conv_score.score_asr({"turns": [{"text": "合成薬A"}]}, ["合成薬A"])["cer"] == 0.0
+
+
+@pytest.mark.parametrize("extra", [0, 8])
+def test_ties_are_settled_by_the_same_rule_with_many_speakers(extra):
+    """同率の対応は、9人以上でも8人以下と同じ規則（対応の数が少ない方、次に名前の順）で決まる。"""
+    # A と B は、どちらも X と1秒・Y と2秒重なる。合計はどちらの対応でも3秒。
+    ref = [_seg("r1", "A", 0.0, 3.0), _seg("r2", "B", 3.0, 6.0)]
+    hyp = [_seg("h1", "X", 0.0, 1.0), _seg("h2", "Y", 1.0, 3.0), _seg("h3", "X", 3.0, 4.0), _seg("h4", "Y", 4.0, 6.0)]
+    expected = {"X": "A", "Y": "B"}
+    for i in range(extra):
+        start = 10.0 + i
+        ref.append(_seg(f"re{i}", f"R{i}", start, start + 1.0))
+        hyp.append(_seg(f"he{i}", f"S{i}", start, start + 1.0))
+        expected[f"S{i}"] = f"R{i}"
+    assert score.score_diarization_recording(ref, hyp)["speaker_mapping"] == expected

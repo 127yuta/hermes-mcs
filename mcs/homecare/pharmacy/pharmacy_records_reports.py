@@ -176,7 +176,69 @@ def _draft_reference(db, actor, visit_id, request):
     return result
 
 
-def create_tx(db, values, *, actor, expected_visit_version=None, inference_request=None):
+def _record_transcript_provenance_tx(db, *, patient_id, visit_id, record_id, target_version, actor,
+                                     event_kind, reference=None, transcript_refs=()):
+    import homecare_transcript_curation as curation
+    import pharmacy_transcript_sources as transcript_sources
+
+    ref = reference or {}
+    req_ids = list(ref.get("inference_requests") or ())
+    if positive(ref.get("inference_request")) and ref["inference_request"] not in req_ids:
+        req_ids.insert(0, ref["inference_request"])
+    inserted_entries = list(transcript_refs or ())
+    # 画面から届いた転記元は、この患者のこの訪問の録音だけを受け付ける。別の録音なら記録ごと保存しない。
+    for audio_id in {entry["audio_id"] for entry in inserted_entries if entry.get("audio_id") is not None}:
+        if db.execute("SELECT 1 FROM visit_audio WHERE audio_id=? AND patient_id=? AND visit_id=?",
+                      (audio_id, patient_id, visit_id)).fetchone() is None:
+            raise ValueError("not_found")
+    # 採用してから保存するまでに訂正された場合も、見ていない版を確認済みとして扱わない。
+    for entry in inserted_entries:
+        version = entry.get("correction_version")
+        if version is None:
+            if entry.get("origin_kind") != "transcript_direct" or entry.get("segment_n") is None:
+                continue
+            version = 0  # 版を送らない旧画面は認識原文だけを受け付ける。
+        view = curation.confirmed_segment_view(
+            db, patient_id=patient_id, visit_id=visit_id, audio_id=entry.get("audio_id"),
+            transcript_version=entry.get("transcript_version"), segment_n=entry.get("segment_n"),
+            internal_check=True,
+        )
+        excerpt = entry.get("excerpt")
+        if (type(version) is not int or version != view["correction_version"]
+                or not isinstance(excerpt, str) or not excerpt or excerpt not in view["confirmed_text"]):
+            raise Conflict("version_conflict")
+    # 会話推論由来・手動引用・既存由来台帳のいずれかがあるときだけ同一取引で由来を継承する。
+    has_conv_req = any(
+        (r := db.execute(
+            "SELECT json_extract(after_json,'$.purpose') AS purpose FROM audit_events "
+            "WHERE event_id=? AND kind='inference.request'", (k,),
+        ).fetchone()) is None or r["purpose"] != "pharmacy.visit_memo"
+        for k in req_ids
+    )
+    has_prior = (
+        db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pharmacy_transcript_provenance'").fetchone() is not None
+        and db.execute(
+            "SELECT 1 FROM pharmacy_transcript_provenance WHERE target_kind='record' AND target_id=? LIMIT 1",
+            (record_id,),
+        ).fetchone() is not None
+    )
+    if not (has_conv_req or inserted_entries or has_prior):
+        return
+    transcript_sources.carry_draft_insertion_provenance_tx(
+        db,
+        patient_id=patient_id,
+        visit_id=visit_id,
+        record_id=record_id,
+        target_version=target_version,
+        actor=actor,
+        inference_request_ids=req_ids,
+        inserted=bool(has_conv_req or inserted_entries),
+        inserted_entries=inserted_entries,
+        event_kind=event_kind,
+    )
+
+
+def create_tx(db, values, *, actor, expected_visit_version=None, inference_request=None, transcript_refs=()):
     """Start the structured record of one visit as a draft; drafts are open during the visit."""
     if not db.in_transaction:
         raise RuntimeError("visit record write outside transaction")
@@ -201,12 +263,17 @@ def create_tx(db, values, *, actor, expected_visit_version=None, inference_reque
         + ",".join(RECORD_FIELDS) + ") VALUES(?,?,?,?,?" + ",?" * len(RECORD_FIELDS) + ")",
         (visit_id, patient_id, leftover_none, now, now, *[row[field] for field in RECORD_FIELDS]))
     audit(db, actor, "visit_record.create", cursor.lastrowid, None, {"visit_id": visit_id, **reference})
+    _record_transcript_provenance_tx(
+        db, patient_id=patient_id, visit_id=visit_id, record_id=cursor.lastrowid,
+        target_version=1, actor=actor, event_kind="create",
+        reference=reference, transcript_refs=transcript_refs,
+    )
     return {"record_id": cursor.lastrowid, "visit_id": visit_id, "patient_id": patient_id, "status": "draft",
             "version": 1, **row, "leftover_none": leftover_none}
 
 
 def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_version=None, inference_request=None,
-              removed_hearing_uses=()):
+              removed_hearing_uses=(), transcript_refs=()):
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
@@ -218,6 +285,11 @@ def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_
     reference = _draft_reference(db, actor, row["visit_id"], inference_request)
     _write_record(db, record_id, cleaned, values)
     audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1, **reference, **review})
+    _record_transcript_provenance_tx(
+        db, patient_id=row["patient_id"], visit_id=row["visit_id"], record_id=record_id,
+        target_version=expected_version + 1, actor=actor, event_kind="update",
+        reference=reference, transcript_refs=transcript_refs,
+    )
     return dict(_record(db, record_id))
 
 
@@ -247,13 +319,18 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_vis
                 references.append(key)
     audit(db, actor, "visit_record.confirm", record_id, {"status": "draft"},
           {"status": "confirmed", **({"inference_requests": references} if references else {})})
+    _record_transcript_provenance_tx(
+        db, patient_id=row["patient_id"], visit_id=row["visit_id"], record_id=record_id,
+        target_version=expected_version + 1, actor=actor, event_kind="confirm",
+        reference={"inference_requests": references} if references else {},
+    )
     # 訪問の録音は、記録を確定したときから保存期間を数える（#1421）。
     audio_retention.mark_confirmed_tx(db, row["visit_id"], now)
     return dict(_record(db, record_id))
 
 
 def correct_tx(db, record_id, values, *, reason, expected_version, actor, expected_visit_version=None,
-               removed_hearing_uses=()):
+               removed_hearing_uses=(), transcript_refs=()):
     """Correct a confirmed record: the correction never overwrites — the previous version is kept
     as a reasoned revision row first, then the fields change."""
     if not db.in_transaction:
@@ -275,6 +352,11 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
                 actor, time.time()))
     _write_record(db, record_id, cleaned, values)
     audit(db, actor, "visit_record.correct", record_id, None, {"reason": reason, **review})
+    _record_transcript_provenance_tx(
+        db, patient_id=row["patient_id"], visit_id=row["visit_id"], record_id=record_id,
+        target_version=expected_version + 1, actor=actor, event_kind="correct",
+        transcript_refs=transcript_refs,
+    )
     return dict(_record(db, record_id))
 
 
@@ -525,26 +607,11 @@ def _instruction_summary(current, previous, sealed):
 
 
 def _review_editions(db, ids):
-    """Check stored keys with the selected seals, even when a first prescription has no partner.
-
-    Probe only the keys of group members and direct targets here. The prescription
-    reader resolves the actual references, including components and diluents.
-    """
+    """Keep the exact seals for outstanding checks even if a target cannot be resolved."""
     marks, args = in_values(ids)
     loaded = {row["prescription_id"]: dict(row) for row in db.execute(f"""
-        SELECT p.prescription_id,p.patient_id,p.version,p.issued_on,p.instruction_version,
-               CASE WHEN p.instruction_version IS NOT NULL THEN EXISTS (
-                   SELECT 1 FROM (
-                       SELECT position FROM pharmacy_prescription_prep_members WHERE prescription_id=p.prescription_id
-                       UNION ALL
-                       SELECT number FROM pharmacy_instruction_targets
-                       WHERE owner_kind='prescription' AND owner_id=p.prescription_id
-                         AND version=p.instruction_version AND scope='line'
-                   ) required LEFT JOIN pharmacy_prescription_lines l
-                     ON l.prescription_id=p.prescription_id AND l.position=required.position
-                   WHERE l.position IS NULL
-               ) END AS missing_position
-        FROM pharmacy_prescriptions p WHERE p.prescription_id IN ({marks})""", args)}
+        SELECT prescription_id,patient_id,version,issued_on,instruction_version
+        FROM pharmacy_prescriptions WHERE prescription_id IN ({marks})""", args)}
     instruction_store.attach(db, "prescription", loaded.values())
     return loaded
 
@@ -571,9 +638,10 @@ def instruction_summaries_for_visits(db, dates, *, section=None):
     comparing = previous.keys() | set(previous.values())
     needed = {key for new, old in previous.items()
               if loaded[new].get("instructions") and loaded[old].get("instructions") for key in (new, old)}
-    needed.update(key for key, row in loaded.items()
-                  if row.get("instructions") and (row["missing_position"]
-                                                 or instruction_diff.review_needs_lines(row, comparing=key in comparing)))
+    needed.update(key for key, row in loaded.items() if key not in needed
+                  and instruction_diff.review_needs_lines(row, comparing=key in comparing))
+    # A single-sided change still requires a complete group or mixture on the selected edition.
+    needed.update(prescriptions.unreadable_course_ids(db, (row for key, row in loaded.items() if key not in needed)))
     if needed:
         courses = prescriptions._with_lines(db, (loaded[key] for key in needed), for_review=True)
         loaded.update((course["prescription_id"], course) for course in courses)

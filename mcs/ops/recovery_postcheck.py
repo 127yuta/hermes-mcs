@@ -9,11 +9,13 @@ recovery_postcheck_failed として出る。検証そのものが起動できな
 """
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
 
 import json_state
+import safe_io
 from mcs_util import HOME
 
 UPDATE_STATE = os.path.join(HOME, "data", "update_state.json")
@@ -118,12 +120,9 @@ def _record(cid: str, applied_at: float, now: float, *, failed: list, info: list
             and isinstance(last.get("applied_at"), (int, float)) and last["applied_at"] < applied_at:
         last = None
     out = {"verified": verified[-20:], "last": entry if failed else (last if isinstance(last, dict) and last.get("result") == "failed" else entry)}
-    tmp = RESULT_FILE + ".tmp"
     try:
-        import json
-        with open(tmp, "w") as fh:
-            json.dump(out, fh, ensure_ascii=False, sort_keys=True)
-        os.replace(tmp, RESULT_FILE)
+        safe_io.atomic_write(RESULT_FILE, lambda fh: json.dump(out, fh, ensure_ascii=False, sort_keys=True),
+                             mode=0o600, makedirs=False)
     except OSError:
         pass
     return entry

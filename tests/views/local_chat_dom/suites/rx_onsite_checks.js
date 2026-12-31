@@ -78,6 +78,48 @@ async function reverseOrder() {
   });
 }
 
+async function releaseObservers() {
+  await withVisit(async ({patient, visit, data}) => {
+    const {getEventListeners} = require("node:events");
+    const original = sandbox.MutationObserver, active = new Map(), screen = new AbortController();
+    const current = Object.assign(() => !screen.signal.aborted, {signal: screen.signal});
+    sandbox.MutationObserver = class {
+      constructor(run) {this.run = run;}
+      observe(owner) {active.set(this, owner);}
+      disconnect() {active.delete(this);}
+    };
+    try {
+      for (const stop of ["detach", "detach", "denied", "abort"]) {
+        const fallback = sandbox.el("div");
+        const panel = sandbox.pharmacyOnsiteChecks(patient, visit, current, {fallback});
+        document.body.append(panel, fallback);
+        try {
+          sandbox.api = async () => data;
+          await settle();
+          assert.ok([...active.values()].includes(fallback));
+          if (stop === "denied") {
+            sandbox.api = async () => {throw Object.assign(new Error(), {code: "project_not_allowed"});};
+            await panel.resumeChecks();
+          } else {
+            let finish, signal;
+            sandbox.api = (_path, _params, options) => new Promise(resolve => {finish = resolve; signal = options.signal;});
+            const read = panel.resumeChecks();
+            if (stop === "detach") {
+              panel.remove();
+              for (const observer of [...active.keys()]) observer.run();
+            } else screen.abort();
+            assert.equal(signal.aborted, true);
+            assert.equal(active.size, 0, "cleanup does not wait for the transport to finish");
+            finish(data); await read;
+          }
+          assert.equal(active.size, 0, stop);
+          assert.equal(getEventListeners(screen.signal, "abort").length, 0, stop);
+        } finally {panel.remove(); fallback.remove();}
+      }
+    } finally {screen.abort(); sandbox.MutationObserver = original;}
+  });
+}
+
 async function partialReply() {
   await withVisit(async ({node, data}) => {
     const item = {...data.items[0], revision: "d", reply: {status: "sent", candidates: {state: "ok", count: 1}}, phone: {valid: true, answer_kind: "partial", memo: "寝室だけ",
@@ -473,6 +515,7 @@ async function previsitCount() {
 }
 
 module.exports = [
+  whenPharmacy(collected("onsite observers stop on removal, denial and navigation", releaseObservers)),
   whenPharmacy(collected("onsite state originals retain scope and retire all stale evidence on denial", scopedStateOriginal)),
   whenPharmacy(collected("whole carryover completion requires current checks, note and mark", completeCarryover)),
   whenPharmacy(collected("visit stage refreshes checks on return from follow-up", resumeVisitStage)),

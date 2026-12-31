@@ -12,10 +12,11 @@ import homecare_api
 import homecare_carryovers as carryovers
 import homecare_inference_bench as bench
 import homecare_inference_runs as runs
+import homecare_sheet
 import homecare_store as store
 import homecare_team
 import homecare_testkit as kit
-import local_chat_homecare as chat
+import local_chat_homecare_sources as sources_view
 import pharmacy_brief_digest as digest
 import pharmacy_brief_night as night
 import pharmacy_records_reports as reports
@@ -132,14 +133,33 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(digest.contract, "readiness", lambda *a, **kw: "ready" if original["ready"] else "off")
     monkeypatch.setattr(digest.homecare_settings, "value", lambda *a, **kw: True)
     monkeypatch.setattr(digest, "load_config_checked", lambda **kw: {})
-    monkeypatch.setattr(chat, "_snapshot_signature", lambda *a: "g")
-    monkeypatch.setattr(chat, "sheet_reader", lambda *a: reader)
-    monkeypatch.setattr(chat, "care_event_reader", lambda *a: sources)
+    monkeypatch.setattr(sources_view, "snapshot_signature", lambda *a: "g")
+    monkeypatch.setattr(sources_view, "sheet_reader", lambda *a: reader)
+    monkeypatch.setattr(sources_view, "care_event_reader", lambda *a: sources)
     monkeypatch.setattr(night.inference, "ask", ask)
     try:
         yield SimpleNamespace(**locals())
     finally:
         db.close()
+
+
+def test_night_uses_the_screen_brief_and_rejects_a_changed_publication(world, monkeypatch):
+    w = world
+    visit = {"patient_id": w.patient, "visit_id": w.visit}
+    params = {"patient": w.patient, "project": 11, "visit": w.visit, "compare": "guidance"}
+    expected = homecare_api.read(w.db, "sheet-brief", params, registry=w.registry, sheet_reader=w.reader)
+
+    def material(db, patient, selected, channel, data, events, target):
+        assert (patient, selected, events) == (w.patient, visit, w.sources)
+        return channel, data
+
+    monkeypatch.setattr(digest, "material", material)
+    assert night._read(w.db, w.registry, w.tmp_path, visit, None) == (expected["mcs"], expected["data"])
+    publications = iter(("first", "next"))
+    monkeypatch.setattr(sources_view, "snapshot_signature", lambda *_: next(publications))
+    with pytest.raises(RuntimeError, match="^snapshot_changed$"):
+        night._read(w.db, w.registry, w.tmp_path, visit, None)
+    assert not w.db.in_transaction and not w.calls
 
 
 def test_two_nights_one_patient_and_fixed_fallback(world):
@@ -280,7 +300,7 @@ def test_guidance_material_key_keeps_evidence_revision_without_schedule(monkeypa
     def keys(version):
         channel = dict(project_id=11, kind="patient_room", since=10, since_visit={"visit_id": 7},
                        comparison_visit={"visit_id": w.visit, "version": version})
-        homecare_api._brief_comparison(w.db, SimpleNamespace(registry=w.registry), w.patient, channel, "guidance")
+        homecare_sheet.brief_comparison(w.db, SimpleNamespace(registry=w.registry), w.patient, channel, "guidance")
         return channel["comparison_key"], channel["guidance_material_key"]
     first, shared = keys(1)
     changed, same = keys(2)

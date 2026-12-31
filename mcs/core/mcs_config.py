@@ -165,6 +165,11 @@ def remote_access_stopped(cfg) -> bool:
     return isinstance(cfg, dict) and cfg.get("remote_access") == {}
 
 
+def tailscale_derp_tokyo_only(cfg) -> bool:
+    """Whether the installation explicitly declared a Tokyo-only DERP relay policy."""
+    return isinstance(cfg, dict) and cfg.get("tailscale_derp_tokyo_only") is True
+
+
 def remote_access_problem(v):
     """An empty object disables the resident workspace. Only a pinned personal viewer may use direct TLS."""
     if not isinstance(v, dict) or set(v) - {"tailnet_host", "port", "route_settings", "viewer", "https_identity"}:
@@ -291,6 +296,7 @@ CONFIG_RULES = {
                              else "0から3600までの整数を指定してください"),
     "auto_recovery":         (False, _auto_recovery),
     "remote_access":         (False, remote_access_problem),
+    "tailscale_derp_tokyo_only": (False, _bool),
     "homecare":              (False, _homecare_config),
 }
 

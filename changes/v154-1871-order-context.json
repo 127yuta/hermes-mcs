@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "転院の記録を調剤の変更初回と服用変更の要約に混ぜない",
+  "summary": "薬剤師が転院の対象薬と発効日を記録しても、指図の確認先に転院の発効日を変更初回として出さず、登録前の服用変更の要約にも数えません。これまでは、同じ薬の別の変更初回が消えることもありました。",
+  "upgrade": "追加操作は不要です。保存形式、登録済みの記録、指図の版の照合、権限、通知、既読化、承認条件は変わりません。",
+  "details": [
+    "転院の記録は次回の確認のためのもので、服用の中止や変更として扱いません。",
+    "同じ処方にある中止や総量変更の確認先、変更の番号は変わりません。",
+    "次回の見通しで対象薬を要確認にする扱いは、この変更では変えていません。"
+  ],
+  "refs": [
+    "#1871",
+    "mcs/homecare/pharmacy/pharmacy_order_recheck.py",
+    "mcs/homecare/pharmacy/pharmacy_change_summary.py",
+    "tests/homecare/test_pharmacy_transfer_order_context.py"
+  ]
+}

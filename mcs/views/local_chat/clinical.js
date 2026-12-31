@@ -282,17 +282,25 @@ function allergyNotice(allergies, cls = "hc-caution", quiet = "hc-quiet") {
 }
 
 // Keep the safety band on this patient and discard older reads after a copy or a clinical update.
-function prescriptionAllergies(patientId, initial, onPatient) {
+function prescriptionAllergies(patientId, initial, onPatient, onReload) {
   const notice = el("div", null, "rx-allergies", {role: "status"});
   const state = {turn: 0}, reads = sectionRuntime(state, "turn");
   let reading = null;
-  const load = async () => {
+  const load = async (current = () => true, deadline = null) => {
+    onReload?.();
     const read = reads.begin();
     reading = state.turn;
     notice.ready = false;
     notice.replaceChildren(el("span", "アレルギー・副作用歴を確認しています。", "hc-quiet"));
-    const data = await api("hc/patient", {patient: patientId}, {signal: read.signal}).catch(() => null);
-    if (read.current()) notice.updatePatient(data?.patient);
+    const signal = deadline && read.signal && AbortSignal.any ?
+      AbortSignal.any([read.signal, deadline]) : deadline || read.signal;
+    const data = await api("hc/patient", {patient: patientId}, {signal}).catch(() => null);
+    if (!read.current()) return;
+    // A cancelled copy may still own the last read. Retire its loading state
+    // without replacing a newer return check or accepting the discarded reply.
+    if (!current()) return notice.clear(true);
+    notice.updatePatient(data?.patient);
+    return data?.patient;
   };
   notice.reload = load;
   notice.readVersion = () => reading === state.turn ? null : state.turn;
@@ -309,21 +317,32 @@ function prescriptionAllergies(patientId, initial, onPatient) {
     }
     notice.updateFor(patientId, patient.allergies ?? undefined);
   };
-  notice.updateFor = (id, allergies) => {
-    if (patientId !== id) return;
+  notice.clear = (offerReload = false) => {
     reads.cancel();
     notice.ready = false;
+    notice.replaceChildren();
+    if (offerReload) notice.append(el("button", "患者情報の表示を更新する", "text-button rx-reload-person",
+      {type: "button", onclick: () => load()}));
+  };
+  notice.updateFor = (id, allergies) => {
+    if (patientId !== id) return;
+    notice.clear();
     if (allergies === null) {
       notice.replaceChildren(el("span", "アレルギー・副作用歴を更新しています。", "hc-quiet"));
       return;
     }
     if (!Array.isArray(allergies?.items)) {
       notice.replaceChildren(el("span", "アレルギー・副作用歴を読み込めませんでした。", "state-note"),
-        el("button", "更新する", "text-button", {type: "button", onclick: load}));
+        el("button", "更新する", "text-button", {type: "button", onclick: () => load()}));
       return;
     }
     notice.ready = true;
-    notice.replaceChildren(...allergyStates(allergies).map(row =>
+    const states = allergyStates(allergies);
+    if (states.every(row => row.state === "unchecked")) {
+      notice.replaceChildren(allergyNotice(allergies));
+      return;
+    }
+    notice.replaceChildren(...states.map(row =>
       el("p", row.values.map(value => `${row.label}：${value}`).join("\n"), row.cls)));
   };
   if (Array.isArray(initial?.items)) notice.updateFor(patientId, initial);

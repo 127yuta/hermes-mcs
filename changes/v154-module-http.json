@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "薬局の在宅記録APIで受け付ける項目と保存条件を整理",
+  "summary": "薬局の在宅記録の閲覧・保存や処方箋の写真の読み取りに変更はありません。薬局の機能ごとに受け付ける項目や、保存時にMCSの公開版を照合する条件を薬局モジュールにまとめました。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "MCSの取込と閲覧記録、処方の入力時に受け付けるデータ量の上限は従来どおりです。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_http.py",
+    "mcs/ops/local_chat/local_chat_homecare.py",
+    "mcs/ops/local_chat/local_chat_module_http.py"
+  ]
+}

@@ -67,9 +67,25 @@ def _settings(cfg, root=None):
 
 def _selection(cfg, root=None):
     # an unreadable config arrives as {}: fail closed like the runtime, never auto-enable
-    settings, errors, held = policy.resolve_selection(cfg if cfg else {"cloud_llm": {"mode": "off"}}, root)
-    key = bool(policy.provider_key(settings["provider"], root))
-    return settings, errors, key, held
+    return policy.diagnostic_selection(cfg if cfg else {"cloud_llm": {"mode": "off"}}, root)
+
+
+def _key_diagnostics(provider, available, root):
+    """Report registration separately from the switch. Only the runtime reader establishes availability."""
+    if available:
+        return {"key_present": True, "provider_enabled": True}, None
+    name = "TYPESAFE_API_KEY" if provider == "jev" else provider_registry.PROVIDER_MODULES[provider].KEY_ENV
+    problem = mcs_util.private_env_problem(name, root, stored=True)
+    enabled = mcs_util.provider_enabled(name, root)
+    facts = {"key_present": problem is None, "provider_enabled": enabled}
+    if problem not in (None, "env_file_missing", "key_missing"):
+        facts["key_problem"] = problem
+    if enabled is False:
+        return facts, "provider_disabled"
+    if enabled is None or problem is None:
+        # An unreadable file also hides the switch. A changed file cannot reverse the runtime read.
+        return facts, mcs_util.private_env_problem(name, root) or "env_file_unreadable"
+    return facts, None
 
 
 @contextmanager
@@ -219,22 +235,25 @@ def stop_reason(model, root=None):
 
 
 def diagnostics(cfg, *, root=None, probe=False):
-    """Return only effective modes, key presence, budgets and optional safe accounting."""
+    """Return effective modes, key registration, send switches, budgets and optional safe accounting."""
     cloud, errors, key, held = _selection(cfg, root)
     status_key = cloud["provider"] if cloud["provider"] in provider_registry.CLOUD_PROVIDERS else provider_registry.DEFAULT_PROVIDER
+    cloud_facts, cloud_stop = _key_diagnostics(status_key, key, root)
     from semantic_policy import jev_lane_cap, local_judge, runtime_config
     semantic, sem_errors = runtime_config(cfg, root=root)
     jev_key = bool(jev.api_key(root))
+    jev_facts, jev_stop = _key_diagnostics("jev", jev_key, root)
     out = {
-        "jev": {"mode": semantic["mode"], "judge": semantic["judge"], "key_present": jev_key,
-                "status": "invalid" if sem_errors else "local" if (
+        "jev": {"mode": semantic["mode"], "judge": semantic["judge"], **jev_facts,
+                "status": "invalid" if sem_errors or jev_stop == "provider_switch_invalid" else "local" if (
                     not jev_key or semantic["mode"] == "off" or semantic["jev_held"]) else "configured",
                 "daily_request_budget": semantic["daily_request_budget"],
                 "scope": "all" if semantic["project_ids"] is None else "none" if not semantic["project_ids"] else "selected",
                 "backlog_budget": None},
         # The cloud entry is named after the selected provider ("auto" keeps the default's name).
-        status_key: {"mode": cloud["mode"], "key_present": key,
-                "status": "invalid" if policy.blocking_errors(errors) else "local" if not key or cloud["mode"] in ("off", "dry_run") else "configured",
+        status_key: {"mode": cloud["mode"], **cloud_facts,
+                "status": "invalid" if policy.blocking_errors(errors) or cloud_stop == "provider_switch_invalid"
+                else "local" if not key or cloud["mode"] in ("off", "dry_run") else "configured",
                 "daily_request_budget": cloud["daily_request_budget"],
                 "daily_cost_limit_usd": cloud["daily_cost_limit_usd"],
                 "monthly_cost_limit_usd": cloud["monthly_cost_limit_usd"],
@@ -242,21 +261,24 @@ def diagnostics(cfg, *, root=None, probe=False):
                 **cloud_profile_contract.earliest_price_info(cfg, cloud, root), "model": cloud["model"],
                 "provider_budgets": cloud["provider_budgets"],
                 "accounting": None, "dry_run": None,
-                "block_reason": "cost_limit_required" if errors and not policy.blocking_errors(errors) else None}}
+                "block_reason": "cost_limit_required" if errors and not policy.blocking_errors(errors) else cloud_stop}}
     import external_transfer
     from semantic_policy import runtime_review_held
     if held:
         out[status_key]["block_reason"] = external_transfer.HOLD_CODE
     if cfg and runtime_review_held(cfg, root=root):
         out["jev"]["block_reason"] = external_transfer.HOLD_CODE
+    elif jev_stop:
+        out["jev"]["block_reason"] = jev_stop
     eligible_scope = cloud["project_ids"] is None or bool(set(cloud["project_ids"]) - set(cloud["exclude_project_ids"]))
     window_reason = policy.setting_block_reason(cloud) if not errors else None
     if key and cloud["mode"] in ("on", "shadow") and window_reason:
         out[status_key].update(status="local", block_reason=window_reason)
-    if (not errors and not key and cloud["mode"] in ("on", "shadow")
+    if (not errors and not key and not cloud_stop and cloud["mode"] in ("on", "shadow")
             and cloud["routes"] and eligible_scope):
         # A plain doctor cannot observe the persisted pause without opening DB.
-        out[status_key].update(status="warning" if probe else "local", block_reason="no_api_key")
+        out[status_key].update(status="warning" if probe else "local",
+                               block_reason=cloud_facts.get("key_problem", "no_api_key"))
     if probe:
         unknown = {"state": "unknown", "used_today": None, "backlog_limit": None,
                    "realtime_reserve": None, "daily_remaining": None, "reason": None, "effect": None}
@@ -265,7 +287,11 @@ def diagnostics(cfg, *, root=None, probe=False):
             try:
                 from semantic_store import jev_usage_today
                 with _reader(root) as (db, _deadline):
-                    used = jev_usage_today(SimpleNamespace(db=db))
+                    borrowed = SimpleNamespace(db=db)
+                    used = jev_usage_today(borrowed)
+                    if (jev_key and not local_judge(semantic) and not out["jev"].get("block_reason")
+                            and policy.stopped(borrowed)):
+                        out["jev"].update(status="local", block_reason="paused")
                 limit = semantic["daily_request_budget"]
                 backlog_limit = jev_lane_cap(limit, "backlog")
                 reserved = limit - backlog_limit
@@ -610,6 +636,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
     settings, errors, key = _settings(cfg, root)
     if policy.blocking_errors(errors):
         raise ValueError("cloud_config_invalid")
+    key_facts, key_stop = _key_diagnostics(settings["provider"], key, root)
     # Keyless planning can still estimate the scope that auto mode would enable.
     # Estimate the scope that auto mode would enable once a cap is set; whether it may send now is send_decision.
     planning = policy.cloud_config(cfg, key_present=True, require_cost_limit=False)[0]
@@ -754,7 +781,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
                     completed.append("retained_records")
     if stopped:
         # Verified sections keep their data; every other section is named with its reason.
-        return _incomplete_report(settings, planning, cfg=cfg, key=key, stopped=stopped,
+        return _incomplete_report(settings, planning, cfg=cfg, key_facts=key_facts, stopped=stopped,
                                   completed=completed, accounting=accounting,
                                   evidence_holds=evidence_holds, log=log,
                                   holds_wanted=evidence_holds_wanted,
@@ -763,9 +790,9 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
     estimate = _estimate_report(settings, planning, days, routes=routes, counts=counts, calibration=calibration)
     calibrated = estimate["input_estimate_basis"] == "usage_calibrated_character_proxy"
     decision = ("cost_limit_required" if errors else "off" if settings["mode"] == "off" else "dry_run" if settings["mode"] == "dry_run"
-                else "no_api_key" if not key else reason or
+                else (key_stop or key_facts.get("key_problem", "no_api_key")) if not key else reason or
                 ("eligible" if any(item["targets"] for item in routes.values()) else "no_targets"))
-    return {"mode": settings["mode"], "key_present": key, "send_decision": decision, **estimate,
+    return {"mode": settings["mode"], **key_facts, "send_decision": decision, **estimate,
         "serving_provider": serving,
         "new_posts_daily_estimate": sum(row["posts"] for row in counts.values()) / days,
         "additional_runtime_checks": "source_claim_deadline_and_current_config",
@@ -895,14 +922,14 @@ def _unverified_reasons(stopped, completed, *, period, evidence_holds, retained)
     return {section: reasons[section] for section in _SECTION_ORDER if section not in completed}
 
 
-def _incomplete_report(settings, planning, *, cfg, key, stopped, completed, accounting,
+def _incomplete_report(settings, planning, *, cfg, key_facts, stopped, completed, accounting,
                        evidence_holds, log, holds_wanted, retained, days, period, reason, calibration, routes, counts):
     """Honest partial report once a section's bounded read stops: verified sections keep their
     data, every other section is named unknown with its reason, nothing is guessed."""
     interrupted, stop = next(iter(stopped.items()))   # the first one; section_reasons names them all
     reasons = _unverified_reasons(stopped, completed, period=period,
                                   evidence_holds=evidence_holds, retained=retained)
-    report = {"mode": settings["mode"], "key_present": key,
+    report = {"mode": settings["mode"], **key_facts,
               "send_decision": "observation_incomplete",
               "state": "partial", "incomplete_reason": stop,
               "interrupted_section": interrupted,
@@ -973,13 +1000,20 @@ def apply_control_tx(db, req, now):
         if errors or policy.blocking_errors(cloud_errors):
             return "cloud_config_invalid", {}
         if not key:
-            return "no_api_key", {}
+            # Jev-only installations share the standing stop. A disabled
+            # or unreadable cloud key must not bypass the usual resume checks.
+            if (not policy.stopped(SimpleNamespace(db=db)) or not jev.api_key()
+                    or any(mcs_util.private_env_problem(module.KEY_ENV, stored=True) != "key_missing"
+                           for module in provider_registry.PROVIDER_MODULES.values())):
+                return "no_api_key", {}
         if (not all(policy.pricing_valid(model=model) for model in cloud_profile_contract.configured_models(cfg, settings))
                 or cloud_usage_tally.usage_report(SimpleNamespace(db=db))["pricing_unverified"]):
             return "pricing_unverified", {}
-        policy.capture_history_tx(db, req["command_id"], now, continuous=True)
-        from cloud_circuit import reset_cloud_circuits_tx
-        reset_cloud_circuits_tx(db, policy.PROVIDERS, now)
+        if key:
+            # Jev has no cloud history scope and cannot clear a provider's billing stop.
+            policy.capture_history_tx(db, req["command_id"], now, continuous=True)
+            from cloud_circuit import reset_cloud_circuits_tx
+            reset_cloud_circuits_tx(db, policy.PROVIDERS, now)
     content = "paused" if req["cmd"] == "ops.cloud_stop" else "running"
     meta = {"command_id": req["command_id"], "actor": req["actor"], "reason": req["reason"]}
     db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",

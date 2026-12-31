@@ -195,6 +195,17 @@ def _agent_loaded(label: str) -> bool:
     return bool(service_launchd.agent_loaded(label, paths=_service_paths()))
 
 
+def _model_hardware_value(key: str) -> str:
+    """Bound each local probe. A timeout must not turn an unknown Mac into a smaller profile."""
+    try:
+        return subprocess.check_output(["sysctl", "-n", key], text=True, stderr=subprocess.DEVNULL,
+                                       timeout=2).strip()
+    except subprocess.TimeoutExpired:
+        raise ValueError("reinstall_model_budget_unverified") from None
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def _selected_model_profile(cfg: dict, profiles: dict[str, list[tuple[str, int]]],
                             install_sh: str) -> str | None:
     requested = _requested_model_profile()
@@ -216,17 +227,13 @@ def _selected_model_profile(cfg: dict, profiles: dict[str, list[tuple[str, int]]
         specs = profiles.get(key)
         if specs and _complete_model_set(model_dir, specs):
             return key
+    memory = _model_hardware_value("hw.memsize")
     try:
-        mem = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True,
-                                          stderr=subprocess.DEVNULL).strip())
-    except (OSError, ValueError, subprocess.SubprocessError):
+        mem = int(memory)
+    except ValueError:
         mem = 0
     gib = mem // (1024 ** 3)
-    try:
-        chip = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True,
-                                       stderr=subprocess.DEVNULL).strip()
-    except (OSError, subprocess.SubprocessError):
-        chip = ""
+    chip = _model_hardware_value("machdep.cpu.brand_string")
     ladder = _install_model_ladder(install_sh)
     if not ladder:
         # An unreadable ladder cannot predict the installer's choice; the largest

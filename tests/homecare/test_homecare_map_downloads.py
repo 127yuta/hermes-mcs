@@ -1,6 +1,7 @@
 """地域データの取得、世代の切替、端末内の訪問経路を合成の OSM スナップショットで検証する。"""
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime, timedelta, timezone
+import gc
 import hashlib
 import io
 import json
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+import weakref
 import zlib
 
 import homecare_api as api
@@ -490,6 +492,29 @@ class DownloadsTest(unittest.TestCase):
         with self.manager.files.routing(self.db, None) as (config, _):
             costs, _ = config.region.paths(1, {2, 3, 4}, float("inf"))
             self.assertEqual(set(costs), {2})
+
+    def test_routing_releases_the_request_graph_even_on_interruption(self):
+        self.position()
+        self.run_job()
+        # The next lookup must not have to wait for cyclic collection.
+        if gc.isenabled():
+            self.addCleanup(gc.enable)
+            gc.disable()
+        for interrupt in (False, True):
+            with self.assertRaisesRegex(InterruptedError, "synthetic") if interrupt else nullcontext():
+                with self.manager.files.routing(self.db, None) as (config, _):
+                    graph = weakref.ref(config.region)
+                    self.assertIs(config.region.nodes, config.region)
+                    self.assertIn(2, config.region.paths(1, {2}, float("inf"))[0])
+                    self.assertTrue(config.region.edges(1))
+                    if interrupt:
+                        raise InterruptedError("synthetic")
+            self.assertEqual(config.region.edges.cache_info().currsize, 0)
+            self.assertIsNone(config.region._active_adj)
+            with self.assertRaises(sqlite3.ProgrammingError):
+                config.region.db.execute("SELECT 1")
+            del config
+            self.assertIsNone(graph())
 
     def build(self, points, ways, **options):
         """Convert without a ledger or a job. Returns the open database and its graph."""

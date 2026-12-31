@@ -7,10 +7,11 @@ import time
 from homecare_records import (InvalidFields, get, page, record_id, require_actor, require_same_version,
                               text_field, unknown_fields)
 from homecare_store import Conflict, audit
-import pharmacy_directions
 import pharmacy_dispensing as dispensing
 import pharmacy_prescriptions as prescriptions
 from pharmacy_receipts import active_prescription, active_visit, local_minute, patient_reference
+import pharmacy_residual_adjustments as adjustments
+import pharmacy_residual_regimen as regimen
 from pharmacy_staff import require_pharmacist
 
 TEXT = {"drug_name": 180, "drug_code": 80, "code_system": 40, "unit": 18,
@@ -327,8 +328,8 @@ def _attach_uses(db, rows):
     by_key = {r["item_key"]: [] for r in rows}
     for use in db.execute(
             "SELECT u.*,p.issued_on,p.institution,p.voided_at,p.version AS current_version "
-            "FROM pharmacy_residual_uses u JOIN pharmacy_prescriptions p USING(prescription_id) "
-            f"WHERE u.item_key IN ({','.join('?' for _ in rows)}) ORDER BY u.use_id DESC", tuple(by_key)):
+            "FROM pharmacy_residual_uses u JOIN pharmacy_prescriptions p USING(patient_id,prescription_id) "
+            "WHERE u.item_key IN (SELECT value FROM json_each(?)) ORDER BY u.use_id DESC", (json.dumps(list(by_key)),)):
         by_key[use["item_key"]].append(dict(use))
     dispensing.attach_content_changes(db, [u for uses in by_key.values() for u in uses],
                                       "prescription_id", "prescription_version")
@@ -338,7 +339,61 @@ def _attach_uses(db, rows):
         row.update(uses=uses, remaining=None if remaining is None else float(remaining))
 
 
-def _plan(db, row, rx, body, uses):
+def related_items(db, patient, prescription):
+    """Read potential matches, including superseded counts and uses whose target line was corrected."""
+    rows = [dict(row) for row in db.execute(f"""
+        SELECT i.*, ({_RECOUNT}) AS recounted_on, v.visit_date, v.version AS visit_version,
+               v.status AS visit_status, last.actor_staff_id AS recorded_by, last.at AS recorded_at,
+               i.quantity IS NULL AND EXISTS (
+                   SELECT 1 FROM audit_events a WHERE a.kind='pharmacy.residual.save' AND a.entity_id=i.item_key
+                   AND json_valid(a.before_json) AND json_extract(a.before_json,'$.quantity') IS NOT NULL
+               ) AS cleared
+        FROM pharmacy_residual_items i LEFT JOIN visits v USING(patient_id,visit_id)
+        LEFT JOIN audit_events last ON last.event_id=(
+            SELECT max(a.event_id) FROM audit_events a WHERE a.kind='pharmacy.residual.save' AND a.entity_id=i.item_key)
+        WHERE i.patient_id=? AND (EXISTS (
+            SELECT 1 FROM pharmacy_prescription_lines l WHERE l.prescription_id=? AND
+            CASE WHEN i.drug_code='' THEN l.drug_name=i.drug_name
+                 ELSE i.code_system=l.code_system AND i.drug_code=l.drug_code END)
+            OR EXISTS (SELECT 1 FROM pharmacy_residual_uses u WHERE u.patient_id=i.patient_id
+                       AND u.item_key=i.item_key AND u.prescription_id=?))
+        ORDER BY i.item_key""", (patient, prescription, prescription))]
+    _attach_uses(db, rows)
+    dispensing.attach_removals(db, patient, rows, "item_key")
+    return rows
+
+
+def matching_lines(row, rx):
+    """A legacy name can identify candidates, never a product code that differs from a recorded code."""
+    def matches(line):
+        if row["drug_code"]:
+            return (row["code_system"], row["drug_code"]) == (line["code_system"], line["drug_code"])
+        return row["drug_name"] == line["drug_name"]
+
+    return {n: line for n, line in enumerate(rx["lines"], 1) if matches(line)}
+
+
+def attach_day_reasons(db, patient, records):
+    """Review holds once for the page, including prescriptions with no inquiry."""
+    page_courses = [adjustments.conversion_courses(db, rx) for rx in records]
+    regimen.check_holds(db, patient, [course for courses in page_courses for course in courses])
+    for rx, courses in zip(records, page_courses, strict=True):
+        rx["residual_day_reasons"] = [course.day_reason() for course in courses]
+
+
+def continuation_day_reasons(rx):
+    """未保存の下書きだけ、追加指示欄の省略を「入力なし」と読める。"""
+    if "version" not in rx and "instructions" not in rx:
+        rx = dict(rx, instructions=[])
+    return day_reasons(rx)
+
+
+def day_reasons(rx, *, proposed_days=None):
+    """One reason per ordered row. Only a completed read of this edition can establish an empty set."""
+    return [regimen.line_day_reason(line, {}, proposed_days) for line in regimen.scheduled_lines(rx)]
+
+
+def _plan(db, row, rx, body, uses, *, courses):
     if not row["reuse"] or row["removed"] or row["taken_at"] or not row["quantity"]:
         raise Conflict("bad_transition")
     if row["visit_id"] is not None and db.execute(
@@ -347,20 +402,16 @@ def _plan(db, row, rx, body, uses):
     if any(u["prescription_id"] == rx["prescription_id"] and u["cancelled_at"] is None for u in uses):
         raise Conflict("residual_duplicate")
 
-    def matches(line):
-        if row["drug_code"]:
-            return (row["code_system"], row["drug_code"]) == (line["code_system"], line["drug_code"])
-        return row["drug_name"] == line["drug_name"]
-
     if db.execute(f"SELECT ({_RECOUNT}) FROM pharmacy_residual_items i WHERE i.item_key=?", (row["item_key"],)).fetchone()[0]:
         raise Conflict("residual_recounted")
-    lines = {n: line for n, line in enumerate(rx["lines"], 1) if matches(line)}
+    lines = matching_lines(row, rx)
     if not lines:
         raise InvalidFields(["prescription"])
     number = body.get("line_no", next(iter(lines)) if len(lines) == 1 else None)
     if type(number) is not int or number not in lines:
         raise InvalidFields(["line_no"])
     line = lines[number]
+    name_only = not row["drug_code"]
     system, drug = line["code_system"] or "", line["drug_code"] or line["drug_name"]
     # A corrected legacy line gains a code. Its earlier use is still keyed by name until cancelled.
     if db.execute("SELECT 1 FROM pharmacy_residual_uses WHERE prescription_id=? AND cancelled_at IS NULL "
@@ -370,25 +421,30 @@ def _plan(db, row, rx, body, uses):
     unit = line.get("quantity_unit") or line.get("total_unit")
     if unit and row["unit"] != unit:
         raise InvalidFields(["unit"])
-    daily = line.get("daily_quantity") if unit and line.get("line_kind") == "regular" else None
-    if any(pharmacy_directions.spacing(line)):
-        daily = None
+    daily = line.get("daily_quantity")
     amount = body.get("used_quantity")
+    course = courses[number - 1]
     if "days" in body:
         days = body["days"]
-        if not daily or "used_quantity" in body or type(days) is not int or not 1 <= days <= 9999:
+        if not daily or not unit or "used_quantity" in body or type(days) is not int or not 1 <= days <= 9999:
             raise InvalidFields(["days"])
+        if name_only or course.day_reason(days):
+            raise Conflict("residual_days_unavailable")
         amount = float(Decimal(str(daily)) * days)
     if not quantity(amount) or not amount or Decimal(str(amount)) > _remaining(row, uses):
         raise InvalidFields(["used_quantity"])
-    # Only whole days are proposed. Do not round a partial dose into an extra day.
-    ratio = Decimal(str(amount)) / Decimal(str(daily)) if daily else None
-    days = int(ratio) if ratio and ratio == int(ratio) and ratio <= 9999 else None
+    if "days" not in body:
+        # An explicit quantity remains usable even when it cannot be expressed in whole days.
+        ratio = Decimal(str(amount)) / Decimal(str(daily)) if daily and not name_only and not course.reasons else None
+        days = int(ratio) if ratio and ratio == int(ratio) and ratio <= 9999 else None
+        if days and course.day_reason(days):
+            days = None
+    start = course.use_start(row, days, line["started_on"])
     return {"prescription_id": rx["prescription_id"], "prescription_version": rx["version"],
             "line_no": number, "rp_no": line.get("rp_no"), "drug_system": system, "drug_key": drug,
             "prescription_digest": dispensing.content_digest(rx),
-            "used_quantity": amount, "suggested_days": days, "started_on": line["started_on"],
-            "suggested_end": prescriptions.period_end(line["started_on"], days)}
+            "used_quantity": amount, "suggested_days": days, "started_on": start,
+            "suggested_end": prescriptions.period_end(start, days)}
 
 
 def use_tx(db, op, body, *, actor, registry):
@@ -418,10 +474,12 @@ def use_tx(db, op, body, *, actor, registry):
         db.execute("UPDATE pharmacy_residual_uses SET cancelled_by=?,cancelled_at=?,reason=?,version=version+1,"
                    "updated_at=? WHERE use_id=?", (actor, now, reason, now, use_id))
     else:
-        rx = active_prescription(db, patient, ident)
+        rx = active_prescription(db, patient, ident, include_empty_instructions=True)
         require_same_version(rx, body.get("prescription_version"))
         uses = db.execute("SELECT * FROM pharmacy_residual_uses WHERE item_key=? AND cancelled_at IS NULL", (key,)).fetchall()
-        plan = _plan(db, row, rx, body, uses)
+        courses = adjustments.conversion_courses(db, rx)
+        regimen.check_holds(db, patient, courses)
+        plan = _plan(db, row, rx, body, uses, courses=courses)
         if op == "residual.preview":
             return {"plan": plan}
         before = None

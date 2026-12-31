@@ -1,6 +1,6 @@
 """現行の抽出・QC・投影・事実の成果物を選ぶ共有 SQL 述語を所有する。"""
 from inference_version import CURRENT_VERSION, current_meta_pred, valid_meta_pred
-from semantic_projection import PROJECTION_VERSION
+from projection_version import PROJECTION_VERSION
 
 
 # a message (alias m) whose full body is stored and non-empty — the

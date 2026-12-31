@@ -677,6 +677,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
     run_check; a standalone CLI takes acquire_run_lock itself.
     cfg_path, when given, re-validates config between jobs so an OFF
     flip mid-run takes effect at the next job boundary (AT-060)."""
+    import cloud_policy
     started_at = time.perf_counter()
     started_wall = time.time()
     # run-lock hold epoch for lock_hold accounting: the caller holds the
@@ -863,7 +864,6 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             if cloud_only:
                 # Selection ran without the writer lock. Re-read the full job
                 # and its live admission before any transition or model call.
-                import cloud_policy
                 fresh = _reload_job(ledger, job['job_id'])
                 live_cfg = load_config(cfg_path) if cfg_path is not None else load_config()
                 project = job['project_id']
@@ -1003,6 +1003,11 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                     _defer_note(out, "commit_rejected")
                 continue
             job_skip, lane_cap = judge.preflight(ledger, scfg, lane, job_skip, out)
+            if job_skip is None and not local_judge(scfg) and cloud_policy.stopped(ledger):
+                # A standing stop is a hold, never a quality result or a failed attempt.
+                runtime.transition(ledger, token, "defer", retry_in=300)
+                _defer_note(out, "paused")
+                continue
             if job_skip in JEV_WAIT_SKIPS and waits_for_jev_quota(scfg, lane, job["kind"]):
                 # This job would complete with nothing but a skipped
                 # assessment: leave it due for the next quota window. With no
@@ -1137,7 +1142,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             used = accounting.record(token, cohort_name, status, scfg, reserve_fn)
             if status is None:
                 continue
-            _record_job_defer(out, status, diagnostics)
+            _record_job_defer(out, status, diagnostics, jev_error=getattr(job_jev, "last_error", None))
             if cloud_only:
                 _note_failover_refusal(job, diagnostics.get("failover_provider"))
             free_hold = _free_hold(job, lane, status, diagnostics,

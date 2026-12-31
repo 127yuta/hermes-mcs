@@ -29,14 +29,14 @@ function rxInstructionSourceTarget(summary, target, previous) {
     prescriptionVersion: previous ? summary.previous_prescription_version : summary.prescription_version};
 }
 
-function rxInstructionLink(target, line = null, previous = false) {
+function rxInstructionLink(target, line = null, previous = false, allowed = null) {
   const {patient, prescription, prescriptionVersion: version} = target || {};
   if (![patient, prescription, version].every(value => Number.isSafeInteger(value) && value > 0)) return null;
   const current = careScopeGuard(), view = hc.view;
   const source = "処方ID " + prescription + " 第" + version + "版";
   const label = line ? (previous ? "比較元の" : "") + line + "行目を開く" : source + "を確認";
   const link = el("button", label, "text-button", {type: "button", onclick: () =>
-    link.isConnected && current() && view === hc.view && settledScopeRequest === scopeRequest && !explainPatientScope(link.parentNode, patient) &&
+    link.isConnected && (!allowed || allowed()) && current() && view === hc.view && settledScopeRequest === scopeRequest && !explainPatientScope(link.parentNode, patient) &&
     pharmacyOpenRegister(target, "prescriptions", line)});
   if (line) link.setAttribute("aria-label", label + "（" + source + "）");
   return link;
@@ -89,7 +89,177 @@ function rxWorkInstructionSource({summary, items}, target) {
     compare ? el("div", "比較元 ", "", source(true)) : null);
 }
 
-// Only numeric references travel between the prescription register and this screen.
+// Only a fresh detail can carry the pharmacist's evidence. A list row or a write receipt cannot.
+function rxOrderReview(order, rx, diff, work, current, links, verified) {
+  if (!diff || !current() || order.status === "cancelled" || order.voided || rx.voided_at) return null;
+  const box = el("section", null, "dispensing-diff rx-instruction-changes actor-restricted",
+    {"aria-label": "薬剤師の確認点"}, el("h3", "薬剤師の確認点"));
+  box.refreshActor = box.refreshActorRead = () => {if (!current()) box.remove();};
+  const version = diff.versions?.current, start = diff.versions?.work_started;
+  const unavailable = () => {
+    box.append(el("p", "差分を照合できません。指図を開き直してください。", "hc-caution"));
+    return box;
+  };
+  if (diff.order_id !== order.order_id || diff.order_version !== order.version || diff.patient_id !== order.patient_id ||
+      diff.prescription_id !== order.prescription_id || diff.step !== order.step || diff.status !== order.status ||
+      rx.patient_id !== order.patient_id || rx.prescription_id !== order.prescription_id ||
+      version?.prescription_id !== rx.prescription_id || !Number.isSafeInteger(rx.version) || rx.version < 1 ||
+      version.prescription_version !== rx.version || order.current_version !== rx.version ||
+      !order.current_digest || version.digest !== order.current_digest || version.voided || version.superseded_by ||
+      !start || start.content_version !== order.content_version || start.content_digest !== order.content_digest ||
+      diff.transition_mode === "anomalous" || !Array.isArray(diff.unavailable_sources) ||
+      ![diff.inquiries, diff.residual_uses, diff.targets].every(items => Array.isArray(items) && items.every(Boolean)))
+    return unavailable();
+  const labels = {unanswered: "未回答", answered_pending_decision: "回答あり・反映未判定",
+    partially_reflected: "一部反映", withdrawn: "取下げ"};
+  const rows = [];
+  const matchingLine = (number, key, linked = false) => {
+    const line = Number.isSafeInteger(number) && number > 0 && rx.lines[number - 1];
+    const targets = diff.targets.filter(t => t.target_key === key);
+    if (!line || typeof key !== "string" || !key || targets.length !== 1) return null;
+    // Only the server's destination=line binds an opaque key to a displayed row.
+    const drug = targets[0].effective_instruction;
+    if (drug ? !["drug_name", "drug_code", "code_system", "rp_no", "timings"].every(k => rxEqual(line[k], drug[k])) :
+        !linked) return null;
+    return {line, target: targets[0]};
+  };
+  const inquiry = item => "照会 " + item.inquiry_id;
+  for (const item of diff.inquiries) {
+    if (item.unresolved || item.status_kind === "withdrawn") rows.push([inquiry(item), labels[item.status_kind] || "要確認"]);
+  }
+  for (const use of diff.residual_uses) {
+    if (!use.needs_recheck && !use.unresolved && !use.cancelled) continue;
+    const match = matchingLine(use.line_no, "line:" + use.line_no);
+    const matched = match?.target.residual_links?.some(link => link.use_id === use.use_id && link.line_no === use.line_no);
+    const action = use.cancelled ? "使用取消" : "使用を再確認";
+    const reason = use.inquiry_id && !use.cancelled ? inquiry(use) + " " + (labels[use.status_kind] || "要確認") : "";
+    rows.push(["残薬使用 " + use.use_id, [matched ? match.line.drug_name : "対象薬未確認",
+      matched && rxTimings(match.line.timings), action, reason].filter(Boolean).join("　")]);
+  }
+  for (const target of diff.targets) {
+    const {target_key: key, original_diff: original} = target;
+    const points = Array.isArray(target.recheck_points) ? target.recheck_points : [];
+    if (!original && !points.length) continue;
+    const match = typeof key === "string" && /^line:[1-9][0-9]*$/.test(key) && matchingLine(Number(key.slice(5)), key);
+    const changes = [];
+    if (!match || points.includes("original_line_unmatched")) {
+      changes.push(match ? "原指示の対応行が不明" : "対象の行を照合できません");
+    } else if (original) {
+      const fields = Array.isArray(original.fields) && original.fields.map(field =>
+        typeof field === "string" && Object.hasOwn(RX_PAPER_FIELD_NAMES, field) ? RX_PAPER_FIELD_NAMES[field] : "その他の項目");
+      changes.push(fields?.length && Number.isSafeInteger(original.original_version) && original.original_version > 0 &&
+        original.original_version <= rx.version ?
+        "原指示 第" + original.original_version + "版と異なる項目　" + [...new Set(fields)].join("・") : "原指示との比較が必要です");
+    }
+    if (match && points.includes("residual_use_added")) changes.push("残薬使用の追加");
+    if (match && points.includes("residual_use_cancelled") && !target.residual_links?.some(use => use.cancelled))
+      changes.push("残薬使用の取消");
+    if (changes.length) rows.push([match ? [match.line.drug_name, rxTimings(match.line.timings)].filter(Boolean).join("　") :
+      "対象薬未確認", changes.join("　")]);
+  }
+  // Stops and holds have a change number, not a line in the new prescription.
+  // Carry only the identifiers of one confirmed observation, never the packet contents.
+  const orderChange = ref => {
+    const validDay = day => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day) && !day.startsWith("0000") &&
+      Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day;
+    const matches = diff.targets.filter(t => t.target_key === ref.target_key);
+    if (matches.length !== 1 || !Array.isArray(rx.medication_changes)) return null;
+    const index = rx.medication_changes.findIndex((_, i) => ref.target_key === "change:" + (i + 1));
+    const item = rx.medication_changes[index], number = index + 1;
+    if (item?.confirmation !== "confirmed" || !["stop", "hold"].includes(item.relation) || item.position != null) return null;
+    if (ref.kind === "change_first") {
+      return validDay(ref.dated_on) && item.starts_on === ref.dated_on ? {number, day: ref.dated_on} : null;
+    }
+    const scope = matches[0].old_pack_scope;
+    if (scope?.origin !== "packet_impact" || scope.prescription_id !== rx.prescription_id ||
+        scope.prescription_version !== rx.version || scope.incomplete_history !== false || scope.indefinite_unconfirmed?.length ||
+        !Array.isArray(scope.slots) || !Array.isArray(scope.pending ?? [])) return null;
+    // The API orders slots by administration date and time. A different slot can still be pending.
+    for (const slot of scope.slots) {
+      if (slot?.change?.number !== number || slot.change.relation !== item.relation ||
+          slot.evidence?.state !== "confirmed" || slot.evidence.unconfirmed?.length ||
+          !Array.isArray(slot.evidence.candidates) || slot.evidence.candidates.length !== 1) continue;
+      const {day, timing, target} = slot, packet = slot.evidence.candidates[0], old = item.previous;
+      if (!validDay(day) || !rxTimings([timing]) || packet?.day !== day || packet.timing !== timing ||
+          scope.pending?.some(p => !validDay(p?.day) || p.day === day && (!rxTimings([p.timing]) || p.timing === timing)) ||
+          ![packet.observation_id, packet.version, packet.packets, target?.prescription_id, target?.prescription_version,
+            target?.position, old?.position].every(n => Number.isSafeInteger(n) && n > 0) ||
+          !Array.isArray(packet.matched_targets) || packet.matched_targets.filter(t => rxEqual(t, target)).length !== 1 ||
+          target.prescription_id !== (old.prescription_id ?? rx.prescription_id) ||
+          old.version != null && target.prescription_version !== old.version) continue;
+      return {number, day, timing, observation: packet.observation_id, observationVersion: packet.version,
+        origin: target.prescription_id, originVersion: target.prescription_version};
+    }
+    return null;
+  };
+  const destinations = {on_hand: ["手持ちと交付", "residual"], change_first: ["変更初回", "change_history"],
+    same_pack: ["同包", "pack_review"], not_dispensed: ["前回非交付", "followup"],
+    period_unknown: ["期間未確定", "period_confirmation"], inquiry: ["照会", "inquiry"]};
+  for (const ref of Array.isArray(links) ? links : []) {
+    if (!ref || !Object.hasOwn(destinations, ref.kind)) continue;
+    const [name, destination] = destinations[ref.kind], target = ref.target;
+    const same = target?.patient === work.patient && target.prescription === work.prescription &&
+      target.prescriptionVersion === rx.version;
+    const other = verified && target?.patient === work.patient && target.prescription !== work.prescription &&
+      [target.prescription, target.prescriptionVersion].every(n => Number.isSafeInteger(n) && n > 0);
+    const inquiry = ref.kind === "inquiry" && Number.isSafeInteger(ref.inquiry_id) && ref.inquiry_id > 0 &&
+      [...diff.inquiries, ...diff.residual_uses].some(row => row.inquiry_id === ref.inquiry_id);
+    if (ref.kind === "inquiry" && !inquiry) continue;
+    const match = same && ref.destination === "line" && matchingLine(ref.line, ref.target_key, true);
+    const specific = same && destination === ref.destination && ["change_first", "same_pack"].includes(ref.kind) &&
+      !(typeof ref.target_key === "string" && ref.target_key.startsWith("line:"));
+    const change = specific && orderChange(ref);
+    const date = change?.timing ? change.day + rxTimings([change.timing]) : ref.dated_on;
+    const label = [name, inquiry && ref.inquiry_id, date, match && match.line.drug_name,
+      match && rxTimings(match.line.timings)].filter(Boolean).join(" ");
+    let link;
+    if (match) {
+      link = rxInstructionLink(work, ref.line, false, current);
+    } else if ((same || other) && destination === ref.destination && (!specific || change)) {
+      const orderReference = {destination, ...(change && {change}), inquiry: inquiry ? ref.inquiry_id : null, current: careScopeGuard(),
+        prescription: target.prescription, version: target.prescriptionVersion};
+      link = rxInstructionLink({...work, orderReference}, null, false, current);
+      if (change) link.textContent = "変更" + change.number + (change.timing ? "の旧包を開く" : "を開く");
+      else link.textContent = other ? "処方ID " + target.prescription + " 第" + target.prescriptionVersion + "版を開く" : "確認先を開く";
+    }
+    if (link) link.setAttribute("aria-label", label + "　" + link.textContent);
+    const existing = inquiry && rows.find(row => row[0] === "照会 " + ref.inquiry_id);
+    const action = link || (specific ? "変更と確認先を照合できません" : "参照先の版を確認できません");
+    if (existing) {
+      existing[0] = label;
+      existing[1] = el("div", null, "hc-inline", el("span", existing[1]), action);
+    } else if (change) {
+      const when = el("time", null, "", {dateTime: change.day}, date.slice(0, 5), el("wbr"), date.slice(5));
+      rows.push([el("span", name + " ", "", when), action]);
+    } else rows.push([label, action]);
+  }
+  const flags = new Set(diff.status_flags || []);
+  if (flags.has("remand")) rows.push(["差し戻し", "要確認"]);
+  if (flags.has("late_evidence")) rows.push(["指図作成後", "照会・残薬の更新を確認"]);
+  if (flags.has("evidence_corrected")) rows.push(["根拠の訂正", "要確認"]);
+  if (diff.changed) rows.unshift(["処方変更", "作業開始後に調剤内容が変更"]);
+  if (!rows.length && diff.review_status === "review_required") rows.push(["指図", "確認が必要です"]);
+  if (!rows.length && diff.review_status === "no_review_needed" && !diff.unavailable_sources.length) return null;
+  const edition = n => Number.isSafeInteger(n) && n > 0 ? "第" + n + "版" : "未取得";
+  box.append(el("div", null, "dispensing-line hc-quiet",
+    ["交付日 " + (rx.issued_on || "未取得"), "登録 " + edition(diff.versions.registered?.prescription_version),
+      "現在 " + edition(rx.version), "作業開始 " + (start.locked ? edition(start.content_version) : "未固定")].map(text => el("span", text))));
+  if (rows.length) {
+    const {table, body} = rowTable(["対象", "変更・未確認"], {label: "指図の変更と未確認事項"});
+    for (const row of rows) body.append(plainRow(row));
+    box.append(table, el("div", null, "hc-inline", rxInstructionLink(work, null, false, current)));
+  }
+  const sources = {packaging_origin: "包装の由来", old_pack_review: "旧包",
+    original_diff: diff.targets.some(t => t.original_diff) ? "原指示との差の一部" : "原指示との差",
+    evidence_recheck: "採用時の根拠との照合", zero_dispense_confirmations: "非交付", registered_prescription: "登録版", period_origins: "日付の由来"};
+  if (diff.review_status === "partial_unavailable" || diff.unavailable_sources.length) {
+    const missing = new Set(diff.unavailable_sources.map(key => sources[key] || "その他の根拠"));
+    box.append(el("p", "未取得　" + ([...missing].join("・") || "一部の根拠"), "hc-quiet"));
+  }
+  return box;
+}
+
+// The return trip checks the original order and prescription editions again.
 function showDispensingBoard(options = {}) {
   const current = hcScreen();
   const readOnly = !canWriteNonclinical();
@@ -150,7 +320,7 @@ function showDispensingBoard(options = {}) {
     const context = visit ? {visit, date: row.visit_date, time: row.start_time, created: row.visit_created_at} : {};
     const order = row.status !== "cancelled" && row.visit_status !== "cancelled" && row.order_id;
     // A voided prescription still has an order history and can require removal.
-    const work = {...source, ...context, patient, prescription, prescriptionVersion, order,
+    const work = {...source, ...context, patient, prescription, prescriptionVersion, order, orderVersion: row.version, registeredOrder: null,
       orderKind: order && row.kind, sourceOnly: !visit && Boolean(source?.visit)};
     return row.voided ? pharmacyWithoutPrescription(work) : work;
   }
@@ -167,7 +337,7 @@ function showDispensingBoard(options = {}) {
   if (condition) filters.querySelector(".board-tools-label").append(condition);
   const listFocus = () => byVisit ? releaseVisit : filters.open ? filter : filters.firstElementChild;
   let generation = 0, selection = 0, offset = 0, origin = null, shown = null;
-  let pendingLeave = null, choicePrescription = null;
+  let pendingLeave = null, choicePrescription = null, listedPatient = null;
   const leave = async (proceed, closing = false) => {
     const turn = selection, scope = careScopeGuard();
     const decision = leaveEditors(detail, proceed, {closing, current: () => current() && turn === selection && scope()});
@@ -193,24 +363,28 @@ function showDispensingBoard(options = {}) {
   };
   function candidateTarget(row) {
     return {patient: row.patient_id, visit: row.visit_id, created: row.visit_created_at, orderKind: row.kind,
+      orderVersion: row.version, prescriptionVersion: row.current_version,
       cancelled: row.status === "cancelled", visitCancelled: row.visit_status === "cancelled"};
   }
-  function entry(row, inList = true) {
+  function entry(row, inList = true, fromRegistration = null) {
     const ix = rxWorkInstructionNotice(row, "dispensing_board");
     const ixChip = ix.missingTarget ? chip(RX_MISSING_TARGET_LABEL, "warn") :
       ix.unconfirmed ? chip("追加指示の確認待ち", "warn") : ix.changed ?
       chip("追加指示の変更あり", "warn") : ix.items.length ? chip("追加指示を確認", "warn") : null;
+    const patient = fromRegistration ? ledgerIdentity(row.patient_name || fromRegistration.name, row.patient_id) :
+      "患者ID " + row.patient_id;
     const open = el("button", null, "button dispensing-entry", {type: "button", onclick: () => leave(() => {
+      if (fromRegistration && (!fromRegistration.live() || !open.isConnected)) return;
       origin = open;
-      return show(row.order_id, row.patient_id, row.prescription_id, candidateTarget(row));
+      return show(row.order_id, row.patient_id, row.prescription_id, {...candidateTarget(row), fromRegistration});
     })},
       line("dispensing-line", el("strong", inList ? row.patient_name : kinds[row.kind]), flag(row), ixChip),
       line("dispensing-line", !inList ? chip(state(row), tone(row) || "info") :
         tone(row) && chip(tone(row) === "info" ? "作業中" : state(row), tone(row)),
         row.assignee && staffLabel(row.assignee)),
       due(row, "配達 "),
-      facts(inList ? kinds[row.kind] : row.patient_name, dayLabel(row.issued_on) + " 交付", row.institution, row.department),
-      facts("患者ID " + row.patient_id, "処方ID " + row.prescription_id,
+      facts(inList ? kinds[row.kind] : !fromRegistration && row.patient_name, dayLabel(row.issued_on) + " 交付", row.institution, row.department),
+      facts(patient, "処方ID " + row.prescription_id,
         "指図 " + row.order_id, row.visit_date && "訪問 " + visitWhen(row),
         row.visit_id ? "訪問ID " + row.visit_id : "関連訪問なし", row.visit_status === "cancelled" && "訪問取消済み"));
     if (inList) {
@@ -264,8 +438,10 @@ function showDispensingBoard(options = {}) {
       prescriptionVersion: voided ? null : target.prescriptionVersion});
     entries.clear();
     list.replaceChildren();
-    if (hasEditors(detail)) detail.querySelector(".pharmacy-flow")?.remove();
-    else detail.replaceChildren();
+    if (hasEditors(detail)) {
+      detail.querySelector(".dispensing-diff")?.remove();
+      detail.querySelector(".pharmacy-flow")?.remove();
+    } else detail.replaceChildren();
     toolbar.replaceChildren(releaseVisit);
     status.textContent = "訪問取消済みです。絞り込みを解除して他の指図を確認できます。";
     // A narrow screen hides these two beside an open detail. This notice and its way out must stay visible.
@@ -315,6 +491,7 @@ function showDispensingBoard(options = {}) {
     const back = [...entries].find(([, node]) => node === active)?.[0];
     list.replaceChildren();
     entries.clear();
+    listedPatient = null;
     if (target && !scopeAllowsPatient(target.patient)) {
       status.textContent = "訪問と患者の表示範囲を確認してください。";
       return;
@@ -336,6 +513,7 @@ function showDispensingBoard(options = {}) {
         throw new Error("visit_mismatch");
       }
       const rows = data.items.filter(row => (!target || row.patient_id === target.patient) && scopeAllowsPatient(row.patient_id));
+      if (byPatient) listedPatient = rows.find(row => row.patient_name);
       const columns = el("div", null, "dispensing-columns");
       const pageCount = (offset || data.more ? "このページに" : "全") + rows.length + "件";
       // On a narrow board share the first visible heading. Empty columns are hidden there.
@@ -381,7 +559,7 @@ function showDispensingBoard(options = {}) {
       if (current() && turn === generation) status.replaceChildren("一覧を取得できませんでした。", button("再読込", () => load()));
     }
   }
-  const reset = () => {offset = 0; ++selection; shown = null; detail.replaceChildren(); load();};
+  const reset = () => {offset = 0; ++selection; shown = null; detail.replaceChildren(); pageRead = load();};
 
   const activeEpisode = item => item.phase !== "cancelled" && item.visit_status !== "cancelled";
   async function draftEpisodes(patient, valid) {
@@ -466,7 +644,114 @@ function showDispensingBoard(options = {}) {
     return el("div", null, "", workflow(workSelection(rx, rx.version)), jump("指図の入力欄へ", action.controls), rxReadView(rx), action.box);
   }
 
-  function showChoices(candidates, reselect) {
+  function receiptLink(guidance, work) {
+    if (guidance?.action !== "link_receipt" || guidance.optional !== true || guidance.patient_id !== work.patient ||
+        guidance.prescription_id !== work.prescription || !Array.isArray(guidance.receipt_ids) ||
+        !guidance.receipt_ids.some(id => Number.isSafeInteger(id) && id > 0) || readOnly) return [];
+    const scope = careScopeGuard(), patient = work.patient, turn = selection;
+    const open = button("処方箋の受取を関連付ける（任意）", () => {
+      if (!open.isConnected || !current() || !scope() || turn !== selection || !scopeAllowsPatient(patient)) return;
+      return setScreen("patients", {patient, tab: "edit", section: "prescriptions",
+        workTarget: {...work, current: careRangeGuard()}, onShown: tab => {
+          if (tab !== "edit" || !scope() || hc.mode !== "patients" || hc.patient !== patient ||
+              hc.patientIdentity?.patient_id !== patient || !scopeAllowsPatient(patient)) return;
+          const panel = hc.page?.querySelector('[data-patient-receipts="' + patient + '"]');
+          if (!panel) return;
+          panel.open = true;
+          panel.querySelector("summary").focus();
+        }});
+    });
+    return [open];
+  }
+
+  // Without a resident session, only an unfiltered, complete page can identify the candidates.
+  async function registrationOrders(patient, prescription, version, local) {
+    if (!local) {
+      const {handoff} = await api("hc/pharmacy/prescriptions", {part: "dispensing-handoff", patient,
+        id: prescription, version, actor: hc.actor});
+      if (handoff === null) return {state: "denied"};
+      if (handoff?.create_new !== false) throw new Error();
+      return handoff;
+    }
+    const {items, more} = await readOrders({patient, prescription});
+    if (more !== false) return {state: "incomplete"};
+    if (!Array.isArray(items) || !items.every(row => row.patient_id === patient && row.prescription_id === prescription))
+      return {state: "read_failed"};
+    if (items.some(row => row.voided)) return {state: "voided"};
+    const candidates = items.filter(row => row.status !== "cancelled");
+    if (!candidates.length) return {state: items.length ? "cancelled" : "not_found"};
+    if (candidates.some(row => !Number.isSafeInteger(row.current_version) || row.current_version < 1)) return {state: "read_failed"};
+    if (candidates.some(row => row.current_version !== version)) return {state: "changed"};
+    return candidates.length === 1 ? {state: "resolved", target: candidates[0]} : {state: "choose", candidates};
+  }
+
+  const denied = "職員のログインと閲覧範囲を確認してください";
+  function changedEdition(present, {recheck, savedOrder} = {}) {
+    const scope = careScopeGuard(), {resident} = hc;
+    const live = () => current() && scope() && hc.resident === resident;
+    const refresh = button("一覧を更新", async () => {
+      if (!refresh.isConnected || !live()) return;
+      reset();
+      if (recheck) return recheck();
+      const anchor = listFocus(), turn = selection, page = generation;
+      anchor.focus();
+      if (!savedOrder) return;
+      await pageRead;
+      // Return to the saved order only if it is still listed and the user hasn't moved on.
+      if (live() && turn === selection && page === generation && !document.hidden && document.activeElement === anchor)
+        entries.get(savedOrder)?.focus();
+    }, Boolean(savedOrder));
+    const saved = savedOrder ? "指図 " + savedOrder + " を保存しました。" : "";
+    present(saved + "指図または処方の版が変わりました", refresh);
+  }
+
+  // A registration is already complete. Absence or ambiguity must never open the creation form.
+  async function registeredOrder(patient, prescription, version, reselect = null) {
+    const turn = ++selection, scope = careScopeGuard();
+    const {resident} = hc, local = resident === false;
+    const live = () => current() && turn === selection && scope() && hc.resident === resident && scopeAllowsPatient(patient);
+    shown = null;
+    choicePrescription = null;
+    mark();
+    const retry = button("指図を再読込", () => {
+      if (live() && retry.isConnected) return registeredOrder(patient, prescription, version, reselect);
+    });
+    if (!live() || !Number.isSafeInteger(version) || version < 1)
+      return panel("登録した処方の版を確認できません", button("一覧を更新", reset));
+    panel("登録した処方の指図を照合中…");
+    try {
+      const handoff = await registrationOrders(patient, prescription, version, local);
+      if (!live()) return;
+      if (handoff.state === "denied") return panel(denied);
+      if (handoff.state === "changed") return changedEdition(panel);
+      const candidate = row => row?.patient_id === patient && row.prescription_id === prescription &&
+        Number.isSafeInteger(row.order_id) && row.order_id > 0 && Number.isSafeInteger(row.version) && row.version > 0 &&
+        ["open", "ready"].includes(row.status) && !row.voided && Object.hasOwn(kinds, row.kind);
+      const {state, target: order, candidates, receipt_guidance: receipt} = handoff;
+      const fromRegistration = {version, receipt, live, local};
+      if (state === "resolved" && candidate(order))
+        return show(order.order_id, patient, prescription, {...candidateTarget(order), fromRegistration});
+      if (state === "choose" && Array.isArray(candidates) && candidates.length > 1 && candidates.every(candidate) &&
+          new Set(candidates.map(row => row.order_id)).size === candidates.length) {
+        // The resident projection omits names. Use only this patient's already requested list or ledger.
+        if (!local && !ledgerPatient(patient)?.name) await pageRead;
+        if (!live()) return;
+        const name = listedPatient?.patient_id === patient ? listedPatient.patient_name : ledgerPatient(patient)?.name;
+        return showChoices(candidates, reselect, {...fromRegistration, name});
+      }
+      const message = {not_found: "登録した処方の指図が見つかりません", cancelled: "指図は取消済みです",
+        voided: "処方は取消済みです", incomplete: "指図の一覧をすべて取得できませんでした"}[state];
+      panel(message || "登録した処方の指図を照合できませんでした", ...(local ? [] : [retry]),
+        ...receiptLink(receipt, {patient, prescription, prescriptionVersion: version, registeredOrder: prescription}));
+    } catch (error) {
+      if (!live()) return;
+      if (error?.code === "version_conflict") return changedEdition(panel);
+      if (patientReadDenied(error)) return panel(denied);
+      panel("登録した処方の指図を取得できませんでした", retry);
+    }
+  }
+
+  function showChoices(candidates, reselect, fromRegistration = null) {
     const previous = candidates.findIndex(row => row.order_id === reselect && matchesSelection(target, row));
     if (candidates.some(row => row.voided && row.prescription_id === target.prescription)) {
       selectTarget(pharmacyWithoutPrescription(target));
@@ -475,7 +760,7 @@ function showDispensingBoard(options = {}) {
     }
     if (!candidates.length) return panel("この処方に有効な指図はありません", button("一覧を更新", reset));
     choicePrescription = candidates.length > 1 ? candidates[0].prescription_id : null;
-    const choices = candidates.map(row => entry(row, false));
+    const choices = candidates.map(row => entry(row, false, fromRegistration));
     panel("調剤指図を選んでください", pharmacyFlow("dispensing", target, current),
       el("p", "種別と関連訪問を確認してください。", "hc-quiet"), ...choices);
     if (previous >= 0) choices[previous].focus();
@@ -652,7 +937,7 @@ function showDispensingBoard(options = {}) {
     };
   }
 
-  function render(data, {audit = null, present = panel} = {}) {
+  function render(data, {audit = null, present = panel, review = null, registration = null} = {}) {
     const row = data.record, id = row.order_id;
     const ix = rxWorkInstructionNotice(row.instruction_summary ? row : {...data, ...row}, "dispensing_board");
     const missingTarget = ix.missingTarget || Boolean(data.prescription.unreadable_targets);
@@ -856,7 +1141,8 @@ function showDispensingBoard(options = {}) {
     const go = !readOnly && row.status !== "cancelled" ? [jump("指図の操作へ", controls)] : [];
     if (choicePrescription === row.prescription_id) {
       go.push(button("同じ処方の指図を選び直す", () =>
-        leave(() => begin(row.patient_id, row.prescription_id, {reselect: id}))));
+        leave(() => registration ? registeredOrder(row.patient_id, row.prescription_id, registration.version, id) :
+          begin(row.patient_id, row.prescription_id, {reselect: id}))));
     }
     const work = workSelection(row, row.current_version ?? data.prescription.version);
     let ixSection = null;
@@ -872,12 +1158,14 @@ function showDispensingBoard(options = {}) {
         missingTarget ? el("p", RX_MISSING_TARGET_NOTICE, "hc-caution", {role: "status"}) : [
           row.changed && row.content_version ? el("p", "作業時の第" + row.content_version + "版と比較", "hc-quiet") : null,
           rxWorkInstructionList(ix, matched ? work : null, rx),
-          ix.blocked ? el("p", "薬剤師確認が完了するまで、一包化（ピッキング含む）以降は進められません。「処方登録」で確認してください。",
+          ix.blocked ? el("p", `薬剤師確認が完了するまで、一包化（ピッキング含む）以降は進められません。「${pharmacyPrescriptionLabel()}」で確認してください。`,
             "hc-caution", {role: "status"}) : null]);
     }
+    const evidence = review && rxOrderReview(row, data.prescription, review.diff, work, review.current, review.links, review.verified);
     present([subject(row), el("span", state(row), "dispensing-state" + (row.voided || row.changed ? " state-note" : ""))],
-      workflow(work),
+      workflow(work), ...receiptLink(registration?.receipt, work),
       el("div", null, "dispensing-progress", progress, ...go), ...(ixSection ? [ixSection] : []),
+      ...(evidence ? [evidence] : []),
       kv([["優先度", flag(row) || priorities[row.priority]], ["配達予定", due(row) || "未定"],
         ["担当", row.assignee && staffLabel(row.assignee)], ["種別", kinds[row.kind]], ["交付日", dayLabel(row.issued_on)],
         ["関連訪問", row.visit_id && "訪問ID " + row.visit_id], ["指図", row.order_id]]),
@@ -901,7 +1189,16 @@ function showDispensingBoard(options = {}) {
     return (row.visit_status === "cancelled") === Boolean(expected.visitCancelled) && pharmacyMatchesVisit(expected, row);
   }
   async function show(id, patient, prescription, expected = null) {
-    const turn = ++selection, sameScope = careScopeGuard();
+    const turn = ++selection, scope = careScopeGuard(), {resident} = hc;
+    const sameScope = () => scope() && resident === hc.resident;
+    const registration = expected?.fromRegistration;
+    const changed = () => {
+      if (target?.order === id) selectTarget(visitFilter || {...target, order: null, orderKind: null, orderVersion: null});
+      return changedEdition(present, {
+        savedOrder: expected?.savedVersion != null ? id : null,
+        recheck: registration && (() => registeredOrder(patient, prescription, registration.version, id)),
+      });
+    };
     let heading, focusedStep;
     const result = el("span", "", "sr-only", {role: "status"});
     // Keep the loading heading and back button mounted, including while the tab is hidden.
@@ -923,7 +1220,8 @@ function showDispensingBoard(options = {}) {
     }
     shown = id;
     mark();
-    if (patient && !scopeAllowsPatient(patient)) return present("表示範囲を確認してください");
+    if ((patient && !scopeAllowsPatient(patient)) || (registration && registration.local !== (resident === false)))
+      return present("表示範囲を確認してください");
     try {
       const pending = pendingSchedules.get(id);
       if (pending) {
@@ -933,22 +1231,38 @@ function showDispensingBoard(options = {}) {
         if (!sameScope() || (patient && !scopeAllowsPatient(patient))) return present("表示範囲を確認してください");
       }
       present("指図を読み込んでいます…");
-      const data = await api("hc/pharmacy/dispensing.order", {id});
+      const pharmacist = () => hc.resident && rxProfession() && scopeRequest === settledScopeRequest;
+      const requested = pharmacist();
+      const edition = registration?.version ?? expected?.prescriptionVersion;
+      const handoffRead = Boolean(registration || requested && expected?.orderVersion && edition && patient && prescription);
+      const params = handoffRead ? {id, patient, prescription, ...(!registration?.local && {actor: hc.actor}), part: "handoff",
+        version: expected.orderVersion, prescription_version: edition} :
+        requested ? {id, patient, prescription, actor: hc.actor, part: "pharmacist-diff"} : {id};
+      const {handoff, record: reply, ...rest} = await api("hc/pharmacy/dispensing.order", params);
+      const {pharmacist_diff, ...record} = reply;
+      const data = {...rest, record};
       if (!current() || turn !== selection) return;
       if (!sameScope()) return present("表示範囲を確認してください");
       // A filtered board swaps its top menu for the same actions within the order.
       if (menu?.contains(document.activeElement)) focusedStep = document.activeElement.dataset.pharmacyStep;
       if (patient && (data.record.order_id !== id || data.record.patient_id !== patient ||
           data.record.prescription_id !== prescription || data.prescription.patient_id !== patient ||
-          data.prescription.prescription_id !== prescription)) throw new Error("order_mismatch");
+          data.prescription.prescription_id !== prescription)) {
+        if (registration) return present("登録した処方の指図を照合できませんでした");
+        throw new Error("order_mismatch");
+      }
       if (!scopeAllowsPatient(data.record.patient_id)) return present("表示範囲を確認してください");
       if (byVisit && !linked(data.record)) {
         if (stopCancelledVisit([data.record])) return;
         if (target.order === id) selectTarget(visitFilter);
         return present("この訪問の指図か確認できませんでした", button("一覧を更新", reset));
       }
-      if (expected && (!matchesSelection(expected, data.record) ||
-          (expected.savedVersion != null && expected.savedVersion !== data.record.version))) {
+      const matches = !expected || matchesSelection(expected, record);
+      if (!matches || (expected?.savedVersion != null && expected.savedVersion !== record.version)) {
+        // A plain detail read can return the newer order instead of a version_conflict.
+        if (matches && Number.isSafeInteger(record.version) && record.version > expected.savedVersion &&
+            Number.isSafeInteger(edition) && record.current_version === edition && data.prescription.version === edition &&
+            !record.voided && !data.prescription.voided_at) return changed();
         if (target?.order === id) {
           const cancelled = data.record.visit_status === "cancelled" && data.record.visit_created_at != null &&
             pharmacyMatchesVisit(target, data.record);
@@ -958,10 +1272,24 @@ function showDispensingBoard(options = {}) {
         const notice = expected.savedVersion != null ? "保存した指図を照合できませんでした" : "指図の状態または関連訪問が変わりました";
         return present(notice, button("一覧を更新", reset));
       }
-      render(data, {present});
-    } catch {
+      const live = () => current() && turn === selection && sameScope() && pharmacist() && scopeAllowsPatient(record.patient_id);
+      if (handoffRead && (record.version !== expected.orderVersion || record.current_version !== edition ||
+          data.prescription.version !== edition || registration && (record.voided || data.prescription.voided_at)))
+        return changed();
+      const summary = handoff?.order;
+      const bound = handoffRead && handoff?.has_order === true && summary &&
+        ["order_id", "patient_id", "prescription_id", "status", "step", "voided"].every(k => summary?.[k] === record[k]);
+      if (registration && !bound && !(registration.local && handoff === null))
+        return present(handoff === null ? denied : "指図を照合できませんでした");
+      const diff = handoffRead ? bound && handoff.role === "pharmacist" && handoff.diff : pharmacist_diff;
+      render(data, {present, registration, review: requested && diff && {diff, current: live,
+        links: bound && handoff.links, verified: bound && handoff.reference_state === "verified"}});
+    } catch (error) {
       if (!current() || turn !== selection) return;
       if (!sameScope()) return present("表示範囲を確認してください");
+      if (error?.code === "version_conflict") return changed();
+      if (registration && patientReadDenied(error)) return present(denied);
+      if (registration && error?.code === "not_found") return present("登録した処方の指図が見つかりません");
       const notice = expected?.savedVersion != null ? "指図 " + id + " を保存しました。詳細を取得できませんでした。" :
         "指図を取得できませんでした";
       present(notice, button("再読込", () => show(id, patient, prescription, expected)));
@@ -994,11 +1322,13 @@ function showDispensingBoard(options = {}) {
   hcMain(el("div", null, "dispensing-board", menu, releasePatient, pageTools ? null : toolbar, status, el("div", null, "dispensing-layout", list, detail)));
   const focus = !byVisit && options.patient && options.prescription ? options : null;
   const resume = focus && target?.prescription === focus.prescription && target.order;
-  const initialPage = load(resume ? null : focus);
-  if (resume) {
+  const registered = focus && target?.registeredOrder === focus.prescription && target.prescription === focus.prescription;
+  let pageRead = load(resume || registered ? null : focus);
+  if (registered) registeredOrder(focus.patient, focus.prescription, target.prescriptionVersion);
+  else if (resume) {
     choicePrescription = focus.prescription;
     show(resume, focus.patient, focus.prescription, target);
-  } else if (focus) begin(focus.patient, focus.prescription, {initialPage});
+  } else if (focus) begin(focus.patient, focus.prescription, {initialPage: pageRead});
   else if (byPatient && options.create && !readOnly) begin(target.patient);
 }
 hcScreens.register("pharmacy.dispensing", {

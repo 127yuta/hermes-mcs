@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from homecare_testkit import REGISTRY
 import pharmacy_api
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rx_products as products
@@ -14,7 +15,8 @@ import rx_origin_cases as origin
 from rx_testkit import line
 from techo_testkit import encode, example, oral_rp
 from test_pharmacy_jahis_rx import raw
-from test_pharmacy_read_register import count, desk as desk, key, write
+from test_pharmacy_read_register import count, desk as desk, key, register, write
+import test_pharmacy_rx_complex_cases as x01
 from test_pharmacy_rx_origin_cases import counter as counter
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -124,11 +126,17 @@ def _assert_oral(expected, record):
         assert not any(row["one_pack"] or row["pack_exclusion"] or row["mixing"] for row in record["lines"])
 
 
-def _read_same_day(desk, name, member):
+def _scan_one(desk, symbols, member):
     answer = write(desk, "prescription.scan", {"patient_id": desk["patient"], "unreadable": 0,
-                                               "symbols": [(_handbook(name), None)]}, member=member)
+                                               "symbols": list(symbols)}, member=member)
     assert answer["patient"] == "match" and not answer["blocked"]
     draft, = answer["drafts"]
+    assert draft["patient"] == "match" and not draft["blocked"]
+    return draft
+
+
+def _read_same_day(desk, name, member):
+    draft = _scan_one(desk, [(_handbook(name), None)], member)
     record = draft["record"]
     values = {k: record[k] for k in ("institution", "department", "prescriber", "lines")}
     # 別紙で同日と確認して明示する。旧画面の初期値に依存しない。
@@ -230,7 +238,24 @@ def test_b_does_not_accept_the_other_strength_the_old_days_or_a_dropped_row(coun
     assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 0
 
 
-def test_g_changes_only_the_verified_flow():
+def _infusion_request(counter, member, amount):
+    case = COMPLEX["cases"][CASES["G"]["expected"]["source"]]
+    book = _scan_one(counter, [(encode(x01._rows(case, "book")), None)], member)
+    values = x01._manual(case, counter["patient"])
+    for row, original in zip(values["lines"], book["record"]["lines"], strict=True):
+        assert row["drug_code"] == original["drug_code"]
+        row["selection_digest"] = original["selection_digest"]
+    read = {"id": book["read_id"], "row_ids": [1, 2, 3], "excluded": []}
+    rate = {"amount": amount, "numerator_unit": "mL", "time_unit": "hour"}
+    values["instructions"] = [{
+        "kind": "continuous_infusion", "status": "confirmed", "origin": {"kind": "manual"},
+        "targets": [{"scope": "mix", "number": 1}], "value": {"route": "continuous_iv", "rate": rate},
+    }]
+    return {"values": values, "read": read}
+
+
+
+def test_g_changes_only_the_verified_flow(counter, monkeypatch):
     expected = CASES["G"]["expected"]
     assert expected["complex"] == "u01.G"
     assert expected["issued_on"] == origin.ISSUED < origin.DISPENSED == expected["dispensed_on"]
@@ -241,8 +266,70 @@ def test_g_changes_only_the_verified_flow():
     assert CASES["G"]["edit"] == ["issued_on", "mix1.flow"]
     assert COMPLEX["cases"][flow["case"]]["check"]["mix1.流量"][0] == "unrecorded"
 
+    # U12 の合成値を再現する。薬や対象は変えず、別紙で確認した流量だけを直す。
+    monkeypatch.setattr(products, "_lookup", x01._lookup)
+    case = COMPLEX["cases"][flow["case"]]
+    member = counter[CASES["G"]["role"]]
+    body = _infusion_request(counter, member, "0.25")
+    values, read = body["values"], body["read"]
+    initial = write(counter, "prescription.preview", body, member=member)
+    assert initial["instructions"] == values["instructions"]
+    values["instructions"][0]["value"]["rate"]["amount"] = "0.5"
+    shown = write(counter, "prescription.preview", body, member=member)
+    assert initial["digest"] != shown["digest"] and initial["lines"] == shown["lines"]
+    assert initial["mixes"] == shown["mixes"]
+    assert count(counter) == count(counter, "pharmacy_dispensing_orders") == 0
+    saved = register(counter, values, read, digest=shown["digest"], member=member)["record"]
+    stored = prescriptions.prescription(counter["db"], saved["prescription_id"])
+    for result in (shown, saved, stored):
+        x01._assert_review(case, result)
+        assert result["instructions"] == values["instructions"]
+    assert (stored["issued_on"], stored["dispensed_on"]) == (expected["issued_on"], expected["dispensed_on"])
+    assert stored["issued_on_basis"] == expected["issued_on_basis"]
+    assert count(counter) == count(counter, "pharmacy_dispensing_orders") == 1
 
-def test_i_requires_both_originals_and_zero_new_prescriptions_and_orders():
+
+def _book_history(counter, member, source):
+    return pharmacy_api.read(counter["db"], "dispensing-sources", {
+        "patient": str(counter["patient"]), "id": str(source["read_source_id"]),
+    }, registry=REGISTRY, actor_context={"staff_id": member, "resident": True, "auth_method": "session"})["record"]
+
+
+@pytest.mark.parametrize("name", ["F", "G"])
+def test_pharmacist_registers_all_handbook_lines_with_the_prescription(counter, monkeypatch, name):
+    """旧測定票の新規登録とは別に、現行画面で薬剤師が手帳も同時に関連付ける経路を確かめる。"""
+    member = counter[CASES[name]["role"]]
+    if name == "G":
+        monkeypatch.setattr(products, "_lookup", x01._lookup)
+        request = _infusion_request(counter, member, "0.5")
+    else:
+        monkeypatch.setattr(products, "_lookup", _lookup)
+        request = _read_same_day(counter, name, member)
+    pairs = [{"source_position": i, "prescription_position": i} for i in request["read"]["row_ids"]]
+    request.update(expected_patient_version=1, dispensing_link={"read_id": request["read"]["id"], "pairs": pairs})
+    preview = write(counter, "prescription.preview", request, member=member)
+    assert count(counter) == count(counter, "pharmacy_dispensing_orders") == count(counter, "pharmacy_dispensing_sources") == 0
+    body = dict(request, expected_digest=preview["digest"], request_key=key())
+    saved = write(counter, "prescription.create", body, member=member)
+    assert write(counter, "prescription.create", body, member=member) == saved
+    assert count(counter) == count(counter, "pharmacy_dispensing_orders") == count(counter, "pharmacy_dispensing_sources") == 1
+    rx, source = saved["record"], saved["dispensing_source"]
+    assert source["state"] == "linked" and source["prescription_id"] == rx["prescription_id"]
+    assert source["prescription_version"] == rx["version"]
+    stored = prescriptions.prescription(counter["db"], rx["prescription_id"])
+    if name == "G":
+        x01._assert_review(COMPLEX["cases"]["continuous_rescue"], stored)
+        assert stored["instructions"] == request["values"]["instructions"]
+    else:
+        _assert_oral(CASES[name]["expected"], stored)
+    document = _book_history(counter, member, source)
+    linked, pending = document["versions"]
+    assert linked["state"] == "linked" and pending["state"] == "pending"
+    assert len(pairs) == (60 if name == "F" else 3)
+    assert linked["pairs"] == pairs
+
+
+def test_i_requires_both_originals_and_zero_new_prescriptions_and_orders(counter):
     originals = origin.cases(raw)
     expected = CASES["I"]["expected"]
     assert expected["issued_on"] == origin.ISSUED and expected["dispensed_on"] == origin.DISPENSED
@@ -250,7 +337,58 @@ def test_i_requires_both_originals_and_zero_new_prescriptions_and_orders():
         row, = originals[expected[source]].entered
         assert [row.drug_code, row.amount, row.unit, row.days] == expected[field]
     assert CASES["I"]["edit"] == ["link"]
-    assert SHEET["conditions"]["link"] == {"prescriptions": 0, "orders": 0, "links": 1, "dispensing_documents": 1}
+    changes = SHEET["conditions"]["link"]
+    assert changes == {"prescriptions": 0, "orders": 0, "links": 1, "dispensing_documents": 1}
+    member = counter[CASES["I"]["role"]]
+    pid = counter["patient"]
+
+    def totals():
+        return tuple(count(counter, table) for table in (
+            "pharmacy_prescriptions", "pharmacy_dispensing_orders", "pharmacy_dispensing_sources"))
+
+    paper = _scan_one(counter, originals[expected["source"]].symbols, member)
+    values = {k: paper["record"][k] for k in ("institution", "department", "prescriber", "issued_on", "lines")}
+    values["patient_id"] = pid
+    read = {"id": paper["read_id"], "row_ids": [1], "excluded": []}
+    shown = write(counter, "prescription.preview", {"values": values, "read": read}, member=member)
+    assert totals() == (0, 0, 0)
+    rx = register(counter, values, read, digest=shown["digest"], member=member)["record"]
+    rx_id = rx["prescription_id"]
+    before = totals()
+    assert before == (1, 1, 0)
+    order, = pharmacy_api.read(counter["db"], "dispensing.board", {})["items"]
+
+    book = _scan_one(counter, originals[expected["linked"]].symbols, member)
+    link = {"patient_id": pid, "expected_patient_version": 1, "read_id": book["read_id"],
+            "action": "link", "prescription_id": rx_id, "prescription_version": rx["version"],
+            "pairs": [{"source_position": 1, "prescription_position": 1}]}
+    preview = write(counter, "prescription.reconcile-preview", link, member=member)
+    assert totals() == before
+    request = {**link, "expected_digest": preview["digest"], "request_key": key()}
+    result = write(counter, "prescription.reconcile", request, member=member)
+    after = totals()
+    assert tuple(a - b for a, b in zip(after, before, strict=True)) == (
+        changes["prescriptions"], changes["orders"], changes["dispensing_documents"])
+    assert write(counter, "prescription.reconcile", request, member=member) == result
+    assert totals() == after
+
+    db = counter["db"]
+    stored = prescriptions.prescription(db, rx_id)
+    assert stored == rx
+    assert pharmacy_api.read(db, "dispensing.board", {})["items"] == [order]
+    assert (stored["version"], stored["issued_on"]) == (rx["version"], expected["issued_on"])
+    row, = stored["lines"]
+    assert [row["drug_code"], row["dosage"]["amount"], row["dosage"]["unit"], row["days"]] == expected["prescribed"]
+    document = _book_history(counter, member, result["record"])
+    assert document["dispensed_on"] == expected["dispensed_on"]
+    source, = document["lines"]
+    assert [source["drug_code"], source["amount"], source["unit"], source["quantity"]] == expected["dispensed"]
+    assert source["quantity_unit"] == "日分"
+    linked, pending = document["versions"]
+    assert (pending["state"], pending["prescription_id"], pending["pairs"]) == ("pending", None, [])
+    assert (linked["state"], linked["prescription_id"], linked["prescription_version"]) == ("linked", rx_id, rx["version"])
+    assert sum(version["state"] == "linked" for version in document["versions"]) == changes["links"]
+    assert linked["pairs"] == link["pairs"]
 
 
 def test_j_corrects_an_existing_record_without_another_order(counter, monkeypatch):

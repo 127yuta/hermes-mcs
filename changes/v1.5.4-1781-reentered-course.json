@@ -1,0 +1,21 @@
+{
+  "category": "fixed",
+  "title": "複製後に手入力で戻した薬の中止や休止を確認",
+  "summary": "定期処方を複製してから手入力で戻した薬も、前回の薬と対応がつけば中止や休止の指示を確かめます。指示が有効な間は、その薬の服用回数の試算を保留します。",
+  "upgrade": "設定変更は不要です。保存済みの処方は変わりません。",
+  "details": [
+    "前回の指示を確認しただけで、日付や包装を引き継ぐことはありません。",
+    "処方せんQRの「月のみ、食前」などの曜日指定も、転記が済むまで毎日服用する薬として扱いません。"
+  ],
+  "refs": [
+    "#1735",
+    "#1781",
+    "#1782",
+    "mcs/homecare/pharmacy/pharmacy_regular_history.py",
+    "mcs/homecare/pharmacy/pharmacy_schedule_text.py",
+    "mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py",
+    "tests/homecare/test_pharmacy_schedule_proposal.py",
+    "tests/homecare/test_pharmacy_paper_schedule.py",
+    "docs/specs/pharmacy-dose-schedule.md"
+  ]
+}

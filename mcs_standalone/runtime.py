@@ -23,6 +23,7 @@ import uuid
 
 import runtime_entry
 import update_journal
+import worker_process
 from run_log_install import current_helper, helper_path, LogInstallError
 from xml.sax.saxutils import escape
 
@@ -185,8 +186,7 @@ def _process_args(pid):
                 with suppress(OSError):
                     child.kill()
             with suppress(subprocess.SubprocessError):
-                child.wait(timeout=0.1)
-            child.stdout.close()
+                worker_process.reap_worker(child, discard_timeout=0.1)
     return None
 
 
@@ -528,9 +528,7 @@ class Runtime(RestartCoordination):
         if not probe["discard"]:
             _drain_probe_stdout(probe, process)
         self.identity_probe = None
-        for stream in (process.stdin, process.stdout):
-            with suppress(OSError):
-                stream.close()
+        worker_process.close_worker_pipes(process)
         try:
             result = (json.loads(probe["raw"]) if not probe["discard"]
                       and len(probe["raw"]) <= IDENTITY_BYTES and process.returncode == 0 else {})

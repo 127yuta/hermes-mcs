@@ -3,7 +3,7 @@
 function patientVisitTarget(target) {
   return Number.isSafeInteger(target?.visit) && /^\d{4}-\d{2}-\d{2}$/.test(target?.date || "") ? target : null;
 }
-// target ({visit, date}) opens one visit on that day. A work-item search shows its
+// target ({visit, date}) opens one visit on that day; audioResume ({audio_id, version, segment}) then its statement. A work-item search shows its
 // current details first, leaving the visit editor closed until the reader opens it.
 function patientVisitSection(patient, current, title, readPart = api, target = null, standalone = false) {
   const aim = patientVisitTarget(target);
@@ -253,11 +253,6 @@ function visitCausePicker(patient, cause, ref) {
     sync();
   });
   sync();
-}
-
-function visitPurposeText(visit) {
-  return [...(visit.purposes || []).map(code => hc.meta.purpose_labels?.[code] || hc.meta.visit_purposes?.[code] || code),
-    visit.purpose_note].filter(Boolean).join("、") || "目的は未記入";
 }
 
 function visitPurposePicker(form, record) {
@@ -811,7 +806,8 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
     const row = pair.firstChild;
     if (target && !landing && visit.visit_id === target.visit && visit.patient_id === patientId && visit.visit_date === date &&
         (target.created == null || target.created === visit.created_at)) {
-      landing = {visit, open: pair.open, toggle: row?.querySelector(".hc-toggle")};
+      landing = {visit, open: pair.open, toggle: row?.querySelector(".hc-toggle"),
+        transcript: () => row?.nextElementSibling?.querySelector(".visit-transcript")?.visitTranscript};
     }
     return pair;
   };
@@ -856,6 +852,8 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
     if (landing?.toggle) {
       target.onFound?.(landing.visit);
       openVisit();
+      // 録音の確認の続きから来たときは、会話の文字を読み終えてから同じ発言へ移る。
+      if (target.audioResume) landing.transcript()?.open(target.audioResume, current).catch(fail);
       return true;
     }
     // Not in the day's records (moved or cancelled since): no other row stands in for it.

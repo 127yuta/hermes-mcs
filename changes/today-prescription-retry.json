@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "再読込後も「今日」で選んだ処方を表示",
+  "summary": "患者情報や処方履歴の読込に失敗しても、「もう一度読み込む」で同じ患者の処方IDを照合し直します。読込に失敗しただけで、一覧に対象がないとは表示しません。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "患者情報の読込中に「更新」などへフォーカスを移しても、その位置を保ちます。その後に処方履歴の読込が続けて失敗しても、「もう一度読み込む」を押すと選んだ処方を探します。処方の登録や確認の条件は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/homecare.js", "mcs/views/local_chat/pharmacy_history.js", "mcs/views/local_chat/search_all.js"]
+}

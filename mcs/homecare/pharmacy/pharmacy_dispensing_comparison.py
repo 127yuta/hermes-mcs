@@ -297,6 +297,24 @@ def comparison_lines(rx, positions, originals):
     return entered, prescribed, dispensed
 
 
+def recorded_dose_fields(prescribed, dispensed, original):
+    """Compare only the written dose. The count-unit default used for entry is not recorded potency."""
+    right = {**dispensed, "potency": original["potency"]}
+    unknown = set(original["unknown_reasons"])
+    if unknown.intersection(("amount_basis", "form")):
+        right["amount_basis"] = "unknown"
+    fields = _differences(prescribed, right)
+    result = {key: fields[key] for key in ("days", "times", "unit", "potency", "amount_basis")}
+    basis = fields["amount_basis"]["status"]
+    if basis == "same" and "amount" not in unknown:
+        result["amount"] = fields[right["amount_basis"]]
+    else:
+        reason = "unverified_amount" if "amount" in unknown else (
+            "different_basis" if basis == "different" else "unknown_basis")
+        result["amount"] = _field(prescribed.get(prescribed["amount_basis"]), original["amount"], reason=reason)
+    return result
+
+
 def compare_instructions(db, rx, document, pairs):
     """Compare the loaded editions in line order. A missing target must never look like an empty edition."""
     if rx.get("unreadable_targets"):
@@ -307,6 +325,9 @@ def compare_instructions(db, rx, document, pairs):
          "supplements": list(document.get("supplements") or ())},
         line_pairs=pairs,
     )
+    # Reconciliation returns the full comparison. History and combined registration use its summary.
+    for item in paper_book["diff"]["items"]:
+        item.update(instruction_diff.prn_interval_review(item))
     return {**paper_book["diff"], **{k: paper_book[k] for k in
                                     ("paper_preserved", "book_supplements", "has_unresolved_paper")}}
 
@@ -316,6 +337,8 @@ def instruction_summary(result):
     items = []
     for item in result["items"]:
         shown = {k: item[k] for k in ("kind", "status", "reason", "changed_axes", "uncomparable_axes")}
+        if "prn_intervals" in item:
+            shown["prn_intervals"] = item["prn_intervals"]
         shown["axes"] = {name: {"status": axis["status"], "reason": axis.get("reason")}
                          for name, axis in item["axes"].items()}
         for side in ("prescribed", "dispensed"):

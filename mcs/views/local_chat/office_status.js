@@ -1,7 +1,13 @@
 "use strict";
+// The round, the closing review and the saved record share these labels.
+const recordedLabels = {confirmed: "確認済み", assigned: "担当あり", deferred: "まとめへ移動済み", external_done: "MCSの外で対応済み"};
 // Actual daily snapshots are immutable. Unknown totals and incomplete room counts are distinct from zero.
 function observedCount(value, unit = "件") {
   return Number.isSafeInteger(value) && value >= 0 ? `${value}${unit}` : acquisitionLabel("not_fetched");
+}
+function closingFields(counts = {}) {
+  return [...Object.entries(recordedLabels).map(([action, name]) => [name, counts[action]]), ["未確認", counts.unconfirmed]]
+    .map(([name, value]) => [name, observedCount(value)]);
 }
 function uncountedRooms(row) {
   return observedCount(row.uncounted_count ?? (Array.isArray(row.uncounted) ? row.uncounted.length : null), "室");
@@ -15,13 +21,15 @@ function closingNumbers(row) {
   return kv([["記録日時", postTime(row.at)], ...closingFields(row.counts || {}), ["未集計の部屋", uncountedRooms(row)]]);
 }
 
-function previousClosings(row) {
+function previousClosings(row, period) {
   const panel = el("div", null, "closing-versions"), tail = el("div");
+  const current = () => period.current() && panel.isConnected;
   const load = async before => {
+    if (!current()) return;
     tail.replaceChildren(el("p", "以前の版を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
-      const {items, next_before} = await api("ops/closing.history", {date: row.close_date, before});
-      if (!panel.isConnected) return;
+      const {items, next_before} = await api("ops/closing.history", {date: row.close_date, before}, {signal: period.signal});
+      if (!current()) return;
       if (!Array.isArray(items) || !items.length || items.some(r => r.close_date !== row.close_date || !(r.version < before))) throw new Error();
       const entries = items.map(closingEntry);
       tail.before(...entries);
@@ -29,7 +37,7 @@ function previousClosings(row) {
       tail.replaceChildren();
       if (next_before) tail.append(button("さらに前の版を表示", next_before));
     } catch (error) {
-      if (panel.isConnected) tail.replaceChildren(readProblem("以前の版を読み込めませんでした。", error, () => load(before)));
+      if (current()) tail.replaceChildren(readProblem("以前の版を読み込めませんでした。", error, () => load(before)));
     }
   };
   const button = (text, before) => el("button", text, "text-button", {type: "button", onclick: () => load(before)});
@@ -38,14 +46,14 @@ function previousClosings(row) {
   return panel;
 }
 
-function closingDayRow(day, row) {
+function closingDayRow(day, row, period) {
   const label = el("b", dayLabel(day));
   if (!row) return el("div", null, "closing-day closing-blank", label, el("span", "記録なし", "hc-quiet"));
   const n = row.counts?.unconfirmed;
   const heading = el("summary", null, "", label, el("span", `第${row.version}版`, "hc-quiet"),
     chip(`未確認 ${observedCount(n)}`, n === 0 ? "muted" : "warn"), el("span", `未集計 ${uncountedRooms(row)}`, "hc-quiet"));
   const details = el("details", null, "closing-day", heading, closingNumbers(row));
-  if (row.revisions > 1) details.append(previousClosings(row));
+  if (row.revisions > 1) details.append(previousClosings(row, period));
   return details;
 }
 
@@ -90,7 +98,7 @@ async function showClosingHistory() {
         for (let date = end; date >= data.start && total < 14; date = shiftDay(date, -1)) {
           total++;
           const row = byDay.get(date);
-          if (row || !recordedOnly) list.append(closingDayRow(date, row));
+          if (row || !recordedOnly) list.append(closingDayRow(date, row, read));
         }
         count.textContent = byDay.size ? `${total}日中 ${byDay.size}日に記録` : "この期間の記録なし";
       };
@@ -284,7 +292,7 @@ async function showOfficeSystem() {
   shell.heading("システムの状態", "お知らせ・データの取得・処理待ち・バックアップを確認する");
   officeLoading("system");
   try {
-    const data = await api("ops/system.status");
+    const data = await api("ops/system.status", undefined, {signal: current.signal});
     if (current()) {
       const models = el("div"), news = el("section", null, "card system-news", {id: "system-news", tabindex: "-1"});
       hcMain(officePage("system", news, ...systemDetails(data), models));
@@ -376,9 +384,9 @@ function modelObservationPanel(current, {path, title, action, loading, failed, t
   const body = el("div", null, "ai-progress-content", {"aria-live": "polite"}, el("p", loading, "hc-quiet"));
   const box = card(title, [body], {wide: true, tone, actions: [update]});
   const selected = () => current() && !closingSession && actor === hc.actor && user === hc.user && localAIAllowed();
+  const reads = panelReads(current.signal);
   let open = false;
   const replace = render => {
-    if (!selected()) return;
     open = body.querySelector("details")?.open ?? open;
     // Rendering can detach and reinsert a provider's existing controls.
     const active = document.activeElement, held = body.contains(active);
@@ -389,15 +397,18 @@ function modelObservationPanel(current, {path, title, action, loading, failed, t
   };
   const load = async () => {
     if (!selected()) return;
+    const read = reads.begin(selected);
     body.setAttribute("aria-busy", "true");
     try {
-      const data = await api(path, {}, {signal: current.signal});
-      replace(() => contents(data, open));
+      const data = await api(path, {}, {signal: read.signal || current.signal});
+      if (read.current()) replace(() => contents(data, open));
     } catch {
-      replace(() => [...(onFailure?.() || []), readProblem(failed)]);
+      if (read.current()) replace(() => [...(onFailure?.() || []), readProblem(failed)]);
     } finally {
-      body.removeAttribute("aria-busy");
-      update.disabled = false;
+      if (read.current()) {
+        body.removeAttribute("aria-busy");
+        update.disabled = false;
+      }
     }
   };
   bindReadButton(update, load, selected);
@@ -668,8 +679,17 @@ async function showLocalAI() {
   markPatient(null);
   shell.heading("LLM稼働状況", "ローカルAI・クラウドLLMと患者の処理状況");
   const models = el("div"), progress = modelProgressPanel(current), activity = llmStatusPanel(current);
-  hcMain(officePage("local-ai", activity.box, progress.box, models));
-  await Promise.all([activity.load(), progress.load(), showModelPanels(models, current)]);
+  const canOperateAudio = () => !hc.readOnly && (hc.resident ? hc.staffAdmin === true : staffCanManage());
+  const audioOps = typeof buildAudioOpsPanel === "function" ? buildAudioOpsPanel({
+    csrf: () => hc.csrf,
+    canOperate: canOperateAudio,
+    onOpenSettings: () => setScreen("office", {section: "settings"}),
+    isVisible: () => current(),
+    signal: current.signal,
+  }) : null;
+  hcMain(officePage("local-ai", activity.box, progress.box, models, ...(audioOps ? [audioOps.node] : [])));
+  await Promise.all([activity.load(), progress.load(), showModelPanels(models, current),
+    ...(audioOps ? [audioOps.load()] : [])]);
 }
 
 officeScreens.register("closing", {label: "締めの履歴", order: 70, show: () => showClosingHistory()});

@@ -8,7 +8,7 @@
 
 | モジュール | 所有する責務 | I/Oと接続の扱い |
 | --- | --- | --- |
-| [stamp_contract.py](../../mcs/stamps/stamp_contract.py) | 種別・表示語彙、受信集計の正規化、設定の検証 | 純粋な値の検証。DBやAPIには接続しない |
+| [stamp_contract.py](../../mcs/core/stamp_contract.py) | 種別・表示語彙、受信集計の正規化、設定の検証 | 純粋な値の検証。DBやAPIには接続しない |
 | [stamp_read.py](../../mcs/stamps/stamp_read.py) | 押下者の再取得対象選定と、保管済み押下者の状態読取り | 渡されたSQLite接続を借用する。接続の生成・commit・closeはしない |
 | [stamp_format.py](../../mcs/stamps/stamp_format.py) | 件数・本人分・押下者名・観測時刻の整形 | 渡された値だけを整形する |
 | [stamp_write.py](../../mcs/stamps/stamp_write.py) | フォーム、操作受付、送信前照合、試行記録、結果照合・通知 | 受付はコマンドreceiptと同じトランザクション。API操作は受付commit後、呼出元がrun.lockを保持した状態で行う |

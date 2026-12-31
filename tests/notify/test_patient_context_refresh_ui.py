@@ -1,5 +1,6 @@
 """Private patient navigation and timestamp-only checkpoints over synthetic fixtures."""
 import json
+import sqlite3
 
 import pytest
 
@@ -267,6 +268,28 @@ def test_intervention_history_reaches_older_posts_without_crossing_patient_scope
     assert older in str(older_page["list"]["items"])
     assert "医師が2026年11月3日に本人を往診する予定です。" not in str(older_page["list"]["items"])
     assert "履歴の取得完了は未確認" in str(older_page["list"]["head"])
+
+
+def test_cancelled_measurement_closes_reader_before_starting_the_writer(led, monkeypatch):
+    import measurement_reader
+
+    token = _token_for(_delivered_card(led), "summary")
+    params = {"section": "measurements", "ephemeral": True, "actor": "discord:1001"}
+    with led.db:
+        led.db.execute("UPDATE notification_action_tokens SET params=? WHERE token=?", (json.dumps(params), token))
+    readers = []
+
+    def cancel(reader, *_args, **_kwargs):
+        readers.append(reader)
+        raise KeyboardInterrupt("synthetic cancellation")
+
+    monkeypatch.setattr(measurement_reader, "read_live_page", cancel)
+    with pytest.raises(KeyboardInterrupt, match="synthetic cancellation"):
+        click(led, token)
+    assert not led.db.in_transaction
+    assert len(readers) == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        readers[0].execute("SELECT 1")
 
 
 def test_intervention_cursor_from_another_patient_is_rejected(led):

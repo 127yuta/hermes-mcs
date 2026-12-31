@@ -1,0 +1,17 @@
+{
+  "category": "added",
+  "title": "処方の確認時に調剤と服用を分けて集計",
+  "summary": "調剤方法を前回と比較した薬の数と、服用開始日を引き継げる剤の数を、同じ下書きから確認できるようにしました。",
+  "upgrade": "追加操作は不要です。画面への接続は別の変更で行います。",
+  "details": [
+    "前回と同じ日付を手入力しただけでは、自動で引き継げる剤に数えません。",
+    "変更した薬に戻るための行番号と根拠を返します。既存の登録、期間確定、承認条件は変わりません。"
+  ],
+  "refs": [
+    "#1876",
+    "mcs/homecare/pharmacy/pharmacy_entry_preview.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "tests/homecare/test_pharmacy_entry_preview.py",
+    "docs/specs/pharmacy-entry-summary.md"
+  ]
+}

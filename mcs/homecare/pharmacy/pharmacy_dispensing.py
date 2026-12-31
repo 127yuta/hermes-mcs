@@ -16,6 +16,7 @@ import pharmacy_expected
 import pharmacy_instruction_diff as instruction_diff
 import pharmacy_instruction_store as instruction_store
 import pharmacy_instructions as instruction_rules
+from pharmacy_medication_changes import dose_changes
 import pharmacy_prescriptions
 from pharmacy_settings import SETTINGS
 from pharmacy_staff import require_pharmacist
@@ -35,12 +36,18 @@ _SELECT = """SELECT o.*, p.name AS patient_name, e.visit_id, r.issued_on, r.inst
 _BOARD_ORDER = " ORDER BY o.priority='urgent' DESC,o.priority='high' DESC,o.due_on IS NULL,o.due_on,o.order_id"
 
 
+CONTENT_FIELDS = ("issued_on", "prescription_kind", "institution", "department",
+                  "prescriber", "lines", "prep_groups", "mixes")
+
+
 def content_digest(rx):
     # Bind the actual instructions, excluding receipt, confirmation, void and restore metadata.
-    content = [rx[key] for key in ("issued_on", "prescription_kind", "institution", "department",
-                                      "prescriber", "lines", "prep_groups", "mixes")]
+    content = [rx[key] for key in CONTENT_FIELDS]
     if rx.get("instructions"):
         content.append(rx["instructions"])
+    # A transfer note only asks for a check next time; it changes nothing dispensed or taken.
+    if changes := dose_changes(rx.get("medication_changes")):
+        content.append({"medication_changes": changes})
     # Prescriptions without a sealed paper keep their original byte sequence.
     if work_digest := (rx.get("paper_origin") or {}).get("work_digest"):
         content.append(work_digest)
@@ -90,7 +97,7 @@ def attach_content_changes(db, rows, id_field, version_field):
         row["content_changed"] = bool(saved and (row[id_field], row[version_field], saved) in changed)
 
 
-def _whole_crush_quantity(line, quantity):
+def whole_line_quantity(line, quantity):
     """Only an exact product or potency match covers the whole recorded amount. Never convert units."""
     dosage = line.get("dosage") or {}
     form = (line.get("direction") or {}).get("form")
@@ -162,7 +169,7 @@ def _whole_crush_scope(rx, position, item):
                 or (start and start != period["start"])
                 or (end and end != period["end"].isoformat())):
             return False
-    return not quantity or _whole_crush_quantity(line, quantity)
+    return not quantity or whole_line_quantity(line, quantity)
 
 
 def _uncovered_crush_lines(rx):
@@ -213,36 +220,36 @@ def _instruction_blockers(rx):
     return blockers
 
 
-def _working_course(db, row, instructions):
-    """Bind the sealed instructions to the unique audited rows used for this order, never to today's rows."""
-    missing = {"patient_id": row["patient_id"], "instructions": instructions, "lines": []}
+def _working_course(row, instructions):
+    """The sealed instructions on the unique audited rows used for this order, never on today's rows.
+
+    None when that audit cannot prove them. The caller still compares the result with the saved digest."""
     if not instructions or not row["snapshot"] or not row["content_digest"]:
-        return missing
+        return None
     saved = json.loads(row["snapshot"])
     if (saved.get("voided_at") is not None or saved.get("void_kind") == "wrong_patient"
             or not isinstance(saved.get("paper_origin") or {}, dict)
             or not isinstance(saved.get("lines"), list) or not saved["lines"]
             or not all(isinstance(line, dict) and line.get("drug_name") for line in saved["lines"])):
-        return missing
+        return None
     # A confirmation or a receipt may keep a sparse set of stored row numbers. Match the seal
     # against that edition's audited order only. Never recover the mapping from today's rows.
     if "instruction_positions" in saved:
         positions = saved.pop("instruction_positions")
         if (not isinstance(positions, list) or len(positions) != len(saved["lines"])
                 or not all(type(n) is int and n > 0 for n in positions) or sorted(set(positions)) != positions):
-            return missing
+            return None
         try:
             instructions = instruction_rules.ordered_targets(instructions, {n: i for i, n in enumerate(positions, 1)})
         except InvalidFields:
-            return missing
+            return None
     if saved.get("instructions") != instructions:
-        return missing
-    key = row["prescription_id"]
+        return None
     try:
-        _, changed = compare_work(db, {key: saved}, [(key, row["version"], row["content_digest"])])
+        content_digest(saved)
     except KeyError:  # A partial legacy snapshot cannot establish the original drug correspondence.
-        return missing
-    return missing if changed else saved
+        return None
+    return saved
 
 
 def _prior_instructions(db, rows):
@@ -275,7 +282,18 @@ def _prior_instructions(db, rows):
     # attach accepts one edition per prescription. Batch unrelated prescriptions even when their versions differ.
     for batch in zip_longest(*(versions.values() for versions in editions.values())):
         instruction_store.attach(db, "prescription", (row for row in batch if row is not None))
-    return {ref: _working_course(db, row, sealed.get("instructions", [])) for ref, (row, sealed) in working.items()}
+    courses, sealed_courses = {}, defaultdict(list)
+    for ref, (row, sealed) in working.items():
+        instructions = sealed.get("instructions", [])
+        courses[ref] = {"patient_id": row["patient_id"], "instructions": instructions, "lines": []}
+        if saved := _working_course(row, instructions):
+            sealed_courses[ref[0]].append((ref, saved))
+    # compare_work takes one edition per prescription, so batch by edition rather than reading order by order.
+    for batch in zip_longest(*sealed_courses.values()):
+        batch = dict(item for item in batch if item is not None)
+        _, changed = compare_work(db, {ref[0]: saved for ref, saved in batch.items()}, batch)
+        courses.update((ref, saved) for ref, saved in batch.items() if ref not in changed)
+    return courses
 
 
 def _state(row, rx, prior, digests, changed):

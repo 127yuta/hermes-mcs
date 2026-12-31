@@ -151,3 +151,27 @@ def carry_withdrawals(db, newer):
                    (visit_id, patient_id, actor, created_at))
         visits_carried.append((visit_id, actor))
     return patients, visits_carried
+
+
+def carry_meeting_refusals(db, newer):
+    """Copy conference recording refusals recorded since the restored snapshot (``db``) from ``newer`` so an update
+    rollback never re-enables recording for a refused conference. Returns ``[(meeting_id, actor), ...]``."""
+    if not db.in_transaction:
+        raise RuntimeError("consent write outside transaction")
+    db_tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    newer_tables = {row[0] for row in newer.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "meeting_audio_refusals" not in (db_tables & newer_tables) or "patient_meetings" not in db_tables:
+        return []
+    meetings_carried = []
+    for meeting_id, patient_id, actor, created_at in newer.execute(
+            "SELECT meeting_id,patient_id,actor,created_at FROM meeting_audio_refusals ORDER BY meeting_id"):
+        if db.execute("SELECT 1 FROM meeting_audio_refusals WHERE meeting_id=?", (meeting_id,)).fetchone() or \
+                db.execute("SELECT 1 FROM patient_meetings WHERE meeting_id=? AND patient_id=?",
+                           (meeting_id, patient_id)).fetchone() is None:
+            continue
+        if db.execute("SELECT 1 FROM staff WHERE staff_id=?", (actor,)).fetchone() is None:
+            raise RuntimeError("homecare_consent_actor_missing")
+        db.execute("INSERT INTO meeting_audio_refusals(meeting_id,patient_id,actor,created_at) VALUES(?,?,?,?)",
+                   (meeting_id, patient_id, actor, created_at))
+        meetings_carried.append((meeting_id, actor))
+    return meetings_carried

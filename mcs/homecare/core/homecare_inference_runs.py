@@ -66,7 +66,8 @@ def _material(db, purpose, patient, target, allowed):
     return data, payload_hash([versions, data])
 
 
-def _limit(db, code):
+def daily_limit_reached(db, code):
+    """Count today's requests in Japan for this purpose, including background jobs."""
     start = datetime.now(JST).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     return db.execute("SELECT count(*) FROM audit_events WHERE at>=? AND at<? AND kind='inference.request' "
                       "AND json_extract(after_json,'$.purpose')=?", (start, start + 86400, code)).fetchone()[0] >= DAILY
@@ -210,7 +211,7 @@ class Runs:
                         return {"state": "busy"}
                 if len(active) >= CONCURRENT:
                     return {"state": "busy"}
-                if _limit(db, code):
+                if daily_limit_reached(db, code):
                     return {"state": "daily_limit"}
                 store.audit(db, actor, "inference.request", target, None, {
                     "purpose": code, "fields": sorted(data), "contract": purpose.digest(),
@@ -261,7 +262,7 @@ class Runs:
 
             def record(session):
                 nonlocal request
-                if _limit(db, code):
+                if daily_limit_reached(db, code):
                     raise pipeline.CandidateUnavailable
                 store.audit(db, actor, "inference.request", target, None, {
                     "purpose": code, "fields": sorted(purpose.fields), "contract": purpose.digest(),
@@ -370,10 +371,29 @@ class Runs:
         with homecare_auth.bounded("clinical_draft"):
             return pipeline.complete(db, self.registry, work, actor=job.actor, allowed=allowed, suggest=True, ask=ask)
 
-    def _record(self, db, job, state):
+    def _record(self, db, job, state, value=None, allowed=None):
+        """結果の監査を残し、実際に確定した状態を返す。保存に失敗した結果は unavailable として記録する。"""
+        elapsed = time.monotonic() - job.started
         with store.transaction(db):
+            # 結果を残す用途だけが台帳へ保存する。監査の行には本文を入れない。
+            persist = getattr(self.registry.inferences.get(job.code), "persist", None)
+            if persist and state == "done" and not job.session:
+                # 保存だけを取り消せるようにし、保存の失敗で監査の行まで失わない。
+                db.execute("SAVEPOINT inference_persist")
+                try:
+                    # 最後の確認から保存までに資料が変わっていれば、古い資料の結果を最新として保存しない。
+                    _, revision = _material(db, self.registry.inferences[job.code], job.patient, job.target, allowed)
+                    if revision == job.revision:
+                        persist(db, job.target, job.patient, value, actor=job.actor, since=time.time() - elapsed)
+                    else:
+                        state = "unavailable"
+                except (sqlite3.Error, ValueError, TypeError):
+                    db.execute("ROLLBACK TO inference_persist")
+                    state = "unavailable"
+                db.execute("RELEASE inference_persist")
             store.audit(db, job.actor, "inference.result", job.target, None, {
-                "request": job.request, "state": state, "seconds": round(time.monotonic() - job.started, 3)})
+                "request": job.request, "state": state, "seconds": round(elapsed, 3)})
+        return state
 
     def _infer(self, db, job, data, allowed, cfg):
         def unchanged():
@@ -394,9 +414,12 @@ class Runs:
             with self.lock:
                 return not self.closed and job.state == "running"
 
+        # 分割ごとの結果を台帳に残す用途は、途中で止まっても次の依頼で続きから進める。
+        part_cache = getattr(self.registry.inferences[job.code], "part_cache", None)
         return inference.ask(db, self.registry, job.code, data, cfg, root=self.root,
                              source=job.source, checkpoint=checkpoint,
-                             spawn_guard=lambda latest: self._spawn_guard(db, job, unchanged, latest))
+                             spawn_guard=lambda latest: self._spawn_guard(db, job, unchanged, latest),
+                             cache=part_cache(db, job.target, job.patient) if part_cache else None)
 
     def _work(self, job, data, cfg):
         state, value, reason = "unavailable", None, None
@@ -426,7 +449,10 @@ class Runs:
                 state, value = "cancelled", None
             try:
                 with closing(store.connect(self.path, self.registry.modules, migrate=False)) as db:
-                    self._record(db, job, state)
+                    recorded = self._record(db, job, state, value,
+                                            allowed=None if job.session else data[1])
+                if recorded != state:
+                    state, value = recorded, None
             except (OSError, sqlite3.Error, ValueError):
                 state, value = "unavailable", None
             if self.closed:

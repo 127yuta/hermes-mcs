@@ -1,5 +1,6 @@
 /* The section can be inside either column of the visit. Let its own reading width choose the layout. */
 .hearing-panel { container: hearing / inline-size; overflow-wrap: anywhere; }
+.transcript-clinical-panel [data-panel-kind="transcript-night-prn"] { container: register-rows / inline-size; }
 .hearing-panel :is(.hearing-compare, .hearing-originals, .hearing-selections, .hearing-source, .hearing-selection) {
   min-inline-size: 0;
 }

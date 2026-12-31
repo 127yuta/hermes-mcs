@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "残薬の照会後に日数が減った薬の確認漏れを防止",
+  "summary": "回答の反映先が未確定なら、残薬を使った記録がなくても、照会時より日数が減った対象薬を「要確認」とします。薬名や薬品コードの体系が変わって対象を判別できないときも、全量を残薬でまかなえるとは判定しません。",
+  "upgrade": "設定変更は不要です。照会を送った時点の処方と訂正後の処方を確認してください。",
+  "details": [
+    "照会した薬の名前を訂正しただけで、別の薬まで確認の対象になる問題も修正しました。回答を自動で反映したり、残薬の使用記録を書き換えたりすることはありません。"
+  ],
+  "refs": [
+    "#1795",
+    "#1762",
+    "mcs/homecare/pharmacy/pharmacy_residual_adjustments.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_reconciliation.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_followup.py",
+    "tests/homecare/test_pharmacy_residual_reconciliation.py"
+  ]
+}

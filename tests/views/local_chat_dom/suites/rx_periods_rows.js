@@ -185,10 +185,11 @@ async function checkPrescriptionPeriodFollows() {
     await settle();
     assert.equal(ended.value, "2027-01-02", "the end follows the second digit of the days");
     h.type(form, "2026-12-25", start);
-    await settle();
+    assert.equal(started.value, "2026-12-20");
+    form.querySelector('[name="issued_on"]').value = "2026-12-19";
+    await h.applyBatch(button(form, "開始日を反映"));
     assert.equal(started.value, "2026-12-25");
     assert.equal(ended.value, "2027-01-07", "the end follows a new start from the band");
-    form.querySelector('[name="issued_on"]').value = "2026-12-19";
     await form.onsubmit({preventDefault() {}});
     await settle();
     const [[, body]] = h.created();
@@ -753,10 +754,18 @@ async function checkPrescriptionRowsKeepFilledValues() {
       assert.equal(rxRps(form)[1].inputs.started_on.value, "2026-12-20");
       assert.equal(rp.inputs.started_on.value, "");
       assert.equal(rp.inputs.ended_on.value, "");
+      h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
+      await rxFillLine(h, form, rxElectronicLine("合成薬C", {drug_code: "690000003"}), form.grid.rows()[2]);
       h.type(form, "2026-12-21", band);
+      await h.applyBatch(button(form, "開始日を反映"));
+      assert.equal(rxRps(form)[1].inputs.started_on.value, "2026-12-21");
+      assert.equal(rp.inputs.started_on.value, "");
+      assert.equal(rp.inputs.ended_on.value, "");
+      h.type(form, "2026-12-21", rp.inputs.started_on);
       await settle();
       assert.equal(rp.inputs.ended_on.value, "2026-12-23");
       h.type(form, "", rp.inputs.ended_on);
+      h.type(form, "", rxRps(form)[1].inputs.ended_on);
       form.grid.split(second);
       await settle();
       assert.ok(rxRps(form).every(body => !body.inputs.ended_on.value));
@@ -1044,7 +1053,7 @@ async function checkPrescriptionPrepFollows() {
     for (const copy of [false, true]) {
       const source = rxPreviousRecord({period_confirmed_at: null, prescription_kind: "temporary",
         lines: [rxElectronicLine("合成別錠"), rxElectronicLine("合成同名錠", {drug_code: "690000002",
-          comment: copy ? "" : "合成指示"})], rp_numbers: [1], prep_groups: [], mixes: []});
+          comment: copy ? "" : "合成指示"})], rp_numbers: [1, 1], prep_groups: [], mixes: []});
       const edit = h.run("rxForm")(1, source, () => {}, copy ? {copiedFrom: {id: 7, version: 3,
         issued_on: source.issued_on, patient: {patient_id: 1, name: "合成 患者", version: 1}}} : {});
       const row = edit.grid.rows()[1];
@@ -1251,6 +1260,48 @@ async function checkPrescriptionRowDraft() {
       return {form, grid: form.grid, rows, field, restore};
     };
     const entry = attach();
+    const instructions = [
+      {kind: "processing", status: "confirmed", targets: [{scope: "group", number: 1}], origin: {kind: "manual"},
+        value: {method: "crush", confirmation: {status: "confirmed", confirmed_by: 12,
+          evidence_date: "2026-12-01", evidence_version: "合成版"}}},
+      {kind: "mixing", status: "unknown", targets: [{scope: "mix", number: 1}], origin: {kind: "manual"}},
+    ];
+    const previous = rxPreviousRecord({instructions, period_confirmed_at: null});
+    previous.lines.push(rxElectronicLine("無関係な合成薬", {rp_no: 3, drug_code: "690000005"}));
+    previous.rp_numbers.push(3);
+    const editing = attach(previous);
+    editing.grid.rows()[4].inputs.amount.value = "4";
+    editing.rows.sync();
+    const recover = mutate => {
+      const copy = attach(previous), snapshot = JSON.parse(editing.field.value);
+      mutate?.(snapshot);
+      copy.restore(JSON.stringify(snapshot));
+      return copy.grid;
+    };
+    const identical = recover();
+    assert.equal(identical.rows()[4].inputs.amount.value, "4");
+    assert.deepEqual(JSON.parse(JSON.stringify(identical.collectInstructions())), instructions);
+    const stale = grid => Array.from(grid.displayRx().instructions, item => item.stale);
+    assert.deepEqual(stale(identical), ["", ""]);
+    assert.deepEqual(stale(recover(data => {data[2][0][3] = ["evening"];})), ["target", ""]);
+    assert.deepEqual(stale(recover(data => {data[2][0][4] = [2];})), ["target", ""]);
+    assert.deepEqual(stale(recover(data => {data[2] = [];})), ["target", ""]);
+    assert.deepEqual(stale(recover(data => {data[3][0][0] = "2:1";})), ["", "target"]);
+    assert.deepEqual(stale(recover(data => {data[3][0][2] = true;})), ["", "target"]);
+    assert.deepEqual(stale(recover(data => {data[1][1][4].reverse();})), ["", "target"]);
+    // The persisted format contains preparation contents, not the history of
+    // editor actions. Reopening starts from the saved prescription again.
+    const rebuilt = attach(previous);
+    const apply = h.run("rxApplyPrep");
+    apply(rebuilt.grid, {type: "group", item: rebuilt.grid.prep.groups[0], remove: true});
+    apply(rebuilt.grid, {type: "group", values: {kind: "one_pack", label: "合成の組", timings: ["morning"]},
+      rows: rebuilt.grid.rows().slice(0, 2)});
+    assert.deepEqual(stale(rebuilt.grid), ["target", ""]);
+    rebuilt.rows.sync();
+    const renewed = attach(previous);
+    renewed.restore(rebuilt.field.value);
+    assert.deepEqual(stale(renewed.grid), ["", ""]);
+    assert.deepEqual(JSON.parse(JSON.stringify(renewed.grid.collectInstructions())), instructions);
     entry.grid.rows()[0].inputs.drug_name.value = "合成A";
     entry.grid.pendingRow().inputs.drug_name.value = "合成B";
     const second = entry.grid.promote();

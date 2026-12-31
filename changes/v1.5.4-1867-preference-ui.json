@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "本人や家族の希望による包外を薬ごとに「今回だけ」に指定",
+  "summary": "手入力で包外の理由に「本人や家族の希望」を選ぶと、その薬の横で「今回だけ」を指定できます。印を外しても今回の包外は残ります。履歴には指定時の版と行、服用時点を表示します。",
+  "upgrade": "設定変更は不要です。患者のいつもの調剤方法は変わりません。原本の指定や安全上の包外には印を付けられません。",
+  "details": ["追加指示で指定した包外と、薬ごとに入力した包外を区別します。「今回だけ」を選べるのは、薬ごとに入力した本人や家族の希望だけです。"],
+  "refs": ["#1867", "mcs/views/local_chat/pharmacy_prep.js", "mcs/views/local_chat/pharmacy_history.js", "tests/views/local_chat_dom/suites/rx_prep.js"]
+}

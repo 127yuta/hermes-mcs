@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "変更前の薬の情報を別の薬に結び付けない",
+  "summary": "処方を比べるとき、今回の薬の行を特定できない変更から別の薬へ移動するのを防ぎます。",
+  "upgrade": "追加の操作は不要です。処方や旧包の保存記録は変わりません。",
+  "details": [
+    "中止や休止で前回の行だけが分かる場合、今回の行や剤番号は補いません。空行や範囲外の行を指す変更にも、別の薬の旧包を表示しません。"
+  ],
+  "refs": [
+    "#1774",
+    "#1805",
+    "mcs/homecare/pharmacy/pharmacy_change_summary.py",
+    "docs/specs/pharmacy-entry-summary.md"
+  ]
+}

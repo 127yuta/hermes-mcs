@@ -1,7 +1,7 @@
 "use strict";
 // One form, one owner, one ordered stream of conditional writes. No persistent browser storage.
 // A restored draft is never replaced until the caller chooses "restore" or "replace" explicitly.
-function editorDraftTransport({request, status, live, restored, audience = false}) {
+function editorDraftTransport({request, status, live, restored, beforeSave, audience = false}) {
   let opening, tail, stored, desired, idle, limit, state, uncertainSave, version = "";
   let revision = 0, stopped = false, held = false, retireOnly = false, needsRead = false;
   let queuedEdit, sending;
@@ -33,14 +33,16 @@ function editorDraftTransport({request, status, live, restored, audience = false
     state = code;
     status(code);
   }
+  function validReply(reply) {
+    return typeof reply?.version === "string" && /^[a-f0-9]{64}$/.test(reply.version) &&
+      (reply.value === null || typeof reply.value === "string");
+  }
   async function send(op, value, token = version, checking) {
     if (!current()) return false;
     try {
       const reply = await request(op === "save" ? {op, version: token, value} : {op, version: token});
       if (!current() || checking !== undefined && revision !== checking) return false;
-      if (typeof reply?.version !== "string" || !/^[a-f0-9]{64}$/.test(reply.version) ||
-          !(reply.value === null || typeof reply.value === "string") ||
-          (op !== "read" && reply.value !== null && reply.value !== value)) throw new Error();
+      if (!validReply(reply) || (op !== "read" && reply.value !== null && reply.value !== value)) throw new Error();
       version = reply.version;
       stored = op === "read" ? reply.value : value;
       return true;
@@ -108,11 +110,26 @@ function editorDraftTransport({request, status, live, restored, audience = false
     tail = tail.then(async () => {
       if (!current() || needsRead || held || revision !== at || (retireOnly && desired !== null)) return false;
       if (desired === undefined) return true;
+      let value = desired;
+      if (typeof value === "function") {
+        // An editor may need an asynchronous receipt for this exact revision.
+        // A newer edit, discard or owner change invalidates it before dispatch.
+        try {value = await desired();}
+        catch {
+          if (current() && revision === at) show("encodeError");
+          return false;
+        }
+        if (!current() || revision !== at) return false;
+      }
+      const automatic = queuedEdit === at;
       queuedEdit = undefined;
-      if (desired !== stored) {
+      if (value !== stored) {
         show("saving");
         if (!current() || revision !== at) return false;
-        sending = desired;
+        // The panel can close while this edit is waiting behind an earlier save.
+        // A local pause must not consume the previous acknowledgement's version.
+        if ((value !== null || automatic) && beforeSave?.() === false) return false;
+        sending = value;
         try {
           if (!await send(sending === null ? "drop" : "save", sending)) return false;
         } finally {sending = undefined;}
@@ -132,7 +149,7 @@ function editorDraftTransport({request, status, live, restored, audience = false
     return tail;
   }
   function change(value) {
-    if (!current() || typeof value !== "string" || value === desired) return;
+    if (!current() || !["string", "function"].includes(typeof value) || value === desired) return;
     if (needsRead || retireOnly) {revision++; return;}
     start();
     desired = value;
@@ -189,9 +206,11 @@ function editorDraftTransport({request, status, live, restored, audience = false
   }
   function pause(reason = "invalid") {
     cancel();
+    const snapshot = typeof desired === "function" ? desired : undefined;
     desired = undefined;
     revision++;
     if (!held && !retireOnly && !needsRead && current()) show(reason);
+    return snapshot;
   }
   async function verify() {
     if (!current() || needsRead || !held) return false;
@@ -203,6 +222,34 @@ function editorDraftTransport({request, status, live, restored, audience = false
       return false;
     }
     return current() && held;
+  }
+  // An open form can outlive its draft. Pin the exact copy (or a fresh empty
+  // revision) BEFORE checking history. Only an explicit restart can use it.
+  async function prepareReceipt() {
+    const at = revision;
+    const ready = () => current() && !audience && !held && !retireOnly && revision === at;
+    if (!ready()) return;
+    flush();
+    await tail;
+    if (!ready()) return;
+    let copy;
+    try {copy = await request({op: "read", version: ""});} catch {return;}
+    if (!ready() || !validReply(copy)) return;
+    if (copy.value !== null && (copy.version !== version || copy.value !== stored)) {
+      show("conflict");
+      return;
+    }
+    if (copy.value === null) show("missing");
+    return value => {
+      if (!ready()) return false;
+      version = copy.version;
+      stored = copy.value;
+      uncertainSave = undefined;
+      needsRead = false;
+      opening = Promise.resolve(true);
+      change(value);
+      return flush();
+    };
   }
   async function retire() {
     if (!await start() || needsRead || held || !current() || (!audience && retireOnly)) return false;
@@ -218,7 +265,7 @@ function editorDraftTransport({request, status, live, restored, audience = false
     });
     return tail;
   }
-  return {start, change, flush, clear, stop, pause, verify, retire, editState};
+  return {start, change, flush, clear, stop, pause, verify, prepareReceipt, retire, editState};
 }
 
 // Keep recovery separate from the ledger. Only explicitly bound editors can send a draft.
@@ -235,7 +282,7 @@ function draftFields(form) {
 const draftValue = field => field.type === "checkbox" ? field.checked : field.value;
 // Validate the entire sparse draft, including its controlling choices, before changing any field.
 function draftRestoreValues(form, fields, entries) {
-  if (!Array.isArray(entries) || !entries.length) return null;
+  if (!Array.isArray(entries) || !entries.length || form.draftRestoreBlock?.()) return null;
   const values = new Map();
   for (const pair of entries) {
     if (!Array.isArray(pair) || pair.length !== 2 || !Number.isInteger(pair[0])) return null;
@@ -335,7 +382,7 @@ async function retireEditorDraft(form) {
   delete form.dataset.draftBound;
   return true;
 }
-function bindEditorDraft(form, identity, permitted = () => true, editable = () => true) {
+function bindEditorDraft(form, identity, permitted = () => true, editable = () => true, receipt = null) {
   if (hc.editorDrafts === false || !globalThis.crypto?.subtle || !form?.addEventListener) return;
   editorDrafts.get(form)?.stop();
   const bound = new AbortController();
@@ -343,6 +390,37 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
   form.dataset.draftBound = "true";
   let active, clearing, composing = false, applying = false;
   const note = el("div", null, "state-note editor-draft", {role: "status", hidden: true});
+  // Focus can start a read between pointerdown and click. Wait for the
+  // browser to finish the gesture before inserting a notice above its target.
+  let press = null;
+  function finishPress(show = true) {
+    const current = press;
+    if (!current) return;
+    press = null;
+    document.removeEventListener("pointerup", release, true);
+    document.removeEventListener("pointercancel", release, true);
+    document.removeEventListener("click", release, true);
+    globalThis.removeEventListener?.("blur", blur);
+    if (show && current.notice && active?.sameOwner()) display(...current.notice);
+  }
+  const blur = () => finishPress();
+  function release(event) {
+    const current = press;
+    if (!current || (event.pointerId != null && event.pointerId !== current.id)) return;
+    if (event.type === "pointercancel") return finishPress();
+    // On touch, pointerup can precede even mousedown and focus. The click
+    // fixes its target first. A drag or a cancelled click needs a fallback.
+    const delay = event.type === "pointerup" && event.pointerType === "touch" ? 400 : 0;
+    setTimeout(() => {if (press === current) finishPress();}, delay);
+  }
+  listen("pointerdown", event => {
+    if (event.isPrimary === false || event.button !== 0) return;
+    press = {id: event.pointerId, notice: press?.notice};
+    document.addEventListener("pointerup", release, true);
+    document.addEventListener("pointercancel", release, true);
+    document.addEventListener("click", release, true);
+    globalThis.addEventListener?.("blur", blur);
+  });
   function placeNotice(target) {
     // A tab list must contain only tabs, even if focus moved while the read was pending.
     const anchor = form.querySelector("[data-draft-anchor]") ||
@@ -355,6 +433,10 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
   }
   const display = (text, ...controls) => {
     if (bound.signal.aborted) return;
+    if (press) {
+      press.notice = [text, ...controls];
+      return;
+    }
     // A recipient's form can be temporarily detached. Keep its notice with that form.
     if (!form.contains(note) && text) placeNotice(document.activeElement);
     note.hidden = !text;
@@ -364,10 +446,13 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
     invalid: "入力途中の値があるため一時保存を待っています。",
     unverified: "元の作業を確認できるまで、追記は一時保存していません。",
     pendingRemoval: "元の作業を確認できるまで、下書きの削除を待っています。",
-    pending: "下書きを保存中…", saving: "下書きを保存中…", saved: "一時保存済み（未登録）",
+    pending: "下書きを保存中…", saving: "下書きを保存中…",
+    saved: form.draftSavedNote ?? (receipt ? "一時保存済み" : "一時保存済み（未登録）"),
     conflict: "下書きの状態を確認できません。この入力は一時保存していません。画面を閉じずに内容を確認してください。",
+    missing: "一時保存した下書きが見つかりません。入力を残すには画面を閉じないでください。",
     unknown: "一時保存の結果を確認できません。画面を閉じずに入力を残してください。",
     error: "下書きを取得できません。入力した内容は画面を閉じると失われます。",
+    encodeError: "受付番号を作れないため、一時保存できません。入力を残して内容を確認してください。",
   };
   function begin() {
     if (active || !form.isConnected || !permitted() || !hc.enabled || !hc.actor || !hc.csrf || hc.readOnly || closingSession) return;
@@ -397,14 +482,12 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
         signature === signatureOf(now);
     };
     const audience = /^(message|task)/.test(identity[0]) ? {audience: true} : {};
-    let id, refreshChoice, deferred = false, pendingRemoval = false;
+    let id, refreshChoice, deferred, pendingRemoval = false;
     const request = async body => {
       // Only the first read awaits the key. Dispatch an already verified
       // change in the same turn as its final ownership check.
       id ??= await key;
       if (!sameOwner()) throw new Error();
-      // An obsolete version may still need an explicit read and drop of its own draft.
-      if (body.op === "save" && !editable()) throw Object.assign(new Error(), {code: "version_conflict"});
       const result = await csrfPost("api/hc/editor-draft", {...body, ...audience, actor, key: id, write_level: level}, csrf, {signal: globalThis.AbortSignal?.timeout?.(10000)});
       if (!result.ok) throw Object.assign(new Error(), {status: result.status});
       return result.data;
@@ -415,28 +498,48 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       return changed && !f.matches(":disabled") ? [[i, draftValue(f)]] : [];
     });
     const incomplete = () => fields.some(f => f.validity?.badInput || f.draftInvalid?.());
+    // The bound editor owns the receipt format. Store it atomically with
+    // these entries and restore it only after verifying this draft revision.
+    const withReceipt = (entries, stamp) => JSON.stringify({entries, ...stamp});
+    // Snapshot the payload with its sparse entries, never from a later edit
+    // (e.g. while the IME is active). Compute its key only when actually saving.
+    function encode(entries) {
+      if (!receipt) return JSON.stringify(entries);
+      const payload = receipt.read();
+      return async () => {
+        const stamp = await receipt.snapshot(payload);
+        if (!stamp) throw new Error();
+        return withReceipt(entries, stamp);
+      };
+    }
     function restored(value, choose) {
-      let entries;
+      let entries, stamp;
       try {entries = JSON.parse(value);} catch {entries = null;}
+      if (receipt?.accepts(entries)) {
+        stamp = entries;
+        entries = entries.entries;
+      }
       const applicable = () => sameOwner() && editable() && structure() && draftRestoreValues(form, fields, entries);
       const restore = el("button", "下書きを復元", "text-button", {type: "button"});
       const discard = el("button", "", "text-button", {type: "button"});
       const message = el("span");
       let checking = false, refused = false, previous;
       function refresh(invalid = incomplete(), changed = changes().length > 0) {
-        const state = !editable() ? "unverified" : invalid ? "invalid" : changed ? "replace" : checking ? "checking" :
+        const blocked = form.draftRestoreBlock?.();
+        const state = !editable() ? "unverified" : blocked ? "blocked" : invalid ? "invalid" : changed ? "replace" : checking ? "checking" :
           refused || !applicable() ? "incompatible" : "restore";
         const busy = composing || checking || applying;
         restore.disabled = busy || state !== "restore";
-        discard.disabled = busy || invalid || state === "unverified";
+        discard.disabled = busy || invalid || state === "unverified" || state === "blocked";
         if (previous === state) return true;
         previous = state;
         restore.hidden = state !== "restore" && state !== "checking";
-        discard.hidden = state === "unverified";
+        discard.hidden = state === "unverified" || state === "blocked";
         discard.textContent = changed ? "今の入力で置き換える" : "前の下書きを破棄";
         message.textContent = {
           restore: "前の下書きがあります。",
           checking: "前の下書きを確認中…",
+          blocked,
           unverified: "元の作業を確認できるまで、前の下書きは復元も置換もできません。",
           replace: "今の入力は未保存です。前の下書きが残っています。",
           invalid: "入力途中のため一時保存できません。前の下書きは残っています。",
@@ -460,6 +563,8 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
           refused = !values || !applyDraftValues(form, values, sameOwner, applicable, choose);
         } finally {applying = false;}
         if (refused) return refresh();
+        if (stamp) receipt.restore(receipt.read(), stamp);
+        else if (receipt) active.edit(); // Upgrade an explicitly restored legacy draft.
         if (sameOwner()) fields[entries[0][0]].focus();
       };
       discard.onclick = () => {
@@ -476,12 +581,18 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       refresh();
       display(message, el("div", null, "editor-draft-actions", restore, discard));
     }
-    const stream = editorDraftTransport({request, live: sameOwner, restored, audience: audience.audience, status: code => {
+    function beforeSave() {
+      if (editable()) return true;
+      deferEdit();
+      return false;
+    }
+    const stream = editorDraftTransport({request, live: sameOwner, restored, beforeSave, audience: audience.audience, status: code => {
       if (code === "cleared") {
         if (pendingRemoval) form.retainDraftRemoval?.(false);
         pendingRemoval = false;
       }
       refreshChoice = null;
+      if (applying && code === "saved" && form.draftRestoredNote) return display(form.draftRestoredNote);
       display(states[deferred && code === "ready" ? "unverified" : code] || "");
     }});
     // Pausing an unsent edit advances its revision. An older acknowledgement
@@ -493,33 +604,45 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       if (pendingRemoval) form.retainDraftRemoval(true);
     }
     function deferEdit() {
-      retainRemoval(!incomplete() && !changes().length);
+      if (!receipt?.locked?.()) retainRemoval(!incomplete() && !changes().length);
       if (pendingRemoval && stream.editState().removing) return;
-      deferred = true;
-      stream.pause(pendingRemoval ? "pendingRemoval" : "unverified");
+      deferred = {snapshot: stream.pause(pendingRemoval ? "pendingRemoval" : "unverified")};
       refreshChoice?.();
     }
-    function edit() {
-      if (!editable()) {
-        deferEdit();
-        return false;
-      }
-      deferred = false;
+    function edit(snapshot) {
+      const locked = receipt?.locked?.();
+      if (locked && !snapshot || !beforeSave()) return false;
+      deferred = undefined;
       if (!structure()) {
         stream.stop();
         display("入力欄が変わりました。通常の保存をお使いください。");
         return false;
       }
+      // The submit lock makes every field match :disabled. Resume only
+      // the exact edit captured before the lock, never infer a deletion.
+      if (locked) {
+        stream.change(snapshot);
+        return true;
+      }
       const invalid = incomplete(), values = changes();
       refreshChoice?.(invalid, values.length > 0);
       if (invalid) {stream.pause(); return false;}
       retainRemoval(!values.length);
-      if (values.length) stream.change(JSON.stringify(values));
+      if (values.length) stream.change(encode(values));
       else stream.clear({automatic: true});
       return true;
     }
-    active = {stream, sameOwner, edit, clean: () => structure() && !changes().length,
-      composing: () => refreshChoice?.(), cancelDeferred() {deferred = false;}};
+    async function prepareReceipt() {
+      const ready = () => !composing && !applying && !deferred && !receipt.locked() && sameOwner() &&
+        editable() && structure() && !incomplete();
+      if (!ready()) return;
+      const entries = changes();
+      if (!entries.length) return;
+      const save = await stream.prepareReceipt();
+      if (save && ready()) return stamp => ready() && save(withReceipt(entries, stamp));
+    }
+    active = {stream, sameOwner, edit, prepareReceipt, clean: () => structure() && !changes().length,
+      refreshChoice: () => refreshChoice?.(), cancelDeferred() {deferred = undefined;}};
     form.refreshDraftAvailability = () => {
       if (bound.signal.aborted || active?.stream !== stream || !sameOwner()) return;
       if (!editable()) {
@@ -528,7 +651,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
         return;
       }
       stream.start();
-      if (deferred && !composing && !applying) active.edit();
+      if (deferred && !composing && !applying) active.edit(deferred.snapshot);
       else refreshChoice?.();
     };
     if (editable()) stream.start();
@@ -544,12 +667,13 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
   };
   listen("focusin", event => {
     begin();
+    if (form.draftRestoreBlock && !applying && active?.sameOwner()) active.refreshChoice();
     if (note.isConnected && !note.hidden && note.closest("[hidden]") && !event.target.closest("[hidden]")) {
       placeNotice(event.target);
     }
   });
   listen("beforeinput", begin);
-  listen("compositionstart", () => {composing = true; active?.composing();});
+  listen("compositionstart", () => {composing = true; active?.refreshChoice();});
   listen("compositionend", event => {composing = false; update(event);});
   listen("input", update);
   listen("change", update);
@@ -573,12 +697,14 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
     clearing = active.stream.clear(options);
     return clearing;
   }, stop() {
+    finishPress(false);
     bound.abort();
     if (clearing) clearing.finally(() => active.stream.stop());
     else active?.stream.stop();
     note.remove();
   }});
   form.refreshDraftActor = () => {
+    finishPress(false);
     if (!active) return;
     const clean = active.clean() && !composing && !form.dataset.unsaved;
     active.stream.stop();
@@ -586,4 +712,5 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
     if (clean) active = null;
   };
   if (form.contains(document.activeElement)) begin();
+  if (receipt) return () => active?.prepareReceipt();
 }

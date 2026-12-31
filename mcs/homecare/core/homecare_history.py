@@ -79,9 +79,19 @@ KIND_LABELS = {
     "route.candidates": "訪問候補日の確認",
     "route.suggest": "訪問ルートの提案", "route.apply": "訪問ルートの反映",
     "audio_consent.record": "録音の同意の記録",
+    "audio_diarization_consent.record": "話者分離の同意の記録",
     "audio.start": "録音の開始", "audio.stop": "録音の終了", "audio.refuse": "この訪問の録音を断る記録",
     "audio.transcribe": "録音を文字にし直す依頼", "audio.listen": "訪問の会話の音を聞いた記録",
     "audio.delete": "録音の削除の受付", "audio.purged": "録音の音声の削除",
+    "audio.diarization.save": "話者分離結果の保存",
+    "audio.diarization.delete": "話者分離の削除の受付",
+    "audio.diarization.purged": "話者分離区間の物理削除",
+    "audio.diarization.roles_purged": "話者役割の期限消去",
+    "audio.mark.add": "訪問録音への印の記録",
+    "audio.review.save": "訪問会話の確認状態の保存",
+    "audio.transcript.speaker_role": "話者役割の設定",
+    "audio.transcript.segment_speaker": "発言話者の変更",
+    "audio.transcript.correction": "文字起こしの訂正・確認",
     "transcription.state": "訪問会話の文字起こし",
 }
 BATCH_KIND_LABELS = {
@@ -178,7 +188,7 @@ def _row(entry, *, visible_visits=None, registry=None):
                    and not (after.get(key) is None and key not in before)]
     fields = []
     for key in sorted(changed):
-        if key in ("version", "updated_at"):
+        if key in ("version", "updated_at", "instruction_positions"):
             continue
         label = field_label(key, registry, kind=entry["kind"])  # 知らない列は落とさず列名のまま
         if key in ("note", "purpose_note", "request_note", "outcome"):
@@ -316,7 +326,7 @@ def _audit_summary(entry, registry=None):
             parts.append(f"連動してログアウトした端末: {after['sessions_revoked']}件")
     if isinstance(before, dict) and isinstance(after, dict):
         changed = [k for k in sorted(set(before) | set(after))
-                   if k not in ("version", "updated_at", "created_at") and before.get(k) != after.get(k)]
+                   if k not in ("version", "updated_at", "created_at", "instruction_positions") and before.get(k) != after.get(k)]
         if changed:
             labels = [field_label(k, registry, kind=entry["kind"]) for k in changed[:8]]
             suffix = f" ほか{len(changed) - 8}項目" if len(changed) > 8 else ""

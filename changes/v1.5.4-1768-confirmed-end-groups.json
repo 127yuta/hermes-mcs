@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "前回の期間が未確定でも、終了日の記録ごとに定期の開始日を指定",
+  "summary": "前回Doで、同じ剤に薬が複数ある場合や、前回の終了日だけが記録されている場合も、条件を満たす剤の開始日を手入力できます。前回の終了日が異なるときは、参考にする日を選べます。",
+  "upgrade": "追加の操作は不要です。保存済みの処方や期間の確定状態は変わりません。",
+  "details": [
+    "開始日は自動入力しません。手入力、消去、原本の指定がある薬を含む剤は候補から外します。",
+    "前回の未確定の期間が記録上すでに終わっていれば、日付の試算でその期間との重なりを示しません。入院や中止の記録は別に照合します。"
+  ],
+  "refs": [
+    "#1768",
+    "#1869",
+    "#1782",
+    "mcs/homecare/pharmacy/pharmacy_carryover_registration.py",
+    "mcs/homecare/pharmacy/pharmacy_carryover_evidence.py",
+    "docs/specs/pharmacy-unconfirmed-regular-starts.md"
+  ]
+}

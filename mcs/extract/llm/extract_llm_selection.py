@@ -997,6 +997,11 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
         if cloud_only:
             raise _CloudSelectionIncomplete('reader_unavailable') from None
         rebuilds = {}   # unreadable approvals grant nothing; prepare decides the rest
+    else:
+        # No take runs for an empty approval list. Only a successful read can
+        # retire those exclusions; a transient database error proves nothing.
+        if not rebuilds and not cloud_only and (approved_first or approved_fill):
+            _reproof_misses.clear()
 
     # A cloud priority walk probes one message at a time, often thousands in
     # the same phase. Reuse only the SQL text on this connection and pass.
@@ -1207,23 +1212,26 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
         UNVERIFIED skips only the next take: after one round it is re-proven,
         so a one-off read failure heals without a restart or a re-approval
         (the receipts API refuses a duplicate approval of the same post)."""
-        global _reproof_round
+        global _reproof_round, _reproof_misses
         _reproof_round += 1
         rnd = _reproof_round
         if approved_scope is None or n <= 0:
             return []
         scope, params = approved_scope
-        # a miss sticks only while the same approval command is current:
-        # a superseding command_id re-proves on the very next take
-        skip = sorted({row["message_id"] for row in rows}
-                      | {mid for pid, mid, cmd in _reproof_misses
-                         if (unit := rebuilds.get((pid, mid))) is not None
-                         and unit["command_id"] == cmd
-                         and ((missed := _reproof_misses[(pid, mid, cmd)]) is True
-                              or rnd <= missed)})
+        # Use the complete receipt snapshot, not the admitted window. Discard
+        # superseded commands and expired one-take exclusions as we walk them.
+        skip = {row["message_id"] for row in rows}
+        current = {}
+        for key, missed in _reproof_misses.items():
+            pid, mid, cmd = key
+            unit = rebuilds.get((pid, mid))
+            if unit is not None and unit["command_id"] == cmd and (missed is True or rnd <= missed):
+                skip.add(mid)
+                current[key] = missed
+        _reproof_misses = current
         if skip:
             scope += " AND m.message_id NOT IN (SELECT value FROM json_each(?))"
-            params = [*params, json.dumps(skip)]
+            params = [*params, json.dumps(sorted(skip))]
         taken = []
         # the take always uses its own cohort gate — an empty take_sql is an
         # explicit unlimited cohort, not a fall-back to the walk's window

@@ -741,11 +741,16 @@ def for_patient(db, registry, patient_id, *, today=None, visit_id=None):
             "choices": {**CHOICES, "visit_purpose": _VISIT_PURPOSE}}
 
 
+def waiting_threads(db, registry, today, patients):
+    """返事待ちの用件を、巡回の連絡をまとめる前に用件ごとに返す。"""
+    rows = _waiting(db, patients)
+    settled = _settled_by_ledger(db, registry, rows, today) if registry is not None else set()
+    return [row for row in rows if row["thread_id"] not in settled]
+
+
 def followup_rows(db, registry, today, patients):
     """Resolve ledger replies and round calls before any consumer applies its page limit."""
-    rows = _waiting(db, patients)
-    settled = _settled_by_ledger(db, registry, rows, today)
-    rows = [row for row in rows if row["thread_id"] not in settled]
+    rows = waiting_threads(db, registry, today, patients)
     # 巡回への1回の連絡は、人数分に分けて並べず1件で示す。
     about = {row["contact_id"]: row for row in db.execute(
         "SELECT l.contact_id,l.call_id,v.visit_date FROM contact_log_visits l JOIN visits v USING(visit_id) "

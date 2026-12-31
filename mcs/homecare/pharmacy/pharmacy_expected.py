@@ -4,12 +4,16 @@
 差は過去の見込みと実際の処方日を患者ごとに数え、中央値を「幅」として添える。
 決まった計算だけで行い、推論は使わない。"""
 from collections import Counter
+from dataclasses import dataclass
+from functools import partial
 import datetime
-import json
 import statistics
 
 import pharmacy_directions
+import pharmacy_dosage
+from pharmacy_instruction_fields import WEEKDAYS, calendar_span, count_weekdays
 import pharmacy_instruction_store as instruction_store
+from pharmacy_instructions import positions as instruction_positions
 from pharmacy_prescriptions import EFFECTIVE
 import pharmacy_sources as sources
 import pharmacy_usage
@@ -114,29 +118,47 @@ def read_period_line(row):
     """Decode the same direction and timing fields for the forecast, timeline and comparison."""
     line = dict(row)
     pharmacy_directions.read_line(line, allow_unreadable=True)
-    try:
-        line["timings"] = json.loads(line["timings"])
-    except (ValueError, TypeError, RecursionError):
-        line["timings"] = []
-        line["unreadable_direction"] = True
     return line
 
 
 def line_timings(line):
     """Use the line's explicit timings or the exact current usage entry, never a guess from free text."""
+    return resolve_line_timings(line) or []
+
+
+def resolve_line_timings(line):
+    """時点の指定がない行は []、明細や用法から時点を安全に読み取れない行は None を返す。"""
+    if line.get("unreadable_direction"):
+        return None
     direction = line.get("direction") or {}
-    slots = line.get("timings") if direction or line.get("usage_read", "manual") == "manual" else None
+    slots = line.get("timings")
+    if slots and not direction and line.get("usage_read", "manual") != "manual":
+        return None
     code = direction.get("code")
     if not slots and isinstance(code, str) and code != usage.DUMMY_CODE:
         entry = usage.direction_masters([line]).get(code)
-        if entry and (not entry["forms"] or direction["form"] in entry["forms"]):
-            slots = entry["timings"]
-            if not slots or entry["per_day"] != len(slots):
-                return []
-    if (not slots or not all(isinstance(s, str) and s in pharmacy_usage.TIMING_WORDS for s in slots)
-            or len(set(slots)) != len(slots) or line.get("per_day") not in (None, len(slots))):
+        if not entry or entry["forms"] and direction["form"] not in entry["forms"]:
+            return None
+        slots = entry["timings"]
+        if slots and entry["per_day"] != len(slots):
+            return None
+    if not slots:
         return []
+    count = line.get("per_day")
+    if (not all(isinstance(s, str) and s in pharmacy_usage.TIMING_WORDS for s in slots)
+            or len(set(slots)) != len(slots) or count is not None and (type(count) is not int or count != len(slots))):
+        return None
     return list(slots)
+
+
+def checked_line_timings(line, lines):
+    """同じ版の剤で補足を共有していたかを確かめ、全時点の回数と用量を照合する。"""
+    slots = resolve_line_timings(line)
+    if slots is not None and line.get("direction"):
+        shared = sum(other.get("rp_no") == line.get("rp_no") for other in lines) > 1
+        if not line.get("dosage") or not pharmacy_directions.timing_count_matches(line, slots, shared=shared):
+            return None
+    return slots
 
 
 def _schedule_start(line, inst):
@@ -222,10 +244,6 @@ def _schedule_period(line, issued_on, schedules, *, purpose):
     if not active and not unresolved:
         return None
 
-    for inst in active:
-        if not unresolved and inst["value"]["pattern"] == "prn_conditional":
-            return {"mark": "point", "start": _schedule_start(line, inst) or issued_on}
-
     periods = [_schedule_dates(line, inst) for inst in active]
     if uncovered:
         # All uncovered timings share the line's own dates. Never borrow a sibling's start or the issue day.
@@ -233,6 +251,16 @@ def _schedule_period(line, issued_on, schedules, *, purpose):
         periods.append((start, _line_end(line, start)))
     resolved = [{"start": start, **detail} for start, detail in periods
                 if detail and (not start or detail["end"] >= datetime.date.fromisoformat(start))]
+    if not unresolved and any(inst["value"]["pattern"] == "prn_conditional" for inst in active):
+        # A conditional dose is never a continuous course. Only a common recorded end bounds the whole line.
+        if not slots and any(inst.get("timings") for inst in active):
+            return {"mark": "point", "start": issued_on}
+        start = periods[0][0] if len({s for s, _ in periods}) == 1 else None
+        point = {"mark": "point", "start": start or issued_on}
+        if (len(resolved) == len(periods) and all(item["derivation"] in _RECORDED_ENDS for item in resolved)
+                and len({item["end"] for item in resolved}) == 1):
+            point["recorded_end"] = resolved[0]["end"]
+        return point
     if unresolved or len(resolved) != len(periods):
         # A dated timing cannot replace an undated one, but it can still rule out a later runout.
         unknown = {"mark": "unknown", "reason": unresolved or "schedule_uncertain"}
@@ -278,6 +306,252 @@ def line_period(line, issued_on, *, for_forecast=False):
     ``mixed_schedule_first_end`` means timings have different spans. Even continuous coverage then cannot
     be counted as a single daily supply, but its earliest end can rule out a later runout."""
     return _line_period(line, issued_on, purpose="forecast" if for_forecast else "course")
+
+
+@dataclass(frozen=True, slots=True)
+class TimingPeriod:
+    """服用時点ごとに根拠のある境界を残す。処方全体の期間確定とは区別する。"""
+    timing: str | None
+    start: str | None
+    end: str | None
+    complete: bool
+    pending: tuple
+    rules: tuple[dict, ...]
+
+
+def timing_schedules(rx, position, slots):
+    """薬品行に適用する確定指示と未確認の区間を、服用時点ごとに分ける。"""
+    line = rx["lines"][position - 1]
+    rules = line_schedules(rx.get("instructions"), position, line.get("rp_no"))
+    yield from split_timing_schedules(rules, slots)
+
+
+def split_timing_schedules(rules, slots):
+    """対象薬を照合済みの指示を、時点ごとに確定分と要確認分に分ける。"""
+    # A morning exception must not replace the evening's own dates. Inside
+    # each slot only its applicable instructions cover the whole selection.
+    split = slots and any(rule.get("timings") for rule in rules)
+    for timing in slots if split else (None,):
+        selected = [rule for rule in rules if not timing or not rule.get("timings") or timing in rule["timings"]]
+        pending = tuple((r.get("starts_on"), r.get("ends_on")) for r in selected
+                        if r["status"] not in ("none", "not_applicable", "confirmed"))
+        # An unconfirmed exception is a separate check for its effective
+        # interval. It does not erase the underlying course's boundaries.
+        yield timing, pending, tuple(r for r in selected if r["status"] == "confirmed")
+
+
+def same_schedule_dose(line, rule, targets, *, lines, instructions):
+    """時点の指定範囲で回数と量を比べる。複数薬の合計を各薬に割り振らない。"""
+    value = rule["value"]
+    resolved = checked_line_timings(line, lines)
+    if resolved is None:
+        return False
+    slots = set(resolved)
+    scope = set(rule.get("timings") or slots)
+    if value.get("steps") or not scope <= slots or value.get("per_day", len(scope)) != len(scope):
+        return False
+    dose = value.get("quantity")
+    if not dose:
+        return True
+    if len(targets) != 1:
+        return False
+    # 全時点に同じ1回量が明記されていれば合計を1日量と比べられる。
+    # 一部の時点だけの指定からほかの時点の量は補わない。
+    if dose["meaning"] == "single" and scope != slots and value["pattern"] == "daily":
+        for other in instructions:
+            if other["kind"] != "schedule" or other["status"] != "confirmed":
+                continue
+            peer = other["value"]
+            quantity = peer.get("quantity")
+            timings = other.get("timings") or slots
+            # 同じ版で指定を解決し、各1回量を同じ薬品行の1日量・回数と分数で照合する。
+            if (peer["pattern"] == "daily" and quantity and quantity["meaning"] == "single"
+                    and peer.get("per_day", len(timings)) == len(timings)
+                    and instruction_positions(other["targets"], lines, ()) == targets
+                    and pharmacy_dosage.quantity_matches(line, quantity, len(slots), whole=True)):
+                scope.update(timings)
+    return pharmacy_dosage.quantity_matches(line, dose, len(slots), whole=scope == slots)
+
+
+def daily_schedule_period(line, rule):
+    """薬品行と連日指示から期間を求め、暦日数と服用日数を照合する。"""
+    if rule["kind"] != "schedule" or rule["status"] != "confirmed":
+        return None
+    value = rule["value"]
+    if value["pattern"] != "daily" or value.get("start_basis") == "unknown":
+        return None
+    try:
+        start, detail = _schedule_dates(line, _scoped_schedule(rule, line=line))
+    except OverflowError:
+        return None
+    end = detail["end"].isoformat() if detail else None
+    days = calendar_span(start, end) if start and end else value.get("calendar_days")
+    if ((days is not None and days < 1) or value.get("calendar_days", days) != days
+            or value.get("dose_days") not in (None, days)):
+        return None
+    return start, end, days, None if start else value.get("start_basis")
+
+
+def same_daily_schedule(line, rule, targets, *, lines, instructions):
+    """同量と確認できる連日指示だけを通常の包装とみなす。"""
+    period = daily_schedule_period(line, rule)
+    if period is None:
+        return False
+    matching = (other for other in instructions if daily_schedule_period(line, other) == period)
+    return same_schedule_dose(line, rule, targets, lines=lines, instructions=matching)
+
+
+def _calendar_boundary(start, end, days):
+    """指示の片端と暦日数で反対側の境界を求める。"""
+    anchor = datetime.date.fromisoformat(start or end)
+    span = datetime.timedelta(days=days - 1)
+    try:
+        other = anchor + span if start else anchor - span
+    except OverflowError:
+        other = datetime.date.max if start else datetime.date.min
+    return other.isoformat()
+
+
+def _calendar_schedule(rule, *, line=None):
+    """選択済みの時点で照合するため、原指示を変えずに暦日数から適用期間を補う。"""
+    scoped = dict(rule, timings=[])
+    value = rule.get("value") or {}
+    dates, days = value.get("dates"), value.get("calendar_days")
+    start, end = rule.get("starts_on"), rule.get("ends_on")
+    # 暦日数の起点は指示に明記された片端だけ。服用日や薬品行の日付からは数えない。
+    if not days or bool(start) == bool(end):
+        return scoped
+    if not dates and value["pattern"] not in ("daily", "every_other_day", "weekdays"):
+        # 周期の開始相や初回の量が不明でも、指示の期限と暦日数から照合範囲だけは分かる。
+        # 薬品行の服用開始や周期の起点には使わない。漸減は段階の記載も合わせて調べる。
+        if line is not None or value["pattern"] not in ("cycle", "alternating", "prn_conditional"):
+            return scoped
+    other = _calendar_boundary(start, end, days)
+    # 指示単独の照合では、暦日数と矛盾していても指定された服用日を外さない。
+    # 薬品行の確定期間を調べるときは、補った側の境界が行の記載を越えないようにする。
+    if start:
+        last = max(dates[-1], other) if dates else other
+        scoped["ends_on"] = min(last, line["ended_on"]) if line and line.get("ended_on") else last
+    else:
+        first = min(dates[0], other) if dates else other
+        scoped["starts_on"] = max(first, line["started_on"]) if line and line.get("started_on") else first
+    return scoped
+
+
+def _scoped_schedule(rule, *, line=None):
+    """開始根拠が不明な指示に、暦日数から求めた服用開始日を与えない。"""
+    value = rule.get("value") or {}
+    if value.get("start_basis") == "unknown" and not value.get("dates"):
+        return dict(rule, timings=[])
+    return _calendar_schedule(rule, line=line)
+
+
+def schedule_bounds(line, issued_on, rule):
+    """追加指示自体の範囲を求める。薬品行全体の日数・終了日で指示を延長しない。"""
+    if rule["status"] != "confirmed":
+        return rule.get("starts_on"), rule.get("ends_on")
+    rule = _scoped_schedule(rule)
+    start, end = rule.get("starts_on"), rule.get("ends_on")
+    if dates := rule["value"].get("dates"):
+        return start or dates[0], end or dates[-1]
+    scoped = dict(line, days=None, ended_on=None, schedule_instructions=[rule])
+    period, last = course_bounds(scoped, issued_on)
+    if period["mark"] == "point":
+        # 頓服を表示する処方日と、指示から照合できる期間を分ける。
+        # 日別表示と同じく、起点不明の暦日数からは終了日を作らない。
+        try:
+            first, detail = _schedule_dates(scoped, rule)
+        except (ValueError, OverflowError):
+            return _schedule_start(scoped, rule), end
+        return first, detail["end"].isoformat() if detail else end
+    return period.get("start") or start, last.isoformat() if last else end
+
+
+def schedule_due(day, start, weekdays=(), interval=None, dates=()):
+    """適用期間内の指定日・曜日・起点からの間隔を照合する。"""
+    if dates:
+        return day in dates
+    if weekdays:
+        return WEEKDAYS[datetime.date.fromisoformat(day).weekday()] in weekdays
+    if interval:
+        return (datetime.date.fromisoformat(day) - datetime.date.fromisoformat(start)).days % interval == 0
+    return True
+
+
+def _titration_interval(line, rule, start, end):
+    """保留範囲だけを求め、薬品行より前後にある段階の記載を落とさない。"""
+    value = rule["value"]
+    end = rule.get("ends_on") or line.get("ended_on") or end
+    anchored = value.get("start_basis") != "unknown"
+    if anchored and (days := value.get("calendar_days")):
+        if rule.get("ends_on") and not rule.get("starts_on"):
+            start = _calendar_boundary(None, end, days)
+        elif start and not rule.get("ends_on"):
+            limit = _calendar_boundary(start, None, days)
+            end = max(end or limit, limit)
+
+    # 日付がある段階は照合の対象。欠けた段階の服用日や量は補わず、未知の端も確定しない。
+    for step in value.get("steps", ()):
+        first, last = step.get("starts_on"), step.get("ends_on")
+        if anchored and (span := step.get("days")) and bool(first) != bool(last):
+            boundary = _calendar_boundary(first, last, span)
+            first, last = first or boundary, last or boundary
+        if start and (first or last):
+            start = min(start, first or last)
+        if end and (last or first):
+            end = max(end, last or first)
+    return start, end
+
+
+def schedule_interval(line, issued_on, rule, *, slots=None, fallback_start=None):
+    """包装と重複で共通の指示期間と曜日を返す。重複の照合では指示の終端がなければ行の期間も調べる。"""
+    start, end = schedule_bounds(line, issued_on, rule)
+    if rule["status"] != "confirmed":
+        return start, end, ()
+    if slots is not None and not end:
+        start, end, _ = timing_bounds(line, issued_on, slots, (rule,))
+    value = rule["value"]
+    if value["pattern"] == "titration":
+        # 対象を絞る側が使う下限にも、先行する段階を反映する。服用開始の根拠にはしない。
+        start, end = _titration_interval(line, rule, start or fallback_start, end)
+    weekdays = tuple(value.get("weekdays", ()))
+    if weekdays:
+        # 開始根拠が不明でも、指示と薬品行が許す暦の範囲で曜日を検査する。
+        calendar = _calendar_schedule(rule, line=line)
+        first = calendar.get("starts_on") or start or line.get("started_on")
+        last = calendar.get("ends_on") or end or line.get("ended_on")
+        if first and last and count_weekdays(first, last, weekdays) < value.get("dose_days", 1):
+            # 両端を明記すれば受理できない指示。補った日付も曜日も範囲を絞る根拠にしない。
+            return rule.get("starts_on") or line.get("started_on"), rule.get("ends_on") or line.get("ended_on"), ()
+    return start, end, weekdays
+
+
+def timing_bounds(line, issued_on, slots, rules):
+    """同じ時点の指示を照合する。発行日で代用した開始日から終了を確定しない。"""
+    if not slots and any(r.get("timings") for r in rules):
+        # The remaining timings cannot be identified. A single dated
+        # exception is not the period of the entire medicine.
+        return None, None, False
+    scoped = dict(line, schedule_instructions=[_scoped_schedule(r, line=line) for r in rules])
+    period = line_period(scoped, issued_on)
+    start = period.get("start") if period["mark"] != "point" else None
+    end = period.get("end") or period.get("recorded_end")
+    if period.get("start_substituted"):
+        start = None
+        if period.get("derivation") != "entered_end":
+            end = None
+    elif period.get("reason") in ("no_days", "spacing") and not rules:
+        start = line.get("started_on") or None
+    complete = bool(period["mark"] == "period" and start and end)
+    return start, end.isoformat() if end else None, complete
+
+
+def timing_periods(rx, position, slots):
+    """期間の確定には、同じ時点に適用するすべての指示をまとめて使う。"""
+    line = rx["lines"][position - 1]
+    for timing, pending, known in timing_schedules(rx, position, slots):
+        bounds = timing_bounds(line, rx["issued_on"], slots, known)
+        yield TimingPeriod(timing, *bounds, pending, known)
 
 
 def course_bounds(line, issued_on):
@@ -615,13 +889,15 @@ def _correction(row, observed):
     return shown
 
 
-def _correctable(prescriptions, adjustments, observations):
+def _correctable(prescriptions, adjustments, observations, *, for_evidence=False):
     import pharmacy_supply_observations  # deferred: it counts with this module's rules
     live = {(row["basis_prescription_id"], row["kind"]): row for row in _live_adjustments(adjustments, prescriptions)}
     out = []
     for key, rows in _source_groups(prescriptions):
         newest = rows[-1]
-        if expected_after(newest["lines"], newest["issued_on"]) is None:
+        # Corrections require a countable last paper. Observations belong to the source's entire last day,
+        # even when the last paper alone only contains as-needed drugs. _live_adjustments still checks eligibility.
+        if not for_evidence and expected_after(newest["lines"], newest["issued_on"]) is None:
             continue
         reading = _with_width(rows, split=False)
         calculated = {"next": reading["expected"], "runout": reading["first_runout"]["date"]} if reading else {}
@@ -631,6 +907,13 @@ def _correctable(prescriptions, adjustments, observations):
         dates = {kind: {"calculated": calculated.get(kind),
                         "correction": _correction(live.get((newest["prescription_id"], kind)), counted.get("observed"))}
                  for kind in ("next", "runout")}
+        if for_evidence:
+            # Reconciliation needs the very same day's first counted line, which can belong to a sibling paper.
+            first = reading and reading["first_runout"]
+            if first:
+                source["runout_basis"] = {**first, "recorded": first["derivation"] in _RECORDED_ENDS}
+            source["issue_versions"] = [[r["prescription_id"], r["version"]] for r in rows
+                                        if r["issued_on"] == newest["issued_on"]]
         out.append({"key": key, **source, "dates": dates, **counted})
     return out
 
@@ -658,13 +941,14 @@ def forecast_details(db, patient_id):
     return _read_many(db, [patient_id], assemble, observations)[patient_id]
 
 
-def correctable_many(db, patient_ids):
+def correctable_many(db, patient_ids, *, for_evidence=False):
     """The same for many patients in a constant number of queries.
 
     Only this reading carries the days counted at a visit (#638), beside the calculated dates and never in them:
     until a pharmacist corrects a date from them, no list, notice, calendar mark or route suggestion can see them."""
     import pharmacy_supply_observations
-    return _read_many(db, patient_ids, _correctable, pharmacy_supply_observations.done_many(db, patient_ids))
+    return _read_many(db, patient_ids, partial(_correctable, for_evidence=for_evidence),
+                      pharmacy_supply_observations.done_many(db, patient_ids))
 
 
 def leading_date(expectation):

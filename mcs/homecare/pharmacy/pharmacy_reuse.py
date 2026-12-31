@@ -160,15 +160,15 @@ def read(db, params, ctx):
                 # longer accept a delayed request for the old version. Absence alone proves nothing.
                 if requested < entry["version"]:
                     require_level("clinical_confirm")
-                    fact = _fact(db, patient, visit, ident)
+                    fact = _fact(db, patient, visit, ident, actor_context=ctx.actor_context, allowed=ctx.allowed)
                     result.update(status="not_applied", operation_id=params["operation_id"],
                                   requested_version=requested, version=fact["version"])
             return result
-        fact = _fact(db, patient, visit, ident)
+        fact = _fact(db, patient, visit, ident, actor_context=ctx.actor_context, allowed=ctx.allowed)
         history = [{k: v for k, v in writes.receipt(r).items() if k != "operation_id"} for r in db.execute(
             "SELECT * FROM pharmacy_hearing_uses WHERE patient_id=? AND fact_id=? AND visit_id=? ORDER BY use_id DESC",
             (patient, ident, visit)) if clinical or r["purpose"] not in (*RELATIONS.values(), "plan")]
-        removed = _removed(db, history)
+        removed = removed_uses(db, history)
         for row in history:
             row["label"] = _HISTORY_FIELDS.get(row["purpose"], {}).get(row["field"])
             if row["use_id"] in removed:
@@ -206,37 +206,43 @@ def write(db, body, op, ctx):
         if previous:
             return {"record": previous}
         records.require_same_version(entry, body.get("expected_visit_version"))
-        fact = _fact(db, patient, visit, ident)
+        fact = _fact(db, patient, visit, ident, actor_context=ctx.actor_context, allowed=ctx.allowed)
         records.require_same_version(fact, body.get("expected_version"))
         for target in _targets(db, ctx, fact, ctx.actor, clinical):
             if target.get("link") or _token(fact, ctx.actor, target) != body.get("target"):
                 continue
-            if _already_saved(db, patient, ident, target, body):
+            if already_saved(db, patient, ident, target, body):
                 raise Conflict("version_conflict")
             return {"record": writes.apply(db, ctx, body, fact, target)}
         raise Conflict("version_conflict")
 
 
-def _removed(db, rows):
+def removed_uses(db, rows):
     record = [u for u in rows if u["purpose"] == "record" and u["status"] == "saved"]
     docs = [u for u in rows if u["purpose"] in RELATIONS.values() and u["status"] == "saved"]
     return {u["use_id"] for u in spans.current(db, record) + spans.current(db, docs, document=True) if u.get("removed")}
 
 
-def _already_saved(db, patient, ident, target, body):
+def already_saved(db, patient, ident, target, body):
     # A second tab can choose a new key. Never append the same range twice to the same field.
     uses = db.execute(
         "SELECT * FROM pharmacy_hearing_uses WHERE patient_id=? AND fact_id=? AND purpose=? AND field=? AND start=? "
         "AND end=? AND status='saved' AND (purpose='carryover' OR target_id=?)",
         (patient, ident, target["purpose"], target["field"], body.get("start"), body.get("end"), target["target_id"])
     ).fetchall()
-    return len(uses) != len(_removed(db, uses))
+    return len(uses) != len(removed_uses(db, uses))
 
 
-def _fact(db, patient, visit, ident):
+def _fact(db, patient, visit, ident, *, actor_context=None, allowed=None):
     row = hearings.live_fact(db, patient, ident)
     if row["visit_id"] != visit:
         raise Conflict("version_conflict")
+    if row["source_kind"] == "transcript":
+        import pharmacy_transcript_sources as transcript_sources
+        if not transcript_sources.hearing_fact_reusable(
+            db, row, actor_context=actor_context, allowed=allowed,
+        ):
+            raise ValueError("copy_not_allowed")
     row["link_generation"] = links.history_heads(db, patient_id=patient).get(patient)
     return row
 

@@ -1,0 +1,18 @@
+{
+  "category": "added",
+  "title": "一包化後の変更で見直す現物記録を影響一覧へ添える",
+  "summary": "一包化後に薬が中止・変更されたとき、元の処方と変更を指示した処方のどちらからも、見直す日付と服用時点、場所ごとのセット記録を影響一覧で取得できます。裏付けのない回収・再セットは未確認のままです。画面への表示は別の変更で対応します。",
+  "upgrade": "追加の操作は不要です。新しい保存表や保存データの変更はありません。",
+  "details": [
+    "旧調剤指図の処方と変更指示を照合し、影響一覧の home 行に pack_review を追加します。各記録の ID と版、変更開始日と時点、場所、観察期間、変更薬、予定上の同包薬、未確認理由を含め、一覧の revision に反映します。",
+    "監査版が抜けている場合や同じ版の監査が重複している場合、指図の digest が合わない場合は、別の版へ付け替えず pack_review を取得不可として返します。",
+    "既存の作業一覧や調剤指図へ二重起票せず、受取・抜薬・回収・再セットを自動完了しません。"
+  ],
+  "refs": [
+    "#1860",
+    "mcs/homecare/pharmacy/pharmacy_change_impact.py",
+    "mcs/homecare/pharmacy/pharmacy_home_observations.py",
+    "mcs/homecare/pharmacy/pharmacy_pack_review_input.py",
+    "mcs/homecare/pharmacy/pharmacy_pack_review_scope.py"
+  ]
+}

@@ -42,8 +42,9 @@ READS = {
 }
 WRITES = {
     "delivered-document.record": homecare_registry.write(write_record, level="nonclinical_write"),
-    "delivered-document.reverse": homecare_registry.write(write_reverse, level="nonclinical_write"),
+    "delivered-document.reverse": homecare_registry.write(write_reverse, level="nonclinical_write",
+        row_refs=(("id", "delivered_documents", "delivery_id", False),)),
 }
-ROW_REFS = {"delivered-document.reverse": (("id", "delivered_documents", "delivery_id", False),)}
+ROW_REFS = homecare_registry.row_references(WRITES)
 DIRECT = frozenset({"delivered-document.record"})
 ERRORS = frozenset()

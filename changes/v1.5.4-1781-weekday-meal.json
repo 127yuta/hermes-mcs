@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "曜日に続く「食直前」や「食事中」の扱いを修正",
+  "summary": "「月 食直後」「水 食事中」などを毎日分と数えず、その薬だけ服用予定や残薬の日数換算を保留します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "備考と処方せんQRの用法補足で、曜日の前後に記載された服用時点を同じ基準で確認します。"
+  ],
+  "refs": [
+    "#1781",
+    "#1735",
+    "mcs/homecare/pharmacy/pharmacy_schedule_text.py",
+    "tests/homecare/test_pharmacy_dose_schedule.py",
+    "tests/homecare/test_pharmacy_paper_schedule.py",
+    "docs/specs/pharmacy-dose-schedule.md"
+  ]
+}

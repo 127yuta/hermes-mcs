@@ -336,6 +336,12 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
       if (title?.matches("h4")) title.hidden = fallback.hidden;
     }
   };
+  let fallbackObserver, watch;
+  const stopWatching = () => {
+    watch?.disconnect();
+    fallbackObserver?.disconnect();
+    fallbackObserver = null;
+  };
   const reconcile = data => {
     shown.clear();
     if (data && !data.missing.includes("carryover")) {
@@ -365,6 +371,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     if (active && error?.code === "cursor_scope_or_generation_changed") invalidateState();
     if (!active || pharmacyReferenceDenied(error) || ["version_conflict", "not_found"].includes(error?.code)) {
       retired = true;
+      stopWatching();
       clear();
       if (fallback) {
         const title = fallback.previousElementSibling;
@@ -454,6 +461,11 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
   };
   const load = async focus => {
     if (retired || retireIfLost()) return;
+    if (fallback && !fallbackObserver && typeof MutationObserver === "function") {
+      fallbackObserver = new MutationObserver(dedupe);
+      fallbackObserver.observe(fallback, {childList: true, subtree: true});
+      watch = watchPanelRemoval(panel, stopWatching, current.signal);
+    }
     const request = reads.begin();
     try {
       const data = await read(request);
@@ -522,13 +534,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
   };
   panel.resumeChecks = () => load();
   panel.append(el("p", "訪問の用件を読み込んでいます…", "hc-quiet", {role: "status"}));
-  Promise.resolve().then(() => {
-    if (fallback && typeof MutationObserver === "function" && panel.isConnected) {
-      const observer = new MutationObserver(dedupe);
-      observer.observe(fallback, {childList: true, subtree: true});
-    }
-    return load();
-  });
+  Promise.resolve().then(() => load());
   return panel;
 }
 

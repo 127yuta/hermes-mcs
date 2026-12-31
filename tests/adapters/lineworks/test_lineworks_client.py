@@ -15,6 +15,7 @@ import pytest
 from adapters.lineworks import ClientError, verify_signature
 from adapters.lineworks import client as module
 from lineworks_client_testkit import TOKEN, Wire, client
+from mcs_util import NoRedirect
 
 
 def test_official_jwt_form_and_message_receipt():
@@ -247,7 +248,6 @@ def test_default_transport_absolute_deadline_and_unknown_no_retry(monkeypatch):
         module._http_request("POST", module.AUTH_URL, {"Content-Type": "application/json"}, b"{}", 3)
     assert "SECRET" not in str(error.value) and len(calls) == 1
     assert calls[0][1]["timeout"] == 3
-    assert module._NoRedirect().redirect_request(None, None, 302, None, None, "https://evil.invalid") is None
 
 
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="OpenSSL signing dependency unavailable")
@@ -283,7 +283,8 @@ def test_worker_disables_proxy_and_redirect_bounds_response(monkeypatch):
             return Response()
 
     def build(*handlers):
-        assert handlers[0].proxies == {} and isinstance(handlers[1], module._NoRedirect)
+        assert handlers[0].proxies == {} and isinstance(handlers[1], NoRedirect)
+        assert handlers[1].redirect_request(None, None, 302, None, None, "https://evil.invalid") is None
         return Opener()
 
     envelope = {"url": module.AUTH_URL, "timeout": 2, "method": "POST",

@@ -7,6 +7,7 @@ order, what each script provides and which symbols of which other script it need
 
   python3 ci/local_chat_script_manifest.py           # check (exit 1 on a violation)
   python3 ci/local_chat_script_manifest.py --write   # record the current scripts
+  python3 ci/local_chat_script_manifest.py --write --sync-page  # also derive tags from _SCRIPTS
 
 The check fails on: a script missing from the manifest, the server's allowlist or
 index.html, listed twice or in a different order; script tags the asset server
@@ -449,12 +450,31 @@ class _PageScripts(HTMLParser):
             self.sources.append(source)
 
 
-def _load_order(root: Path, files: set[str], errors: list[str]) -> list[str]:
+def _page_from_allowlist(root: Path, recorded: dict) -> str:
+    """Replace only an intact, known script block. Leave all other page markup alone."""
+    page = (root / VIEWS / "index.html").read_text(encoding="utf-8")
+    old = [row["name"] for row in recorded["scripts"]]
+    listed = list(runpy.run_path(str(root / ASSETS))["_SCRIPTS"])
+    if not listed or any(not re.fullmatch(r"[A-Za-z0-9_-]+\.js", name) for name in listed):
+        raise ValueError("invalid script name in _SCRIPTS")
+    if _PageScripts(page).sources == listed:
+        return page
+
+    def tags(names):
+        return "\n".join("  " + SCRIPT_TAG.format(name) for name in names)
+
+    if not old or _PageScripts(page).sources != old or page.count(tags(old)) != 1:
+        raise ValueError("refusing to replace a modified script block in index.html")
+    return page.replace(tags(old), tags(listed), 1)
+
+
+def _load_order(root: Path, files: set[str], errors: list[str], page=None) -> list[str]:
     """The scripts in load order, each once; what the server could not bundle goes to errors."""
     server = runpy.run_path(str(root / ASSETS))      # its allowlist and its own bundling rule
     listed = list(server["_SCRIPTS"])
     order = list(dict.fromkeys(listed))
-    page = (root / VIEWS / "index.html").read_text(encoding="utf-8")
+    if page is None:
+        page = (root / VIEWS / "index.html").read_text(encoding="utf-8")
     for name in order:
         if listed.count(name) > 1:
             errors.append(f"{name}: listed twice in _SCRIPTS of {ASSETS}")
@@ -479,11 +499,11 @@ def _load_order(root: Path, files: set[str], errors: list[str]) -> list[str]:
     return order
 
 
-def inventory(root: Path):
+def inventory(root: Path, *, page=None):
     """(manifest for the current scripts, violations no manifest can declare away)."""
     errors = []
     files = {path.name for path in (root / VIEWS).glob("*.js")}
-    order = _load_order(root, files, errors)
+    order = _load_order(root, files, errors, page)
     scripts = {}
     for name in order:
         if name in files:
@@ -512,6 +532,10 @@ def inventory(root: Path):
                     needs.setdefault(owner[symbol], set()).add(symbol)
             elif not through_global:
                 environment.add(symbol)
+        if not name.startswith("pharmacy"):
+            for provider, symbols in needs.items():
+                if provider.startswith("pharmacy"):
+                    errors.append(f"{name}: use module hooks for {provider}: {', '.join(sorted(symbols))}")
         at_load = {}
         for symbol, line in script.load_references.items():
             provider = owner.get(symbol, name)
@@ -619,11 +643,15 @@ def _pairs(needs):
 def main(argv=None, root: Path = ROOT) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--write", action="store_true", help="record the current scripts in the manifest")
+    parser.add_argument("--sync-page", action="store_true", help="with --write, derive the script block from _SCRIPTS")
     args = parser.parse_args(argv)
+    if args.sync_page and not args.write:
+        parser.error("--sync-page requires --write")
     path = root / MANIFEST
     try:
         recorded = json.loads(path.read_text(encoding="utf-8"))
-        current, errors, scripts = inventory(root)
+        page = _page_from_allowlist(root, recorded) if args.sync_page else None
+        current, errors, scripts = inventory(root, page=page)
         errors += undefined_names(recorded["environment"], current, scripts)
         errors += separate_pages(root, recorded["environment"])
         growth = mutual_growth(recorded, current)
@@ -632,6 +660,8 @@ def main(argv=None, root: Path = ROOT) -> int:
             current = {"environment": sorted(set(recorded["environment"])),
                        "max_mutual_needs": min(recorded["max_mutual_needs"], len(_mutual(current))),
                        "scripts": current["scripts"]}
+            if page is not None:
+                (root / VIEWS / "index.html").write_text(page, encoding="utf-8")
             path.write_text(json.dumps(current, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         elif not args.write:
             found, notices = compare(recorded, current, scripts)

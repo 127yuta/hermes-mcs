@@ -346,11 +346,6 @@ def _next_unit_plan(u, source, saved, occurrence):
     return planned_span, unit_key, local_unit
 
 
-def _next_unit(u, source, saved, occurrence):
-    """The key of the unit a scan of ``source`` from checkpoint ``saved`` writes next."""
-    return _next_unit_plan(u, source, saved, occurrence)[1]
-
-
 def _stale_local_chunk_ids(db, pid, source, saved, route, occurrence, planned_span, unit_key):
     """Live local CHUNK artifact ids that cannot belong to the valid prefix before ``planned_span``.
 

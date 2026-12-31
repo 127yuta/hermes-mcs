@@ -1,7 +1,67 @@
 "use strict";
 
+function rxPrnIntervalField(item, saved, bindPrnMinutes, readInteger, reject) {
+  let key = Object.hasOwn(saved, "min_interval_minutes") ? "min_interval_minutes" : "min_interval_hours";
+  const input = el("input", null, "", {type: "text", inputMode: "numeric",
+    value: String(saved[key] ?? ""), autocomplete: "off"});
+  const choices = Object.fromEntries(Object.entries(RX_PRN_INTERVALS).map(([name, spec]) => [name, spec.unit]));
+  const unit = rxSelect("ix_min_interval_unit", choices, key);
+  const field = rxLabeled("最短間隔", input), unitField = rxLabeled("単位", unit);
+  const note = el("span", null, "hc-note", {role: "status", hidden: true});
+  unit.setAttribute("aria-label", "最短間隔の単位");
+  item.block.append(el("div", null, "hc-field rx-detail-group rx-prn-interval", field, note));
+  const locked = "分指定の最短間隔は読み取り専用です。入力した内容は残っています。";
+  let previous = null;
+  const refresh = () => {
+    const label = "最短間隔（" + choices[key] + "）";
+    input.name = "ix_" + key;
+    input.setAttribute("aria-label", label);
+    input.readOnly = unit.disabled && key === "min_interval_minutes";
+    field.firstElementChild.textContent = unit.disabled ? label : "最短間隔";
+    const before = previous ? "変更前は" + previous.raw + choices[previous.key] + "です。" : "";
+    const action = previous && !unit.disabled ?
+      choices[key] + "で入力するか、単位を「" + choices[previous.key] + "」に戻してください。" : "";
+    note.textContent = before + (input.readOnly ? locked : action);
+    note.hidden = !note.textContent;
+  };
+  bindPrnMinutes(enabled => {
+    unit.disabled = !enabled;
+    if (enabled) field.after(unitField);
+    else {
+      if (document.activeElement === unit) input.focus({preventScroll: true});
+      unitField.remove();
+    }
+    refresh();
+  });
+  // A unit change never reinterprets the digits. Selecting the original unit cancels a pending change.
+  unit.onchange = () => {
+    if (unit.disabled || unit.value === key || !Object.hasOwn(choices, unit.value)) return;
+    const raw = input.value.trim();
+    if (raw) {
+      previous = {key, raw};
+      input.value = "";
+    } else if (previous?.key === unit.value) {
+      input.value = previous.raw;
+      previous = null;
+    }
+    key = unit.value;
+    refresh();
+    rxNotify(input);
+    input.focus();
+  };
+  return out => {
+    if (input.readOnly) reject(locked, input);
+    if (input.value.trim()) {
+      const {unit: label, max} = RX_PRN_INTERVALS[key];
+      out[key] = readInteger(input, "最短間隔（" + label + "）", max);
+    } else if (previous) reject("最短間隔を入力してください。", input);
+    return input;
+  };
+}
+
 // The schedule, packing and processing controls share the prescription's exact quantities.
-function rxScheduleFields({area, value, kind, section, common, reject, startsOn, endsOn, patterns, weekdays, confirm, selected}) {
+function rxScheduleFields({area, value, kind, section, common, reject, startsOn, endsOn, patterns, weekdays, confirm, selected,
+  readInteger, bindPrnMinutes}) {
   if (kind === "packing") {
     const main = common("一包化・別包・包外", "ix_pack_");
     const method = main.pick("method", "区分", {one_pack: "一包化", separate: "別包", excluded: "包外"});
@@ -50,7 +110,7 @@ function rxScheduleFields({area, value, kind, section, common, reject, startsOn,
   }
   const main = common("服用スケジュール", "ix_");
   const pattern = main.pick("pattern", "パターン", patterns);
-  main.pick("start_basis", "開始の根拠", {specified_date: "指定日", after_current_finish: "手元の薬が終了後", first_dose: "初回服用", unknown: "不明"});
+  main.pick("start_basis", "開始の根拠", RX_IX_START_BASES);
   main.integer("calendar_days", "暦日数", 3650);
   main.integer("dose_days", "実服用日数", 3650);
   const dateInPeriod = (date, control) => {
@@ -65,6 +125,7 @@ function rxScheduleFields({area, value, kind, section, common, reject, startsOn,
     const parent = el("div"), saved = value.pattern === type ? value : {};
     const steps = type === "alternating" || type === "titration", titrate = type === "titration";
     const item = section(parent, patterns[type], "ix_", saved);
+    let interval;
     const checks = [];
     if (steps) {
       if (titrate) item.pick("direction", "増減の方向", {increase: "漸増", decrease: "漸減", custom: "個別に指定"});
@@ -87,7 +148,7 @@ function rxScheduleFields({area, value, kind, section, common, reject, startsOn,
       item.text("condition", "頓用条件", 120);
       item.integer("max_times", "投与可能回数");
       item.integer("max_per_day", "1日の上限回数", 24);
-      item.integer("min_interval_hours", "最短間隔（時間）", 720);
+      interval = rxPrnIntervalField(item, saved, bindPrnMinutes, readInteger, reject);
     }
     const rows = [];
     if (steps || type === "specific_dates") {
@@ -151,8 +212,11 @@ function rxScheduleFields({area, value, kind, section, common, reject, startsOn,
       } else if (type === "cycle") {
         item.required(out, "on_days", "服用日数");
         item.required(out, "off_days", "休薬日数");
-      } else if (type === "prn_conditional") item.required(out, "condition", "頓用条件");
-      else if (type === "specific_dates") {
+      } else if (type === "prn_conditional") {
+        item.required(out, "condition", "頓用条件");
+        const input = interval(out);
+        if (rxPrnInterval(out).conflict) reject("最短間隔と1日の上限回数が合いません。原本を確認してください。", input);
+      } else if (type === "specific_dates") {
         const dates = new Set();
         for (const row of rows) {
           const {date} = row.read();

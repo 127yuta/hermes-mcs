@@ -117,7 +117,10 @@ def _both(monkeypatch, answers, tags, include_prerelease=False):
     except SystemExit as error:
         chosen = str(error)
     assert daily.handlers[0] == (mcs_util.NoRedirect,)
+    assert terminal.handlers[0][0].proxies == {}
     assert terminal.handlers[0][1] is launcher._NoRedirect
+    for redirect in (daily.handlers[0][0], terminal.handlers[0][1]):
+        assert redirect().redirect_request(None, None, 302, None, None, "https://example.invalid/") is None
     return picked, chosen
 
 

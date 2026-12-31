@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "前回だけの薬の名前と比較の説明を分けて表示",
+  "summary": "今回の処方にない薬について、前回の明細を確認できるときは、薬名の欄に用量や比較の説明が混ざらなくなります。",
+  "upgrade": "追加の操作は不要です。以前の記録は変更しません。",
+  "details": [
+    "前回の処方と版を照合します。前回だけの薬を今回の薬数に加えたり、自動で中止と決めたりしません。"
+  ],
+  "refs": [
+    "#1793",
+    "#1876",
+    "mcs/homecare/pharmacy/pharmacy_entry_summary.py",
+    "tests/homecare/test_pharmacy_mixed_registration.py",
+    "docs/specs/pharmacy-entry-summary.md"
+  ]
+}

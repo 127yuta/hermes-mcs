@@ -20,7 +20,6 @@ import mcs_local_chat
     ("homecare.notifications", "actor=1&unread=1&severity=urgent", "scope=all;severity=urgent;unread"),
     ("homecare.tasks", "view=all&assignee=unassigned", "scope=all;view=all;assignee=unassigned"),
     ("homecare.patients", "status=yamada_hanako&unread=yamada", "scope=all"),
-    ("homecare.pharmacy.cooperation.events.unlinked", "offset=50", "scope=all;next_page"),
     ("requests_all", "status=active&assignee=sato", "scope=all;status=active;assignee"),
     # Arguments the read ignores, or values it does not check, never reach the record.
     ("homecare.link_candidates", "scope=facility:3&unread=1&station=x&cursor=1", "scope=all"),
@@ -36,6 +35,14 @@ import mcs_local_chat
 ])
 def test_a_cross_patient_screen_leaves_its_range_and_count(kind, query, channel):
     assert access.fields(kind, query, None, [4, 9, 4]) == {"project_id": None, "shown": 2, "channel": channel}
+
+
+def test_a_module_can_name_only_the_range_fields_applied_by_its_read():
+    params = {"range_fields": ("offset",)}
+    assert access.fields("homecare.synthetic.list", "offset=50&scope=mine", None, [4, 9, 4], **params) == {
+        "project_id": None, "shown": 2, "channel": "scope=all;next_page"}
+    assert access.fields("homecare.synthetic.list", "patient=7", 4, [4], **params) == {
+        "project_id": 4, "patients": [4]}
 
 
 @pytest.mark.parametrize("kind,query", [

@@ -19,6 +19,7 @@ class Probe:
         self.stdin = os.fdopen(sink, 'wb', buffering=0)
         source, sink = os.pipe()
         self.stdout = os.fdopen(source, 'rb', buffering=0)
+        self.stderr = None
         self.output_fd = sink
         os.set_blocking(self.input_fd, False)
         self.request = None
@@ -51,6 +52,31 @@ class Probe:
                 stream.close()
         os.close(self.input_fd)
         os.close(self.output_fd)
+
+
+@pytest.mark.parametrize('finished', [False, True])
+def test_ps_keeps_probe_group_and_only_waits_for_unfinished_child(monkeypatch, finished):
+    events = []
+    source, sink = os.pipe()
+    with os.fdopen(sink, 'wb') as writer:
+        writer.write(b'1234 synthetic-job\n')
+    with os.fdopen(source, 'rb') as output:
+        child = SimpleNamespace(stdin=None, stdout=output, stderr=None, returncode=0 if finished else None,
+                                poll=lambda: child.returncode, kill=lambda: events.append('kill'),
+                                wait=lambda timeout: events.append(('wait', timeout)))
+
+        def spawn(argv, **kwargs):
+            assert argv[0] == '/bin/ps' and argv[-1] == '4001'
+            assert not kwargs.get('start_new_session')
+            return child
+
+        if not finished:
+            clock = iter([0, 5])
+            monkeypatch.setattr(runtime, 'time', SimpleNamespace(monotonic=lambda: next(clock)))
+        monkeypatch.setattr(runtime.subprocess, 'Popen', spawn)
+        assert runtime._process_args(4001) == ((1234, 'synthetic-job') if finished else None)
+        assert output.closed
+    assert events == ([] if finished else ['kill', ('wait', 0.1)])
 
 
 @pytest.fixture

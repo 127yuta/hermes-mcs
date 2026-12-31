@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "手入力の定期処方で、処方日が遅れた日数を参考値として返す",
+  "summary": "手入力で「定期（前回の続き）」を選び、今回の処方日が前回終了の翌日より後の場合、応答の `regular_starts.lines` に日数差 `before_issued_diff` を返します。開始日は自動で入りません。開始日の選択肢も出ません。日数は服薬の中断が確定したことを示しません。",
+  "upgrade": "設定変更は不要です。保存済みの処方、登録の条件、画面の表示は変わりません。",
+  "details": [
+    "前回の確定期間と版、剤内の全行がそろわない場合や、紙の原指示、入力済みの日付、消去、手修正がある場合は日数を返しません。",
+    "処方せんQR・電子お薬手帳QRと前回Doの動作は変わりません。"
+  ],
+  "refs": [
+    "#1735",
+    "mcs/homecare/pharmacy/pharmacy_carryover_registration.py",
+    "tests/homecare/test_pharmacy_manual_reference_gap.py",
+    "docs/specs/pharmacy-regular-start-plan.md"
+  ]
+}

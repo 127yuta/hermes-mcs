@@ -57,10 +57,14 @@ def test_only_a_record_free_of_conversation_text_is_cloud_material(world, purpos
     with homecare_store.transaction(db):
         record = confirmed(world, [used(world, purpose, choice) for purpose in purposes] or None)
     local, _ = short.collect(db, {"id": record})
-    assert local["guidance"] == "合成の説明。"  # ローカルの短縮は今までどおり使える。
+    stored = db.execute("SELECT guidance FROM pharmacy_visit_records WHERE record_id=?", (record,)).fetchone()
+    assert stored["guidance"] == "合成の説明。"
     if allowed:
+        assert local["guidance"] == stored["guidance"]
         assert short.PURPOSE.cloud_read(db, patient, record) == local
     else:
+        # 会話の下書きを採用・編集した記録はローカルの短縮候補からも除く。
+        assert local == {"guidance": "", "consultation": "", "points": ""}
         with pytest.raises(ValueError, match="invalid_fields"):
             sources.report(db, patient, record)
 

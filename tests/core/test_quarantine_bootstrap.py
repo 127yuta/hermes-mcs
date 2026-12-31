@@ -4,6 +4,8 @@
 """
 import json
 import os
+from pathlib import Path
+import stat
 import sys
 
 import pytest
@@ -121,10 +123,51 @@ def test_write_witness_atomic_and_parent_compatible(tmp_path):
                             process_instance_id=INSTANCE,
                             loaded_source_sha256='d' * 64, state='running',
                             observed_at=1000)
-    doc = json.loads(open(path, 'rb').read())
+    doc = json.loads(Path(path).read_bytes())
     assert doc['schema_version'] == 'mcs.quarantine-witness.v3'
     assert doc['receipt_id'] == RECEIPT and doc['pid'] == 1234
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     assert not os.path.exists(path + '.tmp')
+
+
+def test_witness_interrupt_preserves_prior_record_and_unrelated_file(tmp_path, monkeypatch):
+    path = tmp_path / 'witness.json'
+    unrelated = tmp_path / 'witness.json.tmp'
+    path.write_bytes(b'previous')
+    unrelated.write_bytes(b'unrelated')
+
+    def interrupt(staging, target):
+        assert Path(staging).parent == path.parent and Path(target) == path
+        assert stat.S_IMODE(os.stat(staging).st_mode) == 0o600
+        raise KeyboardInterrupt('synthetic interruption')
+
+    monkeypatch.setattr(os, 'replace', interrupt)
+    with pytest.raises(KeyboardInterrupt, match='synthetic interruption'):
+        qb._atomic_write(str(path), b'new')
+    assert path.read_bytes() == b'previous' and unrelated.read_bytes() == b'unrelated'
+    assert set(tmp_path.iterdir()) == {path, unrelated}
+
+
+@pytest.mark.parametrize('failure', ['file', 'directory'])
+def test_witness_only_directory_sync_is_best_effort(tmp_path, monkeypatch, failure):
+    path = tmp_path / 'witness.json'
+    path.write_bytes(b'previous')
+    calls = []
+
+    def sync(fd):
+        calls.append('directory' if stat.S_ISDIR(os.fstat(fd).st_mode) else 'file')
+        if calls[-1] == failure:
+            raise OSError('synthetic sync failure')
+
+    monkeypatch.setattr(os, 'fsync', sync)
+    if failure == 'file':
+        with pytest.raises(OSError, match='synthetic sync failure'):
+            qb._atomic_write(str(path), b'new')
+        assert calls == ['file'] and path.read_bytes() == b'previous'
+    else:
+        qb._atomic_write(str(path), b'new')
+        assert calls == ['file', 'directory'] and path.read_bytes() == b'new'
+    assert list(tmp_path.iterdir()) == [path]
 
 
 def test_append_heartbeat_appends_jsonl(tmp_path):

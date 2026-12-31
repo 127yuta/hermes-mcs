@@ -117,8 +117,12 @@
     "pca": {
       "complex":"continuous_rescue", "source":"rx", "role":"pharmacist", "goal":"edit",
       "steps":["登録済みの持続注射を開く","別紙のPCAを追加","別剤の頓服と区別","訂正を保存"], "fix":"L1.basal_rate",
-      "rows":{"L1":{"rp":1,"slots":[],"show":["合成注射B","全量 1本"],"hide":["1回量"]},
-              "L3":{"rp":2,"slots":[],"show":["合成頓用F","3回分"],"hide":["PCA","流量"]}},
+      "rows":{"L1":{"rp":1,"slots":[],"show":["合成注射B","全量 1本"],"hide":["1回量"],
+                    "injection":{"show":["全量 1本","追加指示1で投与方法を確認","追加指示2（麻薬PCA）","薬剤師未確認（要確認）"],
+                                 "hide":["追加指示2で投与方法を確認","投与量の記載なし"]}},
+              "L2":{"rp":1,"slots":[],"show":["合成希釈液D","全量 1袋"],"hide":["1回量"],
+                    "injection":{"show":["全量 1袋","注射の追加指示に投与量の記載なし"],"hide":["追加指示1","追加指示2","PCA"]}},
+              "L3":{"rp":2,"slots":[],"show":["合成頓用F","3回分"],"hide":["PCA","流量"],"caption":["3回分"]}},
       "instructions":[{"show":["1行目 合成注射B","持続静注","流量 0.4mL/時間"],"hide":["合成頓用F"]},
                       {"show":["1行目 合成注射B","PCAあり","ロックアウト時間 15分"],"hide":["合成頓用F","PCAなし"]}]
     },
@@ -142,6 +146,207 @@
       "entry":"I", "source":"handbook", "role":"pharmacist", "goal":"link",
       "steps":["登録済みの処方に手帳を照合","処方と調剤記録を保つ"], "fix":"L1.link",
       "rows":{"L1":{"rp":1,"slots":[],"show":["2錠","14日分"],"hide":["10日分"]}}
+    }
+  },
+  "rework_spec": {
+    "baseline_sha": "50560742784296d06087702d415843d8a5ee2a84",
+    "production_logging": false,
+    "metric_keys": [
+      "drug_researches",
+      "repeated_days_or_usage_entries",
+      "unintended_return_to_same_missing",
+      "reselected_hidden_targets",
+      "panel_toggles"
+    ],
+    "safety_reference_key": "safety_reference_trips",
+    "measurement_state": "現行版での各シナリオの探し直し回数は未測定のため null で固定し、0（実測ゼロ）と混同しない。実測値は #1736〜#1742 の実装時に記録する。",
+    "note": "現場での探し直し6シナリオ（#1736〜#1742受入用）。同じ指示の参照往復は安全確認として探し直し指標と区別し、利用者の行動ログを本番に追加しない。"
+  },
+  "rework_scenarios": {
+    "mixed_days_do": {
+      "order": 1,
+      "title": "7/14/28日混在のDo",
+      "issue_refs": ["#1736", "#1737"],
+      "source": "copy",
+      "role": "pharmacist",
+      "goal": "create",
+      "start": "前回Do（RP1=7日・曜日指定あり、RP2=14日、RP3=28日）から14日分のRP2だけを21日分へ変更する。",
+      "expected_target_keys": ["L2"],
+      "remaining": 0,
+      "steps": ["前回Doを開く", "曜日指定のあるRP1と28日分のRP3を除きRP2のみ対象にする", "RP2を21日分へ反映して登録"],
+      "fix": "L2.days",
+      "rows": {
+        "L1": {"rp": 1, "slots": [], "show": ["合成混在錠A", "7日分"], "hide": ["21日分", "28日分"], "caption": ["1日量 1錠", "7日分"], "outside_reason": "日ごとの指示を確認"},
+        "L2": {"rp": 2, "slots": ["morning"], "show": ["合成混在錠B", "21日分"], "hide": ["7日分", "28日分"]},
+        "L3": {"rp": 3, "slots": ["morning"], "show": ["合成混在錠C", "28日分"], "hide": ["7日分", "21日分"]}
+      },
+      "instructions": [
+        {"show": ["剤1", "曜日指定", "月・木"], "hide": ["剤2", "剤3"]}
+      ],
+      "rework_metrics": {
+        "drug_researches": null,
+        "repeated_days_or_usage_entries": null,
+        "unintended_return_to_same_missing": null,
+        "reselected_hidden_targets": null,
+        "panel_toggles": null,
+        "safety_reference_trips": null
+      },
+      "baseline_gap": "現行の日数一括は構造化追加指示の照合と日数別絞り込みが未対応。操作回数の実測は #1736・#1737 で有効化する。"
+    },
+    "fix_second_of_four": {
+      "order": 2,
+      "title": "4件中2番目を先に直す",
+      "issue_refs": ["#1738"],
+      "source": "handbook",
+      "role": "clerk",
+      "goal": "edit",
+      "start": "未入力が4件（L1・L2・L3・L4）ある登録済み処方で、2番目のL2を先に訂正する。",
+      "expected_target_keys": ["L2"],
+      "next_expected_keys": ["L3", "L4", "L1"],
+      "remaining": 3,
+      "steps": ["4件の未入力のうちL2を開く", "L2を訂正する", "先頭L1へ意図せず戻らず次のL3へ進む"],
+      "fix": "L2.amount",
+      "rows": {
+        "L1": {"rp": 1, "slots": ["morning"], "show": ["合成四件錠01", "7日分"], "hide": ["14日分"]},
+        "L2": {"rp": 2, "slots": ["morning"], "show": ["合成四件錠02", "2錠"], "hide": ["99錠"]},
+        "L3": {"rp": 3, "slots": ["morning"], "show": ["合成四件錠03", "7日分"], "hide": ["14日分"]},
+        "L4": {"rp": 4, "slots": ["morning"], "show": ["合成四件錠04", "7日分"], "hide": ["14日分"]}
+      },
+      "rework_metrics": {
+        "drug_researches": null,
+        "repeated_days_or_usage_entries": null,
+        "unintended_return_to_same_missing": null,
+        "reselected_hidden_targets": null,
+        "panel_toggles": null,
+        "safety_reference_trips": null
+      },
+      "baseline_gap": "修正位置からの前後移動と別ページの調剤指示復帰は #1738 で有効化する。"
+    },
+    "sixty_morning_only": {
+      "order": 3,
+      "title": "60薬から朝だけの対象を選ぶ",
+      "issue_refs": ["#1739"],
+      "source": "handbook",
+      "role": "pharmacist",
+      "goal": "create",
+      "start": "60薬（30剤×2薬、奇数行は朝のみ・偶数行は朝夕）から朝だけのL1・L3を一包化群に選ぶ。",
+      "expected_target_keys": ["L1", "L3"],
+      "remaining": 0,
+      "steps": ["60薬を読み込む", "朝だけの対象を絞り込みL1・L3を選ぶ", "選択中の群を維持して登録"],
+      "fix": "L3.one_pack",
+      "groups": {"一包化1　合成朝包": [1, 3]},
+      "rows": {
+        "L1": {"rp": 1, "slots": ["morning"], "show": ["見本朝錠01", "合成朝包"], "hide": ["夕"]},
+        "L2": {"rp": 1, "slots": ["morning", "evening"], "show": ["見本朝夕錠02"], "hide": ["合成朝包"]},
+        "L3": {"rp": 2, "slots": ["morning"], "show": ["見本朝錠03", "合成朝包"], "hide": ["夕"]},
+        "L60": {"rp": 30, "slots": ["morning", "evening"], "show": ["見本朝夕錠60"], "hide": ["合成朝包"]}
+      },
+      "rework_metrics": {
+        "drug_researches": null,
+        "repeated_days_or_usage_entries": null,
+        "unintended_return_to_same_missing": null,
+        "reselected_hidden_targets": null,
+        "panel_toggles": null,
+        "safety_reference_trips": null
+      },
+      "baseline_gap": "60薬での対象薬絞込みと選択済み群の可視維持は #1739 で有効化する。"
+    },
+    "midway_separate_pack": {
+      "order": 4,
+      "title": "途中から別包",
+      "issue_refs": ["#1740"],
+      "source": "rx",
+      "role": "pharmacist",
+      "goal": "edit",
+      "start": "14日分の朝夕内服で、前半7日は一包化、後半7日は朝のみ別包へ切り替える。",
+      "expected_target_keys": ["L1"],
+      "remaining": 0,
+      "steps": ["14日分の処方を開く", "前半の一包化と後半の朝別包を同時点で確認", "訂正を保存"],
+      "fix": "L1.packing",
+      "rows": {
+        "L1": {
+          "rp": 1,
+          "slots": ["morning", "evening"],
+          "show": ["合成途中錠A", "14日分"],
+          "hide": ["7日分"],
+          "marks": {
+            "morning": {"show": ["一包化", "2026-12-20", "2026-12-26", "別包", "2026-12-27", "2027-01-02"], "hide": ["粉砕"]},
+            "evening": {"show": ["一包化", "2026-12-20", "2026-12-26"], "hide": ["別包", "2026-12-27"]}
+          }
+        }
+      },
+      "instructions": [
+        {"show": ["1行目 合成途中錠A", "一包化", "朝", "夕", "適用開始 2026-12-20", "適用終了 2026-12-26"], "hide": ["別包"]},
+        {"show": ["1行目 合成途中錠A", "別包", "朝", "適用開始 2026-12-27", "適用終了 2027-01-02"], "hide": ["夕"]}
+      ],
+      "rework_metrics": {
+        "drug_researches": null,
+        "repeated_days_or_usage_entries": null,
+        "unintended_return_to_same_missing": null,
+        "reselected_hidden_targets": null,
+        "panel_toggles": null,
+        "safety_reference_trips": null
+      },
+      "baseline_gap": "切替日の前後を朝・夕など同じ時点で並べて比較する表示は #1740 で有効化する。"
+    },
+    "repeat_usage_six_rps": {
+      "order": 5,
+      "title": "同じ正式用法を6剤に入力",
+      "issue_refs": ["#1741"],
+      "source": "manual",
+      "role": "clerk",
+      "goal": "create",
+      "start": "6剤6薬を手入力し、剤1で選んだ正式用法（1日1回朝食後）を剤2〜剤6にも適用する。",
+      "expected_target_keys": ["L1", "L2", "L3", "L4", "L5", "L6"],
+      "remaining": 0,
+      "steps": ["剤1で正式用法を選択", "剤2〜剤6へ同じ正式用法を適用", "全6剤を確認して登録"],
+      "fix": "L6.usage",
+      "rows": {
+        "L1": {"rp": 1, "slots": ["morning"], "show": ["合成反復錠01", "１日１回朝食後", "7日分"], "hide": ["夕食後"]},
+        "L2": {"rp": 2, "slots": ["morning"], "show": ["合成反復錠02", "１日１回朝食後", "7日分"], "hide": ["夕食後"]},
+        "L6": {"rp": 6, "slots": ["morning"], "show": ["合成反復錠06", "１日１回朝食後", "7日分"], "hide": ["夕食後"]}
+      },
+      "rework_metrics": {
+        "drug_researches": null,
+        "repeated_days_or_usage_entries": null,
+        "unintended_return_to_same_missing": null,
+        "reselected_hidden_targets": null,
+        "panel_toggles": null,
+        "safety_reference_trips": null
+      },
+      "baseline_gap": "同じ処方内で選んだ正式用法を次剤の候補として呼び出す機能は #1741 で有効化する。"
+    },
+    "unequal_missing_mid_code": {
+      "order": 6,
+      "title": "不均等量の中央コード欠損",
+      "issue_refs": ["#1742"],
+      "source": "rx",
+      "role": "pharmacist",
+      "goal": "blocked",
+      "start": "不均等用量（1日量3錠、C1=1錠・中央時点コード空欄=0.5錠・C3=1.5錠）の原表記を保ち、未確定1件として止める。",
+      "expected_target_keys": ["L1"],
+      "remaining": 1,
+      "steps": ["中央時点コード欠損の不均等処方を読み込む", "欠損箇所が時点コード空欄で保たれ表外扱いになることを確認", "推測補完せず保留する"],
+      "fix": "L1.portions",
+      "rows": {
+        "L1": {
+          "rp": 1,
+          "slots": [],
+          "show": ["合成不均等錠A", "1日量 3錠", "不均等 1錠（時点コード C1）・0.5錠（時点コード 空欄）・1.5錠（時点コード C3）"],
+          "hide": ["時点コード C2", "1回量 3錠"],
+          "caption": ["1日量 3錠", "不均等 1錠（時点コード C1）・0.5錠（時点コード 空欄）・1.5錠（時点コード C3）"],
+          "outside_reason": "表のどの時点か特定できません"
+        }
+      },
+      "rework_metrics": {
+        "drug_researches": null,
+        "repeated_days_or_usage_entries": null,
+        "unintended_return_to_same_missing": null,
+        "reselected_hidden_targets": null,
+        "panel_toggles": null,
+        "safety_reference_trips": null
+      },
+      "baseline_gap": "不均等用量の各回への元時点・単位表示と1日量ずれの入力中警告は #1742 で有効化する。"
     }
   }
 }

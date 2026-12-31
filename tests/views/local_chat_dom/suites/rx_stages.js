@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {button, content, document, settle, StubEvent} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
+const {rxWorkspaceHarness, rxPreviousRecord, rxReviewLinks} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 function checkStage(form, key, index) {
@@ -68,10 +68,13 @@ async function checkCorrectionStages() {
     for (const panel of form.querySelectorAll(".tabbed-panel")) panel.classList.add("tabbed-panel");
     const tabs = checkStage(form, "lines", 1);
     const data = JSON.stringify(form.grid.collect());
+    const summary = form.querySelector(".rx-entry-summary"), requests = h.posts.length;
     tabs.children[2].click();
     tabs.children[0].click();
     checkStage(form, "reception", 0);
     assert.equal(JSON.stringify(form.grid.collect()), data);
+    assert.ok(form.querySelector(".rx-entry-summary") === summary);
+    assert.equal(h.posts.length, requests);
     const amount = form.grid.rows()[0].inputs.amount;
     h.type(form, "", amount);
     form.querySelector('[data-rx-view="dose"]').click();
@@ -116,9 +119,20 @@ async function checkDoseReviewReturn() {
       else {
         assert.equal(document.activeElement, expected);
         assert.equal(form.querySelector(".rx-view-body").hidden, true);
+        h.type(form, "修正したコメント", form.grid.rows()[1].more.comment);
+        let returning;
+        h.review(options => {
+          returning = rxReviewLinks(options).filter(link => link.dataset.reviewReturn);
+          return null;
+        });
+        await form.onsubmit({preventDefault() {}});
+        assert.equal(returning.length, 1);
+        assert.ok(returning[0].textContent.includes(expected.value));
+        assert.equal(h.updated().length, 0);
       }
     } finally {h.restore();}
   }
 }
 
 module.exports = [checkPrescriptionStages, checkCorrectionStages, checkDoseReviewReturn].map(check => whenPharmacy(collected(check.name, check)));
+module.exports.push(whenPharmacy(collected("1790 照会回答の変更後も別の薬の未反映の指示へ戻る", require("../rx_split_return"))));

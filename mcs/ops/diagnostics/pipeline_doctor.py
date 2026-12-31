@@ -92,7 +92,7 @@ _ATTENTION = ("stalled", "degraded", "unknown")
 _CLOUD_MODEL_PREFIXES = ("claude-", "gpt-")
 # The fixed codes a context pass record may carry (cloud_backlog_codes._context_pass_observation); any
 # other value in the log is reported as "unclassified", so no free text reaches the report.
-_PASS_CODES = cloud_backlog_codes._CONTEXT_PASS_REASONS | cloud_send_admission.REFUSAL_CODES
+_PASS_CODES = cloud_backlog_codes._CONTEXT_PASS_REASONS | cloud_send_admission.refusal_codes()
 # "error": a pass that ended in an exception (a busy database) and is retried in seconds; it saved nothing,
 # so it is counted with the passes that did no work, never as a failure
 _PASS_STATUSES = frozenset({"complete", "deferred", "source_changed", "error"})

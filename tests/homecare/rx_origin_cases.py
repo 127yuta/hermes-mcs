@@ -105,9 +105,10 @@ def cases(raw):
                                           ("refill", "5081220", "1", "3"), ("residual", "5081220", "2", "2")):
         result[key] = rx(header + [f"52,{expiry}", f"62,{residual}", f"64,{refill}"] + redemption + oral + brand,
                          counts=inspect)
-    decimal = (Line("合成先発錠５ｍｇ", "690000011", "2.00", 14),)
+    decimal_original = (Line("合成先発錠５ｍｇ", "690000011", "2.00", 14),)
+    decimal_entered = (Line("合成先発錠５ｍｇ", "690000011", "2", 14),)
     result["decimal"] = rx(header + redemption + oral + ["201,1,1,1,2,690000011,合成先発錠５ｍｇ,2.00,1,錠"],
-                           original=decimal, entered=decimal, counts=inspect)
+                           original=decimal_original, entered=decimal_entered, counts=inspect)
 
     # 同じ医療機関で別医師、同日でも受付が別の2件。医師の区切りと調剤情報の区切りを混同しない。
     two = Counts(2, 2, 0, 2)

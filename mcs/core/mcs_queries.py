@@ -28,7 +28,7 @@ import fetch_job_kinds
 from inference_version import (CURRENT_VERSION, current_meta_pred, is_current, read_version,  # noqa: F401 - extraction_audit
                                valid_meta_pred)
 from patient_context import merged_context
-from semantic_projection import PROJECTION_VERSION
+from projection_version import PROJECTION_VERSION
 from extraction_predicates import (EXTRACT_FEEDBACK_KIND, FACT_KINDS, FACT_KINDS_SQL, _newer_marked_extract,
                                    current_extract_pred, current_fact_pred, current_v4_id, json_or_null)
 from karte_summary_queries import karte_source_record, karte_summary_bound

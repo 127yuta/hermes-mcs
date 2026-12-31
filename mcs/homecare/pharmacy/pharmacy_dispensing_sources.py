@@ -335,6 +335,38 @@ def outdated_sources(db, patient_id, headers):
     return stale_links(db, links, records)
 
 
+def _reviewed_for_prescription(db, patient_id, prescription_id):
+    """Read explicit pairs in the caller's scoped snapshot, including the seal just before a forced recheck."""
+    rows = db.execute("""
+        SELECT d.patient_id,d.read_source_id,d.dispensed_on,d.state,d.version,v.version AS linked_version,
+               v.prescription_version,e.prescription_position,e.prescription_line_digest,e.source_position,
+               e.unmatched_reason
+        FROM pharmacy_dispensing_sources d
+        JOIN pharmacy_read_sources r USING(read_source_id,patient_id)
+        JOIN pharmacy_dispensing_source_versions seal USING(read_source_id,version,state)
+        JOIN pharmacy_dispensing_source_versions v ON v.read_source_id=d.read_source_id AND v.state='linked'
+            AND v.version=CASE WHEN d.state='stale' THEN d.version-1 ELSE d.version END
+        JOIN pharmacy_dispensing_source_pairs e ON e.read_source_id=v.read_source_id AND e.version=v.version
+        JOIN pharmacy_prescriptions p ON p.prescription_id=v.prescription_id AND p.patient_id=d.patient_id
+        WHERE d.patient_id=? AND v.prescription_id=? AND p.voided_at IS NULL AND d.state IN ('linked','stale')
+            AND r.released_at IS NULL AND r.read_source_kind='techo'
+        ORDER BY d.dispensed_on,d.read_source_id,e.prescription_position,e.source_position""",
+        (patient_id, prescription_id))
+    documents = {}
+    for row in rows:
+        key = row["read_source_id"]
+        if key not in documents:
+            documents[key] = {name: row[name] for name in (
+                "patient_id", "read_source_id", "dispensed_on", "state", "version", "linked_version", "prescription_version")}
+            documents[key]["pairs"] = []
+        documents[key]["pairs"].append({name: row[name] for name in (
+            "prescription_position", "prescription_line_digest", "source_position", "unmatched_reason")})
+    outdated = outdated_sources(db, patient_id, documents.values())
+    for key in outdated:
+        documents[key]["state"] = "stale"
+    return _with_lines(db, documents.values())
+
+
 def _link(db, header, prescription_id, version, pairs):
     rx, target = comparison_target(db, header["patient_id"], header["dispensed_on"], prescription_id, version)
     source = {row[0] for row in db.execute("SELECT position FROM pharmacy_dispensing_source_lines WHERE read_source_id=?",
@@ -378,6 +410,10 @@ def append_version_tx(db, registry, patient_id, read_source_id, *, actor, allowe
                                        prescription_version=prescription_version, pairs=pairs)
     cleaned_instructions = None
     if instructions is not None:
+        # Notebook edits have no minute-capable writer. Linking without replacing the edition stays possible.
+        instruction_store.attach(db, "dispensing", [header])
+        if instruction_rules.has_prn_interval_minutes(header.get("instructions")):
+            raise ValueError("stale_client")
         source_rows = [dict(row) for row in db.execute(
             "SELECT rp_no,form FROM pharmacy_dispensing_source_lines WHERE read_source_id=? ORDER BY position",
             (read_source_id,))]
