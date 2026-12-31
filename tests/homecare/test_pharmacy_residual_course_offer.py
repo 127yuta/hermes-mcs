@@ -262,19 +262,35 @@ class ResidualCourseOffer(TestCase):
 
         self.fresh()
         rx = self.prescription(_drug(), _drug("合成薬B", rp_no=2, drug_code="690000002"))
-        first = self.count(15)
+        first_visit = visits.create(self.db, kit.REGISTRY, {"patient_id": self.pid, "visit_date": "2027-01-01",
+                                    "kind": "pharmacy.home_visit"}, actor=self.actor)
+        first = self.count(15, visit_id=first_visit["visit_id"])
         offered = self.offer(rx)
         # 別の薬の残薬は、案の版を変えない。
         self.count(9, drug_name="合成薬B", drug_code="690000002")
         self.assertEqual(self.offer(rx)["revision"], offered["revision"])
         self.assertNotEqual(self.offer(rx, actor=self.actor + 1)["revision"], offered["revision"])
-        # 同じ量の数え直しは新しい版。古い残薬を指定すると保留になる。
-        second = self.count(15)
+        # 同じ量の数え直しは、実測日が確かなら新しい版。古い残薬を指定すると保留になる。
+        second_visit = visits.create(self.db, kit.REGISTRY, {"patient_id": self.pid, "visit_date": "2027-01-02",
+                                     "kind": "pharmacy.home_visit"}, actor=self.actor)
+        second = self.count(15, visit_id=second_visit["visit_id"])
         recounted = self.offer(rx)
         self.assertEqual((recounted["item_key"], recounted["requested_days"]), (second["item_key"], 21))
         self.assertNotEqual(recounted["revision"], offered["revision"])
         old = self.offer(rx, item_key=first["item_key"])
         self.assertEqual((old["reason"], old["periods"]), ("recounted", {}))
+
+    def test_unordered_recounts_are_neither_automatic_candidates_nor_measurable_offers(self):
+        rx = self.prescription()
+        first = self.count(15)
+        second = self.count(15)
+        result = self.offer(rx)
+        self.assertEqual((result["item_key"], result["status"], result["reason"], result["periods"]),
+                         (None, "review", "no_item", {}))
+        for item in (first, second):
+            chosen = self.offer(rx, item_key=item["item_key"])
+            self.assertEqual((chosen["status"], chosen["reason"], chosen["requested_days"], chosen["periods"]),
+                             ("review", "recounted", None, {}))
 
     def test_an_answer_not_yet_reflected_is_not_reduced_twice(self):
         # 回答どおりに処方を直し、照会の結果を確定する前でも引き直さない。変えていない薬は提案する。

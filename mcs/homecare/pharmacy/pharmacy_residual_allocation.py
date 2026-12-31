@@ -392,13 +392,30 @@ def drafts(db, rx, original, items, requests, *, courses):
             raise InvalidFields(["draft_uses"])
         row = by_item[req["item_key"]]
         require_same_version(row, req.get("item_version"))
+        recount_review = False
         try:
             plan = residuals._plan(db, row, rx, req, row["uses"], courses=courses)
         except Conflict as error:
-            if str(error) != "residual_amount_exceeds":
+            if str(error) == "residual_amount_exceeds":
+                # 紙へ写した数量の事実を読み飛ばさない。保存・試算の上限は残しつつ、照合中の下書きは事実として比較へ残す。
+                plan = {"line_no": error.line_no, "used_quantity": error.used_quantity}
+            elif str(error) == "residual_recounted":
+                # 新旧不明の記録は保存させないが、編集中の数量と既存履歴を混ぜないために行だけは照合へ残す。
+                lines = residuals.matching_lines(row, rx)
+                number = req.get("line_no", next(iter(lines)) if len(lines) == 1 else None)
+                if type(number) is not int or number not in lines:
+                    raise InvalidFields(["line_no"])
+                if "used_quantity" in req:
+                    amount = req["used_quantity"]
+                else:
+                    daily = lines[number].get("daily_quantity")
+                    amount = daily * req["days"] if daily and type(req.get("days")) is int else None
+                if not residuals.quantity(amount):
+                    raise InvalidFields(["used_quantity"])
+                plan = {"line_no": number, "used_quantity": amount}
+                recount_review = True
+            else:
                 raise
-            # 紙へ写した数量の事実を読み飛ばさない。保存・試算の上限は残しつつ、照合中の下書きは事実として比較へ残す。
-            plan = {"line_no": error.line_no, "used_quantity": error.used_quantity}
         balance = row["remaining"]
         if balance is None or _uncertain(plan["used_quantity"]):
             raise InvalidFields(["used_quantity"])
@@ -411,6 +428,8 @@ def drafts(db, rx, original, items, requests, *, courses):
         seen.add(row["item_key"])
         products.append(target)
         reasons = [] if row["drug_code"] else ["name_only"]
+        if recount_review:
+            reasons.append("recounted")
         if not _same_unit(row, target):
             reasons.append("check_unit")
         result.append({"item_key": row["item_key"], "item_version": row["version"], "line_key": target["line_key"],

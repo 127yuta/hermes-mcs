@@ -1,4 +1,5 @@
 """残薬の充当、交付、予定、情報提供を一時台帳の合成データで分けて照合する。"""
+from datetime import date, timedelta
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -62,6 +63,7 @@ class ResidualReconciliation(TestCase):
         self.actor, self.patient = kit.staff_and_patient(self.db)
         homecare_links.link(self.db, self.patient, 11, actor=self.actor)
         self.ctx = {"staff_id": self.actor, "auth_method": "session", "resident": True}
+        self.count_sequence = 0
 
     def issue(self, *lines, **extra):
         values = {"patient_id": self.patient, "issued_on": DAY, "institution": "合成医院",
@@ -70,6 +72,12 @@ class ResidualReconciliation(TestCase):
                                     expected_digest=prescriptions.draft(self.db, values)["digest"])
 
     def count(self, amount=7, **extra):
+        if "visit_id" not in extra:
+            day = (date(2026, 12, 1) + timedelta(days=self.count_sequence)).isoformat()
+            self.count_sequence += 1
+            visit = visits.create(self.db, kit.REGISTRY, {"patient_id": self.patient, "visit_date": day,
+                                  "kind": "pharmacy.home_visit"}, actor=self.actor)
+            extra["visit_id"] = visit["visit_id"]
         values = {"patient_id": self.patient, "drug_name": "合成薬A", "code_system": "mhlw_medicine",
                   "drug_code": "690000001", "quantity": amount, "unit": "錠", "reuse": True,
                   "storage": "合成の保管", "appearance": "合成の外観", "reason": "surplus", **extra}
@@ -1349,6 +1357,16 @@ class ResidualReconciliation(TestCase):
         two = self.issue(drug(), drug(drug_name="合成薬B", drug_code="690000002"), institution="合成別紙")
         self.resolve(two, two, residual_item_key=unrelated["item_key"])
         self.assertIsNone(self.read(two, **zero)["lines"][0]["prior_inquiry_id"])
+
+    def test_an_unordered_recount_draft_stays_a_recheck_fact_instead_of_stopping_the_read(self):
+        rx = self.issue()
+        first = self.count(14, visit_id=None)
+        second = self.count(14, visit_id=None)
+        for item in (first, second):
+            result = self.read(rx, draft_uses=[draft(item, used_quantity=7)])
+            use, = result["draft_uses"]
+            self.assertEqual((use["state"], use["used_quantity"]), ("recheck", 7))
+            self.assertIn("recounted", use["reasons"])
 
     def test_prn_delivery_is_compared_to_the_reflected_count(self):
         rx = self.issue(line(form="2", times=7))

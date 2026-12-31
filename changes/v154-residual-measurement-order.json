@@ -1,0 +1,23 @@
+{
+  "category": "fixed",
+  "title": "残薬の再計数順を訪問の実施記録で確認",
+  "summary": "同じ薬を複数回数えた場合、予定時刻や登録順では新旧を決めず、実施記録で前後が確かめられるときだけ新しい実測として扱います。順序や対象が確かめられない記録は残したまま確認対象にし、自動候補や活用確定には使いません。",
+  "upgrade": "追加操作は不要です。既存の記録は書き換えず、新旧を確かめられない記録は確認できるまで活用できません。",
+  "details": [
+    "実施した訪問の終了日時が別の計数の開始日時より前と確かめられる場合だけ再計数とし、訪問外、日時不明、同時刻、取消済み、実施時刻の欠けた記録では新旧を決めません。",
+    "実測0と未計数を区別し、別の規格・単位は同じ対象の再計数にしません。保管場所が異なる場合は、現物確認で別の場所と確かめられるときだけ分け、片方が不明な場合や確認がない場合は対象が同じか確認します。",
+    "一覧、訪問前、残薬根拠、活用案、試算、確定で同じ新旧判定を使い、確定処理は直前の状態を読み直します。ページ境界のある一覧でも患者ごとの履歴をまとめて照合します。",
+    "取消済み訪問の計数に有効な活用が残っている間は、以前の残数を自動で復活させません。最後の活用取消後に限り、確かめられる前の計数を再利用できます。"
+  ],
+  "refs": [
+    "#2005",
+    "mcs/homecare/pharmacy/pharmacy_residuals.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_course_offer.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_evidence.py",
+    "mcs/views/local_chat/pharmacy_previsit.js",
+    "mcs/views/local_chat/pharmacy_residuals.js",
+    "mcs/homecare/pharmacy/pharmacy_residual_allocation.py",
+    "mcs/homecare/pharmacy/pharmacy_evidence_recheck.py",
+    "mcs/homecare/pharmacy/pharmacy_evidence_snapshot.py"
+  ]
+}

@@ -7,6 +7,8 @@
 活用量、日付の案、処方、選択は別の subTest で確かめる。"""
 from unittest import TestCase
 
+import homecare_testkit as kit
+import homecare_visits
 import test_pharmacy_residual_course_session as session
 
 DAY, END, A, ROOM = session.DAY, session.END, session.A, session.ROOM
@@ -115,8 +117,12 @@ class ResidualCourseUse(TestCase):
     def test_another_record_of_the_same_product_proposes_no_dates(self):
         self.choose_residual_first()
         chosen = self.stock
+        later_visit = homecare_visits.create(self.db, kit.REGISTRY, {"patient_id": self.pid,
+                                             "visit_date": "2027-01-02", "kind": "pharmacy.home_visit"},
+                                            actor=self.pharmacist)
         self.stock = self.ok("事務", "residual.save", {"values": {
-            "patient_id": self.pid, "drug_name": A, "code_system": "mhlw_medicine", "drug_code": "690000001",
+            "patient_id": self.pid, "visit_id": later_visit["visit_id"], "drug_name": A,
+            "code_system": "mhlw_medicine", "drug_code": "690000001",
             "quantity": 15, "unit": "錠", "reuse": True}})["record"]
         self.assertNotEqual(self.stock["item_key"], chosen["item_key"])
         # 後から数えた明細があると、選んだ元の明細は使えない。

@@ -1,5 +1,6 @@
 """残薬活用の二重控除、薬の同一性、日数案と確定の分離。"""
 from copy import deepcopy
+import json
 
 import pytest
 
@@ -345,8 +346,10 @@ def test_name_fallback_without_daily_quantity_has_no_plan(world):
 
 
 def test_name_only_match_never_converts_days_but_keeps_quantity_and_cancel(world):
-    db, actor, clerk, _, record = world
+    db, actor, clerk, row, record = world
     pid = record["patient_id"]
+    pharmacy_api.write(db, "residual.remove", {"item_key": row["item_key"], "expected_version": row["version"],
+                                              "reason": "合成の訂正"}, actor=clerk)
     saved = pharmacy_api.write(db, "residual.save", {"values": {
         "patient_id": pid, "drug_name": "合成薬A", "quantity": 6, "unit": "錠", "reuse": True}}, actor=clerk)["record"]
     for op in ("preview", "use"):
@@ -367,12 +370,18 @@ def test_adding_a_product_code_does_not_let_a_recount_charge_the_same_prescripti
     pid = row["patient_id"]
     drug = "合成薬B"
     old = historical(db, {"patient_id": pid, "issued_on": "2026-12-11", "lines": [{"drug_name": drug}]}, actor=actor)
-    values = {"patient_id": pid, "drug_name": drug, "quantity": 3, "unit": "錠", "reuse": True}
+    first_visit = homecare_visits.create(db, kit.REGISTRY, {"patient_id": pid, "visit_date": "2026-12-01",
+                                        "kind": "pharmacy.home_visit"}, actor=actor)
+    later_visit = homecare_visits.create(db, kit.REGISTRY, {"patient_id": pid, "visit_date": "2026-12-08",
+                                        "kind": "pharmacy.home_visit"}, actor=actor)
+    values = {"patient_id": pid, "visit_id": first_visit["visit_id"], "drug_name": drug, "quantity": 3,
+              "unit": "錠", "reuse": True}
     saved = pharmacy_api.write(db, "residual.save", {"values": values}, actor=clerk)["record"]
     used = use(db, actor, saved, old, used_quantity=1)["record"]
     updated = rx.update(db, old["prescription_id"], {"lines": [line(drug, days=3)], "prep_groups": [], "mixes": []},
                         expected_version=old["version"], actor=actor)
-    counted = pharmacy_api.write(db, "residual.save", {"values": {**values, "quantity": 2}}, actor=clerk)["record"]
+    counted = pharmacy_api.write(db, "residual.save", {"values": {**values, "visit_id": later_visit["visit_id"],
+                                                                 "quantity": 2}}, actor=clerk)["record"]
     for op in ("preview", "use"):
         with pytest.raises(ValueError, match="residual_duplicate"):
             use(db, actor, counted, updated, op, used_quantity=1)
@@ -398,19 +407,21 @@ def test_two_coded_products_with_the_same_name_still_have_separate_balances(worl
     assert use(db, actor, second, target, used_quantity=1)["record"]["remaining"] == 13
 
 
-def test_recount_supersedes_without_visit_and_cannot_charge_same_rx_again(world):
+def test_recounts_without_visits_keep_both_histories_unconfirmed(world):
     db, actor, clerk, row, record = world
     used = use(db, actor, row, record, days=1)["record"]
     values = {k: row[k] for k in ("patient_id", "drug_name", "code_system", "drug_code", "reuse", "unit")}
     newer = pharmacy_api.write(db, "residual.save", {"values": {**values, "quantity": 12}}, actor=clerk)["record"]
     latest, older = pharmacy_api.read(db, "residuals", {"patient": row["patient_id"]})["items"]
-    assert older["recounted_on"] and not latest["recounted_on"]
-    with pytest.raises(ValueError, match="residual_duplicate"):
+    assert not older["recounted_on"] and not latest["recounted_on"]
+    assert older["recount_unclear"] and latest["recount_unclear"]
+    assert "order_unclear" in older["recount_unclear_reasons"]
+    with pytest.raises(ValueError, match="residual_recounted"):
         use(db, actor, newer, record, days=1)
     original = use(db, actor, used, record, "cancel-use", reason="合成の訂正")["record"]
-    with pytest.raises(ValueError, match="residual_recounted"):
-        use(db, actor, original, record, "preview", days=1)
-    assert use(db, actor, newer, record, days=1)["record"]["remaining"] == 10
+    for item in (original, newer):
+        with pytest.raises(ValueError, match="residual_recounted"):
+            use(db, actor, item, record, "preview", days=1)
 
 
 def test_multiple_rps_choose_one_and_compare_content(world):
@@ -489,17 +500,18 @@ def test_cancelled_visit_with_active_use_still_blocks_earlier_count_for_another_
     homecare_visits.update(db, kit.REGISTRY, visit["visit_id"], {"status": "cancelled"},
                            expected_version=visit["version"], actor=actor)
 
-    def recounted_on():
+    def order_state():
         item, = pharmacy_api.read(db, "residuals", {"patient": pid, "id": older["item_key"]})["items"]
-        return item["recounted_on"]
+        return item
 
-    assert recounted_on() == visit["visit_date"]
-    assert pharmacy_api.read(db, "residuals", {"patient": pid, "part": "previsit"})["items"] == []
+    assert order_state()["recounted_on"] is None and order_state()["recount_unclear"]
+    held, = pharmacy_api.read(db, "residuals", {"patient": pid, "part": "previsit"})["items"]
+    assert held["item_key"] == older["item_key"] and held["recount_unclear"]
     for op in ("preview", "use"):
         with pytest.raises(ValueError, match="residual_recounted"):
             use(db, actor, older, other, op, days=7)
     use(db, actor, used, record, "cancel-use", reason="合成の訂正")
-    assert recounted_on() is None
+    assert order_state()["recounted_on"] is None and not order_state()["recount_unclear"]
     reopened, = pharmacy_api.read(db, "residuals", {"patient": pid, "part": "previsit"})["items"]
     assert reopened["item_key"] == older["item_key"]
     assert use(db, actor, older, other, days=7)["record"]["remaining"] == 0
@@ -600,3 +612,290 @@ def test_opening_the_outlook_does_not_repeat_or_change_a_residual_use(world, kin
     # 残薬の使用記録は1件のまま。見通しを開いても控除も処方も増えない。
     assert values == draft and list(db.iterdump()) == stored
     assert used["remaining"] == 8 and len(used["uses"]) == 1
+
+
+def _counted_visit(db, actor, pid, day, start, end=None, *, actual=True):
+    values = {"patient_id": pid, "staff_id": actor, "visit_date": day, "kind": "pharmacy.home_visit", "start_time": start}
+    if actual:
+        values.update(status="done", actual_start_time=start)
+        if end:
+            values["actual_end_time"] = end
+    return homecare_visits.create(db, kit.REGISTRY, values, actor=actor)
+
+
+def _remove_fixture_count(db, actor, row):
+    pharmacy_api.write(db, "residual.remove", {"item_key": row["item_key"], "expected_version": row["version"],
+                                              "reason": "合成の訂正"}, actor=actor)
+
+
+def _save_visit_count(db, actor, row, visit, quantity, **fields):
+    values = {key: row[key] for key in ("patient_id", "drug_name", "code_system", "drug_code", "reuse", "unit")}
+    values.update(fields)
+    return pharmacy_api.write(db, "residual.save", {"values": {**values, "visit_id": visit["visit_id"],
+                                                              "quantity": quantity}}, actor=actor)["record"]
+
+
+def _same_day_pair(db, actor, row, *, actual=True):
+    pid = row["patient_id"]
+    morning = _counted_visit(db, actor, pid, "2026-12-08", "09:00", "09:30", actual=actual)
+    afternoon = _counted_visit(db, actor, pid, "2026-12-08", "15:00", "15:30", actual=actual)
+    return morning, afternoon
+
+
+def _ordered_item(db, pid, item_key):
+    item, = pharmacy_api.read(db, "residuals", {"patient": pid, "id": item_key})["items"]
+    return item
+
+
+def _confirm_place(db, actor, item, visit, place, result="set"):
+    """既存データとして、現行版の残薬を直接確認した場所だけを置く。APIの入力検証はここでは確かめない。"""
+    target = json.dumps([{"item_key": item["item_key"], "item_version": item["version"]}])
+    db.execute("""
+        INSERT INTO pharmacy_home_observations(
+            patient_id,visit_id,visit_version,version,actor_staff_id,observed_at,precision,created_at,
+            source,place_kind,place,starts_on,ends_on,timing,result,note,supersedes,reason,cancelled,targets)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (item["patient_id"], visit["visit_id"], visit["version"], 1, actor, visit["visit_date"] + "T10:00",
+         "minute", 0, "direct", "bag", place, visit["visit_date"], visit["visit_date"], "morning", result, "",
+         None, "", 0, target))
+
+
+@pytest.mark.parametrize("reverse_entry", [False, True])
+def test_actual_afternoon_zero_supersedes_morning_count_in_either_entry_order(world, reverse_entry):
+    db, actor, clerk, row, record = world
+    _remove_fixture_count(db, clerk, row)
+    morning_visit, afternoon_visit = _same_day_pair(db, actor, row)
+
+    def save_counts():
+        counts = {}
+        counts["afternoon"] = _save_visit_count(db, clerk, row, afternoon_visit, 0)
+        counts["morning"] = _save_visit_count(db, clerk, row, morning_visit, 14)
+        return counts
+
+    if reverse_entry:
+        counts = save_counts()
+    else:
+        counts = {"morning": _save_visit_count(db, clerk, row, morning_visit, 14)}
+        counts["afternoon"] = _save_visit_count(db, clerk, row, afternoon_visit, 0)
+    pid = row["patient_id"]
+    morning = _ordered_item(db, pid, counts["morning"]["item_key"])
+    afternoon = _ordered_item(db, pid, counts["afternoon"]["item_key"])
+    assert morning["recounted_on"] == "2026-12-08" and not morning["recount_unclear"]
+    assert afternoon["recounted_on"] is None and not afternoon["recount_unclear"]
+    with pytest.raises(ValueError, match="residual_recounted"):
+        use(db, actor, counts["morning"], record, "preview", days=1)
+    with pytest.raises(ValueError, match="residual_recounted"):
+        use(db, actor, counts["morning"], record, days=1)
+
+
+@pytest.mark.parametrize("reverse_entry", [False, True])
+def test_actual_afternoon_positive_count_is_the_usable_latest_count(world, reverse_entry):
+    db, actor, clerk, row, record = world
+    _remove_fixture_count(db, clerk, row)
+    morning_visit, afternoon_visit = _same_day_pair(db, actor, row)
+    entries = [("afternoon", afternoon_visit, 14), ("morning", morning_visit, 0)] if reverse_entry else [
+        ("morning", morning_visit, 0), ("afternoon", afternoon_visit, 14)]
+    counts = {name: _save_visit_count(db, clerk, row, visit, quantity) for name, visit, quantity in entries}
+    morning = _ordered_item(db, row["patient_id"], counts["morning"]["item_key"])
+    assert morning["recounted_on"] == "2026-12-08"
+    assert use(db, actor, counts["afternoon"], record, days=1)["record"]["remaining"] == 12
+
+
+def test_scheduled_time_alone_leaves_same_day_counts_unconfirmed(world):
+    db, actor, clerk, row, record = world
+    _remove_fixture_count(db, clerk, row)
+    morning_visit, afternoon_visit = _same_day_pair(db, actor, row, actual=False)
+    morning = _save_visit_count(db, clerk, row, morning_visit, 14)
+    afternoon = _save_visit_count(db, clerk, row, afternoon_visit, 0)
+    pid = row["patient_id"]
+    for item in (morning, afternoon):
+        shown = _ordered_item(db, pid, item["item_key"])
+        assert shown["recounted_on"] is None and shown["recount_unclear"]
+        assert "order_unclear" in shown["recount_unclear_reasons"]
+    with pytest.raises(ValueError, match="residual_recounted"):
+        use(db, actor, morning, record, "preview", days=1)
+    page = pharmacy_api.read(db, "residuals", {"patient": pid, "part": "previsit"})
+    assert {item["item_key"] for item in page["items"]} == {morning["item_key"], afternoon["item_key"]}
+    assert all(item["recount_unclear"] for item in page["items"])
+    # 予定時刻を入れ替えても実施記録は増えないので、新旧は変わらない。
+    morning_visit = homecare_visits.update(db, kit.REGISTRY, morning_visit["visit_id"], {"start_time": "15:00"},
+                                           expected_version=morning_visit["version"], actor=actor)
+    afternoon_visit = homecare_visits.update(db, kit.REGISTRY, afternoon_visit["visit_id"], {"start_time": "09:00"},
+                                             expected_version=afternoon_visit["version"], actor=actor)
+    assert all(_ordered_item(db, pid, item["item_key"])["recount_unclear"] for item in (morning, afternoon))
+
+
+def test_take_back_on_an_old_count_does_not_make_it_newer_than_the_latest_measurement(world):
+    db, actor, clerk, row, record = world
+    _remove_fixture_count(db, clerk, row)
+    first_visit = _counted_visit(db, actor, row["patient_id"], "2026-12-01", "09:00", "09:30")
+    latest_visit = _counted_visit(db, actor, row["patient_id"], "2026-12-08", "15:00", "15:30")
+    old = _save_visit_count(db, clerk, row, first_visit, 14)
+    latest = _save_visit_count(db, clerk, row, latest_visit, 14)
+    taken = pharmacy_api.write(db, "residual.take-back", {"item_key": old["item_key"],
+        "expected_version": old["version"], "values": {"taken_at": "2026-12-09T10:00", "taken_by": clerk,
+        "taken_quantity": 2, "disposition": "returned_to", "disposition_to": "合成の返納先"}}, actor=clerk)["record"]
+    shown = _ordered_item(db, row["patient_id"], old["item_key"])
+    current = _ordered_item(db, row["patient_id"], latest["item_key"])
+    assert shown["taken_at"] == taken["taken_at"] and shown["recounted_on"] == "2026-12-08"
+    assert current["recounted_on"] is None and not current["recount_unclear"]
+    previsit = pharmacy_api.read(db, "residuals", {"patient": row["patient_id"], "part": "previsit"})
+    assert [item["item_key"] for item in previsit["items"]] == [latest["item_key"]]
+    assert use(db, actor, latest, record, days=1)["record"]["remaining"] == 12
+
+
+def test_unmeasured_later_count_is_not_a_zero_measurement_and_does_not_supersede(world):
+    db, actor, clerk, row, record = world
+    _remove_fixture_count(db, clerk, row)
+    morning_visit, afternoon_visit = _same_day_pair(db, actor, row)
+    morning = _save_visit_count(db, clerk, row, morning_visit, 14)
+    afternoon = _save_visit_count(db, clerk, row, afternoon_visit, None)
+    shown = _ordered_item(db, row["patient_id"], morning["item_key"])
+    assert shown["recounted_on"] is None and shown["recount_unclear"]
+    assert "unmeasured_recount" in shown["recount_unclear_reasons"]
+    unmeasured = _ordered_item(db, row["patient_id"], afternoon["item_key"])
+    assert unmeasured["quantity"] is None and not unmeasured["recount_unclear"]
+    with pytest.raises(ValueError, match="residual_recounted"):
+        use(db, actor, morning, record, days=1)
+
+
+@pytest.mark.parametrize("start,end", [("09:15", "10:00"), ("09:30", "10:00")])
+def test_overlapping_or_simultaneous_actual_visit_times_leave_recounts_unconfirmed(world, start, end):
+    db, actor, clerk, row, record = world
+    _remove_fixture_count(db, clerk, row)
+    morning_visit = _counted_visit(db, actor, row["patient_id"], "2026-12-08", "09:00", "09:30")
+    later_visit = _counted_visit(db, actor, row["patient_id"], "2026-12-08", start, end)
+    morning = _save_visit_count(db, clerk, row, morning_visit, 14)
+    later = _save_visit_count(db, clerk, row, later_visit, 0)
+    for item in (morning, later):
+        shown = _ordered_item(db, row["patient_id"], item["item_key"])
+        assert shown["recounted_on"] is None and shown["recount_unclear"]
+    with pytest.raises(ValueError, match="residual_recounted"):
+        use(db, actor, morning, record, days=1)
+
+
+def test_missing_actual_time_and_later_correction_change_the_order_basis(world):
+    db, actor, clerk, row, record = world
+    _remove_fixture_count(db, clerk, row)
+    morning_visit, afternoon_visit = _same_day_pair(db, actor, row)
+    # 午後は完了済みでも実施時刻が未記録なら、予定時刻では順序を決めない。
+    afternoon_visit = homecare_visits.update(
+        db, kit.REGISTRY, afternoon_visit["visit_id"], {"actual_start_time": None, "actual_end_time": None},
+        expected_version=afternoon_visit["version"], actor=actor)
+    morning = _save_visit_count(db, clerk, row, morning_visit, 14)
+    _save_visit_count(db, clerk, row, afternoon_visit, 0)
+    shown = _ordered_item(db, row["patient_id"], morning["item_key"])
+    assert shown["recounted_on"] is None and shown["recount_unclear"]
+    before_revision = shown["recount_order_revision"]
+    corrected = homecare_visits.update(
+        db, kit.REGISTRY, afternoon_visit["visit_id"],
+        {"actual_start_time": "15:00", "actual_end_time": "15:30"},
+        expected_version=afternoon_visit["version"], actor=actor)
+    shown = _ordered_item(db, row["patient_id"], morning["item_key"])
+    assert shown["recounted_on"] == "2026-12-08" and not shown["recount_unclear"]
+    assert shown["recount_order_revision"] != before_revision
+    assert corrected["actual_start_time"] == "15:00"
+
+
+def test_stale_preview_is_reread_and_refused_after_a_later_recount(world):
+    db, actor, clerk, row, record = world
+    _remove_fixture_count(db, clerk, row)
+    morning_visit, afternoon_visit = _same_day_pair(db, actor, row)
+    morning = _save_visit_count(db, clerk, row, morning_visit, 14)
+    assert use(db, actor, morning, record, "preview", days=1)["plan"]["suggested_days"] == 1
+    _save_visit_count(db, clerk, row, afternoon_visit, 0)
+    with pytest.raises(ValueError, match="residual_recounted"):
+        use(db, actor, morning, record, days=1)
+
+
+
+
+@pytest.mark.parametrize("changed", [{"drug_code": "690000099"}, {"unit": "包"}])
+def test_different_strength_code_or_unit_is_not_a_recount_of_the_same_target(world, changed):
+    db, actor, clerk, row, record = world
+    _remove_fixture_count(db, clerk, row)
+    morning_visit, afternoon_visit = _same_day_pair(db, actor, row)
+    morning = _save_visit_count(db, clerk, row, morning_visit, 14)
+    fields = dict(changed)
+    if "drug_code" in fields:
+        fields["drug_name"] = row["drug_name"]
+    _save_visit_count(db, clerk, row, afternoon_visit, 0, **fields)
+    shown = _ordered_item(db, row["patient_id"], morning["item_key"])
+    assert shown["recounted_on"] is None and not shown["recount_unclear"]
+    assert use(db, actor, morning, record, days=1)["record"]["remaining"] == 12
+
+
+def test_cancelling_the_later_count_visit_reopens_the_previous_count_only_after_no_use_remains(world):
+    db, actor, clerk, row, record = world
+    _remove_fixture_count(db, clerk, row)
+    morning_visit, afternoon_visit = _same_day_pair(db, actor, row)
+    morning = _save_visit_count(db, clerk, row, morning_visit, 14)
+    _save_visit_count(db, clerk, row, afternoon_visit, 10)
+    shown = _ordered_item(db, row["patient_id"], morning["item_key"])
+    assert shown["recounted_on"] == "2026-12-08"
+    homecare_visits.update(db, kit.REGISTRY, afternoon_visit["visit_id"], {"status": "cancelled"},
+                           expected_version=afternoon_visit["version"], actor=actor)
+    shown = _ordered_item(db, row["patient_id"], morning["item_key"])
+    assert shown["recounted_on"] is None and not shown["recount_unclear"]
+    assert use(db, actor, morning, record, days=1)["record"]["remaining"] == 12
+
+
+def test_distinct_recorded_storage_locations_need_confirmation_before_separating_counts(world):
+    db, actor, clerk, row, record = world
+    _remove_fixture_count(db, clerk, row)
+    morning_visit, afternoon_visit = _same_day_pair(db, actor, row)
+    morning = _save_visit_count(db, clerk, row, morning_visit, 14, storage="合成の自宅")
+    afternoon = _save_visit_count(db, clerk, row, afternoon_visit, 10, storage="合成の薬局")
+    for item in (morning, afternoon):
+        shown = _ordered_item(db, row["patient_id"], item["item_key"])
+        assert shown["recounted_on"] is None and shown["recount_unclear"]
+        assert "storage_unclear" in shown["recount_unclear_reasons"]
+        with pytest.raises(ValueError, match="residual_recounted"):
+            use(db, actor, item, record, days=1)
+
+
+def test_confirmed_distinct_physical_locations_are_separate_counts(world):
+    db, actor, clerk, row, record = world
+    _remove_fixture_count(db, clerk, row)
+    morning_visit, afternoon_visit = _same_day_pair(db, actor, row)
+    morning = _save_visit_count(db, clerk, row, morning_visit, 14, storage="合成の自宅")
+    afternoon = _save_visit_count(db, clerk, row, afternoon_visit, 0, storage="合成の薬局")
+    before = pharmacy_api.read(db, "residuals", {"patient": row["patient_id"], "part": "previsit-count"})["revision"]
+    _confirm_place(db, actor, morning, morning_visit, "合成の自宅")
+    _confirm_place(db, actor, afternoon, afternoon_visit, "合成の薬局")
+    assert pharmacy_api.read(db, "residuals", {"patient": row["patient_id"], "part": "previsit-count"})["revision"] != before
+    for item in (morning, afternoon):
+        shown = _ordered_item(db, row["patient_id"], item["item_key"])
+        assert shown["recounted_on"] is None and not shown["recount_unclear"]
+    assert use(db, actor, morning, record, days=1)["record"]["remaining"] == 12
+
+
+@pytest.mark.parametrize("place,result", [("合成の薬局", "empty"), ("合成の薬局", "unclear"), ("確認できず", "set")])
+def test_empty_or_unknown_direct_observation_does_not_confirm_a_separate_physical_location(world, place, result):
+    db, actor, clerk, row, record = world
+    _remove_fixture_count(db, clerk, row)
+    morning_visit, afternoon_visit = _same_day_pair(db, actor, row)
+    morning = _save_visit_count(db, clerk, row, morning_visit, 14, storage="合成の自宅")
+    afternoon = _save_visit_count(db, clerk, row, afternoon_visit, 10, storage="合成の薬局")
+    _confirm_place(db, actor, morning, morning_visit, "合成の自宅")
+    _confirm_place(db, actor, afternoon, afternoon_visit, place, result)
+    shown = _ordered_item(db, row["patient_id"], morning["item_key"])
+    assert shown["recount_unclear"] and "storage_unclear" in shown["recount_unclear_reasons"]
+    with pytest.raises(ValueError, match="residual_recounted"):
+        use(db, actor, morning, record, days=1)
+
+
+def test_missing_storage_on_one_count_leaves_the_physical_target_unconfirmed(world):
+    db, actor, clerk, row, record = world
+    _remove_fixture_count(db, clerk, row)
+    morning_visit, afternoon_visit = _same_day_pair(db, actor, row)
+    morning = _save_visit_count(db, clerk, row, morning_visit, 14, storage="合成の自宅")
+    afternoon = _save_visit_count(db, clerk, row, afternoon_visit, 10)
+    shown = _ordered_item(db, row["patient_id"], morning["item_key"])
+    assert shown["recounted_on"] is None and shown["recount_unclear"]
+    assert "storage_unclear" in shown["recount_unclear_reasons"]
+    latest = _ordered_item(db, row["patient_id"], afternoon["item_key"])
+    assert latest["recounted_on"] is None and latest["recount_unclear"]
+    for item in (morning, afternoon):
+        with pytest.raises(ValueError, match="residual_recounted"):
+            use(db, actor, item, record, days=1)

@@ -13,6 +13,7 @@ import uuid
 
 import homecare_links
 import homecare_testkit as kit
+import homecare_visits
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import line
 from test_pharmacy_staff_reconciliation_c import Screen
@@ -91,8 +92,12 @@ class ResidualCourseSession(TestCase):
             "request_key": f"{int(time.time() * 1000)}-{uuid.uuid4().hex}"})["record"]
         self.rx = self.ok("薬剤師", "prescription.confirm-periods",
                           {"id": rx["prescription_id"], "expected_version": rx["version"]})["record"]
+        count_visit = homecare_visits.create(self.db, kit.REGISTRY, {"patient_id": self.pid,
+                                             "visit_date": "2027-01-01", "kind": "pharmacy.home_visit"},
+                                            actor=self.pharmacist)
         self.stock = self.ok("事務", "residual.save", {"values": {
-            "patient_id": self.pid, "drug_name": A, "code_system": "mhlw_medicine", "drug_code": "690000001",
+            "patient_id": self.pid, "visit_id": count_visit["visit_id"], "drug_name": A,
+            "code_system": "mhlw_medicine", "drug_code": "690000001",
             "quantity": stock, "unit": "錠", "reuse": True}})["record"]
 
     def answer_21_days(self):

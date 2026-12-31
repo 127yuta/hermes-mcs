@@ -279,6 +279,8 @@ function residualEntry(row, reload) {
   } else if (row.recounted_on) {
     const [year, month, day] = row.recounted_on.split("-");
     node.append(el("p", year + "年" + Number(month) + "月" + Number(day) + "日に数え直しています。", "hc-caution"));
+  } else if (row.recount_unclear) {
+    node.append(el("p", "どちらが新しい実測か確認してください。確認できるまで活用しません。", "hc-caution"));
   } else if (row.reuse && !row.taken_at && row.remaining > 0) {
     node.append(restrictToActor(rxPaperAction("使った残薬を記録", () => residualUseForm(row, reload)),
       () => hc.resident && rxProfession()));
@@ -1113,7 +1115,7 @@ function residualCourseControl(rx, position, current, answer, invalidate, eviden
       display(offer, request, live);
       for (const item of counts) {
         if (!item.candidate_lines.includes(position) || !item.reuse || item.removed || item.taken_at ||
-            item.recounted_on || item.visit_status === "cancelled" || !(item.remaining > 0)) continue;
+            item.recounted_on || item.recount_unclear || item.visit_status === "cancelled" || !(item.remaining > 0)) continue;
         const select = el("button", residualCountText(item) + "　" + item.remaining + item.unit + "で試算",
           "text-button", {type: "button", onclick: () => {if (live() && report.contains(select)) return read(item);}});
         report.append(select);
@@ -1485,7 +1487,7 @@ function residualCorrectionFacts(data, line, previous, reference) {
     item.drug_name === line.drug_name && Number.isSafeInteger(record.use_id) && record.use_id > 0;
   const stock = use && quantity && Number.isFinite(item.remaining) && item.remaining >= 0 && use.unit === line.unit &&
     item.drug_code && item.drug_code === line.drug_code && item.code_system === line.code_system &&
-    !item.reasons.some(r => ["removed", "recounted", "visit_cancelled", "taken_back", "check_unit"].includes(r));
+    !item.reasons.some(r => ["removed", "recounted", "recount_unclear", "visit_cancelled", "taken_back", "check_unit"].includes(r));
   const days = value => value == null ? "" : value + "日分";
   const amount = (value, unit) => value == null || !unit ? "" : value + unit;
   const facts = [el("strong", `訂正元の処方${data.prescription_id}・第${data.version}版　${line.ordinal}行目 ${line.drug_name}`)];
