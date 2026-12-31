@@ -853,11 +853,14 @@ async function sameTimePacketPlaces() {
     targetRow.old_pack_scope.slots[0].drug_name = "合成薬A";
     const missing = {day, timing, reason: "no_observation", target_lines: [target],
       place_kind: "calendar", place: "自宅 玄関"};
+    const aggregate = {...missing, place: null, place_kind: null};
     targetRow.old_pack_scope.slots[0].evidence = {state: "unconfirmed",
-      candidates: [packet(31, "自宅 居間"), packet(32, "施設 保管庫")], unconfirmed: [missing]};
+      candidates: [packet(31, "自宅 居間"), packet(32, "施設 保管庫")], unconfirmed: [aggregate, missing]};
     links.length = 0;
     links.push(link(packet(31, "自宅 居間")), link(packet(32, "施設 保管庫")),
       {...link(packet(31, "自宅 居間")), packet_state: "unconfirmed", place: missing.place,
+        observation_id: null, observation_version: null},
+      {...link(packet(31, "自宅 居間")), packet_state: "unconfirmed", place: null, place_kind: null,
         observation_id: null, observation_version: null});
     const mixed = render();
     assert.equal(Array.from(mixed.querySelectorAll("button")).filter(b => /^変更1の旧包を開く$/.test(b.textContent)).length, 2);

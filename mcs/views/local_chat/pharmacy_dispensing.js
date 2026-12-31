@@ -93,7 +93,9 @@ function rxWorkInstructionSource({summary, items}, target) {
 function rxOrderReview(order, rx, diff, work, current, links, verified) {
   if (!diff || !current() || order.status === "cancelled" || order.voided || rx.voided_at) return null;
   const referenceKey = (ref, change) => JSON.stringify([ref.kind, ref.target_key || "", ref.dated_on || "",
-    change?.timing || "", change?.packetState || "", change?.placeKind || "", change?.place || "", change?.observation || ""]);
+    change?.number || "", change?.origin || "", change?.originVersion || "", change?.originPosition || "",
+    change?.originInstructionVersion || "", change?.timing || "", change?.packetState || "", change?.placeKind || "",
+    change?.place || "", change?.observation || "", change?.observationVersion || ""]);
   const box = el("section", null, "dispensing-diff rx-instruction-changes actor-restricted",
     {"aria-label": "薬剤師の確認点"}, el("h3", "薬剤師の確認点"));
   box.refreshActor = box.refreshActorRead = () => {if (!current()) box.remove();};
@@ -237,7 +239,10 @@ function rxOrderReview(order, rx, diff, work, current, links, verified) {
             !positive(packet.packets) || !Array.isArray(packet.matched_targets) ||
             packet.matched_targets.some(line => !targetShape(line))) return null;
       }
-      let matched = false;
+      let matched = false, locatedUnconfirmed = false, locatedCandidate = false;
+      for (const packet of candidates) {
+        if (packet.matched_targets.filter(line => rxEqual(line, target)).length === 1) locatedCandidate = true;
+      }
       for (const row of unconfirmed) {
         if (row?.day !== ref.dated_on || row.timing !== ref.timing || !Array.isArray(row.target_lines) ||
             row.target_lines.some(line => !targetShape(line))) return null;
@@ -245,8 +250,10 @@ function rxOrderReview(order, rx, diff, work, current, links, verified) {
         if ((place == null) !== (placeKind == null)) return null;
         const count = row.target_lines.filter(line => rxEqual(line, target)).length;
         if (count > 1) return null;
+        if (count === 1 && place != null) locatedUnconfirmed = true;
         if (count === 1 && place === refPlace && placeKind === refPlaceKind) matched = true;
       }
+      if (refPlace == null && (locatedCandidate || locatedUnconfirmed)) return null;
       return matched ? {...base, place: refPlace, placeKind: refPlaceKind} : null;
     }
     if (!positive(ref.observation_id) || !positive(ref.observation_version) ||

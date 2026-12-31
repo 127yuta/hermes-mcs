@@ -1228,6 +1228,33 @@ async function checkPharmacistOrderReview() {
     await settle();
     assert.equal(document.activeElement?.dataset.orderReference, returnKey);
     assert.equal(document.activeElement?.textContent, "変更1の旧包を開く");
+
+    const replaceItem = () => ({relation: "replace", position: 1, confirmation: "confirmed",
+      previous: {prescription_id: 31, version: 2, position: 7}});
+    const packetSlot = number => ({day: packet.day, timing: packet.timing, target: packetTarget, drug_name: "合成薬A",
+      change: {number, relation: "replace"}, evidence: {state: "confirmed", candidates: [packet], unconfirmed: []}});
+    const replaceLink = number => ({...links[0], target_key: "line:1", change_number: number, change_relation: "replace"});
+    read = id => {
+      const result = response(id);
+      result.prescription.medication_changes = [replaceItem(1), replaceItem(2)];
+      result.record.pharmacist_diff.targets = [{target_key: "line:1", old_pack_scope: {
+        origin: "packet_impact", prescription_id: 23, prescription_version: 3, incomplete_history: false,
+        complete: false, pending: [], indefinite_unconfirmed: [],
+        slots: [packetSlot(1), packetSlot(2)]}}];
+      return result;
+    };
+    links = [replaceLink(1), replaceLink(2)];
+    await root.querySelectorAll(".dispensing-entry")[0].onclick();
+    await settle();
+    const packetActions = Array.from(panel().querySelectorAll("button"))
+      .filter(node => /^変更[12]の旧包を開く$/.test(node.textContent));
+    assert.equal(packetActions.length, 2);
+    assert.notEqual(packetActions[0].dataset.orderReference, packetActions[1].dataset.orderReference);
+    const secondReturnKey = packetActions[1].dataset.orderReference;
+    sandbox.showDispensingBoard({patient: 17, prescription: 23, workTarget: {...returned, returnReference: secondReturnKey}});
+    await settle();
+    assert.equal(document.activeElement?.dataset.orderReference, secondReturnKey);
+    assert.equal(document.activeElement?.textContent, "変更2の旧包を開く");
     assert.deepEqual(posts, []);
     assert.deepEqual(reviews, []);
   });
