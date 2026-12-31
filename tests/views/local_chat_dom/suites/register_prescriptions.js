@@ -1801,7 +1801,39 @@ async function checkContactDocLateReads() {
     assert.deepEqual(reads, [ENROLLMENT]);
     assert.equal(h.posts.length, 1);
 
-    // 4. A visit opened again joins a request that is still pending from before the save.
+    // 4. No delivery is saved: an answer asked for under the earlier operator is not shown to the next one either.
+    const missed = [];
+    for (const [key, again] of [[PLANS, () => button(view.plan, "もう一度読み込む").onclick()], [SHEET, () => view.previsit.refresh()],
+      [REQUIREMENTS, () => view.req.querySelector("form").onsubmit({preventDefault() {}})]]) {
+      reset(); h.run("hc").actor = 1; failing = key === PLANS ? PLANS : null;
+      view = await mount(1, read); failing = null;
+      arrive = hold(key);
+      again(); await settle();
+      state[1] = patient => ({...missing(patient), current_version: 3, label: "合成の第3版は未交付"});
+      h.run("hc").actor = 2;
+      for (const control of [...host.querySelectorAll(".actor-restricted")]) control.refreshActor();
+      await settle(); await settle(); reads.length = 0;
+      await arrive();
+      if (slots().length !== 4 || slots().some(slot => !/第3版は未交付/.test(content(slot)))) missed.push(key);
+      else assert.deepEqual(reads, [ENROLLMENT], key);
+    }
+    assert.deepEqual(missed, []);
+    h.run("hc").actor = 1;
+
+    // 5. The result of the save is unknown, and the section it was sent from is being read again.
+    reset();
+    view = await mount(1, read);
+    let lose;
+    h.writes["delivered-document.record"] = () => new Promise((_, fail) => {lose = () => {state[1] = delivered; fail(Object.assign(new Error("不明"), {code: "outcome_unknown"}));};});
+    const lost = button(view.req, title).onclick(); await settle();
+    arrive = hold(REQUIREMENTS);
+    view.req.querySelector("form").onsubmit({preventDefault() {}}); await settle();
+    lose(); await lost; await settle(); await settle();
+    await arrive();
+    allDelivered("unknown result");
+    assert.equal(h.posts.length, 1);
+
+    // 6. A visit opened again joins a request that is still pending from before the save.
     reset();
     view = await mount(1, read); finish = await saving(button(view.plan, title));
     arrive = hold(SHEET);

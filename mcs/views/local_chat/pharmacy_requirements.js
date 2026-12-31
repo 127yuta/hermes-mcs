@@ -72,16 +72,16 @@ const contactDocSaving = new Set();
 // Per patient: how many deliveries have finished saving, and the screen turn in which the last one did.
 const contactDocSaves = new Map(), contactDocReads = new Map(), contactDocAsked = new WeakMap();
 const contactDocSaved = patientId => contactDocSaves.get(patientId)?.count || 0;
-// All four entries read their row through this. It notes how many saves had finished when the row was asked for, so
-// that an answer a save has overtaken is read again instead of shown. The register reads its first pages when its
-// screen turn starts, before the sections exist: a save that finished in this same turn may have overtaken them.
+// All four entries read their row through this. It notes who asked for the row and how many saves had finished by then,
+// so that an answer overtaken by a save or by another operator is read again instead of shown. The register reads its
+// first pages when its screen turn starts, before the sections exist: a save in this same turn may have overtaken them.
 function contactDocReader(patientId, readPart, rowOf = answer => answer.contact_document) {
   let bundled = readPart !== api && contactDocSaves.get(patientId)?.view === hc.view;
   return async read => {
-    const saves = bundled ? -1 : contactDocSaved(patientId);
+    const saves = bundled ? -1 : contactDocSaved(patientId), inScope = careScopeGuard();
     bundled = false;
     const answer = await read(), row = answer && rowOf(answer);
-    if (row) contactDocAsked.set(row, saves);
+    if (row) contactDocAsked.set(row, () => saves === contactDocSaved(patientId) && inScope());
     return answer;
   };
 }
@@ -159,8 +159,8 @@ function contactDocSlot(patientId, initial, current, render) {
     if (guard() && !contactDocSaving.has(patientId)) reread(ready);
     else invalidate()(null);
   };
-  const asked = contactDocAsked.get(initial), reading = contactDocReads.get(patientId);
-  if (asked == null || asked === contactDocSaved(patientId)) draw();
+  const fresh = contactDocAsked.get(initial), reading = contactDocReads.get(patientId);
+  if (!fresh || fresh()) draw();
   // Sections of one register are drawn one after another. A later one joins the read an earlier one has started.
   else if (reading?.inScope() && reading.saves === contactDocSaved(patientId)) reading.apply.push(invalidate());
   else reread();
