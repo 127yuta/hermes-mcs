@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections import Counter
 from fractions import Fraction
 
-from homecare_records import InvalidFields
+from homecare_fields import InvalidFields
 from mcs_values import canonical, payload_hash, positive
 
 _AMOUNTS = ("quantity", "tube_size", "tube_count")
