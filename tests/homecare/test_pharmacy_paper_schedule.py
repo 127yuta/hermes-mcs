@@ -165,6 +165,42 @@ class PaperScheduleNoticeTests(TestCase):
                                    status="confirmed", value=dict(pattern="every_other_day"))]
         self.assertEqual(day_reasons(rx), [HOLD, ""])
 
+    def test_daily_deadline_checks_both_spacing_fields_but_allows_changes_in_amount(self):
+        note = "毎日朝食後1/24まで"
+        amounts = [dict(quantity=dict(amount=n, unit="錠", basis="product", meaning="single"))
+                   for n in ("2", "1")]
+        taper = [dict(amounts[0], starts_on="2027-01-04", ends_on="2027-01-12"),
+                 dict(amounts[1], starts_on="2027-01-13", ends_on="2027-01-24")]
+        for source in ("paper", "supplement", "comment"):
+            with self.subTest(source=source):
+                rx = _rx(note if source == "paper" else "")
+                row = rx["lines"][0]
+                row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28,
+                           timings=["morning"], per_day=1, usage="1日1回朝食後")
+                supplements = row["direction"]["supplements"]
+                if source == "supplement":
+                    supplements.append(dict(kind="5", text=note))
+                if source == "comment":
+                    row["comment"] = note
+                _check_shortening(rx, {1: 21}, {1: {}})
+                row["interval_days"] = 2
+                with self.assertRaises(InvalidFields):
+                    _check_shortening(rx, {1: 21}, {1: {}})
+                del row["interval_days"]
+                supplements.append(dict(kind="3", text="隔日"))
+                with self.assertRaises(InvalidFields):
+                    _check_shortening(rx, {1: 21}, {1: {}})
+                supplements.pop()
+                for pattern, steps in (("alternating", amounts), ("titration", taper)):
+                    rx["instructions"] = [dict(kind="schedule", status="confirmed",
+                                               targets=[dict(scope="line", number=1)],
+                                               starts_on="2027-01-04", ends_on="2027-01-24",
+                                               value=dict(pattern=pattern, steps=steps))]
+                    _check_shortening(rx, {1: 21}, {1: {}})
+                rx["instructions"][0]["value"]["steps"] = [taper[0], dict(taper[1], starts_on="2027-01-14")]
+                with self.assertRaises(InvalidFields):
+                    _check_shortening(rx, {1: 21}, {1: {}})
+
     def test_deadline_with_a_count_cannot_supply_unrecorded_timings(self):
         rx = _rx("1日1回1/31まで")
         row = rx["lines"][0]

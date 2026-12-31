@@ -770,6 +770,8 @@ def fits_calendar_days(line, rules, slots, days):
         _check_comment(shortened, slots, checks, reasons, (), ())
         if supplements:
             _check_supplements(shortened, line["direction"], checks, reasons, (), slots)
+        if checks.daily and any(pharmacy_directions.spacing(shortened)):
+            return False
         return checks.matches_end(end) and not reasons
     direction, entry = _direction_and_entry(shortened, reasons)
     _, _, checks, rules = _resolve_timings(dict(shortened, ended_on=end), direction, entry, reasons, rules, ())
