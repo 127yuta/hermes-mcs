@@ -302,6 +302,11 @@ def _creation_request(request):
     return _request(request, (*_MARKS, {"source_binding"}, *(keys | {"source_binding"} for keys in _MARKS)))
 
 
+def correction_request(request):
+    """訂正時の選択・再提示・解除を、試算と保存で同じ条件で確かめる。"""
+    return _request(request, (*_MARKS, {"echo"}, {"echo", "clear"}))
+
+
 def review(db, body, draft, read, ctx, *, base):
     """登録の根拠の受け口。新規登録は指定を確認ダイジェストに含める。訂正の照合は保存の時に行う。"""
     if draft.get("prescription_id") is not None:
@@ -328,7 +333,7 @@ def write_tx(db, prescription_id, request, *, before=None, copy_origin=None):
         raise RuntimeError("prescription write outside transaction")
     saved = before.get("onetime") if before else None
     if before:
-        request = _request(request, (*_MARKS, {"echo"}, {"echo", "clear"}))
+        request = correction_request(request)
         if saved is None and not request:
             return
     else:

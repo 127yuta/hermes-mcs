@@ -26,6 +26,9 @@ WITHHELD = frozenset({
     "invalid_cooperation_history",
     # The onetime store returns this as the field onetime.invalid_packaging, not a standalone error code.
     "invalid_packaging",
+    # Internal pharmacy evidence checks report the affected rows as unavailable or requiring review.
+    "ambiguous_source", "bad_previous", "bad_previous_position", "duplicate_transfer", "inquiry_conflict",
+    "invalid_evidence", "invalid_packet_target", "unreadable_lines",
     "bad_route_data", "no_applicable_rule", "unknown_importer", "unknown_module", "unknown_output_kind", "unknown_system_actor",
     # visit-audio local probe/registry/approval/staging/lock/bench/eval helpers: answered by their own CLIs/ops routes, not ledger error_body
     "approval_path_invalid", "approval_receipt_conflict", "bad_manifest", "bad_phase", "bad_plan", "bad_status",

@@ -405,8 +405,7 @@ async function runAfterCase(caseId, device, order) {
         h.type(form, "14", form.grid.bulkDays);
         keys += 2;
         pressPointer();
-        button(form, "日数を反映").click();
-        await settle();
+        await h.applyBatch(button(form, "日数を反映"));
         pressPointer();
         await form.onsubmit({preventDefault() {}});
       } else {
