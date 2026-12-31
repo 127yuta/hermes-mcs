@@ -156,6 +156,19 @@ def _supply(db, patient, rx, source):
             "adjustments": adjustments, "forecast": forecast}
 
 
+def _matches_supply(line, use, record, target):
+    """処方どおりの期間か、選択した手持ちと今回分で説明できる期間だけを認める。"""
+    if not record["days"] or record["days"] + line["active_days"] != line["planned_days"]:
+        return False
+    choice = line.get("course_decision")
+    if not choice:
+        return line["planned_days"] == line["effective_days"] == target["days"]
+    return (choice["status"] == "selected" and choice["action"] == "residual_first"
+            and choice["item_key"] == use["item_key"] and choice["item_version"] == use["item_version"]
+            and choice["course"]["days"] == line["planned_days"]
+            and choice["supply"]["days"] == record["days"] == line["effective_days"] == target["days"])
+
+
 def confirmed_breakdowns(rx, data):
     """確定した期間を、保存済みの使用日数と同じ薬の調剤記録で説明できる行だけを返す。"""
     review = data["reconciliation"]
@@ -180,12 +193,10 @@ def confirmed_breakdowns(rx, data):
                 or use["line_no"] != number or len(records[key]) != 1
                 or line["position"] in uncertain or stored["position"] != line["position"]
                 or line["reasons"] or line["zero_delivery_check"] or line["not_dispensed"] or line["delivery_conflict"]
-                or not line["active_days"] or not line["planned_days"]
-                or line["planned_days"] != line["effective_days"] or line["planned_days"] != target["days"]):
+                or not line["active_days"] or not line["planned_days"]):
             continue
         record, = records[key]
-        if (record["days"] and record["days"] + line["active_days"] == line["planned_days"]
-                and dispensing.same_daily_record(stored, record, rx["version"])):
+        if _matches_supply(line, use, record, target) and dispensing.same_daily_record(stored, record, rx["version"]):
             yield number, use, record
 
 

@@ -1,14 +1,14 @@
 """The pharmacy module's routes under api/hc/pharmacy/, reached through the core's dispatcher."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import homecare_contacts
 import homecare_scope
 import homecare_registry
 import homecare_write_requests
 from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id, require_actor, unknown_fields
-from homecare_store import Conflict, in_values, transaction
+from homecare_store import Conflict, in_values, read_snapshot, transaction
 from mcs_util import positive
 import pharmacy_conversation
 import pharmacy_transcript_candidates
@@ -1543,6 +1543,8 @@ def _write_prescription_create(db, body, op, ctx):
         raise InvalidFields(["mix_recheck"])  # 照合は保存済みの処方の訂正だけ
     if "reference_ended_on" in body:
         raise InvalidFields(["reference_ended_on"])
+    if "residual_course_preview" in body:
+        raise InvalidFields(["residual_course_preview"])
     if "rp_split" in body or "rp_split_preview" in body:
         raise InvalidFields(["rp_split"])
     # The stored retry digest must not link a sample to an identified registration.
@@ -1684,8 +1686,11 @@ def _write_prescription_preview(db, body, op, ctx):
         raise InvalidFields(["prep_default"])
     if "mix_recheck" in body and ("rp_split_preview" in body or "review_carryover" in body):
         raise InvalidFields(["mix_recheck"])
-    if "rp_split_preview" in body:
-        return {"rp_split": split_review.preview(db, prescription_id, body, ctx)}
+    if "residual_course_preview" in body or "rp_split_preview" in body:
+        with nullcontext() if db.in_transaction else read_snapshot(db):
+            if "residual_course_preview" in body:
+                return {"residual_course": split_review.course_preview(db, prescription_id, body, ctx)}
+            return {"rp_split": split_review.preview(db, prescription_id, body, ctx)}
     if "rp_split" in body and (prescription_id is None or "review_carryover" in body):
         raise InvalidFields(["rp_split"])
     if "review_carryover" in body:
@@ -1748,8 +1753,9 @@ def _write_prescription_preview(db, body, op, ctx):
     if ref := copying.medication_previous(db, draft):
         shown["medication_previous"] = ref
     digest = combined["digest"] if combined is not None else draft["digest"]
+    evidence = {}
     if registration_evidence.requested(body) and digest is not None:
-        digest, _, evidence_shown = registration_evidence.review(db, body, draft, read, ctx, base=digest)
+        digest, evidence, evidence_shown = registration_evidence.review(db, body, draft, read, ctx, base=digest)
         shown.update(evidence_shown)
     elif combined is not None and digest is None:
         shown.update(registration_evidence.unpaired_offers(db, body, draft, read, ctx))
@@ -1764,7 +1770,8 @@ def _write_prescription_preview(db, body, op, ctx):
         if body["next_regular_outlook"] is not True:
             raise InvalidFields(["next_regular_outlook"])
         import pharmacy_next_regular_preview
-        shown["next_regular_outlook"] = pharmacy_next_regular_preview.preview(db, body, draft, shown, ctx)
+        shown["next_regular_outlook"] = pharmacy_next_regular_preview.preview(
+            db, body, draft, shown, ctx, carryover=evidence.get("carryover"))
     shown.update(registration_evidence.proposals(db, draft))
     if "schedule_preview" in body:
         import pharmacy_schedule_proposal
@@ -1806,6 +1813,8 @@ def _write_prescription_update(db, body, op, ctx):
         raise InvalidFields(["reference_ended_on"])
     if "schedule_preview" in body:
         raise InvalidFields(["schedule_preview"])
+    if "residual_course_preview" in body:
+        raise InvalidFields(["residual_course_preview"])
     if "rp_split_preview" in body:
         raise InvalidFields(["rp_split_preview"])
     if "registration_choice" in body:

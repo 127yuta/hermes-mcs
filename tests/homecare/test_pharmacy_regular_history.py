@@ -1672,6 +1672,22 @@ class TestRegularHistory(TestCase):
             office.server.read_only = True
             office.preview(body, status=403)
 
+    def test_intervening_prescription_has_its_own_edition_and_row_numbers(self):
+        w = self.w
+        regular = w.create(FIRST, [_drug("A")])
+        other = w.create(MIDDLE, [_drug("B", days=2), _drug("C", 2, days=2)], kind="temporary")
+        before = self.db.total_changes
+        item = self.source()
+        assert self.db.total_changes == before
+        assert item["prescription_id"] == regular["prescription_id"]
+        assert item["positions"] == [1] and item["excluded_count"] == item["review_count"] == 0
+        assert item["skipped_count"] == len(item["skipped"]) == 2
+        for number, row in enumerate(item["skipped"], 1):
+            assert (row["prescription_id"], row["version"], row["issued_on"]) == (
+                other["prescription_id"], other["version"], MIDDLE)
+            assert row["reason"] == "temporary_prescription" and row["position"] == number
+            assert row["line"]["drug_name"] == other["lines"][number - 1]["drug_name"]
+
     def test_last_temporary_remains_the_ordinary_do_and_regular_uses_one_edition(self):
         w = self.w
         old = w.create(FIRST, [_drug("A"), _drug("B", 2, days=3)],

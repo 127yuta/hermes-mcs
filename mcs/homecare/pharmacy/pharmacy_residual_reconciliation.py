@@ -128,6 +128,7 @@ def _course(raw, eff, active, assessment, reasons):
     return {"line_key": eff["line_key"], "position": eff["position"], "original_days": eff["original_days"],
             "effective_days": eff["days"], "active_days": days,
             "use_id": active and active["use_id"], "planned_days": planned, "started_on": start, "ended_on": end,
+            **({"course_decision": assessment.course_decision} if assessment.course_decision else {}),
             "allocation": None}
 
 

@@ -496,7 +496,8 @@ async function checkSplitOrder() {
   rx.rp_numbers = [1, 1, 1, 1];
   rx.mixes[0].rp_no = 1;
   rx.medication_changes = [{position: 4, role: "temporary", relation: "replace", previous: {position: 3},
-    timings: ["morning"], starts_on: "2026-11-20", ends_on: "2026-11-22", evidence: "prescription", confirmation: "confirmed"}];
+    timings: ["morning"], starts_on: "2026-11-20", ends_on: "2026-11-22", evidence: "prescription", confirmation: "confirmed"},
+    {relation: "care_transfer", position: 2, starts_on: "2026-12-01", timings: [], confirmation: "confirmed", evidence: "pharmacist"}];
   const form = h.run("rxForm")(1, rx, () => {}), grid = form.grid;
   try {
     splitEvidence(h, rx);
@@ -530,12 +531,15 @@ async function checkSplitOrder() {
     assert.ok(grid.rows().every((row, i) => row === rows[order[i] - 1]));
     assert.deepEqual([...grid.collect().prep_groups[0].positions], [1, 4]);
     assert.deepEqual(grid.collect().mixes, before.mixes);
-    const [change] = grid.medication.collect().medication_changes;
+    const [change, transfer] = grid.medication.collect().medication_changes;
     assert.equal(change.position, 3);
     assert.equal(change.previous.position, 2);
+    assert.deepEqual(structuredClone(transfer), {...rx.medication_changes[1], position: 4});
+    assert.equal(grid.collect().lines[3].days, 21);
+    assert.ok(!h.run("rxProblems")(form).some(issue => issue.text.includes("薬・用量・用法か対象行")));
     button(form, "剤の分離を戻す").click();
     assert.deepEqual(grid.collect(), before);
-    assert.deepEqual(grid.medication.collect().medication_changes[0].position, 4);
+    assert.deepEqual(structuredClone(grid.medication.collect().medication_changes), rx.medication_changes);
     assert.ok(grid.rows().every((row, i) => row === rows[i]));
   } finally {
     form.remove();

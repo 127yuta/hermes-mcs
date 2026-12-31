@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "包装の変更と同じ期間の旧包を照合",
+  "summary": "追加指示の変更を確認するときに、適用期間が重ならない旧包のセット記録が表示される問題を修正しました。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "同じ薬に同じ時点の指示が複数あっても、今回の指示ごとに適用期間を照合します。旧包の記録の最終日と指示の開始日が同じときは、その日も対象です。"
+  ],
+  "refs": [
+    "docs/specs/pharmacy-entry-summary.md",
+    "tests/homecare/test_pharmacy_entry_instruction_periods.py"
+  ]
+}
