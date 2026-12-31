@@ -2173,9 +2173,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }});
       list.append(el("li", null, "", choice));
     }
+    const summary = outsideSummary(items);
     return {
-      fields: [["一時保存の対象外", outsideSummary(items)]],
-      controls: [list],
+      summary,
+      fields: [],
+      controls: [el("p", "一時保存の対象外　" + summary, "rx-leave-review-summary"), list],
       activate: () => {
         const item = chosen || (items.length === 1 ? items[0] : null);
         return item ? activateOutsideItem(item) : false;

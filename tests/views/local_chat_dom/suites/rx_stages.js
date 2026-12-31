@@ -152,7 +152,7 @@ async function checkOutsideDraftLeaveReview() {
       assert.ok(editor.hidden, content(editor));
     };
     addInstruction(grid.rows()[0]);
-    assert.equal(form.leaveReview().fields[0][1], "追加指示1項目");
+    assert.equal(form.leaveReview().summary, "追加指示1項目");
     assert.match(content(form.draftSavedNote), /一時保存の対象外　追加指示1項目/);
     let left = false;
     h.review(() => false);
@@ -162,7 +162,7 @@ async function checkOutsideDraftLeaveReview() {
     button(grid.instructionPanel, "やめる").click();
 
     addInstruction(grid.rows()[1]);
-    assert.equal(form.leaveReview().fields[0][1], "追加指示2項目");
+    assert.equal(form.leaveReview().summary, "追加指示2項目");
     h.review(() => false);
     await h.run("leaveEditors")(form, () => {left = true;});
     assert.equal(left, false);
@@ -171,7 +171,8 @@ async function checkOutsideDraftLeaveReview() {
     h.review(options => {
       const choices = options.controls.flatMap(node => [...node.querySelectorAll(".rx-leave-review-choice")]);
       assert.equal(choices.length, 2);
-      offered = options.fields.filter(([label]) => label === "一時保存の対象外").length;
+      offered = options.controls.filter(node => String(node.className || "").includes("rx-leave-review-summary") &&
+        node.textContent.includes("一時保存の対象外　追加指示2項目")).length;
       choices[1].click();
       return false;
     });
@@ -183,7 +184,7 @@ async function checkOutsideDraftLeaveReview() {
 
     grid.instructionTarget(2).click();
     button(grid.instructionPanel, "この指示を外す").click();
-    assert.equal(form.leaveReview().fields[0][1], "追加指示1項目");
+    assert.equal(form.leaveReview().summary, "追加指示1項目");
     grid.instructionTarget(1).click();
     button(grid.instructionPanel, "この指示を外す").click();
     assert.equal(form.leaveReview(), null);
@@ -198,7 +199,7 @@ async function checkOnetimeLeaveReview() {
     document.body.append(form);
     toggle();
     const review = form.leaveReview();
-    assert.equal(review.fields[0][1], "「今回だけ」1項目");
+    assert.equal(review.summary, "「今回だけ」1項目");
     let left = false;
     h.review(() => false);
     await h.run("leaveEditors")(form, () => {left = true;});
@@ -226,12 +227,12 @@ async function checkRemovedInstructionLeaveTarget() {
     state.value = "unknown";
     state.onchange?.();
     button(editor, "指示を反映").click();
-    assert.equal(form.leaveReview().fields[0][1], "追加指示1項目");
+    assert.equal(form.leaveReview().summary, "追加指示1項目");
     grid.instructionTarget(1).click();
     button(grid.instructionPanel, "この指示を外す").click();
     const review = form.leaveReview();
-    assert.equal(review.fields[0][1], "追加指示1項目");
-    assert.match(content(review.controls[0]), /対象は外されています/);
+    assert.equal(review.summary, "追加指示1項目");
+    assert.match(content(review.controls[1]), /対象は外されています/);
     let left = false;
     h.review(() => false);
     await h.run("leaveEditors")(form, () => {left = true;});
@@ -257,7 +258,7 @@ async function checkLastInstructionLeaveTarget() {
     state.value = "unknown";
     state.onchange?.();
     button(editor, "指示を反映").click();
-    assert.equal(form.leaveReview().fields[0][1], "追加指示1項目");
+    assert.equal(form.leaveReview().summary, "追加指示1項目");
     let left = false;
     h.review(() => false);
     await h.run("leaveEditors")(form, () => {left = true;});
@@ -278,7 +279,7 @@ async function checkCopiedInstructionCountsBeforeFirstSave() {
     const form = h.run("rxForm")(1, record, () => {});
     document.body.append(form);
     await settle();
-    assert.equal(form.leaveReview().fields[0][1], "追加指示1項目");
+    assert.equal(form.leaveReview().summary, "追加指示1項目");
   } finally {h.restore();}
 }
 
