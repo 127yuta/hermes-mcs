@@ -11,7 +11,6 @@ from pharmacy_change_impact import archived_prescriptions
 import pharmacy_copy
 import pharmacy_expected as expected
 import pharmacy_fill_basis as fill_basis
-import pharmacy_inquiries as inquiries
 import pharmacy_instructions
 from pharmacy_medication_changes import SLOTS, dose_changes
 import pharmacy_medication_review as review
@@ -79,6 +78,7 @@ class Evidence:
         self.patient = current["patient_id"]
         self.items = defaultdict(list)
         self.history = {}
+        self.reconciliation = None
         self.versions = []
         self.courses, self.ends = history.course_windows(previous, current, links)
         self.starts = {pos: min(c.earliest for c in self.courses[previous["lines"][old - 1]["position"]])
@@ -241,6 +241,7 @@ class Evidence:
         original = basis["original_prescription"]
         if basis["patient_id"] != self.patient or _edition(original) != _edition(rx):
             raise Conflict("version_conflict")
+        self.reconciliation = review
         matched = set()
         for number, use, record in residual.confirmed_breakdowns(rx, data):
             if number not in self.links:
@@ -253,10 +254,11 @@ class Evidence:
 
     def _inquiries(self, db, ctx):
         key, current = self.previous["prescription_id"], self.current.get("prescription_id")
-        rows = inquiries._entries(db, "i.patient_id=? AND (i.prescription_id IN (?,?) "
-                                  "OR i.reflected_prescription_id IN (?,?))",
-                                  (self.patient, key, current, key, current), "i.inquiry_id", -1)
-        retained = adjustments.retained_reflections(db, self.previous, rows)
+        rows, retained, undecided = adjustments.continuation_review(db, self.previous, current, self.reconciliation)
+        # 照会の反映と期間の確定だけでは、残薬を先に使うか期間を短くするかは決まらない。
+        for number, decision in undecided.items():
+            ref = {"inquiry_id": decision["inquiry_id"], "version": decision["inquiry_version"]}
+            self.add([self.links.get(number)], "inquiry", ref, ["residual_review"])
         for row in rows:
             if row["status"] in ("withdrawn", "rejected"):
                 continue
@@ -296,8 +298,10 @@ class Evidence:
         rx = self.previous
         params = {"patient": self.patient, "prescription": rx["prescription_id"], "version": rx["version"],
                   "through": self.through or ""}
-        if self.current.get("prescription_id") and "version" in self.current:
-            params.update(current=self.current["prescription_id"], current_version=self.current["version"])
+        if self.current.get("prescription_id"):
+            # 訂正の下書きは、照合済みの保存版を current_version に持つ。
+            params.update(current=self.current["prescription_id"],
+                          current_version=self.current.get("version", self.current.get("current_version")))
         data = transitions.read(db, params, ctx)
         self.versions.append(data["revision"])
         stored = {rx["lines"][n - 1]["position"]: n for n in self.links}
@@ -373,8 +377,8 @@ class Evidence:
                     source = (current if ref["prescription_id"] == current["prescription_id"]
                               else known.get((ref["prescription_id"], ref["version"])))
                     before = source["lines"][ref["position"] - 1] if source else None
-                    if history.stops_after(events, index, history.since_continued(change, before, line)):
-                        open_slots |= covered
+                    since = history.since_continued(change, before, line)
+                    open_slots |= {pair for pair in covered if history.stops_after(events, index, since, pair)}
             old = {new: old for old, new in self.links.items()}[pos]
             return history.carried_slots(open_slots, expected.line_timings(line),
                                          expected.line_timings(rx["lines"][old - 1]))

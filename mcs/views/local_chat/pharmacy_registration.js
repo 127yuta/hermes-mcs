@@ -49,7 +49,7 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
     status.textContent = "";
     rows.replaceChildren();
   }
-  function paint(data, sent) {
+  function paint(data, {sent, medication}) {
     const {current, details, reason, expanded, status: state} = data || {};
     const available = state === "ready" || state === "unknown" || state === "failed" && data.zero_dispense_status === "failed";
     if (!expanded || !available || !["edit", "registration"].includes(data.owner) || !Array.isArray(details) ||
@@ -87,8 +87,20 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
     for (const {basis: entry, instructions, next} of groups) {
       instructions.sort((a, b) => RX_DOSE_TIMING_ORDER.indexOf(a.timing) - RX_DOSE_TIMING_ORDER.indexOf(b.timing));
       const period = entry.period_confirmed ? "期間確定済み" : periods[entry.period_status] || "期間の確定状況不明";
-      const notes = [...new Set(entry.reasons.filter(key => !described.has(key)).map(key =>
-        Object.hasOwn(reasons, key) ? reasons[key] : "変更の根拠を確認してください"))];
+      const notes = [...new Set(entry.reasons.filter(key => !described.has(key)).map(key => {
+        if (key === "care_transfer") {
+          const day = entry.transfer_on;
+          // The server can trace a copied row back to a previous transfer. Only a
+          // decision on this very row supplies a local date to compare against.
+          const local = medication?.medication_changes?.find(item => item?.relation === key && item.position === entry.position);
+          if (!Number.isInteger(entry.position) || sent[entry.position - 1]?.drug.drug_name !== entry.drug_name ||
+              entry.source_ref || entry.transfer_evidence !== "pharmacist" ||
+              typeof day !== "string" || !isDayValue(day) || day.startsWith("0000") ||
+              !Number.isFinite(dayOf(day).getTime()) || shiftDay(day, 0) !== day || local && local.starts_on !== day) throw new Error();
+          return `転院（発効日 ${day}、薬剤師が指定）`;
+        }
+        return Object.hasOwn(reasons, key) ? reasons[key] : "変更の根拠を確認してください";
+      }))];
       const ref = entry.source_ref;
       const source = ref ? `処方ID ${ref.source_prescription_id} 第${ref.source_prescription_version}版 ${ref.source_position}行目` : "";
       const flags = [period, entry.recheck_required && "次回に再照合が必要", entry.confirmation_only && "確認のみ"];
@@ -147,7 +159,7 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
       if (compared && attempt.basis !== compared) return mismatch();
       // WebKit can reset the review's scroll position when the loading text is replaced.
       const scroll = panel?.scrollTop;
-      paint(result.next_regular_outlook, request.submission.submitted.sent);
+      paint(result.next_regular_outlook, request.submission.submitted);
       if (!panel || !panel.contains(node) || !summary.offsetHeight) return;
       if (panel.scrollTop !== scroll) panel.scrollTop = scroll;
       if (scroll !== initialScroll || document.activeElement !== focus) return;

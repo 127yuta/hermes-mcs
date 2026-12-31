@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from homecare_records import text_field
+from homecare_fields import text_field
 import pharmacy_usage
 
 # The fields every line of one rp shares. usage_read, the daily quantity and the dose belong to each drug.

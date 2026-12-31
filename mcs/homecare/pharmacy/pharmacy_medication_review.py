@@ -94,6 +94,8 @@ def _events(db, patient, courses, fields=_LINE_FIELDS, *, include_transfers=Fals
                 if old != key and (old, version) in equivalent:
                     # 旧行への指示は記録した版のまま、時点別の判定だけを同一内容の現行行に結び付ける。
                     source = live[old]
+                    # 転院を撤回すると、指示を持つ処方だけを集めた courses に現行版がない場合がある。
+                    editions[old, source["version"]] = source
                 elif not source or live[old]["voided_at"] is not None or old != key and live[old]["version"] != version:
                     issues.append("previous_changed")
             before = _line(source, previous["position"], fields)
@@ -661,17 +663,20 @@ def _lineage_holds(events, decisions, day, slot, index, row, at):
                for timing in (decisions if check in (None, "unknown") else (check,)))
 
 
-def copied_outlook(db, record, draft, *, editing):
+def copied_outlook(db, record, draft, *, editing, carryover=None):
     """登録前の案にも、写し元の先にある指示と、現行版で明示された転院だけを引き継ぐ。
 
-    record は訂正前の版か写し元。手入力の新規は None で、継続の確認が指す行だけを辿る。
+    record は訂正前の版か写し元。手入力の新規では、継続の確認と検証済みの日付の採用元だけを辿る。
     戻り値は下書きの行番号で、発効日と要確認の行を返す。
     """
     # 下書きを一つの版として、保存済みの版と同じ系譜の照合に通す。
-    edition = dict(draft, prescription_id=0, version=1)
+    edition = (dict(draft, prescription_id=record["prescription_id"], version=record["version"] + 1)
+               if editing else dict(draft, prescription_id=0, version=1))
     referenced_ids = {ref["prescription_id"] for refs in history.continuations(edition).values()
                       for ref, _ in refs if ref and ref["prescription_id"]}
     key = record and record["prescription_id"]
+    if carryover and not key:
+        referenced_ids.add(carryover["prescription_id"])
     if not key and not referenced_ids:
         return {}, set()
     patient = draft["patient_id"]
@@ -689,10 +694,17 @@ def copied_outlook(db, record, draft, *, editing):
     # 転院の有無で、別の薬について届いた中止の照合が変わらないようにする。
     recorded, referenced = _events(db, patient, courses)
     editions = {**referenced, **{(k, rx["version"]): rx for k, rx in courses.items()}}
-    preset = (("linked", courses[key], history.draft_links(courses[key], edition), False) if key
-              else ("end", None, None, False))
+    preset = None
+    if not editing:
+        if key:
+            preset = ("linked", courses[key], history.draft_links(courses[key], edition), False)
+        elif carryover:
+            source = courses[carryover["prescription_id"]]
+            preset = ("linked", source, history.adopted_rows(edition, carryover["targets"]), True)
+        else:
+            preset = ("end", None, None, False)
     trace = history.check_copied_rows(db, edition, recorded, editions, transfers=transfers, preset=preset,
-                                      own={key} if key else ())
+                                      own={key} if key else (), correcting=editing)
     held = set(trace.held)
     if trace.stops:
         on = draft["issued_on"]

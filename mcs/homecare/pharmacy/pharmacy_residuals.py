@@ -439,11 +439,12 @@ def _plan(db, row, rx, body, uses, *, courses):
         days = int(ratio) if ratio and ratio == int(ratio) and ratio <= 9999 else None
         if days and course.day_reason(days):
             days = None
+    start = course.use_start(row, days, line["started_on"])
     return {"prescription_id": rx["prescription_id"], "prescription_version": rx["version"],
             "line_no": number, "rp_no": line.get("rp_no"), "drug_system": system, "drug_key": drug,
             "prescription_digest": dispensing.content_digest(rx),
-            "used_quantity": amount, "suggested_days": days, "started_on": line["started_on"],
-            "suggested_end": prescriptions.period_end(line["started_on"], days)}
+            "used_quantity": amount, "suggested_days": days, "started_on": start,
+            "suggested_end": prescriptions.period_end(start, days)}
 
 
 def use_tx(db, op, body, *, actor, registry):

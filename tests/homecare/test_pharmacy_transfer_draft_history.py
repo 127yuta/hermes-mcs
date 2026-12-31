@@ -87,6 +87,31 @@ class TransferDraftHistory(TestCase):
         return p1, p2
 
     # ---- 1. 写し元のさらに元へ届いた中止 ----
+    def test_correcting_a_copy_back_to_its_original_dose_matches_the_next_regular_outlook(self):
+        original = self.mark(self.first())
+        copied = self.copy(original, P2, timed(P2))
+
+        def dose(amount):
+            return dict(lines=timed(P2, amount), prep_groups=[], mixes=[])
+
+        altered = self.w.update(copied, **dose("2"))
+        self.assert_no_transfer(self.saved_outlook(altered)[A])
+        before_save = self.outlook(dose("1"), editing=altered)
+        restored = self.w.update(altered, **dose("1"))
+        self.assert_transfer(self.saved_outlook(restored)[A])
+        self.assertIn("care_transfer", self.rows(MOVED, restored)[A][1])
+        self.assert_transfer(before_save[A])
+        self.assert_no_transfer(before_save[B])
+
+    def test_same_day_total_targeting_the_edited_prescription_keeps_only_that_row_on_hold(self):
+        original = self.first()
+        self.w.create(P1, [_drug("A", amount="2", started_on=P1, days=3)],
+                      kind="temporary", institution="合成別院",
+                      changes=[_item("total", previous=_ref(original), start=P1, ends_on="2026-01-07")])
+        self.assert_stopped(self.saved_outlook(original))
+        moved = [_drug("B", 1, started_on=P1), _drug("A", 2, started_on=P1)]
+        self.assert_stopped(self.outlook(dict(lines=moved, prep_groups=[], mixes=[]), editing=original))
+
     def test_control_a_stop_of_the_direct_source_reaches_the_saved_and_changed_drafts(self):
         _, p2 = self.chain()
         self.stop(p2)

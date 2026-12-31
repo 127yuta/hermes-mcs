@@ -410,6 +410,30 @@ async function checkNewDrugSelection(h) {
   await checkSubmittedDays(h, form, [28, 14, 7]);
 }
 
+async function checkTransferDoesNotChangeCourse(h) {
+  const lines = [1, 2, 3].map(rp_no => rxElectronicLine("合成薬" + rp_no,
+    {days: rp_no === 3 ? 7 : 14, rp_no, drug_code: String(690000010 + rp_no)}));
+  const transfer = {position: 1, relation: "care_transfer", starts_on: "2027-01-20",
+    confirmation: "confirmed", evidence: "pharmacist", timings: []};
+  const previous = {...record(lines), medication_changes: [transfer]};
+  const form = await copy(h, previous);
+  const {grid} = form;
+  const plan = field => h.run("rxBatchPlan")(grid, field);
+  const candidates = () => h.run("rxDayCandidates")(form, plan("days")).items;
+  assert.deepEqual(Array.from(plan("started_on"), item => item.reason), ["", "", ""]);
+  assert.deepEqual(Array.from(candidates(), item => item.preselect), [true, true, true]);
+  open(form);
+  select();
+  assert.deepEqual(checks(), [true, true]);
+  assert.doesNotMatch(content(dialog()), /薬ごとの変更あり|定期継続を確認できず/);
+  cancel();
+  // A real drug-level decision on the same line still applies.
+  previous.medication_changes.push({...continuation(1), role: "temporary"}, continuation(2));
+  assert.equal(candidates()[0].reason, "臨時");
+  assert.equal(candidates()[1].preselect, true);
+  assert.equal(candidates()[2].preselect, false);
+}
+
 async function checkContinuationBasis(h) {
   const lines = [1, 2, 2, 3, 4, 5].map((rp_no, i) =>
     rxElectronicLine("合成薬" + i, {days: 14, rp_no, drug_code: String(690000010 + i)}));
@@ -978,6 +1002,8 @@ async function checkScheduleImpact(h) {
   assert.deepEqual(Array.from(grid.rps(), rp => rp.inputs.started_on.value), ["", "2027-01-10", "", "", "", ""]);
   assert.equal(h.created().length + h.updated().length, 0);
 }
+module.exports.push(whenPharmacy(collected("1871 転院だけで同じ薬や別の薬の日数・開始日の一括変更を妨げない",
+  () => withDialogs(checkTransferDoesNotChangeCourse))));
 module.exports.push(whenPharmacy(collected("1783 日数群の試算、選択の変更と版の再照合", () => withDialogs(checkScheduleImpact))));
 
 async function checkScheduleRecheck(h) {

@@ -427,6 +427,17 @@ def _verify_observations(db, patient, rows, *, home=None):
                 row["stale"] = True
 
 
+def readmission_dates(db, patient):
+    """処方行に結び付かない再入院も照合する。退院予定の取消しでは再入院の記録は消えない。"""
+    return db.execute(f"""
+        SELECT coalesce(e.original_id,e.entry_id) AS transition_id, e.version,
+               json_extract(e.details,'$.readmitted_on') AS readmitted_on
+          FROM pharmacy_discharge_entries e
+         WHERE e.patient_id=? AND e.transition_id IS NULL AND {_CURRENT}
+           AND json_extract(e.details,'$.readmitted_on') > ''
+         ORDER BY e.entry_id""", (patient,))
+
+
 def verified_transitions(db, patient, reader, *, home, include):
     """Select whole transitions locally before requesting any of their posts."""
     children = defaultdict(list)

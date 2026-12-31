@@ -4,6 +4,7 @@
 実際の読取り操作へ渡す（画像からのコードの解読は検証していない）。
 """
 from contextlib import closing
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -163,6 +164,19 @@ class RegisteredFourRoutes(TestCase):
     def rows(self, w, sql, *args):
         return [tuple(row) for row in w.db.execute(sql, args)]
 
+    def assert_audited_periods(self, w, rx, previous):
+        """登録の監査から、各行の期間が前回のどの版・どの行から自動で入ったかを確かめる。"""
+        (raw,), = self.rows(w, "SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.create' "
+                               "AND entity_id=?", rx["prescription_id"])
+        periods = json.loads(raw)["period_origins"]
+        self.assertEqual([(p["rp_no"], p["origin"], p["started_on"], p["ended_on"], p["previous_end"])
+                          for p in periods], [(1, "auto", *TERM, "2026-12-28")] * 2)
+        keys = ("previous_prescription_id", "previous_version", "previous_position", "previous_started_on",
+                "previous_ended_on", "previous_days", "current_days")
+        self.assertEqual([tuple(p["basis"][key] for key in keys) for p in periods],
+                         [(previous["prescription_id"], previous["version"], position,
+                           "2026-12-01", "2026-12-28", 28, 28) for position in (1, 2)])
+
     def test_equal_evidence_registers_equal_doses_and_periods_with_separate_provenance(self):
         saved = {}
         for route in ROUTES:
@@ -172,6 +186,8 @@ class RegisteredFourRoutes(TestCase):
                 saved[route] = [(*fact, line["timings"], line["started_on"], line["ended_on"])
                                 for fact, line in zip(_facts(rx["lines"]), rx["lines"], strict=True)]
                 self.assertEqual(rx["issued_on"], ISSUED)
+                self.assertEqual([(line["rp_no"], line["usage"]) for line in rx["lines"]], [(1, USAGE)] * 2)
+                self.assert_audited_periods(w, rx, history["last"])
                 # 臨時のCは転写されず、元の履歴も変わらない。
                 self.assertNotIn("690000003", [line["drug_code"] for line in rx["lines"]])
                 for name, rx_before in history.items():
