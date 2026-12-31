@@ -126,14 +126,16 @@ class ScheduleStayExtension(TestCase):
                 self.assertNotIn("合成の訂正", str(shown))
                 self.assertNotIn("absence_id", str(shown))
 
-    def test_only_the_medicine_linked_to_discharge_is_held_on_the_last_day(self):
+    def prior_with_stay(self):
         previous = self.w.create("2026-12-18", [proposal._bid(key, pos, days=14, start="2026-12-18")
                                                 for pos, key in enumerate(("A", "B"), 1)])
         prior = proposal.prescriptions.confirm_periods(self.db, previous["prescription_id"],
                                                       expected_version=previous["version"],
                                                       registry=proposal.kit.REGISTRY, actor=self.w.actor)
         self.stay("2027-01-10", "2027-01-15")
+        return prior
 
+    def discharged_with(self, prior):
         def save(**values):
             return self.w.write("discharge.save", {"values": dict(values, patient_id=self.w.pid),
                                                     "expected_version": 0})["record"]
@@ -143,6 +145,21 @@ class ScheduleStayExtension(TestCase):
              prescription_id=prior["prescription_id"], prescription_version=prior["version"], position=1,
              state="confirmed", instruction="変更なし", observed="合成現物", observed_source="職員",
              used="未使用", use_source="本人", evidence="合成の退院指示")
+
+    def test_discharge_referencing_the_prescription_being_edited_is_not_unrelated(self):
+        self.prior_with_stay()
+        self.course(drugs=[proposal._bid(key, pos, days=14) for pos, key in enumerate(("A", "B"), 1)])
+        saved = self.w.create("2027-01-01", self.values["lines"])
+        self.values.pop("patient_id")
+        edit = {"id": saved["prescription_id"], "expected_version": saved["version"]}
+        self.discharged_with(saved)
+        # 今回だけを参照する明細は前回の行を特定できない。退院日も入院期間に含める。
+        for pos in (1, 2):
+            with self.subTest(position=pos):
+                self.assert_held(self.lookup(self.request(15, pos), **edit), pos)
+
+    def test_only_the_medicine_linked_to_discharge_is_held_on_the_last_day(self):
+        self.discharged_with(self.prior_with_stay())
         self.course(drugs=[proposal._bid(key, pos, days=14) for pos, key in enumerate(("A", "B", "C"), 1)])
         self.assert_held(self.lookup(self.request(15)))
         self.assert_applicable(self.lookup(self.request(15, 2)), 2)
