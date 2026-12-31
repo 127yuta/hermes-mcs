@@ -1387,7 +1387,12 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       view.append(rxChartReference(impact, rx.patient_id, current, item),
         rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
         () => true, receiptEntry, null, {prescription: rx.prescription_id}));
-      if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest, period));
+      if (readable && !rx.voided_at && !rx.period_confirmed_at) {
+        const status = rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest, period);
+        const header = status.startPosition && view.querySelector(".rx-dispense");
+        if (header) header.after(status);
+        else view.append(status);
+      }
       // A line link has no orderReference. It still belongs to the order we came from.
       const samePrescription = !ref && work?.patient === rx.patient_id && work.prescription === rx.prescription_id &&
         work.prescriptionVersion === rx.version;

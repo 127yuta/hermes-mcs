@@ -589,9 +589,17 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
     area.append(el("p", "服用期間は確定済みです。日付・日数・服用間隔や薬ごとの指示を変更した場合や、訂正で前回から採用した日付の根拠が変わった場合は、再確定が必要です。", "hc-quiet"));
     return area;
   }
-  const missing = record.lines.filter(line => !line.started_on).length;
-  if (missing) {
-    area.append(el("p", `服用期間　未確定（開始日未入力　${missing}薬）`, "hc-quiet"));
+  const missing = record.lines.filter(line => !line.started_on);
+  if (missing.length) {
+    const line = missing.length === 1 && record.lines.length > 1 && missing[0];
+    // A shared RP cannot have a start for just one of its medicines.
+    if (line && Number.isSafeInteger(line.rp_no) && line.rp_no > 0 && line.drug_name &&
+        !record.lines.some(other => other !== line && other.rp_no === line.rp_no)) {
+      area.startPosition = record.lines.indexOf(line) + 1;
+    }
+    const target = area.startPosition ? `　剤${line.rp_no} ${line.drug_name}` : "";
+    const title = lock && target ? "保存時の服用期間" : "服用期間";
+    area.append(el("p", `${title}　未確定（開始日未入力　${missing.length}薬）` + target, "hc-quiet"));
     return area;
   }
   const history = !form.reviewPatient && rxSafetyBand(form, patientId);
@@ -1683,6 +1691,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   form.draftSavedNote.append(draftNotice, draftLimits);
   let busy = false, blocked = false, pending = null, entryPhase = "";
   const showState = () => {
+    const jump = current && after.querySelector(".rx-missing-start");
+    if (jump) jump.disabled = form.dataset.unsaved === "true" || busy || blocked || !!pending;
     let statusCode = current ? (form.dataset.unsaved === "true" ? "unsaved" : "saved") : "unsaved";
     let text = current ? rxPrescriptionEditionLabel(current) +
       (form.dataset.unsaved === "true" ? "・変更は未保存" : "") :
@@ -4189,6 +4199,25 @@ function rxForm(patientId, record, onSaved, options = {}) {
   }, openLatest, period);
   if (current) {
     const status = confirmation([]);
+    if (status.startPosition) {
+      const row = grid.rows().find(item => item.loadedPosition === status.startPosition);
+      const rp = row && grid.rpOf(row);
+      if (rp && grid.rowsOf(rp).length === 1 && !rp.inputs.started_on.value) {
+        const sameEdition = grid.sameEdition();
+        const valid = grid.changeScope();
+        const jump = el("button", "開始日へ", "button rx-missing-start", {type: "button"});
+        const target = {row, key: row.dataset.key, period: rp};
+        jump.onclick = () => {
+          if (!jump.isConnected || jump.disabled || !valid()) return;
+          if (!sameEdition() || rp.inputs.started_on.value || snapshot() !== baseline) {
+            navigation.explain("処方の版か入力が変わりました。現在の開始日を確認してください。", heading);
+            return;
+          }
+          navigation.move(target);
+        };
+        status.append(jump);
+      }
+    }
     if (status.querySelector("button")) context.insertBefore(after, next);
     after.append(status);
   }

@@ -51,6 +51,20 @@ function checkLongReview() {
   assert.equal(summary.match(/2027-01-09/g).length, 1);
   assert.match(summary, /前回2027-01-09まで　剤2、剤4、剤6、.*剤19\n前回2027-01-08まで　剤20$/);
 
+  assert.doesNotMatch(summary, /引き継/);
+  const mixed = Array.from({length: 20}, (_, i) => rxElectronicLine("合成薬" + (i + 1), {rp_no: i + 1,
+    started_on: i === 2 ? null : "2027-01-10", ended_on: i === 2 ? null : "2027-02-06"}));
+  const context = {period_context: {auto_used: true}, period_origins: mixed.map(line =>
+    ({origin: line.started_on ? "auto" : "unknown_draft"}))};
+  const sample = {lines: mixed}, preview = rxChecked({values: sample, ...context}).data;
+  preview.medication_changes = [{position: 3, role: "temporary", confirmation: "pending"}];
+  const clerk = rxRegistrationReview(1, preview, () => true,
+    {submission: {input: sample, periods: context}, pharmacist: false});
+  const guidance = content(clerk.periods.node);
+  assert.match(guidance, /未確定で登録[\s\S]*剤3 合成薬3　臨時・未確認/);
+  assert.match(guidance, /薬剤師に引き継[\s\S]*前回由来 19剤/);
+  assert.equal(clerk.periods.box, null);
+
   const subject = el("p", "合成患者", "review-subject"), header = el("div", null, "review-header", subject);
   const nav = el("div", null, "review-pages"), panel = el("div", null, "review-content", review.periods.node);
   const details = el("div", null, "review-details", header, nav, panel);

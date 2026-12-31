@@ -801,6 +801,41 @@ async function checkInsertedDrugRemovedSupplements() {
 // Review 2026-12-20 (medium 2, #1122 check 12 on the rp table): a problem link reaches a field in a closed rp detail
 // row — the row opens; and the period confirmation (#1122 check 9) is one reviewed write, offered only when every
 // line has its start.
+async function checkPartialPeriodHandover() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const lines = Array.from({length: 20}, (_, i) => rxElectronicLine("合成薬" + (i + 1), {
+      drug_code: String(690000001 + i), rp_no: i + 1, days: i === 2 ? 3 : 28,
+      started_on: i === 2 ? null : "2027-01-10", ended_on: i === 2 ? null : "2027-02-06",
+    }));
+    const current = rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), issued_on: "2027-01-10",
+      prep_groups: [], mixes: [], period_confirmed_at: null, period_confirmed_by: null});
+    const form = h.run("rxForm")(1, current, () => {});
+    document.body.append(form);
+    await settle();
+    const status = form.querySelector(".rx-period-status");
+    assert.match(content(status), /開始日未入力　1薬[\s\S]*剤3 合成薬3/);
+    const start = rxRps(form)[2].inputs.started_on, jump = button(status, "開始日へ");
+    jump.click();
+    assert.equal(document.activeElement, start);
+    assert.equal(start.value, "");
+    assert.equal(form.querySelector('[name="confirm_periods"]'), null);
+    start.value = "2027-01-11";
+    start.dispatchEvent({type: "input", bubbles: true});
+    await settle();
+    assert.ok(!jump.isConnected || jump.disabled || jump.hidden);
+    assert.equal(start.value, "2027-01-11");
+    assert.equal(rxRps(form)[1].inputs.started_on.value, "2027-01-10");
+    assert.ok(h.posts.every(([op]) => op.endsWith(".preview")));
+    const more = structuredClone(current);
+    more.lines[4].started_on = more.lines[4].ended_on = null;
+    const several = h.run("rxForm")(1, more, () => {});
+    assert.match(content(several.querySelector(".rx-period-status")), /開始日未入力　2薬/);
+    assert.equal(several.querySelector(".rx-period-status button"), null);
+    form.remove();
+  } finally {h.restore();}
+}
+
 async function checkPrescriptionProblemLinkAndConfirmation() {
   const h = rxWorkspaceHarness({pharmacist: true});
   try {
@@ -1458,6 +1493,7 @@ async function savedEvidenceScope() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1793 開始日が残る1薬を訂正する", checkPartialPeriodHandover)),
   whenPharmacy(collected("1882 登録後の指図選択を操作説明に表示", () => {
     const h = rxWorkspaceHarness();
     try {
