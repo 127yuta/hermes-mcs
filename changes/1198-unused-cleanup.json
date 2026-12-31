@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "使われていない内部の補助処理を削除",
+  "summary": "画面や帳票、訪問・薬局業務の動作は変わりません。どこからも呼ばれなくなっていた内部の補助処理だけを削除しました。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "音声の話者分離の保存処理、音声ベンチマーク、定期訪問の開始計画で、本番・テストのどちらからも参照されない関数と定数を削除しました。"
+  ],
+  "refs": [
+    "#1198",
+    "mcs/homecare/core/homecare_audio_diarization_store.py",
+    "mcs/homecare/eval/homecare_audio_series_bench.py",
+    "mcs/homecare/pharmacy/pharmacy_regular_start_plan.py"
+  ]
+}
