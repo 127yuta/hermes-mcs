@@ -102,6 +102,20 @@ def test_matching_visit_receipts_use_entry_assignment_and_complete_only_after_th
     assert linked_first["receipt_id"] not in {row["receipt_id"] for row in current["items"]}
 
 
+def test_a_manual_reception_time_matching_the_receipt_is_not_receipt_provenance(world):
+    db, actor, clerk, _other_staff, patient, _other_patient = world
+    row = record(db, actor, patient)
+    rx = prescriptions.create(db, {"patient_id": patient, "issued_on": DAY, "received_at": row["received_at"],
+                                   "lines": [line("合成薬A", days=7)]}, actor=actor)
+    linked = link(db, actor, row, rx["prescription_id"])
+    assert db.execute("SELECT reception_source FROM pharmacy_rx_receipts WHERE receipt_id=?",
+                      (row["receipt_id"],)).fetchone()[0] == 0
+
+    pharmacy_api.write(db, "receipt.unlink", {"id": row["receipt_id"], "expected_version": linked["version"],
+                                              "reason": "合成の解除"}, actor=clerk)
+    assert prescriptions.prescription(db, rx["prescription_id"])["received_at"] == row["received_at"]
+
+
 def test_voided_link_duplicate_assignments_conflict_and_cancellation_are_separate(world):
     db, actor, clerk, other_staff, patient, _other_patient = world
     visit, _episode, items = episode_with_entry(db, actor, patient, assignee=clerk, duplicates=(other_staff,))

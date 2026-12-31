@@ -143,7 +143,7 @@ def change_tx(db, op, body, *, actor, preserve_reception=False):
         if not linked_before and rx["received_at"] is None and not preserve_reception:
             _set_reception(db, rx, before["received_at"], actor, now)
             source = 1
-        elif not linked_before and rx["received_at"] == before["received_at"]:
+        elif not linked_before and preserve_reception and rx["received_at"] == before["received_at"]:
             source = 1
     else:
         bad = []
