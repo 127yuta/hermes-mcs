@@ -102,7 +102,7 @@ function documentPrint(record, {closed, read = params => api("hc/document-versio
 
 // Several confirmed documents of one patient on one paper run: one output record each, all or none.
 // `closed` runs once the paper is closed and the focus is back on the button, so a stage beside it can follow.
-function documentBundlePrint(rows, {load, read = api, closed = null, onReadError, lockSelection,
+function documentBundlePrint(rows, {load, read = api, closed = null, onReadError, choice, lockSelection,
     label = `確定した${rows.length}件をまとめて印刷`}) {
   const action = recordActions("文書のまとめての出力", load);
   const print = el("button", label, "button", {type: "button"});
@@ -130,14 +130,21 @@ function documentBundlePrint(rows, {load, read = api, closed = null, onReadError
     return documentReview.bundle(candidates, queued, print, (versions, checks) => {
       const patient = versions[0].header?.patient?.name || `患者ID ${versions[0].patient_id}`;
       const documents = versions.map((v, index) => ({...outputBody(v), expected_check: checks[index]}));
+      // The preview checks the original trigger again at print time. Keep the action mounted until close.
+      const pending = {current: () => print.isConnected && wanted() && canWriteNonclinical()};
+      const finish = error => {
+        if (!choice || choice.pending !== pending) return;
+        choice.pending = null;
+        // Preserve the refusal or read-back action until the operator responds to it.
+        if (!error || !action.controls.disabled) lockSelection?.(false);
+        if (!error && pending.current()) pending.redraw?.();
+      };
       return {op: "document.output-bundle", body: documentOutputRequest("document.output-bundle", {documents}),
         // Changing the selection replaces this action. Keep it mounted from confirmation through the reply.
         hold: () => {
+          if (choice) choice.pending = pending;
           lockSelection?.(true);
-          return error => {
-            // When recordActions offers only a read-back, changing the selection must not bypass it.
-            if (action.box.isConnected && (!error || !action.controls.disabled)) lockSelection?.(false);
-          };
+          return error => {if (error || !pending.current()) finish(error);};
         },
         onDenied: error => onReadError?.(error, false),
         review: {title: `${versions.length}件をまとめて印刷しますか`, fields: [["患者", patient], ...versions.map(version => [
@@ -150,6 +157,8 @@ function documentBundlePrint(rows, {load, read = api, closed = null, onReadError
           records.every((printed, index) => documentPrinted(versions[index], printed)),
         onResult: ({records}) => {
           const sheet = documentPrintPreview(`文書 ${records.length}件`, print, records, checks, onReadError);
+          if (choice && sheet?.addEventListener) sheet.addEventListener("close", () => finish(), {once: true});
+          else finish();
           if (closed) sheet?.addEventListener?.("close", closed);
         }};
     }, onReadError);
@@ -165,7 +174,7 @@ function documentPrintChoice(rows, choice, {describe, load, onReadError}) {
   const limit = 30, {picked} = choice;
   if (rows.length <= limit && !picked.size) {
     choice.open = false;
-    return documentBundlePrint(rows, {load, onReadError});
+    return documentBundlePrint(rows, {load, onReadError, choice});
   }
   const edition = row => `${row.confirmed_version}.${row.version}`;
   let lost = picked.size;
@@ -179,7 +188,7 @@ function documentPrintChoice(rows, choice, {describe, load, onReadError}) {
     count.textContent = (lost ? `内容が変わった${lost}件を選択から外しました。` : "") +
       (n > limit ? `${n}件を選択中。${limit}件以下にしてください。` : `${n}件を選択中（1回に1〜${limit}件）`);
     print.replaceChildren(...(n && n <= limit ?
-      [documentBundlePrint(selected, {load, onReadError, lockSelection, label: `選んだ${n}件を印刷`})] : []));
+      [documentBundlePrint(selected, {load, onReadError, choice, lockSelection, label: `選んだ${n}件を印刷`})] : []));
   };
   const list = el("fieldset", null, "report-group", el("legend", "印刷する文書"));
   const checks = rows.map(row => {

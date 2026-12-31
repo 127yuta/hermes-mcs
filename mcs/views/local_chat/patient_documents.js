@@ -183,6 +183,28 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
     return el("li", null, "document-row", {"data-document-id": String(item.document_id)},
       registerRecord(summary, item, "document_id"), button);
   }
+  // Only the print controls wait. The list and provision editor can still reflect a sibling save immediately.
+  function updateBundle(draw) {
+    if (printing.pending?.current()) printing.pending.redraw = draw;
+    else {
+      printing.pending = null;
+      draw();
+    }
+  }
+  function drawBundle(rows, organizations, range) {
+    // Two or more confirmed documents print together, one output record each.
+    const printable = rows.filter(item => item.confirmed_version > 0 && item.status === "confirmed");
+    const offered = canWriteNonclinical() && printable.length >= 2 && !printable.every(covered);
+    if (!offered || !printScope?.()) Object.assign(printing, {open: false, picked: new Map()});
+    const {actor} = hc;
+    printScope = () => range() && (!actor || actor === hc.actor);
+    const active = document.activeElement, held = bundle.contains(active), checked = active?.dataset?.printDocument;
+    bundle.replaceChildren(...(offered ? [documentPrintChoice(printable, printing, {load: () => refresh(), onReadError: denied,
+      describe: item => [documentTitle(item), documentRowText(item, organizations)]})] : []));
+    // Never leave the focus on the button that would drop the choice.
+    if (held) (checked && bundle.querySelector(`input[data-print-document="${checked}"]`) ||
+      printing.open && bundle.querySelector('p[data-print-count="1"]') || bundle.querySelector("button"))?.focus({preventScroll: true});
+  }
   async function refresh(created = null, uncertain = null, kind = null) {
     const intent = selection;
     const scope = careScopeGuard(), requested = documentIntent(patientId);
@@ -211,7 +233,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
       if (!current()) return;
       status.textContent = "";
       if (scope() && denied(error)) return;
-      bundle.replaceChildren();
+      updateBundle(() => bundle.replaceChildren());
       // A failed refresh must not unmount a provision form or its leave guard. A new operator
       // may retry, but neither the old response nor its error details belong to that operator.
       const message = scope() ? "文書の一覧を読み込めませんでした。" : "操作者が変わりました。文書の一覧を更新してください。";
@@ -221,18 +243,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
       return;
     }
     status.textContent = !workspace && rows.length ? `${rows.length}件` : "";
-    // Two or more confirmed documents print together, one output record each.
-    const printable = rows.filter(item => item.confirmed_version > 0 && item.status === "confirmed");
-    const offered = canWriteNonclinical() && printable.length >= 2 && !printable.every(covered);
-    if (!offered || !printScope?.()) Object.assign(printing, {open: false, picked: new Map()});
-    const {actor} = hc;
-    printScope = () => range() && (!actor || actor === hc.actor);
-    const active = document.activeElement, held = bundle.contains(active), checked = active?.dataset?.printDocument;
-    bundle.replaceChildren(...(offered ? [documentPrintChoice(printable, printing, {load: () => refresh(), onReadError: denied,
-      describe: item => [documentTitle(item), documentRowText(item, organizations)]})] : []));
-    // Never leave the focus on the button that would drop the choice.
-    if (held) (checked && bundle.querySelector(`input[data-print-document="${checked}"]`) ||
-      printing.open && bundle.querySelector('p[data-print-count="1"]') || bundle.querySelector("button"))?.focus({preventScroll: true});
+    updateBundle(() => {if (current() && requested()) drawBundle(rows, organizations, range);});
     // The reader may have returned to a different row while a save was refreshing this list.
     const selected = list.contains(document.activeElement) && document.activeElement.closest(".document-row")?.dataset.documentId;
     const entries = rows.map(item => row(item, organizations));

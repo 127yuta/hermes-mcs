@@ -1403,7 +1403,7 @@ async function checkContactDocumentSync() {
     label: "初回の訪問で渡します", level: "note", current_version: 1};
   const postal = {...openDoc, source: "delivered_documents", status: "delivered", delivered_on: "2026-07-10",
     delivered_version: 1, delivery_id: 5, method_label: "郵送", label: "交付記録あり（2026-07-10・第1版）"};
-  let doc = openDoc, response, releaseDraft;
+  let doc = openDoc, response, releaseDraft, monthWait;
   const reads = [], current = () => true, title = "連絡先文書の交付を記録";
   const read = async (key, params) => {
     reads.push(key);
@@ -1419,8 +1419,12 @@ async function checkContactDocumentSync() {
     if (key === "hc/delivered-documents") return {patient_id: 1, items: [], kinds: {[doc.doc_kind]: {}},
       summary: {[doc.doc_kind]: {current_version: doc.current_version, latest: null}}};
     if (key === "hc/pharmacy/care-plans") return {plans: [], contact_document: doc};
-    if (key === "hc/pharmacy/requirements") return {requirements: {patient_id: 1, month: "2026-07",
-      monthly_count: 0, per_kind: {}, filing: {}, items: [], building_candidates: [], contact_document: doc}};
+    if (key === "hc/pharmacy/requirements") {
+      const contact_document = doc;
+      if (monthWait) await monthWait;
+      return {requirements: {patient_id: 1, month: params.month,
+        monthly_count: 0, per_kind: {}, filing: {}, items: [], building_candidates: [], contact_document}};
+    }
     return {patient_id: 1, items: [], record: null};
   };
   async function mount(initial = openDoc) {
@@ -1494,6 +1498,34 @@ async function checkContactDocumentSync() {
       assert.equal(reads.filter(key => key === "hc/pharmacy/cooperation/enrollment").length, 1);
       assert.equal(draft.value, "合成 計画編集中");
     }
+    // The month request has already removed its old slot when a sibling finds the new edition.
+    h.run("hcTurn")();
+    const {entries: [, plan, requirements]} = await mount(missing(2));
+    let releaseMonth;
+    monthWait = new Promise(done => {releaseMonth = done;});
+    requirements.querySelector("input").value = "2026-02";
+    const month = requirements.querySelector("form").onsubmit({preventDefault() {}});
+    assert.equal(requirements.querySelector(".contact-doc-slot"), null);
+    doc = missing(3);
+    const history = plan.querySelector(".contact-doc-history");
+    history.open = true;
+    await history.ontoggle();
+    assert.match(content(history), /第2版から第3版/);
+    releaseMonth();
+    await month;
+    monthWait = null;
+    await settle();
+    assert.match(content(requirements), /2026-02/);
+    const late = button(requirements, title);
+    if (late) await late.onclick();
+    assert.deepEqual(h.posts, []);
+    assert.match(content(requirements), /要再確認/);
+    assert.match(content(plan), /第2版から第3版/);
+    await button(requirements, "交付状況を再確認").onclick();
+    await settle();
+    assert.match(content(requirements), /第3版は未交付/);
+    assert.equal(button(requirements, title).disabled, false);
+
     const {entries} = await mount();
     response = () => ({record: null, contact_document: {...postal, patient_id: 2}});
     await button(entries[0], title).onclick();
@@ -1831,6 +1863,32 @@ async function checkContactDocLateReads() {
     sandbox.api = read;
     document.body.append(host);
     h.review(({collect}) => collect ? collect() : true);
+
+    // All four sections wait for expansion. The request belongs to the operator who opens it.
+    reset();
+    const originalApi = sandbox.patientApi;
+    try {
+      h.run("hcTurn")();
+      h.model.actor = 1;
+      const plan = h.run("registerReads")(1, {patient: h.patient, register_focus: "work", register_entry: "records"}, () => true);
+      const view = await mount(1, plan.read);
+      h.model.actor = 2;
+      for (const control of host.querySelectorAll(".actor-restricted")) control.refreshActor();
+      await settle();
+      assert.deepEqual(reads, []);
+      state[1] = patient => ({...missing(patient), current_version: 3, label: "合成の第3版は未交付"});
+      sandbox.patientApi = async (route, params) => {
+        assert.deepEqual([route, params.actor, params.register_focus], ["hc/patient", 2, "rest"]);
+        return {patient: h.patient, register: bundle(1)};
+      };
+      await plan.prepare();
+      await view.coop.registerReady;
+      await settle();
+      assert.equal(slots().length, 4);
+      for (const slot of slots()) assert.match(content(slot), /第3版は未交付/);
+      assert.deepEqual(reads, [], "no extra contact document read");
+      assert.deepEqual(h.posts, []);
+    } finally {sandbox.patientApi = originalApi; h.model.actor = 1;}
 
     // 1. The plans are read again while the delivery is being saved, and that answer arrives last.
     reset(); failing = PLANS;
