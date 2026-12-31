@@ -474,6 +474,25 @@ def _stored_quality_answers(db, pid, audit_key, fact_ids, *, purpose="summary"):
     return answers
 
 
+def _summary_answer_findings(answers, selected, fact_ids=None):
+    """Classify summary answers into repair findings without changing their iteration contract."""
+    order = answers.keys() if fact_ids is None else fact_ids
+    failures, missing, rejected = [], set(), set()
+    for fact_id in order:
+        choice = answers[fact_id]["choice"]
+        if choice == "ambiguous":
+            return "failed", None
+        if fact_id in selected and choice in ("not_supported", "contradicts"):
+            rejected.add(fact_id)
+            failures.append({"fact_id": fact_id, "code": choice})
+        elif fact_id not in selected and choice == "important_missing":
+            missing.add(fact_id)
+            failures.append({"fact_id": fact_id, "code": choice})
+        elif choice != ("supports" if fact_id in selected else "omission_ok"):
+            return "held", None
+    return None, (failures, missing, rejected)
+
+
 _quality_failed = context_artifacts.quality_failed
 
 
