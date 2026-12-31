@@ -1679,11 +1679,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const state = el("span", "", "rx-entry-state");
   // A draft acknowledgement may arrive before or after the registration result.
   form.draftSavedNote = el("span");
+  const draftNotice = el("span"), draftLimits = el("span");
+  form.draftSavedNote.append(draftNotice, draftLimits);
   let busy = false, blocked = false, pending = null, entryPhase = "";
   const showState = () => {
     let statusCode = current ? (form.dataset.unsaved === "true" ? "unsaved" : "saved") : "unsaved";
     let text = current ? rxPrescriptionEditionLabel(current) +
-      (form.dataset.unsaved === "true" ? "・変更は未保存" : "") : "未登録";
+      (form.dataset.unsaved === "true" ? "・変更は未保存" : "") :
+      // A scan keeps its input in this reading only, until it is registered.
+      options.read ? "未登録（一時保存なし）" : "未登録";
     if (pending || entryPhase === "unknown") {
       statusCode = "unknown";
       text = "登録結果が不明";
@@ -1706,7 +1710,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (state.textContent !== text) state.textContent = text;
     const notice = current || statusCode === "saving" || statusCode === "unknown" ?
       "下書きを一時保存済み" : "一時保存済み（未登録）";
-    if (form.draftSavedNote.textContent !== notice) form.draftSavedNote.textContent = notice;
+    if (draftNotice.textContent !== notice) draftNotice.textContent = notice;
+    if (!ready) return;
+    // While the result is open, checking the history comes before any re-entry.
+    const limits = ["saving", "unknown"].includes(statusCode) ? "" : leftOut();
+    if (draftLimits.textContent === limits) return;
+    // The note sits above the form. Do not move a button between press and release.
+    if (press) press.done.then(showState);
+    else draftLimits.textContent = limits;
   };
   showState();
   heading.append(state);
@@ -1914,11 +1925,45 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // are deliberately absent from the persisted field list.
   form.draftRestoreBlock = () => grid.prepInput || grid.instructionInput || grid.medication.editing ?
     "前の下書きがあります。入力中の指示を反映するか「やめる」を選んでから、下書きを確認してください。" : "";
-  form.draftRestoredNote = "一時保存した項目を復元しました。いつもの調剤方法の反映分、「今回だけ」の指定、追加指示と薬剤師の確認は下書きに含まれません。薬ごとの変更も対象外です。原本から再確認してください。";
+  // Reopening loads the registered instructions and medication changes again.
+  // Only a difference from what this entry loaded is lost with the form.
+  const outsideDraft = () => {
+    const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
+    const instructions = (grid.collectInstructions?.() || []).map(({origin, targets, ...item}) =>
+      [item, targets.map(({scope, number}) => [scope, scope === "line" ? rows[number - 1]?.dataset.key : number])]);
+    return {
+      instructions: JSON.stringify([instructions, grid.instructions?.map(item => Boolean(item._needsReconfirm))]),
+      medication: JSON.stringify(grid.medication.collect(), (key, value) => key === "position" ? undefined : value),
+    };
+  };
+  let loaded = null;
+  const leftOut = () => {
+    if (!loaded) return "";
+    const {instructions, medication} = outsideDraft();
+    const mark = grid.onetime?.request().onetime;
+    const items = [
+      (mark?.group_nos || mark?.exclusion_positions) && "「今回だけ」の指定",
+      defaults?.hasApplied() && "いつもの調剤方法の反映分",
+      carry?.request() && "前回から入れた調剤方法",
+      instructions !== loaded.instructions && (current ? "追加指示の変更（登録済みの内容に戻ります）" : "追加指示"),
+      medication !== loaded.medication && (current ? "薬ごとの変更（登録済みの内容に戻ります）" : "薬ごとの変更"),
+      !current && linkage?.selected() && "一緒に登録する調剤資料",
+    ].filter(Boolean);
+    return [items.length && "　開き直すと入れ直しが必要：" + items.join("、") + "。",
+      carry?.removed() && "　外した一包化・包外は、開き直して「定期（前回の続き）」を選ぶと再び入ります。"].filter(Boolean).join("");
+  };
   const bindPrescription = () => {
     // The scan owns all unsaved documents in memory. Only a confirmed record
     // can later use the normal correction draft path.
     if (read) return;
+    loaded = outsideDraft();
+    showState();
+    form.draftRestoredNote = "一時保存した項目を復元しました。" +
+      (current ? "「今回だけ」の指定、追加指示と薬剤師の確認、薬ごとの変更は下書きに含まれません。" +
+        (current.instructions?.length || current.medication_changes?.length ?
+          `表示中の追加指示と薬ごとの変更は、登録済みの第${current.version}版の内容です。` : "") :
+        "いつもの調剤方法の反映分、「今回だけ」の指定、追加指示と薬剤師の確認は下書きに含まれません。薬ごとの変更も対象外です。") +
+      "原本から再確認してください。";
     if (!draftsEnabled && hc.editorDrafts !== false && !draftWarning) {
       draftWarning = el("p", "この端末では一時保存できません。画面を閉じると入力が失われます。開き直したときは原本から再確認してください。",
         "hc-caution", {role: "status"});
@@ -2254,6 +2299,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const saved = () => {draft = false; reset(); baseline = snapshot(); showState();};
   for (const type of ["input", "change"]) form.addEventListener(type, event => {
+    if (event.draftRestored) grid.draftRestored = true;
     if (rxByStaff(event)) {
       resume.changed(event);
       edits++;
@@ -2325,7 +2371,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // ---- The outlook: the difference from the prescription a save would be compared with (design 3.15).
   let activeReview = null;
   const linkage = !current && !copiedFrom && !options.dispensingLink
-    ? rxDispensingChoice(patientId, options.read, dispensingReads, issued, () => changed(true)) : null;
+    ? rxDispensingChoice(patientId, options.read, dispensingReads, issued, () => {changed(true); showState();}) : null;
   if (linkage) (read ? context : sheet).append(linkage.container);
   // A saved day count can remain visible while an edit awaits its first preview.
   let comparedBooks = current?.three_layer?.dispensing_sources;
@@ -2887,7 +2933,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (carry) await carry.renew(submission, inspectReady, valid);
       if (!valid() || !submission.matches()) throw new Error("入力が変わりました。もう一度確認してください。");
       const data = await inspectReady(submission, {entry_summary: true});
-      if (carry && await carry.compare(submission, data, inspectReady, valid, startsRemoved || adopted ? null : applyStarts)) return null;
+      const carried = carry && await carry.compare(submission, data, inspectReady, valid, startsRemoved || adopted ? null : applyStarts);
+      showState();
+      if (carried) return null;
       return data;
     }
     clearManualReference();

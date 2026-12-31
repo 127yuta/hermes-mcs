@@ -689,7 +689,7 @@ function rxDefaultsSection(patientId, current, readPart, patient = null) {
 // verified for this draft can modify empty preparation cells.
 function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
   const bar = el("div", null, "rx-default-bar rx-read-carry", {role: "status"});
-  let offer, selected, applied, dates, changing = false;
+  let offer, selected, applied, dates, changing = false, comparable = false;
   let stopped = false;
   const paused = () => stopped || hc.meta?.module_recovery?.pharmacy?.includes("read_carryover");
   const hint = el("span", "前回からの自動入力は一時停止中です。", "hc-quiet");
@@ -886,6 +886,14 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
     }
     return result;
   };
+  // A draft keeps the empty cell, not the decision to empty it. Read what
+  // the next comparison would protect, after any undo or manual replacement.
+  const removed = () => {
+    const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
+    if (!comparable || !route() || kind.value === "temporary" || !rows.some(row => cleared.get(row)?.size)) return false;
+    return Object.values(protectedRows({input: grid.collect(), rows})).some(({packing}) =>
+      packing === "cleared" || Object.values(packing || {}).includes("cleared"));
+  };
   function showExceptions({input}, result) {
     const reasons = {
       group_member_missing: "前回の薬が一部ない", group_member_added: "同じ時点に薬が追加",
@@ -953,6 +961,7 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
       bar.focus();
     }});
     bar.replaceChildren(el("span", "前回第" + source.version + "版から　" + summary), undo);
+    if (grid.draftRestored) bar.append(el("span", "下書きに戻す前に外した調剤方法も入ることがあります。原本で確認してください。", "state-note"));
     return true;
   }
   function withoutAutomaticExclusions({input, rows}, used) {
@@ -1040,6 +1049,7 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
     if (!selected) {
       if (!kind.value && !offer) {
         offer = {previous: request.previous, rows, scope: scope(input), matches};
+        comparable = true;
         note.after(option);
         bar.replaceChildren(continueHere);
       }
@@ -1088,6 +1098,6 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
     };
   };
   const restoreDates = () => {if (selected) selected.restore = true;};
-  return {bar, refresh, compare, draft, retained, reset, renew, beforeEdit, captureUndo, restoreDates, stop, withdrawOffer: hide,
+  return {bar, refresh, compare, draft, retained, reset, renew, beforeEdit, captureUndo, restoreDates, removed, stop, withdrawOffer: hide,
     request: auto => applied?.request || (auto ? dates?.request : null)};
 }
