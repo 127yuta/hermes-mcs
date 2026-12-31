@@ -266,6 +266,20 @@ class CompanionDoseDaysTest(TestCase):
         self.assertEqual([(row["day"], row["reason"]) for row in result["pending"]],
                          [(day, "schedule_unknown") for day in DAYS[1:8]])
 
+    def test_an_unconfirmed_exception_uses_the_line_only_for_its_missing_dates(self):
+        for interval, held in (({}, DAYS[1:4]), ({"starts_on": DAYS[1]}, DAYS[1:4]),
+                               ({"ends_on": DAYS[3]}, DAYS[1:4]), ({"starts_on": DAYS[0]}, DAYS[:4]),
+                               ({"ends_on": DAYS[6]}, DAYS[1:7])):
+            with self.subTest(interval=interval):
+                rule = dict(kind="schedule", status="unknown", origin={"kind": "manual"}, timings=[PM],
+                            targets=[{"scope": "line", "number": 2}], **interval)
+                self.course(rule, b_prn=True)
+                result = self.packets()
+                self.assertEqual(self.companions(result), self.expected(()))
+                self.assertEqual([(r["day"], r["timing"], r["reason"]) for r in result["pending"]],
+                                 [(d, PM, "schedule_unknown") for d in held])
+                self.assertIsNone(result["scheduled_dose_count"])
+
     def test_titration_end_uses_the_instruction_then_the_recorded_line(self):
         for first, last, days, expected_days in (
             (None, None, None, 7), (0, None, None, 7), (0, None, 4, 7),

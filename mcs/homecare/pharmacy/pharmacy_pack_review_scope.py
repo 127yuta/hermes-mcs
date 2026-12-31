@@ -178,7 +178,7 @@ def _companion_periods(old, number, slot):
         if timing and timing != slot:
             continue
         for first, last in pending:
-            yield first, last, None
+            yield first or line.get("started_on"), last or line.get("ended_on"), None
         # 未確認の例外だけなら、該当する日以外には薬品行の日程が残る。
         for rule in rules or (None,):
             selected = (rule,) if rule else ()
