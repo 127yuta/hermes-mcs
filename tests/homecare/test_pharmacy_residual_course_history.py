@@ -133,7 +133,7 @@ class ResidualCourseHistory(TestCase):
             plan = shown["regular_starts"]
             self.assertEqual(len(plan["lines"]), 3, plan)
             targets = (plan.get("carryover") or {}).get("targets", ())
-            self.assertTrue(targets, [(l["position"], l["decision"], l["reasons"]) for l in plan["lines"]])
+            self.assertTrue(targets, [(row["position"], row["decision"], row["reasons"]) for row in plan["lines"]])
             yield {t["target"]["number"]: (t["on"], t["through"]) for t in targets}
 
     def test_next_course_uses_the_choice_for_a_only_even_after_the_dates_are_confirmed(self):
