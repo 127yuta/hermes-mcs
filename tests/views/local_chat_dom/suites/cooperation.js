@@ -1726,6 +1726,58 @@ async function checkCooperationScreens() {
     sandbox.api = originalApi;
   }
 }
+// A register starts its screen turn before its read finishes. Only that turn can offer the return.
+async function checkCoopScopeReturn(run, main) {
+  const home = run("hc"), {actor, mode, patient, patientView, patientIdentity, scope, scopeResolved} = home;
+  const prior = {applyScope: sandbox.applyScope, setScreen: sandbox.setScreen};
+  try {
+    for (const change of ["patient", "today", "turn", "operator", "unchanged"]) {
+      Object.assign(home, {actor, mode: "pharmacy.cooperation", scope, scopeResolved});
+      await run('showCooperationScreen({month: "2026-11"})');
+      await settle();
+      let release, returned = null;
+      sandbox.applyScope = async (next, {current}) => {
+        if (!current()) return false;
+        home.scope = next;
+        home.scopeResolved = next === "all" ? null : scopeResolved;
+        if (next !== "all") home.patient = null;
+        return true;
+      };
+      sandbox.setScreen = async (key, options) => {
+        if (key !== "patients") {returned = key; return;}
+        assert.equal(options.patient, 1);
+        assert.equal(options.section, "cooperation");
+        run('hcScreen(); hc.mode = "patients"; hc.patientView = "unified"; hc.patient = 1; hcMain(el("p", "読込中…"))');
+        await new Promise(resolve => {release = resolve;});
+      };
+      const row = find(main, node => node.tagName === "tr" && content(node).includes("合成の代行依頼"));
+      const opening = button(row, "全体に切り替えて開く").onclick();
+      await settle();
+      assert.equal(home.scope, "all");
+      if (change === "turn") run("hcScreen()");
+      if (change === "patient") home.patient = 2;
+      if (change === "today") home.mode = "today";
+      if (change === "operator") home.actor = actor === 9 ? 10 : 9;
+      home.patientIdentity = {patient_id: home.patient};
+      run('hcMain(el("p", "合成の移動先"))');
+      release();
+      await opening;
+      const back = button(main, "範囲を元に戻す");
+      if (change !== "unchanged") {
+        assert.equal(back, null, change);
+        assert.equal(main.querySelector(".coop-scope-return"), null, change);
+      } else {
+        assert.ok(back);
+        await back.onclick();
+        assert.equal(home.scope, "mine");
+        assert.equal(returned, "pharmacy.cooperation");
+      }
+    }
+  } finally {
+    Object.assign(home, {actor, mode, patient, patientView, patientIdentity, scope, scopeResolved});
+    Object.assign(sandbox, prior);
+  }
+}
 async function checkCoopPanels(run, main) {
   run('hc.enabled = true; hc.meta = {...hc.meta, modules: [{name: "pharmacy"}]}; hc.officeWide = true');
   assert.equal(Boolean(run('hcScreens.items["pharmacy.cooperation"].available()')), true, "the cooperation screen is reachable with the module on");
@@ -1820,6 +1872,7 @@ async function checkCoopPanels(run, main) {
   // The display filter is not the launch restriction (#1206): office-wide copies stay offered in an unrestricted launch.
   assert.ok(button(main, "確認文を写す"), "display filtering keeps the working settlement copy");
   assert.ok(button(main, "実績報告の下書きを写す"), "display filtering keeps the working report copy");
+  await checkCoopScopeReturn(run, main);
   // A restricted launch never offers the buttons the scope guard would refuse, even with the display on 全体.
   run('hc.scope = "all"; hc.scopeResolved = null; hc.officeWide = false');
   const officeApi = sandbox.api;
@@ -1898,6 +1951,7 @@ async function checkPharmacyOfficeScreen() {
   if (!run("Boolean(hc.modules.pharmacy)")) return;
   const prior = {api: sandbox.api, setScreen: sandbox.setScreen, applyScope: sandbox.applyScope};
   const scope = run("({scope: hc.scope, resolved: hc.scopeResolved, mode: hc.mode, enabled: hc.enabled, modules: hc.meta.modules})");
+  const home = run("hc"), {patient, patientView, patientIdentity} = home;
   const reads = [], moves = [], applied = [];
   const section = title => find(main, node => node.tagName === "section" && node.children[0]?.children[0]?.textContent === title);
   let overdue, prep, missing, usage;
@@ -2081,7 +2135,15 @@ async function checkPharmacyOfficeScreen() {
     missing = {items: [{patient_id: 3, name: "範囲外 患者", prescription_id: 42, issued_on: "2026-11-01", institution: ""}], truncated: false, limit: 200};
     run("showPharmacyOfficeScreen")({}); await settle();
     sandbox.applyScope = async next => {applied.push(next); run(`hc.scope = ${JSON.stringify(next)}`); return true;};
-    sandbox.setScreen = async (key, options) => {moves.push([key, options]); run('hcMain(el("p", "合成の登録内容"))');};
+    sandbox.setScreen = async (key, options) => {
+      moves.push([key, options]);
+      run("hcScreen()");
+      home.mode = key;
+      if (key === "patients") {
+        Object.assign(home, {patient: options.patient, patientView: "unified", patientIdentity: {patient_id: options.patient}});
+        run('hcMain(el("p", "合成の登録内容"))');
+      }
+    };
     await button(section("服用開始の未入力"), "全体に切り替えて開く").onclick();
     const page = run("hc.page");
     assert.match(content(page), /範囲を「全体」に切り替えて開きました[\s\S]*合成の登録内容/);
@@ -2090,6 +2152,7 @@ async function checkPharmacyOfficeScreen() {
     assert.equal(JSON.stringify(moves), JSON.stringify([["patients", {patient: 3, tab: "edit", section: "prescriptions"}], ["pharmacy.office", null]]));
   } finally {
     Object.assign(sandbox, prior);
+    Object.assign(home, {patient, patientView, patientIdentity});
     sandbox.__scope = scope;
     run("hc.scope = __scope.scope; hc.scopeResolved = __scope.resolved; hc.mode = __scope.mode; hc.enabled = __scope.enabled; hc.meta.modules = __scope.modules");
     delete sandbox.__scope;

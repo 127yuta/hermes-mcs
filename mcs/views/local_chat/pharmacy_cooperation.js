@@ -806,32 +806,44 @@ function openCoopPatient(patientId) {
 // The lists cover the whole office (settlement totals must stay whole). A row outside the chosen patient range says so
 // and offers switching the range to 全体 before opening; access checks are unchanged. The opened page then offers the
 // way back: the earlier range and the list the row came from.
-function coopScopedOpen(label, allowed, open) {
+function coopScopedOpen(label, allowed, open, patientId = null) {
   if (allowed) {
     const button = el("button", label, "hc-toggle", {type: "button"});
     button.onclick = open;
     return [button];
   }
   const all = el("button", "全体に切り替えて開く", "text-button", {type: "button"});
+  const fromList = hcViewReads.follow(careScopeGuard());
   all.onclick = async () => {
-    const back = {scope: hc.scope, screen: hc.mode};
-    if (!await applyScope("all")) return;
-    await open();
-    coopOfferScopeReturn(back);
+    if (!all.isConnected || !fromList()) return;
+    const {scope, mode, user, actor, enabled, readOnly, view} = hc;
+    const sameOperator = () => !closingSession && user === hc.user && actor === hc.actor &&
+      enabled === hc.enabled && readOnly === hc.readOnly;
+    if (!await applyScope("all", {current: fromList}) || hc.scope !== "all" || !sameOperator() ||
+        hc.view !== view || hc.mode !== mode || !all.isConnected) return;
+    const reader = postReadGuard();
+    const opening = open();
+    // Other pharmacy lists select their register synchronously, before the patient read.
+    const patient = patientId ?? hc.patient;
+    const sameScreen = hcViewReads.follow(() => sameOperator() && hc.mode === "patients" && hc.patientView === "unified");
+    const current = () => sameScreen() && reader() && patient != null && hc.patient === patient &&
+      hc.patientIdentity?.patient_id === patient;
+    await opening;
+    if (current()) coopOfferScopeReturn({scope, screen: mode}, current, sameScreen);
   };
   return [el("span", label), el("span", "（選んだ範囲の外）", "hc-quiet"), " ", all];
 }
-function coopOfferScopeReturn(back) {
+function coopOfferScopeReturn(back, current, sameScreen) {
   const page = hc.page;
   if (!page?.isConnected || hc.scope !== "all" || back.scope === "all") return;
   const name = [...($("hc-scope")?.options || [])].find(option => option.value === back.scope)?.textContent || "元の範囲";
   const restore = el("button", "範囲を元に戻す", "text-button", {type: "button"});
   restore.setAttribute("aria-label", `範囲を「${name}」に戻して一覧へ戻る`);
-  const view = hc.view, actor = hc.actor, user = hc.user;
-  const current = () => view === hc.view && page === hc.page && restore.isConnected &&
-    actor === hc.actor && user === hc.user && !closingSession;
+  const active = () => page === hc.page && restore.isConnected && current();
   restore.onclick = async () => {
-    if (current() && hc.scope === "all" && await applyScope(back.scope, {current}) && current()) await setScreen(back.screen);
+    if (!active() || !await applyScope(back.scope, {current: active})) return;
+    // Installing the old scope intentionally clears the out-of-scope patient.
+    if (sameScreen() && page === hc.page && restore.isConnected && hc.scope === back.scope) await setScreen(back.screen);
   };
   // Not .hc-notice: showNotice() replaces the page's .hc-notice, which belongs to saved writes.
   page.prepend(el("div", null, "hc-inline state-note coop-scope-return", {role: "status"},
@@ -839,7 +851,8 @@ function coopOfferScopeReturn(back) {
 }
 function coopPatientButton(row) {
   const cell = el("td");
-  cell.append(...coopScopedOpen(row.patient_name || `患者${row.patient_id}`, scopeAllowsPatient(row.patient_id), () => openCoopPatient(row.patient_id)));
+  cell.append(...coopScopedOpen(row.patient_name || `患者${row.patient_id}`, scopeAllowsPatient(row.patient_id),
+    () => openCoopPatient(row.patient_id), row.patient_id));
   return cell;
 }
 async function showCooperationScreen(options = {}) {
@@ -887,11 +900,12 @@ async function showCooperationScreen(options = {}) {
   const workRowsById = new Map(), moreWork = new Set();
   let workChanged = false;
   const updateOverview = () => {
+    const failedLabel = acquisitionLabel("fetch_failed");
     const workOk = !workChanged && officeParts.requested.ok && officeParts.accepted.ok;
     const openCount = workRowsById.size;
-    const openLabel = workChanged ? "要再確認" : !workOk ? "取得失敗"
+    const openLabel = workChanged ? "要再確認" : !workOk ? failedLabel
       : `${openCount}${moreWork.size ? "以上" : ""}`;
-    const unlinkedLabel = !officeParts.unlinked.ok ? "取得失敗"
+    const unlinkedLabel = !officeParts.unlinked.ok ? failedLabel
       : `${officeParts.unlinked.data.items.length}${officeParts.unlinked.data.more ? "以上" : ""}`;
     const enrollOk = officeParts.enrollments.ok;
     const preparingCount = enrollOk
@@ -900,8 +914,8 @@ async function showCooperationScreen(options = {}) {
     overview.replaceChildren(
       metric(openLabel, "滞留の案件", !workOk || openCount > 0),
       metric(unlinkedLabel, "患者未確定の投稿", !officeParts.unlinked.ok || officeParts.unlinked.data.items.length > 0),
-      metric(enrollOk ? officeParts.enrollments.data.items.length : "取得失敗", "制度利用の患者", !enrollOk),
-      metric(enrollOk ? preparingCount : "取得失敗", "手続きの記録を確認", !enrollOk || preparingCount > 0));
+      metric(enrollOk ? officeParts.enrollments.data.items.length : failedLabel, "制度利用の患者", !enrollOk),
+      metric(enrollOk ? preparingCount : failedLabel, "手続きの記録を確認", !enrollOk || preparingCount > 0));
   };
   const retryOffice = (keys, redraw) => {
     let retrying = false;
