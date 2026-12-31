@@ -1615,9 +1615,6 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 .organization-editor .record-actions, .organization-new:not(:empty), .org-dates { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-12); }
 .org-dates { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14em), 1fr)); }
 .org-choice .hc-field { flex: 1 1 18em; }
-/* WebKit includes the widest option in a grid label's scroll area, even for a closed select. */
-.organization-editor .hc-field:has(> select) { min-inline-size: 0; overflow: clip; grid-template-columns: minmax(0, 1fr); }
-.organization-editor .hc-field select:focus-visible { outline-offset: -3px; }
 .org-choice:empty { display: none; }
 .org-choice[role="status"], .org-period { color: var(--muted); font-size: var(--fs-sm); }
 .org-period.conflict { color: var(--danger); font-weight: 600; }
@@ -1744,8 +1741,6 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 .visit-form-title { border-bottom: 1px solid var(--line); padding-bottom: var(--space-6); grid-column: 1 / -1; }
 .visit-list-tools p, .visit-form-title h4 { margin: 0; }
 .patient-visit-form :is(.hc-field, input, select, textarea) { min-width: 0; }
-.patient-visit-form .hc-field:has(> select) { grid-template-columns: minmax(0, 1fr); overflow: clip; }
-.patient-visit-form .hc-field select:focus-visible { outline-offset: -3px; }
 .patient-visit-form :is(input, select, textarea) { font-size: var(--fs-field); }
 .visit-carryovers { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
 .visit-carryovers :is(input, button) { min-height: var(--size-44); max-width: 100%; }
@@ -1878,6 +1873,11 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 
 .hc-field { display: grid; align-content: start; gap: var(--space-4); font-size: var(--fs-sm); color: var(--ink-2); }
 .hc-field input, .hc-field select, .hc-field textarea { width: 100%; padding: var(--space-6) var(--space-10); }
+/* WebKit counts the widest option of a closed select. Keep the focus ring inside its field. */
+:is(.organization-editor, .patient-visit-form, .route-standard) .hc-field:has(> select) {
+  min-inline-size: 0; grid-template-columns: minmax(0, 1fr); overflow: clip;
+}
+:is(.organization-editor, .patient-visit-form, .route-standard) .hc-field select:focus-visible { outline-offset: -3px; }
 .hc-field textarea { min-height: 68px; }
 .hc-field:has(textarea), .hc-checks { grid-column: 1 / -1; }
 .hc-check { grid-template-columns: auto 1fr; align-items: center; gap: var(--space-8); font-size: var(--fs); color: var(--ink); }
@@ -3536,7 +3536,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   font-weight: 600; color: var(--accent-ink);
 }
 .day-staff .day-staff-picker {
-  position: relative; flex: none; min-height: var(--size-44); padding-inline: var(--space-10) var(--space-4); gap: 3px;
+  position: relative; flex: none; overflow: clip; min-height: var(--size-44); padding-inline: var(--space-10) var(--space-4); gap: 3px;
   border-inline-start: 1px solid var(--line); color: var(--accent-ink); font-weight: 650;
 }
 .day-staff-picker .icon { width: 1em; height: 1em; }
