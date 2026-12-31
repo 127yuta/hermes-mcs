@@ -1,0 +1,252 @@
+{
+  "synthetic": true,
+  "version": 1,
+  "id": "v155-baseline",
+  "issue": 1812,
+  "baseline_sha": "046f3bf9b43ff71fc735f8d1fa932343fa6fd28a",
+  "as_of": "2027-01-15T18:00+09:00",
+  "note": "完全合成。手計算の正解表。期待値を本体の計算から生成しない。ID・順序・日付・計測点は #1906 #1911 #1921 #1924 #1927 #1942 が再利用する。",
+  "case_order": ["A", "B", "E", "C", "D", "F"],
+  "sites": {
+    "clinic": {"institution": "合成診療所", "department": "合成内科"},
+    "hospital": {"institution": "合成病院", "department": "合成病棟"}
+  },
+  "prescriptions": {
+    "previous": {
+      "prescription_id": "rx-v155-prev",
+      "issued_on": "2026-12-12",
+      "site": "clinic",
+      "confirmed": true,
+      "lines": ["A", "B", "E", "D", "F"]
+    },
+    "current": {
+      "prescription_id": "rx-v155-curr",
+      "issued_on": "2027-01-09",
+      "site": "clinic",
+      "confirmed": true,
+      "lines": ["A", "B", "E", "C", "D"]
+    }
+  },
+  "lines": {
+    "A": {
+      "drug_key": "code:mhlw_medicine:690000011",
+      "drug_name": "合成薬A錠",
+      "rp_no": 1,
+      "line_kind": "regular",
+      "timings": ["morning", "evening"],
+      "daily_quantity": 2,
+      "quantity_unit": "錠",
+      "days": 28,
+      "started_on": "2027-01-09",
+      "hand_computed": {
+        "doses_per_day": 2,
+        "total_doses": 56,
+        "total_quantity": 56,
+        "course_first_dose": "2027-01-09 morning",
+        "course_last_dose": "2027-02-05 evening",
+        "on_hand": {
+          "counted_at": "2027-01-15T08:30+09:00",
+          "tablets": 14,
+          "days": 7,
+          "covers_first_dose": "2027-01-15 morning",
+          "covers_last_dose": "2027-01-21 evening"
+        },
+        "dispensing_plan": {
+          "tablets": 42,
+          "days": 21,
+          "covers_first_dose": "2027-01-22 morning",
+          "covers_last_dose": "2027-02-11 evening"
+        },
+        "runout_without_more_dispensing": "2027-02-12 morning",
+        "change_events": 0
+      }
+    },
+    "B": {
+      "drug_key": "code:mhlw_medicine:690000012",
+      "drug_name": "合成薬B錠",
+      "rp_no": 2,
+      "line_kind": "regular",
+      "timings": ["morning", "evening"],
+      "daily_quantity": 2,
+      "quantity_unit": "錠",
+      "days": 28,
+      "started_on": "2027-01-09",
+      "pack": {
+        "one_pack_with": ["E"],
+        "until_dose": "2027-01-10 morning",
+        "separate_from_dose": "2027-01-10 evening"
+      },
+      "hand_computed": {
+        "pack_boundary_dose_index": 4,
+        "change_events_with_E": 1,
+        "note": "Bの別包化とEの同包継続は同じ処方変更1件。2件と数えない。"
+      }
+    },
+    "E": {
+      "drug_key": "code:mhlw_medicine:690000015",
+      "drug_name": "合成薬E錠",
+      "rp_no": 3,
+      "line_kind": "regular",
+      "timings": ["morning", "evening"],
+      "daily_quantity": 2,
+      "quantity_unit": "錠",
+      "days": 28,
+      "started_on": "2027-01-09",
+      "pack": {"one_pack_with": ["B"], "until_dose": "2027-01-10 morning", "stays_one_pack": true},
+      "hand_computed": {"change_events_with_B": 1}
+    },
+    "C": {
+      "drug_key": "code:mhlw_medicine:690000013",
+      "drug_name": "合成薬C錠",
+      "rp_no": 4,
+      "line_kind": "temporary",
+      "timings": ["evening"],
+      "daily_quantity": 1,
+      "quantity_unit": "錠",
+      "days": 3,
+      "started_on": "2027-01-09",
+      "hand_computed": {
+        "total_doses": 3,
+        "course_first_dose": "2027-01-09 evening",
+        "course_last_dose": "2027-01-11 evening",
+        "temporary": true
+      }
+    },
+    "D": {
+      "drug_key": "code:mhlw_medicine:690000014",
+      "drug_name": "合成薬D錠",
+      "rp_no": 5,
+      "line_kind": "regular",
+      "timings": ["morning"],
+      "daily_quantity": 1,
+      "quantity_unit": "錠",
+      "days": 28,
+      "started_on": "2027-01-09",
+      "hand_computed": {
+        "administration_confirmed_through": "2027-01-14 evening",
+        "note": "確定の境界は実施時刻。1/14夕まで確定、それ以降は未確定。"
+      }
+    },
+    "F": {
+      "drug_key": "code:mhlw_medicine:690000016",
+      "drug_name": "合成薬F錠",
+      "rp_no": 6,
+      "line_kind": "regular",
+      "timings": ["morning"],
+      "daily_quantity": 1,
+      "quantity_unit": "錠",
+      "days": 28,
+      "started_on": "2026-12-12",
+      "in_current": false,
+      "hand_computed": {
+        "course_last_dose": "2027-01-08 morning",
+        "rows_in_current": 0,
+        "note": "前回のみで非交付。今回の表に行が無いことが正解。"
+      }
+    }
+  },
+  "answers": {
+    "current_row_order": ["A", "B", "E", "C", "D"],
+    "rows_in_current": 5,
+    "F_rows_in_current": 0,
+    "pack_change_events_BE": 1,
+    "temporary_lines_in_current": ["C"],
+    "true_empty_vs_read_failure": "真の空と取得失敗は別の正解。取得失敗を0件の表として扱わない。",
+    "unchanged_do": "変更なしDoは別入力。A〜Fの正解表とは混ぜない。",
+    "long_names_input": "長い名称の60薬30剤は別入力。表外指示を消さないことの確認に使う。"
+  },
+  "visits": {
+    "series_id": "v155-visit",
+    "items": [
+      {"id": "v155-visit-prev", "visit_date": "2027-01-08", "start_time": "10:00", "status": "done", "record": "unconfirmed",
+       "note": "前回未確定。確定済みの根拠に使えない例。"},
+      {"id": "v155-visit-am", "visit_date": "2027-01-15", "start_time": "09:00", "status": "done",
+       "note": "同日2訪問の午前。予定と実施の順序判定に使う。"},
+      {"id": "v155-visit-noon-rx", "visit_date": "2027-01-15", "start_time": "12:30", "kind": "event",
+       "note": "昼の臨時処方と他職種投稿。発生と把握を別列にする例。"},
+      {"id": "v155-visit-pm", "visit_date": "2027-01-15", "start_time": "16:00", "status": "done",
+       "note": "同日2訪問の午後。午前の確定だけを参照できることが正解。"},
+      {"id": "v155-visit-correction", "visit_date": "2027-01-16", "start_time": "11:00", "kind": "correction",
+       "note": "翌日の訂正。記録訂正後の再確認に使う。"}
+    ],
+    "context_cases": {
+      "unanalyzed_sources": 1,
+      "attachments_enabled": false,
+      "rooms": 2,
+      "recipients": {
+        "doctor": {"old_format_only": true},
+        "care_manager": {"record": "none"}
+      },
+      "hand_computed_columns": ["visit_time", "source_time", "occurred_at", "learned_at", "permission", "version"]
+    }
+  },
+  "report_cases": {
+    "series_id": "v155-report",
+    "items": [
+      {"id": "v155-report-first", "pattern": "temporary_only",
+       "note": "初回は臨時処方だけ。定期0件の正解。"},
+      {"id": "v155-report-second", "pattern": "regular_and_temporary",
+       "note": "次の訪問は複数の定期と臨時。"},
+      {"id": "v155-report-revisit", "pattern": "actual_use_only",
+       "note": "同日再訪は実使用の確認のみ。"},
+      {"id": "v155-report-states", "pattern": "three_states",
+       "note": "実施済み3件に確定・下書き・記録なしの3状態を配置。",
+       "states": ["confirmed", "draft", "no_record"]}
+    ],
+    "denominators": {
+      "v1921_all_visits": "#1921 は全訪問が分母",
+      "v1924_remaining": "#1924 は残件が分母",
+      "v1927_facts": "#1927 は事実を数える",
+      "note": "3種類の分母が異なる例。未操作・未確定・旧様式で紙面に載らない4欄を除外しない。"
+    },
+    "matrix_axes": ["旧新様式", "保険", "宛先", "予定／実施", "開いた／開かなかった訪問"]
+  },
+  "measurement": {
+    "series_id": "v155-measure",
+    "frozen_at_baseline": true,
+    "roles": ["薬剤師"],
+    "terminals": ["synthetic-desktop-1440", "synthetic-mobile-390"],
+    "procedure": "変更前の操作手順を凍結。#1942 が同じ単位で比較する。録音がない日に音声の手順を加えない。",
+    "operation_units": ["patient_switch", "retype", "list_roundtrip", "wait", "carryover_next_day", "self_confirmed"],
+    "observation_targets": [
+      {"id": "v155-measure-previsit", "label": "出発前の担当5訪問"},
+      {"id": "v155-measure-revisit", "label": "同日再訪"},
+      {"id": "v155-measure-residual", "label": "2院30薬の残薬"},
+      {"id": "v155-measure-correction", "label": "帰局後の訂正"},
+      {"id": "v155-measure-two-recipients", "label": "帰局後の2通"},
+      {"id": "v155-measure-month-end", "label": "月末61通"}
+    ],
+    "measurement_points": [
+      {"id": "mp-open-table", "label": "開いた表"},
+      {"id": "mp-input-values", "label": "入力値"},
+      {"id": "mp-focus-selection", "label": "フォーカスと選択範囲"},
+      {"id": "mp-compare-requests", "label": "比較要求"},
+      {"id": "mp-read-write-counts", "label": "読取・書込回数"},
+      {"id": "mp-pre-save-content", "label": "保存直前の内容"},
+      {"id": "mp-research-count", "label": "初稿までの再検索"},
+      {"id": "mp-reselect-count", "label": "再選択"},
+      {"id": "mp-confirm-ops", "label": "確認操作"},
+      {"id": "mp-corrected-fields", "label": "修正欄"},
+      {"id": "mp-elapsed", "label": "時間"},
+      {"id": "mp-source-refs", "label": "原資料参照"}
+    ],
+    "tolerance": "許容差は測定前に記録する。速度だけで必要な確認を飛ばした例は成功に含めない。",
+    "unmeasured": [
+      "v155-measure-previsit の旧手順の実測値",
+      "v155-measure-revisit の旧手順の実測値",
+      "v155-measure-residual の旧手順の実測値",
+      "v155-measure-correction の旧手順の実測値",
+      "v155-measure-two-recipients の旧手順の実測値",
+      "v155-measure-month-end の旧手順の実測値"
+    ],
+    "unmeasured_note": "未測定を0にしない。実測は #1942 の比較時に同じ単位で記録する。"
+  },
+  "reuse": {
+    "v1906": ["case_order", "lines", "visits"],
+    "v1911": ["lines", "answers"],
+    "v1921": ["report_cases", "visits"],
+    "v1924": ["report_cases"],
+    "v1927": ["report_cases", "visits"],
+    "v1942": ["measurement"]
+  }
+}
