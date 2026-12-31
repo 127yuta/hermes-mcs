@@ -1,6 +1,6 @@
 """旧版の予定と現物記録から、一包化後の変更で見直す範囲だけを返す。"""
 from datetime import date
-from functools import cache
+from functools import lru_cache
 from itertools import pairwise
 from operator import itemgetter
 from typing import NamedTuple
@@ -395,7 +395,7 @@ def review_scope(old, changes, observations, *, handling=None, with_change_numbe
     rows = [row for row in observations if row["patient_id"] == patient]
     editions = {_edition(rx): rx for rx in changes if rx["patient_id"] == patient and rx.get("void_kind") != "wrong_patient"}
 
-    @cache
+    @lru_cache(maxsize=128)
     def calendar_for(number, slot):
         return _companion_calendar(old, number, slot)
 
