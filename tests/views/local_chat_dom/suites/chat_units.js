@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const {document, ioFire, sandbox, content, find, tick} = require("../runtime");
 const {a1Day, a1Post, a1Run, a1Flush, a1Col, a1Open, a1Saved, a2Post, a2Column, a2ForgetUnits, a2Columns,
   a2Hash, a2Close} = require("../chat_support");
+const {rxPreviousRecord} = require("../rx_support");
 const {collected, whenPharmacy} = require("../registry");
 
 // ---------- 波2a (A2-1〜A2-16, #1061〜#1071): the unit contract on screen, each run through collectCheck ----------
@@ -1161,6 +1162,201 @@ function checkChatUnreadablePrescription() {
   assert.match(texts[3], /比較項目の変更なし/);
 }
 
+// Two prescriptions of one day and source whose first eight changes read alike, as the ledger lists them.
+const a2Changes = Array.from({length: 8}, (_, i) => `合成薬${i + 1}　1錠 → 2錠`);
+const a2Rx = (id, extra = {}) => ({prescription_id: id, version: 2, issued_on: "2026-10-01", received_at: "2026-10-01T10:00",
+  institution: "合成クリニック", department: "内科", prescriber: "合成 四郎", comparison_state: "ok",
+  previous: {prescription_id: 3, version: 1, issued_on: "2026-09-10", institution: "合成クリニック", department: "内科"},
+  differences: a2Changes, difference_count: 8, lines: [], body_line_count: 0, ...extra});
+
+function checkChatPrescriptionIdentity() {
+  const show = (items, extra = {}) => {
+    const target = document.createElement("div");
+    const nodes = sandbox.rxReviewEvents({prescription_events: {items, total: items.length, ...extra}}, target).map(event => event.node());
+    return {target: content(target), rows: nodes.map(content), nodes};
+  };
+  const {rows, nodes} = show([a2Rx(8, {version: 1, received_at: "2026-10-01T15:30", prescriber: "合成 五郎", difference_count: 9}), a2Rx(7)]);
+  assert.match(rows[0], /医師　合成 五郎 ・ 受付　2026-10-01 15:30 ・ 処方ID 8・第1版/);
+  assert.match(rows[1], /医師　合成 四郎 ・ 受付　2026-10-01 10:00 ・ 処方ID 7・第2版/);
+  assert.match(rows[0], /ほか6件[\s\S]*9件中8件を表示/, "a ninth change is counted, not hidden");
+  assert.doesNotMatch(rows[1], /件中/);
+  assert.ok(nodes.every(node => !node.querySelector(".pharmacy-evidence")), "nothing to open without a checked patient");
+  // A row that nothing on the list resembles stays as short as before.
+  for (const other of [{issued_on: "2026-10-02"}, {institution: "別の合成クリニック"}, {department: "外科"}]) {
+    for (const text of show([a2Rx(8, other), a2Rx(7)]).rows) assert.doesNotMatch(text, /処方ID|受付|医師/);
+  }
+  // Two editions of one number are told apart as well, and a missing number is said, never counted out from the order.
+  assert.match(show([a2Rx(7, {version: 3}), a2Rx(7)]).rows.join("\n"), /処方ID 7・第3版[\s\S]*処方ID 7・第2版/);
+  const missing = show([a2Rx(null), a2Rx(7, {version: null})]).rows;
+  assert.match(missing[0], /処方IDは未取得/);
+  assert.match(missing[1], /処方ID 7・版不明/);
+  // The other side of a comparison is one of two look-alikes: name the one it was compared with.
+  const compared = show([a2Rx(9, {issued_on: "2026-10-08", previous: a2Rx(7)}), a2Rx(8), a2Rx(7)]).rows;
+  assert.match(compared[0], /発行分（処方ID 7・第2版）と比較/);
+  assert.doesNotMatch(compared[1], /発行分（/);
+  const body = {comparison_state: "no_same_source", previous: null, differences: [], difference_count: 0, lines: ["一", "二", "三"]};
+  assert.match(show([a2Rx(7, {...body, body_line_count: 4})]).rows[0], /ほか1件[\s\S]*4件中3件を表示/);
+  assert.doesNotMatch(show([a2Rx(7, {...body, body_line_count: 3})]).rows[0], /件中/);
+  const many = Array.from({length: 14}, (_, i) => a2Rx(i + 1, {issued_on: `2026-09-${10 + i}`}));
+  assert.match(show(many, {total: 15, truncated: true}).target, /処方 15件のうち最新14件/);
+  assert.equal(show(many).target, "");
+}
+
+// The row opens the edition it speaks of beside the posts. Everything that answers late, for another
+// patient or for another edition shows nothing of the prescription.
+async function checkChatPrescriptionDetail() {
+  const saved = a1Saved(), home = a1Run("hc"), previous = home.meta, byId = id => document.getElementById(id);
+  const auth = {resident: home.resident, user: home.user, readOnly: home.readOnly, scopeResolved: home.scopeResolved};
+  const mcs = {kind: "patient_room", project_id: 101};
+  const post = {id: "entry", project_id: 101, message_id: 14, subject: "patient", source: "合成の投稿14", source_kind: "chat",
+    text_kind: "quote", text: "合成の記載", quote: "合成の記載", details: [], posted_at_ts: a1Day};
+  let items = [a2Rx(8), a2Rx(7)], reads = [], reply = null, opens = 0;
+  const record = (id, extra = {}) => rxPreviousRecord({prescription_id: id, patient_id: 31, version: 2, note: `合成の全体${id}`, ...extra});
+  const detail = byId("detail-content");
+  const rows = () => detail.querySelectorAll(".review-rx");
+  const row = id => rows()[items.findIndex(item => item.prescription_id === id)];
+  const full = id => row(id).querySelectorAll("details").find(node => node.querySelector(".pharmacy-evidence"));
+  const more = id => row(id).querySelectorAll("details").find(node => /^ほか/.test(content(node.querySelector("summary"))));
+  const set = (node, open) => {node.open = open; return node.ontoggle();};
+  // A browser fires toggle for the sections a new view draws open.
+  const fire = async () => {for (const node of detail.querySelectorAll("details")) if (node.open) await node.ontoggle?.();};
+  const control = label => find(detail, node => node.tagName === "button" && node.textContent === label);
+  const review = () => a1Col("p101").querySelector(".chat-review-open");
+  const reopen = async () => {a1Run("closeDetail()"); await a1Flush(); reads = []; reply = null; await review().onclick();};
+  try {
+    a2ForgetUnits();
+    home.meta = {...previous, modules: [{name: "pharmacy"}]};
+    await a1Open(async (kind, params) => {
+      if (kind === "chats") return params.project === 101 ? a2Column([101], [a2Post(9, 101)]) : {items: [], next_cursor: null, replies: []};
+      if (kind === "hc/patient-workspace") {
+        opens++;
+        return {patient: {patient_id: 31, name: "合成の本人"}, mcs, review: {project_id: 101, sections:
+          [{key: "adherence", label: "残薬・服薬", items: [post], total: 1}]},
+          workspace_modules: {pharmacy: {prescription_events: {items, total: items.length}}}};
+      }
+      if (kind === "hc/pharmacy/prescriptions") {
+        reads.push({...params});
+        return reply ? reply(params) : {items: [record(params.id)], more: false};
+      }
+      if (kind === "hc/sheet-post") return {patient_id: 31, mcs, data: {project_id: 101,
+        message: a2Post(params.message, 101, {reply_count: 0, stored_replies: 0}), items: []}};
+      return {items: [], next_cursor: null};
+    }, {cols: [101], actor: 7});
+    Object.assign(home, {resident: true, user: {staff_id: 7}, readOnly: false, staff: [{staff_id: 7}, {staff_id: 9}]});
+    await review().onclick();
+    assert.equal(rows().length, 2);
+    assert.deepEqual(reads, [], "nothing is read before a row is opened");
+    assert.match(full(7).querySelector("summary").getAttribute("aria-label"), /^処方の内容を見る.*処方ID 7・第2版$/);
+    await set(more(7), true);
+    await set(full(7), true);
+    assert.deepEqual(reads, [{patient: 31, id: 7, actor: 7}]);
+    assert.match(content(full(7)), /処方ID 7・第2版[\s\S]*見本錠A 5mg[\s\S]*合成の全体7/);
+    assert.doesNotMatch(content(row(8)), /合成の全体/);
+
+    // A post is read and closed: the reader is back in the same review with the same rows open.
+    reads = [];
+    await detail.querySelector(".chat-review-source").onclick();
+    a1Run("closeDetailByReader()"); await a1Flush(); await fire();
+    assert.deepEqual([full(7).open, more(7).open, Boolean(full(8).open), Boolean(more(8).open)], [true, true, false, false]);
+    assert.deepEqual(reads.map(call => call.id), [7]);
+    assert.match(content(full(7)), /合成の全体7/);
+    // The list comes back in another order, then with another edition, then without the prescription.
+    const post_ = async next => {
+      await detail.querySelector(".chat-review-source").onclick();
+      items = next; reads = [];
+      a1Run("closeDetailByReader()"); await a1Flush(); await fire();
+    };
+    await post_([a2Rx(7), a2Rx(8)]);
+    assert.deepEqual([full(7).open, Boolean(full(8).open), reads.map(call => call.id)], [true, false, [7]]);
+    await post_([a2Rx(7, {version: 3}), a2Rx(8)]);
+    assert.deepEqual([Boolean(full(7).open), Boolean(full(8).open), reads], [false, false, []]);
+    assert.equal(content(detail).match(/処方ID 7・第2版は第3版に更新されています。/g).length, 1);
+    await post_(items);
+    assert.doesNotMatch(content(detail), /更新されています/, "it is said once");
+    items = [a2Rx(8), a2Rx(7)];
+    await reopen();
+    await set(full(7), true);
+    await post_([a2Rx(8)]);
+    assert.deepEqual([Boolean(full(8).open), reads], [false, []]);
+    assert.match(content(detail), /開いていた処方ID 7・第2版を、いまの一覧で確認できません/);
+    // One number and edition listed twice cannot be opened: the list itself is in doubt.
+    items = [a2Rx(7), a2Rx(7), a2Rx(null), a2Rx(8, {version: null})];
+    await reopen();
+    assert.equal(detail.querySelectorAll(".pharmacy-evidence").length, 0);
+    items = [a2Rx(8), a2Rx(7)];
+
+    // The answer is about someone else, another number, another edition or a cancelled prescription.
+    for (const wrong of [{patient_id: 32}, {prescription_id: 8}, {version: null}]) {
+      await reopen();
+      reply = () => ({items: [record(7, wrong)], more: false});
+      await set(full(7), true);
+      assert.match(content(full(7)), /処方を照合できません/);
+      assert.doesNotMatch(content(detail), /合成の全体|見本錠A/);
+    }
+    for (const [change, text] of [[{version: 3}, /第3版に更新されています/], [{version: 3, voided_at: 1796000000, void_kind: "wrong_patient"}, /取消済み/]]) {
+      items = [a2Rx(8), a2Rx(7)];
+      await reopen();
+      reply = () => ({items: [record(7, change)], more: false});
+      await set(full(7), true);
+      assert.match(content(full(7)), text);
+      assert.doesNotMatch(content(detail), /合成の全体|見本錠A/);
+      const count = opens;
+      items = change.voided_at ? [a2Rx(8)] : [a2Rx(8), a2Rx(7, {version: 3})];
+      reply = null; reads = [];
+      await control("経過を更新").onclick(); await a1Flush(); await fire();
+      assert.equal(opens, count + 1);
+      assert.deepEqual(reads, [], "the new edition waits to be opened");
+      assert.doesNotMatch(content(detail), /更新されています|確認できません/, "the reader already knows");
+      if (!change.voided_at) assert.ok(document.activeElement === full(7).querySelector("summary"), "the focus is back at the same prescription");
+    }
+    items = [a2Rx(8), a2Rx(7)];
+    await reopen();
+    reply = () => {throw Object.assign(new Error(), {status: 403, code: "forbidden"});};
+    await set(full(7), true);
+    assert.doesNotMatch(content(detail), /合成の全体|見本錠A/);
+    reply = () => {throw new Error("合成の通信失敗");};
+    await set(full(7), false); await set(full(7), true);
+    assert.match(content(full(7)), /処方の内容を読み込めませんでした/);
+    reply = null;
+    await full(7).querySelector(".read-problem").querySelector("button").onclick(); await a1Flush();
+    assert.match(content(full(7)), /合成の全体7/, "a failed read can be tried again in place");
+
+    // Late answers: the row was closed, the operator or the range changed, or the reader left the screen.
+    const leave = {
+      closed: () => set(full(7), false),
+      detail: () => a1Run("closeDetailByReader()"),
+      actor: () => {home.actor = 9; a1Run("chatCheckEpoch()");},
+      scope: () => {Object.assign(home, {scope: "mine", scopeResolved: {patients: [], projects: []}}); a1Run("chatCheckEpoch()");},
+      screen: () => a1Run('setScreen("patients", {view: "mcs"})'),
+    };
+    for (const [name, go] of Object.entries(leave)) {
+      await reopen();
+      let finish;
+      reply = () => new Promise(done => {finish = done;});
+      const waiting = set(full(7), true), panel = full(7);
+      await a1Flush();
+      assert.match(content(panel), /処方の内容を読み込んでいます/);
+      await go();
+      finish({items: [record(7)], more: false});
+      await waiting; await a1Flush();
+      assert.doesNotMatch(content(panel) + content(detail), /合成の全体|見本錠A/, name);
+      if (name === "closed") {
+        reply = null;
+        await set(panel, true);
+        assert.match(content(panel), /合成の全体7/, "opening it again reads it again");
+      }
+      if (name === "actor") home.actor = 7;
+      if (name === "scope") Object.assign(home, {scope: "all", scopeResolved: null});
+      if (["actor", "scope"].includes(name)) {a1Run("chatCheckEpoch()"); await a1Run("refreshChatDeck()"); await a1Flush();}
+    }
+  } finally {
+    home.meta = previous;
+    home.scope = "all";
+    Object.assign(home, auth);
+    await a2Close(saved);
+  }
+}
+
 module.exports = [
   collected("A2-1 checkChatA2OneColumnPerPatient", checkChatA2OneColumnPerPatient),
   collected("A2-1r checkChatA2UnreadPairListedTwice", checkChatA2UnreadPairListedTwice),
@@ -1178,6 +1374,8 @@ module.exports = [
   collected("checkChatPatientInfo", checkChatPatientInfo),
   collected("chat patient review", checkChatPatientReview),
   whenPharmacy(collected("chat unreadable prescription", checkChatUnreadablePrescription)),
+  whenPharmacy(collected("同日・同じ処方元の処方を番号と版で見分け、上限と未取得を隠さない", checkChatPrescriptionIdentity)),
+  whenPharmacy(collected("処方経過の行から同じ版の内容だけを開き、読んでいた場所と開閉に戻る", checkChatPrescriptionDetail)),
   collected("chat review source order", checkChatReviewSourceOrder),
   collected("A2-10 checkChatA2PatientGroupsByUnit", checkChatA2PatientGroupsByUnit),
   collected("A2-11 checkChatA2SameNameGroups", checkChatA2SameNameGroups),

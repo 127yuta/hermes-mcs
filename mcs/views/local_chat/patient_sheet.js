@@ -212,15 +212,60 @@ async function drawSheet(data, current, pending, full) {
 // The shown sheet stays until the new one has arrived: without a connection it is all the reader has.
 const SHEET_STALE_MS = 5 * 60 * 1000;
 // A section the reader opened or closed is named by its class and summary, so the re-read sheet shows it the same way.
-const sheetDetailsKey = node => `${node.className}|${node.querySelector("summary")?.textContent.trim() || ""}`;
-function sheetDetailsState(root) {
-  return new Map([...root.querySelectorAll("details")].map(node => [sheetDetailsKey(node), node.open]));
+// Two records can share every word of their heading, so a record's row (sheetRecord) is named by its patient, number and
+// edition instead. A section inside another one is named within it. What cannot be told apart is not restored.
+function sheetDetailsKey(node) {
+  const outer = node.parentElement?.closest("details"), within = outer ? sheetDetailsKey(outer) : "";
+  const own = node.sheetRecord ? node.sheetRecord.key : `${node.className}|${node.querySelector("summary")?.textContent.trim() || ""}`;
+  return within == null || own == null ? null : `${within}\n${own}`;
 }
-function restoreSheetDetails(root, state) {
+function sheetDetails(root) {
+  const nodes = new Map();
   for (const node of root.querySelectorAll("details")) {
     const key = sheetDetailsKey(node);
-    if (state.has(key) && node.open !== state.get(key)) node.open = state.get(key);
+    if (key != null) nodes.set(key, nodes.has(key) ? null : node);
   }
+  return new Map([...nodes].filter(([, node]) => node));
+}
+const sheetRecordRows = root => [...root.querySelectorAll("details")].filter(node => node.sheetRecord);
+const sheetCardTitle = node => node.closest(".card")?.querySelector("h3")?.textContent;
+function sheetDetailsState(root) {
+  return {open: new Map([...sheetDetails(root)].map(([key, node]) => [key, node.open])),
+    records: sheetRecordRows(root).filter(node => node.open)
+      .map(node => ({...node.sheetRecord, path: sheetDetailsKey(node), card: sheetCardTitle(node)}))};
+}
+function restoreSheetDetails(root, state) {
+  const nodes = sheetDetails(root);
+  for (const [key, node] of nodes) {
+    const open = state.open.get(key);
+    if (open === undefined || node.open === open) continue;
+    // A panel left open inside a closed row waits for its row. Opening it now would read a record nobody is looking at.
+    let outer = node.parentElement?.closest("details");
+    while (outer?.open) outer = outer.parentElement?.closest("details");
+    if (open && outer) continue;
+    if (open) node.sheetRecord?.show();
+    node.open = open;
+  }
+  // The reader had this record open. Say what became of it, and never pass another row off as it.
+  const told = new Set();
+  for (const record of state.records) {
+    if (state.open.has(record.path) && nodes.has(record.path) || told.has(record.label)) continue;
+    told.add(record.label);
+    const next = record.id == null ? [] : sheetRecordRows(root).filter(node => node.sheetRecord.id === record.id);
+    if (next.length === 1 && next[0].sheetRecord.key && next[0].sheetRecord.key !== record.key) {
+      next[0].before(el("p", `${record.label}は${next[0].sheetRecord.edition}に更新されています。内容を確かめ直してください。`,
+        "state-note", {role: "status"}));
+      continue;
+    }
+    const card = [...root.querySelectorAll(".card")].find(node => sheetCardTitle(node) === record.card);
+    (card?.querySelector(".card-head") || root.querySelector(".sheet-stamp"))?.after(
+      el("p", `開いていた${record.label}を、更新後の表示で確認できません。${record.recheck}`, "state-note", {role: "status"}));
+  }
+}
+// Rows of records that read the same carry their own numbers.
+function nameSheetRecords(root) {
+  const rows = sheetRecordRows(root).map(node => node.sheetRecord);
+  for (const row of rows) if (rows.some(other => other !== row && other.heading === row.heading)) row.showNumber();
 }
 function sheetStamp(patientId, current) {
   const readAt = Date.now(), sameReader = patientReader(patientId, current);
@@ -273,7 +318,7 @@ const sheetInUse = () => Boolean(hasEditors(document.body) || pageDrafts.size ||
   [...(hc.page?.querySelectorAll(".brief-item") || [])].some(item => item.dataset.page > 0));
 async function replaceSheet(data, patientId, stamp) {
   const top = scroller().scrollTop, sections = sheetDetailsState(stamp.closest(".hc-sheet") || stamp);
-  const focused = stamp.contains(document.activeElement);
+  const focused = stamp.contains(document.activeElement), sameReader = patientReader(patientId, () => true);
   if (pendingSnapshotGeneration) {
     invalidateNavBadges();
     usePendingSnapshot();
@@ -283,7 +328,8 @@ async function replaceSheet(data, patientId, stamp) {
   closeDetail();
   await drawPatientData(data, {patientId, tab: "sheet", current: hcTurn(), fullSheet: true});
   const sheet = hc.page?.querySelector(".hc-sheet");
-  if (!sheet || hc.patient !== patientId) return;
+  // What one reader opened is never opened for another, or under another range.
+  if (!sheet || !sameReader()) return;
   restoreSheetDetails(sheet, sections);
   scroller().scrollTop = top;
   if (focused) sheet.querySelector(".sheet-stamp").querySelector("button").focus({preventScroll: true});
@@ -475,6 +521,7 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
   if (hc.meta?.record_retention) tools.append(recordRetentionCard(patient.patient_id, current));
   related.append(tools);
   grid.append(related);
+  nameSheetRecords(grid);
 }
 function mcsRoomNotices(link) {
   const notice = [];
