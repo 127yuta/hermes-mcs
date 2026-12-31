@@ -401,6 +401,17 @@ def same_daily_schedule(line, rule, targets, *, lines, instructions):
     return same_schedule_dose(line, rule, targets, lines=lines, instructions=matching)
 
 
+def _calendar_boundary(start, end, days):
+    """指示の片端と暦日数で反対側の境界を求める。"""
+    anchor = datetime.date.fromisoformat(start or end)
+    span = datetime.timedelta(days=days - 1)
+    try:
+        other = anchor + span if start else anchor - span
+    except OverflowError:
+        other = datetime.date.max if start else datetime.date.min
+    return other.isoformat()
+
+
 def _calendar_schedule(rule, *, line=None):
     """選択済みの時点で照合するため、原指示を変えずに暦日数から適用期間を補う。"""
     scoped = dict(rule, timings=[])
@@ -412,19 +423,14 @@ def _calendar_schedule(rule, *, line=None):
         return scoped
     if not dates and value["pattern"] not in ("daily", "every_other_day", "weekdays"):
         return scoped
-    anchor = datetime.date.fromisoformat(start or end)
-    span = datetime.timedelta(days=days - 1)
-    try:
-        other = anchor + span if start else anchor - span
-    except OverflowError:
-        other = datetime.date.max if start else datetime.date.min
+    other = _calendar_boundary(start, end, days)
     # 指示単独の照合では、暦日数と矛盾していても指定された服用日を外さない。
     # 薬品行の確定期間を調べるときは、補った側の境界が行の記載を越えないようにする。
     if start:
-        last = max(dates[-1], other.isoformat()) if dates else other.isoformat()
+        last = max(dates[-1], other) if dates else other
         scoped["ends_on"] = min(last, line["ended_on"]) if line and line.get("ended_on") else last
     else:
-        first = min(dates[0], other.isoformat()) if dates else other.isoformat()
+        first = min(dates[0], other) if dates else other
         scoped["starts_on"] = max(first, line["started_on"]) if line and line.get("started_on") else first
     return scoped
 
@@ -477,6 +483,14 @@ def schedule_interval(line, issued_on, rule, *, slots=None):
     if slots is not None and not end:
         start, end, _ = timing_bounds(line, issued_on, slots, (rule,))
     value = rule["value"]
+    if value["pattern"] == "titration" and value.get("calendar_days") and value.get("start_basis") != "unknown":
+        # 段階が指定期間の途中で途切れても、その先を対象外とは断定しない。
+        # 照合する範囲だけを広げ、服用日や量を補わない。
+        first, last = rule.get("starts_on"), rule.get("ends_on")
+        if first and not last and end:
+            end = max(end, _calendar_boundary(first, None, value["calendar_days"]))
+        elif last and not first and start:
+            start = min(start, _calendar_boundary(None, last, value["calendar_days"]))
     weekdays = tuple(value.get("weekdays", ()))
     if weekdays:
         # 開始根拠が不明でも、指示と薬品行が許す暦の範囲で曜日を検査する。

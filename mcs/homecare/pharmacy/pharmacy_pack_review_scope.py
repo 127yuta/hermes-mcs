@@ -173,7 +173,8 @@ def _companion_periods(old, number, slot):
         return
     readable = (slot in slots and not old.get("unreadable_targets") and line["line_kind"] == "regular"
                 and not any(pharmacy_directions.spacing(line)))
-    for timing, pending, rules in expected.timing_schedules(old, number, slots):
+    # 時点が未入力でも、夕だけの指示を朝の包へ広げない。包の時点は指示を絞るためだけに使う。
+    for timing, pending, rules in expected.timing_schedules(old, number, slots or [slot]):
         if timing and timing != slot:
             continue
         for first, last in pending:

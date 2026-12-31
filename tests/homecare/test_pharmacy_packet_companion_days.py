@@ -41,7 +41,7 @@ def _schedule(value, *numbers):
 
 
 class CompanionDoseDaysTest(TestCase):
-    def course(self, *instructions, a_timings=(PM,), b_days=2, b_prn=False, b_prn_end=DAYS[3]):
+    def course(self, *instructions, a_timings=(PM,), b_days=2, b_prn=False, b_prn_end=DAYS[3], b_timings=(PM,)):
         """A・Bを一包化して調剤した旧処方と、Aを初日の初回から中止する変更処方。"""
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -56,7 +56,7 @@ class CompanionDoseDaysTest(TestCase):
             actor=self.actor)
         lines = [line("合成薬A", 1, days=14, per_day=len(a_timings), timings=list(a_timings), started_on=DAYS[0],
                       drug_code="690000001"),
-                 line("合成薬B", 2, days=b_days, per_day=1, timings=[PM], started_on=DAYS[0], drug_code="690000002")]
+                 line("合成薬B", 2, days=b_days, per_day=1, timings=list(b_timings), started_on=DAYS[0], drug_code="690000002")]
         if b_prn:
             lines[1] = line("合成薬B", 2, form="2", usage="発熱時", days=None, times=3, per_day=None, timings=[PM],
                             started_on=DAYS[1], ended_on=b_prn_end, drug_code="690000002")
@@ -241,8 +241,9 @@ class CompanionDoseDaysTest(TestCase):
                  for i, amount in ((2, "2"), (4, "1"))]
         for value, span in ((dict(pattern="prn_conditional", condition="発熱時", calendar_days=2), 2),
                             (dict(_CYCLE, calendar_days=2, dose_days=1), 2),
-                            (dict(pattern="titration", direction="decrease", steps=steps), 4)):
-            with self.subTest(pattern=value["pattern"]):
+                            (dict(pattern="titration", direction="decrease", steps=steps), 4),
+                            (dict(pattern="titration", direction="decrease", steps=steps, calendar_days=7), 7)):
+            with self.subTest(pattern=value["pattern"], span=span):
                 rule = dict(_schedule(value, 2), starts_on=DAYS[2])
                 del rule["ends_on"]
                 self.course(rule, b_prn=True, b_prn_end=None)
@@ -250,6 +251,15 @@ class CompanionDoseDaysTest(TestCase):
                 self.assertEqual(self.companions(result), self.expected(()))
                 self.assertEqual([(row["day"], row["reason"]) for row in result["pending"]],
                                  [(day, "schedule_unknown") for day in DAYS[2:2 + span]])
+
+    def test_an_evening_instruction_cannot_end_morning_checks_on_an_untimed_line(self):
+        rule = dict(_schedule(dict(pattern="daily"), 2), ends_on=DAYS[1])
+        self.course(rule, b_days=14, a_timings=(AM, PM), b_timings=())
+        result = self.packets()
+        self.assertEqual(self.companions(result), self.expected((), (AM, PM)))
+        self.assertCountEqual([(row["day"], row["timing"], row["reason"]) for row in result["pending"]],
+                              [(day, AM, "schedule_unknown") for day in DAYS]
+                              + [(day, PM, "schedule_unknown") for day in DAYS[:2]])
 
     def test_impossible_weekday_count_cannot_rule_out_a_later_companion(self):
         # 土曜を2回指定しているが、先頭4日には土曜が1日しかない。
