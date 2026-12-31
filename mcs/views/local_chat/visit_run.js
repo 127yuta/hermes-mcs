@@ -372,6 +372,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
 
     const canMove = () => active() && !completing && !needsReadBack && !completed &&
       !flow?.saving() && !body.querySelector('form[aria-busy="true"]');
+    let onsitePanel = null;
     const show = (index, pane) => {
       if (!canMove()) return;
       // An interrupted visit has nothing to arrive at or finish until it sets out again.
@@ -417,6 +418,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
               {patient_id: row.patient_id, name: row.patient_name}, row, active, {handoff: true, fallback: previous});
             if (checks) {
               hasChecks = true;
+              onsitePanel = onsitePanel || checks;
               side.append(checks);
             }
           }
@@ -499,8 +501,34 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       if (skip) foot.append(el("button", "記録せずに次へ", "text-button", {type: "button", onclick: skip}));
       const onward = stages[index+1]?.slot === "followup" ? "訪問を終える" : stages[index+1]?.label + "へ";
       const forward = () => advance(true);
-      if (index < stages.length-1) foot.append(el("button", flow?.next(slot) || onward, "button button-primary", {
-        type: "button", onclick: forward}));
+      if (index < stages.length-1) {
+        // #1979 その場でしか確かめられない未解決の用件があれば、終了の手前に1行だけ知らせる。終了は止めない。
+        if (slot === "onsite" && stages[index+1]?.slot === "followup" && onsitePanel?.onsitePending) {
+          const reminder = el("button", "", "text-button visit-onsite-reminder", {type: "button", hidden: true,
+            onclick: () => onsitePanel.focusPending?.()});
+          const updateReminder = () => {
+            if (!reminder.isConnected) {
+              if (onsitePanel.notifyPending === updateReminder) onsitePanel.notifyPending = null;
+              return;
+            }
+            const pending = onsitePanel.onsitePending();
+            if (!pending?.length) {
+              reminder.hidden = true;
+              reminder.textContent = "";
+              return;
+            }
+            reminder.hidden = false;
+            reminder.textContent = pending.length === 1 ?
+              `現地で確かめる：${pending[0].title || pending[0].text || "用件"}　1件` :
+              `現地でしか確かめられない用件　${pending.length}件`;
+          };
+          onsitePanel.notifyPending = updateReminder;
+          updateReminder();
+          foot.append(reminder);
+        }
+        foot.append(el("button", flow?.next(slot) || onward, "button button-primary", {
+          type: "button", onclick: forward}));
+      }
       resetPosition();
       navigation.show(index, backStep, interrupted ? null : skip || forward, !!skip).focus({preventScroll: true});
     };
