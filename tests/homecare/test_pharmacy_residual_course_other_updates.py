@@ -3,7 +3,7 @@
 通信ソケットを開かず、常駐画面の HTTP 処理にセッション Cookie と CSRF を渡す。画面の操作と認証基盤は確かめない。
 準備は test_pharmacy_residual_course_identity と同じ。同じ剤の A・B で A の扱いを選んで保存し、回答の反映を
 確定してから訂正する。B だけの変更では A の期間と手持ちの使用日を保つ。A 自体の変更、別の処方への反映、
-監査記録の欠落では採用しない。照会の状態や反映の扱いそのものはここでは確かめない。"""
+監査記録の欠落では採用しない。並べ替えで元の行の選択を保っても、照会全体は再び反映済みにはしない。"""
 import time
 from unittest import TestCase
 import uuid
@@ -86,6 +86,29 @@ class ResidualCourseOtherUpdates(TestCase):
                         self.reflected(action, status)
                         self.assert_a_kept_after(getattr(self, change.__name__), action)
 
+    def test_reordering_keeps_the_choice_of_a_without_reapplying_the_whole_inquiry(self):
+        self.reflected("residual_first")
+        a, b = self.stored()["lines"]
+        self.correct([identity._line(b, 1), identity._line(a, 2)])
+        seen = self.evidence()
+        rows = {row["position"]: row for row in seen["lines"]}
+        choices = self.decisions(seen)
+        self.assertEqual(set(choices), {2})
+        self.assert_selected(rows, choices, 2, self.chosen(), "residual_first")
+        self.assertEqual(choices[2]["original_position"], 1)
+        self.assertEqual(seen["basis"]["effective_after_inquiry"]["applied_inquiry_ids"], [])
+
+    def test_reflection_of_b_does_not_verify_the_choice_of_a(self):
+        self.choose({1: "residual_first"})
+        current = self.stored()
+        self.ok("薬剤師", "inquiry.resolve", {
+            "id": self.inquiry["inquiry_id"], "expected_version": self.inquiry["version"],
+            "status": "partial", "reflected_scope": B,
+            "reflected_prescription_id": current["prescription_id"], "prescription_version": current["version"]})
+        self.assert_a_not_adopted()
+        self.note_on_b()
+        self.assert_a_not_adopted()
+
     def test_a_second_answer_shortening_b_keeps_both_choices(self):
         for action in SUPPLY:
             with self.subTest(action=action):
@@ -150,6 +173,24 @@ class ResidualCourseOtherUpdates(TestCase):
         with self.db:
             self.db.execute("DROP TRIGGER audit_events_append_only_delete")
             self.db.execute("DELETE FROM audit_events WHERE rowid=?", (events[index],))
+
+    def test_an_inconsistent_or_repeated_reflection_does_not_confirm_a_after_editing_b(self):
+        for damage in ("answer", "duplicate"):
+            with self.subTest(damage):
+                self.setUp()
+                self.reflected("residual_first")
+                self.note_on_b()
+                key = self.inquiry["inquiry_id"]
+                with self.db:
+                    if damage == "answer":
+                        self.db.execute("UPDATE pharmacy_inquiries SET answer='合成の別回答' WHERE inquiry_id=?",
+                                        (key,))
+                    else:
+                        cols = ",".join(c["name"] for c in self.db.execute("PRAGMA table_info(audit_events)")
+                                        if not c["pk"])
+                        self.db.execute(f"INSERT INTO audit_events({cols}) SELECT {cols} FROM audit_events "
+                                        "WHERE kind='pharmacy.inquiry.resolve' AND entity_id=?", (key,))
+                self.assert_a_not_adopted()
 
     def test_a_missing_audit_record_after_reflection_is_not_adopted(self):
         # 更新の監査は古い順に、期間の確認(なし)、選択の保存、B のメモ1、B のメモ2。

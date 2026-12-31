@@ -77,7 +77,8 @@ def already_reduced(course, line):
     """照会の回答で今回の日数がすでに減っていれば、もう一度引かない。"""
     days = line.get("days")
     # 通常の訂正で対象が明記されていないときは、照会と現物の照合で対象を絞る。
-    if course.course_decision and course.course_decision["original_position"] is not None:
+    choice = course.course_decision
+    if choice and (choice["original_position"] is not None or choice["reason"] in ("inquiry_conflict", "answer_changed")):
         return True
     return {course.effective.get("days"), course.effective.get("original_days", days)} != {days}
 

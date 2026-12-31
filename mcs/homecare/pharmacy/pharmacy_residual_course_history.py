@@ -56,7 +56,7 @@ def _selected(inquiry, choice, version):
                                                     "course", "supply")})
 
 
-def _verified(inquiry, original, saved, split, position, choice, effective):
+def _verified(inquiry, original, saved, split, position, choice, effective, reflected):
     version = split.get("expected_version")
     entry = _one(split.get("days_by_line"), "position", position)
     action = choice.get("action")
@@ -77,7 +77,8 @@ def _verified(inquiry, original, saved, split, position, choice, effective):
         return inquiry["version"] == version and effective.get("applied_inquiry_id") is None
     return (inquiry["status"] in ("partial", "reflected") and inquiry["version"] == version + 1
             and inquiry["reflected_prescription_id"] == inquiry["prescription_id"]
-            and effective.get("applied_inquiry_id") == inquiry["inquiry_id"])
+            and (effective.get("applied_inquiry_id") == inquiry["inquiry_id"]
+                 or effective.get("applied_inquiry_id") is None and position in reflected))
 
 
 def _restored(history, first, original):
@@ -92,7 +93,7 @@ def _restored(history, first, original):
     return False
 
 
-def _selection(rx, inquiry, history, first, split, pos, number, effective):
+def _selection(rx, inquiry, history, first, split, pos, number, effective, reflected):
     """送信時の行と分離先を結べなければ、日付を引き継がずに対象薬だけを保留する。"""
     trace = _one(split.get("trace"), "old_line", pos)
     dest = trace and trace.get("line_no")
@@ -106,7 +107,7 @@ def _selection(rx, inquiry, history, first, split, pos, number, effective):
         return _review(inquiry, "course_unselected", pos)
     if not _retained(history, rx, first, dest, number):
         return _review(inquiry, "course_changed", pos)
-    if not _verified(inquiry, before[pos - 1], after[dest - 1], split, pos, choice, effective):
+    if not _verified(inquiry, before[pos - 1], after[dest - 1], split, pos, choice, effective, reflected):
         return _review(inquiry, "answer_changed", pos)
     # 現行行は今回分。手持ちを使う日まで遡って、試算・保存と同じ連日条件を再確認する。
     if not proposals.daily_course(rx, number, choice["course"]):
@@ -138,17 +139,27 @@ def _split_rows(rx, history, first, split, closed):
                 yield number, pos
 
 
-def decisions(rx, inquiry, history, courses, reduced):
+def _unrestored(rx, history, first, reduced):
+    """通常の訂正や訂正版を読めない場合でも、短くなった薬を撤回と同時に再控除しない。"""
+    candidates = history.get(first - 1, {}).get("lines", ())
+    for number in reduced:
+        key = prescriptions._period_product(rx["lines"][number - 1])
+        originals = [line for line in candidates if prescriptions._period_product(line) == key]
+        if len(originals) != 1 or not _restored(history, first, originals[0]):
+            yield number
+
+
+def decisions(rx, inquiry, history, courses, reduced, *, reflected=()):
     """照会の反映と訂正時の期間選択は別の操作。どちらも他の行や別の処方には引き継がない。"""
     first = inquiry["sent_prescription_version"] + 1
     split = history.get(first, {}).get("rp_split")
     closed = inquiry["status"] in ("withdrawn", "rejected")
     if (isinstance(split, dict) and split.get("inquiry_id") == inquiry["inquiry_id"]
             and isinstance(split.get("days_by_line"), list) and split["days_by_line"]):
-        results = {n: _selection(rx, inquiry, history, first, split, pos, n, courses[n - 1].effective)
+        results = {n: _selection(rx, inquiry, history, first, split, pos, n, courses[n - 1].effective, reflected)
                    for n, pos in _split_rows(rx, history, first, split, closed)}
     elif closed:
-        return
+        results = {n: _review(inquiry, "answer_changed") for n in _unrestored(rx, history, first, reduced)}
     else:
         results = {n: _review(inquiry, "course_unselected") for n in reduced}
     for number, decision in results.items():
