@@ -3,7 +3,7 @@
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {sandbox, content, settle, find, findAll, button, document} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
-const {rxWorkspaceHarness} = require("../rx_support");
+const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
 const run = code => vm.runInContext(code, sandbox);
 
 async function checkDischargeRead() {
@@ -51,7 +51,8 @@ const CARE_ROUTE = "hc/pharmacy/discharge";
 const careItem = extra => ({scope: "linked", positions: [2], timing: "morning", starts_on: "2027-01-05", ends_on: "2027-01-05",
   hold: true, reasons: ["discharged", "reconciliation_pending", "check_remaining", "check_restart"], destination: "discharge",
   reference: {transition_id: 1, transition_version: 3, root_id: 2, version: 1}, ...extra});
-const careReply = (items, extra = {}) => ({patient_id: 1, prescription_id: 31, version: 4, position: 2, through: null, revision: "r1", items: [
+const careReply = (items, extra = {}) => ({patient_id: 1, prescription_id: 31, version: 4, position: 2,
+  drug_name: "合成薬乙", through: null, revision: "r1", items: [
   // The server adds this to every course read without a proposed end. It is a condition of the read, not a finding.
   careItem({starts_on: null, ends_on: null, reasons: ["proposed_end_unknown"], destination: "prescriptions",
     reference: {prescription_id: 31, version: 4}}), ...items], ...extra});
@@ -74,7 +75,9 @@ async function checkContinuationOneDrug() {
   let panel;
   try {
     const seen = [];
-    const data = {patient_id: 1, counts: {pending: 1, unassigned: 0}, handoff_counts: [], items: [careLine(),
+    const data = {patient_id: 1, counts: {pending: 1, unassigned: 0}, handoff_counts: [], items: [
+      careLine({details: {drug: "退院明細の合成薬甲"}}),
+      careLine({root_id: 4, entry_id: 4, position: null, details: {drug: "行番号のない薬"}}),
       careLine({root_id: 5, entry_id: 5, prescription_id: null, prescription_version: null, position: null, details: {drug: "合成薬丁"}}),
       careHeader()]};
     let reply = careReply([careItem(),
@@ -86,9 +89,12 @@ async function checkContinuationOneDrug() {
     assert.equal(seen.length, 0);
     const entries = findAll(panel, n => n.tagName === "summary" && /^この薬の継続を確認/.test(n.textContent));
     assert.equal(entries.length, 1);
+    assert.match(content(entries[0].parentNode.parentNode), /退院明細の合成薬甲/);
     await toggle(entries[0]);
     assert.deepEqual(seen, [{patient: 1, part: "care-transitions", prescription: 31, version: 4, position: 2}]);
     const shown = content(entries[0].parentNode);
+    assert.match(shown, /処方 31 ・ 第4版 ・ 2行目　合成薬乙/);
+    assert.doesNotMatch(shown, /退院明細の合成薬甲|行番号のない薬/);
     assert.match(shown, /対象薬.*合成薬乙（2行目）.*時点・期間.*朝.*2027-01-05.*退院時の照合が未完了/s);
     assert.match(shown, /対象の薬を特定できません.*影響を否定できない薬.*合成薬乙（2行目）.*入院、終了日が未定、入院中の持参薬の使用を確認/s);
     assert.match(shown, /参考.*変更前の退院予定/s);
@@ -118,7 +124,8 @@ async function checkContinuationOneDrug() {
     assert.doesNotMatch(content(entries[0].parentNode), /合成のメモ/);
     h.answers[CARE_ROUTE] = params => {seen.push({...params}); return reply;};
     // A reply for another row, edition or patient stops at the heading.
-    for (const wrong of [{position: 3}, {version: 5}, {prescription_id: 32}, {patient_id: 2}, {items: [careItem({positions: [2, 3]})]}]) {
+    for (const wrong of [{position: 3}, {version: 5}, {prescription_id: 32}, {patient_id: 2}, {drug_name: undefined},
+      {drug_name: "  "}, {items: [careItem({positions: [2, 3]})]}]) {
       reply = careReply([careItem()], wrong);
       await toggle(entries[0], false);
       await toggle(entries[0]);
@@ -138,8 +145,73 @@ async function checkContinuationOneDrug() {
     await toggle(entries[0], false);
     await toggle(entries[0]);
     assert.match(content(entries[0].parentNode), /確認が必要なものは見つかりません/);
+    // Revalidation must not open an original for another edition of the evidence.
+    reply = held;
+    await toggle(entries[0], false);
+    await toggle(entries[0]);
+    reply = {...held, revision: "r2"};
+    await toggle(find(entries[0].parentNode, n => n.tagName === "summary" && /^不在の記録 9/.test(n.textContent)));
+    assert.match(content(entries[0].parentNode), /照合の根拠が変わりました/);
+    assert.equal(h.reads.filter(([route]) => route === "hc/patient").length, sheets);
     assert.deepEqual(h.posts, []);
   } finally {panel?.remove(); h.restore();}
+}
+
+async function checkRegularContinuation() {
+  const h = rxWorkspaceHarness();
+  const route = "hc/pharmacy/prescriptions";
+  try {
+    const source = rxPreviousRecord({effective_source_id: 21});
+    const candidate = {patient_id: 1, prescription_id: 7, version: 3, issued_on: source.issued_on,
+      prescription_kind: "regular", effective_source_id: 21, source_key: "source:21", institution: source.institution,
+      department: source.department, rp_count: 1, drug_count: 2, issues: [], positions: []};
+    const other = {...candidate, department: "別科", prescription_id: 8};
+    const dated = item => ({...item, revision: "a".repeat(64), positions: [1], review_count: 1, excluded_count: 0,
+      rows: source.lines.slice(0, 2).map((line, i) => ({line, prescription_id: item.prescription_id, version: item.version,
+        issued_on: item.issued_on, position: i + 1, stored_position: i ? (item === other ? null : 9) : 4,
+        status: i ? "review" : "eligible", checks: [{status: i ? "review" : "eligible", reasons: i ? ["care_transfer"] : []}]}))});
+    h.answers[route] = q => q.part === "previous-regular" ?
+      {patient_id: 1, issued_on: q.issued_on, on: q.issued_on, through: q.issued_on, unresolved: [],
+        items: [candidate, other].map(item => q.issued_on ? dated(item) : item)} :
+      {items: [source], previous: [candidate], more: false};
+    const form = h.run("rxForm")(1, null, () => assert.fail("read only"));
+    document.body.append(form);
+    await settle();
+    const area = form.querySelector(".rx-regular-sources");
+    const checks = () => findAll(area, n => n.tagName === "summary" && /^この薬の継続を確認/.test(n.textContent));
+    assert.equal(checks().length, 0);
+    h.type(form, "2026-12-25", form.querySelector('[name="issued_on"]'));
+    await settle();
+    assert.match(content(area), /保留　元の2行目 見本錠B/);
+    assert.equal(checks().length, 1);
+    const [entry] = checks();
+    const before = form.grid.collect().lines, start = h.reads.length;
+    assert.ok(!h.reads.some(([path]) => path === CARE_ROUTE));
+    const reply = {patient_id: 1, prescription_id: 7, version: 3, position: 9, drug_name: source.lines[1].drug_name,
+      through: null, revision: "r1", items: [careItem({positions: [9], reasons: ["readmitted"]})]};
+    h.answers[CARE_ROUTE] = reply;
+    await toggle(entry);
+    assert.deepEqual(h.reads.slice(start), [[CARE_ROUTE, {patient: 1, part: "care-transitions", prescription: 7, version: 3, position: 9}]]);
+    assert.match(content(entry.parentNode), /対象薬.*見本錠B 10mg（9行目）.*再入院/s);
+    assert.doesNotMatch(content(entry.parentNode), /見本錠A|別科/);
+    await toggle(entry, false);
+    h.answers[CARE_ROUTE] = {...reply, drug_name: source.lines[0].drug_name};
+    await toggle(entry);
+    assert.match(content(entry.parentNode), /照合できません/);
+    assert.doesNotMatch(content(entry.parentNode), /再入院|見本錠A/);
+    await toggle(entry, false);
+    let finish;
+    h.answers[CARE_ROUTE] = () => new Promise(resolve => {finish = resolve;});
+    const pending = toggle(entry);
+    h.model.staff.push({staff_id: 2, active: true, name: "合成薬剤師", qualifications: ["pharmacy.pharmacist"]});
+    h.model.actor = 2;
+    form.refreshActorRead();
+    finish(reply);
+    await pending;
+    assert.doesNotMatch(content(area), /再入院|この薬の継続を確認/);
+    assert.deepEqual(form.grid.collect().lines, before);
+    assert.deepEqual(h.posts, []);
+  } finally {h.restore();}
 }
 
 // The other originals, in the shape the server returns them: today's stay carries no edition of its own.
@@ -198,7 +270,7 @@ async function checkContinuationRows() {
     let sent;
     h.answers[CARE_ROUTE] = params => {
       sent = {...params};
-      return {...careReply([]), position: null, through: "2027-01-20", current: {prescription_id: 40, version: 2},
+      return {...careReply([]), position: null, drug_name: undefined, through: "2027-01-20", current: {prescription_id: 40, version: 2},
         items: [careItem({positions: [1, 2]}), careItem({positions: [3], timing: "evening", reasons: ["discharged", "future_reason"]})]};
     };
     // An unsaved prescription, a half reference or the same prescription twice is never sent.
@@ -728,6 +800,7 @@ module.exports = [
   whenPharmacy(collected("929 discharge inquiry owner", checkDischargeInquiryOwner)),
   whenPharmacy(collected("929 discharge releases old records", checkDischargeRead)),
   whenPharmacy(collected("N02 continuation names the affected row only", checkContinuationOneDrug)),
+  whenPharmacy(collected("N02 前回定期の保留行だけを保存行番号で照合し、職員交代で破棄", checkRegularContinuation)),
   whenPharmacy(collected("N02 continuation opens stays and packs", checkContinuationOriginals)),
   whenPharmacy(collected("N02 continuation reads a whole prescription once", checkContinuationRows)),
   whenPharmacy(collected("N03 first visit apart from today", checkFirstVisitHandoff)),

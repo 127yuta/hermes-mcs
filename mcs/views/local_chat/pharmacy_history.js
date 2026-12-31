@@ -1567,9 +1567,10 @@ function rxRegularIntervening(item) {
   }
   return editions;
 }
-function rxRegularExceptions(item) {
+function rxRegularExceptions(item, render = text => text) {
   const other = rxRegularIntervening(item);
-  const issues = item.issues.filter(issue => other.get(rxSourceEdition(issue))?.reason !== issue.reason).map(rxRegularIssue);
+  const issues = item.issues.filter(issue => other.get(rxSourceEdition(issue))?.reason !== issue.reason)
+    .map(issue => render(rxRegularIssue(issue)));
   const shared = new Set(item.issues.map(issue => issue.reason));
   for (const row of item.rows || []) {
     if (row.status === "eligible") continue;
@@ -1581,13 +1582,13 @@ function rxRegularExceptions(item) {
       return reason === "care_transfer" && row.status === "review" && row.transfer_evidence === "pharmacist" &&
         rxDoseValidDay(row.transfer_on) ? `${text}　発効日 ${row.transfer_on}　薬剤師が指定` : text;
     });
-    issues.push(`${label}　元の${row.position}行目 ${row.line.drug_name}（${detail.join("・")}）`);
+    issues.push(render(`${label}　元の${row.position}行目 ${row.line.drug_name}（${detail.join("・")}）`, row));
   }
-  if (other.size) issues.push(`間にある別処方 ${item.skipped_count}行`);
+  if (other.size) issues.push(render(`間にある別処方 ${item.skipped_count}行`));
   for (const [edition, group] of other) {
     const kind = group.reason === "temporary_prescription" ? "臨時" : "区分未入力";
     const rows = [...group.lines].map(([position, name]) => `${position}行目 ${name}`);
-    issues.push([dayLabel(group.date), edition, kind, rows.join("、")].join("　"));
+    issues.push(render([dayLabel(group.date), edition, kind, rows.join("、")].join("　")));
   }
   return issues;
 }
@@ -1694,11 +1695,23 @@ function rxRegularSources(form, patient, issued, institution, department, used, 
       const enabled = date && item.positions.length > 0;
       const choice = el(enabled ? "button" : "div", null, enabled ? "button rx-regular-copy" : "rx-regular-label",
         el("b", label), el("span", title, "rx-do-source"));
-      const exceptions = date ? rxRegularExceptions(item).map(text => el("span", text, "hc-caution",
-        {id: `rx-exception-${++recordControlId}`})) : [];
+      const descriptions = [];
+      const exceptions = date ? rxRegularExceptions(item, (text, row) => {
+        const note = el("span", text, "hc-caution", {id: `rx-exception-${++recordControlId}`});
+        descriptions.push(note.id);
+        if (row?.status !== "review") return note;
+        // The lookup window is for possible start dates. It is not a proposed end for this drug.
+        const {prescription_id: prescription, version, stored_position: position} = row;
+        if (item.rows.some(other => other !== row && other.stored_position === position)) return note;
+        const check = pharmacyContinuation({patient, prescription, version, position},
+          () => active() && area.contains(note) && matches(item) && item.version === version &&
+            item.prescription_id === prescription && row.version === version && row.prescription_id === prescription &&
+            row.stored_position === position, {drug: row.line.drug_name});
+        return [note, check];
+      }) : [];
       if (enabled) {
         choice.type = "button";
-        if (exceptions.length) choice.setAttribute("aria-describedby", exceptions.map(node => node.id).join(" "));
+        if (descriptions.length) choice.setAttribute("aria-describedby", descriptions.join(" "));
         choice.onclick = () => {
           if (!area.contains(choice)) return;
           if (!active() || !matches(item)) return draw();
