@@ -8970,6 +8970,7 @@
      "formValues",
      "guardForm",
      "hasEditors",
+     "preserveEditors",
      "staffLabel",
      "trackEditor"
     ],
