@@ -989,7 +989,7 @@ def _source_readings(prescriptions, adjustments, *, for_arrivals=False):
             if first := reading["first_runout"]:
                 adjusted = first.get("human_adjustment")
                 basis = by_id[adjusted["basis_prescription_id"] if adjusted else first["prescription_id"]]
-                reading["runout_source"] = {field: basis[field] for field in ("prescription_id", "version", "institution")}
+                reading["runout_source"] = {field: basis[field] for field in ("prescription_id", "version", "institution", "department")}
         readings.append(reading)
     return readings
 
@@ -1025,8 +1025,12 @@ def earliest_runout(readings):
 
 
 def _reception(prescriptions, adjustments):
-    """Keep the patient-wide reading intact beside the readings of each source."""
-    return _with_width(prescriptions, adjustments, split=False), _source_readings(prescriptions, adjustments)
+    """Keep the patient-wide reading intact beside the readings of each source.
+
+    The readings carry each runout's own owner too: arrival and runout can have different owners on the
+    same issue day, and a reference that names the arrival's owner for a runout day points at a prescription
+    the day was never counted from."""
+    return _with_width(prescriptions, adjustments, split=False), _source_readings(prescriptions, adjustments, for_arrivals=True)
 
 
 def _cycles(prescriptions, adjustments):
