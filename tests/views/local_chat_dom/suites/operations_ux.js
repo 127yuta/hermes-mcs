@@ -2864,6 +2864,17 @@ async function checkSuggestionDecisionFocus() {
     search.listeners.compositionend();
     await runTimers();
     assert.equal(statusWrites, 1, "a cancelled conversion keeps the committed condition");
+    search.listeners.compositionstart();
+    search.value = "一致しない";
+    search.listeners.compositionend();
+    search.listeners.input({isComposing: false});
+    await runTimers();
+    assert.equal(statusWrites, 2, "a confirmed empty result rewrites the count once");
+    assert.match(statusText, /0 \/ 1件を表示（続きあり）　読み込み済みの候補に一致するものがありません。/);
+    search.value = name;
+    search.listeners.input({isComposing: false});
+    await runTimers();
+    assert.equal(statusWrites, 3, "restoring the confirmed value rewrites the count once");
     Object.defineProperty(status, "textContent", {configurable: true, writable: true, value: statusText});
     category.value = "manual"; category.onchange();
     await button(page, "次の候補を読み込む").onclick();

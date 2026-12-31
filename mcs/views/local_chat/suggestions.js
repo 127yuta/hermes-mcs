@@ -249,9 +249,9 @@ async function showSuggestions(report = null) {
       if (!row.hidden) visible++;
     }
     const period = days ? `直近${days}日間の候補` : "候補";
-    count.textContent = rows.size || before ? `${period}　${visible} / ${rows.size}件を表示${before ? "（続きあり）" : ""}` :
+    const text = rows.size || before ? `${period}　${visible} / ${rows.size}件を表示${before ? "（続きあり）" : ""}` :
       `${period}に確認待ちはありません。`;
-    if (!visible && rows.size) count.textContent += "　読み込み済みの候補に一致するものがありません。";
+    count.textContent = !visible && rows.size ? text + "　読み込み済みの候補に一致するものがありません。" : text;
   };
   category.onchange = filter;
   bindDebouncedSearch(search, () => appliedSearch, next => {
