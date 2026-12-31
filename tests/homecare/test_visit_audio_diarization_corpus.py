@@ -1,6 +1,7 @@
 """VA01: 3話者合成コーパスの音声検査・実サンプル時刻表・上限・作業音声削除を検証する。"""
 from __future__ import annotations
 
+from copy import deepcopy
 import errno
 import hashlib
 import struct
@@ -252,8 +253,9 @@ def test_repeat_for_duration_does_not_inflate_unique_cases_and_enforces_60min_li
         )
 
 
-def test_different_pcm_manifests_are_not_comparable():
-    assignment = _stub_voice_assignment()
+def _stub_manifest(amplitude=100, *, assignment=None, speed=corpus.DEFAULT_SPEED):
+    if assignment is None:
+        assignment = _stub_voice_assignment()
     case = {
         "id": "stub-fp",
         "leading_silence_ms": 0,
@@ -272,13 +274,99 @@ def test_different_pcm_manifests_are_not_comparable():
             }
         ],
     }
-    a = corpus.assemble_session([case], assignment, lambda v, t: _tone_pcm(160, 100))["manifest"]
-    b = corpus.assemble_session([case], assignment, lambda v, t: _tone_pcm(160, 200))["manifest"]
+    return corpus.assemble_session([case], assignment, lambda v, t: _tone_pcm(160, amplitude), speed=speed)["manifest"]
+
+
+def test_different_pcm_manifests_are_not_comparable():
+    a = _stub_manifest(100)
+    b = _stub_manifest(200)
     same = corpus.check_comparable_manifests(a, a)
     diff = corpus.check_comparable_manifests(a, b)
     assert same["comparable"] is True
     assert diff["comparable"] is False
     assert "pcm_sha256_mismatch" in diff["reasons"]
+
+
+def test_distinct_valid_manifest_conditions_keep_existing_mismatch_reasons():
+    base = _stub_manifest()
+    faster = _stub_manifest(speed=corpus.DEFAULT_SPEED + 1)
+    assignment = _stub_voice_assignment()
+    assignment["voice_versions"]["VoiceStaff"] = "2.0"
+    newer = _stub_manifest(assignment=assignment)
+    assert corpus.check_comparable_manifests(base, faster)["reasons"] == ["generation_config_sha256_mismatch"]
+    assert corpus.check_comparable_manifests(base, newer)["reasons"] == ["voice_versions_sha256_mismatch"]
+    unknown_versions = corpus.validate_three_voices(
+        {"薬剤師": "VoiceStaff", "本人": "VoicePatient", "家族": "VoiceFamily"},
+        installed_voices=["VoiceStaff", "VoicePatient", "VoiceFamily"],
+    )
+    unknown = _stub_manifest(assignment=unknown_versions)
+    assert set(unknown["voice_assignment"]["voice_versions"].values()) == {"unknown"}
+    assert corpus.check_comparable_manifests(unknown, unknown)["comparable"] is True
+
+
+@pytest.mark.parametrize("key", [
+    "script_sha256", "pcm_sha256", "voice_versions_sha256",
+    "generation_config_sha256", "condition_fingerprint",
+])
+@pytest.mark.parametrize("invalid", [None, "", "not-a-digest", "A" * 64, 123])
+def test_identical_invalid_fingerprints_are_not_comparable(key, invalid):
+    manifest = _stub_manifest()
+    if invalid is None:
+        del manifest["fingerprints"][key]
+    else:
+        manifest["fingerprints"][key] = invalid
+    result = corpus.check_comparable_manifests(manifest, manifest)
+    assert result["comparable"] is False
+    assert f"{key}_invalid:a" in result["reasons"]
+    assert f"{key}_invalid:b" in result["reasons"]
+
+
+def test_valid_format_condition_fingerprint_must_match_components():
+    base = _stub_manifest()
+    stale = deepcopy(base)
+    stale["fingerprints"]["condition_fingerprint"] = "0" * 64
+    result = corpus.check_comparable_manifests(base, stale)
+    assert result["comparable"] is False
+    assert "condition_fingerprint_mismatch:b" in result["reasons"]
+    assert corpus.check_comparable_manifests(stale, stale)["comparable"] is False
+    assert corpus.check_comparable_manifests(base, base)["comparable"] is True
+
+
+@pytest.mark.parametrize("metadata,reason", [
+    ("generation_config", "generation_config_sha256_mismatch:b"),
+    ("voice_versions", "voice_versions_sha256_mismatch:b"),
+])
+def test_stale_embedded_metadata_cannot_reuse_fingerprints(metadata, reason):
+    base = _stub_manifest()
+    stale = deepcopy(base)
+    if metadata == "generation_config":
+        stale["generation_config"]["speed"] += 1
+    else:
+        stale["voice_assignment"]["voice_versions"]["VoiceStaff"] = "2.0"
+    result = corpus.check_comparable_manifests(base, stale)
+    assert result["comparable"] is False
+    assert reason in result["reasons"]
+    assert corpus.check_comparable_manifests(base, base)["comparable"] is True
+
+
+@pytest.mark.parametrize("metadata,reason", [
+    ("generation_config", "generation_config_invalid:b"),
+    ("voice_versions", "voice_versions_invalid:b"),
+    ("voice_assignment", "voice_versions_invalid:b"),
+    ("fingerprints", "script_sha256_invalid:b"),
+])
+@pytest.mark.parametrize("malformed", [None, "unavailable"])
+def test_missing_or_malformed_manifest_metadata_is_not_comparable(metadata, reason, malformed):
+    base = _stub_manifest()
+    stale = deepcopy(base)
+    fields = stale["voice_assignment"] if metadata == "voice_versions" else stale
+    if malformed is None:
+        del fields[metadata]
+    else:
+        fields[metadata] = malformed
+    result = corpus.check_comparable_manifests(base, stale)
+    assert result["comparable"] is False
+    assert reason in result["reasons"]
 
 
 @pytest.mark.parametrize(
