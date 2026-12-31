@@ -97,6 +97,7 @@ _DOSE_ENDINGS = tuple(action + ending for action in _DOSE_ACTIONS
 DOSE_VERBS = tuple(prefix + verb for verb in (
     *_DOSE_ENDINGS, "飲んでください", "飲んで下さい", "飲むこと", "飲む", "飲んで") for prefix in ("を", ""))
 _TEXT_CONNECTORS = ("及び", "並びに", "、", "・", "と", "に")
+_TIMING_CHOICE = re.compile(r"又は|または|あるいは|/")
 _MEAL_SUFFIX = re.compile(r"直?[前後]|事中|2時間後")
 _MEAL_SLOTS = {"朝": "morning", "昼": "noon", "夕": "evening"}
 SLOT_WORDS = {**_MEAL_SLOTS, "起床時": "waking", "就寝前": "bedtime", "寝る前": "bedtime", "眠前": "bedtime", "就寝": "bedtime"}
@@ -169,34 +170,45 @@ def _consume_connectors(text: str, pos: int) -> int:
 
 
 def parse_daily_text(text: str):
+    if result := _daily_terms(text):
+        count, mentioned, ambiguous = result
+        if not ambiguous:
+            return count, mentioned
+    return None
+
+
+def _daily_terms(text: str):
+    """句全体が用法なら回数・時点・曖昧さを返す。血圧測定など別の文は最後まで読んで区別する。"""
     rest = compact_text(text)
     if rest.startswith("【") and rest.endswith("】"):
         rest = rest[1:-1]
     rest = strip_dose_verb(rest)
     # 「分1」は服用日の回数を表す。「毎日」とは区別する。
     rest = re.sub(r"^分([0-9]{1,2})(?![0-9])", r"1日\1回", rest)
-    pos, count, mentioned, daily = 0, None, {}, False
+    pos, count, mentioned, daily, ambiguous = 0, None, {}, False, False
     while pos < len(rest):
         pos = _consume_connectors(rest, pos)
         if pos >= len(rest):
             break
-        if count is None and (match := DAILY_COUNT_PREFIX.match(rest, pos)):
-            count = _text_number(match[1])
-            if count < 1:
-                return None
+        if match := DAILY_COUNT_PREFIX.match(rest, pos):
+            number = _text_number(match[1])
+            ambiguous |= count is not None or number < 1
+            count = number
             pos, daily = match.end(), True
             continue
         if marker := next((word for word in ("毎日", "連日") if rest.startswith(word, pos)), None):
             pos, daily = pos + len(marker), True
             continue
+        if mentioned and (choice := _TIMING_CHOICE.match(rest, pos)):
+            pos, ambiguous = choice.end(), True
+            continue
         if not (parsed := slot_timing(rest, pos)):
             return None
         pos, slots, phase = parsed
-        # 同じ時点の複数指示（朝食直前と直後など）は1回にまとめられない。
-        if mentioned.keys() & slots:
-            return None
+        # 重複時点を1回にまとめず、後続の語句も調べる。
+        ambiguous |= not mentioned.keys().isdisjoint(slots)
         mentioned.update(dict.fromkeys(slots, phase))
-    return (count, mentioned) if count is not None or daily or mentioned else None
+    return (count, mentioned, ambiguous) if count is not None or daily or mentioned else None
 
 
 _CLOCK_TIME = r"(?:朝|昼|夕|夜|午前|午後)?[0-9]{1,2}(?:時(?:半|[0-9]{1,2}分)?|:[0-9]{2})"
@@ -217,7 +229,7 @@ def dosing_note(part, timing):
     """分量を分けても読めない場合、連絡文と未確認の服用指示を区別する。"""
     if not timing:
         return False
-    if part.endswith(DOSE_VERBS) and has_administration_time(timing):
+    if (part.endswith(DOSE_VERBS) and has_administration_time(timing)) or _daily_terms(timing):
         return True
     count = DAILY_COUNT_PREFIX.match(timing)
     if _CLOCK_NOTE.fullmatch(timing, count.end() if count else 0):
@@ -252,8 +264,7 @@ def course_timing(part):
         prefix = part[:match.start()]
         if pattern is _CYCLE and ("毎日" in prefix or "連日" in prefix):
             continue
-        parsed = parse_daily_text(prefix)
-        if parsed:
+        if _daily_terms(prefix):
             return prefix, match[0]
     return None
 
