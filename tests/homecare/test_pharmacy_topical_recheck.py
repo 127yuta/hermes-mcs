@@ -35,6 +35,21 @@ def _mix(*components, site="合成部位1", jar=1):
                       "containers": {"count": jar, "kind": "jar"}}}
 
 
+TWO_MIXES = [{"mix_no": n, "rp_no": n, "ratio_text": "", "note": ""} for n in (1, 2)]
+
+
+def _in_mix(drug, number):
+    return {**drug, "rp_no": number, "mix_no": number}
+
+
+def _at(number, amounts, site, first_line):
+    """混合 number の指示。原料は first_line から続く処方行。"""
+    order = _mix(*amounts, site=site)
+    parts = [{**part, "line_no": first_line + i} for i, part in enumerate(order["value"]["components"])]
+    return {**order, "targets": [{"scope": "mix", "number": number}],
+            "value": {**order["value"], "components": parts}}
+
+
 class TopicalRecheck(TestCase):
     def setUp(self):
         self.enterContext(patch("mcs_util.load_config", return_value={}))
@@ -47,8 +62,8 @@ class TopicalRecheck(TestCase):
         instructions = [instruction or _mix("10", "20")]
         return self.w.create(DAY, drugs, mixes=MIXES, instructions=instructions)
 
-    def body(self, record, drugs, *instructions, **extra):
-        values = {"lines": drugs, "mixes": MIXES, "prep_groups": [], "instructions": list(instructions)}
+    def body(self, record, drugs, *instructions, mixes=MIXES, **extra):
+        values = {"lines": drugs, "mixes": mixes, "prep_groups": [], "instructions": list(instructions)}
         return {"id": record["prescription_id"], "expected_version": record["version"], "values": values, **extra}
 
     def preview(self, body, **kwargs):
@@ -220,3 +235,112 @@ class TopicalRecheck(TestCase):
         saved = homecare_api.write(self.db, "pharmacy/prescription.update", launched, registry=kit.REGISTRY,
                                    allowed=None, actor_context={"staff_id": None, "resident": False, "auth_method": "none"})
         self.assertEqual(saved["record"]["version"], record["version"] + 1)
+
+    def two_mixes(self, first_b="20", second_b="25", sites=("合成部位1", "合成部位2"), partner="C"):
+        """混合1は A+B(20g)、混合2は C+B(25g、原料は20gの部分使用)。"""
+        drugs = [_in_mix(_ointment("A", "10", 1), 1), _in_mix(_ointment("B", first_b, 2), 1),
+                 _in_mix(_ointment(partner, "10", {"A": 1, "C": 3}[partner]), 2),
+                 _in_mix(_ointment("B", second_b, 2), 2)]
+        orders = [_at(1, ("10", "20"), sites[0], 1), _at(2, ("10", "20"), sites[1], 3)]
+        return drugs, orders
+
+    def test_another_mix_of_the_same_drug_is_not_borrowed(self):
+        for label, sites, partner in (("混合相手が違う", ("合成部位1", "合成部位2"), "C"),
+                                      ("部位だけ違う", ("合成部位1", "合成部位2"), "A")):
+            with self.subTest(label):
+                drugs, orders = self.two_mixes(sites=sites, partner=partner)
+                record = self.w.create(DAY, drugs, mixes=TWO_MIXES, instructions=orders)
+                raised, _ = self.two_mixes(first_b="25", sites=sites, partner=partner)
+                body = self.body(record, raised, *orders, mixes=TWO_MIXES)
+                self.assertEqual(self.targets(body), [(1, 2, "partial")])
+                reentered = self.body(record, raised, orders[0], _at(2, ("10", "25"), sites[1], 3), mixes=TWO_MIXES)
+                self.assertEqual(self.targets(reentered), [(1, 2, "partial")])
+                self.refused("instructions.1.mix_recheck", lambda: self.update(reentered))
+                same = self.body(record, drugs, *orders, mixes=TWO_MIXES)
+                self.assertNotIn("mix_recheck", self.preview(same))
+
+    def test_indistinguishable_mixes_are_both_asked(self):
+        sites = ("合成部位", "合成部位")
+        drugs, orders = self.two_mixes(sites=sites, partner="A")
+        record = self.w.create(DAY, drugs, mixes=TWO_MIXES, instructions=orders)
+        self.assertNotIn("mix_recheck", self.preview(self.body(record, drugs, *orders, mixes=TWO_MIXES)))
+        raised, _ = self.two_mixes(first_b="25", partner="A")
+        body = self.body(record, raised, *orders, mixes=TWO_MIXES)
+        self.assertEqual(self.targets(body), [(1, 2, "partial"), (2, 4, "partial")])
+        self.refused("instructions.1.mix_recheck", lambda: self.update(body))
+        # 2つ目を外して1つ目の量を直した場合も、残った指示がどちらか分からないので確かめる。
+        kept = self.body(record, raised[:2], orders[0], mixes=TWO_MIXES[:1])
+        self.assertEqual(self.targets(kept), [(1, 2, "partial")])
+
+    def test_site_fix_in_one_of_two_alike_mixes_needs_no_recheck(self):
+        drugs, orders = self.two_mixes(partner="A")
+        record = self.w.create(DAY, drugs, mixes=TWO_MIXES, instructions=orders)
+        for number in (1, 2):
+            fixed = list(orders)
+            fixed[number - 1] = _at(number, ("10", "20"), "合成部位3", 2 * number - 1)
+            self.assertNotIn("mix_recheck", self.preview(self.body(record, drugs, *fixed, mixes=TWO_MIXES)))
+
+    def pair(self, unit, before, after, component):
+        record = self.save([_ointment("A", "10", 1), _ointment("B", before, 2, unit)], _mix("10", component))
+        return self.body(record, [_ointment("A", "10", 1), _ointment("B", after, 2, unit)], _mix("10", component))
+
+    def test_only_totals_in_the_prescribed_unit_are_compared(self):
+        tubes = {"quantity": _quantity("3", "本", "total"),
+                 "tube_size": _quantity("10", meaning="container"), "tube_count": 3}
+        sized = {"tube_size": _quantity("10", meaning="container"), "tube_count": 3}
+        split = {"quantity": _quantity("30", meaning="total"), "tube_size": _quantity("3", "本", "total")}
+        for label, unit, before, after, component, expected in (
+                ("本とgの併記で超過", "本", "3", "2", tubes, "exceeds"),
+                ("本とgの併記で部分使用", "本", "3", "4", tubes, "partial"),
+                ("本数の欄で超過", "本", "3", "2", sized, "exceeds"),
+                ("本数の欄で部分使用", "本", "3", "4", sized, "partial"),
+                ("gと本の総量で超過", "g", "35", "25", split, "exceeds")):
+            with self.subTest(label):
+                body = self.pair(unit, before, after, component)
+                self.assertEqual(self.targets(body), [(1, 2, expected)])
+
+    def test_potency_amounts_are_not_compared_with_product_totals(self):
+        def potency(amount):
+            drug = _ointment("B", amount, 2)
+            return {**drug, "dosage": {**drug["dosage"], "potency": "2"}}
+
+        for label, before, after in (("力価を増やす", potency("1"), potency("2")),
+                                     ("製剤量から力価へ", _ointment("B", "20", 2), potency("20"))):
+            with self.subTest(label):
+                record = self.save([_ointment("A", "10", 1), before], _mix("10", "20"))
+                body = self.body(record, [_ointment("A", "10", 1), after], _mix("10", "20"))
+                self.assertEqual(self.targets(body), [(1, 2, "unknown")])
+                self.assertEqual(self.update(body, self.decisions(body))["version"], 2)
+
+    def test_an_old_total_left_beside_new_fields_is_still_asked(self):
+        record = self.save()
+        drugs = [_ointment("A", "10", 1), _ointment("B", "25", 2)]
+        tube = {"tube_size": _quantity("10", meaning="container"), "tube_count": 2}
+        for label, component, expected in (
+                ("チューブ欄を足す", {"quantity": _quantity("20"), **tube}, "partial"),
+                ("意味だけ変える", {"quantity": _quantity("20", meaning="total")}, "partial"),
+                ("根拠だけ変える", {"quantity": _quantity("20", basis="ingredient")}, "unknown"),
+                ("総量をチューブ欄へ移す", tube, "partial")):
+            with self.subTest(label):
+                body = self.body(record, drugs, _mix("10", component))
+                self.assertEqual(self.targets(body), [(1, 2, expected)])
+
+    def test_unchanged_amounts_are_not_asked_again(self):
+        drugs, orders = self.two_mixes()
+        record = self.w.create(DAY, drugs, mixes=TWO_MIXES, instructions=orders)
+        a, b, c, other = drugs
+        swapped = [a, b, _in_mix(_ointment("D", "10", 4), 2), other]
+        for label, body in (
+                ("指示の順を入れ替え", self.body(record, drugs, orders[1], orders[0], mixes=TWO_MIXES)),
+                ("別の混合を外す", self.body(record, [a, b], orders[0], mixes=TWO_MIXES[:1])),
+                ("混合の中の行を入れ替え", self.body(record, [b, a, other, c], _at(1, ("20", "10"), "合成部位1", 1),
+                                               _at(2, ("20", "10"), "合成部位2", 3), mixes=TWO_MIXES)),
+                ("部位を直す", self.body(record, drugs, orders[0], _at(2, ("10", "20"), "合成部位3", 3),
+                                       mixes=TWO_MIXES)),
+                ("混合相手を差し替えて量も入れる", self.body(record, swapped, orders[0],
+                                               _at(2, ("8", "20"), "合成部位2", 3), mixes=TWO_MIXES))):
+            with self.subTest(label):
+                self.assertNotIn("mix_recheck", self.preview(body))
+        # 差し替えた薬に前の量が残っていれば、その原料だけを確かめる。
+        moved = self.body(record, swapped, *orders, mixes=TWO_MIXES)
+        self.assertEqual(self.targets(moved), [(2, 3, "unknown")])
