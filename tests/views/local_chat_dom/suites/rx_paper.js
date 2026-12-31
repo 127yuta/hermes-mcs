@@ -478,6 +478,40 @@ async function receiptBacklogTodayArrivalFocus() {
 }
 module.exports.push(whenPharmacy(collected("receipt backlog today arrival focus", receiptBacklogTodayArrivalFocus)));
 
+async function receiptBacklogFilterKeepsUnsavedEditor() {
+  const {document} = require("../runtime"), h = require("../rx_support").rxWorkspaceHarness();
+  const host = document.createElement("div"), priorPlaces = h.model.receiptBacklogPlaces;
+  try {
+    delete h.model.receiptBacklogPlaces;
+    h.answers["hc/pharmacy/receipts.entry-backlog"] = backlogAnswer([backlogRow(1)]);
+    const current = h.run("careScopeGuard")();
+    current.signal = new AbortController().signal;
+    const box = h.run("receiptEntryBacklog")(current);
+    document.body.append(host);
+    host.append(box);
+    await settle();
+    const row = box.querySelector(".rx-entry-backlog-row");
+    button(row, "受取を取り消す").onclick();
+    await settle();
+    const form = row.querySelector("form"), reason = form.querySelector('[name="reason"]');
+    h.type(form, "合成の取消理由", reason);
+    const reads = h.reads.filter(([route]) => route === "hc/pharmacy/receipts.entry-backlog").length;
+    button(box, "自分 1件").onclick();
+    await settle();
+    assert.equal(reason.value, "合成の取消理由");
+    assert.ok(box.contains(form), "changing the filter does not discard the unsaved cancellation");
+    assert.ok(box.querySelector(".draft-refresh"));
+    assert.match(content(box), /入力待ちの受取の再表示を保留しています/);
+    assert.equal(h.reads.filter(([route]) => route === "hc/pharmacy/receipts.entry-backlog").length, reads);
+  } finally {
+    host.remove();
+    h.model.receiptBacklogPlaces = priorPlaces;
+    if (priorPlaces === undefined) delete h.model.receiptBacklogPlaces;
+    h.restore();
+  }
+}
+module.exports.push(whenPharmacy(collected("receipt backlog filter keeps unsaved editor", receiptBacklogFilterKeepsUnsavedEditor)));
+
 async function receiptBacklogPagedReturnFocus() {
   const {document} = require("../runtime"), h = require("../rx_support").rxWorkspaceHarness();
   const host = document.createElement("div"), active = document.activeElement;

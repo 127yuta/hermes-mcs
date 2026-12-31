@@ -434,6 +434,7 @@ function receiptEntryBacklog(current, request = null) {
 
   async function read(resume = null, focusFilter = false) {
     const turn = ++generation, actor = hc.actor, scope = careRangeGuard();
+    if (preserveEditors(box, () => read(resume, focusFilter), "入力待ちの受取")) return;
     const live = () => turn === generation && actor === hc.actor && scope() && box.isConnected;
     box.hidden = false;
     box.replaceChildren(el("p", "入力待ちの受取を確認しています…", "hc-quiet", {role: "status"}));
