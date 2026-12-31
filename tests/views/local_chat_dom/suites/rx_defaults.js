@@ -1735,8 +1735,11 @@ async function checkDraftLimits(mode) {
       button(form.grid.legend, "「今回だけ」をすべて解除").click();
       assert.ok(form.grid.onetime.request().onetime.clear);
       assert.equal(note(form), saved + RX_DRAFT_LOST + "「今回だけ」の解除（登録済みの指定に戻ります）。");
+      assert.doesNotMatch(form.draftRestoredNote, /印は登録済み/);
+      assert.match(form.draftRestoredNote, /未保存/);
       button(form.grid.legend, "解除を取り消す").click();
       assert.equal(note(form), saved);
+      assert.match(form.draftRestoredNote, /印は登録済みの第3版/);
       assert.equal(h.updated().length, 0);
       return;
     }
@@ -1754,12 +1757,16 @@ async function checkDraftLimits(mode) {
       const [item] = grid.instructions.splice(0, 1);
       grid.prepEdited();
       assert.equal(note(form), saved + RX_DRAFT_LOST + "追加指示の変更（登録済みの内容に戻ります）。");
+      assert.doesNotMatch(form.draftRestoredNote, /表示中の追加指示/);
+      assert.match(form.draftRestoredNote, /未保存/);
       grid.instructions.push(item);
       grid.prepEdited();
       assert.equal(note(form), saved);
       grid.medication.load({...record, medication_changes: []});
       grid.changed();
       assert.equal(note(form), saved + RX_DRAFT_LOST + "薬ごとの変更（登録済みの内容に戻ります）。");
+      assert.doesNotMatch(form.draftRestoredNote, /登録済みの第3版/);
+      assert.match(form.draftRestoredNote, /未保存/);
       return;
     }
     // 前回と照合できる入力。手入力だけが下書きを使う。

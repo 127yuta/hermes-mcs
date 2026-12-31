@@ -1732,6 +1732,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!ready) return;
     // While the result is open, checking the history comes before any re-entry.
     const limits = ["saving", "unknown"].includes(statusCode) ? "" : leftOut();
+    if (loaded) form.draftRestoredNote = restoredNote(limits);
     if (draftLimits.textContent === limits) return;
     // The note sits above the form. Do not move a button between press and release.
     if (press) press.done.then(showState);
@@ -1971,19 +1972,25 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return [items.length && "　開き直すと入れ直しが必要：" + items.join("、") + "。",
       carry?.removed(values) && "　開き直して「定期（前回の続き）」を選ぶと、外した一包化・包外が再び入ることがあります。"].filter(Boolean).join("");
   };
+  const restoredNote = limits => {
+    const intro = "一時保存した項目を復元しました。";
+    const review = "原本から再確認してください。";
+    if (!current) return intro +
+      "いつもの調剤方法の反映分、「今回だけ」の指定、追加指示と薬剤師の確認は下書きに含まれません。薬ごとの変更も対象外です。" + review;
+    const excluded = "「今回だけ」の指定、追加指示と薬剤師の確認、薬ごとの変更は下書きに含まれません。";
+    if (limits) return intro + excluded + "下書きに含まれない変更は未保存のまま残っています。" + review;
+    return intro + excluded +
+      (current.onetime ? `「今回だけ」の印は登録済みの第${current.version}版の内容です。` : "") +
+      (current.instructions?.length || current.medication_changes?.length ?
+        `表示中の追加指示と薬ごとの変更は、登録済みの第${current.version}版の内容です。` : "") + review;
+  };
   const bindPrescription = () => {
     // The scan owns all unsaved documents in memory. Only a confirmed record
     // can later use the normal correction draft path.
     if (read) return;
     loaded = outsideDraft();
+    form.draftRestoredNote = restoredNote("");
     showState();
-    form.draftRestoredNote = "一時保存した項目を復元しました。" +
-      (current ? "「今回だけ」の指定、追加指示と薬剤師の確認、薬ごとの変更は下書きに含まれません。" +
-        (current.onetime ? `「今回だけ」の印は登録済みの第${current.version}版の内容です。` : "") +
-        (current.instructions?.length || current.medication_changes?.length ?
-          `表示中の追加指示と薬ごとの変更は、登録済みの第${current.version}版の内容です。` : "") :
-        "いつもの調剤方法の反映分、「今回だけ」の指定、追加指示と薬剤師の確認は下書きに含まれません。薬ごとの変更も対象外です。") +
-      "原本から再確認してください。";
     if (!draftsEnabled && hc.editorDrafts !== false && !draftWarning) {
       draftWarning = el("p", "この端末では一時保存できません。画面を閉じると入力が失われます。開き直したときは原本から再確認してください。",
         "hc-caution", {role: "status"});
