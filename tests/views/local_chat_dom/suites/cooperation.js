@@ -2554,6 +2554,13 @@ async function checkProfessionalDirectory() {
     assert.match(content(main), /職種未取得/);
     assert.match(content(main), /投稿日時未取得/);
     assert.match(content(main), /2305843009213693953/);
+    const postGroups = [...main.querySelectorAll(".professional-list")];
+    assert.deepEqual(postGroups.map(group => group.getAttribute("aria-label")), ["合成事業所Ａ", "合成訪問室"]);
+    const sameNameRows = postGroups.flatMap(group => [...group.querySelectorAll(".professional-entry")])
+      .filter(entry => content(entry).includes("合成 あお"));
+    assert.equal(sameNameRows.length, 3);
+    assert.equal(new Set(sameNameRows.map(entry => entry.closest(".professional-list").getAttribute("aria-label"))).size, 2);
+    assert.ok(sameNameRows.every(entry => /MCS送信者ID/.test(content(entry))), "each same-name row keeps its evidence");
     const search = main.querySelector(".professional-directory").querySelector("input");
     search.dispatchEvent({type: "compositionstart"});
     search.value = "かん"; search.dispatchEvent({type: "input"}); await runTimers();

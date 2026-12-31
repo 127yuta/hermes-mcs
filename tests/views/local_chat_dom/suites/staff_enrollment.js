@@ -162,6 +162,81 @@ async function checkStaffVisitAssignments() {
   }
 }
 
+async function checkStaffDirectoryRefreshRecovery() {
+  const run = code => vm.runInContext(code, sandbox);
+  const workspace = run("hc"), prior = {...workspace}, active = document.activeElement;
+  const saved = {api: sandbox.api, csrfPost: sandbox.csrfPost, reviewAction: sandbox.reviewAction};
+  const host = document.getElementById("panel-view"), children = [...host.children];
+  const flush = async () => {for (let i = 0; i < 30; i++) await tick();};
+  const admin = {staff_id: 17, name: "合成 管理者", active: true, admin: true, version: 1, qualifications: []};
+  const first = {staff_id: 18, name: "合成 一号", active: true, admin: false, version: 2, qualifications: []};
+  const second = {staff_id: 19, name: "合成 二号", active: true, admin: false, version: 2, qualifications: []};
+  const writes = [], staffReads = [];
+  try {
+    Object.assign(workspace, {mode: "office", actor: 17, user: admin, resident: false, enabled: true, readOnly: false,
+      staff: [admin, first, second], meta: {...workspace.meta, qualifications: {synthetic: "合成資格"}}});
+    sandbox.reviewAction = async () => true;
+    sandbox.csrfPost = async (path, body) => {
+      writes.push([path, structuredClone(body)]);
+      return new Promise(resolve => {writes.at(-1).push(resolve);});
+    };
+    sandbox.api = async kind => {
+      assert.equal(kind, "hc/staff");
+      return new Promise((resolve, reject) => {staffReads.push({resolve, reject});});
+    };
+    run("showStaff")();
+    const openEntry = index => {
+      const entry = host.querySelectorAll(".staff-entry")[index];
+      entry.open = true;
+      entry.ontoggle();
+      return entry;
+    };
+    const submit = index => {
+      const entry = openEntry(index);
+      button(entry, "職員情報を編集").click();
+      return entry.querySelector("form").onsubmit({preventDefault() {}});
+    };
+    const firstSave = submit(1), secondSave = submit(2);
+    await flush();
+    assert.equal(writes.length, 2);
+    writes[0][2]({ok: true, data: {record: {...first, version: 3}}});
+    await flush();
+    assert.equal(staffReads.length, 1);
+    writes[1][2]({ok: true, data: {record: {...second, version: 3}}});
+    await flush();
+    assert.equal(staffReads.length, 2);
+    const fresh = [admin, {...first, kana: "コテン"}, {...second, kana: "シンセイ", qualifications: ["synthetic"]}];
+    staffReads[1].resolve({items: structuredClone(fresh)});
+    await flush();
+    assert.match(content(host), /シンセイ/);
+    assert.match(content(host), /合成資格/);
+    staffReads[0].resolve({items: [admin, first, second]});
+    await flush();
+    assert.match(content(host), /シンセイ/);
+    assert.match(content(host), /コテン/);
+    assert.deepEqual(workspace.staff.map(row => [row.staff_id, row.kana || ""]), [[17, ""], [18, "コテン"], [19, "シンセイ"]]);
+
+    const before = writes.length;
+    const thirdSave = submit(2);
+    await flush();
+    assert.equal(writes.length, before + 1);
+    writes.at(-1)[2]({ok: true, data: {record: {...fresh[2], version: 4}}});
+    await flush();
+    assert.equal(staffReads.length, 3);
+    staffReads[2].reject(new Error("合成の読取失敗"));
+    await thirdSave;
+    await flush();
+    assert.match(content(host), /最新の職員一覧を取得できませんでした/);
+    assert.doesNotMatch(content(host), /シンセイ/);
+  } finally {
+    Object.assign(sandbox, saved);
+    host.replaceChildren(...children);
+    for (const key of Object.keys(workspace)) if (!Object.hasOwn(prior, key)) delete workspace[key];
+    Object.assign(workspace, prior);
+    document.activeElement = active;
+  }
+}
+
 async function checkStaffSecurityScreens() {
   const run = code => vm.runInContext(code, sandbox);
   const workspace = run("hc");
@@ -1163,6 +1238,7 @@ module.exports = [
   direct(checkDeviceGuide),
   direct(checkFirstStaffFields),
   direct(checkStaffVisitAssignments),
+  direct(checkStaffDirectoryRefreshRecovery),
   direct(checkStaffSecurityScreens),
   direct(checkEnrollmentFromNotification),
 ];

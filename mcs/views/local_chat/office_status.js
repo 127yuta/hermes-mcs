@@ -262,6 +262,16 @@ function systemDetails(data) {
     return observedCount(entry.pending) + age;
   };
   const interruptions = operation.last_interrupt?.count_24h;
+  const interruptReasons = {watchdog_exit: "制限時間超過で打ち切り", update_preempted: "更新処理による中断",
+    run_lock_lost: "実行排他の喪失による中断", host_restart: "端末の再起動", unknown: "原因を特定できません"};
+  const interruptionStatus = () => {
+    if (interruptions == null) return "未確認";
+    const count = `記録時点の24時間で${observedCount(interruptions)}`;
+    const detected = operation.last_interrupt?.detected_at;
+    if (!Number.isFinite(detected)) return count + (interruptions ? "（直近の時点と原因は未確認）" : "");
+    const reason = interruptReasons[operation.last_interrupt?.reason] || "原因を確認できません";
+    return `${count}（直近 ${postTime(detected)}・${reason}）`;
+  };
   const external = {disabled: "無効", ok: "記録上は正常", degraded: "要確認", failed: "失敗"};
   const local = {missing: "記録なし", unreadable: "読み取り不可", unverified: "検証記録が一致せず", verified: "検証記録と一致"};
   const sections = el("div", null, "system-sections",
@@ -269,8 +279,7 @@ function systemDetails(data) {
       ["未読収集の確認", Number.isFinite(operation.unread_observed_at) ? postTime(operation.unread_observed_at) : "未確認"],
       ["抽出済みの投稿", covered]])]),
     card("処理の待ち件数", [kv([["通知の待ち", queue("notify")], ["要約・意味チェックの待ち", queue("semantic_jobs")],
-      ["抽出品質チェックの待ち", queue("extract_qc_jobs")], ["前回未完了の検出",
-        interruptions == null ? "未確認" : `記録時点の24時間で${observedCount(interruptions)}`]])]),
+      ["抽出品質チェックの待ち", queue("extract_qc_jobs")], ["前回未完了の検出", interruptionStatus()]])]),
     card("バックアップと添付ファイル", [kv([
       ["収集台帳の日次の写し", local[operation.backup?.local?.state] || "未確認"],
       ["外部バックアップ", external[operation.backup?.offsite_state] || "未確認"], ...fileRows(files)]),

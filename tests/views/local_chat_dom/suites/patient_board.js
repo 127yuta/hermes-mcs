@@ -153,8 +153,10 @@ async function checkOfficeSystem() {
     if (kind === "ops/system.news") return {items: [], readable: true};
     assert.equal(kind, "ops/system.status");
     return {snapshot: {generated_at: 1793491200}, patients: {total: 3, not_complete: 1},
-      operation: {recorded_at: 100, observed_at: 160, queues: {semantic_jobs: {pending: 2}, extract_qc_jobs: {pending: 1}, notify: {pending: 4}},
-        last_interrupt: {count_24h: 0}, lines: ["運用記録: 正常", "  通知の記録上の待ち件数: 4"]}};
+      operation: {recorded_at: 100, observed_at: 160, unread_observed_at: 140,
+        queues: {semantic_jobs: {pending: 2}, extract_qc_jobs: {pending: 1}, notify: {pending: 4}},
+        last_interrupt: {count_24h: 1, detected_at: 150, reason: "host_restart"},
+        lines: ["運用記録: 正常", "  通知の記録上の待ち件数: 4"]}};
   });
   const requests = () => system.calls.splice(0).map(({kind, params, outcome}) => [kind, params, outcome]);
   try {
@@ -177,6 +179,9 @@ async function checkOfficeSystem() {
   assert.match(text, /取得できていない患者/);
   assert.match(text, /1件（対象3件）/);
   assert.match(text, /要約・意味チェックの待ち/);
+  assert.match(text, /未読収集の確認/);
+  assert.match(text, /前回未完了の検出[\s\S]*記録時点の24時間で1件（直近 .*・端末の再起動）/);
+  assert.doesNotMatch(text, /host_restart/);
   assert.match(text, /訪問ルートの計算/);
   assert.doesNotMatch(text, /通知先の設定/);
   assert.match(text, /2件/);
