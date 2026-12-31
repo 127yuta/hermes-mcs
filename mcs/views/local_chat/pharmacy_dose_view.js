@@ -1033,6 +1033,7 @@ function rxViewTiming(body, model, jump, schedules) {
     // 時点の表の絞り込み（この薬だけ）が変わったら、開いている期間の表も同じ対象に描き直す。
     body.syncPeriodView = () => {
       if (periodView.open && drawn) drawPeriods();
+      else drawn = false;
     };
     body.append(periodView);
 

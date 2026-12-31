@@ -3088,6 +3088,15 @@ function checkPeriodViewSyncsSelection() {
     grid = view.querySelector(".rx-period-grid");
     assert.match(content(grid), /合成甲/);
     assert.match(content(grid), /合成乙/);
+    // 一度閉じてから選択を変えて開き直しても、以前の薬が残らず描き直される。
+    view.open = false;
+    view.dispatchEvent(new StubEvent("toggle"));
+    only.onclick();
+    view.open = true;
+    view.dispatchEvent(new StubEvent("toggle"));
+    grid = view.querySelector(".rx-period-grid");
+    assert.match(content(grid), /合成甲/);
+    assert.doesNotMatch(content(grid), /合成乙/, "閉じている間の選択変更も開き直しで反映される");
     assert.equal(h.created().length + h.updated().length, 0, "開閉と同期だけでは書込がない");
   } finally {h.restore();}
 }
