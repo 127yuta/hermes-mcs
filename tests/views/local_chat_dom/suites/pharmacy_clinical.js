@@ -148,15 +148,35 @@ async function checkContinuationOneDrug() {
       assert.match(content(entries[0].parentNode), /退院記録が変わりました/);
       assert.doesNotMatch(content(entries[0].parentNode), /この退院記録|退院時の照合が未完了/);
     }
-    // An empty result does not say the medicine continues.
+    // Correcting the date to before the prescription can remove both references from the result.
     reply = careReply([]);
+    let latest = data, lookups = 0;
+    h.answers[CARE_ROUTE] = params => {
+      if (params.part) return reply;
+      lookups++;
+      return latest;
+    };
+    for (const items of [
+      [careHeader({version: 4, details: {discharged_on: "2027-01-04"}}), careLine()],
+      [careHeader(), careLine({version: 2})], [careHeader()], [careHeader(), careLine({transition_id: 8})],
+    ]) {
+      latest = {...data, items};
+      await toggle(entries[0], false);
+      await toggle(entries[0]);
+      assert.match(content(entries[0].parentNode), /退院記録が変わりました/);
+      assert.doesNotMatch(content(entries[0].parentNode), /確認が必要なものは見つかりません/);
+    }
+    // A truly unchanged origin can still have no relevant events.
+    latest = data;
     await toggle(entries[0], false);
     await toggle(entries[0]);
+    assert.equal(lookups, 5);
     assert.match(content(entries[0].parentNode), /確認が必要なものは見つかりません/);
     // Revalidation must not open an original for another edition of the evidence.
     reply = held;
     await toggle(entries[0], false);
     await toggle(entries[0]);
+    assert.equal(lookups, 5, "the exact edition in the reply needs no extra read");
     reply = {...held, revision: "r2"};
     await toggle(find(entries[0].parentNode, n => n.tagName === "summary" && /^不在の記録 9/.test(n.textContent)));
     assert.match(content(entries[0].parentNode), /照合の根拠が変わりました/);

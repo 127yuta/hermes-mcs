@@ -140,6 +140,17 @@ const CONTINUATION_REASONS = {
 const continuationPeriod = (start, end) => start && start === end ? start :
   start || end ? (start || "開始日不明") + " 〜 " + (end || "終了日未定") : "日付不明";
 
+// A correction outside the checked period can remove a discharge from the result altogether.
+async function continuationDischarge(ref, patient, original) {
+  const data = await original("hc/pharmacy/discharge", {});
+  if (data?.patient_id !== patient || !Array.isArray(data.items)) return null;
+  const kept = (id, version) => data.items.find(row => row.root_id === id && row.version === version);
+  const header = kept(ref.transition_id, ref.transition_version);
+  const line = ref.root_id && ref.root_id !== ref.transition_id ? kept(ref.root_id, ref.version) : header;
+  if (!header || !line || line !== header && line.transition_id !== header.root_id) return null;
+  return {header, line};
+}
+
 // What the saved reference points at, and the exact edition to look for when it is opened.
 function continuationSource(item, patient, original) {
   const ref = item.reference;
@@ -149,11 +160,9 @@ function continuationSource(item, patient, original) {
     return data.patient?.patient_id === patient ? data : null;
   };
   if (ref.transition_id) return ["退院記録 " + ref.transition_id + " ・ 第" + ref.transition_version + "版", async () => {
-    const data = await original("hc/pharmacy/discharge", {});
-    if (data.patient_id !== patient) return null;
-    const header = kept(data.items, "root_id", ref.transition_id, ref.transition_version);
-    const line = ref.root_id && ref.root_id !== ref.transition_id ? kept(data.items, "root_id", ref.root_id, ref.version) : header;
-    if (!header || !line || line !== header && line.transition_id !== header.root_id) return null;
+    const record = await continuationDischarge(ref, patient, original);
+    if (!record) return null;
+    const {header, line} = record;
     return el("div", null, "previsit-lines", el("strong", dischargeName(header)),
       dischargeFacts(header), line === header ? null : dischargeFacts(line));
   }];
@@ -227,11 +236,15 @@ function pharmacyContinuation({patient, prescription, version, position = null, 
       return stop("照合できません", "処方の行を照合できません。画面を更新して、処方を選び直してください。");
     }
     // A correction can leave the medicine untouched while replacing the discharge date or source.
-    if (origin && data.items.some(({reference: ref}) =>
-      ref.transition_id === origin.transition_id && ref.transition_version !== origin.transition_version ||
-      ref.root_id === origin.root_id && (ref.version !== origin.version || ref.transition_id !== origin.transition_id))) {
-      if (valid()) summary.textContent = label + "　退院記録が変わりました";
-      return readProblem("退院記録が変わりました。最新の記録で確認してください。", null, origin.reload, valid);
+    if (origin) {
+      const changed = data.items.some(({reference: ref}) =>
+        ref.transition_id === origin.transition_id && ref.transition_version !== origin.transition_version ||
+        ref.root_id === origin.root_id && (ref.version !== origin.version || ref.transition_id !== origin.transition_id));
+      const included = data.items.some(({reference: ref}) => ref.root_id === origin.root_id);
+      if (changed || !included && !await continuationDischarge(origin, patient, original)) {
+        if (valid()) summary.textContent = label + "　退院記録が変わりました";
+        return readProblem("退院記録が変わりました。最新の記録で確認してください。", null, origin.reload, valid);
+      }
     }
     // Without a proposed end the server holds every course. That is how this check was asked, not a finding about the drug.
     const items = data.items.map(item => ({...item, reasons: item.reasons.filter(reason => through || reason !== "proposed_end_unknown")}))
