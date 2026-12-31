@@ -302,39 +302,177 @@ def test_due_during_keeps_listing_one_next_row_per_patient(world):
     assert [(row["patient_id"], row["expected"]) for row in result["patients"]] == [(pid, "2027-01-03")]
 
 
-def test_one_correction_is_one_entry_however_many_readings_reflect_it(world):
-    """同じ薬切れ補正は患者全体と処方元の読取にまたがっても1件だけ。計算元の処方ではなく補正で重複を判定する。"""
-    import pharmacy_supply
+# --- #1839: 拡張読取（理由配列・1患者1行） ---
+
+def test_detail_lists_one_row_per_patient_with_every_reason(world):
+    """next と runout が両方期間内の患者は1行で、理由は種別・有効日・根拠区分・補正の有無を持つ。"""
     db, actor, pid, _other = world
-    _prescription(db, actor, pid, "2026-12-01", 28)   # A院: 見込み 2026-12-29
-    rxb = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-12-05", "institution": "合成B院",
-                                    "department": "", "prescriber": "合成医", "note": "",
-                                    "lines": [line("合成薬B", days=21, started_on="2026-12-05")]}, actor=actor)
+    _two_line_prescription(db, actor, pid, "2026-12-20", 14, 12)  # next 2027-01-03, runout 2027-01-01
+    result = prep.due_during_detail(db, "2026-12-31", "2027-01-03")
+    assert [row["patient_id"] for row in result["patients"]] == [pid]
+    row = result["patients"][0]
+    assert row["first_date"] == "2027-01-01"
+    assert row["expected"] == "2027-01-03", "expected は次回処方の見込みだけ。薬切れ日を代入しない"
+    assert [(reason["kind"], reason["date"]) for reason in row["reasons"]] == [("runout", "2027-01-01"), ("next", "2027-01-03")]
+    assert all(reason["corrected"] is False and reason["basis"] == "patient" for reason in row["reasons"])
+    assert all("reason" not in reason and "note" not in reason for reason in row["reasons"]), "補正の自由記載は返さない"
+
+
+def test_detail_keeps_a_patient_whose_newest_is_unknown_but_another_source_matches(world):
+    """最新の処方は日数不明でも別院の予定が分かる患者を落とさない。patients と uncomputable の両方に載る。"""
+    db, actor, pid, _other = world
+    _prescription(db, actor, pid, "2026-12-01", 28)  # 見込み 2026-12-29
+    historical(db, {"patient_id": pid, "issued_on": "2026-12-10", "institution": "別の合成医院",
+                    "lines": [{"drug_name": "合成軟膏", "line_kind": "topical"}]}, actor=actor)
+    result = prep.due_during_detail(db, "2026-12-28", "2027-01-04")
+    assert [(row["patient_id"], row["first_date"]) for row in result["patients"]] == [(pid, "2026-12-29")]
+    assert [row["patient_id"] for row in result["uncomputable"]] == [pid]
+    assert len(result["patients"]) == 1, "同じ患者は1行。重複加算しない"
+
+
+def test_detail_only_runout_patients_appear_without_a_next_row(world):
+    """薬切れだけ該当する患者も拾う。leading_date が空でも並べられる。"""
+    db, actor, pid, other = world
+    _two_line_prescription(db, actor, pid, "2026-12-20", 17, 12)  # next 2027-01-06（期間外）, runout 2027-01-01
+    _prescription(db, actor, other, "2026-12-01", 32)              # next 2027-01-02
+    result = prep.due_during_detail(db, "2026-12-31", "2027-01-03")
+    rows = result["patients"]
+    assert [(row["patient_id"], row["first_date"]) for row in rows] == [(pid, "2027-01-01"), (other, "2027-01-02")], \
+        "期間内の最初の該当日の順"
+    runout_only = rows[0]
+    assert [(reason["kind"], reason["date"]) for reason in runout_only["reasons"]] == [("runout", "2027-01-01")]
+    assert runout_only["expected"] == "2027-01-06", "期間外でも expected は計算どおり次回。runout を代入しない"
+
+
+def test_detail_sorts_rows_with_an_empty_leading_date(world):
+    """患者全体の日が計算できない行も first_date で並べられる。"""
+    db, actor, pid, other = world
+    import pharmacy_supply
+    # pid: 別院の古い処方は計算できるが、直近の処方に日数がなく患者全体は計算不能。薬切れは別院を根拠に補正する
+    rx = _prescription(db, actor, pid, "2026-12-01", 14)  # 別院系列の次回 2026-12-15 → 期間の外
+    historical(db, {"patient_id": pid, "issued_on": "2026-12-10", "institution": "別の合成医院",
+                    "lines": [{"drug_name": "合成軟膏", "line_kind": "topical"}]}, actor=actor)
+    _prescription(db, actor, other, "2026-12-01", 31)  # next 2027-01-01
+    result = prep.due_during_detail(db, "2026-12-28", "2027-01-04")
+    assert [row["patient_id"] for row in result["patients"]] == [other]
+    assert [row["patient_id"] for row in result["uncomputable"]] == [pid]
     pharmacy_supply.adjust(db, {"patient_id": pid, "kind": "runout", "adjusted_on": "2027-01-02",
-                                "reason": "合成の確認", "basis_prescription_id": rxb["prescription_id"]}, actor=actor, registry=REGISTRY)
-    computed, _unc, sources = prep._expectations(db)
-    own = next((r for r in computed if r["patient_id"] == pid), None)
-    entries = prep.dedupe_entries(prep.due_entries((pid, "合成 患者"), own, sources[(pid, "合成 患者")]))
-    corrected = [entry for entry in entries if entry["kind"] == "runout" and entry["corrected"]]
-    assert len(corrected) == 1, "患者全体と処方元に映る同じ補正は1件"
-    assert corrected[0]["date"] == "2027-01-02"
+                                "reason": "合成の確認", "basis_prescription_id": rx["prescription_id"]}, actor=actor, registry=REGISTRY)
+    result = prep.due_during_detail(db, "2026-12-28", "2027-01-04")
+    assert [(row["patient_id"], row["first_date"]) for row in result["patients"]] == [(other, "2027-01-01"), (pid, "2027-01-02")]
+    row = result["patients"][1]
+    assert row["expected"] is None and row["first_date"] == "2027-01-02", "leading_date が空でも並ぶ"
+    assert [row["patient_id"] for row in result["uncomputable"]] == [pid], "計算不能のまま。両方に載り重複加算しない"
 
 
-def test_a_correction_does_not_erase_another_sources_same_day(world):
-    """補正された次回と同日に来る別処方元の計算値は残る。"""
-    import pharmacy_supply
+def test_detail_same_day_reasons_of_another_kind_stay(world):
+    """同日でも別種別は両方理由に残る。"""
     db, actor, pid, _other = world
-    prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-12-01", "institution": "合成A院",
-                              "department": "", "prescriber": "合成医", "note": "",
-                              "lines": [line("合成薬", days=31, started_on="2026-12-01")]}, actor=actor)  # A院 計算 2027-01-01
-    rxb = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-12-05", "institution": "合成B院",
-                                    "department": "", "prescriber": "合成医", "note": "",
-                                    "lines": [line("合成薬B", days=21, started_on="2026-12-05")]}, actor=actor)
-    pharmacy_supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2027-01-01",
-                                "reason": "合成の確認", "basis_prescription_id": rxb["prescription_id"]}, actor=actor, registry=REGISTRY)
-    computed, _unc, sources = prep._expectations(db)
-    own = next((r for r in computed if r["patient_id"] == pid), None)
-    entries = prep.dedupe_entries(prep.due_entries((pid, "合成 患者"), own, sources[(pid, "合成 患者")]))
-    same_day = [entry for entry in entries if entry["kind"] == "next" and entry["date"] == "2027-01-01"]
-    assert len(same_day) == 2, "補正1件とA院の計算1件。同日でも別根拠は残る"
-    assert {entry["corrected"] for entry in same_day} == {True, False}
+    _two_line_prescription(db, actor, pid, "2026-12-20", 12, 12)  # next も runout も 2027-01-01
+    result = prep.due_during_detail(db, "2026-12-31", "2027-01-03")
+    row = result["patients"][0]
+    assert sorted((reason["kind"], reason["date"]) for reason in row["reasons"]) == [("next", "2027-01-01"), ("runout", "2027-01-01")]
+
+
+def test_detail_source_reasons_carry_permitted_references(world):
+    """処方元の理由には医院名など許可された参照だけが付く。"""
+    db, actor, pid, _other = world
+    historical(db, {"patient_id": pid, "issued_on": "2026-12-09", "institution": "別の合成医院",
+                    "lines": [{"drug_name": "合成薬", "days": 21}]}, actor=actor)  # 別院見込み 2026-12-30
+    _prescription(db, actor, pid, "2026-12-10", 28)
+    result = prep.due_during_detail(db, "2026-12-28", "2027-01-04")
+    row = result["patients"][0]
+    sourced = [reason for reason in row["reasons"] if reason["basis"] == "source"]
+    assert sourced, "別院の該当は source 根拠で残る"
+    assert all(set(reason["source"]) == {"prescription_id", "version", "institution", "department"} for reason in sourced)
+    assert {reason["source"]["institution"] for reason in sourced} == {"別の合成医院"}
+
+
+def test_detail_excludes_inactive_patients_and_unplanned_visits(world):
+    """非活動の患者は出ず、取消の訪問や期間外の予定は付かない。"""
+    import homecare_visits
+    db, actor, pid, other = world
+    _prescription(db, actor, pid, "2026-12-01", 28)   # 見込み 2026-12-29
+    _prescription(db, actor, other, "2026-12-01", 28)
+    db.execute("UPDATE patients SET status='suspended' WHERE patient_id=?", (other,))
+    for status, day in [("planned", "2026-12-30"), ("cancelled", "2026-12-31"), ("planned", "2027-01-10")]:
+        visit_id = homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "visit_date": day,
+                                                         "kind": "pharmacy.home_visit", "start_time": "10:00"}, actor=actor)["visit_id"]
+        if status != "planned":
+            db.execute("UPDATE visits SET status=? WHERE visit_id=?", (status, visit_id))
+    result = prep.due_during_detail(db, "2026-12-28", "2027-01-04")
+    assert [row["patient_id"] for row in result["patients"]] == [pid]
+    assert [(v["visit_date"], v["status"]) for v in result["patients"][0]["visits_in_period"]] == [("2026-12-30", "planned")]
+
+
+def test_legacy_format_is_unchanged_without_detail(world):
+    """従来形式には理由配列を付けない。"""
+    db, actor, pid, _other = world
+    _prescription(db, actor, pid, "2026-12-01", 28)
+    result = prep.due_during(db, "2026-12-28", "2027-01-04")
+    assert all("reasons" not in row and "first_date" not in row for row in result["patients"])
+
+
+def test_the_detail_api_and_the_legacy_api(world):
+    """API の拡張要求と従来要求。逆転期間は両方で拒否。"""
+    import pharmacy_api
+    db, actor, pid, _other = world
+    _prescription(db, actor, pid, "2026-12-01", 28)
+    legacy = pharmacy_api.read(db, "holiday-prep", {"start": "2026-12-28", "end": "2027-01-04"})["prep"]
+    assert all("reasons" not in row for row in legacy["patients"])
+    detail = pharmacy_api.read(db, "holiday-prep", {"start": "2026-12-28", "end": "2027-01-04", "detail": "reasons"})["prep"]
+    assert detail["patients"][0]["reasons"]
+    assert detail["patients"][0]["first_date"] == detail["patients"][0]["expected"]
+    for params in ({"start": "2027-01-04", "end": "2026-12-28"}, {"start": "2026-12-28", "end": "2027-01-04", "detail": "unknown"}):
+        with pytest.raises(ValueError):
+            pharmacy_api.read(db, "holiday-prep", params)
+
+
+def test_detail_api_drops_out_of_scope_patients(world):
+    """閲覧範囲外の患者は patients・uncomputable のどちらにも返さない。"""
+    import homecare_links
+    import pharmacy_api
+    db, actor, pid, other = world
+    _prescription(db, actor, pid, "2026-12-01", 28)
+    _prescription(db, actor, other, "2026-12-01", 28)
+    homecare_links.link(db, pid, 11, actor=actor)
+    reply = pharmacy_api.read(db, "holiday-prep", {"start": "2026-12-28", "end": "2027-01-04", "detail": "reasons"},
+                              registry=REGISTRY, allowed={11})
+    assert [row["patient_id"] for row in reply["prep"]["patients"]] == [pid]
+    assert "別の 患者" not in str(reply)
+
+
+def test_the_detail_listing_query_count_does_not_grow_with_patient_count(tmp_path):
+    """拡張読取でも患者50人と300人で問い合わせ回数は同じ。"""
+    import homecare_store
+    def build(path, count):
+        db = homecare_store.connect(path, REGISTRY.modules)
+        actor = homecare_records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
+                                        actor=None, registry=REGISTRY)["staff_id"]
+        patient_ids = set()
+        with homecare_store.transaction(db):
+            for number in range(count):
+                pid = homecare_records.create(db, "patient", {"name": f"合成 患者{number:03d}", "phone": "0"},
+                                              actor=actor, registry=REGISTRY)["patient_id"]
+                patient_ids.add(pid)
+                prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-03-01", "institution": "合成医院",
+                                          "lines": [line("合成薬", days=28, started_on="2026-03-01")]}, actor=actor)
+        return db, patient_ids
+
+    def count(db, patient_ids):
+        statements = []
+        db.set_trace_callback(statements.append)
+        try:
+            listing = prep.due_during_detail(db, "2026-03-20", "2026-04-15")
+        finally:
+            db.set_trace_callback(None)
+        assert {row["patient_id"] for row in listing["patients"]} == patient_ids
+        return len(statements)
+
+    small, small_ids = build(tmp_path / "small.db", 50)
+    large, large_ids = build(tmp_path / "large.db", 300)
+    try:
+        assert count(small, small_ids) == count(large, large_ids)
+    finally:
+        small.close()
+        large.close()
