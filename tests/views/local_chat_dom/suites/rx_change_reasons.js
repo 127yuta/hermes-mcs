@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const {document, sandbox, content, button, settle, StubEvent} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
-const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxFillLine, rxOfficial, rxChecked,
+const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxFillLine, rxOfficial, rxChecked, rxOutlookReply,
   RX_TEST_AM, RX_TEST_MEALS} = require("../rx_support");
 
 const route = "hc/pharmacy/change-reasons";
@@ -2072,7 +2072,151 @@ async function medicationOverlap() {
   } finally {done();}
 }
 
+const transfer = {relation: "care_transfer", position: 1, starts_on: "2027-01-20",
+  timings: [], confirmation: "confirmed", evidence: "pharmacist"};
+
+async function medicationTransfer() {
+  const same = rxElectronicLine("合成錠Ａ", {timings: ["morning"]});
+  const {h, form, grid, med, set, field, submit, done} = medicationCase([], true, [same, {...same, drug_code: "690000002"}]);
+  try {
+    await settle();
+    const [a, b] = grid.rows();
+    med.open(a);
+    assert.equal(field("role").value, "");
+    set({previous: JSON.stringify({position: 2}), starts_on: "2027-01-01", relation: "switch", role: "care_transfer"});
+    assert.equal(field("transfer_on").value, "", "a different instruction cannot supply the effective date");
+    assert.match(content(med.panel.querySelector(".rx-med-pair")), /対象薬.*合成錠Ａ.*1行目/s);
+    assert.doesNotMatch(content(med.panel.querySelector(".rx-med-pair")), /旧指示|2行目/);
+    button(form, "変更を反映").click();
+    assert.equal(document.activeElement, field("transfer_on"));
+    assert.equal(field("transfer_on").getAttribute("aria-invalid"), "true");
+    assert.equal(med.collect().medication_changes, undefined);
+    set({transfer_on: transfer.starts_on});
+    button(form, "変更を反映").click();
+    assert.equal(document.activeElement, med.targets()[0]);
+    assert.deepEqual(structuredClone(med.collect()), {medication_changes: [transfer]});
+    a.before(b);
+    grid.edited();
+    assert.deepEqual(structuredClone(med.collect()), {medication_changes: [{...transfer, position: 2}]});
+    med.open(a);
+    set({role: "care_transfer", transfer_on: transfer.starts_on});
+    button(form, "変更を反映").click();
+    assert.match(content(med.panel), /指定済みの変更/);
+    button(med.panel, "やめる").click();
+    await submit();
+    assert.equal(h.updated().length, 1);
+    const sent = h.updated()[0][1].values;
+    assert.equal(sent.lines[1].drug_code, same.drug_code);
+    assert.deepEqual(sent.medication_changes, [{...transfer, position: 2}]);
+    assert.equal(sent.medication_withdrawals, undefined);
+    const review = h.reviews[0].controls.map(content).join(" ");
+    assert.match(review, /転院（次回要確認）.*発効日 2027-01-20.*薬剤師が指定.*対象薬.*2行目/s);
+  } finally {done();}
+}
+
+async function medicationTransferCorrection() {
+  const {h, form, grid, med, set, field, submit, done} = medicationCase([transfer]);
+  try {
+    await settle();
+    med.targets()[0].click();
+    assert.equal(document.activeElement, field("transfer_on"));
+    assert.equal(field("transfer_on").value, transfer.starts_on);
+    assert.equal(field("previous"), null);
+    assert.equal(field("role"), null);
+    set({transfer_on: "2027-01-22"});
+    button(form, "訂正して反映").click();
+    assert.deepEqual(structuredClone(med.collect()), {medication_changes: [{...transfer, starts_on: "2027-01-22"}],
+      medication_withdrawals: [{number: 1, reason: "correction"}]});
+    med.targets()[0].click();
+    button(form, "この訂正を取り消す").click();
+    assert.deepEqual(structuredClone(med.collect()), {medication_changes: [transfer]});
+    med.targets()[0].click();
+    button(form, "この変更を撤回").click();
+    assert.deepEqual(structuredClone(med.collect()), {medication_changes: [], medication_withdrawals: [{number: 1, reason: "withdrawn"}]});
+    button(form, "変更1の撤回を取り消す").click();
+    grid.removeRow(grid.rows()[0]);
+    await submit();
+    assert.equal(h.updated().length, 0);
+    assert.equal(med.collect().medication_changes[0], null);
+    med.targets()[0].click();
+    await settle();
+    assert.equal(field("transfer_on"), null);
+    assert.match(content(med.panel), /対象薬.*合成薬Ａ/s);
+    button(form, "対象違いで撤回").click();
+    await submit();
+    const sent = h.updated()[0][1].values;
+    assert.deepEqual(sent.medication_changes, []);
+    assert.deepEqual(sent.medication_withdrawals, [{number: 1, reason: "wrong_target"}]);
+    assert.equal(sent.lines[0].drug_name, "合成薬Ｂ");
+  } finally {done();}
+}
+
+async function medicationTransferScope() {
+  for (const clerk of [false, true]) {
+    const {h, grid, med, set, field, form, submit, done} = medicationCase(clerk ? [transfer] : [], !clerk);
+    try {
+      await settle();
+      med.open(grid.rows()[1]);
+      if (clerk) {
+        assert.ok(!field("role").options.some(o => o.value === "care_transfer"));
+        button(med.panel, "やめる").click();
+        med.targets()[0].click();
+        await settle();
+        assert.match(content(med.panel), /薬剤師の確定権限/);
+        assert.equal(field("transfer_on"), null);
+        assert.doesNotMatch(content(med.panel), /訂正して反映|この変更を撤回/);
+        button(med.panel, "やめる").click();
+        assert.equal(med.canSubmit(), false);
+        await submit();
+      } else {
+        set({role: "care_transfer", transfer_on: transfer.starts_on});
+        h.model.staff[0].qualifications = ["core.clerk"];
+        button(med.panel, "変更を反映").click();
+        assert.equal(med.collect().medication_changes, undefined);
+        assert.match(content(med.panel), /権限が変わりました/);
+      }
+      assert.equal(h.updated().length, 0);
+    } finally {done();}
+  }
+}
+
+async function medicationTransferOutlook(inherited = false) {
+  const {h, form, done} = medicationCase(inherited ? [] : [transfer]);
+  try {
+    await settle();
+    const preview = h.writes["pharmacy/prescription.preview"];
+    let override = {};
+    h.writes["pharmacy/prescription.preview"] = body => {
+      const result = preview(body);
+      if (body.next_regular_outlook) {
+        const view = rxOutlookReply(body);
+        view.current[0].text = "今回の朝は一包化。次回は要確認";
+        Object.assign(view.details[0], {label: "次回要確認", classification: "needs_recheck_next",
+          reasons: ["care_transfer"], transfer_on: transfer.starts_on}, override);
+        result.data.next_regular_outlook = view;
+      }
+      return result;
+    };
+    const outlook = form.querySelector(".rx-next-regular");
+    await open(outlook);
+    assert.match(content(outlook), /合成薬Ａ.*次回要確認.*今回の朝は一包化.*転院（発効日 2027-01-20、薬剤師が指定）.*合成薬Ｂ.*次回に照合する/s);
+    assert.doesNotMatch(content(outlook), /中止|今回で終了|次回は要確認|根拠を確認してください/);
+    if (inherited) return;
+    for (override of [{transfer_on: "2027-02-30"}, {transfer_on: "2027-01-21"}, {position: 2}]) {
+      await open(outlook);
+      assert.match(content(outlook), /見通しを取得できません/);
+      assert.doesNotMatch(content(outlook), /転院|発効日/);
+    }
+    assert.equal(h.updated().length, 0);
+  } finally {done();}
+}
+
 module.exports = [
+  whenPharmacy(collected("1871 転院を明示した薬だけを並べ替え後の行と発効日で登録する", medicationTransfer)),
+  whenPharmacy(collected("1871 転院の発効日を訂正し、対象を失った指定は別の薬へ移さず撤回する", medicationTransferCorrection)),
+  whenPharmacy(collected("1871 事務と権限変更後の転院の指定・訂正を防ぐ", medicationTransferScope)),
+  whenPharmacy(collected("1871 転院の発効日と根拠を次回要確認の薬にだけ示す", medicationTransferOutlook)),
+  whenPharmacy(collected("1871 写し元の薬に対して取得できた転院の根拠を表示する", () => medicationTransferOutlook(true))),
   whenPharmacy(collected("1793 薬剤師の訂正と未入力を別に示し、対象と一覧を往復する", medicationCorrectionNotice)),
   whenPharmacy(collected("1793 前回との比較を保留した理由を訂正権限と未入力に応じて示す", medicationCorrectionPreview)),
   whenPharmacy(collected("1793 訂正が必要な薬を今回の行だけで検索し、並べ替え後も同じ変更を示す", medicationCorrectionSearch)),

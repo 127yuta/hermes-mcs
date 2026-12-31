@@ -649,6 +649,7 @@ const RX_MED_WITHDRAW = {withdrawn: "撤回", correction: "訂正", wrong_target
 const RX_MED_SLOTS = ["waking", "morning", "noon", "evening", "bedtime"];
 
 function rxMedicationLabel(item) {
+  if (item.relation === "care_transfer") return "転院（次回要確認）";
   const relation = RX_MED_STOPS[item.relation] || RX_MED_RELATIONS[item.relation];
   return [RX_MED_ROLES[item.role], item.relation === "none" ? "" : relation,
     RX_MED_CONFIRM[item.confirmation] + (item.pending_reason ? "（" + RX_MED_PENDING[item.pending_reason] + "）" : "")]
@@ -656,6 +657,7 @@ function rxMedicationLabel(item) {
 }
 
 function rxMedicationTerms(item) {
+  if (item.relation === "care_transfer") return `発効日 ${item.starts_on}　薬剤師が指定`;
   const source = item.evidence === "prescription" ? "今回の処方" : item.evidence === "change_reason" ?
     `変更理由${item.reason_id}・第${item.reason_version}版` : "根拠不明";
   const start = item.starts_on ? item.starts_on + (RX_TIMINGS[item.first_timing] || "") + "から" : "開始日未確認";
@@ -666,6 +668,8 @@ function rxMedicationTerms(item) {
 }
 
 function rxMedicationPair(item, before, after) {
+  if (item.relation === "care_transfer") return el("div", null, "rx-change-directions",
+    rxReasonSide("対象薬", after, "対象を参照できません"));
   const ref = item.previous;
   const missing = ref && [(ref.prescription_id ? `処方${ref.prescription_id}・第${ref.version}版` : "今回"),
     ref.position + "行目を参照できません"].join("・");
