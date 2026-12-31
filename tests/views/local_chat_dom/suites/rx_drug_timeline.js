@@ -2130,6 +2130,96 @@ async function checkDrugTimelineDayWindowSpans() {
 }
 
 
+
+// --- #1816. 患者・職員の切替と二重クリック: 旧版の印刷0、遅延応答の破棄 ---
+async function checkDrugTimelinePrintDropsStaleTargets() {
+  let finishPrint, finishRead;
+  const h = dtHarness([() => new Promise(resolve => {finishRead = () => resolve({timeline: dtData()});}), dtData()]);
+  const originalPost = sandbox.hcPost, originalPreview = sandbox.showPrintPreview;
+  const posts = [];
+  let previews = 0;
+  sandbox.hcPost = (op, body) => {posts.push([op, body]); return new Promise(resolve => {
+    finishPrint = () => resolve({timeline: dtData(), patient_name: "合成 花子", printed_on: "2026-12-24"});
+  });};
+  sandbox.showPrintPreview = () => {previews++;};
+  const model = vm.runInContext("hc", sandbox);
+  try {
+    button(h.box, "年表を開く").onclick();
+    // 患者切替のあとに旧患者の読取応答が遅れて届く: 描画しない。
+    model.patient = 2;
+    finishRead();
+    await settle();
+    assert.equal(h.box.querySelector(".dt-body")?.textContent.includes("合成薬A") || false, false, "旧患者の遅延応答は描画しない");
+    model.patient = 1;
+    finishRead = null;
+    // 読み直して印刷を開始し、印刷の応答前に患者を切り替える: 紙面を出さない。
+    h.box.refresh();
+    await settle();
+    const print = button(h.box, "印刷");
+    const pending = print.onclick();
+    assert.equal(posts.length, 1);
+    model.patient = 2;
+    finishPrint();
+    await pending;
+    assert.equal(previews, 0, "患者を切り替えたあとの印刷応答は破棄する");
+    // 職員の切替（ログアウト・権限喪失）でも破棄する。
+    model.patient = 1;
+    const staff = vm.runInContext("hc", sandbox);
+    const beforeActor = staff.actor;
+    const pending2 = print.onclick();
+    assert.equal(posts.length, 2);
+    staff.actor = 99;
+    finishPrint();
+    await pending2;
+    assert.equal(previews, 0, "職員が変わったあとの印刷応答は破棄する");
+    staff.actor = beforeActor;
+    // 二重クリック: 印刷の飛行中は二度目を送らない。
+    const first = print.onclick();
+    await print.onclick();
+    assert.equal(posts.length, 3, "二重クリックは一度だけ記録する");
+    finishPrint();
+    await first;
+    assert.equal(previews, 1);
+  } finally {
+    model.patient = 1;
+    sandbox.hcPost = originalPost;
+    sandbox.showPrintPreview = originalPreview;
+    h.leave();
+  }
+}
+
+// --- #1816. 短期の対象範囲をそのまま印刷に渡す ---
+async function checkDrugTimelinePrintsTheShownWindow() {
+  const h = dtHarness([dtData(), dtData()]);
+  const originalPost = sandbox.hcPost, originalPreview = sandbox.showPrintPreview;
+  const posts = [];
+  sandbox.hcPost = (op, body) => {posts.push([op, body]);
+    return Promise.resolve({timeline: dtData(), patient_name: "合成 花子", printed_on: "2026-12-24"});};
+  sandbox.showPrintPreview = () => {};
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const readWindow = [h.requests[0].params.from, h.requests[0].params.to];
+    await button(h.box, "印刷").onclick();
+    await settle();
+    assert.equal(posts[0][1].from, readWindow[0], "印刷は表示している期間の始めを送る");
+    assert.equal(posts[0][1].to, readWindow[1], "印刷は表示している期間の終わりを送る");
+    // 期間を変えると印刷の対象も変わる。
+    await button(h.box, "前の期間").onclick();
+    await settle();
+    const secondWindow = [h.requests[1].params.from, h.requests[1].params.to];
+    assert.notEqual(secondWindow[0], readWindow[0]);
+    await button(h.box, "印刷").onclick();
+    await settle();
+    assert.equal(posts[1][1].from, secondWindow[0], "期間変更後の印刷は新しい期間を送る");
+    assert.equal(posts[1][1].to, secondWindow[1]);
+  } finally {
+    sandbox.hcPost = originalPost;
+    sandbox.showPrintPreview = originalPreview;
+    h.leave();
+  }
+}
+
 module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineMaterialHasTheServersShape", checkDrugTimelineMaterialHasTheServersShape)),
   whenPharmacy(collected("1425 checkDrugTimelineReadsOnlyWhenOpened", checkDrugTimelineReadsOnlyWhenOpened)),
@@ -2152,6 +2242,8 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineDoesNotPrintAcrossReads", checkDrugTimelineDoesNotPrintAcrossReads)),
   whenPharmacy(collected("1425 checkDrugTimelineKeepsOpenInquiry", checkDrugTimelineKeepsOpenInquiry)),
   whenPharmacy(collected("1425 checkDrugTimelinePrintStaysWithOperator", checkDrugTimelinePrintStaysWithOperator)),
+  whenPharmacy(collected("1816 checkDrugTimelinePrintDropsStaleTargets", checkDrugTimelinePrintDropsStaleTargets)),
+  whenPharmacy(collected("1816 checkDrugTimelinePrintsTheShownWindow", checkDrugTimelinePrintsTheShownWindow)),
   whenPharmacy(collected("1425 checkDrugTimelineJoinsAndRemovesDrugs", checkDrugTimelineJoinsAndRemovesDrugs)),
   whenPharmacy(collected("1425 checkDrugTimelineFillsKeepTheirWidthAndTheServersLane", checkDrugTimelineFillsKeepTheirWidthAndTheServersLane)),
   whenPharmacy(collected("1425 checkDrugTimelineNamesEachCourseAndItsState", checkDrugTimelineNamesEachCourseAndItsState)),
