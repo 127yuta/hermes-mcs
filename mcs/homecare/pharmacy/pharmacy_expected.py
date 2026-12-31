@@ -448,8 +448,13 @@ def schedule_bounds(line, issued_on, rule):
     scoped = dict(line, days=None, ended_on=None, schedule_instructions=[rule])
     period, last = course_bounds(scoped, issued_on)
     if period["mark"] == "point":
-        # 頓服を処方日に描くための日付は、追加指示の開始日を示さない。
-        return start or line.get("started_on"), end
+        # 頓服を表示する処方日と、指示から照合できる期間を分ける。
+        # 日別表示と同じく、起点不明の暦日数からは終了日を作らない。
+        try:
+            first, detail = _schedule_dates(scoped, rule)
+        except (ValueError, OverflowError):
+            return _schedule_start(scoped, rule), end
+        return first, detail["end"].isoformat() if detail else end
     return period.get("start") or start, last.isoformat() if last else end
 
 

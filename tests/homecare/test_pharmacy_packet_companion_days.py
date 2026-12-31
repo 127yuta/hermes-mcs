@@ -41,7 +41,7 @@ def _schedule(value, *numbers):
 
 
 class CompanionDoseDaysTest(TestCase):
-    def course(self, *instructions, a_timings=(PM,), b_days=2, b_prn=False):
+    def course(self, *instructions, a_timings=(PM,), b_days=2, b_prn=False, b_prn_end=DAYS[3]):
         """A・Bを一包化して調剤した旧処方と、Aを初日の初回から中止する変更処方。"""
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -59,7 +59,7 @@ class CompanionDoseDaysTest(TestCase):
                  line("合成薬B", 2, days=b_days, per_day=1, timings=[PM], started_on=DAYS[0], drug_code="690000002")]
         if b_prn:
             lines[1] = line("合成薬B", 2, form="2", usage="発熱時", days=None, times=3, per_day=None, timings=[PM],
-                            started_on=DAYS[1], ended_on=DAYS[3], drug_code="690000002")
+                            started_on=DAYS[1], ended_on=b_prn_end, drug_code="690000002")
         old = self.create(dict(patient_id=self.patient, issued_on=DAYS[0], institution="合成医院", lines=lines,
                                prep_groups=[dict(kind="one_pack", group_no=1, positions=[1, 2], timings=[])],
                                **(dict(instructions=list(instructions)) if instructions else {})))
@@ -234,6 +234,22 @@ class CompanionDoseDaysTest(TestCase):
         self.assertEqual(self.companions(result), self.expected(()))
         self.assertEqual([(row["day"], row["reason"]) for row in result["pending"]],
                          [(day, "schedule_unknown") for day in DAYS[2:4]])
+
+    def test_prn_without_an_entered_end_observes_the_instruction_window(self):
+        steps = [dict(starts_on=DAYS[i], ends_on=DAYS[i + 1], days=2,
+                      quantity=dict(amount=amount, unit="錠", basis="product", meaning="single"))
+                 for i, amount in ((2, "2"), (4, "1"))]
+        for value, span in ((dict(pattern="prn_conditional", condition="発熱時", calendar_days=2), 2),
+                            (dict(_CYCLE, calendar_days=2, dose_days=1), 2),
+                            (dict(pattern="titration", direction="decrease", steps=steps), 4)):
+            with self.subTest(pattern=value["pattern"]):
+                rule = dict(_schedule(value, 2), starts_on=DAYS[2])
+                del rule["ends_on"]
+                self.course(rule, b_prn=True, b_prn_end=None)
+                result = self.packets()
+                self.assertEqual(self.companions(result), self.expected(()))
+                self.assertEqual([(row["day"], row["reason"]) for row in result["pending"]],
+                                 [(day, "schedule_unknown") for day in DAYS[2:2 + span]])
 
     def test_impossible_weekday_count_cannot_rule_out_a_later_companion(self):
         # 土曜を2回指定しているが、先頭4日には土曜が1日しかない。
