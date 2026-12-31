@@ -337,7 +337,6 @@ def config_diagnosis(cfg):
     for key in ("enabled", "publication"):
         old_stop = bool(has_old and old_shape is not None and old_shape.get(key) is False)
         explicit_true_new = bool(has_new and new_shape is not None and new_shape.get(key) is True)
-        omitted_new = bool(has_new and new_shape is not None and key not in new_shape)
         # 新しい辞書があると旧側は丸ごと読まれない。そこで旧側の停止が実効値に残らない時は引き継がれなかったと診断する。
         not_carried = bool(has_new and not invalid and old_stop and effective.get(key) is not False)
         aspects[key] = {

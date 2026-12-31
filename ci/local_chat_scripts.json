@@ -6782,6 +6782,7 @@
     "onsiteCanComplete",
     "onsiteDetail",
     "onsiteEditor",
+    "onsiteGroup",
     "onsiteMethods",
     "onsiteMovedVisit",
     "onsiteReferences",
@@ -12012,6 +12013,7 @@
      "formProblems",
      "guardForm",
      "hasEditors",
+     "leaveEditors",
      "recordControlId",
      "trackEditor"
     ],
@@ -12025,6 +12027,7 @@
     "document_editor.js": [
      "documentConfirmation",
      "documentConfirmationBlock",
+     "documentEditor",
      "documentEditors",
      "documentHasEdits",
      "documentMatches",
