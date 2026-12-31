@@ -21,7 +21,8 @@ from rx_testkit import line
 from test_pharmacy_regular_history import _Routes
 
 ROOM = 11
-DAY, END = "2027-01-04", "2027-01-31"
+DAY, END, SHORT_END = "2027-01-04", "2027-01-31", "2027-01-24"
+SHORT = {"started_on": DAY, "ended_on": SHORT_END, "days": 21}
 CODES = {"A": "690000001", "B": "690000002", "Z": "690000791"}
 
 
@@ -143,7 +144,8 @@ class StaffCMixedChanges(TestCase):
     def c02_lines(self, ended_on=END):
         case = catalog.replay("C02")
         return case, [line(case["lines"][key]["name"], rp, drug_code=CODES[key], days=case["lines"][key]["days"],
-                           started_on=DAY, ended_on=ended_on) for key, rp in (("A", 1), ("B", 1), ("Z", 2))]
+                           started_on=DAY, ended_on=ended_on, usage="1日1回朝食後")
+                      for key, rp in (("A", 1), ("B", 1), ("Z", 2))]
 
     def answered(self, record, days):
         """事務が照会を作り、薬剤師が送り、事務が回答を書き取る。"""
@@ -159,6 +161,22 @@ class StaffCMixedChanges(TestCase):
             "id": row["inquiry_id"], "expected_version": row["version"], "answered_at": DAY + "T10:00",
             "answer": f"合成薬Aのみ{days}日分へ変更", "answer_source": "合成医に電話確認"})["record"]
 
+    def choose_shortening(self, role, target, spec):
+        """薬剤師が回答の日数を確認し、A の服用期間の短縮を選ぶ。"""
+        shown = self.reading(role, "prescription.preview", {**target, "residual_course_preview": {
+            "position": 1, "inquiry_id": spec["inquiry_id"], "expected_version": spec["expected_version"],
+            "days": 21}})["residual_course"]
+        self.assertEqual(shown["periods"], {"shorten": {"course": SHORT, "supply": SHORT}})
+        spec["days_by_line"][0].update(course_action="shorten", course_revision=shown["revision"])
+
+    def assert_planned(self, seen, selected):
+        """短縮を選んだ A の予定は1/4〜1/24。選んでいなければ予定だけを要確認にする。"""
+        a = seen["lines"][0]
+        self.assertEqual((a["planned_days"], a["started_on"], a["ended_on"]),
+                         (21, DAY, SHORT_END) if selected else (None, None, None))
+        if not selected:
+            self.assertEqual(a.get("course_decision", {}).get("status"), "review")
+
     def split_records(self):
         """処方訂正の監査のうち、剤分離の対応を持つ記録。"""
         rows = self.db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.update' "
@@ -172,8 +190,10 @@ class StaffCMixedChanges(TestCase):
                 for item in seen["basis"]["effective_after_inquiry"]["lines"]]
 
     def test_c02_only_a_is_shortened_beside_each_overlay(self):
-        for kind, ended in ((kind, ended) for kind in OVERLAYS for ended in (END, None)):
-            with self.subTest(kind=kind, ended_on=ended):
+        # 期間の短縮は、元の終了日がある処方だけで選べる。
+        for kind, ended, selected in ((kind, ended, selected) for kind in OVERLAYS
+                                      for ended, selected in ((END, True), (END, False), (None, False))):
+            with self.subTest(kind=kind, ended_on=ended, selected=selected):
                 self.fresh()
                 case, base = self.c02_lines(ended)
                 before = self.register(base, kind)
@@ -182,6 +202,13 @@ class StaffCMixedChanges(TestCase):
                 target = {"id": before["prescription_id"], "expected_version": before["version"]}
                 spec = {"inquiry_id": row["inquiry_id"], "expected_version": row["version"],
                         "days_by_line": [{"position": 1, "days": days}]}
+                if selected:
+                    self.choose_shortening("薬剤師", target, spec)
+                elif ended is None:
+                    shown = self.reading("薬剤師", "prescription.preview", {**target, "residual_course_preview": {
+                        "position": 1, "inquiry_id": row["inquiry_id"], "expected_version": row["version"],
+                        "days": days}})["residual_course"]
+                    self.assertEqual(shown["periods"], {})
                 preview = {**target, "rp_split_preview": spec}
                 self.refused("事務", "prescription.preview", preview, "pharmacist_required")
                 answer = self.reading("薬剤師", "prescription.preview", preview)["rp_split"]
@@ -209,10 +236,15 @@ class StaffCMixedChanges(TestCase):
                 self.assertEqual([{key for key in old if old[key] != new[key]}
                                   for old, new in zip(before["lines"][:3], saved["lines"][:3], strict=True)],
                                  [{"days", "ended_on"} if ended else {"days"}, {"rp_no"}, {"rp_no"}])
-                # 短くした A の終了日は空になり、B・Z は入力値のまま。
-                self.assertEqual([row["ended_on"] for row in saved["lines"][:3]], [None, ended, ended])
+                # 短くした A の終了日は、選べば1/24、選ばなければ空。B・Z は入力値のまま。
+                self.assertEqual([row["ended_on"] for row in saved["lines"][:3]],
+                                 [SHORT_END if selected else None, ended, ended])
+                self.assertEqual(saved["lines"][0]["started_on"], DAY)
                 # 原剤との対応は、保存した版の監査に残る。
                 _, (recorded,) = self.split_records()
+                decisions = recorded.pop("course_decisions", [])
+                self.assertEqual([(item["original_position"], item["action"], item["course"], item["supply"])
+                                  for item in decisions], [(1, "shorten", SHORT, SHORT)] if selected else [])
                 self.assertEqual(recorded, {**spec, "prescription_version": before["version"], "trace": plan["trace"]})
                 self.assertEqual([(t["old_line"], t["line_no"], t["old_rp"], t["rp_no"], t["original_rp"])
                                   for t in recorded["trace"][:3]], [(1, 1, 1, 1, 1), (2, 2, 1, 2, 1), (3, 3, 2, 3, 2)])
@@ -239,16 +271,15 @@ class StaffCMixedChanges(TestCase):
                                  + [(4, 4, None)] * (len(confirmed["lines"]) - 3))
                 self.assertEqual([(item["days"], item["ended_on"]) for item in effective["lines"][:3]],
                                  [(21, "2027-01-24"), (28, END), (28, END)])
-                # 現状の固定。終了日を入れて確認した原本では、剤分離と再確認の後も、残薬の照合が返す A の
-                # 予定期間は送信時に確認した28日のままになる。正解表 C02 の「Aは1/24まで」と食い違う。
-                planned = (28, END) if ended else (21, "2027-01-24")
-                self.assertEqual([(item["original_days"], item["effective_days"], item["planned_days"],
-                                   item["ended_on"]) for item in seen["lines"][:3]],
-                                 [(28, 21, *planned), (28, 28, 28, END), (28, 28, 28, END)])
+                self.assertEqual([(item["original_days"], item["effective_days"]) for item in seen["lines"][:3]],
+                                 [(28, 21), (28, 28), (28, 28)])
+                self.assertEqual([(item["planned_days"], item["started_on"], item["ended_on"])
+                                  for item in seen["lines"][1:3]], [(28, DAY, END)] * 2)
                 self.assertEqual([item["drug_name"] for item in effective["lines"]],
                                  [item["drug_name"] for item in confirmed["lines"]])
                 # 重ねた薬の行に、A の調整の注意を繰り返さない。
                 self.assertEqual([item["reasons"] for item in seen["lines"][1:]], [[]] * (len(seen["lines"]) - 1))
+                self.assert_planned(seen, selected)
 
     def test_c03_keeps_28_7_and_21_apart_beside_each_overlay(self):
         for kind in OVERLAYS:
@@ -344,11 +375,13 @@ class StaffCMixedChanges(TestCase):
         self.assertEqual(rx["instructions"], [item])
         return rx, other
 
-    def split_body(self, rx, row):
+    def split_body(self, rx, row, selected):
         """薬剤師乙が A だけを21日にする分離案を開き、元の指示のまま保存する内容を組む。"""
         target = {"id": rx["prescription_id"], "expected_version": rx["version"]}
         spec = {"inquiry_id": row["inquiry_id"], "expected_version": row["version"],
                 "days_by_line": [{"position": 1, "days": 21}]}
+        if selected:
+            self.choose_shortening("薬剤師乙", target, spec)
         preview = {**target, "rp_split_preview": spec}
         self.refused("事務", "prescription.preview", preview, "pharmacist_required")
         answer = self.reading("薬剤師乙", "prescription.preview", preview)["rp_split"]
@@ -370,7 +403,7 @@ class StaffCMixedChanges(TestCase):
             "reflected_scope": name})
         return self.evidence(self.stored(saved))
 
-    def assert_periods(self, seen, row, period_confirmed):
+    def assert_periods(self, seen, row, selected):
         """剤分離でも通常の訂正でも、反映後の行と期間の根拠は同じ。"""
         effective = seen["basis"]["effective_after_inquiry"]
         self.assertEqual(effective["conflicts"], [])
@@ -379,19 +412,20 @@ class StaffCMixedChanges(TestCase):
                          [row["inquiry_id"], None, None, None])
         self.assertEqual([(item["days"], item["ended_on"]) for item in effective["lines"][:3]],
                          [(21, "2027-01-24"), (28, END), (28, END)])
-        # 現状の固定。送信時の版の期間を確認していると、A の予定期間は28日のまま。
-        planned = (28, END) if period_confirmed else (21, "2027-01-24")
-        self.assertEqual([(item["effective_days"], item["planned_days"], item["ended_on"], item["reasons"])
-                          for item in seen["lines"][:3]],
-                         [(21, *planned, []), (28, 28, END, []), (28, 28, END, [])])
+        self.assertEqual([(item["effective_days"], item["reasons"]) for item in seen["lines"][:3]],
+                         [(21, []), (28, []), (28, [])])
+        self.assertEqual([(item["planned_days"], item["started_on"], item["ended_on"])
+                          for item in seen["lines"][1:3]], [(28, DAY, END)] * 2)
         self.assertEqual(seen["lines"][3]["reasons"], [])
+        self.assert_planned(seen, selected)
 
     def test_c02_split_keeps_an_independent_pca_check_and_refuses_a_changed_one(self):
-        for state, period_confirmed in ((s, p) for s in ("confirmed", "unconfirmed") for p in (True, False)):
-            with self.subTest(state=state, period_confirmed=period_confirmed):
+        for state, period_confirmed, selected in ((s, p, c) for s in ("confirmed", "unconfirmed")
+                                                  for p in (True, False) for c in (True, False)):
+            with self.subTest(state=state, period_confirmed=period_confirmed, selected=selected):
                 rx, other = self.pca_original(state, period_confirmed)
                 row = self.answered(rx, 21)
-                body = self.split_body(rx, row)
+                body = self.split_body(rx, row, selected)
 
                 changes = [("対象の薬", "targets", [{"scope": "line", "number": 2}])]
                 proof = rx["instructions"][0]["value"]["confirmation"]
@@ -431,18 +465,20 @@ class StaffCMixedChanges(TestCase):
                 self.assertEqual(saved["instructions"], rx["instructions"])
                 self.assertEqual(self.stored(saved)["instructions"], rx["instructions"])
                 self.assertEqual([(item["days"], item["rp_no"], item["ended_on"]) for item in saved["lines"]],
-                                 [(21, 1, None), (28, 2, END), (28, 3, END), (None, 4, None)])
+                                 [(21, 1, SHORT_END if selected else None), (28, 2, END), (28, 3, END),
+                                  (None, 4, None)])
                 self.assert_overlay_kept(rx, saved, 3)
                 _, (recorded,) = self.split_records()
                 self.assertEqual([(t["old_line"], t["line_no"], t["original_rp"]) for t in recorded["trace"]],
                                  [(1, 1, 1), (2, 2, 1), (3, 3, 2), (4, 4, 3)])
                 self.assertIsNone(saved["period_confirmed_at"])
                 seen = self.resolve_and_read("薬剤師乙", row, saved, rx["lines"][0]["drug_name"])
-                self.assert_periods(seen, row, period_confirmed)
+                self.assert_periods(seen, row, selected)
 
     def test_c02_an_ordinary_correction_leaves_the_answer_unreflected_until_resolved(self):
-        for state, period_confirmed in ((s, p) for s in ("confirmed", "unconfirmed") for p in (True, False)):
-            with self.subTest(state=state, period_confirmed=period_confirmed):
+        for state, period_confirmed, role in ((s, p, r) for s in ("confirmed", "unconfirmed")
+                                              for p in (True, False) for r in ("薬剤師", "事務")):
+            with self.subTest(state=state, period_confirmed=period_confirmed, role=role):
                 rx, _ = self.pca_original(state, period_confirmed)
                 row = self.answered(rx, 21)
                 lines = [{key: item[key] for key in prescriptions.LINE_FIELDS if key in item} for item in rx["lines"]]
@@ -451,8 +487,8 @@ class StaffCMixedChanges(TestCase):
                     item["rp_no"] = number
                 body = {"id": rx["prescription_id"], "expected_version": rx["version"], "values": {
                     "lines": lines, "prep_groups": [], "mixes": [], "instructions": rx["instructions"]}}
-                body["expected_digest"] = self.reading("薬剤師", "prescription.preview", body)["digest"]
-                saved = self.call("薬剤師", "prescription.update", body)["record"]
+                body["expected_digest"] = self.reading(role, "prescription.preview", body)["digest"]
+                saved = self.call(role, "prescription.update", body)["record"]
                 self.assertEqual([(item["days"], item["rp_no"]) for item in saved["lines"]],
                                  [(21, 1), (28, 2), (28, 3), (None, 4)])
                 self.assert_overlay_kept(rx, saved, 3)
@@ -466,4 +502,4 @@ class StaffCMixedChanges(TestCase):
                 self.assertEqual([item["applied_inquiry_id"]
                                   for item in unreflected["effective_after_inquiry"]["lines"]], [None] * 4)
                 seen = self.resolve_and_read("薬剤師", row, saved, rx["lines"][0]["drug_name"])
-                self.assert_periods(seen, row, period_confirmed)
+                self.assert_periods(seen, row, False)
