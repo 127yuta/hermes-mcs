@@ -986,7 +986,12 @@ def _paper_schedule_text_kinds(text, *, dose_range=True):
         past_marker = re.compile(r"済み|済|(?<!あ)した(?!ら|り|場合|とき|時)|あった(?!ら|り|場合|とき|時)|ありました|していた|してた(?!ら)|繰り返し(?!たら|れば|たり)|ことがあった")
         # 理由の接続（のため）で区切られた後続の句は、前の叙述が過去でも独立した指示になりうる
         # （「減量済みのため翌日から休薬」）。区切りのない接続（〜済みで増量など）は一文全体を過去の叙述とみなす。
-        forward = [seg for seg in re.split(r"のため", part) if seg and not past_marker.search(seg)]
+        # 「休薬のため再診した」のように結果の句が過去の報告なら、理由の句も現在の指示ではない。
+        segments = [seg for seg in re.split(r"のため", part) if seg]
+        if segments and past_marker.search(segments[-1]):
+            forward = []
+        else:
+            forward = [seg for seg in segments if not past_marker.search(seg)]
         for seg in forward:
             seg_dose = re.search(r"(?:増量|減量)(?:済み|済|した)", seg)
             kinds.update(kind for kind, pattern in _PAPER_SCHEDULE_TEXT
