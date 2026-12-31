@@ -526,35 +526,17 @@ function coopPatientSection(patientId, current, readPart = api) {
         out.push(el("p", "制度利用はまだ登録されていません。", "hc-quiet"));
       }
       if (contactDoc) {
-        const {version: templateVersion, label, caution} = contactDocDisplay(contactDoc);
-        const line = el("div", null, "hc-inline coop-contact-delivery",
-          el("span", label, caution ? "visit-caution" : "hc-quiet"));
-        const btn = el("button", contactDoc.status === "redelivery_candidate" ? "連絡先文書の渡し直しを記録" : "連絡先文書の交付を記録", "text-button", {type: "button"});
-        btn.disabled = !templateVersion;
-        btn.onclick = async () => {
-          if (btn.disabled) return;
-          const day = el("input", null, "", {type: "date", value: siteToday()});
-          const method = el("select");
-          for (const [val, text] of [["hand", "手渡し"], ["bag", "薬袋に記載"], ["mail", "郵送"], ["other", "その他"]]) {
-            method.append(el("option", text, "", {value: val}));
-          }
-          const ok = await reviewAction({
-            title: "連絡先文書の交付を記録",
-            fields: [rxPatient(patientId), ["記録される版", `第${templateVersion}版`]],
-            controls: [reviewField("渡した日（必須）", day), reviewField("渡し方", method)],
-            accept: "交付を記録",
-          });
-          if (!ok || !day.value) return;
-          try {
-            await hcPost("delivered-document.record", {values: {
-              patient_id: patientId, doc_kind: contactDoc.doc_kind || "pharmacy.emergency_contact_doc",
-              template_version: templateVersion, delivered_on: day.value, method: method.value || "hand", recipient: "", note: "",
-            }});
-            if (current()) reload();
-          } catch (error) {fail(error);}
-        };
-        line.append(btn);
-        out.push(line);
+        const {label, caution} = contactDocDisplay(contactDoc);
+        const {box: deliveryBox, button: deliveryButton} = contactDocDeliveryControl(patientId, contactDoc, reload, {
+          buttonClass: "text-button", redeliveryLabel: "連絡先文書の渡し直しを記録",
+        });
+        const history = contactDocHistoryDetails(patientId, contactDoc, reload, {
+          readPart, onVersionMismatch: () => {if (deliveryButton) deliveryButton.disabled = true;},
+        });
+        const block = el("div", null, "coop-contact-delivery",
+          el("div", null, "hc-inline", el("span", label, caution ? "visit-caution" : "hc-quiet"), deliveryBox),
+          history);
+        out.push(block);
       }
       if (!enrollment) out.push(enrollmentForm());
       if (enrollment?.status === "ended") {

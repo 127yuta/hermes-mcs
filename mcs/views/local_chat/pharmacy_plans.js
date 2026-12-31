@@ -481,40 +481,18 @@ function planEntry(plan, latest, limits, reload, current) {
   };
   return registerRecord(entry, plan, "plan_id");
 }
-function planContactDeliveryStatus(patientId, doc, reload) {
+function planContactDeliveryStatus(patientId, doc, reload, readPart = api) {
   if (!doc) return null;
   const holder = el("div", null, "plan-contact-delivery");
-  const {version: templateVersion, label: summary, caution} = contactDocDisplay(doc);
+  const {label: summary, caution} = contactDocDisplay(doc);
   holder.append(el("p", summary, caution ? "hc-caution" : "hc-quiet"));
-  if (canWriteNonclinical()) {
-    const actions = recordActions("連絡先文書の交付を記録", reload);
-    const label = doc.status === "redelivery_candidate" ? "連絡先文書の渡し直しを記録" : "連絡先文書の交付を記録";
-    const recordBtn = el("button", label, "text-button", {type: "button"});
-    recordBtn.disabled = !templateVersion;
-    recordBtn.onclick = () => !recordBtn.disabled && actions.submit(() => {
-      const today = siteToday();
-      const dayWrap = field(["delivered_on", "渡した日（必須）", "date"], today, "plan-delivered");
-      const dayInput = dayWrap.querySelector("[name]");
-      const methodWrap = field(["method", "渡し方", "select", {hand: "手渡し", bag: "薬袋に記載", mail: "郵送", other: "その他"}], "hand", "plan-delivered");
-      const methodInput = methodWrap.querySelector("[name]");
-      const recipientWrap = field(["recipient", "渡した相手（任意）", "text"], "", "plan-delivered");
-      const recipientInput = recipientWrap.querySelector("[name]");
-      recipientInput.maxLength = 100;
-      return {
-        op: "delivered-document.record",
-        body: ans => ({values: {patient_id: patientId, doc_kind: doc.doc_kind || "pharmacy.emergency_contact_doc",
-          template_version: templateVersion, delivered_on: ans.delivered_on, method: ans.method, recipient: ans.recipient, note: ""}}),
-        review: {title: label, fields: [rxPatient(patientId), ["記録される版", `第${templateVersion}版`]],
-          controls: [dayWrap, methodWrap, recipientWrap],
-          collect: () => dayInput.value && /^\d{4}-\d{2}-\d{2}$/.test(dayInput.value)
-            ? {delivered_on: dayInput.value, method: methodInput.value || "hand", recipient: recipientInput.value.trim()} : null,
-          accept: "交付を記録"},
-        saved: "連絡先文書の交付を記録しました。",
-      };
-    }, {guard: patientWriteGuard(patientId)});
-    actions.controls.append(recordBtn);
-    holder.append(actions.box);
-  }
+  const {box, button} = contactDocDeliveryControl(patientId, doc, reload, {
+    buttonClass: "text-button", redeliveryLabel: "連絡先文書の渡し直しを記録",
+  });
+  const history = contactDocHistoryDetails(patientId, doc, reload, {
+    readPart, onVersionMismatch: () => {if (button) button.disabled = true;},
+  });
+  holder.append(box, history);
   return holder;
 }
 function pharmacyPlans(patientId, current, readPart = api) {
@@ -545,7 +523,7 @@ function pharmacyPlans(patientId, current, readPart = api) {
       const timing = review.days < 0 ? `期限を${-review.days}日経過` : review.days === 0 ? "本日が期限" : `あと${review.days}日`;
       region.append(el("p", `計画 ${latest.plan_id} の見直し期限　${review.deadline}（${timing}）`, due ? "hc-caution" : "hc-quiet"));
     } else if (data.plans.length) region.append(el("p", "現在の計画はすべて下書きです。", "hc-quiet"));
-    const contactDelivery = planContactDeliveryStatus(patientId, data.contact_document, reload);
+    const contactDelivery = planContactDeliveryStatus(patientId, data.contact_document, reload, readPart);
     region.append(planMaterials(patientId, readPart), ...(contactDelivery ? [contactDelivery] : []), list);
     for (const plan of data.plans) {
       const entry = planEntry(plan, plan.plan_id === latest?.plan_id, data.limits, () => reopen(plan.plan_id), current);

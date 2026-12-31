@@ -39,9 +39,16 @@ function buildingReview(patientId, candidate, reload) {
   return box;
 }
 
+const CONTACT_DOC_KIND = "pharmacy.emergency_contact_doc";
 const CONTACT_DELIVERY_METHODS = [["hand", "手渡し"], ["bag", "薬袋に記載"], ["mail", "郵送"], ["other", "その他"]];
 
 const validContactDocVersion = value => Number.isSafeInteger(value) && value > 0;
+
+function contactDocWriteGuard(patientId) {
+  const inScope = careScopeGuard(), initialPatient = hc.patient;
+  return () => inScope() && scopeAllowsPatient(patientId) &&
+    (hc.patient === patientId || (initialPatient == null && hc.patient == null));
+}
 
 // The server supplies the first edition when the setting is absent. Never infer it from a failed read.
 function contactDocDisplay(doc) {
@@ -51,29 +58,36 @@ function contactDocDisplay(doc) {
   return {version: doc.current_version, label: `連絡先文書: ${doc.label}`, caution: doc.level === "confirm"};
 }
 
-function contactDocDeliveryControl(patientId, doc, reload) {
+function contactDocDeliveryControl(patientId, doc, reload, options = {}) {
+  if (!canWriteNonclinical()) {
+    return {box: el("p", "閲覧のみです。交付の履歴を確認できます。", "hc-quiet"), button: null};
+  }
   const {box, controls, submit} = recordActions("連絡先文書の交付を記録", reload);
   const templateVersion = doc.current_version;
-  const label = doc.status === "redelivery_candidate" ? "新しい版の渡し直しを記録" : "連絡先文書の交付を記録";
-  const button = el("button", label, "button", {type: "button"});
+  const redeliveryLabel = options.redeliveryLabel || "新しい版の渡し直しを記録";
+  const label = doc.status === "redelivery_candidate" ? redeliveryLabel : "連絡先文書の交付を記録";
+  const button = el("button", label, options.buttonClass || "button", {type: "button"});
+  button.disabled = !validContactDocVersion(templateVersion);
+  const guard = options.guard || contactDocWriteGuard(patientId);
   button.onclick = () => !button.disabled && submit(() => {
     const today = siteToday();
     const day = el("input", null, "", {type: "date", name: "delivered_on", value: today, max: today, required: true});
     const method = pickList(CONTACT_DELIVERY_METHODS);
     method.name = "method";
+    method.value = "hand";
     const recipient = el("input", null, "", {type: "text", name: "recipient", maxLength: 100, placeholder: "例: 本人、家族"});
     const note = el("textarea", null, "", {name: "note", maxLength: 200, rows: 2});
     return {
       op: "delivered-document.record",
-      blocked: () => button.disabled && "下書きの版を確認できるまで、交付は記録できません。",
+      blocked: () => button.disabled && "下書きや設定の版を確認できるまで、交付は記録できません。",
       body: answer => ({values: {
-        patient_id: patientId, doc_kind: doc.doc_kind || "pharmacy.emergency_contact_doc", template_version: templateVersion,
+        patient_id: patientId, doc_kind: doc.doc_kind || CONTACT_DOC_KIND, template_version: templateVersion,
         delivered_on: answer.delivered_on, method: answer.method, recipient: answer.recipient, note: answer.note,
       }}),
       review: {
         title: label,
-        fields: [["文書", "連絡先と緊急時の注意事項の文書"], ["記録される版", `第${templateVersion}版`]],
-        description: "患者・家族へ連絡先と緊急時の注意事項を説明して渡した事実を記録します（薬袋に記載した場合も同じ記録に残せます）。",
+        fields: [rxPatient(patientId), ["文書", "連絡先と緊急時の注意事項の文書"], ["記録される版", `第${templateVersion}版`]],
+        description: "患者・家族へ連絡先と緊急時の注意事項を説明して渡した事実を記録します（薬袋に記載した場合も同じ記録に残せます）。医師等への文書提供の記録とは別です。",
         controls: [
           reviewField("渡した日（必須）", day),
           reviewField("渡し方", method),
@@ -87,12 +101,297 @@ function contactDocDeliveryControl(patientId, doc, reload) {
       },
       saved: "連絡先文書の交付を記録しました。",
     };
-  });
+  }, {guard});
   controls.append(button);
   return {box, button};
 }
 
-function contactDocumentSection(patientId, doc, reload) {
+function contactDocHistoryState(data, docKind) {
+  const kindInfo = data.kinds?.[docKind], summary = data.summary?.[docKind];
+  if (!kindInfo || !summary) {
+    return {
+      enabled: false, currentVersion: null, chipText: "種別無効", tone: "muted",
+      text: "この文書種別はいま無効です。過去の記録のみ確認できます。",
+    };
+  }
+  const curVer = validContactDocVersion(summary.current_version) ? summary.current_version : null;
+  const latest = summary.latest;
+  if (!latest) {
+    return {
+      enabled: true, currentVersion: curVer, chipText: "未交付", tone: "warn",
+      text: "現在有効な交付の記録はありません（未交付）。",
+    };
+  }
+  if (summary.redelivery_needed || (curVer && latest.template_version < curVer)) {
+    return {
+      enabled: true, currentVersion: curVer, chipText: "旧版を交付", tone: "warn",
+      text: `旧版を交付済みです（第${latest.template_version}版 → 現行 第${curVer}版・渡し直し候補）。`,
+    };
+  }
+  return {
+    enabled: true, currentVersion: curVer, chipText: "現行版を交付", tone: "done",
+    text: curVer ? `現行版を交付済みです（第${curVer}版）。` : "有効な交付の記録があります。",
+  };
+}
+
+function contactDocHistoryDetails(patientId, doc, reload, options = {}) {
+  const readPart = options.readPart || api;
+  const docKind = doc?.doc_kind || CONTACT_DOC_KIND;
+  const shownVersion = validContactDocVersion(doc?.current_version) ? doc.current_version : null;
+  const scopeGuard = careScopeGuard();
+  const details = el("details", null, "hc-details contact-doc-history", el("summary", "交付の履歴を確認"));
+  const body = el("div", null, "contact-doc-history-body");
+  details.append(body);
+  let loaded = false, turn = 0;
+
+  const failClosed = error => {
+    loaded = true;
+    body.replaceChildren(el("p", error?.code === "project_not_allowed"
+      ? HC_ERRORS.project_not_allowed : "この患者の交付履歴を見る権限がありません。", "hc-caution", {role: "alert"}));
+  };
+
+  const renderHistory = data => {
+    if (!scopeGuard() || !scopeAllowsPatient(patientId)) return failClosed({code: "project_not_allowed"});
+    const state = contactDocHistoryState(data, docKind);
+    const wrap = el("div", null, "contact-doc-history-panel");
+    const head = el("div", null, "hc-inline",
+      chip(state.chipText, state.tone),
+      el("span", state.text, state.tone === "warn" ? "hc-caution" : "hc-quiet"),
+      el("button", "履歴を更新", "text-button", {type: "button", onclick: () => load()}));
+    wrap.append(head);
+    if (shownVersion && state.currentVersion && state.currentVersion !== shownVersion) {
+      const msg = `連絡先の設定版が第${shownVersion}版から第${state.currentVersion}版に変わっています。画面を更新してから交付を記録してください。`;
+      wrap.append(el("p", msg, "hc-caution"),
+        el("button", "画面を更新する", "text-button", {type: "button", onclick: reload}));
+      options.onVersionMismatch?.(msg);
+    }
+    const items = data.items || [];
+    if (!items.length) {
+      wrap.append(el("p", "この文書の交付履歴はまだありません。", "hc-quiet"));
+      body.replaceChildren(wrap);
+      return;
+    }
+    const list = el("ul", null, "hc-list contact-doc-history-list");
+    for (const item of items) {
+      const li = el("li", null, "contact-doc-history-item");
+      const active = item.state === "active";
+      const verText = validContactDocVersion(item.template_version) ? `第${item.template_version}版` : "版なし";
+      const lineHead = el("div", null, "hc-inline",
+        chip(active ? "有効" : "打ち消し済み", active ? "info" : "muted"),
+        el("strong", `${item.delivered_on || "日付不明"} ・ ${verText} ・ ${item.method_label || item.method || ""}`));
+      if (item.enabled === false) lineHead.append(chip("種別無効", "muted"));
+      li.append(lineHead);
+      const metaParts = [
+        `文書: ${item.label || item.doc_kind}`,
+        `渡した相手: ${item.recipient || "未記入"}`,
+        item.note ? `メモ: ${item.note}` : "",
+        `記録: ${item.created_at ? postTime(item.created_at) : "不明"}${item.staff_name ? ` ${item.staff_name}` : ""}`,
+        `記録番号 ${item.delivery_id}`,
+      ].filter(Boolean);
+      li.append(el("p", metaParts.join(" ／ "), "hc-quiet"));
+      if (!active) {
+        const revMeta = [item.reversed_at ? postTime(item.reversed_at) : "", item.reversed_by || ""].filter(Boolean).join(" ");
+        li.append(el("p", `打ち消し済み${revMeta ? `（${revMeta}）` : ""}`, "hc-quiet"));
+      } else if (item.enabled !== false && canWriteNonclinical() && scopeAllowsPatient(patientId)) {
+        const task = recordActions(`交付記録 ${item.delivery_id} の打ち消し`, async () => {
+          await load();
+          await reload?.();
+        });
+        const reverseBtn = el("button", "この記録を打ち消す", "text-button", {type: "button"});
+        reverseBtn.onclick = () => task.submit(async () => {
+          let fresh;
+          try {
+            fresh = await readPart("hc/delivered-documents", {patient: patientId, doc_kind: item.doc_kind});
+          } catch (error) {
+            if (patientReadDenied(error)) {
+              failClosed(error);
+              return {notice: error.code === "project_not_allowed" ? HC_ERRORS.project_not_allowed : "権限を確認できないため操作を止めました。"};
+            }
+            if (error?.code === "module_disabled") {
+              await load();
+              return {notice: "この文書種別はいま無効のため打ち消せません。"};
+            }
+            throw error;
+          }
+          if (!details.isConnected || !scopeGuard() || !scopeAllowsPatient(patientId)) {
+            failClosed({code: "project_not_allowed"});
+            return {notice: WRITE_GUARD_MOVED};
+          }
+          if (fresh?.patient_id !== patientId || !Array.isArray(fresh?.items)) {
+            return {notice: "最新の履歴を確認できませんでした。画面を更新してやり直してください。", stale: true};
+          }
+          const latestRow = fresh.items.find(row => row.delivery_id === item.delivery_id && row.patient_id === patientId);
+          if (!latestRow) {
+            renderHistory(fresh);
+            return {notice: "対象の記録が見つかりませんでした。最新の履歴を表示しました。"};
+          }
+          if (latestRow.enabled === false) {
+            renderHistory(fresh);
+            return {notice: "この文書種別はいま無効のため打ち消せません。"};
+          }
+          if (latestRow.state !== "active") {
+            renderHistory(fresh);
+            return {notice: "この記録はすでに打ち消し済みです。最新の履歴を表示しました。"};
+          }
+          const freshVer = validContactDocVersion(latestRow.template_version) ? `第${latestRow.template_version}版` : "版なし";
+          return {
+            op: "delivered-document.reverse",
+            body: {id: latestRow.delivery_id},
+            review: {
+              title: "交付の記録を打ち消しますか",
+              fields: [
+                rxPatient(patientId),
+                ["文書", latestRow.label || latestRow.doc_kind],
+                ["記録された版", freshVer],
+                ["渡した日", latestRow.delivered_on || "不明"],
+                ["渡し方", latestRow.method_label || latestRow.method || "不明"],
+                ["渡した相手", latestRow.recipient || "未記入"],
+                ["記録日時", latestRow.created_at ? postTime(latestRow.created_at) : "不明"],
+                ["記録番号", String(latestRow.delivery_id)],
+              ],
+              description: "元の記録を残して、打ち消しの記録を追加します。新しい交付の記録は自動で登録されません。医師等への文書提供の記録とは別です。",
+              accept: "この記録を打ち消す",
+            },
+            onDenied: error => {
+              if (patientReadDenied(error)) {failClosed(error); return true;}
+              if (["already_reversed", "not_reversible", "not_found", "module_disabled"].includes(error?.code)) {
+                showNotice(error.code === "already_reversed" ? "この記録はすでに打ち消し済みです。最新の履歴を読み込み直しました。" :
+                  error.code === "module_disabled" ? HC_ERRORS.module_disabled : "記録の状態が変わっていました。最新の履歴を読み込み直しました。", "warn");
+                load();
+                reload?.();
+                return true;
+              }
+              return false;
+            },
+            onResult: async () => {
+              showNotice("交付の記録を打ち消しました。", "done");
+              await load();
+              await reload?.();
+            },
+          };
+        }, {guard: contactDocWriteGuard(patientId)});
+        task.controls.append(reverseBtn);
+        li.append(task.box);
+      }
+      list.append(li);
+    }
+    wrap.append(list);
+    body.replaceChildren(wrap);
+  };
+
+  async function load() {
+    if (!scopeGuard() || !scopeAllowsPatient(patientId)) {failClosed({code: "project_not_allowed"}); return;}
+    const now = ++turn;
+    loaded = true;
+    body.replaceChildren(el("p", "交付の履歴を読み込んでいます…", "hc-quiet", {role: "status"}));
+    try {
+      const data = await readPart("hc/delivered-documents", {patient: patientId, doc_kind: docKind});
+      if (now !== turn || !details.isConnected || !scopeGuard()) return;
+      if (!scopeAllowsPatient(patientId)) return failClosed({code: "project_not_allowed"});
+      if (!data || data.patient_id !== patientId || !Array.isArray(data.items)) {
+        body.replaceChildren(readProblem("交付の履歴を読み込めませんでした。", null, load));
+        return;
+      }
+      renderHistory(data);
+    } catch (error) {
+      if (now !== turn || !details.isConnected || !scopeGuard()) return;
+      if (patientReadDenied(error)) return failClosed(error);
+      if (error?.code === "module_disabled") {
+        body.replaceChildren(el("p", "この文書種別はいま無効です。", "hc-quiet"));
+        return;
+      }
+      body.replaceChildren(readProblem("交付の履歴を読み込めませんでした。", error, load));
+    }
+  }
+
+  details.ontoggle = () => {
+    if (details.open && !loaded) return load();
+  };
+  return details;
+}
+
+function contactDocRedeliveryCard(current, readPart = api, openScoped = null) {
+  const title = "連絡先文書の渡し直し候補";
+  const scopeGuard = careScopeGuard();
+  const details = el("details", null, "hc-details contact-doc-redelivery", el("summary", "連絡先文書の渡し直し候補を確認する"));
+  const body = el("div", null, "contact-doc-redelivery-body");
+  details.append(body);
+  let loaded = false, turn = 0;
+
+  const scopedNodes = (label, allowed, open) => {
+    if (openScoped) return openScoped(label, allowed, open);
+    if (allowed) return [el("button", label, "hc-toggle", {type: "button", onclick: open})];
+    const all = el("button", "全体に切り替えて開く", "text-button", {type: "button", onclick: async () => {
+      if (await applyScope("all")) await open();
+    }});
+    return [el("span", label), el("span", "（選んだ範囲の外）", "hc-quiet"), " ", all];
+  };
+
+  async function load() {
+    const now = ++turn;
+    loaded = true;
+    body.replaceChildren(el("p", "渡し直し候補を読み込んでいます…", "hc-quiet", {role: "status"}));
+    try {
+      const data = await readPart("hc/delivered-documents.redelivery", {doc_kind: CONTACT_DOC_KIND});
+      if (now !== turn || !current() || !details.isConnected || !scopeGuard()) return;
+      if (!data || !Array.isArray(data.items) || !validContactDocVersion(data.current_version)) {
+        body.replaceChildren(readProblem(`${title}を読み込めませんでした。`, null, load));
+        return;
+      }
+      const wrap = el("div", null, "contact-doc-redelivery-panel",
+        el("div", null, "hc-inline",
+          el("strong", `現在の連絡先版: 第${data.current_version}版`),
+          el("button", "最新の候補を読み込む", "text-button", {type: "button", onclick: () => load()})),
+        el("p", "旧版を交付済みの有効な患者だけを表示します。未交付の患者は含まれません（現行版を交付済みの患者も対象外です）。", "hc-note"));
+      if (!data.items.length) {
+        wrap.append(el("p", "旧版を交付済みの渡し直し候補はいません（未交付の患者はここには含まれません）。", "hc-quiet"));
+        body.replaceChildren(wrap);
+        return;
+      }
+      const rows = rowTable(["患者", "前回の交付", "確認先"], {label: title});
+      for (const row of data.items) {
+        const allowed = row.patient_name !== null && scopeAllowsPatient(row.patient_id);
+        const patientLabel = (allowed && (ledgerPatient(row.patient_id)?.name || row.patient_name)) || `患者ID ${row.patient_id}`;
+        const openDoc = pharmacyPatientOpen(row.patient_id, "requirements");
+        const patientCell = el("td");
+        patientCell.append(...scopedNodes(patientLabel, allowed, openDoc));
+        const infoParts = [
+          row.delivered_on || "日付不明",
+          validContactDocVersion(row.delivered_version) ? `第${row.delivered_version}版 → 現行 第${data.current_version}版` : "",
+          row.method_label || row.method || "",
+          allowed && row.recipient ? `渡した相手: ${row.recipient}` : "",
+        ].filter(Boolean);
+        const openCell = el("td");
+        if (allowed) openCell.append(el("button", "連絡先文書を開く", "text-button", {type: "button", onclick: openDoc}));
+        else openCell.append(el("span", "左の「全体に切り替えて開く」から開けます", "hc-quiet"));
+        rows.body.append(el("tr", null, "", patientCell, el("td", infoParts.join(" ・ ")), openCell));
+      }
+      wrap.append(rows.table);
+      body.replaceChildren(wrap);
+    } catch (error) {
+      if (now !== turn || !current() || !details.isConnected || !scopeGuard()) return;
+      if (error?.code === "module_disabled") {
+        body.replaceChildren(el("p", "この文書種別はいま無効です。", "hc-quiet"));
+        return;
+      }
+      if (patientReadDenied(error)) {
+        body.replaceChildren(el("p", HC_ERRORS[error.code] || "この一覧を見る権限がありません。", "hc-caution", {role: "alert"}));
+        return;
+      }
+      body.replaceChildren(readProblem(`${title}を読み込めませんでした。`, error, load));
+    }
+  }
+
+  details.ontoggle = () => {
+    if (details.open && !loaded) return load();
+  };
+  return card(title, [
+    el("p", "連絡先の設定版が上がったあとに、旧版を交付済みの患者だけを必要なときに確認できます。", "hc-quiet"),
+    details,
+  ], {wide: true});
+}
+
+function contactDocumentSection(patientId, doc, reload, readPart = api) {
   if (!doc) return null;
   const section = el("div", null, "contact-doc-section", el("h4", "連絡先と緊急時の注意事項の文書"));
   const {version, label, caution} = contactDocDisplay(doc);
@@ -108,7 +407,7 @@ function contactDocumentSection(patientId, doc, reload) {
   const {box, button} = contactDocDeliveryControl(patientId, doc, reload);
   const notice = el("div", null, "record-result", {role: "status"});
   const requireRefresh = text => {
-    button.disabled = true;
+    if (button) button.disabled = true;
     notice.replaceChildren(el("p", text, "hc-caution"),
       el("button", "画面を更新する", "text-button", {type: "button", onclick: reload}));
   };
@@ -120,11 +419,11 @@ function contactDocumentSection(patientId, doc, reload) {
   const draftDetails = el("details", null, "hc-details", el("summary", "文書に記載する事業所の連絡先を確認"));
   draftDetails.ontoggle = async () => {
     if (!draftDetails.open || draftDetails.childElementCount > 1) return;
-    button.disabled = true;
+    if (button) button.disabled = true;
     const preview = el("div", "下書きを読み込んでいます…");
     draftDetails.append(preview);
     try {
-      const {draft} = await api("hc/pharmacy/contact-document-draft", {});
+      const {draft} = await readPart("hc/pharmacy/contact-document-draft", {});
       if (!draftDetails.isConnected) return;
       const draftVersion = draft?.template_version;
       if (draftVersion !== version) {
@@ -145,14 +444,15 @@ function contactDocumentSection(patientId, doc, reload) {
         ]),
         el("p", draft.note, "hc-quiet"),
       );
-      button.disabled = false;
+      if (button) button.disabled = false;
     } catch {
       if (!draftDetails.isConnected) return;
       preview.textContent = "事業所の連絡先設定を読み込めませんでした。";
       requireRefresh("画面を更新し、連絡先を確かめてから交付を記録してください。");
     }
   };
-  section.append(draftDetails);
+  const historyDetails = contactDocHistoryDetails(patientId, doc, reload, {readPart, onVersionMismatch: requireRefresh});
+  section.append(draftDetails, historyDetails);
   return section;
 }
 
@@ -308,7 +608,7 @@ function pharmacyRequirements(patientId, current, readPart = api) {
       if (req.joint_multi_checks?.length && (item.code.startsWith("joint_") || item.code.startsWith("multi_"))) continue;
       view.append(el("p", item.label, item.level === "confirm" ? "hc-caution" : "hc-quiet"));
     }
-    const contactNode = contactDocumentSection(patientId, req.contact_document, reload);
+    const contactNode = contactDocumentSection(patientId, req.contact_document, reload, readPart);
     if (contactNode) view.append(contactNode);
     const jmNode = jointMultiSection(req, reload);
     if (jmNode) view.append(jmNode);
@@ -337,5 +637,7 @@ function pharmacyRequirements(patientId, current, readPart = api) {
     month = picker.value;
     return part.refresh();
   };
-  return {node: card(title, [choose, part.box], {wide: true}), refresh: part.refresh};
+  const node = card(title, [choose, part.box], {wide: true});
+  node.dataset.registerSection = "requirements";
+  return {node, refresh: part.refresh};
 }

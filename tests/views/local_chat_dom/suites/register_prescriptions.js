@@ -1289,6 +1289,360 @@ async function checkPharmacyRulesDom() {
   }
 }
 
+async function checkContactDocUnifiedAndHistory() {
+  const h = rxWorkspaceHarness();
+  const docKind = "pharmacy.emergency_contact_doc";
+  const makeItem = (id, over = {}) => ({
+    delivery_id: id, patient_id: 1, doc_kind: docKind, template_version: 1,
+    delivered_on: "2026-06-01", method: "hand", method_label: "手渡し",
+    recipient: "合成 誤記受取人", note: "合成メモ", staff_name: "合成 一郎",
+    created_at: 1796000000 + id, reversed_at: null, reversed_by: null,
+    label: "連絡先と緊急時の注意事項の文書", state: "active", enabled: true, ...over,
+  });
+  const makeHistoryReply = (items, currentVersion = 2, {enabled = true} = {}) => {
+    const active = items.filter(r => r.state === "active");
+    const latest = active[0] || null;
+    return {
+      patient_id: 1, items,
+      kinds: enabled ? {[docKind]: {label: "連絡先と緊急時の注意事項の文書", current_version: currentVersion}} : {},
+      methods: {hand: "手渡し", bag: "薬袋に記載", mail: "郵送", other: "その他"},
+      summary: enabled ? {[docKind]: {
+        label: "連絡先と緊急時の注意事項の文書", current_version: currentVersion,
+        latest, redelivery_needed: Boolean(latest && currentVersion > 0 && latest.template_version < currentVersion),
+      }} : {},
+    };
+  };
+  try {
+    // 1. All 3 entry points share the 4 delivery fields (delivered_on, method, recipient, note) and on-demand history.
+    const doc = {doc_kind: docKind, status: "redelivery_candidate", level: "confirm",
+      label: "新しい版（第2版）の渡し直し候補です", current_version: 2, delivered_version: 1, delivered_on: "2026-06-01"};
+    const readCoop = async (kind, params) => kind.endsWith("/enrollment")
+      ? {record: {patient_id: 1, status: "active", contracted: 1, patient_explained: 1, professions_explained: 1, initial_document_delivered: 0}, contact_document: doc}
+      : kind === "hc/delivered-documents" ? sandbox.api(kind, params) : {record: null, items: [], more: false};
+    h.writes["delivered-document.record"] = ({values}) => ({ok: true, data: {record: {...values, delivery_id: 9}}});
+    const entrySpecs = [
+      ["requirements", "新しい版の渡し直しを記録", () => h.run("contactDocumentSection")(1, doc, () => {})],
+      ["plans", "連絡先文書の渡し直しを記録", () => h.run("planContactDeliveryStatus")(1, doc, () => {})],
+      ["cooperation", "連絡先文書の渡し直しを記録", () => h.run("coopPatientSection")(1, () => true, readCoop)],
+    ];
+    for (const [name, label, open] of entrySpecs) {
+      h.reads.length = 0;
+      const section = open();
+      document.body.append(section);
+      await section.registerReady;
+      const history = section.querySelector(".contact-doc-history");
+      assert.ok(history && !history.open, `${name}: shared history disclosure starts closed`);
+      assert.equal(h.reads.filter(([k]) => k === "hc/delivered-documents").length, 0, `${name}: no auto-fetch of history`);
+      h.review(({controls, collect}) => {
+        const find = key => controls.map(c => c.querySelector?.(`[name="${key}"]`)).find(Boolean);
+        const day = find("delivered_on"), method = find("method"), recipient = find("recipient"), note = find("note");
+        assert.ok(day && method && recipient && note, `${name}: all 4 delivery fields exist`);
+        day.value = "2026-07-10";
+        method.value = "bag";
+        recipient.value = `合成 ${name} 受取人`;
+        note.value = `合成 ${name} メモ`;
+        return collect ? collect() : true;
+      });
+      await button(section, label).onclick();
+      await settle();
+      assert.equal(h.posts.length, 1, `${name}: posts once`);
+      const [path, {values}] = h.posts.pop();
+      assert.equal(path, "api/hc/delivered-document.record");
+      assert.equal(values.recipient, `合成 ${name} 受取人`);
+      assert.equal(values.note, `合成 ${name} メモ`);
+      assert.equal(values.method, "bag");
+      section.remove();
+    }
+
+    // 2. Three delivery states are separated cleanly in history: 未交付 / 旧版を交付 / 現行版を交付.
+    for (const [items, curVer, expectRx] of [
+      [[], 2, /未交付/],
+      [[makeItem(11, {template_version: 1})], 2, /旧版を交付/],
+      [[makeItem(12, {template_version: 2})], 2, /現行版を交付/],
+    ]) {
+      h.answers["hc/delivered-documents"] = () => makeHistoryReply(items, curVer);
+      const section = h.run("contactDocumentSection")(1, {...doc, current_version: curVer}, () => {});
+      document.body.append(section);
+      const hist = section.querySelector(".contact-doc-history");
+      hist.open = true;
+      await hist.ontoggle();
+      await settle();
+      assert.match(content(hist), expectRx);
+      section.remove();
+    }
+
+    // 3. Mistaken recipient reversal round-trip: re-verify before confirm, reverse only 1 item, keep original row,
+    //    never auto-register a replacement delivery or mix with document.provided.
+    {
+      let rows = [
+        makeItem(21, {template_version: 2, recipient: "合成 誤記の受取人", delivered_on: "2026-07-05"}),
+        makeItem(20, {template_version: 1, recipient: "合成 本人", delivered_on: "2026-06-01"}),
+      ];
+      let parentReloads = 0;
+      h.answers["hc/delivered-documents"] = () => makeHistoryReply(rows, 2);
+      h.writes["delivered-document.reverse"] = ({id}) => {
+        assert.equal(id, 21);
+        rows = rows.map(r => r.delivery_id === id
+          ? {...r, state: "reversed", reversed_at: 1796009999, reversed_by: "合成 一郎"} : r);
+        return {ok: true, data: {record: {delivery_id: 99, reverses: id}}};
+      };
+      const section = h.run("contactDocumentSection")(1, {...doc, status: "delivered", current_version: 2}, () => {parentReloads++;});
+      document.body.append(section);
+      const hist = section.querySelector(".contact-doc-history");
+      hist.open = true;
+      await hist.ontoggle();
+      await settle();
+      assert.match(content(hist), /合成 誤記の受取人/);
+      const reverseButtons = findAll(hist, n => n.tagName?.toLowerCase() === "button" && n.textContent === "この記録を打ち消す");
+      assert.equal(reverseButtons.length, 2);
+      let seenFields = null;
+      h.review(({fields, description}) => {
+        seenFields = fields;
+        assert.match(description, /元の記録を残して/);
+        assert.match(description, /新しい交付.*自動/);
+        return true;
+      });
+      await reverseButtons[0].onclick();
+      await settle();
+      assert.equal(seenFields.find(([k]) => k === "渡した相手")[1], "合成 誤記の受取人");
+      assert.equal(seenFields.find(([k]) => k === "記録番号")[1], "21");
+      assert.equal(h.posts.length, 1);
+      assert.equal(h.posts[0][0], "api/hc/delivered-document.reverse");
+      assert.equal(h.posts[0][1].id, 21);
+      assert.ok(h.posts.every(([p]) => !p.includes("document.provided") && !p.includes("provision-reverse") && !p.includes("delivered-document.record")));
+      assert.equal(parentReloads, 1);
+      assert.match(content(hist), /打ち消し済み[\s\S]*合成 誤記の受取人/);
+      assert.match(content(hist), /旧版を交付/);
+      assert.equal(findAll(hist, n => n.tagName?.toLowerCase() === "button" && n.textContent === "この記録を打ち消す").length, 1);
+      h.posts.length = 0;
+      section.remove();
+    }
+
+    // 4. already_reversed on POST triggers automatic re-fetch and never creates a new delivery.
+    {
+      let serverRows = [makeItem(31, {template_version: 2, recipient: "合成 誤記"})];
+      let readsAfterPost = 0;
+      h.answers["hc/delivered-documents"] = () => {
+        if (serverRows[0].state === "reversed") readsAfterPost++;
+        return makeHistoryReply(serverRows, 2);
+      };
+      h.writes["delivered-document.reverse"] = () => {
+        serverRows = [{...serverRows[0], state: "reversed", reversed_at: 1796010000, reversed_by: "合成 別職員"}];
+        return {ok: false, status: 409, data: {error: "already_reversed", message: "すでに打ち消し済みです"}};
+      };
+      const section = h.run("contactDocumentSection")(1, {...doc, current_version: 2}, () => {});
+      document.body.append(section);
+      const hist = section.querySelector(".contact-doc-history");
+      hist.open = true;
+      await hist.ontoggle();
+      await settle();
+      h.review(() => true);
+      await button(hist, "この記録を打ち消す").onclick();
+      await settle();
+      assert.ok(readsAfterPost >= 1, "already_reversed re-fetches history");
+      assert.match(content(hist), /打ち消し済み/);
+      assert.equal(h.posts.length, 1);
+      h.posts.length = 0;
+      section.remove();
+    }
+
+    // 5. Disabled kind (enabled: false) hides reverse button and shows disabled state.
+    {
+      h.answers["hc/delivered-documents"] = () => makeHistoryReply([makeItem(41, {enabled: false})], 2, {enabled: false});
+      const section = h.run("contactDocumentSection")(1, doc, () => {});
+      document.body.append(section);
+      const hist = section.querySelector(".contact-doc-history");
+      hist.open = true;
+      await hist.ontoggle();
+      await settle();
+      assert.match(content(hist), /無効/);
+      assert.equal(findAll(hist, n => n.tagName?.toLowerCase() === "button" && n.textContent === "この記録を打ち消す").length, 0);
+      section.remove();
+    }
+
+    // 6. Template version change noticed on history read disables record button and prompts reload.
+    {
+      h.answers["hc/delivered-documents"] = () => makeHistoryReply([makeItem(51, {template_version: 2})], 3);
+      const section = h.run("contactDocumentSection")(1, {...doc, current_version: 2}, () => {});
+      document.body.append(section);
+      const hist = section.querySelector(".contact-doc-history");
+      hist.open = true;
+      await hist.ontoggle();
+      await settle();
+      assert.match(content(section), /第2版[\s\S]*第3版/);
+      assert.equal(button(section, "新しい版の渡し直しを記録").disabled, true);
+      section.remove();
+    }
+
+    // 7. Double-click while in flight sends only 1 POST.
+    {
+      let releaseWrite;
+      h.writes["delivered-document.record"] = () => new Promise(resolve => {
+        releaseWrite = () => resolve({ok: true, data: {record: {delivery_id: 61}}});
+      });
+      const section = h.run("planContactDeliveryStatus")(1, doc, () => {});
+      document.body.append(section);
+      h.review(({collect}) => collect());
+      const btn = button(section, "連絡先文書の渡し直しを記録");
+      const first = btn.onclick();
+      await settle();
+      await btn.onclick();
+      releaseWrite();
+      await first;
+      await settle();
+      assert.equal(h.posts.length, 1, "double-click triggers only 1 POST");
+      h.posts.length = 0;
+      section.remove();
+    }
+
+    // 8. Read-only mode hides record and reverse buttons while keeping history readable with 0 writes.
+    {
+      const home = h.run("hc");
+      home.readOnly = true;
+      h.answers["hc/delivered-documents"] = () => makeHistoryReply([makeItem(71)], 2);
+      for (const [, , open] of entrySpecs) {
+        const section = open();
+        document.body.append(section);
+        await section.registerReady;
+        assert.equal(findAll(section, n => n.tagName?.toLowerCase() === "button" && /交付を記録|渡し直しを記録/.test(n.textContent)).length, 0);
+        const hist = section.querySelector(".contact-doc-history");
+        hist.open = true;
+        await hist.ontoggle();
+        await settle();
+        assert.equal(findAll(hist, n => n.tagName?.toLowerCase() === "button" && n.textContent === "この記録を打ち消す").length, 0);
+        assert.match(content(hist), /合成 誤記受取人/);
+        section.remove();
+      }
+      home.readOnly = false;
+      assert.equal(h.posts.length, 0);
+    }
+
+    // 9. Restricted scope: out-of-scope blocks writes and 403 project_not_allowed fails closed on history.
+    {
+      const home = h.run("hc");
+      home.scope = "staff:2";
+      home.scopeResolved = {patients: [999], projects: []};
+      const section = h.run("planContactDeliveryStatus")(1, doc, () => {});
+      document.body.append(section);
+      h.review(({collect}) => collect());
+      const rec = findAll(section, n => n.tagName?.toLowerCase() === "button" && /渡し直しを記録/.test(n.textContent))[0];
+      if (rec) await rec.onclick();
+      await settle();
+      assert.equal(h.posts.length, 0, "out-of-scope blocks delivery write");
+      h.answers["hc/delivered-documents"] = () => Promise.reject(Object.assign(new Error("forbidden"), {status: 403, code: "project_not_allowed"}));
+      const hist = section.querySelector(".contact-doc-history");
+      hist.open = true;
+      await hist.ontoggle();
+      await settle();
+      assert.doesNotMatch(content(hist), /合成 誤記受取人/);
+      assert.match(content(hist), /権限|見られません|読み込めませんでした/);
+      home.scope = "all";
+      home.scopeResolved = null;
+      section.remove();
+    }
+
+    // 10. Actor switch and patient switch during confirmation/in-flight block reverse & discard stale reads.
+    {
+      const home = h.run("hc");
+      let releaseRead;
+      h.answers["hc/delivered-documents"] = () => new Promise(resolve => {releaseRead = resolve;});
+      const section = h.run("contactDocumentSection")(1, doc, () => {});
+      document.body.append(section);
+      const hist = section.querySelector(".contact-doc-history");
+      hist.open = true;
+      const pending = hist.ontoggle();
+      home.actor = 2;
+      releaseRead(makeHistoryReply([makeItem(91, {recipient: "遅延応答の受取人"})], 2));
+      await pending;
+      await settle();
+      assert.doesNotMatch(content(hist), /遅延応答の受取人/, "stale history response after actor switch is discarded");
+      home.actor = 1;
+      section.remove();
+
+      h.answers["hc/delivered-documents"] = () => makeHistoryReply([makeItem(92)], 2);
+      const section2 = h.run("contactDocumentSection")(1, doc, () => {});
+      document.body.append(section2);
+      const hist2 = section2.querySelector(".contact-doc-history");
+      hist2.open = true;
+      await hist2.ontoggle();
+      await settle();
+      h.review(() => {home.patient = 2; return true;});
+      await button(hist2, "この記録を打ち消す").onclick();
+      await settle();
+      assert.equal(h.posts.length, 0, "patient switch during confirmation aborts reverse POST");
+      home.patient = 1;
+      section2.remove();
+    }
+  } finally {h.restore();}
+}
+
+async function checkContactDocRedeliveryList() {
+  const h = rxWorkspaceHarness();
+  const prevSetScreen = sandbox.setScreen;
+  const moves = [];
+  sandbox.setScreen = (screen, opts) => {moves.push([screen, opts]);};
+  try {
+    assert.equal(typeof h.run("contactDocRedeliveryCard"), "function");
+    h.answers["hc/delivered-documents.redelivery"] = ({doc_kind}) => {
+      assert.equal(doc_kind, "pharmacy.emergency_contact_doc");
+      return {
+        doc_kind, current_version: 3,
+        items: [
+          {delivery_id: 10, patient_id: 1, patient_name: "合成 対象患者", doc_kind, delivered_on: "2026-06-01",
+            delivered_version: 1, current_version: 3, method: "hand", method_label: "手渡し", recipient: "本人"},
+          {delivery_id: 11, patient_id: 2, patient_name: "合成 範囲外患者", doc_kind, delivered_on: "2026-06-02",
+            delivered_version: 2, current_version: 3, method: "bag", method_label: "薬袋に記載", recipient: "非表示受取人"},
+        ],
+      };
+    };
+    const home = h.run("hc");
+    home.scope = "staff:1";
+    home.scopeResolved = {patients: [1], projects: []};
+    const cardNode = h.run("contactDocRedeliveryCard")(() => true);
+    document.body.append(cardNode);
+    await settle();
+    assert.equal(h.reads.length, 0, "redelivery list does not auto-fetch on initial mount");
+    const details = cardNode.querySelector(".contact-doc-redelivery");
+    assert.ok(details && !details.open);
+    details.open = true;
+    await details.ontoggle();
+    await settle();
+    assert.equal(h.reads.filter(([k]) => k === "hc/delivered-documents.redelivery").length, 1);
+    assert.equal(h.reads.filter(([k]) => k === "hc/delivered-documents").length, 0, "never loops per-patient");
+    const txt = content(cardNode);
+    assert.match(txt, /未交付.*含まれません/);
+    assert.match(txt, /合成 花子[\s\S]*第1版[\s\S]*第3版/);
+    assert.doesNotMatch(txt, /合成 範囲外患者|非表示受取人/);
+    assert.match(txt, /患者ID 2[\s\S]*選んだ範囲の外/);
+    await button(cardNode, "連絡先文書を開く").onclick();
+    assert.deepEqual(JSON.parse(JSON.stringify(moves[0])), ["patients", {patient: 1, tab: "edit", section: "requirements"}]);
+    cardNode.remove();
+
+    // Verify pharmacyRequirements marks its card with registerSection="requirements" for direct return.
+    h.answers["hc/pharmacy/requirements"] = () => ({requirements: {
+      patient_id: 1, month: "2026-07", monthly_count: 0, monthly_kinds: [], per_kind: {},
+      has_count_exception: false, filing: {filed: true}, building_candidates: [], items: [],
+    }});
+    const reqPart = h.run("pharmacyRequirements")(1, () => true);
+    assert.equal(reqPart.node.dataset.registerSection, "requirements");
+
+    // module_disabled is reported explicitly and not disguised as 0 candidates.
+    h.answers["hc/delivered-documents.redelivery"] = () => Promise.reject(Object.assign(new Error("disabled"), {status: 400, code: "module_disabled"}));
+    const disabledCard = h.run("contactDocRedeliveryCard")(() => true);
+    document.body.append(disabledCard);
+    const d2 = disabledCard.querySelector(".contact-doc-redelivery");
+    d2.open = true;
+    await d2.ontoggle();
+    await settle();
+    assert.match(content(disabledCard), /無効|使われていません/);
+    assert.doesNotMatch(content(disabledCard), /候補はいません/);
+    disabledCard.remove();
+  } finally {
+    sandbox.setScreen = prevSetScreen;
+    h.restore();
+  }
+}
+
 module.exports = [
   direct(checkRegisterReads),
   direct(checkBulkLinkConfirmOnce),
@@ -1303,6 +1657,8 @@ module.exports = [
   whenPharmacy(collected("連絡先文書の交付は算定要件・計画・協力薬局で確認した版を記録する", checkContactDeliveryReviewedVersion)),
   whenPharmacy(collected("連絡先文書の下書きが表示と同じ版か確認できなければ、交付を止めて更新を案内する", checkContactDraftVersion)),
   whenPharmacy(collected("連絡先文書交付・同時複数名確認・体制基準年間実績の表示と記録導線", checkPharmacyRulesDom)),
+  whenPharmacy(collected("連絡先文書の共通入力・履歴表示・誤記打ち消し往復と権限制御", checkContactDocUnifiedAndHistory)),
+  whenPharmacy(collected("連絡先文書の渡し直し候補は必要時だけ開き、未交付と分離して患者文書へ復帰する", checkContactDocRedeliveryList)),
   direct(checkRxMobileGate),
   direct(checkRxPatientCaution),
 ];

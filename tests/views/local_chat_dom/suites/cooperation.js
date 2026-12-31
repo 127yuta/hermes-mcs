@@ -914,6 +914,95 @@ async function checkCoopDraftRaces() {
   } finally {h.restore();}
 }
 
+async function checkCoopContactDeliveryReviewAndGuards() {
+  const h = rxWorkspaceHarness();
+  const docKind = "pharmacy.emergency_contact_doc";
+  try {
+    const enrolled = {patient_id: 1, enrollment_id: 7, version: 2, status: "active", contracted: 1,
+      patient_explained: 1, professions_explained: 1, initial_document_delivered: 0, initial_document_delivered_on: null};
+    const doc = {doc_kind: docKind, current_version: 2, source: "delivered_documents",
+      status: "delivered", level: "ok", label: "交付記録あり（2026-06-17・第2版）"};
+    let rows = [{
+      delivery_id: 81, patient_id: 1, doc_kind: docKind, template_version: 2,
+      delivered_on: "2026-06-17", method: "hand", method_label: "手渡し",
+      recipient: "合成 誤記相手", note: "協力薬局から交付", staff_name: "合成 一郎",
+      created_at: 1796001111, reversed_at: null, reversed_by: null,
+      label: "連絡先と緊急時の注意事項の文書", state: "active", enabled: true,
+    }];
+    const read = async (kind, params) => {
+      if (kind.endsWith("/enrollment")) return {record: enrolled, contact_document: doc};
+      if (kind === "hc/delivered-documents") {
+        const active = rows.filter(r => r.state === "active");
+        return {
+          patient_id: 1, items: rows,
+          kinds: {[docKind]: {label: "連絡先と緊急時の注意事項の文書", current_version: 2}},
+          methods: {hand: "手渡し", bag: "薬袋に記載", mail: "郵送", other: "その他"},
+          summary: {[docKind]: {label: "連絡先と緊急時の注意事項の文書", current_version: 2, latest: active[0] || null, redelivery_needed: false}},
+        };
+      }
+      return {record: null, items: [], more: false};
+    };
+    const section = h.run("coopPatientSection")(1, () => true, read);
+    document.body.append(section);
+    await section.registerReady;
+    // Shared history disclosure opens on demand and performs reversal without touching enrollment or document.provided.
+    const hist = section.querySelector(".contact-doc-history");
+    assert.ok(hist && !hist.open);
+    hist.open = true;
+    await hist.ontoggle();
+    await settle();
+    assert.match(content(hist), /現行版を交付[\s\S]*合成 誤記相手/);
+    h.writes["delivered-document.reverse"] = ({id}) => {
+      rows = rows.map(r => r.delivery_id === id ? {...r, state: "reversed", reversed_at: 1796002222, reversed_by: "合成 一郎"} : r);
+      return {ok: true, data: {record: {delivery_id: 82, reverses: id}}};
+    };
+    h.review(() => true);
+    await button(hist, "この記録を打ち消す").onclick();
+    await settle();
+    assert.equal(h.posts.length, 1);
+    assert.equal(h.posts[0][0], "api/hc/delivered-document.reverse");
+    assert.equal(h.posts[0][1].id, 81);
+    assert.match(content(hist), /未交付[\s\S]*打ち消し済み/);
+    h.posts.length = 0;
+
+    // Double-click on cooperation delivery record posts only once.
+    let releaseRecord;
+    h.writes["delivered-document.record"] = () => new Promise(resolve => {
+      releaseRecord = () => resolve({ok: true, data: {record: {delivery_id: 83}}});
+    });
+    h.review(({controls, collect}) => {
+      const recipient = controls.map(c => c.querySelector?.('[name="recipient"]')).find(Boolean);
+      const note = controls.map(c => c.querySelector?.('[name="note"]')).find(Boolean);
+      assert.ok(recipient && note, "cooperation uses shared recipient and note controls");
+      recipient.value = "合成 本人";
+      note.value = "協力薬局で再交付";
+      return collect ? collect() : true;
+    });
+    const recBtn = button(section, "連絡先文書の交付を記録");
+    const p1 = recBtn.onclick();
+    await settle();
+    await recBtn.onclick();
+    releaseRecord();
+    await p1;
+    await settle();
+    assert.equal(h.posts.length, 1);
+    assert.equal(h.posts[0][1].values.recipient, "合成 本人");
+    assert.equal(h.posts[0][1].values.note, "協力薬局で再交付");
+    h.posts.length = 0;
+    section.remove();
+
+    // Read-only hides delivery record and reverse actions in cooperation section.
+    const home = h.run("hc");
+    home.readOnly = true;
+    const ro = h.run("coopPatientSection")(1, () => true, read);
+    document.body.append(ro);
+    await ro.registerReady;
+    assert.equal([...ro.querySelectorAll("button")].filter(n => /交付を記録|渡し直しを記録/.test(n.textContent)).length, 0);
+    home.readOnly = false;
+    ro.remove();
+  } finally {h.restore();}
+}
+
 async function checkCooperationScreens() {
   const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
   if (!run("Boolean(hc.modules.pharmacy)")) return;
@@ -921,6 +1010,7 @@ async function checkCooperationScreens() {
   try {
     await checkCoopEnrollmentDefault();
     await checkCoopContactDelivery();
+    await checkCoopContactDeliveryReviewAndGuards();
     await checkCoopDraftRaces();
     await checkCoopPanels(run, main);
   } finally {sandbox.api = originalApi;}
