@@ -339,6 +339,25 @@ def reported(world, relation="physician", excluded=None):
     return visit, world.generate(document)
 
 
+def test_the_selection_keeps_each_comparison_neighbourhood(world):
+    before = world.rx("2026-11-20")
+    visited_before(world)
+    first = world.rx("2026-12-01")
+    second = world.rx("2026-12-05", line("合成薬B錠10mg", days=14, drug_code="690000002"))
+    visit = world.visit()
+    source = before["source_id"]
+    before_id, first_id, second_id = (row["prescription_id"] for row in (before, first, second))
+    assert visit_report.SELECTION.read(world.db, visit["visit_id"]) == (world.pid, VISIT_DAY, {
+        "state": "since_previous", "previous_visit_on": PREVIOUS_VISIT,
+        "prescriptions": [first_id, second_id],
+        "courses": [
+            [first_id, source, [first_id], [[before_id, [before_id]]]],
+            [second_id, source, [second_id], [[first_id, [first_id]], [before_id, [before_id]]]],
+        ],
+        "coverage": None,
+    })
+
+
 def test_the_prescriptions_since_the_previous_visit_are_listed_and_compared_with_their_own_previous_ones(world):
     before = world.rx("2026-11-20")
     visited_before(world)
