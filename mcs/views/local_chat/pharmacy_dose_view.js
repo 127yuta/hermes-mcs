@@ -980,6 +980,43 @@ function rxViewTiming(body, model, jump, schedules) {
     body.append(el("div", null, "rx-dose-tools", index.byDate.size ? el("label", "表示日", "", date) : null, status, reset),
       el("p", "記載のある1回量を表示。○は服用時点のみ、—はその時点の記録なし。", "hc-quiet"),
       el("div", null, "rx-dose-scroll", {tabIndex: 0, role: "region", "aria-label": "服用時点の表"}, table));
+    // 期間で見る (#1821): the same rows' periods from the already computed schedule periods.
+    // Opening or closing it never touches the timing filters, the inputs or the visit's write paths.
+    const periodView = el("details", null, "rx-period-view");
+    periodView.append(el("summary", "期間で見る"));
+    const drawPeriods = () => {
+      const {table: ptable, body: plist} = rowTable(["薬品名・用法", "開始", "終了", "時点", "確認"],
+        {label: "期間で見る服用・投与", className: "rx-period-grid"});
+      for (const row of rows) {
+        if (rxInjectionLine(row.line)) continue;
+        const periods = schedules.get(row) || [];
+        const name = row.line.drug_name || "薬品名未入力";
+        if (!periods.length) {
+          plist.append(el("tr", null, "", el("th", name, "", {scope: "row"}),
+            el("td", "—", "hc-quiet"), el("td", "—", "hc-quiet"), el("td", "—", "hc-quiet"),
+            el("td", row.reason || "期間を確認してください", "hc-quiet")));
+          continue;
+        }
+        for (const period of periods) {
+          const start = period.starts_on ? longDay(period.starts_on) : "未定";
+          const end = period.ends_on ? longDay(period.ends_on) : "未定";
+          const slots = (period.timings || []).map(key => RX_TIMINGS[key] || key).join("・") || "—";
+          const notes = [];
+          if (period.check) notes.push(period.check);
+          if (period.pending) notes.push("未確定");
+          if (period.entry) notes.push("追加指示の期間");
+          plist.append(el("tr", null, "", el("th", null, "", {scope: "row"}, rxViewDrug(row, jump)),
+            el("td", start), el("td", end), el("td", slots || "—"),
+            el("td", notes.join("　") || "", notes.length ? "hc-caution" : "")));
+        }
+      }
+      periodView.append(el("div", null, "rx-dose-scroll", {tabIndex: 0, role: "region", "aria-label": "期間の表"}, ptable));
+    };
+    let drawn = false;
+    periodView.addEventListener("toggle", () => {
+      if (periodView.open && !drawn) {drawn = true; drawPeriods();}
+    });
+    body.append(periodView);
   }
   if (outside.children.length) body.append(el("h4", "時点の表に入らない薬（" + outside.children.length + "薬）"), outside);
   if (injections.length) {
