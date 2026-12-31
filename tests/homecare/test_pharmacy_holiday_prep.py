@@ -300,3 +300,41 @@ def test_due_during_keeps_listing_one_next_row_per_patient(world):
     _two_line_prescription(db, actor, pid, "2026-12-20", 14, 12)
     result = prep.due_during(db, "2026-12-31", "2027-01-03")
     assert [(row["patient_id"], row["expected"]) for row in result["patients"]] == [(pid, "2027-01-03")]
+
+
+def test_one_correction_is_one_entry_however_many_readings_reflect_it(world):
+    """同じ薬切れ補正は患者全体と処方元の読取にまたがっても1件だけ。計算元の処方ではなく補正で重複を判定する。"""
+    import pharmacy_supply
+    db, actor, pid, _other = world
+    _prescription(db, actor, pid, "2026-12-01", 28)   # A院: 見込み 2026-12-29
+    rxb = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-12-05", "institution": "合成B院",
+                                    "department": "", "prescriber": "合成医", "note": "",
+                                    "lines": [line("合成薬B", days=21, started_on="2026-12-05")]}, actor=actor)
+    pharmacy_supply.adjust(db, {"patient_id": pid, "kind": "runout", "adjusted_on": "2027-01-02",
+                                "reason": "合成の確認", "basis_prescription_id": rxb["prescription_id"]}, actor=actor, registry=REGISTRY)
+    computed, _unc, sources = prep._expectations(db)
+    own = next((r for r in computed if r["patient_id"] == pid), None)
+    entries = prep.dedupe_entries(prep.due_entries((pid, "合成 患者"), own, sources[(pid, "合成 患者")]))
+    corrected = [entry for entry in entries if entry["kind"] == "runout" and entry["corrected"]]
+    assert len(corrected) == 1, "患者全体と処方元に映る同じ補正は1件"
+    assert corrected[0]["date"] == "2027-01-02"
+
+
+def test_a_correction_does_not_erase_another_sources_same_day(world):
+    """補正された次回と同日に来る別処方元の計算値は残る。"""
+    import pharmacy_supply
+    db, actor, pid, _other = world
+    prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-12-01", "institution": "合成A院",
+                              "department": "", "prescriber": "合成医", "note": "",
+                              "lines": [line("合成薬", days=31, started_on="2026-12-01")]}, actor=actor)  # A院 計算 2027-01-01
+    rxb = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-12-05", "institution": "合成B院",
+                                    "department": "", "prescriber": "合成医", "note": "",
+                                    "lines": [line("合成薬B", days=21, started_on="2026-12-05")]}, actor=actor)
+    pharmacy_supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2027-01-01",
+                                "reason": "合成の確認", "basis_prescription_id": rxb["prescription_id"]}, actor=actor, registry=REGISTRY)
+    computed, _unc, sources = prep._expectations(db)
+    own = next((r for r in computed if r["patient_id"] == pid), None)
+    entries = prep.dedupe_entries(prep.due_entries((pid, "合成 患者"), own, sources[(pid, "合成 患者")]))
+    same_day = [entry for entry in entries if entry["kind"] == "next" and entry["date"] == "2027-01-01"]
+    assert len(same_day) == 2, "補正1件とA院の計算1件。同日でも別根拠は残る"
+    assert {entry["corrected"] for entry in same_day} == {True, False}

@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "休み前まとめの内部抽出で補正の重複判定を修正",
+  "summary": "画面の表示は変わりません。期間内の見込み日を選ぶ内部の判定で、人が直した日付が患者全体と処方元の読取にまたがって二重に残ることがある作りを直しました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "直した日付の重複判定は、計算元の処方ではなく補正そのもので行います。同日でも別の処方元・別の補正は残ります。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_holiday_prep.py"
+  ],
+  "meaning_contract": "unchanged"
+}
