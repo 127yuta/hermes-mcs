@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "外用混合に使わない薬の量を訂正しても混合の指示を保持",
+  "summary": "同じ剤に外用混合に使わない薬があれば、その薬の量や単位を直しても、配合量や部位を入力し直す必要はありません。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "混合に使う薬の処方量も変えた場合は、保存前に該当する原料の配合量を確認します。「調剤別」から原料の欄に戻れます。",
+    "薬を差し替えたり、用法や対象を変えたりしたときは、引き続き原本で確認してください。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "mcs/views/local_chat/pharmacy_dose_view.js",
+    "tests/views/local_chat_dom/suites/rx_mixture_view.js",
+    "docs/specs/pharmacy-mixture-view.md"
+  ]
+}

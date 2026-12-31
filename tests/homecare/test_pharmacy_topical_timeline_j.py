@@ -6,7 +6,8 @@ Doの部位・基剤の変更は `test_topical_do_keeps_site_base_and_dispensed_
 紙と電子お薬手帳のQR文字列は `test_pharmacy_rx_complex_cases.py`（実物の読取りは測っていない）。
 
 製品にない欄は検査しない: 貼付の適用・除去・交換の時点（備考の本文だけ）、容器の識別名（個数・量・種類だけ）。
-混合指示の量と薬の行の量は照合されないため、食い違う保存を正しい期待値にはしていない。
+混合指示の量と薬の行の量は、処方の訂正で条件に当たる場合だけ照合される(docs/specs/pharmacy-topical-recheck.md)。
+食い違う保存を正しい期待値にはしていない。
 """
 from pathlib import Path
 from tempfile import TemporaryDirectory

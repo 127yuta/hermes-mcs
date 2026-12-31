@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "外用混合の訂正で、確認中の原料に戻れるように修正",
+  "summary": "処方量を直した後も、保存前の「調剤別」から対象の原料を開けます。「使用するチューブ数」だけに本数を記載し、処方の本数を超えている場合は、その欄に移ります。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "処方と同じ単位の欄を優先し、1本の量と使用する本数を区別します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_mixture_view.js",
+    "mcs/views/local_chat/pharmacy_read_focus.js",
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "tests/views/local_chat_dom/suites/rx_mixture_view.js",
+    "docs/specs/pharmacy-mixture-view.md"
+  ]
+}

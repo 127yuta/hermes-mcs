@@ -322,7 +322,8 @@ function rxDoseProjection(rx, {dailyOnly = true, paper = null, forDisplay = fals
     return true;
   });
   const instructions = (rx.unreadable_targets ? [] : rx.instructions || []).map((item, i) => {
-    const positions = (!item.stale || item.stale === "course") && rxViewTargets(item, rx, usable, mixed, n => rows[n - 1]?.line, named);
+    const positions = (!item.stale || item.stale === "course" || item.stale === "amount") &&
+      rxViewTargets(item, rx, usable, mixed, n => rows[n - 1]?.line, named);
     const stale = item.stale || (!positions ? "target" : !rxViewScopeMatches(item, usable) ? "course" : "");
     // A changed course retains the drug identities for warnings only. Never
     // attach the stale instruction or guess a scope after a target was lost.
@@ -336,6 +337,8 @@ function rxDoseProjection(rx, {dailyOnly = true, paper = null, forDisplay = fals
       }
     }
     const entry = {item, number: i + 1, stale, positions: stale ? new Set() : positions};
+    // Retain a link to the original material, without counting its old quantity in the current preparation.
+    if (stale === "amount" && positions && item.kind === "topical_mix") entry.materials = positions;
     for (const n of entry.positions) rows[n - 1].instructions.push(entry);
     return entry;
   });
@@ -550,7 +553,7 @@ function rxViewInstructions(model, jump, shown) {
     if (shown?.has(entry)) continue;
     const {item, number, stale} = entry;
     const problem = stale === "course" ? "用法・期間を再確認" : stale === "pca" ? "関連する注射指示を再確認" :
-      stale ? "対象の薬を再確認" : "";
+      stale === "amount" ? "保存前に配合量を確認" : stale ? "対象の薬を再確認" : "";
     const status = rxInstructionConfirmation(item);
     const warn = problem || item._needsReconfirm || status && status.status !== "confirmed" ||
       ["unknown", "conflict"].includes(item.status) || !Object.hasOwn(RX_IX_KINDS, item.kind);
@@ -559,6 +562,12 @@ function rxViewInstructions(model, jump, shown) {
     const kind = item.kind === "packing" ? "包装" : (RX_IX_KINDS[item.kind] || "追加指示").split("（")[0];
     const description = problem ? kind + "　" + problem : rxInstructionSummary(item, model.rx);
     list.append(el("div", null, "rx-view-rule", heading, el("span", description, warn ? "hc-caution hc-note" : "hc-note")));
+    if (entry.materials && jump) for (const part of item.value?.components || []) {
+      const row = model.rows[part.line_no - 1];
+      if (!entry.materials.has(part.line_no) || !row?.source || !rxMixtureField(part, row.line.dosage)) continue;
+      list.append(el("div", null, "rx-view-rule", el("span", row.position + "行目　" + row.line.drug_name),
+        rxMixtureComponent(row, part, entry, jump, false)));
+    }
   }
   return list;
 }

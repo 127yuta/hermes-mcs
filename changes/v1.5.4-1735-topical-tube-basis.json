@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "チューブの本数が処方を超えたときの訂正先を修正",
+  "summary": "外用混合で1回量とチューブの本数をどちらも「本」で記載した場合も、本数が処方を超えたときは「チューブ数」に戻れます。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "単位に加え、量の基準と意味を確かめて訂正先を選びます。入力済みの1回量は変えません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_mixture_view.js",
+    "tests/views/local_chat_dom/suites/rx_mixture_view.js",
+    "docs/specs/pharmacy-mixture-view.md"
+  ]
+}

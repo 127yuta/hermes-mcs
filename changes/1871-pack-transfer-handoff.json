@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "調剤引継ぎから、転院を追記した処方の旧包へ移動できるように修正",
+  "summary": "別の処方が薬を中止した後、元の処方に転院の追記だけを加えた場合も、調剤引継ぎに旧包の確認先を表示します。対象は追記後の版で調剤し、中身の観察で確認できた旧包です。これまでは確認先が表示されないことがありました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "処方を訂正した場合と、追記より前の版で調剤した包は、これまでどおり確認先を表示しません。",
+    "保存済みの記録は変わりません。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_packet_impact.py", "mcs/homecare/pharmacy/pharmacy_dispensing_order_review.py", "mcs/homecare/pharmacy/pharmacy_dispensing_handoff_read.py"]
+}

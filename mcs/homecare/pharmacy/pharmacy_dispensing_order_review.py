@@ -199,7 +199,7 @@ def _packet_proofs(projection, rx, positions):
     items = rx.get("medication_changes")
     if not isinstance(items, list):
         return frozenset()
-    proofs = set()
+    proofs = {("same_instruction", *row) for row in projection.get("same_instruction_editions", ())}
     for slot in projection["slots"]:
         if (not isinstance(slot, dict) or not calendar_date(slot.get("day")) or slot.get("timing") not in SLOTS
                 or not isinstance(slot.get("changes"), list)):
@@ -261,15 +261,29 @@ def _use_rows(db, patient, prescription):
 
 
 def _inquiry_rows(db, patient, prescription):
-    rows = []
-    for row in db.execute(
-            "SELECT * FROM pharmacy_inquiries WHERE patient_id=? AND (prescription_id=? OR reflected_prescription_id=?)",
-            (patient, prescription, prescription)):
-        item = dict(row)
-        # target_drug は自由記載であり、現在行への構造化された対応ではない。ここで推測して結ばない。
-        item.pop("target_drug", None)
+    # 対象薬の自由記載や回答本文は読まない。反映先が別の処方でも同じ患者の版だけ照合する。
+    rows = [dict(row) for row in db.execute("""
+        SELECT i.patient_id,i.inquiry_id,i.prescription_id,i.status,i.sent_at,i.sent_prescription_version,
+               i.answered_at,i.reflected_prescription_id,i.reflected_version,i.updated_at,
+               CASE WHEN i.reflected_scope='partial' THEN 'partial' END AS reflected_scope,
+               i.prescription_digest,r.version AS current_version,r.voided_at AS reflected_voided_at
+        FROM pharmacy_inquiries i LEFT JOIN pharmacy_prescriptions r
+          ON r.patient_id=i.patient_id AND r.prescription_id=i.reflected_prescription_id
+        WHERE i.patient_id=? AND (i.prescription_id=? OR i.reflected_prescription_id=?)
+        ORDER BY i.inquiry_id""", (patient, prescription, prescription))]
+    pending = []
+    for item in rows:
         item["target_key"] = None
-        rows.append(item)
+        if item["status"] == "reflected":
+            if (item["reflected_voided_at"] is None and positive(item["current_version"])
+                    and positive(item["reflected_version"]) and item["reflected_version"] <= item["current_version"]
+                    and item["prescription_digest"]):
+                pending.append(item)
+                continue
+            item["reflection_unverified"] = True
+        item.pop("prescription_digest")
+    if pending:
+        dispensing.attach_content_changes(db, pending, "reflected_prescription_id", "reflected_version")
     return rows
 
 
