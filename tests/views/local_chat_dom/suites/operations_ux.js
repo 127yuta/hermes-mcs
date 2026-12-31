@@ -1094,6 +1094,20 @@ async function checkEditorDraftComposition() {
   await draftCompositionInTabs(false, true);
 }
 
+// #1980 復元・置換を選ぶ前に、下書きで実際に変わる欄だけを今の入力と比べて示す。
+async function checkDraftDiffPreview() {
+  await draftCompositionInTabs(false, false, async ({field, form, emit}) => {
+    await settle();
+    // 下書きは「以前の合成記録」で、今の入力は空欄。変わるのはこの1欄だけ。
+    const diff = form.querySelector(".editor-draft-diff");
+    assert.ok(diff, "the restore choice shows which fields the draft would change");
+    assert.match(content(diff), /変わる欄を比べる（1欄）/);
+    assert.match(content(diff), /下書き：以前の合成記録/);
+    assert.match(content(diff), /今の入力：（空欄）/);
+    assert.ok(!diff.open, "the comparison stays folded until asked");
+  });
+}
+
 async function checkDraftRecovery() {
   for (const end of ["pointerup", "pointercancel", "actor"]) {
     await draftCompositionInTabs(false, false, async ({form, field, calls, hc}) => {
@@ -3520,6 +3534,7 @@ module.exports = [
   direct(checkEditorDiscardRecovery),
   direct(checkEditorDraftComposition),
   direct(checkDraftRecovery),
+  direct(checkDraftDiffPreview),
   direct(checkPrescriptionDraftGuard),
   direct(checkElementAttributes),
   direct(checkMemoEditor),
