@@ -26,10 +26,12 @@
 const axisDayCount = (from, to) => Math.round((dayOf(to) - dayOf(from)) / 864e5) + 1;
 
 // Does the inclusive range start..end overlap the window at all? Open-ended
-// (no end) reaches the window end. Reversed ranges never overlap.
+// (no end) reaches the window end. Reversed ranges never overlap, and a reversed
+// window is a separate case again: it holds no days, so nothing overlaps it.
 function axisInside(view, start, end) {
   if (!start) return false;
   if (end && start > end) return false;
+  if (view.from > view.to) return false;
   return start <= view.to && (!end || end >= view.from);
 }
 
@@ -54,7 +56,10 @@ function axisContinues(view, start, end) {
 // The span is never below one day and never negative; a reversed or empty input
 // still yields a finite ratio, so no width can be NaN.
 function axisRatios(view, first, last) {
-  const total = axisDayCount(view.from, view.to);
+  // A reversed or empty window has no positive divisor; clamping to one day keeps every
+  // ratio finite instead of NaN or infinite, which is all geometry may promise for input
+  // the callers already reject before placing anything. A sound one-day window is 100%.
+  const total = Math.max(axisDayCount(view.from, view.to), 1);
   return {
     from: (axisDayCount(view.from, first) - 1) / total * 100,
     span: Math.max(axisDayCount(first, last), 1) / total * 100,
@@ -70,3 +75,28 @@ function axisPlace(view, start, end) {
   const ratios = axisRatios(view, clipped.first, clipped.last);
   return {...clipped, ...ratios, continues: axisContinues(view, start, end)};
 }
+
+// --- #1814. Day-count windows on the same axis ---
+//
+// A day-count window is anchored, never end-pinioned the way the month windows are:
+// the chosen day — or today inside the shown range, or the shown end without one —
+// keeps floor((count-1)/2) days before it, so 7 days around 1/10 are 1/7〜1/13.
+// Moving the window shifts both edges by exactly the count: the anchor day itself
+// is not re-centered, so "next" from 1/7〜1/13 is 1/14〜1/20 even when the anchor
+// stays the day it was.
+
+// The day-count window around anchor: count inclusive calendar days, the anchor inside.
+function axisDayWindow(anchor, count) {
+  const from = shiftDay(anchor, -Math.floor((count - 1) / 2));
+  return {from, to: shiftDay(from, count - 1)};
+}
+
+// Move any window by step*count days. Both edges move together; the width never changes.
+const axisShiftWindow = (view, step, count) => ({from: shiftDay(view.from, step * count), to: shiftDay(view.to, step * count)});
+
+// A window is valid only with both edges as calendar dates in order. Callers stop an
+// invalid window before any coordinate calculation or read and keep the last valid one.
+const axisValidWindow = view => !!(view && isDayValue(view.from) && isDayValue(view.to) && view.from <= view.to);
+
+// Does the inclusive range outer fully contain the inclusive range inner?
+const axisCovers = (outer, inner) => outer.from <= inner.from && outer.to >= inner.to;
