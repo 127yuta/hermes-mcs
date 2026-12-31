@@ -411,7 +411,7 @@ function coopPatientNotices(patientId, firstAnswer, readPart, active) {
 function coopPatientSection(patientId, current, readPart = api) {
   const title = "在宅協力薬局";
   // ``generation`` is the newest full read and ``shown`` the one on screen: its buttons work until it is replaced.
-  let generation = 0, shown = 0, reader = {}, operator = hc.actor, scopeGuard = careScopeGuard(), reread = null;
+  let generation = 0, shown = 0, reader = {}, operator = hc.actor, scopeGuard = careScopeGuard(), reread = null, redrawContactDoc = null;
   // An answer asked for under an earlier operator is dropped, a refusal included. Pressing again reads as the present one.
   const readCurrent = async (...args) => {
     const asked = reader, answer = await coopCaptureRead(readPart(...args));
@@ -537,16 +537,20 @@ function coopPatientSection(patientId, current, readPart = api) {
         out.push(el("p", "制度利用はまだ登録されていません。", "hc-quiet"));
       }
       if (contactDoc) {
-        const {label, caution} = contactDocDisplay(contactDoc);
-        const {box: deliveryBox, button: deliveryButton} = contactDocDeliveryControl(patientId, contactDoc, reload, {
-          buttonClass: "text-button", redeliveryLabel: "連絡先文書の渡し直しを記録",
-        });
-        const history = contactDocHistoryDetails(patientId, contactDoc, reload, {
-          readPart, onVersionMismatch: () => {if (deliveryButton) deliveryButton.disabled = true;},
-        });
-        const block = el("div", null, "coop-contact-delivery",
-          el("div", null, "hc-inline", el("span", label, caution ? "visit-caution" : "hc-quiet"), deliveryBox),
-          history);
+        const {label, caution} = contactDocDisplay(contactDoc), block = el("div", null, "coop-contact-delivery");
+        const drawContactDoc = () => {
+          const {box: deliveryBox, button: deliveryButton} = contactDocDeliveryControl(patientId, contactDoc, reload, {
+            buttonClass: "text-button", redeliveryLabel: "連絡先文書の渡し直しを記録",
+          });
+          block.replaceChildren(
+            el("div", null, "hc-inline", el("span", label, caution ? "visit-caution" : "hc-quiet"), deliveryBox),
+            contactDocHistoryDetails(patientId, contactDoc, reload, {
+              readPart, onVersionMismatch: () => {if (deliveryButton) deliveryButton.disabled = true;},
+            }));
+        };
+        drawContactDoc();
+        // These shared parts belong to the operator they were drawn for.
+        redrawContactDoc = () => {if (block.isConnected) drawContactDoc();};
         out.push(block);
       }
       if (!enrollment) out.push(enrollmentForm());
@@ -674,7 +678,9 @@ function coopPatientSection(patientId, current, readPart = api) {
     return true;
   };
   section.refreshActor = () => {
-    if (section.refreshActorRead() && section.isConnected && current()) Promise.resolve(reread()).catch(fail);
+    if (!section.refreshActorRead() || !section.isConnected || !current()) return;
+    redrawContactDoc?.();
+    Promise.resolve(reread()).catch(fail);
   };
   return section;
 }

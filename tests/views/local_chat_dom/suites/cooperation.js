@@ -842,7 +842,10 @@ async function checkCoopReaderChange() {
       }
       if (route.endsWith("/incidents") && failIncidents) throw Object.assign(new Error("合成の一時失敗"), {status: 503});
       if (route.endsWith("/enrollment")) return {record: {enrollment_id: 1, patient_id: 1, version: 1, status: "active", contracted: 1,
-        patient_explained: 1, professions_explained: 1, initial_document_delivered: 1, backup_pharmacy_name: "合成協力"}};
+        patient_explained: 1, professions_explained: 1, initial_document_delivered: 1, backup_pharmacy_name: "合成協力"},
+        contact_document: {current_version: 2, status: "missing", level: "confirm", label: "記録が見つかりません"}};
+      if (route === "hc/delivered-documents") return {patient_id: 1, items: [], kinds: {"pharmacy.emergency_contact_doc": {}},
+        summary: {"pharmacy.emergency_contact_doc": {current_version: 2, latest: null}}};
       if (route.endsWith("/profile")) return {record: {profile_id: 1, patient_id: 1, version: 1, management_no: `K-${actor}`},
         missing: [], patient_proposals: [], patient_version: 1};
       if (route.endsWith("/events")) return params.offset ? {items: [post(50, "urgent")], more: false} : {items: page, more: true};
@@ -919,6 +922,14 @@ async function checkCoopReaderChange() {
     await older(section).onclick(); await settle();
     assert.deepEqual(reads, [["events", 20]]);
     assert.match(content(section.querySelector(".coop-events-more")), /急変連絡 1件/);
+    // The contact document beside the draft is read and recorded by the new operator too.
+    const contactDoc = section.querySelector(".coop-contact-delivery"), delivered = contactDoc.querySelector(".contact-doc-history");
+    reads = [];
+    delivered.open = true; await delivered.ontoggle?.(); delivered.dispatchEvent(new sandbox.Event("toggle")); await settle();
+    assert.deepEqual(reads, [["delivered-documents", 0]]);
+    assert.match(content(delivered), /未交付/);
+    assert.doesNotMatch(content(delivered), /権限がありません/);
+    assert.equal(section.querySelectorAll(".coop-contact-delivery").length, 1);
     assert.equal(section.querySelector('[name="subject"]').value, "未保存の合成メモ");
     h.run("trackEditor")(subject.closest("form"), false);
     for (const control of h.run("[...changedEditors.keys()]")) h.run("trackEditor")(control, false);
