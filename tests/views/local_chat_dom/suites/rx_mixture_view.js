@@ -1251,7 +1251,27 @@ async function checkTopicalReturn(blocked, fromTable = false) {
 
 async function checkTopicalSubset() {
   await topicalCorrection(async ({h, form, grid, row, check, submit}) => {
+    const other = grid.rows().find(r => r.inputs.drug_name.value === "合成軟膏C");
+    h.type(form, "8", other.inputs.amount);
+    assert.equal(grid.displayRx().instructions[1].stale, "", "the other drug is in the RP but not in the mixture");
+    assert.equal(grid.collectInstructions()[1].value.components.length, 2);
+    const unit = other.inputs.unit.value;
+    h.type(form, "mL", other.inputs.unit);
+    assert.equal(grid.displayRx().instructions[1].stale, "");
+    h.type(form, unit, other.inputs.unit);
     h.type(form, "25", row.inputs.amount);
+    assert.equal(grid.displayRx().instructions[1].stale, "amount");
+    form.querySelector('[data-rx-view="prep"]').click();
+    assert.match(content(form.querySelector(".rx-view-body")), /保存前に配合量を確認/);
+    const materials = form.querySelectorAll(".rx-view-rule").flatMap(rule => rule.querySelectorAll(".rx-mix-component"));
+    assert.equal(materials.length, 2);
+    const selected = materials.find(node => node.rxViewRef.component.source === row);
+    assert.ok(selected);
+    selected.click();
+    assert.equal(document.activeElement.name, "ix_line_4_quantity_amount");
+    button(grid.instructionPanel, "やめる").click();
+    await settle();
+    form.querySelector('[data-rx-view="order"]').click();
     const revisit = () => submit([check], ({controls}) => {
       button(controls.find(node => node.querySelector?.('[name="mix_recheck_2_4"]')), "4行目の原料を直す").click();
       return null;
@@ -1266,6 +1286,9 @@ async function checkTopicalSubset() {
     assert.ok(grid.instructionInput, "a subset of the RP still has an editable material");
     assert.equal(document.activeElement.name, "ix_line_4_quantity_amount");
     assert.equal(document.activeElement.value, "20");
+    button(grid.instructionPanel, "指示を反映").click();
+    h.type(form, "合成軟膏D", other.inputs.drug_name);
+    assert.equal(grid.displayRx().instructions[1].stale, "target", "a replacement still changes the target");
   }, true, rx => {
     rx.instructions.length = 2;
     rx.instructions[1].targets = [{scope: "rp", number: 2}];

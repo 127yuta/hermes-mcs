@@ -1391,9 +1391,10 @@ function rxPrepEditor(grid, unmark) {
     targetRows(item, grid.rows()).some(row => grid.needsName(row));
   // Only a named material of a topical instruction can be checked on correction.
   // Index the component by its original row key, even after other rows have moved.
-  const topicalMaterial = (item, key) => loadedInstructions.mode === "edit" && item.kind === "topical_mix" &&
-    item.status === "confirmed" && item.value?.components?.some(part =>
-      item._order[part.line_no - 1] === key && (part.quantity || part.tube_size || part.ratio));
+  const topicalParts = item => loadedInstructions.mode === "edit" && item.kind === "topical_mix" &&
+    item.status === "confirmed" ? item.value?.components : null;
+  const topicalMaterial = (item, key) => topicalParts(item)?.some(part =>
+    item._order[part.line_no - 1] === key && (part.quantity || part.tube_size || part.ratio));
   const amountOnly = (before, after) => (before.amount !== after.amount || before.unit !== after.unit) &&
     rxEqual({...before, amount: after.amount, unit: after.unit}, after);
   grid.reviewableMixAmount = (mix, before, after) => amountOnly(before.dosage, after.dosage) &&
@@ -1406,13 +1407,21 @@ function rxPrepEditor(grid, unmark) {
     const {courses, ...current} = binding(item, rows);
     if (hasUnnamedTarget(item)) return "target";
     if (!rxEqual(original, current)) {
-      if (item.kind !== "topical_mix" || !rxEqual(previous, courses)) return "target";
+      const parts = topicalParts(item);
+      if (!parts?.length || !rxEqual(previous, courses)) return "target";
+      let recheck = false;
       const drugs = current.drugs.map((drug, i) => {
         const was = original.drugs[i];
-        return was && topicalMaterial(item, drug.key) && amountOnly(was.dosage, drug.dosage) ?
-          {...drug, dosage: was.dosage} : drug;
+        if (!was || !amountOnly(was.dosage, drug.dosage)) return drug;
+        if (topicalMaterial(item, drug.key)) recheck = true;
+        // An RP may also contain medicines outside the explicitly listed mixture.
+        // Only the amount and unit may differ. Keep the identity and course bound.
+        else if (item._scope !== "rp" ||
+            parts.some(part => !item._order[part.line_no - 1] || item._order[part.line_no - 1] === drug.key)) return drug;
+        return {...drug, dosage: was.dosage};
       });
-      return rxEqual(original, {...current, drugs}) ? "amount" : "target";
+      if (!rxEqual(original, {...current, drugs})) return "target";
+      return recheck ? "amount" : "";
     }
     if (!rxEqual(previous, courses)) return "course";
     const checked = pcaContexts.get(item);
@@ -1536,7 +1545,7 @@ function rxPrepEditor(grid, unmark) {
       const targets = scope === "prescription" ? [{scope}] : numbers.filter(Boolean).map(number => ({scope, number}));
       return {kind: item.kind, status: item.status, timings: item.timings?.slice(), starts_on: item.starts_on, ends_on: item.ends_on,
         origin: item.origin && {...originFor(item)}, _needsReconfirm: item._needsReconfirm, targets, stale,
-        value: stale ? undefined : currentValue(item, rows)};
+        value: !stale || stale === "amount" ? currentValue(item, rows) : undefined};
     });
     const viewSource = grid.viewSource?.();
     return {lines, prep_groups, mixes, mixNumbers, instructions, rows, viewSource, displayCurrent: grid.displayScope(),
@@ -2189,7 +2198,7 @@ function rxPrepEditor(grid, unmark) {
     const statusSelect = rxSelect("ix_status", {"": "状態を選択", ...RX_IX_STATES}, existing?._needsReconfirm ? "" : existing?.status);
     const change = existing && changedTarget(existing, rows);
     const blocked = existing && (unsupported(existing) ? unreadableWarning : change === "target" ? targetWarning(existing, true) : "");
-    if (component?.recheck && existing && topicalMaterial(existing, component.source.dataset.key)) {
+    if (component && (component.recheck || change === "amount") && existing && topicalMaterial(existing, component.source.dataset.key)) {
       // The review identifies the material even when only part of an RP is
       // mixed and there is no entry for the whole group in the dispensing view.
       if (blocked || change && change !== "amount" || !targetRows(existing, rows).includes(component.source)) return;

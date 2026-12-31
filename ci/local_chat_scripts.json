@@ -7761,7 +7761,9 @@
      "rxViewPrn"
     ],
     "pharmacy_mixture_view.js": [
+     "rxMixtureComponent",
      "rxMixtureEntries",
+     "rxMixtureField",
      "rxMixtureGroups",
      "rxViewMixture"
     ]
