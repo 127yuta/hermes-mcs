@@ -1245,6 +1245,64 @@ function dtWithoutChanges(data) {
   return data;
 }
 
+
+// The day list separates the expansion's confirmed doses by slot from range inclusion: a rest day of an
+// alternate-day course and a substituted start are never read as a confirmed plan (#1817).
+async function checkDrugTimelineDayListsDosesBySlot() {
+  const data = dtWithoutChanges(dtData({visits: [], inquiries: [], prep_changes: [], causes: []}));
+  data.prescriptions.unshift(dtRx(10, "2026-06-28", [dtLine(1, "合成薬A錠", "1")]));
+  const points = {};
+  for (const d of ["2026-07-01", "2026-07-02", "2026-07-03"]) points[d] = [["morning", "dose"], ["evening", "dose"]];
+  data.rows[0].items.unshift(dtItem(10, 1, "2026-07-01", "2026-07-03", {comparison: "ok", day_points: points}));
+  const h = dtHarness([data]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const dayInput = find(h.box, node => node.tagName === "input" && node.getAttribute("type") === "date");
+    dayInput.value = "2026-07-02";
+    dayInput.onchange();
+    const dayBox = find(h.box, node => String(node.className).split(" ").includes("dt-day"));
+    const heads = findAll(dayBox, node => node.tagName === "h4").map(node => node.textContent);
+    assert.ok(heads.includes("朝の服用の予定"), "the morning dose is its own section: " + heads.join(","));
+    assert.ok(heads.includes("夕の服用の予定"), "the evening dose is its own section");
+    assert.ok(!heads.includes("服用期間がかかる薬"), "a fully scheduled day is not repeated as range inclusion");
+    dayInput.value = "2026-07-04";
+    dayInput.onchange();
+    assert.ok(content(dayBox).includes("この日に服用期間がかかる薬の記録は見つかりません。"), "outside the period nothing is listed");
+  } finally {h.leave();}
+}
+
+// A rest day of an alternate-day course keeps the range inclusion but is never a confirmed dose,
+// and a substituted start is not counted into the plan (#1817).
+async function checkDrugTimelineDayRestsAndSubstitutedStartsAreNotPlans() {
+  const data = dtWithoutChanges(dtData({visits: [], inquiries: [], prep_changes: [], causes: []}));
+  data.prescriptions.unshift(dtRx(10, "2026-06-28", [dtLine(1, "合成薬A錠", "1")]), dtRx(14, "2026-06-28", [dtLine(2, "合成薬B錠", "1")]));
+  const points = {"2026-07-01": [["morning", "dose"]], "2026-07-02": [["morning", "rest"]], "2026-07-03": [["morning", "dose"]]};
+  data.rows[0].items.unshift(dtItem(10, 1, "2026-07-01", "2026-07-03", {comparison: "ok", day_points: points}));
+  const row2 = dtRow(DT_B, "合成薬B錠", [dtItem(14, 1, "2026-07-01", "2026-07-03", {comparison: "ok", start_substituted: true,
+    drug_key: DT_B, drug_name: "合成薬B錠",
+    day_points: {"2026-07-01": [["morning", "dose"]], "2026-07-02": [["morning", "dose"]], "2026-07-03": [["morning", "dose"]]}})]);
+  data.rows.push(row2);
+  const h = dtHarness([data]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const dayInput = find(h.box, node => node.tagName === "input" && node.getAttribute("type") === "date");
+    dayInput.value = "2026-07-02";
+    dayInput.onchange();
+    const dayBox = find(h.box, node => String(node.className).split(" ").includes("dt-day"));
+    const heads = findAll(dayBox, node => node.tagName === "h4").map(node => node.textContent);
+    assert.ok(!heads.includes("朝の服用の予定"), "the rest day has no confirmed morning dose");
+    assert.ok(heads.includes("服用期間がかかる薬"), "the rest day stays range inclusion");
+    assert.ok(!heads.includes("眠前の服用の予定") && !content(dayBox).includes("の服用の予定"),
+      "the substituted start is never a confirmed plan");
+    dayInput.value = "2026-07-01";
+    dayInput.onchange();
+    const heads2 = findAll(dayBox, node => node.tagName === "h4").map(node => node.textContent);
+    assert.ok(heads2.includes("朝の服用の予定"), "the dosing day is a confirmed plan");
+  } finally {h.leave();}
+}
+
 // Two changed courses are moved through one at a time from the change list: the buttons stop at both ends,
 // the position is spoken, and each change opens the same detail the timeline mark opens (#1815).
 async function checkDrugTimelineChangeNavigation() {
@@ -2310,6 +2368,8 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineEmptyWindowStillListsJoins", checkDrugTimelineEmptyWindowStillListsJoins)),
   whenPharmacy(collected("1425 checkDrugTimelineRedrawsAfterAPrescriptionChange", checkDrugTimelineRedrawsAfterAPrescriptionChange)),
   whenPharmacy(collected("1425 checkDrugTimelineJoinIsPressedOnceAndRefusedWhenRowsChanged", checkDrugTimelineJoinIsPressedOnceAndRefusedWhenRowsChanged)),
+  whenPharmacy(collected("1817 checkDrugTimelineDayListsDosesBySlot", checkDrugTimelineDayListsDosesBySlot)),
+  whenPharmacy(collected("1817 checkDrugTimelineDayRestsAndSubstitutedStartsAreNotPlans", checkDrugTimelineDayRestsAndSubstitutedStartsAreNotPlans)),
   whenPharmacy(collected("1815 checkDrugTimelineChangeNavigation", checkDrugTimelineChangeNavigation)),
   whenPharmacy(collected("1815 checkDrugTimelineChangeNavigationAbsentWhenNothingToMoveBetween", checkDrugTimelineChangeNavigationAbsentWhenNothingToMoveBetween)),
   whenPharmacy(collected("1425 checkDrugTimelineWindowEdges", checkDrugTimelineWindowEdges)),
