@@ -123,6 +123,47 @@ class ResidualCourseUse(TestCase):
         with self.subTest("B"):
             self.assert_b_unchanged(self.saved, seen)
 
+    def damage_audit(self, version, how):
+        """製品の経路では監査記録を欠落も重複もさせられないので、一時DBで1版分の記録だけを直接壊す。"""
+        rowid, = [found[0] for found in self.db.execute(
+            "SELECT rowid FROM audit_events WHERE kind LIKE 'pharmacy.prescription.%' AND entity_id=? "
+            "AND json_extract(after_json,'$.version')=?", (self.saved["prescription_id"], version))]
+        with self.db:
+            if how == "欠落":
+                self.db.execute("DROP TRIGGER audit_events_append_only_delete")
+                self.db.execute("DELETE FROM audit_events WHERE rowid=?", (rowid,))
+                return
+            columns = ",".join(column["name"] for column in self.db.execute("PRAGMA table_info(audit_events)")
+                               if not column["pk"])
+            self.db.execute(f"INSERT INTO audit_events({columns}) SELECT {columns} FROM audit_events WHERE rowid=?",
+                            (rowid,))
+
+    def assert_a_under_review(self):
+        """根拠を読めない A は予定を出さず要確認。選択のない B には広げない。"""
+        seen = self.evidence()
+        decisions, a = self.decisions(seen), seen["lines"][0]
+        with self.subTest("選択"):
+            self.assertEqual(decisions.get(1, {}).get("status"), "review")
+        with self.subTest("予定"):
+            self.assertEqual((a["planned_days"], a["started_on"], a["ended_on"]), (None, None, None))
+        with self.subTest("B"):
+            self.assertEqual(set(decisions) - {1}, set())
+            self.assert_b_unchanged(self.saved, seen)
+
+    def test_a_missing_or_doubled_audit_of_the_choice_proposes_no_dates(self):
+        for edition, how in ((edition, how) for edition in ("照会の送信版", "回答からの訂正版")
+                             for how in ("欠落", "重複")):
+            with self.subTest(edition=edition, how=how):
+                self.setUp()
+                self.choose_residual_first()
+                self.assertEqual(self.decisions(self.evidence())[1]["status"], "selected")
+                sent = edition == "照会の送信版"
+                self.damage_audit(self.rx["version"] if sent else self.saved["version"], how)
+                self.assert_a_under_review()
+                # 量と日数は入力どおり。今回分の 1/11 を使用開始日にしない。処方の行も変えない。
+                self.use_and_check({"used_quantity": 14}, 14, 7, NO_DATES)
+                self.assert_a_under_review()
+
 
 for _name in SHARED:
     setattr(ResidualCourseUse, _name, getattr(session.ResidualCourseSession, _name))
