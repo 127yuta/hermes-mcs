@@ -1891,18 +1891,18 @@ async function checkNavBadgesAndPatientView() {
   await Promise.resolve();
   assert.equal(reads, before, "no re-read on a redraw");
   counts = {signal: 5};
+  const realFetch = sandbox.fetch;
   sandbox.fetch = async () => reply({record: {}, warnings: []});
   await run('hcPost("check.dismiss", {})');
   for (let i = 0; i < 30; i++) await Promise.resolve();
   assert.equal(run("hc.navCounts.today"), 5, "re-read after a write");
   let releaseWrite;
-  const replyNow = sandbox.fetch;
   sandbox.fetch = async () => new Promise(resolve => {releaseWrite = resolve;});
   const earlier = run('hcPost("visit.update", {})');
   run('++hc.view; hc.notice = {text:"次の画面", tone:"done"}');
   releaseWrite(reply({record: {}, warnings: [{code:"patient_has_visit", patient_name:"合成 前患者"}]}));
   await earlier; await new Promise(setImmediate);
-  sandbox.fetch = replyNow;
+  sandbox.fetch = realFetch;
   assert.equal(run("hc.notice.text"), "次の画面", "a late response cannot replace another chart's notice");
   run("hc.notice = null");
   // No honest number, no badge.
@@ -2008,6 +2008,8 @@ async function checkNavBadgesAndPatientView() {
   sandbox.api = realApi;
 }
 async function checkPeriodReport() {
+  const savedState = {api: sandbox.api, fetch: sandbox.fetch, window: sandbox.window, Blob: sandbox.Blob, URL: sandbox.URL,
+    hadWindow: "window" in sandbox, hadBlob: "Blob" in sandbox, hadURL: "URL" in sandbox};
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.printSheet = null; hc.staff = []');
   const rows = (a, b) => [["訪問", a], ["中止", b]];
@@ -2172,7 +2174,10 @@ async function checkPeriodReport() {
   sandbox.api = async () => payload;
   calculate.focus(); await calculate.onclick();
   assert.ok(document.activeElement === panel.querySelector(".period-heading"));
-  delete sandbox.window; delete sandbox.Blob; delete sandbox.URL;
+  Object.assign(sandbox, {api: savedState.api, fetch: savedState.fetch});
+  for (const [key, had] of [["window", savedState.hadWindow], ["Blob", savedState.hadBlob], ["URL", savedState.hadURL]]) {
+    if (had) sandbox[key] = savedState[key]; else delete sandbox[key];
+  }
 }
 async function checkAdminUx() {
   const run = code => vm.runInContext(code, sandbox);
@@ -2643,6 +2648,8 @@ async function checkTodayApprovalAndReceipt() {
 
 async function checkRoundFailures() {
   const run = code => vm.runInContext(code, sandbox), tick = async () => {for (let i = 0; i < 40; i++) await Promise.resolve();};
+  const hc = run("hc"), savedHc = {enabled: hc.enabled, csrf: hc.csrf, resident: hc.resident, user: hc.user, navLoaded: hc.navLoaded};
+  const savedState = {api: sandbox.api, fetch: sandbox.fetch, opsPost: sandbox.opsPost, queue: sandbox.queue, hadQueue: "queue" in sandbox};
   run('hc.enabled = true; hc.csrf = "synthetic"; hc.resident = true; hc.user = "u"; hc.navLoaded = true');
   const mark = (index, id) => ({item_id: `i${index}`, project_id: id, message_id: 10 + index, patient_name: `合成 ${index}`, kind: "mention", reason: "合成", first_seen_at: 1});
   sandbox.queue = [mark(1, 1), mark(2, 2)];
@@ -2714,6 +2721,9 @@ async function checkRoundFailures() {
   } finally {
     sandbox.submitExternalDoneAction = prevSubmitExternal;
   }
+  Object.assign(sandbox, {api: savedState.api, fetch: savedState.fetch, opsPost: savedState.opsPost});
+  if (savedState.hadQueue) sandbox.queue = savedState.queue; else delete sandbox.queue;
+  Object.assign(hc, savedHc);
 }
 
 async function checkNotificationOperationsScreen() {
@@ -2723,6 +2733,8 @@ async function checkNotificationOperationsScreen() {
   const prevPrompt = sandbox.prompt, prevConfirm = sandbox.confirm, prevAlert = sandbox.alert;
   const prevReviewAction = sandbox.reviewAction;
   const prevSetTimeout = sandbox.setTimeout;
+  const hc = vm.runInContext("hc", sandbox);
+  const savedHc = {resident: hc.resident, csrf: hc.csrf, user: hc.user, staffAdmin: hc.staffAdmin};
   try {
     run('hc.resident = true; hc.csrf = "op-csrf"; hc.user = {staff_id: 3, admin: true}');
     const definition = run('hcScreens.definition("operations")');
@@ -2819,6 +2831,7 @@ async function checkNotificationOperationsScreen() {
     sandbox.alert = prevAlert;
     sandbox.reviewAction = prevReviewAction;
     sandbox.setTimeout = prevSetTimeout;
+    Object.assign(hc, savedHc);
   }
 }
 

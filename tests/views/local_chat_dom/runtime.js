@@ -265,6 +265,13 @@ const pharmacyLoaded = process.argv.slice(2).some(file => /(^|\/)pharmacy[^/]*\.
 
 const settle = async () => {for (let i = 0; i < 30; i++) await tick();};
 const runTimers = async () => {for (const step of timers.splice(0)) step(); await settle();};
+// Recording controls registered by one suite must not answer reads under the next suite's stub.
+// The fake DOM keeps a replaced child's isConnected, so make the suite boundary explicit.
+function resetAudioParts() {
+  const parts = vm.runInContext("typeof audioForget === 'function' ? [...audioRecorders, ...transcriptBoxes] : []", sandbox);
+  for (const item of parts) item.box.isConnected = false;
+  if (parts.length) vm.runInContext("audioForget()", sandbox);
+}
 const reply = (data, ok = true, status = ok ? 200 : 400) => ({ok, status, json: async () => data});
 // Answers whose outcome the page cannot know: no connection, a bare 5xx from a proxy in front, an unreadable 200.
 const lostAnswers = () => [async () => {throw new TypeError("Failed to fetch");},
@@ -277,4 +284,4 @@ const buttonTexts = node => node.children.filter(child => child.tagName === "but
 
 module.exports = {Element, StubEvent, nodes, listeners, document, releaseDetachedIds, timers, Option, ioFire, sandbox, storageUses,
   chatBreakpoint, originalMobileColumns, realApi, realOpsPost, content, find, findAll, button, tick,
-  pharmacyLoaded, settle, runTimers, reply, lostAnswers, withoutTags, buttonTexts};
+  pharmacyLoaded, settle, runTimers, resetAudioParts, reply, lostAnswers, withoutTags, buttonTexts};
