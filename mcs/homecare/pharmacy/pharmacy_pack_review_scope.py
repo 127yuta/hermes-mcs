@@ -184,14 +184,13 @@ def _companion_periods(old, number, slot):
             bounds = expected.timing_bounds(line, old["issued_on"], slots, selected)
             period = expected.TimingPeriod(timing, *bounds, (), selected)
             active = dose_calendar(period, line, slots) if readable else None
-            if active is None and rule:
-                # 曖昧な指示を、日数から仮に求めた終了日で打ち切らない。
-                yield rule.get("starts_on") or line.get("started_on"), rule.get("ends_on") or line.get("ended_on"), None
-            elif active is None:
-                # 頓服など日ごとの予定が不明でも、明記した期間の外へ保留を広げない。
-                yield period.start or line.get("started_on"), period.end or line.get("ended_on"), None
-            else:
+            if active is not None:
                 yield period.start, period.end, active
+                continue
+            # 服用日は未確認でも、指示の暦日数や段階の終端は照合できる。
+            # 薬品行の日数から仮に求めた終了日で、指示の期間を打ち切らない。
+            first, last = expected.schedule_bounds(line, old["issued_on"], rule) if rule else (period.start, period.end)
+            yield first or line.get("started_on"), last or line.get("ended_on"), None
 
 
 def _companions(old, changed, affected, day, slot, reasons, calendar_for):

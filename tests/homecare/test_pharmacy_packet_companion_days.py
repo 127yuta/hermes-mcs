@@ -227,6 +227,23 @@ class CompanionDoseDaysTest(TestCase):
         self.assertEqual([(row["day"], row["timing"], row["reason"]) for row in result["pending"]],
                          [(day, PM, "schedule_unknown") for day in DAYS[1:4]])
 
+    def test_explicit_calendar_or_stages_limit_the_unknown_companion_days(self):
+        steps = [dict(starts_on=DAYS[i], ends_on=DAYS[i + 1], days=2,
+                      quantity=dict(amount=amount, unit="錠", basis="product", meaning="single"))
+                 for i, amount in ((0, "2"), (2, "1"))]
+        for value in (dict(pattern="every_other_day", calendar_days=4),
+                      dict(pattern="cycle", on_days=1, off_days=1, phase="unknown", calendar_days=4),
+                      dict(pattern="titration", direction="decrease", steps=steps)):
+            with self.subTest(value=value):
+                rule = _schedule(value, 2)
+                del rule["ends_on"]
+                self.course(rule, b_days=2)
+                result = self.packets()
+                self.assertEqual(self.companions(result), self.expected(()))
+                self.assertEqual([(row["day"], row["timing"], row["reason"]) for row in result["pending"]],
+                                 [(day, PM, "schedule_unknown") for day in DAYS[:4]])
+                self.assertIsNone(result["scheduled_dose_count"])
+
     def test_ambiguous_duration_does_not_end_at_the_unverified_line_count(self):
         rule = _schedule(dict(pattern="daily", dose_days=14), 2)
         del rule["ends_on"]
