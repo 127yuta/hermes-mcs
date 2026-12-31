@@ -8,11 +8,11 @@ import time
 import unicodedata
 
 from patient_name_search import matches_patient, patient_name_key
+from homecare_fields import InvalidFields, calendar_date, text_field
 from homecare_store import Conflict, audit, transaction
 from mcs_util import canonical, positive
 from site_time import JST
 
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$", re.ASCII)
 _MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])", re.ASCII)
 _CLOCK = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]", re.ASCII)
 _WEEKDAYS = re.compile(r"[0-6](,[0-6])*", re.ASCII)
@@ -34,17 +34,6 @@ STATUSES = ("active", "suspended", "ended")
 # 性別は男性・女性の2つと、未登録（NULL）。未登録をどちらかに決め込まない。
 SEXES = ("male", "female")
 SEX_LABELS = {"male": "男性", "female": "女性", None: "未登録"}
-
-
-def calendar_date(value):
-    """True for a ``YYYY-MM-DD`` string naming a real day (so 2026-02-31 is refused, 2028-02-29 kept)."""
-    if not isinstance(value, str) or not _DATE.match(value):
-        return False
-    try:
-        date.fromisoformat(value)
-    except ValueError:
-        return False
-    return True
 
 
 def calendar_month(value):
@@ -103,14 +92,6 @@ def weekday_list(value):
     return isinstance(value, str) and bool(_WEEKDAYS.fullmatch(value))
 
 
-class InvalidFields(ValueError):
-    """Input the register rejects; ``fields`` names each field to correct."""
-
-    def __init__(self, fields):
-        super().__init__("invalid_fields")
-        self.fields = sorted(set(fields))
-
-
 def unknown_fields(values, fields):
     """``["values"]`` when ``values`` has a key outside ``fields``: an unknown key is never echoed back."""
     return ["values"] if any(key not in fields for key in values) else []
@@ -143,17 +124,6 @@ def require_reversible(db, table, key, row):
         raise Conflict("not_reversible")
     if db.execute(f"SELECT 1 FROM {table} WHERE reverses=?", (row[key],)).fetchone():
         raise Conflict("already_reversed")
-
-
-def text_field(values, bad, field, limit, *, required=False):
-    """``values[field]`` stripped, or "" with ``field`` added to ``bad`` when it is not text within ``limit``."""
-    value = values.get(field, "")
-    if value is None:
-        value = ""
-    if not isinstance(value, str) or len(value.strip()) > limit or required and not value.strip():
-        bad.append(field)
-        return ""
-    return value.strip()
 
 
 def _clean_staff(values, registry, held):

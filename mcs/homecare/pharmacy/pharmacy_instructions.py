@@ -86,6 +86,7 @@ __all__ = [
     "check_copied_instructions",
     "clean",
     "confirmation_blocker",
+    "confirmations_retained",
     "course_line_keys",
     "has_prn_interval_minutes",
     "is_narcotic_pca_confirmed",
@@ -285,6 +286,22 @@ def check_confirmations(lines, prep, *, before, actor, copying=False):
             homecare_auth.require_level("clinical_confirm")
             if key[0] != actor:
                 raise InvalidFields([f"instructions.{index}.confirmed_by"])
+
+
+def confirmations_retained(before, after, changed):
+    """Whether an edition that moves rows keeps every check, adding none: each one must avoid the ``changed``
+    rows of ``before`` and match exactly one check of ``after`` under the signature an ordinary correction uses."""
+    def checks(course):
+        return [item for item in course.get("instructions", ()) if "confirmation" in item.get("value", {})]
+
+    held = checks(before)
+    if any(positions(item["targets"], before["lines"], before["prep_groups"]) & changed for item in held):
+        return False
+    keys = course_line_keys(before["lines"])
+    recorded = Counter(_confirmation_signature(item, before["lines"], before, keys) for item in held)
+    keys = course_line_keys(after["lines"])
+    return (all(_take_recorded(recorded, _confirmation_signature(item, after["lines"], after, keys))
+                for item in checks(after)) and not recorded)
 
 
 def _limited(item):
