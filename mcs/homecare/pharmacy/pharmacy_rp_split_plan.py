@@ -9,7 +9,7 @@ from pharmacy_directions import check_supplements
 from pharmacy_instruction_complex import COMPLEX_KINDS, clean_complex
 import pharmacy_instructions as instructions
 from pharmacy_paper_lifecycle import clean_paper_origin
-from pharmacy_prescriptions import LINE_FIELDS, MAX_LINES
+from pharmacy_prescriptions import LINE_FIELDS, MAX_LINES, period_end
 from pharmacy_residuals import day_reasons
 import pharmacy_rp as rp
 
@@ -50,6 +50,25 @@ def _days(rx, edits, answer):
     return changed
 
 
+def _supplies(rx, edits, changed):
+    """薬剤師が指定した今回分の期間。開始を保つ短縮か、終了を保つ開始の後ろ倒しだけを受け付ける。"""
+    periods = {}
+    for pos, edit in edits.items():
+        if "supply" not in edit:
+            continue
+        supply, line, field = edit["supply"], rx["lines"][pos - 1], f"adjustments.{pos}.supply"
+        _require(pos in changed and isinstance(supply, dict)
+                 and supply.keys() == {"started_on", "ended_on", "days"}
+                 and positive(supply["days"]) and supply["days"] == changed[pos], field)
+        start, end = supply["started_on"], supply["ended_on"]
+        _require(end is not None and end == period_end(start, supply["days"]), field)
+        old_start, old_end = line.get("started_on"), line.get("ended_on")
+        _require(old_end is not None and old_end == period_end(old_start, line["days"]), field)
+        _require(start == old_start or end == old_end, field)
+        periods[pos] = (start, end)
+    return periods
+
+
 def _amount(raw, rx, pos, daily):
     if raw is None:
         return None
@@ -77,7 +96,7 @@ def _uses(rx, counts, line, key):
 
 
 def _display(rx, counts, deliveries, pos, edit, new_pos, after):
-    _require(not edit.keys() - {"item_key", "proposal", "use_planned"}, f"adjustments.{pos}")
+    _require(not edit.keys() - {"item_key", "proposal", "use_planned", "supply"}, f"adjustments.{pos}")
     line, flags = rx["lines"][pos - 1], rx.get("residual_day_reasons")
     daily = (isinstance(flags, list) and len(flags) == len(rx["lines"]) and flags[pos - 1] == ""
              and line["line_kind"] == "regular" and line.get("interval_days") in (None, 1))
@@ -111,16 +130,19 @@ def _display(rx, counts, deliveries, pos, edit, new_pos, after):
                 use_action="review_existing" if refs else None)
 
 
-def _partition(lines, changed):
+def _partition(lines, changed, periods):
     # Never join different original Rps, even when all shared fields now agree.
+    # Drugs given different supply periods (or none) cannot share an Rp.
     buckets = {}
     for pos, line in enumerate(lines, 1):
         if pos in changed:
             line.update(days=changed[pos], ended_on=None)
-        buckets.setdefault((line["rp_no"], line.get("days")), []).append(pos)
+        if pos in periods:
+            line["started_on"], line["ended_on"] = periods[pos]
+        buckets.setdefault((line["rp_no"], line.get("days"), periods.get(pos)), []).append(pos)
     _require(len(buckets) <= rp.MAX_RP, "rp_limit")
     result, numbers, children = [], {}, {}
-    for number, ((old, _), members) in enumerate(buckets.items(), 1):
+    for number, ((old, *_), members) in enumerate(buckets.items(), 1):
         children.setdefault(old, []).append(number)
         for pos in members:
             result.append(dict(lines[pos - 1], rp_no=number))
@@ -194,13 +216,14 @@ def _build(rx, edits, evidence, allowed, expected_version, answer, deliveries):
     _require(not rp.rp_errors(before), "lines")
     _require(isinstance(edits, dict) and all(positive(p) and p <= len(before) for p in edits), "adjustments")
     changed = _days(rx, edits, answer)
+    periods = _supplies(rx, edits, changed)
     fields = (*LINE_FIELDS, "portion_codes")
     lines = [dict(mix_no=None, pack_exclusion="") | {k: deepcopy(row[k]) for k in fields if k in row} for row in before]
     bad = []
     groups, mixes = rp.clean_prep(rx["prep_groups"], rx["mixes"], lines, bad)
     if bad:
         raise InvalidFields([bad[0]])
-    lines, numbers, children = _partition(lines, changed)
+    lines, numbers, children = _partition(lines, changed, periods)
     _require(len(lines) <= MAX_LINES, "lines")
     review = [f"lines.{numbers[p]}.period" for p in changed]
     for group in groups:
