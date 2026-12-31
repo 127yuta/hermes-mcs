@@ -1563,7 +1563,8 @@ async function checkStopSummaryRefreshAndLifecycle() {
         stopSummaryReads.push({query: {...query}, signal: opts?.signal});
         if (holdSummary) {
           return new Promise((resolve, reject) => {
-            holdSummary = () => summaryAnswer instanceof Error ? reject(summaryAnswer) : resolve(summaryAnswer);
+            const answer = summaryAnswer;
+            holdSummary = () => answer instanceof Error ? reject(answer) : resolve(answer);
           });
         }
         if (summaryAnswer instanceof Error) throw summaryAnswer;
@@ -1629,9 +1630,19 @@ async function checkStopSummaryRefreshAndLifecycle() {
       assert.match(content(details), /文字化済み（未確認）/);
       assert.equal(button(details, "最新の状態を確認"), null, "完了後は待機用の再取得ボタンを出さない");
 
-      // 閉じて開き直すと最新を再読取し、対象録音が削除済みになった再描画でパネルごと破棄する。
+      // 初回の読取りが終わる前に閉じて開き直す。中断を無視した古い応答も後から返す。
       details.open = false;
       details.ontoggle();
+      holdSummary = true;
+      details.open = true;
+      details.ontoggle();
+      await settle();
+      const finishOldRead = holdSummary, oldRead = stopSummaryReads.at(-1);
+      const beforeReopen = stopSummaryReads.length;
+      details.open = false;
+      details.ontoggle();
+      assert.equal(oldRead.signal.aborted, true);
+      holdSummary = null;
       summaryAnswer = {
         visit_id: 41, patient_id: 7, audio_id: 5, audio_state: "sealed", sample_rate: 16000,
         received_samples: 16000, received_seconds: 1, client_sent_samples: 16000, unconfirmed_samples: 0, has_gap: false,
@@ -1641,7 +1652,12 @@ async function checkStopSummaryRefreshAndLifecycle() {
       details.open = true;
       details.ontoggle();
       await settle();
+      assert.equal(stopSummaryReads.length, beforeReopen + 1, "中断した読取りの完了を待たず再取得する");
       assert.match(content(details), /復旧中のため一時待機/);
+      finishOldRead();
+      await settle();
+      assert.match(content(details), /復旧中のため一時待機/);
+      assert.doesNotMatch(content(details), /文字化済み（未確認）/);
 
       // 職員切替後は追加読取なしで待機表示を破棄する。
       hc.actor = 2;

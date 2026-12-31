@@ -694,15 +694,17 @@ async function checkRepeatedQuestionConflictStopsAfterOneReopening() {
 }
 
 async function checkQuestionWithUnknownOutcomeIsCheckedBeforeResending() {
-  for (const saved of [false, true]) await withQuestions(async h => {
+  for (const code of ["version_conflict", "visit_cancelled"]) for (const saved of [false, true]) await withQuestions(async h => {
     h.write("最初の質問のメモ");
     h.save = () => {throw Object.assign(new Error("合成の不明"), {code: "outcome_unknown"});};
     await h.press("回答済みを記録");
     h.answers["question-receipt"] = params => ({operation_id: params.operation_id, record: null});
     await h.press("保存結果を確認する");
-    h.members = [MEMBERS[1]];
-    h.save = versionConflict;
+    // 取消済みの元訪問の質問も、未確認の一覧と内訳には残る。
+    if (code === "version_conflict") h.members = [MEMBERS[1]];
+    h.save = () => {throw Object.assign(new Error("合成の拒否"), {code});};
     await h.press("同じ内容を再送する");
+    assert.deepEqual(h.posts[1], h.posts[0]);
     assert.equal(h.note().disabled, true, "再送の拒否だけでは最初の結果が分からない");
     h.answers["question-receipt"] = () => ({operation_id: "wrong", record: null});
     await h.press("保存結果を確認する");
@@ -716,8 +718,18 @@ async function checkQuestionWithUnknownOutcomeIsCheckedBeforeResending() {
     assert.match(content(h.panel), /記録していません。.*選び直してください/);
     assert.equal(h.note().value, "最初の質問のメモ");
     assert.ok(!h.note().disabled && button(h.panel, "回答済みを記録").disabled);
-    await h.press("この質問を選ぶ");
+    if (code === "visit_cancelled") {
+      assert.match(content(h.panel), /訪問が取り消されました/);
+      assert.equal(h.parts().at(-1), "question-members");
+      h.choose(1, true);
+    } else await h.press("この質問を選ぶ");
     assert.equal(button(h.panel, "回答済みを記録").disabled, false);
+    h.save = null;
+    await h.press("回答済みを記録");
+    const next = h.posts[2];
+    assert.notEqual(next.operation_id, h.posts[0].operation_id);
+    assert.deepEqual([next.supersedes, next.supersedes_ids, next.source_visit_id, next.resolution_note],
+      [300, undefined, 40, "最初の質問のメモ"]);
   });
   await withQuestions(async h => {
     h.save = () => {throw Object.assign(new Error("合成の不明"), {code: "outcome_unknown"});};

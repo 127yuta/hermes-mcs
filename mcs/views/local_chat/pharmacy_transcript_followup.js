@@ -111,9 +111,10 @@ function followupTextarea(label, name, attrs = {}) {
 }
 
 // 1件の用件または1つの反映先ごとに、照会と再送で最初の操作番号と内容を共有する。
-function followupSubmission({root, buttons, status, guard, verb, route, lookup, describe, problem, onSaved, onRejected}) {
+function followupSubmission({root, buttons, status, guard, verb, route, lookup, describe, problem, onSaved, onConflict}) {
   let busy = false, pending = null, retryConflict = null, locked = [];
   const canStart = () => !busy && !pending && guard();
+  const isConflict = error => onConflict && ["version_conflict", "visit_cancelled"].includes(error?.code);
 
   function offerCheck(payload, mayRetry = false) {
     pending = payload;
@@ -162,7 +163,7 @@ function followupSubmission({root, buttons, status, guard, verb, route, lookup, 
     } catch (error) {
       if (!guard()) return;
       // 再送の拒否は、最初に送った分が保存されなかったことを示さない。
-      if (pending && !check && onRejected && error?.code === "version_conflict") retryConflict = error;
+      if (pending && !check && isConflict(error)) retryConflict = error;
       if (pending || error?.code === "outcome_unknown") return offerCheck(payload);
       rejected = error;
     } finally {
@@ -178,7 +179,7 @@ function followupSubmission({root, buttons, status, guard, verb, route, lookup, 
     if (rejected) {
       status.className = "state-note";
       status.textContent = verb + "できませんでした。" + problem(rejected);
-      await onRejected?.(rejected);
+      if (isConflict(rejected)) await onConflict(rejected);
     } else await onSaved?.(record);
   }
 
@@ -902,11 +903,13 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
         : `記録の対象：この1件（元訪問 ${[row.source_visit_date, methodText(row), stateText(row)].join(" ・ ")}${row.reason ? ` ・ 理由：${row.reason}` : ""}）`;
     }
     // 更新された質問は記録せず、メモを残して最新の一覧から選び直してもらう。内訳を開き直すのは、断られた記録の後の1回だけ。
-    function changed(lead = "", reopen = null) {
+    function changed(lead = "", reopen = null, code = "version_conflict") {
       chosen = [];
       keepNote();
       showChosen();
-      return load(`${lead}ほかの操作で質問が更新されたため、最新の内容を読み直しました。記録の対象を選び直してください。`,
+      const reason = code === "visit_cancelled" ? "訪問が取り消されました。"
+        : "ほかの操作で質問が更新されたため、最新の内容を読み直しました。";
+      return load(`${lead}${reason}記録の対象を選び直してください。`,
         reopen && {topic: reopen, lead});
     }
 
@@ -927,9 +930,8 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
         onSaved?.(saved);
         await load(rowStatus.textContent);
       },
-      async onRejected(error) {
-        if (error?.code !== "version_conflict") return;
-        await changed("記録していません。", topic);
+      onConflict(error) {
+        return changed("記録していません。", topic, error.code);
       },
     });
     function record(state) {

@@ -841,7 +841,7 @@ async function checkAudioOfficeReturn() {
     return sandbox.showOffice({section, ...options});
   };
   const recording = "core.audio.recording_enabled";
-  let pending, waitDetail, shown;
+  let pending, waitDetail, shown, failList;
   try {
     run("closingSession = false");
     Object.assign(hc, {mode: "office", page: null, actor: 1, user: {staff_id: 1}, login: "synthetic", resident: true,
@@ -856,6 +856,7 @@ async function checkAudioOfficeReturn() {
     sandbox.api = async (route, query) => {
       if (route === "hc/audio-recordings") {
         lists.push({...query});
+        if (failList) throw new Error("合成の読取失敗");
         return {items: rows.slice(query.offset, query.offset + 1), more: query.offset + 1 < rows.length};
       }
       if (route === "hc/audio-recording") {
@@ -897,6 +898,15 @@ async function checkAudioOfficeReturn() {
     await button(panel(), "更新").onclick();
     await button(panel(), "さらに表示").onclick();
     await item(82).onclick();
+    const beforeRetry = details.length;
+    failList = true;
+    await button(panel(), "更新").onclick();
+    assert.equal(panel().getActiveDetail(), null, "更新に失敗したら古い詳細は残さない");
+    failList = false;
+    await button(panel(), "もう一度読み込む").onclick();
+    assert.deepEqual(details.slice(beforeRetry), [82], "再読込でも先頭を開かず、選んだ録音だけを照合する");
+    assert.equal(panel().getActiveDetail().recording.audio_id, 82);
+    assert.equal(item(82).getAttribute("aria-pressed"), "true");
     button(panel(), "音声処理の稼働状況").onclick();
     await shown;
     await button(hc.page, "事業所の設定で録音・文字起こし設定を開く").onclick();

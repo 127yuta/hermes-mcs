@@ -962,49 +962,49 @@ function createAudioRecorder(target, patient, isMeeting) {
       summaryPanel.dataset.audioId = String(summaryAudioId);
       const summaryBody = el("div");
       summaryPanel.append(summaryBody);
-      let inFlight = false, loadedSummary = false;
+      // 初回読取は展開ごとに1回。開き直した後の応答は summaryReads の世代で区別する。
+      let started = false;
       const readSummary = async signal => {
-        if (inFlight) return undefined;
-        inFlight = true;
-        try {
-          const raw = await audioRead("hc/audio-stop-summary", {
-            patient: summaryPatientId,
-            ...targetParam,
-            audio: summaryAudioId,
-            client_sent_samples: summarySamples,
-          }, signal);
-          if (!raw || typeof raw !== "object" || raw.audio_id !== summaryAudioId ||
-              (raw.visit_id != null && raw.visit_id !== targetId) ||
-              (raw.patient_id != null && summaryPatientId != null && raw.patient_id !== summaryPatientId)) {
-            return null;
-          }
-          return {
-            patient_id: summaryPatientId,
-            patient_name: patient?.name || target?.patient_name || "",
-            date: target.meeting_date || target.visit_date || "",
-            start_time: target.start_time || "",
-            ...raw,
-          };
-        } finally {
-          inFlight = false;
+        const raw = await audioRead("hc/audio-stop-summary", {
+          patient: summaryPatientId,
+          ...targetParam,
+          audio: summaryAudioId,
+          client_sent_samples: summarySamples,
+        }, signal);
+        if (!raw || typeof raw !== "object" || raw.audio_id !== summaryAudioId ||
+            (raw.visit_id != null && raw.visit_id !== targetId) ||
+            (raw.patient_id != null && summaryPatientId != null && raw.patient_id !== summaryPatientId)) {
+          return null;
         }
+        return {
+          patient_id: summaryPatientId,
+          patient_name: patient?.name || target?.patient_name || "",
+          date: target.meeting_date || target.visit_date || "",
+          start_time: target.start_time || "",
+          ...raw,
+        };
       };
       const loadInitial = async () => {
-        if (!summaryPanel.open || !summaryPanel.isConnected || loadedSummary || inFlight) return;
+        if (!summaryPanel.open || !summaryPanel.isConnected || started) return;
+        started = true;
         const sameReader = careScopeGuard();
         const {signal, current: active} = summaryReads.begin(() => summaryPanel.isConnected && closedId === summaryAudioId);
         summaryBody.replaceChildren(el("p", "停止後の録音状態を読み込んでいます…", "hc-quiet", {role: "status"}));
         const summary = await readSummary(signal);
-        if (!active() || !summaryPanel.open) return;
+        if (!active()) return;
+        if (!summaryPanel.open) {
+          started = false;
+          return;
+        }
         if (!sameReader()) {
           summaryBody.replaceChildren(el("p", "表示範囲または職員が変わったため、停止後の状態表示を閉じました。", "hc-quiet", {role: "status"}));
           return;
         }
         if (!summary) {
+          started = false;
           summaryBody.replaceChildren(readProblem("停止後の録音状態を読み込めませんでした。", null, loadInitial, active));
           return;
         }
-        loadedSummary = true;
         summaryBody.replaceChildren(audioStopSummaryView(summary, {
           signal,
           onRefresh: async ({signal: refreshSignal} = {}) => {
@@ -1016,7 +1016,7 @@ function createAudioRecorder(target, patient, isMeeting) {
       summaryPanel.ontoggle = () => {
         if (!summaryPanel.open) {
           summaryReads.cancel();
-          loadedSummary = false;
+          started = false;
           summaryBody.replaceChildren();
           return;
         }
