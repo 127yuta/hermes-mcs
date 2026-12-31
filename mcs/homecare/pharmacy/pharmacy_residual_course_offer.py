@@ -5,6 +5,8 @@
 from homecare_records import InvalidFields
 from homecare_store import Conflict
 from mcs_util import payload_hash, positive
+import pharmacy_inquiries as inquiries
+from pharmacy_read_draft import drug_name_key
 import pharmacy_residual_adjustments as adjustments
 import pharmacy_residual_proposal as proposals
 import pharmacy_residual_regimen as regimen
@@ -28,7 +30,7 @@ def _request(rx, request):
 def _answered(db, rx, request):
     """この版へ送り、回答の本文がある照会だけ。回答が直されていれば版が合わない。"""
     row = db.execute("""
-        SELECT inquiry_id, version, answered_at FROM pharmacy_inquiries
+        SELECT inquiry_id, version, answered_at, category, target_drug, residual_item_key FROM pharmacy_inquiries
         WHERE inquiry_id=? AND version=? AND patient_id=? AND prescription_id=? AND sent_prescription_version=?
         AND status='sent' AND sent_at IS NOT NULL AND answered_at IS NOT NULL AND length(trim(answer))>0""",
         (request["inquiry_id"], request["expected_version"], rx["patient_id"], rx["prescription_id"],
@@ -38,15 +40,47 @@ def _answered(db, rx, request):
     return dict(row)
 
 
-def _select(db, rx, position, item_key):
+def _named_rows(rx, inquiry):
+    """照会の対象に薬名で書かれた行。自由記述なら空、屋号や区切りで一つに決められなければ None。"""
+    by_name = {drug_name_key(line["drug_name"]): line for line in rx["lines"]}
+    named = adjustments._scope_names(inquiry["target_drug"], by_name.values())
+    if named is None:
+        return None
+    keys = {drug_name_key(line["drug_name"]) for line in named}
+    return {n for n, line in enumerate(rx["lines"], 1) if drug_name_key(line["drug_name"]) in keys}
+
+
+def _check_target(rx, position, item_key, inquiry, items):
+    """指定の行と残薬を扱える照会か。照会に残薬があれば、根拠はその記録だけで、行の薬と一致する。
+
+    薬名で書いた対象はその行の薬を含む。一つに決められない薬名は受け付けない。自由記述の対象は読み解かず、
+    行は薬剤師が指定する。
+    """
+    named = _named_rows(rx, inquiry)
+    key = inquiry["residual_item_key"]
+    if (inquiry["category"] != "residual" or named is None or named and position not in named
+            or key is not None and (item_key not in (None, key) or key not in items
+                                    or position not in residuals.matching_lines(items[key], rx))):
+        raise InvalidFields(["residual_course_preview"])
+
+
+def _surely_elsewhere(rx, position, inquiry, items):
+    """送信版を読めない照会が、確実にこの行以外の薬のものか。対象の薬名と照会の残薬だけで判断する。"""
+    named = _named_rows(rx, inquiry)
+    if named is None or not named and inquiry["target_drug"].strip():
+        return False
+    if item := items.get(inquiry["residual_item_key"]):
+        named = named | set(residuals.matching_lines(item, rx))
+    return bool(named) and position not in named
+
+
+def _select(rx, position, item_key, items):
     """指定の残薬か、再利用できる現行の記録がただ1件のときの、その記録。"""
-    items = residuals.related_items(db, rx["patient_id"], rx["prescription_id"])
     if item_key is not None:
-        found = [row for row in items if row["item_key"] == item_key]
-        if not found:
+        if item_key not in items:
             raise InvalidFields(["residual_course_preview"])
-        return found[0], None
-    found = [row for row in items
+        return items[item_key], None
+    found = [row for row in items.values()
              if position in residuals.matching_lines(row, rx) and row["reuse"] and not row["removed"]
              and not row["taken_at"] and not row["recounted_on"] and row["visit_status"] != "cancelled"]
     if len(found) == 1:
@@ -54,20 +88,34 @@ def _select(db, rx, position, item_key):
     return None, "multiple_items" if found else "no_item"
 
 
-def _unresolved_reduction(db, rx):
-    """反映した残薬照会のうち、どの行の日数が変わったかを確かめられないものがあるか。
+def _reduced_by_answer(db, rx, position, items):
+    """反映を確かめていない残薬照会の回答で、この行の日数がすでに減ったかもしれないか。
 
-    行まで特定できた反映は日程の日数に現れる。特定できない反映や後の訂正があれば、減らし済みかもしれない。
+    反映を確かめた照会は日程の日数に現れる。残りは照合画面と同じ判定で、対象の薬の行だけを保留する。
     """
     patient, pid = rx["patient_id"], rx["prescription_id"]
-    reflected = [row["inquiry_id"] for row in db.execute(
-        "SELECT inquiry_id FROM pharmacy_inquiries WHERE patient_id=? AND category='residual' "
-        "AND status IN ('reflected','partial') AND (prescription_id=? OR reflected_prescription_id=?)",
-        (patient, pid, pid))]
-    if not reflected:
+    rows = [row for row in adjustments._inquiry_rows(db, patient, pid) if row["category"] == "residual"
+            and (row["status"] in ("reflected", "partial") or row["status"] == "sent" and row["answered_at"])]
+    if not rows:
         return False
-    applied = adjustments.read(db, patient, pid)["effective_prescription"]["applied_inquiry_ids"]
-    return not set(reflected) <= set(applied)
+    basis = adjustments.read(db, patient, pid)
+    applied = basis["effective_prescription"]["applied_inquiry_ids"]
+    lines = basis["original_prescription"]["lines"]
+    for inquiry in rows:
+        if inquiry["inquiry_id"] in applied:
+            continue
+        if inquiry["status"] == "sent" and inquiry["sent_prescription_version"] != rx["version"]:
+            sent = inquiries._sent_prescription(db, inquiry)
+            # 送信時の日数を読めなければ、減ったかどうかを比べられない。
+            if not sent or sent.get("unreadable_targets"):
+                if _surely_elsewhere(rx, position, inquiry, items):
+                    continue
+                return True
+        if item := items.get(inquiry["residual_item_key"]):
+            inquiry["targets"] = set(residuals.matching_lines(item, rx))
+        if position in adjustments.review_ordinals(db, inquiry, rx, lines):
+            return True
+    return False
 
 
 def _evidence(item):
@@ -97,24 +145,29 @@ def offer(db, rx, request, *, actor):
     """``residual_course_preview`` 1件の応答を返す。
 
     ``rx`` は有効な現行版(照会・指示の状態と表示順を含む)、``actor`` は認証済みの薬剤師。``status`` と
-    ``reason`` は残薬の数量を日数へ換算できるかを示す。``periods`` は選べるものだけを持ち、``days`` があれば
+    ``reason`` は残薬の数量を日数へ換算できるかを示す。数量は記録上の残量で、経過した日数からは推測しない。
+    計数の時点は ``visit_date`` と ``recorded_at`` で返す。``periods`` は選べるものだけを持ち、``days`` があれば
     その日数、なければ提案日数に対する参考の日付を返す。入力の誤りは ``InvalidFields``、回答の版違いは
     ``Conflict("version_conflict")``。
     """
     position, item_key, answered = _request(rx, request)
     inquiry = _answered(db, rx, request) if answered else None
+    items = {row["item_key"]: row for row in residuals.related_items(db, rx["patient_id"], rx["prescription_id"])}
+    if inquiry:
+        _check_target(rx, position, item_key, inquiry, items)
+        item_key = item_key or inquiry["residual_item_key"]
     days = request.get("days")
     line = rx["lines"][position - 1]
     courses = adjustments.conversion_courses(db, rx)
     regimen.check_holds(db, rx["patient_id"], courses)
-    item, missing = _select(db, rx, position, item_key)
+    item, missing = _select(rx, position, item_key, items)
     if item is None:
         found = dict(dict.fromkeys(_NUMBERS), status="review", reason=missing,
                      unit=line.get("quantity_unit") or None, daily_quantity=line.get("daily_quantity"),
                      original_days=line.get("days"))
     else:
         found = proposals.proposal(db, rx, item, position, courses=courses)
-    adjusted = _unresolved_reduction(db, rx)
+    adjusted = _reduced_by_answer(db, rx, position, items)
     if adjusted:
         found = dict(found, status="review", reason="days_adjusted", on_hand_days=None, remainder_quantity=None,
                      requested_days=None)
@@ -129,7 +182,8 @@ def offer(db, rx, request, *, actor):
 
     result = {"patient_id": rx["patient_id"], "prescription_id": rx["prescription_id"], "version": rx["version"],
               "position": position, "drug_name": line["drug_name"],
-              "item_key": item and item["item_key"], "item_version": item and item["version"],
+              **{key: item and item[key] for key in ("item_key", "visit_date", "recorded_at")},
+              "item_version": item and item["version"],
               "inquiry_id": inquiry and inquiry["inquiry_id"], "inquiry_version": inquiry and inquiry["version"],
               "days": days, "status": found["status"], "reason": found["reason"],
               **{key: found[key] for key in _NUMBERS}, "periods": periods}
