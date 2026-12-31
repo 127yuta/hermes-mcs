@@ -9885,14 +9885,22 @@
    "provides": [
     "axisClipRange",
     "axisContinues",
+    "axisCovers",
     "axisDayCount",
+    "axisDayWindow",
     "axisInside",
     "axisPlace",
-    "axisRatios"
+    "axisRatios",
+    "axisShiftWindow",
+    "axisValidWindow"
    ],
    "needs": {
     "homecare_registry.js": [
-     "dayOf"
+     "dayOf",
+     "shiftDay"
+    ],
+    "pharmacy_parts.js": [
+     "isDayValue"
     ]
    },
    "needs_at_load": {}
@@ -9920,6 +9928,7 @@
     "DT_UNKNOWN",
     "RX_SCHEDULE_DERIVATION",
     "drugTimeline",
+    "dtAnchor",
     "dtBands",
     "dtBar",
     "dtBody",
@@ -9988,7 +9997,9 @@
     "dtSentOn",
     "dtSource",
     "dtSpanText",
+    "dtSpanWindow",
     "dtTextLines",
+    "dtTrimData",
     "dtUnknownReason",
     "dtUnknownStart",
     "dtUsage",
@@ -10039,6 +10050,7 @@
     ],
     "pharmacy_parts.js": [
      "INQUIRY_STATE",
+     "isDayValue",
      "rxPatient"
     ],
     "pharmacy_lines.js": [
@@ -10074,9 +10086,13 @@
     ],
     "pharmacy_time_axis.js": [
      "axisClipRange",
+     "axisCovers",
      "axisDayCount",
+     "axisDayWindow",
      "axisInside",
-     "axisRatios"
+     "axisRatios",
+     "axisShiftWindow",
+     "axisValidWindow"
     ],
     "search_all.js": [
      "openRegisterSearchHit"
