@@ -10,7 +10,7 @@ _LABELS = {outlook.CANDIDATE: "次回に照合する", outlook.ENDS_THIS_TIME: "
 _STATUS = {"failed": "比較または見通しの取得に失敗", "not_fetched": "比較を未取得", "loading": "比較を読込中", "no_comparison": "比較元を確認できません",
            "new_patient": "新患のため比較元なし", "temporary_only": "臨時薬のみ", "disabled": "見通しを停止中", "expired": "版が失効。再取得が必要です", "denied": "閲覧できません", "unknown": "根拠を確認できません"}
 _PACK = {"one_pack": "一包化", "separate": "別包"}
-_END_LABELS = {"stop": "中止", "transfer": "転院", "switch": "切替前の薬"}
+_END_LABELS = {"stop": "中止", "switch": "切替前の薬"}
 
 
 def _key(value, patient):
@@ -58,7 +58,7 @@ def _change_view(draft):
     labels, hold = {}, set()
     for pos, rows in current.items():
         targets = [change for change in (*rows, *previous[pos])
-                   if change.get("relation") in ("stop", "transfer")
+                   if change.get("relation") == "stop"
                    or change.get("relation") == "switch" and any(change is c for c in previous[pos])]
         if not targets:
             continue
@@ -97,8 +97,6 @@ def _instruction(draft, pos, timing, reasons, changes):
     method = _packing(groups, pos, timing, default)
     if line.get("stopped") or "latest_stop" in reasons:
         return "中止"
-    if "latest_transfer" in reasons:
-        return "転院"
     if pos in changes:
         label = changes[pos]
         return label.get(timing, label.get(None, "変更要確認")) if isinstance(label, dict) else label
@@ -153,7 +151,8 @@ def _project(draft, summary, result, evidence, changes):
             text = f"今回の{slot}は{instruction}" if pos is not None else f"{slot}は前回非交付"
             current.append({**target, "text": f"{text}。{condition}"})
             if ready:
-                basis.append((target, cls, bucket, reasons, period, item["confirmation_only"]))
+                extra = {"transfer_on": item["transfer_on"]} if "transfer_on" in item else {}
+                basis.append((target, cls, bucket, reasons, period, item["confirmation_only"], extra))
     zero = result["summary"]["zero_dispense_status"]
     if not ready:
         return current, None, summary["status"] if summary["status"] in _STATUS else "unknown", zero
@@ -162,7 +161,7 @@ def _project(draft, summary, result, evidence, changes):
 
 def _details(basis):
     return [{**target, "label": _LABELS[cls], "classification": cls, "reference": bucket, "reasons": reasons, "period_confirmed": period["confirmed"],
-             "period_status": period["status"], "recheck_required": True, "confirmation_only": confirmation_only} for target, cls, bucket, reasons, period, confirmation_only in basis]
+             "period_status": period["status"], "recheck_required": True, "confirmation_only": confirmation_only, **extra} for target, cls, bucket, reasons, period, confirmation_only, extra in basis]
 
 
 class Disclosure:
