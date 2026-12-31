@@ -2,7 +2,8 @@
 // 薬の年表（#1425）: one row per drug, its dosing periods as bars, read from hc/pharmacy/drug-timeline.
 // The server decides every date, lane, gap and change; this screen only places them by ratio and names them.
 // A gap is "処方の記録が無い期間" — never a stop: a missing entry or another pharmacy reads the same.
-const DT_SPANS = [[6, "6か月"], [12, "1年"], [24, "2年"]];
+// [count, unit, label]: day-count spans sit beside the month spans; the month default is unchanged (#1814).
+const DT_SPANS = [[7, "day", "7日"], [14, "day", "14日"], [28, "day", "28日"], [6, "month", "6か月"], [12, "month", "1年"], [24, "month", "2年"]];
 const DT_POINT = {prn: "頓", topical: "外", injection: "注", other: "他"};
 const DT_UNKNOWN = {
   unreadable: "用法を読めないため、終わりの日を計算できません",
@@ -47,10 +48,40 @@ const dtInquiriesCut = through => `照会・提案が多いため、${longDay(th
 const dtInquiriesReach = (through, day) => !through || day < through;
 const dtPrepWords = change => `調剤方法の変更・${change.text}・理由 ${change.reason}`;
 
-const dtDays = (from, to) => Math.round((dayOf(to) - dayOf(from)) / 864e5) + 1;
+// Inclusive calendar-day count, shared with the symptom plot through pharmacy_time_axis.
+const dtDays = axisDayCount;
 const dtMonthEnd = date => monthDates(date).end;
 function dtWindow(end, months) {
   return {from: monthDates(end, 1 - months).start, to: end};
+}
+// The anchor of a day-count window: the chosen day when there is one, else today inside the
+// shown range, else the shown end. The window and the chosen day are never the same thing:
+// moving the period does not move the choice, and a choice outside the window stays a choice.
+function dtAnchor(state) {
+  if (state.day && isDayValue(state.day)) return state.day;
+  const today = siteToday();
+  if (state.win && state.win.from <= today && today <= state.win.to) return today;
+  return state.win ? state.win.to : state.end;
+}
+// The window one span describes, month-anchored at end or day-anchored at the anchor.
+function dtSpanWindow(state, unit, count, end) {
+  return unit === "month" ? dtWindow(end, count) : axisDayWindow(dtAnchor(state), count);
+}
+// The collections with their own dates, cut to the window when a wider read is reused:
+// items and gaps overlap it, visits and the rest fall inside it. Nothing is recomputed here;
+// the server's rows, lanes and comparisons are carried as they are, only out-of-range entries drop.
+function dtTrimData(data, win) {
+  const cut = JSON.parse(JSON.stringify(data));
+  for (const row of cut.rows) {
+    row.items = row.items.filter(item => axisInside(win, item.start || item.issued_on, item.end) ||
+      (item.start_unknown && item.issued_on <= win.to && (!item.recorded_end || item.recorded_end >= win.from)));
+    row.gaps = (row.gaps || []).filter(gap => gap.from <= win.to && gap.to >= win.from);
+  }
+  cut.visits = (cut.visits || []).filter(visit => win.from <= visit.visit_date && visit.visit_date <= win.to);
+  cut.inquiries = (cut.inquiries || []).filter(inquiry => win.from <= dtSentOn(inquiry) && dtSentOn(inquiry) <= win.to);
+  cut.prep_changes = (cut.prep_changes || []).filter(change => win.from <= change.date && change.date <= win.to);
+  cut.causes = (cut.causes || []).filter(cause => !cause.date || (win.from <= cause.date && cause.date <= win.to));
+  return cut;
 }
 const dtSpanText = (start, end) => end && end !== start ? `${dayLabel(start)}〜${dayLabel(end)}` : dayLabel(start);
 // With no known start, item.start only positions the mark. A recorded end cannot turn it into a course.
@@ -161,7 +192,7 @@ function dtDisplayItems(view, item) {
   // for the day list. Adjacent steps remain separately reachable, including after clipping.
   const bars = [];
   for (const part of ranges.sort((a, b) => a.start.localeCompare(b.start))) {
-    if (part.end < view.from || part.start > view.to) continue;
+    if (!axisInside(view, part.start, part.end)) continue;
     const prior = bars.at(-1);
     if (prior && part.start <= prior.end) {
       if (part.end > prior.end) prior.end = part.end;
@@ -209,10 +240,10 @@ function dtPeriodDetail(item) {
 }
 // Place a span on the axis as two ratios; the stylesheet turns them into a position (no inline style text: CSP).
 function dtPlace(node, view, start, end) {
-  const total = dtDays(view.from, view.to);
-  const first = start < view.from ? view.from : start, last = !end || end > view.to ? (end ? view.to : first) : end;
-  node.style.setProperty("--from", String((dtDays(view.from, first) - 1) / total * 100));
-  node.style.setProperty("--span", String(Math.max(dtDays(first, last), 1) / total * 100));
+  const {first, last} = axisClipRange(view, start, end);
+  const ratios = axisRatios(view, first, last);
+  node.style.setProperty("--from", String(ratios.from));
+  node.style.setProperty("--span", String(ratios.span));
   node.dataset.from = first;
   node.dataset.to = last;
 }
@@ -584,14 +615,18 @@ function dtDetail(view) {
 function dtOnDay(view) {
   const box = el("div", null, "dt-day");
   const input = el("input", null, "", {type: "date", min: view.from, max: view.to});
+  if (view.chosenDay) input.value = view.chosenDay;
   const label = el("label", "日付を選ぶ", "field");
   label.append(input);
   const out = el("div", null, "dt-day-list");
   out.setAttribute("aria-live", "polite");
-  input.onchange = () => {
+  const update = () => {
     const day = input.value;
+    view.onChooseDay?.(day);
     if (!day) {out.replaceChildren(); return;}
     const covered = [], pointed = [], open = [], undated = [], uncertain = [], empty = [], issued = [];
+    // The day's confirmed doses by slot (#1817): only the expansion's own points, never a substituted start.
+    const timed = new Map();
     // Each entry opens the detail its mark opens, so a mark too close to press is reached here as well.
     const entry = (text, part, show) => {
       const hit = view.hits?.get(part.anchor || part);
@@ -615,7 +650,15 @@ function dtOnDay(view) {
         } else if (dtLater(view, item)) {
           if (item.issued_on === day) issued.push(entry(`${dtVaries(item) ? name : text}（開始は${longDay(item.start)}）`, item, opens));
         } else if (item.mark === "period" && item.start <= day && item.end >= day) {
-          if (item.instructionOnly) uncertain.push(entry(`${name}（${dtPeriodDetail(item)}）`, item, opens));
+          // A dosing day of the expansion is a confirmed plan at its slots; any other day inside the
+          // period is range inclusion only, so an alternate day's rest is never read as a dose.
+          const doses = !item.start_substituted && item.day_points?.[day]?.filter(([, kind]) => kind === "dose").map(([timing]) => timing);
+          if (!item.instructionOnly && !item.parts && doses?.length) {
+            for (const timing of doses) {
+              if (!timed.has(timing)) timed.set(timing, []);
+              timed.get(timing).push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));
+            }
+          } else if (item.instructionOnly) uncertain.push(entry(`${name}（${dtPeriodDetail(item)}）`, item, opens));
           else if (item.parts) covered.push(entry(`${name}　${dtPartText(item, day)}`, item, opens));
           else covered.push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));
         } else if (item.mark === "point" && item.start === day) pointed.push(entry(text, item, opens));
@@ -631,8 +674,13 @@ function dtOnDay(view) {
       ...(view.data.inquiries || []).filter(inquiry => dtSentOn(inquiry) === day).map(dtInquiryWords),
       ...(view.data.prep_changes || []).filter(change => change.date === day).map(dtPrepWords),
       ...(dtInquiriesReach(view.data.inquiries_through, day) ? [] : [dtInquiriesCut(view.data.inquiries_through)])];
+    const timedSections = [...timed.keys()].sort((a, b) => {
+      const order = ["waking", "morning", "noon", "evening", "bedtime"];
+      return (order.indexOf(a) + 1 || order.length + 1) - (order.indexOf(b) + 1 || order.length + 1);
+    }).flatMap(timing => list(`${RX_TIMINGS[timing] || timing}の服用の予定`, timed.get(timing)));
     out.replaceChildren(el("p", `${longDay(day)}`, "dt-day-head"),
-      ...(covered.length ? list("服用期間がかかる薬", covered) : [el("p", "この日に服用期間がかかる薬の記録は見つかりません。", "hc-quiet")]),
+      ...timedSections,
+      ...(covered.length ? list("服用期間がかかる薬", covered) : timedSections.length ? [] : [el("p", "この日に服用期間がかかる薬の記録は見つかりません。", "hc-quiet")]),
       ...list("期間を数えない薬（この日に処方）", pointed),
       ...list("終わりの日を計算できない薬", open),
       ...list("服用期間を特定できない薬", undated),
@@ -641,7 +689,10 @@ function dtOnDay(view) {
       ...list("処方の記録が無い期間", empty),
       ...list("この日の訪問・照会・調剤方法の変更", events));
   };
+  input.onchange = update;
   box.append(label, out);
+  // A choice made before a period move or a span change is drawn again with the window.
+  if (input.value) update();
   return box;
 }
 const DT_LEGEND = [["実線の棒", "服用期間。中は用量"], ["点線の棒", "開始日が未入力（交付日から数えた目安）"],
@@ -704,8 +755,10 @@ function dtPrintSheet(answer, patientId) {
 // 変化のあった回: prescriptions with a change, a newly seen drug, a switch or a joined cause, newest first. Under each,
 // the causes a pharmacist joined, then the visits and inquiries within 14 days as candidates. Nearness is not a
 // cause: a candidate becomes one only when a pharmacist picks it and confirms.
-function dtChanges(view) {
-  const box = el("div", null, "dt-changes");
+// The change units both the change list and the day list navigate by: one per prescription that changed,
+// was newly seen, switched or carries a joined cause, newest first. Identity is the prescription's edition:
+// the same change is one unit however many records show it, and distinct changes on the same day stay distinct.
+function dtChangeUnits(view) {
   const causes = view.data.causes || [];
   const byRx = new Map();
   for (const rx of view.data.prescriptions) if (rx.course_changes?.length) byRx.set(rx.prescription_id, []);
@@ -718,15 +771,57 @@ function dtChanges(view) {
   for (const cause of causes) if (!byRx.has(cause.prescription_id)) byRx.set(cause.prescription_id, []);
   const order = [...byRx.keys()].map(id => view.byId.get(id)).filter(Boolean)
     .sort((a, b) => a.issued_on < b.issued_on ? 1 : a.issued_on > b.issued_on ? -1 : b.prescription_id - a.prescription_id);
-  if (!order.length) {
+  return order.map(rx => ({rx, items: byRx.get(rx.prescription_id) || []}));
+}
+// The press target a bar's mark was drawn with, so the change list opens the same detail the timeline opens.
+function dtHitOf(view, item) {
+  if (!view.hits) return null;
+  return view.hits.get(item) || view.hits.get(item.anchor) || null;
+}
+function dtChanges(view) {
+  const box = el("div", null, "dt-changes");
+  const causes = view.data.causes || [];
+  const units = dtChangeUnits(view);
+  if (!units.length) {
     box.append(el("p", "この期間に、前回と用量・用法・調剤方法が変わった処方の記録は見つかりません。", "hc-quiet"));
     return box;
   }
   if (!dtCanLink()) box.append(el("p", "きっかけを結ぶ・外す操作は、薬剤師が常駐ログインして行います。", "hc-quiet"));
-  for (const rx of order) {
+  // Move through the changes one at a time. The buttons stop at both ends instead of wrapping,
+  // and are not drawn at all when there is nothing to move between.
+  const entries = [];
+  let at = 0, drawNav = null;
+  const nav = el("div", null, "dt-change-nav");
+  if (units.length > 1) {
+    const place = el("span", "", "dt-change-place", {"aria-live": "polite"});
+    const back = el("button", "前の変化へ", "text-button"), next = el("button", "次の変化へ", "text-button");
+    back.type = next.type = "button";
+    const draw = () => {
+      place.textContent = `${at + 1} / ${entries.length} 件目の変化`;
+      back.disabled = at <= 0;
+      next.disabled = at >= entries.length - 1;
+    };
+    const move = step => {
+      at = Math.min(entries.length - 1, Math.max(0, at + step));
+      draw();
+      const target = entries[at];
+      if (target) {
+        target.scrollIntoView({block: "nearest", inline: "nearest"});
+        target.focus({preventScroll: true});
+      }
+    };
+    back.onclick = () => move(-1);
+    next.onclick = () => move(1);
+    nav.append(back, place, next);
+    box.append(nav);
+    drawNav = draw;
+  }
+  for (const {rx, items: changed} of units) {
     const entry = el("article", null, "dt-change");
+    entry.tabIndex = -1;
+    entry.setAttribute("aria-label", `${longDay(rx.issued_on)}の変化`);
+    entries.push(entry);
     entry.append(el("h4", `${longDay(rx.issued_on)} ・ ${dtSource(rx)}`));
-    const changed = byRx.get(rx.prescription_id);
     if (changed.length || rx.course_changes?.length) {
       const list = el("ul");
       for (const text of rx.course_changes || []) list.append(el("li", text));
@@ -739,6 +834,14 @@ function dtChanges(view) {
         if (item.switched_from && !item.changes?.length) what.push(`${item.switched_from.name} から ${item.drug_name} へ切り替え`);
         if (what.length) {
           const change = el("li", `${item.drug_name || row.name}：${what.join("、")}`);
+          // The same destination the timeline mark and the day list open: the item's detail in place.
+          const hit = dtHitOf(view, item);
+          if (hit && !view.printing) {
+            const jump = el("button", "年表のこの場所を表示", "text-button");
+            jump.type = "button";
+            jump.onclick = () => hit.showDetail();
+            change.append(" ", jump);
+          }
           if (rx.version) change.append(dtChangeReasons(view, item, rx.version, box));
           list.append(change);
         }
@@ -778,6 +881,8 @@ function dtChanges(view) {
     entry.append(open);
     box.append(entry);
   }
+  // Show the starting position once every entry is in place.
+  drawNav?.();
   return box;
 }
 // The inquiries a change may be read with: within its near days, communicated, not joined to it already.
@@ -1117,7 +1222,10 @@ function drugTimeline(patientId, current, readPart = api) {
   const body = el("div", null, "dt-body");
   const status = el("p", null, "state-note");
   status.setAttribute("role", "status");
-  const state = {months: 6, end: dtMonthEnd(siteToday())};
+  // The chosen span as unit+count (month spans keep the month arithmetic they had), the month
+  // windows' end day, the shown window, the anchor day chosen in the day picker, and the widest
+  // complete read the spans so far can reuse. A write of any record drops the cache with the hold.
+  const state = {unit: "month", count: 6, end: dtMonthEnd(siteToday()), win: null, day: "", cache: null};
   let generation = 0, shown = null, changedSource = "", reading = false;
   let actor = hc.actor, actorChanges = 0;
   const nearGuard = () => {
@@ -1130,6 +1238,7 @@ function drugTimeline(patientId, current, readPart = api) {
   // After a prescription changed, the drawn timeline is out of date: it cannot be pressed or printed until read again.
   const hold = source => {
     changedSource = source;
+    if (source) state.cache = null;
     // An answer being entered in the timeline must remain editable even when printing is held.
     const on = Boolean(source) && !hasEditors(body);
     body.inert = on;
@@ -1140,27 +1249,39 @@ function drugTimeline(patientId, current, readPart = api) {
   const range = el("span", null, "dt-range");
   const prev = el("button", "前の期間", "button"), next = el("button", "次の期間", "button");
   const span = el("select", null, "", {"aria-label": "表示する長さ"});
-  for (const [months, label] of DT_SPANS) span.append(el("option", label, "", {value: String(months)}));
+  for (const [count, unit, label] of DT_SPANS) span.append(el("option", label, "", {value: `${unit}:${count}`}));
   prev.type = next.type = "button";
-  span.value = String(state.months);
+  const spanValue = () => `${state.unit}:${state.count}`;
+  span.value = spanValue();
   const print = el("button", "印刷", "button");
   print.type = "button";
   const problem = el("div", null, "dt-print-problem");
   const updatePrint = () => {
     print.disabled = !shown || !!changedSource || reading || print.getAttribute("aria-busy") === "true";
   };
-  const load = async (end, focusTo, focusKey = null, months = state.months) => {
+  const load = async (end, focusTo, focusKey = null, spanChoice = null, fixedWindow = null) => {
+    const unit = spanChoice?.unit || state.unit, count = spanChoice?.count || state.count;
+    const win = fixedWindow || dtSpanWindow({...state, end}, unit, count, end);
+    // An invalid window stops here, before any coordinate calculation or read: the last valid
+    // period and the inputs stay as they are.
+    if (!axisValidWindow(win)) {
+      span.value = spanValue();
+      status.className = "state-note";
+      status.textContent = "期間を確かめてください。";
+      return;
+    }
     const turn = ++generation;
-    const view = {patientId, months, ...dtWindow(end, months), current, read: readPart, nearGuard, card: box,
-      held: () => !!changedSource, reload: key => load(state.end, null, key)};
+    const view = {patientId, months: unit === "month" ? count : 0, spanDays: unit === "day" ? count : 0, ...win,
+      current, read: readPart, nearGuard, card: box,
+      held: () => !!changedSource, reload: key => {state.cache = null; return load(state.end, null, key);}};
     const restorePeriod = () => {
-      state.months = shown?.months || state.months;
-      span.value = String(state.months);
+      if (shown) {state.unit = shown.spanUnit; state.count = shown.spanCount;}
+      span.value = spanValue();
       status.textContent = "";
     };
     // An inquiry may have been edited either before the request or while it was in flight.
     const defer = () => {
-      if (!preserveEditors(body, () => load(end, focusTo, focusKey, months), "薬の年表")) return false;
+      if (!preserveEditors(body, () => load(end, focusTo, focusKey, {unit, count}), "薬の年表")) return false;
       restorePeriod();
       failure.replaceChildren();
       return true;
@@ -1168,19 +1289,35 @@ function drugTimeline(patientId, current, readPart = api) {
     reading = true;
     updatePrint();
     problem.replaceChildren();
-    state.months = months;
-    span.value = String(months);
+    state.unit = unit;
+    state.count = count;
+    span.value = `${unit}:${count}`;
+    status.className = "state-note";
     status.textContent = "年表を読み込んでいます…";
     try {
       if (defer()) return;
-      const answer = await readPart("hc/pharmacy/drug-timeline", {patient: patientId, from: view.from, to: view.to});
+      // A complete read of a range covering this window is reused as it stands: re-selecting the
+      // same period reads nothing again, and a narrower window cuts the wider answer to itself.
+      // Only a write invalidates the copy, and a write already holds the timeline.
+      const reuse = !changedSource && state.cache && axisCovers(state.cache, win);
+      let data;
+      if (reuse) {
+        data = win.from === state.cache.from && win.to === state.cache.to ? state.cache.data : dtTrimData(state.cache.data, win);
+      } else {
+        const answer = await readPart("hc/pharmacy/drug-timeline", {patient: patientId, from: view.from, to: view.to});
+        if (turn !== generation || !current() || defer()) return;
+        data = answer.timeline;
+      }
       if (turn !== generation || !current() || defer()) return;
-      const data = answer.timeline;
       if (data.prescriptions.some(rx => rx.patient_id !== patientId)) throw new Error("患者と処方を照合できませんでした。");
-      const nextView = {...view, data, byId: new Map(data.prescriptions.map(rx => [rx.prescription_id, rx])), hits: new Map()};
+      const nextView = {...view, spanUnit: unit, spanCount: count, data, chosenDay: state.day,
+        onChooseDay: day => {state.day = day;},
+        byId: new Map(data.prescriptions.map(rx => [rx.prescription_id, rx])), hits: new Map()};
       body.replaceChildren(...dtBody(nextView, load));
       shown = nextView;
       state.end = end;
+      state.win = win;
+      if (!reuse) state.cache = {from: win.from, to: win.to, data};
       range.textContent = `${longDay(view.from)}〜${longDay(view.to)}`;
       status.textContent = "";
       failure.replaceChildren();
@@ -1192,7 +1329,7 @@ function drugTimeline(patientId, current, readPart = api) {
       // Keep the last drawn timeline and its period; the failure sits above it with its own retry.
       restorePeriod();
       failure.replaceChildren(readProblem(changedSource ? changedSource + "が変わった後の年表を読み込めませんでした。表示中の年表は古いため、更新するまで操作できません。"
-        : "年表を読み込めませんでした。", error, () => load(end, focusTo, focusKey, months)));
+        : "年表を読み込めませんでした。", error, () => load(end, focusTo, focusKey, {unit, count})));
     } finally {
       if (turn === generation) {
         reading = false;
@@ -1207,12 +1344,20 @@ function drugTimeline(patientId, current, readPart = api) {
     }
   };
   const shift = (step, button) => {
-    const moved = monthDates(state.end, step * state.months).end;
-    return load(moved, button);
+    if (state.unit === "month") {
+      const moved = monthDates(state.end, step * state.count).end;
+      return load(moved, button);
+    }
+    // Day windows move by their own length: both edges together, never re-centered on the anchor.
+    const base = state.win || dtSpanWindow(state, "day", state.count, state.end);
+    return load(state.end, button, null, null, axisShiftWindow(base, step, state.count));
   };
   prev.onclick = () => shift(-1, prev);
   next.onclick = () => shift(1, next);
-  span.onchange = () => load(state.end, span, null, Number(span.value));
+  span.onchange = () => {
+    const [unit, count] = span.value.split(":");
+    load(state.end, span, null, {unit, count: Number(count)});
+  };
   print.onclick = async () => {
     if (print.disabled || !current()) return;
     const asked = shown, turn = generation, allowed = patientWriteGuard(patientId);

@@ -53,6 +53,40 @@ _KIND_LABELS = {
     "narcotic_pca": "麻薬持続注射・PCA",
 }
 
+# 画面（pharmacy_lines.js の RX_IX_AXES）と同じ項目名。内部キーや生の状態値は利用者に出さない（#1934）。
+_AXIS_LABELS = {
+    "period": "期間", "timings": "服用時点", "method": "方法", "quantity": "数量", "route": "経路",
+    "pattern": "服用パターン", "components": "構成薬", "dose": "用量", "concentration": "濃度", "diluent": "希釈液",
+    "rate": "流量", "basal_rate": "基礎流量", "bolus": "追加投与", "duration": "投与時間", "total_volume": "総液量",
+    "administrator": "投与者", "applied_at": "適用日時", "bags": "調製数", "base": "基剤", "calendar_days": "暦日数",
+    "change_kind": "変更区分", "confirmation": "薬剤師確認", "container": "容器", "containers": "容器",
+    "cycle": "周期", "dates": "指定日", "delivery_form": "交付形態", "device": "器具", "device_kind": "器具の種類",
+    "direction": "用法", "dispensed_units": "交付数", "dosage_form": "剤形", "dose_days": "服用日数",
+    "excipient": "賦形剤", "exclusion_reason": "除外理由", "finish_mode": "仕上げ方", "finish_quantity": "仕上がり量",
+    "group_label": "包の名称", "hourly_limit": "追加投与の上限", "interval": "間隔", "lockout_minutes": "追加投与の間隔",
+    "mix_scope": "混合の範囲", "mode": "指示方法", "narcotic_status": "麻薬の区分", "packets": "分包",
+    "pca_status": "PCAの使用", "per_day": "1日の回数", "prep_mode": "調製方法", "prn": "頓用条件",
+    "product_digest": "製品", "ratio_text": "配合比", "reason": "理由", "site": "部位", "start_basis": "開始の基準",
+    "status": "指示の状態", "steps": "投与の順序", "target_ingredient": "対象成分", "technique": "手技",
+    "total_drug": "薬剤の総量", "value": "内容", "weekdays": "曜日", "note": "指示の補足", "exclusion_note": "包外の補足",
+    "presence": "指示の有無", "targets": "対象",
+}
+UNKNOWN_AXES_NOTE = "比較できない項目あり"
+
+
+def axis_labels(axes):
+    """比較の軸を既存の項目名で返す。未知の軸は落とさず『比較できない項目あり』に寄せ、内部キーは出さない。"""
+    out, unknown = [], False
+    for key in axes or ():
+        label = _AXIS_LABELS.get(key)
+        if label is None:
+            unknown = True
+        elif label not in out:
+            out.append(label)
+    if unknown and UNKNOWN_AXES_NOTE not in out:
+        out.append(UNKNOWN_AXES_NOTE)
+    return out
+
 # X14: 前回Doから自動確定せず必ず再確認すべき項目
 _MUST_RECONFIRM_FIELDS = {
     "schedule": ("starts_on", "ends_on", "dates"),
@@ -1064,15 +1098,22 @@ def _unconfirmed_reason(item):
     return confirmation_blocker(item)
 
 
-def _entry_summary_text(kind, status, changed_axes, unconfirmed_reason):
+def _entry_summary_text(kind, status, changed_axes, unconfirmed_reason, uncomparable_axes=()):
+    """確かな変更を先に、比べられない項目を続けて一度だけ示す。比較不能を『変更なし』に丸めない（#1934）。"""
     label = _KIND_LABELS.get(kind, kind)
     if unconfirmed_reason:
         return f"{label}：薬剤師未確認（要確認）"
-    if status == "different":
-        axes_text = "・".join(changed_axes) if changed_axes else "内容"
-        return f"{label}：変更あり（{axes_text}）"
-    if status == "uncomparable":
-        return f"{label}：照合不能・要確認"
+    parts = []
+    if status == "different" or changed_axes:
+        changed = axis_labels(changed_axes)
+        parts.append(f"変更あり（{'・'.join(changed) if changed else '内容'}）")
+    uncomparable = axis_labels(uncomparable_axes)
+    if uncomparable:
+        parts.append(f"照合不能・要確認（{'・'.join(uncomparable)}）")
+    elif status == "uncomparable":
+        parts.append("照合不能・要確認")
+    if parts:
+        return f"{label}：" + "・".join(parts) if len(parts) == 1 else f"{label}：" + "、".join(parts)
     return f"{label}：変更なし"
 
 
@@ -1183,7 +1224,8 @@ def _summaries(after, entries):
         if entry["status"] == "different" or entry["uncomparable_axes"] == ["presence"]:
             has_changes = True
         targets = list((after_item or before_item or {}).get("targets") or ())
-        summary_text = _entry_summary_text(kind, entry["status"], entry["changed_axes"], u_reason)
+        summary_text = _entry_summary_text(kind, entry["status"], entry["changed_axes"], u_reason,
+                                           entry.get("uncomparable_axes"))
         base = {
             "kind": kind,
             "label": _KIND_LABELS.get(kind, kind),
@@ -1191,6 +1233,9 @@ def _summaries(after, entries):
             "reason": u_reason or entry["reason"],
             "targets": targets,
             "changed_axes": list(entry["changed_axes"]),
+            "uncomparable_axes": list(entry.get("uncomparable_axes") or ()),
+            "previous_positions": list(entry.get("previous_positions") or ()),
+            "current_positions": list(entry.get("current_positions") or ()),
             "unconfirmed": u_reason is not None,
             "summary": summary_text,
         }
