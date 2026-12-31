@@ -1548,7 +1548,7 @@ async function checkStopSummaryRefreshAndLifecycle() {
   await withAudio(async saved => {
     const hc = run("hc"), prevActor = hc.actor;
     const posts = [], stopSummaryReads = [];
-    let summaryAnswer = null, holdSummary = null, segmentState = null;
+    let summaryAnswer = null, holdSummary = null, segmentState = null, blocked = null;
     saved.browser([]);
     fakeBoard(saved, posts);
     sandbox.AbortController = AbortController;
@@ -1571,7 +1571,7 @@ async function checkStopSummaryRefreshAndLifecycle() {
       }
       if (path === "hc/audio-status") {
         saved.statusReads.push([path, {...query}]);
-        return status({segments: segmentState ? [{audio_id: 5, state: segmentState, seconds: 1, has_gap: false}] : []});
+        return status({blocked, can_start: !blocked, segments: segmentState ? [{audio_id: 5, state: segmentState, seconds: 1, has_gap: false}] : []});
       }
       return origApi(path, query, opts);
     };
@@ -1584,6 +1584,11 @@ async function checkStopSummaryRefreshAndLifecycle() {
       await settle();
       const details = find(box, n => n.tagName === "details" && n.className.includes("visit-audio-stop-summary"));
       assert.ok(details, "停止後の確認パネルが表示される");
+      blocked = "too_long";
+      run("audioChanged")(41, {released: {}});
+      await settle();
+      assert.ok(box.contains(details), "録音上限でも保存した区間を確認できる");
+      assert.equal(button(box, "録音を始める"), null);
       assert.equal(stopSummaryReads.length, 0, "展開するまで hc/audio-stop-summary は呼ばれない");
 
       // 期限経過の待機状態で展開 → 再取得ボタン表示、二重押下は1回のみ。

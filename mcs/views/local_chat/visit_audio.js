@@ -616,7 +616,9 @@ function createAudioRecorder(target, patient, isMeeting) {
     if (stopSummary) {
       const stopAudioId = Number(stopSummary.dataset.audioId);
       const seg = data.segments.find(segment => segment.audio_id === stopAudioId);
-      if (data.blocked || (seg && seg.state === "deleted") || (data.segments.length && !seg)) clearStopSummary();
+      // Reaching the duration limit stops a new recording, not the review of this saved segment.
+      const limit = data.blocked === "too_long" && seg && !data.caller_blocked;
+      if (data.blocked && !limit || seg?.state === "deleted" || data.segments.length && !seg) clearStopSummary();
     }
     const seconds = kept.reduce((sum, segment) => sum + segment.seconds, 0);
     const gaps = kept.some(segment => segment.has_gap);
