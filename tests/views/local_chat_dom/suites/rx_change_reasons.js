@@ -2392,8 +2392,8 @@ async function medicationWithdrawalLeaveReview() {
     med.targets()[0].click();
     button(form, "この変更を撤回").click();
     const review = form.leaveReview();
-    assert.equal(review.fields[0][1], "薬ごとの変更1項目");
-    assert.match(content(review.controls[0]), /薬ごとの変更の撤回/);
+    assert.equal(review.summary, "薬ごとの変更1項目");
+    assert.match(content(review.controls[1]), /薬ごとの変更の撤回/);
     let left = false;
     h.review(() => false);
     await h.run("leaveEditors")(form, () => {left = true;});
