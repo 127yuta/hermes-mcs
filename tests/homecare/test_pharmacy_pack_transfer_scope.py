@@ -13,11 +13,13 @@ import homecare_api
 import homecare_links
 import homecare_testkit as kit
 import homecare_visits
+import pharmacy_dispensing_order_review as order_review
 import pharmacy_home_observations as home
 import pharmacy_pack_review_input as review_input
 import pharmacy_packet_impact as packet_impact
 import pharmacy_prescriptions as rx
 from rx_testkit import line
+from test_pharmacy_dispensing_order_review import _packet_member
 from test_pharmacy_medication_changes import _World
 
 DAY, STOP, MOVED, LAST = "2026-01-10", "2026-01-11", "2026-01-12", "2026-01-13"
@@ -61,7 +63,7 @@ class PackTransferScope(TestCase):
         self.assertEqual(current["version"], version)
         return self.w.update(current, **values)
 
-    def pack(self, version, **kind):
+    def pack(self, version, *, packet=False, **kind):
         """その版で調剤し、包の中身を観察する。"""
         order = self.write("dispensing.create", prescription=self.key, expected_version=version, **kind)
         self.write("dispensing.step", id=order["order_id"], step="input", action="done",
@@ -75,6 +77,11 @@ class PackTransferScope(TestCase):
         values = dict(patient_id=self.patient, visit_id=visit["visit_id"], visit_version=visit["version"],
                       place_kind="calendar", place="自宅", timing="evening", starts_on=DAY, ends_on=LAST,
                       result="set", source="direct", precision="minute", observed_at=DAY + "T10:00", targets=targets)
+        if packet:
+            rows = [row for row in read["targets"]
+                    if (row["prescription_id"], row["prescription_version"]) == (self.key, version)]
+            values.update(starts_on=STOP, ends_on=STOP, observed_at=STOP + "T18:00", packet=dict(
+                members=[_packet_member(row) for row in rows], packets_per_dose=1, starts_on=STOP, ends_on=STOP))
         self.write("home-observation.save", request_key=f"{int(time.time() * 1000)}-{uuid.uuid4().hex}",
                    values=values, expected_version=0)
 
@@ -173,6 +180,54 @@ class PackTransferScope(TestCase):
         self.assertEqual(deleted.rowcount, 1)
         self.db.commit()
         self.assert_order_held(change)
+
+    def handoff(self, change):
+        """別処方の調剤指図を公開の引継ぎ詳細で読み、旧包への確認先と中止の旧包範囲を返す。"""
+        order = self.write("dispensing.create", prescription=change["prescription_id"],
+                           expected_version=change["version"])
+        session = dict(resident=True, auth_method="session", staff_id=self.actor)
+        detail = homecare_api.read(self.db, "pharmacy/dispensing.order", dict(
+            id=order["order_id"], part="handoff", patient=self.patient, prescription=change["prescription_id"],
+            prescription_version=change["version"], version=order["version"], actor=self.actor),
+            registry=kit.REGISTRY, allowed={11}, actor_context=session)["handoff"]
+        target, = [t for t in detail["diff"]["targets"] if t["target_key"] == "change:1"]
+        links = [(r["destination"], r["target_key"]) for r in detail["links"] if r["kind"] == "same_pack"]
+        return links, target["old_pack_scope"]
+
+    def confirmed(self, pack_scope):
+        return [(s["target"]["prescription_version"], s["target"]["position"]) for s in pack_scope["slots"]
+                if s["evidence"]["state"] == "confirmed"]
+
+    def test_handoff_links_the_confirmed_pack_of_the_transfer_only_version(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.pack(2, packet=True)
+        links, pack_scope = self.handoff(change)
+        self.assertEqual(self.confirmed(pack_scope), [(2, 2)])
+        self.assertEqual(links, [("pack_review", "change:1")])
+
+    def test_handoff_needs_the_server_proof_for_another_version(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.pack(2, packet=True)
+        real = order_review._packet_proofs
+        with patch.object(order_review, "_packet_proofs", side_effect=lambda *a: frozenset(
+                proof for proof in real(*a) if proof[0] != "same_instruction")):
+            links, pack_scope = self.handoff(change)
+        self.assertEqual((self.confirmed(pack_scope), links), ([(2, 2)], []))
+
+    def test_handoff_does_not_link_a_corrected_prescription(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER], note="合成の訂正")
+        self.pack(2, packet=True)
+        links, pack_scope = self.handoff(change)
+        self.assertEqual((pack_scope, links), (None, []))
+
+    def test_handoff_does_not_confirm_a_pack_observed_before_the_transfer(self):
+        self.pack(1, packet=True)
+        self.revise(1, medication_changes=[TRANSFER])
+        links, pack_scope = self.handoff(self.stop_b(2))
+        self.assertEqual((self.confirmed(pack_scope), links), ([], []))
 
     def assert_unknown_target(self, change, origin):
         for row in self.reviews(change, origin):

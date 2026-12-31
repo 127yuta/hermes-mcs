@@ -112,13 +112,17 @@ def _confirmed_slot(slot, key, changes, proofs, current_prescription):
     if (relation in (None, "none", "unknown") or relation != change.get("relation")
             or not isinstance(previous, dict) or not order_review._change_previous_shape(previous)):
         return False
+    if not isinstance(proofs, (set, frozenset)):
+        return False
     if "prescription_id" in previous:
-        if not (_same_id(previous.get("prescription_id"), old[0]) and _same_id(previous.get("version"), old[1])):
+        # 版が違う参照は、旧包投影が同じ指示と確かめた版の組がある場合だけ通す。
+        if not _same_id(previous.get("prescription_id"), old[0]) or not (
+                _same_id(previous.get("version"), old[1])
+                or ("same_instruction", old[0], previous.get("version"), old[1]) in proofs):
             return False
     elif old[0] != current_prescription:
         return False
-    if not isinstance(proofs, (set, frozenset)) \
-            or (key, number, relation, order_review._change_previous_key(previous), old, slot["day"], slot["timing"]) not in proofs:
+    if (key, number, relation, order_review._change_previous_key(previous), old, slot["day"], slot["timing"]) not in proofs:
         return False
     if relation in ("stop", "hold"):
         if "position" in item or key != f"change:{number}":

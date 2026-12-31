@@ -252,4 +252,10 @@ def collect(db, rx, *, for_order=False):
         editions.append((dict(old, instruction_version=order["instruction_version"]),
                          [courses[k] for k in sorted(selected & courses.keys())]))
     verified = {(old["prescription_id"], v) for old, _ in editions for v in (None, *_versions(old["version"], old))}
-    return project(patient, editions, rows, incomplete=incomplete or not required <= verified, for_order=for_order)
+    result = project(patient, editions, rows, incomplete=incomplete or not required <= verified, for_order=for_order)
+    if for_order:
+        # 指図詳細の内部の照合用。参照の版と旧包の版が違っても同じ指示と確かめた組で、公開応答には載せない。
+        result["same_instruction_editions"] = sorted(
+            (old["prescription_id"], v, old["version"]) for old, _ in editions
+            for v in _versions(old["version"], old) if v != old["version"])
+    return result
