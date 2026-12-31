@@ -1305,10 +1305,9 @@ function drugTimeline(patientId, current, readPart = api) {
       // same period reads nothing again, and a narrower window cuts the wider answer to itself.
       // Only a write invalidates the copy, and a write already holds the timeline.
       const reuse = !changedSource && state.cache && axisCovers(state.cache, win);
-      let data, trimmed = false;
+      let data;
       if (reuse) {
-        trimmed = win.from !== state.cache.from || win.to !== state.cache.to;
-        data = trimmed ? dtTrimData(state.cache.data, win) : state.cache.data;
+        data = win.from === state.cache.from && win.to === state.cache.to ? state.cache.data : dtTrimData(state.cache.data, win);
       } else {
         const answer = await readPart("hc/pharmacy/drug-timeline", {patient: patientId, from: view.from, to: view.to});
         if (turn !== generation || !current() || defer()) return;
@@ -1316,7 +1315,7 @@ function drugTimeline(patientId, current, readPart = api) {
       }
       if (turn !== generation || !current() || defer()) return;
       if (data.prescriptions.some(rx => rx.patient_id !== patientId)) throw new Error("患者と処方を照合できませんでした。");
-      const nextView = {...view, spanUnit: unit, spanCount: count, data, trimmed, chosenDay: state.day,
+      const nextView = {...view, spanUnit: unit, spanCount: count, data, chosenDay: state.day,
         onChooseDay: day => {state.day = day;},
         byId: new Map(data.prescriptions.map(rx => [rx.prescription_id, rx])), hits: new Map()};
       body.replaceChildren(...dtBody(nextView, load));
@@ -1372,16 +1371,8 @@ function drugTimeline(patientId, current, readPart = api) {
     updatePrint();
     problem.replaceChildren();
     try {
-      // 版の照合値は窓ごとに変わる。広い読込みから切り出した表示の照合値は狭い窓のものと
-      // 一致しないため、印刷の前に表示どおりの範囲を読み直してその照合値を使う。
-      let revision = asked.data.history_revision;
-      if (asked.trimmed) {
-        const exact = await readPart("hc/pharmacy/drug-timeline", {patient: patientId, from: asked.from, to: asked.to});
-        if (!current() || turn !== generation || !allowed()) return;
-        revision = exact.timeline.history_revision;
-      }
       const answer = await hcPost("pharmacy/drug-timeline.print", {patient: patientId, from: asked.from, to: asked.to,
-        expected_revision: revision}, {quiet: true});
+        expected_revision: asked.data.history_revision}, {quiet: true});
       if (!current() || turn !== generation || !allowed()) return;
       showPrintPreview("薬の年表", print, dtPrintSheet(answer, patientId));
     } catch (error) {
