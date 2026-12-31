@@ -141,6 +141,14 @@ class TopicalRecheck(RecheckCase):
         self.assertEqual(entry["kind_label"], "処方の変更")
         self.assertEqual(entry["summary"], "変更: 明細・外用混合の配合量の確認")
 
+    def test_audit_names_a_changed_instruction_alongside_the_other_ingredients_review(self):
+        record = self.save()
+        body = self.body(record, [_ointment("A", "15", 1), _ointment("B", "25", 2)], _mix("15", "20"))
+        self.update(body, self.decisions(body))
+        entries = homecare_history.audit_log(self.db, kind="pharmacy.prescription.update", registry=kit.REGISTRY)
+        entry, = entries["items"]
+        self.assertEqual(entry["summary"], "変更: 追加指示・明細・外用混合の配合量の確認")
+
     def test_wrong_extra_and_mistyped_decisions_are_refused(self):
         _, body = self.raised()
         good, = self.decisions(body)
