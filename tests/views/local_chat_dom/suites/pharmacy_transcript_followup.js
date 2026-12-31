@@ -636,6 +636,41 @@ async function checkGroupedQuestionConflictKeepsTheNoteForAnotherChoice() {
   });
 }
 
+// 読み直した後も競合が続くとき、開き直しは1回で止め、選び直しは人に任せる。
+async function checkRepeatedQuestionConflictStopsAfterOneReopening() {
+  const answers = {
+    "競合": versionConflict,
+    "件数不足": () => ({items: [MEMBERS[0]]}),
+    "代表なし": () => ({items: MEMBERS.map(row => ({...row, question_id: row.question_id + 90}))}),
+  };
+  for (const [name, answer] of Object.entries(answers)) {
+    for (const refused of [true, false]) await withQuestions(async h => {
+      h.answers["question-members"] = params => {
+        if (h.reads.length > 12) h.live = false;  // 止まらない不具合でも、試験は終わらせる
+        return answer(params);
+      };
+      h.write("未保存のメモ");
+      h.save = versionConflict;
+      if (refused) await h.press("回答済みを記録");
+      else await openDetails(h.panel, /同じ質問 2件/);
+      for (let i = 0; i < 12; i++) await settle();
+      assert.deepEqual(h.parts(), ["questions", ...(refused ? ["questions"] : []), "question-members", "questions"], name);
+      assert.equal(h.posts.length, refused ? 1 : 0, `${name}: nothing is sent again by itself`);
+      assert.equal(h.note().value, "未保存のメモ", name);
+      assert.match(content(h.panel), /最新の内容を読み直しました。記録の対象を選び直してください/, name);
+      assert.equal(/記録していません。ほかの操作で/.test(content(h.panel)), refused, `${name}: a refused record is still said to be unsaved`);
+
+      // 競合が収まれば、手動で開き直して選び、残したメモで記録できる。
+      delete h.answers["question-members"];
+      h.save = null;
+      await openDetails(h.panel, /同じ質問 2件/);
+      h.choose(1, true);
+      await h.press("回答済みを記録");
+      assert.deepEqual([h.posts.at(-1).supersedes_ids, h.posts.at(-1).resolution_note], [[301, 300], "未保存のメモ"], name);
+    });
+  }
+}
+
 async function checkQuestionWithUnknownOutcomeIsCheckedBeforeResending() {
   await withQuestions(async h => {
     h.save = () => {throw Object.assign(new Error("合成の不明"), {code: "outcome_unknown"});};
@@ -832,6 +867,7 @@ module.exports = [
   whenPharmacy(collected("va47_group_records_the_shown_one", checkGroupedQuestionRecordsOnlyTheShownOne)),
   whenPharmacy(collected("va47_group_breakdown_and_choice", checkGroupedQuestionBreakdownAndChoice)),
   whenPharmacy(collected("va47_group_conflict_keeps_note", checkGroupedQuestionConflictKeepsTheNoteForAnotherChoice)),
+  whenPharmacy(collected("va47_repeated_conflict_stops", checkRepeatedQuestionConflictStopsAfterOneReopening)),
   whenPharmacy(collected("va47_unknown_outcome_same_operation", checkQuestionWithUnknownOutcomeIsCheckedBeforeResending)),
   whenPharmacy(collected("va47_evidence_states", checkQuestionEvidenceStatesAndLateAnswers)),
 ];

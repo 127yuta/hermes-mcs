@@ -3,9 +3,8 @@
   "title": "回答済みの聞き残しを、一部回答や持越しで上書きしないよう修正",
   "summary": "次回確認の質問を記録するとき、回答済みの質問が対象に含まれていれば、何も保存せずに最新の内容の確認を求めます。画面の一覧は回答済みを出さないため通常の操作は変わりませんが、APIからは回答済みの質問を未確認の一覧へ戻せていました。",
   "upgrade": "追加の設定は不要です。回答済みの用件をもう一度確かめるときは、「次回確認の質問を手入力で追加」から新しい質問として登録してください。回答済みの記録は残ります。",
-  "refs": [
-    "#1706",
-    "mcs/homecare/pharmacy/pharmacy_transcript_followup.py",
-    "tests/homecare/test_visit_audio_followup_links.py"
-  ]
+  "details": [
+    "ほかの担当の更新で記録できず、読み直した内訳もまた更新されていたときに、「記録していません。」の案内が消えないようにしました。入力したメモは残り、自動では再送しません。"
+  ],
+  "refs": ["#1706", "mcs/homecare/pharmacy/pharmacy_transcript_followup.py", "mcs/views/local_chat/pharmacy_transcript_followup.js", "tests/homecare/test_visit_audio_followup_links.py", "tests/views/local_chat_dom/suites/pharmacy_transcript_followup.js"]
 }

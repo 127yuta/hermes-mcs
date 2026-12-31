@@ -740,7 +740,7 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
       render(data);
       status.textContent = done;
       if (done) status.focus();
-      await shown.get(reopen)?.openMembers?.();
+      await shown.get(reopen?.topic)?.openMembers?.(reopen.lead);
     } catch {
       if (guard()) {
         status.className = "state-note";
@@ -802,35 +802,36 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
       const title = el("span", label), body = el("div", null, "", {"aria-live": "polite"});
       const box = el("details", null, "hc-details", el("summary", null, "", title), body);
       let started = false;
-      const read = async () => {
+      // lead は、断られた記録の後に開き直すときの前置き。もう一度競合しても、記録していないことを伝え続ける。
+      const read = async (lead = "") => {
         if (started || !live()) return;
         started = true;
         body.replaceChildren(el("p", "読み込んでいます。", "hc-quiet"));
         try {
           const data = await readDetail(part);
-          if (live()) await draw(data, body, title);
+          if (live()) await draw(data, body, title, lead);
         } catch (error) {
           if (!live()) return;
-          if (error?.code === "version_conflict") return changed();
+          if (error?.code === "version_conflict") return changed(lead);
           started = false;
           body.replaceChildren(el("p", failed, "state-note"),
-            el("button", "もう一度読み込む", "button", {type: "button", onclick: read}));
+            el("button", "もう一度読み込む", "button", {type: "button", onclick: () => read(lead)}));
         }
       };
       box.ontoggle = () => box.open ? read() : undefined;
-      return {box, open: () => {
+      return {box, open: lead => {
         box.open = true;
-        return read();
+        return read(lead);
       }};
     }
 
     const target = count > 1 ? el("p", "", "hc-quiet", {role: "status"}) : null;
     const members = count > 1 ? detailBox(`同じ質問 ${count}件・元訪問${item.source_visit_ids.length}回`, "question-members",
       "内訳を読み込めませんでした。", drawMembers) : null;
-    function drawMembers(data, body) {
+    function drawMembers(data, body, title, lead) {
       const rows = data?.items || [];
       // 開くまでに別の担当が更新していたら、古い代表のまま選ばせない。
-      if (rows.length < 2 || !rows.some(row => row.question_id === item.question_id)) return changed();
+      if (rows.length < 2 || !rows.some(row => row.question_id === item.question_id)) return changed(lead);
       const picked = new Set([item.question_id]);
       body.replaceChildren(el("p", "一緒に記録する質問を選んでください。選ばなかった質問は変わりません。", "hc-quiet"),
         ...rows.map(row => {
@@ -888,9 +889,9 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
         : chosen.length > 1 ? `記録の対象：選択した${chosen.length}件（元訪問 ${chosen.map(each => each.source_visit_date).join("、")}）`
         : `記録の対象：この1件（元訪問 ${[row.source_visit_date, methodText(row), stateText(row)].join(" ・ ")}${row.reason ? ` ・ 理由：${row.reason}` : ""}）`;
     }
-    // 更新された質問は記録せず、メモを残して最新の一覧から選び直してもらう。
+    // 更新された質問は記録せず、メモを残して最新の一覧から選び直してもらう。内訳を開き直すのは、断られた記録の後の1回だけ。
     const changed = (lead = "", reopen = null) => load(
-      `${lead}ほかの操作で質問が更新されたため、最新の内容を読み直しました。${count > 1 ? "記録の対象を選び直してください。" : ""}`, reopen);
+      `${lead}ほかの操作で質問が更新されたため、最新の内容を読み直しました。${count > 1 ? "記録の対象を選び直してください。" : ""}`, reopen && {topic: reopen, lead});
 
     const submission = followupSubmission({
       root: section, buttons: actions, status: rowStatus, guard, verb: "記録",
