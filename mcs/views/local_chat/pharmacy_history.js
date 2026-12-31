@@ -1431,6 +1431,7 @@ const RX_REGULAR_REASONS = {
   fill_review: "別紙・分割調剤・リフィルなどの確認が必要です", unreadable: "処方を読み取れません",
   temporary: "臨時薬", bridge: "つなぎ", already_used: "この受付で使用済み", ended_prn: "終了した頓服",
   stop: "中止", hold: "休止", switch: "切替", replace: "一時変更", total: "総量の変更", resume: "再開",
+  care_transfer: "転院のため次回要確認",
   ended: "期間終了", superseded: "変更済み", pending: "未確認", conflict: "指示の競合", unavailable: "照合不可",
   future: "適用開始前", period: "期間外", awaiting_resume: "再開待ち", continuation_unknown: "継続未確認",
   intervening_change: "途中に変更指示あり", previous_changed: "元の処方が変更済み",

@@ -2269,10 +2269,17 @@ async function medicationTransferHistory() {
     assert.match(content(panel), /朝.*対象外.*該当なし.*記録時の指示.*転院（次回要確認）.*発効日 2027-01-20.*対象薬.*合成薬Ａ/s);
     assert.doesNotMatch(content(panel), /指示不明|関係不明|根拠不明|旧指示|中止|複製|薬の役割|未取得|再開待ち/);
     assert.ok(!panel.querySelector(".rx-change-entry").querySelector(".hc-caution"));
-    // Only the dated copy check can hold a row. A role-less transfer is not a reason to hold it.
-    const eligible = {...rx, issues: [], rows: [{status: "eligible", position: 1, line: rx.lines[0],
-      checks: [{status: "eligible", timing: "morning", reasons: []}]}]};
-    assert.equal(h.run("rxRegularExceptions")(eligible).length, 0);
+    // Only the dated copy check decides which rows to hold, not the presence of a saved transfer.
+    const row = (i, status, reasons) => ({status, position: i + 1, line: rx.lines[i],
+      checks: [{status, timing: "morning", reasons}]});
+    const exceptions = h.run("rxRegularExceptions");
+    const eligible = row(0, "eligible", []);
+    assert.equal(exceptions({...rx, issues: [], rows: [eligible]}).length, 0);
+    const held = row(0, "review", ["care_transfer"]);
+    assert.deepEqual(Array.from(exceptions({...rx, issues: [], rows: [held, row(1, "eligible", [])]})),
+      ["保留　元の1行目 合成薬Ａ（転院のため次回要確認）"]);
+    assert.deepEqual(Array.from(exceptions({...rx, issues: [], rows: [row(0, "excluded", ["temporary"]), row(1, "excluded", ["stop"])]})),
+      ["除外　元の1行目 合成薬Ａ（臨時薬）", "除外　元の2行目 合成薬Ｂ（中止）"]);
     assert.deepEqual(h.posts, []);
   } finally {view.remove(); done();}
 }
@@ -2317,7 +2324,7 @@ module.exports = [
   whenPharmacy(collected("1871 別行の同名薬の転院を残して元の指定に戻す", () => medicationTransferRestore(true))),
   whenPharmacy(collected("1871 転院の撤回を取り消す前に版・権限・画面・対象を照合する", medicationTransferRestoreScope)),
   whenPharmacy(collected("1871 事務と権限変更後の転院の指定・訂正を防ぐ", medicationTransferScope)),
-  whenPharmacy(collected("1871 転院は服用時点に影響せず、役割がなくても履歴や複製候補に警告を出さない", medicationTransferHistory)),
+  whenPharmacy(collected("1871 転院は服用時点に影響せず、前回の定期で保留の指定がある行だけに理由を示す", medicationTransferHistory)),
   whenPharmacy(collected("1871 転院の発効日と根拠を次回要確認の薬にだけ示す", medicationTransferOutlook)),
   whenPharmacy(collected("1871 写し元の薬に対して取得できた転院の根拠を表示する", () => medicationTransferOutlook(true))),
   whenPharmacy(collected("1793 薬剤師の訂正と未入力を別に示し、対象と一覧を往復する", medicationCorrectionNotice)),
