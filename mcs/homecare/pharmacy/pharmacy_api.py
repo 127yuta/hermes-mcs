@@ -2001,16 +2001,24 @@ def _write_inquiry(db, body, op, ctx):
             fields = pharmacy_matching.verified_answer(db, fields, ctx)
         record = inquiries.write_tx(db, op, fields, actor=ctx.actor, registry=ctx.registry)
         result = {"record": record}
+        target = {"prescription_id": record.get("reflected_prescription_id"),
+                  "version": record.get("reflected_version")}
+        reflected = record.get("status") in ("reflected", "partial") and positive(target["prescription_id"])
+        linked = []
+        if reflected:
+            linked = zero_dispense.link_existing_tx(
+                db, patient_id=record["patient_id"], prescription=target, inquiry=record, actor=ctx.actor)
         if zero_adjustments is not None:
-            target = {"prescription_id": record.get("reflected_prescription_id"),
-                      "version": record.get("reflected_version")}
-            if record.get("status") not in ("reflected", "partial") or not positive(target["prescription_id"]):
+            if not reflected:
                 raise InvalidFields(["zero_dispense_adjustments"])
             adjusted = zero_dispense.save_many_tx(
                 db, zero_adjustments, patient_id=record["patient_id"], prescription=target, actor=ctx.actor,
                 registry=ctx.registry, allowed=ctx.allowed, inquiry=record)
-            if adjusted:
-                result["zero_dispense_adjustments"] = adjusted
+        else:
+            adjusted = []
+        written = sorted([*linked, *adjusted], key=lambda row: row["adjustment_id"])
+        if written:
+            result["zero_dispense_adjustments"] = written
         if contact is not None:
             if not isinstance(contact, dict) or contact.keys() != {"recipient_kind", "recipient_id"}:
                 raise InvalidFields(["contact"])
