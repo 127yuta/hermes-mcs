@@ -3095,6 +3095,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   let referenceError;
   const readError = error => {
+    if (current && error.code === "invalid_fields" && error.fields?.includes("mix_recheck")) {
+      return "処方を保存していません。外用混合の処方量と配合量をもう一度確認してください。";
+    }
     if (grid.onetime && error.code === "invalid_fields" && error.fields?.includes("onetime.disabled")) {
       temporaryWarning = "処方を保存していません。" + grid.onetime.stop();
       return temporaryWarning;
@@ -4301,6 +4304,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const dates = dated ? rxReadDates(checked.header, dated) : [["処方日", input.issued_on]];
       const previous = reviewReturn?.sameEdition() && rxInputTarget(grid, reviewReturn.target) && reviewReturn.target;
       const corrections = rxReviewCorrections(grid, submitted, previous);
+      const mixReview = current && checked.mix_recheck !== undefined &&
+        rxReviewMixAmounts(checked.mix_recheck, submitted, corrections);
+      if (mixReview?.blocked) {
+        endReview(mixReview.blocked.warning);
+        if (stillReviewing() && submission.matches()) navigation.move(mixReview.blocked);
+        return;
+      }
       dates[0] = corrections.field(dates[0], {input: issued});
       const institutionField = input.institution ? ["医療機関", input.institution] :
         corrections.field(["医療機関", "未入力"], {input: institution});
@@ -4408,6 +4418,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           el("label", null, "rx-confirm-periods", release, el("span", "上記の混合指示を解除し、対象薬の混合の印も外す")));
       }
       const prepReason = el("input", null, "", {name: "prep_reason", maxLength: 200});
+      if (mixReview) controls.unshift(...mixReview.controls);
       controls.push(...medicationReview, rxLabeled("調剤方法を変えた理由（任意・200字まで）", prepReason));
       if (checked.instruction_comparison?.items?.length) {
         controls.push(el("div", null, "rx-instruction-comparison-review",
@@ -4429,10 +4440,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
         accept: accept(), acceptSize: box ? accept(true) : null, decision: joined || decision,
         collect: problems => {
           if ((release && !release.checked) || (carry && !carry.checked) || (separate && !separate.checked)) return null;
+          const mixChecks = mixReview && mixReview.collect();
+          if (mixReview && !mixChecks) return null;
           const registration = (joined || decision)?.collect(problems);
           if ((joined || decision) && !registration) return null;
           if (box?.checked && (box.disabled || !periods.review?.can_confirm)) return null;
-          return {confirm: box?.checked, prepReason: prepReason.value.trim(), registration};
+          return {confirm: box?.checked, prepReason: prepReason.value.trim(), registration, mixChecks};
         },
       }, decision?.dismissMatches);
       nextRegular.back();
@@ -4471,6 +4484,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ...asRequest(submission), ...submission.periods, expected_period_digest: periods.review.digest,
         ...(review.expected_allergies_digest ? {expected_allergies_digest: review.expected_allergies_digest} : {}),
       };
+      if (current && choice.mixChecks?.length) body.mix_recheck = choice.mixChecks;
       if (input.regular_copy) body.values.regular_copy = checked.regular_copy;
       if (joined || decision) {
         if (!choice.registration) throw new Error("別処方として登録する理由を確認してください。");
