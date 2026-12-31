@@ -853,6 +853,31 @@ async function checkPartialPeriodHandover() {
   } finally {h.restore();}
 }
 
+async function checkMissingStartAfterCancel() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const current = rxPreviousRecord({lines: [rxElectronicLine()], rp_numbers: [1], prep_groups: [], mixes: [],
+      period_confirmed_at: null, period_confirmed_by: null});
+    const form = h.run("rxForm")(1, current, () => assert.fail("cancelled"));
+    document.body.append(form);
+    await settle();
+    const jump = button(form, "開始日へ"), start = rxRps(form)[0].inputs.started_on;
+    jump.click();
+    assert.equal(document.activeElement, start);
+    let locked;
+    h.review(() => {locked = jump.disabled; return false;});
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.reviews.length, 1);
+    assert.equal(locked, true);
+    assert.ok(!jump.disabled && form.contains(jump));
+    jump.focus();
+    jump.click();
+    assert.equal(document.activeElement, start);
+    assert.equal(start.value, "");
+    assert.equal(h.updated().length, 0);
+  } finally {h.restore();}
+}
+
 async function checkPrescriptionProblemLinkAndConfirmation() {
   const h = rxWorkspaceHarness({pharmacist: true});
   try {
@@ -1510,6 +1535,7 @@ async function savedEvidenceScope() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1793 訂正の確認を取り消して開始日へ戻る", checkMissingStartAfterCancel)),
   whenPharmacy(collected("1793 開始日が残る1薬を訂正する", checkPartialPeriodHandover)),
   whenPharmacy(collected("1882 登録後の指図選択を操作説明に表示", () => {
     const h = rxWorkspaceHarness();

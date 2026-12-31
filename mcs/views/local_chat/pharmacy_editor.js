@@ -4275,6 +4275,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (linkage) linkage.container.inert = main.inert;
     date.inert = main.inert;
     form.setAttribute("aria-busy", String(state));
+    refreshStart();
     refreshNext();
     // The user may have returned before the history refresh released the editor.
     if (!state) resume.activate();
