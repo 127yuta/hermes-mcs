@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 import json
 
+import homecare_auth
 from homecare_records import InvalidFields, calendar_date
 from homecare_store import Conflict
 from pharmacy_instruction_complex import (
@@ -278,8 +279,12 @@ def check_confirmations(lines, prep, *, before, actor, copying=False):
         # A matching source or an explicitly pending order permits a fresh check by its author only.
         if key in prior and signature[0] not in prior[key] and (item["kind"], _detail_key(item), signature[0]) not in held:
             raise InvalidFields([f"instructions.{index}.reconfirm"])
-        if actor is not None and key[0] != actor:
-            raise InvalidFields([f"instructions.{index}.confirmed_by"])
+        if actor is not None:
+            # actor は保存と pharmacy_period_confirmation_guard._fresh の事前検査が渡す。新しい確認は臨床の確定で、
+            # 通常起動の保存は拒否する(事前検査が新しい確認を持ってここへ来るのは、ログインした薬剤師だけ)。
+            homecare_auth.require_level("clinical_confirm")
+            if key[0] != actor:
+                raise InvalidFields([f"instructions.{index}.confirmed_by"])
 
 
 def _limited(item):

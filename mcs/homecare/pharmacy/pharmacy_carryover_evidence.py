@@ -358,7 +358,32 @@ class Evidence:
                 skipped.extend(review._line(other, n) for n in range(1, len(other["lines"]) + 1) if n not in defined)
         pairs.extend(review._product_pairs(previous.values(), skipped))
         events, editions = review._events(db, self.patient, courses)
-        self._events(events, courses, current, editions, source_keys, previous, pairs)
+        # 前回の行が引き継いだ元の行への中止。今回の行で新規を確認した薬には及ぼさず、
+        # 継続・再開を確認した薬には、その時点以後の指示だけを及ぼす。
+        known = {**editions, **{(r["prescription_id"], r["version"]): r for r in courses.values()}}
+        confirmed = history.continuations(current)
+
+        def reached(pos, index):
+            """指示が届く (今回の行 pos の時点, 前回の行の時点)。"""
+            line = current["lines"][pos - 1]
+            own = history.own_slots(line)
+            followed, open_slots = history.split_changes(confirmed[pos], own) if pos in confirmed else ((), own)
+            for ref, change, covered in followed:
+                if ref:
+                    source = (current if ref["prescription_id"] == current["prescription_id"]
+                              else known.get((ref["prescription_id"], ref["version"])))
+                    before = source["lines"][ref["position"] - 1] if source else None
+                    if history.stops_after(events, index, history.since_continued(change, before, line)):
+                        open_slots |= covered
+            old = {new: old for old, new in self.links.items()}[pos]
+            return history.carried_slots(open_slots, expected.line_timings(line),
+                                         expected.line_timings(rx["lines"][old - 1]))
+
+        stops = [(self.links[old], index, row, slot, at)
+                 for old, index, row, old_slot, at in history.check_copied_rows(db, rx, events, known)[1]
+                 if old in self.links for slot, via in reached(self.links[old], index)
+                 if old_slot in (None, via)]
+        self._events(events, courses, current, editions, source_keys, previous, pairs, stops)
 
     def _event_checks(self, events, decisions, overlaps, day, watched, previous):
         """この区間の時点別判定。直接指示と、別の行が有効な間だけの重複を区別する。"""
@@ -415,7 +440,7 @@ class Evidence:
                             checks[i, slot, pos].add(event["item"]["confirmation"])
         return {("medication_change", *key): reasons for key, reasons in checks.items()}
 
-    def _events(self, events, courses, current, editions, source_keys, previous, pairs):
+    def _events(self, events, courses, current, editions, source_keys, previous, pairs, stops):
         # 前回の定期同士は複製時の重なりも確認する。今回と別紙は実際の服用期間だけを比べる。
         bounded = {peer["prescription_id"]: {} for _, peer in pairs}
         bounded[current["prescription_id"]] = self.ends
@@ -436,6 +461,10 @@ class Evidence:
         spans = defaultdict(list)
         for day, following, resolved, decisions, overlaps in windows:
             checks = self._event_checks(resolved, decisions, overlaps, day, watched, previous)
+            for pos, i, row, current_slot, at in stops:
+                for slot in (current_slot,) if current_slot else SLOTS:
+                    if review._lineage_holds(events, decisions, day, slot, i, row, at):
+                        checks.setdefault(("medication_change", i, slot, pos), set()).add("continuation_unknown")
             for row, slot, other in review._overlapping_lines(pairs, overlaps):
                 pos = watched[review._key(row)]
                 key = review._key(other)

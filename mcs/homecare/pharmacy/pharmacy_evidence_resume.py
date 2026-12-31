@@ -124,16 +124,10 @@ def _selection(items):
 
 def _targets(rows, selected):
     # 未選択の共有先には直接の比較を行わず、同じ剤・包装からの失効だけを伝える。
-    links = {t["position"]: {(key, value) for key in recheck._GROUPS for value in t[key]} for t in rows}
-    if not selected.keys() <= links.keys():
+    linked = recheck.linked_positions(rows)
+    if not selected.keys() <= linked.keys():
         return []
-    include = set(selected)
-    while True:
-        shared = set().union(*(links[k] for k in include))
-        peers = {k for k, groups in links.items() if groups & shared}
-        if peers <= include:
-            break
-        include.update(peers)
+    include = set().union(*(linked[k] for k in selected))
     return [dict(t, adopted_sources=selected.get(t["position"], ())) for t in rows if t["position"] in include]
 
 

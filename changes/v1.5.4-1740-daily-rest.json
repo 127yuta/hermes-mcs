@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "前日との比較に連日の指示と休薬の記載を残す",
+  "summary": "「用法の続き」と連日の追加指示がある場合は、前日との比較で日別の回数を確定せず、指示に書かれた量を表示します。周期で指定された休薬も確認できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["休薬日に処方行の時点を補いません。追加指示に明記された時点は残します。"],
+  "refs": ["mcs/views/local_chat/pharmacy_schedule_view.js", "mcs/views/local_chat/pharmacy_schedule_diff.js"]
+}

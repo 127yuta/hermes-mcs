@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "用法の補足がある薬の段階と休薬日の表示を修正",
+  "summary": "前日との比較で、用法の補足を確認する案内とともに、段階の空白や重複を該当する日に表示します。確認が必要な薬の休薬日や指定の対象外の日には、追加指示にない時点を処方行から補いません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["「変更のみ」でも段階の空白や重複を確認できます。休薬日や指定の対象外の日に追加指示で時点を指定していれば、その時点を表示します。"],
+  "refs": ["mcs/views/local_chat/pharmacy_schedule_view.js", "mcs/views/local_chat/pharmacy_schedule_diff.js"]
+}

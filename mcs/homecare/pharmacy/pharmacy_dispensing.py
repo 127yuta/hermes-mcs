@@ -215,36 +215,36 @@ def _instruction_blockers(rx):
     return blockers
 
 
-def _working_course(db, row, instructions):
-    """Bind the sealed instructions to the unique audited rows used for this order, never to today's rows."""
-    missing = {"patient_id": row["patient_id"], "instructions": instructions, "lines": []}
+def _working_course(row, instructions):
+    """The sealed instructions on the unique audited rows used for this order, never on today's rows.
+
+    None when that audit cannot prove them. The caller still compares the result with the saved digest."""
     if not instructions or not row["snapshot"] or not row["content_digest"]:
-        return missing
+        return None
     saved = json.loads(row["snapshot"])
     if (saved.get("voided_at") is not None or saved.get("void_kind") == "wrong_patient"
             or not isinstance(saved.get("paper_origin") or {}, dict)
             or not isinstance(saved.get("lines"), list) or not saved["lines"]
             or not all(isinstance(line, dict) and line.get("drug_name") for line in saved["lines"])):
-        return missing
+        return None
     # A confirmation or a receipt may keep a sparse set of stored row numbers. Match the seal
     # against that edition's audited order only. Never recover the mapping from today's rows.
     if "instruction_positions" in saved:
         positions = saved.pop("instruction_positions")
         if (not isinstance(positions, list) or len(positions) != len(saved["lines"])
                 or not all(type(n) is int and n > 0 for n in positions) or sorted(set(positions)) != positions):
-            return missing
+            return None
         try:
             instructions = instruction_rules.ordered_targets(instructions, {n: i for i, n in enumerate(positions, 1)})
         except InvalidFields:
-            return missing
+            return None
     if saved.get("instructions") != instructions:
-        return missing
-    key = row["prescription_id"]
+        return None
     try:
-        _, changed = compare_work(db, {key: saved}, [(key, row["version"], row["content_digest"])])
+        content_digest(saved)
     except KeyError:  # A partial legacy snapshot cannot establish the original drug correspondence.
-        return missing
-    return missing if changed else saved
+        return None
+    return saved
 
 
 def _prior_instructions(db, rows):
@@ -277,7 +277,18 @@ def _prior_instructions(db, rows):
     # attach accepts one edition per prescription. Batch unrelated prescriptions even when their versions differ.
     for batch in zip_longest(*(versions.values() for versions in editions.values())):
         instruction_store.attach(db, "prescription", (row for row in batch if row is not None))
-    return {ref: _working_course(db, row, sealed.get("instructions", [])) for ref, (row, sealed) in working.items()}
+    courses, sealed_courses = {}, defaultdict(list)
+    for ref, (row, sealed) in working.items():
+        instructions = sealed.get("instructions", [])
+        courses[ref] = {"patient_id": row["patient_id"], "instructions": instructions, "lines": []}
+        if saved := _working_course(row, instructions):
+            sealed_courses[ref[0]].append((ref, saved))
+    # compare_work takes one edition per prescription, so batch by edition rather than reading order by order.
+    for batch in zip_longest(*sealed_courses.values()):
+        batch = dict(item for item in batch if item is not None)
+        _, changed = compare_work(db, {ref[0]: saved for ref, saved in batch.items()}, batch)
+        courses.update((ref, saved) for ref, saved in batch.items() if ref not in changed)
+    return courses
 
 
 def _state(row, rx, prior, digests, changed):

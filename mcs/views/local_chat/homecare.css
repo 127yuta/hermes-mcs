@@ -2763,6 +2763,8 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-grid .rx-timings > label { gap: 3px; padding: 0; }
 .rx-amount-row > td { background: var(--bg-soft); }
 .rx-more { display: grid; grid-template-columns: minmax(0, 1fr) minmax(12rem, 1fr); align-items: end; gap: var(--space-6) var(--space-12); }
+.rx-trial-report:has(.rx-trial-hold) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
+.rx-trial-report > [role="status"] { flex: 1 1 12em; }
 .rx-more-name { grid-column: 1 / -1; font-size: var(--fs-sm); font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
 .rx-portion-fields { display: flex; min-width: 0; flex-wrap: wrap; align-items: end; gap: var(--space-6) var(--space-10); }
 .rx-portion-fields:has(.rx-portions:not([hidden])) { grid-column: 1 / -1; }
