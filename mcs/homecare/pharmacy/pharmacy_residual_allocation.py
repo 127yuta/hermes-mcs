@@ -186,12 +186,23 @@ def _archived_inquiry_evaluation(db, patient, row):
 
 def _unchanged_current_line(rx, original, row, rows, meta):
     """訂正前の行と内容が一致する現行行だけを返す。行が変わっていれば推測でたどらない。"""
+    if rx.get("unreadable_targets"):
+        return None
     try:
         current, _, current_meta = adjustments._rx_rows(rx, positions=False)
         paired, err = adjustments._pair_after(row, rows, current, meta, current_meta)
     except (sqlite3.Error, AttributeError, IndexError, KeyError, TypeError, ValueError, RuntimeError):
         return None
-    if err or paired is None or paired["line_digest"] != row["line_digest"]:
+    if err or paired is None:
+        return None
+    try:
+        before_raw = meta[row["line_key"]]["raw_line"]
+        current_raw = current_meta[paired["line_key"]]["raw_line"]
+    except (KeyError, TypeError):
+        return None
+    before_content = {k: v for k, v in before_raw.items() if k not in ("position", "unreadable_targets")}
+    current_content = {k: v for k, v in current_raw.items() if k not in ("position", "unreadable_targets")}
+    if before_content != current_content:
         return None
     return original["lines"][paired["ordinal"] - 1] if paired["ordinal"] <= len(original["lines"]) else None
 
@@ -323,7 +334,7 @@ def registered(db, rx, original, items, *, courses=()):
                 current = (target and retained.get(version)
                            and origin["prescription_digest"] == original["content_digest"] and product_match)
             else:
-                # 反映先の別処方では、その処方の内容が変わっていないことだけを確認する。
+                # 別処方に記録された使用は、その処方の内容が変わっていないことだけを確認する。
                 # 変更済みなら行を推測でたどらず、事実の使用だけを要確認の履歴へ残す。
                 current = bool(target and not use["content_changed"] and product_match)
             reasons = []
