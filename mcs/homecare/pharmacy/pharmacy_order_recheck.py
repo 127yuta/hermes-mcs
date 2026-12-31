@@ -3,6 +3,7 @@
 from homecare_records import calendar_date
 from mcs_util import positive
 import pharmacy_dispensing_diff_view as view
+import pharmacy_medication_changes as medication
 import pharmacy_paper_lifecycle as paper
 import pharmacy_regular_continuation as continuation
 
@@ -52,10 +53,10 @@ def _verified_use(row, order, valid, size):
 
 
 def _handoff_targets(rx, targets):
-    """確認先の手掛かりをこの処方の指示だけから取る。変更のない行や未決の指示に日付を補わない。"""
+    """確認先の手掛かりをこの処方の指示だけから取る。変更のない行や未決の指示に日付を補わず、転院は変更にしない。"""
     changes = {}
     for number, item in enumerate(rx.get("medication_changes") or (), 1):
-        if (item.get("confirmation") != "confirmed" or item.get("relation") in (None, "none", "unknown")
+        if (item.get("confirmation") != "confirmed" or item.get("relation") in (None, "none", "unknown", medication.CARE_TRANSFER)
                 or not calendar_date(item.get("starts_on"))):
             continue
         position = item.get("position")
