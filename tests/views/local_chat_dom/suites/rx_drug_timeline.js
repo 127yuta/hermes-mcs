@@ -215,18 +215,18 @@ async function checkDrugTimelineEmptyAndFailed() {
     assert.equal(h.requests[1].params.to, "2026-06-30");
     assert.equal(marks(h.box).length, 5);
     const span = find(h.box, node => node.tagName === "select");
-    span.value = "12";
+    span.value = "month:12";
     span.onchange();
     await settle();
     assert.match(content(h.box), /年表を読み込めませんでした。[\s\S]*合成の失敗/);
     assert.equal(marks(h.box).length, 5, "the last timeline stays drawn");
-    assert.equal(span.value, "6", "the period shown goes back to the one drawn");
+    assert.equal(span.value, "month:6", "the period shown goes back to the one drawn");
     assert.equal(document.activeElement, span);
     await button(h.box, "もう一度読み込む").onclick();
     await settle();
     assert.deepEqual(h.requests[3].params, {patient: 1, from: "2025-07-01", to: "2026-06-30"},
       "the retry asks for the selected year, not the six months kept on screen");
-    assert.equal(span.value, "12");
+    assert.equal(span.value, "month:12");
     assert.equal(content(h.box.querySelector(".dt-failure")), "");
   } finally {h.leave();}
 }
@@ -2042,6 +2042,94 @@ function checkTimeAxisSharedGeometry() {
   assert.ok(Number.isFinite(ratio.from) && Number.isFinite(ratio.span) && ratio.span > 0);
 }
 
+// --- #1814. Day-count windows: the anchor, the move, the reuse and the reversed input ---
+async function checkDrugTimelineDayWindowSpans() {
+  const win7 = vm.runInContext("axisDayWindow", sandbox);
+  const shiftWin = vm.runInContext("axisShiftWindow", sandbox);
+  const validWin = vm.runInContext("axisValidWindow", sandbox);
+  const place = vm.runInContext("axisPlace", sandbox);
+  const ratios = vm.runInContext("axisRatios", sandbox);
+  const long = vm.runInContext("longDay", sandbox);
+  // Windows cross the sandbox boundary, so compare their days rather than the object itself.
+  const eq = (got, from, to) => {assert.equal(got.from, from); assert.equal(got.to, to);};
+  // The chosen day keeps floor((count-1)/2) days before it: 7 days around 1/10 are 1/7〜1/13.
+  eq(win7("2027-01-10", 7), "2027-01-07", "2027-01-13");
+  eq(win7("2027-01-10", 14), "2027-01-04", "2027-01-17");
+  eq(win7("2027-01-10", 28), "2026-12-28", "2027-01-24");
+  // The year end, a leap February and an anchor on the first day of the year all stay exact.
+  eq(win7("2027-01-02", 7), "2026-12-30", "2027-01-05");
+  eq(win7("2028-02-28", 7), "2028-02-25", "2028-03-02");
+  eq(win7("2027-12-31", 7), "2027-12-28", "2028-01-03");
+  // Moving shifts both edges by exactly the count: next of 1/7〜1/13 is 1/14〜1/20.
+  eq(shiftWin({from: "2027-01-07", to: "2027-01-13"}, 1, 7), "2027-01-14", "2027-01-20");
+  eq(shiftWin({from: "2027-01-07", to: "2027-01-13"}, -1, 7), "2026-12-31", "2027-01-06");
+  // A reversed window is invalid, and it is a separate case from a reversed target range.
+  assert.ok(!validWin({from: "2026-01-11", to: "2026-01-10"}), "reversed window");
+  assert.ok(validWin({from: "2026-01-10", to: "2026-01-11"}), "sound window");
+  const reversed = {from: "2026-01-11", to: "2026-01-10"};
+  assert.equal(place(reversed, "2026-01-01", "2026-01-15"), null, "a reversed window holds no days");
+  assert.equal(place({from: "2026-01-01", to: "2026-01-31"}, "2026-01-15", "2026-01-01"), null, "a reversed target never overlaps");
+  // Geometry on a reversed window still cannot yield NaN or infinite ratios.
+  const odd = ratios(reversed, "2026-01-01", "2026-01-15");
+  assert.ok(Number.isFinite(odd.from) && Number.isFinite(odd.span), "finite ratios on a reversed window");
+  // A sound one-day window is 100%.
+  assert.equal(ratios({from: "2026-01-10", to: "2026-01-10"}, "2026-01-10", "2026-01-10").span, 100);
+
+  const h = dtHarness(Array.from({length: 8}, () => dtData()));
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    assert.equal(h.requests.length, 1);
+    assert.deepEqual(h.requests[0].params, {patient: 1, from: "2026-07-01", to: "2026-12-31"});
+    const rangeOf = () => find(h.box, node => node.className === "dt-range")?.textContent || "";
+    const span = find(h.box, node => node.tagName === "select");
+    const date = find(h.box, node => node.tagName === "input" && node.type === "date");
+    // Choosing a day inside the shown range, then a day-count window centers on that day.
+    date.value = "2026-11-10";
+    date.onchange();
+    span.value = "day:7";
+    span.onchange();
+    await settle();
+    assert.equal(rangeOf(), `${long("2026-11-07")}〜${long("2026-11-13")}`, "7日は選択日を挟む");
+    assert.equal(h.requests.length, 1, "the wider read already covers the narrower window: nothing is read again");
+    assert.ok(marks(h.box).length > 0, "the narrower window is cut out of the wider answer, bars and all");
+    // Next moves both edges by the count itself, never re-centered on the anchor.
+    button(h.box, "次の期間").onclick();
+    await settle();
+    assert.equal(rangeOf(), `${long("2026-11-14")}〜${long("2026-11-20")}`, "next of 11/7〜11/13 is 11/14〜11/20");
+    // Re-selecting the same period reads nothing again.
+    span.value = "day:7";
+    span.onchange();
+    await settle();
+    assert.equal(h.requests.length, 1, "re-selecting the same period reads nothing");
+    // Round trip 7日→28日→6か月 with the chosen day kept: the wider answers come from the copy already read.
+    span.value = "day:28";
+    span.onchange();
+    await settle();
+    assert.equal(rangeOf(), `${long("2026-10-28")}〜${long("2026-11-24")}`, "28日は選択日を挟む");
+    assert.equal(h.requests.length, 1, "28日は取得済みの範囲で足りる");
+    span.value = "month:6";
+    span.onchange();
+    await settle();
+    assert.equal(rangeOf(), `${long("2026-07-01")}〜${long("2026-12-31")}`, "6か月に戻る");
+    assert.equal(h.requests.length, 1, "6か月も重複して読まない");
+    const kept = find(h.box, node => node.tagName === "input" && node.type === "date");
+    assert.equal(kept.value, "2026-11-10", "the chosen day survives the round trip");
+    // Moving past the copied range reads exactly the window asked for, no wider.
+    span.value = "day:7";
+    span.onchange();
+    await settle();
+    for (let step = 0; step < 7; step++) {
+      button(h.box, "次の期間").onclick();
+      await settle();
+    }
+    assert.equal(h.requests.length, 2, "one read once the window leaves the copied range");
+    assert.deepEqual(h.requests[1].params, {patient: 1, from: "2026-12-26", to: "2027-01-01"}, "移動した窓だけを読む");
+    assert.equal(rangeOf(), `${long("2026-12-26")}〜${long("2027-01-01")}`);
+  } finally {h.leave();}
+}
+
+
 module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineMaterialHasTheServersShape", checkDrugTimelineMaterialHasTheServersShape)),
   whenPharmacy(collected("1425 checkDrugTimelineReadsOnlyWhenOpened", checkDrugTimelineReadsOnlyWhenOpened)),
@@ -2089,4 +2177,6 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineExpiresNearReads", checkDrugTimelineExpiresNearReads)),
   whenPharmacy(collected("drug timeline and residuals on actor switch", checkDrugTimelineAndResidualsOnActorSwitch)),
   whenPharmacy(collected("1813 checkTimeAxisSharedGeometry", checkTimeAxisSharedGeometry)),
+  whenPharmacy(collected("1814 checkDrugTimelineDayWindowSpans", checkDrugTimelineDayWindowSpans)),
+
 ];
