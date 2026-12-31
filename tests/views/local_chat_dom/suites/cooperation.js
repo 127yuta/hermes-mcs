@@ -602,6 +602,29 @@ async function checkCoopFourthNotice() {
       assert.equal(h.posts.length, 0);
     }
 
+    // A linked-only tail does not make the unlinked posts above the disclosure disappear.
+    for (const count of [1, 2, 3]) {
+      const offsets = [];
+      const section = h.run("coopPatientSection")(1, () => true, async (route, params) => {
+        if (!route.endsWith("/events")) return baseAnswer(route);
+        offsets.push(params.offset || 0);
+        if (params.offset) return {items: [makeEvent(20, "report", 10, {case_id: 9})], more: false};
+        return {items: Array.from({length: 20}, (_, i) => makeEvent(40 - i, i ? "report" : "urgent", 50 - i,
+          {case_id: i < count ? null : 9})), more: true};
+      });
+      await section.registerReady;
+      const more = section.querySelector(".coop-events-more"), summary = more.querySelector("summary");
+      assert.match(content(summary), new RegExp(`${count}件を表示中・未取得あり`));
+      assert.doesNotMatch(content(summary), /未紐付け(の投稿)?なし/);
+      assert.deepEqual(offsets, [0]);
+      await more.querySelector(".load-more").onclick();
+      assert.deepEqual(offsets, [0, 20]);
+      assert.match(content(summary), new RegExp(`${count}件を表示中`));
+      assert.doesNotMatch(content(summary), /未紐付け(の投稿)?なし|未取得あり/);
+      assert.equal(section.querySelector(".coop-part-events").querySelectorAll("p").filter(node =>
+        /急変連絡・|訪問報告・/.test(content(node))).length, count);
+    }
+
     // 4. 21 mixed events + duplicate event_id on re-read: deduplicates by event_id, surfaces plan_change & urgent.
     {
       const offsets = [];
@@ -649,6 +672,22 @@ async function checkCoopFourthNotice() {
       await loading;
       await settle();
       assert.doesNotMatch(content(section), /急変連絡・2026-12-01 12:10/);
+    }
+
+    {
+      let current = true, refuse;
+      const section = h.run("coopPatientSection")(1, () => current, async (route, params) => {
+        if (!route.endsWith("/events")) return baseAnswer(route);
+        if (params.offset) return new Promise((_, reject) => {refuse = reject;});
+        return {items: [makeEvent(9, "urgent", 20)], more: true};
+      });
+      await section.registerReady;
+      const loading = section.querySelector(".load-more").onclick();
+      current = false;
+      refuse(Object.assign(new Error("合成の古い拒否"), {code: "project_not_allowed"}));
+      await loading;
+      assert.equal(section.querySelector(".read-problem"), null);
+      assert.equal(button(section, "＋ 代行案件を登録する").disabled, false);
     }
 
     // 6. Partial failure (incidents 503 only): keeps independent sections usable, disables new case until recovered,
@@ -721,6 +760,28 @@ async function checkCoopFourthNotice() {
       assert.ok(denied.querySelector(".read-problem"));
     }
 
+    const deniedPage = Object.assign(new Error("合成の閲覧拒否"), {code: "project_not_allowed"});
+    for (const [part, label] of [["events", "以前のMCS投稿を読み込む"], ["cases", "以前の代行案件を表示"],
+      ["contacts", "以前の直接連絡を表示"], ["incidents", "以前の記録を表示"]]) {
+      const section = h.run("coopPatientSection")(1, () => true, async (route, params) => {
+        if (!route.endsWith("/" + part)) return baseAnswer(route);
+        if (params.offset) throw deniedPage;
+        return {items: [{...makeEvent(10, "urgent", 10), case_id: part === "events" ? null : 5,
+          contact_id: 4, incident_id: 3, status: "requested", reason: "合成の代行依頼"}], more: true};
+      });
+      await section.registerReady;
+      const add = button(section, "＋ 代行案件を登録する");
+      add.onclick();
+      const form = section.querySelector('[name="reason"]').closest("form");
+      await button(section, label).onclick();
+      assert.ok(section.querySelector(".read-problem"));
+      assert.equal(section.querySelector(".coop-part"), null);
+      assert.equal(add.disabled, true);
+      assert.equal(form.closest(".hc-adder").hidden, true);
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(h.posts.length, 0);
+    }
+
     // 9. Office cooperation screen partial failure: keeps readable sections, marks failed overview as 取得失敗 (not 0),
     //    retries only the failed part, and fails closed on permission denial.
     {
@@ -766,6 +827,71 @@ async function checkCoopFourthNotice() {
       assert.deepEqual(officeReads, [["hc/pharmacy/cooperation/events/unlinked", {}]]);
       assert.match(content(main), /患者未確定のMCS投稿はありません/);
       assert.doesNotMatch(content(main), /取得失敗/);
+
+      const office = sandbox.api, open = async () => {
+        await h.run('showCooperationScreen({month: "2026-12"})');
+        await settle();
+      };
+      const metric = () => main.querySelector(".hc-metric").querySelector("b").textContent;
+      const caseRow = (case_id, status) => ({case_id, status, patient_id: 1, patient_name: "合成 花子",
+        version: status === "accepted" ? 2 : 1, reason: `合成案件${case_id}`});
+      const moving = () => main.querySelectorAll("tr").filter(line => /合成案件3/.test(content(line)));
+      for (const failed of ["requested", "accepted", null]) {
+        let failure = failed, moved = false;
+        const reads = [];
+        sandbox.api = async (kind, params = {}) => {
+          reads.push(params.status || kind);
+          if (!kind.endsWith("/cases")) return office(kind, params);
+          const status = params.status;
+          if (status === failure) throw new Error("合成の一時失敗");
+          const items = [caseRow(status === "requested" ? 1 : 2, status)];
+          if (status === (moved ? "accepted" : "requested")) items.push(caseRow(3, status));
+          if (!failed && status === "requested") moved = true; // moves between the two initial reads
+          return {items, more: false};
+        };
+        await open();
+        if (failed) {
+          assert.equal(metric(), "取得失敗");
+          assert.match(content(main.querySelector(".read-problem")), failed === "requested" ? /依頼中/ : /引受け済/);
+          assert.match(content(main), failed === "requested" ? /合成案件2/ : /合成案件1/);
+          assert.equal(moving().length, failed === "requested" ? 0 : 1);
+          moved = true;
+          failure = null;
+          reads.length = 0;
+          await button(main, "もう一度読み込む").onclick();
+          assert.deepEqual(reads, ["requested", "accepted"], "only the two linked statuses are refreshed");
+        }
+        assert.equal(main.querySelector(".read-problem"), null);
+        assert.equal(metric(), "3");
+        assert.equal(moving().length, 1);
+        assert.match(content(moving()[0]), /引受け/);
+        assert.match(content(main), /合成案件1[\s\S]*合成案件2/);
+      }
+
+      for (const [key, label] of [["requested", "以前の依頼中を表示"], ["accepted", "以前の引受け済を表示"],
+        ["unlinked", "以前の患者未確定の投稿を表示"]]) {
+        let rejectPage;
+        sandbox.api = async (kind, params = {}) => {
+          if ((params.status || kind.split("/").pop()) !== key) return office(kind, params);
+          if (params.offset) return new Promise((_, reject) => {rejectPage = reject;});
+          return {items: [key === "unlinked" ? makeEvent(8, "urgent", 20, {project_id: 101, template_no: 6})
+            : caseRow(7, key)], more: true};
+        };
+        await open();
+        const oldPage = button(main, label).onclick();
+        await open();
+        rejectPage(deniedPage);
+        await oldPage;
+        assert.ok(main.querySelector(".hc-overview"), "a late refusal cannot replace the new office screen");
+        const page = button(main, label).onclick();
+        rejectPage(deniedPage);
+        await page;
+        assert.equal(main.querySelector(".hc-overview"), null);
+        assert.equal(main.querySelector("table"), null);
+        assert.match(content(main), /在宅協力薬局の記録を読み込めませんでした/);
+      }
+      sandbox.api = office;
+      assert.equal(h.posts.length, 0);
 
       // Denied office read fails closed.
       unlinkedError = Object.assign(new Error("forbidden"), {status: 403, code: "project_not_allowed"});
@@ -1204,6 +1330,79 @@ async function checkCoopContactDelivery() {
   } finally {h.restore();}
 }
 
+// A direct contact is saved while the separate new-case form is being prepared.
+async function checkCoopCaseReadiness() {
+  const h = rxWorkspaceHarness();
+  try {
+    const submit = form => form.onsubmit({preventDefault() {}});
+    let prepare, finishIncidents, failed = false, holdEnrollment = false;
+    const reads = [];
+    const read = async route => {
+      reads.push(route);
+      if (route.endsWith("/enrollment")) {
+        if (holdEnrollment) {
+          holdEnrollment = false;
+          await new Promise(resolve => {prepare = resolve;});
+        }
+        return {record: {patient_id: 1, version: 1, enrollment_id: 1, status: "active"}};
+      }
+      if (route.endsWith("/profile")) return {record: null};
+      if (route.endsWith("/incidents") && failed) {
+        await new Promise(resolve => {finishIncidents = resolve;});
+        throw new Error("合成の一時失敗");
+      }
+      return {items: [], more: false};
+    };
+    const section = h.run("coopPatientSection")(1, () => true, read);
+    await section.registerReady;
+    const add = button(section, "＋ 代行案件を登録する");
+    add.onclick();
+    const reason = section.querySelector('[name="reason"]'), form = reason.closest("form");
+    const save = button(form, "代行案件を登録");
+    h.type(form, "合成の臨時依頼", reason);
+    button(section, "＋ 直接連絡を記録").onclick();
+    const subject = section.querySelector('[name="subject"]'), contact = subject.closest("form");
+    h.type(contact, "合成の連絡", subject);
+    h.type(contact, "2026-12-31 09:00", contact.querySelector('[name="received_at"]'));
+    h.writes["pharmacy/cooperation/contact.create"] = ({values}) =>
+      ({ok: true, data: {record: {...values, contact_id: 7, version: 1}}});
+    h.writes["pharmacy/cooperation/case.create"] = ({values}) =>
+      ({ok: true, data: {record: {...values, case_id: 8, version: 1}}});
+
+    holdEnrollment = true;
+    const pending = submit(form);
+    await settle();
+    failed = true;
+    const saving = submit(contact);
+    await settle();
+    assert.equal(add.disabled, true);
+    assert.equal(save.getAttribute("aria-disabled"), "true");
+    prepare();
+    await pending;
+    await submit(form);
+    assert.equal(h.posts.length, 1, "neither the pending nor a second submit passes a reload in progress");
+    finishIncidents();
+    await saving;
+    assert.match(content(section.querySelector(".coop-part-incidents")), /読み込めませんでした/);
+    assert.equal(section.querySelector('[name="reason"]'), reason);
+    assert.equal(reason.value, "合成の臨時依頼");
+    assert.equal(save.getAttribute("aria-disabled"), "true");
+    reads.length = 0;
+    await submit(form);
+    assert.deepEqual(reads, []);
+    assert.equal(h.posts.length, 1);
+    failed = false;
+    await button(section.querySelector(".coop-part-incidents"), "もう一度読み込む").onclick();
+    assert.deepEqual(reads, ["hc/pharmacy/cooperation/incidents"]);
+    assert.equal(add.disabled, false);
+    assert.equal(save.getAttribute("aria-disabled"), null);
+    assert.equal(reason.value, "合成の臨時依頼");
+    await submit(form);
+    assert.deepEqual(h.posts.map(([path]) => path.split("/").pop()), ["contact.create", "case.create"]);
+    assert.equal(h.posts[1][1].values.reason, "合成の臨時依頼");
+  } finally {h.restore();}
+}
+
 async function checkCoopDraftRaces() {
   const h = rxWorkspaceHarness();
   try {
@@ -1383,6 +1582,7 @@ async function checkCooperationScreens() {
     await checkCoopContactDelivery();
     await checkCoopContactDeliveryReviewAndGuards();
     await checkCoopDraftRaces();
+    await checkCoopCaseReadiness();
     await checkCoopPanels(run, main);
   } finally {sandbox.api = originalApi;}
 }
