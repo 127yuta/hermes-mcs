@@ -276,6 +276,11 @@ def _retained(before, items, lines, withdrawals):
     return retained
 
 
+def check_retained(before, items, lines):
+    """取下げなしの訂正で before の記録を items のまま保てることを、保存と同じ照合で確かめる。"""
+    _retained(before, items, lines, [])
+
+
 def _matching_rows(original, revised, origin, current_origin):
     """各版の全行で重複を判定し、保存値の一致を先に使う。両版で分かるコードが違う行は結ばない。"""
     matches = {}

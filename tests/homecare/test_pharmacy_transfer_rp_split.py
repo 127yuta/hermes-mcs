@@ -135,15 +135,26 @@ class TransferSplit(TestCase):
             with self.subTest(position=position):
                 self.assert_refused(rows, position)
 
-    def test_splitting_is_not_saved_when_two_rows_differ_only_in_days_afterwards(self):
+    def test_no_plan_is_returned_when_the_record_could_not_be_saved(self):
+        # 同じ内容の2行は、片方を短縮するときも、別の薬の短縮で位置がずれるときも、記録を保てない。
+        a, b, *_ = self.lines
+        twins_after = [a, b, dict(b)]
+        twins_move = [b, a, dict(a)]
+        cases = (("marked_twin", twins_after, transfer(2, MOVED), 2),
+                 ("other_twin", twins_after, transfer(3, MOVED), 2),
+                 ("moved_twins", twins_move, transfer(2, MOVED), 1),
+                 ("moved_twins_ordinary", twins_move, _item(start="2026-12-01", role="continue", position=2), 1))
+        for name, lines, record, shortened in cases:
+            with self.subTest(name):
+                self.lines = lines
+                self.spec["days_by_line"] = [dict(position=shortened, days=21)]
+                self.select(medication_changes=[record])
+                before = self.db.total_changes
+                self.assertEqual(self.preview(), {"plan": None, "error": "rp_split.medication_changes"})
+                self.assertEqual(self.db.total_changes, before)
+
+    def test_twins_without_a_record_can_still_be_split(self):
         a, b, *_ = self.lines
         self.lines = [a, b, dict(b)]
-        for position in (2, 3):
-            with self.subTest(marked=position):
-                self.spec["days_by_line"] = [dict(position=2, days=21)]
-                plan, body = self.candidate(position)
-                before = self.db.total_changes
-                with self.assertRaises(ValueError) as caught:
-                    self.save(body)
-                self.assertEqual(caught.exception.fields, ["medication_withdrawals"])
-                self.assertEqual(self.db.total_changes, before)
+        self.select()
+        self.assertIsNone(self.preview()["error"])
