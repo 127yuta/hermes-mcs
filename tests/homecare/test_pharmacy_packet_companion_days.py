@@ -41,7 +41,8 @@ def _schedule(value, *numbers):
 
 
 class CompanionDoseDaysTest(TestCase):
-    def course(self, *instructions, a_timings=(PM,), b_days=2, b_prn=False, b_prn_end=DAYS[3], b_timings=(PM,)):
+    def course(self, *instructions, a_timings=(PM,), b_days=2, b_prn=False, b_prn_end=DAYS[3], b_timings=(PM,),
+               b_end=None):
         """A・Bを一包化して調剤した旧処方と、Aを初日の初回から中止する変更処方。"""
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -56,7 +57,8 @@ class CompanionDoseDaysTest(TestCase):
             actor=self.actor)
         lines = [line("合成薬A", 1, days=14, per_day=len(a_timings), timings=list(a_timings), started_on=DAYS[0],
                       drug_code="690000001"),
-                 line("合成薬B", 2, days=b_days, per_day=1, timings=list(b_timings), started_on=DAYS[0], drug_code="690000002")]
+                 line("合成薬B", 2, days=b_days, per_day=1, timings=list(b_timings), started_on=DAYS[0],
+                      ended_on=b_end, drug_code="690000002")]
         if b_prn:
             lines[1] = line("合成薬B", 2, form="2", usage="発熱時", days=None, times=3, per_day=None, timings=[PM],
                             started_on=DAYS[1], ended_on=b_prn_end, drug_code="690000002")
@@ -263,6 +265,31 @@ class CompanionDoseDaysTest(TestCase):
         self.assertEqual(self.companions(result), self.expected(()))
         self.assertEqual([(row["day"], row["reason"]) for row in result["pending"]],
                          [(day, "schedule_unknown") for day in DAYS[1:8]])
+
+    def test_titration_end_uses_the_instruction_then_the_recorded_line(self):
+        for first, last, days, expected_days in (
+            (None, None, None, 7), (0, None, None, 7), (0, None, 4, 7),
+            (None, 3, None, 4), (0, 3, None, 4),
+        ):
+            with self.subTest(first=first, last=last, calendar=days):
+                steps = [dict(starts_on=DAYS[i], ends_on=DAYS[i + 1], days=2,
+                              quantity=dict(amount=amount, unit="錠", basis="product", meaning="single"))
+                         for i, amount in ((0, "2"), (2, "1"))]
+                rule = _schedule(dict(pattern="titration", direction="decrease", steps=steps), 2)
+                if first is None:
+                    del rule["starts_on"]
+                if last is None:
+                    del rule["ends_on"]
+                else:
+                    rule["ends_on"] = DAYS[last]
+                if days:
+                    rule["value"]["calendar_days"] = days
+                self.course(rule, b_days=7, b_end=DAYS[6])
+                result = self.packets()
+                self.assertEqual(self.companions(result), self.expected(()))
+                self.assertEqual([(r["day"], r["timing"], r["reason"]) for r in result["pending"]],
+                                 [(d, PM, "schedule_unknown") for d in DAYS[:expected_days]])
+                self.assertIsNone(result["scheduled_dose_count"])
 
     def test_an_evening_instruction_cannot_end_morning_checks_on_an_untimed_line(self):
         rule = dict(_schedule(dict(pattern="daily"), 2), ends_on=DAYS[1])
