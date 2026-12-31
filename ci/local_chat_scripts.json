@@ -6135,6 +6135,7 @@
      "readProblem",
      "reviewAction",
      "tabbedPanels",
+     "watchActionFocus",
      "workspaceFetch"
     ],
     "homecare_registry.js": [
