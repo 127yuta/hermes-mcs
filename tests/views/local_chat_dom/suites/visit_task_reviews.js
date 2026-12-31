@@ -545,6 +545,30 @@ async function checkWorkDetailsAreCorrectedInPlace() {
 async function checkWorkChangedElsewhere() {
   await withWorkBoard(async h => {
     const box = await h.open();
+    Object.assign(h.rows[0], {version: 2, priority: "normal", due_date: "2026-12-31"});
+    h.answer = (review, input) => {input("title").value = "合成の保留した訂正"; return true;};
+    await h.press(1, "題名・優先度・期限を直す");
+    assert.equal(h.line(1), undefined);
+    assert.match(content(box), /変更は保存していません/);
+    h.answer = () => true;
+    await h.press(2, "済みにする");
+    assert.equal(h.line(1), undefined);
+    await button(box, "さらに表示").onclick();
+    await settle();
+    assert.match(content(h.line(1)), /変更は保存していません/);
+    assert.doesNotMatch(content(h.line(3)), /合成の保留した訂正|変更は保存していません/);
+    h.answer = (review, input) => {
+      assert.equal(input("title").value, "合成の保留した訂正");
+      assert.equal(input("due_date").value, "2026-12-31");
+      return true;
+    };
+    await h.press(1, "題名・優先度・期限を直す");
+    assert.deepEqual(h.posts.at(-1)[1], {id: 1, expected_version: 2, values: {title: "合成の保留した訂正"}});
+    assert.doesNotMatch(content(h.line(1)), /変更は保存していません/);
+  }, {size: 1, rows: [workRow(1, {priority: "high"}), workRow(2, {due_date: "2026-12-19"}),
+    workRow(3, {due_date: "2026-12-20"})]});
+  await withWorkBoard(async h => {
+    const box = await h.open();
     Object.assign(h.rows[0], {version: 4, due_date: "2026-12-25", assignee_staff_id: 2, assignee_name: "合成 二"});
     h.answer = (review, input) => {input("title").value = "合成の下書き"; return true;};
     await h.press(1, "題名・優先度・期限を直す");

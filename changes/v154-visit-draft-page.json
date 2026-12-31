@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "訪問業務の訂正が次ページへ移っても下書きを保つ",
+  "summary": "別の職員が優先度や期限を変えたために訂正対象が次のページへ移っても、同じ一覧で続きを開けば、変更内容を確認して入力を続けられます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "別の業務を保存しても訂正内容を保持し、同じ患者の同じ業務を再表示したときにだけ戻します。自動では保存しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_visit_tasks.js",
+    "tests/views/local_chat_dom/suites/visit_task_reviews.js"
+  ]
+}

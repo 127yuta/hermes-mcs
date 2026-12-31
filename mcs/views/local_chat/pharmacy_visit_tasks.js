@@ -494,6 +494,9 @@ async function outstandingWork(results, through, {staff, name}, current) {
   const params = scopeParams({through, ...(staff === "all" ? {} : {assignee: staff})});
   const work = el("div"), missing = el("div", null, "unrecorded-visits");
   const lines = () => [...work.querySelectorAll("li")];
+  // A new priority can move a refused edit beyond the pages already displayed. Keep it only in this list.
+  const conflicts = new Map();
+  const render = row => visitWorkRow(row, through, current, refresh, conflicts.get(row.work_item_id));
   let turn = 0;
   const read = async () => {
     const mine = ++turn, latest = () => mine === turn && current();
@@ -502,14 +505,14 @@ async function outstandingWork(results, through, {staff, name}, current) {
   };
   const refresh = async (id, conflict = null) => {
     const own = line => line.dataset.workItem === String(id), place = lines().findIndex(own);
+    if (!current()) return;
+    if (conflict && scopeAllowsPatient(conflict.patient)) conflicts.set(id, conflict);
+    else conflicts.delete(id);
     if (!await read()) return;
     const rows = lines(), kept = rows.find(own);
-    if (conflict) {
-      if (!scopeAllowsPatient(conflict.patient)) return;
-      if (!kept?.showConflict?.(conflict)) {
-        // A completed task or a new owner can remove the row from this filter.
-        work.prepend(el("p", conflict.notice, "state-note", {role: "status"}));
-      }
+    if (conflict && !kept && scopeAllowsPatient(conflict.patient)) {
+      // A completed task or a new owner can also remove the row from this filter.
+      work.prepend(el("p", conflict.notice, "state-note", {role: "status"}));
     }
     // The saved line, or the one that took its place. A reader who has moved on is left alone.
     const focused = document.activeElement;
@@ -519,7 +522,7 @@ async function outstandingWork(results, through, {staff, name}, current) {
     line.scrollIntoView({block: "nearest"});
   };
   const readWork = outstandingWorkPart(work, "訪問業務を取得できませんでした。",
-    offset => visitWorkPage({...params, order: "due"}, offset), row => visitWorkRow(row, through, current, refresh), read,
+    offset => visitWorkPage({...params, order: "due"}, offset), render, read,
     (data, ...list) => {
       if (staff === "all" && !Number.isSafeInteger(data.totals?.count)) throw new Error();
       return [el("h4", "未完了の訪問業務"),
@@ -591,7 +594,7 @@ const visitWorkDue = row => row.due_date ? longDay(row.due_date) : "なし";
 const visitWorkOwner = row => row.assignee_name || "未定";
 const visitWorkOpen = row => ["open", "in_progress", "blocked"].includes(row.status);
 
-function visitWorkRow(row, through, current, refresh) {
+function visitWorkRow(row, through, current, refresh, conflict) {
   const patient = row.patient_name + "（患者ID " + row.patient_id + "）";
   const facts = el("div"), item = el("li", null, "outstanding-visit", facts);
   item.tabIndex = -1;
@@ -605,12 +608,10 @@ function visitWorkRow(row, through, current, refresh) {
   if (!canWriteNonclinical() || !hc.actor) return item;
   const action = recordActions("訪問業務 " + row.title, () => refresh(row.work_item_id));
   let draft = {};
-  item.showConflict = conflict => {
-    if (conflict.patient !== row.patient_id) return false;
+  if (conflict?.patient === row.patient_id) {
     draft = conflict.draft;
     action.message.textContent = conflict.notice + "確かめてからもう一度操作してください。";
-    return true;
-  };
+  }
   // Another device was first. Show what is stored now beside what this line said; nothing is sent again by itself.
   const changed = async () => {
     const unread = "最新の内容を確認できませんでした。変更は保存していません。もう一度お試しください。";
