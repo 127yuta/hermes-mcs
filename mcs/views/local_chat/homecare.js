@@ -917,6 +917,7 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
   const name = keep ? $("patient-name").textContent : listed?.name || "患者";
   shell.heading(name, keep ? $("patient-meta").textContent : "患者情報", [], keep ? [strip] : [], `患者ID ${patientId}`);
   hcMain(el("p", "読込中…", "empty is-loading", {role: "status"}));
+  current.reloadForActor = () => showHcPatient(patientId, tab, section, onShown);
   const follow = section && (tab === "edit" || tab === "sheet") && watchActionFocus(document.activeElement, {reading: true});
   const requested = state.generation;
   let problem;
@@ -1128,7 +1129,12 @@ async function drawPatient(patientId, tab, current, section = "", listed = null,
     }
     if (hc.meta.modules?.some(({name}) => hc.modules[name]?.registerProfile)) params.profile = "1";
   } else if (tab === "profile" || tab === "visits" && !patientVisitTarget(section)) params[tab] = "1";
-  if (hc.actor != null && (tab === "sheet" || params.register || params.visits)) params.actor = hc.actor;
+  const personal = tab === "sheet" || params.register || params.visits;
+  if (hc.actor != null && personal) params.actor = hc.actor;
+  // The loading page asks again when the operator changes before the answer.
+  if (personal && current.reloadForActor && !hc.page.reloadForActor) {
+    Object.assign(hc.page, {reloadForActor: current.reloadForActor, loadsForActor: true});
+  }
   const primary = answer || (tab === "timeline" ? patientApi("hc/sheet-timeline", scopeParams(params))
     : tab === "sheet" ? patientApi("hc/sheet", scopeParams(fullSheet ? params : {...params, part: "overview"}))
     : patientApi("hc/patient", params));
@@ -2878,7 +2884,7 @@ async function initHomecare() {
       // An unowned draft on Today stays in place for the first operator.
       const refreshToday = hc.mode === "today" && hc.page && (hc.actor || !hasEditors(hc.page));
       const reloadForActor = hc.page?.isConnected && hc.page.reloadForActor &&
-        (refreshToday || hc.page.querySelector(".hc-sheet") || hc.actor && hasEditors(hc.page)) ? hc.page.reloadForActor : null;
+        (refreshToday || hc.page.loadsForActor || hc.page.querySelector(".hc-sheet") || hc.actor && hasEditors(hc.page)) ? hc.page.reloadForActor : null;
       // Input made before anyone was chosen belongs to whoever is chosen now: refresh around it, never rebuild it.
       const keepInput = !hc.actor && ["visits", "office"].includes(hc.mode) &&
         (hasEditors(hc.page) || [...hc.page?.querySelectorAll("form") || []].some(form => form.refreshActor));

@@ -1585,6 +1585,7 @@ async function checkLedgerTimeline() {
   assert.match(content(timeline), /合成投稿 4/);
   await checkSheetPost(patient);
   await checkSheetProgress(patient);
+  await checkPatientLoadOperator(patient);
   await checkSheetReread(patient);
   await checkChartTabSwitch(patient);
 }
@@ -1753,6 +1754,203 @@ async function checkSheetProgress(base) {
     sandbox.AbortController = previousController;
     sandbox.api = prev;
     Object.assign(home, old);
+  }
+}
+// A chart asked for under one operator is not drawn for the next: while it is still loading, choosing another reads it
+// again at once, and nothing waits for the earlier answer.
+async function checkPatientLoadOperator(base) {
+  const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
+  const home = run("hc"), nav = run("hcNav"), select = document.getElementById("hc-actor"), chosen = select.value;
+  const saved = {api: sandbox.api, AbortController: sandbox.AbortController, startNotificationCenter: sandbox.startNotificationCenter,
+    setTimeout: sandbox.setTimeout};
+  const old = Object.fromEntries(["scope", "scopeResolved", "readOnly", "enabled", "actor", "staff", "patient", "mode", "page", "meta"]
+    .map(key => [key, home[key]]));
+  const {registerView, drawSheet, patientEditor, loadProfileFields} = nav;
+  let calls, drawn;
+  const next = () => new Promise(setImmediate);
+  const opened = () => new Promise(done => setTimeout(done, 60));  // Another patient's read waits out a quick selection.
+  const reply = (id, extra = {}) => ({patient: {...base, patient_id: id, version: 2}, mcs: {project_id: null, kind: null, since: null}, history: [], ...extra});
+  const charts = () => calls.filter(call => ["hc/patient", "hc/sheet"].includes(call.kind));
+  const asked = () => charts().map(({params}) => [params.patient, params.actor ?? null]);
+  const answer = async (call, extra) => {call.resolve(reply(call.params.patient, extra)); await next(); await next();};
+  const choose = async id => {select.value = id; select.onchange(); await next();};  // Not the read that follows it.
+  const start = async (tab, {actor = 1, patient = 1} = {}) => {
+    calls = []; drawn = []; home.actor = actor; home.mode = "patients"; select.value = String(actor ?? "");
+    run("stopPatientReads()");
+    run("showHcPatient")(patient, tab); await next();
+    assert.equal(charts().length, 1);
+    return {first: charts()[0]};
+  };
+  const waiting = () => Boolean(home.page.querySelector(".is-loading"));
+  try {
+    Object.assign(home, {scope: "all", scopeResolved: null, enabled: true, readOnly: false, meta: {...home.meta, modules: []},
+      staff: [{staff_id: 1, active: true}, {staff_id: 2, active: true}, {staff_id: 3, active: false}]});
+    sandbox.AbortController = AbortController;
+    sandbox.startNotificationCenter = () => {};
+    sandbox.setTimeout = setTimeout;
+    sandbox.api = (kind, params = {}, options = {}) => new Promise((resolve, reject) =>
+      calls.push({kind, params: {...params}, signal: options.signal, resolve, reject}));
+    const draw = tab => (id, data) => {
+      drawn.push([tab, data.patient.patient_id, data.answerFor, home.actor]);
+      return document.createElement("div");
+    };
+    nav.registerView = draw("edit");
+    nav.drawSheet = data => {run("hcMain")(draw("sheet")(null, data));};
+    nav.loadProfileFields = async () => ({});
+    nav.patientEditor = () => {drawn.push(["profile"]); return document.createElement("div");};
+    const missed = [];
+    const check = async (name, body) => {try {await body();} catch (error) {missed.push(`${name}: ${error.message} ${JSON.stringify([asked(), drawn])}`);}};
+
+    for (const tab of ["edit", "sheet"]) {
+      await check(`${tab} 交代`, async () => {
+        const {first} = await start(tab);
+        await choose("2");
+        assert.deepEqual(asked(), [[1, 1], [1, 2]]);
+        assert.ok(first.signal.aborted, "the earlier read is stopped");
+        // The earlier answer has not come, and is not waited for.
+        await answer(charts()[1], {answerFor: 2});
+        assert.deepEqual(drawn, [[tab, 1, 2, 2]]);
+        assert.equal(waiting(), false);
+        await answer(first, {answerFor: 1});
+        assert.equal(drawn.length, 1);
+      });
+      await check(`${tab} A→B→A`, async () => {
+        const {first} = await start(tab);
+        await choose("2"); await choose("1");
+        assert.deepEqual(asked(), [[1, 1], [1, 2], [1, 1]]);
+        await answer(charts()[1], {answerFor: 2}); await answer(first, {answerFor: 1});
+        assert.deepEqual(drawn, []);
+        assert.equal(waiting(), true);
+        await answer(charts()[2], {answerFor: 1});
+        assert.deepEqual(drawn, [[tab, 1, 1, 1]]);
+        assert.equal(waiting(), false);
+      });
+      await check(`${tab} 失敗`, async () => {
+        const {first} = await start(tab);
+        await choose("2");
+        first.reject(new Error("合成の遅れた失敗")); await next();
+        assert.doesNotMatch(content(panel), /読み込めませんでした/);
+        charts()[1].reject(new Error("合成の失敗")); await next(); await next();
+        assert.match(content(panel), /読み込めませんでした/);
+        assert.equal(waiting(), false);
+        button(panel, "もう一度読み込む").onclick(); await next();
+        assert.deepEqual(asked().at(-1), [1, 2]);
+        await answer(charts().at(-1), {answerFor: 2});
+        assert.deepEqual(drawn, [[tab, 1, 2, 2]]);
+      });
+      await check(`${tab} 別患者`, async () => {
+        const {first} = await start(tab);
+        await choose("2");
+        run("showHcPatient")(2, tab); await opened();
+        assert.deepEqual(asked(), [[1, 1], [1, 2], [2, 2]]);
+        await answer(charts()[2], {answerFor: 2}); await answer(charts()[1], {answerFor: 2}); await answer(first, {answerFor: 1});
+        assert.deepEqual(drawn, [[tab, 2, 2, 2]]);
+        await choose("1");
+        assert.equal(asked().filter(([patient]) => patient === 1).length, 2, "the chart that was left is not read again");
+      });
+      await check(`${tab} 職員未選択から`, async () => {
+        const {first} = await start(tab, {actor: null});
+        await choose("2");
+        assert.deepEqual(asked(), [[1, null], [1, 2]]);
+        await answer(charts()[1], {answerFor: 2}); await answer(first, {answerFor: null});
+        assert.deepEqual(drawn, [[tab, 1, 2, 2]]);
+      });
+      // Nothing changes hands: the read that is running is the one that is drawn.
+      await check(`${tab} 交代なし`, async () => {
+        for (const id of ["1", "3"]) {
+          const {first} = await start(tab);
+          await choose(id);
+          assert.equal(home.actor, 1);
+          assert.equal(first.signal.aborted, false);
+          await answer(first, {answerFor: 1});
+          assert.deepEqual(drawn, [[tab, 1, 1, 1]]);
+          assert.deepEqual(asked(), [[1, 1]]);
+        }
+      });
+    }
+    await check("訪問・業務", async () => {
+      await start("visits");
+      await choose("2");
+      assert.deepEqual(asked(), [[1, 1], [1, 2]]);
+    });
+    await check("職員を未選択に戻す", async () => {
+      const {first} = await start("edit");
+      await choose("");
+      assert.deepEqual(asked(), [[1, 1], [1, null]]);
+      await answer(first, {answerFor: 1}); await answer(charts()[1], {answerFor: null});
+      assert.deepEqual(drawn, [["edit", 1, null, null]]);
+    });
+    // The list inside a card that a work row asked for is still the place that opens.
+    await check("業務から開いた子の一覧", async () => {
+      home.meta = {...home.meta, modules: [{name: "synthetic"}]};
+      home.modules.synthetic = {registerParents: {child: "parent"}, registerWork: ["parent"]};
+      const card = document.createElement("section"), panel = document.createElement("details");
+      card.dataset.registerSection = "parent"; panel.dataset.registerChild = "child";
+      panel.append(document.createElement("summary")); card.append(panel);
+      const view = nav.registerView;
+      nav.registerView = (...args) => {const root = view(...args); root.append(card); return root;};
+      try {
+        calls = []; drawn = []; home.actor = 1; select.value = "1";
+        run("stopPatientReads()");
+        run("showHcPatient")(1, "edit", "child", null, null, {patient: 1, current: () => home.actor === 1}); await next();
+        select.value = "2";
+        const switched = select.onchange(); await next();
+        assert.deepEqual(asked(), [[1, 1], [1, 2]]);
+        await answer(charts()[1], {answerFor: 2}); await switched;
+        assert.deepEqual(drawn, [["edit", 1, 2, 2]]);
+        assert.equal(panel.open, true);
+      } finally {
+        nav.registerView = view;
+        delete home.modules.synthetic;
+        home.meta = {...home.meta, modules: []};
+      }
+    });
+    // An open sheet that reads itself again is not a loading page.
+    await check("表示中の再読込", async () => {
+      const {first} = await start("sheet");
+      await answer(first, {answerFor: 1});
+      const again = () => {}, turn = Object.assign(() => true, {reloadForActor() {}});
+      home.page.reloadForActor = again;
+      run("drawPatient")(1, "sheet", turn, "", null, true); await next();
+      assert.equal(home.page.reloadForActor, again);
+      assert.equal(Boolean(home.page.loadsForActor), false);
+    });
+    // Input in progress is asked about first; staying keeps the read and the operator.
+    await check("確認中", async () => {
+      const {first} = await start("edit");
+      const leave = sandbox.leaveEditors; let proceed;
+      sandbox.leaveEditors = (_root, change) => {proceed = change;};
+      try {
+        await choose("2");
+        assert.equal(home.actor, 1);
+        assert.equal(String(select.value), "1");
+        assert.deepEqual(asked(), [[1, 1]]);
+        assert.equal(first.signal.aborted, false);
+        proceed(); await next();
+        assert.deepEqual(asked(), [[1, 1], [1, 2]]);
+      } finally {sandbox.leaveEditors = leave;}
+    });
+    // This answer does not depend on the operator.
+    await check("職員によらない画面", async () => {
+      const {first} = await start("profile");
+      await choose("2");
+      assert.deepEqual(asked(), [[1, null]]);
+      assert.equal(first.signal.aborted, false);
+    });
+    await check("別画面", async () => {
+      const {first} = await start("edit");
+      run("hcScreen")(); run("hcMain")(document.createElement("div")); home.mode = "facilities";
+      await choose("2"); await answer(first, {answerFor: 1});
+      assert.deepEqual(asked(), [[1, 1]]);
+      assert.deepEqual(drawn, []);
+    });
+    assert.deepEqual(missed, []);
+  } finally {
+    run("stopPatientReads()");
+    Object.assign(sandbox, saved);
+    Object.assign(nav, {registerView, drawSheet, patientEditor, loadProfileFields});
+    Object.assign(home, old);
+    select.value = chosen;
   }
 }
 // A re-read of an open sheet keeps it until the new one has arrived: offline it is all the reader has.
