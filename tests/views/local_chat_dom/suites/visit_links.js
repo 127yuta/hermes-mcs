@@ -655,6 +655,174 @@ async function checkNextRound() {
   });
 }
 
+// A move inside one chart, as a link of the register makes it, is still the trip that opened the chart.
+async function checkChartWayBack() {
+  await withLists(async h => {
+    const {hc} = h, nav = run("hcNav"), state = run("state"), prior = {...state}, listKind = document.body.dataset.listKind;
+    const drawn = Object.fromEntries(["showPatientsScreen", "loadHcPatients", "renderScreenNav", "writeScreenHash"].map(name => [name, sandbox[name]]));
+    const heading = document.getElementById("patient-chips");
+    const returns = (patient = 11) => {
+      run("patientHeading")({patient_id: patient, name: "合成 患者" + patient, status: "active"}, "edit");
+      return heading.querySelectorAll("button").filter(node => /戻る$/.test(node.textContent) && !node.hidden);
+    };
+    const labels = patient => returns(patient).map(node => node.textContent);
+    const go = options => nav.setScreen("patients", options);
+    const inside = [{patient: 11, tab: "visits", section: {visit: 7, date: DAY}}, {patient: 11, tab: "edit", section: "prescriptions"}];
+    const facility = {facility_id: 5, name: "見本ホーム"};
+    const starts = {
+      "見本ホームのボードへ戻る": () => {hc.mode = "facilities"; run("openFacilityResident")(facility, 11);},
+      "見本ホームの申し送り項目へ戻る": () => {hc.mode = "facilities"; run("openFacilityResident")(facility, 11, "", {day: DAY, unit: "6"});},
+      "訪問予定に戻る": () => {hc.mode = "visits"; run("openPatient")(11, {back: {screen: "visits", visitId: 7, date: DAY, created: 1007}});},
+    };
+    try {
+      for (const name of Object.keys(drawn)) sandbox[name] = async () => {};
+      sandbox.setScreen = (...args) => nav.setScreen(...args);
+      Object.assign(hc, {page: null, patient: null, day: DAY});
+      for (const [label, start] of Object.entries(starts)) {
+        for (const away of [
+          () => go({patient: 12}), () => go({directory: true}), () => nav.setScreen("collab"),
+          () => {hc.actor = 2;}, () => {hc.scope = "mine"; hc.scopeResolved = {patients: [11], projects: []};}]) {
+          Object.assign(hc, {actor: 1, scope: "all", scopeResolved: null});
+          start();
+          assert.deepEqual(labels(), [label]);
+          for (const step of inside) {
+            await go(step);
+            assert.deepEqual(labels(), [label], `${label}: ${step.section.visit ? "訪問記録" : "処方"}`);
+          }
+          assert.deepEqual(labels(12), [], "another patient has no way back");
+          const [old] = returns();
+          await away();
+          if (hc.patient !== 11) await go({patient: 11});
+          assert.deepEqual(labels(), [], label + "は移動先が変わると消える");
+          if (hc.actor !== 1 || hc.scope !== "all") {
+            const mode = hc.mode;
+            await old.onclick();
+            assert.equal(hc.mode, mode, "a button left from before does nothing");
+          }
+        }
+      }
+      // Three steps later, the facility still opens on the resident who was chosen.
+      Object.assign(hc, {actor: 1, scope: "all", scopeResolved: null});
+      starts["見本ホームの申し送り項目へ戻る"]();
+      for (const step of inside) await go(step);
+      let shown;
+      const {showFacilities} = sandbox;
+      sandbox.showFacilities = () => {shown = structuredClone(hc.facilityView);};
+      try {await returns()[0].onclick();} finally {sandbox.showFacilities = showFacilities;}
+      assert.equal(hc.mode, "facilities");
+      assert.deepEqual([shown.returning, shown.back.patient_id, {...shown.back.sheet}], [true, 11, {day: DAY, unit: "6"}]);
+    } finally {
+      Object.assign(sandbox, drawn);
+      Object.assign(state, prior);
+      if (hc.mode) run("shell").setMode(hc.mode, "");
+      if (listKind === undefined) delete document.body.dataset.listKind; else document.body.dataset.listKind = listKind;
+      heading.replaceChildren();
+    }
+  });
+}
+
+// A photo or paper found by the search is looked up again in this patient's own list, and never opened by itself.
+async function checkFileSearchHit() {
+  await withLists(async h => {
+    const layout = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = () => ({top: 0, bottom: 0});
+    const {hc} = h, search = document.getElementById("open-search-all"), name = document.getElementById("patient-name"), posts = [];
+    const patient = {patient_id: 7, name: "合成 患者7", status: "active", version: 2, conditions: [], keypersons: []};
+    const mcs = {project_id: null, kind: null, since: null};
+    const file = (id, extra = {}) => ({file_id: id, patient_id: 7, title: "合成の同じ題名", kind: "document", format: "pdf", size: 620,
+      added_at: 1, withdrawn_at: null, ...extra});
+    let files = [], details = null;
+    const answer = () => ({patient: {patient_id: 7, version: 2}, mcs, sheet_revision: "61:" + DAY, team: [], next_visits: [], recent_visits: [],
+      professionals: [], files, modules: {}});
+    h.answers["hc/sheet"] = ({part}) => part === "overview" ? {patient, mcs, profile_sections: [], sheet_revision: "61:" + DAY} :
+      details ? details() : answer();
+    h.answers["hc/audio-consent"] = () => ({patient_id: 7, consent: null, history: [], recording_enabled: false, choices: {recipient: {}, recording: {}}});
+    h.answers["hc/patient-collab"] = () => ({patient_id: 7, messages: [], tasks: []});
+    h.answers["hc/patient-tags"] = () => ({patient_id: 7, tags: [], tag_ids: [], choices: [], limit: 5, revision: "0:"});
+    sandbox.hcPost = async (...args) => {posts.push(args);};
+    sandbox.setScreen = (screen, options) => {
+      assert.equal(screen, "patients");
+      hc.mode = "patients";
+      return run("showHcPatient")(options.patient, options.tab, options.section, options.onShown, null, options.workTarget);
+    };
+    const hit = {source: "files", patient_id: 7, file_id: 31};
+    const start = (item = hit) => {
+      hc.patient = null;
+      search.rememberSearch("合成", "all", "relevance", null);
+      name.focus();
+      return run("searchHitAction")(item)();
+    };
+    const open = async item => {await start(item); await settle(); return document.activeElement;};
+    const text = () => content(h.page());
+    const marks = () => h.page().querySelectorAll("div").filter(node => node.classList.contains("register-search-hit")).length;
+    const gone = /検索した写真・書類を現在の一覧で確認できませんでした。/;
+    try {
+      run("installCareSearch()");
+      files = [file(32), file(31), file(30)];
+      const focus = await open();
+      const row = focus.closest(".file-row");
+      assert.equal(row?.dataset.fileId, "31");
+      assert.match(content(row), /検索した写真・書類[\s\S]*検索結果に戻る/);
+      assert.equal(marks(), 1);
+      assert.equal(document.querySelectorAll("dialog").length, 0, "the file itself stays closed");
+      // Withdrawn since the search. The one with the same title does not stand in for it.
+      for (const left of [[file(32)], []]) {
+        files = left;
+        const note = await open();
+        assert.match(text(), gone);
+        assert.ok(h.page().querySelector(".care-search-back"));
+        assert.equal(marks(), 0);
+        assert.equal(note.closest(".file-row"), null);
+      }
+      // A failed read is not a missing record. The retry looks for the same one.
+      files = [file(32), file(31)];
+      details = () => {throw new Error("合成の失敗");};
+      await open();
+      assert.match(text(), /取得できませんでした/);
+      assert.doesNotMatch(text(), gone);
+      assert.ok(h.page().querySelector(".care-search-back"), "the results stay within reach");
+      details = null;
+      await h.page().querySelector(".sheet-loading").querySelector(".read-problem").querySelector("button").onclick();
+      await settle();
+      assert.equal(document.activeElement.closest(".file-row")?.dataset.fileId, "31");
+      // The list itself could not be read, inside a sheet that could.
+      files = null;
+      await open();
+      assert.match(text(), /写真・書類の一覧を読み込めませんでした/);
+      assert.doesNotMatch(text(), gone);
+      files = [file(31)];
+      // Late answers: another place of focus, another operator, another chart.
+      for (const change of ["focus", "actor", "patient"]) {
+        let finish;
+        details = () => new Promise(resolve => {finish = resolve;});
+        const pending = start();
+        await settle();
+        const elsewhere = new Element("input");
+        document.body.append(elsewhere);
+        if (change === "focus") elsewhere.focus();
+        else if (change === "actor") hc.actor = 2;
+        else hc.patient = 8;
+        const before = document.activeElement;
+        finish(answer());
+        await pending; await settle();
+        assert.equal(document.activeElement, before, change);
+        assert.equal(marks(), 0, change);
+        elsewhere.remove();
+        hc.actor = 1;
+      }
+      // The range was withdrawn: nothing of the patient stays.
+      details = () => {throw Object.assign(new Error("合成"), {code: "bad_scope"});};
+      await open();
+      assert.equal(hc.patient, null);
+      assert.doesNotMatch(text(), /合成 患者7|検索した写真/);
+      assert.deepEqual(posts, []);
+    } finally {
+      search.takeSearch?.();
+      if (layout) Element.prototype.getBoundingClientRect = layout; else delete Element.prototype.getBoundingClientRect;
+    }
+  });
+}
+
 module.exports = [
   collected("a list opens one visit whatever its staff or status", checkOneVisit),
   collected("a moved or missing visit is explained on its list", checkMovedOrMissing),
@@ -672,4 +840,6 @@ module.exports = [
   collected("the way back to the month", checkMonthReturn),
   collected("a past visit of any status is opened from the month", checkMonthPastVisits),
   collected("only the facility's own next round is opened", checkNextRound),
+  collected("a chart keeps its way back through its own parts", checkChartWayBack),
+  collected("a photo or paper found by the search", checkFileSearchHit),
 ];

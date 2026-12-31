@@ -324,22 +324,8 @@ function openFacilityResident(facility, patientId, tab = "", sheet = null) {
   // An editor left open asks first; the way back is recorded only for the move that actually happens.
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openFacilityResident(facility, patientId, tab, sheet));
   facilityPlace().back = {facility_id: facility.facility_id, patient_id: patientId, scroll: scroller().scrollTop, ...(sheet ? {sheet} : {})};
-  const opened = setScreen("patients", {patient: patientId, fromPatient: true, ...(tab ? {tab} : {})});
-  // Any later screen change moves the request counter on, so the way back lasts only while this chart is shown.
-  hc.facilityReturn = {facility_id: facility.facility_id, name: `${facility.name}の${sheet ? "申し送り項目" : "ボード"}`, patient_id: patientId, request: state.patientRequest};
-  return opened;
-}
-function facilityReturnAction(patientId) {
-  const from = hc.facilityReturn;
-  if (!from || from.patient_id !== patientId || from.request !== state.patientRequest) return [];
-  // The screen change moves the request counter on before the board draws, so the return is marked here, while this
-  // chart is still the one the way back belongs to.
-  const back = () => {
-    if (hasEditors(hc.page)) return leaveEditors(hc.page, back);
-    facilityPlace().returning = hc.facilityReturn === from && from.request === state.patientRequest;
-    return setScreen("facilities");
-  };
-  return [el("button", `${from.name}へ戻る`, "button facility-return", {type: "button", onclick: back})];
+  return openPatient(patientId, {...(tab ? {tab} : {}),
+    back: {screen: "facilities", label: `${facility.name}の${sheet ? "申し送り項目" : "ボード"}へ戻る`}});
 }
 // Opens one round of this facility on its own day, where it is looked up again. ``panel`` is the part to come back to.
 function openFacilityRound(facility, {round_id, round_date, created_at, visits}, panel = "board") {
@@ -844,5 +830,8 @@ function facilityCandidateCard(group) {
   };
   return form;
 }
-hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: ({facility} = {}) => showFacilities(facility), available: () => hc.enabled, listKind: "hc"});
-hcNav.facilityReturnAction = (...args) => facilityReturnAction(...args);
+hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: ({facility, chartReturn} = {}) => {
+  // Only the return button on the chart asks for the row again. The navigation opens the facility at its top.
+  if (chartReturn) facilityPlace().returning = true;
+  return showFacilities(facility);
+}, available: () => hc.enabled, listKind: "hc"});

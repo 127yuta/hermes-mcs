@@ -2314,7 +2314,7 @@ async function checkFacilityBoard() {
       {patient_id: 12, name: "合成 太郎", display_name: "合成 太郎（202）", room_label: "202", unit_id: 5, state: "ok", project_id: 2, waiting: 0, complete: true, open: {}, status: "", absence_kind: null, days: cells("complete")},
       {patient_id: 13, name: "見本 次郎", display_name: "見本 次郎", room_label: "301", unit_id: 6, state: "ok", project_id: 3, waiting: 0, complete: false, open: {}, status: "", absence_kind: "hospital", days: cells("incomplete")},
       {patient_id: 14, name: "見本 三郎", display_name: "見本 三郎", room_label: "", unit_id: null, state: "unlinked", project_id: null, waiting: null, complete: false, open: null, status: "", absence_kind: null, days: []}]};
-  run("hc.facilityView = null; hc.facilityReturn = null");
+  run("hc.facilityView = null; hc.chartOrigin = null");
   const view = run("facilityBoardView(boardData)");
   const text = content(view);
   assert.match(text, /北棟[\s\S]*入居 2人・確認項目あり 1人（2件）/);
@@ -2437,30 +2437,34 @@ async function checkFacilityBoard() {
   assert.ok(!card.querySelector(".facility-next-round"));
   // From the board: a resident's chart, with a way back that lasts only for that chart.
   const moves = [], savedSetScreen = sandbox.setScreen;
-  sandbox.setScreen = (key, options = {}) => {run("++state.patientRequest"); moves.push([key, {...options}]);};
+  sandbox.setScreen = (key, options = {}) => {run("hc").chartOrigin = options.chartOrigin || null; moves.push([key, {...options}]);};
+  const chartMove = (patient, extra = {}) => {
+    const [key, {chartOrigin, ...options}] = moves.pop();
+    assert.deepEqual([key, options, chartOrigin.screen, chartOrigin.patientId], ["patients", {patient, fromPatient: true, ...extra}, "facilities", patient]);
+  };
+  const headingReturns = patient_id => {
+    sandbox.chartPatient = {patient_id, name: "合成 花子", kana: "", birth_date: null, status: "active"};
+    run('patientHeading(chartPatient, "sheet")');
+    delete sandbox.chartPatient;
+    return document.getElementById("patient-chips").querySelectorAll(".notice-return");
+  };
   run("scroller().scrollTop = 640");
   card.querySelector('.board-person[data-patient-id="11"]').onclick();
-  assert.deepEqual(moves.pop(), ["patients", {patient: 11, fromPatient: true}]);
+  chartMove(11);
   assert.deepEqual(run("JSON.stringify(hc.facilityView.back)"), JSON.stringify({facility_id: 2, patient_id: 11, scroll: 640}));
-  assert.equal(run("facilityReturnAction(11)")[0].textContent, "見本ホームのボードへ戻る");
-  assert.equal(run("facilityReturnAction(12)").length, 0, "another patient's chart has no way back");
+  assert.equal(headingReturns(12).length, 0, "another patient's chart has no way back");
   // The patient heading itself carries the button (homecare.js patientHeading).
-  run('patientHeading({patient_id: 11, name: "合成 花子", kana: "", birth_date: null, status: "active"}, "sheet")');
-  const headingButtons = () => document.getElementById("patient-chips").querySelectorAll(".facility-return").length +
-    document.getElementById("heading-actions").querySelectorAll(".facility-return").length;
-  assert.equal(headingButtons(), 1);
-  run("facilityReturnAction(11)")[0].onclick();
-  assert.deepEqual(moves.pop(), ["facilities", {}]);
-  assert.equal(run("hc.facilityView.returning"), true, "only the return button marks the trip back");
-  assert.equal(run("facilityReturnAction(11)").length, 0, "the way back ends with the next screen change");
-  run('patientHeading({patient_id: 11, name: "合成 花子", kana: "", birth_date: null, status: "active"}, "sheet")');
-  assert.equal(headingButtons(), 0);
+  const [back, ...rest] = headingReturns(11);
+  assert.deepEqual([back.textContent, rest.length], ["見本ホームのボードへ戻る", 0]);
+  back.onclick();
+  assert.deepEqual(moves.pop(), ["facilities", {chartReturn: true}]);
+  assert.equal(headingReturns(11).length, 0, "the way back ends with the next screen change");
   // An unlinked resident's row says what to do next and opens that chart's 登録内容.
   const guide = card.querySelector(".facility-row-guide");
   assert.equal(content(guide).trim(), "登録内容を開く");
   assert.match(guide.querySelector("button").title, /MCSの部屋を対応付ける/);
   guide.querySelector("button").onclick();
-  assert.deepEqual(moves.pop(), ["patients", {patient: 14, fromPatient: true, tab: "edit"}]);
+  chartMove(14, {tab: "edit"});
   // With a planned round, the summary opens that round and comes back to its own line.
   const planned = run('facilityCard({...facility, next_round: {round_id: 31, facility_id: facility.facility_id, round_date: "2026-11-20", start_time: "10:00", unit_name: "北棟"}}, [], "board", null)');
   await tick();
@@ -2480,8 +2484,8 @@ async function checkFacilityBoard() {
   Object.assign(run("hc.facilityView"), {back: null, returning: false});
   // From 申し送り項目 the way back names that panel and keeps its day and unit.
   run('openFacilityResident(facility, 11, "", {day: "2026-11-19", unit: "5"})');
-  assert.deepEqual(moves.pop(), ["patients", {patient: 11, fromPatient: true}]);
-  assert.equal(run("facilityReturnAction(11)")[0].textContent, "見本ホームの申し送り項目へ戻る");
+  chartMove(11);
+  assert.equal(headingReturns(11)[0].textContent, "見本ホームの申し送り項目へ戻る");
   assert.equal(run("JSON.stringify(hc.facilityView.back.sheet)"), JSON.stringify({day: "2026-11-19", unit: "5"}));
   sandbox.setScreen = savedSetScreen;
   sandbox.boardData.snapshot = {generation_id: "g", generated_at: 1793664600};
@@ -2527,13 +2531,13 @@ async function checkFacilityBoard() {
     throw new Error(`unexpected ${kind}`);
   };
   run('hc.facilityView = {id: 2, panel: "board", board: {facility_id: 2, unit: "5", filter: "waiting"}, back: {facility_id: 2, patient_id: 11, scroll: 480}}');
-  run('hc.facilityReturn = {facility_id: 2, name: "見本ホーム", patient_id: 11, request: state.patientRequest}');
   run("scroller().scrollTop = 0; hc.facilitySort = 'name'");
-  // The real order: the screen change moves the request counter on, then the board draws.
-  const realSetScreen = sandbox.setScreen;
-  sandbox.setScreen = key => {assert.equal(key, "facilities"); run("++state.patientRequest; scroller().scrollTop = 0"); return run("showFacilities()");};
-  await run("facilityReturnAction(11)")[0].onclick();
-  sandbox.setScreen = realSetScreen;
+  // As the return button on the chart does, through the screen's own registration.
+  const comeBackToFacility = () => {
+    run("scroller().scrollTop = 0");
+    return run("hcScreens").definition("facilities").show({chartReturn: true});
+  };
+  await comeBackToFacility();
   await tick();
   const names = () => page.querySelectorAll(".facility-card").map(node => node.querySelector("strong").textContent);
   const opened = page.querySelectorAll(".facility-card").filter(node => node.open);
@@ -2603,10 +2607,9 @@ async function checkFacilityBoard() {
   // Arriving by the navigation while that chart was shown: the facility and panel open again, but neither the
   // scroll nor the focus comes back.
   run('hc.facilityView.back = {facility_id: 2, patient_id: 11, scroll: 480}');
-  run('hc.facilityReturn = {facility_id: 2, name: "見本ホーム", patient_id: 11, request: state.patientRequest}');
   document.activeElement = null;
-  run("++state.patientRequest; scroller().scrollTop = 0");
-  await run("showFacilities()");
+  run("scroller().scrollTop = 0");
+  await run("hcScreens").definition("facilities").show();
   await tick();
   assert.equal(run("scroller().scrollTop"), 0, "the navigation does not restore the board's scroll");
   assert.equal(document.activeElement, null, "nor the focus on the resident");
@@ -2628,10 +2631,7 @@ async function checkFacilityBoard() {
       answers = reads; asked.length = 0; document.activeElement = null;
       sandbox.sheetLeft = left;
       run('hc.facilityView = {id: 2, panel: "sheet", board: null, returning: false, back: {facility_id: 2, patient_id: 12, scroll: 360, sheet: sheetLeft}}');
-      run('hc.facilityReturn = {facility_id: 2, name: "見本ホームの申し送り項目", patient_id: 12, request: state.patientRequest}');
-      sandbox.setScreen = key => {assert.equal(key, "facilities"); run("++state.patientRequest; scroller().scrollTop = 0"); return run("showFacilities()");};
-      await run("facilityReturnAction(12)")[0].onclick();
-      sandbox.setScreen = realSetScreen;
+      await comeBackToFacility();
       await tick();
       return page.querySelector(".facility-sheet");
     };
@@ -2667,7 +2667,7 @@ async function checkFacilityBoard() {
     assert.equal(document.activeElement, null);
     sandbox.api = before;
     delete sandbox.sheetLeft;
-    run('hc.facilityView = null; hc.facilityReturn = null');
+    run('hc.facilityView = null; hc.chartOrigin = null');
   }
   // A scope-bound read may still be pending when the actor changes, including A -> B -> A.
   {

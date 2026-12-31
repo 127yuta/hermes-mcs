@@ -93,7 +93,11 @@ function visitHistory(visitId, current, label = "この訪問の変更履歴", c
   return historyDetails(label, async (valid, reload) => {
     const shown = new Set();
     const read = async offset => {
-      const page = await api("hc/history/visit", {id: visitId, ...(offset && {offset})});
+      const page = await api("hc/history/visit", {id: visitId, ...(offset && {offset})}).catch(error => {
+        // The first page is read again, so a refusal replaces the rows already shown.
+        if (offset && valid() && patientReadDenied(error)) reload();
+        throw error;
+      });
       if (!Array.isArray(page?.items) || page.items.some(item => item.entity_id !== visitId)) {
         throw new Error("訪問番号が一致しません。画面を更新してください。");
       }
@@ -110,10 +114,14 @@ hcNav.visitHistory = (...args) => visitHistory(...args);
 function historyCard(patientId, current) {
   const title = "訪問予定の変更履歴";
   const box = el("div");
+  const read = page => api("hc/history/patient", {patient: patientId, ...page}).catch(error => {
+    if (current() && box.isConnected && patientReadDenied(error)) invalidatePatient();
+    throw error;
+  });
   const show = async () => {
     box.replaceChildren(el("p", "変更履歴を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
-      const first = await api("hc/history/patient", {patient: patientId});
+      const first = await read();
       if (!current() || !box.isConnected) return;
       const list = el("div", null, "visit-changes");
       if (!first.items.length) {
@@ -121,7 +129,7 @@ function historyCard(patientId, current) {
         return;
       }
       const pages = historyPages(list, first, item => visitHistoryEntry(item, current),
-        offset => api("hc/history/patient", {patient: patientId, offset, through: first.through}),
+        offset => read({offset, through: first.through}),
         "以前の変更を表示", current);
       box.replaceChildren(list, pages);
       if (document.activeElement === document.body) list.querySelector("summary").focus({preventScroll: true});
@@ -172,7 +180,12 @@ async function drawSheet(data, current, pending, full) {
     } catch (error) {
       if (!active()) return;
       if (patientScopeDenied(error)) return invalidatePatient();
-      loading.replaceChildren(readProblem(sections + "を取得できませんでした。", null, read));
+      loading.replaceChildren(readProblem(sections + "を取得できませんでした。", null, async () => {
+        const {afterRetry} = loading;
+        await read();
+        // The retry may have rebuilt the whole sheet for the same reader.
+        if (sameReader()) return afterRetry?.();
+      }));
       return;
     }
     if (!active()) return;
@@ -443,8 +456,9 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
   }
   if (hc.meta?.workflows) related.append(patientWorkflowsCard(patient, current));
   if (contactsEnabled()) related.append(patientContactsCard(patient, current));
-  const tools = el("div", null, "sheet-tools",
-    filesCard(patient, data.files, data.file_rules, current), historyCard(patient.patient_id, current));
+  const files = filesCard(patient, data.files, data.file_rules, current);
+  files.dataset.registerSection = "files";
+  const tools = el("div", null, "sheet-tools", files, historyCard(patient.patient_id, current));
   const documentTarget = current.workTarget?.patient === patient.patient_id && current.workTarget.current?.()
     ? current.workTarget : null;
   if (documentsEnabled()) {

@@ -4934,6 +4934,64 @@ const checkVisitHistoryMoves = () => withVisitHistory(async h => {
   assert.equal(panel.querySelectorAll(".visit-change").length, 4);
 });
 
+const denied = () => {throw Object.assign(new Error("合成の拒否"), {code: "project_not_allowed", status: 403});};
+const broken = () => {throw Object.assign(new Error("合成の失敗"), {code: "connection_failed"});};
+// A refusal takes the rows already shown away. A broken connection says nothing about the reader's range.
+const checkVisitHistoryDenied = () => withVisitHistory(async h => {
+  const first = {items: [visitChange(4), visitChange(3)], more: true, offset: 50};
+  let next = broken;
+  h.answers[HISTORY] = ({offset}) => offset ? next() : first;
+  const panel = await h.history();
+  await button(panel, "以前の変更を表示").onclick();
+  assert.equal(panel.querySelectorAll(".visit-change").length, 2);
+  assert.match(content(panel), /以前の記録を読み込めませんでした/);
+  next = denied;
+  h.answers[HISTORY] = ({offset}) => offset ? next() : denied();
+  await button(panel, "以前の変更を表示").onclick(); await settle();
+  assert.equal(panel.querySelectorAll(".visit-change").length, 0);
+  assert.match(content(panel), /記録を読み込めませんでした/);
+  assert.doesNotMatch(content(panel), /合成職員|読み込んでいます/);
+});
+
+const checkPatientHistoryDenied = () => withVisitHistory(async h => {
+  const nav = h.run("hcNav"), {invalidatePatient} = nav, PATIENT = "hc/history/patient";
+  let gone = 0;
+  nav.invalidatePatient = () => {++gone; h.live = false; h.box.replaceChildren();};
+  try {
+    const start = async () => {
+      h.live = true;
+      h.box.replaceChildren(h.run("historyCard")(7, () => h.live));
+      await find(h.box, node => node.tagName === "button" && /履歴を読む/.test(content(node))).onclick(); await settle();
+    };
+    const page = {items: [visitChange(4)], more: true, through: 9};
+    let next = broken;
+    h.answers[PATIENT] = ({offset}) => offset ? next() : page;
+    await start();
+    await button(h.box, "以前の変更を表示").onclick();
+    assert.equal(h.box.querySelectorAll(".visit-change").length, 1);
+    assert.equal(gone, 0);
+    next = denied;
+    await button(h.box, "以前の変更を表示").onclick(); await settle();
+    assert.equal(gone, 1, "the chart is taken away with the rows already shown");
+    h.answers[PATIENT] = broken;
+    await start();
+    assert.equal(gone, 1);
+    assert.match(content(h.box), /変更履歴を読み込めませんでした/);
+    h.answers[PATIENT] = denied;
+    await start();
+    assert.equal(gone, 2);
+    // A late refusal belongs to the chart that was left.
+    const reply = deferred();
+    h.answers[PATIENT] = () => reply.promise;
+    const opening = start();
+    await settle();
+    h.live = false;
+    reply.reject(Object.assign(new Error("合成の拒否"), {code: "project_not_allowed", status: 403}));
+    await opening; await settle();
+    assert.equal(gone, 2);
+  } finally {nav.invalidatePatient = invalidatePatient;}
+});
+
 const checkVisitHistoryLateReplies = () => withVisitHistory(async h => {
   const answer = {items: [visitChange(4)], more: false, offset: 50};
   const held = async change => {
@@ -5052,6 +5110,8 @@ module.exports = [
   collected("N07 one visit's history is read on request", checkOneVisitHistory),
   collected("N07 a change saved between two pages", checkVisitHistoryMoves),
   collected("N07 late replies, another range and another operator", checkVisitHistoryLateReplies),
+  collected("a refused page of one visit's history", checkVisitHistoryDenied),
+  collected("a refused page of a patient's history", checkPatientHistoryDenied),
   collected("N07 a bulk operation and its undo", checkBatchHistory),
   collected("visit recording review resumes at its statement", checkAudioResumeOpensTheStatementOfADoneVisit),
   direct(checkBulkLinkReview),

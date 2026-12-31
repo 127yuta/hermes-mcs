@@ -1027,14 +1027,13 @@ hcNav.patientHeading = function(patient, tab, projectId = null) {
     return;
   }
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
-  chips.push(...(hcNav.facilityReturnAction?.(patient.patient_id) || []));
   const origin = patientChartOrigin(patient_id);
   if (origin) {
     const current = () => patientChartOrigin(patient_id) === origin;
     const visit = origin.screen === "visits";
-    chips.push(restrictToActor(el("button", visit ? "訪問予定に戻る" : origin.noticeId ? "お知らせに戻る" : "今日に戻る",
+    chips.push(restrictToActor(el("button", origin.label || (visit ? "訪問予定に戻る" : origin.noticeId ? "お知らせに戻る" : "今日に戻る"),
       visit ? "button schedule-return" : "button notice-return", {
-      type: "button", onclick: () => current() && setScreen(origin.screen),
+      type: "button", onclick: () => current() && setScreen(origin.screen, {chartReturn: true}),
     }), current));
   }
   const actions = [];
@@ -2557,7 +2556,9 @@ hcNav.setScreen = function(key, options = {}) {
       options.chartTarget = origin;
     }
   }
-  hc.chartOrigin = key === "patients" && options.chartOrigin?.screen === hc.mode ? options.chartOrigin : null;
+  // A link inside the chart may open the same patient again. That is still the trip that began at ``origin``.
+  hc.chartOrigin = key !== "patients" ? null : options.chartOrigin?.screen === hc.mode ? options.chartOrigin :
+    origin && patientChartOrigin(options.patient) || null;
   keepPrevisitPlace(key === "patients" ? options.linked?.patient ?? options.patient : null);
   if (hc.mode !== key) hc.notice = null;  // a saved write's note belongs to the screen that saved it
   const previousPatient = hc.patient;

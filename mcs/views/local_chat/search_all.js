@@ -246,6 +246,7 @@ function openCollabSearchHit(section, id, reply) {
 }
 function searchRegisterField(item) {
   if (item.source === "meetings") return "meeting_id";
+  if (item.source === "files") return "file_id";
   // One kind may cover several record types, each with its own number. A row names exactly one.
   const fields = Object.keys(moduleSearchKinds()[item.source]?.records || {}).filter(field => item[field] != null);
   return fields.length === 1 ? fields[0] : null;
@@ -291,9 +292,10 @@ async function focusRegisterHit(section, record, current) {
   await section.registerReady;
   if (!current() || !section.isConnected) return;
   // A failed history read gives no evidence that the selected record is missing.
-  if (section.querySelector('[data-retry-history="' + field + '"]')) return;
+  if (section.querySelector('[data-retry-history="' + field + '"]') ||
+      field === "file_id" && section.querySelector(".read-problem")) return;
   if (!active()) return;
-  const selector = '[data-register-record="' + key + '"]';
+  const selector = field === "file_id" ? '[data-file-id="' + record.id + '"]' : '[data-register-record="' + key + '"]';
   let matches = section.querySelectorAll(selector);
   let older = false, unavailable = false;
   const history = !matches.length && section.querySelector('[data-history-field="' + field + '"]');
@@ -306,7 +308,8 @@ async function focusRegisterHit(section, record, current) {
     if (!active()) return;
     matches = section.querySelectorAll(selector);
   }
-  const candidate = matches.length === 1 ? matches[0] : null;
+  // Mark the description of a photo or paper, beside its buttons. Search never opens the file.
+  const found = matches.length === 1 ? matches[0] : null, candidate = field === "file_id" ? found?.firstElementChild : found;
   // A dated instruction may refer to a superseded edition. Check the row
   // actually rendered, including one just retrieved from older history.
   if (record.field !== "document_id" && record.expectedVersion != null && (!Number.isSafeInteger(record.expectedVersion) ||
@@ -356,8 +359,8 @@ function openRegisterSearchHit(item, section, {caption, openDocument, workTarget
   // A profession can have both register entries and shared documents with the same number.
   const kind = moduleSearchKinds()[item.source];
   const workspace = kind?.workspace && kind.section === section;
-  const sheet = field === "document_id" && !workspace;
-  const options = {patient, tab: sheet ? "sheet" : "edit", section: sheet ? "documents" : section};
+  const sheet = !workspace && {document_id: "documents", file_id: "files"}[field];
+  const options = {patient, tab: sheet ? "sheet" : "edit", section: sheet || section};
   const back = workTarget?.back;
   if (back?.changeWork && back.screen === hc.mode && workTarget.patient === patient) {
     options.chartOrigin = {...back, patientId: patient, current: careScopeGuard()};
@@ -381,6 +384,13 @@ function openRegisterSearchHit(item, section, {caption, openDocument, workTarget
       const card = hc.page?.querySelector('[data-register-section="' + options.section + '"]');
       if (sheet) {
         if (!canFocusCareTarget()) return;
+        const loading = !card && hc.page?.querySelector(".sheet-loading");
+        if (loading) {
+          // The part that lists it could not be read. Say so, and look for the same record after a retry.
+          loading.afterRetry = () => options.onShown(tab);
+          loading.prepend(searchHitHeading(loading, (caption || "検索した" + label) + "はまだ確認できていません。", false));
+          return;
+        }
         focusRegisterSection(card);
       }
       return focusRegisterHit(card, record, active).catch(error => {if (active()) fail(error);});
@@ -423,13 +433,7 @@ function searchHitAction(item) {
         return setScreen("patients", {patient, tab: "visits", section});
       };
     }
-    if (source === "files") return async () => {
-      await setScreen("patients", {patient, tab: "sheet"});
-      if (hc.patient === patient && hc.patientIdentity?.patient_id === patient && Number.isSafeInteger(item.file_id)) {
-        const file = hc.page?.querySelector('[data-file-id="' + item.file_id + '"] h4');
-        if (file) focusSearchTarget(file);
-      }
-    };
+    if (source === "files") return () => openRegisterSearchHit(item, "files", {caption: "検索した写真・書類"});
     if (source === "profiles" && item.section === "profile") return () => setScreen("patients", {patient, tab: "profile"});
     const section = kind ? kind.section :
       {profiles: item.section, contacts: item.section, visits: item.kind, meetings: "meetings"}[source];
