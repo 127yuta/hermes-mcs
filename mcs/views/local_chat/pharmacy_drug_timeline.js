@@ -659,9 +659,9 @@ function dtOnDay(view) {
           if (doses?.length) {
             for (const timing of doses) {
               if (!timed.has(timing)) timed.set(timing, []);
-              // 重なる印（指定日と隔日など）が同じ服用を二重に並べないよう、同じ処方の同じ時点は一度だけ出す。
-              // 別の処方は用量や根拠が異なり得るため両方を残す。
-              const seenKey = item.prescription_id + " " + timing;
+              // 重なる印（指定日と隔日など）が同じ服用を二重に並べないよう、同じ薬・同じ処方の同じ時点は一度だけ出す。
+              // 別の薬や別の処方は用量や根拠が異なり得るためすべて残す。
+              const seenKey = row.key + " " + item.prescription_id + " " + timing;
               if (!seen.has(seenKey)) {
                 seen.add(seenKey);
                 timed.get(timing).push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));
