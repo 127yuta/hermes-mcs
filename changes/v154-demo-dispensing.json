@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "体験版の調剤ボードで「処方から起こす」が画面外に出る不具合を修正",
+  "summary": "体験版の狭い画面でも、横にスクロールせずに調剤ボードの見出しや絞り込み、指図を作るボタンを使えます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "調剤ボードでは体験版の「試し方」と「初期化」を画面上部に置きます。ほかの画面へ移ると、その画面の配置に戻ります。"
+  ],
+  "refs": [
+    "scripts/development/careboard_demo/demo.js",
+    "scripts/development/careboard_demo/exercise.test.mjs"
+  ]
+}
