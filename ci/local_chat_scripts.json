@@ -10407,12 +10407,15 @@
     "CONTACT_DOC_KIND",
     "buildingReview",
     "contactDocAction",
+    "contactDocAsked",
     "contactDocDeliveryControl",
     "contactDocDisplay",
     "contactDocHistoryDetails",
     "contactDocHistoryState",
-    "contactDocReadGuard",
+    "contactDocReader",
+    "contactDocReads",
     "contactDocRedeliveryCard",
+    "contactDocSaved",
     "contactDocSaves",
     "contactDocSaving",
     "contactDocSlot",
@@ -10945,6 +10948,7 @@
     ],
     "pharmacy_requirements.js": [
      "contactDocDisplay",
+     "contactDocReader",
      "contactDocSlot"
     ],
     "pharmacy_discharge.js": [
@@ -12073,6 +12077,7 @@
      "contactDocDeliveryControl",
      "contactDocDisplay",
      "contactDocHistoryDetails",
+     "contactDocReader",
      "contactDocSlot"
     ],
     "pharmacy_documents.js": [
@@ -12339,7 +12344,7 @@
      "contactDocDeliveryControl",
      "contactDocDisplay",
      "contactDocHistoryDetails",
-     "contactDocReadGuard",
+     "contactDocReader",
      "contactDocSlot"
     ]
    },
