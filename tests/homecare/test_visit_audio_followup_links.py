@@ -1860,6 +1860,56 @@ def test_question_details_are_read_from_the_ledger_only_when_opened(tmp_path):
         db.close()
 
 
+def test_question_details_go_through_the_registered_route_within_the_launch_scope(tmp_path):
+    db, _ = _connect_db(tmp_path, "question-route.db")
+    try:
+        group = _grouped_questions(db, dates=("2025-01-10", "2025-01-24", "2025-01-28"))
+        first, second = group.asked
+        links.link(db, group.patient, 101, actor=group.actor)
+        # 録音の保存期限が過ぎた訪問の質問も、内訳で読んで一緒に記録できる
+        _seed_transcript(db, group.actor, group.patient, group.days[0], "合成薬MMの残数は次回確認します。",
+                         delete_after_offset=-3600.0)
+
+        def read(part, allowed, **more):
+            return homecare_api.read(db, "pharmacy/transcript-followup", {"patient": group.patient, "part": part, **more},
+                                     registry=kit.REGISTRY, allowed=allowed, actor_context=group.ctx.actor_context)
+
+        for allowed in (None, {101}):
+            shown, = read("questions", allowed)["items"]
+            assert shown["merged_question_ids"] == [second, first]
+            opened = {"record_id": shown["question_id"]}
+            assert [row["question_id"] for row in read("question-members", allowed, **opened)["items"]] == [second, first]
+            assert read("question-evidence", allowed, **opened)["candidates"] == []
+        for part in ("question-members", "question-evidence"):
+            with pytest.raises(ValueError):
+                read(part, {202}, record_id=second)
+        saved = group.save("both", **group.sources[1], state="answered", resolution_note="手入力で確認", supersedes=second,
+                           supersedes_ids=[second, first])
+        assert saved["superseded_ids"] == [second, first] and read("questions", {101})["items"] == []
+    finally:
+        db.close()
+
+
+def test_evidence_says_when_older_contacts_were_not_checked(tmp_path):
+    db, _ = _connect_db(tmp_path, "question-omitted.db")
+    shown = contacts.THREADS_SHOWN
+    try:
+        group = _grouped_questions(db, dates=("2025-01-10", "2025-01-24", "2025-01-28"))
+        for minute in ("10", "11"):
+            with homecare_store.transaction(db):
+                contacts.record_tx(db, kit.REGISTRY, group.patient, {
+                    "purpose": "core.other", "recipient_kind": "patient", "recipient_id": group.patient, "channel": "phone",
+                    "direction": "in", "result": "replied", "contacted_at": f"2025-01-11T10:{minute}", "memo": "別の用件",
+                }, actor=group.actor)
+        contacts.THREADS_SHOWN = 1
+        checked = followup.read(db, {"part": "question-evidence", "patient": str(group.patient),
+                                     "record_id": str(group.asked[1])}, group.ctx)["checked"]
+        assert (checked["count"], checked["omitted"]) == (1, True)
+    finally:
+        contacts.THREADS_SHOWN = shown
+        db.close()
+
+
 def test_va47_next_questions_aggregation_manual_completion_and_no_auto_close(tmp_path):
     db, _ = _connect_db(tmp_path, "va47.db")
     try:

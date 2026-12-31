@@ -767,7 +767,7 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
     }
     const topics = new Set(items.map(topicOf));
     for (const [topic, draft] of noteDrafts) {
-      if (!topics.has(topic) && !waiting.has(topic)) {
+      if (draft.text.trim() && !topics.has(topic) && !waiting.has(topic)) {
         notices.append(el("p", `「${draft.question}」は未確認の一覧にありません。記録していないメモ：${draft.text}`, "state-note"));
       }
     }

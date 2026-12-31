@@ -626,6 +626,14 @@ async function checkGroupedQuestionConflictKeepsTheNoteForAnotherChoice() {
     await h.press("回答済みを記録");
     assert.match(content(h.panel), /記録していないメモ：未保存のメモ/);
   });
+  await withQuestions(async h => {
+    h.write("書きかけ");
+    h.write("");
+    h.save = versionConflict;
+    h.members = [];
+    await h.press("回答済みを記録");
+    assert.doesNotMatch(content(h.panel), /記録していないメモ/, "an emptied note is not a note to keep");
+  });
 }
 
 async function checkQuestionWithUnknownOutcomeIsCheckedBeforeResending() {
