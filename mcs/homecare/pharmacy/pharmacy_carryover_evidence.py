@@ -298,8 +298,10 @@ class Evidence:
         rx = self.previous
         params = {"patient": self.patient, "prescription": rx["prescription_id"], "version": rx["version"],
                   "through": self.through or ""}
-        if self.current.get("prescription_id") and "version" in self.current:
-            params.update(current=self.current["prescription_id"], current_version=self.current["version"])
+        if self.current.get("prescription_id"):
+            # 訂正の下書きは、照合済みの保存版を current_version に持つ。
+            params.update(current=self.current["prescription_id"],
+                          current_version=self.current.get("version", self.current.get("current_version")))
         data = transitions.read(db, params, ctx)
         self.versions.append(data["revision"])
         stored = {rx["lines"][n - 1]["position"]: n for n in self.links}
