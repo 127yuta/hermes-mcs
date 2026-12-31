@@ -1622,9 +1622,9 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   // An operator can be selected while the list is open. A later selection
   // belongs to the current operator, even when the row came from an earlier page.
   let pages = 1;
-  function rememberItem(item) {
+  function rememberItem(item, post = null) {
     const reader = todayPlace();
-    reader.opened = todayItemKey(item);
+    reader.opened = post || todayItemKey(item);
     reader.pages = Math.max(reader.pages, pages);
   }
   // A later choice on this screen supersedes the lookup, even before navigation starts.
@@ -1855,6 +1855,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const kindFilter = el("label", null, "today-filter", el("span", "種類"), filter);
   let notices = null;
   const carry = el("section", null, "hc-card-list");
+  const priorPost = place.opened?.post;
   queue.append(carry);
   // Also keep the focused notice in place if the page was too short for native scroll anchoring.
   function updateQueue(render) {
@@ -1873,13 +1874,23 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     const card = el("article", null, "card");
     card.append(el("h4", `前の締めで未確認の投稿 ${items.length}件`));
     const list = el("div", null, "card-actions"), reviewed = new Set();
+    let previous = null;
     for (const item of items) {
       const when = Number.isFinite(item.posted_at_ts) ? `${postTime(item.posted_at_ts)}の投稿` : "投稿日時未取得の投稿";
       const source = [item.organization, item.profession].filter(Boolean).join(" · ");
       const open = nameTodayLine(el("button", null, "button"), () =>
         [todayPatient(item), when, source && "投稿元　" + source].filter(Boolean).join("　"));
       open.type = "button";
-      open.onclick = () => openLinkedMessage(item.project_id, item.message_id);
+      const {project_id: project, message_id: message, patient_id: patient} = item;
+      if (priorPost && priorPost.date === data.close_date && priorPost.project === project &&
+          priorPost.message === message && priorPost.patient === patient) previous = open;
+      open.onclick = () => {
+        if (!current() || !open.isConnected || !scope() || !opsAvailable() || host.holdForRecord()) return;
+        cancelAdoption();
+        if (data.close_date) rememberItem(item, {post: {date: data.close_date, project, message, patient,
+          current: postReadGuard(), top: open.getBoundingClientRect?.().top}});
+        return openLinkedMessage(project, message);
+      };
       list.append(open);
       if (reviewed.has(item.patient_id)) continue;
       const review = memberReviewLink(item.patient_id, item.member_review, current);
@@ -1891,12 +1902,13 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     }
     card.append(list, el("p", "前の締めに確認の記録がない投稿です。投稿を開いて対応状況を確かめてください。", "hc-quiet"));
     carry.append(card);
+    return previous;
   }
   async function readCarry() {
     const sameReader = careScopeGuard();
     try {
       const data = await header.read("ops/closing.carryover", {}, {signal});
-      if (current() && sameReader() && carry.isConnected) updateQueue(() => showCarry(data));
+      if (current() && sameReader() && carry.isConnected) return updateQueue(() => showCarry(data));
     } catch (error) {
       if (!current() || !carry.isConnected) return;
       updateQueue(() => {
@@ -1905,7 +1917,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
       });
     }
   }
-  if (opsAvailable()) readCarry();
+  const carryRead = opsAvailable() && readCarry();
   const roundStart = el("button", "巡回をはじめる", "button");
   roundStart.hidden = !opsAvailable();
   roundStart.disabled = true;
@@ -2422,12 +2434,16 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     else focusNoticeTitle(notices, true);
   });
   const opened = place.opened || retry?.item;
-  const resuming = !noticeJump && !focusRound && !focusFilter && !focusQueue && !focusUncounted && (opened || retry);
+  const resuming = !noticeJump && !focusRound && !focusFilter && !focusQueue && !focusUncounted &&
+    !(priorPost && (boardTarget || visitLineTarget)) && (opened || retry);
   const sameScope = resuming && careScopeGuard();
   // Rows above the queue arrive independently. Keep the return visible only until the reader moves.
-  function focusReturn(target) {
+  function focusReturn(target, top) {
     target.focus({preventScroll: true});
-    const reveal = () => target.scrollIntoView?.({block: "center", inline: "nearest"});
+    const reveal = () => {
+      if (Number.isFinite(top)) scroller().scrollTop += target.getBoundingClientRect().top - top;
+      target.scrollIntoView?.({block: Number.isFinite(top) ? "nearest" : "center", inline: "nearest"});
+    };
     reveal();
     if (!globalThis.ResizeObserver) return;
     const layout = new ResizeObserver(() => {
@@ -2440,13 +2456,19 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     layout.observe(host);
   }
   let finishFocus, canReturn = false;
+  const backHere = () => current() && sameReader() && sameScope() && !place.opened;
+  if (resuming || priorPost) place.opened = null;
   if (resuming) {
-    place.opened = null;
     // Start just after navigation itself focuses the page heading.
     Promise.resolve().then(() => {
       const active = document.activeElement;
       if (current() && focusUntouched() && !active?.matches?.("input, textarea, select")) {
-        finishFocus = watchActionFocus(active, {reading: true, owner: host});
+        const untouched = watchActionFocus(active, {reading: true, owner: host});
+        // The two lists load independently. A slow queue must not hold up the previous closing.
+        if (priorPost) Promise.resolve(carryRead).then(button => {
+          if (untouched() && button?.isConnected && backHere() && priorPost.current()) focusReturn(button, priorPost.top);
+        });
+        else finishFocus = untouched;
       }
     });
   }
@@ -2479,7 +2501,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
       tools.open = true;
       filter.focus();
     } else roundStart.focus();
-  } else if (canReturn && sameReader() && sameScope() && !place.opened) {
+  } else if (canReturn && backHere()) {
     const cards = [...list.querySelectorAll(".card")].filter(row => row.dataset.todayItem);
     const match = cards.find(row => row.dataset.todayItem === opened);
     if (!match && retryButton) {

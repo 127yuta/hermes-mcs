@@ -89,6 +89,56 @@ async function checkDailyWorkUx() {
     document.activeElement = null;
     await run("showToday()"); await tick();
     assert.equal(document.activeElement, null);
+    // The same post can also be a work item. Return to the exact carry-over button, even after sorting.
+    const carryButton = () => byId("panel-view").querySelectorAll("button").find(node => /^合成 花子　.+の投稿$/.test(node.textContent));
+    const original = carry.items;
+    carry.close_date = "2026-11-01";
+    await run("showToday()");
+    carryButton().onclick();
+    assert.deepEqual(opened.at(-1), [1, 100]);
+    document.activeElement = null;
+    carry.items = [{...original[0], project_id: 5, patient_name: "合成 対照"}, ...original];
+    let continueQueue;
+    waiting = new Promise(resolve => {continueQueue = resolve;});
+    const slowQueue = run("showToday()");
+    await tick();
+    assert.equal(document.activeElement, carryButton(), "return to the previous closing before the work queue arrives");
+    waiting = null;
+    continueQueue();
+    await slowQueue; await tick();
+    assert.equal(document.activeElement, carryButton(), "return to the source in the previous closing, not another room or the queue");
+    document.activeElement = null;
+    await run("showToday()");
+    assert.equal(document.activeElement, null, "the carry-over return is consumed once");
+    for (const changed of [{items: original.slice(1)}, {close_date: "2026-11-02"}, {items: [{...original[0], patient_id: 7}]}]) {
+      carryButton().onclick();
+      document.activeElement = null;
+      const previous = carry;
+      carry = {...previous, ...changed};
+      await run("showToday()"); await tick();
+      assert.equal(document.activeElement, null, "a different closing, missing post or changed patient link cannot substitute");
+      carry = previous;
+      await run("showToday()");
+    }
+    carryButton().onclick();
+    run('hc.actor = 2; checkPatientStateScope(); hc.actor = 1');
+    document.activeElement = null;
+    await run("showToday()");
+    assert.equal(document.activeElement, null, "a staff handover retires the old return even if the original operator resumes");
+    carryButton().onclick();
+    const beforePause = carry;
+    let finishCarry;
+    carry = new Promise(resolve => {finishCarry = resolve;});
+    const drawing = run("showToday()");
+    await tick();
+    const otherTarget = byId("panel-view").querySelector(".work-item-head");
+    otherTarget.focus();
+    carry = beforePause;
+    finishCarry(carry);
+    await drawing; await tick();
+    assert.equal(document.activeElement, otherTarget, "a late carry-over read must not move the reader");
+    document.activeElement = null;
+    carry = {items: original};
     // Opened from the statistics' unread notices: the notices, once drawn, take the focus like 「お知らせへ」.
     let finishItems;
     waiting = new Promise(resolve => {finishItems = resolve;});
