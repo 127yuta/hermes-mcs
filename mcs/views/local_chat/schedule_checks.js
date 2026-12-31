@@ -88,6 +88,13 @@ function checkVisits(rows, details = false) {
   return list;
 }
 
+// Review versions exclude creation time. Keep the visible visit identities too, including for partial and untimed rows.
+function checkPlace(item, data) {
+  return JSON.stringify([item.rule, item.review_version, item.hidden, item.visits.map(id => {
+    const row = data.visits[id];
+    return [id, row.patient_id, row.created_at, row.version, row.visit_date];
+  })]);
+}
 function checkFinding(item, data, reload, saved, filters) {
   const visits = item.visits.map(id => data.visits[id]);
   const title = checkLabel(item), description = checkExplanation(item, data);
@@ -139,8 +146,12 @@ function checkFinding(item, data, reload, saved, filters) {
   const days = [...new Set(visits.map(row => row.visit_date))];
   if (days.every(Boolean) && (days.length === 1 || (item.rule === "staff_time_overlap" && days.length === 2))) {
     const current = careScopeGuard();
-    const checkReturn = {current, filters: {...filters}, label: "予定チェックに戻る",
-      open: () => setScreen("office", {section: "checks", checkReturn})};
+    const openDay = (date, checkTarget) => {
+      if (!current()) return;
+      const checkReturn = {current, filters: {...filters}, place: checkPlace(item, data), label: "予定チェックに戻る",
+        open: () => setScreen("office", {section: "checks", checkReturn})};
+      return setScreen("visits", {date, checkTarget, checkReturn});
+    };
     for (const day of days) {
       const label = days.length === 1 ? "この日の訪問を見る" : dayLabel(day) + "の訪問を見る";
       const rows = visits.filter(row => row.visit_date === day);
@@ -148,14 +159,14 @@ function checkFinding(item, data, reload, saved, filters) {
       const next = planned && Number.isFinite(planned.created_at) && Number.isSafeInteger(planned.version) ? dayVisitRef(planned) : null;
       const checkTarget = {source: "checks", date: day, current, next, allStaff: rows.some(row => row.staff_id !== rows[0].staff_id)};
       task.controls.append(el("button", label, "text-button", {type: "button",
-        onclick: () => current() && setScreen("visits", {date: day, checkTarget, checkReturn})}));
+        onclick: () => openDay(day, checkTarget)}));
     }
   }
   if (task.controls.childElementCount) box.append(task.box);
   return box;
 }
 
-function checkResults(target, data, filters, reload, receipt, nextIndex) {
+function checkResults(target, data, filters, reload, receipt, nextIndex, place) {
   const untimed = data.undecidable.visits.map(id => ({rule: "no_start_time", visits: [id], detail: {}}));
   const groups = {findings: data.findings, undecidable: untimed, dismissed: data.dismissed};
   const nav = el("div", null, "check-nav");
@@ -232,7 +243,20 @@ function checkResults(target, data, filters, reload, receipt, nextIndex) {
   }
   target.replaceChildren(nav, toolbar, count, message, list, more, foot);
   paint();
-  if (receipt) {
+  if (place) {
+    const found = matches.filter(item => checkPlace(item, data) === place);
+    if (found.length !== 1) {
+      message.textContent = "元の項目を現在の一覧で確認できません。予定や絞り込みを確認してください。";
+      return message.focus();
+    }
+    nextIndex = matches.indexOf(found[0]);
+    if (nextIndex >= filters.limit) {
+      const from = filters.limit;
+      filters.limit = (Math.floor(nextIndex / 30) + 1) * 30;
+      present(from);
+    }
+  }
+  if (receipt || place) {
     const next = list.children[Math.max(0, Math.min(nextIndex, list.childElementCount - 1))];
     if (next) {next.tabIndex = -1; next.focus();} else message.focus();
   }
@@ -241,7 +265,8 @@ function checkResults(target, data, filters, reload, receipt, nextIndex) {
 async function showScheduleChecks(checkReturn) {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("予定チェック", "重なりや担当の未定を、訪問前に確認する");
-  const filters = {tab: "findings", rule: "", query: "", limit: 30, ...(checkReturn?.current() ? checkReturn.filters : {})};
+  const returning = checkReturn?.current() ? checkReturn : null;
+  const filters = {tab: "findings", rule: "", query: "", limit: 30, ...returning?.filters};
   const heading = el("h2", null, "check-range");
   const content = el("section", null, "check-content", {"aria-label": "期間の確認結果"});
   const reads = panelReads(current.signal);
@@ -286,7 +311,7 @@ async function showScheduleChecks(checkReturn) {
     trigger.focus(); choose({start: from, end: to});
   };
   form.oninput = () => {note.textContent = "";};
-  const load = async (receipt = "", next = 0) => {
+  const load = async (receipt = "", next = 0, place = null) => {
     if (!current()) return;
     const request = reads.begin(current);
     content.setAttribute("aria-busy", "true");
@@ -303,10 +328,10 @@ async function showScheduleChecks(checkReturn) {
       if (!request.current()) return;
       if (check?.start !== range.start || check.end !== range.end || !Array.isArray(check.findings)) throw new Error();
       hc.checkPeriod = {...range}; maxDays = check.max_days;
-      checkResults(content, check, filters, load, receipt, next);
+      checkResults(content, check, filters, load, receipt, next, place);
     } catch (error) {
       if (!request.current()) return;
-      const retry = () => load(receipt, next);
+      const retry = () => load(receipt, next, place);
       content.replaceChildren(readProblem(`${receipt}予定チェックの結果を読み込めませんでした。`, error, retry));
     } finally {
       if (request.current()) {
@@ -316,6 +341,6 @@ async function showScheduleChecks(checkReturn) {
     }
   };
   hcMain(officePage("checks", panel, form, content));
-  await load();
+  await load("", 0, returning?.place);
 }
 officeScreens.register("checks", {label: "予定チェック", order: 30, show: ({checkReturn} = {}) => showScheduleChecks(checkReturn)});

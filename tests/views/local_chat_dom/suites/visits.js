@@ -3047,6 +3047,31 @@ async function checkVisitFromChecks(visit, scheduleApi) {
     pending[1].resolve({check: info});
     await returning;
     assert.equal(hc.page.querySelector(".check-filter").querySelector("input").value, field.value);
+    assert.equal(document.activeElement, hc.page.querySelector(".check-item"));
+    // Open the 31st finding. Its position, and even its presence, can change before the return.
+    const rows = Array.from({length: 62}, (_, i) => ({...finding, target_key: "check-" + i, review_version: "version-" + i}));
+    const showChecks = async (findings, back) => {
+      const showing = run("showScheduleChecks")(back);
+      pending.pop().resolve({check: {...info, findings}});
+      await showing;
+    };
+    await showChecks(rows);
+    button(hc.page, "さらに30件を表示").onclick();
+    const items = () => hc.page.querySelectorAll(".check-item");
+    button(items()[30], "この日の訪問を見る").onclick();
+    const back = target.checkReturn;
+    assert.equal(back.filters.limit, 60);
+    const remaining = rows.filter(item => item !== rows[30]);
+    await showChecks([...remaining, rows[30]], back);
+    assert.equal(items().length, 62);
+    assert.equal(document.activeElement, items()[61]);
+    for (const replacements of [[], [{...rows[30], review_version: "changed"}], [rows[30], rows[30]]]) {
+      await showChecks([...remaining, ...replacements], back);
+      assert.match(content(document.activeElement), /元の項目を現在の一覧で確認できません/);
+    }
+    info.visits[visit.visit_id] = {...visit, created_at: visit.created_at + 1};
+    await showChecks(rows, back);
+    assert.match(content(document.activeElement), /元の項目を現在の一覧で確認できません/);
     const thisMonth = button(hc.page, "今月").onclick();
     button(hc.page, "今月").onclick();
     assert.equal(pending.length, 3, "one read for repeated taps while the same period is still loading");
