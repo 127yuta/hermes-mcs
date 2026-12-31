@@ -1497,7 +1497,7 @@ async function checkContactDocOperators() {
       if (row instanceof Error) throw row;
       return {record: null, contact_document: row};
     }
-    if (key === "hc/pharmacy/cooperation/cases" && slow) await slow;
+    if (key === slow?.key) await slow.until;
     if (key === "hc/pharmacy/care-plans") return {plans: [], contact_document: row};
     if (key === "hc/pharmacy/requirements") return {requirements: {patient_id: 1, month: "2026-07", monthly_count: 0, per_kind: {}, filing: {},
       items: [], building_candidates: [], contact_document: row}};
@@ -1611,20 +1611,43 @@ async function checkContactDocOperators() {
     }
     h.writes["delivered-document.record"] = save;
 
-    // The section can have read the state before the save and still be waiting for its other lists when the save ends.
-    view = await mount();
-    let finish, arrive;
-    h.writes["delivered-document.record"] = values => new Promise(done => {finish = () => done(save(values));});
-    const late = view.old[0].onclick(); await settle();
-    slow = new Promise(done => {arrive = done;});
-    await choose(2);
-    docs[1] = delivered;
-    finish(); await late; await settle();
-    slow = null; arrive(); await settle(); connect();
-    for (const slot of slots().slice(0, 3)) assert.match(content(slot), /交付記録あり/);
-    assert.ok(slots().slice(0, 3).every(slot => !/未交付/.test(content(slot))));
-    assert.equal(h.posts.length, 1);
+    // A list can have read the state before the save and still be on its way when the save ends: the cooperation
+    // section waits for its other lists, and the month of the requirements can be read again by the same operator.
+    for (const [key, again] of [["hc/pharmacy/cooperation/cases", () => choose(2)],
+      ["hc/pharmacy/requirements", async () => {view.req.querySelector("form").onsubmit({preventDefault() {}}); await settle();}]]) {
+      view = await mount();
+      let finish, arrive;
+      h.writes["delivered-document.record"] = values => new Promise(done => {finish = () => done(save(values));});
+      const late = view.old[0].onclick(); await settle();
+      slow = {key, until: new Promise(done => {arrive = done;})};
+      await again();
+      docs[1] = delivered;
+      finish(); await late; await settle();
+      slow = null; arrive(); await settle(); connect(); await settle();
+      for (const slot of slots().slice(0, 3)) assert.match(content(slot), /交付記録あり/, key);
+      assert.ok(slots().slice(0, 3).every(slot => !/未交付/.test(content(slot))), key);
+      assert.equal(h.posts.length, 1);
+    }
     h.writes["delivered-document.record"] = save;
+
+    // The operator changes while the review is open: what was entered there is not sent, nor offered to the next one.
+    view = await mount();
+    let accept;
+    const recipients = [];
+    h.review(({controls, collect}) => new Promise(done => {
+      const recipient = controls.map(node => node.querySelector('[name="recipient"]')).find(Boolean);
+      recipients.push(recipient.value);
+      recipient.value = "合成 前の職員の入力";
+      accept = () => done(collect());
+    }));
+    for (const next of [2, 1]) {
+      const asking = button(view.plan, title).onclick(); await settle();
+      await choose(next);
+      accept(); await asking; await settle();
+    }
+    assert.deepEqual(recipients, ["", ""]);
+    assert.equal(h.posts.length, 0);
+    h.review(({collect}) => collect ? collect() : true);
 
     // 5. Taking a record back is shared the same way.
     view = await mount(delivered);

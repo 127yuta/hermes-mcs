@@ -746,7 +746,11 @@ function pharmacyRequirements(patientId, current, readPart = api) {
   const picker = el("input", null, "", {type: "month", value: month, name: "check_month", required: true});
   const change = el("button", "この月を確認", "button", {type: "submit"});
   const choose = el("form", null, "hc-inline requirement-month", reviewField("集計する月", picker), change);
-  const part = pharmacyPart(title, current, () => readPart("hc/pharmacy/requirements", {patient: patientId, month}), ({requirements: req}, reload) => {
+  const read = async () => {
+    const contactDocFresh = contactDocReadGuard();
+    return {...await readPart("hc/pharmacy/requirements", {patient: patientId, month}), contactDocFresh};
+  };
+  const part = pharmacyPart(title, current, read, ({requirements: req, contactDocFresh}, reload) => {
     const view = el("div", null, "requirement-list",
       el("h4", `${req.month} の確認事項`),
       el("p", "月の回数は目安です。届出の状況と算定できるかを、職員が確認します。", "hc-quiet"),
@@ -758,7 +762,7 @@ function pharmacyRequirements(patientId, current, readPart = api) {
       view.append(el("p", item.label, item.level === "confirm" ? "hc-caution" : "hc-quiet"));
     }
     if (req.contact_document) view.append(contactDocSlot(patientId, req.contact_document, current,
-      (doc, refresh) => contactDocumentSection(patientId, doc, refresh, readPart)));
+      (doc, refresh) => contactDocumentSection(patientId, doc, refresh, readPart), contactDocFresh));
     const jmNode = jointMultiSection(req, reload);
     if (jmNode) view.append(jmNode);
     const candidates = req.building_candidates;
