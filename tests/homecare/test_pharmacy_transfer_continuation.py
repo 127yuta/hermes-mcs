@@ -255,3 +255,90 @@ class TransferContinuation(TestCase):
                                    medication_withdrawals=[{"number": 1, "reason": "correction"}]), "日付の訂正")
         self.assertEqual(redated["medication_changes"], [transfer(1, LATER)])
         self.assertNotIn("medication_changes", kept(self.withdraw(redated), "撤回"))
+
+    # ---- 同じ製品を朝と夕の行に分けた場合。転院は指定した行だけ ----
+    def split_source(self):
+        """A を朝と夕の2行にした確定済みの定期処方。薬剤師が夕の行だけに転院を示す。"""
+        lines = [_drug("A", 1, started_on=ISSUED), _drug("A", 2, slots=("evening",), started_on=ISSUED),
+                 _drug("B", 3, started_on=ISSUED)]
+        rx = self.confirmed(self.w.create(ISSUED, lines))
+        return self.record(rx, transfer(2))
+
+    def reordered(self, day, *, evening_amount="1"):
+        """前回Do で B、A夕、A朝の順に入れ替えた行。"""
+        return [_drug("B", 1, started_on=day),
+                _drug("A", 2, slots=("evening",), amount=evening_amount, started_on=day),
+                _drug("A", 3, started_on=day)]
+
+    def do_of(self, source, lines, day=BEFORE):
+        return dict(values=self.w.values(day, lines, copied_from=source["prescription_id"]),
+                    expected_source_version=source["version"],
+                    expected_previous_key=f"source:{source['source_id']}")
+
+    def slot_outlook(self, values, *, editing=None, **params):
+        """次回の見通しの詳細を薬名と服用時点ごとに返す。確認は何も書かない。"""
+        body = dict(values=values, next_regular_outlook=True, entry_summary=True, **params)
+        if editing:
+            body.update(id=editing["prescription_id"], expected_version=editing["version"])
+        before = self.db.total_changes
+        shown = self.w.write("prescription.preview", body)["next_regular_outlook"]
+        self.assertEqual(self.db.total_changes, before)
+        self.assertEqual(shown["status"], "ready", shown)
+        rows = {(row["drug_name"], row["timing"]): row for row in shown["details"]}
+        self.assertEqual(sorted(rows), [(A, "evening"), (A, "morning"), (B, "morning")])
+        return rows
+
+    def slot_rows(self, day, rx):
+        item, _ = self.candidates(day, rx)
+        return {(row["line"]["drug_name"], row["line"]["timings"][0]):
+                (row["status"], sorted({r for check in row["checks"] for r in check["reasons"]}))
+                for row in item["rows"]}
+
+    def assert_only_evening(self, rows, on=MOVED):
+        self.assert_transfer(rows[A, "evening"], on)
+        self.assert_no_transfer(rows[A, "morning"])
+        self.assert_no_transfer(rows[B, "morning"])
+
+    def assert_only_evening_reviewed(self, rows):
+        self.assertEqual(rows[A, "evening"][0], "review", rows)
+        self.assertIn("care_transfer", rows[A, "evening"][1], rows)
+        self.assertEqual((rows[A, "morning"], rows[B, "morning"]), (("eligible", []), ("eligible", [])))
+
+    def test_only_the_stated_row_of_one_product_is_marked_before_copying(self):
+        source = self.split_source()
+        self.assert_only_evening(self.slot_outlook({"note": "合成の確認"}, editing=source))
+        self.assert_only_evening_reviewed(self.slot_rows(MOVED, source))
+
+    def test_a_reordered_previous_do_and_its_correction_keep_the_mark_on_the_evening_row(self):
+        source = self.split_source()
+        body = self.do_of(source, self.reordered(BEFORE))
+        self.assert_only_evening(self.slot_outlook(body.pop("values"), **body))
+        request = self.w.request(**self.do_of(source, self.reordered(BEFORE)))
+        copied = self.confirmed(self.w.write("prescription.create", request)["record"])
+        self.assertNotIn("medication_changes", copied)
+        self.assert_only_evening(self.slot_outlook({"note": "合成の確認"}, editing=copied))
+        self.assertEqual(list(self.slot_rows(BEFORE, copied).values()), [("eligible", [])] * 3)
+        self.assert_only_evening_reviewed(self.slot_rows(MOVED, copied))
+
+        # 複製元の発効日を訂正すると、写し先も新しい日から夕の行だけになる。
+        self.record(source, transfer(2, LATER), medication_withdrawals=[{"number": 1, "reason": "correction"}])
+        self.assertEqual(list(self.slot_rows(MOVED, copied).values()), [("eligible", [])] * 3)
+        self.assert_only_evening_reviewed(self.slot_rows(LATER, copied))
+        self.assert_only_evening(self.slot_outlook({"note": "合成の確認"}, editing=copied), LATER)
+
+    def test_a_broken_row_link_does_not_fix_a_date_from_the_product_alone(self):
+        source = self.split_source()
+        # 対照: 対応がつく前回Do は夕の行に発効日が出る。
+        body = self.do_of(source, self.reordered(BEFORE))
+        self.assert_only_evening(self.slot_outlook(body.pop("values"), **body))
+        # 夕の量を変えると、複製元のどの行か言い切れない。同じ製品というだけでは日付を付けない。
+        changed = self.reordered(BEFORE, evening_amount="3")
+        body = self.do_of(source, changed)
+        for row in self.slot_outlook(body.pop("values"), **body).values():
+            self.assert_no_transfer(row)
+        copied = self.confirmed(self.w.write("prescription.create", self.w.request(
+            **self.do_of(source, changed)))["record"])
+        for row in self.slot_outlook({"note": "合成の確認"}, editing=copied).values():
+            self.assert_no_transfer(row)
+        for key, (_, reasons) in self.slot_rows(MOVED, copied).items():
+            self.assertNotIn("care_transfer", reasons, key)
