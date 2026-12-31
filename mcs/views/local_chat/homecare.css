@@ -4253,7 +4253,7 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .document-checks:empty { display: none; }
 .document-checks, .document-check { display: grid; min-width: 0; gap: var(--space-8); overflow-wrap: anywhere; }
 .document-check { padding-block: var(--space-8); border-top: 1px solid var(--line); }
-.document-check p, .document-checks h5 { margin: 0; }
+.document-check p, .document-check h4, .document-checks h5 { margin: 0; }
 .document-check select { min-width: 0; width: 100%; min-height: var(--size-44); }
 .document-check .document-check-mark { grid-template-columns: auto 1fr; align-items: center; gap: var(--space-8); min-height: var(--size-44); cursor: pointer; }
 .document-check-mark input { grid-column: 1; grid-row: 1; }

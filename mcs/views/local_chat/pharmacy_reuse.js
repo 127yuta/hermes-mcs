@@ -484,6 +484,7 @@ function hearingRemovals(form, record, field, available) {
   }
   form.append(marker);
   return {choice, text: (key, input) => selected.get(key)?.text ?? input.value,
+    fields: () => new Set(selected.keys()),
     request() {
       if (!selected.size) return {};
       const uses = ids();
