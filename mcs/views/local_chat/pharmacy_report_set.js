@@ -212,7 +212,10 @@ function visitReportSet({patientId, visitId, visitDate, visitCreatedAt, changed 
           if (!valid() || !opener.isConnected) return;
           if (!holder.firstChild) {
             holder.append(documentEditor(row.document_id, {patientId, visitId,
-              kind: "pharmacy.visit_report", recipient: row.recipient || null, onChanged: () => {drawn = ""; refresh();}}));
+              kind: "pharmacy.visit_report",
+              // 宛先は表示名ではなく区分とIDの組で照合する（このファイルの検査と同じ形）。
+              recipient: {relation: row.recipient_kind, organization_id: row.organization_id, contact_id: row.contact_id},
+              onChanged: () => {drawn = ""; refresh();}}));
             opener.textContent = "閉じて一覧へ戻る";
             opener.setAttribute("aria-expanded", "true");
             holder.querySelector("input, textarea, select, button")?.focus?.();
