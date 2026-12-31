@@ -980,6 +980,7 @@ function rxViewTiming(body, model, jump, schedules) {
     body.append(el("div", null, "rx-dose-tools", index.byDate.size ? el("label", "表示日", "", date) : null, status, reset),
       el("p", "記載のある1回量を表示。○は服用時点のみ、—はその時点の記録なし。", "hc-quiet"),
       el("div", null, "rx-dose-scroll", {tabIndex: 0, role: "region", "aria-label": "服用時点の表"}, table));
+  }
     // 期間で見る (#1821): the same rows' periods from the already computed schedule periods.
     // Opening or closing it never touches the timing filters, the inputs or the visit's write paths.
     const periodView = el("details", null, "rx-period-view");
@@ -1017,8 +1018,8 @@ function rxViewTiming(body, model, jump, schedules) {
       if (periodView.open && !drawn) {drawn = true; drawPeriods();}
     });
     body.append(periodView);
-  }
-  if (outside.children.length) body.append(el("h4", "時点の表に入らない薬（" + outside.children.length + "薬）"), outside);
+
+    if (outside.children.length) body.append(el("h4", "時点の表に入らない薬（" + outside.children.length + "薬）"), outside);
   if (injections.length) {
     const {section, shown} = rxInjectionView(model, injections, {
       drug: row => rxViewDrug(row, jump),
