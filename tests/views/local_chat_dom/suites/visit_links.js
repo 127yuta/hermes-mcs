@@ -1,7 +1,7 @@
 "use strict";
 // Links from other lists to one appointment or one round: what is read again, where it lands and the way back.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, sandbox, content, button, settle} = require("../runtime");
+const {Element, document, sandbox, content, button, settle, runTimers} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 
 const run = code => vm.runInContext(code, sandbox);
@@ -486,13 +486,62 @@ async function checkMonthLines() {
   });
 }
 
+async function checkMonthSearchComposition() {
+  await withLists(async h => {
+    const all = Array.from({length: 200}, (_, i) => person(i + 1, [monthVisit(1000 + i)]));
+    await showMonth(h, review(all, all.map((row, i) => flag("unassigned", 1000 + i, row.patient_id))));
+    const {search} = filters(h), box = monthBox(h), outer = box.children[3];
+    const status = box.querySelectorAll("p").find(node => node.className === "hc-quiet");
+    let redraws = 0;
+    const replace = outer.replaceChildren;
+    outer.replaceChildren = function (...nodes) {redraws++; return replace.apply(this, nodes);};
+    assert.equal(people(h).length, 20);
+    monthBox(h).querySelector(".output-more").onclick();
+    assert.equal(people(h).length, 40);
+    const twentyFirst = unfold(people(h)[20]);
+    assert.equal(twentyFirst.patientId, 21);
+    const unchanged = status.textContent;
+    search.listeners.compositionstart();
+    for (const value of ["ご", "ごう", "ごうせい"]) {
+      search.value = value;
+      search.listeners.input({isComposing: true});
+    }
+    assert.equal(redraws, 0, "three composing inputs do not rebuild the month list");
+    assert.equal(status.textContent, unchanged);
+    assert.equal(people(h).length, 40);
+    search.value = "合成";
+    search.listeners.compositionend();
+    search.listeners.input({isComposing: false});
+    await runTimers();
+    assert.equal(redraws, 1, "the confirmed value and duplicate input rebuild once");
+    assert.equal(people(h).length, 40, "the open twenty-first person stays inside the rebuilt pages");
+    assert.equal(people(h)[20].patientId, 21);
+    assert.equal(people(h)[20].open, true);
+    search.listeners.compositionstart();
+    search.value = "合成 別";
+    search.listeners.input({isComposing: true});
+    search.value = "合成";
+    search.listeners.compositionend();
+    await runTimers();
+    assert.equal(redraws, 1, "a cancelled conversion keeps the committed condition");
+    search.listeners.compositionstart();
+    search.value = "患者22";
+    search.listeners.input({isComposing: true});
+    search.listeners.compositionend();
+    await runTimers();
+    assert.equal(redraws, 2, "input before compositionend is applied once after confirmation");
+    assert.deepEqual(people(h).map(row => row.patientId), [22]);
+    assert.ok(!people(h)[0].open, "a disappeared patient is not replaced by a selected neighbour");
+  });
+}
+
 async function checkMonthReturn() {
   await withLists(async h => {
     const all = Array.from({length: 45}, (_, i) => person(i + 1, [monthVisit(100 + i), monthVisit(200 + i, {start_time: "15:00"})]));
     const flags = all.map((row, i) => flag("unassigned", 200 + i, row.patient_id));
     await showMonth(h, review(all, flags));
     const {search, code} = filters(h);
-    search.value = "合成"; search.oninput();
+    search.value = "合成"; search.listeners.input({isComposing: false}); await runTimers();
     code.value = "unassigned"; code.onchange();
     for (let i = 0; i < 2; i++) monthBox(h).querySelector(".output-more").onclick();
     assert.equal(people(h).length, 45);
@@ -868,6 +917,7 @@ module.exports = [
   collected("one visit is opened from the last seven days", checkBoardVisit),
   collected("one urgent visit is opened after it is registered", checkUrgentVisit),
   collected("month lines name their visit", checkMonthLines),
+  collected("month search waits for IME confirmation", checkMonthSearchComposition),
   collected("the way back to the month", checkMonthReturn),
   collected("a past visit of any status is opened from the month", checkMonthPastVisits),
   collected("only the facility's own next round is opened", checkNextRound),

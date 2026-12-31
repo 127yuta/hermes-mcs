@@ -1,7 +1,7 @@
 "use strict";
 // Facility rounds, the facility board and the settings history.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, StubEvent, document, sandbox, realApi, content, button, settle, reply} = require("../runtime");
+const {Element, StubEvent, document, sandbox, realApi, content, button, settle, runTimers, reply} = require("../runtime");
 const {direct} = require("../registry");
 
 // ---------- Facility rounds and the facility card (schedule.js roundCard, round_planner.js roundForm and facilities.js facilityCard) ----------
@@ -2607,14 +2607,14 @@ async function checkFacilityBoard() {
     const directory = page.querySelector(".facility-directory");
     const search = directory.querySelector(".facility-tools").querySelector("input");
     const results = directory.querySelector(".facility-results"), reset = results.querySelector("button");
-    const filter = value => {search.value = value; search.oninput();};
+    const filter = async value => {search.value = value; search.listeners.input({isComposing: false}); await runTimers();};
     const arrow = (key, extra = {}) => {
       let handled = false;
       directory.listeners.keydown({target: document.activeElement, key, preventDefault() {handled = true;}, ...extra});
       return handled;
     };
     const [home, village, , ended] = directory.querySelectorAll(".facility-heading");
-    filter("ホーム");
+    await filter("ホーム");
     assert.match(content(results), /2 \/ 4施設が該当/);
     assert.doesNotMatch(content(results), /編集中/);
     search.focus();
@@ -2629,19 +2629,44 @@ async function checkFacilityBoard() {
     assert.equal(document.activeElement, home);
     assert.ok(arrow("ArrowUp"));
     assert.equal(document.activeElement, search);
-    filter("見本の里");
+    await filter("見本の里");
     assert.ok(arrow("ArrowDown"));
     assert.equal(document.activeElement, village, "hidden rows are skipped at the head too");
     const editor = new Element("input");
     home.parentNode.append(editor);
     sandbox.trackEditor(editor, true, "合成の編集");
-    filter("該当なし");
+    await filter("該当なし");
     assert.match(content(results), /0 \/ 4施設が該当（ほかに編集中の1施設を表示）/);
     assert.equal(home.parentNode.hidden, false);
     sandbox.trackEditor(editor, false);
     editor.remove();
-    filter("該当なし");
+    await filter("ホーム");
+    await filter("該当なし");
     assert.match(content(results), /該当する施設はありません/);
+    const status = results.querySelector("span");
+    let statusText = status.textContent, statusWrites = 0;
+    Object.defineProperty(status, "textContent", {configurable: true, get: () => statusText, set: value => {statusWrites++; statusText = value;}});
+    search.listeners.compositionstart();
+    for (const value of ["ほ", "ほー", "ほーむ"]) {
+      search.value = value;
+      search.listeners.input({isComposing: true});
+    }
+    assert.equal(statusWrites, 0, "three composing inputs leave the facility list and count unchanged");
+    assert.match(status.textContent, /該当する施設はありません/);
+    search.value = "ホーム";
+    search.listeners.compositionend();
+    search.listeners.input({isComposing: false});
+    await runTimers();
+    assert.equal(statusWrites, 1, "the confirmed value and duplicate input redraw once");
+    assert.match(status.textContent, /2 \/ 4施設が該当/);
+    search.listeners.compositionstart();
+    search.value = "別";
+    search.listeners.input({isComposing: true});
+    search.value = "ホーム";
+    search.listeners.compositionend();
+    await runTimers();
+    assert.equal(statusWrites, 1, "a cancelled conversion keeps the committed condition");
+    Object.defineProperty(status, "textContent", {configurable: true, writable: true, value: statusText});
     reset.onclick();
     assert.equal(search.value, "");
     assert.equal(document.activeElement, search);
@@ -2730,7 +2755,7 @@ async function checkFacilityBoard() {
     await run('showFacilities(2, "board")'); await tick();
     const directory = page.querySelector(".facility-directory"), panel = page.querySelector(".facility-board");
     const search = directory.querySelector(".facility-tools").querySelector("input");
-    search.value = "見本"; search.oninput();
+    search.value = "見本"; search.listeners.input({isComposing: false}); await runTimers();
     assert.match(content(directory), /確認項目 読み込み中/);
     for (const actor of [2, 1]) {
       run(`hc.actor = ${actor}`);
@@ -2772,7 +2797,7 @@ async function checkFacilityBoard() {
     const problem = page.querySelector(".facility-count-problem"), retry = problem.querySelector("button");
     assert.match(content(problem), /施設ごとの確認項目を取得できません/);
     assert.match(content(page.querySelector(".facility-heading")), /確認項目 未取得/);
-    search.value = "見本"; search.oninput();
+    search.value = "見本"; search.listeners.input({isComposing: false}); await runTimers();
     const editor = new Element("input");
     page.querySelector(".facility-card").append(editor);
     sandbox.trackEditor(editor, true, "合成の編集");

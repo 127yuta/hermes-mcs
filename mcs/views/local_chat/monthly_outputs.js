@@ -197,8 +197,9 @@ function monthlyChecks(report, place = null) {
   const list = el("div"), count = el("p", "", "hc-quiet", {role: "status"});
   const needsCheck = patient => patient.visits.some(v => flags.has(v.visit_id));
   const patients = [...report.patients].sort((a, b) => Number(needsCheck(b)) - Number(needsCheck(a)));
+  let appliedSearch = "";
   const change = () => {
-    const key = directoryKey(search.value);
+    const key = directoryKey(appliedSearch);
     const wanted = !filter.value ? null : filter.value === "any" ? visit => flags.has(visit.visit_id) :
       visit => Boolean(flags.get(visit.visit_id)?.includes(filter.value));
     const matches = patients.filter(r => (!key || directoryKey(r.name).includes(key) || String(r.patient_id) === key) &&
@@ -208,19 +209,32 @@ function monthlyChecks(report, place = null) {
     // Kept in memory for this trip only. The search words never reach the URL or the stored settings.
     const back = (row, visit) => {
       const shown = [...list.querySelectorAll(".month-person")];
-      const from = {current: careScopeGuard(), month: report.month, query: search.value, filter: filter.value, patient: row.patient_id,
+      const from = {current: careScopeGuard(), month: report.month, query: appliedSearch, filter: filter.value, patient: row.patient_id,
         name: row.name, visit: visit.visit_id, date: visit.date, index: matches.indexOf(row), shown: shown.length,
         comparison: Boolean(wanted && !wanted(visit)),
         opened: shown.filter(person => person.open).map(person => person.patientId)};
       return {current: from.current, label: "月の実績に戻る",
         open: () => setScreen("office", {section: "outputs", monthReturn: from})};
     };
-    const through = place ? Math.max(place.shown - 1, matches.findIndex(row => row.patient_id === place.patient)) : -1;
-    list.replaceChildren(outputList(matches, row => monthlyPatient(row, flags, {wanted, back}), "条件に合う患者はいません。", "人", through));
+    const opened = new Set([...list.querySelectorAll(".month-person")].filter(person => person.open).map(person => person.patientId));
+    const openThrough = Math.max(-1, ...matches.map((row, index) => opened.has(row.patient_id) ? index : -1));
+    const through = Math.max(openThrough, place ? Math.max(place.shown - 1, matches.findIndex(row => row.patient_id === place.patient)) : -1);
+    const nextList = outputList(matches, row => monthlyPatient(row, flags, {wanted, back}), "条件に合う患者はいません。", "人", through);
+    for (const person of nextList.querySelectorAll(".month-person")) {
+      if (!opened.has(person.patientId)) continue;
+      person.open = true;
+      person.fill();
+    }
+    list.replaceChildren(nextList);
     return wanted;
   };
-  filter.onchange = search.oninput = () => {place = null; change();};
-  if (place) {search.value = place.query; filter.value = place.filter;}
+  filter.onchange = () => {place = null; change();};
+  bindDebouncedSearch(search, () => appliedSearch, next => {
+    appliedSearch = next;
+    place = null;
+    change();
+  }, {delay: 0});
+  if (place) {search.value = place.query; appliedSearch = place.query; filter.value = place.filter;}
   const wanted = change();
   const box = el("section", null, "month-people",
     el("h3", `患者ごとの実績　要確認の訪問 ${flags.size}件（確認項目 ${report.anomalies.length}件）`),
