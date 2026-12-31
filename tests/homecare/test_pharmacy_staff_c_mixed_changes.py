@@ -4,6 +4,7 @@
 処方は手入力だけで、処方せんQR・お薬手帳QRは通さない。交付案21日を渡す公開APIはないので、そこだけは
 サーバーの照合関数を読取りで呼ぶ(保存しない試算値)。重ねる薬の処方量・配合量は一度も変えない。"""
 from copy import deepcopy
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
@@ -139,10 +140,10 @@ class StaffCMixedChanges(TestCase):
         self.assertEqual(after["instructions"], before["instructions"])
         self.assertEqual(after["prep_groups"], before["prep_groups"])
 
-    def c02_lines(self):
+    def c02_lines(self, ended_on=END):
         case = catalog.replay("C02")
         return case, [line(case["lines"][key]["name"], rp, drug_code=CODES[key], days=case["lines"][key]["days"],
-                           started_on=DAY) for key, rp in (("A", 1), ("B", 1), ("Z", 2))]
+                           started_on=DAY, ended_on=ended_on) for key, rp in (("A", 1), ("B", 1), ("Z", 2))]
 
     def answered(self, record, days):
         """事務が照会を作り、薬剤師が送り、事務が回答を書き取る。"""
@@ -158,11 +159,23 @@ class StaffCMixedChanges(TestCase):
             "id": row["inquiry_id"], "expected_version": row["version"], "answered_at": DAY + "T10:00",
             "answer": f"合成薬Aのみ{days}日分へ変更", "answer_source": "合成医に電話確認"})["record"]
 
+    def split_records(self):
+        """処方訂正の監査のうち、剤分離の対応を持つ記録。"""
+        rows = self.db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.update' "
+                               "ORDER BY event_id")
+        records = [json.loads(row["after_json"]) for row in rows]
+        return records, [record["rp_split"] for record in records if "rp_split" in record]
+
+    def origins(self, seen):
+        """照会を反映した読取りが返す、剤と原剤の番号。"""
+        return [(item["rp_no"], item["original_rp_no"], item["split_from_original_rp"])
+                for item in seen["basis"]["effective_after_inquiry"]["lines"]]
+
     def test_c02_only_a_is_shortened_beside_each_overlay(self):
-        for kind in OVERLAYS:
-            with self.subTest(kind=kind):
+        for kind, ended in ((kind, ended) for kind in OVERLAYS for ended in (END, None)):
+            with self.subTest(kind=kind, ended_on=ended):
                 self.fresh()
-                case, base = self.c02_lines()
+                case, base = self.c02_lines(ended)
                 before = self.register(base, kind)
                 days = case["events"][0]["detail"]["days"]
                 row = self.answered(before, days)
@@ -177,7 +190,7 @@ class StaffCMixedChanges(TestCase):
                 # 分離案だけで重ねた薬を保つ。指示の対象は行・混合の番号のまま返る。
                 self.assertEqual([item["targets"] for item in plan["review_instructions"]],
                                  [item["targets"] for item in before["instructions"]])
-                self.assertFalse([key for key in plan["review"] if not key.endswith(".period")], plan["review"])
+                self.assertEqual(plan["review"], ["lines.1.period"])
 
                 # 編集は A の日数の1回だけ。ほかの値は分離案と保存済みの指示をそのまま送る。
                 body = {**target, "rp_split": spec,
@@ -193,9 +206,16 @@ class StaffCMixedChanges(TestCase):
                 self.assertEqual((a["days"], b["days"], z["days"]), (21, 28, 28))
                 self.assertEqual([row["rp_no"] for row in saved["lines"]],
                                  [1, 2, 3] + [4] * (len(saved["lines"]) - 3))
-                for old, new in zip(before["lines"][:3], saved["lines"][:3], strict=True):
-                    changed = {key for key in old if old[key] != new[key]}
-                    self.assertLessEqual(changed, {"days", "rp_no", "ended_on"}, new["drug_name"])
+                self.assertEqual([{key for key in old if old[key] != new[key]}
+                                  for old, new in zip(before["lines"][:3], saved["lines"][:3], strict=True)],
+                                 [{"days", "ended_on"} if ended else {"days"}, {"rp_no"}, {"rp_no"}])
+                # 短くした A の終了日は空になり、B・Z は入力値のまま。
+                self.assertEqual([row["ended_on"] for row in saved["lines"][:3]], [None, ended, ended])
+                # 原剤との対応は、保存した版の監査に残る。
+                _, (recorded,) = self.split_records()
+                self.assertEqual(recorded, {**spec, "prescription_version": before["version"], "trace": plan["trace"]})
+                self.assertEqual([(t["old_line"], t["line_no"], t["old_rp"], t["rp_no"], t["original_rp"])
+                                  for t in recorded["trace"][:3]], [(1, 1, 1, 1, 1), (2, 2, 1, 2, 1), (3, 3, 2, 3, 2)])
                 self.assert_overlay_kept(before, saved, 3)
                 if kind == "混合":
                     self.assertEqual((saved["mixes"][0]["rp_no"], saved["mixes"][0]["ratio_text"]), (4, "1:2"))
@@ -214,9 +234,17 @@ class StaffCMixedChanges(TestCase):
                 self.assertEqual(effective["conflicts"], [])
                 self.assertEqual([item["applied_inquiry_id"] for item in effective["lines"]],
                                  [row["inquiry_id"]] + [None] * (len(confirmed["lines"]) - 1))
-                self.assertEqual([(item["original_days"], item["planned_days"], item["ended_on"])
-                                  for item in seen["lines"][:3]],
-                                 [(28, 21, "2027-01-24"), (28, 28, END), (28, 28, END)])
+                # 剤と原剤の番号。分かれた A・B は原剤1、Z と重ねた薬は分割元を持たない。
+                self.assertEqual(self.origins(seen), [(1, 1, 1), (2, 1, 1), (3, 3, None)]
+                                 + [(4, 4, None)] * (len(confirmed["lines"]) - 3))
+                self.assertEqual([(item["days"], item["ended_on"]) for item in effective["lines"][:3]],
+                                 [(21, "2027-01-24"), (28, END), (28, END)])
+                # 現状の固定。終了日を入れて確認した原本では、剤分離と再確認の後も、残薬の照合が返す A の
+                # 予定期間は送信時に確認した28日のままになる。正解表 C02 の「Aは1/24まで」と食い違う。
+                planned = (28, END) if ended else (21, "2027-01-24")
+                self.assertEqual([(item["original_days"], item["effective_days"], item["planned_days"],
+                                   item["ended_on"]) for item in seen["lines"][:3]],
+                                 [(28, 21, *planned), (28, 28, 28, END), (28, 28, 28, END)])
                 self.assertEqual([item["drug_name"] for item in effective["lines"]],
                                  [item["drug_name"] for item in confirmed["lines"]])
                 # 重ねた薬の行に、A の調整の注意を繰り返さない。
@@ -284,45 +312,67 @@ class StaffCMixedChanges(TestCase):
                                                       "period_confirmed_at")])
                 self.assertIsNotNone(after["period_confirmed_at"])
 
-    def test_c02_split_helper_stops_at_a_confirmed_injection_and_a_correction_keeps_it(self):
-        """現状の確認。薬剤師確認を持つ注射が別の行にあると剤分離案は作れず、通常の訂正で剤番号も直す。"""
-        self.fresh()
-        _, base = self.c02_lines()
-        pump = line("合成持続注", 3, form="5", amount="1", unit="袋", total_quantity=1, total_unit="袋",
-                    route="continuous_sc", drug_code="690000041", started_on=DAY)
-        item = _instruction(
-            "narcotic_pca", "line", 4, narcotic_status="narcotic", route="continuous_sc", pca_status="disabled",
-            applied_at=DAY + "T09:00", device_kind="合成ポンプ",
-            basal_rate={"amount": "1", "numerator_unit": "mL", "time_unit": "hour"},
-            concentration={"numerator_amount": "10", "numerator_unit": "mg", "denominator_amount": "1",
-                           "denominator_unit": "mL"},
-            delivery_form={"container": "tamper_evident_pump", "recipient": "patient_or_family",
-                           "tamper_evident_checked": True, "flow_lock_checked": True},
-            confirmation={"status": "confirmed", "evidence_version": "合成根拠1", "evidence_date": DAY,
-                          "confirmed_by": self.pharmacist})
-        values = {"patient_id": self.pid, "prescription_kind": "regular", "institution": "合成診療所",
-                  "department": "合成内科", "issued_on": DAY, "lines": [*base, pump], "prep_groups": [], "mixes": [],
-                  "instructions": [item]}
-        digest = self.reading("薬剤師", "prescription.preview", {"values": values})["digest"]
-        rx = self.call("薬剤師", "prescription.create", {
-            "values": values, "expected_digest": digest,
-            "request_key": f"{int(time.time() * 1000)}-{uuid.uuid4().hex}"})["record"]
-        row = self.answered(rx, 21)
-        target = {"id": rx["prescription_id"], "expected_version": rx["version"]}
-        answer = self.reading("薬剤師", "prescription.preview", {**target, "rp_split_preview": {
-            "inquiry_id": row["inquiry_id"], "expected_version": row["version"],
-            "days_by_line": [{"position": 1, "days": 21}]}})["rp_split"]
-        self.assertEqual(answer, {"plan": None, "error": "rp_split.instructions"})
+    def test_c02_split_helper_stops_at_any_confirmation_field_and_a_correction_keeps_it(self):
+        """現状の確認。追加指示の value に confirmation があると、状態にかかわらず剤分離案は作れない。"""
+        for state in ("confirmed", "unconfirmed"):
+            with self.subTest(state=state):
+                self.fresh()
+                _, base = self.c02_lines()
+                pump = line("合成持続注", 3, form="5", amount="1", unit="袋", total_quantity=1, total_unit="袋",
+                            route="continuous_sc", drug_code="690000041", started_on=DAY)
+                item = _instruction(
+                    "narcotic_pca", "line", 4, narcotic_status="narcotic", route="continuous_sc", pca_status="disabled",
+                    applied_at=DAY + "T09:00", device_kind="合成ポンプ",
+                    basal_rate={"amount": "1", "numerator_unit": "mL", "time_unit": "hour"},
+                    concentration={"numerator_amount": "10", "numerator_unit": "mg", "denominator_amount": "1",
+                                   "denominator_unit": "mL"},
+                    delivery_form={"container": "tamper_evident_pump", "recipient": "patient_or_family",
+                                   "tamper_evident_checked": True, "flow_lock_checked": True},
+                    confirmation=({"status": "confirmed", "evidence_version": "合成根拠1", "evidence_date": DAY,
+                                   "confirmed_by": self.pharmacist} if state == "confirmed" else {"status": state}))
+                values = {"patient_id": self.pid, "prescription_kind": "regular", "institution": "合成診療所",
+                          "department": "合成内科", "issued_on": DAY, "lines": [*base, pump], "prep_groups": [], "mixes": [],
+                          "instructions": [item]}
+                digest = self.reading("薬剤師", "prescription.preview", {"values": values})["digest"]
+                rx = self.call("薬剤師", "prescription.create", {
+                    "values": values, "expected_digest": digest,
+                    "request_key": f"{int(time.time() * 1000)}-{uuid.uuid4().hex}"})["record"]
+                row = self.answered(rx, 21)
+                target = {"id": rx["prescription_id"], "expected_version": rx["version"]}
+                answer = self.reading("薬剤師", "prescription.preview", {**target, "rp_split_preview": {
+                    "inquiry_id": row["inquiry_id"], "expected_version": row["version"],
+                    "days_by_line": [{"position": 1, "days": 21}]}})["rp_split"]
+                self.assertEqual(answer, {"plan": None, "error": "rp_split.instructions"})
 
-        lines = deepcopy([{key: line_[key] for key in prescriptions.LINE_FIELDS if key in line_}
-                          for line_ in rx["lines"]])
-        lines[0].update(days=21, ended_on=None)
-        for row_, number in zip(lines, (1, 2, 3, 4), strict=True):
-            row_["rp_no"] = number
-        body = {**target, "values": {"lines": lines, "prep_groups": [], "mixes": [],
-                                     "instructions": rx["instructions"]}}
-        body["expected_digest"] = self.reading("薬剤師", "prescription.preview", body)["digest"]
-        saved = self.call("薬剤師", "prescription.update", body)["record"]
-        self.assertEqual([(row_["days"], row_["rp_no"]) for row_ in saved["lines"]],
-                         [(21, 1), (28, 2), (28, 3), (rx["lines"][3]["days"], 4)])
-        self.assertEqual(saved["instructions"], rx["instructions"])
+                lines = deepcopy([{key: line_[key] for key in prescriptions.LINE_FIELDS if key in line_}
+                                  for line_ in rx["lines"]])
+                lines[0].update(days=21, ended_on=None)
+                for row_, number in zip(lines, (1, 2, 3, 4), strict=True):
+                    row_["rp_no"] = number
+                body = {**target, "values": {"lines": lines, "prep_groups": [], "mixes": [],
+                                             "instructions": rx["instructions"]}}
+                body["expected_digest"] = self.reading("薬剤師", "prescription.preview", body)["digest"]
+                saved = self.call("薬剤師", "prescription.update", body)["record"]
+                self.assertEqual([(row_["days"], row_["rp_no"]) for row_ in saved["lines"]],
+                                 [(21, 1), (28, 2), (28, 3), (rx["lines"][3]["days"], 4)])
+                self.assert_overlay_kept(rx, saved, 3)
+                self.assertEqual([row_["ended_on"] for row_ in saved["lines"][:3]], [None, END, END])
+                records, splits = self.split_records()
+                self.assertEqual((len(records), splits), (1, []))
+
+                self.call("薬剤師", "inquiry.resolve", {
+                    "id": row["inquiry_id"], "expected_version": row["version"], "status": "partial",
+                    "reflected_prescription_id": saved["prescription_id"], "prescription_version": saved["version"],
+                    "reflected_scope": rx["lines"][0]["drug_name"]})
+                seen = self.evidence(self.stored(saved))
+                effective = seen["basis"]["effective_after_inquiry"]
+                # 通常の訂正でも、読取りは原剤の番号をたどる。監査の剤分離の対応(rp_split.trace)だけが残らない。
+                self.assertEqual(self.origins(seen), [(1, 1, 1), (2, 1, 1), (3, 3, None), (4, 4, None)])
+                self.assertEqual(effective["conflicts"], [])
+                self.assertEqual([item["applied_inquiry_id"] for item in effective["lines"]],
+                                 [row["inquiry_id"], None, None, None])
+                # この原本は期間を確認していないので、予定期間も訂正後の21日になる。
+                self.assertEqual([(item["original_days"], item["planned_days"], item["ended_on"], item["reasons"])
+                                  for item in seen["lines"]],
+                                 [(28, 21, "2027-01-24", []), (28, 28, END, []), (28, 28, END, []), (None, None, None, [])])
+                self.assertIsNone(saved["period_confirmed_at"])
