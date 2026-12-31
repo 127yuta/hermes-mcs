@@ -947,8 +947,8 @@ _PAPER_USAGE_SCHEDULE_KINDS = {"1": "taper", "3": "alternate_day"}
 _PAPER_SCHEDULE_TEXT = (
     ("alternate_day", schedule_text.ALTERNATE_DAY),
     ("drug_holiday", re.compile(r"休薬|服薬休止|服用休止")),
-    ("taper", re.compile(r"漸減|日目[^、。]{0,15}?減量")),
-    ("taper_increase", re.compile(r"漸増|日目[^、。]{0,15}?増量")),
+    ("taper", re.compile(r"漸減|(?:日目|日後|翌日)[^、。]{0,15}?減量")),
+    ("taper_increase", re.compile(r"漸増|(?:日目|日後|翌日)[^、。]{0,15}?増量")),
     ("alternating", re.compile(r"交互")),
 )
 

@@ -159,3 +159,4 @@ def test_staged_increase_detected_but_plain_dose_change_is_not():
     assert copying._untranscribed_positions(rx_with("3日目から2錠に増量")) == [1]
     assert copying._untranscribed_positions(rx_with("前回より増量")) == []
     assert copying._untranscribed_positions(rx_with("前回より減量")) == []
+    assert copying._untranscribed_positions(rx_with("3日後から1錠に減量")) == [1]
