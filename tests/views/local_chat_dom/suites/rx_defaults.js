@@ -1,7 +1,8 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {button, content, document, find, findAll, listeners, sandbox, settle} = require("../runtime");
-const {rxChecked, rxOutlookEditor, rxOutlookReply, rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
+const {rxChecked, rxElectronicLine, rxOutlookEditor, rxOutlookReply, rxWorkspaceHarness, rxPreviousRecord,
+  RX_TEST_AM} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 async function checkRxDefaults() {
@@ -1543,6 +1544,114 @@ async function checkNextRegularRetirement() {
   } finally {h.restore();}
 }
 
+// 用法欄に時点がないQRの行で、職員が全時点の包装を消したときの扱い。サーバーは正式な用法から時点を1つに決めて
+// 候補を返すことがある。その許可済みの候補を合成し、時点の保護は plan_read_carryover と同じ条件で判定する。
+async function checkClearedUntimedPacking(mode) {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const previous = rxPreviousRecord(), timing = mode === "narrow-other" ? "evening" : "morning";
+    const lines = [1, 2].map(n => rxElectronicLine("合成錠" + n, {drug_code: String(690000000 + n),
+      selection_digest: "f".repeat(64), timings: mode === "known" ? ["morning"] : []}));
+    const record = {issued_on: "2026-12-18", institution: previous.institution, department: previous.department,
+      prescriber: previous.prescriber, prescription_kind: "", lines, prep_groups: [], product_units: {"1": "錠", "2": "錠"},
+      direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}};
+    const calls = [];
+    h.writes["pharmacy/prescription.preview"] = async body => {
+      const request = body.read_carryover;
+      if (request) calls.push(request);
+      const kept = [1, 2].flatMap(position => {
+        const packing = request?.protected?.[position]?.packing;
+        const origin = typeof packing === "string" ? packing : packing?.[timing];
+        return origin ? [{scope: "group", position, category: "packing", current_origin: origin, timing}] : [];
+      });
+      const reply = rxChecked(body, {previous, comparison_state: "ok", ...(request?.preview && {read_carryover: {
+        candidate_digest: "d".repeat(64), conflicts: kept,
+        continuation: [1, 2].map(position => ({position, previous_position: position, eligible: true})),
+        proposals: {prep_groups: kept.length ? [] :
+          [{kind: "one_pack", positions: [1, 2], timings: [timing], previous_group_no: 1}],
+        pack_exclusions: [], processing_candidates: []}}})});
+      reply.data.header.issued_on_basis = "rx_51";
+      return reply;
+    };
+    const read = {record, read_id: "scan-A", source_kind: "rx", source_version: "11", date_basis: "issued", dispensed_on: null, checks: []};
+    const form = h.run("rxForm")(1, record, () => {}, {read, canEnterRead: () => true}), {grid} = form;
+    const kind = form.querySelector('[name="prescription_kind"]');
+    const tick = async () => {await settle(); h.flush(); await settle();};
+    const pack = async (item, change, label = "入力に反映") => {
+      if (item) grid.prepTarget("prep_groups", grid.prep.groups.indexOf(item) + 1).click();
+      else grid.openPrep("group", grid.rows()[0]);
+      change?.(grid.prepPanel);
+      button(grid.prepPanel, label).click();
+      await tick();
+    };
+    const all = field => {for (const box of findAll(field, node => node.name === "prep_member")) box.checked = true;};
+    const packing = () => calls.at(-1).protected;
+    const cleared = {morning: "cleared", noon: "cleared", evening: "cleared", bedtime: "cleared", waking: "cleared"};
+    const blank = () => {
+      if (mode !== "known") assert.ok(grid.collect().lines.every(line => !line.timings.length), "the time fields are not filled in");
+    };
+    const packed = () => Array.from(grid.prep.groups, ({kind, timings, keys}) => ({kind, timings: [...timings], keys: [...keys]}));
+    await tick();
+    blank();
+    await pack(null, all);
+    assert.deepEqual(packed().map(item => [item.timings.length, item.keys.length]), [[0, 2]]);
+    const [group] = grid.prep.groups;
+    const undo = async () => {
+      button(grid.history.bar, "直前の包装変更を戻す").click();
+      await tick();
+    };
+    if (mode === "undo-add") await undo();
+    else if (mode === "part") await pack(group, panel => {
+      findAll(panel, node => node.name === "prep_member")[1].checked = false;
+    });
+    else if (mode.startsWith("narrow")) await pack(group, panel => {
+      findAll(panel, node => node.name === "prep_timing" && node.value === "morning")[0].checked = true;
+    });
+    else await pack(group, null, "まとめを外す");
+    if (mode.startsWith("undo-remove")) await undo();
+    if (mode === "again") await pack(null, all);
+    const timed = mode === "timed" || mode === "undo-remove-timed";
+    if (timed) {
+      const [box] = grid.rps()[0].timingBoxes;
+      box.checked = true;
+      h.type(form, box.value, box);
+      await tick();
+    } else blank();
+    // 戻した後は、行に入れた時点だけを消した扱いにする。戻す前の「全時点の消去」を残さない。
+    if (mode === "undo-remove-timed") await pack(grid.prep.groups[0], null, "まとめを外す");
+    const before = packed();
+
+    button(form, "定期（前回の続き）").click();
+    await tick();
+    assert.equal(kind.value, "regular");
+    if (mode === "undo-add") {
+      assert.deepEqual(packing(), {}, "undoing a mistaken entry is not a removal");
+      assert.deepEqual(packed().map(item => item.timings), [["morning"]]);
+      // 自動分を外しても、手で消した記録にはしない。
+      button(form, "調剤の自動分を外す").click();
+      await tick();
+      assert.equal(grid.prep.groups.length, 0);
+      h.type(form, "", kind);
+      await tick();
+      assert.deepEqual(packing(), {});
+      blank();
+      return;
+    }
+    assert.deepEqual(packed(), before, mode + ": the removed packing is not proposed again");
+    assert.equal(grid.readCarry.request(), null);
+    const expected = {
+      remove: [cleared, cleared], timed: [cleared, cleared], part: ["manual", cleared],
+      narrow: Array(2).fill({...cleared, morning: "manual"}), "narrow-other": Array(2).fill({...cleared, morning: "manual"}),
+      "undo-remove": ["manual", "manual"], again: ["manual", "manual"],
+      known: Array(2).fill({morning: "cleared"}), "undo-remove-timed": Array(2).fill({morning: "cleared"}),
+    }[mode];
+    assert.deepEqual([1, 2].map(position => packing()[position]?.packing), expected);
+    assert.match(content(grid.readCarry.bar), (timed || mode === "remove" || mode === "known") ? /朝　消去済み/ : /引き継がない内容/);
+    if (!timed) blank();
+    assert.equal(h.created().length, 0);
+  } finally {h.restore();}
+}
+
 module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryResponses,
   checkPrepRegisterReferences, checkPrepRegisterMissingPage,
   checkPrepRegisterHistoryUpdates, checkPrepRegisterMissingTarget, checkPrepRegisterOmittedSource,
@@ -1575,4 +1684,7 @@ for (const mode of ["blank", "split", "exclude", "instructions", "exclude-dates"
   "paused-paper", "paused-book", "paused-manual", "paused-do", "disabled", "refused-preview", "refused-renew", "refused-dates",
   "refused-mark", "refused-linked", "refused-create"]) {
   module.exports.push(whenPharmacy(collected("1874 continuation " + mode, () => require("../rx_carryover").checkCarryover(mode))));
+}
+for (const mode of ["remove", "timed", "part", "narrow", "narrow-other", "again", "undo-remove", "undo-remove-timed", "undo-add", "known"]) {
+  module.exports.push(whenPharmacy(collected("1874 untimed packing " + mode, () => checkClearedUntimedPacking(mode))));
 }
