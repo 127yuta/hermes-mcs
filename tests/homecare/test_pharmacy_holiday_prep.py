@@ -182,3 +182,121 @@ def test_reception_ignores_inactive_patients(world, status):
     _prescription(db, actor, pid, "2026-12-01", 7)
     homecare_records.update(db, "patient", pid, {"status": status}, expected_version=1, actor=actor, registry=REGISTRY)
     assert not prep.overdue(db, "2026-12-08")["upcoming"]
+
+
+# --- #1838: 判定の純粋関数への切り出し。next だけでなく runout でも期間内を抽出する ---
+
+def _two_line_prescription(db, actor, pid, issued_on, long_days, short_days):
+    return prescriptions.create(db, {"patient_id": pid, "issued_on": issued_on, "institution": "合成医院",
+                                     "department": "", "prescriber": "合成医", "note": "",
+                                     "lines": [line("合成薬長", days=long_days, started_on=issued_on),
+                                               line("合成薬短", 2, days=short_days, started_on=issued_on)]}, actor=actor)
+
+
+def test_runout_inside_is_extracted_even_when_next_is_after_the_period(world):
+    db, actor, pid, _other = world
+    # 長い行28日: 次回 2027-01-17（期間外）。短い行12日: 薬切れ 2027-01-01（期間内）。
+    _two_line_prescription(db, actor, pid, "2026-12-20", 28, 12)
+    entries = prep.selection_for(db, "2026-12-31", "2027-01-03")
+    assert [(row["kind"], row["date"]) for row in entries] == [("runout", "2027-01-01")]
+    # 現行の next だけの選択ではこの患者は対象にならない — 漏れの再現と対になる。
+    assert prep.due_during(db, "2026-12-31", "2027-01-03")["patients"] == []
+
+
+def test_next_and_runout_inside_are_both_extracted(world):
+    db, actor, pid, _other = world
+    # 長い行14日: 次回 2027-01-03。短い行13日: 薬切れ 2027-01-02。両方期間内。
+    _two_line_prescription(db, actor, pid, "2026-12-20", 14, 13)
+    entries = prep.selection_for(db, "2026-12-31", "2027-01-03")
+    assert {(row["kind"], row["date"]) for row in entries} == {("next", "2027-01-03"), ("runout", "2027-01-02")}
+
+
+def test_both_dates_after_the_period_are_outside(world):
+    db, actor, pid, _other = world
+    # 両行15日: 次回も薬切れも 2027-01-04。期間は 12/31〜1/3。
+    _two_line_prescription(db, actor, pid, "2026-12-20", 15, 15)
+    assert prep.selection_for(db, "2026-12-31", "2027-01-03") == []
+
+
+def test_the_first_and_last_day_of_the_period_are_inclusive(world):
+    db, actor, pid, _other = world
+    # 薬切れ 2026-12-31（初日）と次回 2027-01-03（最終日）を両端に置く。
+    _two_line_prescription(db, actor, pid, "2026-12-20", 14, 11)
+    entries = {(row["kind"], row["date"]) for row in prep.selection_for(db, "2026-12-31", "2027-01-03")}
+    assert ("runout", "2026-12-31") in entries and ("next", "2027-01-03") in entries
+    assert prep.selection_for(db, "2027-01-01", "2027-01-02") == [] or all(
+        "2026-12-31" != row["date"] and "2027-01-03" != row["date"] for row in prep.selection_for(db, "2027-01-01", "2027-01-02"))
+
+
+def test_a_single_source_dedupes_patient_wide_and_source_entries(world):
+    db, actor, pid, _other = world
+    _prescription(db, actor, pid, "2026-12-01", 28)  # 1処方元だけ
+    entries = prep.selection_for(db, "2026-12-28", "2027-01-10")
+    kinds = [row["kind"] for row in entries]
+    assert kinds.count("next") == 1 and kinds.count("runout") == 1
+
+
+def test_same_day_entries_of_another_kind_or_source_stay(world):
+    db, actor, pid, _other = world
+    # 同じ発行日・日数の別院2件: 次回は同日だが処方元が違うので両方残る。
+    _prescription(db, actor, pid, "2026-12-01", 28)
+    prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-12-01", "institution": "合成別院",
+                              "department": "", "prescriber": "合成医", "note": "",
+                              "lines": [line("合成薬乙", days=28, started_on="2026-12-01")]}, actor=actor)
+    entries = prep.selection_for(db, "2026-12-28", "2027-01-10")
+    nexts = [row for row in entries if row["kind"] == "next" and row["date"] == "2026-12-29"]
+    assert len(nexts) >= 2, "同日でも別処方元は残す"
+
+
+def test_a_correction_moves_entries_in_and_out_of_the_period(world):
+    import pharmacy_supply as supply
+    db, actor, pid, _other = world
+    rx = _prescription(db, actor, pid, "2026-12-01", 7)  # 次回 2026-12-08 → 期間 12/28〜1/4 の外
+    assert [row for row in prep.selection_for(db, "2026-12-28", "2027-01-04") if row["kind"] == "next"] == []
+    supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2026-12-30",
+                       "reason": "合成補正", "basis_prescription_id": rx["prescription_id"]}, actor=actor, registry=REGISTRY)
+    entries = prep.selection_for(db, "2026-12-28", "2027-01-04")
+    corrected = [row for row in entries if row["kind"] == "next"]
+    assert [row["date"] for row in corrected] == ["2026-12-30"]
+    assert all(row["corrected"] for row in corrected)
+    # 補正前の 2026-12-08 は復活しない
+    assert all(row["date"] != "2026-12-08" for row in entries)
+    # 期間を狭めると補正後の日も外れる
+    assert [row for row in prep.selection_for(db, "2027-01-01", "2027-01-04") if row["kind"] == "next"] == []
+
+
+def test_a_patient_wide_corrected_runout_carries_no_drug_name(world):
+    import pharmacy_supply as supply
+    db, actor, pid, _other = world
+    rx = _two_line_prescription(db, actor, pid, "2026-12-20", 28, 12)
+    supply.adjust(db, {"patient_id": pid, "kind": "runout", "adjusted_on": "2027-01-02",
+                       "reason": "合成補正", "basis_prescription_id": rx["prescription_id"]}, actor=actor, registry=REGISTRY)
+    entries = prep.selection_for(db, "2026-12-31", "2027-01-03")
+    runouts = [row for row in entries if row["kind"] == "runout" and row["corrected"]]
+    assert runouts, "補正後の薬切れが期間内に入る"
+    for row in runouts:
+        first = row.get("first") or {}
+        assert "drug_name" not in first and "position" not in first
+    assert any(row["date"] == "2027-01-02" for row in runouts)
+
+
+def test_runout_only_and_neither_unknown(world):
+    db, actor, pid, other = world
+    # 日数のない処方だけ: 次回も薬切れも計算できず、抽出も黙って出さない。
+    historical(db, {"patient_id": other, "issued_on": "2026-12-01", "lines": [{"drug_name": "合成薬"}]}, actor=actor)
+    assert prep.selection_for(db, "2026-12-01", "2027-02-01") == []
+    # 薬切れ補正だけが残る処方元は次回不明でも薬切れが出る。
+    rx = _prescription(db, actor, pid, "2026-12-01", 28)
+    import pharmacy_supply as supply
+    supply.adjust(db, {"patient_id": pid, "kind": "runout", "adjusted_on": "2027-01-02",
+                       "reason": "合成補正", "basis_prescription_id": rx["prescription_id"]}, actor=actor, registry=REGISTRY)
+    entries = prep.selection_for(db, "2026-12-31", "2027-01-20")
+    assert ("runout", "2027-01-02") in {(row["kind"], row["date"]) for row in entries}
+
+
+def test_due_during_keeps_listing_one_next_row_per_patient(world):
+    db, actor, pid, _other = world
+    # 次回が期間内なら画面の既存の形は変わらない: 患者ごと次回1行、訪問つき。
+    _two_line_prescription(db, actor, pid, "2026-12-20", 14, 12)
+    result = prep.due_during(db, "2026-12-31", "2027-01-03")
+    assert [(row["patient_id"], row["expected"]) for row in result["patients"]] == [(pid, "2027-01-03")]

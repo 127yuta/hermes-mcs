@@ -46,22 +46,90 @@ def _expectations(db):
     return computed, uncomputable, sources
 
 
-def _due_rows(patient, computed, readings):
-    """行ごとの見込みと処方元ごとの次回見込みを、判定対象の行だけに投影する。"""
-    return [*computed, *(_row(*patient, item["reading"]) for item in expected.standing_dates(readings, "next"))]
+def due_entries(patient, computed_row, readings):
+    """One patient's expectation dates that still count, per kind and basis (#1838).
+
+    ``kind`` is ``next`` or ``runout``. The entries are the patient-wide leading date, the patient-wide
+    valid first runout, and every source's ``standing_dates`` of both kinds — never cut at the overall
+    earliest day, so a short line running out inside the holiday is found even when the next prescription
+    is after it. Corrected values lead and their pre-correction days never reappear; the pickup trend
+    adjusts ``next`` only. A patient-wide runout day a pharmacist corrected carries no drug name: the
+    human judgment replaced the calculation, so the line it was calculated from cannot own it. Witnessed
+    leftovers and dispensing plans are never re-added here.
+    """
+    patient_id, name = patient
+    entries = []
+
+    def add(kind, date, basis, corrected, **detail):
+        if date:
+            entries.append({"patient_id": patient_id, "name": name, "kind": kind, "date": date,
+                            "basis": basis, "corrected": corrected, **detail})
+
+    if computed_row is not None:
+        add("next", expected.leading_date(computed_row), (computed_row.get("basis") or {}).get("prescription_id"),
+            bool(computed_row.get("human_adjustment")), row=computed_row)
+        first = computed_row.get("first_runout")
+        if first and first.get("date"):
+            corrected = bool(first.get("human_adjustment"))
+            shaped = {key: value for key, value in first.items() if not (corrected and key in ("drug_name", "position"))}
+            add("runout", first["date"], first.get("prescription_id"), corrected, first=shaped)
+    for item in expected.standing_dates(readings, "next"):
+        reading = item["reading"]
+        add("next", item["date"], (reading.get("basis") or {}).get("prescription_id"), item["corrected"],
+            row=_row(patient_id, name, reading), reading=reading)
+    for item in expected.standing_dates(readings, "runout"):
+        reading = item["reading"]
+        first = reading.get("first_runout") or {}
+        add("runout", item["date"], first.get("prescription_id"), item["corrected"], reading=reading, first=first)
+    return entries
 
 
-def _first_inside(rows, start, end):
-    """両端を含む期間内の最早日だけを選ぶ。期間外の行は後続判定へ渡さない。"""
-    return min((item for item in rows if start <= expected.leading_date(item) <= end),
-               key=expected.leading_date, default=None)
+def dedupe_entries(entries):
+    """Drop only exact duplicates of kind+date+basis. Same-day entries of another kind or source stay."""
+    seen = set()
+    out = []
+    for entry in entries:
+        key = (entry["kind"], entry["date"], entry["basis"]) if entry["basis"] is not None else None
+        if key is not None:
+            if key in seen:
+                continue
+            seen.add(key)
+        out.append(entry)
+    return out
+
+
+def select_due(entries, start, end):
+    """The entries inside the inclusive period start〜end, oldest first. Never cut at the overall earliest."""
+    return sorted((entry for entry in entries if start <= entry["date"] <= end),
+                  key=lambda entry: (entry["date"], entry["kind"], entry["patient_id"]))
+
+
+def selection_for(db, start, end):
+    """All in-range expectation entries of every active patient, on the same ``reception_many`` read.
+
+    This is the extraction later screens publish; ``due_during`` keeps listing one row per patient until then."""
+    computed, _uncomputable, sources = _expectations(db)
+    entries = []
+    for patient, readings in sources.items():
+        own = next((row for row in computed if row["patient_id"] == patient[0]), None)
+        entries.extend(dedupe_entries(due_entries(patient, own, readings)))
+    return select_due(entries, start, end)
 
 
 def _due_patients(computed, sources, start, end):
-    """DBや訪問取得から切り離して、患者ごとの期間内判定だけを行う。"""
-    own = {row["patient_id"]: [row] for row in computed}
-    return [due for patient, readings in sources.items()
-            if (due := _first_inside(_due_rows(patient, own.get(patient[0], ()), readings), start, end))]
+    """DBや訪問取得から切り離して、患者ごとの期間内判定だけを行う。
+
+    画面の既存の形は患者ごと次回1行のまま。runout を含む抽出は ``due_entries``/``selection_for`` に切り出し、
+    既存画面への公開は後続に限定する (#1838)。"""
+    own = {row["patient_id"]: row for row in computed}
+    out = []
+    for patient, readings in sources.items():
+        entries = dedupe_entries(due_entries(patient, own.get(patient[0]), readings))
+        rows = [entry["row"] for entry in entries
+                if entry["kind"] == "next" and entry.get("row") is not None and start <= entry["date"] <= end]
+        if rows:
+            out.append(min(rows, key=expected.leading_date))
+    return out
 
 
 def due_during(db, start, end):
