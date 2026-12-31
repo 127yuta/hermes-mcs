@@ -155,3 +155,27 @@ Issue #1905 の開始前に取得した整備基準値の記録です。この�
 - 所要時間は記録値と新規計測値を分けます。未収録ファイルが残る場合は、その件数も一緒に記録します。
 - 未使用候補・テスト件数・所要時間の増減を別作業の増減と相殺しません。
 - この文書は docs-only の記録であり、製品の挙動や利用者向けの操作を変更しません。
+
+## 整備後の再計測（#1905）
+
+同一コマンドで `9288b56e` 系の整備完了後に再計測した。所要時間の出典 `ci/pytest_durations.linux.json` は版の整備で更新していないため、合計は開始時と同じ記録値である。実測の版末CI値とは分けて扱う。
+
+| 項目 | 開始時 | 整備後 | 増減の理由 |
+| --- | ---: | ---: | --- |
+| 未使用候補 合計 | 192 | 192 | 削除なし。参照なし20・テストからだけ参照172は不変 |
+| テストファイル | 2,673 | 2,675 | #1905 の回帰基準として `test_v155_reporting_regression.py`・`test_v155_patient_context_regression.py` を追加 |
+| テスト項目 | 34,845 | 34,855 | 同上の回帰テスト追加 |
+| 所要時間 記録済み合計 | 9,448.9 秒 | 9,448.9 秒 | 出典ファイルが同一のため不変。実測の再計測ではない |
+| 所要時間 未収録ファイル | 483 | 485 | 追加した2つの回帰テストは記録なし。0扱いしない |
+
+静的検査は再計測時も `ci/gates.py` pass・`ci/mine_gates.py --check` pass。ruff は `maintenance_baseline.py` の環境では引き続き not-run で、lint 合格は別途 `make lint` の記録で扱う。
+
+## テスト整備の判定記録（#1905）
+
+削除・統合・高速化は mutation 証拠がある場合だけ行う規則に従い、対象別の判定は以下のとおり。
+
+- 報告書（実施済み）: `tests/homecare/test_pharmacy_visit_report_set.py` の検査用 DB 構築だけを速くした。製品コード・テストの判定対象は不変。
+- tests/patients（無変更）: 2,376 テストで恒久 skip 0。AST 正規化した本体の完全一致 10 組はすべて pytest パラメータ入力の違う別テストで削除対象の完全重複ではない。空 schema の複写による ledger 高速化は `test_patient_summary_quality.py` で 34.75 秒→34.67 秒と効果がなく不採用（`Ledger.__init__` が tenant 未束縛の DB で毎回 `ledger_schema.initialize` を実行するため）。mutation 確認では `patient_context_refresh_readiness.context_view_input` を None 化すると `test_v155_patient_context_regression.py::test_generated_context_is_published_and_a_late_source_is_unreflected` が失敗することを確認した。安全に削除・統合・高速化できる対象を証明できず無変更とした。
+- 年表・休日準備・処方比較（無変更）: 対象 49 Python ファイル 751 テストで恒久 skip 0、AST 正規化した本体完全一致 0 件、同名テストのファイルまたぎ重複 0 件。記録上最も遅い `test_pharmacy_drug_timeline.py`（記録 22.4 秒）は現行実測で 55 件合格・wall 6.20 秒（uv と harness 込み）で、記録どおりの遅延を再現できなかった。削除・統合・高速化を正当化できる対象がなく無変更とした。
+
+件数の相殺はしない。回帰テスト 10 件の増加と報告書テストの構築高速化は別の記録であり、両者を相殺した評価はしない。
