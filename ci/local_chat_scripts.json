@@ -7777,6 +7777,7 @@
      "careScopeGuard",
      "dayOf",
      "hc",
+     "longDay",
      "shiftDay"
     ],
     "pharmacy_parts.js": [
