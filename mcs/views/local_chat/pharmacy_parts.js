@@ -54,8 +54,8 @@ const pharmacySettingsReads = new Map();
 function pharmacyRegisterSettings(patientId) {
   const pending = pharmacySettingsReads.get(patientId);
   if (pending?.current()) return pending.request;
-  const scope = careScopeGuard(), selected = hc.patient, resident = hc.resident;
-  const current = () => selected === hc.patient && resident === hc.resident && scope();
+  const scope = careScopeGuard(), {patient, resident, view} = hc;
+  const current = () => view === hc.view && patient === hc.patient && resident === hc.resident && scope();
   const request = api("hc/settings", {module: "pharmacy"}).then(data => {
     if (!current() || pharmacySettingsReads.get(patientId)?.request !== request) {
       throw new DOMException("Staff or patient changed", "AbortError");

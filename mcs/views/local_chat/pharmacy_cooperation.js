@@ -433,7 +433,9 @@ function coopPatientSection(patientId, current, readPart = api) {
   let generation = 0, shown = 0, reader = {}, operator = hc.actor, scopeGuard = careScopeGuard(), reread = null, refreshContactDoc = null;
   // An answer asked for under an earlier operator is dropped, a refusal included. Pressing again reads as the present one.
   const readCurrent = async (...args) => {
-    const asked = reader, answer = await coopCaptureRead(readPart(...args));
+    const asked = reader;
+    const request = readPart.ifCurrent ? readPart.ifCurrent(() => asked === reader, ...args) : readPart(...args);
+    const answer = await coopCaptureRead(request);
     if (asked !== reader) throw new Error("操作者が変わりました。もう一度読み込んでください。");
     if (!answer.ok) throw answer.error;
     return answer.data;

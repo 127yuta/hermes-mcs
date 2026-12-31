@@ -941,6 +941,57 @@ async function checkCoopSheetSummary() {
   } finally {sandbox.showHcPatient = priorShow; h.restore();}
 }
 
+async function checkCoopShortcutExpansion() {
+  const h = rxWorkspaceHarness(), original = sandbox.patientApi, host = document.createElement("div");
+  const keys = ["enrollment", "cases", "events", "profile", "contacts", "incidents"];
+  const data = {
+    enrollment: {record: {patient_id: 1, enrollment_id: 1, version: 1, status: "active",
+      contracted: 1, patient_explained: 1, professions_explained: 1, initial_document_delivered: 1}},
+    profile: {record: {patient_id: 1, profile_id: 1, version: 1, management_no: "合成の一括取得"}, missing: []},
+  };
+  const register = Object.fromEntries(keys.map(key => ["pharmacy/cooperation/" + key,
+    {params: {patient: "1"}, data: data[key] || {items: [], more: false}}]));
+  document.body.append(host);
+  try {
+    h.model.resident = false;
+    for (const retry of [false, true]) {
+      h.model.actor = 1;
+      const plan = h.run("registerReads")(1, {patient: h.patient, register_focus: "work", register_entry: "records"}, () => true);
+      const section = h.run("coopPatientSection")(1, () => true, plan.read);
+      host.replaceChildren(section);
+      const add = button(section, "＋ 代行案件を登録する");
+      const actors = [];
+      let fail;
+      sandbox.patientApi = async (route, params) => {
+        assert.equal(route, "hc/patient");
+        assert.equal(params.register_focus, "rest");
+        actors.push(params.actor);
+        if (retry && actors.length === 1) await new Promise((_, reject) => {fail = reject;});
+        return {patient: h.patient, register};
+      };
+      const opening = retry && plan.prepare();
+      h.model.actor = 2;
+      section.refreshActor();
+      if (retry) {
+        fail(new Error("合成の一括取得失敗"));
+        await assert.rejects(opening, /一括取得失敗/);
+      }
+      await settle();
+      assert.equal(add.disabled, true);
+      assert.deepEqual(h.reads, []);
+      assert.equal(await plan.prepare(), true);
+      await section.registerReady;
+      await settle();
+      assert.deepEqual(actors, retry ? [1, 2] : [2]);
+      assert.deepEqual(h.reads, [], "the previous operator cannot consume any of the six bundled pages");
+      for (const key of keys) assert.ok(section.querySelector(".coop-part-" + key));
+      assert.match(content(section), /管理番号 合成の一括取得/);
+      assert.equal(add.disabled, false);
+    }
+    assert.deepEqual(h.posts, []);
+  } finally {host.remove(); sandbox.patientApi = original; h.restore();}
+}
+
 // A device without staff sign-in: choosing or changing the operator keeps the page mounted and only calls
 // refreshActor on what is marked .actor-restricted. The lists must read again and every button must work afterwards.
 async function checkCoopReaderChange() {
@@ -2179,6 +2230,7 @@ function rxHistoricalRecord(extra = {}) {
 module.exports = [
   direct(checkCoopFourthNotice),
   direct(checkCoopSheetSummary),
+  direct(checkCoopShortcutExpansion),
   direct(checkCoopReaderChange),
   direct(checkCoopContactDocActor),
   direct(checkCooperationScreens),

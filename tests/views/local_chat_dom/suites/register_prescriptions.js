@@ -61,10 +61,11 @@ async function checkShortcutExpansion() {
 }
 
 async function checkRegisterSettings() {
-  const h = rxWorkspaceHarness();
+  const h = rxWorkspaceHarness(), view = h.model.view;
   try {
     const form = h.run("coopEnrollmentForm"), pending = [], key = "pharmacy.cooperation.default_backup_pharmacy_name";
-    h.answers["hc/settings"] = () => new Promise(resolve => pending.push(value => resolve({settings: {[key]: {value, version: 1}}})));
+    h.answers["hc/settings"] = () => new Promise(resolve => pending.push((value, enabled = false) =>
+      resolve({settings: {[key]: {value, version: 1}, "pharmacy.read.enabled": {value: enabled}}})));
     const start = id => form(id, null, () => {}).querySelector('[name="backup_pharmacy_name"]');
     const first = start(1), second = start(1), other = start(2);
     assert.equal(pending.length, 2);
@@ -80,7 +81,34 @@ async function checkRegisterSettings() {
     pending[4]("合成新"); pending[3]("別の権限"); pending[2]("別の担当");
     await settle();
     assert.deepEqual([old.value, switched.value, restricted.value], ["", "", "合成新"]);
-  } finally {h.restore();}
+
+    Object.assign(h.model, {actor: 1, readOnly: false});
+    const open = id => {
+      const turn = ++h.model.view, before = pending.length;
+      h.model.patient = id;
+      const rx = h.run("rxHistory")(id, () => turn === h.model.view, null);
+      const input = start(id);
+      assert.equal(pending.length - before, 1, "QR and enrollment share one read in this view only");
+      return {input, scan: button(rx, "QRを読む"), reply: pending[before]};
+    };
+    const firstView = open(1), reopened = open(1);
+    firstView.reply("合成の旧設定", true);
+    await settle();
+    assert.equal(reopened.input.value, "");
+    assert.ok(reopened.scan.hidden);
+    reopened.reply("合成の新設定", true);
+    await settle();
+    assert.equal(reopened.input.value, "合成の新設定");
+    assert.equal(reopened.scan.hidden, false);
+
+    const previous = open(1), middle = open(2), latest = open(1);
+    latest.reply("合成の再読取", true);
+    await settle();
+    middle.reply("合成の別患者"); previous.reply("合成の前回");
+    await settle();
+    assert.deepEqual([previous.input.value, middle.input.value, latest.input.value], ["", "", "合成の再読取"]);
+    assert.equal(latest.scan.hidden, false);
+  } finally {h.model.view = view; h.restore();}
 }
 
 async function checkRegisterReads() {
