@@ -292,6 +292,64 @@ test("the demo bar leaves the dispensing row even when both screen titles have t
   check(site);
 });
 
+// The notice appends the QR-specific reason last; compare the whole sentence, not just an old product name.
+function qrUnavailableReason(text) {
+  return text.split("　").at(-1);
+}
+
+function assertQrReaderUnavailable(text) {
+  assert.equal(qrUnavailableReason(text), "処方せんQRと電子お薬手帳QRの両方を読み取れる版で試せます。");
+}
+
+test("the QR reader notice requires both exact reader names and the supported-version condition", () => {
+  const prefix = "この版では次の操作を試せません。「qr」　";
+  assertQrReaderUnavailable(prefix + "処方せんQRと電子お薬手帳QRの両方を読み取れる版で試せます。");
+  for (const wrong of [
+    "処方箋とお薬手帳の両方を読み取れる版で試せます。",
+    "処方せんQRを読み取れる版で試せます。",
+    "電子お薬手帳QRを読み取れる版で試せます。",
+    "処方せんQRと電子お薬手帳の両方を読み取れる版で試せます。",
+    "QRの両方を読み取れる版で試せます。",
+    "処方せんQRと電子お薬手帳QRの両方を読み取れます。",
+    "処方せんQRと電子お薬手帳QRの両方を読み取れる版で試せます。補足",
+    "合成QR解析と文書ドラフトの見本に対応していません。",
+  ]) {
+    assert.throws(() => assertQrReaderUnavailable(prefix + wrong), {code: "ERR_ASSERTION"});
+  }
+});
+
+test("the QR practice is hidden unless its sample and version are supported, with a separate reason for unavailable readers", async () => {
+  const readerNote = "処方せんQRと電子お薬手帳QRの両方を読み取れる版で試せます。";
+  const sampleNote = "合成QR解析と文書ドラフトの見本に対応していません。";
+  for (const [example, expectedReason] of [
+    [{qr_practice_unavailable: "qr_reader_unavailable"}, readerNote],
+    [{}, sampleNote],
+    [{qr_practice_unavailable: "unknown"}, sampleNote],
+    [{qr_practice: {sample: "other", version: 1}}, sampleNote],
+    [{qr_practice: {sample: "rx-qr-review", version: 2}}, sampleNote],
+    [{qr_practice: {sample: "rx-qr-review", version: "1"}}, sampleNote],
+    [{qr_practice: {sample: "rx-qr-review", version: 1}}, null],
+  ]) {
+    const {ids, choices, sent, worker, fetch} = demoPage(["qr", "rx", "memo"]);
+    worker.onmessage({data: {type: "ready", actor: 1, example, mapBytes: 16000000}});
+    const chats = fetch("api/chats");
+    await new Promise(setImmediate);
+    worker.onmessage({data: {type: "response", id: sent.at(-1).id, result: {status: 200, body: "{}"}}});
+    assert.equal((await chats).status, 200);
+    const note = ids["demo-omitted"].textContent;
+    assert.equal(choices.qr.hidden, expectedReason !== null);
+    assert.equal(choices.qr.disabled, expectedReason !== null);
+    for (const name of ["rx", "memo"]) assert(!choices[name].hidden && !choices[name].disabled);
+    if (expectedReason === null) {
+      assert(!note.includes(readerNote) && !note.includes(sampleNote));
+    } else {
+      assert(note.includes("「qr」"));
+      assert.equal(qrUnavailableReason(note), expectedReason);
+      assert(!note.includes(expectedReason === readerNote ? sampleNote : readerNote));
+    }
+  }
+});
+
 test("a board without replay data keeps free use and prescription history, and retries maps only on demand", async () => {
   const {ids, choices, listeners, sent, worker, fetch} = demoPage(["conversation", "admission", "qr", "rx", "memo"]);
   const example = {qr_practice_unavailable: "qr_reader_unavailable", conversation_unavailable: "transcription"};
@@ -304,7 +362,7 @@ test("a board without replay data keeps free use and prescription history, and r
     assert(choices[name].hidden && choices[name].disabled);
     assert(ids["demo-omitted"].textContent.includes(name));
   }
-  assert.match(ids["demo-omitted"].textContent, /処方せんQRと電子お薬手帳QRの両方を読み取れる版で試せます。/);
+  assertQrReaderUnavailable(ids["demo-omitted"].textContent);
   for (const name of ["rx", "memo"]) assert(!choices[name].hidden && !choices[name].disabled);
   assert(!ids["demo-open"].hidden);
   ids["demo-open"].onclick();

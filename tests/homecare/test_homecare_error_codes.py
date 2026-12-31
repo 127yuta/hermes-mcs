@@ -26,9 +26,15 @@ WITHHELD = frozenset({
     "invalid_cooperation_history",
     # The onetime store returns this as the field onetime.invalid_packaging, not a standalone error code.
     "invalid_packaging",
-    # Internal pharmacy evidence checks report the affected rows as unavailable or requiring review.
-    "ambiguous_source", "bad_previous", "bad_previous_position", "duplicate_transfer", "inquiry_conflict",
-    "invalid_evidence", "invalid_packet_target", "unreadable_lines",
+    # Evidence recheck catches these as incomparable results; the server suppresses details on incomparable snapshots.
+    "invalid_evidence", "ambiguous_source", "inquiry_conflict",
+    # Onetime/next-regular history cannot identify the earlier rows; recovery holds the affected proposals.
+    "unreadable_lines", "bad_previous", "bad_previous_position",
+    # Old packet projection converts this to incomplete evidence, never a separate browser error.
+    "invalid_packet_target",
+    # Multiple transfer instructions for a stored row cannot be trusted. Normal input already rejects them as
+    # invalid_fields; the historical inconsistency keeps the generic bad_request response.
+    "duplicate_transfer",
     "bad_route_data", "no_applicable_rule", "unknown_importer", "unknown_module", "unknown_output_kind", "unknown_system_actor",
     # visit-audio local probe/registry/approval/staging/lock/bench/eval helpers: answered by their own CLIs/ops routes, not ledger error_body
     "approval_path_invalid", "approval_receipt_conflict", "bad_manifest", "bad_phase", "bad_plan", "bad_status",
@@ -99,6 +105,13 @@ def test_professional_data_unavailable_is_distinct_from_a_bad_request():
 
 def test_browser_error_body_withholds_invalid_cooperation_history():
     assert homecare_api.error_body(ValueError("invalid_cooperation_history")) == {"error": "bad_request"}
+
+
+def test_internal_pharmacy_evidence_refusals_remain_withheld_from_browser_errors():
+    for code in ("invalid_evidence", "ambiguous_source", "inquiry_conflict", "unreadable_lines",
+                 "bad_previous", "bad_previous_position", "invalid_packet_target", "duplicate_transfer"):
+        assert homecare_api.error_body(ValueError(code)) == {"error": "bad_request"}
+        assert homecare_api.error_body(ValueError(code + ": synthetic")) == {"error": "bad_request"}
 
 
 def test_the_scan_sees_both_branches_and_qualified_names():

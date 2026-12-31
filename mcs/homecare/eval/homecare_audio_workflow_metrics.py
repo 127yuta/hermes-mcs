@@ -14,6 +14,8 @@
 """
 from __future__ import annotations
 
+from collections import Counter
+from datetime import datetime
 import hashlib
 import json
 import math
@@ -203,7 +205,9 @@ def build_counterbalanced_plan(
     return plan
 
 
-def validate_trial(trial: dict, *, valid_scenario_ids: set[str] | None = None) -> None:
+def validate_trial(
+    trial: dict, *, valid_scenario_ids: set[str] | None = None, allow_incomplete_metadata: bool = False,
+) -> None:
     """試行レコードの型・モード・必須メタデータ構造を検査する。"""
     if not isinstance(trial, dict):
         raise ValueError("trial_must_be_dict")
@@ -213,12 +217,13 @@ def validate_trial(trial: dict, *, valid_scenario_ids: set[str] | None = None) -
         raise ValueError(f"invalid_status:{trial.get('status')}")
     if valid_scenario_ids is not None and trial.get("scenario_id") not in valid_scenario_ids:
         raise ValueError(f"unknown_scenario_id:{trial.get('scenario_id')}")
-    for key in REQUIRED_METADATA_FIELDS:
-        if key not in trial:
-            raise ValueError(f"missing_metadata_key:{key}")
-    vw = trial.get("viewport_width")
-    if vw is not None and (isinstance(vw, bool) or not isinstance(vw, int) or vw <= 0):
-        raise ValueError("invalid_viewport_width")
+    if not allow_incomplete_metadata:
+        for key in REQUIRED_METADATA_FIELDS:
+            if key not in trial:
+                raise ValueError(f"missing_metadata_key:{key}")
+        vw = trial.get("viewport_width")
+        if vw is not None and not _positive_width(vw):
+            raise ValueError("invalid_viewport_width")
     for field in MEASURED_FIELDS:
         val = trial.get(field)
         if val is not None:
@@ -232,6 +237,53 @@ def validate_trial(trial: dict, *, valid_scenario_ids: set[str] | None = None) -
             val = crit[err]
             if isinstance(val, bool) or not isinstance(val, int) or val < 0:
                 raise ValueError(f"invalid_critical_error_count:{err}")
+
+
+def _recorded_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _positive_width(value: object) -> bool:
+    return type(value) is int and value > 0
+
+
+def _metadata_complete(trial: dict, expected_script: str | None) -> bool:
+    """計測条件と実測時刻が確認できる行だけを計測済みとする。"""
+    text_fields = ("target_sha", "staff_role", "staff_permission", "script_version", "started_at", "ended_at")
+    if not all(_recorded_text(trial.get(k)) for k in text_fields):
+        return False
+    if not _positive_width(trial.get("viewport_width")):
+        return False
+    if expected_script is not None and trial["script_version"] != expected_script:
+        return False
+    try:
+        start, end = (datetime.fromisoformat(trial[k]) for k in ("started_at", "ended_at"))
+        return start.tzinfo is not None and end.tzinfo is not None and end >= start
+    except (ValueError, OverflowError):
+        return False
+
+
+def _validate_comparison_reference(baseline: dict) -> None:
+    """明示指定の正解表についても比較に必要な識別・到達点を確認する。"""
+    if not isinstance(baseline, dict) or not _recorded_text(baseline.get("baseline_version")):
+        raise ValueError("invalid_comparison_reference:baseline_version")
+    scenarios = baseline.get("scenarios")
+    if not isinstance(scenarios, list) or not scenarios:
+        raise ValueError("invalid_comparison_reference:scenarios")
+    seen: set[str] = set()
+    for scenario in scenarios:
+        sid = scenario.get("id") if isinstance(scenario, dict) else None
+        if not _recorded_text(sid) or sid in seen:
+            raise ValueError("invalid_comparison_reference:scenario_id")
+        seen.add(sid)
+        endpoint = scenario.get("expected_endpoint")
+        if not isinstance(endpoint, dict) or not _recorded_text(endpoint.get("endpoint_id")):
+            raise ValueError("invalid_comparison_reference:endpoint_id")
+
+
+def _condition_counts(trials: list[dict], mode: str) -> Counter:
+    keys = ("scenario_id", "staff_role", "staff_permission", "viewport_width", "script_version")
+    return Counter(tuple(t[k] for k in keys) for t in trials if t["mode"] == mode)
 
 
 def _summarize_numeric(values: list[float | int | None]) -> dict:
@@ -256,7 +308,9 @@ def _summarize_numeric(values: list[float | int | None]) -> dict:
     }
 
 
-def _aggregate_subset(trials: list[dict], *, expected_endpoints: dict[str, str]) -> dict:
+def _aggregate_subset(
+    trials: list[dict], *, expected_endpoints: dict[str, str], expected_script: str | None,
+) -> dict:
     total = len(trials)
     completed = sum(1 for t in trials if t["status"] == "completed")
     incomplete = sum(1 for t in trials if t["status"] == "incomplete")
@@ -313,7 +367,7 @@ def _aggregate_subset(trials: list[dict], *, expected_endpoints: dict[str, str])
     metadata_complete_count = sum(
         1
         for t in trials
-        if all(t.get(k) is not None for k in REQUIRED_METADATA_FIELDS)
+        if _metadata_complete(t, expected_script)
     )
 
     return {
@@ -359,17 +413,24 @@ def _aggregate_subset(trials: list[dict], *, expected_endpoints: dict[str, str])
             "scenario_ids": sorted({str(t["scenario_id"]) for t in trials}),
             "order_groups": sorted({str(t.get("order_group")) for t in trials if t.get("order_group")}),
             "metadata_complete_trials": metadata_complete_count,
-            "target_shas": sorted({str(t["target_sha"]) for t in trials if t.get("target_sha")}),
-            "staff_roles": sorted({str(t["staff_role"]) for t in trials if t.get("staff_role")}),
-            "staff_permissions": sorted({str(t["staff_permission"]) for t in trials if t.get("staff_permission")}),
-            "viewport_widths": sorted({int(t["viewport_width"]) for t in trials if t.get("viewport_width") is not None}),
-            "script_versions": sorted({str(t["script_version"]) for t in trials if t.get("script_version")}),
+            "target_shas": sorted({t["target_sha"] for t in trials if _recorded_text(t.get("target_sha"))}),
+            "staff_roles": sorted({t["staff_role"] for t in trials if _recorded_text(t.get("staff_role"))}),
+            "staff_permissions": sorted({t["staff_permission"] for t in trials if _recorded_text(t.get("staff_permission"))}),
+            "viewport_widths": sorted({t["viewport_width"] for t in trials if _positive_width(t.get("viewport_width"))}),
+            "script_versions": sorted({t["script_version"] for t in trials if _recorded_text(t.get("script_version"))}),
         },
     }
 
 
 def aggregate_mode_metrics(trials: list[dict], *, baseline: dict | None = None) -> dict:
     """モード別・シナリオ別・順序群別に試行結果を集計する。"""
+    return _aggregate_mode_metrics(trials, baseline=baseline)
+
+
+def _aggregate_mode_metrics(
+    trials: list[dict], *, baseline: dict | None, allow_incomplete_metadata: bool = False,
+) -> dict:
+    expected_script = baseline.get("baseline_version") if baseline is not None else None
     expected_endpoints: dict[str, str] = {}
     valid_scenarios: set[str] | None = None
     if baseline is not None:
@@ -380,7 +441,7 @@ def aggregate_mode_metrics(trials: list[dict], *, baseline: dict | None = None) 
         valid_scenarios = set(expected_endpoints.keys())
 
     for trial in trials:
-        validate_trial(trial, valid_scenario_ids=valid_scenarios)
+        validate_trial(trial, valid_scenario_ids=valid_scenarios, allow_incomplete_metadata=allow_incomplete_metadata)
 
     by_mode: dict[str, list[dict]] = {}
     by_order_group: dict[str, list[dict]] = {}
@@ -390,11 +451,11 @@ def aggregate_mode_metrics(trials: list[dict], *, baseline: dict | None = None) 
         by_order_group.setdefault(og, []).append(trial)
 
     modes_summary = {
-        mode: _aggregate_subset(mode_trials, expected_endpoints=expected_endpoints)
+        mode: _aggregate_subset(mode_trials, expected_endpoints=expected_endpoints, expected_script=expected_script)
         for mode, mode_trials in sorted(by_mode.items())
     }
     order_summary = {
-        og: _aggregate_subset(og_trials, expected_endpoints=expected_endpoints)
+        og: _aggregate_subset(og_trials, expected_endpoints=expected_endpoints, expected_script=expected_script)
         for og, og_trials in sorted(by_order_group.items())
     }
 
@@ -422,11 +483,20 @@ def compare_modes(
     candidate_mode: str = "with_draft",
     baseline: dict | None = None,
 ) -> dict:
-    """基準モードと候補モードを比較し、重大誤操作を時間短縮で相殺しないゲート判定を返す。"""
+    """基準モードと候補モードを比較する。重大誤操作は時間短縮で相殺しない。
+
+    基準を省略した場合は検証済みの同梱正解表を使用する。計測根拠が欠けた試行は
+    分母に残す。シナリオ・役割・権限・端末幅・台本版の組ごとの件数が一致する
+    場合だけ比較する。導入前後で対象SHA、実測日時、入替順序が異なることは許す。
+    """
     if baseline_mode not in MODES or candidate_mode not in MODES:
         raise ValueError("invalid_mode")
 
-    summary = aggregate_mode_metrics(trials, baseline=baseline)
+    if baseline is None:
+        baseline, _ = load_workflow_baseline()
+    _validate_comparison_reference(baseline)
+    # 欠測や不正な計測メタデータも、試行・失敗の分母から除かない。
+    summary = _aggregate_mode_metrics(trials, baseline=baseline, allow_incomplete_metadata=True)
     base_data = summary["modes"].get(baseline_mode)
     cand_data = summary["modes"].get(candidate_mode)
 
@@ -494,6 +564,18 @@ def compare_modes(
     if scenario_mismatch:
         reasons.append("scenario_set_mismatch")
 
+    metadata_incomplete = any(
+        data["workflow_conditions"]["metadata_complete_trials"] != data["counts"]["total_trials"]
+        for data in (base_data, cand_data)
+    )
+    if metadata_incomplete:
+        reasons.append("unmeasured_metadata")
+    conditions_mismatch = not metadata_incomplete and (
+        _condition_counts(trials, baseline_mode) != _condition_counts(trials, candidate_mode)
+    )
+    if conditions_mismatch:
+        reasons.append("trial_condition_counts_mismatch")
+
     unmeasured_metrics = [
         field for field in COMPARED_FIELDS
         if base_data["metrics"][field]["unmeasured_count"] or cand_data["metrics"][field]["unmeasured_count"]
@@ -510,6 +592,7 @@ def compare_modes(
         or not cand_crit["all_critical_checks_measured"]
         or not base_crit["all_critical_checks_measured"]
         or bool(unmeasured_metrics)
+        or metadata_incomplete
         or active_delta is None
         or not math.isfinite(active_delta)
     )
@@ -536,7 +619,7 @@ def compare_modes(
     elif "endpoint_mismatch" in reasons:
         gate_status = "endpoint_mismatch"
         passed = False
-    elif scenario_mismatch:
+    elif scenario_mismatch or conditions_mismatch:
         gate_status = "condition_mismatch"
         passed = False
     elif unmeasured_or_empty:

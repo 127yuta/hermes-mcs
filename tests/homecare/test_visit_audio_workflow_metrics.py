@@ -325,3 +325,179 @@ def test_a_value_that_is_not_finite_is_refused(field, mode, value):
     next(t for t in trials if t["mode"] == mode)[field] = value
     with pytest.raises(ValueError, match=f"^invalid_metric_value:{field}$"):
         wf.compare_modes(trials, baseline=baseline)
+
+
+@pytest.mark.parametrize("endpoint", [None, "", "different_endpoint"])
+def test_compare_defaults_to_validated_endpoint_reference(endpoint):
+    baseline, _ = wf.load_workflow_baseline()
+    trials = [_make_trial(baseline, scenario_id="wf-01-routine-visit", mode=m)
+              for m in ("manual", "with_draft")]
+    trials[1]["endpoint_reached"] = endpoint
+    result = wf.compare_modes(trials)
+    assert (result["passed"], result["gate_status"]) == (False, "endpoint_mismatch")
+    assert result["candidate"]["counts"]["endpoint_mismatched_trials"] == 1
+
+
+def test_compare_refuses_unknown_scenarios_but_aggregate_without_baseline_remains_generic():
+    baseline, _ = wf.load_workflow_baseline()
+    trials = [_make_trial(baseline, scenario_id="wf-01-routine-visit", mode=m)
+              for m in ("manual", "with_draft")]
+    for row in trials:
+        row["scenario_id"] = "unknown-synthetic"
+    summary = wf.aggregate_mode_metrics(trials)
+    assert summary["modes"]["manual"]["counts"]["total_trials"] == 1
+    assert summary["modes"]["manual"]["counts"]["endpoint_matched_trials"] == 0
+    with pytest.raises(ValueError, match="^unknown_scenario_id:unknown-synthetic$"):
+        wf.compare_modes(trials)
+
+
+@pytest.mark.parametrize("field", wf.REQUIRED_METADATA_FIELDS)
+def test_missing_measurement_keys_hold_without_dropping_a_row(field):
+    baseline, _ = wf.load_workflow_baseline()
+    trials = [_make_trial(baseline, scenario_id="wf-01-routine-visit", mode=m)
+              for m in ("manual", "with_draft")]
+    del trials[1][field]
+    result = wf.compare_modes(trials)
+    assert (result["passed"], result["gate_status"]) == (False, "unmeasured_or_incomplete")
+    assert result["candidate"]["counts"]["total_trials"] == 1
+    assert result["candidate"]["counts"]["completed_trials"] == 1
+    assert result["candidate"]["workflow_conditions"]["metadata_complete_trials"] == 0
+
+
+@pytest.mark.parametrize("field,value", [
+    ("target_sha", None), ("target_sha", "  "), ("target_sha", 123),
+    ("staff_role", None), ("staff_role", ""), ("staff_role", ["pharmacist"]),
+    ("staff_permission", None), ("staff_permission", "  "), ("staff_permission", False),
+    ("viewport_width", None), ("viewport_width", False), ("viewport_width", 0),
+    ("viewport_width", -1), ("viewport_width", 390.0), ("viewport_width", "390"),
+    ("script_version", None), ("script_version", ""), ("script_version", "old-script"),
+    ("started_at", None), ("started_at", ""), ("started_at", 42),
+    ("started_at", "2026-12-28"), ("started_at", "2026-12-28T09:10:00+09:00"),
+    ("ended_at", None), ("ended_at", "not-a-date"), ("ended_at", "2026-12-28T09:05:00"),
+    ("ended_at", "2026-12-28T09:00:00+10:00"),
+])
+def test_invalid_measurement_metadata_holds_comparison(field, value):
+    baseline, _ = wf.load_workflow_baseline()
+    trials = [_make_trial(baseline, scenario_id="wf-01-routine-visit", mode=m)
+              for m in ("manual", "with_draft")]
+    trials[1][field] = value
+    result = wf.compare_modes(trials)
+    assert (result["passed"], result["gate_status"]) == (False, "unmeasured_or_incomplete")
+    assert result["candidate"]["workflow_conditions"]["metadata_complete_trials"] == 0
+    assert result["candidate"]["counts"]["total_trials"] == 1
+
+
+@pytest.mark.parametrize("field,values", [
+    ("staff_role", ("pharmacist", "clerk")),
+    ("staff_permission", ("assigned_patient_write", "review_only")),
+    ("viewport_width", (390, 1280)),
+])
+def test_same_individual_sets_but_swapped_trial_conditions_do_not_pass(field, values):
+    baseline, _ = wf.load_workflow_baseline()
+    trials = [
+        _make_trial(baseline, scenario_id=sc["id"], mode=m)
+        for m in ("manual", "with_draft") for sc in baseline["scenarios"][:2]
+    ]
+    for trial, value in zip(trials, (*values, *reversed(values)), strict=True):
+        trial[field] = value
+    result = wf.compare_modes(trials)
+    assert (result["passed"], result["gate_status"]) == (False, "condition_mismatch")
+    assert "trial_condition_counts_mismatch" in result["reasons"]
+    assert "scenario_set_mismatch" not in result["reasons"]
+
+
+def test_repetition_counts_are_required_even_when_every_individual_set_matches():
+    baseline, _ = wf.load_workflow_baseline()
+    trials = [
+        _make_trial(baseline, scenario_id=sc["id"], mode=m)
+        for m in ("manual", "with_draft") for sc in baseline["scenarios"][:2]
+    ]
+    trials.append(dict(trials[0], trial_id="extra-manual"))
+    trials.append(dict(trials[3], trial_id="extra-draft"))
+    result = wf.compare_modes(trials)
+    assert (result["passed"], result["gate_status"]) == (False, "condition_mismatch")
+    assert "scenario_set_mismatch" not in result["reasons"]
+    assert "trial_condition_counts_mismatch" in result["reasons"]
+
+
+def test_equal_conditions_allow_distinct_revision_time_and_ab_ba_order():
+    baseline, _ = wf.load_workflow_baseline()
+    trials = [
+        _make_trial(baseline, scenario_id=sc["id"], mode=m)
+        for m in ("manual", "with_draft") for sc in baseline["scenarios"][:2]
+    ]
+    for idx, trial in enumerate(trials):
+        trial.update(
+            staff_role="pharmacist" if idx % 2 else "clerk",
+            viewport_width=390 if idx % 2 else 1280,
+            staff_permission="assigned_patient_write" if idx % 2 else "review_only",
+            target_sha="a" * 40 if idx < 2 else "b" * 40,
+            participant_id=f"staff-{idx % 2}",
+            order_group="manual->with_draft" if idx % 2 else "with_draft->manual",
+            order_index=int(idx >= 2 if idx % 2 else idx < 2),
+            started_at="2026-12-28T09:00:00+09:00" if idx < 2 else "2026-12-29T00:00:00Z",
+            ended_at="2026-12-28T09:05:00+09:00" if idx < 2 else "2026-12-29T00:05:00Z",
+        )
+    result = wf.compare_modes(trials)
+    assert (result["passed"], result["gate_status"]) == (True, "comparison_ready")
+    assert result["counterbalanced"] is True
+    assert result["approval"] is None and result["approval_eligible"] is False
+
+
+def test_invalid_failed_or_unfinished_measurement_keeps_denominator_and_critical_evidence():
+    baseline, _ = wf.load_workflow_baseline()
+    trials = [_make_trial(baseline, scenario_id="wf-01-routine-visit", mode=m)
+              for m in ("manual", "with_draft")]
+    for mode in ("manual", "with_draft"):
+        for status in ("failed", "incomplete", "aborted"):
+            trial = _make_trial(baseline, scenario_id="wf-02-initial-leftover", mode=mode, status=status)
+            trial["ended_at"] = None
+            trials.append(trial)
+    result = wf.compare_modes(trials)
+    assert (result["passed"], result["gate_status"]) == (False, "unmeasured_or_incomplete")
+    for side in ("baseline", "candidate"):
+        assert result[side]["counts"]["total_trials"] == result[side]["counts"]["attempted_trials"] == 4
+        assert result[side]["rates"]["completion_rate"] == pytest.approx(1 / 4)
+        assert result[side]["workflow_conditions"]["metadata_complete_trials"] == 1
+    trials[-1]["critical_errors"]["wrong_patient_mix"] = 1
+    blocked = wf.compare_modes(trials)
+    assert (blocked["passed"], blocked["gate_status"]) == (False, "rejected_critical_error")
+    assert blocked["candidate"]["counts"]["total_trials"] == 4
+
+
+@pytest.mark.parametrize("problem", [
+    "missing_version", "blank_version", "non_string_version", "missing_endpoint",
+    "null_endpoint", "blank_endpoint", "non_string_endpoint", "duplicate_scenario",
+])
+def test_explicit_malformed_reference_cannot_make_a_comparison_pass(problem):
+    baseline, _ = wf.load_workflow_baseline()
+    trials = [_make_trial(baseline, scenario_id="wf-01-routine-visit", mode=m)
+              for m in ("manual", "with_draft")]
+    if problem == "missing_version":
+        del baseline["baseline_version"]
+    elif problem == "blank_version":
+        baseline["baseline_version"] = " "
+    elif problem == "non_string_version":
+        baseline["baseline_version"] = 1
+    elif problem == "missing_endpoint":
+        del baseline["scenarios"][0]["expected_endpoint"]["endpoint_id"]
+    elif problem == "null_endpoint":
+        baseline["scenarios"][0]["expected_endpoint"]["endpoint_id"] = None
+    elif problem == "blank_endpoint":
+        baseline["scenarios"][0]["expected_endpoint"]["endpoint_id"] = " "
+    elif problem == "non_string_endpoint":
+        baseline["scenarios"][0]["expected_endpoint"]["endpoint_id"] = []
+    else:
+        baseline["scenarios"].append(baseline["scenarios"][0])
+    with pytest.raises(ValueError, match="invalid_comparison_reference"):
+        wf.compare_modes(trials, baseline=baseline)
+
+
+def test_comparison_still_accepts_a_valid_explicit_reference_with_its_own_script():
+    baseline, _ = wf.load_workflow_baseline()
+    baseline = {**baseline, "baseline_version": "synthetic-custom", "scenarios": baseline["scenarios"][:1]}
+    trials = [_make_trial(baseline, scenario_id="wf-01-routine-visit", mode=m)
+              for m in ("manual", "with_draft")]
+    assert wf.compare_modes(trials, baseline=baseline)["passed"] is True
+    trials[1]["script_version"] = "1.0.0"
+    assert wf.compare_modes(trials, baseline=baseline)["gate_status"] == "unmeasured_or_incomplete"
