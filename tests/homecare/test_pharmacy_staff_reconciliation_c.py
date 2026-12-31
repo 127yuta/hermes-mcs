@@ -14,6 +14,7 @@ from unittest.mock import patch
 import homecare_api
 import homecare_links
 import homecare_testkit as kit
+from homecare_store import transaction
 import local_chat_homecare as hc
 import local_chat_qr
 import mcs_local_chat as chat
@@ -84,14 +85,20 @@ class StaffReconciliation(TestCase):
         self.assertEqual(code, 200, (path, data))
         return data
 
-    def dump(self):
-        return "\n".join(self.db.iterdump())
+    def ledger(self):
+        """全表の内容。職員セッションの利用時刻だけは、認証のたびに更新され得るので比べない。"""
+        tables = [name for name, in self.db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND (sql IS NULL OR sql NOT LIKE 'CREATE VIRTUAL%')")]
+        rows = {name: [dict(row) for row in self.db.execute(f'SELECT * FROM "{name}"')] for name in tables}
+        for row in rows["staff_sessions"]:
+            del row["last_used_at"]
+        return rows
 
-    def denied(self, screen, path, body, error, code=400):
-        """拒否された操作は、業務記録と監査を含むDB全体を変えない。"""
-        before = self.dump()
-        self.assertEqual(screen.call(path, body), (code, {"error": error}), path)
-        self.assertEqual(self.dump(), before, path)
+    def denied(self, screen, path, body, error, code=400, **detail):
+        """拒否された操作は、業務記録・監査・職員のどの表も変えない。"""
+        before = self.ledger()
+        self.assertEqual(screen.call(path, body), (code, {"error": error, **detail}), path)
+        self.assertEqual(self.ledger(), before, path)
 
     def scan(self, raw):
         with patch.object(local_chat_qr, "extract", lambda image: ([local_chat_qr.Symbol(raw, None)], 0)):
@@ -269,13 +276,82 @@ class StaffReconciliation(TestCase):
 
         # 訂正前の版と別の薬の行には使えず、現行版のAの行に一度だけ使える。
         self.denied(self.P, "residual.use", self.use(item, rx), "version_conflict", 409)
-        before = self.dump()
-        self.assertEqual(self.P.call("residual.use", self.use(item, new, line_no=2)),
-                         (400, {"error": "invalid_fields", "fields": ["line_no"]}))
-        self.assertEqual(self.dump(), before)
+        self.denied(self.P, "residual.use", self.use(item, new, line_no=2), "invalid_fields", fields=["line_no"])
         used = self.ok(self.P, "residual.use", self.use(item, new))["record"]
         self.denied(self.P, "residual.use", self.use(used, new), "residual_duplicate", 409)
-        evidence, _ = self.views(new)
+        evidence, compared = self.views(new)
         count, = evidence["counts"]
         self.assertEqual((count["quantity"], count["remaining"], len(count["uses"])), (14, 0, 1))
+        # 手元の7日を使っても、21日からさらに引いて14日にはしない。予定は手元分を含む28日。
+        # 照会と残薬の記録は結び付けていないので、Aの行は「残薬の確認が必要」のまま。
+        self.assertEqual([(line["original_days"], line["effective_days"], line["active_days"], line["planned_days"],
+                           line["disp_days"], line["reasons"]) for line in evidence["reconciliation"]["lines"]],
+                         [(28, 21, 7, 28, None, ["residual_item_unconfirmed"]), (28, 28, None, 28, None, [])])
+        first, second = self.days(compared)
+        self.assertEqual({role: first[role] for role in ("paper_qr", "original", "saved", "notebook_actual")},
+                         {"paper_qr": 28, "original": 28, "saved": 21, "notebook_actual": 28})
+        self.assertEqual(second, {"paper_qr": 28, "original": 28, "saved": 28, "proposal": 28})
+        basis = evidence["reconciliation"]["basis"]
+        self.assertEqual([line["days"] for line in basis["dispensing_plan"]], [21, 28])
+        self.assertEqual([record["days"] for record in basis["dispensing_records"]], [28, None])
+        stored = prescriptions.prescription(self.db, new["prescription_id"])
+        self.assertEqual([line["days"] for line in stored["lines"]], [21, 28])
+        self.assert_not_delivered(evidence)
+
+    def test_second_count_of_same_drug_and_out_of_scope(self):
+        rx = self.register()
+        item = self.count_stock()
+        used = self.ok(self.P, "residual.use", self.use(item, rx))["record"]
+        # 数え直しとして同じ薬の2件目は登録できる。同じ処方への使用は、薬剤師でも重ねられない。
+        second = self.count_stock()
+        self.assertNotEqual(second["item_key"], item["item_key"])
+        for op in ("residual.preview", "residual.use"):
+            self.denied(self.P, op, self.use(second, rx), "residual_duplicate", 409)
+            self.denied(self.K, op, self.use(second, rx), "pharmacist_required")
+        evidence, _ = self.views(rx)
+        self.assertEqual([(count["item_key"], count["remaining"], len(count["uses"])) for count in evidence["counts"]],
+                         [(item["item_key"], None, 1), (second["item_key"], 14, 0)])
         self.assertEqual([line["active_days"] for line in evidence["reconciliation"]["lines"]], [7, None])
+
+        # 担当範囲外の患者の残薬は、担当範囲内の処方にも使えない。
+        other = kit.patient(self.db, self.boss, name="合成 次郎", birth_date="1950-01-01")["patient_id"]
+        homecare_links.link(self.db, other, 12, actor=self.boss)
+        self.P.server.allowed = {11, 12}
+        theirs = self.ok(self.P, "residual.save", {"values": {
+            "patient_id": other, "drug_name": A, "code_system": "mhlw_medicine", "drug_code": "690000001",
+            "quantity": 14, "unit": "錠", "reuse": True}})["record"]
+        self.P.server.allowed = {11}
+        for op in ("residual.preview", "residual.use"):
+            self.denied(self.P, op, self.use(theirs, rx), "project_not_allowed")
+        self.denied(self.P, f"residuals?patient={other}", None, "project_not_allowed")
+
+        # 範囲から外れた後は、試算・取消・根拠と原本比較の参照も拒否する。
+        self.P.server.allowed = {999}
+        common = f"?patient={self.patient}&actor={self.boss}"
+        for path, body in (
+                ("residual.preview", self.use(second, rx)),
+                ("residual.cancel-use", {"item_key": item["item_key"], "expected_version": used["version"],
+                                         "prescription": rx["prescription_id"], "reason": "合成"}),
+                (f"residuals{common}&part=evidence&prescription={rx['prescription_id']}", None),
+                (f"prescriptions{common}&part=source-comparison&id={rx['prescription_id']}"
+                 f"&version={rx['version']}", None)):
+            self.denied(self.P, path, body, "project_not_allowed")
+
+    def test_ledger_ignores_only_the_session_use_time(self):
+        rx = self.register()
+        item = self.count_stock()
+        for stale in (None, 0):  # どちらも、次の要求で利用時刻が書き換わる条件。
+            with transaction(self.db):
+                self.db.execute("UPDATE staff_sessions SET last_used_at=?", (stale,))
+            self.denied(self.K, "residual.use", self.use(item, rx), "pharmacist_required")
+            times = sorted((row[0] for row in self.db.execute("SELECT last_used_at FROM staff_sessions")), key=str)
+            self.assertNotEqual(times, [stale, stale])
+        # 監査は追記専用なので、1行増える場合を確かめる。
+        audit = ",".join(row["name"] for row in self.db.execute("PRAGMA table_info(audit_events)") if not row["pk"])
+        for change in ("UPDATE staff_sessions SET expires_at=expires_at+1", "UPDATE staff SET name=name||'x'",
+                       f"INSERT INTO audit_events({audit}) SELECT {audit} FROM audit_events LIMIT 1",
+                       "UPDATE pharmacy_residual_items SET note='x'"):
+            before = self.ledger()
+            with transaction(self.db):
+                self.db.execute(change)
+            self.assertNotEqual(self.ledger(), before, change)
