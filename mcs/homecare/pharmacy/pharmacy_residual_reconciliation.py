@@ -266,8 +266,9 @@ def _quantity_review(line, eff, use, delivery, books, *, comparable, required, e
         states.append("excess")
         conflict = True
     elif "unconfirmed" not in states and total < required:
-        states.append("shortage")
-    state = next((name for name in ("overlap", "unconfirmed", "excess", "shortage") if name in states), "matched")
+        states.append("split_incomplete" if len(positive_books) > 1 else "shortage")
+    state = next((name for name in ("overlap", "unconfirmed", "excess", "split_incomplete", "shortage")
+                  if name in states), "matched")
     return outcome(state, detail, delivered, total), conflict
 
 
