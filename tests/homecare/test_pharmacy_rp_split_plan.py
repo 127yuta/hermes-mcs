@@ -1,6 +1,9 @@
 """合成の処方と残薬根拠だけで、剤分離の前後と不成立時の全件保留を確かめる。"""
 from copy import deepcopy
 
+from pharmacy_paper_lifecycle import PAPER_SCHEDULE_UNTRANSCRIBED, clean_paper_origin
+from pharmacy_residual_regimen import scheduled_lines
+from pharmacy_residuals import day_reasons
 import pharmacy_rp as rp
 from pharmacy_rp_split_plan import plan
 from rx_testkit import line as drug
@@ -36,11 +39,22 @@ def _check(case, error=None):
     assert result == {"plan": None, "error": error}
 
 
+def _paper(rx, **second):
+    """原本はB、Aの順。登録時と同じ正規化を通し、日数の理由も実際の読取りで決める。"""
+    rows = [dict(origin_position=n, origin_key=f"synthetic-{n}", rp_no=9, drug_name=f"合成薬{name}", drug_code=name,
+                 code_system="synthetic") for n, name in enumerate("BA", 1)]
+    rows[1].update(second)
+    rx["paper_origin"] = clean_paper_origin(dict(trace={"row_ids": [2, 1], "excluded": []}, lines=rows))
+    rx["residual_day_reasons"] = day_reasons(rx)
+
+
 def test_supply_only_then_prescription_change_with_original_numbers():
     case = _case()
     rx = case["rx"]
-    rx["paper_origin"] = dict(trace={"row_ids": [2, 1], "excluded": []},
-                              lines=[dict(origin_position=p, rp_no=9) for p in (1, 2)])
+    _paper(rx)
+    assert rx["residual_day_reasons"] == ["", ""]
+    assert [(r["paper_target"]["origin_position"], r["paper_target"]["drug_code"]) for r in scheduled_lines(rx)] == [
+        (2, "A"), (1, "B")]
     result = _check(case)
     row, = result["adjustments"]
     assert (row["prescribed_days"], row["proposal"]["days"], row["on_hand"]["days"]) == (28, 21, 7)
@@ -57,6 +71,27 @@ def test_supply_only_then_prescription_change_with_original_numbers():
     for ids, excluded in (([1, 2], [1]), ([None, 2], []), ([1, None], [2, 2])):
         rx["paper_origin"]["trace"] = dict(row_ids=ids, excluded=excluded)
         _check(case, "paper_origin")
+
+
+def test_unconfirmed_original_keeps_quantities_without_converting_days():
+    case = _case()
+    rx = case["rx"]
+    # 原本の行を区別するキーがなく、どの行にも対応を確かめられない。
+    rx["paper_origin"] = dict(trace={"row_ids": [2, 1], "excluded": []},
+                              lines=[dict(origin_position=p, rp_no=9) for p in (1, 2)])
+    rx["residual_day_reasons"] = day_reasons(rx)
+    assert rx["residual_day_reasons"] == ["unconfirmed", "unconfirmed"]
+    result = _check(case)
+    row, = result["adjustments"]
+    assert row["proposal"] == {"quantity": 42, "unit": "錠", "days": None}
+    assert row["on_hand"] == {"quantity": 14, "unit": "錠", "days": None}
+    assert (row["prescribed_days"], row["planned_doses"]) == (28, None) and result["lines"] == rx["lines"]
+
+    # 原本の2行目(登録の1行目A)だけに未転記の日程があれば、その行の換算だけを止める。
+    _paper(rx, usage_supplements=[{"kind": "5", "text": "隔日"}])
+    assert rx["residual_day_reasons"] == [PAPER_SCHEDULE_UNTRANSCRIBED, ""]
+    row, = _check(case)["adjustments"]
+    assert (row["proposal"]["days"], row["on_hand"]["days"], row["planned_doses"]) == (None, None, None)
 
 
 def test_quantity_span_reaches_a_later_weekday_rule():
