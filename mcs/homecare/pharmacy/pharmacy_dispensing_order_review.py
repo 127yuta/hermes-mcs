@@ -199,7 +199,7 @@ def _packet_proofs(projection, rx, positions):
     items = rx.get("medication_changes")
     if not isinstance(items, list):
         return frozenset()
-    proofs = set()
+    proofs = {("same_instruction", *row) for row in projection.get("same_instruction_editions", ())}
     for slot in projection["slots"]:
         if (not isinstance(slot, dict) or not calendar_date(slot.get("day")) or slot.get("timing") not in SLOTS
                 or not isinstance(slot.get("changes"), list)):

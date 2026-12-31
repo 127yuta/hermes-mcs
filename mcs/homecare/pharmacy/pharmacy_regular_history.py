@@ -730,14 +730,17 @@ def _course_and_transfers(rx):
     return course, [item for item in changes if item.get("relation") == medication.CARE_TRANSFER]
 
 
-def transfer_only_editions(db, patient, live, previous):
-    """元の指示を現行の行にも適用できる版を返す。途中に別の訂正・取消・監査の欠落があれば止める。"""
+def transfer_only_editions(db, patient, live, previous, *, audits=None):
+    """元の指示を現行の行にも適用できる版を返す。途中に別の訂正・取消・監査の欠落があれば止める。
+
+    ``audits`` は呼出し側が同じ患者の現行版まで読み終えた ``audit_batch`` の結果。渡せば読み直さない。"""
     limits = {key: live[key]["version"] for key, version in previous
               if version < live[key]["version"] and live[key].get("voided_at") is None}
     unchanged = set()
-    for key, records in audit_batch(db, patient, limits).items():
-        latest = limits[key]
-        current = live[key]
+    if audits is None:
+        audits = audit_batch(db, patient, limits)
+    for key, latest in limits.items():
+        records, current = audits.get(key, {}), live[key]
         if latest not in records or not readable_changes({key: current}):
             continue
         course, marks = _course_and_transfers(current)

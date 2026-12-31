@@ -11,13 +11,17 @@ import uuid
 
 import homecare_api
 import homecare_links
+import pharmacy_change_impact as impact
 import homecare_testkit as kit
 import homecare_visits
+import pharmacy_dispensing_order_review as order_review
 import pharmacy_home_observations as home
 import pharmacy_pack_review_input as review_input
 import pharmacy_packet_impact as packet_impact
 import pharmacy_prescriptions as rx
+from pharmacy_regular_history import transfer_only_editions
 from rx_testkit import line
+from test_pharmacy_dispensing_order_review import _packet_member
 from test_pharmacy_medication_changes import _World
 
 DAY, STOP, MOVED, LAST = "2026-01-10", "2026-01-11", "2026-01-12", "2026-01-13"
@@ -61,20 +65,25 @@ class PackTransferScope(TestCase):
         self.assertEqual(current["version"], version)
         return self.w.update(current, **values)
 
-    def pack(self, version):
+    def pack(self, version, *, packet=False, **kind):
         """その版で調剤し、包の中身を観察する。"""
-        order = self.write("dispensing.create", prescription=self.key, expected_version=version)
+        order = self.write("dispensing.create", prescription=self.key, expected_version=version, **kind)
         self.write("dispensing.step", id=order["order_id"], step="input", action="done",
                    expected_version=order["version"])
         visit = homecare_visits.create(self.db, kit.REGISTRY, dict(
             patient_id=self.patient, staff_id=self.actor, kind="pharmacy.home_visit", visit_date=DAY), actor=self.actor)
         read = homecare_api.read(self.db, "pharmacy/home-observations", {"patient": self.patient}, **self.options)
         targets = [{k: row[k] for k in (*home._IDS, "digest")} for row in read["targets"]
-                   if row["prescription_version"] == version]
+                   if (row["prescription_id"], row["prescription_version"]) == (self.key, version)]
         self.assertEqual(len(targets), 2)
         values = dict(patient_id=self.patient, visit_id=visit["visit_id"], visit_version=visit["version"],
                       place_kind="calendar", place="自宅", timing="evening", starts_on=DAY, ends_on=LAST,
                       result="set", source="direct", precision="minute", observed_at=DAY + "T10:00", targets=targets)
+        if packet:
+            rows = [row for row in read["targets"]
+                    if (row["prescription_id"], row["prescription_version"]) == (self.key, version)]
+            values.update(starts_on=STOP, ends_on=STOP, observed_at=STOP + "T18:00", packet=dict(
+                members=[_packet_member(row) for row in rows], packets_per_dose=1, starts_on=STOP, ends_on=STOP))
         self.write("home-observation.save", request_key=f"{int(time.time() * 1000)}-{uuid.uuid4().hex}",
                    values=values, expected_version=0)
 
@@ -96,6 +105,170 @@ class PackTransferScope(TestCase):
         result = packet_impact.collect(self.db, rx.prescription(self.db, change["prescription_id"]))
         self.assertEqual({c["drug_name"] for slot in result["slots"] for c in slot["changes"]}, {B})
         self.assertNotIn("target_unknown", [item["reason"] for item in result["pending"]])
+
+    def order_diff(self, change):
+        """指図差分の旧包投影と、公開の指図詳細の中止の確認先。"""
+        current = rx.prescription(self.db, change["prescription_id"])
+        result = packet_impact.collect(self.db, current, for_order=True)
+        order = self.write("dispensing.create", prescription=change["prescription_id"],
+                           expected_version=current["version"])
+        session = dict(resident=True, auth_method="session", staff_id=self.actor)
+        detail = homecare_api.read(self.db, "pharmacy/dispensing.order",
+                                   {"id": order["order_id"], "part": "pharmacist-diff"}, registry=kit.REGISTRY,
+                                   allowed={11}, actor_context=session)["record"]["pharmacist_diff"]
+        target, = [t for t in detail["targets"] if t["target_key"] == "change:1"]
+        return result, target["old_pack_scope"], detail
+
+    def assert_order_stops_b(self, change, *origins):
+        result, pack_scope, detail = self.order_diff(change)
+        entries = [c for slot in result["slots"] for c in slot["changes"]]
+        self.assertEqual({c["drug_name"] for c in entries}, {B}, result)
+        self.assertEqual({c["target"]["prescription_version"] for c in entries}, set(origins))
+        self.assertEqual({(c["target"]["position"], c["change"]["relation"]) for c in entries}, {(2, "stop")})
+        self.assertFalse(result["incomplete_history"])
+        self.assertNotIn("old_pack_review", detail["unavailable_sources"])
+        self.assertTrue(pack_scope["slots"], pack_scope)
+
+    def assert_order_held(self, change):
+        result, pack_scope, detail = self.order_diff(change)
+        self.assertEqual([c for slot in result["slots"] for c in slot["changes"]], [], result)
+        self.assertTrue(result["incomplete_history"])
+        self.assertIn("old_pack_review", detail["unavailable_sources"])
+        self.assertNotEqual(detail["review_status"], "no_review_needed")
+
+    def test_order_diff_reaches_the_pack_of_the_transfer_only_version(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.pack(2)
+        self.assert_order_stops_b(change, 2)
+
+    def test_order_diff_reaches_the_earlier_pack(self):
+        self.pack(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.assert_order_stops_b(self.stop_b(2), 1)
+
+    def test_order_diff_keeps_both_dispensed_editions(self):
+        change = self.stop_b(1)
+        self.pack(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.pack(2, kind="partial")
+        self.assert_order_stops_b(change, 1, 2)
+
+    def test_order_diff_holds_a_corrected_prescription(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER], note="合成の訂正")
+        self.pack(2)
+        self.assert_order_held(change)
+
+    def test_order_diff_holds_a_cancelled_prescription(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.pack(2)
+        current = rx.prescription(self.db, self.key)
+        self.write("prescription.void", id=self.key, expected_version=current["version"], note="合成の取消",
+                   kind="other")
+        self.assert_order_held(change)
+
+    def test_order_diff_holds_when_the_record_of_a_version_is_missing(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.pack(2)
+        # 合成の一時DBだけで監査を欠落させる。
+        for name, in self.db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='audit_events'"
+                                     ).fetchall():
+            self.db.execute(f'DROP TRIGGER "{name}"')
+        deleted = self.db.execute("DELETE FROM audit_events WHERE entity_id=? AND kind='pharmacy.prescription.create' "
+                                  "AND json_extract(after_json,'$.prescription_id')=?", (self.key, self.key))
+        self.assertEqual(deleted.rowcount, 1)
+        self.db.commit()
+        self.assert_order_held(change)
+
+    def handoff(self, change):
+        """別処方の調剤指図を公開の引継ぎ詳細で読み、旧包への確認先と中止の旧包範囲を返す。"""
+        order = self.write("dispensing.create", prescription=change["prescription_id"],
+                           expected_version=change["version"])
+        session = dict(resident=True, auth_method="session", staff_id=self.actor)
+        detail = homecare_api.read(self.db, "pharmacy/dispensing.order", dict(
+            id=order["order_id"], part="handoff", patient=self.patient, prescription=change["prescription_id"],
+            prescription_version=change["version"], version=order["version"], actor=self.actor),
+            registry=kit.REGISTRY, allowed={11}, actor_context=session)["handoff"]
+        target, = [t for t in detail["diff"]["targets"] if t["target_key"] == "change:1"]
+        links = [(r["destination"], r["target_key"]) for r in detail["links"] if r["kind"] == "same_pack"]
+        return links, target["old_pack_scope"]
+
+    def confirmed(self, pack_scope):
+        return [(s["target"]["prescription_version"], s["target"]["position"]) for s in pack_scope["slots"]
+                if s["evidence"]["state"] == "confirmed"]
+
+    def test_handoff_links_the_confirmed_pack_of_the_transfer_only_version(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.pack(2, packet=True)
+        links, pack_scope = self.handoff(change)
+        self.assertEqual(self.confirmed(pack_scope), [(2, 2)])
+        self.assertEqual(links, [("pack_review", "change:1")])
+
+    def test_handoff_needs_the_server_proof_for_another_version(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.pack(2, packet=True)
+        real = order_review._packet_proofs
+        with patch.object(order_review, "_packet_proofs", side_effect=lambda *a: frozenset(
+                proof for proof in real(*a) if proof[0] != "same_instruction")):
+            links, pack_scope = self.handoff(change)
+        self.assertEqual((self.confirmed(pack_scope), links), ([(2, 2)], []))
+
+    def test_handoff_does_not_link_a_corrected_prescription(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER], note="合成の訂正")
+        self.pack(2, packet=True)
+        links, pack_scope = self.handoff(change)
+        self.assertEqual((pack_scope, links), (None, []))
+
+    def test_handoff_does_not_confirm_a_pack_observed_before_the_transfer(self):
+        self.pack(1, packet=True)
+        self.revise(1, medication_changes=[TRANSFER])
+        links, pack_scope = self.handoff(self.stop_b(2))
+        self.assertEqual((self.confirmed(pack_scope), links), ([], []))
+
+    def test_editions_read_the_audit_once_and_keep_the_same_instruction_judgement(self):
+        def normal():
+            self.revise(1, note="合成の訂正1")
+            self.revise(2, note="合成の訂正2")
+
+        def transferred():
+            self.revise(1, medication_changes=[TRANSFER])
+
+        def corrected():
+            transferred()
+            self.revise(2, note="合成の訂正")
+
+        def voided():
+            transferred()
+            self.write("prescription.void", id=self.key, expected_version=2, note="合成の取消", kind="other")
+
+        for revise, same in ((normal, set()), (transferred, {1, 2}), (corrected, set()), (voided, set())):
+            with self.subTest(revise.__name__):
+                self.doCleanups()
+                self.setUp()
+                self.pack(1)
+                revise()
+                courses = review_input.load_courses(self.db, self.patient, {self.key})
+                current = courses[self.key]["version"]
+                rows = home._rows(self.db, "o.patient_id=?", (self.patient,), include_packet=True)
+                previous = {(self.key, version) for version in range(1, current)}
+                separate = transfer_only_editions(self.db, self.patient, courses, previous)
+                queries = []
+                self.db.set_trace_callback(lambda sql: queries.append(sql) if "JOIN audit_events" in sql else None)
+                with patch.object(impact, "_audit_record", wraps=impact._audit_record) as decoded:
+                    editions = review_input.load_editions(self.db, self.patient, courses, rows)[self.key]
+                self.db.set_trace_callback(None)
+                # 各版の記録と訂正直前の記録を、1回ずつだけ読む。
+                self.assertEqual((len(queries), decoded.call_count), (1, 2 * current - 1))
+                marked = {version: set(edition.get("_same_instruction_versions", ()))
+                          for version, edition in editions.items()}
+                self.assertEqual(marked, {version: same if version in same else set() for version in editions})
+                self.assertEqual({version for _, version in separate}, same - {current})
 
     def assert_unknown_target(self, change, origin):
         for row in self.reviews(change, origin):

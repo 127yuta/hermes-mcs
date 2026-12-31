@@ -116,11 +116,11 @@ def _positions(old, following, links, targets, sparse):
     return [] if sparse else [line["position"] for line in old["lines"]]
 
 
-def _mark_same_instructions(db, patient, courses, editions):
+def _mark_same_instructions(db, patient, courses, audits, editions):
     """転院の追記だけが違う版に、同じ指示の版番号を持たせる。判定は処方の指示の履歴と同じ。"""
     previous = {(key, version) for key, live in courses.items() for version in range(1, live["version"])}
     same = defaultdict(set)
-    for key, version in transfer_only_editions(db, patient, courses, previous):
+    for key, version in transfer_only_editions(db, patient, courses, previous, audits=audits):
         same[key].update((version, courses[key]["version"]))
     for key, versions in same.items():
         for version in versions & editions[key].keys():
@@ -153,7 +153,7 @@ def load_editions(db, patient, courses, observations):
             old["_packet_positions"] = _positions(old, records.get(version + 1, {}), links[key, version],
                                                    targets[key, version], sparse)
             result[key][version] = old
-    _mark_same_instructions(db, patient, courses, result)
+    _mark_same_instructions(db, patient, courses, archives, result)
     return result
 
 
