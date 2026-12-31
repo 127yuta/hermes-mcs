@@ -989,10 +989,15 @@ function createAudioRecorder(target, patient, isMeeting) {
       };
       const loadInitial = async () => {
         if (!summaryPanel.open || !summaryPanel.isConnected || loadedSummary || inFlight) return;
+        const sameReader = careScopeGuard();
         const {signal, current: active} = summaryReads.begin(() => summaryPanel.isConnected && closedId === summaryAudioId);
         summaryBody.replaceChildren(el("p", "停止後の録音状態を読み込んでいます…", "hc-quiet", {role: "status"}));
         const summary = await readSummary(signal);
         if (!active() || !summaryPanel.open) return;
+        if (!sameReader()) {
+          summaryBody.replaceChildren(el("p", "表示範囲または職員が変わったため、停止後の状態表示を閉じました。", "hc-quiet", {role: "status"}));
+          return;
+        }
         if (!summary) {
           summaryBody.replaceChildren(readProblem("停止後の録音状態を読み込めませんでした。", null, loadInitial, active));
           return;

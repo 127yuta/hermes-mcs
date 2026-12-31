@@ -1646,6 +1646,25 @@ async function checkStopSummaryRefreshAndLifecycle() {
       assert.match(content(details), /表示範囲または職員が変わったため/);
       assert.doesNotMatch(content(details), /復旧中のため一時待機/);
 
+      // 閉じた後の初回読取りにも、更新ボタンと同じ職員・表示範囲の制限をかける。
+      hc.actor = 1;
+      for (const key of ["actor", "assignmentRevision"]) {
+        const before = hc[key];
+        details.open = false;
+        details.ontoggle();
+        holdSummary = true;
+        details.open = true;
+        details.ontoggle();
+        await settle();
+        hc[key] = key === "actor" ? 2 : "changed";
+        holdSummary();
+        holdSummary = null;
+        await settle();
+        assert.doesNotMatch(content(details), /復旧中のため一時待機|再試行の目安|読み込んでいます/);
+        assert.match(content(details), /表示範囲または職員が変わったため/);
+        hc[key] = before;
+      }
+
       // 対象録音が削除済みへ変わると停止後確認パネル自体を取り除く。
       hc.actor = 1;
       segmentState = "deleted";
