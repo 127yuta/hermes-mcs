@@ -627,6 +627,8 @@ def test_current_residency_is_exposed_for_the_visit_day_and_patient_sheet(db):
     assert expected.items() <= day["current_residency"].items()
     person = homecare_api.read(db, "patient", {"patient": str(patient)}, registry=REGISTRY, mcs_patients=list)["patient"]
     assert expected.items() <= person["current_residency"].items()
+    assert person["current_residency"]["version"] == 2
+    assert "version" not in day["current_residency"]
     sheet = homecare_api.read(db, "sheet", {"patient": str(patient)}, registry=REGISTRY, mcs_patients=list)["patient"]
     assert expected.items() <= sheet["current_residency"].items()
 

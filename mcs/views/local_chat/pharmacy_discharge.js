@@ -153,7 +153,8 @@ function continuationSource(item, patient, original) {
     if (data.patient_id !== patient) return null;
     const header = kept(data.items, "root_id", ref.transition_id, ref.transition_version);
     const line = ref.root_id && ref.root_id !== ref.transition_id ? kept(data.items, "root_id", ref.root_id, ref.version) : header;
-    return header && line && el("div", null, "previsit-lines", el("strong", dischargeName(header)),
+    if (!header || !line || line !== header && line.transition_id !== header.root_id) return null;
+    return el("div", null, "previsit-lines", el("strong", dischargeName(header)),
       dischargeFacts(header), line === header ? null : dischargeFacts(line));
   }];
   if (ref.absence_id) return ["不在の記録 " + ref.absence_id + " ・ 第" + ref.version + "版", async () => {
@@ -162,10 +163,10 @@ function continuationSource(item, patient, original) {
   }];
   if (ref.residency_id) return ["入退居の記録 " + ref.residency_id + " ・ 第" + ref.version + "版", async () => {
     const data = await sheet(), stay = data?.patient.current_residency;
-    // Only today's stay is on the patient, without its edition: the check just repeated covers that, and the boundary
-    // is compared here. An earlier stay is kept with the facility.
+    // Moving to another room need not change either boundary of a stay.
     const same = (reason, day) => !item.reasons.includes(reason) || day === item.starts_on;
     return data && (stay?.residency_id === ref.residency_id ?
+      Number.isSafeInteger(ref.version) && stay.version === ref.version &&
       same("residency_start", stay.started_on) && same("residency_end", stay.ended_on) &&
       kv([["入居先", stay.label], ["入居期間", continuationPeriod(stay.started_on, stay.ended_on)]]) :
       el("p", "現在の入居先の記録ではありません。施設の画面で入退居を確認してください。"));
@@ -173,7 +174,9 @@ function continuationSource(item, patient, original) {
   if (ref.observation_id) return ["訪問先の現物記録 " + ref.observation_id + " ・ 第" + ref.version + "版", async () => {
     const data = await original("hc/pharmacy/home-observations", {});
     const row = data.patient_id === patient && kept(data.items, "observation_id", ref.observation_id, ref.version);
-    return row && el("div", null, "previsit-lines", el("strong", homeObservationText(row)), homeObservationBasis(row));
+    return row?.current === true && !row.visit_cancelled &&
+      Number.isSafeInteger(ref.visit_version) && row.current_visit_version === ref.visit_version &&
+      el("div", null, "previsit-lines", el("strong", homeObservationText(row)), homeObservationBasis(row));
   }];
   if (ref.prescription_id) return ["処方 " + ref.prescription_id + " ・ 第" + ref.version + "版", async () => {
     const {items} = await original("hc/pharmacy/prescriptions", {id: ref.prescription_id});
@@ -222,6 +225,13 @@ function pharmacyContinuation({patient, prescription, version, position = null, 
           !Array.isArray(item.reasons) || !Array.isArray(item.positions) ||
           !item.positions.length || !item.positions.every(n => names.has(n)))) {
       return stop("照合できません", "処方の行を照合できません。画面を更新して、処方を選び直してください。");
+    }
+    // A correction can leave the medicine untouched while replacing the discharge date or source.
+    if (origin && data.items.some(({reference: ref}) =>
+      ref.transition_id === origin.transition_id && ref.transition_version !== origin.transition_version ||
+      ref.root_id === origin.root_id && (ref.version !== origin.version || ref.transition_id !== origin.transition_id))) {
+      if (valid()) summary.textContent = label + "　退院記録が変わりました";
+      return readProblem("退院記録が変わりました。最新の記録で確認してください。", null, origin.reload, valid);
     }
     // Without a proposed end the server holds every course. That is how this check was asked, not a finding about the drug.
     const items = data.items.map(item => ({...item, reasons: item.reasons.filter(reason => through || reason !== "proposed_end_unknown")}))
@@ -400,8 +410,13 @@ function dischargeList(patient, current, data, reload, original) {
           !rx.voided_at && rx.version === line.prescription_version ? rxSummary(rx) : null;
       }, reload));
       const continuation = pharmacyContinuation({patient, prescription: line.prescription_id,
-        version: line.prescription_version, position: line.position}, current, {origin: line});
-      if (continuation) row.append(continuation);
+        version: line.prescription_version, position: line.position}, current, {origin: {
+          root_id: line.root_id, version: line.version, transition_id: header.root_id, transition_version: header.version, reload,
+        }});
+      if (continuation) {
+        continuation.onReferenceInvalid = reload.onDenied;
+        row.append(continuation);
+      }
       if (line.version > 1) row.append(history(line));
       if (editable && (line.state === "unchecked" || dischargeClinical())) row.append(dischargeEditor(patient, current, reload, header, line));
       section.append(row);

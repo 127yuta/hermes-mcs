@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "退院・入居・現物の記録を開くときに参照した版と閲覧範囲を確かめる",
+  "summary": "薬の継続を確認する途中で、退院日や退院資料、入居中の部屋、現物の記録や訪問が変わったときは再確認を案内します。患者の閲覧範囲が変わったときは、開いている退院記録も閉じます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "患者の詳細では現在の入居記録の版も返します。予定一覧や報告書の項目と閲覧条件は変わりません。",
+    "退院の明細が同じでも、退院記録自体が訂正されていれば元の画面で照合を続けません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_facilities.py",
+    "tests/homecare/test_homecare_facilities.py",
+    "mcs/views/local_chat/pharmacy_parts.js",
+    "mcs/views/local_chat/pharmacy_discharge.js",
+    "tests/views/local_chat_dom/suites/pharmacy_clinical.js"
+  ]
+}

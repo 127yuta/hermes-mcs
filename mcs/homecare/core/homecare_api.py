@@ -1162,7 +1162,8 @@ def _read_patient(db, params, ctx):
     if not links.patient_in_scope(db, patient_id, ctx.allowed):
         keys = ("patient_id", "version") if channel.get("out_of_scope") else ("patient_id", "version", "name")
         return {"patient": {key: row[key] for key in keys}, "clinical_restricted": True, **link_data}
-    row = {**row, "current_residency": homecare_facilities.residencies_on(db, [patient_id], visits.site_today()).get(patient_id)}
+    stays = homecare_facilities.residencies_on(db, [patient_id], visits.site_today(), include_version=True)
+    row = {**row, "current_residency": stays.get(patient_id)}
     row["first_visit_on"] = visits.first_done_date(db, patient_id)
     row["keypersons"] = homecare_keypersons.for_patient(db, patient_id)
     row["conditions"] = homecare_conditions.for_patient(db, patient_id)

@@ -258,6 +258,7 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
       if (!valid()) throw new Error(WRITE_GUARD_MOVED);
       try {
         const data = await read.get(route, {...params, patient});
+        if (data?.clinical_restricted) throw Object.assign(new Error(), {code: "forbidden"});
         if (!valid()) throw new Error(WRITE_GUARD_MOVED);
         return data;
       } catch (error) {

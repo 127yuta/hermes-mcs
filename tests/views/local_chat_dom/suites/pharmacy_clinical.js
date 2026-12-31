@@ -140,6 +140,14 @@ async function checkContinuationOneDrug() {
     await toggle(entries[0]);
     assert.equal(seen.length, count + 1);
     assert.match(content(entries[0].parentNode), /処方の版が変わりました/);
+    // A new parent edition invalidates unchanged lines shown on the earlier discharge page.
+    for (const reference of [{transition_id: 1, transition_version: 4}, {transition_id: 7, transition_version: 3}]) {
+      reply = careReply([careItem({reference: {...reference, root_id: 2, version: 1}})]);
+      await toggle(entries[0], false);
+      await toggle(entries[0]);
+      assert.match(content(entries[0].parentNode), /退院記録が変わりました/);
+      assert.doesNotMatch(content(entries[0].parentNode), /この退院記録|退院時の照合が未完了/);
+    }
     // An empty result does not say the medicine continues.
     reply = careReply([]);
     await toggle(entries[0], false);
@@ -214,7 +222,7 @@ async function checkRegularContinuation() {
   } finally {h.restore();}
 }
 
-// The other originals, in the shape the server returns them: today's stay carries no edition of its own.
+// A room or a visit may be corrected between the continuity check and the original read.
 async function checkContinuationOriginals() {
   const h = rxWorkspaceHarness({pharmacist: true});
   let panel;
@@ -232,24 +240,38 @@ async function checkContinuationOriginals() {
       await toggle(summary);
       return content(summary.parentNode);
     };
-    const stay = {patient_id: 1, residency_id: 4, facility_id: 2, started_on: "2027-01-08", ended_on: null, label: "合成ホーム / 201"};
+    const stay = {patient_id: 1, residency_id: 4, version: 3, facility_id: 2, started_on: "2027-01-08", ended_on: null, label: "合成ホーム / 201"};
     const sheet = current_residency => {h.answers["hc/patient"] = {patient: {patient_id: 1, current_residency}, absences: []};};
     sheet(stay);
     assert.match(await origin("入退居の記録 4"), /合成ホーム \/ 201.*2027-01-08/s);
     // The boundary moved after the check, or the resident has moved on: neither is shown as this record.
     sheet({...stay, started_on: "2027-01-09"});
     assert.match(await origin("入退居の記録 4"), /表示後に記録が変わりました/);
+    for (const version of [undefined, 4]) {
+      sheet({...stay, version, label: "合成ホーム / 301"});
+      const changed = await origin("入退居の記録 4");
+      assert.match(changed, /表示後に記録が変わりました/);
+      assert.doesNotMatch(changed, /301/);
+    }
     for (const other of [{...stay, residency_id: 5}, undefined]) {
       sheet(other);
       assert.match(await origin("入退居の記録 4"), /現在の入居先の記録ではありません/);
     }
-    const seen = {patient_id: 1, visit_id: 2, visit_version: 3, current: true, observation_id: 7, version: 1, starts_on: "2027-01-05",
+    const seen = {patient_id: 1, visit_id: 2, current_visit_version: 3, current: true, observation_id: 7, version: 1, starts_on: "2027-01-05",
       ends_on: "2027-01-05", timing: "morning", place_kind: "bag", place: "合成別室", source: "direct", targets: [], result: "unclear",
       actor_name: "合成職員", created_at: 1700000000};
     h.answers["hc/pharmacy/home-observations"] = {patient_id: 1, items: [seen]};
     assert.match(await origin("訪問先の現物記録 7"), /合成別室/);
-    h.answers["hc/pharmacy/home-observations"] = {patient_id: 1, items: [{...seen, version: 2}]};
-    assert.match(await origin("訪問先の現物記録 7"), /表示後に記録が変わりました/);
+    for (const diff of [{version: 2}, {current: false}, {current_visit_version: 4}, {visit_cancelled: true}]) {
+      h.answers["hc/pharmacy/home-observations"] = {patient_id: 1, items: [{...seen, ...diff}]};
+      const changed = await origin("訪問先の現物記録 7");
+      assert.match(changed, /表示後に記録が変わりました/);
+      assert.doesNotMatch(changed, /合成別室/);
+    }
+    h.answers["hc/patient"] = {patient: {patient_id: 1}, clinical_restricted: true};
+    await origin("入退居の記録 4");
+    assert.match(content(panel), /閲覧権限を確認/);
+    assert.doesNotMatch(content(panel), /現在の入居先の記録ではありません|合成ホーム|現物記録 7|合成薬乙/);
     // A row without a full reference has nothing to check. The rest of its record is still shown.
     data.items = [careLine({prescription_version: null, position: null}), careHeader()];
     const legacy = await openDischarge(h, data);
