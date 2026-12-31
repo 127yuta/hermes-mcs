@@ -1,0 +1,169 @@
+"""#1865 回答を撤回しても、日数を減らしたままの薬から同じ手持ちをもう一度引かないこと。すべて合成。
+
+通信ソケットを開かず、常駐画面の HTTP 処理にセッション Cookie と CSRF を渡す。画面の操作と認証基盤は確かめない。
+準備は test_pharmacy_residual_course_partition と同じで、A(1日2錠)の手持ちは15錠(7日分と1錠)、回答は21日。"""
+from unittest import TestCase
+
+import pharmacy_prescriptions as prescriptions
+from rx_testkit import line
+import test_pharmacy_residual_course_partition as partition
+import test_pharmacy_residual_course_session as session
+import test_pharmacy_residual_course_use as use
+
+A, B, C = partition.A, partition.B, "合成薬C"
+DAY, END, SHORT_END = session.DAY, session.END, session.SHORT_END
+SHARED = ("setUp", "ok", "ledger", "reading", "refused", "stored", "evidence", "decisions", "register",
+          "answer_21_days", "course", "choice", "split", "save")
+USE_SHARED = ("use_body", "use_and_check", "damage_audit")
+
+
+def _line(drug, rp, **changes):
+    """保存した行を訂正の入力に戻す。"""
+    values = {key: drug[key] for key in prescriptions.LINE_FIELDS if key in drug}
+    return {**values, "rp_no": rp, **changes}
+
+
+class ResidualCourseWithdrawal(TestCase):
+    def preview(self, position):
+        """照会を指定しない期間の試算。何も書かない。"""
+        return self.reading("薬剤師", "prescription.preview", {
+            "id": self.rx["prescription_id"], "expected_version": self.stored()["version"],
+            "residual_course_preview": {"position": position}})["residual_course"]
+
+    def assert_held(self, position=1):
+        shown = self.preview(position)
+        self.assertEqual((shown["status"], shown["on_hand_days"], shown["requested_days"], shown["periods"]),
+                         ("review", None, None, {}), shown["reason"])
+
+    def correct(self, lines):
+        """薬剤師の通常の訂正。分離案と期間の選択は使わない。"""
+        body = {"id": self.rx["prescription_id"], "expected_version": self.stored()["version"],
+                "values": {"lines": lines, "prep_groups": [], "mixes": []}}
+        body["expected_digest"] = self.reading("薬剤師", "prescription.preview", body)["digest"]
+        return self.ok("薬剤師", "prescription.update", body)["record"]
+
+    def confirm_current(self):
+        current = self.stored()
+        self.rx = self.ok("薬剤師", "prescription.confirm-periods",
+                          {"id": current["prescription_id"], "expected_version": current["version"]})["record"]
+
+    def withdraw(self):
+        self.ok("薬剤師", "inquiry.withdraw", {
+            "id": self.inquiry["inquiry_id"], "expected_version": self.inquiry["version"], "reason": "合成の取消"})
+
+    def shorten_by_hand(self, names):
+        """照会の回答どおり、通常の訂正で A だけを21日にする。"""
+        self.register(*names)
+        self.answer_21_days(A)
+        a, *others = self.stored()["lines"]
+        saved = self.correct([_line(a, 1, days=21, ended_on=SHORT_END),
+                              *(_line(row, 2) for row in others)])
+        self.assertEqual((saved["lines"][0]["days"], saved["lines"][0]["ended_on"]), (21, SHORT_END))
+
+    # ---- P2-A: 通常の訂正の後に撤回する ----
+    def test_a_withdrawal_after_an_ordinary_correction_does_not_deduct_the_stock_again(self):
+        for names, confirmed in ((n, c) for n in ((A,), (A, B)) for c in (False, True)):
+            with self.subTest(drugs=len(names), confirmed=confirmed):
+                self.setUp()
+                self.shorten_by_hand(names)
+                if confirmed:
+                    self.confirm_current()
+                self.assert_held()
+                other = self.preview(2)["reason"] if B in names else None
+                self.withdraw()
+                if B in names:
+                    # 回答の対象でない薬の判定は、撤回の前後で変わらない。
+                    self.assertEqual((other, self.preview(2)["reason"]), ("no_item", "no_item"))
+                self.assert_held()
+
+    def test_restoring_28_days_after_the_withdrawal_allows_a_new_answer(self):
+        """対照。元の日数に戻せば、手持ちの案と再照会の選択が使える。"""
+        self.shorten_by_hand((A, B))
+        self.withdraw()
+        a, b = self.stored()["lines"]
+        self.correct([_line(a, 1, days=28, ended_on=END), _line(b, 1)])
+        self.confirm_current()
+        shown = self.preview(1)
+        self.assertEqual((shown["status"], shown["on_hand_days"], shown["requested_days"], set(shown["periods"])),
+                         ("proposed", 7, 21, {"residual_first", "shorten"}))
+        self.answer_21_days(A)
+        saved = self.save({1: "shorten"})
+        self.assertEqual((saved["lines"][1]["days"], saved["lines"][1]["ended_on"]), (28, END))
+
+    # ---- P3: 二つの照会がどちらも撤回済み ----
+    def reduce_without_choice(self, days_by_position):
+        """回答を受けた日数を、期間の扱いを選ばない分離案で保存する。"""
+        entries = [{"position": position, "days": days} for position, days in days_by_position.items()]
+        target, spec, answer = self.split(entries)
+        self.assertIsNone(answer["error"], answer)
+        body = {**target, "rp_split": spec,
+                "values": {key: answer["plan"][key] for key in ("lines", "prep_groups", "mixes")}}
+        body["expected_digest"] = self.reading("薬剤師", "prescription.preview", body)["digest"]
+        return self.ok("薬剤師", "prescription.update", body)["record"]
+
+    def register_three(self):
+        lines = [line(name, 1, amount=amount, drug_code=code, usage=session.USAGE, days=28, started_on=DAY,
+                      ended_on=END)
+                 for name, amount, code in ((A, "2", "690000001"), (B, "1", "690000002"), (C, "1", "690000003"))]
+        self.register(A)  # 手持ち15錠を登録してから、3薬の処方に差し替える。
+        values = {"patient_id": self.pid, "prescription_kind": "regular", "institution": "合成病院",
+                  "department": "合成内科", "issued_on": DAY, "lines": lines, "prep_groups": [], "mixes": []}
+        digest = self.reading("事務", "prescription.preview", {"values": values})["digest"]
+        rx = self.ok("事務", "prescription.create", {
+            "values": values, "expected_digest": digest,
+            "request_key": f"{int(session.time.time() * 1000)}-{session.uuid.uuid4().hex}"})["record"]
+        self.rx = rx
+        self.confirm_current()
+
+    def test_two_withdrawn_reductions_of_a_keep_the_stock_held(self):
+        for withdrawn in ((1,), (2,), (1, 2)):
+            with self.subTest(withdrawn=withdrawn):
+                self.setUp()
+                self.register_three()
+                self.answer_21_days(f"{A}、{B}")
+                first = self.inquiry["inquiry_id"]
+                self.reduce_without_choice({1: 21, 2: 21})
+                self.rx = self.stored()
+                self.answer_21_days(A)
+                second = self.inquiry["inquiry_id"]
+                saved = self.reduce_without_choice({1: 14})
+                self.assertEqual([row["days"] for row in saved["lines"]], [14, 21, 28])
+                self.assert_held()
+                for number in withdrawn:
+                    inquiry = {1: first, 2: second}[number]
+                    version, = self.db.execute("SELECT version FROM pharmacy_inquiries WHERE inquiry_id=?",
+                                               (inquiry,)).fetchone()
+                    self.ok("薬剤師", "inquiry.withdraw",
+                            {"id": inquiry, "expected_version": version, "reason": "合成の取消"})
+                self.assert_held()
+                self.assertEqual(self.stored()["lines"], saved["lines"])
+
+    # ---- P3: 撤回の後に監査が欠ける、重複する ----
+    def test_a_withdrawn_choice_with_a_damaged_audit_proposes_no_dates(self):
+        cases = [("壊さない", None)] + [(how, edition) for edition in ("照会の送信版", "回答からの訂正版")
+                                      for how in ("欠落", "重複")]
+        for how, edition in cases:
+            with self.subTest(how=how, edition=edition):
+                self.setUp()
+                self.register(A, B)
+                self.answer_21_days(A)
+                self.saved = self.save({1: "residual_first"})
+                self.withdraw()
+                if edition:
+                    self.damage_audit(self.rx["version"] if edition == "照会の送信版" else self.saved["version"], how)
+                seen = self.evidence()
+                a = seen["lines"][0]
+                with self.subTest("選択"):
+                    self.assertEqual(self.decisions(seen).get(1, {}).get("status"), "review")
+                with self.subTest("予定"):
+                    self.assertEqual((a["planned_days"], a["started_on"], a["ended_on"]), (None, None, None))
+                with self.subTest("依頼の案"):
+                    self.assert_held()
+                # 14錠は記録できるが、今回分の 1/11 を使用開始日にしない。
+                self.use_and_check({"used_quantity": 14}, 14, 7, use.NO_DATES)
+
+
+for _name in SHARED:
+    setattr(ResidualCourseWithdrawal, _name, getattr(partition.ResidualCoursePartition, _name))
+for _name in USE_SHARED:
+    setattr(ResidualCourseWithdrawal, _name, getattr(use.ResidualCourseUse, _name))
