@@ -8,6 +8,7 @@ import homecare_catalog
 import homecare_records as records
 import homecare_store
 import homecare_visits as visits
+import local_chat_homecare
 import pharmacy_api
 import pharmacy_episodes as episodes
 
@@ -584,6 +585,17 @@ def test_the_two_lists_follow_the_work_owner_and_the_visit_owner(db, actor, pati
         assert [row["visit_id"] for row in work_board(db, order="due", assignee=str(who))["items"]] == work
         assert [row["visit_id"] for row in work_board(db, unrecorded="1", assignee=str(who))["items"]
                 if "report" in row["missing"]] == visits_of
+    # The line read again after a refused save: this patient's one record, whatever its state, and only in the scope.
+    def one(row, *, allowed=None, patient_id=patient["patient_id"]):
+        query = local_chat_homecare._read_params("pharmacy/work-items", f"patient={patient_id}&id={row['work_item_id']}")
+        return homecare_api.read(db, "pharmacy/work-items", query, registry=REGISTRY, allowed=allowed)["items"]
+
+    for row, state in ((waiting, "open"), (settled, "done")):
+        found, = one(row)
+        assert (found["work_item_id"], found["status"], found["version"]) == (row["work_item_id"], state, row["version"])
+        assert not one(row, patient_id=patient["patient_id"] + 1)
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            one(row, allowed=set())
     assert not work_board(db, allowed=set(), order="due")["items"]
     assert not work_board(db, allowed=set(), unrecorded="1")["items"], "範囲外の患者は作業済みでも出さない"
 

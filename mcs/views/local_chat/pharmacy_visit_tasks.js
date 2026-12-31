@@ -530,7 +530,7 @@ async function outstandingWork(results, through, {staff, name}, current) {
 }
 // The totals are the whole range's. One person's list counts only what it has read.
 function visitWorkCount({items, more, totals}, staff) {
-  return staff === "all" ? "該当 " + totals.count + "件　期限超過 " + totals.overdue + "件 ・ 担当未定 " + totals.unassigned +
+  return staff === "all" ? "該当 " + totals.count + "件　期限超過 " + totals.overdue + "件 ・ 担当なし " + totals.unassigned +
     "件 ・ 中断 " + totals.blocked + "件" : "該当 " + items.length + (more ? "件以上" : "件");
 }
 // The work and the visits without records are read and continued apart: neither hides the other when it fails.
@@ -595,7 +595,7 @@ function visitWorkRow(row, through, current, refresh) {
     el("div", null, "chips", ...visitWorkChips(row, through), el("span", "業務担当 " + visitWorkOwner(row))),
     ...(row.status === "blocked" ? [el("p", "中断の理由　" + row.blocked_reason, "state-note")] : []));
   describe();
-  if (hc.readOnly || !hc.actor) return item;
+  if (!canWriteNonclinical() || !hc.actor) return item;
   const action = recordActions("訪問業務 " + row.title, () => refresh(row.work_item_id));
   let draft = {};
   // Another device was first. Show what is stored now beside what this line said; nothing is sent again by itself.

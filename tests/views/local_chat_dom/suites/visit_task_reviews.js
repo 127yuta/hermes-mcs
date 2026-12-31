@@ -456,7 +456,7 @@ async function checkOutstandingWorkNamesItsOwners() {
     const [work, derived] = box.querySelectorAll("h4").map(node => node.parentNode);
     assert.doesNotMatch(content(box.querySelector(".hc-quiet")), /登録の新しい順|業務の担当/, "no single rule is told for both lists");
     assert.match(content(work), /未完了の訪問業務[\s\S]*業務担当「全員」の業務を、優先度・期限の順に表示します/);
-    assert.match(content(work), /該当 5件　期限超過 1件 ・ 担当未定 1件 ・ 中断 1件/);
+    assert.match(content(work), /該当 5件　期限超過 1件 ・ 担当なし 1件 ・ 中断 1件/);
     assert.match(content(derived), /確定した薬歴・報告書を確認できない訪問[\s\S]*訪問担当「全員」の訪問を、新しい順に表示します/);
     assert.deepEqual(h.lines().map(line => Number(line.dataset.workItem)), [3, 1, 2, 5, 4]);
     assert.match(content(h.line(3)), /優先度 緊急[\s\S]*未着手[\s\S]*業務担当 未定/);
@@ -475,7 +475,7 @@ async function checkOutstandingWorkNamesItsOwners() {
     button(box, "自分").onclick(); await settle();
     const own = content(box);
     assert.match(own, /業務担当「自分」の業務を[\s\S]*該当 4件/);
-    assert.doesNotMatch(own, /該当 5件|担当未定 1件/, "the office total is not this person's");
+    assert.doesNotMatch(own, /該当 5件|担当なし 1件/, "the office total is not this person's");
     assert.match(own, /訪問担当「自分」の訪問を/);
     assert.deepEqual(h.asked.slice(-2).map(params => params.assignee), [1, 1]);
   }, {rows: [workRow(1, {due_date: "2026-12-20"}), workRow(2, {due_date: "2026-12-21"}), workRow(4, {status: "in_progress"}),
@@ -488,6 +488,9 @@ async function checkOutstandingWorkNamesItsOwners() {
 async function checkWorkDetailsAreCorrectedInPlace() {
   await withWorkBoard(async h => {
     const box = await h.open();
+    button(box, "自分").onclick(); await settle();
+    assert.match(content(box), /該当 2件以上/, "what has not been read is not counted as absent");
+    button(box, "全員").onclick(); await settle();
     button(box, "さらに表示").onclick(); await settle();
     assert.deepEqual(h.lines().map(line => line.dataset.workItem), ["1", "2", "3", "4"]);
     // Leaving the dialog, or accepting it unchanged, sends nothing.
@@ -614,7 +617,8 @@ async function checkOutstandingWorkLateAnswersAndReaders() {
     button(box, "更新する").onclick(); await settle();
     assert.match(content(box), /訪問業務を取得できませんでした[\s\S]*合成 訪問61/);
     h.rows[0].visit_date = "2026-12-14";
-    for (const attrs of [{readOnly: true}, {readOnly: false, actor: null}]) {
+    for (const attrs of [{readOnly: true}, {readOnly: false, actor: null},
+      {actor: 1, meta: {...h.home.meta, write_level: "read_only"}}]) {
       Object.assign(h.home, attrs);
       button(box, "更新する").onclick(); await settle();
       assert.equal(h.lines().length, 1);
