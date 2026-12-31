@@ -118,3 +118,30 @@ def test_titration_increase_supplement_is_detected():
          "usage_supplements": [{"kind": "5", "text": "漸増"}]}]}
     rx = {"lines": [line], "paper_origin": origin, "instructions": []}
     assert copying._untranscribed_positions(rx) == [1]
+
+
+def test_timing_scoped_instruction_end_does_not_transcribe_line_end():
+    line = {"rp_no": 1, "position": 1, "line_kind": "regular", "drug_code": "999999991",
+            "code_system": "mhlw_medicine", "days": 14, "usage": "1日2回 朝夕食後",
+            "timings": ["morning", "evening"]}
+    base = {"lines": [line],
+            "paper_origin": {"lines": [
+                {"origin_position": 1, "origin_key": "s-1", "drug_code": "999999991", "code_system": "mhlw_medicine",
+                 "usage_supplements": [{"kind": "5", "text": "1月31日まで服用"}]}]},
+            "instructions": []}
+    scoped = {"kind": "schedule", "status": "confirmed", "origin": {"kind": "manual"},
+              "targets": [{"scope": "prescription"}], "value": {"pattern": "daily"},
+              "starts_on": None, "ends_on": "2027-01-31", "timings": ["morning"]}
+    # 朝だけの指示では行全体の期限は転記済みにならない。時点を限定しない指示なら転記済み。
+    assert copying._untranscribed_positions({**base, "instructions": [scoped]}) == [1]
+    assert copying._untranscribed_positions({**base, "instructions": [{k: v for k, v in scoped.items() if k != "timings"}]}) == []
+
+
+def test_continuation_text_without_schedule_words_is_not_untranscribed():
+    line = {"rp_no": 1, "position": 1, "line_kind": "regular", "drug_code": "999999991",
+            "code_system": "mhlw_medicine", "days": 14, "usage": "1日1回 朝食後"}
+    rx = {"lines": [line], "instructions": [],
+          "paper_origin": {"lines": [
+              {"origin_position": 1, "origin_key": "s-1", "drug_code": "999999991", "code_system": "mhlw_medicine",
+               "usage_supplements": [{"kind": "5", "text": "毎日服用すること"}]}]}}
+    assert copying._untranscribed_positions(rx) == []
