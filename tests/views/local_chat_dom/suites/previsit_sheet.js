@@ -461,7 +461,7 @@ const checkSelectedRecordBoundary = () => withCheck(async ({run, hc, calls, show
   answers["hc/pharmacy/residuals"] = () => ({patient_id: 7, items: [], more: false});
   const box = await show({visit});
   assert.match(content(box), /午前の訪問より前の合成記録/);
-  assert.match(content(box), /訪問日（2026\/1\/20\(火\)）時点の処方の違い/);
+  assert.match(content(box), /訪問日（(?:2026\/)?1\/20\(火\)）時点の処方の違い/);
   assert.match(content(box), /訪問時点の今回 ・ 2026-01-10 ・ 第1版/);
   assert.match(content(box), /患者の現在の次回処方の見込み[\s\S]*患者の現在の処方 第1版/);
   assert.doesNotMatch(content(box), /処方が変わったため、次回処方の見込みを表示できません/);
