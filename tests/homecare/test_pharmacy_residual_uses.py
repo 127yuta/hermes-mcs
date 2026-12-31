@@ -187,6 +187,82 @@ def test_unread_instruction_set_is_not_an_empty_edition(world, monkeypatch):
     assert use(db, actor, row, target, "preview", used_quantity=6)["plan"]["suggested_days"] is None
 
 
+@pytest.fixture
+def limit_world(tmp_path):
+    db = kit.connect(tmp_path / "ledger.db")
+    actor = kit.first_staff(db)["staff_id"]
+    clerk = kit.staff(db, actor)["staff_id"]
+    pid = kit.patient(db, actor)["patient_id"]
+    homecare_links.link(db, pid, 11, actor=actor)
+    drug = line("合成薬A", days=28, amount="2", started_on="2027-01-04", ended_on="2027-01-31")
+    record = rx.create(db, {"patient_id": pid, "issued_on": "2027-01-04", "lines": [drug]}, actor=actor)
+    saved = pharmacy_api.write(db, "residual.save", {"values": {
+        "patient_id": pid, "drug_name": "合成薬A", "quantity": 60, "unit": "錠", "reuse": True,
+        "code_system": drug["code_system"], "drug_code": drug["drug_code"]}}, actor=clerk)["record"]
+    yield db, actor, clerk, saved, record
+    db.close()
+
+
+@pytest.mark.parametrize("days,end", [(27, "2027-01-30"), (28, "2027-01-31")])
+def test_days_within_the_confirmed_course_remain_valid(limit_world, days, end):
+    db, actor, _, row, record = limit_world
+    plan = use(db, actor, row, record, "preview", days=days)["plan"]
+    assert (plan["used_quantity"], plan["suggested_days"], plan["suggested_end"]) == (2 * days, days, end)
+
+
+@pytest.mark.parametrize("days", [29])
+def test_days_beyond_the_confirmed_course_stop_without_a_write(limit_world, days):
+    db, actor, _, row, record = limit_world
+    before = db.total_changes
+    for op in ("preview", "use"):
+        with pytest.raises(ValueError, match="residual_amount_exceeds") as caught:
+            use(db, actor, row, record, op, days=days)
+        assert caught.value.fields == ["days"]
+        assert caught.value.comparison == {"limit_days": 28, "limit_quantity": 56.0, "unit": "錠", "basis": "course"}
+    assert db.total_changes == before
+    current, = pharmacy_api.read(db, "residuals", {"patient": row["patient_id"]})["items"]
+    assert current["remaining"] == 60 and not current["uses"]
+
+
+@pytest.mark.parametrize("amount,days,end", [(55.5, None, None), (56, 28, "2027-01-31")])
+def test_decimal_quantity_at_or_below_the_confirmed_course_is_not_rounded(limit_world, amount, days, end):
+    db, actor, _, row, record = limit_world
+    plan = use(db, actor, row, record, "preview", used_quantity=amount)["plan"]
+    assert (plan["used_quantity"], plan["suggested_days"], plan["suggested_end"]) == (amount, days, end)
+
+
+@pytest.mark.parametrize("amount", [56.5, 59])
+def test_quantity_beyond_the_confirmed_course_stops_without_a_write(limit_world, amount):
+    db, actor, _, row, record = limit_world
+    before = db.total_changes
+    for op in ("preview", "use"):
+        with pytest.raises(ValueError, match="residual_amount_exceeds") as caught:
+            use(db, actor, row, record, op, used_quantity=amount)
+        assert caught.value.fields == ["used_quantity"]
+        assert caught.value.comparison["limit_quantity"] == 56.0
+    assert db.total_changes == before
+    current, = pharmacy_api.read(db, "residuals", {"patient": row["patient_id"]})["items"]
+    assert current["remaining"] == 60 and not current["uses"]
+
+
+def test_full_confirmed_quantity_leaves_the_excess_and_cancel_restores_it_once(limit_world):
+    db, actor, _, row, record = limit_world
+    used = use(db, actor, row, record, used_quantity=56)["record"]
+    assert used["remaining"] == 4 and used["uses"][0]["suggested_days"] == 28
+    reverted = use(db, actor, used, record, "cancel-use", reason="合成の訂正")["record"]
+    assert reverted["remaining"] == 60
+    assert len(reverted["uses"]) == 1 and reverted["uses"][0]["cancelled_at"] is not None
+
+
+def test_a_plainly_shortened_course_has_its_own_lower_limit(limit_world):
+    db, actor, clerk, row, _ = limit_world
+    shortened = line("合成薬A", days=21, amount="2", started_on="2027-01-04", ended_on="2027-01-24")
+    target = rx.create(db, {"patient_id": row["patient_id"], "issued_on": "2027-01-04", "lines": [shortened]}, actor=actor)
+    assert use(db, actor, row, target, "preview", used_quantity=42)["plan"]["suggested_days"] == 21
+    with pytest.raises(ValueError, match="residual_amount_exceeds"):
+        use(db, actor, row, target, used_quantity=42.5)
+
+
 def test_use_rejects_mismatched_units_without_deducting(world):
     db, actor, clerk, row, record = world
     changed = pharmacy_api.write(db, "residual.save", {"item_key": row["item_key"], "expected_version": row["version"],

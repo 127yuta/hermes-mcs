@@ -1,0 +1,21 @@
+{
+  "category": "fixed",
+  "title": "残薬の活用量が処方で充てられる数量を超える保存を止める",
+  "summary": "残薬の活用を記録するとき、確認できた服用期間や残薬先行の割当を超える日数・数量は保存前に該当行で止めるようにしました。28日分の処方で56錠までの行に59錠を入れた場合や、手持ち7日分と交付21日分に分けた行で割当の14錠を超えた場合に、比較した日数・数量・単位を表示します。入力した数量は消さず、取消済みの活用や他の薬の数量を上限の計算に混ぜません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "日数と数量のどちらの入力でも、1日量と日数の計算は小数のまま照合し、上限へ自動で丸めません。55.5錠や56錠のような小数を含む数量は、残数と処方の範囲内なら従来どおり記録できます。",
+    "残薬を先に使う確定した割当では、交付分ではなく残薬に充てる日数だけを上限にします。期間を短くしただけの処方では、その短くなった処方の必要量を上限にします。",
+    "服用方法が比較できない行、単位が違う行、照会の根拠版を確認できない行では日数を推定しません。紙へ写した数量や照合中の事実記録は消さず、新しい保存と活用提案だけを確認できた範囲に止めます。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_residuals.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_regimen.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_adjustments.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_proposal.py",
+    "mcs/views/local_chat/pharmacy_residuals.js",
+    "tests/homecare/test_pharmacy_residual_uses.py",
+    "tests/homecare/test_pharmacy_residual_course_use.py",
+    "tests/homecare/test_pharmacy_residual_reconciliation.py"
+  ]
+}

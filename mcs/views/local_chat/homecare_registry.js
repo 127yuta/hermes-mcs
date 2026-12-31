@@ -237,6 +237,7 @@ async function hcPost(op, body, {quiet = false, verify = null, signal = null} = 
     error.status = status;
     error.batchIndex = data.batch_index; error.code = data.error; error.requestKeyUnused = data.request_key_unused === true;
     error.provisionTargetDate = typeof data.provision_target_date === "string" ? data.provision_target_date : null;
+    error.comparison = data.comparison && typeof data.comparison === "object" ? data.comparison : null;
     throw error;
   }
   // A saved write replaces the note of the one before it; ``quiet`` callers show the warnings beside their own result.

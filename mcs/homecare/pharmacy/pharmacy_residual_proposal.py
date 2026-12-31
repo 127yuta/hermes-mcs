@@ -124,15 +124,21 @@ def proposal(db, rx, item, position, *, courses):
     result["remaining_quantity"] = float(remaining)
     if remaining <= 0:
         return review("no_remaining")
+    limit = course.use_limit()
+    usable = remaining
+    if limit:
+        usable = min(usable, max(Decimal(0), limit["quantity"] - residuals._applied_quantity(item["uses"], rx["prescription_id"], position)))
+    if usable <= 0:
+        return review("no_remaining")
     try:
-        residuals._plan(db, item, rx, {"line_no": position, "used_quantity": float(remaining)}, item["uses"],
+        residuals._plan(db, item, rx, {"line_no": position, "used_quantity": float(usable)}, item["uses"],
                         courses=courses)
     except Conflict as error:
-        return review(_PLAN_REASONS[str(error)])
+        return review(_PLAN_REASONS.get(str(error), "quantity_unknown"))
     except InvalidFields:
         return review("quantity_unknown")
     per_day = Decimal(str(daily))
-    on_hand = int(remaining // per_day)
+    on_hand = int(usable // per_day)
     requested = max(days - on_hand, 0)
     reason = course.day_reason() or next((found for found in map(course.day_reason, (on_hand, requested))
                                           if found), "") or ("" if daily_usage(line, days) else "unconfirmed")

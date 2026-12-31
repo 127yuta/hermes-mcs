@@ -1076,8 +1076,18 @@ def conversion_courses(db, rx):
     patient, pid = rx["patient_id"], rx["prescription_id"]
     rows = _inquiry_rows(db, patient, pid) if rx.get("inquiry_count") != 0 else ()
     if any(row["status"] in ("reflected", "partial") or row["category"] == "residual" and row["answered_at"] for row in rows):
-        _, original, _, _, courses, _ = _evaluated_prescription(db, patient, pid, rows)
+        _, original, evals, _, courses, _ = _evaluated_prescription(db, patient, pid, rows)
         regimen.check_regimen(courses, original["lines"])
+        unconfirmed = any(
+            row["category"] == "residual" and (
+                row["status"] in ("reflected", "partial") and ev["resolution"] not in ("applied", "conflict")
+                or row["status"] not in ("reflected", "partial") and row["answered_at"]
+                and row["prescription_id"] == pid and row["sent_prescription_version"]
+                and row["sent_prescription_version"] < rx["version"])
+            for row, ev in zip(rows, evals, strict=True))
+        if unconfirmed:
+            for course in courses:
+                course.quantity_unconfirmed = True
         return courses
     # No reflected edition to compare. Use the scoped page's already loaded instructions.
     courses = []

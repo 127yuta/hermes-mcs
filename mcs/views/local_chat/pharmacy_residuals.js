@@ -3,6 +3,7 @@ Object.assign(HC_ERRORS, {
   residual_conflict: "同じ訪問に「残薬なし」と残薬の明細があります。薬歴と薬ごとの数量を確認してください。",
   residual_duplicate: "この薬はすでに記録されています。残薬の記録と活用先を確認してください。",
   residual_days_unavailable: "服用日程から日数に換算できません。使った数量を確認してください。",
+  residual_amount_exceeds: "処方で充てられる数量を超えています。使った量を確認してください。",
   residual_recounted: "新しい残薬の記録があります。最新の数量を確認してください。"
 });
 const RESIDUAL_ACTIONS = {unknown: "未定", continue: "継続使用", adjust: "調整", return: "返納",
@@ -1629,6 +1630,15 @@ function residualEvidence(selection, records, reasons, row) {
   });
 }
 
+function residualAmountExceededText(error, fallbackUnit) {
+  const limit = error?.comparison;
+  const quantity = Number(limit?.limit_quantity), days = Number(limit?.limit_days);
+  if (!limit || !Number.isFinite(quantity) || !Number.isFinite(days)) return "";
+  const unit = typeof limit.unit === "string" && limit.unit ? limit.unit : fallbackUnit;
+  const scope = limit.basis === "residual_allocation" ? "残薬に充てられるのは" : "この処方で充てられるのは";
+  return `${scope}${days}日分（${quantity}${unit}）までです。使った量を確認してください。`;
+}
+
 async function residualUseForm(row, reload) {
   const records = new Map();
   const reasons = new Map();
@@ -1685,7 +1695,14 @@ async function residualUseForm(row, reload) {
     draft: [row.patient_id, row.item_key, row.version, [...records.values()].map(rx => [rx.prescription_id, rx.version])],
     reviewInputs: values => [["反映先", choices[values.prescription]]],
     preview: async body => {
-      const {plan} = await hcPost("pharmacy/residual.preview", body, {quiet: true});
+      let plan;
+      try {
+        ({plan} = await hcPost("pharmacy/residual.preview", body, {quiet: true}));
+      } catch (error) {
+        const text = residualAmountExceededText(error, row.unit);
+        if (text) error.message = text;
+        throw error;
+      }
       if (body.used_quantity != null && plan.used_quantity !== body.used_quantity)
         throw new Error("差し引く数量が入力と一致しません。残薬を確認してください。");
       const amount = plan.used_quantity + row.unit;

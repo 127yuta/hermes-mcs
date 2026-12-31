@@ -323,6 +323,23 @@ def _remaining(row, uses):
     return total - sum(Decimal(str(u["used_quantity"])) for u in uses if u["cancelled_at"] is None)
 
 
+def _use_limit_error(field, limit, *, line_no, amount):
+    error = Conflict("residual_amount_exceeds")
+    error.fields = [field]
+    error.line_no = line_no
+    error.used_quantity = float(amount)
+    error.comparison = {"limit_days": limit["days"], "limit_quantity": float(limit["quantity"]),
+                        "unit": limit["unit"], "basis": limit["basis"]}
+    raise error
+
+
+def _applied_quantity(uses, prescription, line_no=None):
+    """同じ処方の同じ行へすでに充てた有効な数量。取消済みや別の割当は差し引かない。"""
+    return sum((Decimal(str(u["used_quantity"])) for u in uses
+                if u["prescription_id"] == prescription and u["cancelled_at"] is None
+                and (line_no is None or u["line_no"] == line_no)), Decimal(0))
+
+
 def _attach_uses(db, rows):
     if not rows:
         return
@@ -425,18 +442,30 @@ def _plan(db, row, rx, body, uses, *, courses):
     daily = line.get("daily_quantity")
     amount = body.get("used_quantity")
     course = courses[number - 1]
+    limit = course.use_limit()
     if "days" in body:
         days = body["days"]
         if not daily or not unit or "used_quantity" in body or type(days) is not int or not 1 <= days <= 9999:
             raise InvalidFields(["days"])
         if name_only or course.day_reason(days):
             raise Conflict("residual_days_unavailable")
-        amount = float(Decimal(str(daily)) * days)
+        amount_decimal = Decimal(str(daily)) * days
+        if limit and days > limit["days"]:
+            _use_limit_error("days", limit, line_no=number, amount=amount_decimal)
+        amount = float(amount_decimal)
+    else:
+        amount_decimal = Decimal(str(amount)) if quantity(amount) else None
     if not quantity(amount) or not amount or Decimal(str(amount)) > _remaining(row, uses):
         raise InvalidFields(["used_quantity"])
+    if amount_decimal is None:
+        amount_decimal = Decimal(str(amount))
+    if limit:
+        available = limit["quantity"] - _applied_quantity(uses, rx["prescription_id"], number)
+        if amount_decimal > max(Decimal(0), available):
+            _use_limit_error("days" if "days" in body else "used_quantity", limit, line_no=number, amount=amount_decimal)
     if "days" not in body:
         # An explicit quantity remains usable even when it cannot be expressed in whole days.
-        ratio = Decimal(str(amount)) / Decimal(str(daily)) if daily and not name_only and not course.reasons else None
+        ratio = amount_decimal / Decimal(str(daily)) if daily and not name_only and not course.reasons else None
         days = int(ratio) if ratio and ratio == int(ratio) and ratio <= 9999 else None
         if days and course.day_reason(days):
             days = None

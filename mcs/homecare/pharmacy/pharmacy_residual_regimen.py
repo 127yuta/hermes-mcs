@@ -220,6 +220,7 @@ class Course:
     confirmed: dict | None
     reasons: list[str] = field(default_factory=list)
     course_decision: dict | None = None
+    quantity_unconfirmed: bool = False
 
     def day_reason(self, proposed_days=None):
         if self.reasons:
@@ -258,6 +259,41 @@ class Course:
         else:
             period = self.confirmed or self.effective
         return period["days"], period["started_on"], period["ended_on"]
+
+    def use_limit(self):
+        """確定した服用全体または残薬先行の割当で充てられる数量。比較できないときは None。
+
+        返り値の数量はDecimalで保持し、日数へ丸めたり上限へ入力を寄せたりしない。
+        """
+        if self.reasons:
+            return None
+        choice = self.course_decision
+        if self.quantity_unconfirmed and not (choice and choice["status"] == "selected"):
+            return None
+        days, _start, _end = self.planned_period()
+        if type(days) is not int or days < 1:
+            return None
+        basis = "course"
+        if choice and choice["status"] == "selected" and choice["action"] == "residual_first":
+            course, supply = choice["course"], choice["supply"]
+            if (not course or not supply or type(course.get("days")) is not int or type(supply.get("days")) is not int
+                    or course["days"] != days or not 0 < course["days"] - supply["days"] <= days):
+                return None
+            days = course["days"] - supply["days"]
+            basis = "residual_allocation"
+        elif (not choice or choice["status"] == "review" and choice["reason"] == "course_unselected"
+              and choice["original_position"] is None) and self.effective.get("supply_inquiry_id"):
+            original, supplied = self.effective.get("original_days"), self.effective.get("days")
+            if type(original) is not int or type(supplied) is not int or not original > supplied:
+                return None
+            # 期間選択を持たない旧い照会では、短くなった今回分と元の服用全体の差だけを残薬の割当にする。
+            days = original - supplied
+            basis = "residual_allocation"
+        line = self.lines[-1]
+        daily, unit = line.get("daily_quantity"), line.get("quantity_unit")
+        if line.get("line_kind") != "regular" or not daily or not unit or self.day_reason(days):
+            return None
+        return {"days": days, "quantity": Decimal(str(daily)) * days, "unit": unit, "basis": basis}
 
 
 def check_holds(db, patient, courses):

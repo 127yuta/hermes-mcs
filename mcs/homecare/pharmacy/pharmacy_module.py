@@ -203,6 +203,7 @@ MODULE = Module(
     settings=pharmacy_settings.SETTINGS,
     # The browser sees these codes as they have always been spelled (#1025).
     errors=frozenset({"residual_duplicate", "residual_recounted", "residual_conflict", "residual_days_unavailable",
+                      "residual_amount_exceeds",
                       "order_exists", "same_person_audit", "audit_incomplete",
                       "prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
                       "source_merged", "episode_exists", "invalid_visit_kind",

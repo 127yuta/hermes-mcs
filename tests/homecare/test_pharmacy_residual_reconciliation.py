@@ -16,6 +16,7 @@ import homecare_testkit as kit
 import homecare_visits as visits
 import pharmacy_api as api
 import pharmacy_change_impact as impact
+import pharmacy_dispensing as dispensing
 import pharmacy_home_observations as home
 import pharmacy_inquiries as inquiries
 import pharmacy_prescriptions as prescriptions
@@ -82,6 +83,30 @@ class ResidualReconciliation(TestCase):
         op = "cancel-use" if "reason" in body else "preview" if preview else "use"
         result = api.write(self.db, "residual." + op, body, actor=actor or self.actor, registry=kit.REGISTRY)
         return result["plan" if preview else "record"]
+
+    def legacy_use(self, rx, item, *, line_no=1, used_quantity=None, days=None):
+        """現在の上限導入前に記録され得た事実だけを台帳へ置く。新規API入力の代わりには使わない。"""
+        line = rx["lines"][line_no - 1]
+        amount = used_quantity if used_quantity is not None else line["daily_quantity"] * days
+        ratio = amount / line["daily_quantity"] if line.get("daily_quantity") else None
+        suggested_days = days if days is not None else int(ratio) if ratio and ratio == int(ratio) else None
+        now = time.time()
+        use_id = self.db.execute(
+            "INSERT INTO pharmacy_residual_uses(patient_id,item_key,created_by,created_at,updated_at,"
+            "prescription_id,prescription_version,line_no,rp_no,drug_system,drug_key,prescription_digest,"
+            "used_quantity,suggested_days,started_on,suggested_end) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (rx["patient_id"], item["item_key"], self.actor, now, now, rx["prescription_id"], rx["version"],
+             line_no, line.get("rp_no"), line.get("code_system") or "", line.get("drug_code") or line["drug_name"],
+             dispensing.content_digest(rx), amount, suggested_days, line.get("started_on"),
+             prescriptions.period_end(line.get("started_on"), suggested_days))).lastrowid
+        use = dict(self.db.execute("SELECT * FROM pharmacy_residual_uses WHERE use_id=?", (use_id,)).fetchone())
+        residuals.audit(self.db, self.actor, "pharmacy.residual.use", use_id, None, use)
+        self.db.execute("UPDATE pharmacy_residual_items SET version=version+1,updated_at=?,actor_staff_id=? WHERE item_key=?",
+                        (now, self.actor, item["item_key"]))
+        updated = residuals.item(self.db, item["item_key"])
+        residuals.audit(self.db, self.actor, "pharmacy.residual.balance", item["item_key"], item,
+                        {**updated, "use_id": use_id})
+        return updated
 
     def read(self, rx, **values):
         options = {"actor": self.actor, "allowed": {11}, "registry": kit.REGISTRY, "expected_version": rx["version"]}
@@ -502,7 +527,10 @@ class ResidualReconciliation(TestCase):
                 use = draft(item, 2, used_quantity=max(days, 21))
                 options = dict(paper_source=INFORM["paper_source"], checks=[dict(CHECKS[0], position=2)])
                 preview = self.read(after, **options, draft_uses=[use])
-                self.use(after, item, line_no=2, used_quantity=max(days, 21))
+                if case in ("unanswered", "no_version", "not_residual"):
+                    self.legacy_use(after, item, line_no=2, used_quantity=max(days, 21))
+                else:
+                    self.use(after, item, line_no=2, used_quantity=max(days, 21))
                 for result in (preview, self.read(after, **options), self.evidence(after)["reconciliation"]):
                     other, line_a = result["lines"]
                     self.assertNotIn("residual_item_unconfirmed", other["reasons"])
@@ -661,8 +689,12 @@ class ResidualReconciliation(TestCase):
                     results = []
                     for saved in (False, True):
                         if saved:
-                            used = self.use(after, item, line_no=1, used_quantity=quantity)
-                            self.use(after, b, line_no=2, used_quantity=28)
+                            if case == "sent" and not same:
+                                used = self.legacy_use(after, item, line_no=1, used_quantity=quantity)
+                                self.legacy_use(after, b, line_no=2, used_quantity=28)
+                            else:
+                                used = self.use(after, item, line_no=1, used_quantity=quantity)
+                                self.use(after, b, line_no=2, used_quantity=28)
                         for delivery in ([], [{"position": 1, "days": 7}]):
                             results.append(self.read(after, **INFORM, explicit_deliveries=delivery,
                                                      draft_uses=[] if saved else uses))

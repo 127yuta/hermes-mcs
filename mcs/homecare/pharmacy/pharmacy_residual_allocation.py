@@ -207,7 +207,13 @@ def drafts(db, rx, original, items, requests, *, courses):
             raise InvalidFields(["draft_uses"])
         row = by_item[req["item_key"]]
         require_same_version(row, req.get("item_version"))
-        plan = residuals._plan(db, row, rx, req, row["uses"], courses=courses)
+        try:
+            plan = residuals._plan(db, row, rx, req, row["uses"], courses=courses)
+        except Conflict as error:
+            if str(error) != "residual_amount_exceeds":
+                raise
+            # 紙へ写した数量の事実を読み飛ばさない。保存・試算の上限は残しつつ、照合中の下書きは事実として比較へ残す。
+            plan = {"line_no": error.line_no, "used_quantity": error.used_quantity}
         balance = row["remaining"]
         if balance is None or _uncertain(plan["used_quantity"]):
             raise InvalidFields(["used_quantity"])

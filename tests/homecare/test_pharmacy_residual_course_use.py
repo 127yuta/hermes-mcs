@@ -2,8 +2,8 @@
 
 通信ソケットを開かず、常駐画面の HTTP 処理にセッション Cookie と CSRF を渡す。画面の操作と認証基盤は確かめない。
 準備は test_pharmacy_residual_course_session と同じ。A は1日2錠、手持ち15錠(7日分と1錠)、回答21日、今回分は1/11から。
-手持ちを使う 1/4〜1/10 の案は、選んだ明細が選んだときのままで、7日分を使う場合に限る。それ以外は入力した量を
-そのまま記録し、今回分の開始日を使用開始日に流用せず、開始日と終了日の案を出さない。
+手持ちを使う 1/4〜1/10 の案は、選んだ明細が選んだときのままで、7日分を使う場合に限る。それ以外の割当内の量は入力した量を
+そのまま記録し、今回分の開始日を使用開始日に流用せず、開始日と終了日の案を出さない。確定した7日分を超える量は記録しない。
 活用量、日付の案、処方、選択は別の subTest で確かめる。"""
 from unittest import TestCase
 
@@ -80,13 +80,27 @@ class ResidualCourseUse(TestCase):
         self.assert_choice_kept()
 
     def test_another_amount_from_the_chosen_count_proposes_no_dates(self):
-        for amount, used, days in (({"days": 6}, 12, 6), ({"used_quantity": 12}, 12, 6),
-                                   ({"used_quantity": 15}, 15, None)):
+        for amount, used, days in (({"days": 6}, 12, 6), ({"used_quantity": 12}, 12, 6)):
             with self.subTest(amount=amount):
                 self.setUp()
                 self.choose_residual_first()
                 self.use_and_check(amount, used, days, NO_DATES)
                 self.assert_choice_kept()
+
+    def test_amount_beyond_the_chosen_allocation_is_refused_with_the_comparison(self):
+        for amount, field in (({"used_quantity": 15}, "used_quantity"), ({"days": 8}, "days")):
+            with self.subTest(amount=amount):
+                self.setUp()
+                self.choose_residual_first()
+                body = self.use_body(self.stock, amount)
+                before = self.ledger()
+                code, data = self.screens["薬剤師"].call("residual.preview", body)
+                self.assertEqual(code, 409, data)
+                self.assertEqual(data["error"], "residual_amount_exceeds")
+                self.assertEqual(data["fields"], [field])
+                self.assertEqual(data["comparison"], {"limit_days": 7, "limit_quantity": 14.0,
+                                                       "unit": "錠", "basis": "residual_allocation"})
+                self.assertEqual(self.ledger(), before)
 
     def test_a_recount_after_the_choice_proposes_no_dates(self):
         # 16錠は7日分を使えるが、薬剤師が選んだときの15錠の記録ではない。

@@ -666,6 +666,13 @@ async function residualSchedule() {
     await submit();
     assert.match(content(form), /指定日と重なります/);
     assert.equal(input("amount").value, "8");
+    const excess = new Error("保存できませんでした。");
+    excess.code = "residual_amount_exceeds";
+    excess.comparison = {limit_days: 7, limit_quantity: 14, unit: "錠", basis: "residual_allocation"};
+    sandbox.hcPost = async () => {throw excess;};
+    await submit();
+    assert.match(content(form), /残薬に充てられるのは7日分（14錠）までです/);
+    assert.equal(input("amount").value, "8");
     set("measure", "quantity");
     assert.equal(input("amount").value, "");
 

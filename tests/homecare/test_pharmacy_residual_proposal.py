@@ -76,7 +76,7 @@ class ResidualProposal(TestCase):
 
     def test_fractions_full_coverage_and_less_than_one_day(self):
         for amount, stock, expected in (("1.5", 7, (4, 1.0, 24)), ("0.5", 1.25, (2, 0.25, 26)),
-                                        ("2", 60, (30, 0.0, 0)), ("2", 1, (0, 1.0, 28))):
+                                        ("2", 60, (28, 4.0, 0)), ("2", 1, (0, 1.0, 28))):
             with self.subTest(amount=amount, stock=stock):
                 self.fresh()
                 rx = self.prescription(_drug(amount=amount))

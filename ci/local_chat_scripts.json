@@ -9311,6 +9311,7 @@
     "RESIDUAL_STATES",
     "pharmacyResiduals",
     "residualActions",
+    "residualAmountExceededText",
     "residualBase",
     "residualChange",
     "residualChecks",
