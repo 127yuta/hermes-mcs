@@ -81,11 +81,30 @@ def _verified(inquiry, original, saved, split, position, choice, effective, refl
                  or effective.get("applied_inquiry_id") is None and position in reflected))
 
 
-def _restored(history, first, original):
-    """撤回済みの案で元の処方に戻した後の再照会を妨げない。"""
+def closure_version(rx, history, inquiry, event_id, saved):
+    """撤回・却下の時点で有効だった処方の版を、同時刻でも監査の記録順から特定する。"""
+    fields = ("patient_id", "inquiry_id", "version", "status", "prescription_id", "sent_prescription_version",
+              "answered_at", "answer", "answer_source", "target_drug")
+    if any(saved.get(key) != inquiry[key] for key in fields):
+        return None
+    previous, closed_at = 0, None
+    for version in range(inquiry["sent_prescription_version"], rx["version"] + 1):
+        current = history.get(version, {}).get("_event_id")
+        if not current or current <= previous:
+            return None
+        if current > event_id:
+            break
+        previous, closed_at = current, version
+    return closed_at
+
+
+def _restored(history, closed_at, original):
+    """終了時に元のままだった薬や、その後に元に戻した薬は次の選択を妨げない。"""
+    if closed_at is None:
+        return False
     key = prescriptions._period_product(original)
     for version, record in history.items():
-        if version <= first or record.get("voided_at") or record.get("unreadable_targets"):
+        if version < closed_at or record.get("voided_at") or record.get("unreadable_targets"):
             continue
         lines = [line for line in record["lines"] if prescriptions._period_product(line) == key]
         if len(lines) == 1 and _period(lines[0]) == _period(original) and _signature(lines[0]) == _signature(original):
@@ -115,7 +134,7 @@ def _selection(rx, inquiry, history, first, split, pos, number, effective, refle
     return _selected(inquiry, choice, split["expected_version"])
 
 
-def _split_rows(rx, history, first, split, closed):
+def _split_rows(rx, history, first, split, closed_at):
     """自由文の照会でも、訂正で明示した元行を後の別の薬の訂正まで広げない。"""
     before = history.get(first - 1, {}).get("lines", [])
     after = history[first]["lines"]
@@ -125,7 +144,7 @@ def _split_rows(rx, history, first, split, closed):
             continue
         if pos <= len(before):
             source = before[pos - 1]
-            if closed and _restored(history, first, source):
+            if _restored(history, closed_at, source):
                 continue
         else:
             # 送信版の欠落時には訂正時の行で保留先だけを特定する。
@@ -139,17 +158,17 @@ def _split_rows(rx, history, first, split, closed):
                 yield number, pos
 
 
-def _unrestored(rx, history, first, reduced):
+def _unrestored(rx, history, first, reduced, closed_at):
     """通常の訂正や訂正版を読めない場合でも、短くなった薬を撤回と同時に再控除しない。"""
     candidates = history.get(first - 1, {}).get("lines", ())
     for number in reduced:
         key = prescriptions._period_product(rx["lines"][number - 1])
         originals = [line for line in candidates if prescriptions._period_product(line) == key]
-        if len(originals) != 1 or not _restored(history, first, originals[0]):
+        if len(originals) != 1 or not _restored(history, closed_at, originals[0]):
             yield number
 
 
-def decisions(rx, inquiry, history, courses, reduced, *, reflected=()):
+def decisions(rx, inquiry, history, courses, reduced, *, reflected=(), closed_at=None):
     """照会の反映と訂正時の期間選択は別の操作。どちらも他の行や別の処方には引き継がない。"""
     first = inquiry["sent_prescription_version"] + 1
     split = history.get(first, {}).get("rp_split")
@@ -157,9 +176,9 @@ def decisions(rx, inquiry, history, courses, reduced, *, reflected=()):
     if (isinstance(split, dict) and split.get("inquiry_id") == inquiry["inquiry_id"]
             and isinstance(split.get("days_by_line"), list) and split["days_by_line"]):
         results = {n: _selection(rx, inquiry, history, first, split, pos, n, courses[n - 1].effective, reflected)
-                   for n, pos in _split_rows(rx, history, first, split, closed)}
+                   for n, pos in _split_rows(rx, history, first, split, closed_at)}
     elif closed:
-        results = {n: _review(inquiry, "answer_changed") for n in _unrestored(rx, history, first, reduced)}
+        results = {n: _review(inquiry, "answer_changed") for n in _unrestored(rx, history, first, reduced, closed_at)}
     else:
         results = {n: _review(inquiry, "course_unselected") for n in reduced}
     for number, decision in results.items():

@@ -71,6 +71,15 @@ class ResidualClosureOrder(TestCase):
                     self.assert_held()
 
     # ---- 反映の後で B を変え、元の内容に戻す ----
+    def test_an_unverified_withdrawal_does_not_release_the_earlier_reduction(self):
+        self.register(A, B)
+        self.answer_21_days(A)
+        self.change_a_days(21, SHORT_END)
+        self.withdraw()
+        self.assert_held()
+        other.ResidualCourseOtherUpdates.drop_audit(self, "pharmacy.inquiry.withdraw", self.inquiry["inquiry_id"], 0)
+        self.assert_held()
+
     def test_reverting_b_after_reflection_keeps_a_without_reapplying_the_inquiry(self):
         for change in ("note_on_b", "period_of_b"):
             for action in partition.SUPPLY:

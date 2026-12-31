@@ -917,16 +917,23 @@ def _inquiry_rows(db, patient, pid):
 
 
 def _resolution_records(db, evaluations):
-    """後の訂正で照会全体を反映済みにできない場合に、反映を確定した記録を一括で読む。"""
-    stale = [ev["inquiry_id"] for ev in evaluations if ev["reason"] == "reflected_content_changed"]
-    if not stale:
+    """照会を閉じた順序と、後の訂正で失効した反映の記録を一括で読む。"""
+    wanted = [ev["inquiry_id"] for ev in evaluations if ev["status"] in ("withdrawn", "rejected")
+              or ev["reason"] in ("reflected_content_changed", "source_content_changed")]
+    if not wanted:
         return {}
     rows = db.execute("""
-        SELECT entity_id, after_json FROM audit_events
-        WHERE kind='pharmacy.inquiry.resolve' AND entity_id IN (SELECT value FROM json_each(?))
+        SELECT entity_id, event_id, kind, after_json FROM audit_events
+        WHERE kind IN ('pharmacy.inquiry.resolve','pharmacy.inquiry.withdraw')
+          AND entity_id IN (SELECT value FROM json_each(?))
         GROUP BY entity_id HAVING count(*)=1
-    """, (json.dumps(stale),))
-    return {key: loads_dict(record) for key, record in rows}
+    """, (json.dumps(wanted),))
+    result = {}
+    for key, event_id, kind, raw in rows:
+        record = loads_dict(raw)
+        if (kind == "pharmacy.inquiry.withdraw") == (record.get("status") == "withdrawn"):
+            result[key] = event_id, record
+    return result
 
 
 def _reflected_positions(db, rx, row, history, saved):
@@ -956,22 +963,27 @@ def _reflected_positions(db, rx, row, history, saved):
 def _course_choices(db, rx, rows, lines, courses, evals):
     """同じ処方への回答後の訂正だけで監査を読み、薬剤師が選んだ期間を照合する。"""
     from pharmacy_change_impact import audited_prescriptions
-    from pharmacy_residual_course_history import decisions
+    from pharmacy_residual_course_history import closure_version, decisions
 
     inquiries = [row for row in rows if row["category"] == "residual" and row["answered_at"]
                  and row["prescription_id"] == rx["prescription_id"]
                  and row["sent_prescription_version"] and row["sent_prescription_version"] < rx["version"]]
     if not inquiries:
         return
-    history = audited_prescriptions(db, rx, rx["version"])
+    history = audited_prescriptions(db, rx, rx["version"], with_event_id=True)
     records = _resolution_records(db, evals)
     for inquiry in inquiries:
         scoped, _ = _resolve_scope(inquiry, lines, has_stored_positions=False)
         sent = history.get(inquiry["sent_prescription_version"])
         reduced = _reduced_ordinals(sent, inquiry, rx, scoped, set())
-        saved = records.get(inquiry["inquiry_id"])
-        reflected = _reflected_positions(db, rx, inquiry, history, saved) if saved else ()
-        decisions(rx, inquiry, history, courses, reduced, reflected=reflected)
+        event_id, saved = records.get(inquiry["inquiry_id"], (None, None))
+        closed_at, reflected = None, ()
+        if saved:
+            if inquiry["status"] in ("withdrawn", "rejected"):
+                closed_at = closure_version(rx, history, inquiry, event_id, saved)
+            else:
+                reflected = _reflected_positions(db, rx, inquiry, history, saved)
+        decisions(rx, inquiry, history, courses, reduced, reflected=reflected, closed_at=closed_at)
 
 
 def _evaluated_prescription(db, patient, pid, rows):
