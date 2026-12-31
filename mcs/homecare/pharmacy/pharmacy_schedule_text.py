@@ -234,12 +234,13 @@ def note_timing(part):
     return note, re.sub(r"(?:のみ|だけ)$", "", _note_directions(note))
 
 
-def daily_instruction(part):
-    """備考と同じ判定で、毎日の服用指示と測定などの連絡を区別する。"""
-    if not DAILY_MARKER.search(part):
-        return False
+def note_schedule(part):
+    """連日の指定と、別に照合する回数・時点を返す。読めない服用時刻も照合に残す。"""
     note, timing = note_timing(part)
-    return bool(parse_daily_text(timing) or dosing_note(note, timing))
+    parsed = parse_daily_text(timing)
+    if not parsed and not dosing_note(note, timing):
+        return False, None
+    return bool(DAILY_MARKER.search(part)), timing if not parsed or any(parsed) else None
 
 
 def course_timing(part):
@@ -463,9 +464,10 @@ def has_course_limit(text):
 
 def matches_course_timing(prefix, slots, usage):
     """時点欄が空なら用法の記載と比べる。服用時点の補完には使わない。"""
-    claimed, named = parse_daily_text(prefix)
-    if slots is None:
+    stated = parse_daily_text(prefix)
+    if not stated or slots is None:
         return False
+    claimed, named = stated
     parsed = parse_daily_text(usage) if isinstance(usage, str) else None
     if not named:
         # 回数だけなら時点を作らず、記録した時点数や用法に反しないか調べる。
@@ -487,11 +489,13 @@ def matches_course_timing(prefix, slots, usage):
 
 def daily_note_conflict(comment, ends, *, slots, usage):
     """日数で残薬を扱う場合も、日程の指定と単なる連絡を区別する。"""
-    for part in clauses(compact_note(comment)):
+    for part in paper_clauses(compact_note(comment)):
         if timed := course_timing(part):
-            if not matches_course_timing(timed[0], slots, usage):
-                return True
-            part = timed[1]
+            timing, part = timed
+        else:
+            _, timing = note_schedule(part)
+        if timing and not matches_course_timing(timing, slots, usage):
+            return True
         if stated := stated_end(part):
             if not all(matches_end(stated, end) for end in ends):
                 return True

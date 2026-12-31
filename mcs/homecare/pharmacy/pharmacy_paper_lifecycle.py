@@ -963,12 +963,11 @@ def _paper_schedule_text_kinds(text, *, dose_range=True, timing_notes=None):
     for part in schedule_text.paper_clauses(compact):
         timed = schedule_text.course_timing(part)
         dosing = timed[0] if timed else part
-        if timing_notes is not None and not timed:
+        daily, timing = schedule_text.note_schedule(dosing)
+        if timing_notes is not None and not timed and timing:
             # 期限と別の欄・句にある回数や時点も、同じ薬の原本内で照合する。
-            _, timing = schedule_text.note_timing(dosing)
-            if (parsed := schedule_text.parse_daily_text(timing)) and any(parsed):
-                timing_notes.add(timing)
-        if schedule_text.daily_instruction(dosing):
+            timing_notes.add(timing)
+        if daily:
             kinds.add("daily")
         if timed:
             kinds.add(("course_timings", dosing))

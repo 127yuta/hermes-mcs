@@ -290,6 +290,28 @@ class PaperScheduleNoticeTests(TestCase):
         row["comment"] = "1/14で終了"
         self.assertEqual(day_reasons(rx, proposed_days=21), ["schedule", ""])
 
+    def test_separate_timing_and_deadline_preserve_quantity_only_for_the_affected_drug(self):
+        for source in ("comment", "qr", "qr_fields"):
+            for text, allowed in (("夕食後に服用すること", False), ("毎日夜8時に服用", False),
+                                  ("毎日8:00", False), ("1日2回服用すること", False),
+                                  ("毎日朝食後に1錠服用", True), ("朝食後に服用すること", True),
+                                  ("毎日朝食後に体温測定", True), ("毎日服用すること", True)):
+                with self.subTest(source=source, text=text):
+                    note = text + "、1/31まで"
+                    rx = _rx(note if source == "qr" else "1/31まで")
+                    row = rx["lines"][0]
+                    row.update(started_on="2027-01-01", ended_on="2027-01-31", days=31,
+                               timings=["morning"], per_day=1, usage="1日1回朝食後")
+                    if source == "comment":
+                        del rx["paper_origin"]
+                        row["comment"] = note
+                    elif source == "qr_fields":
+                        rx["paper_origin"]["lines"][0]["usage"] = text
+                    reason = "schedule" if source == "comment" else HOLD
+                    self.assertEqual(day_reasons(rx), ["" if allowed else reason, ""])
+                    if not allowed:
+                        _check_quantity_only(rx)
+
     def test_an_end_in_the_original_and_the_entered_line_does_not_override_an_instruction(self):
         rx = _rx("1/10で終了")
         rx["lines"][0].update(started_on="2027-01-04", ended_on="2027-01-10", days=7, timings=["morning"])

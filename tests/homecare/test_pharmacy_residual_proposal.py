@@ -209,7 +209,7 @@ class ResidualProposal(TestCase):
     def test_contact_notes_and_manner_of_taking_stay_daily(self):
         self.assert_comments(("受診は不定期", "生活リズムが不規則", "水のみで服用", "水だけで服用してください", "噛まずに服用",
                               "かまずにそのまま飲んでください", "朝夕食後に服用", "1月31日まで服用", "一包化", "粉砕して服用", "眠気に注意",
-                              "服用後の眠気に注意"), ("proposed", 21))
+                              "服用後の眠気に注意", "毎日服用すること", "朝夕食後に服用すること"), ("proposed", 21))
 
     def test_the_quantity_proposal_does_not_shorten_the_stated_course(self):
         self.assert_comments(("1/31で終了", "1/31に終了", "2027-01-31で終了", "薬局は7日休み", "薬局は1/3まで休み",
