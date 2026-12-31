@@ -1222,8 +1222,15 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   const held = el("p", null, "hc-quiet");
   const comparisonHint = (items, target = destination(false, items)) => {
     const {corrections} = issueCounts(items);
+    const editing = blockingInput();
     const reason = corrections ? "比較を保留しています。確定権限のある薬剤師に訂正を依頼してください。" :
       "必要な欄を入力すると、前回との違いが表示されます。";
+    if (editing) {
+      const action = editing === grid.bulkDays ? "「日数を反映」か「一括入力をやめる」を選んでください。" :
+        "編集中の指示を反映するか、「やめる」を選んでください。";
+      held.textContent = (corrections ? reason : "比較を保留しています。") + action;
+      return held;
+    }
     const input = target?.pharmacistTarget && items.find(item => !item.pharmacistTarget && available(item));
     const next = target ? "次の確認先は" + placeName(target) + "（F8）です。" : "";
     held.textContent = reason + next + (input ? placeName(input) + "も確認してください。" : "");
@@ -1274,8 +1281,9 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   // A pending edit is never replaced by navigation. An untouched instruction
   // opened by this very tour may stay open while visiting a line field.
   const pending = () => grid.prepInput || grid.instructionInput || grid.bulkDays;
-  const ready = target => navigation.ready() && [grid.prepInput, grid.instructionInput, grid.bulkDays]
-    .every(input => !input || input === untouched || input === target);
+  const blockingInput = target => [grid.prepInput, grid.instructionInput, grid.bulkDays]
+    .find(input => input && input !== untouched && input !== target);
+  const ready = target => navigation.ready() && !blockingInput(target);
   const focus = (issue, trigger, origin, reverse = false) => {
     if (!issue || trigger && problems.linkFor(issue.input) !== trigger) return;
     let index = currentIssues().findIndex(entry => rxSameReference(entry.ref, issue.ref));
@@ -1318,6 +1326,7 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     if (navigation.arriving(target)) return;
     const index = issues.findIndex(issue => issue.input === target);
     if (index >= 0) {remember(index); label();}
+    else if (held.parentNode && issues.length && target === grid.bulkDays) comparisonHint(issues);
   };
   form.addEventListener("focusin", track);
   grid.instructionTargetsChanged = () => {untouched = null;};

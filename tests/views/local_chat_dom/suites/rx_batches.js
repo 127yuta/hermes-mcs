@@ -33,6 +33,31 @@ async function setDays(h, form, days = "14") {
   h.type(form, days, form.grid.bulkDays);
   await h.applyBatch(button(form, "日数を反映"));
 }
+async function checkBulkDaysComparisonHint() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await copy(h, three()), grid = form.grid;
+    const hint = () => content(form.querySelector(".rx-outlook"));
+    const amount = grid.rows()[1].inputs.amount;
+    h.type(form, "2026-12-31", form.querySelector('[name="issued_on"]'));
+    const compared = async () => {h.flush(); await settle();};
+    button(form, "日数だけ違う").click();
+    assert.ok(grid.bulkDays);
+    h.type(form, "", amount);
+    await compared();
+    assert.match(hint(), /日数を反映.*一括入力をやめる/);
+    assert.doesNotMatch(hint(), /F8/);
+    const here = document.activeElement;
+    h.press(form, "F8");
+    assert.ok(document.activeElement === here);
+    button(form, "一括入力をやめる").click();
+    await compared();
+    assert.match(hint(), /剤2.*1日量.*F8/);
+    h.press(form, "F8");
+    assert.ok(document.activeElement === amount);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
 async function checkDates() {
   const h = rxWorkspaceHarness();
   try {
@@ -2181,7 +2206,7 @@ module.exports = [
     checkCancelledDays, checkDoDaysPermission, checkVoidedHistoryDraft, checkFinderPendingDrug, checkFinderMovedPaperDrug,
     checkFinderSpareRowStarts, checkScopedPaperChange]
     .map(check => whenPharmacy(collected("1786 " + check.name, check))),
-  ...[checkDates, checkStartValidityWithoutDateChanges, checkPartialDatesInFinder, checkStale, checkStructure,
+  ...[checkDates, checkBulkDaysComparisonHint, checkStartValidityWithoutDateChanges, checkPartialDatesInFinder, checkStale, checkStructure,
     checkChosenInstructions, checkNavigationAndOrigin, checkPendingInstructionReturn, checkPendingExclusionReturn,
     checkServerOnlyLastUnit, checkDoseSearchSelection, checkSharedInstructionSearch, checkPreparationSearch, checkInstructionRules,
     checkRenumberedUndo, checkRemainingPackMember, checkLostPackTarget, checkPackDestination,
