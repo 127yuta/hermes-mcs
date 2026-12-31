@@ -925,7 +925,7 @@ def create(db, values, *, actor, expected_source_version=None, expected_patient_
 
 def update_tx(db, prescription_id, values, *, expected_version, actor,
               expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
-              expected_digest=UNREVIEWED, evidence=None, ctx=None, rp_split=UNREVIEWED, mix_recheck=None):
+              expected_digest=UNREVIEWED, evidence=None, ctx=None, rp_split=UNREVIEWED, mix_recheck=topical_recheck.OMITTED):
     """The checked prescription replacement inside a caller's transaction.
 
     ``evidence`` controls the one-time marker update and contributes to the audit, as in ``create_tx``."""
@@ -941,7 +941,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     positions = [line.pop("position") for line in before["lines"]]
     row, lines, prep, copy_rows = _clean_correction(db, before, values, actor=actor)
     rechecked = topical_recheck.check(
-        topical_recheck.required(before, lines, prep.get("instructions", ())), mix_recheck, saving=True)
+        topical_recheck.required(before, lines, prep), mix_recheck, saving=True)
     if (("copy_row_ids" in prep or "medication_changes" in prep
          or "instructions" in values and (before.get("instructions") or prep.get("instructions"))
          or "paper_origin" in values and (before.get("paper_origin") or prep.get("paper_origin")))
@@ -1397,7 +1397,7 @@ def _check_carry_over(before, values, *, copying=False):
 
 def draft(db, values, *, prescription_id=None, expected_source_version=None, expected_previous_key=None,
           expected_version=UNREVIEWED, read=None, documents=(), registration_choice=registration.OMITTED, ctx=None,
-          include_instruction_numbers=False, mix_recheck=None):
+          include_instruction_numbers=False, mix_recheck=topical_recheck.OMITTED):
     """A prescription as a save would write it, through the same checks, with nothing written (no source either).
 
     ``prescription_id`` names the record being edited: its fields fill what the draft leaves out, as in an update.
@@ -1427,11 +1427,11 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
         result = _correction_review(
             db, before, values, row, lines, prep, copy_rows, _correction_links(db, before), ctx,
             include_instruction_numbers=include_instruction_numbers)
-        if targets := topical_recheck.required(before, lines, prep.get("instructions", ())):
+        if targets := topical_recheck.required(before, lines, prep):
             result["mix_recheck"] = targets
         topical_recheck.check(targets, mix_recheck, saving=False)
     else:
-        if mix_recheck is not None:
+        if mix_recheck is not topical_recheck.OMITTED:
             raise InvalidFields(["mix_recheck"])
         row, lines, prep = _clean_new(db, values, read)
         copied_from, _, fields, shown = _registration(

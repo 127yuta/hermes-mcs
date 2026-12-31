@@ -1661,6 +1661,11 @@ def _verified_read(db, body, values, ctx):
     return {**verified, "use_dispensed_on": same}
 
 
+def _mix_recheck(body):
+    """キーがあるときだけ渡す。明示の null は「指定なし」にせず、照合側で拒否する。"""
+    return {"mix_recheck": body["mix_recheck"]} if "mix_recheck" in body else {}
+
+
 def _write_prescription_preview(db, body, op, ctx):
     """The outlook of a draft being entered (design 3.15): its lines as a save would write them, the expected next
     date after its own lines and the difference from the partner a save would be compared with. Nothing is saved."""
@@ -1709,7 +1714,7 @@ def _write_prescription_preview(db, body, op, ctx):
                                 expected_source_version=body.get("expected_source_version"),
                                 expected_previous_key=body.get("expected_previous_key"), read=read, documents=documents,
                                 include_instruction_numbers=body.get("entry_summary") is True,
-                                mix_recheck=body.get("mix_recheck"))
+                                **_mix_recheck(body))
     if "rp_split" in body:
         split_review.review(db, draft, body.get("expected_version"), body["rp_split"], ctx, onetime=body.get("onetime"))
     registration_evidence.check_recovery(body, draft)
@@ -1819,7 +1824,7 @@ def _write_prescription_update(db, body, op, ctx):
                                          expected_digest=body.get("expected_digest", prescriptions.UNREVIEWED),
                                          evidence=registration_evidence.columns(body),
                                          rp_split=body.get("rp_split", prescriptions.UNREVIEWED),
-                                         mix_recheck=body.get("mix_recheck"),
+                                         **_mix_recheck(body),
                                          expected_allergies_digest=_allergies_review(body),
                                          actor=ctx.actor, **_prescription_review(body))
         pharmacy_prep.reason_tx(db, record, body, ctx.actor, before)

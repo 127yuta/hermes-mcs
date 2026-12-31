@@ -50,7 +50,8 @@ def _at(number, amounts, site, first_line):
             "value": {**order["value"], "components": parts}}
 
 
-class TopicalRecheck(TestCase):
+class RecheckCase(TestCase):
+    """合成の台帳と公開APIの呼出し。試験そのものは持たない。"""
     def setUp(self):
         self.enterContext(patch("mcs_util.load_config", return_value={}))
         self.db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "recheck.db")
@@ -104,6 +105,8 @@ class TopicalRecheck(TestCase):
         drugs = [_ointment("A", "10", 1), _ointment("B", "25", 2)]
         return record, self.body(record, drugs, _mix("10", "20"))
 
+
+class TopicalRecheck(RecheckCase):
     def test_partial_use_needs_the_explicit_decision_from_clerk_and_pharmacist(self):
         for role in ("pharmacist", "clerk"):
             with self.subTest(role=role):
