@@ -54,6 +54,15 @@ def test_untranscribed_only_on_original_line():
 
 
 class PaperScheduleNoticeTests(TestCase):
+    def test_written_duration_cannot_be_silently_extended_to_the_entire_course(self):
+        for text in ("1/10から7日間", "１月１０日から１週間", "7日間は服用", "朝食後7日間内服"):
+            with self.subTest(text=text):
+                rx = _rx(text)
+                self.assertEqual(day_reasons(rx), [HOLD, ""])
+                del rx["paper_origin"]
+                rx["lines"][0]["comment"] = text
+                self.assertEqual(day_reasons(rx), ["schedule", ""])
+
     def test_on_off_day_source_notes_hold_only_the_untranscribed_drug(self):
         for text in ("１日服用１日休み", "7日服用7日休止"):
             with self.subTest(text=text):

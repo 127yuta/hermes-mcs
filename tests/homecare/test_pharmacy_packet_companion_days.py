@@ -42,7 +42,7 @@ def _schedule(value, *numbers):
 
 class CompanionDoseDaysTest(TestCase):
     def course(self, *instructions, a_timings=(PM,), b_days=2, b_prn=False, b_prn_end=DAYS[3], b_timings=(PM,),
-               b_end=None):
+               b_end=None, a_fields=None, b_fields=None):
         """A・Bを一包化して調剤した旧処方と、Aを初日の初回から中止する変更処方。"""
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -62,6 +62,8 @@ class CompanionDoseDaysTest(TestCase):
         if b_prn:
             lines[1] = line("合成薬B", 2, form="2", usage="発熱時", days=None, times=3, per_day=None, timings=[PM],
                             started_on=DAYS[1], ended_on=b_prn_end, drug_code="690000002")
+        lines[0].update(a_fields or {})
+        lines[1].update(b_fields or {})
         old = self.create(dict(patient_id=self.patient, issued_on=DAYS[0], institution="合成医院", lines=lines,
                                prep_groups=[dict(kind="one_pack", group_no=1, positions=[1, 2], timings=[])],
                                **(dict(instructions=list(instructions)) if instructions else {})))
@@ -174,6 +176,37 @@ class CompanionDoseDaysTest(TestCase):
                             for item in result["pending"]))
         self.assertIsNone(result["scheduled_dose_count"])
         self.assertFalse(result["complete"])
+
+    def test_notes_are_checked_against_the_old_drug_without_erasing_physical_evidence(self):
+        for note, known in (("毎日朝食後に1錠服用", False), ("毎日夕食後に1錠服用", True),
+                            ("1/15まで服用", False), ("1/23まで服用", True),
+                            ("1/10から7日間", False), ("7日間は服用", False), ("薬局は7日間休み", True),
+                            ("7日間のみ服用", False), ("7日間だけ服用", False),
+                            ("毎朝食後", False), ("毎夕食後", True), ("毎朝食後に血圧測定", True),
+                            ("朝食前・朝食後に血圧測定", True), ("夕食前か夕食後", False)):
+            with self.subTest(note=note):
+                self.course(b_days=14, b_fields={"comment": note})
+                self.observe(PM, "自宅", members=[self.a, self.b])
+                result = self.packets()
+                self.assertEqual(self.companions(result), self.expected(DAYS if known else ()))
+                self.assertEqual(result["candidate_packet_count"], 14)
+                self.assertEqual(result["confirmed_copacked_lines"], [self.b])
+                self.assertEqual(result["scheduled_dose_count"], 14 if known else None)
+                self.assertEqual([(p["day"], p["timing"], p["target"], p["reason"]) for p in result["pending"]],
+                                 [] if known else [(day, PM, self.a, "schedule_unknown") for day in DAYS])
+
+    def test_changed_drug_with_a_timing_conflict_keeps_the_observation_as_unconfirmed(self):
+        self.course(a_fields={"comment": "毎日朝食後に1錠服用"}, b_days=14)
+        observed = self.observe(PM, "施設", members=[self.a, self.b])
+        result = self.packets()
+        self.assertEqual(result["slots"], [])
+        self.assertIsNone(result["scheduled_dose_count"])
+        self.assertIsNone(result["candidate_packet_count"])
+        pending, = result["pending"]
+        self.assertEqual((pending["reason"], pending["target"], pending["timing"]),
+                         ("schedule_unknown", self.a, PM))
+        saved, = pending["observations"]
+        self.assertEqual(saved["observation_id"], observed["observation_id"])
 
     def test_daily_companion_must_agree_on_frequency_and_dose_days(self):
         for details, confirmed in (({"per_day": 2}, False), ({"dose_days": 2}, False),
