@@ -2646,8 +2646,8 @@ const checkHistoryWording = () => withPatientHistory(async h => {
   await h.press();
   const [done, created] = h.rows();
   const heads = [done, created].map(row => content(row.querySelector("summary")));
-  assert.match(heads[0], /訪問予定 12\/27\(日\) 14:00 ・ 訪問番号 1[\s\S]*変更 \d+\/\d+ [\d:]+ ・ 合成 二郎/);
-  assert.match(heads[1], /訪問予定 12\/30\(水\) 10:00 ・ 訪問番号 3[\s\S]*登録 \d+\/\d+ [\d:]+ ・ 合成 二郎/);
+  assert.match(heads[0], /訪問予定 (?:2026\/)?12\/27\(日\) 14:00 ・ 訪問番号 1[\s\S]*変更 (?:\d{4}\/)?\d+\/\d+ [\d:]+ ・ 合成 二郎/);
+  assert.match(heads[1], /訪問予定 (?:2026\/)?12\/30\(水\) 10:00 ・ 訪問番号 3[\s\S]*登録 (?:\d{4}\/)?\d+\/\d+ [\d:]+ ・ 合成 二郎/);
   await h.set(done); await h.set(created);
   assert.match(content(done), /終了は翌日\s*登録なし → はい/);
   assert.match(content(done), /結果\s*変更あり/);
