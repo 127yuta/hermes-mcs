@@ -413,7 +413,7 @@ function opsRequestsAllCard(current, returnTarget = null) {
       moreError = error;
       drawTail(currentList);
       if (!automatic && filterEdits === editTurn && document.activeElement === document.body) {
-        tail.querySelector("button")?.focus({preventScroll: true});
+        tail.querySelector("button")?.focus();
       }
       return false;
     }
