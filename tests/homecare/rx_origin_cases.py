@@ -146,7 +146,7 @@ def cases(raw):
                                      "201,1,合成後発錠１０ｍｇ,1,錠,2,690000014,1,,,", generic[1]],
                              shape=((2,),), original=strengths, entered=strengths, counts=inspect)
     result["no_patient"] = tc([head[0], *book_rows[2:]], patient="unknown", counts=inspect)
-    result["no_information"] = tc(head[:2], shape=(), original=(), entered=(), counts=stopped)
+    result["no_information"] = tc(head[:2], patient=None, issue="5", shape=(), original=(), entered=(), counts=stopped)
     result["paper_missing"] = rx(header[:-1] + oral + brand, patient=None, issue="51", shape=(),
                                  original=(), entered=(), counts=stopped)
     result["book_missing"] = tc(book_rows[:-1], patient=None, issue="301", shape=(),
