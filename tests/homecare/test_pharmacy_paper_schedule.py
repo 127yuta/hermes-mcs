@@ -184,6 +184,44 @@ class PaperScheduleNoticeTests(TestCase):
                     else:
                         _check_shortening(rx, {1: 21}, {1: {}})
 
+    def test_morning_and_evening_remain_one_timing_group_before_the_end_date(self):
+        for text in ("朝、夕食後、1/24まで", "朝、夕食後1/24まで", "1日2回、朝夕食後、1/24まで"):
+            with self.subTest(text=text):
+                rx = _rx(text)
+                row = rx["lines"][0]
+                row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28,
+                           timings=["morning", "evening"], per_day=2, usage="1日2回朝夕食後")
+                _check_shortening(rx, {1: 21}, {1: {}})
+                row.update(timings=["morning"], per_day=1, usage="1日1回朝食後")
+                with self.assertRaises(InvalidFields):
+                    _check_shortening(rx, {1: 21}, {1: {}})
+
+    def test_daily_instruction_and_recorded_slot_survive_a_separate_deadline(self):
+        for source in ("same_field", "separate_fields", "comment", "supplement"):
+            for text, daily, spaced in (("連日投与", True, False), ("毎日服用すること", True, False),
+                                        ("毎日朝食後に服用すること", True, False), ("朝食後に投与", True, True),
+                                        ("夕食後に服用すること", False, False), ("1日2回服用すること", False, False)):
+                with self.subTest(source=source, text=text):
+                    note = text + "、1/24まで"
+                    rx = _rx(note if source == "same_field" else "1/24まで")
+                    row = rx["lines"][0]
+                    row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28,
+                               timings=["morning"], per_day=1, usage="1日1回朝食後")
+                    if source == "separate_fields":
+                        rx["paper_origin"]["lines"][0]["usage"] = text
+                    elif source == "comment":
+                        row["comment"] = note
+                    elif source == "supplement":
+                        row["direction"]["supplements"].append(dict(kind="5", text=note))
+                    for gap, allowed in ((1, daily), (2, spaced)):
+                        if gap == 2:
+                            row["interval_days"] = gap
+                        if allowed:
+                            _check_shortening(rx, {1: 21}, {1: {}})
+                        else:
+                            with self.assertRaises(InvalidFields):
+                                _check_shortening(rx, {1: 21}, {1: {}})
+
     def test_daily_deadline_checks_both_spacing_fields_but_allows_changes_in_amount(self):
         note = "毎日朝食後1/24まで"
         amounts = [dict(quantity=dict(amount=n, unit="錠", basis="product", meaning="single"))

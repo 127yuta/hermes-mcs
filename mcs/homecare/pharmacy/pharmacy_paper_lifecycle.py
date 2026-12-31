@@ -952,7 +952,7 @@ _PAPER_SCHEDULE_TEXT = (
 )
 
 
-def _paper_schedule_text_kinds(text, *, dose_range=True):
+def _paper_schedule_text_kinds(text, *, dose_range=True, timing_notes=None):
     """用法の続きや補足用法にある日程語だけを種類へ写す。日付や周期はここで作らない。"""
     if not isinstance(text, str):
         return set()
@@ -960,9 +960,14 @@ def _paper_schedule_text_kinds(text, *, dose_range=True):
     kinds = set()
     if schedule_text.STOP.search(compact):
         kinds.add(("stop", compact))
-    for part in schedule_text.clauses(compact):
+    for part in schedule_text.paper_clauses(compact):
         timed = schedule_text.course_timing(part)
         dosing = timed[0] if timed else part
+        if timing_notes is not None and not timed:
+            # 期限と別の欄・句にある回数や時点も、同じ薬の原本内で照合する。
+            _, timing = schedule_text.note_timing(dosing)
+            if (parsed := schedule_text.parse_daily_text(timing)) and any(parsed):
+                timing_notes.add(timing)
         if schedule_text.daily_instruction(dosing):
             kinds.add("daily")
         if timed:
@@ -989,7 +994,8 @@ def _paper_schedule_kinds(target, *, dose_range=True):
     """処方せんQRの用法と補足から、登録行で照合する日程を集める。"""
     if not isinstance(target, dict):
         return set()
-    kinds = _paper_schedule_text_kinds(target.get("usage"), dose_range=dose_range)
+    timing_notes = set()
+    kinds = _paper_schedule_text_kinds(target.get("usage"), dose_range=dose_range, timing_notes=timing_notes)
     for key in ("usage_supplements", "supplements"):
         for item in target.get(key) or ():
             if not isinstance(item, dict):
@@ -998,7 +1004,9 @@ def _paper_schedule_kinds(target, *, dose_range=True):
             if key == "usage_supplements" and (kind := _PAPER_USAGE_SCHEDULE_KINDS.get(item.get("kind"))):
                 kinds.add(kind)
             for field in ("label", "text"):
-                kinds.update(_paper_schedule_text_kinds(item.get(field), dose_range=dose_range))
+                kinds.update(_paper_schedule_text_kinds(item.get(field), dose_range=dose_range, timing_notes=timing_notes))
+    if any(isinstance(k, tuple) and k[0] == "end" for k in kinds):
+        kinds.update(("course_timings", timing) for timing in timing_notes)
     return kinds
 
 

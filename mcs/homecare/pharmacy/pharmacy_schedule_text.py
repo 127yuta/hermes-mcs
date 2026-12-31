@@ -91,9 +91,11 @@ def weekday_key(text):
 
 DAILY_MARKER = re.compile("毎日|連日")
 DAILY_COUNT_PREFIX = re.compile(r"(?:(?:1|一)日に?|毎日)([0-9]{1,2}|[一二三四五六七八九十]{1,3})回")
+_DOSE_ACTIONS = ("服用", "内服", "飲用", "服薬", "投与")
+_DOSE_ENDINGS = tuple(action + ending for action in _DOSE_ACTIONS
+                      for ending in ("してください", "して下さい", "すること", "する", ""))
 DOSE_VERBS = tuple(prefix + verb for verb in (
-    "服用してください", "内服してください", "飲んでください", "服用する", "内服する", "飲用する",
-    "服薬する", "服用", "内服", "飲用", "服薬", "飲む", "飲んで") for prefix in ("を", ""))
+    *_DOSE_ENDINGS, "飲んでください", "飲んで下さい", "飲むこと", "飲む", "飲んで") for prefix in ("を", ""))
 _TEXT_CONNECTORS = ("及び", "並びに", "、", "・", "と", "に")
 _MEAL_SUFFIX = re.compile(r"直?[前後]|事中|2時間後")
 _MEAL_SLOTS = {"朝": "morning", "昼": "noon", "夕": "evening"}
@@ -215,7 +217,7 @@ def dosing_note(part, timing):
     """分量を分けても読めない場合、連絡文と未確認の服用指示を区別する。"""
     if not timing:
         return False
-    if part.endswith(DOSE_VERBS + ("投与", "投与する")) and has_administration_time(timing):
+    if part.endswith(DOSE_VERBS) and has_administration_time(timing):
         return True
     count = DAILY_COUNT_PREFIX.match(timing)
     if _CLOCK_NOTE.fullmatch(timing, count.end() if count else 0):
@@ -253,6 +255,11 @@ def course_timing(part):
         if parsed:
             return prefix, match[0]
     return None
+
+
+def paper_clauses(text):
+    """「朝、夕食後」の途中を区切らず、用法に続く期限は原本の照合に残す。"""
+    return _joined_clauses(text, lambda part: note_group(part) or course_timing(part))
 
 
 def clauses(text, daily=None):
