@@ -151,6 +151,88 @@ class EvidenceTransfer(TestCase):
                                  regular)
 
 
+class EvidenceTransferTiming(TestCase):
+    """朝夕の薬を継続した後の中止は、引き継いだ時点と継続経路の日付で当てる。"""
+
+    setUp = EvidenceTransfer.setUp
+    read, statuses = EvidenceTransfer.read, EvidenceTransfer.statuses
+
+    def reset(self):
+        self.doCleanups()
+        self.setUp()
+
+    def create(self, day, slots, *changes, names=("A",)):
+        rows = [_drug(name, n, slots=slots, amount="2", started_on=day) for n, name in enumerate(names, 1)]
+        return self.w.create(day, rows, institution=NEW if changes else OLD, changes=list(changes) or None)
+
+    def carry(self, source, start, *slots, position=1):
+        timings = {"timings": list(slots)} if slots else {}
+        return _item(role="continue", position=position, start=start, previous=_ref(source, 1), **timings)
+
+    def stopped(self, source, day, *slots):
+        timings = {"timings": list(slots), "first_timing": slots[0]} if slots else {}
+        self.w.create(day, [_drug("C")], institution=THIRD,
+                      changes=[_item("stop", start=day, previous=_ref(source, 1), **timings)])
+
+    def check(self, rx, source, day, slots, expected):
+        adopted = self.read(rx)
+        self.stopped(source, day, *slots)
+        self.assertEqual(self.statuses(adopted, rx)[0], expected)
+
+    BOTH = ("morning", "evening")
+
+    def test_each_timing_keeps_its_own_start(self):
+        for order in ((0, 1), (1, 0)):
+            for slots, expected in ((("evening",), "changed"), ((), "changed"), (("morning",), "unchanged")):
+                with self.subTest(order=order, slots=slots):
+                    self.reset()
+                    old = self.create(ISSUED, self.BOTH)
+                    items = [self.carry(old, "2026-02-10", "morning"), self.carry(old, "2026-02-01", "evening")]
+                    rx = self.create(MOVED, self.BOTH, *[items[n] for n in order])
+                    self.check(rx, old, "2026-02-05", slots, {1: expected})
+
+    def test_earlier_route_of_two_reaches_the_same_source(self):
+        for order in ((0, 1), (1, 0)):
+            with self.subTest(order=order):
+                self.reset()
+                old = self.create(ISSUED, self.BOTH)
+                early = self.create("2026-02-15", self.BOTH, self.carry(old, "2026-02-15"))
+                late = self.create("2026-02-20", self.BOTH, self.carry(old, "2026-02-20"))
+                items = [self.carry(early, "2026-02-01", "morning"), self.carry(late, "2026-02-01", "evening")]
+                if order == (1, 0):
+                    items = [self.carry(late, "2026-02-01", "morning"), self.carry(early, "2026-02-01", "evening")]
+                rx = self.create("2026-02-25", self.BOTH, *items)
+                early_slot = "morning" if order == (0, 1) else "evening"
+                self.check(rx, old, "2026-02-17", (early_slot,), {1: "changed"})
+
+    def test_stop_of_a_timing_that_was_not_continued_does_not_reach(self):
+        for label, current, carried in (("朝だけの今回の薬", ("morning",), ()),
+                                        ("朝だけを継続と確認", self.BOTH, ("morning",))):
+            with self.subTest(label):
+                self.reset()
+                old = self.create(ISSUED, self.BOTH)
+                rx = self.create(MOVED, current, self.carry(old, MOVED, *carried))
+                self.check(rx, old, "2026-02-10", ("evening",), {1: "unchanged"})
+
+    def test_moved_timing_is_rechecked_for_either_name(self):
+        for slot in ("morning", "evening"):
+            with self.subTest(slot=slot):
+                self.reset()
+                old = self.create(ISSUED, ("evening",))
+                rx = self.create(MOVED, ("morning",), self.carry(old, MOVED))
+                adopted = self.read(rx)
+                if slot == "evening":
+                    self.stopped(old, "2026-02-10", "evening")
+                else:
+                    self.stopped(old, "2026-02-10")
+                self.assertEqual(self.statuses(adopted, rx)[0], {1: "changed"})
+
+    def test_stop_stays_on_the_continued_product(self):
+        old = self.create(ISSUED, self.BOTH, names=("A", "B"))
+        rx = self.create(MOVED, self.BOTH, self.carry(old, MOVED, "evening"), names=("A", "B"))
+        self.check(rx, old, "2026-02-10", ("evening",), {1: "changed", 2: "unchanged"})
+
+
 class EvidenceTransferPack(TestCase):
     """薬Aと薬Bを一包にした旧包と、薬Bの中止を、転院の追記や撤回を挟んで再開の根拠に読む。"""
 

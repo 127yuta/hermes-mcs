@@ -9,6 +9,7 @@ from homecare_store import read_snapshot
 from mcs_util import payload_hash, positive
 import pharmacy_carryover as carryover
 import pharmacy_evidence_recheck as recheck
+import pharmacy_expected as expected
 import pharmacy_home_observations as home
 from pharmacy_instructions import _signature, positions
 from pharmacy_medication_changes import CARE_TRANSFER, dose_changes
@@ -227,26 +228,47 @@ def _default_rows(rx, targets, defaults):
                    axes=["packaging"], digest=digests[group])
 
 
+def _lineage(rx, editions):
+    """確認した継続で辿れる元の行を、今回の行ごとに(版, 行番号, 引き継ぎ始め, 服用時点の組)で返す。
+
+    時点の組の受け持ちと移し替えは、定期の系譜の照合と同じ関数を使う。同じ元の行でも、開始と時点が違う
+    経路はそれぞれ残すので、辿る順で結果は変わらない。
+    """
+    pending = [(n, rx, n, ("", -1), history.own_slots(line)) for n, line in enumerate(rx["lines"], 1)]
+    ancestors, seen = defaultdict(list), set()
+    while pending:
+        anchor, current, pos, since, pairs = pending.pop()
+        changes = history.continuations(current).get(pos)
+        if not changes:
+            continue
+        line = current["lines"][pos - 1]
+        for ref, change, covered in history.split_changes(changes, pairs)[0]:
+            key = ref and (ref["prescription_id"], ref["version"])
+            source = ref and editions.get(key)
+            if not source or ref["position"] > len(source["lines"]):
+                continue
+            before = source["lines"][ref["position"] - 1]
+            started = max(since, history.since_continued(change, before, line))
+            moved = history.carried_slots(covered, expected.line_timings(line), expected.line_timings(before))
+            if (state := (anchor, key, ref["position"], started, moved)) not in seen:
+                seen.add(state)
+                ancestors[anchor].append((source, ref["position"], started, moved))
+                pending.append((anchor, source, ref["position"], started, moved))
+    return ancestors
+
+
+def _reaches(times, pairs):
+    """時点を指定した指示が、引き継いだ時点に及ぶか。時点を移した行と時点の分からない行は及ぶ側にする。"""
+    return not times or any(slot is None or at is None or slot in times or at in times for slot, at in pairs)
+
+
 def _inherited(rx, events, editions):
     """確認した継続で引き継いだ元の行への、別の処方の指示を(今回の行番号, 指示の添字)で返す。"""
     pid = rx["prescription_id"]
-    pending = [(n, rx, n, ("", -1)) for n in range(1, len(rx["lines"]) + 1)]
-    ancestors, seen = defaultdict(list), set()
-    while pending:
-        anchor, current, pos, since = pending.pop()
-        for ref, change in history.continuations(current).get(pos, ()):
-            key = ref and (ref["prescription_id"], ref["version"])
-            source = ref and editions.get(key)
-            if not source or ref["position"] > len(source["lines"]) or (anchor, key, ref["position"]) in seen:
-                continue
-            seen.add((anchor, key, ref["position"]))
-            started = max(since, history.since_continued(
-                change, source["lines"][ref["position"] - 1], current["lines"][pos - 1]))
-            ancestors[anchor].append((source, ref["position"], started))
-            pending.append((anchor, source, ref["position"], started))
+    ancestors = _lineage(rx, editions)
 
     def same(rows, ref):
-        return any(history._same_row(source, pos, ref, editions) for source, pos, _ in rows)
+        return any(history._same_row(source, pos, ref, editions) for source, pos, *_ in rows)
 
     for index, event in enumerate(events):
         relation, before, after = event["item"]["relation"], event["before"], event["after"]
@@ -257,7 +279,7 @@ def _inherited(rx, events, editions):
             if after and relation not in ("stop", "hold") and same(rows, after):
                 continue
             if any(history._same_row(source, pos, before, editions) and history.stops_after(events, index, since)
-                   for source, pos, since in rows):
+                   and _reaches(event["item"].get("timings"), pairs) for source, pos, since, pairs in rows):
                 yield anchor, index
 
 
