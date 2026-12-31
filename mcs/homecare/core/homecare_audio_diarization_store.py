@@ -134,18 +134,6 @@ def _has_table(db, name):
     ).fetchone() is not None
 
 
-def _has_control(text):
-    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
-
-
-def _valid_short_token(value, max_len):
-    return (
-        isinstance(value, str)
-        and 1 <= len(value) <= max_len
-        and value == value.strip()
-        and not _has_control(value)
-    )
-
 
 def _is_int(value):
     return type(value) is int
