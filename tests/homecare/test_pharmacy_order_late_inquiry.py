@@ -10,8 +10,6 @@ import homecare_testkit as kit
 import test_pharmacy_handoff_inquiry_changes as handoff_case
 from test_pharmacy_medication_changes import _drug, _world
 
-UNRESOLVED = ("unanswered", "answered_pending_decision", "partially_reflected")
-
 
 class LateInquiryChanges(TestCase):
     # クラスを直接 import すると既存の試験まで再実行されるため、ヘルパーだけを借りる。
@@ -100,7 +98,7 @@ class LateInquiryChanges(TestCase):
         if resolved:
             self.assertEqual((row["status_kind"], row["unresolved"]), ("resolved", False))
         else:
-            self.assertIn(row["status_kind"], UNRESOLVED)
+            self.assertEqual(row["status_kind"], "answered_pending_decision")
             self.assertIs(row["unresolved"], True)
             self.assertNotEqual(diff["review_status"], "no_review_needed")
 
