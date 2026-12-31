@@ -5,10 +5,11 @@
   "upgrade": "追加操作は不要です。",
   "details": [
     "訪問記録の集計SQLを作る内部表記を、Python 3.10でも解釈できる形に変更しました。",
-    "更新・復旧の経路で読み込むファイルをPython 3.10の文法で検査する既存の合成試験を通し、画面テストの誤検出と薬局作業一覧の提供履歴件数の期待値もあわせて整えました。"
+    "更新・復旧の経路で読み込むファイルをPython 3.10の文法で検査する既存の合成試験を通し、連絡件数の内部変数名を具体名にして画面テストの誤検出をなくし、薬局作業一覧の提供履歴件数の期待値もあわせて整えました。"
   ],
   "refs": [
     "mcs/homecare/pharmacy/pharmacy_visit_marks.py",
+    "mcs/views/local_chat/today.js",
     "tests/meta/test_updater_py310_grammar.py",
     "tests/views/test_local_chat.py",
     "tests/views/local_chat_dom/suites/cooperation.js",

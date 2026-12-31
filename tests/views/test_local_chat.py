@@ -1053,7 +1053,7 @@ def test_nodelist_results_are_spread_before_array_methods():
                "join", "sort", "reverse", "concat", "indexOf", "findIndex", "findLast", "includes")
     method_re = "|".join(methods)
     direct = re.compile(r"querySelectorAll\((?:[^()]|\([^()]*\))*\)\s*\.\s*(?:" + method_re + r")\s*\(")
-    alias = re.compile(r"(?:const|let|var)\s+(\w+)\s*=\s*([^;\n]*)querySelectorAll\((?:[^()]|\([^()]*\))*\)\s*;")
+    alias = re.compile(r"(?:const|let|var)\s+(\w+)\s*=\s*([^;\n]*)querySelectorAll\(")
     for name in _SCRIPT_ORDER:
         source = (chat.ASSETS / name).read_text()
         offenders = []

@@ -2518,7 +2518,7 @@ module.exports = [
   whenPharmacy(direct(checkCoopShortcutExpansion)),
   whenPharmacy(direct(checkCoopReaderChange)),
   whenPharmacy(direct(checkCoopContactDocActor)),
-  whenPharmacy(direct(checkCooperationScreens)),
+  direct(checkCooperationScreens),
   whenPharmacy(direct(checkPharmacyOfficeScreen)),
   whenPharmacy(direct(checkPrevisitRecordEvidence)),
   whenPharmacy(direct(checkPharmacyExpectationAndCandidates)),

@@ -1705,9 +1705,9 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
           } else if (!contactsSettled && contacts.hidden) {
             pending.push("連絡の返事待ち");
           } else if (!contacts.hidden) {
-            const rows = contacts.querySelectorAll(".notice-row").length;
+            const contactRowCount = contacts.querySelectorAll(".notice-row").length;
             const omitted = Boolean([...contacts.querySelectorAll(".hc-quiet")].some(node => /ほかに\d+件/.test(node.textContent || "")));
-            const badge = rows ? `${rows}件${omitted ? "以上" : ""}` : "確認";
+            const badge = contactRowCount ? `${contactRowCount}件${omitted ? "以上" : ""}` : "確認";
             const tone = contacts.querySelector(".chip-warn") ? "warn" : "info";
             buttons.push(metric("連絡の返事待ち", badge, tone, `連絡の返事待ち ${badge}へ移動`, () => reveal(contacts)));
           }
