@@ -1734,10 +1734,10 @@ def test_a_changed_or_unrelated_question_refuses_the_whole_answer(tmp_path):
         bedroom = group.save("bedroom", **group.sources[0], storage_location="寝室")["question_id"]
 
         def refused(error, match, **values):
-            before = _question_rows(db)
+            before = _question_rows(db), db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
             with pytest.raises(error, match=match):
                 group.save("refused", **{**group.sources[1], "state": "answered", "supersedes": second, **values})
-            assert _question_rows(db) == before
+            assert (_question_rows(db), db.execute("SELECT count(*) FROM audit_events").fetchone()[0]) == before
 
         # 保管場所が違う質問は別の用件なので、まとめて回答済みにしない。
         refused(records.InvalidFields, "", supersedes_ids=[second, bedroom])
@@ -1749,6 +1749,16 @@ def test_a_changed_or_unrelated_question_refuses_the_whole_answer(tmp_path):
         done = group.save("other", **group.sources[0], state="answered", supersedes=first)["question_id"]
         refused(homecare_store.Conflict, "version_conflict", supersedes_ids=[second, first])
         refused(homecare_store.Conflict, "version_conflict", supersedes_ids=[second, done])
+        # 代表が回答済みのときも同じ。単独でもまとめても、回答済みの質問を未確認の一覧へ戻さない。
+        for state in ("partial", "carried_over", "answered"):
+            for chosen in (None, [done, second]):
+                refused(homecare_store.Conflict, "version_conflict", **group.sources[0], state=state, supersedes=done,
+                        supersedes_ids=chosen)
+        # 回答済みの記録を同じ操作で再送したときは、保存済みの結果を返す。
+        again = group.save("other", **group.sources[0], state="answered", supersedes=first)
+        assert (again["question_id"], again["idempotent"]) == (done, True)
+        # もう一度確かめる用件は、新しい質問として登録できる。
+        assert group.save("ask-again", **group.sources[0])["created"] is True
     finally:
         db.close()
 

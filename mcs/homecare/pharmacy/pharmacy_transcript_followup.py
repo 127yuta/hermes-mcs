@@ -2518,8 +2518,8 @@ def save_next_question_tx(
     """前回の聞き残しを次回訪問前質問として追記保存する（VA47）。
 
     過去録音の期限切れや今回訪問の録音拒否があっても、手入力による登録・回答・一部回答・持越しを妨げない。
-    ``supersedes_ids`` は一緒に記録すると選んだ質問。同じ用件で未完了の最新行だけを受け付け、1件でも合わなければ
-    何も保存しない。選ばなかった質問には後継行を付けない。
+    ``supersedes_ids`` は一緒に記録すると選んだ質問。代表の ``supersedes`` も含めて、同じ用件で未完了の最新行だけを
+    受け付け、1件でも合わなければ何も保存しない。選ばなかった質問には後継行を付けない。
     """
     if not db.in_transaction:
         raise RuntimeError("next question write outside transaction")
@@ -2604,6 +2604,8 @@ def save_next_question_tx(
         prior = _question_to_replace(db, patient_id, supersedes)
         if _row_topic(prior) != topic or prior["source_visit_id"] != source_visit_id or prior["fact_id"] != fact_id:
             raise records.InvalidFields(["supersedes"])
+        if prior["state"] == "answered":
+            raise Conflict("version_conflict")
         for mid in member_ids:
             member = _question_to_replace(db, patient_id, mid)
             if _row_topic(member) != topic:
