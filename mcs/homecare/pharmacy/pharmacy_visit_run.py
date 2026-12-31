@@ -77,12 +77,19 @@ def _followup(db, ctx, patient, visit, episode_id, receipts, receipt_state="unkn
     # 調剤は対応する有効指図だけを見る。原本を受け取っているのに指図がないのは「対象なし」ではなく未対応。
     # 入力済みの処方の一部にだけ指図があるときは、指図のない処方が残る（一部）。
     linked_ids = {o["prescription_id"] for o in own_orders}
-    unlinked = [rx for _, rx in receipts if rx is not None and rx not in linked_ids]
-    if unlinked and own_orders:
-        order_reason = "order_partial"
-    elif unlinked or (receipts and not own_orders):
+    # 「調剤しない（指図を取り消す）」は調剤を行わない判断なので、取消された指図のある処方を未対応に残さない。
+    cancelled_rx = {row[0] for row in db.execute(
+        "SELECT DISTINCT prescription_id FROM pharmacy_dispensing_orders WHERE patient_id=? AND status='cancelled'",
+        (patient,))}
+    unlinked = [rx for _, rx in receipts
+                if rx is not None and rx not in linked_ids and rx not in cancelled_rx]
+    if unlinked:
+        order_reason = "order_partial" if own_orders else "order_not_linked"
+    elif any(rx is None for _, rx in receipts):
+        # 原本は受け取っているが入力がなく、指図との対応を結べない。
         order_reason = "order_not_linked"
-    elif own_orders:
+    elif own_orders or receipts:
+        # 入力済みの処方はすべて指図済みか「調剤しない」の判断済み。
         order_reason = None
     else:
         # 受取未確認では調剤の対象の有無も決められない。なし明記のときだけ対象なしと言える。
