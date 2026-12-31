@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "前回の定期で共通の理由により保留した薬も継続を確認",
+  "summary": "別紙や分割調剤など、処方全体の確認だけで保留になった薬にも「この薬の継続を確認」を表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["共通の理由は一度だけ表示します。元の版で保存行を一つに特定できる薬だけ、開いたときに継続の根拠を読み込みます。処方に写せる薬の条件は変わりません。"],
+  "refs": ["mcs/views/local_chat/pharmacy_history.js", "mcs/views/local_chat/pharmacy_editor.js"]
+}

@@ -1575,7 +1575,7 @@ function rxRegularIntervening(item) {
   }
   return editions;
 }
-function rxRegularExceptions(item, render = text => text) {
+function rxRegularExceptions(item, render = text => text, {includeSharedHolds = false} = {}) {
   const other = rxRegularIntervening(item);
   const issues = item.issues.filter(issue => other.get(rxSourceEdition(issue))?.reason !== issue.reason)
     .map(issue => render(rxRegularIssue(issue)));
@@ -1583,14 +1583,16 @@ function rxRegularExceptions(item, render = text => text) {
   for (const row of item.rows || []) {
     if (row.status === "eligible") continue;
     const reasons = new Set(row.checks.flatMap(check => check.reasons).filter(reason => !shared.has(reason)));
-    if (!reasons.size && shared.size) continue;
+    // The chooser needs a drug to open its continuity check. Text-only reviews list a shared reason once.
+    if (!reasons.size && shared.size && !(includeSharedHolds && row.status === "review")) continue;
     const label = row.status === "excluded" ? "除外" : "保留";
     const detail = [...reasons].map(reason => {
       const text = rxRegularReason(reason);
       return reason === "care_transfer" && row.status === "review" && row.transfer_evidence === "pharmacist" &&
         rxDoseValidDay(row.transfer_on) ? `${text}　発効日 ${row.transfer_on}　薬剤師が指定` : text;
     });
-    issues.push(render(`${label}　元の${row.position}行目 ${row.line.drug_name}（${detail.join("・")}）`, row));
+    const reason = detail.length ? `（${detail.join("・")}）` : "";
+    issues.push(render(`${label}　元の${row.position}行目 ${row.line.drug_name}${reason}`, row));
   }
   if (other.size) issues.push(render(`間にある別処方 ${item.skipped_count}行`));
   for (const [edition, group] of other) {

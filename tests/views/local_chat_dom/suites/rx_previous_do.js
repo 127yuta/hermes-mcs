@@ -2379,6 +2379,50 @@ async function checkRegularCorrection() {
   } finally {form?.remove(); h.restore();}
 }
 
+async function checkRegularSharedHold() {
+  const h = rxWorkspaceHarness();
+  try {
+    let held;
+    const {form, area, date} = regularScenario(h, (item, query) => {
+      if (!query.issued_on) return;
+      held = item;
+      item.issues = [{reason: "fill_review", prescription_id: 7, version: 3, issued_on: item.issued_on}];
+      item.positions = [];
+      item.excluded_count = 0;
+      item.review_count = item.drug_count;
+      item.rows.forEach((row, i) => {
+        row.stored_position = [4, 4, 9][i];
+        row.status = "review";
+        row.checks = [{status: "review", timing: "morning", reasons: ["fill_review"]}];
+      });
+    });
+    document.body.append(form);
+    await date();
+    const reason = "別紙・分割調剤・リフィルなどの確認が必要です";
+    assert.equal(content(area).split(reason).length, 2);
+    assert.match(content(area), /写せる薬なし.*保留3薬.*保留　元の3行目 合成薬B/s);
+    assert.doesNotMatch(content(area), /（）/);
+    assert.equal(area.querySelector(".rx-regular-copy"), null);
+    const review = h.run("rxRegularExceptions")(held).join(" ");
+    assert.equal(review.split(reason).length, 2);
+    assert.doesNotMatch(review, /保留　元の/);
+    const checks = area.querySelectorAll("summary").filter(node => node.textContent.startsWith("この薬の継続を確認"));
+    assert.equal(checks.length, 1, "neither duplicate stored position may be used");
+    assert.match(checks[0].textContent, /合成薬B/);
+    const path = "hc/pharmacy/discharge";
+    assert.ok(!h.reads.some(([kind]) => kind === path));
+    h.answers[path] = {patient_id: 1, prescription_id: 7, version: 3, position: 9, drug_name: "合成薬B",
+      through: null, revision: "r1", items: []};
+    const panel = checks[0].parentNode;
+    panel.open = true;
+    await panel.ontoggle();
+    assert.deepEqual(h.reads.filter(([kind]) => kind === path),
+      [[path, {patient: 1, part: "care-transitions", prescription: 7, version: 3, position: 9}]]);
+    assert.match(content(panel), /第3版 ・ 9行目　合成薬B/);
+    assert.deepEqual(h.posts, []);
+  } finally {h.restore();}
+}
+
 async function checkRegularHoldsBySource() {
   const h = rxWorkspaceHarness();
   try {
@@ -2786,7 +2830,7 @@ module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, c
   [checkDatedRegularSave, checkMixedAndExplicitCopies, checkTransferAndExplicitCopies, checkRegularMedicationChanges,
     checkRegularReadGuards, checkRegularDraftGuards,
     checkRegularReasonAtStart, checkRegularReselection, checkRegularBridgeEnd, checkRegularUnresolvedReview,
-    checkRegularSpelling, checkMergedRegularSource, checkRegularOldName, checkRegularHoldsBySource,
+    checkRegularSpelling, checkMergedRegularSource, checkRegularOldName, checkRegularHoldsBySource, checkRegularSharedHold,
     checkRegularCorrection, checkRegularMergedDepartments, checkRegularListDepartments, checkLatePreviousDuringRegularCopy,
     checkInterruptedRegularReplacement, checkTemporaryRegularContinuation].map(test =>
     whenPharmacy(collected("1748 " + test.name, test))),

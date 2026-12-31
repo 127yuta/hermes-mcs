@@ -903,7 +903,7 @@ function rxRegularSources(form, patient, issued, institution, department, used, 
             item.prescription_id === prescription && row.version === version && row.prescription_id === prescription &&
             row.stored_position === position, {drug: row.line.drug_name});
         return [note, check];
-      }) : [];
+      }, {includeSharedHolds: true}) : [];
       if (enabled) {
         choice.type = "button";
         if (descriptions.length) choice.setAttribute("aria-describedby", descriptions.join(" "));
