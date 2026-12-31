@@ -14,10 +14,13 @@ import pharmacy_staff
 SLOTS = ("waking", "morning", "noon", "evening", "bedtime")
 _ROLES = ("continue", "new", "temporary", "bridge", "unknown")
 _STOP = ("stop", "hold")
-_RELATIONS = ("none", "add", "total", "replace", "switch", *_STOP, "resume", "unknown")
+# 転院は薬の増減や中止と別の補助記録。薬剤師が対象薬と発効日を明示したときだけ保存する。
+CARE_TRANSFER = "care_transfer"
+_RELATIONS = ("none", "add", "total", "replace", "switch", *_STOP, "resume", "unknown", CARE_TRANSFER)
 _FIELDS = {"role", "relation", "position", "previous", "timings", "starts_on", "first_timing", "ends_on",
            "last_timing", "evidence", "reason_id", "reason_version", "confirmation", "pending_reason"}
 INPUTS = ("medication_changes", "medication_withdrawals", "regular_copy")
+_TRANSFER_FIELDS = {"relation", "position", "starts_on", "timings", "confirmation", "evidence"}
 
 
 def _clinical(values):
@@ -107,9 +110,29 @@ def product(line):
     return None
 
 
+def _care_transfer(item, field):
+    """時点の限定、旧指示、未確定は受け付けない。"""
+    if (item.keys() | {"timings"} != _TRANSFER_FIELDS or item.get("timings", []) != []
+            or item["confirmation"] != "confirmed" or item["evidence"] != "pharmacist"
+            or not positive(item["position"]) or not calendar_date(item["starts_on"])):
+        raise InvalidFields([field])
+    return {**item, "timings": []}
+
+
+def _judgment(item, rows):
+    """複製の持ち越しを比べる内容。転院は旧指示を持たないので、対象の薬で見分ける。"""
+    target = None
+    if item.get("relation") == CARE_TRANSFER:
+        line = rows[item["position"] - 1]
+        target = product(line) or line.get("drug_name")
+    return {**item, "position": target}
+
+
 def _shape(item, field):
     if not isinstance(item, dict) or item.keys() - _FIELDS:
         raise InvalidFields([field])
+    if item.get("relation") == CARE_TRANSFER:
+        return _care_transfer(item, field)
     relation, status = item.get("relation"), item.get("confirmation")
     if relation not in _RELATIONS or status not in ("confirmed", "pending", "conflict"):
         raise InvalidFields([field])
@@ -352,13 +375,10 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None, l
     if not isinstance(raw, list) or len(raw) > instructions.MAX_INSTRUCTIONS:
         raise InvalidFields(["medication_changes"])
     items = [_shape(item, f"medication_changes.{i}") for i, item in enumerate(raw, 1)]
-    if len(set(map(canonical, items))) != len(items):
+    moved = [item["position"] for item in items if item["relation"] == CARE_TRANSFER]
+    if len(set(map(canonical, items))) != len(items) or len(set(moved)) != len(moved):
+        # 同じ薬の転院日が複数あると、どれが正しいか決められない。
         raise InvalidFields(["medication_changes"])
-    if copied:
-        for item in items:
-            if any({**item, "position": None} == {**prior, "position": None}
-                   for prior in copied.get("medication_changes", ())):
-                raise InvalidFields(["medication_changes"])
     refs = set()
     for item in items:
         previous = item.get("previous", {})
@@ -368,6 +388,10 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None, l
             raise InvalidFields(["medication_changes.previous"])
         if item.get("position", 0) > len(lines):
             raise InvalidFields(["medication_changes.position"])
+    if copied:
+        carried = [_judgment(prior, copied["lines"]) for prior in copied.get("medication_changes", ())]
+        if any(_judgment(item, lines) in carried for item in items):
+            raise InvalidFields(["medication_changes"])
     withdrawals = values.get("medication_withdrawals", [])
     retained = _retained(before, items, lines, withdrawals)
     courses = load_courses(db, patient, {key for key, _ in refs})
