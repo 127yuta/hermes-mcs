@@ -253,6 +253,115 @@ async function checkWayBack() {
   });
 }
 
+const MONTH = "2026-05";
+const monthVisit = (id, extra = {}) => ({visit_id: id, date: "2026-05-10", status: "planned", kind: "合成の訪問", staff: "合成 職員一", staff_id: 1,
+  start_time: "10:00", purposes: [], contact_recorded: null, contact_required: false, actual_start_time: null, actual_end_time: null, ...extra});
+const person = (id, visits, name = "合成 患者" + id) => ({patient_id: id, name, planned: visits.length, done: 0, cancelled: 0, visits});
+const flag = (code, id, patient) => ({code, visit_id: id, patient_id: patient, date: "2026-05-10"});
+const review = (patients, anomalies) => ({month: MONTH, revision: "r1", hash: "h1", reviewed: false, changed_since_review: false,
+  last_review_at: null, anomalies, ledger_split: {home: 0, facility: 0}, patients,
+  tallies: {by_kind: {}, by_week: {}, tasks: {planned: 0, done: 0, cancelled: 0}}});
+async function showMonth(h, data, options = {}) {
+  h.answers["hc/monthly-review"] = () => ({review: data});
+  Object.assign(h.hc, {mode: "office", outputMonth: MONTH, outputSection: "review"});
+  document.body.focus();
+  run("officeScreens").items.outputs.show(options);
+  await settle();
+}
+const monthBox = h => h.page().querySelector(".month-people");
+const people = h => monthBox(h).querySelectorAll(".month-person");
+const filters = h => ({search: monthBox(h).querySelector("input"), code: monthBox(h).querySelector("select")});
+function unfold(details) {details.open = true; details.ontoggle(); return details;}
+async function backToMonth(h, data) {
+  button(h.page(), "月の実績に戻る").onclick();
+  const move = h.moves.at(-1);
+  assert.equal(move.screen, "office");
+  assert.equal(move.options.section, "outputs");
+  await showMonth(h, data, move.options);
+  return document.activeElement;
+}
+
+async function checkMonthLines() {
+  await withLists(async h => {
+    // Two visits of one patient on one day, one of them with two reasons.
+    const rows = [monthVisit(1, {start_time: null}), monthVisit(2, {staff: "未定", staff_id: null}), monthVisit(3, {date: "2026-05-20", status: "done"})];
+    await showMonth(h, review([person(7, rows), person(8, [monthVisit(9)])],
+      [flag("still_planned", 2, 7), flag("unassigned", 2, 7)]));
+    assert.match(content(monthBox(h)), /要確認の訪問 1件（確認項目 2件）/);
+    const plain = unfold(people(h)[0]);
+    assert.doesNotMatch(content(plain), /ほかの訪問/);
+    assert.deepEqual(plain.querySelectorAll("button").map(node => node.getAttribute("aria-label")), [
+      "この訪問を開く　合成 患者7（患者ID 7）　2026年5月10日(日) 時刻未定　予定　合成 職員一（職員ID 1）　訪問番号 1",
+      "この訪問を開く　合成 患者7（患者ID 7）　2026年5月10日(日) 10:00　予定　担当未定　訪問番号 2　日付を過ぎても予定のまま　担当なし",
+      "この訪問を開く　合成 患者7（患者ID 7）　2026年5月20日(水) 10:00　実施　合成 職員一（職員ID 1）"]);
+    const {code} = filters(h);
+    code.value = "unassigned"; code.onchange();
+    assert.match(content(monthBox(h)), /1人 \/ 全2人.*CSVと月の確認は全2人が対象/);
+    assert.deepEqual(unfold(people(h)[0]).querySelectorAll(".month-visit").map(line => line.visitId), [2, undefined, 1, 3],
+      "the visit that matches comes first and the others stay for comparison");
+    assert.match(content(people(h)[0]), /この月のほかの訪問/);
+    assert.ok(button(h.page(), "月全体の実績CSV"));
+    assert.ok(button(h.page(), "月全体の内容を確認"));
+  });
+}
+
+async function checkMonthReturn() {
+  await withLists(async h => {
+    const all = Array.from({length: 45}, (_, i) => person(i + 1, [monthVisit(100 + i), monthVisit(200 + i, {start_time: "15:00"})]));
+    const flags = all.map((row, i) => flag("unassigned", 200 + i, row.patient_id));
+    await showMonth(h, review(all, flags));
+    const {search, code} = filters(h);
+    search.value = "合成"; search.oninput();
+    code.value = "unassigned"; code.onchange();
+    for (let i = 0; i < 2; i++) monthBox(h).querySelector(".output-more").onclick();
+    assert.equal(people(h).length, 45);
+    unfold(people(h)[2]);
+    const line = unfold(people(h)[40]);
+    h.visits = [visit(140, {patient_id: 41, visit_date: "2026-05-10"}), visit(240, {patient_id: 41, visit_date: "2026-05-10", start_time: "15:00"})];
+    await line.querySelector("button").onclick();
+    assert.equal(h.moves[0].options.chartTarget.visitId, 240);
+    assert.equal((await h.land()).dayRecord.visitId, 240);
+    let focus = await backToMonth(h, review(all, flags));
+    assert.equal(filters(h).search.value, "合成");
+    assert.equal(filters(h).code.value, "unassigned");
+    assert.equal(people(h).length, 45);
+    assert.deepEqual(people(h).filter(row => row.open).map(row => row.patientId), [3, 41]);
+    assert.match(focus.getAttribute("aria-label"), /患者41.*15:00/);
+    // The correction took the visit out of the filter: the filter stays, and the next patient is offered.
+    const left = flags.filter(row => row.patient_id !== 41);
+    focus = await backToMonthAgain(h, review(all, left));
+    assert.equal(filters(h).code.value, "unassigned");
+    assert.match(content(focus), /合成 患者41の訪問（2026年5月10日.*）は、今の条件に当たらなくなりました。次の候補から続けられます/);
+    const list = focus.parentNode.children, after = list[list.indexOf(focus) + 1];
+    assert.equal(after.patientId, 42);
+    assert.ok(after.open);
+    focus = await backToMonthAgain(h, review(all, []));
+    assert.match(content(focus), /今の条件に当たらなくなりました。$/);
+    assert.match(content(monthBox(h)), /条件に合う患者はいません/);
+    // Moved to another month: the same patient's remaining visits follow.
+    focus = await backToMonthAgain(h, review(all.map(row => row.patient_id === 41 ? person(41, [monthVisit(140)]) : row), [flag("unassigned", 140, 41)]));
+    assert.match(content(focus), /この月の一覧にありません/);
+    // A reader who has already moved on keeps their place. Another operator starts afresh.
+    const {options} = h.moves.at(-1);
+    h.answers["hc/monthly-review"] = () => ({review: review(all, flags)});
+    document.body.focus();
+    run("officeScreens").items.outputs.show(options);
+    const elsewhere = new Element("input");
+    elsewhere.focus();
+    await settle();
+    assert.equal(document.activeElement, elsewhere);
+    h.hc.actor = 2;
+    await showMonth(h, review(all, flags), options);
+    assert.equal(filters(h).search.value, "");
+    assert.equal(people(h).length, 20);
+  });
+}
+// The same trip answered by another state of the month.
+async function backToMonthAgain(h, data) {
+  await showMonth(h, data, h.moves.at(-1).options);
+  return document.activeElement;
+}
+
 module.exports = [
   collected("a list opens one visit whatever its staff or status", checkOneVisit),
   collected("a moved or missing visit is explained on its list", checkMovedOrMissing),
@@ -260,4 +369,6 @@ module.exports = [
   collected("a list opens one round", checkOneRound),
   collected("a round that cannot be shown leaves its reason", checkRoundNotFound),
   collected("the way back to the list", checkWayBack),
+  collected("month lines name their visit", checkMonthLines),
+  collected("the way back to the month", checkMonthReturn),
 ];

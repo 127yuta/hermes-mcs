@@ -4305,6 +4305,7 @@
     "monthlyReviewCsvRows",
     "outputList",
     "outputPeriod",
+    "restoreMonthPlace",
     "showOutputs"
    ],
    "needs": {
@@ -4319,11 +4320,14 @@
     "homecare_registry.js": [
      "VISIT_STATUS",
      "applyScope",
+     "awaitingChartReturn",
+     "careScopeGuard",
      "dayLabel",
      "downloadBlob",
      "hc",
      "hcMain",
      "hcScreen",
+     "ledgerIdentity",
      "markPatient",
      "monthDates",
      "pickList",
@@ -4337,6 +4341,7 @@
     ],
     "app.js": [
      "closeDetail",
+     "focusReadingStart",
      "shell"
     ],
     "record_forms.js": [
@@ -4355,6 +4360,9 @@
     "recipient_output.js": [
      "changedSchedules",
      "recipientPicker"
+    ],
+    "schedule.js": [
+     "openDayVisit"
     ]
    },
    "needs_at_load": {
