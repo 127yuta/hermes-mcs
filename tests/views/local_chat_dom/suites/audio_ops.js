@@ -138,6 +138,7 @@ async function checkStatusAllStatesAndUnmeasuredNoCarryOver() {
   // 1) 正常データ表示後に欠測データへ切替え → 前回の成功値を流用しない & 予測なし。
   await panel.load();
   assert.match(content(panel.node), /成功 6件/);
+  assert.match(content(panel.node), /ホスト資源と詳細状態\s*計測済み/);
   assert.match(content(panel.node), /完了予測[\s\S]*未測定/);
 
   currentStatus = makeStatus({
