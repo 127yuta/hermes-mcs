@@ -91,14 +91,34 @@ def _same_instructions(db, rx, courses, rows):
     same = editions[pid][version].get("_same_instruction_versions", ())
     old = dict(rx, _same_instruction_versions=same)
 
-    def current(refs):
-        return [dict(ref, prescription_version=version)
-                if ref.get("prescription_id") == pid and ref.get("prescription_version") in same else ref
-                for ref in refs]
+    # 同じ指示でも、旧版の保存位置には欠番がある。行順の一致を確認できた版だけを結ぶ。
+    live = pack.stored_positions(rx)
+    links = {}
+    for number, source in editions[pid].items():
+        if number == version or number not in same:
+            continue
+        keys = pack.stored_positions(source)
+        if len(keys) == len(live):
+            links[number] = {key: pos for key, pos in zip(keys, live, strict=True) if key is not None}
 
-    return old, [dict(row, targets=current(row["targets"]),
-                      packet=row["packet"] and dict(row["packet"], members=current(row["packet"]["members"])))
-                 for row in rows]
+    def mapped(refs, *, compare=False):
+        result = []
+        for ref in refs:
+            source_version = ref.get("prescription_version")
+            if ref.get("prescription_id") == pid and source_version != version and source_version in same:
+                position = links.get(source_version, {}).get(ref.get("position"))
+                if compare:
+                    # 比較では証拠の版を残す。行が不明なら同じ処方の一行だけに絞らない。
+                    ref = dict(ref, position=position)
+                elif position is not None:
+                    ref = dict(ref, position=position, prescription_version=version)
+            result.append(ref)
+        return result
+
+    seen = [dict(row, targets=mapped(row["targets"]),
+                 packet=row["packet"] and dict(row["packet"], members=mapped(row["packet"]["members"])))
+            for row in rows]
+    return old, seen, mapped
 
 
 def _observations(db, data, rx, courses):
@@ -110,7 +130,7 @@ def _observations(db, data, rx, courses):
         raise ValueError
     if not selected:
         return
-    old, seen = _same_instructions(db, rx, courses, selected)
+    old, seen, mapped = _same_instructions(db, rx, courses, selected)
     impacts = {}
     for result in pack.review_scope(old, courses.values(), seen):
         ref = result["reference"]
@@ -127,8 +147,11 @@ def _observations(db, data, rx, courses):
                      "current stale witnessed cancelled targets")
         packet = row["packet"]
         if packet:
-            item["packet"] = packet
-            item["targets"] = [m for m in packet["members"] if m["prescription_id"] == rx["prescription_id"]]
+            members = mapped(packet["members"], compare=True)
+            item["packet"] = dict(packet, members=members)
+            item["targets"] = [m for m in members if m["prescription_id"] == rx["prescription_id"]]
+        else:
+            item["targets"] = mapped(item["targets"], compare=True)
         reviews = impacts.get(key, [])
         slots = [r["reference"].moment for r in reviews
                  if r["reference"].moment[0] and r["reference"].moment[1] in home.TIMING_WORDS]

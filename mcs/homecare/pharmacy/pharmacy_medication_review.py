@@ -670,7 +670,8 @@ def copied_outlook(db, record, draft, *, editing):
     戻り値は下書きの行番号で、発効日と要確認の行を返す。
     """
     # 下書きを一つの版として、保存済みの版と同じ系譜の照合に通す。
-    edition = dict(draft, prescription_id=0, version=1)
+    edition = (dict(draft, prescription_id=record["prescription_id"], version=record["version"] + 1)
+               if editing else dict(draft, prescription_id=0, version=1))
     referenced_ids = {ref["prescription_id"] for refs in history.continuations(edition).values()
                       for ref, _ in refs if ref and ref["prescription_id"]}
     key = record and record["prescription_id"]
@@ -691,10 +692,12 @@ def copied_outlook(db, record, draft, *, editing):
     # 転院の有無で、別の薬について届いた中止の照合が変わらないようにする。
     recorded, referenced = _events(db, patient, courses)
     editions = {**referenced, **{(k, rx["version"]): rx for k, rx in courses.items()}}
-    preset = (("linked", courses[key], history.draft_links(courses[key], edition), False) if key
-              else ("end", None, None, False))
+    preset = None
+    if not editing:
+        preset = (("linked", courses[key], history.draft_links(courses[key], edition), False) if key
+                  else ("end", None, None, False))
     trace = history.check_copied_rows(db, edition, recorded, editions, transfers=transfers, preset=preset,
-                                      own={key} if key else ())
+                                      own={key} if key else (), correcting=editing)
     held = set(trace.held)
     if trace.stops:
         on = draft["issued_on"]

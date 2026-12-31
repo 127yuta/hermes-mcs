@@ -95,7 +95,11 @@ class SparseEditionObservation(TestCase):
         ref = dict(prescription_id=key, prescription_version=1, position=3)
         rows = [dict(patient_id=patient, targets=[ref], packet=dict(members=[ref]))]
         courses = snapshot.review._active(db, patient, {key})
-        _, (seen,) = snapshot._same_instructions(db, rx, courses, rows)
+        _, (seen,), mapped = snapshot._same_instructions(db, rx, courses, rows)
+        compared, = mapped([ref], compare=True)
+        self.assertEqual(compared["prescription_version"], 1)
+        self.assertIn(compared["position"], (2, None))
+        self.assertEqual((ref["prescription_version"], ref["position"]), (1, 3))
         return seen["targets"] + seen["packet"]["members"]
 
     def test_verified_old_position_moves_to_the_second_line(self):

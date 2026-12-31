@@ -87,6 +87,22 @@ class TransferDraftHistory(TestCase):
         return p1, p2
 
     # ---- 1. 写し元のさらに元へ届いた中止 ----
+    def test_correcting_a_copy_back_to_its_original_dose_matches_the_next_regular_outlook(self):
+        original = self.mark(self.first())
+        copied = self.copy(original, P2, timed(P2))
+
+        def dose(amount):
+            return dict(lines=timed(P2, amount), prep_groups=[], mixes=[])
+
+        altered = self.w.update(copied, **dose("2"))
+        self.assert_no_transfer(self.saved_outlook(altered)[A])
+        before_save = self.outlook(dose("1"), editing=altered)
+        restored = self.w.update(altered, **dose("1"))
+        self.assert_transfer(self.saved_outlook(restored)[A])
+        self.assertIn("care_transfer", self.rows(MOVED, restored)[A][1])
+        self.assert_transfer(before_save[A])
+        self.assert_no_transfer(before_save[B])
+
     def test_control_a_stop_of_the_direct_source_reaches_the_saved_and_changed_drafts(self):
         _, p2 = self.chain()
         self.stop(p2)
