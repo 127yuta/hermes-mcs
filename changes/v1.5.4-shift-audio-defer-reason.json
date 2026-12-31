@@ -1,15 +1,17 @@
 {
   "category": "fixed",
-  "title": "録音停止後の処理待ち理由と再試行の目安を区別して表示するようにしました",
-  "summary": "録音停止後の確認表示で、処理枠の空き待ち・資源待ち・更新中・復旧中・状態未確認を一律に同じ文言にせず、待機理由ごとに平易に表示します。未知の理由は内部コードやパスを出さず「処理待ち・理由を確認できません」とし、待機中で有効な次回試行時刻がある場合だけ「再試行の目安」（処理完了時刻ではない）を表示します。期限経過時は再取得を案内し、失敗・完了・削除済みや職員・範囲変更時に古い待機情報を残しません。",
+  "title": "録音停止後の処理待ち理由と再試行の目安を区別し、待機中のみ手動再取得できるようにしました",
+  "summary": "録音停止後の確認表示で、処理枠の空き待ち・資源待ち・更新中・復旧中・状態未確認を待機理由ごとに平易に表示し、未知の理由は内部コードやパスを出さず「処理待ち・理由を確認できません」とします。待機中で有効な次回試行時刻がある場合だけ「再試行の目安」（完了時刻ではない）を示し、期限経過後を含め待機対象があるときだけ既存の audioRead 経路で最新の状態を手動再取得できます。二重リクエストや常時監視を行わず、失敗・削除・録音切替・職員や範囲の変更時に古い待機情報を残しません。",
   "upgrade": "追加操作は不要です。",
   "details": [
-    "audioStopSummaryView で job_stage・deferred_reason・next_attempt_at を参照し、既知8種の待機理由と未知値を区別して表示する。",
-    "待機中の未来時刻は「再試行の目安」、期限経過後は再取得の案内を表示し、失敗・完了・処理中・削除済みには待機理由や再試行目安を出さない。",
-    "手動再取得オプション利用時は古い非同期応答や職員・範囲変更後の表示を破棄し、自動監視・自動再録音・音声再生プリフェッチを行わない。"
+    "audioStopSummaryView で job_stage・deferred_reason・next_attempt_at を区別表示し、待機対象があるときだけ手動再取得ボタンを提供する。",
+    "visit_audio.js の停止後確認パネルから既存 audioRead（signal 対応）へ接続し、二重読取抑止・対象ID照合・失敗/削除/同意取消/別録音開始/職員変更時の破棄を行う。",
+    "テスト専用の公開メソッドは設けず、visit_audio と visit_audio_review の DOM 契約試験で通し検証した。"
   ],
   "refs": [
     "mcs/views/local_chat/visit_audio_review.js",
-    "tests/views/local_chat_dom/suites/visit_audio_review.js"
+    "mcs/views/local_chat/visit_audio.js",
+    "tests/views/local_chat_dom/suites/visit_audio_review.js",
+    "tests/views/local_chat_dom/suites/visit_audio.js"
   ]
 }

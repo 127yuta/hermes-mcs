@@ -1086,8 +1086,13 @@ async function checkN08StopSummaryDeferReasonsAndBoundaries() {
     assert.match(deletedTxt, /削除済みのため/);
     assert.doesNotMatch(deletedTxt, /00:00〜|更新中のため|再試行の目安|削除済み印/);
 
-    // 6. 手動再取得での古い応答破棄・削除反映・職員切替での破棄（自動監視0回）。
-    let calls = 0, releaseOld;
+    // 6. 手動再取得での二重押下抑止・待機以外でボタン非表示・失敗時の古い記録破棄・削除反映・職員切替破棄（自動監視0回）。
+    const readyPanel = sandbox.audioStopSummaryView({
+      ...base, transcript_state: "ready", job_stage: "done", deferred_reason: null, next_attempt_at: null,
+    }, {now: fixedNowMs, onRefresh: async () => base});
+    assert.equal(button(readyPanel, "最新の状態を確認"), null, "待機対象がないときは再取得ボタンを出さない");
+
+    let calls = 0, releaseFirst, mode = "defer";
     const panel = sandbox.audioStopSummaryView({
       ...base, transcript_state: "queued", job_stage: "deferred",
       deferred_reason: "audio_deferred_update", next_attempt_at: fixedNowSec - 60,
@@ -1095,38 +1100,81 @@ async function checkN08StopSummaryDeferReasonsAndBoundaries() {
       now: fixedNowMs,
       onRefresh: async () => {
         calls += 1;
-        if (calls === 1) {
+        if (mode === "defer") {
           return new Promise(resolve => {
-            releaseOld = () => resolve({...base, transcript_state: "queued", job_stage: "deferred",
+            releaseFirst = () => resolve({...base, transcript_state: "queued", job_stage: "deferred",
               deferred_reason: "audio_deferred_memory", next_attempt_at: fixedNowSec + 900});
           });
         }
-        if (calls === 2) {
-          return {...base, transcript_state: "ready", job_stage: "done", deferred_reason: null, next_attempt_at: null};
-        }
-        return {...base, audio_state: "deleted"};
+        if (mode === "fail") return null;
+        if (mode === "mismatch") return {...base, audio_id: 999, transcript_state: "ready", job_stage: "done"};
+        if (mode === "deleted") return {...base, audio_state: "deleted"};
+        return {...base, transcript_state: "ready", job_stage: "done", deferred_reason: null, next_attempt_at: null};
       },
     });
     document.body.append(panel);
     try {
       assert.equal(calls, 0, "初期描画だけでは再取得しない");
       const refreshBtn = () => button(panel, "最新の状態を確認");
-      const pOld = refreshBtn().onclick();
-      const pNew = refreshBtn().onclick();
-      await pNew;
-      releaseOld();
-      await pOld;
-      assert.match(content(panel), /文字化済み（未確認）/);
-      assert.doesNotMatch(content(panel), /空きメモリの回復待ち/, "古い非同期応答で新しい結果を上書きしない");
+      // 二重押下しても通信は1回のみ。
+      const p1 = refreshBtn().onclick();
+      refreshBtn().onclick();
+      assert.equal(calls, 1, "再取得中の二重押下で二重リクエストしない");
+      releaseFirst();
+      await p1;
+      assert.match(content(panel), /空きメモリの回復待ち/);
+      assert.match(content(panel), /再試行の目安: 10:45頃/);
 
+      // 再取得失敗で古い待機情報を残さず、手動再試行のみ残す。
+      mode = "fail";
       await refreshBtn().onclick();
-      assert.match(content(panel), /削除済みのため/);
+      assert.match(content(panel), /最新の状態を読み込めませんでした/);
+      assert.doesNotMatch(content(panel), /空きメモリの回復待ち|00:00〜/, "失敗時に古い待機記録を残さない");
+
+      // 対象ID不一致の応答も失敗扱いとして反映しない。
+      mode = "mismatch";
+      await button(panel, "もう一度確認").onclick();
+      assert.match(content(panel), /最新の状態を読み込めませんでした/);
       assert.doesNotMatch(content(panel), /文字化済み/);
 
-      hc.actor = 2;
-      panel.update({...base, transcript_state: "queued", job_stage: "deferred", deferred_reason: "audio_deferred_update"});
-      assert.match(content(panel), /表示範囲または職員が変わったため/);
-      assert.doesNotMatch(content(panel), /更新中のため一時待機|00:00〜/);
+      // 完了に更新されると待機対象が消え、再取得ボタンも消える。
+      mode = "ready";
+      await button(panel, "もう一度確認").onclick();
+      assert.match(content(panel), /文字化済み（未確認）/);
+      assert.equal(button(panel, "最新の状態を確認"), null);
+
+      // 削除応答で全情報を破棄し、再取得ボタンも出さない。
+      mode = "deleted";
+      const delPanel = sandbox.audioStopSummaryView({
+        ...base, transcript_state: "queued", job_stage: "deferred",
+        deferred_reason: "audio_deferred_update", next_attempt_at: fixedNowSec - 60,
+      }, {now: fixedNowMs, onRefresh: async () => ({...base, audio_state: "deleted"})});
+      document.body.append(delPanel);
+      try {
+        await button(delPanel, "最新の状態を確認").onclick();
+        assert.match(content(delPanel), /削除済みのため/);
+        assert.doesNotMatch(content(delPanel), /更新中のため|00:00〜/);
+        assert.equal(button(delPanel, "最新の状態を確認"), null);
+      } finally {
+        delPanel.remove();
+      }
+
+      // 職員切替後の押下は通信を行わず即座に古い表示を閉じる。
+      let scopeCalls = 0;
+      const scopePanel = sandbox.audioStopSummaryView({
+        ...base, transcript_state: "queued", job_stage: "deferred",
+        deferred_reason: "audio_deferred_update", next_attempt_at: fixedNowSec - 60,
+      }, {now: fixedNowMs, onRefresh: async () => {scopeCalls += 1; return base;}});
+      document.body.append(scopePanel);
+      try {
+        hc.actor = 2;
+        await button(scopePanel, "最新の状態を確認").onclick();
+        assert.equal(scopeCalls, 0);
+        assert.match(content(scopePanel), /表示範囲または職員が変わったため/);
+        assert.doesNotMatch(content(scopePanel), /更新中のため一時待機|00:00〜/);
+      } finally {
+        scopePanel.remove();
+      }
     } finally {
       panel.remove();
     }

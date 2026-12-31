@@ -1544,7 +1544,122 @@ async function checkBandTracksVisibleAreaAndRestoresOnClose() {
   }
 }
 
+async function checkStopSummaryRefreshAndLifecycle() {
+  await withAudio(async saved => {
+    const hc = run("hc"), prevActor = hc.actor;
+    const posts = [], stopSummaryReads = [];
+    let summaryAnswer = null, holdSummary = null, segmentState = null;
+    saved.browser([]);
+    fakeBoard(saved, posts);
+    sandbox.AbortController = AbortController;
+    const origApi = sandbox.api;
+    const origPost = sandbox.hcPost;
+    sandbox.hcPost = async (op, body) => {
+      if (op === "audio.stop") segmentState = "sealed";
+      return origPost(op, body);
+    };
+    sandbox.api = async (path, query, opts) => {
+      if (path === "hc/audio-stop-summary") {
+        stopSummaryReads.push({query: {...query}, signal: opts?.signal});
+        if (holdSummary) {
+          return new Promise((resolve, reject) => {
+            holdSummary = () => summaryAnswer instanceof Error ? reject(summaryAnswer) : resolve(summaryAnswer);
+          });
+        }
+        if (summaryAnswer instanceof Error) throw summaryAnswer;
+        return summaryAnswer;
+      }
+      if (path === "hc/audio-status") {
+        saved.statusReads.push([path, {...query}]);
+        return status({segments: segmentState ? [{audio_id: 5, state: segmentState, seconds: 1, has_gap: false}] : []});
+      }
+      return origApi(path, query, opts);
+    };
+    try {
+      hc.actor = 1;
+      const box = saved.recorder();
+      await settle();
+      await opened(box);
+      await button(band(), "録音を止める").onclick();
+      await settle();
+      const details = find(box, n => n.tagName === "details" && n.className.includes("visit-audio-stop-summary"));
+      assert.ok(details, "停止後の確認パネルが表示される");
+      assert.equal(stopSummaryReads.length, 0, "展開するまで hc/audio-stop-summary は呼ばれない");
+
+      // 期限経過の待機状態で展開 → 再取得ボタン表示、二重押下は1回のみ。
+      const pastSec = Math.floor(Date.now() / 1000) - 120;
+      summaryAnswer = {
+        visit_id: 41, patient_id: 7, audio_id: 5, audio_state: "sealed", sample_rate: 16000,
+        received_samples: 16000, received_seconds: 1, client_sent_samples: 16000, unconfirmed_samples: 0, has_gap: false,
+        transcript_state: "queued", job_stage: "deferred", deferred_reason: "audio_deferred_update",
+        next_attempt_at: pastSec, marks_visible: true, marks: [],
+      };
+      details.open = true;
+      details.ontoggle();
+      await settle();
+      assert.equal(stopSummaryReads.length, 1);
+      assert.match(content(details), /更新中のため一時待機/);
+      assert.match(content(details), /再試行の目安を過ぎています/);
+
+      // 再取得中の二重押下は二重リクエストせず、失敗時は古い待機表示を消去する。
+      summaryAnswer = new Error("offline");
+      holdSummary = true;
+      const firstRefresh = button(details, "最新の状態を確認").onclick();
+      button(details, "最新の状態を確認").onclick();
+      assert.equal(stopSummaryReads.length, 2, "再取得中の二重押下で増えない");
+      holdSummary();
+      holdSummary = null;
+      await firstRefresh;
+      assert.match(content(details), /最新の状態を読み込めませんでした/);
+      assert.doesNotMatch(content(details), /更新中のため一時待機/, "再取得失敗時に古い待機情報を残さない");
+
+      // 完了に遷移すると再取得ボタンが消える。
+      summaryAnswer = {
+        visit_id: 41, patient_id: 7, audio_id: 5, audio_state: "sealed", sample_rate: 16000,
+        received_samples: 16000, received_seconds: 1, client_sent_samples: 16000, unconfirmed_samples: 0, has_gap: false,
+        transcript_state: "ready", job_stage: "done", deferred_reason: null, next_attempt_at: null,
+        marks_visible: true, marks: [],
+      };
+      await button(details, "もう一度確認").onclick();
+      assert.match(content(details), /文字化済み（未確認）/);
+      assert.equal(button(details, "最新の状態を確認"), null, "完了後は待機用の再取得ボタンを出さない");
+
+      // 閉じて開き直すと最新を再読取し、対象録音が削除済みになった再描画でパネルごと破棄する。
+      details.open = false;
+      details.ontoggle();
+      summaryAnswer = {
+        visit_id: 41, patient_id: 7, audio_id: 5, audio_state: "sealed", sample_rate: 16000,
+        received_samples: 16000, received_seconds: 1, client_sent_samples: 16000, unconfirmed_samples: 0, has_gap: false,
+        transcript_state: "queued", job_stage: "deferred", deferred_reason: "audio_deferred_recovery",
+        next_attempt_at: pastSec, marks_visible: true, marks: [],
+      };
+      details.open = true;
+      details.ontoggle();
+      await settle();
+      assert.match(content(details), /復旧中のため一時待機/);
+
+      // 職員切替後は追加読取なしで待機表示を破棄する。
+      hc.actor = 2;
+      const beforeScope = stopSummaryReads.length;
+      await button(details, "最新の状態を確認").onclick();
+      assert.equal(stopSummaryReads.length, beforeScope);
+      assert.match(content(details), /表示範囲または職員が変わったため/);
+      assert.doesNotMatch(content(details), /復旧中のため一時待機/);
+
+      // 対象録音が削除済みへ変わると停止後確認パネル自体を取り除く。
+      hc.actor = 1;
+      segmentState = "deleted";
+      run("audioChanged")(41, {released: {}});
+      await settle();
+      assert.equal(find(box, n => n.tagName === "details" && n.className.includes("visit-audio-stop-summary")), null);
+    } finally {
+      hc.actor = prevActor;
+    }
+  });
+}
+
 module.exports = [
+  collected("N08-2 checkStopSummaryRefreshAndLifecycle", checkStopSummaryRefreshAndLifecycle),
   collected("S13-1 checkRunStopsBeforeReturningToAnOpenRow", checkRunStopsBeforeReturningToAnOpenRow),
   collected("S13-2 checkRecorderFailedHandoffReleasesMicrophone", checkRecorderFailedHandoffReleasesMicrophone),
   collected("V4-1 checkRecorderWaitsForTheServer", checkRecorderWaitsForTheServer),

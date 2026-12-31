@@ -944,19 +944,19 @@ function audioStopSummaryView(summary, options = {}) {
     const tState = typeof data.transcript_state === "string" ? data.transcript_state : "";
     const jStage = typeof data.job_stage === "string" ? data.job_stage : "";
     if (tState === "failed" || jStage === "failed") {
-      return el("span", null, "chips", chip("文字にできませんでした（手入力できます）", "warn"));
+      return {node: el("span", null, "chips", chip("文字にできませんでした（手入力できます）", "warn")), waiting: false};
     }
     if (TERMINAL_STATES.has(tState) || jStage === "done") {
       const [label, tone] = AUDIO_REVIEW_STOP_TRANSCRIPT_LABELS[tState] || ["状態未確認", "muted"];
-      return el("span", null, "chips", chip(label, tone));
+      return {node: el("span", null, "chips", chip(label, tone)), waiting: false};
     }
     if (tState === "running" || ACTIVE_STAGES.has(jStage)) {
-      return el("span", null, "chips", chip("文字にしています", "info"));
+      return {node: el("span", null, "chips", chip("文字にしています", "info")), waiting: false};
     }
     const isWaiting = WAITING_STATES.has(tState) || jStage === "deferred";
     if (!isWaiting) {
       const [label, tone] = AUDIO_REVIEW_STOP_TRANSCRIPT_LABELS[tState] || ["状態未確認", "muted"];
-      return el("span", null, "chips", chip(label, tone));
+      return {node: el("span", null, "chips", chip(label, tone)), waiting: false};
     }
     const [label, tone] = AUDIO_REVIEW_STOP_TRANSCRIPT_LABELS[tState] || ["処理待ち", "planned"];
     const rawReason = typeof data.deferred_reason === "string" ? data.deferred_reason.trim() : "";
@@ -970,28 +970,90 @@ function audioStopSummaryView(summary, options = {}) {
       ? options.now()
       : (typeof options?.now === "number" && Number.isFinite(options.now) ? options.now : Date.now());
     const attemptText = formatAttemptEstimate(data.next_attempt_at, nowMs);
-    return el("span", null, "chips",
-      chip(label, tone),
-      reasonText ? el("span", reasonText, "hc-quiet") : null,
-      attemptText ? el("span", attemptText, "hc-quiet") : null);
+    return {
+      node: el("span", null, "chips",
+        chip(label, tone),
+        reasonText ? el("span", reasonText, "hc-quiet") : null,
+        attemptText ? el("span", attemptText, "hc-quiet") : null),
+      waiting: true,
+    };
   }
 
-  function render(data) {
+  let refreshing = false;
+  const expectedAudioId = summary && typeof summary === "object" ? summary.audio_id : null;
+  const expectedVisitId = summary && typeof summary === "object" ? summary.visit_id : null;
+  const expectedPatientId = summary && typeof summary === "object" ? summary.patient_id : null;
+
+  function matchesTarget(data) {
+    if (!data || typeof data !== "object") return false;
+    if (expectedAudioId != null && data.audio_id != null && data.audio_id !== expectedAudioId) return false;
+    if (expectedVisitId != null && data.visit_id != null && data.visit_id !== expectedVisitId) return false;
+    if (expectedPatientId != null && data.patient_id != null && data.patient_id !== expectedPatientId) return false;
+    return true;
+  }
+
+  function makeRefreshControl(label) {
+    const refreshStatus = el("p", "", "hc-quiet", {role: "status"});
+    const refreshBtn = el("button", label, "text-button", {type: "button"});
+    refreshBtn.onclick = async () => {
+      if (refreshing || refreshBtn.disabled) return;
+      if (!stillCurrent()) {render(null); return;}
+      refreshing = true;
+      refreshBtn.disabled = true;
+      const turn = reads ? reads.begin(() => stillCurrent() && box.isConnected) : {signal: null, current: () => stillCurrent() && box.isConnected};
+      refreshStatus.textContent = "最新の状態を確認しています…";
+      try {
+        const fresh = await options.onRefresh({signal: turn.signal});
+        if (!turn.current()) {
+          if (!stillCurrent() && box.isConnected) render(null);
+          return;
+        }
+        if (fresh === undefined) {
+          refreshStatus.textContent = "";
+          refreshBtn.disabled = false;
+          return;
+        }
+        if (!matchesTarget(fresh)) {
+          render(null, {failed: true});
+          return;
+        }
+        render(fresh);
+      } catch {
+        if (!turn.current()) {
+          if (!stillCurrent() && box.isConnected) render(null);
+          return;
+        }
+        render(null, {failed: true});
+      } finally {
+        refreshing = false;
+        if (refreshBtn.isConnected && stillCurrent()) refreshBtn.disabled = false;
+      }
+    };
+    return [el("div", null, "schedule-buttons", refreshBtn), refreshStatus];
+  }
+
+  function render(data, {failed = false} = {}) {
     if (!stillCurrent()) {
+      reads?.cancel();
       box.replaceChildren(
         el("h4", "録音停止後の確認"),
         el("p", "表示範囲または職員が変わったため、停止後の状態表示を閉じました。", "hc-quiet", {role: "status"})
       );
       return;
     }
-    if (!data || typeof data !== "object") {
-      box.replaceChildren(
+    if (failed || !data || typeof data !== "object") {
+      const nodes = [
         el("h4", "録音停止後の確認"),
-        el("p", "停止後の受領状況を確認できませんでした。手入力のメモはそのまま続けられます。", "state-note", {role: "status"})
-      );
+        el("p", failed
+          ? "最新の状態を読み込めませんでした。手入力のメモはそのまま続けられます。"
+          : "停止後の受領状況を確認できませんでした。手入力のメモはそのまま続けられます。", "state-note", {role: "status"}),
+      ];
+      if (failed && typeof options?.onRefresh === "function") nodes.push(...makeRefreshControl("もう一度確認"));
+      box.replaceChildren(...nodes);
       return;
     }
     if (data.audio_state === "deleted") {
+      reads?.cancel();
       box.replaceChildren(
         el("h4", "録音停止後の確認"),
         el("p", "この録音は削除済みのため、受領状況や待機状態は表示しません。手入力のメモはそのまま続けられます。", "hc-quiet", {role: "status"})
@@ -1031,7 +1093,7 @@ function audioStopSummaryView(summary, options = {}) {
       ? el("span", null, "chips", chip("届いていない区間あり", "warn"), el("span", "録音に欠けがあります"))
       : chip("欠け検出なし", "done");
 
-    const transcriptNode = buildTranscriptNode(data);
+    const transcript = buildTranscriptNode(data);
 
     const subjectPairs = [];
     if (data.patient_name || audioReviewPositiveId(data.patient_id)) {
@@ -1052,7 +1114,7 @@ function audioStopSummaryView(summary, options = {}) {
         ["受領済み範囲", receivedText],
         ["送信未確認", unconfirmedNode],
         ["録音の欠け", gapNode],
-        ["文字化の状態", transcriptNode],
+        ["文字化の状態", transcript.node],
       ]),
     ];
 
@@ -1074,34 +1136,12 @@ function audioStopSummaryView(summary, options = {}) {
       nodes.push(el("p", "この録音に付けた印はありません。", "hc-quiet"));
     }
 
-    if (typeof options?.onRefresh === "function") {
-      const refreshStatus = el("p", "", "hc-quiet", {role: "status"});
-      const refreshBtn = el("button", "最新の状態を確認", "text-button", {type: "button"});
-      refreshBtn.onclick = async () => {
-        if (!stillCurrent()) {render(null); return;}
-        const turn = reads ? reads.begin(() => stillCurrent() && box.isConnected) : {signal: null, current: () => stillCurrent() && box.isConnected};
-        refreshStatus.textContent = "最新の状態を確認しています…";
-        try {
-          const fresh = await options.onRefresh({signal: turn.signal});
-          if (!turn.current()) {
-            if (!stillCurrent() && box.isConnected) render(null);
-            return;
-          }
-          render(fresh);
-        } catch {
-          if (!turn.current()) {
-            if (!stillCurrent() && box.isConnected) render(null);
-            return;
-          }
-          refreshStatus.textContent = "最新の状態を読み込めませんでした。時間をおいて再度確認してください。";
-        }
-      };
-      nodes.push(el("div", null, "schedule-buttons", refreshBtn), refreshStatus);
+    if (transcript.waiting && typeof options?.onRefresh === "function") {
+      nodes.push(...makeRefreshControl("最新の状態を確認"));
     }
     box.replaceChildren(...nodes);
   }
 
-  box.update = nextData => render(nextData);
   render(summary);
   return box;
 }
