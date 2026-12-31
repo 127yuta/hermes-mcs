@@ -2807,6 +2807,76 @@ async function exerciseRoundFailures() {
   }
 }
 
+async function checkSuggestionDecisionFocus() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc");
+  const {actor, enabled, scope, meta, notice} = home;
+  const previous = {api: sandbox.api, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
+  const name = "合成 同名", reads = [], writes = [];
+  const candidate = (id, patient, patientName = name, kind = "manual") => ({
+    suggestion_id: id, patient_id: patient, patient_name: patientName, status: "pending", version: 2, patient_version: 3, kind,
+    payload: {op: "visit.create", body: {values: {patient_id: patient, visit_date: "2026-12-30"}}}
+  });
+  try {
+    Object.assign(home, {enabled: true, actor: 1, scope: "all", meta: {transitions: {
+      "core.suggestion": {pending: ["adopted", "rejected"]}}}, notice: null});
+    sandbox.api = async (path, {before}) => {
+      reads.push([path, before]);
+      return {items: before == null ? [candidate(84, 101)] : [candidate(83, 102), candidate(82, 103, "合成 別名"),
+        candidate(81, 101, name, "other-kind"), candidate(80, 101), candidate(79, 102)],
+        next_before: before == null ? 84 : null, kinds: {manual: "訪問の追加"}, reject_reasons: {duplicate: "重複している"}};
+    };
+    sandbox.reviewAction = async review => {
+      if (!review.collect) return true;
+      review.controls[0].querySelector("select").value = "duplicate";
+      return review.collect();
+    };
+    let finish;
+    sandbox.hcPost = async (op, body) => {
+      writes.push([op, body.id, body.reason]);
+      if (op === "suggestion.reject") {
+        document.body.focus();  // Disabling the fieldset can drop focus before the response arrives.
+        return {};
+      }
+      if (body.id === 80) await new Promise(resolve => {finish = resolve;});
+      return {result: {warnings: [{code: "over_daily_target", target: 3, count: 4}]}};
+    };
+    await run("showSuggestions()");
+    const page = home.page.querySelector(".suggestion-page"), tools = page.querySelector(".suggestion-tools");
+    const search = tools.querySelector("input"), category = tools.querySelector("select"), receipt = page.querySelector(".decision-receipt");
+    search.value = name; search.oninput();
+    category.value = "manual"; category.onchange();
+    await button(page, "次の候補を読み込む").onclick();
+    const [first, target, otherName, otherKind, next, last] = page.querySelectorAll(".suggestion-row");
+    const decide = async (row, label) => {
+      const action = button(row, label);
+      action.focus(); action.click(); await tick();
+    };
+    await decide(target, "不採用の理由を選ぶ");
+    assert.ok(!target.isConnected && otherName.hidden && otherKind.hidden);
+    assert.equal(search.value, name); assert.equal(category.value, "manual");
+    assert.equal(receipt.getAttribute("role"), "status");
+    assert.match(receipt.textContent, /患者ID 102.*不採用を記録しました/);
+    assert.equal(document.activeElement, next);
+    assert.equal(next.tabIndex, -1);
+    await decide(last, "変更内容を確認");
+    assert.match(receipt.textContent, /採用して記録に反映しました。.*目安3件.*予定が4件/);
+    assert.equal(document.activeElement, next, "the last visible row returns to its predecessor");
+    await decide(next, "変更内容を確認");
+    search.focus(); finish(); await tick();
+    assert.ok(!next.isConnected);
+    assert.equal(document.activeElement, search, "a late confirmation leaves the new focus alone");
+    await decide(first, "変更内容を確認");
+    assert.equal(document.activeElement, receipt, "only filtered-out candidates remain");
+    assert.match(content(page), /0 \/ 2件を表示/);
+    assert.deepEqual(reads, [["hc/suggestions", null], ["hc/suggestions", 84]]);
+    assert.deepEqual(writes, [["suggestion.reject", 83, "duplicate"], ["suggestion.accept", 79, undefined],
+      ["suggestion.accept", 80, undefined], ["suggestion.accept", 84, undefined]]);
+  } finally {
+    Object.assign(sandbox, previous);
+    Object.assign(home, {actor, enabled, scope, meta, notice});
+  }
+}
+
 async function checkNotificationOperationsScreen() {
   const run = code => vm.runInContext(code, sandbox);
   const home = run("hc"), {resident, csrf, user, staffAdmin, readOnly, actor, scope, scopeResolved, mode, patientView, enabled} = home;
@@ -3303,6 +3373,7 @@ module.exports = [
   direct(checkTodayApprovalAndReceipt),
   direct(checkDailyWorkUx),
   whenPharmacy(direct(checkSheetPrescriptionPanels)),
+  direct(checkSuggestionDecisionFocus),
   direct(checkNotificationOperationsScreen),
   direct(checkSystemNewsNotices),
 ];
