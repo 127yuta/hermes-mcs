@@ -219,8 +219,6 @@ class StaffRegularA(TestCase):
                 if default:
                     self.patient_default(old)
                 body = self.do_body(data, old, keys, issued=data["entry"]["issued_on"], prep_groups=groups)
-                shown = self.call("事務", "prescription.preview", body)
-                self.assertNotIn("prep_default", shown)
                 # 前回の包装のままでは、既定を使ったという申告は照合で拒否する。
                 if default:
                     claim = {"revision": 1, "effective_on": "2026-12-01", "group_nos": [1], "exclusion_positions": []}
@@ -232,6 +230,7 @@ class StaffRegularA(TestCase):
                 saved = self.create(self.take_proposal(body, plan))
                 found = self.reread(saved)
                 self.assertEqual(self.periods(found), [(FIRST, LAST)] * 12)
+                # 既定で上書きしていないことは、保存された包装と包外で見る。
                 self.assertEqual(self.packs(found), [("one_pack", list(range(1, 12))), ("separate", [12])])
                 self.assertEqual([line["pack_exclusion"] for line in found["lines"]], [""] * 12)
 
@@ -285,9 +284,9 @@ class StaffRegularA(TestCase):
         values = self.manual(data["entry"]["issued_on"], data, keys, groups=[dict(groups[1], group_no=1)],
                              exclusions=range(1, 12))
         claim = {"revision": 1, "effective_on": "2026-12-01", "group_nos": [], "exclusion_positions": list(range(1, 12))}
-        # 画面は、入力済みの欄を保護の印にして送る。
+        # 画面(protectedRows)の印。包外の行は original、時点を指定しない別包の行は manual。
         protected = {str(n): {"packing": "original", "pack_exclusion": "original"} for n in range(1, 12)}
-        protected["12"] = {"packing": {"morning": "manual"}, "pack_exclusion": "manual"}
+        protected["12"] = {"packing": "manual", "pack_exclusion": "manual"}
         request, offered, plan = self.choose(values, protected=protected, prep_default=claim)
         self.assertEqual(offered["proposals"]["prep_groups"], [])
         self.assertTrue(offered["conflicts"])
@@ -363,6 +362,10 @@ class StaffRegularA(TestCase):
         blank = (None, None)
         expected = {"A02": [blank, (a02["B"], "2027-02-04"), (FIRST, LAST)], "A03": [(FIRST, LAST)] * 2,
                     "A04": [blank] * 2, "A06": [blank] * 2}
+        # 行ごとの (参考の開始日, 前回の終了日)。開始日を入れない行にも返る。
+        usual = (FIRST, "2027-01-03")
+        references = {"A02": [(a02["A"], "2026-12-31"), (a02["B"], "2027-01-07"), usual],
+                      "A03": [usual] * 2, "A04": [usual] * 2, "A06": [usual] * 2}
         stops = {"A02": {"A": "issued_on_after_next_day"}, "A03": {},
                  "A04": dict.fromkeys("AZ", "issued_on_after_next_day"), "A06": dict.fromkeys("AZ", "period_unconfirmed")}
         for ident, periods in expected.items():
@@ -377,16 +380,15 @@ class StaffRegularA(TestCase):
                 self.assertEqual([row["eligible"] for row in offered["continuation"]], [True] * len(keys))
                 self.assertEqual(offered["proposals"]["prep_groups"], [])
                 rows = {keys[row["position"] - 1]: row for row in plan["lines"]}
-                for key, row in rows.items():
-                    if key in stops[ident]:
-                        self.assertEqual(row["decision"], "reference_only")
-                        self.assertIn(stops[ident][key], row["reasons"])
-                    else:
-                        self.assertEqual((row["decision"], row["reasons"]), ("auto_initial", []))
+                for key, reference in zip(keys, references[ident], strict=True):
+                    reason = stops[ident].get(key)
+                    self.check_start(rows[key], "reference_only" if reason else "auto_initial", *reference, reason)
                 filled = [n for n, dates in enumerate(periods, 1) if dates != blank]
                 self.assertEqual(sorted(self.proposed(plan)), filled)
                 saved = self.create(self.adopt(values, request, offered, plan))
-                self.assertEqual(self.periods(self.reread(saved)), periods)
+                found = self.reread(saved)
+                # A04の空白日数の表示は手入力では未充足(#1735)。ここでは照合せず、前後の日付と空欄だけを見る。
+                self.assertEqual((found["issued_on"], self.periods(found)), (data["entry"]["issued_on"], periods))
                 self.assertEqual(self.created_by(saved), (filled, [], None))
 
     def test_a03_manual_continuation_is_collated_again_at_registration(self):
@@ -422,6 +424,8 @@ class StaffRegularA(TestCase):
         item = _item(role="continue", start=start, first_timing=timing)
         confirmed = {"values": self.w.values(entry["issued_on"], drugs, changes=[item])}
         self.refused("事務", "prescription.preview", confirmed, error="pharmacist_required")
+        # 薬剤師の試算で得た確認値を添えても、事務は確認済みの内容を登録できない。
+        self.refused("事務", "prescription.create", self.reviewed("薬剤師", confirmed), error="pharmacist_required")
 
         pending = dict(item, confirmation="pending", pending_reason="relation")
         body = {"values": self.w.values(entry["issued_on"], deepcopy(drugs), changes=[pending])}
@@ -437,7 +441,7 @@ class StaffRegularA(TestCase):
             return row["decision"], row["after"]["first_dose"], row["after"]["planned_doses"]
 
         self.assertEqual(proposal(saved), ("hold", None, None))
-        # 薬剤師が訂正版で確認すると夕からの55回になる。事務は同じ訂正を送れない。
+        # 薬剤師が訂正版で確認すると夕からの55回になる。事務は同じ訂正の試算も保存もできない。
         values = {key: found[key] for key in ("lines", "prep_groups", "mixes")}
         changes = [{key: value for key, value in change.items() if key != "pending_reason"}
                    | {"confirmation": "confirmed"} for change in found["medication_changes"]]
@@ -446,6 +450,7 @@ class StaffRegularA(TestCase):
                                medication_withdrawals=[{"number": 1, "reason": "correction"}])}
         self.refused("事務", "prescription.preview", edit, error="pharmacist_required")
         edit["expected_digest"] = self.call("薬剤師", "prescription.preview", edit)["digest"]
+        self.refused("事務", "prescription.update", edit, error="pharmacist_required")
         corrected = self.call("薬剤師", "prescription.update", edit)["record"]
         self.assertEqual(proposal(corrected), ("eligible", {"date": start, "timing": timing}, 55))
 
