@@ -9,6 +9,7 @@ import secrets
 import shutil
 import sqlite3
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,6 +29,7 @@ import homecare_testkit as kit
 import homecare_transcript_curation as curation
 import homecare_visits as visits
 import pharmacy_hearings as hearings
+import pharmacy_http
 import pharmacy_inquiries as inquiries
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as visit_records
@@ -1652,6 +1654,212 @@ def test_the_same_question_for_two_storage_places_stays_two_questions(tmp_path):
         db.close()
 
 
+_QUESTION = {"drug_name": "合成薬MM", "storage_location": "台所", "question_summary": "残数を確認"}
+
+
+def _grouped_questions(db, *, dates=(DAY, NEXT_DAY, "2026-12-28")):
+    """2回の訪問から登録した同じ質問。確認方法と理由は訪問ごとに違う。"""
+    actor, patient = kit.staff_and_patient(db)
+    ctx = SimpleNamespace(actor_context={"staff_id": actor, "auth_method": "session"}, allowed=None,
+                          registry=kit.REGISTRY, actor=actor, staff_id=actor)
+    days = [visits.create(
+        db, kit.REGISTRY,
+        {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": day}, actor=actor,
+    )["visit_id"] for day in dates]
+    sources = (
+        {"source_visit_id": days[0], "method": "phone_ok", "reason": "家族が不在"},
+        {"source_visit_id": days[1], "method": "physical", "reason": "薬箱が見つからない"},
+    )
+
+    def save(operation, **values):
+        with homecare_store.transaction(db):
+            return followup.save_next_question_tx(
+                db, **{**_QUESTION, "patient_id": patient, "actor": actor, "actor_context": ctx.actor_context,
+                       "operation_id": f"op-grouped-{operation}", **values})
+
+    asked = [save(f"ask-{n}", **source)["question_id"] for n, source in enumerate(sources)]
+    return SimpleNamespace(actor=actor, patient=patient, ctx=ctx, days=days, sources=sources, asked=asked, save=save)
+
+
+def _question_rows(db):
+    return [dict(row) for row in db.execute("SELECT * FROM pharmacy_transcript_next_questions ORDER BY question_id")]
+
+
+def test_only_the_chosen_questions_of_a_group_are_answered_and_each_keeps_its_own_details(tmp_path):
+    db, _ = _connect_db(tmp_path, "question-choice.db")
+    try:
+        group = _grouped_questions(db)
+        first, second = group.asked
+        one = group.save("one", **group.sources[1], state="partial", resolution_note="寝室側だけ確認", supersedes=second)
+        assert one["superseded_ids"] == [second]
+        listed = followup.list_previsit_questions(db, patient_id=group.patient, actor_context=group.ctx.actor_context)
+        assert [sorted(item["merged_question_ids"]) for item in listed["items"]] == [[first, one["question_id"]]]
+
+        before = len(_question_rows(db))
+        both = group.save("both", **group.sources[1], state="answered", resolution_note="確認済み",
+                          supersedes=one["question_id"], supersedes_ids=[one["question_id"], first])
+        added = _question_rows(db)[before:]
+        assert both["superseded_ids"] == [one["question_id"], first] and len(added) == 2
+        # 代表の確認方法・理由・元訪問を、ほかの質問の後継行へ写さない。
+        assert {row["supersedes"]: (row["source_visit_id"], row["method"], row["reason"]) for row in added} == {
+            one["question_id"]: (group.days[1], "physical", "薬箱が見つからない"),
+            first: (group.days[0], "phone_ok", "家族が不在"),
+        }
+    finally:
+        db.close()
+
+
+def test_a_grouped_answer_keeps_each_target_visit_but_carrying_over_clears_them(tmp_path):
+    db, _ = _connect_db(tmp_path, "question-target.db")
+    try:
+        group = _grouped_questions(db)
+        first, second = group.asked
+        later = group.save("later", source_visit_id=group.days[2], target_visit_id=group.days[2])["question_id"]
+        group.save("partial", **group.sources[1], state="partial", supersedes=second, supersedes_ids=[second, later])
+        targets = {row["supersedes"]: row["target_visit_id"] for row in _question_rows(db)}
+        assert (targets[second], targets[later]) == (None, group.days[2])
+        latest = {row["supersedes"]: row["question_id"] for row in _question_rows(db)}
+        group.save("carry", source_visit_id=group.days[2], state="carried_over", supersedes=latest[later],
+                   supersedes_ids=[latest[later], first])
+        assert {row["target_visit_id"] for row in _question_rows(db) if row["state"] == "carried_over"} == {None}
+    finally:
+        db.close()
+
+
+def test_a_changed_or_unrelated_question_refuses_the_whole_answer(tmp_path):
+    db, _ = _connect_db(tmp_path, "question-stale.db")
+    try:
+        group = _grouped_questions(db)
+        first, second = group.asked
+        bedroom = group.save("bedroom", **group.sources[0], storage_location="寝室")["question_id"]
+
+        def refused(error, match, **values):
+            before = _question_rows(db)
+            with pytest.raises(error, match=match):
+                group.save("refused", **{**group.sources[1], "state": "answered", "supersedes": second, **values})
+            assert _question_rows(db) == before
+
+        # 保管場所が違う質問は別の用件なので、まとめて回答済みにしない。
+        refused(records.InvalidFields, "", supersedes_ids=[second, bedroom])
+        # 元の質問と違う内容・訪問では引き継がない。
+        refused(records.InvalidFields, "", storage_location="寝室")
+        refused(records.InvalidFields, "", source_visit_id=group.days[0])
+        refused(records.InvalidFields, "", supersedes=None, supersedes_ids=[second, first])
+        # 別の担当が先に回答した質問が混ざると、選んだ全件を保存しない。
+        done = group.save("other", **group.sources[0], state="answered", supersedes=first)["question_id"]
+        refused(homecare_store.Conflict, "version_conflict", supersedes_ids=[second, first])
+        refused(homecare_store.Conflict, "version_conflict", supersedes_ids=[second, done])
+    finally:
+        db.close()
+
+
+def test_questions_with_different_summaries_are_never_answered_together(tmp_path):
+    db, _ = _connect_db(tmp_path, "question-summaries.db")
+    try:
+        group = _grouped_questions(db)
+        values = {**group.sources[0], "method": "phone_ok"}
+        members = [group.save(f"member-{n}", **values, question_summary=f"合成の質問{n}")["question_id"] for n in range(3)]
+        before = _question_rows(db), db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
+        with pytest.raises(records.InvalidFields):
+            group.save("different", **values, question_summary="合成の質問0", state="answered", resolution_note="確認済み",
+                       supersedes=members[0], supersedes_ids=members)
+        assert (_question_rows(db), db.execute("SELECT count(*) FROM audit_events").fetchone()[0]) == before
+    finally:
+        db.close()
+
+
+def test_retrying_a_grouped_answer_returns_the_same_result_only_for_the_same_choice(tmp_path):
+    db, _ = _connect_db(tmp_path, "question-retry.db")
+    try:
+        group = _grouped_questions(db)
+        first, second = group.asked
+        values = {**group.sources[1], "state": "answered", "resolution_note": "確認済み", "supersedes": second,
+                  "supersedes_ids": [second, first]}
+        receipt = {"part": "question-receipt", "patient": str(group.patient), "operation_id": "op-grouped-both"}
+        assert followup.read(db, receipt, group.ctx) == {"operation_id": "op-grouped-both", "record": None}
+        saved = group.save("both", **values)
+        rows = _question_rows(db)
+        again = group.save("both", **values)
+        assert again["idempotent"] is True and again["superseded_ids"] == saved["superseded_ids"] == [second, first]
+        found = followup.read(db, receipt, group.ctx)["record"]
+        assert (found["question_id"], found["superseded_ids"]) == (saved["question_id"], [second, first])
+        for change in ({"supersedes_ids": None}, {"supersedes_ids": [second]}, {"resolution_note": "別の内容"},
+                       {"target_visit_id": group.days[1]}):
+            with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+                group.save("both", **{**values, **change})
+        assert _question_rows(db) == rows
+    finally:
+        db.close()
+
+
+def test_question_details_are_read_from_the_ledger_only_when_opened(tmp_path):
+    db, _ = _connect_db(tmp_path, "question-details.db")
+    try:
+        # 連絡の日時は今より後にできないので、過去の訪問日を使う
+        first_day, next_day, _ = dates = ("2025-01-10", "2025-01-24", "2025-01-28")
+        group = _grouped_questions(db, dates=dates)
+        first, second = group.asked
+        group.save("bedroom", **group.sources[0], storage_location="寝室")
+        params = {"patient": str(group.patient), "target_visit": str(group.days[1]), "record_id": str(second)}
+        before = db.total_changes
+        listed = followup.read(db, {"part": "questions", "patient": params["patient"],
+                                    "target_visit": params["target_visit"]}, group.ctx)
+        assert all("candidates" not in item for item in listed["items"])
+
+        members = followup.read(db, {"part": "question-members", **params}, group.ctx)["items"]
+        assert [(row["question_id"], row["source_visit_date"], row["method"], row["reason"]) for row in members] == [
+            (second, next_day, "physical", "薬箱が見つからない"), (first, first_day, "phone_ok", "家族が不在")]
+
+        evidence = {"part": "question-evidence", **params}
+        nothing = followup.read(db, evidence, group.ctx)
+        assert (nothing["checked"], nothing["candidates"]) == (
+            {"source_kind": "contact_log", "since": first_day, "count": 0, "omitted": False}, [])
+        assert nothing["unchecked"] == ["mcs_reply", "rx_change"]
+        assert db.total_changes == before
+
+        def call(memo, contacted_at):
+            who = next(row for row in contacts.recipients(db, group.patient) if row["kind"] == "patient")
+            with homecare_store.transaction(db):
+                return contacts.record_tx(db, kit.REGISTRY, group.patient, {
+                    "purpose": "core.other", "recipient_kind": who["kind"], "recipient_id": who["id"],
+                    "channel": "phone", "direction": "in", "result": "replied", "contacted_at": contacted_at, "memo": memo,
+                }, actor=group.actor)["contact_id"]
+
+        call("合成薬MMは台所に2錠", "2025-01-09T10:00")  # 聞き残した訪問より前
+        call("合成薬ZZは寝室に3錠", f"{first_day}T11:00")
+        wrong = call("合成薬MMは台所に9錠", f"{first_day}T12:00")
+        with homecare_store.transaction(db):
+            contacts.reverse_tx(db, kit.REGISTRY, wrong, "書き間違い", actor=group.actor)
+        match = call("合成薬MMは台所に4錠残っています", f"{first_day}T13:00")
+        rows = _question_rows(db)
+        found = followup.read(db, evidence, group.ctx)
+        assert [(row["source_id"], row["record"]["memo"], row["record"]["contacted_at"]) for row in found["candidates"]] == [
+            (match, "合成薬MMは台所に4錠残っています", f"{first_day}T13:00")]
+        assert found["checked"]["count"] == 2 and found["auto_closed"] is False
+        assert _question_rows(db) == rows  # 候補を表示しても質問は未確認のまま
+
+        # 画面が送る項目は、登録済みの問い合わせ項目だけにする。
+        assert set(evidence) | {"operation_id"} <= pharmacy_http.ROUTES.read_fields["transcript-followup"]
+        # 先に回答された質問から開いても、今の行だけを返す。
+        group.save("done", **group.sources[1], state="answered", supersedes=second)
+        assert [row["question_id"] for row in
+                followup.read(db, {"part": "question-members", **params}, group.ctx)["items"]] == [first]
+        # 質問の番号は、同じ患者・対象の訪問の範囲で開く読取りだけが受け付ける。
+        elsewhere = group.save("elsewhere", source_visit_id=group.days[2], target_visit_id=group.days[2],
+                               question_summary="別の訪問で確認")["question_id"]
+        for wrong in ({"record_id": "9999"}, {"record_id": str(elsewhere)}):
+            with pytest.raises(ValueError, match="not_found"):
+                followup.read(db, {"part": "question-members", **params, **wrong}, group.ctx)
+        with pytest.raises(ValueError, match="bad_request"):
+            followup.read(db, {"part": "questions", **params}, group.ctx)
+        group.ctx.allowed = set()
+        for part in ("question-members", "question-evidence", "question-receipt"):
+            with pytest.raises(ValueError):
+                followup.read(db, {"part": part, **params, "operation_id": "op-grouped-done"}, group.ctx)
+    finally:
+        db.close()
+
+
 def test_va47_next_questions_aggregation_manual_completion_and_no_auto_close(tmp_path):
     db, _ = _connect_db(tmp_path, "va47.db")
     try:
@@ -1748,14 +1956,20 @@ def test_va47_next_questions_aggregation_manual_completion_and_no_auto_close(tmp
         assert [i["question_id"] for i in after["items"]] == [q_phone["question_id"]]
 
         # 最長の操作IDでも、まとめて答えた質問は1件ずつ回答済みになる
+        # （同じ用件だけをまとめられるので、同じ質問を3回の訪問から登録する）
+        later = [visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": day},
+            actor=actor,
+        )["visit_id"] for day in ("2026-12-11", "2026-12-12")]
         with homecare_store.transaction(db):
             members = [followup.save_next_question_tx(
-                db, patient_id=patient, source_visit_id=v1, target_visit_id=v2, method="phone_ok",
-                question_summary=f"合成の質問{n}", operation_id=f"op-q-member-{n}", actor=actor, actor_context=ctx,
-            )["question_id"] for n in range(3)]
+                db, patient_id=patient, source_visit_id=source, target_visit_id=v2, method="phone_ok",
+                question_summary="合成の質問", operation_id=f"op-q-member-{source}", actor=actor, actor_context=ctx,
+            )["question_id"] for source in (v1, *later)]
             merged = followup.save_next_question_tx(
                 db, patient_id=patient, source_visit_id=v1, target_visit_id=v2, method="phone_ok",
-                question_summary="合成の質問0", state="answered", resolution_note="確認済み", supersedes=members[0],
+                question_summary="合成の質問", state="answered", resolution_note="確認済み", supersedes=members[0],
                 supersedes_ids=members, operation_id="q" * 80, actor=actor, actor_context=ctx)
         assert merged["superseded_ids"] == members
         assert [row[0] for row in db.execute(
