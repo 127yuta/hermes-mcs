@@ -160,3 +160,21 @@ def test_staged_increase_detected_but_plain_dose_change_is_not():
     assert copying._untranscribed_positions(rx_with("前回より増量")) == []
     assert copying._untranscribed_positions(rx_with("前回より減量")) == []
     assert copying._untranscribed_positions(rx_with("3日後から1錠に減量")) == [1]
+    assert copying._untranscribed_positions(rx_with("退院翌日に減量済み")) == []
+
+
+def test_confirmed_increase_instruction_clears_the_original_note():
+    line = {"rp_no": 1, "position": 1, "line_kind": "regular", "drug_code": "999999991",
+            "code_system": "mhlw_medicine", "days": 14, "usage": "1日1回 朝食後"}
+    instruction = {"kind": "schedule", "status": "confirmed", "origin": {"kind": "manual"},
+                   "targets": [{"scope": "prescription"}], "starts_on": None, "ends_on": None,
+                   "value": {"pattern": "titration", "direction": "increase",
+                             "steps": [{"quantity": {"meaning": "single", "amount": "1"}, "days": 1},
+                                       {"quantity": {"meaning": "single", "amount": "2"}, "days": None}]}}
+    rx = {"lines": [line], "instructions": [instruction],
+          "paper_origin": {"lines": [
+              {"origin_position": 1, "origin_key": "s-1", "drug_code": "999999991", "code_system": "mhlw_medicine",
+               "usage_supplements": [{"kind": "5", "text": "翌日から2錠に増量"}]}]}}
+    # 一致する漸増の確定指示は転記の根拠。指示がなければ未転記のまま。
+    assert copying._untranscribed_positions(rx) == []
+    assert copying._untranscribed_positions({**rx, "instructions": []}) == [1]

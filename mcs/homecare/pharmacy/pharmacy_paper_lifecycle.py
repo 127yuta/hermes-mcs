@@ -979,7 +979,8 @@ def _paper_schedule_text_kinds(text, *, dose_range=True):
         if schedule_text.has_course_limit(part):
             kinds.add(("course_text", part))
             continue
-        kinds.update(kind for kind, pattern in _PAPER_SCHEDULE_TEXT if pattern.search(part))
+        if not re.search(r"(?:増量|減量)(?:済み|済|した)", part):
+            kinds.update(kind for kind, pattern in _PAPER_SCHEDULE_TEXT if pattern.search(part))
         frequency = schedule_text.has_frequency(part, dose_range=dose_range)
         weekdays = schedule_text.has_weekdays(part)
         if frequency:
@@ -1024,14 +1025,14 @@ def _transcribed_schedule_kinds(line):
 
 
 def _confirmed_schedule_kind(rule):
-    """同じ日程の確定指示だけを転記とみなす。毎日や漸増では原文の未転記を消さない。"""
+    """同じ日程の確定指示だけを転記とみなす。毎日の指示では原文の未転記を消さない。"""
     if rule.get("kind") != "schedule" or rule.get("status") != "confirmed":
         return None
     value = rule.get("value") or {}
     pattern = value.get("pattern")
-    if pattern == "titration" and value.get("direction") == "increase":
-        return None
-    return {"cycle": "drug_holiday", "alternating": "alternating", "titration": "taper"}.get(pattern)
+    if pattern == "titration":
+        return "taper_increase" if value.get("direction") == "increase" else "taper"
+    return {"cycle": "drug_holiday", "alternating": "alternating"}.get(pattern)
 
 
 def has_untranscribed_special_schedule(target, line, schedules, *, slots, ends=()):
