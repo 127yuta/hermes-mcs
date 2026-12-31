@@ -12,6 +12,7 @@ import pharmacy_expected as expected
 from pharmacy_instruction_fields import FieldValueError, clean_targets
 import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
+import pharmacy_schedule_text as schedule_text
 
 
 def effective_start(before, after):
@@ -164,9 +165,22 @@ def line_day_reason(line, period, proposed_days=None):
         return "unconfirmed"
     exceptions = list(_exceptions(line, period, proposed_days))
     target = line.get("paper_target")
-    if target and paper.has_untranscribed_special_schedule(target, line, [item for item, _ in exceptions],
-                                                          slots=expected.resolve_line_timings(line)):
-        return paper.PAPER_SCHEDULE_UNTRANSCRIBED
+    comment = line.get("comment")
+    if target or comment:
+        ends = [line.get("ended_on") or period.get("ended_on")]
+        if proposed_days:
+            # 手持ち日数と依頼日数は服用全体の内訳。期間の短縮は実際に変更した行で別に照合する。
+            start = line.get("started_on") or period.get("started_on")
+            proposed = prescriptions.period_end(start, proposed_days)
+            if proposed and ends[0] and proposed > ends[0]:
+                ends.append(proposed)
+            elif not proposed and proposed_days > (line.get("days") or 0):
+                ends.append(None)
+        if target and paper.has_untranscribed_special_schedule(target, line, [item for item, _ in exceptions],
+                                                              slots=expected.resolve_line_timings(line), ends=ends):
+            return paper.PAPER_SCHEDULE_UNTRANSCRIBED
+        if isinstance(comment, str) and schedule_text.daily_note_conflict(comment, ends):
+            return "schedule"
     if line.get("unreadable_direction"):
         return "unconfirmed"
     if line.get("line_kind") != "regular" or not line.get("daily_quantity") or not line.get("quantity_unit"):

@@ -957,13 +957,20 @@ def _paper_schedule_text_kinds(text, *, dose_range=True):
     if not isinstance(text, str):
         return set()
     compact = schedule_text.compact_note(text)
-    kinds = {kind for kind, pattern in _PAPER_SCHEDULE_TEXT if pattern.search(compact)}
+    kinds = set()
     if schedule_text.STOP.search(compact):
         kinds.add(("stop", compact))
     for part in schedule_text.clauses(compact):
+        if stated := schedule_text.stated_end(part):
+            kinds.add(("end", stated))
+            continue
         if key := schedule_text.spacing_key(part):
             kinds.add(key)
             continue
+        if schedule_text.has_course_limit(part):
+            kinds.add(("course_text", part))
+            continue
+        kinds.update(kind for kind, pattern in _PAPER_SCHEDULE_TEXT if pattern.search(part))
         if schedule_text.has_frequency(part, dose_range=dose_range):
             kinds.add(("frequency_text", part))
         if schedule_text.has_weekdays(part):
@@ -1013,18 +1020,24 @@ def _confirmed_schedule_kind(rule):
     return {"cycle": "drug_holiday", "alternating": "alternating", "titration": "taper"}.get(pattern)
 
 
-def has_untranscribed_special_schedule(target, line, schedules, *, slots):
+def has_untranscribed_special_schedule(target, line, schedules, *, slots, ends=()):
     """登録行とその対象期間・時点に絞った追加指示を照合する。原本から日程は生成しない。"""
     needed = _paper_schedule_kinds(target, dose_range=line.get("line_kind") != "topical")
     if not needed:
         return False
+    for kind in tuple(needed):
+        if isinstance(kind, tuple) and kind[0] == "end":
+            if not all(schedule_text.matches_end(kind[1], end) for end in ends or [line.get("ended_on")]):
+                return True
+            needed.remove(kind)
     transcribed = _transcribed_schedule_kinds(line)
     if schedules:
         # 同じ種類の用法補足があっても、一部の期間・時点だけの追加指示では原文を満たさない。
         transcribed.discard("alternate_day")
         transcribed = {kind for kind in transcribed if not isinstance(kind, frozenset)}
     # 回数や日数も指定した句は、同文の転記だけでは確定とみなさない。
-    needed -= {k for k in transcribed if not isinstance(k, tuple) or k[0] not in ("week_count", "interval")}
+    structured = ("week_count", "interval", "cycle", "course_text")
+    needed -= {k for k in transcribed if not isinstance(k, tuple) or k[0] not in structured}
     needed.difference_update(map(_confirmed_schedule_kind, schedules))
     return any(not schedule_text.matches_spacing(kind, line, schedules, slots) for kind in needed)
 

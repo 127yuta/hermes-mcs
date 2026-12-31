@@ -270,6 +270,14 @@ class _TextTimings:
         self.phases = {}
         self.reasons = reasons
         self.daily = None
+        self.ends = set()
+
+    def matches_end(self, end):
+        # 原文から期限を決めず、薬ごとの日程が出た段階で照合する。
+        if all(schedule_text.matches_end(stated, end) for stated in self.ends):
+            return True
+        _add(self.reasons, "free_text_non_daily")
+        return False
 
     def check(self, text, non_daily_code, conflict_code, unconfirmed_code, *, authoritative=False):
         if not text:
@@ -360,6 +368,9 @@ def _check_comment(item, slots, checks, reasons, rules, changes):
             named = changes[0].get(key) if len(changes) == 1 else None
             if match[3] != marker or (named or item.get(key)) != _SLOT_WORDS[match[2]]:
                 _add(reasons, "free_text_daily_unconfirmed")
+            continue
+        if stated := schedule_text.stated_end(part):
+            checks.ends.add(stated)
             continue
         if kind := schedule_text.spacing_key(part):
             if not schedule_text.matches_spacing(kind, item, rules, slots):
@@ -487,7 +498,7 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
         _add(reasons, "invalid_interval_days")
     if isinstance(direction, dict) and isinstance(direction.get("supplements"), list):
         _check_supplements(item, direction, checks, reasons, rules, slots)
-    return slots, source, checks.daily, rules
+    return slots, source, checks, rules
 
 
 def _resolve_dates(item: dict, reasons: list[str], max_days: int):
@@ -616,7 +627,7 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
     if (exclusion := _check_exclusion(item, direction, entry, matched)) is not None:
         return excluded(exclusion)
     matched_rules = [r for r in matched if r.get("kind") == "schedule"]
-    slots, timing_source, daily, rules = _resolve_timings(item, direction, entry, reasons, matched_rules, changes)
+    slots, timing_source, checks, rules = _resolve_timings(item, direction, entry, reasons, matched_rules, changes)
     if any(isinstance(value := rule.get("value"), dict) and value.get("pattern") == "prn_conditional" for rule in rules):
         return excluded("prn_conditional")
     if (pat := item.get("schedule_pattern")) not in (None, "daily"):
@@ -631,8 +642,9 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
     if rules or interval and interval > 1 or item.get("interruptions") or item.get("holds"):
         basis["timing_source"] = timing_source
         # 時点の範囲で除いた指示があっても、根拠を示す指示番号は付け直さない。
-        return _expand_courses(key, item, basis, slots, matched_rules, reasons, max_days, interval, changes, daily)
+        return _expand_courses(key, item, basis, slots, matched_rules, reasons, max_days, interval, changes, checks)
     starts_on, ends_on, span, start_basis, days_kind, end_derivation, truncated = _resolve_dates(item, reasons, max_days)
+    checks.matches_end(ends_on if end_derivation == "explicit_end" else None)
     basis.update(start_basis=start_basis, days_kind=days_kind, end_derivation=end_derivation, timing_source=timing_source)
     first_t, last_t = _bounds(item, changes, slots, starts_on, ends_on, reasons)
     if first_t and last_t and starts_on and starts_on == ends_on and SLOTS.index(first_t) > SLOTS.index(last_t):
@@ -846,16 +858,24 @@ def _checked_interval(line, direction, rules, slots, reasons):
 
 def fits_calendar_days(line, rules, slots, days):
     """剤を分ける前に、確定指示を変えずに短縮後の暦日数に収まるかを調べる。"""
-    if not rules:
+    if not rules and not line.get("comment"):
         return True
     if not 1 <= days <= _MAX_PLAN_DAYS_HARD:
         return False
     shortened = dict(line, days=days, ended_on=None, derived_end=None)
     reasons = []
-    direction, entry = _direction_and_entry(shortened, reasons)
     # 備考の終了日だけを短縮後の期間と照合する。確定済みの日程や登録する終了日は変えない。
     end = _resolve_dates(shortened, [], _MAX_PLAN_DAYS_HARD)[1]
-    _, _, daily, rules = _resolve_timings(dict(shortened, ended_on=end), direction, entry, reasons, rules, ())
+    if not rules:
+        # 追加指示がなくても、備考の期限や周期を短縮だけで取り除かない。
+        checks = _TextTimings(slots or (), line.get("per_day"), reasons)
+        _check_comment(shortened, slots, checks, reasons, (), ())
+        return checks.matches_end(end) and not reasons
+    direction, entry = _direction_and_entry(shortened, reasons)
+    _, _, checks, rules = _resolve_timings(dict(shortened, ended_on=end), direction, entry, reasons, rules, ())
+    if not checks.matches_end(end):
+        return False
+    daily = checks.daily
     interval = _checked_interval(shortened, direction, rules, slots, reasons)
     # 暦日だけの照合では、時点未入力や正式用法がないこと自体は不一致ではない。
     # 補足や備考に残る別の日程、時点や回数の矛盾は通常の服用予定と同じく保留する。
@@ -1009,7 +1029,7 @@ def _confirmed_rest(evidence):
     return bool(kinds & {"rest", "excluded"}) and not kinds & {"dose", "check"}
 
 
-def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval, changes, daily):
+def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval, changes, checks):
     # 行の服用日数は全時点を合わせた日付集合と照合する。交付日数は期間に変換しない。
     counts = [item.get("dose_days")]
     if item.get("days_kind") == "dose_days":
@@ -1064,6 +1084,10 @@ def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval, ch
         return result
     first = min(c["start"] for c in courses)
     last = max(c["end"] for c in courses)
+    if checks.ends:
+        recorded = any(c["end"] == last and c["derivation"] in expected._RECORDED_ENDS for c in courses)
+        if not checks.matches_end(last if recorded else None):
+            return result
     first_t, last_t = _bounds(item, changes, slots, first, last, reasons)
     if "schedule_boundary_unconfirmed" in reasons:
         return result
@@ -1084,8 +1108,8 @@ def _expand_courses(key, item, basis, slots, rules, reasons, limit, interval, ch
             days.setdefault(day, []).append(part)
     _course_gaps(courses, slots, days, until)
     schedule = _daily_evidence(days, slots, pending, rests, first, last, first_t, last_t, reasons)
-    if daily and any(_confirmed_rest(evidence) for evidence in days.values()):
-        _add(reasons, daily)
+    if checks.daily and any(_confirmed_rest(evidence) for evidence in days.values()):
+        _add(reasons, checks.daily)
         schedule = []
     if truncated and any(n is not None for n in counts):
         schedule = []

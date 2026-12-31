@@ -65,6 +65,54 @@ class PaperScheduleNoticeTests(TestCase):
             with self.subTest(text=text):
                 self.assertEqual(day_reasons(_rx(text)), ["", ""])
 
+    def test_cycle_lengths_and_start_side_must_be_confirmed_for_the_original_drug(self):
+        for note in ("7日服用7日休止", "7日服用、7日休薬"):
+            rx = _rx(note)
+            row = rx["lines"][0]
+            row.update(started_on="2027-01-01", ended_on="2027-01-14", timings=["morning"])
+            row["direction"]["supplements"] = [{"kind": "5", "text": note}]
+            self.assertEqual(day_reasons(rx), [HOLD, ""])
+            row["direction"]["supplements"] = []
+            value = {"pattern": "cycle", "on_days": 7, "off_days": 7, "phase": "on"}
+            rule = {"kind": "schedule", "targets": [{"scope": "rp", "number": 1}],
+                    "status": "confirmed", "value": value}
+            rx["instructions"] = [rule]
+            self.assertEqual(day_reasons(rx), ["schedule", ""])
+            for change in ({"on_days": 1}, {"off_days": 6}, {"phase": "unknown"}):
+                with self.subTest(note=note, change=change):
+                    rule["value"] = dict(value, **change)
+                    self.assertEqual(day_reasons(rx), [HOLD, ""])
+
+    def test_original_finish_must_agree_with_the_recorded_and_proposed_end(self):
+        rx = _rx("1/14で終了")
+        rx["lines"][0].update(started_on="2027-01-01", ended_on="2027-01-14")
+        for days in (5, 9, 14):
+            self.assertEqual(day_reasons(rx, proposed_days=days), ["", ""])
+        self.assertEqual(day_reasons(rx, proposed_days=21), [HOLD, ""])
+        del rx["lines"][0]["ended_on"]
+        self.assertEqual(day_reasons(rx, proposed_days=14), [HOLD, ""])
+
+    def test_unmatched_course_in_a_longer_direction_stays_on_its_own_row(self):
+        for note in ("朝食後7日服用7日休止", "服薬は７日間内服後、７日間休止", "朝食後1/8で終了"):
+            with self.subTest(note=note):
+                self.assertEqual(day_reasons(_rx(note)), [HOLD, ""])
+
+    def test_only_a_matching_daily_note_can_be_used_to_convert_quantity_into_days(self):
+        rx = _rx()
+        del rx["paper_origin"]
+        row = rx["lines"][0]
+        row.update(started_on="2027-01-01", ended_on="2027-01-14")
+        for note in ("1/14で終了", "1月14日まで服用", "薬局は7日休み", "来週受診"):
+            with self.subTest(note=note):
+                row["comment"] = note
+                self.assertEqual(day_reasons(rx), ["", ""])
+        for note in ("1/8で終了", "1/8まで", "隔日", "朝食後7日服用7日休止", "1日服用1日休み"):
+            with self.subTest(note=note):
+                row["comment"] = note
+                self.assertEqual(day_reasons(rx), ["schedule", ""])
+        row["comment"] = "1/14で終了"
+        self.assertEqual(day_reasons(rx, proposed_days=21), ["schedule", ""])
+
     def test_stated_finish_date_source_note_holds_the_untranscribed_drug(self):
         self.assertEqual(day_reasons(_rx("1/8で終了")), [HOLD, ""])
 

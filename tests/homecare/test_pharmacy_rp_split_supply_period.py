@@ -42,6 +42,14 @@ class SupplyPeriod(TestCase):
                 self.assertEqual(plan["lines"], [dict(baseline[0], **supply)])
                 self.assertEqual((plan["review"], plan["adjustments"][0]["prescribed_days"]), (["lines.1.period"], 21))
 
+    def test_recorded_limit_allows_using_the_supply_later_but_not_an_earlier_end(self):
+        for note in ("1/31で終了", "１月３１日まで服用"):
+            with self.subTest(note=note):
+                case = _new("A")
+                case["rx"]["lines"][0]["comment"] = note
+                self.assertEqual(_periods(_check(_with(case, {1: KEEP}))), [("A", 1, 21, "2027-01-11", END)])
+                _check(_with(case, {1: SHORT}), "adjustments.1.supply")
+
     def test_two_drugs_change_only_the_answered_row_and_keep_links(self):
         case = _new("AB")
         rx = case["rx"]
@@ -132,7 +140,7 @@ class SupplyPeriod(TestCase):
             "段階の補足": supplement("1", "合成の段階指示"),
             "未分類の補足": supplement("5", "合成の補足"),
             **{text: line(usage=text) for text in ("不定期", "合成用法", "隔日朝食後", "週1回月曜", "7日服用7日休薬", "漸減", "頓服")},
-            **{"備考の" + text: line(comment=text) for text in ("隔日", "月・水・金のみ", "透析日のみ")},
+            **{"備考の" + text: line(comment=text) for text in ("隔日", "月・水・金のみ", "透析日のみ", "7日服用・7日休み")},
             "時点と回数の矛盾": line(timings=["morning"]),
             "1日量なし": line(daily_quantity=None),
         }
