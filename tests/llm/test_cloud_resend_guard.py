@@ -1439,9 +1439,11 @@ def test_a_prebinding_receipt_outside_retention_cannot_settle_a_recent_result(tm
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         previous = _reserve(ledger, 'synthetic prompt', unit='semantic:1:abc123', owner={})
-        now = stamp + 62 * 86400 + 1
+        # Settle while the reservation is valid, then let only the reservation expire.
+        now = stamp + 62 * 86400
         _settled_success(ledger, previous)
         _make_prebinding_legacy(ledger, previous)
+        now += 1
         with pytest.raises(anthropic_client.AnthropicError) as caught:
             _reserve(ledger, 'synthetic prompt', unit='semantic:2:current',
                      owner=_semantic_owner('new-generation'))
