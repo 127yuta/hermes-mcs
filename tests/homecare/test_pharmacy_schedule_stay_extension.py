@@ -1,5 +1,6 @@
 """#1782 延長で増える服用日が入院と重なる試算の保留と、前回確定末日との暦日差。入力は全て合成。"""
 from unittest import TestCase
+from unittest.mock import patch
 
 import homecare_absences
 import test_pharmacy_schedule_proposal as proposal
@@ -21,8 +22,8 @@ class ScheduleStayExtension(TestCase):
         self.values = self.w.values(issued, drugs or [proposal._bid(days=days, start=start)])
 
     def stay(self, start, end=None, kind="hospital"):
-        homecare_absences.create(self.db, {"patient_id": self.w.pid, "kind": kind, "started_on": start,
-                                           "ended_on": end}, actor=self.w.actor)
+        return homecare_absences.create(self.db, {"patient_id": self.w.pid, "kind": kind, "started_on": start,
+                                                  "ended_on": end}, actor=self.w.actor)
 
     def request(self, days, position=1):
         return proposal._request(dict(position=position, days=days))
@@ -103,6 +104,89 @@ class ScheduleStayExtension(TestCase):
             self.assertFalse(again["validation"]["applicable"])
         with self.subTest("new preview"):
             self.assert_held(self.lookup(request), 2)
+
+    def test_change_to_a_hospital_stay_invalidates_the_shown_plan(self):
+        self.course()
+        day = "2027-01-15"
+        stay = self.stay(day, day, "overnight")
+        request = self.request(15)
+        shown = self.lookup(request)
+        self.assert_applicable(shown)
+        for change, hold in (({"kind": "hospital"}, True), ({"note": "合成の訂正"}, True),
+                             ({"started_on": "2027-01-10", "ended_on": "2027-01-14"}, False)):
+            with self.subTest(change=change):
+                stay = homecare_absences.update(self.db, stay["absence_id"], change,
+                                                expected_version=stay["version"], actor=self.w.actor)
+                fresh = self.lookup(dict(request, expected_revision=shown["revision"],
+                                         expected_recheck=shown["recheck"]))
+                self.assertTrue(fresh["validation"]["stale"])
+                self.assertFalse(fresh["validation"]["applicable"])
+                shown = self.lookup(request)
+                (self.assert_held if hold else self.assert_applicable)(shown)
+                self.assertNotIn("合成の訂正", str(shown))
+                self.assertNotIn("absence_id", str(shown))
+
+    def test_only_the_medicine_linked_to_discharge_is_held_on_the_last_day(self):
+        previous = self.w.create("2026-12-18", [proposal._bid(key, pos, days=14, start="2026-12-18")
+                                                for pos, key in enumerate(("A", "B"), 1)])
+        prior = proposal.prescriptions.confirm_periods(self.db, previous["prescription_id"],
+                                                      expected_version=previous["version"],
+                                                      registry=proposal.kit.REGISTRY, actor=self.w.actor)
+        self.stay("2027-01-10", "2027-01-15")
+
+        def save(**values):
+            return self.w.write("discharge.save", {"values": dict(values, patient_id=self.w.pid),
+                                                    "expected_version": 0})["record"]
+
+        event = save(hospital="合成病院", discharged_on="2027-01-15")
+        save(transition_id=event["root_id"], transition_version=event["version"], drug="合成薬",
+             prescription_id=prior["prescription_id"], prescription_version=prior["version"], position=1,
+             state="confirmed", instruction="変更なし", observed="合成現物", observed_source="職員",
+             used="未使用", use_source="本人", evidence="合成の退院指示")
+        self.course(drugs=[proposal._bid(key, pos, days=14) for pos, key in enumerate(("A", "B", "C"), 1)])
+        self.assert_held(self.lookup(self.request(15)))
+        self.assert_applicable(self.lookup(self.request(15, 2)), 2)
+        # 新しい薬Cは前回の行と照合できず、Bと同じ除外根拠はない。
+        self.assert_held(self.lookup(self.request(15, 3)), 3)
+
+    def test_readmission_alone_protects_new_medicine_until_its_own_stay_ends(self):
+        self.course()
+        request = self.request(28)
+        before = self.lookup(request)
+        self.assert_applicable(before)
+        record = {"patient_id": self.w.pid, "hospital": "合成病院",
+                  "discharged_on": "2026-12-28", "readmitted_on": "2027-01-12"}
+        header = self.w.write("discharge.save", {"values": record, "expected_version": 0})["record"]
+        current = self.lookup(dict(request, expected_revision=before["revision"], expected_recheck=before["recheck"]))
+        self.assertTrue(current["validation"]["stale"])
+        self.assert_held(self.lookup(request))
+        # 開始日の違う入院の末日を、再入院の末日に使わない。
+        stay = self.stay("2027-01-11", "2027-01-14")
+        self.assert_held(self.lookup(request))
+        homecare_absences.update(self.db, stay["absence_id"], {"started_on": "2027-01-12"},
+                                 expected_version=stay["version"], actor=self.w.actor)
+        self.assert_applicable(self.lookup(request))
+        # 再入院日を訂正したときは旧版の終了日で除外しない。
+        self.w.write("discharge.save", {"values": dict(record, readmitted_on="2027-01-16"),
+                                       "expected_version": header["version"], "root": header["root_id"]})
+        self.assert_held(self.lookup(request))
+
+    def test_no_previous_line_does_not_turn_an_unreadable_history_into_no_stay(self):
+        self.course()
+        with patch.object(homecare_absences, "for_patient", side_effect=RuntimeError):
+            result = self.lookup(self.request(28))
+        self.assertIn("history_unchecked", result["lines"][0]["reasons"])
+        self.assertFalse(result["validation"]["applicable"])
+
+    def test_first_prescription_loads_stays_by_patient_not_by_medicine(self):
+        lookups = []
+        for n in (1, 12):
+            self.course(drugs=[proposal._bid(chr(65 + pos), pos + 1, days=14) for pos in range(n)])
+            with patch.object(homecare_absences, "for_patient", wraps=homecare_absences.for_patient) as read:
+                self.assert_applicable(self.lookup(self.request(28)))
+            self.assertGreater(read.call_count, 0)
+            lookups.append(read.call_count)
+        self.assertEqual(lookups[0], lookups[1])
 
     def test_previous_end_difference_counts_calendar_days_from_the_confirmed_end(self):
         self.previous()

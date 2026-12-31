@@ -461,15 +461,40 @@ def _transitions(review, db, patient, reader, home):
               {"absence_id": row["absence_id"], "version": row["version"]})
 
 
-def _stay(review, boundaries, kind, start, end, ref, *, stale=False):
-    hospital = kind in ("hospital", "readmitted")
+def _stay_reasons(kind, start, end):
     reasons = ["visit_pause" if kind == "pause" else kind]
     if not end:
         reasons.append("open_end")
     elif end == start:
         reasons.append("same_day")
-    if hospital:
+    if kind in ("hospital", "readmitted"):
         reasons.append("check_inpatient_use")
+    return reasons
+
+
+def unmatched_hospital_periods(db, patient):
+    """前回の対応行がない薬には、入院の記録だけを薬別の絞り込みなしで照合する。"""
+    def fact(kind, start, end, reference):
+        return {"kind": "discharge", "reference": reference, "starts_on": start, "ends_on": end,
+                "timing": None, "period": True, "reasons": _stay_reasons(kind, start, end)}
+
+    stays = {}
+    findings = []
+    for row in homecare_absences.for_patient(db, patient):
+        if row["kind"] == "hospital":
+            stays[row["started_on"]] = row["ended_on"]
+            ref = {"absence_id": row["absence_id"], "version": row["version"]}
+            findings.append(fact("hospital", row["started_on"], row["ended_on"], ref))
+    for row in discharge.readmission_dates(db, patient):
+        day = row["readmitted_on"]
+        ref = {"transition_id": row["transition_id"], "transition_version": row["version"]}
+        findings.append(fact("readmitted", day, stays.get(day), ref))
+    return findings
+
+
+def _stay(review, boundaries, kind, start, end, ref, *, stale=False):
+    hospital = kind in ("hospital", "readmitted")
+    reasons = _stay_reasons(kind, start, end)
     if stale:
         reasons.append("evidence_changed")
     # Only a single, fully targeted actual discharge at this boundary can
