@@ -510,6 +510,12 @@ async function receiptBacklogFilterKeepsUnsavedEditor() {
     const pages = h.reads.filter(([route]) => route === "hc/pharmacy/receipts.entry-backlog");
     assert.equal(pages.at(-1)[1].assignment, undefined, "the held filter does not change pagination of the shown list");
     assert.ok(box.querySelector('[data-receipt-id="51"]'), "the next row of the shown filter is not skipped");
+    h.run("trackEditor")(form, false);
+    await box.refreshActor();
+    await settle();
+    const filtered = h.reads.filter(([route]) => route === "hc/pharmacy/receipts.entry-backlog").at(-1);
+    assert.equal(filtered[1].assignment, "mine", "saving or finishing the edit applies the held filter");
+    assert.equal(box.querySelector('[data-receipt-id="1"]'), null, "the row outside the new filter leaves the list");
   } finally {
     host.remove();
     h.model.receiptBacklogPlaces = priorPlaces;

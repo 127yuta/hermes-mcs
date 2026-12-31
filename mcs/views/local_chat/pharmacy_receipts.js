@@ -430,12 +430,17 @@ function receiptEntryBacklog(current, request = null) {
   if (request && Object.hasOwn(RECEIPT_BACKLOG_FILTERS, request.filter || "")) place.filter = request.filter || "";
   const box = el("section", null, "rx-entry-backlog actor-restricted", {"aria-label": "入力待ちの受取", hidden: true});
   const notice = el("p", "", "hc-quiet", {role: "status"});
-  let generation = 0, noticeText = "", todayArrival = request?.origin === "today" && !receiptBacklogResumeValid(request);
+  let generation = 0, noticeText = "", heldFilter, todayArrival = request?.origin === "today" && !receiptBacklogResumeValid(request);
 
   async function read(resume = null, focusFilter = false, nextFilter = undefined) {
     const turn = ++generation, actor = hc.actor, scope = careRangeGuard();
+    if (nextFilter !== undefined) heldFilter = nextFilter;
     if (preserveEditors(box, () => read(resume, focusFilter, nextFilter), "入力待ちの受取")) return;
-    if (nextFilter !== undefined) place.filter = nextFilter;
+    const chosen = nextFilter !== undefined ? nextFilter : heldFilter;
+    if (chosen !== undefined) {
+      place.filter = chosen;
+      heldFilter = undefined;
+    }
     const live = () => turn === generation && actor === hc.actor && scope() && box.isConnected;
     box.hidden = false;
     box.replaceChildren(el("p", "入力待ちの受取を確認しています…", "hc-quiet", {role: "status"}));
