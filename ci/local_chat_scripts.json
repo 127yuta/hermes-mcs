@@ -3092,6 +3092,7 @@
     "limitFacilityFields",
     "nextRoundLabel",
     "openFacilityResident",
+    "openFacilityRound",
     "restoreFacilityPlace",
     "showFacilities",
     "sortFacilityRows",
@@ -3118,6 +3119,7 @@
      "boardDay",
      "boardHeader",
      "boardStatus",
+     "careScopeGuard",
      "closingSession",
      "dayLabel",
      "facilityRef",
@@ -3230,6 +3232,7 @@
      "leaveEditors"
     ],
     "facilities.js": [
+     "openFacilityRound",
      "showFacilities"
     ],
     "schedule.js": [
@@ -4328,6 +4331,7 @@
      "hcMain",
      "hcScreen",
      "ledgerIdentity",
+     "longDay",
      "markPatient",
      "monthDates",
      "pickList",

@@ -16,7 +16,7 @@ const other = {staff_id: 2, staff_name: "合成 職員二"};
 // The moves are kept instead of followed, and ``land`` hands one to the visit screen as setScreen would.
 async function withLists(check, attrs = {}) {
   const hc = run("hc"), before = {...hc}, realNow = run("Date.now"), focused = document.activeElement;
-  const saved = Object.fromEntries(["api", "setScreen", "leaveEditors", "AbortController", "matchMedia"].map(name => [name, sandbox[name]]));
+  const saved = Object.fromEntries(["api", "hcPost", "reviewAction", "setScreen", "leaveEditors", "AbortController", "matchMedia"].map(name => [name, sandbox[name]]));
   const h = {hc, moves: [], reads: [], visits: [], rounds: [], meetings: [], answers: {}};
   h.page = () => hc.page;
   h.land = async (move = h.moves.at(-1)) => {
@@ -362,6 +362,47 @@ async function backToMonthAgain(h, data) {
   return document.activeElement;
 }
 
+// The morning round of the same facility and the round of another one are on the same day.
+async function checkRegisteredRound() {
+  await withLists(async h => {
+    const rows = [visit(31, {round_id: 3, start_time: "15:00"})], morning = [visit(21, {round_id: 2})], away = [visit(41, {round_id: 4})];
+    h.visits = [...morning, ...rows, ...away];
+    const saved = round(3, rows, {facility_id: 5, facility_name: "見本ホーム", unit_id: 6, start_time: "15:00"});
+    h.rounds = [round(2, morning, {facility_name: "見本ホーム"}), saved, round(4, away, {facility_id: 9})];
+    h.answers["hc/round-candidates"] = ({facility, unit, date}) => ({items: [{patient_id: 31, name: "合成 患者31", room_label: "301", absence_kind: null}],
+      facility_id: facility, facility_name: "見本ホーム", unit_id: Number(unit), unit_name: "南棟", round_date: date, digest: "synthetic"});
+    sandbox.reviewAction = async () => true;
+    const facility = {facility_id: 5, name: "見本ホーム", version: 1, active: 1, units: [{unit_id: 6, name: "南棟", active: 1}], residencies: [], contacts: []};
+    const register = async record => {
+      sandbox.hcPost = async () => ({ok: true, record, warnings: []});
+      const form = run("roundForm")(facility);
+      document.body.append(form);
+      h.hc.page = form;
+      form.querySelectorAll("input").find(node => node.type === "date").value = DAY;
+      form.querySelector("select").listeners.change();
+      await settle();
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      return form;
+    };
+    const form = await register(saved);
+    button(form, "登録した巡回を見る").onclick();
+    const focus = await h.land();
+    assert.match(content(focus), /見本ホーム[\s\S]*合成 患者31/);
+    assert.ok(focus.matches(".round-card"));
+    button(h.page(), "見本ホームの巡回の登録へ戻る").onclick();
+    assert.equal(h.moves.at(-1).screen, "facilities");
+    assert.deepEqual([h.hc.facilityView.id, h.hc.facilityView.panel, h.hc.facilityView.returning], [5, "plan", false]);
+    form.remove();
+    // An answer without the round can only offer the day, and says so.
+    const bare = await register({});
+    assert.equal(button(bare, "登録した巡回を見る"), null);
+    button(bare, "この日の訪問を見る").onclick();
+    assert.deepEqual({...h.moves.at(-1).options}, {date: DAY});
+    bare.remove();
+  });
+}
+
 module.exports = [
   collected("a list opens one visit whatever its staff or status", checkOneVisit),
   collected("a moved or missing visit is explained on its list", checkMovedOrMissing),
@@ -369,6 +410,7 @@ module.exports = [
   collected("a list opens one round", checkOneRound),
   collected("a round that cannot be shown leaves its reason", checkRoundNotFound),
   collected("the way back to the list", checkWayBack),
+  collected("a registered round is opened, not its day", checkRegisteredRound),
   collected("month lines name their visit", checkMonthLines),
   collected("the way back to the month", checkMonthReturn),
 ];

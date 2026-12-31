@@ -2461,13 +2461,23 @@ async function checkFacilityBoard() {
   assert.match(guide.querySelector("button").title, /MCSの部屋を対応付ける/);
   guide.querySelector("button").onclick();
   assert.deepEqual(moves.pop(), ["patients", {patient: 14, fromPatient: true, tab: "edit"}]);
-  // With a planned round, the summary opens that day's visits.
-  const planned = run('facilityCard({...facility, next_round: {round_date: "2026-11-20", start_time: "10:00", unit_name: "北棟"}}, [], "board", null)');
+  // With a planned round, the summary opens that round and comes back to its own line.
+  const planned = run('facilityCard({...facility, next_round: {round_id: 31, facility_id: facility.facility_id, round_date: "2026-11-20", start_time: "10:00", unit_name: "北棟"}}, [], "board", null)');
   await tick();
   const round = planned.querySelector(".facility-next-round");
   assert.equal(round.textContent, `次の施設訪問　${run('dayLabel("2026-11-20")')} 10:00　北棟`);
   round.onclick();
-  assert.deepEqual(moves.pop(), ["visits", {date: "2026-11-20"}]);
+  const [screen, {date, roundTarget, checkReturn}] = moves.pop();
+  assert.deepEqual([screen, date, roundTarget.roundId, roundTarget.facilityId, roundTarget.date, roundTarget.label],
+    ["visits", "2026-11-20", 31, run("facility.facility_id"), "2026-11-20", "見本ホームの巡回"]);
+  assert.equal(checkReturn.label, "見本ホームのボードへ戻る");
+  checkReturn.open();
+  assert.deepEqual(moves.pop(), ["facilities", {}]);
+  assert.equal(run("hc.facilityView.returning"), true);
+  assert.equal(run("hc.facilityView.back.round"), true);
+  run('restoreFacilityPlace')(planned, run("hc.facilityView.back"));
+  assert.equal(document.activeElement, round);
+  Object.assign(run("hc.facilityView"), {back: null, returning: false});
   // From 申し送り項目 the way back names that panel and keeps its day and unit.
   run('openFacilityResident(facility, 11, "", {day: "2026-11-19", unit: "5"})');
   assert.deepEqual(moves.pop(), ["patients", {patient: 11, fromPatient: true}]);

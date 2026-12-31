@@ -341,10 +341,29 @@ function facilityReturnAction(patientId) {
   };
   return [el("button", `${from.name}へ戻る`, "button facility-return", {type: "button", onclick: back})];
 }
+// Opens one round of this facility on its own day, where it is looked up again. ``panel`` is the part to come back to.
+function openFacilityRound(facility, {round_id, round_date, created_at, visits}, panel = "board") {
+  const current = careScopeGuard(), id = facility.facility_id, board = panel === "board";
+  const back = board ? {facility_id: id, round: true, scroll: scroller().scrollTop} : null;
+  const open = () => {
+    Object.assign(facilityPlace(), {id, panel, back, returning: board});
+    return setScreen("facilities");
+  };
+  return setScreen("visits", {date: round_date, checkReturn: {current, open, label: facility.name + (board ? "のボードへ戻る" : "の巡回の登録へ戻る")},
+    roundTarget: {date: round_date, roundId: round_id, facilityId: id, created: created_at,
+      visits: visits?.map(visit => visit.visit_id), label: `${facility.name}の巡回`, current}});
+}
 // After the return from a chart: the scroll position, and focus on the resident who was opened.
 function restoreFacilityPlace(host, back) {
   if (!back || !host.isConnected) return;
   if (back.scroll != null) scroller().scrollTop = back.scroll;
+  // The round may be over or cancelled by now. Its line still says what comes next.
+  if (back.round) {
+    const line = host.querySelector(".facility-next-round") || host.querySelector(".facility-board-summary");
+    if (line?.matches("p")) line.tabIndex = -1;
+    line?.focus({preventScroll: true});
+    return;
+  }
   const person = `[data-patient-id="${back.patient_id}"]`;
   host.querySelector(`.board-person${person}, .resident-name${person}`)?.focus({preventScroll: true});
 }
@@ -392,7 +411,7 @@ function facilityUnitSummary(unit, computed) {
   return parts.join("・");
 }
 // The whole facility in one line: waiting people and items, how many of them urgent, absent residents, next round.
-function facilityBoardSummary(data, nextRound) {
+function facilityBoardSummary(data, nextRound, facility = null) {
   const totals = data.totals || {}, rows = data.items || [];
   const line = el("p", null, "facility-board-summary");
   let parts = 0;
@@ -410,8 +429,8 @@ function facilityBoardSummary(data, nextRound) {
   if (nextRound === null) part(el("span", nextRoundLabel(null), "hc-quiet"));
   else if (nextRound) {
     const go = el("button", nextRoundLabel(nextRound), "text-button facility-next-round", {type: "button"});
-    go.setAttribute("aria-label", `${nextRoundLabel(nextRound)}　この日の訪問を開く`);
-    go.onclick = () => setScreen("visits", {date: nextRound.round_date});
+    go.setAttribute("aria-label", `${nextRoundLabel(nextRound)}　この巡回を開く`);
+    go.onclick = () => openFacilityRound(facility, nextRound);
     part(go);
   }
   return line;
@@ -490,7 +509,7 @@ function facilityBoardView(data, facility = null) {
   const tools = el("div", null, "board-tools", range);
   if (taken != null) tools.append(el("span", `MCS集計 ${postTime(taken)}時点`, "hc-quiet facility-board-taken"));
   tools.append(unitPick, waitingPick);
-  box.append(tools, facilityBoardSummary(data, facility && facility.active ? facility.next_round : undefined));
+  box.append(tools, facilityBoardSummary(data, facility && facility.active ? facility.next_round : undefined, facility));
   const notes = el("div", null, "facility-board-notes");
   if (!computed) notes.append(el("p", "確認項目の件数はまだ集計されていません。0件ではありません。", "visit-caution"));
   if (data.outside) notes.append(el("p", `MCS表示範囲外　${data.outside}人`, "hc-quiet"));
