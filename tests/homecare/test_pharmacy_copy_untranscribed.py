@@ -93,3 +93,28 @@ def test_differences_still_shown_with_confirmation_note(db):
     rows = copying.diff_lines(rx, selection)
     assert any("変わりはありません" not in row for row in rows[1:])
     assert any("転記が未確認の行があります" in row for row in rows)
+
+
+def test_end_in_confirmed_instruction_counts_as_transcribed():
+    line = {"rp_no": 1, "position": 1, "line_kind": "regular", "drug_code": "999999991",
+            "code_system": "mhlw_medicine", "days": 14, "usage": "1日1回 朝食後"}
+    rx = {"lines": [line],
+          "paper_origin": {"lines": [
+              {"origin_position": 1, "origin_key": "s-1", "drug_code": "999999991", "code_system": "mhlw_medicine",
+               "usage_supplements": [{"kind": "4", "text": "1月31日まで服用"}]}]},
+          "instructions": [{"kind": "schedule", "status": "confirmed", "origin": {"kind": "manual"},
+                            "targets": [{"scope": "prescription"}], "value": {"pattern": "daily"},
+                            "starts_on": None, "ends_on": "2027-01-31"}]}
+    # 確定済みの追加指示に入力した服用期限は転記済み。未入力なら未転記のまま。
+    assert copying._untranscribed_positions(rx) == []
+    assert copying._untranscribed_positions({**rx, "instructions": []}) == [1]
+
+
+def test_titration_increase_supplement_is_detected():
+    line = {"rp_no": 1, "position": 1, "line_kind": "regular", "drug_code": "999999991",
+            "code_system": "mhlw_medicine", "days": 14, "usage": "1日1回 朝食後"}
+    origin = {"lines": [
+        {"origin_position": 1, "origin_key": "s-1", "drug_code": "999999991", "code_system": "mhlw_medicine",
+         "usage_supplements": [{"kind": "5", "text": "漸増"}]}]}
+    rx = {"lines": [line], "paper_origin": origin, "instructions": []}
+    assert copying._untranscribed_positions(rx) == [1]

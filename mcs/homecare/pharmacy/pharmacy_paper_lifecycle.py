@@ -943,11 +943,11 @@ def _paper_targets(current, lines):
 
 
 PAPER_SCHEDULE_UNTRANSCRIBED = "paper_schedule_untranscribed"
-_PAPER_USAGE_SCHEDULE_KINDS = {"1": "taper", "3": "alternate_day"}
+_PAPER_USAGE_SCHEDULE_KINDS = {"1": "taper", "3": "alternate_day", "5": "taper"}
 _PAPER_SCHEDULE_TEXT = (
     ("alternate_day", schedule_text.ALTERNATE_DAY),
     ("drug_holiday", re.compile(r"休薬|服薬休止|服用休止")),
-    ("taper", re.compile(r"漸減")),
+    ("taper", re.compile(r"漸[減増]")),
     ("alternating", re.compile(r"交互")),
 )
 

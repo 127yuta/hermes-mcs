@@ -1172,7 +1172,8 @@ def _untranscribed_positions(rx):
             continue
         slots = expected.resolve_line_timings(line)
         rules = [rule for _, _, items in expected.timing_schedules(rx, pos, slots) for rule in items]
-        ends = (line["ended_on"],) if line.get("ended_on") else ()
+        # 服用期限は薬品行だけでなく確定済みの追加指示にも入力できる。どちらかに写されていれば転記済みとみなす。
+        ends = tuple(dict.fromkeys(filter(None, [line.get("ended_on"), *(rule.get("ends_on") for rule in rules)])))
         if paper.has_untranscribed_special_schedule(target, line, rules, slots=slots, ends=ends):
             out.append(pos)
     return out
