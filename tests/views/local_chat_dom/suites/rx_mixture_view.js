@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {button, content, document, settle} = require("../runtime");
-const {rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness} = require("../rx_support");
+const {rxChecked, rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness} = require("../rx_support");
 const {collected, whenPharmacy} = require("../registry");
 
 const quantity = (amount, unit = "g", basis = "product", meaning = "total") => ({amount, unit, basis, meaning});
@@ -1161,7 +1161,253 @@ async function checkMixtureOtherMaterial() {
   } finally {form.remove(); h.restore();}
 }
 
+// J05: left and right use the same products. The second instruction lists
+// its materials in reverse order and blank form rows are not sent.
+async function topicalCorrection(test, pharmacist = true, prepare) {
+  const h = rxWorkspaceHarness({pharmacist}), rx = mixedRecord();
+  rx.instructions[2].value.finish_quantity.amount = "3";
+  prepare?.(rx);
+  const form = h.run("rxForm")(1, rx, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form, row = grid.rows()[3];
+    grid.insertRow(grid.rps()[0], null, grid.rows()[0]);
+    const check = {instruction_no: 2, line_no: 4, binding: "原料 4 / 版 3", comparison: "partial"};
+    const submit = async (checks, review) => {
+      h.writes["pharmacy/prescription.preview"] = body => rxChecked(body,
+        checks === undefined ? {} : {mix_recheck: checks});
+      let failure;
+      h.review(options => {
+        try {return review ? review(options) : null;}
+        catch (error) {failure = error; return null;}
+      });
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      if (failure) throw failure;
+    };
+    await test({h, form, grid, rx, row, check, submit});
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkTopicalPartial(pharmacist) {
+  await topicalCorrection(async ({h, form, grid, row, check, submit}) => {
+    const original = JSON.parse(JSON.stringify(grid.collectInstructions()));
+    h.type(grid.table, "25", row.inputs.amount);
+    assert.match(content(grid.instructionTarget(2)), /保存前に配合量を確認/);
+    assert.equal(grid.mixPlan().changes.size, 0);
+    let visits = 0;
+    const review = ({controls, collect}) => {
+      const parts = controls.filter(node => node.querySelector?.('[name="mix_recheck_2_4"]'));
+      assert.equal(parts.length, 1);
+      assert.match(content(parts[0]), /追加指示2.*4行目.*合成軟膏B.*前腕（右）.*処方量25gのうち20gを使う/s);
+      assert.doesNotMatch(content(parts[0]), /合成軟膏A|前腕（左）|原料 4 \/ 版/);
+      const box = parts[0].querySelector("input");
+      assert.ok(box.required && !box.checked);
+      assert.match(box.getAttribute("aria-label"), /4行目.*処方量 25g.*製剤量 20g/s);
+      assert.equal(collect(), null);
+      box.checked = true;
+      return ++visits === 1 ? null : collect();
+    };
+    await submit([check], review);
+    assert.equal(visits, 1);
+    assert.equal(h.updated().length, 0);
+    await submit([check], review);
+    assert.equal(visits, 2);
+    assert.equal(h.updated().length, 1);
+    const sent = h.updated()[0][1];
+    assert.equal(sent.values.lines[3].dosage.amount, "25");
+    assert.deepEqual(sent.values.instructions, original);
+    assert.equal(sent.values.mix_recheck, undefined);
+    assert.deepEqual(sent.mix_recheck, [{instruction_no: 2, line_no: 4, binding: check.binding, decision: "partial"}]);
+    assert.ok(h.posts.filter(([path]) => path.endsWith(".preview")).every(([, body]) => !body.mix_recheck));
+  }, pharmacist);
+}
+
+async function checkTopicalReturn(blocked, fromTable = false) {
+  await topicalCorrection(async ({h, form, grid, row, check, submit}) => {
+    h.type(form, blocked ? "15" : "25", row.inputs.amount);
+    await submit([{...check, comparison: blocked ? "exceeds" : "partial"}], ({controls}) => {
+      if (fromTable) mixture(reviewTable(controls), 2).querySelectorAll(".rx-mix-component")[1].click();
+      else button(controls.find(node => node.querySelector?.('[name="mix_recheck_2_4"]')), "4行目の原料を直す").click();
+      return null;
+    });
+    assert.equal(h.reviews.length, blocked ? 0 : 1);
+    assert.equal(h.updated().length, 0);
+    assert.ok(grid.instructionInput, "the review returned to the live instruction editor");
+    assert.equal(document.activeElement.name, "ix_line_4_quantity_amount");
+    assert.equal(document.activeElement.value, "20");
+    if (blocked) assert.match(content(grid.instructionPanel), /処方量 15g.*配合量が処方量を超え/s);
+    h.type(form, "14");
+    button(grid.instructionPanel, "指示を反映").click();
+    const orders = grid.collectInstructions();
+    assert.equal(orders[1].value.components.find(c => c.line_no === 4).quantity.amount, "14");
+    assert.equal(orders[0].value.components[0].quantity.amount, "20");
+    await submit(undefined, ({collect}) => collect());
+    assert.equal(h.updated().length, 1);
+    assert.ok(!Object.hasOwn(h.updated()[0][1], "mix_recheck"));
+  });
+}
+
+async function checkTopicalSubset() {
+  await topicalCorrection(async ({h, form, grid, row, check, submit}) => {
+    const other = grid.rows().find(r => r.inputs.drug_name.value === "合成軟膏C");
+    h.type(form, "8", other.inputs.amount);
+    assert.equal(grid.displayRx().instructions[1].stale, "", "the other drug is in the RP but not in the mixture");
+    assert.equal(grid.collectInstructions()[1].value.components.length, 2);
+    const unit = other.inputs.unit.value;
+    h.type(form, "mL", other.inputs.unit);
+    assert.equal(grid.displayRx().instructions[1].stale, "");
+    h.type(form, unit, other.inputs.unit);
+    h.type(form, "25", row.inputs.amount);
+    assert.equal(grid.displayRx().instructions[1].stale, "amount");
+    form.querySelector('[data-rx-view="prep"]').click();
+    assert.match(content(form.querySelector(".rx-view-body")), /保存前に配合量を確認/);
+    const materials = form.querySelectorAll(".rx-view-rule").flatMap(rule => rule.querySelectorAll(".rx-mix-component"));
+    assert.equal(materials.length, 2);
+    const selected = materials.find(node => node.rxViewRef.component.source === row);
+    assert.ok(selected);
+    selected.click();
+    assert.equal(document.activeElement.name, "ix_line_4_quantity_amount");
+    button(grid.instructionPanel, "やめる").click();
+    await settle();
+    form.querySelector('[data-rx-view="order"]').click();
+    const revisit = () => submit([check], ({controls}) => {
+      button(controls.find(node => node.querySelector?.('[name="mix_recheck_2_4"]')), "4行目の原料を直す").click();
+      return null;
+    });
+    await revisit();
+    assert.equal(document.activeElement.name, "ix_line_4_quantity_amount");
+    button(grid.instructionPanel, "指示を反映").click();
+    assert.ok(!grid.instructionInput);
+    await revisit();
+    assert.equal(h.reviews.length, 2);
+    assert.equal(h.updated().length, 0);
+    assert.ok(grid.instructionInput, "a subset of the RP still has an editable material");
+    assert.equal(document.activeElement.name, "ix_line_4_quantity_amount");
+    assert.equal(document.activeElement.value, "20");
+    button(grid.instructionPanel, "指示を反映").click();
+    h.type(form, "合成軟膏D", other.inputs.drug_name);
+    assert.equal(grid.displayRx().instructions[1].stale, "target", "a replacement still changes the target");
+  }, true, rx => {
+    rx.instructions.length = 2;
+    rx.instructions[1].targets = [{scope: "rp", number: 2}];
+    rx.mixes.length = 1;
+    rx.lines.length = 4;
+    rx.lines.push({...rx.lines[2], drug_name: "合成軟膏C", drug_code: "690000003"});
+    for (const line of rx.lines.slice(2)) Object.assign(line, {mixing: false, mix_no: null});
+    rx.rp_numbers = rx.lines.map(line => line.rp_no);
+    rx.prep_groups = [];
+  });
+}
+
+async function checkTopicalTubes() {
+  for (const other of [null, quantity("1", "本", "product", "single"), quantity("1", "本", "ingredient")]) {
+    await topicalCorrection(async ({h, grid, row, check, submit}) => {
+      h.type(grid.table, "2", row.inputs.amount);
+      await submit([{...check, comparison: "exceeds"}]);
+      assert.equal(h.updated().length, 0);
+      assert.equal(document.activeElement.name, "ix_line_4_tube_count");
+      assert.equal(document.activeElement.value, "3");
+      assert.match(content(grid.instructionPanel), /処方量 2本.*チューブ数 3本.*配合量が処方量を超え/s);
+      if (other) assert.equal(grid.instructionPanel.querySelector('[name="ix_line_4_quantity_amount"]').value, "1");
+    }, true, rx => {
+      const material = rx.instructions[1].value.components[0];
+      if (other) material.quantity = other;
+      else delete material.quantity;
+      material.tube_count = 3;
+      Object.assign(rx.lines[3].dosage, {amount: "3", unit: "本"});
+    });
+  }
+}
+
+async function checkTopicalGroupRatio() {
+  await topicalCorrection(async ({h, form, grid, submit, check}) => {
+    h.type(grid.table, "25", grid.rows()[2].inputs.amount);
+    const issues = h.run("rxProblems")(form);
+    grid.refreshHeads(issues);
+    const warnings = issues.map(issue => issue.text).join(" ");
+    assert.match(warnings, /元の混合1.*原本の比率.*入力に反映/);
+    assert.ok(grid.mixPlan().changes.has(1));
+    const original = grid.legend.querySelectorAll(".rx-prep-edit").find(node => node.textContent.includes("元の混合1"));
+    assert.ok(original, content(grid.legend));
+    original.click();
+    assert.equal(grid.prepPanel.querySelector('[name="prep_ratio"]').value, "１：２");
+    button(grid.prepPanel, "入力に反映").click();
+    assert.match(content(grid.instructionTarget(1)), /保存前に配合量を確認/);
+    await submit([{...check, instruction_no: 1, line_no: 2}], ({controls, collect}) => {
+      controls.find(node => node.querySelector?.('[name="mix_recheck_1_2"]')).querySelector("input").checked = true;
+      return collect();
+    });
+    assert.equal(h.updated().length, 1);
+    const body = h.updated()[0][1];
+    assert.equal(body.values.mixes[0].ratio_text, "１：２");
+    assert.equal(body.values.instructions[0].value.components[0].quantity.amount, "20");
+    assert.equal(body.mix_recheck[0].line_no, 2);
+  });
+}
+
+async function checkTopicalAlternatives() {
+  await topicalCorrection(async ({h, form, grid, row, submit, check}) => {
+    h.type(grid.table, "25", row.inputs.amount);
+    h.type(grid.table, "mL", grid.rows()[3].inputs.unit);
+    grid.rows()[3].amountCheck.onclick();
+    const other = {...check, line_no: 3, comparison: "unknown", binding: "別の原料"};
+    assert.deepEqual(Array.from(h.run("rxProblems")(form), issue => issue.text), []);
+    await submit([other, check], ({controls, collect}) => {
+      const fields = controls.filter(node => node.querySelector?.(".rx-confirm-material"));
+      assert.equal(fields.length, 2);
+      assert.match(content(fields[0]), /10mL.*量の大小を比較できません.*原本で照合した/s);
+      assert.match(content(fields[1]), /チューブ.*処方量の一部だけを使う/s);
+      assert.doesNotMatch(content(fields[1]), /20g/);
+      fields[1].querySelector("input").checked = true;
+      assert.equal(collect(), null);
+      fields[0].querySelector("input").checked = true;
+      return collect();
+    });
+    assert.equal(h.reviews.length, 1, content(form).slice(-450));
+    assert.equal(h.updated().length, 1);
+    const body = h.updated()[0][1];
+    assert.deepEqual(body.mix_recheck.map(v => [v.line_no, v.decision, v.binding]),
+      [[3, "confirmed", other.binding], [4, "partial", check.binding]]);
+  }, true, rx => {delete rx.instructions[1].value.components[0].quantity;});
+}
+
+async function checkTopicalGuard() {
+  await topicalCorrection(async ({h, form, grid, row, check, submit}) => {
+    h.type(form, "25", row.inputs.amount);
+    for (const bad of [[check, check], [{...check, binding: ""}], [{...check, line_no: 1}],
+      [{...check, comparison: "other"}], [{...check, instruction_no: 3, line_no: 6}]]) {
+      await submit(bad);
+      assert.equal(h.reviews.length, 0);
+      assert.match(content(form), /外用混合の原料と処方量を照合できません/);
+    }
+    await submit([check], ({controls, collect}) => {
+      const section = controls.find(node => node.querySelector?.('[name="mix_recheck_2_4"]'));
+      section.querySelector("input").checked = true;
+      h.model.actor = 2;
+      return collect();
+    });
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.updated().length, 0);
+    h.type(form, "合成軟膏C", row.inputs.drug_name);
+    assert.ok(grid.mixPlan().changes.has(2));
+    assert.match(content(grid.instructionTarget(2)), /対象を再確認/);
+  });
+}
+
 module.exports = [
+  ...[true, false].map(pharmacist => whenPharmacy(collected(
+    "外用混合の部分使用を変更した原料だけで確認し、戻った後は指定し直す " + (pharmacist ? "薬剤師" : "事務"),
+    () => checkTopicalPartial(pharmacist)))),
+  whenPharmacy(collected("配合量が処方量を超えた原料の欄へ戻り、訂正後は確認を使い回さない", () => checkTopicalReturn(true))),
+  whenPharmacy(collected("保存前の確認から空行や同名薬を飛ばして該当する配合量を直す", () => checkTopicalReturn(false))),
+  whenPharmacy(collected("処方量の変更後も保存前の調剤別から同じ原料を直す", () => checkTopicalReturn(false, true))),
+  whenPharmacy(collected("剤の一部だけに配合量を書いた指示を反映後も、保存前の再照合から同じ原料に戻る", checkTopicalSubset)),
+  whenPharmacy(collected("処方した本数を超えるときはチューブ数を直す", checkTopicalTubes)),
+  whenPharmacy(collected("所属の違う原料、重複した照合、権限変更や薬の差し替えは保存しない", checkTopicalGuard)),
+  whenPharmacy(collected("原文の混合比を先に照合し、変更した原料だけに部分使用を明示する", checkTopicalGroupRatio)),
+  whenPharmacy(collected("異なる単位やチューブの記載を換算せず、原料ごとの確認を全件求める", checkTopicalAlternatives)),
   whenPharmacy(collected("別の指示を開く操作は編集中の指示を示し、その欄へ移れる", checkMixtureOtherEditor)),
   whenPharmacy(collected("編集中の指示の別の原料を直すと、その薬の量の欄へ移る", checkMixtureOtherMaterial)),
   whenPharmacy(collected("原料を直す欄を開いたまま薬や用法、日数が変わると反映と削除を止める", checkMixtureStaleEditor)),
