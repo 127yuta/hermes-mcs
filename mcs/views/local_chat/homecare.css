@@ -1803,6 +1803,7 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 .symptom-comparison .symptom-row-actions > details { margin: 0; border: 0; padding: 0; }
 .symptom-comparison .symptom-row-actions > details[open] { flex-basis: 100%; }
 .symptom-comparison,
+.coop-queue,
 .hc-section-body:has(> .visit-records),
 [data-register-section="problems"] > .hc-section-body,
 [data-register-section="cooperation"] > .hc-section-body { container: register-rows / inline-size; }
@@ -1827,8 +1828,11 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
   .visit-records .hc-open > td:nth-child(5)::before { content: "次回"; }
   .hc-table .hc-key { flex-basis: 100%; min-width: 0; }
   [data-register-section="cooperation"] .hc-key { white-space: normal; overflow-wrap: anywhere; }
-  [data-register-section="cooperation"] tr.register-search-hit { padding-inline: var(--space-8); background: var(--accent-soft); }
-  [data-register-section="cooperation"] .hc-toggle { min-height: var(--size-44); }
+  .coop-queue .hc-table td:first-child { flex-basis: 100%; }
+  .coop-queue .hc-table td { overflow-wrap: anywhere; }
+  .coop-queue tr.register-search-hit > td { background: transparent; }
+  :is([data-register-section="cooperation"], .coop-queue) tr.register-search-hit { padding-inline: var(--space-8); background: var(--accent-soft); }
+  :is([data-register-section="cooperation"], .coop-queue) .hc-toggle { min-height: var(--size-44); }
   .hc-toggle { font-size: var(--fs); }
   .hc-clip { max-width: 100%; }
   .hc-table tr.hc-form-row { display: block; padding: 0; }

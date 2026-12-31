@@ -859,10 +859,8 @@ function coopOfferScopeReturn(back, current, sameScreen) {
     el("span", `範囲を「全体」に切り替えて開きました（元の範囲は「${name}」）。`), restore));
 }
 function coopPatientButton(row) {
-  const cell = el("td");
-  cell.append(...coopScopedOpen(row.patient_name || `患者${row.patient_id}`, scopeAllowsPatient(row.patient_id),
+  return el("span", null, "", ...coopScopedOpen(row.patient_name || `患者${row.patient_id}`, scopeAllowsPatient(row.patient_id),
     () => openCoopPatient(row.patient_id), {patientId: row.patient_id}));
-  return cell;
 }
 async function showCooperationScreen(options = {}) {
   const current = hcScreen(); markPatient(null);
@@ -967,7 +965,7 @@ async function showCooperationScreen(options = {}) {
     const enrollmentRows = rowTable(["患者", "管理番号", "状態", "記録の確認"], {label: "制度利用の患者"});
     for (const row of enrollments.items) {
       const line = el("tr"), issues = [...coopChecklist(row), ...(row.profile_missing || [])];
-      line.append(coopPatientButton(row), el("td", row.management_no || "未登録", row.management_no ? null : "visit-caution"),
+      line.append(el("td", null, "", coopPatientButton(row)), el("td", row.management_no || "未登録", row.management_no ? null : "visit-caution"),
                   el("td", COOP_STATUS[row.status] || row.status),
                   el("td", issues.length ? coopMissingText(issues) : "記録あり", issues.length ? "visit-caution" : null));
       enrollmentRows.body.append(line);
@@ -984,13 +982,12 @@ async function showCooperationScreen(options = {}) {
     const prior = workRowsById.get(row.case_id);
     if (prior && prior.version >= row.version) return document.createDocumentFragment();
     prior?.line.remove();
-    const line = el("tr");
+    const line = plainRow([coopPatientButton(row), coopStateText(row), row.requested_at ? coopTime(row.requested_at) : "—",
+      row.reason || row.request_details || "—"]);
     workRowsById.set(row.case_id, {version: row.version, line});
-    line.append(coopPatientButton(row), el("td", coopStateText(row)), el("td", row.requested_at ? coopTime(row.requested_at) : "—"),
-                el("td", row.reason || row.request_details || "—"));
     return line;
   };
-  const workBody = el("div");
+  const workBody = el("div", null, "coop-queue");
   const sameWorkHistory = (first, next) => first.history_revision && first.history_revision === next.history_revision;
   const drawWork = (changed = false) => {
     const nodes = [el("p", "依頼中は可否回答、引受け済は訪問後報告を確認してください。MCSで緊急度が高いものは電話連絡も確認します。", "hc-note")];
@@ -1051,24 +1048,22 @@ async function showCooperationScreen(options = {}) {
   const workCard = card("滞留の確認", [workBody], {wide: true});
 
   const unlinkedRow = (event, offset) => {
-    const line = el("tr");
-    const first = el("td");
+    const first = el("span");
     const {project_id: projectId, event_id: eventId} = event;
     first.append(...coopScopedOpen(`テンプレート${event.template_no}`, scopeAllowsProject(event.project_id),
       () => openMcs(projectId).catch(fail), {projectId, returnToList: allowFocus => setScreen("pharmacy.cooperation", {
         month: place.month, unlinkedReturn: Number.isSafeInteger(eventId) && eventId > 0 ? {eventId, projectId, offset, allowFocus} : null,
       })}));
-    const excerpt = el("td", COOP_EVENT_KIND[event.event_kind] || "MCS投稿");
+    const excerpt = el("div", COOP_EVENT_KIND[event.event_kind] || "MCS投稿");
     if (event.body_excerpt?.trim()) {
       excerpt.append(el("details", null, "coop-excerpt", el("summary", "原文の抜粋"), el("p", event.body_excerpt)));
     } else excerpt.append(el("span", "　抜粋なし", "hc-quiet"));
-    line.append(first, el("td", event.posted_at ? coopTime(event.posted_at) : "—"),
-                el("td", event.organization || event.sender_name || "—"), excerpt);
-    return line;
+    return plainRow([first, event.posted_at ? coopTime(event.posted_at) : "—",
+      event.organization || event.sender_name || "—", excerpt]);
   };
   const linkReview = el("button", "MCSの対応付けを確認", "text-button"); linkReview.type = "button";
   linkReview.onclick = () => setScreen("patients", {section: "links"});
-  const unlinkedBody = el("div");
+  const unlinkedBody = el("div", null, "coop-queue");
   const drawUnlinked = () => {
     let postTarget;
     const intro = el("p", "自動登録された患者は「登録内容」の「MCS の患者」で対応付けを確認してください。次の定期処理で案件に反映します。カルテや返信先の患者が異なる投稿と、施設の共用部屋の投稿は対象外です。", "hc-note");
@@ -1092,7 +1087,7 @@ async function showCooperationScreen(options = {}) {
         postTarget = line;
         line.classList.add("register-search-hit");
         line.tabIndex = -1;
-        line.firstElementChild.append(el("span", "元の投稿", "hit-reason"));
+        line.firstElementChild.prepend(el("div", "元の投稿", "hit-reason"));
       }
       return line;
     };
@@ -1131,7 +1126,7 @@ async function showCooperationScreen(options = {}) {
     const rows = rowTable(["患者", "状態", "10割相当", "交通費", "精算額", "精算状態"], {label: "月次精算"});
     for (const row of data.items) {
       const line = el("tr");
-      line.append(coopPatientButton(row), el("td", `${COOP_CASE_STATUS[row.status] || row.status}${row.management_no ? `・管理番号${row.management_no}` : ""}`),
+      line.append(el("td", null, "", coopPatientButton(row)), el("td", `${COOP_CASE_STATUS[row.status] || row.status}${row.management_no ? `・管理番号${row.management_no}` : ""}`),
                   el("td", row.base_amount == null ? `提案${row.suggested_base_amount ? row.suggested_base_amount.toLocaleString() : "—"}円` : coopYen(row.base_amount)),
                   el("td", coopYen(row.transport_amount)), el("td", row.settlement_amount == null ? "—" : coopYen(row.settlement_amount)));
       const state = el("td"); state.append(el("span", COOP_SETTLEMENT_STATUS[row.settlement_status] || row.settlement_status), " ", settlementActions(row, update));

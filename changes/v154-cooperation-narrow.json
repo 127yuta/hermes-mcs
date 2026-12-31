@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "在宅協力の案件と投稿を狭い画面でも行ごとに読めるようにする",
+  "summary": "在宅協力の「対応」で、文字を拡大したときも患者名や投稿の種類を先に表示し、日時と内容は画面の幅に合わせて折り返します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "読み上げに使う表の見出しとセルの関係を保ち、元の投稿には目印を添えます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/pharmacy_cooperation.js",
+    "tests/views/local_chat_dom/suites/cooperation.js",
+    "ci/local_chat_scripts.json"
+  ]
+}

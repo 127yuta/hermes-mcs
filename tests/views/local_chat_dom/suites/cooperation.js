@@ -1855,6 +1855,8 @@ async function checkCoopScopeReturn(run, main) {
     await settle();
     assert.ok(origin(), "the post on page three is visible on return");
     assert.equal(document.activeElement, origin());
+    assert.equal(origin().getAttribute("role"), "row");
+    assert.deepEqual(Array.from(origin().children, cell => cell.getAttribute("role")), Array(4).fill("cell"));
     assert.match(content(origin()), /元の投稿/);
     assert.match(content(origin()), /再読取後/);
     assert.deepEqual(reads, [0, 50, 100, 0, 100]);
