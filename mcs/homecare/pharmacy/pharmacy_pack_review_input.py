@@ -10,7 +10,7 @@ import pharmacy_dispensing_sources as sources
 import pharmacy_home_observations as home
 from pharmacy_medication_changes import load_courses
 import pharmacy_pack_review_scope as pack_scope
-from pharmacy_regular_history import transfer_only_editions
+import pharmacy_regular_history as history
 
 _EDITION = ("prescription_id", "version")
 
@@ -41,7 +41,7 @@ def _related(db, patient, key):
 
 def _orders(db, patient, origins):
     marks, args = in_values(sorted(origins))
-    return db.execute(f"""
+    rows = db.execute(f"""
         SELECT o.patient_id,o.prescription_id,o.content_version,o.content_digest,
                min(o.status='cancelled') AS cancelled,
                CASE WHEN o.content_version=p.version THEN p.instruction_version ELSE (
@@ -51,7 +51,13 @@ def _orders(db, patient, origins):
         FROM pharmacy_dispensing_orders o JOIN pharmacy_prescriptions p USING(patient_id,prescription_id)
         WHERE o.patient_id=? AND o.prescription_id IN ({marks})
         GROUP BY o.patient_id,o.prescription_id,o.content_version,o.content_digest
-        ORDER BY o.prescription_id,o.content_version""", (patient, *args))
+        ORDER BY o.prescription_id,o.content_version""", (patient, *args)).fetchall()
+    # 登録時に作られた未着手の指図は、同じ処方の一部調剤で確かめた包の根拠を消さない。
+    # 未着手しかない処方と、版か照合値の片方だけが欠けた指図は未確認のままにする。
+    started = {r["prescription_id"] for r in rows if not r["cancelled"]
+               and r["content_version"] is not None and r["content_digest"] is not None}
+    return (r for r in rows if r["prescription_id"] not in started
+            or r["content_version"] is not None or r["content_digest"] is not None)
 
 
 def _content(course):
@@ -116,21 +122,64 @@ def _positions(old, following, links, targets, sparse):
     return [] if sparse else [line["position"] for line in old["lines"]]
 
 
+def _same_instruction_groups(db, patient, key, live, records):
+    """転院の追記だけが違う版の組を、過去の版を起点にしても調べる。判定は処方の指示の履歴と同じ。
+
+    現行版からさかのぼるだけでは、後の訂正より前の版どうしを比べられない。"""
+    proven = set()
+    for latest in range(live["version"], 1, -1):
+        head = live if latest == live["version"] else records.get(latest)
+        if latest in proven or not head:
+            continue
+        # 直前の版から連続する区間は transfer_only_editions が一度にたどる。
+        previous = {(key, latest - 1)}
+        same = history.transfer_only_editions(db, patient, {key: head}, previous, audits={key: records})
+        if same:
+            group = frozenset({latest, *(version for _, version in same)})
+            proven |= group
+            yield group
+
+
 def _mark_same_instructions(db, patient, courses, audits, editions):
-    """転院の追記だけが違う版に、同じ指示の版番号を持たせる。判定は処方の指示の履歴と同じ。"""
-    previous = {(key, version) for key, live in courses.items() for version in range(1, live["version"])}
-    same = defaultdict(set)
-    for key, version in transfer_only_editions(db, patient, courses, previous, audits=audits):
-        same[key].update((version, courses[key]["version"]))
-    for key, versions in same.items():
-        for version in versions & editions[key].keys():
-            editions[key][version] = dict(editions[key][version], _same_instruction_versions=frozenset(versions))
+    """転院の追記だけが違う版に、同じ指示の版番号を持たせる。"""
+    for key, live in courses.items():
+        if live.get("voided_at") is not None:
+            continue
+        for group in _same_instruction_groups(db, patient, key, live, audits.get(key, {})):
+            for version in group & editions[key].keys():
+                editions[key][version] = dict(editions[key][version], _same_instruction_versions=group)
+
+
+def _instruction_content(records, version, live):
+    """内容を比べられる版の処方内容。記録の欠落・破損・現行の行との食い違いは None。"""
+    record = records.get(version)
+    if (not record or not history.readable_changes({version: record})
+            or any("timings" not in line or line.get("unreadable_direction") for line in record["lines"])):
+        return None
+    content = history._course_and_transfers(record)
+    if version == live["version"] and content != history._course_and_transfers(live):
+        return None
+    return content[0]
+
+
+def _mark_instruction_contents(courses, audits, editions):
+    """版の違う調剤を外してよいかを呼出し側が判定できるように、各版の内容を現行版に持たせる。"""
+    for key, live in courses.items():
+        current = live["version"]
+        if current > 1:
+            contents = {v: _instruction_content(audits.get(key, {}), v, live) for v in range(1, current + 1)}
+            editions[key][current] = dict(editions[key][current], _instruction_contents=contents)
 
 
 def load_editions(db, patient, courses, observations):
     """調剤時の版の行だけを照合する。訂正で詰めた番号を観察の保存位置には使わない。"""
     limits = {key: item["version"] for key, item in courses.items() if item["version"] > 1}
     archives = impact.audit_batch(db, patient, limits, prior_positions=True)
+    for records in archives.values():
+        for version, record in list(records.items()):
+            if (record.get("unreadable_targets") or not isinstance(record.get("paper_origin") or {}, dict)
+                    or not record.keys() >= set(dispensing.CONTENT_FIELDS)):
+                del records[version]
     links, targets = defaultdict(list), defaultdict(lambda: defaultdict(set))
     if limits:
         for link in sources.linked_editions(db, patient, prescription_ids=tuple(limits)).values():
@@ -154,6 +203,7 @@ def load_editions(db, patient, courses, observations):
                                                    targets[key, version], sparse)
             result[key][version] = old
     _mark_same_instructions(db, patient, courses, archives, result)
+    _mark_instruction_contents(courses, archives, result)
     return result
 
 
