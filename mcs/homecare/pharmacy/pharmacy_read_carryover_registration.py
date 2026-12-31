@@ -9,6 +9,7 @@ import pharmacy_onetime_store as onetime_store
 import pharmacy_read_carryover_plan as carryover_plan
 import pharmacy_read_session as read_session
 from pharmacy_regular_continuation import _roles
+from pharmacy_regular_history import comparison_line
 import pharmacy_sources as sources
 
 # 復旧用の版でだけ有効にする。通常の処方登録、原本の確認、前回Doには影響させない。
@@ -97,7 +98,14 @@ def _protected(raw, draft):
 
 def _shape(group, lines):
     members = tuple(sorted(group["positions"]))
-    timings = group["timings"] or {t for n in members for t in lines[n - 1].get("timings", ())}
+    timings = group["timings"]
+    if not timings:
+        if group["kind"] in ("one_pack", "separate"):
+            # 全時点の採用。時点不明の行を除いて一致したことにしない。
+            rows = [comparison_line(lines[n - 1]).get("timings") for n in members]
+            timings = set().union(*rows) if all(rows) else set()
+        else:
+            timings = {t for n in members for t in lines[n - 1].get("timings", ())}
     return group["kind"], members, frozenset(timings)
 
 
