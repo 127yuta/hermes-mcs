@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "転院を記録した薬も日数の訂正と剤の分け直しができるように",
+  "summary": "転院を記録した薬の日数や開始日、終了日を直しても、記録は残ります。照会の回答に沿って日数を短くし、剤を分けることもできます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["薬、用量、用法、時点、投与経路を直す場合や行を特定できない場合は、これまでどおり元の記録の取下げが必要です。", "剤の分け方の確認では、転院以外の扱いを記録した薬の短縮を、これまでどおり拒否します。"],
+  "refs": ["#1871", "#1865", "mcs/homecare/pharmacy/pharmacy_rp_split_review.py", "mcs/homecare/pharmacy/pharmacy_medication_changes.py"]
+}
