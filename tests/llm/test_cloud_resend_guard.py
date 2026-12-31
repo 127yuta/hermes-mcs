@@ -1420,10 +1420,14 @@ def _make_prebinding_legacy(ledger, reservation):
 
 def test_prebinding_semantic_success_is_migration_evidence_not_duplicate_proof(tmp_path, monkeypatch):
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
+    # Keep both sides of the binding rollout in the same 62-day accounting window.
+    boundary = cloud_request_guard.SEMANTIC_MEMBER_BINDING_START_EPOCH
+    monkeypatch.setattr(time, 'time', lambda: boundary - 1)
     with closing(_db(tmp_path)) as ledger:
         previous = _reserve(ledger, 'synthetic prompt', unit='semantic:1:abc123', owner={})
         _settled_success(ledger, previous)
         _make_prebinding_legacy(ledger, previous)
+        monkeypatch.setattr(time, 'time', lambda: boundary + 1)
         current = _reserve(ledger, 'synthetic prompt', unit='semantic:2:current',
                            owner=_semantic_owner('new-generation'))
         assert current['owner']['semantic_generation'] == 'new-generation'
