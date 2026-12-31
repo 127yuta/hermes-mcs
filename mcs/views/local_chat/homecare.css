@@ -2991,7 +2991,9 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 }
 @media (max-width: 899px) {
   .rx-workspace { padding-bottom: max(var(--space-12), env(safe-area-inset-bottom)); }
-  .rx-workspace :is(input, select, textarea, button) { scroll-margin-bottom: calc(var(--size-48) + env(safe-area-inset-bottom)); }
+  .rx-workspace :is(input, select, textarea, button) {
+    scroll-margin-bottom: calc(max(var(--mobile-nav-height, 0px), var(--keyboard-inset, 0px)) + var(--space-4));
+  }
   /* The scrollable table is already inside the safe area. Reserve just the focus ring here. */
   .rx-workspace .rx-grid-scroll[data-rx-pages="scroll"] :is(input, select, textarea, button) { scroll-margin-bottom: var(--space-4); }
   .rx-main-area > .tabs { flex-wrap: wrap; gap: var(--space-4); }

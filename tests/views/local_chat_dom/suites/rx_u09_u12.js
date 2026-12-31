@@ -811,6 +811,7 @@ async function checkU11MobileUnifiedAndEquivalence() {
     assert.match(css, /\.rx-register\[data-rx-mobile="enabled"\] \.rx-create-entry \{ display: inline-flex; \}/);
     assert.match(css, /\.rx-register\[data-rx-mobile="enabled"\] \.rx-mobile-note \{ display: none; \}/);
     assert.match(css, /env\(safe-area-inset-bottom\)/);
+    assert.match(css, /scroll-margin-bottom: calc\(max\(var\(--mobile-nav-height, 0px\), var\(--keyboard-inset, 0px\)\) \+ var\(--space-4\)\)/);
     assert.match(css, /@media \(max-height: 480px\) and \(max-width: 899px\)/);
 
     // 2. Stage switching preserves unsaved inputs without reinitialization.
