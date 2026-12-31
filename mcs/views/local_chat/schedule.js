@@ -240,7 +240,8 @@ async function openDayVisit(button, {patient, visit, date, version = null, label
   if (!row) {note.textContent = "この訪問を確認できません。一覧を更新してください。"; return;}
   if (version !== null && row.version !== version) {note.textContent = "訪問の記録が変わりました。一覧を更新してください。"; return;}
   const target = wholeRound && row.round_id ? {roundTarget: {date: row.visit_date, roundId: row.round_id, visits: [visit], label, current}} :
-    {chartTarget: {patientId: row.patient_id, visitId: visit, date: row.visit_date, created: row.created_at, staff: "all", label, current}};
+    {chartTarget: {patientId: row.patient_id, visitId: visit, date: row.visit_date, created: row.created_at,
+      visitVersion: version, staff: "all", label, current}};
   const open = () => valid() && setScreen("visits", {date: row.visit_date, ...target, checkReturn});
   if (row.visit_date === date || !date && version !== null) return open();
   note.replaceChildren(`訪問日が${longDay(row.visit_date)}に変わっています。`,
@@ -678,6 +679,7 @@ function dayChartLink(button, row) {
   const {visit_id, meeting_id, patient_id, created_at} = row;
   button.classList.add("day-chart-link");
   button.dayRecord = {visitId: visit_id, meetingId: meeting_id, patientId: patient_id, created: created_at};
+  if (visit_id) button.visitVersion = row.version;
   if (visit_id && visitWork(row.kind)?.supportsFlow?.(row)) {
     button.dayRecord.workVisit = true;
     button.dayRecord.time = row.start_time;
@@ -696,6 +698,8 @@ function focusDayChartPlace(board, target) {
   const matches = [...board.querySelectorAll("button")].filter(button =>
     button.gridKey === target.gridKey && sameDayRecord(button.dayRecord, target));
   const link = matches.length === 1 ? matches[0] : null;
+  if (link && target.visitVersion != null && link.visitVersion !== target.visitVersion)
+    return focusScheduleEntry(entries, null, target.label || "元の訪問", "の記録が変わりました。一覧を更新してください。");
   // The grid and list can both be rebuilt while this day stays on screen.
   if (link?.dayRecord.workVisit && target.work && target.current() && target.date === hc.day) {
     link.closest(".day-visits").returnWork = target;

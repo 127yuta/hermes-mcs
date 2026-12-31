@@ -71,6 +71,11 @@ async function checkVisitEdition() {
     assert.equal(h.moves.length, 1);
     assert.equal(h.moves[0].options.date, MOVED);
     assert.match(content(await h.land()), /合成 患者7|15:00/);
+    // Only the version changes between the link's read and the schedule's own read.
+    h.visits[1] = {...h.visits[1], version: 6};
+    const notice = await h.land();
+    assert.equal(notice.dayRecord, undefined);
+    assert.match(content(notice), /合成の一覧で選んだ訪問の記録が変わりました/);
     // An existing list that lost its day still explains itself instead of moving.
     const undated = link({date: undefined});
     await undated.node.onclick();

@@ -753,7 +753,7 @@ function showDispensingBoard(options = {}) {
     if (candidates.some(row => row.voided && row.prescription_id === target.prescription)) {
       selectTarget(pharmacyWithoutPrescription(target));
     } else if (reselect && previous < 0) {
-      selectTarget({...target, order: null, orderKind: null});
+      selectTarget({...target, order: null, orderKind: null, orderVersion: null});
     }
     if (!candidates.length) return panel("この処方に有効な指図はありません", button("一覧を更新", reset));
     choicePrescription = candidates.length > 1 ? candidates[0].prescription_id : null;
@@ -1266,14 +1266,15 @@ function showDispensingBoard(options = {}) {
         if (target?.order === id) {
           const cancelled = data.record.visit_status === "cancelled" && data.record.visit_created_at != null &&
             pharmacyMatchesVisit(target, data.record);
-          const next = cancelled ? workSelection(data.record) : visitFilter || {...target, order: null, orderKind: null};
+          const next = cancelled ? workSelection(data.record) : visitFilter || {...target, order: null, orderKind: null, orderVersion: null};
           selectTarget(data.record.voided ? pharmacyWithoutPrescription(next) : next);
         }
         const notice = expected.savedVersion != null ? "保存した指図を照合できませんでした" : "指図の状態または関連訪問が変わりました";
         return present(notice, button("一覧を更新", reset));
       }
       const live = () => current() && turn === selection && sameScope() && pharmacist() && scopeAllowsPatient(record.patient_id);
-      const verifyEdition = handoffRead || Boolean(expected?.back?.changeWork);
+      // A resumed order keeps its edition across the day board, even when the original back link is gone.
+      const verifyEdition = handoffRead || expected?.order === id;
       if (verifyEdition && ((expectedOrderVersion != null && record.version !== expectedOrderVersion) ||
           (edition != null && (record.current_version !== edition || data.prescription.version !== edition)) ||
           (registration && (record.voided || data.prescription.voided_at))))

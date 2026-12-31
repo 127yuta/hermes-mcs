@@ -74,12 +74,12 @@ function pharmacyRegisterFlow(card, patient, current, step) {
   return menu;
 }
 
-function pharmacyDaySelection({prescription, prescriptionVersion, order, orderKind, sourceOnly}) {
-  return {prescription, prescriptionVersion, order, orderKind, sourceOnly};
+function pharmacyDaySelection({prescription, prescriptionVersion, order, orderVersion, orderKind, sourceOnly}) {
+  return {prescription, prescriptionVersion, order, orderVersion, orderKind, sourceOnly};
 }
 
 function pharmacyWithoutPrescription(target) {
-  return {...target, prescription: null, prescriptionVersion: null, order: null, orderKind: null, sourceOnly: false};
+  return {...target, prescription: null, prescriptionVersion: null, order: null, orderVersion: null, orderKind: null, sourceOnly: false};
 }
 
 function pharmacySelectWork(current, target) {

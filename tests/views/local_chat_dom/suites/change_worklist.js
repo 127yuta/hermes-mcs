@@ -438,6 +438,19 @@ async function worklistOrderAndDocumentVersions() {
           sandbox.setScreen = (screen, options) => {opened = {screen, ...options};};
           await button(detail.querySelector(".pharmacy-flow"), "スケジュール").onclick();
           assert.deepEqual([opened.screen, opened.date, opened.chartTarget.visitId], ["visits", DAY, 17]);
+          const {work} = opened.chartTarget;
+          assert.equal(work.orderVersion, 1, "the appointment must not drop the order version");
+          record.version++;
+          for (const role of ["core.clerk", "pharmacy.pharmacist"]) {
+            home.staff[0].qualifications = [role];
+            const fromDay = {...work, patient: 1, visit: 17, back: {screen: "visits", visitId: 17},
+              current: sandbox.careScopeGuard()};
+            sandbox.showDispensingBoard({patient: 1, prescription: 8, workTarget: fromDay});
+            await settle();
+            const changed = home.page.querySelector(".dispensing-detail");
+            assert.match(content(changed), /指図または処方の版が変わりました/, role);
+            assert.equal(changed.querySelector(".record-actions"), null);
+          }
         } else {
           assert.match(content(detail), /指図の状態または関連訪問が変わりました/);
           assert.equal(detail.querySelector(".record-actions"), null);
