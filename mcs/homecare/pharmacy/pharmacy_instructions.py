@@ -280,7 +280,8 @@ def check_confirmations(lines, prep, *, before, actor, copying=False):
         if key in prior and signature[0] not in prior[key] and (item["kind"], _detail_key(item), signature[0]) not in held:
             raise InvalidFields([f"instructions.{index}.reconfirm"])
         if actor is not None:
-            # 保存だけが actor を渡す。新しい確認は臨床の確定なので、通常起動では保存できない。
+            # actor は保存と pharmacy_period_confirmation_guard._fresh の事前検査が渡す。新しい確認は臨床の確定で、
+            # 通常起動の保存は拒否する(事前検査が新しい確認を持ってここへ来るのは、ログインした薬剤師だけ)。
             homecare_auth.require_level("clinical_confirm")
             if key[0] != actor:
                 raise InvalidFields([f"instructions.{index}.confirmed_by"])
