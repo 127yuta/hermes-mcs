@@ -696,16 +696,16 @@ class ResidualReconciliation(TestCase):
                                 used = self.use(after, item, line_no=1, used_quantity=quantity)
                                 self.use(after, b, line_no=2, used_quantity=28)
                         for delivery in ([], [{"position": 1, "days": 7}]):
-                            results.append(self.read(after, **INFORM, explicit_deliveries=delivery,
-                                                     draft_uses=[] if saved else uses))
+                            results.append((self.read(after, **INFORM, explicit_deliveries=delivery,
+                                                      draft_uses=[] if saved else uses), bool(delivery)))
                     evidence = self.evidence(after)["reconciliation"]
-                    for result in (*results, evidence):
+                    for result, positive_delivery in (*results, (evidence, False)):
                         first, second = result["lines"]
                         self.assertTrue(second["zero_delivery_check"])
                         self.assertNotIn("residual_item_unconfirmed", second["reasons"])
                         self.assertIsNone(first["prior_inquiry_id"])
                         unlinked_answer = case == "sent" and not same
-                        self.assertEqual(first["zero_delivery_check"], unlinked_answer)
+                        self.assertEqual(first["zero_delivery_check"], unlinked_answer and not positive_delivery)
                         must_review = case != "proposal" and not unlinked_answer
                         self.assertEqual("residual_item_unconfirmed" in first["reasons"], must_review)
                         if must_review:
@@ -2075,6 +2075,216 @@ class ResidualReconciliation(TestCase):
             page = self.evidence(rx)
             self.assertTrue(page["reconciliation"]["unavailable"])
             self.assertEqual(page["counts"], self.evidence(rx, reconcile="0")["counts"])
+
+    def test_full_stock_use_and_positive_delivery_are_a_quantity_conflict(self):
+        rx = self.issue(drug(amount="2"))
+        item = self.count(56)
+        self.use(rx, item, days=28)
+        row, = self.read(rx, explicit_deliveries=DELIVERY)["lines"]
+        self.assertEqual(row["delivery_quantity"]["used"], "56")
+        self.assertEqual(row["delivery_quantity"]["delivered"], "42")
+        self.assertEqual(row["delivery_quantity_state"], "overlap")
+        self.assertTrue(row["delivery_conflict"])
+        self.assertFalse(row["zero_delivery_check"])
+        self.assertFalse(row["not_dispensed"])
+        self.assertIn("delivery_conflict", row["reasons"])
+        self.assertIn("delivery_overlap", row["reasons"])
+
+    def test_partial_stock_use_and_delivery_compare_their_combined_quantity(self):
+        cases = (([{"position": 1, "days": 21}], "matched", False, []),
+                 ([{"position": 1, "amount": "41", "unit": "錠"}], "shortage", False, ["delivery_shortage"]),
+                 ([{"position": 1, "amount": "43", "unit": "錠"}], "excess", True, ["delivery_conflict", "delivery_excess"]))
+        for index, (delivery, state, conflict, expected) in enumerate(cases):
+            with self.subTest(state=state):
+                rx = self.issue(drug(amount="2"), institution=f"合成数量{index}")
+                item = self.count(56)
+                self.use(rx, item, days=7)
+                row, = self.read(rx, explicit_deliveries=delivery)["lines"]
+                self.assertEqual(row["delivery_quantity_state"], state)
+                self.assertEqual(row["delivery_conflict"], conflict)
+                self.assertFalse(row["zero_delivery_check"])
+                self.assertEqual(row["planned_days"], 28)
+                for reason in expected:
+                    self.assertIn(reason, row["reasons"])
+
+    def test_full_stock_use_and_explicit_zero_delivery_are_not_a_conflict(self):
+        rx = self.issue(drug(amount="2"))
+        self.use(rx, self.count(56), days=28)
+        row, = self.read(rx, explicit_deliveries=[{"position": 1, "days": 0}])["lines"]
+        self.assertEqual(row["delivery_quantity_state"], "matched")
+        self.assertEqual(row["delivery_quantity"]["delivered"], "0")
+        self.assertEqual(row["delivery_quantity"]["total"], "56")
+        self.assertFalse(row["delivery_conflict"])
+        self.assertTrue(row["zero_delivery_check"])
+        self.assertTrue(row["not_dispensed"])
+
+    def test_partial_stock_use_and_explicit_zero_delivery_are_a_shortage_not_a_conflict(self):
+        rx = self.issue(drug(amount="2"))
+        self.use(rx, self.count(56), days=7)
+        row, = self.read(rx, explicit_deliveries=[{"position": 1, "days": 0}])["lines"]
+        self.assertEqual(row["delivery_quantity_state"], "shortage")
+        self.assertEqual(row["delivery_quantity"]["delivered"], "0")
+        self.assertEqual(row["delivery_quantity"]["total"], "14")
+        self.assertFalse(row["delivery_conflict"])
+        self.assertTrue(row["zero_delivery_check"])
+        self.assertTrue(row["not_dispensed"])
+        self.assertIn("delivery_shortage", row["reasons"])
+
+    def test_discarding_an_unsaved_use_preview_returns_to_the_saved_quantity_result(self):
+        rx = self.issue(drug(amount="2"))
+        item = self.count(56)
+        saved = self.read(rx, explicit_deliveries=DELIVERY)
+        preview = self.read(rx, explicit_deliveries=DELIVERY, draft_uses=[draft(item, days=7)])
+        discarded = self.read(rx, explicit_deliveries=DELIVERY)
+        self.assertIsNone(saved["lines"][0]["delivery_quantity_state"])
+        self.assertEqual(preview["lines"][0]["delivery_quantity_state"], "matched")
+        self.assertEqual(discarded["lines"][0]["delivery_quantity_state"], saved["lines"][0]["delivery_quantity_state"])
+        self.assertEqual(discarded["revision"], saved["revision"])
+
+    def test_cancelling_the_stock_use_removes_the_quantity_judgment_and_changes_the_revision(self):
+        rx = self.issue(drug(amount="2"))
+        item = self.count(56)
+        used = self.use(rx, item, days=7)
+        before = self.read(rx, explicit_deliveries=DELIVERY)
+        self.assertEqual(before["lines"][0]["delivery_quantity_state"], "matched")
+        self.use(rx, used, reason="合成の取消理由")
+        after = self.read(rx, explicit_deliveries=DELIVERY)
+        row, = after["lines"]
+        self.assertIsNone(row["delivery_quantity_state"])
+        self.assertNotIn("delivery_quantity", row)
+        self.assertFalse(row["delivery_conflict"])
+        self.assertNotEqual(before["revision"], after["revision"])
+
+    def test_confirmed_zero_and_positive_notebook_delivery_are_separate_reasons(self):
+        rx = self.issue(drug(amount="2"))
+        key = self.read(rx)["lines"][0]["line_key"]
+        source = {"drug_name": "合成薬A", "code_type": "2", "drug_code": "690000001",
+                  "strength": "5mg", "form": "1", "amount": "2", "unit": "錠",
+                  "quantity": 21, "quantity_unit": "日分", "amount_basis": "daily",
+                  "usage": "合成用法", "unknown_reasons": []}
+        book = {"line_key": key, "not_dispensed": False, "source": source, "recheck_required": False,
+                "days": 21, "dispensed_on": "2027-01-05", "source_position": 1}
+        with patch("pharmacy_residual_dispensing._records", return_value=([book], [])):
+            row, = self.read(rx, explicit_deliveries=[{"position": 1, "days": 0}])["lines"]
+        self.assertTrue(row["delivery_conflict"])
+        self.assertTrue(row["zero_positive_conflict"])
+        self.assertFalse(row["zero_delivery_check"])
+        self.assertFalse(row["not_dispensed"])
+        self.assertIn("delivery_zero_positive", row["reasons"])
+
+    def test_delivery_quantity_with_another_unit_is_unconfirmed_not_a_shortage(self):
+        rx = self.issue(drug(amount="2"))
+        self.use(rx, self.count(56), days=7)
+        row, = self.read(rx, explicit_deliveries=[{"position": 1, "amount": "43", "unit": "g"}])["lines"]
+        self.assertEqual(row["delivery_quantity_state"], "unconfirmed")
+        self.assertEqual(row["delivery_quantity_detail"], "unit")
+        self.assertFalse(row["delivery_conflict"])
+        self.assertIn("delivery_unit_incomparable", row["reasons"])
+
+    def test_notebook_delivery_outside_the_course_period_is_not_counted(self):
+        rx = self.issue(drug(amount="2"))
+        self.use(rx, self.count(56), days=7)
+        key = self.read(rx)["lines"][0]["line_key"]
+        source = {"drug_name": "合成薬A", "code_type": "2", "drug_code": "690000001",
+                  "strength": "5mg", "form": "1", "amount": "2", "unit": "錠",
+                  "quantity": 21, "quantity_unit": "日分", "amount_basis": "daily",
+                  "usage": "合成用法", "unknown_reasons": []}
+        book = {"line_key": key, "not_dispensed": False, "source": source, "recheck_required": False,
+                "days": 21, "dispensed_on": "2027-02-05", "source_position": 1}
+        with patch("pharmacy_residual_dispensing._records", return_value=([book], [])):
+            row, = self.read(rx)["lines"]
+        self.assertIsNone(row["delivery_quantity_state"])
+        self.assertNotIn("delivery_quantity", row)
+        self.assertFalse(row["delivery_conflict"])
+
+    def test_delivery_days_use_the_changed_effective_dose_not_the_old_denominator(self):
+        rx = self.issue(drug(amount="2"))
+        after = self.issue(drug(), institution="合成減量先")
+        self.resolve(rx, after)
+        self.use(rx, self.count(14), used_quantity=14)
+        row, = self.read(rx, explicit_deliveries=[{"position": 1, "days": 14}])["lines"]
+        self.assertEqual(row["delivery_quantity_state"], "matched")
+        self.assertEqual(row["delivery_quantity"]["delivered"], "14")
+        self.assertEqual(row["delivery_quantity"]["total"], "28")
+        self.assertFalse(row["delivery_conflict"])
+
+    def test_delivery_without_a_quantity_basis_is_unconfirmed_not_ignored(self):
+        rx = historical(self.db, {"patient_id": self.patient, "issued_on": DAY, "lines": [
+            {"drug_name": "合成薬A", "code_system": "mhlw_medicine", "drug_code": "690000001",
+             "line_kind": "regular", "days": 28, "quantity_unit": "錠", "started_on": DAY, "ended_on": END}]}, actor=self.actor)
+        self.use(rx, self.count(56), used_quantity=14)
+        row, = self.read(rx, explicit_deliveries=DELIVERY)["lines"]
+        self.assertEqual(row["delivery_quantity_state"], "unconfirmed")
+        self.assertEqual(row["delivery_quantity_detail"], "missing")
+        self.assertFalse(row["delivery_conflict"])
+        self.assertIn("delivery_detail_missing", row["reasons"])
+
+    def test_notebook_delivery_with_unknown_quantity_basis_is_not_estimated(self):
+        rx = self.issue(drug(amount="2"))
+        self.use(rx, self.count(56), days=7)
+        key = self.read(rx)["lines"][0]["line_key"]
+        source = {"drug_name": "合成薬A", "code_type": "2", "drug_code": "690000001",
+                  "strength": "5mg", "form": "1", "amount": "2", "unit": "錠",
+                  "quantity": 21, "quantity_unit": "日分", "amount_basis": "unknown",
+                  "usage": "合成用法", "unknown_reasons": ["quantity", "amount_basis"]}
+        book = {"line_key": key, "not_dispensed": False, "source": source, "recheck_required": False,
+                "days": 21, "dispensed_on": "2027-01-05", "source_position": 1}
+        with patch("pharmacy_residual_dispensing._records", return_value=([book], [])):
+            row, = self.read(rx)["lines"]
+        self.assertEqual(row["delivery_quantity_state"], "unconfirmed")
+        self.assertEqual(row["delivery_quantity_detail"], "missing")
+        self.assertFalse(row["delivery_conflict"])
+        self.assertIn("delivery_detail_missing", row["reasons"])
+
+    def test_delivery_amount_and_days_that_disagree_are_unconfirmed(self):
+        rx = self.issue(drug(amount="2"))
+        self.use(rx, self.count(56), days=7)
+        row, = self.read(rx, explicit_deliveries=[{"position": 1, "days": 21, "amount": "43", "unit": "錠"}])["lines"]
+        self.assertEqual(row["delivery_quantity_state"], "unconfirmed")
+        self.assertEqual(row["delivery_quantity_detail"], "inconsistent")
+        self.assertFalse(row["delivery_conflict"])
+        self.assertIn("delivery_detail_inconsistent", row["reasons"])
+
+    def test_notebook_delivery_quantity_uses_the_recorded_dose_basis(self):
+        rx = self.issue(drug(amount="2"))
+        self.use(rx, self.count(56), days=7)
+        key = self.read(rx)["lines"][0]["line_key"]
+        source = {"drug_name": "合成薬A", "code_type": "2", "drug_code": "690000001",
+                  "strength": "5mg", "form": "1", "amount": "1", "unit": "錠",
+                  "quantity": 21, "quantity_unit": "日分", "amount_basis": "daily",
+                  "usage": "合成用法", "unknown_reasons": []}
+        book = {"line_key": key, "not_dispensed": False, "source": source, "recheck_required": False,
+                "days": 21, "dispensed_on": "2027-01-05", "source_position": 1}
+        with patch("pharmacy_residual_dispensing._records", return_value=([book], [])):
+            row, = self.read(rx)["lines"]
+        self.assertEqual(row["delivery_quantity_state"], "shortage")
+        self.assertEqual(row["delivery_quantity"]["delivered"], "21")
+        self.assertEqual(row["delivery_quantity"]["total"], "35")
+        self.assertFalse(row["delivery_conflict"])
+
+    def test_duplicate_delivery_facts_are_counted_once_and_split_delivery_is_summed(self):
+        def book(key, days, date, position=1):
+            source = {"drug_name": "合成薬A", "code_type": "2", "drug_code": "690000001",
+                      "strength": "5mg", "form": "1", "amount": "2", "unit": "錠",
+                      "quantity": days, "quantity_unit": "日分", "amount_basis": "daily", "usage": "合成用法", "unknown_reasons": []}
+            return {"line_key": key, "not_dispensed": False, "source": source, "recheck_required": False,
+                    "days": days, "dispensed_on": date, "source_position": position}
+        cases = (
+            (lambda key: [book(key, 21, "2027-01-05"), book(key, 21, "2027-01-05")], "matched", "42"),
+            (lambda key: [book(key, 10, "2027-01-05"), book(key, 11, "2027-01-06")], "matched", "42"),
+            (lambda key: [book(key, 10, "2027-01-05"), book(key, 10, "2027-01-06")], "shortage", "40"),
+        )
+        for index, (books_for, state, delivered) in enumerate(cases):
+            with self.subTest(case=index):
+                rx = self.issue(drug(amount="2"), institution=f"合成二重読{index}")
+                self.use(rx, self.count(56), days=7)
+                key = self.read(rx)["lines"][0]["line_key"]
+                books = books_for(key)
+                with patch("pharmacy_residual_dispensing._records", return_value=(books, [])):
+                    row, = self.read(rx)["lines"]
+                self.assertEqual(row["delivery_quantity_state"], state)
+                self.assertEqual(row["delivery_quantity"]["delivered"], delivered)
+                self.assertFalse(row["delivery_conflict"])
 
     def test_draft_does_not_link_an_unrelated_visit_or_provision(self):
         rx = self.issue()

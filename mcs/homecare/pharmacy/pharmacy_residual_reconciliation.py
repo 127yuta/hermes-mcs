@@ -2,6 +2,7 @@
 from collections import defaultdict
 from contextlib import nullcontext
 from decimal import Decimal
+import json
 import re
 
 from homecare_records import InvalidFields, require_same_version
@@ -57,6 +58,219 @@ def _reduced(original, effective, delivered):
             or baseline is not None and delivered is not None and delivered < baseline)
 
 
+def _quantity_per_count(line, eff, count_field):
+    """Convert delivery days or PRN counts only when the effective total still proves the dose."""
+    amount = line.get("amount")
+    if not amount:
+        return None
+    try:
+        written = Decimal(str(amount))
+        ratios = []
+        for total, count in ((eff.get("total_quantity"), eff.get(count_field)),
+                             (eff.get("original_total_quantity"), eff.get("original_" + count_field))):
+            if total and type(count) is int and count > 0:
+                ratios.append(Decimal(total) / count)
+            else:
+                ratios.append(None)
+    except (TypeError, ValueError, ArithmeticError):
+        return None
+    current, original = ratios
+    if eff.get("regimen_changed"):
+        return current
+    if current is not None and original is not None and current != original:
+        return None
+    dose = current if current is not None else original
+    return dose if dose == written else None
+
+
+def _count_quantity(row, line, eff, count_field):
+    count = row.get(count_field) if count_field else None
+    if type(count) is int and count > 0:
+        dose = _quantity_per_count(line, eff, count_field)
+        return (dose * count, "") if dose is not None else (None, count_field)
+    return None, "missing"
+
+
+def _source_quantity(source, line):
+    """Use the quantity actually recorded in a dispensing book, including its amount basis."""
+    if not isinstance(source, dict):
+        return None
+    if {"quantity", "amount", "amount_basis", "unit"}.intersection(source.get("unknown_reasons") or ()):
+        return None
+    number = dosage._number(source.get("amount", ""))
+    if not number or dosage._unit(source.get("unit")) != line["unit"]:
+        return None
+    amount = Decimal(number)
+    quantity = source.get("quantity")
+    if type(quantity) is not int or quantity <= 0:
+        return None
+    basis = source.get("amount_basis")
+    unit = source.get("quantity_unit")
+    if basis == "daily" and unit == "日分" or basis == "single" and unit == "回分":
+        return amount * quantity
+    if basis == "total" and unit == "調剤" and quantity == 1:
+        return amount
+    return None
+
+
+def _row_quantity(row, line, eff, *, explicit=False):
+    """Read a positive delivery as the same product quantity, never from an incompatible unit."""
+    count_field = {"regular": "days", "prn": "times"}.get(line.get("line_kind"))
+    count_quantity, count_reason = _count_quantity(row, line, eff, count_field)
+    if explicit and "amount" in row:
+        if dosage._unit(row.get("unit")) != line["unit"]:
+            return None, "unit"
+        number = dosage._number(row["amount"])
+        if not number:
+            return None, "amount"
+        amount = Decimal(number)
+        if count_quantity is not None and count_quantity != amount:
+            return None, "inconsistent"
+        return amount, ""
+    if not explicit:
+        source = row.get("source")
+        recorded = _source_quantity(source, line)
+        if recorded is not None:
+            return recorded, ""
+        if isinstance(source, dict) and "amount_basis" in source:
+            return None, "missing"
+    return (count_quantity, "") if count_quantity is not None else (None, count_reason)
+
+
+def _identity_value(value):
+    if isinstance(value, str):
+        text = value.strip(" 　")
+        number = dosage._number(text)
+        if number:
+            return Decimal(number)
+        return " ".join(text.split())
+    if type(value) in (int, float):
+        return Decimal(str(value))
+    return value
+
+
+def _in_recorded_period(date, line, eff):
+    """Exclude only a fill dated after every written or effective course could have ended."""
+    if not isinstance(date, str) or not date:
+        return True
+    ends = [end for end in (line.get("ended_on"), eff.get("ended_on")) if end]
+    return not ends or date <= max(ends)
+
+
+def _book_identities(book):
+    source = book.get("source") or {}
+    if not isinstance(source, dict):
+        source = {}
+    try:
+        exact_source = json.dumps(source, sort_keys=True, separators=(",", ":"), default=str)
+    except (TypeError, ValueError):
+        exact_source = repr(sorted(source.items()))
+    product = tuple(_identity_value(source.get(key))
+                    for key in ("code_type", "drug_code", "drug_name", "strength", "form", "potency"))
+    measure = tuple(_identity_value(source.get(key))
+                    for key in ("quantity", "quantity_unit", "amount", "unit", "amount_basis", "usage"))
+    exact = (book.get("dispensed_on"), book.get("source_position"), book.get("days"), exact_source)
+    physical = (book.get("dispensed_on"), book.get("days"), product, measure)
+    return exact, physical
+
+
+def _quantity_review(line, eff, use, delivery, books, *, comparable, required, explicit_zero):
+    """Compare residual use and positive delivery without counting one confirmed delivery twice."""
+    empty = {"delivery_quantity_state": None, "delivery_quantity_detail": None}
+    if not use or not comparable:
+        return empty, False
+    try:
+        used = Decimal(str(use["used_quantity"]))
+    except (TypeError, ValueError, ArithmeticError):
+        return {**empty, "delivery_quantity_state": "unconfirmed", "delivery_quantity_detail": "missing"}, False
+
+    def text(value):
+        return None if value is None else format(value.normalize(), "f")
+
+    def outcome(state, detail, delivered=None, total=None):
+        return {**empty, "delivery_quantity_state": state, "delivery_quantity_detail": detail,
+                "delivery_quantity": {"used": text(used), "delivered": text(delivered),
+                                      "required": text(required), "unit": line["unit"], "total": text(total)}}
+    if required is None:
+        positive = bool(delivery and not explicit_zero) or any(
+            book.get("source") and _in_recorded_period(book.get("dispensed_on"), line, eff) for book in books)
+        return (outcome("unconfirmed", "missing"), False) if positive else (empty, False)
+    positive_books, seen_exact, seen_physical = [], set(), set()
+    unknown_book = duplicate_unclear = book_evidence = False
+    for book in books:
+        if not book.get("source") or not _in_recorded_period(book.get("dispensed_on"), line, eff):
+            continue
+        book_evidence = True
+        exact, physical = _book_identities(book)
+        if exact in seen_exact:
+            continue
+        if physical in seen_physical:
+            duplicate_unclear = True
+            continue
+        seen_exact.add(exact)
+        seen_physical.add(physical)
+        quantity, _reason = _row_quantity(book, line, eff)
+        if quantity is None:
+            unknown_book = True
+        elif quantity > 0:
+            positive_books.append({"quantity": quantity, "days": book.get("days"), "times": book.get("times")})
+    explicit_quantity = None
+    explicit_reason = ""
+    if delivery and not explicit_zero:
+        explicit_quantity, explicit_reason = _row_quantity(delivery, line, eff, explicit=True)
+    states, delivered = [], None
+    conflict = False
+    details = []
+    if unknown_book:
+        states.append("unconfirmed")
+        details.append("missing")
+    if duplicate_unclear:
+        states.append("unconfirmed")
+        details.append("ambiguous")
+    if delivery and not explicit_zero:
+        if explicit_quantity is None:
+            states.append("unconfirmed")
+            details.append("unit" if explicit_reason == "unit" else
+                           "inconsistent" if explicit_reason == "inconsistent" else "missing")
+        else:
+            # A positive entry normally describes the current split. When its count and
+            # quantity are indistinguishable from a saved fact, do not silently decide
+            # whether it is a re-read of that fact or another identical split.
+            duplicate = any(fact["quantity"] == explicit_quantity
+                            and fact.get("days") == delivery.get("days") and fact.get("times") == delivery.get("times")
+                            for fact in positive_books)
+            if duplicate:
+                duplicate_unclear = True
+                states.append("unconfirmed")
+                details.append("ambiguous")
+            else:
+                positive_books.append({"quantity": explicit_quantity, "days": delivery.get("days"),
+                                       "times": delivery.get("times")})
+    if positive_books and not unknown_book:
+        delivered = sum((fact["quantity"] for fact in positive_books), Decimal(0))
+    if explicit_zero and delivery:
+        delivered = (delivered or Decimal(0))
+    positive_evidence = bool(delivery and not explicit_zero) or book_evidence
+    if use["unit"] != line["unit"]:
+        if positive_evidence:
+            return outcome("unconfirmed", "unit"), False
+        return empty, False
+    detail = next((name for name in ("unit", "inconsistent", "missing", "ambiguous") if name in details), None)
+    if delivered is None and not (used >= required and positive_evidence):
+        return (outcome("unconfirmed", detail), False) if states else (empty, False)
+    total = used + (delivered or Decimal(0))
+    if used >= required and positive_evidence:
+        states.append("overlap")
+        conflict = True
+    elif "unconfirmed" not in states and total > required:
+        states.append("excess")
+        conflict = True
+    elif "unconfirmed" not in states and total < required:
+        states.append("shortage")
+    state = next((name for name in ("overlap", "unconfirmed", "excess", "shortage") if name in states), "matched")
+    return outcome(state, detail, delivered, total), conflict
+
+
 def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item, uncertain, pending_answer,
               registered_guard=False, historical_match=False):
     original = Decimal(eff["original_total_quantity"]) if eff["original_total_quantity"] else None
@@ -69,27 +283,38 @@ def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item
     matched_item = use and use["item_key"] == supply_item
     required = original if reduced_supply and matched_item else total
     comparable = use and not eff["conflict"] and not eff["regimen_unconfirmed"] and "medication_change" not in reasons
-    full = bool(comparable and required is not None and use["unit"] == line["unit"] and Decimal(str(use["used_quantity"])) >= required)
+    full = bool(comparable and (not reduced_supply or matched_item) and required is not None
+                and use["unit"] == line["unit"] and Decimal(str(use["used_quantity"])) >= required)
     # A smaller supply alone cannot prove which stock was already counted.
     if (pending_answer or registered_guard and (uncertain or reduced_supply and not historical_match)
             or comparable and (uncertain or reduced_supply and not matched_item)):
         reasons.append("residual_item_unconfirmed")
         full = False
+    # An unidentified use or unanswered supply question is evidence, but it is not
+    # a comparable allocation of this line. Never subtract it from the delivery.
+    quantity_comparable = bool(comparable and (not reduced_supply or matched_item)
+                               and "residual_item_unconfirmed" not in reasons)
     disp_days = delivery.get("days")
     # The caller has already separated validated positive quantities and explicit zeroes.
     disp_amount = Decimal(dosage._number(delivery["amount"]) or "0") if "amount" in delivery else None
     explicit_zero = disp_days == 0 or disp_amount == 0
-    missing = any(b["not_dispensed"] for b in books)
-    recorded = any(b["source"] for b in books)
-    conflict = (missing and (recorded or bool(delivery) and not explicit_zero)) or (recorded and explicit_zero)
-    zero = full or explicit_zero or (missing and not conflict)
+    period_books = [b for b in books if _in_recorded_period(b.get("dispensed_on"), line, eff)]
+    missing = any(b["not_dispensed"] for b in period_books)
+    recorded = any(b["source"] for b in period_books)
+    quantity, quantity_conflict = _quantity_review(
+        line, eff, use, delivery, period_books, comparable=quantity_comparable,
+        required=required, explicit_zero=explicit_zero)
+    zero_positive = explicit_zero and recorded
+    conflict = ((missing and (recorded or bool(delivery) and not explicit_zero)) or zero_positive
+                or quantity_conflict)
+    zero = (full or explicit_zero or (missing and not conflict)) and not conflict
     reduced = (_reduced(eff["original_days"], eff["days"], disp_days)
                or _reduced(eff["original_times"], eff["times"], delivery.get("times"))
                or _reduced(original, total, disp_amount if dosage._unit(delivery.get("unit")) == line["unit"] else None))
     return {"disp_days": disp_days, "double_reduction_guard": bool(active) or registered_guard or zero or conflict or reduced
             or "residual_item_unconfirmed" in reasons,
-            "zero_delivery_check": zero, "not_dispensed": explicit_zero or (missing and not conflict),
-            "delivery_conflict": conflict}
+            "zero_delivery_check": zero, "not_dispensed": explicit_zero and not conflict or (missing and not conflict),
+            "delivery_conflict": conflict, "zero_positive_conflict": zero_positive, **quantity}
 
 
 def _line_product(line):
