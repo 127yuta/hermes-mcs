@@ -140,7 +140,7 @@ def test_the_hand_computed_neighbourhood_is_kept(db, actor):
     merged_b = insert_source(db, "合成 乙医院", "fold-b", merged_into=surviving)
     other = insert_source(db, "合成 丁医院", "fold-d")
     # rx1: 1/10 甲（丙に統合済み）、rx2: 1/20 乙、rx3: 1/20 乙（rx2 と同日）、rx4: 1/15 丁、rx5: 1/05 甲（取消）。
-    rx5 = insert_rx(db, patient, "2026-01-05", source_id=merged_a, voided=1.0)
+    insert_rx(db, patient, "2026-01-05", source_id=merged_a, voided=1.0)
     rx1 = insert_rx(db, patient, "2026-01-10", source_id=merged_a)
     rx4 = insert_rx(db, patient, "2026-01-15", source_id=other)
     rx2 = insert_rx(db, patient, "2026-01-20", source_id=merged_b)

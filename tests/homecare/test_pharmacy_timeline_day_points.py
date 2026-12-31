@@ -5,7 +5,6 @@ import pharmacy_api
 import pharmacy_drug_timeline as timeline
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import line
-from test_pharmacy_schedule_period import _schedule
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
