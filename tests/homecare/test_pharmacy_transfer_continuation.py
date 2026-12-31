@@ -11,10 +11,10 @@ from unittest.mock import patch
 from homecare_records import InvalidFields
 from homecare_store import Conflict
 import homecare_testkit as kit
-from test_pharmacy_medication_changes import _copy, _drug, _item, _world
+from test_pharmacy_medication_changes import _copy, _drug, _item, _ref, _world
 
 EARLIER, ISSUED, MOVED = "2025-12-08", "2026-01-05", "2026-02-01"
-BEFORE = "2026-01-31"
+BEFORE, LATER = "2026-01-31", "2026-04-01"
 CANDIDATE, RECHECK = "candidate_if_same_composition", "needs_recheck_next"
 A, B, C = "合成薬A", "合成薬B", "合成薬C"
 
@@ -34,7 +34,7 @@ class TransferContinuation(TestCase):
         self.db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "transfer.db")
         self.addCleanup(self.db.close)
         self.w = self.enterContext(_world(self.db))
-        self.w.create(EARLIER, drugs(EARLIER))
+        self.earlier = self.w.create(EARLIER, drugs(EARLIER))
 
     # ---- 公開 API の操作 ----
     def confirmed(self, rx):
@@ -86,8 +86,7 @@ class TransferContinuation(TestCase):
     def assert_transfer(self, row, on=MOVED):
         self.assertIn("care_transfer", row["reasons"], row)
         self.assertEqual((row["classification"], row.get("transfer_on")), (RECHECK, on), row)
-        # 出所は薬剤師の明示と分かる。欄の名前は固定しない。
-        self.assertRegex(json.dumps(row, ensure_ascii=False), "薬剤師|pharmacist")
+        self.assertEqual(row.get("transfer_evidence"), "pharmacist", row)
 
     def assert_no_transfer(self, row):
         self.assertNotIn("care_transfer", row["reasons"], row)
@@ -211,3 +210,48 @@ class TransferContinuation(TestCase):
             "id": moved["prescription_id"], "expected_version": moved["version"],
             "values": {"note": "合成の確認"}, "next_regular_outlook": True, "entry_summary": True})
         self.assertNotIn("care_transfer", json.dumps(shown["next_regular_outlook"], ensure_ascii=False))
+
+    # ---- 服用指示との共存 ----
+    def events(self, rx, day):
+        """薬の扱いの詳細を扱いごとに返す。読取りは何も書かない。"""
+        before = self.db.total_changes
+        events = self.w.detail(rx, day)["events"]
+        self.assertEqual(self.db.total_changes, before)
+        return {event["item"]["relation"]: event for event in events}
+
+    def test_a_continuation_on_the_same_drug_and_date_is_judged_as_before(self):
+        # 旧行を指定した継続と、指定しない継続。どちらも転院と同じ薬・同じ開始日。
+        for label, previous in (("旧行あり", {"previous": _ref(self.earlier)}), ("旧行なし", {})):
+            with self.subTest(label):
+                continued = _item(role="continue", position=1, start=MOVED, timings=[], **previous)
+                rx = self.w.create(ISSUED, drugs(ISSUED), changes=[continued],
+                                   institution=f"合成診療所{label}")
+                base = {day: self.events(rx, day)["none"]["timings"] for day in (BEFORE, MOVED)}
+                self.assertEqual(base[MOVED]["morning"], {"state": "active", "applies": "after"})
+                saved = self.record(rx, continued, transfer(1))
+                for day in (BEFORE, MOVED):
+                    events = self.events(saved, day)
+                    self.assertEqual(events["none"]["timings"], base[day], day)
+                    self.assertEqual(events["none"]["issues"], [], day)
+                    moved = events["care_transfer"]["timings"]
+                    self.assertTrue(moved)
+                    self.assertEqual(list(moved.values()), [{"state": "unaffected", "applies": "none"}] * len(moved))
+
+    # ---- 確定した期間 ----
+    def test_adding_redating_and_withdrawing_keeps_the_confirmed_periods_and_doses(self):
+        twice = [_drug("A", 1, slots=("morning", "evening"), amount="2", started_on=ISSUED),
+                 _drug("B", 2, started_on=ISSUED)]
+        rx = self.confirmed(self.w.create(ISSUED, twice))
+        self.assertIsNotNone(rx["period_confirmed_at"])
+
+        def kept(record, step):
+            stored, = self.w.read(id=record["prescription_id"])["items"]
+            for key in ("period_confirmed_at", "period_confirmed_by", "lines"):
+                self.assertEqual(stored.get(key), rx.get(key), f"{step}: {key}")
+            return record
+
+        added = kept(self.record(rx, transfer(1)), "追加")
+        redated = kept(self.record(added, transfer(1, LATER),
+                                   medication_withdrawals=[{"number": 1, "reason": "correction"}]), "日付の訂正")
+        self.assertEqual(redated["medication_changes"], [transfer(1, LATER)])
+        self.assertNotIn("medication_changes", kept(self.withdraw(redated), "撤回"))
