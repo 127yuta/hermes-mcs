@@ -2141,6 +2141,34 @@ class ResidualReconciliation(TestCase):
         self.assertEqual(discarded["lines"][0]["delivery_quantity_state"], saved["lines"][0]["delivery_quantity_state"])
         self.assertEqual(discarded["revision"], saved["revision"])
 
+    def test_late_notebook_delivery_changes_the_quantity_judgment_and_revision(self):
+        rx = self.issue(drug(amount="2"))
+        self.use(rx, self.count(56), days=7)
+        key = self.read(rx)["lines"][0]["line_key"]
+        source = {"drug_name": "合成薬A", "code_type": "2", "drug_code": "690000001",
+                  "strength": "5mg", "form": "1", "amount": "2", "unit": "錠",
+                  "quantity": 21, "quantity_unit": "日分", "amount_basis": "daily",
+                  "usage": "合成用法", "unknown_reasons": []}
+        book = {"line_key": key, "not_dispensed": False, "source": source, "recheck_required": False,
+                "days": 21, "dispensed_on": "2027-01-05", "source_position": 1}
+        with patch("pharmacy_residual_dispensing._records", return_value=([], [])):
+            before = self.read(rx)
+        with patch("pharmacy_residual_dispensing._records", return_value=([book], [])):
+            after = self.read(rx)
+        self.assertIsNone(before["lines"][0]["delivery_quantity_state"])
+        self.assertEqual(after["lines"][0]["delivery_quantity_state"], "matched")
+        self.assertNotEqual(before["revision"], after["revision"])
+
+    def test_delivery_quantity_review_is_limited_to_the_matching_line(self):
+        extra = drug(drug_name="合成薬B", drug_code="690000002", rp_no=2)
+        rx = self.issue(drug(amount="2"), extra)
+        self.use(rx, self.count(56), days=7)
+        first, second = self.read(rx, explicit_deliveries=DELIVERY)["lines"]
+        self.assertEqual(first["delivery_quantity_state"], "matched")
+        self.assertIsNone(second["delivery_quantity_state"])
+        self.assertNotIn("delivery_quantity", second)
+        self.assertFalse(second["delivery_conflict"])
+
     def test_cancelling_the_stock_use_removes_the_quantity_judgment_and_changes_the_revision(self):
         rx = self.issue(drug(amount="2"))
         item = self.count(56)
