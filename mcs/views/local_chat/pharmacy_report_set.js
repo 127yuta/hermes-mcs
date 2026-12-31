@@ -198,10 +198,36 @@ function visitReportSet({patientId, visitId, visitDate, visitCreatedAt, changed 
       const version = row.confirmed_version > 0 ?
         `${row.status === "correcting" ? "前の確定" : "確定"} 第${row.confirmed_version}版` : "未確定";
       const reasons = row.status === "confirmed" ? (row.message ? [row.message] : []) : visitReportSetReasons(row, record);
-      return el("li", null, "visit-report-set-row", {"data-document-id": String(row.document_id)},
+      const item = el("li", null, "visit-report-set-row", {"data-document-id": String(row.document_id)},
         el("strong", visitReportSetName(row)), el("span", `${visitReportSetStage(row)} ・ ${version} ・ 文書 ${row.document_id}`),
         ...(row.report_copied_on ? [el("p", "この版を薬歴へ写した記録 " + row.report_copied_on, "hc-quiet")] : []),
         ...reasons.map(text => el("p", text, "hc-caution")));
+      // #1981 確定を止めている文書は、その理由の行から直接開いて直し、閉じれば同じ訪問の宛先一覧へ戻る。
+      if (reasons.length && row.status !== "confirmed") {
+        const opener = el("button", "開いて直す", "text-button", {type: "button",
+          "aria-label": `${visitReportSetName(row)}を開いて直す`, "aria-expanded": "false"});
+        const holder = el("div", null, "visit-report-paper");
+        holder.dataset.editingDocument = String(row.document_id);
+        opener.onclick = () => {
+          if (!valid() || !opener.isConnected) return;
+          if (!holder.firstChild) {
+            holder.append(documentEditor(row.document_id, {patientId, visitId,
+              kind: "pharmacy.visit_report", recipient: row.recipient || null, onChanged: () => {drawn = ""; refresh();}}));
+            opener.textContent = "閉じて一覧へ戻る";
+            opener.setAttribute("aria-expanded", "true");
+            holder.querySelector("input, textarea, select, button")?.focus?.();
+            return;
+          }
+          leaveEditors(holder, () => {
+            holder.replaceChildren();
+            opener.textContent = "開いて直す";
+            opener.setAttribute("aria-expanded", "false");
+            opener.focus();
+          });
+        };
+        item.append(opener, holder);
+      }
+      return item;
     }));
     // The tools are drawn again only when a document moved: the focus and a provision being typed stay otherwise.
     const open = current.filter(row => row.status !== "confirmed");
