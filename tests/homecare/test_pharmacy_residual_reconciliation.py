@@ -2247,6 +2247,30 @@ class ResidualReconciliation(TestCase):
         self.assertNotIn("residual_item_unconfirmed", row["reasons"])
         self.assertEqual(row["prior_inquiry_id"], resolved["inquiry_id"])
 
+    def test_reflected_use_is_recheck_after_the_reflected_prescription_is_corrected(self):
+        def first():
+            return drug(ended_on=None)
+        def second(days=28):
+            return drug(drug_name="合成薬B", drug_code="690000002", rp_no=2, days=days, ended_on=None)
+        rx = self.issue(first(), institution="合成元無関係逆")
+        after = self.issue(first(), second(), institution="合成先無関係逆")
+        resolved = self.resolve(rx, after)
+        item = self.count(14)
+        used = self.use(after, item, used_quantity=7)
+        use_id = used["uses"][0]["use_id"]
+        edit = {"lines": [first(), second(days=14)], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, after["prescription_id"], edit, expected_version=after["version"],
+                                       actor=self.actor)
+        for record in (rx, revised):
+            with self.subTest(prescription=record["prescription_id"]):
+                result = self.read(record)
+                row = result["lines"][0]
+                use, = result["uses"]
+                self.assertEqual((use["use_id"], use["state"], use["linked_inquiry_id"]),
+                                 (use_id, "recheck", resolved["inquiry_id"]))
+                self.assertIn("target_changed", use["reasons"])
+                self.assertIsNone(row["use_id"])
+
     def test_separate_inquiries_for_repeated_product_survive_an_unrelated_correction(self):
         def repeated(days, amount):
             timing = "morning" if amount == "1" else "evening"
