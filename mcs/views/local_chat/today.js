@@ -1732,7 +1732,10 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         items.replaceChildren(...buttons, ...(pending.length ? [el("span", `${pending.join("・")}を確認中…`, "hc-quiet", {role: "status"})] : []));
         nav.hidden = false;
       }
-      nav.refreshActor = () => {
+      // A confirmed handover rebuilds Today. Only taking ownership of the first draft
+      // keeps the existing lists, so keep the links in sync with those same lists.
+      nav.refreshActor = sync;
+      nav.refreshActorRead = () => {
         visitContactsSettled = !visitContacts;
         contactsSettled = !contacts;
         noticeState = {count: 0, partial: false, failed: false, jump: null};

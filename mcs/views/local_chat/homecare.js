@@ -2874,9 +2874,11 @@ async function initHomecare() {
       const choice = ++actorChoice;
       const next = $("hc-actor").value;
       if (String(hc.actor || "") === next) return;
-      // The patient sheet includes operator-specific messages even when no form is dirty.
+      // The sheet and Today both have operator-specific reads even without an open editor.
+      // An unowned draft on Today stays in place for the first operator.
+      const refreshToday = hc.mode === "today" && hc.page && (hc.actor || !hasEditors(hc.page));
       const reloadForActor = hc.page?.isConnected && hc.page.reloadForActor &&
-        (hc.page.querySelector(".hc-sheet") || hc.actor && hasEditors(hc.page)) ? hc.page.reloadForActor : null;
+        (refreshToday || hc.page.querySelector(".hc-sheet") || hc.actor && hasEditors(hc.page)) ? hc.page.reloadForActor : null;
       // Input made before anyone was chosen belongs to whoever is chosen now: refresh around it, never rebuild it.
       const keepInput = !hc.actor && ["visits", "office"].includes(hc.mode) &&
         (hasEditors(hc.page) || [...hc.page?.querySelectorAll("form") || []].some(form => form.refreshActor));

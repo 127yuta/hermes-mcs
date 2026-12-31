@@ -1231,14 +1231,20 @@ async function checkTodayOperatorDraft() {
       home.actor = null;
       await sandbox.initHomecare();
       assert.equal(home.actor, null);
+      answers.followups = () => ({items: [], counts: {urgent: home.actor === 2 ? 2 : 1},
+        next_cursor: null, not_counted: [], computed: true});
       const page = await h.open(), card = page.querySelector(".hc-notices");
       const choose = id => {operator.value = String(id); return operator.onchange();};
+      const links = () => home.page.querySelector(".today-section-links");
+      assert.match(content(links()), /MCS緊急\s*1件/);
       card.append(memo);
       memo.value = "合成の連絡";
       sandbox.trackEditor(memo, true, "連絡を記録");
       await choose(1);
       assert.equal(home.actor, 1);
       assert.equal(home.page, page, "the first selection keeps the unowned memo");
+      assert.equal(memo.value, "合成の連絡");
+      assert.match(content(links()), /MCS緊急\s*1件/);
       assert.ok(sandbox.hasEditors(page));
       await choose(2);
       assert.equal(home.actor, 1);
@@ -1250,6 +1256,28 @@ async function checkTodayOperatorDraft() {
       assert.equal(home.actor, 2);
       assert.notEqual(home.page, page);
       assert.equal(home.page.contains(memo), false);
+      assert.match(content(links()), /MCS緊急\s*2件/);
+      // No editor needs confirmation. The new operator still needs fresh links and a working jump.
+      await choose(1);
+      assert.equal(home.actor, 1);
+      assert.match(content(links()), /MCS緊急\s*1件/);
+      links().querySelectorAll("button").find(b => content(b).includes("MCS緊急")).onclick();
+      assert.equal(document.activeElement.textContent, "MCSの確認項目");
+      const followups = answers.followups;
+      let complete;
+      answers.followups = () => new Promise(resolve => {complete = resolve;});
+      const pending = choose(2);
+      await settle();
+      assert.equal(typeof complete, "function");
+      const old = home.page;
+      answers.followups = followups;
+      await choose(1);
+      assert.notEqual(home.page, old);
+      complete({...followups(), counts: {urgent: 42}});
+      await pending;
+      assert.match(content(links()), /MCS緊急\s*1件/);
+      assert.doesNotMatch(content(links()), /42件/);
+      assert.equal(h.posts.length, 0);
     } finally {
       sandbox.trackEditor(memo, false);
       Object.assign(sandbox, saved);
@@ -1694,7 +1722,7 @@ async function checkTodaySectionLinksAndPastVisits() {
     // Operator switch clears the previous operator's link counts immediately.
     const activeLinks = home.page.querySelector(".today-section-links");
     assert.equal(activeLinks.hidden, false);
-    activeLinks.refreshActor();
+    activeLinks.refreshActorRead();
     assert.equal(activeLinks.hidden, true);
     assert.equal(content(activeLinks).trim(), "");
 
