@@ -409,6 +409,24 @@ async function checkEstimateWithInstruction() {
   await checkDeliveryReview({...inform, reasons: [...inform.reasons, "name_only"]}, /確認/, estimate, null, instruction("reduce_inform"));
 }
 
+async function checkUnassignedUse() {
+  const warning = /要確認　残薬の記録と処方を照合/;
+  const prepare = flags => (basis, uses) => {
+    const line = basis.original_prescription.lines[0];
+    uses.push({line_key: null, line_no: 2, state: "recheck", cancelled_at: null, reasons: ["target_changed"],
+      prescription_id: basis.prescription_id, current_version: basis.original_prescription.version,
+      drug_system: line.code_system, drug_key: line.drug_code, ...flags(line)});
+  };
+  const guarded = {double_reduction_guard: true, reasons: []};
+  for (const use of [() => ({}), line => ({drug_system: "", drug_key: line.drug_name})]) {
+    await checkDeliveryReview(guarded, warning, /残薬から依頼日数を試算|減数に使った残薬が不明|使用記録あり/, null, prepare(use));
+  }
+  await checkDeliveryReview(guarded, /現在の交付案/, /残薬の記録と処方を照合|残薬から依頼日数を試算/, null,
+    prepare(line => ({resolved_line_key: line.line_key})));
+  for (const other of [() => ({drug_key: "690000002"}), () => ({cancelled_at: 12})])
+    await checkDeliveryReview({route: "normal"}, /調整の記録は見つかりません/, warning, null, prepare(other));
+}
+
 async function checkCourseAfterSave() {
   const course = {started_on: "2026-11-13", ended_on: "2026-12-03", days: 21};
   const supply = {started_on: "2026-11-20", ended_on: "2026-12-03", days: 14};
@@ -1957,6 +1975,7 @@ module.exports = [whenPharmacy(collected("1783 残薬の使用・交付案と照
   whenPharmacy(collected("剤の比較・分離・取消で入力途中の日付を残す", checkSplitPartialDate)),
   whenPharmacy(collected("残薬の日数案は未採用で開き、回答と期間が合う薬だけに反映して取り消せる", checkResidualCourse)),
   whenPharmacy(collected("処方せんの指示による確認を残し、照会前の残薬の試算と再減算の防止を分ける", checkEstimateWithInstruction)),
+  whenPharmacy(collected("別の薬を訂正して旧版の残薬使用を照合できないとき、対象の薬だけに照合を促す", checkUnassignedUse)),
   whenPharmacy(collected("訂正後も同じ薬の期間と照会の版を照合し、未選択や不一致は要確認にする", checkCourseAfterSave)),
   whenPharmacy(collected("回答と薬別の日数を比較した後だけ剤を分け、取消と訂正で版を保持", checkSplit)),
   whenPharmacy(collected("訂正元の薬だけに残薬調整と根拠を表示し、取消・別版・遅延で旧値を残さない", checkEvidence))];

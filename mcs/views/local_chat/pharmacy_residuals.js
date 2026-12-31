@@ -1395,8 +1395,9 @@ function residualCorrectionFacts(data, line, previous, reference) {
       linked.some(u => u.prescription_id !== data.prescription_id || u.current_version !== data.version ||
         u.line_no !== line.ordinal || !sameProduct(u))) throw new Error();
   // Like _recheck_guards, keep the warning for this product without assigning an old use to a new ordinal.
-  const hasUse = linked.length > 0 || uses.some(u => u.state === "recheck" && u.line_key == null && u.cancelled_at == null &&
+  const detached = uses.filter(u => u.state === "recheck" && u.line_key == null && u.cancelled_at == null &&
     (sameProduct(u) || u.drug_system === "" && u.drug_key === line.drug_name));
+  const hasUse = linked.length > 0 || detached.length > 0;
   const conflict = effective.conflict || plan.recheck_required;
   const reasons = new Set(check.reasons);
   const contradictory = check.delivery_conflict || reasons.has("delivery_conflict");
@@ -1454,7 +1455,8 @@ function residualCorrectionFacts(data, line, previous, reference) {
   }
   const explained = ["delivery_conflict", "zero_delivery", "regimen_changed", "regimen_unconfirmed", "residual_item_unconfirmed"];
   if (byName) explained.push("name_only", "check_unit");
-  if (check.reasons.some(reason => !explained.includes(reason)) || (!conflict && !unconfirmed && !byName && linked.length && !stock)) {
+  const checkUse = (linked.length > 0 && !stock) || detached.some(u => u.resolved_line_key == null);
+  if (check.reasons.some(reason => !explained.includes(reason)) || (!conflict && !unconfirmed && !byName && checkUse)) {
     facts.push(el("p", "要確認　残薬の記録と処方を照合してください。", "hc-caution"));
   }
   if (selection) facts.push(...selection.items);
