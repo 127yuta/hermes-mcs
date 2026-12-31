@@ -505,7 +505,12 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
         // #1979 その場でしか確かめられない未解決の用件があれば、終了の手前に1行だけ知らせる。終了は止めない。
         if (slot === "onsite" && stages[index+1]?.slot === "followup" && onsitePanel?.onsitePending) {
           const reminder = el("button", "", "text-button visit-onsite-reminder", {type: "button", hidden: true,
-            onclick: () => onsitePanel.focusPending?.()});
+            onclick: () => {
+              // 狭い画面では用件のある表示へ先に切り替えないと、隠れた欄には移動できない。
+              const key = section.selectPane && visitRunPane(onsitePanel, kindRun);
+              if (key && section.dataset.visitPane !== key) section.selectPane(key);
+              onsitePanel.focusPending?.();
+            }});
           const updateReminder = () => {
             if (!reminder.isConnected) {
               if (onsitePanel.notifyPending === updateReminder) onsitePanel.notifyPending = null;
