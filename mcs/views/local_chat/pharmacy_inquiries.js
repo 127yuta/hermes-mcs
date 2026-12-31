@@ -229,12 +229,14 @@ function rxInquiryLinks(rx, reference = null) {
       (row.current_version == null || row.current_version === rx.version));
   if (id != null) {
     const original = rx.reconciliation.basis.inquiries?.items?.filter(row => row.inquiry_id === id);
-    return pharmacyEvidence("照会" + id + "の内容を開く", async () => {
+    // A course decision can cite a residual proposal. A prior inquiry still requires an inquiry.
+    const label = reference.course ? "提案・照会" : "照会";
+    return pharmacyEvidence(label + id + "の内容を開く", async () => {
       if (!current() || original?.length !== 1 || !Number.isSafeInteger(original[0].version)) return null;
       const {items} = await api("hc/pharmacy/" + route, {patient, prescription, id});
       const item = items?.length === 1 && items[0];
-      if (!current() || !matches(item) || item.inquiry_id !== id || item.kind !== "inquiry" ||
-          original[0].version !== item.version) return null;
+      if (!current() || !matches(item) || item.inquiry_id !== id || original[0].version !== item.version) return null;
+      if (item.kind !== "inquiry" && !(reference.course && item.kind === "proposal" && item.category === "residual")) return null;
       const entry = inquiryEntry(item, null, {readOnly: true});
       entry.open = true;
       return entry;

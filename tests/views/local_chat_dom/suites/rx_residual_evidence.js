@@ -87,7 +87,7 @@ async function checkResidualReferences() {
       assert.deepEqual(h.reads.filter(([p]) => p === route), [[route, {patient: 1, prescription: 7, id: 9}]]);
       assert.match(content(detail), /合成の回答/);
       assert.equal(detail.querySelectorAll("button").length, 0);
-      for (const change of [{version: 4}, {patient_id: 2}, {prescription_id: 8}, {inquiry_id: 10}]) {
+      for (const change of [{version: 4}, {patient_id: 2}, {prescription_id: 8}, {inquiry_id: 10}, {kind: "proposal"}]) {
         h.answers[route] = {items: [{...inquiry, ...change}]};
         await open(area, label);
         assert.doesNotMatch(content(detail), /合成の回答/);
@@ -354,10 +354,10 @@ async function checkEvidence() {
     h.restore();
   }
 }
-function splitResponse(rx) {
-  const lines = rx.lines.map((line, i) => ({...line, rp_no: i < 2 ? i + 1 : 3, ...(i === 0 && {days: 21, ended_on: null})}));
+function splitResponse(rx, position = 1) {
+  const lines = rx.lines.map((line, i) => ({...line, rp_no: i < 2 ? i + 1 : 3, ...(i + 1 === position && {days: 21, ended_on: null})}));
   return {ok: true, data: {rp_split: {plan: {lines, prep_groups: rx.prep_groups, mixes: [{...rx.mixes[0], rp_no: 3}],
-    review: ["lines.1.period"], review_instructions: [], trace: lines.map((line, i) => ({old_line: i + 1, old_rp: rx.lines[i].rp_no,
+    review: [`lines.${position}.period`], review_instructions: [], trace: lines.map((line, i) => ({old_line: i + 1, old_rp: rx.lines[i].rp_no,
       original_line: i + 1, original_rp: rx.lines[i].rp_no, rp_no: line.rp_no, line_no: i + 1}))}, error: null}}};
 }
 const inquiry = {patient_id: 1, prescription_id: 7, inquiry_id: 14, version: 5, sent_prescription_version: 3,
@@ -366,21 +366,21 @@ const inquiry = {patient_id: 1, prescription_id: 7, inquiry_id: 14, version: 5, 
 
 const recheck = "pharmacy/prescription.recheck";
 const revision = "c".repeat(64), handle = "Z".repeat(32);
-function recheckResult(status) {
+function recheckResult(status, target = 4) {
   const comparable = status !== "uncomparable";
   const axes = Object.fromEntries(["packaging", "dates", "current_quantity", "old_packet_impact"].map(key =>
     [key, {status, reasons: status === "changed" ? ["inquiry_changed"] : [], propagated_from: []}]));
   return {ok: true, data: {status, comparable, revision_changed: comparable ? status === "changed" : null,
-    targets: comparable ? {4: {target_id: 4, status, axes}} : {}, groups: {}, shared_rps: {}}};
+    targets: comparable ? {[target]: {target_id: target, status, axes}} : {}, groups: {}, shared_rps: {}}};
 }
-function splitEvidence(h, rx) {
+function splitEvidence(h, rx, target = 4) {
   const reads = [];
   h.answers["hc/pharmacy/prescriptions"] = {items: [rx], previous: []};
   h.writes[recheck] = body => {
     reads.push(body);
     if (body.action === "prepare") return {ok: true, data: {status: "prepared", revision, positions: rx.lines.map((_, i) => i + 4)}};
     if (body.action === "capture") return {ok: true, data: {status: "captured", recheck_id: handle}};
-    if (body.action === "compare") return recheckResult("unchanged");
+    if (body.action === "compare") return recheckResult("unchanged", target);
     return {ok: true, data: {status: "discarded"}};
   };
   return reads;
@@ -558,6 +558,138 @@ async function checkResidualCourse() {
     assert.equal(grid.splitEvidence.review().length, 0);
     assert.deepEqual(grid.collect(), before);
     assert.equal(grid.rpSplit, undefined);
+  } finally {
+    form.remove();
+    document.activeElement = prior;
+    h.restore();
+  }
+}
+
+async function checkProposalCourse() {
+  const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
+  const rx = rxPreviousRecord(), drug = rx.lines[1], form = h.run("rxForm")(1, rx, () => {}), grid = form.grid;
+  const path = "hc/pharmacy/inquiries.of-prescription", preview = "pharmacy/prescription.preview";
+  const proposal = {...inquiry, kind: "proposal", category: "residual", target_drug: drug.drug_name,
+    content: "見本錠Bの処方日数を確認", answer: "見本錠Bのみ21日分に短縮"};
+  const short = {started_on: drug.started_on, ended_on: "2026-12-10", days: 21};
+  const stock = {candidate_lines: [2], drug_name: drug.drug_name, drug_code: drug.drug_code, code_system: drug.code_system,
+    unit: "錠", version: 2, reuse: true, visit_date: "2026-11-19", recorded_at: 1796000000, reasons: []};
+  const counts = [{...stock, item_key: 8, remaining: 3}, {...stock, item_key: 9, remaining: 7}];
+  const request = {position: 2, inquiry_id: 14, expected_version: 5, days: 21};
+  const selected = {position: 2, days: 21, course_action: "shorten", course_revision: "d".repeat(64), item_key: 9};
+  const split = {inquiry_id: 14, expected_version: 5, days_by_line: [selected]};
+  const plan = splitResponse(rx, 2);
+  Object.assign(plan.data.rp_split.plan.lines[1], short);
+  plan.data.rp_split.plan.review = [];
+  const offer = {patient_id: 1, prescription_id: 7, version: 3, position: 2, drug_name: drug.drug_name, original_days: 28,
+    inquiry_id: 14, inquiry_version: 5, days: 21, unit: "錠", daily_quantity: 1, periods: {shorten: {course: short, supply: short}}};
+  const multiple = {...offer, status: "review", reason: "multiple_items", item_key: null, item_version: null,
+    requested_days: null, revision};
+  const chosen = {...offer, status: "proposed", reason: null, item_key: 9, item_version: 2, visit_date: stock.visit_date,
+    recorded_at: stock.recorded_at, remaining_quantity: 7, on_hand_days: 7, remainder_quantity: 0, requested_days: 21,
+    revision: selected.course_revision, periods: {...offer.periods, residual_first: {
+      course: {started_on: drug.started_on, ended_on: drug.ended_on, days: 28},
+      supply: {started_on: "2026-11-27", ended_on: drug.ended_on, days: 21}}}};
+  try {
+    const checks = splitEvidence(h, rx, 5);
+    h.answers[path] = {items: [proposal]};
+    const stockEvidence = source => {
+      const data = evidence(source);
+      data.counts = counts;
+      data.reconciliation.uses = [];
+      Object.assign(data.reconciliation.lines[0], {use_id: null, double_reduction_guard: false});
+      return data;
+    };
+    h.answers[route] = stockEvidence(rx);
+    h.writes[preview] = body => body.rp_split_preview ? plan : body.residual_course_preview ?
+      {ok: true, data: {residual_course: body.residual_course_preview.item_key ? chosen : multiple}} : rxChecked(body);
+    document.body.append(form);
+    await settle();
+    button(form, "処方内容").click();
+    const row = grid.rows()[1], area = row.moreBox, before = grid.collect();
+    row.openMore();
+    const load = button(area, "照会の回答から処方日数を訂正"), action = "変更した薬を別の剤に分ける";
+    const compare = async () => {
+      await load.onclick();
+      button(area, "処方提案14で日数を入力").click();
+      const fields = area.querySelectorAll("input").filter(i => i.inputMode === "numeric" && i.autocomplete === "off");
+      assert.equal(fields.length, 2);
+      h.type(form, "21", fields[1]);
+      await area.querySelectorAll("button").filter(b => b.textContent === "手持ちと期間を確認")[1].onclick();
+      assert.deepEqual(h.posts.at(-1)[1].residual_course_preview, request);
+      const options = area.querySelectorAll("button").filter(b => /錠で試算$/.test(b.textContent));
+      assert.equal(options.length, 2);
+      await options.find(b => /7錠で試算$/.test(b.textContent)).onclick();
+      assert.deepEqual(h.posts.at(-1)[1].residual_course_preview, {...request, item_key: 9});
+      const radio = area.querySelectorAll("input").find(i => i.type === "radio" && i.value === "shorten");
+      assert.equal(radio.checked, false);
+      radio.checked = true;
+      radio.dispatchEvent(new StubEvent("change"));
+      await button(area, "変更前後を比較").onclick();
+      assert.deepEqual(h.posts.at(-1)[1].rp_split_preview, split);
+      assert.match(content(area), /変更前 → 変更後.*期間変更なし.*服用期間を短縮.*今回分.*2026-12-10/s);
+      assert.deepEqual(grid.collect(), before);
+      return {input: fields[1], apply: button(area, action)};
+    };
+    const paused = await compare();
+    form.entryVisibility(true);
+    await form.entryVisibility(false);
+    assert.ok(area.contains(paused.input));
+    assert.equal(paused.input.value, "21");
+    assert.match(content(area), /入力した日数は未反映/);
+    assert.doesNotMatch(content(area), /見本錠Bのみ21日分に短縮|手持ち7錠|服用期間を短縮|変更前 → 変更後/);
+    assert.ok(!button(area, action) && !area.querySelectorAll("input").some(i => i.type === "radio"));
+    await paused.apply.onclick();
+    assert.deepEqual(checks.map(c => c.action), ["prepare"]);
+    const first = await compare();
+    await first.apply.onclick();
+    assert.deepEqual(checks.at(-1).targets, [{position: 5, sources: ["inquiries"]}]);
+    button(form, "剤の分離を戻す").click();
+    assert.equal(checks.at(-1).action, "discard");
+    assert.deepEqual(grid.collect(), before);
+    assert.ok(!grid.rpSplit);
+    chosen.revision = selected.course_revision = "e".repeat(64);
+    const again = await compare();
+    await again.apply.onclick();
+    assert.deepEqual(checks.slice(-2).map(c => c.action), ["prepare", "capture"]);
+    delete h.writes[preview];
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.updated().length, 1);
+    const saved = h.updated()[0][1];
+    assert.deepEqual(h.posts.find(([, body]) => body.values && body.rp_split)?.[1].rp_split, split);
+    assert.deepEqual(saved.rp_split, split);
+    assert.deepEqual(checks.slice(-2).map(c => c.action), ["compare", "discard"]);
+    assert.deepEqual(saved.values.lines[0], structuredClone(before.lines[0]));
+    assert.deepEqual(saved.values.lines[1], {...structuredClone(before.lines[1]), ...short, rp_no: 2});
+    assert.ok(!h.posts.some(([p]) => /residual|inquiry/.test(p)));
+    const source = grid.viewSource(), posts = h.posts.length;
+    assert.equal(source.version, 4);
+    const latest = h.answers[route] = stockEvidence(source);
+    Object.assign(latest.reconciliation.lines[1], {planned_days: 21, started_on: short.started_on, ended_on: short.ended_on,
+      double_reduction_guard: true, reasons: ["residual_item_unconfirmed"], course_decision: {status: "selected",
+        action: "shorten", inquiry_id: 14, inquiry_version: 5, course: short, supply: short, item_key: 9, item_version: 2}});
+    latest.reconciliation.basis.inquiries = {items: [{inquiry_id: 14, version: 5, status: "sent"}]};
+    button(form, "処方内容").click();
+    const current = grid.rows()[1];
+    current.openMore();
+    await button(current.moreBox, "残薬調整を確認").onclick();
+    assert.match(content(current.moreBox), /訂正時の選択.*服用期間を短縮.*服用全体.*2026-12-10.*今回分.*2026-12-10.*現在の交付案.*21日分/s);
+    assert.doesNotMatch(content(current.moreBox), /残薬から依頼日数を試算|交付案.*14日分|使用記録あり/);
+    const detail = current.moreBox.querySelectorAll("details").find(d => /照会14の内容/.test(content(d.querySelector("summary"))));
+    detail.open = true;
+    const answer = {...proposal, target_current_version: 4};
+    h.answers[path] = {items: [answer]};
+    await detail.ontoggle();
+    assert.deepEqual(h.reads.at(-1), [path, {patient: 1, prescription: 7, id: 14}]);
+    assert.match(content(detail), /処方提案.*見本錠Bのみ21日分に短縮/s);
+    assert.equal(detail.querySelectorAll("button").length, 0);
+    for (const change of [{version: 6}, {target_current_version: 3}, {category: "other"}, {patient_id: 2}]) {
+      h.answers[path] = {items: [{...answer, ...change}]};
+      await detail.ontoggle();
+      assert.doesNotMatch(content(detail), /見本錠Bのみ21日分に短縮/);
+    }
+    assert.equal(h.posts.length, posts);
   } finally {
     form.remove();
     document.activeElement = prior;
@@ -1973,6 +2105,7 @@ module.exports = [whenPharmacy(collected("1783 残薬の使用・交付案と照
   whenPharmacy(collected("表示しただけの残薬は再採用せず、別の薬の未反映の粉砕と文字変換を残す", checkPassiveStockOnResume)),
   whenPharmacy(collected("剤を分けるとき、混合と薬の変更の両端を元の行に結び付ける", checkSplitOrder)),
   whenPharmacy(collected("剤の比較・分離・取消で入力途中の日付を残す", checkSplitPartialDate)),
+  whenPharmacy(collected("1865 処方提案で下段の残薬を選び、中断と取消を経て短縮した期間と根拠を再表示", checkProposalCourse)),
   whenPharmacy(collected("残薬の日数案は未採用で開き、回答と期間が合う薬だけに反映して取り消せる", checkResidualCourse)),
   whenPharmacy(collected("処方せんの指示による確認を残し、照会前の残薬の試算と再減算の防止を分ける", checkEstimateWithInstruction)),
   whenPharmacy(collected("別の薬を訂正して旧版の残薬使用を照合できないとき、対象の薬だけに照合を促す", checkUnassignedUse)),
