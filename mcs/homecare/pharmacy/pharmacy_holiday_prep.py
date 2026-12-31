@@ -140,10 +140,11 @@ def selection_for(db, start, end):
 
     This is the extraction later screens publish; ``due_during`` keeps listing one row per patient until then."""
     computed, _uncomputable, sources = _expectations(db)
+    # #1850 患者ごとの参照は ``due_during_detail`` と同じく患者ID索引で行い、件数に対して線形に留める。
+    by_patient = {row["patient_id"]: row for row in computed}
     entries = []
     for patient, readings in sources.items():
-        own = next((row for row in computed if row["patient_id"] == patient[0]), None)
-        entries.extend(dedupe_entries(due_entries(patient, own, readings)))
+        entries.extend(dedupe_entries(due_entries(patient, by_patient.get(patient[0]), readings)))
     return select_due(entries, start, end)
 
 
