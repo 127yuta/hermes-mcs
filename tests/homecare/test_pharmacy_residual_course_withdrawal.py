@@ -2,6 +2,7 @@
 
 通信ソケットを開かず、常駐画面の HTTP 処理にセッション Cookie と CSRF を渡す。画面の操作と認証基盤は確かめない。
 準備は test_pharmacy_residual_course_partition と同じで、A(1日2錠)の手持ちは15錠(7日分と1錠)、回答は21日。"""
+from itertools import product
 from unittest import TestCase
 
 import pharmacy_prescriptions as prescriptions
@@ -357,27 +358,41 @@ class ResidualCourseWithdrawal(TestCase):
         self.assert_held(3)
 
     def test_a_split_does_not_hide_an_ordinary_correction_of_a_second_target(self):
-        for how in ("withdraw", "rejected"):
-            for named, both in ((A, False), (f"{A}、{B}", True)):
-                with self.subTest(close=how, both=both):
-                    self.setUp()
-                    self.register(A, B)
-                    self.ok("事務", "residual.save", {"values": {
-                        "patient_id": self.pid, "drug_name": B, "code_system": "mhlw_medicine",
-                        "drug_code": partition.DRUGS[B][1], "quantity": 7, "unit": "錠", "reuse": True}})
-                    self.answer_21_days(named)
-                    self.save({1: "shorten"})
-                    a, b = self.stored()["lines"]
-                    self.correct([_line(a, 1), _line(b, 2, days=21, ended_on=SHORT_END)])
-                    if both:
-                        self.assert_held(2)
-                    self.close(how)
-                    self.assert_held()
-                    if both:
-                        self.assert_held(2)
-                    else:
-                        self.assertNotIn(2, self.decisions(self.evidence()))
-                        self.assertEqual(self.preview(2)["requested_days"], 14)
+        for how, damage, both in product(("withdraw", "rejected"), (None, "欠落", "重複"), (True, False)):
+            named = f"{A}、{B}" if both else A
+            with self.subTest(close=how, both=both, damage=damage):
+                self.setUp()
+                self.register(A, B)
+                self.ok("事務", "residual.save", {"values": {
+                    "patient_id": self.pid, "drug_name": B, "code_system": "mhlw_medicine",
+                    "drug_code": partition.DRUGS[B][1], "quantity": 7, "unit": "錠", "reuse": True}})
+                self.answer_21_days(named)
+                self.saved = self.save({1: "shorten"})
+                a, b = self.stored()["lines"]
+                self.correct([_line(a, 1), _line(b, 2, days=21, ended_on=SHORT_END)])
+                if both:
+                    self.assert_held(2)
+                self.close(how)
+                if damage:
+                    self.damage_audit(self.rx["version"], damage)
+                self.assert_held()
+                if both:
+                    self.assert_held(2)
+                else:
+                    self.assertNotIn(2, self.decisions(self.evidence()))
+                    self.assertEqual(self.preview(2)["requested_days"], 14)
+
+    def test_missing_sent_version_does_not_hold_the_unrelated_third_drug(self):
+        self.register_three()
+        self.answer_21_days(f"{A}、{B}")
+        self.saved = self.reduce_without_choice({1: 21})
+        a, b, c = self.stored()["lines"]
+        self.correct([_line(a, 1, drug_name=f"{A}「合成屋」"), _line(b, 2, days=21, ended_on=SHORT_END),
+                      _line(c, 3, days=21, ended_on=SHORT_END)])
+        self.withdraw()
+        self.assertEqual(set(self.decisions(self.evidence())), {1, 2})
+        self.damage_audit(self.rx["version"], "欠落")
+        self.assertEqual(set(self.decisions(self.evidence())), {1, 2})
 
     def test_a_new_choice_of_b_after_closing_a_split_of_a_is_not_a_second_deduction(self):
         self.register(A, B)

@@ -488,13 +488,24 @@ def _answered_reductions(db, inquiry, rx, scoped, targets):
     return set(_reduced_sources(sent, rx, inquiry, scoped, targets))
 
 
-def _reduced_sources(sent, rx, inquiry, scoped, targets=(), *, designated=()):
+def _reduced_sources(sent, rx, inquiry, scoped, targets=(), *, designated=(), split_result=None):
     """日数が減った可能性のある行ごとに、保留の根拠となる送信時の行番号と日数を残す。"""
-    if not sent or sent.get("unreadable_targets"):
-        return {}
-    before, _, old_meta = _rx_rows({"instructions": [], **sent}, positions=False)
+    unknown = not sent or sent.get("unreadable_targets")
+    if unknown:
+        if inquiry["status"] not in ("withdrawn", "rejected"):
+            return {}
+        if not split_result:
+            current, _, _ = _rx_rows(rx, positions=False)
+            named = scoped or _scope_names(inquiry["target_drug"], current)
+            return {line["ordinal"]: {} for line in named or current}
+        # 分離直後の処方は対象薬の照合にだけ使う。分離した元行は _split_rows が別に扱う。
+        designated = ()
+    before, _, old_meta = _rx_rows({"instructions": [], **(split_result if unknown else sent)}, positions=False)
     current, _, meta = _rx_rows(rx, positions=False)
     sent_scope, _ = _resolve_scope(inquiry, before, has_stored_positions=False)
+    if not sent_scope and not inquiry.get("reflected_scope"):
+        # 薬名の列挙は保留する行の絞り込みに使い、反映済みとはしない。
+        sent_scope = _scope_names(inquiry["target_drug"], before)
     if scoped and not sent_scope:
         targets = set(targets).union(line["ordinal"] for line in scoped)
     # 回答が対象にした薬と分離時に実際に日数を変えた薬の両方を照合する。
@@ -507,7 +518,10 @@ def _reduced_sources(sent, rx, inquiry, scoped, targets=(), *, designated=()):
         candidates = matches[line["ordinal"]]
         if (sent_scope or scoped) and line["ordinal"] not in targets:
             candidates = [row for row in candidates if row["ordinal"] in named]
-        if any(type(row["days"]) is int and row["days"] > line["days"] for row in candidates):
+        if unknown:
+            if candidates:
+                reduced[line["ordinal"]] = {}
+        elif any(type(row["days"]) is int and row["days"] > line["days"] for row in candidates):
             reduced[line["ordinal"]] = {row["ordinal"]: row["days"] for row in candidates}
     return reduced
 
@@ -981,10 +995,8 @@ def _course_choices(db, rx, rows, lines, courses, evals):
         scoped, _ = _resolve_scope(inquiry, lines, has_stored_positions=False)
         designated = {row["position"] for row in split["days_by_line"]
                       if isinstance(row, dict) and type(row.get("position")) is int} if split else ()
-        reduced = _reduced_sources(sent, rx, inquiry, scoped, designated=designated)
-        if not split and (not sent or sent.get("unreadable_targets")) and inquiry["status"] in ("withdrawn", "rejected"):
-            # 元の日数を読めなければ、撤回や却下だけで再び引けるとはしない。
-            reduced = {line["ordinal"]: {} for line in scoped or lines}
+        after = history[inquiry["sent_prescription_version"] + 1] if split else None
+        reduced = _reduced_sources(sent, rx, inquiry, scoped, designated=designated, split_result=after)
         event_id, saved = records.get(inquiry["inquiry_id"], (None, None))
         closed_at, reflected = None, ()
         if saved:
