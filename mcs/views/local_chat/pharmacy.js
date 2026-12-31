@@ -324,16 +324,19 @@ function overdueCard(current) {
 }
 // Only an ordinal from the same read as the edition can identify a displayed line.
 // Older responses have a storage position, which is not necessarily the ordinal.
-function officePrescriptionCell(row, number = null) {
-  const place = el("td");
-  const patient = row.patient_id, prescription = row.prescription_id;
-  const version = Number.isSafeInteger(row.version) && row.version > 0 ? row.version : null;
-  const line = version && Number.isSafeInteger(number) && number > 0 ? number : null;
-  const open = Number.isSafeInteger(prescription) && prescription > 0 ?
-    () => pharmacyOpenRegister({patient, prescription, prescriptionVersion: version}, "prescriptions", line) :
-    pharmacyPatientOpen(patient, "prescriptions");
-  place.append(...coopScopedOpen(pharmacyRxLabel(row, line), scopeAllowsPatient(patient), open));
-  return place;
+function officePrescriptionCell(row, list) {
+  const valid = n => Number.isSafeInteger(n) && n > 0;
+  const {patient_id: patient, prescription_id: prescription, version, line_number: number} = row;
+  const missing = !valid(prescription) ? "処方" : !valid(version) ? "処方の版" :
+    list.byLine && !valid(number) ? "処方の行番号" : "";
+  if (missing) {
+    // A legacy list can lack the edition on every row. Offer just one refresh for the list.
+    list.retry ??= readProblem("直接開けない処方があります。患者名から処方一覧を開けます。", null, list.reload);
+    return el("td", null, "", el("span", pharmacyRxLabel(row)), el("p", missing + "を確認できません。", "hc-caution"));
+  }
+  const line = list.byLine ? number : null;
+  const open = () => pharmacyOpenRegister({patient, prescription, prescriptionVersion: version}, "prescriptions", line);
+  return el("td", null, "", ...coopScopedOpen(pharmacyRxLabel(row, line), scopeAllowsPatient(patient), open));
 }
 function missingStartsCard(current) {
   const title = "服用開始の未入力";
@@ -343,12 +346,13 @@ function missingStartsCard(current) {
       const problem = officeListProblem(data, title, reload);
       if (problem) return problem;
       const rows = rowTable(["患者", "処方"], {label: title});
+      const links = {reload, byLine: false};
       for (const row of data.items) {
-        rows.body.append(el("tr", null, "", pharmacyPatientCell(row), officePrescriptionCell(row)));
+        rows.body.append(el("tr", null, "", pharmacyPatientCell(row), officePrescriptionCell(row, links)));
       }
       if (!data.items.length) rows.body.append(emptyRow("服用開始日の未入力はありません。", 2));
       return el("div", null, "", el("p", "服用開始日が入っていない有効な処方です。処方を開いて開始日を確かめてください。", "hc-note"),
-        officeListCut(data), rows.table);
+        links.retry, officeListCut(data), rows.table);
     });
   return card(title, [part.box], {wide: true});
 }
@@ -360,6 +364,7 @@ function usageReviewCard(current) {
       const problem = officeListProblem(data, title, reload);
       if (problem) return problem;
       const rows = rowTable(["患者", "処方・行", "剤形未入力の薬剤"], {label: title});
+      const links = {reload, byLine: true};
       for (const row of data.items) {
         const line = el("tr");
         const allowed = scopeAllowsPatient(row.patient_id);
@@ -368,11 +373,11 @@ function usageReviewCard(current) {
           drug.append(el("details", null, "rx-recorded-text", el("summary", "原文"),
             el("div", [row.dose, row.usage].filter(Boolean).join("　"))));
         }
-        line.append(pharmacyPatientCell(row), officePrescriptionCell(row, row.line_number), drug);
+        line.append(pharmacyPatientCell(row), officePrescriptionCell(row, links), drug);
         rows.body.append(line);
       }
       if (!data.items.length) return el("p", "剤形が未入力の薬剤はありません。", "hc-quiet");
-      return el("div", null, "", officeListCut(data), rows.table);
+      return el("div", null, "", links.retry, officeListCut(data), rows.table);
     });
   return card(title, [part.box], {wide: true});
 }

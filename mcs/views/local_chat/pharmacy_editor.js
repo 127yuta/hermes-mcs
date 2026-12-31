@@ -903,7 +903,7 @@ function rxRegularSources(form, patient, issued, institution, department, used, 
             item.prescription_id === prescription && row.version === version && row.prescription_id === prescription &&
             row.stored_position === position, {drug: row.line.drug_name});
         return [note, check];
-      }) : [];
+      }, {includeSharedHolds: true}) : [];
       if (enabled) {
         choice.type = "button";
         if (descriptions.length) choice.setAttribute("aria-describedby", descriptions.join(" "));
@@ -1785,6 +1785,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const state = el("span", "", "rx-entry-state");
   // A draft acknowledgement may arrive before or after the registration result.
   form.draftSavedNote = el("span");
+  form.draftRestoredNote = el("span");
   const draftNotice = el("span"), draftLimits = el("span");
   form.draftSavedNote.append(draftNotice, draftLimits);
   let busy = false, blocked = false, pending = null, entryPhase = "";
@@ -1825,11 +1826,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!ready) return;
     // While the result is open, checking the history comes before any re-entry.
     const limits = ["saving", "unknown"].includes(statusCode) ? "" : leftOut();
-    if (loaded) form.draftRestoredNote = restoredNote(limits);
-    if (draftLimits.textContent === limits) return;
-    // The note sits above the form. Do not move a button between press and release.
-    if (press) press.done.then(showState);
-    else draftLimits.textContent = limits;
+    const restored = loaded ? restoredNote(limits) : "";
+    if (draftLimits.textContent === limits && form.draftRestoredNote.textContent === restored) return;
+    // Both notices can be mounted above the form. Keep the pressed button in place.
+    if (press) return void press.done.then(showState);
+    if (form.draftRestoredNote.textContent !== restored) form.draftRestoredNote.textContent = restored;
+    if (draftLimits.textContent !== limits) draftLimits.textContent = limits;
   };
   showState();
   heading.append(state);
@@ -2082,7 +2084,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
     // can later use the normal correction draft path.
     if (read) return;
     loaded = outsideDraft();
-    form.draftRestoredNote = restoredNote("");
     showState();
     if (!draftsEnabled && hc.editorDrafts !== false && !draftWarning) {
       draftWarning = el("p", "この端末では一時保存できません。画面を閉じると入力が失われます。開き直したときは原本から再確認してください。",
@@ -4274,6 +4275,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (linkage) linkage.container.inert = main.inert;
     date.inert = main.inert;
     form.setAttribute("aria-busy", String(state));
+    refreshStart();
     refreshNext();
     // The user may have returned before the history refresh released the editor.
     if (!state) resume.activate();
