@@ -56,6 +56,7 @@
 | 推論の候補を人がどう扱ったかの記録を確認する | [推論の候補の扱いを残す記録の契約](specs/homecare-document-feedback.md) |
 | 薬局の訪問の報告書の項目・宛先・値の起こし方を確認する | [訪問の報告書の様式と作り手](specs/pharmacy-visit-report.md) |
 | 訪問地図の資材の利用条件・通信先・試験表を確認する | [訪問地図の資材と通信先](specs/visit-map-materials.md) |
+| 近くの事業所の公開名簿の利用条件を調べる | [近くの事業所の公開名簿の調査](roadmap/public-office-directories.md) |
 | 薬局で処方に使う数量の決め方を確認する | [処方の入力と残薬の活用](specs/pharmacy-prescription-entry.md) |
 | 処方箋とお薬手帳の読取条件、処方・調剤の変換条件を確認する | [JAHIS の読取と JP Core 変換](specs/pharmacy-jp-core.md) |
 | 処方の合成例ごとに、期待値と実際の結果を比べる | [処方の72例で確かめたこと（1.5.4）](development/pharmacy-timeline-acceptance-1.5.4.md) |
