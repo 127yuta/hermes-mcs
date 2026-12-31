@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "録音の切替前検査で単語の時刻が0件でも検査を続ける",
+  "summary": "発話を含まない合成音声で単語の時刻が返らなくても、録音の文字起こし設定を切り替えられるようにしました。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "空の応答を認めるのは切替前の合成音声の検査だけです。通常の処理で時刻が0件の場合や、応答の形式が正しくない場合は引き続きエラーになります。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_audio_pipeline.py",
+    "tests/homecare/test_visit_audio_stage_contract.py"
+  ]
+}
