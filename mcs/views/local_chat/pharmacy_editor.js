@@ -4122,6 +4122,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     grid.clearDispensingDays();
     refreshProblems();
     closeOriginal();
+    // 職員が代われば前の職員のページ位置は引き継がない。
+    originalPageAnchor = null;
+    originalPageOffset = 0;
     sourcePicker.hidden = true;
     sourcePicker.replaceChildren();
     sourceTurn++;
