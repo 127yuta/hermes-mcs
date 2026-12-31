@@ -20,6 +20,53 @@
 - 比較結果での推奨（`recommended`）は本番承認ではありません。本番への反映には所有者の手動承認（`--confirm-human`、理由、受領記録）と明示的な切替えが必要です。
 - 実患者・実職員の音声、または実録音を匿名化した音声は一切使いません。`voice_source == "synthetic_tts_only"` 以外の記録は検証器が拒否します。
 
+## VA49 多人数話者分離の測定台帳（#1708）
+
+2027-01-01 に `group/devin-v154-speaker-bench-1708` の基点 `85c3bfdd65048d4caf6d1fef00b5a9dc269b22e5` で、#1687/#1714 の合成台本と検証器を再実行しました。対象コーパスは `evaluation/homecare_visit_multiperson_cases.json`、SHA-256 は `b1bae6243eb1c2ed3cf39fa9a9499e5b97e41fe3c50707f1742007668d81ce14` です。実患者・実職員の声、外部推論、実モデルの自動取得は使っていません。
+
+### 音響評価の欠測理由
+
+この実行環境は Linux x86_64 のクラウドセッションで、#1687 の手順が前提にする macOS 標準の `/usr/bin/say` は存在しません。したがって承認済み合成音声の一覧を取得できず、`homecare_audio_multiperson_bench.run_multiperson_benchmark(..., installed_voices=None, runner=None)` は 4/6/10人の auto・known をすべて `audio_eval_status = "unexecuted"`、`unexecuted_reason = "voice_list_unavailable"` と返しました。この実行には承認済み音響推論ランナーも渡せませんでした。
+
+したがって、人数別 DER・cpCER・発言者混同率・重要発言未割当・過分割・自動認識後の実測修正秒・ピークメモリはいずれも未測定です。欠測を合格、0件、製品の人数上限とは扱いません。1/2/3人の対照もこの環境では音響未実測ですが、多人数の欠測が通常訪問の受入を止めることはありません。会議録音の有効化・声紋照合・別録音照合には使えません。
+
+### UI fixture で確認できた修正負担の目安
+
+音響評価は未実施ですが、完全合成の手動修正 fixture は人数ごとに評価できました。`manual_fix_seconds` は台本に入っている参照値で、自動認識結果を人が修正した実測時間ではありません。実測値として #1710 へ渡せるのは「未測定」だけです。
+
+| 人数 | 台本の条件 | auto/known の音響評価 | fixture の統合・分割・再割当 | fixture 参照修正秒 | 実測修正秒 |
+| --- | --- | --- | --- | --- | --- |
+| 4人 | 同職種2人、短い相づち、同時発話、訂正、発言量の偏り、無音 | 両方とも `unexecuted` / `voice_list_unavailable` | 統合0・分割1・再割当2・計3操作 | 48.0秒 | 未測定 |
+| 6人 | 同職種2人×2組、短い相づち、離席と復帰、同時発話、訂正、発言量の偏り、録音中断、無音 | 両方とも `unexecuted` / `voice_list_unavailable` | 統合2・分割3・再割当3・計8操作 | 85.0秒 | 未測定 |
+| 10人 | 同職種2人×3組、短い相づち、離席と復帰、同時発話、訂正、発言量の偏り、録音中断、無音 | 両方とも `unexecuted` / `voice_list_unavailable` | 統合1・分割3・再割当4・計8操作 | 165.0秒 | 未測定 |
+
+### 話者ラベル修正の訪問間分離
+
+`tests/homecare/test_visit_audio_speaker_roles.py::test_a_speaker_role_correction_does_not_reach_another_visit` で、午前の訪問に保存した匿名話者 `S1` の役割と表示名が、同じ患者の午後の訪問へ出ないこと、午後の訪問番号に午前の録音IDを付けた遅着・誤対象の保存が `not_found` で拒否され書込みが残らないことを固定しました。話者ラベル修正は訪問・録音・患者の3項が一致する対象だけに限定されます。
+
+### 再現条件
+
+次の完全合成・読取り専用の Python 片で同じ欠測判定を再実行できます。先頭で `mcs/homecare/eval` を import 経路へ足し、コーパスと人数別集計だけを表示します。
+
+```sh
+python3 - <<'PY'
+import sys
+sys.path.insert(0, "mcs/homecare/eval")
+import homecare_audio_multiperson_bench as mp
+corpus, digest = mp.load_multiperson_corpus()
+report = mp.run_multiperson_benchmark(corpus["cases"], installed_voices=None, runner=None)
+print(digest)
+for count in ("4", "6", "10"):
+    for mode in ("auto", "known"):
+        bucket = report["by_speaker_count"][count][mode]
+        print(count, mode, bucket["audio_eval_status"], bucket["unexecuted_reasons"], bucket["ui_fixture_only"])
+for case in corpus["cases"]:
+    if case["speaker_count"] in (4, 6, 10):
+        entry = report["by_mode"]["auto"][[r["case_id"] for r in report["by_mode"]["auto"]].index(case["id"])]
+        print(case["speaker_count"], entry["ui_fixture"])
+PY
+```
+
 ## 必須試験項目チェックリスト
 
 実機受入では次の 10 項目をすべて機械合成音声で実施し、合否と実測有無を記録します。1 項目でも未実測なら #1427 受入ステータスは `incomplete` のまま維持し、途中失敗があれば採用保留（`hold`）とします。
