@@ -740,8 +740,10 @@ function dtPrintSheet(answer, patientId) {
 // 変化のあった回: prescriptions with a change, a newly seen drug, a switch or a joined cause, newest first. Under each,
 // the causes a pharmacist joined, then the visits and inquiries within 14 days as candidates. Nearness is not a
 // cause: a candidate becomes one only when a pharmacist picks it and confirms.
-function dtChanges(view) {
-  const box = el("div", null, "dt-changes");
+// The change units both the change list and the day list navigate by: one per prescription that changed,
+// was newly seen, switched or carries a joined cause, newest first. Identity is the prescription's edition:
+// the same change is one unit however many records show it, and distinct changes on the same day stay distinct.
+function dtChangeUnits(view) {
   const causes = view.data.causes || [];
   const byRx = new Map();
   for (const rx of view.data.prescriptions) if (rx.course_changes?.length) byRx.set(rx.prescription_id, []);
@@ -754,15 +756,57 @@ function dtChanges(view) {
   for (const cause of causes) if (!byRx.has(cause.prescription_id)) byRx.set(cause.prescription_id, []);
   const order = [...byRx.keys()].map(id => view.byId.get(id)).filter(Boolean)
     .sort((a, b) => a.issued_on < b.issued_on ? 1 : a.issued_on > b.issued_on ? -1 : b.prescription_id - a.prescription_id);
-  if (!order.length) {
+  return order.map(rx => ({rx, items: byRx.get(rx.prescription_id) || []}));
+}
+// The press target a bar's mark was drawn with, so the change list opens the same detail the timeline opens.
+function dtHitOf(view, item) {
+  if (!view.hits) return null;
+  return view.hits.get(item) || view.hits.get(item.anchor) || null;
+}
+function dtChanges(view) {
+  const box = el("div", null, "dt-changes");
+  const causes = view.data.causes || [];
+  const units = dtChangeUnits(view);
+  if (!units.length) {
     box.append(el("p", "この期間に、前回と用量・用法・調剤方法が変わった処方の記録は見つかりません。", "hc-quiet"));
     return box;
   }
   if (!dtCanLink()) box.append(el("p", "きっかけを結ぶ・外す操作は、薬剤師が常駐ログインして行います。", "hc-quiet"));
-  for (const rx of order) {
+  // Move through the changes one at a time. The buttons stop at both ends instead of wrapping,
+  // and are not drawn at all when there is nothing to move between.
+  const entries = [];
+  let at = 0, drawNav = null;
+  const nav = el("div", null, "dt-change-nav");
+  if (units.length > 1) {
+    const place = el("span", "", "dt-change-place", {"aria-live": "polite"});
+    const back = el("button", "前の変化へ", "text-button"), next = el("button", "次の変化へ", "text-button");
+    back.type = next.type = "button";
+    const draw = () => {
+      place.textContent = `${at + 1} / ${entries.length} 件目の変化`;
+      back.disabled = at <= 0;
+      next.disabled = at >= entries.length - 1;
+    };
+    const move = step => {
+      at = Math.min(entries.length - 1, Math.max(0, at + step));
+      draw();
+      const target = entries[at];
+      if (target) {
+        target.scrollIntoView({block: "nearest", inline: "nearest"});
+        target.focus({preventScroll: true});
+      }
+    };
+    back.onclick = () => move(-1);
+    next.onclick = () => move(1);
+    nav.append(back, place, next);
+    box.append(nav);
+    drawNav = draw;
+  }
+  for (const {rx, items: changed} of units) {
     const entry = el("article", null, "dt-change");
+    entry.tabIndex = -1;
+    entry.setAttribute("aria-label", `${longDay(rx.issued_on)}の変化`);
+    entries.push(entry);
     entry.append(el("h4", `${longDay(rx.issued_on)} ・ ${dtSource(rx)}`));
-    const changed = byRx.get(rx.prescription_id);
     if (changed.length || rx.course_changes?.length) {
       const list = el("ul");
       for (const text of rx.course_changes || []) list.append(el("li", text));
@@ -775,6 +819,14 @@ function dtChanges(view) {
         if (item.switched_from && !item.changes?.length) what.push(`${item.switched_from.name} から ${item.drug_name} へ切り替え`);
         if (what.length) {
           const change = el("li", `${item.drug_name || row.name}：${what.join("、")}`);
+          // The same destination the timeline mark and the day list open: the item's detail in place.
+          const hit = dtHitOf(view, item);
+          if (hit && !view.printing) {
+            const jump = el("button", "年表のこの場所を表示", "text-button");
+            jump.type = "button";
+            jump.onclick = () => hit.showDetail();
+            change.append(" ", jump);
+          }
           if (rx.version) change.append(dtChangeReasons(view, item, rx.version, box));
           list.append(change);
         }
@@ -814,6 +866,8 @@ function dtChanges(view) {
     entry.append(open);
     box.append(entry);
   }
+  // Show the starting position once every entry is in place.
+  drawNav?.();
   return box;
 }
 // The inquiries a change may be read with: within its near days, communicated, not joined to it already.

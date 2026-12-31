@@ -1234,6 +1234,66 @@ async function checkDrugTimelineJoinIsPressedOnceAndRefusedWhenRowsChanged() {
   }
 }
 
+
+// The sample's own change is stripped so a check counts only the courses it adds.
+function dtWithoutChanges(data) {
+  for (const rx of data.prescriptions) rx.course_changes = [];
+  for (const row of data.rows) for (const item of row.items) {
+    item.changes = null; item.added = false; item.switched_from = null;
+  }
+  data.causes = [];
+  return data;
+}
+
+// Two changed courses are moved through one at a time from the change list: the buttons stop at both ends,
+// the position is spoken, and each change opens the same detail the timeline mark opens (#1815).
+async function checkDrugTimelineChangeNavigation() {
+  const data = dtWithoutChanges(dtData({visits: [], inquiries: [], prep_changes: [], causes: []}));
+  data.prescriptions.unshift(dtRx(10, "2026-06-28", [dtLine(1, "合成薬A錠", "1")]),
+    dtRx(14, "2026-09-05", [dtLine(2, "合成薬A錠", "2")]));
+  data.rows[0].items.unshift(dtItem(10, 1, "2026-07-01", "2026-07-14", {comparison: "ok", changes: ["六月の変更"]}),
+    dtItem(14, 2, "2026-09-06", "2026-09-20", {comparison: "ok", changes: ["九月の変更"]}));
+  const h = dtHarness([data]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const changes = find(h.box, node => node.className === "dt-changes");
+    const nav = find(changes, node => String(node.className).split(" ").includes("dt-change-nav"));
+    assert.ok(nav, "two changes have the navigation");
+    const entries = findAll(changes, node => node.className === "dt-change");
+    assert.equal(entries.length, 2);
+    assert.ok(content(nav).includes("1 / 2 件目の変化"), "the position starts at the first");
+    const back = button(nav, "前の変化へ"), next = button(nav, "次の変化へ");
+    assert.equal(back.disabled, true, "no wrap at the start");
+    assert.equal(next.disabled, false);
+    next.onclick();
+    assert.ok(content(nav).includes("2 / 2 件目の変化"), "moving speaks the new position");
+    assert.equal(document.activeElement, entries[1], "the move focuses the next change in the list order");
+    assert.equal(next.disabled, true, "no wrap at the end");
+    back.onclick();
+    assert.ok(content(nav).includes("1 / 2 件目の変化"));
+    const jump = button(changes, "年表のこの場所を表示");
+    assert.ok(jump, "a change reaches the timeline detail");
+    jump.onclick();
+    assert.ok(content(h.box).includes("九月の変更"), "the detail the mark opens is shown");
+  } finally {h.leave();}
+}
+
+// One change or none has no navigation to press (#1815).
+async function checkDrugTimelineChangeNavigationAbsentWhenNothingToMoveBetween() {
+  const data = dtWithoutChanges(dtData({visits: [], inquiries: [], prep_changes: [], causes: []}));
+  data.prescriptions.unshift(dtRx(10, "2026-06-28", [dtLine(1, "合成薬A錠", "1")]));
+  data.rows[0].items.unshift(dtItem(10, 1, "2026-07-01", "2026-07-14", {comparison: "ok", changes: ["六月の変更"]}));
+  const h = dtHarness([data, dtData({rows: [], prescriptions: [], causes: []})]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const changes = find(h.box, node => node.className === "dt-changes");
+    assert.equal(findAll(changes, node => String(node.className).split(" ").includes("dt-change-nav")).length, 0,
+      "a single change has no extra operation");
+  } finally {h.leave();}
+}
+
 // A course drawn in the window is a column even when issued before it; visits just outside are listed, not drawn.
 async function checkDrugTimelineWindowEdges() {
   const data = dtData({visits: [dtVisit(9, "2026-06-25", "done")]});
@@ -2250,6 +2310,8 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineEmptyWindowStillListsJoins", checkDrugTimelineEmptyWindowStillListsJoins)),
   whenPharmacy(collected("1425 checkDrugTimelineRedrawsAfterAPrescriptionChange", checkDrugTimelineRedrawsAfterAPrescriptionChange)),
   whenPharmacy(collected("1425 checkDrugTimelineJoinIsPressedOnceAndRefusedWhenRowsChanged", checkDrugTimelineJoinIsPressedOnceAndRefusedWhenRowsChanged)),
+  whenPharmacy(collected("1815 checkDrugTimelineChangeNavigation", checkDrugTimelineChangeNavigation)),
+  whenPharmacy(collected("1815 checkDrugTimelineChangeNavigationAbsentWhenNothingToMoveBetween", checkDrugTimelineChangeNavigationAbsentWhenNothingToMoveBetween)),
   whenPharmacy(collected("1425 checkDrugTimelineWindowEdges", checkDrugTimelineWindowEdges)),
   whenPharmacy(collected("1425 checkDrugTimelineDrawsTwentyDrugs", checkDrugTimelineDrawsTwentyDrugs)),
   whenPharmacy(collected("1425 checkDrugTimelineUnreadableUsageIsNamed", checkDrugTimelineUnreadableUsageIsNamed)),
