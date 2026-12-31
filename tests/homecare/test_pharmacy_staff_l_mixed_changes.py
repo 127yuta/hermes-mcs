@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import homecare_testkit as kit
 import pharmacy_api
+import pharmacy_dispensing as dispensing
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_reconciliation as reconciliation
 from pharmacy_zero_dispense_followups import evaluate
@@ -61,6 +62,25 @@ def _injection(position, rp):
 
 
 EXTRAS = {"頓用": _prn, "混合": _mix, "注射": _injection}
+# 定期候補で重ねる薬が要確認になる理由。
+REVIEW_REASONS = {"頓用": "prn", "混合": "timing", "注射": "timing"}
+# 入力しなかった保存項目の値。期間や服用時点が後から補われたら一致しない。
+UNSET = {"dose": "", "days": None, "started_on": None, "ended_on": None, "timings": [], "per_day": None,
+         "daily_quantity": None, "quantity_unit": "", "interval_days": None, "usage_read": "manual",
+         "one_pack": None, "mixing": None, "comment": "", "times": None, "total_quantity": None, "total_unit": "",
+         "route": "", "administration": "", "mix_no": None, "pack_exclusion": "", "pack_exclusion_note": "",
+         "kind_source": ""}
+# 定期候補の行が返す項目。route や mix_no は含まれない。
+CANDIDATE_KEYS = ("drug_name", "code_system", "drug_code", "rp_no", "line_kind", "direction", "usage", "usage_read",
+                  "timings", "per_day", "interval_days", "dose", "dosage", "daily_quantity", "quantity_unit",
+                  "total_quantity", "total_unit", "days", "times", "started_on", "ended_on")
+
+
+def _first_saved(rows):
+    """重ねる薬の初回保存の全項目。製品が入力から導くのは、混合の mixing と頓用の1回量・総量だけ。"""
+    prn = {"dose": "1錠", "total_quantity": 10, "total_unit": "錠"}
+    return [{**UNSET, **row, **(prn if row["line_kind"] == "prn" else {}),
+             "mixing": True if row.get("mix_no") else None} for row in rows]
 
 
 def _from_previous(items, previous):
@@ -103,7 +123,8 @@ class L01WithIndependentDrug(_Base):
         old = self.w.write("prescription.confirm-periods", {
             "id": old["prescription_id"], "expected_version": old["version"]})["record"]
         saved = self.stored(old)
-        self.assertEqual(_sent(saved["lines"], drugs + rows), drugs + rows)
+        self.assertEqual(_sent(saved["lines"][:3], drugs), drugs)
+        self.assertEqual(saved["lines"][3:], _first_saved(rows))
         self.assertEqual((saved["mixes"], saved["instructions"]), (mixes, instructions))
         return old
 
@@ -212,9 +233,18 @@ class L01WithIndependentDrug(_Base):
                     {"patient": self.w.pid, "prescription": rx["prescription_id"], "version": rx["version"]},
                     registry=kit.REGISTRY, allowed=None,
                     actor_context={"staff_id": self.w.actor, "resident": True, "auth_method": "session"})
-                # 影響先は今回の指図と A の残薬だけ。重ねた薬の行を指す項目はない。
-                self.assertEqual([(item["kind"], item.get("position")) for item in impact["items"]],
-                                 [("order", None), ("residual", 1)])
+                # 取得できなかった領域はなく、影響先は今回の指図と A の残薬だけ。
+                self.assertEqual((impact["unavailable"], impact["more"]), ([], False))
+                order, = dispensing.for_prescription(self.db, rx)
+                items = [dict(item) for item in impact["items"]]
+                for item in items:
+                    self.assertGreater(item.pop("at"), 0)
+                self.assertEqual(items, [
+                    {"kind": "order", "id": order["order_id"], "version": 2, "saved_version": None,
+                     "reasons": ["unrecorded"], "group": "unknown", "status": "open", "step": "packaging",
+                     "ready": False, "stale": False},
+                    {"kind": "residual", "id": use["use_id"], "version": 1, "saved_version": rx["version"],
+                     "reasons": ["same"], "group": "history", "item_key": residual["item_key"], "position": 1}])
                 self.assertEqual(self.stored(old), old_saved)
                 self.assertEqual(self.db.total_changes, before)
 
@@ -259,7 +289,9 @@ class L02WithIndependentDrug(_Base):
 
                 def create(on, period):
                     fields = content(("A", "Z"), period)
-                    return self.w.create(on, fields.pop("lines"), **fields, **self.site(case))
+                    record = self.w.create(on, fields.pop("lines"), **fields, **self.site(case))
+                    self.assertEqual(self.stored(record)["lines"][2:], _first_saved(build(3, 3)[0]))
+                    return record
 
                 source = create(omission.SOURCE_DAY, earlier)
                 previous = create(case["previous"]["issued_on"], later)
@@ -267,7 +299,7 @@ class L02WithIndependentDrug(_Base):
                 history = [self.stored(source), self.stored(previous)]
                 fields = content(("Z",), {})
                 extra_input, mixes, instructions = build(2, 2)
-                self.assertEqual(_sent(history[1]["lines"][1:], extra_input), extra_input)
+                self.assertEqual(history[1]["lines"][1:], _first_saved(extra_input))
                 self.assertEqual((history[1]["mixes"], history[1]["instructions"]), (mixes, instructions))
                 instructions = _from_previous(instructions, previous)
                 values = self.w.values(day, fields.pop("lines"), copied_from=previous["prescription_id"],
@@ -321,10 +353,16 @@ class L02WithIndependentDrug(_Base):
                                  [("separate", [1], ["morning"])])
                 offered, = self.w.regular("2027-02-01")
                 self.assertEqual((offered["prescription_id"], offered["positions"]), (record["prescription_id"], [1]))
-                self.assertEqual([(row["position"], row["status"]) for row in offered["rows"]],
-                                 [(1, "eligible"), *((n, "review") for n in positions[1:])])
-                for row, stored_line in zip(offered["rows"], rx["lines"], strict=True):
-                    self.assertEqual(row["line"], {key: stored_line[key] for key in row["line"]})
+                sources = [_first_saved([z_input])[0] | {
+                    "rp_no": 1, "per_day": 1, "daily_quantity": 1.0, "quantity_unit": "錠"},
+                    *_first_saved(extra_input)]
+                checks = [{"timing": "morning", "status": "eligible", "reasons": []}] + [
+                    {"timing": "unknown", "status": "review", "reasons": [REVIEW_REASONS[label]]}] * len(extra_input)
+                self.assertEqual(offered["rows"], [
+                    {"prescription_id": record["prescription_id"], "version": 1, "position": n, "issued_on": day,
+                     "line": {key: source_line[key] for key in CANDIDATE_KEYS}, "checks": [check],
+                     "references": [], "status": check["status"]}
+                    for n, source_line, check in zip(positions, sources, checks, strict=True)])
                 self.assertEqual([self.stored(source), self.stored(previous)], history)
 
                 # 明示の非交付記録を渡した純粋判定も、候補は A の行だけ。DB と API は通らない。
