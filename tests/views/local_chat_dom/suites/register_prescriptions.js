@@ -2132,13 +2132,16 @@ async function checkContactDocDetachedSave() {
       return history;
     };
     record = {version: 2, rows: []}; await draw();
-    const newer = button(await opened(view.coop), "画面を更新する");
     let refuse;
     h.writes["delivered-document.record"] = () => new Promise((_, fail) => {refuse = () => fail(refusal);});
     const pressing = button(view.plan, title).onclick(); await quiet(); reads = 0;
+    assert.match(content(view.plan), /保存しています/);
+    // Only a write already sent can overlap the discovery of another edition.
+    const newer = button(await opened(view.coop), "画面を更新する");
+    assert.equal(offers().some(offer => !offer.disabled), false);
     await newer.onclick(); await quiet();
     assert.equal(reads, 0);
-    assert.match(content(view.plan), /保存しています/);
+    assert.match(content(view.plan), /交付の記録を確認中です/);
     refuse(); await pressing; await quiet();
     assert.equal(reads, 1);
     // A record taken back elsewhere is news to every entry.
