@@ -1,0 +1,13 @@
+{
+  "category": "changed",
+  "title": "台帳と処方の入力検査を共通化",
+  "summary": "日付や文字数の判定、訂正が必要な項目の案内は変わりません。入力を検査する処理を、台帳を読み書きする処理から分けました。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "処方の入力検査は台帳を開かずに行えます。従来の呼び出し方も残しました。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_fields.py",
+    "mcs/homecare/core/homecare_records.py"
+  ]
+}

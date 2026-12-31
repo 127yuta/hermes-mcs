@@ -26,6 +26,7 @@ import pharmacy_registration as registration
 import pharmacy_rp as rp
 import pharmacy_rx_products as products
 import pharmacy_sources as sources
+import pharmacy_topical_recheck as topical_recheck
 import pharmacy_staff
 import pharmacy_usage_master
 
@@ -924,7 +925,7 @@ def create(db, values, *, actor, expected_source_version=None, expected_patient_
 
 def update_tx(db, prescription_id, values, *, expected_version, actor,
               expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
-              expected_digest=UNREVIEWED, evidence=None, ctx=None, rp_split=UNREVIEWED):
+              expected_digest=UNREVIEWED, evidence=None, ctx=None, rp_split=UNREVIEWED, mix_recheck=topical_recheck.OMITTED):
     """The checked prescription replacement inside a caller's transaction.
 
     ``evidence`` controls the one-time marker update and contributes to the audit, as in ``create_tx``."""
@@ -939,6 +940,8 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     # An old prescription may have gaps. Replacing it renumbers positions, which invalidates dispensing links.
     positions = [line.pop("position") for line in before["lines"]]
     row, lines, prep, copy_rows = _clean_correction(db, before, values, actor=actor)
+    rechecked = topical_recheck.check(
+        topical_recheck.required(before, lines, prep), mix_recheck, saving=True)
     if (("copy_row_ids" in prep or "medication_changes" in prep
          or "instructions" in values and (before.get("instructions") or prep.get("instructions"))
          or "paper_origin" in values and (before.get("paper_origin") or prep.get("paper_origin")))
@@ -1000,6 +1003,8 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
         saved["medication_withdrawals"] = prep["medication_withdrawals"]
     if copy_rows is not None:
         saved["copy_row_ids"] = copy_rows
+    if rechecked:
+        saved["mix_recheck"] = rechecked
     _join_evidence(saved, evidence)
     audit(db, actor, "pharmacy.prescription.update", prescription_id, _audit_positions(before, positions), saved)
     return after
@@ -1154,7 +1159,9 @@ def _same_medication_changes(before, lines, items):
     """指示の内容が同じで、今回の行を指す番号がどれも同じ薬の同じ行を指し続ける場合だけ真。
 
     他の版への参照は番号も含めて一致が必要。行が移る場合は、内容から一意に同定できる行だけ番号を読み替える。"""
-    old = before.get("medication_changes", [])
+    # 転院の記録は次回の確認用で、今回の服用期間を変えない。
+    old = medication.dose_changes(before.get("medication_changes"))
+    items = medication.dose_changes(items)
     if len(old) != len(items):
         return False
     if not old:
@@ -1392,7 +1399,7 @@ def _check_carry_over(before, values, *, copying=False):
 
 def draft(db, values, *, prescription_id=None, expected_source_version=None, expected_previous_key=None,
           expected_version=UNREVIEWED, read=None, documents=(), registration_choice=registration.OMITTED, ctx=None,
-          include_instruction_numbers=False):
+          include_instruction_numbers=False, mix_recheck=topical_recheck.OMITTED):
     """A prescription as a save would write it, through the same checks, with nothing written (no source either).
 
     ``prescription_id`` names the record being edited: its fields fill what the draft leaves out, as in an update.
@@ -1422,7 +1429,12 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
         result = _correction_review(
             db, before, values, row, lines, prep, copy_rows, _correction_links(db, before), ctx,
             include_instruction_numbers=include_instruction_numbers)
+        if targets := topical_recheck.required(before, lines, prep):
+            result["mix_recheck"] = targets
+        topical_recheck.check(targets, mix_recheck, saving=False)
     else:
+        if mix_recheck is not topical_recheck.OMITTED:
+            raise InvalidFields(["mix_recheck"])
         row, lines, prep = _clean_new(db, values, read)
         copied_from, _, fields, shown = _registration(
             db, values, row, lines, prep, read, selected, expected_source_version=expected_source_version,

@@ -502,11 +502,15 @@ function rxDateBasis(state, field) {
   return JSON.stringify([course, rows, field === "started_on" && fromBand, ...facts]);
 }
 
+function rxDosingChanges(source) {
+  return (source?.medication_changes || []).filter(change => change.relation !== "care_transfer");
+}
+
 // Keep empty slots: moving the same adjustment to another drug changes the proposal.
 function rxDayEvidence(grid, rows, source = grid.viewSource?.() || grid.record) {
   const positions = rows.map(row => row.loadedPosition).filter(Boolean);
   const previous = change => !change.previous?.prescription_id && positions.includes(change.previous?.position);
-  const changes = (source?.medication_changes || []).filter(change => positions.includes(change.position) || previous(change));
+  const changes = rxDosingChanges(source).filter(change => positions.includes(change.position) || previous(change));
   const previousTarget = changes.some(previous);
   let changeReason = "";
   if (changes.some(c => c.role === "temporary")) changeReason = "臨時";
@@ -1497,7 +1501,7 @@ function rxDayCandidates(form, plan) {
   const kind = form.querySelector('[name="prescription_kind"]').value;
   const saved = Boolean(source?.prescription_id);
   const regular = saved && source.prescription_kind === "regular" && kind === "regular";
-  const hasDecisions = Boolean(source?.medication_changes?.length);
+  const hasDecisions = rxDosingChanges(source).length > 0;
   const sameDrug = row => {
     const line = source?.lines?.[row.loadedPosition - 1];
     return line?.line_kind === "regular" && line.drug_code && line.drug_code === row.inputs.drug_code.value.trim() &&

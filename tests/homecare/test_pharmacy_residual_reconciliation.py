@@ -243,7 +243,7 @@ class ResidualReconciliation(TestCase):
         self.assertEqual((saved["use_id"], saved["planned_days"], saved["active_days"]),
                          (used["uses"][0]["use_id"], None, None))
 
-    def test_in_place_reduction_keeps_the_sent_period_and_checks_the_current_row(self):
+    def test_in_place_reduction_without_a_choice_keeps_the_use_but_holds_the_period(self):
         self.issue(issued_on="2026-12-07")
         other = drug(drug_name="合成薬B", drug_code="690000002", days=7, ended_on="2027-01-10")
         rx = self.issue(other, drug(rp_no=2))
@@ -260,7 +260,9 @@ class ResidualReconciliation(TestCase):
         with self.subTest(stage="減数"):
             row, _ = self.read(revised, **INFORM)["lines"]
             self.assertEqual((row["effective_days"], row["planned_days"], row["started_on"], row["ended_on"]),
-                             (7, 28, DAY, END))
+                             (7, None, None, None))
+            self.assertEqual((row["course_decision"]["status"], row["course_decision"]["reason"]),
+                             ("review", "course_unselected"))
             self.assertEqual((row["active_days"], row["route"]), (21, "reduce_inform"))
         self.hold(revised, 1)
         row, untouched = self.read(revised, **INFORM)["lines"]
@@ -370,7 +372,12 @@ class ResidualReconciliation(TestCase):
                         a, b = result["lines"]
                         self.assertEqual(result["basis"]["effective_after_inquiry"]["applied_inquiry_ids"], [])
                         self.assertEqual(result["basis"]["explicit_deliveries"][0]["days_comparison"]["prescription"], 28)
-                        self.assertEqual((a["original_days"], a["planned_days"], a["disp_days"]), (28, 28, 7))
+                        self.assertEqual((a["original_days"], a["planned_days"], a["disp_days"]),
+                                         (28, None if same else 28, 7))
+                        if same:
+                            self.assertEqual(a["course_decision"]["status"], "review")
+                        else:
+                            self.assertNotIn("course_decision", a)
                         self.assertEqual((a["zero_delivery_check"], a["double_reduction_guard"], a["route"]),
                                          (False, True, "reduce_inform"))
                         self.assertIsNone(a["prior_inquiry_id"])

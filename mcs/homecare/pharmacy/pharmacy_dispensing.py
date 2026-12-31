@@ -16,6 +16,7 @@ import pharmacy_expected
 import pharmacy_instruction_diff as instruction_diff
 import pharmacy_instruction_store as instruction_store
 import pharmacy_instructions as instruction_rules
+from pharmacy_medication_changes import dose_changes
 import pharmacy_prescriptions
 from pharmacy_settings import SETTINGS
 from pharmacy_staff import require_pharmacist
@@ -35,14 +36,18 @@ _SELECT = """SELECT o.*, p.name AS patient_name, e.visit_id, r.issued_on, r.inst
 _BOARD_ORDER = " ORDER BY o.priority='urgent' DESC,o.priority='high' DESC,o.due_on IS NULL,o.due_on,o.order_id"
 
 
+CONTENT_FIELDS = ("issued_on", "prescription_kind", "institution", "department",
+                  "prescriber", "lines", "prep_groups", "mixes")
+
+
 def content_digest(rx):
     # Bind the actual instructions, excluding receipt, confirmation, void and restore metadata.
-    content = [rx[key] for key in ("issued_on", "prescription_kind", "institution", "department",
-                                      "prescriber", "lines", "prep_groups", "mixes")]
+    content = [rx[key] for key in CONTENT_FIELDS]
     if rx.get("instructions"):
         content.append(rx["instructions"])
-    if rx.get("medication_changes"):
-        content.append({"medication_changes": rx["medication_changes"]})
+    # A transfer note only asks for a check next time; it changes nothing dispensed or taken.
+    if changes := dose_changes(rx.get("medication_changes")):
+        content.append({"medication_changes": changes})
     # Prescriptions without a sealed paper keep their original byte sequence.
     if work_digest := (rx.get("paper_origin") or {}).get("work_digest"):
         content.append(work_digest)

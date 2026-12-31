@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "外用混合の処方量を直したときに、使う量を確認できるように修正",
+  "summary": "外用混合の処方量を訂正したとき、前の配合量が残っている原料を保存前に確認できます。処方量の一部を使うときはその旨を明示し、配合量も変えるときは該当する原料の欄に戻れます。",
+  "upgrade": "設定や訂正権限の変更は不要です。登録済みの量は自動で書き換わりません。",
+  "details": [
+    "処方量と指示の内容を薬ごとに表示します。配合量が処方量を超えるときは保存を止め、量を比較できないときは原本との照合を求めます。",
+    "入力に戻ると、次に保存する前に改めて確認します。ほかの原料、部位、容器はそのまま残ります。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_mixture_view.js",
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom/suites/rx_mixture_view.js",
+    "docs/specs/pharmacy-mixture-view.md",
+    "docs/guides/manual/prescriptions.md"
+  ]
+}

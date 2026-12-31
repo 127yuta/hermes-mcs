@@ -7475,6 +7475,7 @@
     "rxDayCandidates",
     "rxDayEvidence",
     "rxDaySelection",
+    "rxDosingChanges",
     "rxInvalidateAutoStart",
     "rxRememberDates",
     "rxRpCaption",
@@ -7809,7 +7810,9 @@
      "rxViewPrn"
     ],
     "pharmacy_mixture_view.js": [
+     "rxMixtureComponent",
      "rxMixtureEntries",
+     "rxMixtureField",
      "rxMixtureGroups",
      "rxViewMixture"
     ]
@@ -7826,6 +7829,8 @@
     "rxMixtureFinish",
     "rxMixtureGroups",
     "rxMixtureScope",
+    "rxMixtureSite",
+    "rxReviewMixAmounts",
     "rxViewMixture"
    ],
    "needs": {
@@ -7838,6 +7843,7 @@
      "rxInstructionMixture",
      "rxPeriodsOverlap",
      "rxPrepTimingsOverlap",
+     "rxRecordedQuantity",
      "rxTimings",
      "rxViewAction"
     ]
@@ -8775,6 +8781,7 @@
      "rxBatchNavigator",
      "rxBatchPendingInput",
      "rxBatchStarts",
+     "rxDosingChanges",
      "rxScheduleImpact"
     ],
     "pharmacy_dose_view.js": [
@@ -8788,6 +8795,9 @@
      "rxLineCount",
      "rxShownForm",
      "rxViewPortionCodes"
+    ],
+    "pharmacy_mixture_view.js": [
+     "rxReviewMixAmounts"
     ],
     "pharmacy_dose_table.js": [
      "rxDoseTable",
@@ -8857,7 +8867,8 @@
      "rxSavedDoseTables",
      "rxSourceEdition",
      "rxSourceFold",
-     "rxTable"
+     "rxTable",
+     "rxWholeTransferNotes"
     ],
     "pharmacy_change_reasons.js": [
      "rxMedicationEditor"
@@ -9486,6 +9497,7 @@
     "rxRegularDates",
     "rxRegularDraft",
     "rxRegularExceptions",
+    "rxRegularIntervening",
     "rxRegularIssue",
     "rxRegularMatches",
     "rxRegularReason",
@@ -9510,6 +9522,7 @@
     "rxVisitCandidates",
     "rxVoidForm",
     "rxVoidKinds",
+    "rxWholeTransferNotes",
     "scheduleDayButton"
    ],
    "needs": {
@@ -9629,6 +9642,7 @@
      "RX_MISSING_TARGET_NOTICE",
      "rxAsNeeded",
      "rxDoseParts",
+     "rxDoseValidDay",
      "rxInstructionState",
      "rxLineCount",
      "rxPortionLabel",

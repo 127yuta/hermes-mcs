@@ -8,10 +8,10 @@ from homecare_records import InvalidFields, calendar_date, record_id
 from homecare_store import Conflict
 from mcs_util import positive, search_fold
 import pharmacy_care_transitions as transitions
-from pharmacy_change_impact import _EVENTS, archived_prescriptions, audited_prescriptions
+from pharmacy_change_impact import _EVENTS, archived_prescriptions, audit_batch, audited_prescriptions
 import pharmacy_copy as copying
 import pharmacy_directions as directions
-from pharmacy_expected import line_timings
+from pharmacy_expected import line_timings, resolve_line_timings
 import pharmacy_fill_basis as fill_basis
 from pharmacy_instructions import course_line_keys
 import pharmacy_medication_changes as medication
@@ -320,8 +320,11 @@ def continuation_keys(lines):
     return course_line_keys(projected)
 
 
-def _identities(lines):
-    """日数と期間を外しても前後で一意な行だけを使う。重複の並び順は対応の根拠にならない。"""
+def _identities(lines, *, untimed=False):
+    """日数と期間を外しても前後で一意な行だけを使う。重複の並び順は対応の根拠にならない。
+
+    untimed は転院の引継ぎ用。服用時点の指定がない行も、同じ内容で一意なら対応させる。
+    """
     shared = shared_rps(lines)
     for line, key in zip(lines, continuation_keys(lines), strict=True):
         direction = line.get("direction")
@@ -329,7 +332,8 @@ def _identities(lines):
                 or not valid_product_code(line["code_system"], line.get("drug_code")) or not line.get("drug_name")):
             yield None, "product"
         elif (line.get("unreadable_direction") or not direction or direction.get("form") == "9"
-              or not direction.get("code") or not line.get("usage") or not (slots := line_timings(line))
+              or not direction.get("code") or not line.get("usage")
+              or (slots := resolve_line_timings(line)) is None or not (slots or untimed)
               or line.get("line_kind") == "injection" and not line.get("route")):
             yield None, "direction"
         elif len(key) != 1:
@@ -341,11 +345,11 @@ def _identities(lines):
             yield key, None
 
 
-def correction_keys(rx):
+def correction_keys(rx, *, untimed=False):
     """同一処方の版を比べるときだけ、引継ぎのキーにその版の原本行を添える。"""
     lines = copying.registered_lines(rx)
     origins = trace_positions(rx.get("paper_origin"), lines)
-    return [(key, origins[i] if origins else None) for i, (key, _) in enumerate(_identities(lines))]
+    return [(key, origins[i] if origins else None) for i, (key, _) in enumerate(_identities(lines, untimed=untimed))]
 
 
 def _needs_fill_review(rx):
@@ -364,11 +368,12 @@ def check_fills(item, records, courses):
 
 
 def _confirmed_anchor_positions(rx):
-    """当該処方自身で継続・新規・再開として明示確認した行番号を返す。"""
+    """当該処方で継続（元の行を指す総量変更を含む）・新規・再開を確認した行番号を返す。"""
     return {
         c["position"] for c in rx.get("medication_changes", ())
         if positive(c.get("position")) and c.get("confirmation") == "confirmed"
-        and c.get("role") in ("continue", "new") and c.get("relation") in ("none", "resume")
+        and (c.get("role") in ("continue", "new") and c.get("relation") in ("none", "resume")
+             or c.get("role") == "continue" and c.get("relation") == "total" and c.get("previous"))
     }
 
 
@@ -460,7 +465,7 @@ def continuations(rx):
     """継続・再開・新規を確認した行番号と、その指示の全件。指示は (指定した元の行、指示)で、新規は元の行がない。"""
     confirmed = _confirmed_anchor_positions(rx)
     found = defaultdict(list)
-    for change in rx.get("medication_changes", ()):
+    for change in medication.dose_changes(rx.get("medication_changes")):
         if (pos := change.get("position")) in confirmed and change.get("confirmation") == "confirmed":
             previous = change.get("previous") if change.get("role") == "continue" else None
             ref = previous and {"prescription_id": rx["prescription_id"], "version": rx["version"], **previous}
@@ -524,24 +529,49 @@ def since_continued(change, before, after):
     return _moment(change, line_timings(before) if before else (), line_timings(after))
 
 
-def stops_after(events, index, since):
-    """指示 index が、継続を確認した時点より前のものではないか。"""
+def stops_after(events, index, since, pair=()):
+    """同じ日なら最初の時点だけでなく、継続の対象になった時点にも指示が及ぶかを見る。"""
     event = events[index]
-    return _moment(event["item"], event["slots"]["before"], event["slots"]["after"]) >= since
+    item = event["item"]
+    start = _moment(item, event["slots"]["before"], event["slots"]["after"])
+    if start >= since[:2]:
+        return True
+    if start[0] != since[0]:
+        return False
+    times = item.get("timings")
+    # 朝から夕へ移った薬などは、元の時点を指定した中止も移動後の時点で照合する。
+    if times and not any(slot in times for slot in pair):
+        return False
+    # 写しで時点が再び動いても、継続した行の当日の時点を忘れない。
+    # ここでだけ参照し、中止に明記された時点の範囲は広げない。
+    return any(slot and medication.SLOTS.index(slot) >= since[1] for slot in (*pair, *since[2:]))
 
 
-def _copy_stops(ancestors, unread, prescription_id, events, editions):
+def _continued_slots(pairs, since, change, before, line):
+    """継続の境界を決めた行の時点と、さらに元へ辿る時点を分けて残す。"""
+    start = since_continued(change, before, line)
+    here, there = line_timings(line), line_timings(before)
+    for pair in pairs:
+        if start < since[:2]:
+            boundary = since
+        elif start == since[:2]:
+            boundary = (*start, *sorted(set(since[2:]) | {pair[1]}, key=lambda s: s or ""))
+        else:
+            boundary = (*start, pair[1])
+        yield boundary, carried_slots((pair,), here, there)
+
+
+def _copy_stops(ancestors, unread, mine, events, editions):
     """系譜の行に及び得る別の処方の指示を、今回の行番号、指示の添字、元の行、今回の時点と元の行の時点で返す。
 
     指示が直接指した行と、継続などで判断を引き継いだ行の両方を、時点別の判定で後から絞る。
     """
     for anchor in ancestors.keys() | unread.keys():
-        reached = defaultdict(dict)
+        reached = defaultdict(lambda: defaultdict(set))
 
         def add(key, pairs, since):
             for pair in pairs:
-                if pair not in reached[key] or since < reached[key][pair]:
-                    reached[key][pair] = since
+                reached[key][pair].add(since)
 
         def add_named(before, pairs, slots, since):
             add(_row_key(before), carried_slots(pairs, slots, line_timings(before["line"])), since)
@@ -560,7 +590,7 @@ def _copy_stops(ancestors, unread, prescription_id, events, editions):
                     add_named(event["before"], pairs, slots, since)
         for index, event in enumerate(events):
             relation, after = event["item"]["relation"], event["after"]
-            if event["prescription_id"] == prescription_id or relation not in _CHANGING:
+            if event["prescription_id"] in mine or relation not in _CHANGING:
                 continue
             # 系譜の行そのものが指示の変更後の行なら、その指示は今回の薬を止めていない。
             if after and relation not in ("stop", "hold") and (_row_key(after) in reached or any(
@@ -568,9 +598,15 @@ def _copy_stops(ancestors, unread, prescription_id, events, editions):
                     for source, position, *_ in ancestors.get(anchor, ()))):
                 continue
             for key, pairs in reached.items():
-                for (slot, at), since in pairs.items():
-                    if stops_after(events, index, since):
+                for (slot, at), starts in pairs.items():
+                    if any(stops_after(events, index, when, (slot, at)) for when in starts):
                         yield anchor, index, key, slot, at
+
+
+def adopted_rows(rx, targets):
+    """日付の採用が検証済みの行だけに、採用元の行番号を対応させる。"""
+    rows = {item["target"]: item["source"] for item in targets}
+    return [rows.get(n) for n in range(1, len(rx["lines"]) + 1)]
 
 
 def _adopted(db, rx, first):
@@ -580,7 +616,6 @@ def _adopted(db, rx, first):
     source = carried.get("prescription_id") if targets else None
     if not positive(source):
         return None
-    rows = {item["target"]: item["source"] for item in targets}
     found = db.execute("""
         SELECT json_extract(s.after_json,'$.version') FROM audit_events c JOIN audit_events s
           ON s.kind IN (SELECT value FROM json_each(?)) AND s.entity_id=? AND s.event_id<c.event_id
@@ -589,7 +624,7 @@ def _adopted(db, rx, first):
         ORDER BY s.event_id DESC LIMIT 1""",
         (json.dumps(["pharmacy.prescription." + name for name in _EVENTS]), source, rx["prescription_id"],
          rx["patient_id"])).fetchone()
-    return found and (source, found[0], [rows.get(n) for n in range(1, len(first["lines"]) + 1)])
+    return found and (source, found[0], adopted_rows(first, targets))
 
 
 def holds(decisions, timing, index, row):
@@ -604,17 +639,62 @@ def _edition(db, patient, prescription_id, version):
                                                {(prescription_id, version)}).get((prescription_id, version))
 
 
-def _links(db, cur, stopping):
+def _match_rows(src_lines, cur_lines, links, raw_ids, created, copied):
+    """申告と一意な一致で対応しなかった行に、同じ製品の写し元の行を足す。links を書き換える。"""
+    new = set()
+    for index, line in enumerate(cur_lines):
+        first_pos = created[index]
+        if not isinstance(raw_ids, list) or first_pos is None or first_pos > len(raw_ids):
+            continue
+        cand = raw_ids[first_pos - 1]
+        if cand is None:
+            new.add(index)
+        elif (links[index] is None and positive(cand) and cand <= len(src_lines)
+                and medication.product(line) == medication.product(src_lines[cand - 1])):
+            links[index] = cand
+    # 写し元の行に対応済みの行があれば、後から足した同じ薬の行をその行へは結び付けない。
+    claimed = {pos for pos in links if pos is not None}
+    spare = defaultdict(set)
+    for index, line in enumerate(src_lines, 1):
+        # 日付の引継ぎで対応が切れた行は、採用元として記録した行だけから探す。
+        if (copied or index in raw_ids) and index not in claimed and (key := medication.product(line)) is not None:
+            spare[key].add(index)
+    for index, line in enumerate(cur_lines):
+        drug = medication.product(line)
+        if (linked := links[index]) is None:
+            if index not in new:
+                links[index] = spare.get(drug, set()) if drug is not None else "unknown"
+            continue
+        # 前回Doで行をまとめると番号は1行しか残らないので、その行に無い時点は持っている行で補う。
+        lacking = set(line_timings(line)) - set(line_timings(src_lines[linked - 1]))
+        if not lacking or drug not in spare:
+            continue
+        slots = {n: set(line_timings(src_lines[n - 1])) for n in spare[drug]}
+        # 消した行の時点を新しい時点へ移した場合も、番号を残した行だけが元とは限らない。
+        # どの行から移せるかは、番号を送らない場合と同じ carried_to_rows で時点ごとに絞る。
+        if lacking.difference(*slots.values()):
+            others = sorted(slots)
+        else:
+            others = sorted(n for n, times in slots.items() if lacking & times)
+        if others:
+            links[index] = linked, *others
+
+
+def _links(db, cur, stopping, *, correcting=False):
     """指示のない引継ぎ(複製と日付の引継ぎ)で、各行が写し元の何行目かを作成監査から特定する。
 
     戻り値は (状態, 写し元の版, 行ごとの写し元の行, 行指定の写しか)。状態は "linked"・"lost"(監査や写し元を
     確認できない)・"end"。行の値は行番号、写していない行は None、対応を特定できない行は同じ製品の候補の集合、
-    製品も分からない行は "unknown"。番号の行に無い時点を未使用の同じ製品の行が持つ場合は、番号の行を先頭に
-    その行を並べた組。
+    製品も分からない行は "unknown"。元の番号の行にない時点があれば、元の番号を先頭に、
+    その時点を持つ行や、移動前の候補となる同じ製品の行を並べた組。
     """
-    versions = audited_prescriptions(db, cur, cur["version"], retained_rows=True)
-    if len(versions) != cur["version"] or not all(n in versions for n in range(1, cur["version"] + 1)):
+    through = cur["version"] - 1 if correcting else cur["version"]
+    versions = audited_prescriptions(db, cur, through, retained_rows=True)
+    if not through or len(versions) != through or not all(n in versions for n in range(1, through + 1)):
         return "lost", None, None, False
+    if correcting:
+        # 訂正も保存後と同様に作成時の写し元と照合する。直前の版を別処方とみなさない。
+        versions[cur["version"]] = cur
     first = versions[1]
     if "regular_copy" in first and not stopping:
         return "end", None, None, False
@@ -643,70 +723,171 @@ def _links(db, cur, stopping):
         links = _copied_positions(versions, src_lines, cur_with_origin, cur_lines)
     else:
         links = [raw_ids[n - 1] if n else None for n in created]
-    new = set()
-    for index, line in enumerate(cur_lines):
-        first_pos = created[index]
-        if not isinstance(raw_ids, list) or first_pos is None or first_pos > len(raw_ids):
-            continue
-        cand = raw_ids[first_pos - 1]
-        if cand is None:
-            new.add(index)
-        elif (links[index] is None and positive(cand) and cand <= len(src_lines)
-                and medication.product(line) == medication.product(src_lines[cand - 1])):
-            links[index] = cand
-    # 写し元の行に対応済みの行があれば、後から足した同じ薬の行をその行へは結び付けない。
-    claimed = {pos for pos in links if pos is not None}
-    spare = defaultdict(set)
-    for index, line in enumerate(src_lines, 1):
-        # 日付の引継ぎで対応が切れた行は、採用元として記録した行だけから探す。
-        if (copied or index in raw_ids) and index not in claimed and (key := medication.product(line)) is not None:
-            spare[key].add(index)
-    for index, line in enumerate(cur_lines):
-        drug = medication.product(line)
-        if (linked := links[index]) is None:
-            if index not in new:
-                links[index] = spare.get(drug, set()) if drug is not None else "unknown"
-            continue
-        # 前回Doで行をまとめると番号は1行しか残らないので、その行に無い時点は持っている行で補う。
-        lacking = set(line_timings(line)) - set(line_timings(src_lines[linked - 1]))
-        if others := sorted(pos for pos in spare.get(drug, ()) if lacking & set(line_timings(src_lines[pos - 1]))):
-            links[index] = linked, *others
+    _match_rows(src_lines, cur_lines, links, raw_ids, created, copied)
     return "linked", src, links, "regular_copy" in first
 
 
-def check_copied_rows(db, rx, events, editions):
+def draft_links(source, draft):
+    """登録前の下書きの各行が、写し元の何行目かを保存済みの版と同じ規則で返す。"""
+    previous, current = copying.registered_lines(source), copying.registered_lines(draft)
+    request = draft.get("regular_copy")
+    raw_ids = request.get("positions") if isinstance(request, dict) else draft.get("copy_row_ids")
+    links = _copy_links(previous, current, draft)
+    _match_rows(previous, current, links, raw_ids, list(range(1, len(current) + 1)), True)
+    return links
+
+
+@dataclass(frozen=True, slots=True)
+class Transfer:
+    starts_on: str
+    reference: tuple[int, int, int]  # 処方、版、変更の番号
+
+
+def _course_and_transfers(rx):
+    """転院の追記・訂正・撤回と、処方自体の変更を分ける。行は保存当時の順番で比べる。
+
+    監査の写しには登録の根拠なども残るため、処方の欄と原本・写し元との対応だけを比べる。"""
+    compared = (prescriptions._PUBLIC_FIELDS | prescriptions._PROVENANCE_FIELDS
+                | {"copy_origin", "unreadable_targets"}) - {"version", "updated_at", "medication_changes"}
+    course = {k: v for k, v in rx.items() if k in compared}
+    course["lines"] = [{k: v for k, v in line.items() if k != "position"} for line in rx["lines"]]
+    changes = rx.get("medication_changes", ())
+    course["medication_changes"] = medication.dose_changes(changes)
+    return course, [item for item in changes if item.get("relation") == medication.CARE_TRANSFER]
+
+
+def transfer_only_editions(db, patient, live, previous, *, audits=None):
+    """元の指示を現行の行にも適用できる版を返す。途中に別の訂正・取消・監査の欠落があれば止める。
+
+    ``audits`` は呼出し側が同じ患者の現行版まで読み終えた ``audit_batch`` の結果。渡せば読み直さない。"""
+    limits = {key: live[key]["version"] for key, version in previous
+              if version < live[key]["version"] and live[key].get("voided_at") is None}
+    unchanged = set()
+    if audits is None:
+        audits = audit_batch(db, patient, limits)
+    for key, latest in limits.items():
+        records, current = audits.get(key, {}), live[key]
+        if latest not in records or not readable_changes({key: current}):
+            continue
+        course, marks = _course_and_transfers(current)
+        if not readable_changes({key: records[latest]}) or _course_and_transfers(records[latest]) != (course, marks):
+            continue
+        newer = records[latest]
+        for version in range(latest - 1, 0, -1):
+            prior = records.get(version)
+            if not prior or not readable_changes({key: prior}):
+                break
+            old, earlier = _course_and_transfers(prior)
+            # 訂正が行の対応を申告した版は、すべての行が同じ番号の行を引き継ぐ場合だけ同じ指示とする。
+            rows = newer.get("copy_row_ids")
+            if course != old or earlier == marks or rows not in (None, list(range(1, len(course["lines"]) + 1))):
+                break
+            unchanged.add((key, version))
+            marks, newer = earlier, prior
+    return unchanged
+
+
+def transfers_by_course(courses):
+    """現在有効な明示記録を行ごとに取り出す。変更番号は投与の指示と共通。"""
+    result = defaultdict(dict)
+    for key, rx in courses.items():
+        if rx.get("voided_at"):
+            continue
+        for n, change in enumerate(rx.get("medication_changes", ()), 1):
+            if change.get("relation") == medication.CARE_TRANSFER:
+                item = medication._shape(change, "medication_changes")
+                if item["position"] in result[key]:
+                    raise ValueError("duplicate_transfer")
+                result[key][item["position"]] = Transfer(item["starts_on"], (key, rx["version"], n))
+    return result
+
+
+@dataclass(slots=True)
+class RowHistory:
+    held: set[int]
+    stops: list
+    transfers: dict[int, Transfer]
+
+
+def _transfer(source, position, records, editions):
+    """途中で訂正された転院の記録は最新の版を見る。薬の名前や処方元の変更からは推定しない。"""
+    key = source["prescription_id"]
+    for pos, transfer in records.get(key, {}).items():
+        _, version, _ = transfer.reference
+        if version == source["version"]:
+            if pos == position:
+                return transfer
+            continue
+        latest = editions[key, version]
+        original = correction_keys(source, untimed=True)[position - 1]
+        if original[0] and correction_keys(latest, untimed=True)[pos - 1] == original:
+            return transfer
+    return None
+
+
+def check_copied_rows(db, rx, events, editions, *, transfers=None, preset=None, own=(), include_direct=False,
+                      correcting=False):
     """全行複製で引き継いだ臨時薬・変更対象行の行番号と、引き継いだ元の行への中止を照合する対象を返す。
 
     行ごとに、確認した継続・再開は指定した元の行へ、指示のない行は複製や日付の引継ぎの写し元へ辿る。
-    継続の指示だけでつながる行は時点別の直接判定が扱うので、写しを経由した先の行だけを照合対象にする。
+    通常は写しを経由した先の行だけを対象にする。継続だけで結ぶ行を別に判定しない根拠の再照合では、
+    include_direct でその行も同じ経路に含める。
     全行複製の区間だけは元の処方自身の指示も見直し、ほかの区間では後から届いた指示のために系譜を辿る。
+    新規登録前には preset で写し元を渡す。訂正前の確認では今回の案を監査の続きとして照合する。
     """
-    stopping = any(event["before"] and event["prescription_id"] != rx["prescription_id"]
+    mine = {rx["prescription_id"], *own}
+    start = rx["prescription_id"], rx["version"]
+    stopping = any(event["before"] and event["prescription_id"] not in mine
                    and event["item"]["relation"] in _CHANGING for event in events)
     # 後から指示が届いた処方。系譜だけを辿る区間は、すべて調べ終えれば打ち切る。
     targets = {event["before"]["prescription_id"] for event in events if event["before"]
-               and event["prescription_id"] != rx["prescription_id"] and event["item"]["relation"] in _CHANGING}
-    if not rx.get("copied_from") and not stopping:
-        return set(), []
-    flagged_anchor, ancestors, unread = set(), defaultdict(list), defaultdict(set)
-    links_of, continued_of, flagged_of = {}, {}, {}
-    # (今回の行, 版, 行, 全行複製の区間か, 写しを経由したか, 継続の時点, 時点の組, 辿った処方)
-    pending = [(pos, rx, pos, True, False, ("", -1), own_slots(line), frozenset({rx["prescription_id"]}))
+               and event["prescription_id"] not in mine and event["item"]["relation"] in _CHANGING}
+    transfers = transfers or {}
+    result = RowHistory(set(), [], dict(transfers.get(rx["prescription_id"], {})))
+    targets.update(transfers.keys() - {rx["prescription_id"]})
+    tracing = stopping or bool(targets)
+    if preset is None and not rx.get("copied_from") and not tracing:
+        return result
+    flagged_anchor, ancestors, unread = result.held, defaultdict(list), defaultdict(set)
+    links_of, continued_of, flagged_of, unique_of = {} if preset is None else {start: preset}, {}, {}, {}
+    def matches(src, prior, current, pos):
+        """複製でも継続の明示でも、転院を渡すには両方の版で同じ内容の行を一意に特定できる必要がある。"""
+        if not transfers:
+            return True
+        pair = (src["prescription_id"], src["version"], current["prescription_id"], current["version"])
+        if pair not in unique_of:
+            unique_of[pair] = dict(enumerate(
+                (i for i, _ in _pairs(copying.registered_lines(src), copying.registered_lines(current),
+                                      untimed=True)), 1))
+        return unique_of[pair].get(pos) == prior
+
+    # 中止の照合は同じ製品の候補も見る。転院の発効日は一意に辿れる行だけに付ける。
+    # (今回の行, 版, 行, 全行複製の区間か, 写しを経由したか, 一意か, 継続の時点, 時点の組, 辿った処方)
+    pending = [(pos, rx, pos, True, False, True, ("", -1), own_slots(line), frozenset({rx["prescription_id"]}))
                for pos, line in enumerate(copying.registered_lines(rx), 1)]
     seen = set()
     while pending:
-        anchor, cur, pos, strict, via_copy, since, pairs, path = pending.pop()
+        anchor, cur, pos, strict, via_copy, unique, since, pairs, path = pending.pop()
         key = cur["prescription_id"], cur["version"]
-        if (state := (anchor, key, pos, strict, via_copy, since, pairs)) in seen:
+        # 訂正前の行を直接指した別処方の変更も、写し元を経由する指示と同じ時点で照合する。
+        if correcting and key == start and key[0] in targets:
+            ancestors[anchor].append((cur, pos, since, pairs))
+        if (state := (anchor, key, pos, strict, via_copy, unique, since, pairs)) in seen:
             continue
         seen.add(state)
         line = copying.registered_lines(cur)[pos - 1]
         drug = medication.product(line)
+        # 当該行の明示を優先する。古い版で撤回済みの記録は対象外。
+        # 転院の発効日は日単位。発効の後日に継続を確認したときだけ、古い記録を引き継がない。
+        if (unique and anchor not in result.transfers and key[0] in transfers
+                and (transfer := _transfer(cur, pos, transfers, editions))
+                and transfer.starts_on >= since[0]):
+            result.transfers[anchor] = transfer
         if key not in continued_of:
             continued_of[key] = continuations(cur)
         if pos in continued_of[key]:
             # 継続・再開は指定した元の行をすべて辿り、確認した時点以後の指示を見る。新規はそこで終わる。
-            if not stopping:
+            if not tracing:
                 continue
             followed, pairs = split_changes(continued_of[key][pos], pairs)
             for ref, change, covered in followed:
@@ -716,26 +897,28 @@ def check_copied_rows(db, rx, events, editions):
                 src = (cur if ref_key == key else editions.get(ref_key)
                        or _edition(db, cur["patient_id"], *ref_key))
                 if not src or ref["position"] > len(src["lines"]):
-                    if via_copy and drug:
+                    if (via_copy or include_direct) and drug:
                         unread[anchor].add((drug, tuple(line_timings(line)), since, covered))
                     continue
                 before = src["lines"][ref["position"] - 1]
-                started = max(since, since_continued(change, before, line))
-                moved = carried_slots(covered, line_timings(line), line_timings(before))
-                if via_copy:
-                    ancestors[anchor].append((src, ref["position"], started, moved))
-                pending.append((anchor, src, ref["position"], False, via_copy, started, moved,
-                                path | {ref["prescription_id"]}))
+                linked = unique and matches(src, ref["position"], cur, pos)
+                for started, moved in _continued_slots(covered, since, change, before, line):
+                    if via_copy or include_direct:
+                        ancestors[anchor].append((src, ref["position"], started, moved))
+                    pending.append((anchor, src, ref["position"], False, via_copy, linked, started, moved,
+                                    path | {ref["prescription_id"]}))
             if not pairs:
                 continue
             # どの指示も及ばない時点は、指示のない行と同じく写し元を辿る。元の指示の見直しはしない。
             strict = False
-        copied = cur.get("copied_from") is not None
+        # 下書き自身の行は元の処方の指示を見直す対象ではない。写し元の区間から見直す。
+        unsaved = preset is not None and key == start
+        copied = preset[0] == "linked" if unsaved else cur.get("copied_from") is not None
         strict = strict and copied
-        if not (copied or stopping) or not strict and targets <= path:
+        if not (copied or tracing) or not strict and targets <= path:
             continue
         if key not in links_of:
-            links_of[key] = _links(db, cur, stopping)
+            links_of[key] = _links(db, cur, tracing, correcting=correcting and key == start)
         status, src, links, row_copy = links_of[key]
         if status == "linked" and src["prescription_id"] in path:
             status = "lost"
@@ -756,7 +939,7 @@ def check_copied_rows(db, rx, events, editions):
             continue
         declared = found[0] if isinstance(found, tuple) else None
         positions = {found} if isinstance(found, int) else set(found or ())
-        if strict:
+        if strict and not unsaved:
             src_key = src["prescription_id"], src["version"]
             if src_key not in flagged_of:
                 flagged_of[src_key] = _non_continuable_source_positions(db, src)
@@ -766,8 +949,11 @@ def check_copied_rows(db, rx, events, editions):
         candidates = {src_pos: line_timings(src["lines"][src_pos - 1]) for src_pos in sorted(positions)}
         for src_pos, moved in carried_to_rows(pairs, line_timings(line), candidates, declared).items():
             ancestors[anchor].append((src, src_pos, since, moved))
-            pending.append((anchor, src, src_pos, strict, True, since, moved, path | {src["prescription_id"]}))
-    return flagged_anchor, list(_copy_stops(ancestors, unread, rx["prescription_id"], events, editions))
+            linked = unique and matches(src, src_pos, cur, pos)
+            pending.append((anchor, src, src_pos, strict, True, linked, since, moved, path | {src["prescription_id"]}))
+    if stopping:
+        result.stops = list(_copy_stops(ancestors, unread, mine, events, editions))
+    return result
 
 
 def check_rows(item, rx, events, through, source_ends):
@@ -799,10 +985,10 @@ def check_rows(item, rx, events, through, source_ends):
             checks.update(reasons)
 
 
-def _pairs(previous, current):
+def _pairs(previous, current, *, untimed=False):
     """用法・剤形・用量とその内訳、投与経路が同じ製品の一対一の対応だけを返す。"""
-    by_key = {key: pos for pos, (key, _) in enumerate(_identities(previous), 1) if key}
-    for key, issue in _identities(current):
+    by_key = {key: pos for pos, (key, _) in enumerate(_identities(previous, untimed=untimed), 1) if key}
+    for key, issue in _identities(current, untimed=untimed):
         pos = by_key.get(key)
         yield pos, None if pos else issue or "no_unique_match"
 

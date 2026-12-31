@@ -230,6 +230,63 @@ class StaffRefillH(TestCase):
         self.assertEqual(self.listed(), [previous["prescription_id"]])
         self.assertEqual(self.stored(previous), before)
 
+    def test_h03_clerk_entered_days_keep_the_split_paper_under_review(self):
+        """日数の手入力は保存値だけを埋める。原本の空欄と、今回分の区分の要確認は残る。"""
+        self.fresh()
+        scenario = catalog.replay("H03")
+        previous, before = self.previous_regular(scenario)
+        # 別処方の Z。分割の紙とは交付日を分けた通常の処方として先に登録する。
+        other = {"entry": {"issued_on": "2026-12-21"},
+                 "lines": {key: scenario["lines"][key] for key in scenario["expected"]["untouched"]}}
+        other = self.create(self.draft_body(self.scan(self.K, other, [])))
+        other_before = self.stored(other)
+        self.targets_only(scenario)
+        scanned = self.scan(self.K, scenario, scenario["entry"]["records"])
+        blank = self.draft_body(scanned)
+        self.assertEqual([row["days"] for row in blank["values"]["lines"]], [None])
+        self.denied(self.K, "prescription.preview", blank, "invalid_fields", fields=["lines.1.days"])
+        record = self.create(self.draft_body(scanned, {"days": 28}))
+        for version in (1, 2):
+            if version == 2:
+                record = self.correct(record)
+            with self.subTest(version=version):
+                self.assertEqual(record["version"], version)
+                self.assert_lines(record, {"A": 28})
+                row = self.stored(record)
+                self.assertEqual((row["period_confirmed_by"], row["period_confirmed_at"], row["dispensed_on"]),
+                                 (None, None, None))
+                self.assertEqual([item["days"] for item in row["paper_origin"]["lines"]], [None])
+                self.assertTrue(row["paper_origin"]["note_divided"])
+                self.assertTrue(row["three_layer"]["comparisons"]["origin_vs_registered"]["recheck_required"])
+                self.assertFalse(row["three_layer"]["layers"]["dispensed"]["present"])
+                compared, = self.shared(f"prescriptions?patient={self.patient}&part=source-comparison"
+                                        f"&id={record['prescription_id']}&version={version}")["rows"]
+                self.assertEqual({e["role"]: e["value"] for e in compared["evidence"] if e["field"] == "days"},
+                                 {"paper_qr": None, "original": None, "saved": 28, "proposal": 28})
+                choice = self.latest()
+                self.assertEqual((choice["prescription_id"], choice["version"]),
+                                 (record["prescription_id"], version))
+                fill = choice["fill_basis"]
+                self.assertTrue(fill["review"])
+                self.assertEqual(
+                    {key: fill["paper"][key] for key in ("kind", "split", "current_fill", "portions", "registered")},
+                    {"kind": "split", "split": None, "current_fill": None,
+                     "portions": [{"rp_no": 1, "positions": [1], "current": None, "total": None, "unit": None}],
+                     "registered": [{"position": 1, "days": 28, "times": None}]})
+                # 登録でできるのは指図と入力工程だけで、受付・配達・使用・照会の記録は作らない。
+                self.assertEqual((fill["receipts"], fill["delivery_work"]), ([], []))
+                self.assertEqual([tuple(e) for e in self.db.execute(
+                    "SELECT e.step,e.action FROM pharmacy_dispensing_events e"
+                    " JOIN pharmacy_dispensing_orders o USING(order_id) WHERE o.prescription_id=?",
+                    (record["prescription_id"],))], [("input", "done")])
+                for table in ("pharmacy_inquiries", "pharmacy_residual_checks", "pharmacy_residual_uses",
+                              "pharmacy_rx_receipts", "pharmacy_work_items"):
+                    self.assertEqual(self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0, table)
+                self.assertEqual(self.stored(other), other_before)
+                self.assertEqual(self.stored(previous), before)
+                self.assertEqual(self.listed(), [record["prescription_id"], other["prescription_id"],
+                                                 previous["prescription_id"]])
+
     def test_h04_refill_limit_is_registered_without_a_current_fill(self):
         self.fresh()
         scenario = catalog.replay("H04")

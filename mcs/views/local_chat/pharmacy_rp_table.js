@@ -863,29 +863,39 @@ function rxGrid(record, options = {}) {
     grid.history.clear({prepEdited: true});
     edited();
   };
-  function mixChange(mix, members) {
+  function mixChange(mix, members, checkRatios) {
     if (!members.length) return "対象の薬剤をすべて外しました。";
     if (members.length < 2 || members.length !== mix.members.length) return "対象の薬剤が変わりました。";
     const rp = grid.rpOf(members[0]);
     if (members.some(row => grid.rpOf(row) !== rp)) return "対象の薬剤が別の剤に分かれました。";
+    let amountChanged = false;
     for (const [index, row] of members.entries()) {
       const now = grid.mixComponent(row), was = mix.members[index];
       if (now.key !== was.key) return "薬剤の並び順が変わりました。";
       if (now.name !== was.name || now.code !== was.code || now.system !== was.system) return "薬剤名かコードが変わりました。";
-      if (!rxEqual(now.dosage, was.dosage)) return "薬の分量か単位が変わりました。";
+      if (!rxEqual(now.dosage, was.dosage)) {
+        if (!grid.reviewableMixAmount?.(mix, was, now)) return "薬の分量か単位が変わりました。";
+        amountChanged = true;
+      }
       if (!rxEqual(now.course, was.course)) return "用法・服用時点・期間のいずれかが変わりました。";
+    }
+    // The ratio belongs to the whole mixture. Check it in its own editor
+    // before reviewing any individual amounts on the prescription.
+    if (amountChanged && mix.ratio_text) {
+      checkRatios.add(mix);
+      return "薬の分量か単位が変わりました。原本の比率を確認してください。";
     }
     return "";
   }
   grid.mixPlan = () => {
-    const changes = new Map(), numbers = new Map();
+    const changes = new Map(), numbers = new Map(), checkRatios = new Set();
     const rows = prep.mixes.length ? rps().flatMap(named) : [];
     for (const mix of prep.mixes) {
-      const reason = mixChange(mix, rows.filter(row => row.line.mix_no === mix.mix_no));
+      const reason = mixChange(mix, rows.filter(row => row.line.mix_no === mix.mix_no), checkRatios);
       if (reason) changes.set(mix.mix_no, {mix, reason});
       else numbers.set(mix.mix_no, numbers.size + 1);
     }
-    return {changes, numbers};
+    return {changes, numbers, checkRatios};
   };
   function drawPrep(projected, {changes, numbers}, shared) {
     const {source: row, groups, line} = projected;

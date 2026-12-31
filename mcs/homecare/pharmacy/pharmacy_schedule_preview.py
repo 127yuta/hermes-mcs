@@ -272,7 +272,11 @@ def _finding_key(finding):
         reasons = sorted(str(reason) for reason in reasons)
     # 別紙との重複区間は試算の末日で切られる。同じ開始・時点の重複を延長だけで新規にしない。
     end = None if finding.get("kind") in ("prescription", "medication_change") else finding.get("ends_on")
-    return _digest([finding.get("kind"), finding.get("reference"), reasons, finding.get("timing"),
+    reference = finding.get("reference")
+    if finding.get("kind") == "discharge" and isinstance(reference, dict) and "current_starts" in reference:
+        # 今回の初回日は照合の末日までしか載らない。版の照合には残し、重なりの同一性からだけ外す。
+        reference = {key: value for key, value in reference.items() if key != "current_starts"}
+    return _digest([finding.get("kind"), reference, reasons, finding.get("timing"),
                     finding.get("starts_on"), end], "lines.extension.findings")
 
 
@@ -337,8 +341,10 @@ def _previous_end_diff(info):
     basis = line.get("basis") or {}
     previous = basis.get("previous_ended_on") or basis.get("previous_confirmed_end")
     unconfirmed = any(basis.get(key) is False for key in ("previous_period_confirmed", "previous_end_confirmed", "period_confirmed"))
-    if (not first or not calendar_date(previous) or unconfirmed
-            or _UNCONFIRMED_PREVIOUS.intersection(line.get("reasons") or ())):
+    problems = _UNCONFIRMED_PREVIOUS.intersection(line.get("reasons") or ())
+    if basis.get("previous_end_confirmed") is True:
+        problems.discard("period_conflict")
+    if not first or not calendar_date(previous) or unconfirmed or problems:
         return None
     return (datetime.date.fromisoformat(first["date"]) - datetime.date.fromisoformat(previous)).days
 
@@ -421,7 +427,10 @@ def _pair_problems(before, after, operation, basis_changes):
     reasons.update(_period_problems(before, after))
     if operation["days_input"] in ("on_hand_days", "dispensing_plan_days") and before["schedule_days"] != after["schedule_days"]:
         reasons.add("unconfirmed_shortening_basis")
-    if after["overlaps"] - before["overlaps"]:
+    # 同じ入院とすでに重なっていても、新たに増える服用時点は照合する。
+    added = after["doses"] - before["doses"] if before["plan"]["status"] == plan["status"] == "resolved" else set()
+    if after["overlaps"] - before["overlaps"] or (added and any(
+            "check_inpatient_use" in f.get("reasons", ()) for f in _overlapping_findings(new, added))):
         reasons.add("schedule_intersection_new")
     first, proposed = before["plan"]["first_dose"], plan["first_dose"]
     if first and proposed and (proposed["date"], SLOTS.index(proposed["timing"])) < (first["date"], SLOTS.index(first["timing"])):

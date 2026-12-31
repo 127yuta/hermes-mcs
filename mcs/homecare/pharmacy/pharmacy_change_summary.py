@@ -15,7 +15,7 @@ from pharmacy_change_grouping import _edition, _is_visible, group_change_records
 from pharmacy_entry_summary import (
     _chk, _cmp_state, _line_pairs, _mark_meta, _rows, _timings, summarize_entry,
 )
-from pharmacy_medication_changes import SLOTS
+from pharmacy_medication_changes import SLOTS, dose_changes
 
 _GROUPING_OPTION_KEYS = frozenset({
     "allowed_patients", "allowed_sources", "expected_seq", "expected_base_edition", "expected_origin_edition",
@@ -225,7 +225,8 @@ def _medication_records(pid, current, rows, edition):
     raw_items = current.get("medication_changes") or ()
     if not isinstance(raw_items, (list, tuple)):
         raise InvalidFields(["medication_changes"])
-    for item in raw_items:
+    # 転院の記録は次回の確認のためで、服用の変更には数えない。
+    for item in dose_changes(raw_items):
         if not isinstance(item, dict):
             raise InvalidFields(["medication_changes"])
         if item.get("relation") == "none" and item.get("confirmation") == "confirmed":
@@ -262,6 +263,18 @@ def _medication_records(pid, current, rows, edition):
     return records
 
 
+def _instruction_period(current, change):
+    """同じ薬と時点に複数の指示があるため、比較済みの今回の指示番号を使う。"""
+    number = change.get("current_number")
+    instructions = current.get("instructions") or ()
+    if not positive(number) or number > len(instructions):
+        return {}
+    instruction = instructions[number - 1]
+    if instruction.get("kind") != change["kind"]:
+        return {}
+    return {key: instruction[key] for key in ("starts_on", "ends_on") if instruction.get(key)}
+
+
 def _draft_groups(pid, current, comparison, entry, rows, pairs):
     """未保存の今回版や指示IDは作らず、同じ比較明細の差だけをまとめる。"""
     previous = comparison.get("previous")
@@ -282,6 +295,11 @@ def _draft_groups(pid, current, comparison, entry, rows, pairs):
         if item:
             # 同じ薬・同じ時点でも、単独の印と追加指示は別の変更。今回の比較内だけで識別する。
             record["comparison_item"] = item
+            collection, number = item
+            if collection == "instruction_comparison" and not unknown:
+                change = comparison[collection]["items"][number - 1]
+                if period := _instruction_period(current, change):
+                    record["effective_period"] = period
         if before and not unknown and pos in inverse:
             previous_slots[item, pos] = [slot for slot in before if slot in SLOTS]
         if unknown:
