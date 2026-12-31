@@ -145,7 +145,10 @@ class RecheckAdoptedSources(TestCase):
         self.w.create("2026-12-09", [_drug("C", days=3)], kind="temporary",
                       changes=[_item("stop", start="2026-12-10", previous=_ref(self.case.old, 1))])
         self.assertEqual(self.invalidated(key), {
-            1: {"packaging": ["change_updated"], "dates": ["change_updated"]}, 2: {}})
+            1: {"packaging": ["change_updated", "new_discontinuation"],
+                "dates": ["change_updated", "new_discontinuation"],
+                "current_quantity": ["new_discontinuation"], "old_packet_impact": ["new_discontinuation"]},
+            2: {}})
 
     def test_change_between_display_and_adoption_cannot_be_captured(self):
         for change in (lambda: self.save_default(1, DEFAULT_DAY, []), self.count_a):

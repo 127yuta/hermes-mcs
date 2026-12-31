@@ -14,6 +14,7 @@ import pharmacy_change_impact as impact
 import pharmacy_dispensing as dispensing
 import pharmacy_home_observations as home
 import pharmacy_prescriptions as rx
+from rx_separate_testkit import create_separate
 from rx_testkit import line
 
 DAY = "2026-12-12"
@@ -56,8 +57,8 @@ def _pack_course(db, patient, actor):
              line("合成薬B錠5mg", 2, days=14, amount="2", per_day=2, timings=["morning", "evening"],
                   started_on=DAY, drug_code="690000002")]
     group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": [], "label": "合成包", "note": ""}
-    return rx.create(db, {"patient_id": patient, "issued_on": DAY, "institution": "合成医院",
-                          "lines": drugs, "prep_groups": [group], "mixes": []}, actor=actor)
+    return create_separate(db, {"patient_id": patient, "issued_on": DAY, "institution": "合成医院",
+                                "lines": drugs, "prep_groups": [group], "mixes": []}, actor=actor)
 
 
 def _target(row):
