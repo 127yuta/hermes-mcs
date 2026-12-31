@@ -1154,6 +1154,7 @@ async function checkContactDeliveryReviewedVersion() {
       ["連絡先文書の渡し直しを記録", () => h.run("coopPatientSection")(1, () => true, read)],
     ];
     for (const [label, open] of screens) {
+      ++h.run("hc").view;  // 別の画面として開き直す。
       const version = doc.current_version, section = open();
       document.body.append(section);
       await section.registerReady;
@@ -1177,6 +1178,7 @@ async function checkContactDeliveryReviewedVersion() {
       recipient: "合成の受取人", label: "連絡先の版を確認できません。事業所設定で版番号を確認してください。"});
     const reviewed = h.reviews.length;
     for (const [, open] of screens) {
+      ++h.run("hc").view;
       const section = open();
       document.body.append(section);
       await section.registerReady;
@@ -1677,6 +1679,142 @@ async function checkContactDocOperators() {
   } finally {host.remove(); h.restore();}
 }
 
+// The four first pages arrive in one register answer, and each entry can read again by itself. Whichever was asked for
+// before a delivery finished saving must not bring back the state from before it.
+async function checkContactDocLateReads() {
+  const h = rxWorkspaceHarness(), host = document.createElement("div"), kind = "pharmacy.emergency_contact_doc";
+  const title = "連絡先文書の交付を記録", ENROLLMENT = "hc/pharmacy/cooperation/enrollment";
+  const PLANS = "hc/pharmacy/care-plans", SHEET = "hc/pharmacy/previsit-sheet", REQUIREMENTS = "hc/pharmacy/requirements";
+  const missing = patient_id => ({patient_id, doc_kind: kind, status: "missing", level: "confirm", current_version: 1, label: "合成の第1版は未交付"});
+  const delivered = patient_id => ({...missing(patient_id), status: "delivered", level: "ok", source: "delivered_documents",
+    delivered_on: "2026-07-10", delivered_version: 1, delivery_id: 5, method_label: "手渡し", label: "合成の交付記録あり"});
+  const visit = {visit_id: 9, version: 1, patient_id: 1, visit_date: "2026-07-10", start_time: null, actual_start_time: null};
+  let state, reads, slow, failing;
+  const answer = (key, params) => {
+    const patient = Number(params.patient ?? params.patient_id), contact_document = state[patient](patient);
+    if (key === ENROLLMENT) return {record: null, contact_document};
+    if (key === PLANS) return {plans: [], contact_document};
+    if (key === REQUIREMENTS) return {requirements: {patient_id: patient, month: "2026-07", monthly_count: 0, per_kind: {}, filing: {},
+      items: [], building_candidates: [], contact_document}};
+    if (key === SHEET) return {sheet: {patient_id: patient, prescription_diff: {state: "ok", items: ["合成の処方差分"], evidence: []},
+      carryover: {items: [], evidence: []}, contact_document, ...(params.visit ? {comparison_visit: {...visit}} : {})}};
+    return {items: [], record: null};
+  };
+  const read = async (key, params = {}) => {
+    const data = answer(key, params);
+    if ([ENROLLMENT, PLANS, REQUIREMENTS, SHEET].includes(key)) reads.push(key);
+    if (failing === key) throw new Error("合成の一時失敗");
+    if (slow?.key === key) await slow.until;
+    return data;
+  };
+  // The register answer as the server prepares it: the exact first page of each section, read at one time.
+  const bundle = patient => {
+    const params = {[ENROLLMENT]: {patient}, [PLANS]: {patient_id: patient}, [SHEET]: {patient, part: "primary"},
+      [REQUIREMENTS]: {patient, month: h.run("siteToday")().slice(0, 7)}};
+    return Object.fromEntries(Object.entries(params).map(([key, values]) => [key.slice(3), {
+      params: Object.fromEntries(Object.entries(values).map(([name, value]) => [name, String(value)])), data: answer(key, values)}]));
+  };
+  const mount = async (patient, readPart, current = () => true) => {
+    h.run("hc").patient = patient;
+    const view = {coop: h.run("coopPatientSection")(patient, current, readPart), plan: h.run("pharmacyPlans")(patient, current, readPart),
+      req: h.run("pharmacyRequirements")(patient, current, readPart).node, previsit: h.run("previsitReview")(patient, current, readPart)};
+    host.replaceChildren(view.coop, view.plan, view.req, view.previsit.node);
+    await settle(); await settle();
+    return view;
+  };
+  const slots = () => host.querySelectorAll(".contact-doc-slot");
+  const allDelivered = message => {
+    assert.equal(slots().length, 4, message);
+    for (const slot of slots()) assert.doesNotMatch(content(slot), /未交付|要再確認|確認しています/, message);
+    assert.equal(slots().filter(slot => /交付記録あり/.test(content(slot))).length, 3, message);
+    assert.equal(slots().filter(slot => slot.hidden).length, 1, message);
+  };
+  const saving = async control => {
+    let finish;
+    h.writes["delivered-document.record"] = ({values}) => new Promise(done => {
+      finish = () => {state[1] = delivered; done({ok: true, data: {record: {...values, delivery_id: 5}}});};});
+    const sent = control.onclick(); await settle();
+    return async () => {finish(); await sent; await settle(); await settle();};
+  };
+  const hold = key => {let open; slow = {key, until: new Promise(done => {open = done;})}; return async () => {slow = null; open(); await settle(); await settle();};};
+  const reset = () => {state = {1: missing, 2: missing}; reads = []; slow = failing = null; h.posts.length = 0;};
+  try {
+    sandbox.api = read;
+    document.body.append(host);
+    h.review(({collect}) => collect ? collect() : true);
+
+    // 1. The plans are read again while the delivery is being saved, and that answer arrives last.
+    reset(); failing = PLANS;
+    let view = await mount(1, read), finish = await saving(button(view.coop, title));
+    failing = null;
+    let arrive = hold(PLANS);
+    button(view.plan, "もう一度読み込む").onclick(); await settle();
+    await finish(); reads.length = 0;
+    await arrive();
+    allDelivered("care plans");
+    assert.deepEqual(reads, [ENROLLMENT], "one read for the answer that came too late");
+
+    // 2. The same for the sheet before the visit and for the month of the requirements.
+    for (const [key, again] of [[SHEET, () => view.previsit.refresh()],
+      [REQUIREMENTS, () => view.req.querySelector("form").onsubmit({preventDefault() {}})]]) {
+      reset();
+      view = await mount(1, read); finish = await saving(button(view.plan, title));
+      arrive = hold(key);
+      again(); await settle();
+      await finish(); reads.length = 0;
+      await arrive();
+      allDelivered(key);
+      assert.deepEqual(reads, [ENROLLMENT]);
+    }
+
+    // 3. The whole register was asked for before the save ended and is drawn after it.
+    for (const left of [false, true]) {
+      reset();
+      view = await mount(1, read); finish = await saving(button(view.plan, title));
+      h.run("hcTurn")();
+      const early = bundle(1);
+      if (left) host.replaceChildren();
+      await finish(); reads.length = 0;
+      await mount(1, h.run("registerReader")(early));
+      allDelivered("register");
+      assert.deepEqual(reads, [ENROLLMENT], "the four entries share one read");
+      // The next register was asked for after the save. Another patient's never needs a check.
+      reads.length = 0;
+      h.run("hcTurn")();
+      await mount(1, h.run("registerReader")(bundle(1)));
+      allDelivered("next register");
+      await mount(2, h.run("registerReader")(bundle(2)));
+      assert.equal(slots().filter(slot => /未交付/.test(content(slot))).length, 4);
+      assert.deepEqual(reads, []);
+      assert.equal(h.posts.length, 1);
+    }
+
+    // The register opened again can also be drawn before the save ends. Its entries are not the ones that saved.
+    reset();
+    view = await mount(1, read, h.run("hcTurn")()); finish = await saving(button(view.plan, title));
+    const reopened = h.run("hcTurn")();
+    await mount(1, h.run("registerReader")(bundle(1)), reopened);
+    assert.equal(slots().filter(slot => /未交付/.test(content(slot))).length, 4);
+    reads.length = 0;
+    await finish();
+    allDelivered("register drawn during the save");
+    assert.deepEqual(reads, [ENROLLMENT]);
+    assert.equal(h.posts.length, 1);
+
+    // 4. A visit opened again joins a request that is still pending from before the save.
+    reset();
+    view = await mount(1, read); finish = await saving(button(view.plan, title));
+    arrive = hold(SHEET);
+    h.run("previsitReview")(1, () => true, read, visit); await settle();
+    await finish(); reads.length = 0;
+    const joined = h.run("previsitReview")(1, () => true, read, visit);
+    host.append(joined.node); await settle();
+    await arrive();
+    assert.doesNotMatch(content(joined.node), /未交付|要再確認|確認しています/);
+    assert.deepEqual(reads, [ENROLLMENT]);
+  } finally {host.remove(); h.restore();}
+}
+
 async function checkContactDocUnifiedAndHistory() {
   const h = rxWorkspaceHarness();
   const docKind = "pharmacy.emergency_contact_doc";
@@ -1714,6 +1852,7 @@ async function checkContactDocUnifiedAndHistory() {
       ["cooperation", "連絡先文書の渡し直しを記録", () => h.run("coopPatientSection")(1, () => true, readCoop)],
     ];
     for (const [name, label, open] of entrySpecs) {
+      ++h.run("hc").view;  // 別の画面として開き直す。
       h.reads.length = 0;
       const section = open();
       document.body.append(section);
@@ -1910,6 +2049,7 @@ async function checkContactDocUnifiedAndHistory() {
       home.readOnly = true;
       h.answers["hc/delivered-documents"] = () => makeHistoryReply([makeItem(71)], 2);
       for (const [, , open] of entrySpecs) {
+        ++home.view;
         const section = open();
         document.body.append(section);
         await section.registerReady;
@@ -2086,6 +2226,7 @@ module.exports = [
   whenPharmacy(collected("状態の表にない薬局の操作を出さない", checkPharmacyStateControls)),
   whenPharmacy(collected("交付後に同じ患者の4欄を1回で更新し編集中の計画を保つ", checkContactDocumentSync)),
   whenPharmacy(collected("交付状況の4欄は前の操作者の応答から記録させず、保存中の交代後も読み直す", checkContactDocOperators)),
+  whenPharmacy(collected("交付の保存前に始めた読取りが後から届いても、4欄とも未交付へ戻さない", checkContactDocLateReads)),
   whenPharmacy(collected("連絡先文書の交付は算定要件・計画・協力薬局で確認した版を記録する", checkContactDeliveryReviewedVersion)),
   whenPharmacy(collected("連絡先文書の下書きが表示と同じ版か確認できなければ、交付を止めて更新を案内する", checkContactDraftVersion)),
   whenPharmacy(collected("連絡先文書交付・同時複数名確認・体制基準年間実績の表示と記録導線", checkPharmacyRulesDom)),

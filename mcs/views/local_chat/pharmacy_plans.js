@@ -513,7 +513,8 @@ function planContactDeliveryStatus(patientId, doc, reload, readPart = api) {
 function pharmacyPlans(patientId, current, readPart = api) {
   const title = "薬学的管理指導計画";
   let selected = null;
-  const read = () => readPart("hc/pharmacy/care-plans", {patient_id: patientId});
+  const readDoc = contactDocReader(patientId, readPart);
+  const read = () => readDoc(() => readPart("hc/pharmacy/care-plans", {patient_id: patientId}));
   const part = pharmacyPart(title, current, read, (data, reload) => {
     const review = data.review;
     const latest = data.current;

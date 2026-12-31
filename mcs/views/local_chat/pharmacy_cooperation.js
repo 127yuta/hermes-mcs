@@ -420,7 +420,8 @@ function coopPatientSection(patientId, current, readPart = api) {
     if (!answer.ok) throw answer.error;
     return answer.data;
   };
-  const readEnrollment = () => readCurrent("hc/pharmacy/cooperation/enrollment", {patient: patientId});
+  const readDoc = contactDocReader(patientId, readPart);
+  const readEnrollment = () => readDoc(() => readCurrent("hc/pharmacy/cooperation/enrollment", {patient: patientId}));
   const knownEnrollment = answer => answer && (answer.record === null ||
     (answer.record?.patient_id === patientId && Object.hasOwn(COOP_STATUS, answer.record.status)));
   // Another staff member can end the enrollment while this request is being drafted.
@@ -446,7 +447,6 @@ function coopPatientSection(patientId, current, readPart = api) {
       box.replaceChildren(readProblem("在宅協力薬局の記録を確認できませんでした。", {code: "project_not_allowed"}, reload));
       return;
     }
-    const contactDocFresh = contactDocReadGuard();
     const [enrollmentRes, caseRes, eventRes, profileRes, contactRes, incidentRes] = await Promise.all([
       coopCaptureRead(readEnrollment()),
       coopCaptureRead(readCurrent("hc/pharmacy/cooperation/cases", {patient: patientId})),
@@ -549,7 +549,7 @@ function coopPatientSection(patientId, current, readPart = api) {
             contactDocHistoryDetails(patientId, doc, refresh, {
               readPart: readCurrent, onVersionMismatch: () => {if (deliveryButton) deliveryButton.disabled = true;},
             }));
-        }, contactDocFresh);
+        });
         refreshContactDoc = block.refreshActor;
         out.push(block);
       }

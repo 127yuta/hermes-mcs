@@ -1149,6 +1149,7 @@ async function checkCoopContactDelivery() {
     const doc = {doc_kind: "pharmacy.emergency_contact_doc", current_version: 2, source: "delivered_documents",
       status: "delivered", level: "ok", label: "交付記録あり（2026-06-17・第2版）"};
     const open = async (record, contact) => {
+      ++h.run("hc").view;  // 別の画面として開き直す。
       const read = async kind => kind.endsWith("/enrollment") ? {record, contact_document: contact} : {record: null, items: []};
       const section = h.run("coopPatientSection")(1, () => true, read);
       await section.registerReady;

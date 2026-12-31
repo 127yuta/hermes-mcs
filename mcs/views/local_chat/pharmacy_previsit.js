@@ -438,14 +438,16 @@ function previsitCarry(patientId, sheet, reload) {
 // The two preparation panels receive the same visit object for this run. Share only its pending
 // primary request. Each panel validates the response and handles access loss independently.
 const previsitRequests = new WeakMap();
-function previsitReader(read, onError, visit) {
+function previsitReader(patientId, read, onError, visit) {
+  const readDoc = contactDocReader(patientId, read, answer => answer.sheet?.contact_document);
   return async (route, params) => {
     try {
-      if (!visit || route !== "hc/pharmacy/previsit-sheet" || params.part !== "primary") return await read(route, params);
+      if (route !== "hc/pharmacy/previsit-sheet" || params.part !== "primary") return await read(route, params);
+      if (!visit) return await readDoc(() => read(route, params));
       const pending = previsitRequests.get(visit);
       if (pending && pending.read === read && pending.current() && pending.params.patient === params.patient &&
           pending.params.visit === params.visit && pending.params.visit_version === params.visit_version) return await pending.result;
-      const request = {read, params, current: careScopeGuard(), result: read(route, params)};
+      const request = {read, params, current: careScopeGuard(), result: readDoc(() => read(route, params))};
       previsitRequests.set(visit, request);
       try {return await request.result;}
       finally {if (previsitRequests.get(visit) === request) previsitRequests.delete(visit);}
@@ -457,7 +459,7 @@ function previsitReview(patientId, current, readPart = api, visit = null) {
   const title = "訪問前の1枚", node = card(title, [], {wide: true});
   let expired = false;
   const active = () => !expired && current();
-  const read = previsitReader(readPart, error => {
+  const read = previsitReader(patientId, readPart, error => {
     if (active() && (patientScopeDenied(error) || [401, 403].includes(error?.status))) {
       expired = true;
       node.replaceChildren(el("p", "閲覧範囲が変わりました。画面を更新してください。", "state-note"));
@@ -567,7 +569,7 @@ function previsitResiduals(patientId, current, readPart) {
   });
 }
 function pharmacyPrevisit(patientId, current, onError = () => {}, visit = null) {
-  const readPart = previsitReader(api, onError, visit);
+  const readPart = previsitReader(patientId, api, onError, visit);
   let pending = null;
   const read = () => pending ||= previsitRead(patientId, readPart, visit).finally(() => {pending = null;});
   const compared = diff => diff.evidence.length === 2;

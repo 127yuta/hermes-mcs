@@ -69,11 +69,21 @@ function contactDocDisplay(doc) {
 
 // Keep the parent forms mounted. Only the contact-document status is shared by these four views.
 const contactDocSaving = new Set();
-let contactDocSaves = 0;
-// Taken before a read: whether its answer can still be shown, or a delivery finished saving in the meantime.
-function contactDocReadGuard() {
-  const saves = contactDocSaves;
-  return () => saves === contactDocSaves;
+// Per patient: how many deliveries have finished saving, and the screen turn in which the last one did.
+const contactDocSaves = new Map(), contactDocReads = new Map(), contactDocAsked = new WeakMap();
+const contactDocSaved = patientId => contactDocSaves.get(patientId)?.count || 0;
+// All four entries read their row through this. It notes how many saves had finished when the row was asked for, so
+// that an answer a save has overtaken is read again instead of shown. The register reads its first pages when its
+// screen turn starts, before the sections exist: a save that finished in this same turn may have overtaken them.
+function contactDocReader(patientId, readPart, rowOf = answer => answer.contact_document) {
+  let bundled = readPart !== api && contactDocSaves.get(patientId)?.view === hc.view;
+  return async read => {
+    const saves = bundled ? -1 : contactDocSaved(patientId);
+    bundled = false;
+    const answer = await read(), row = answer && rowOf(answer);
+    if (row) contactDocAsked.set(row, saves);
+    return answer;
+  };
 }
 // Use a fresh patient-scoped read, never the register's initial snapshot. All four routes
 // use contact_document_status; the enrollment and the care plan keep their own lifetimes.
@@ -84,6 +94,8 @@ async function refreshContactDocs(patientId) {
     if (contact?.patientId === patientId && contact.live()) apply.push(contact.invalidate());
   }
   if (!apply.length) return;
+  const reading = {inScope, apply, saves: contactDocSaved(patientId)};
+  contactDocReads.set(patientId, reading);
   let latest;
   try {
     const {contact_document: row} = await api("hc/pharmacy/cooperation/enrollment", {patient: patientId});
@@ -91,9 +103,10 @@ async function refreshContactDocs(patientId) {
         ["version_unknown", "before_first_visit", "missing", "delivered", "redelivery_candidate"].includes(row.status) &&
         (row.status === "version_unknown" || validContactDocVersion(row.current_version))) latest = row;
   } catch { /* Leave the stale buttons unavailable until the result has been verified. */ }
+  if (contactDocReads.get(patientId) === reading) contactDocReads.delete(patientId);
   for (const update of apply) update(latest);
 }
-function contactDocSlot(patientId, initial, current, render, fresh = () => true) {
+function contactDocSlot(patientId, initial, current, render) {
   const slot = el("div", null, "contact-doc-slot actor-restricted");
   let doc = initial, guard = contactDocWriteGuard(patientId), turn = 0, unread = false;
   const live = () => current() && guard() && slot.isConnected;
@@ -146,7 +159,10 @@ function contactDocSlot(patientId, initial, current, render, fresh = () => true)
     if (guard() && !contactDocSaving.has(patientId)) reread(ready);
     else invalidate()(null);
   };
-  if (fresh()) draw();
+  const asked = contactDocAsked.get(initial), reading = contactDocReads.get(patientId);
+  if (asked == null || asked === contactDocSaved(patientId)) draw();
+  // Sections of one register are drawn one after another. A later one joins the read an earlier one has started.
+  else if (reading?.inScope() && reading.saves === contactDocSaved(patientId)) reading.apply.push(invalidate());
   else reread();
   return slot;
 }
@@ -162,12 +178,12 @@ function contactDocAction(patientId, label, reload) {
       blocked: () => contactDocSaving.has(patientId) ? "交付の記録を確認中です。" : blocked?.(),
       hold: () => {
         contactDocSaving.add(patientId);
-        const inScope = careScopeGuard();
+        const inScope = careScopeGuard(), {view} = hc;
         return () => {
           contactDocSaving.delete(patientId);
-          ++contactDocSaves;
-          // recordActions tells only the operator who saved. For the present one it is a record like any other.
-          if (!inScope()) refreshContactDocs(patientId);
+          contactDocSaves.set(patientId, {count: contactDocSaved(patientId) + 1, view: hc.view});
+          // recordActions tells only the operator and the screen that saved. For any other it is a record read again.
+          if (!inScope() || view !== hc.view) refreshContactDocs(patientId);
         };
       },
       onDenied: error => {
@@ -746,11 +762,9 @@ function pharmacyRequirements(patientId, current, readPart = api) {
   const picker = el("input", null, "", {type: "month", value: month, name: "check_month", required: true});
   const change = el("button", "この月を確認", "button", {type: "submit"});
   const choose = el("form", null, "hc-inline requirement-month", reviewField("集計する月", picker), change);
-  const read = async () => {
-    const contactDocFresh = contactDocReadGuard();
-    return {...await readPart("hc/pharmacy/requirements", {patient: patientId, month}), contactDocFresh};
-  };
-  const part = pharmacyPart(title, current, read, ({requirements: req, contactDocFresh}, reload) => {
+  const readDoc = contactDocReader(patientId, readPart, answer => answer.requirements?.contact_document);
+  const read = () => readDoc(() => readPart("hc/pharmacy/requirements", {patient: patientId, month}));
+  const part = pharmacyPart(title, current, read, ({requirements: req}, reload) => {
     const view = el("div", null, "requirement-list",
       el("h4", `${req.month} の確認事項`),
       el("p", "月の回数は目安です。届出の状況と算定できるかを、職員が確認します。", "hc-quiet"),
@@ -762,7 +776,7 @@ function pharmacyRequirements(patientId, current, readPart = api) {
       view.append(el("p", item.label, item.level === "confirm" ? "hc-caution" : "hc-quiet"));
     }
     if (req.contact_document) view.append(contactDocSlot(patientId, req.contact_document, current,
-      (doc, refresh) => contactDocumentSection(patientId, doc, refresh, readPart), contactDocFresh));
+      (doc, refresh) => contactDocumentSection(patientId, doc, refresh, readPart)));
     const jmNode = jointMultiSection(req, reload);
     if (jmNode) view.append(jmNode);
     const candidates = req.building_candidates;
