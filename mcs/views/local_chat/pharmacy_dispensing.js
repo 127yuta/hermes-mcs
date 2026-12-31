@@ -185,8 +185,12 @@ function rxOrderReview(order, rx, diff, work, current, links, verified) {
           ![packet.observation_id, packet.version, packet.packets, target?.prescription_id, target?.prescription_version,
             target?.position, old?.position].every(n => Number.isSafeInteger(n) && n > 0) ||
           !Array.isArray(packet.matched_targets) || packet.matched_targets.filter(t => rxEqual(t, target)).length !== 1 ||
-          target.prescription_id !== (old.prescription_id ?? rx.prescription_id) ||
-          old.version != null && target.prescription_version !== old.version) continue;
+          target.prescription_id !== (old.prescription_id ?? rx.prescription_id)) continue;
+      // A verified same_pack link can cover transfer-only editions. The destination
+      // still checks the actual observation, its edition and the original change.
+      if ((old.prescription_id == null) !== (old.version == null)) continue;
+      if (old.version != null && (!Number.isSafeInteger(old.version) || old.version < 1 ||
+          target.prescription_version !== old.version && !verified)) continue;
       return {number, day, timing, observation: packet.observation_id, observationVersion: packet.version,
         origin: target.prescription_id, originVersion: target.prescription_version};
     }
