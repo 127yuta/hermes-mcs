@@ -26,7 +26,7 @@ def _marker(db, body, rx, before, source):
     """保存処理と同じ選択・再提示・解除を読み、印の作成だけをメモリ上で行う。"""
     saved = before.get("onetime") if before else None
     if before:
-        request = store._request(body.get("onetime"), (*store._MARKS, {"echo"}, {"echo", "clear"}))
+        request = store._validate_onetime_request(body.get("onetime"), (*store._MARKS, {"echo"}, {"echo", "clear"}))
     else:
         request = store._creation_request(body.get("onetime"))
         binding = packaging.source_binding(source) if source and source.get("onetime") is not None else None
