@@ -166,9 +166,11 @@ function statsPatientList(summary, rows, total, note = "", detail = () => "", to
     };
     const patientButton = row => {
       const name = patientRef(row)[1];
-      return Number.isSafeInteger(row.patient_id) && row.patient_id > 0
-        ? el("button", name, "text-button", {type: "button", dataset: {statsPatient: String(row.patient_id)},
-          "aria-label": `${name}を開く`, onclick: () => openStatsPatient(row)}) : name;
+      if (!Number.isSafeInteger(row.patient_id) || row.patient_id <= 0) return name;
+      const button = el("button", name, "text-button", {type: "button",
+        "aria-label": `${name}を開く`, onclick: () => openStatsPatient(row)});
+      button.dataset.statsPatient = String(row.patient_id);
+      return button;
     };
     const rowNode = row => el("p", null, tone(row), patientButton(row), detail(row));
     const drawRows = (from = 0) => items.slice(from).forEach(row => list.append(rowNode(row)));
