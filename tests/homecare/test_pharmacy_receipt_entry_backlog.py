@@ -265,9 +265,9 @@ def test_prescription_create_links_the_origin_receipt_atomically_and_replays_wit
     assert (linked["receipt_id"], linked["patient_id"], linked["prescription_id"], linked["version"]) == (
         first["receipt_id"], patient, saved["prescription_id"], first["version"] + 1)
     assert linked["received_at"] == first["received_at"] == saved["received_at"]
-    stored = db.execute("SELECT prescription_id,version FROM pharmacy_rx_receipts WHERE receipt_id=?",
+    stored = db.execute("SELECT prescription_id,version,reception_source FROM pharmacy_rx_receipts WHERE receipt_id=?",
                         (first["receipt_id"],)).fetchone()
-    assert tuple(stored) == (saved["prescription_id"], first["version"] + 1)
+    assert tuple(stored) == (saved["prescription_id"], first["version"] + 1, 1)
     assert all(row["receipt_id"] != first["receipt_id"] for row in read(db, clerk)["items"])
     assert [row["receipt_id"] for row in read(db, clerk)["items"]] == [second["receipt_id"]]
 
@@ -289,3 +289,9 @@ def test_prescription_create_links_the_origin_receipt_atomically_and_replays_wit
                      (second["receipt_id"],)).fetchone()
     assert tuple(row) == (None, second["version"])
     assert second["receipt_id"] in {row["receipt_id"] for row in read(db, clerk)["items"]}
+
+    pharmacy_api.write(db, "receipt.unlink", {"id": first["receipt_id"], "expected_version": first["version"] + 1,
+                                              "reason": "合成の解除"}, actor=clerk)
+    assert prescriptions.prescription(db, saved["prescription_id"])["received_at"] is None
+    assert db.execute("SELECT reception_source FROM pharmacy_rx_receipts WHERE receipt_id=?",
+                      (first["receipt_id"],)).fetchone()[0] == 0

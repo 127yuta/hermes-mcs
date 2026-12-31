@@ -137,9 +137,12 @@ def change_tx(db, op, body, *, actor):
             raise Conflict("bad_transition")
         rx_id = record_id(body.get("prescription"))
         rx = active_prescription(db, before["patient_id"], rx_id)
-        if rx["received_at"] is None and not db.execute(
-                "SELECT 1 FROM pharmacy_rx_receipts WHERE prescription_id=? AND cancelled_at IS NULL", (rx_id,)).fetchone():
+        linked_before = db.execute(
+            "SELECT 1 FROM pharmacy_rx_receipts WHERE prescription_id=? AND cancelled_at IS NULL", (rx_id,)).fetchone()
+        if not linked_before and rx["received_at"] is None:
             _set_reception(db, rx, before["received_at"], actor, now)
+            source = 1
+        elif not linked_before and rx["received_at"] == before["received_at"]:
             source = 1
     else:
         bad = []
