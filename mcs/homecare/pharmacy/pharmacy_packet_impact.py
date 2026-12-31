@@ -215,6 +215,12 @@ def _versions(version, old):
     return {version, *(old or {}).get("_same_instruction_versions", ())}
 
 
+def _unjudged(version, live, required):
+    """版違いで外す調剤が、版の記録を読めないために同じ指示かを判定できないだけかを返す。"""
+    unreadable = live.get("_unreadable_versions")
+    return bool(unreadable) and max(unreadable) >= min(version, *required)
+
+
 def collect(db, rx, *, for_order=False):
     """認可済み処方と明示参照で結ばれ、調剤時の内容を検証できる版だけを使う。"""
     patient, key = rx["patient_id"], rx["prescription_id"]
@@ -237,9 +243,11 @@ def collect(db, rx, *, for_order=False):
             continue
         origin = order["prescription_id"]
         old = archives[origin].get(order["content_version"])
-        if for_order and required.isdisjoint((origin, v) for v in (None, *_versions(order["content_version"], old))):
-            continue
         live = courses[origin]
+        if for_order and required.isdisjoint((origin, v) for v in (None, *_versions(order["content_version"], old))):
+            incomplete |= _unjudged(order["content_version"], archives[origin][live["version"]],
+                                    [v for pid, v in required if pid == origin])
+            continue
         if live.get("voided_at"):
             continue
         if not old:

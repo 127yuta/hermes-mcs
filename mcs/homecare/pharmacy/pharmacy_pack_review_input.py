@@ -10,7 +10,7 @@ import pharmacy_dispensing_sources as sources
 import pharmacy_home_observations as home
 from pharmacy_medication_changes import load_courses
 import pharmacy_pack_review_scope as pack_scope
-from pharmacy_regular_history import transfer_only_editions
+from pharmacy_regular_history import readable_changes, transfer_only_editions
 
 _EDITION = ("prescription_id", "version")
 
@@ -127,6 +127,16 @@ def _mark_same_instructions(db, patient, courses, audits, editions):
             editions[key][version] = dict(editions[key][version], _same_instruction_versions=frozenset(versions))
 
 
+def _mark_unreadable_versions(courses, audits, editions):
+    """記録を読めない版があれば現行版に持たせる。その版をまたぐ指示の同一性は判定できない。"""
+    for key, live in courses.items():
+        records, current = audits.get(key, {}), live["version"]
+        unreadable = frozenset(v for v in range(1, current + 1)
+                               if v not in records or not readable_changes({key: records[v]}))
+        if current > 1 and unreadable:
+            editions[key][current] = dict(editions[key][current], _unreadable_versions=unreadable)
+
+
 def load_editions(db, patient, courses, observations):
     """調剤時の版の行だけを照合する。訂正で詰めた番号を観察の保存位置には使わない。"""
     limits = {key: item["version"] for key, item in courses.items() if item["version"] > 1}
@@ -154,6 +164,7 @@ def load_editions(db, patient, courses, observations):
                                                    targets[key, version], sparse)
             result[key][version] = old
     _mark_same_instructions(db, patient, courses, archives, result)
+    _mark_unreadable_versions(courses, archives, result)
     return result
 
 
