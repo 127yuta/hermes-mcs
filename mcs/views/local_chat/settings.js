@@ -414,7 +414,7 @@ async function showOfficeSettings(entry = null) {
     if (!current()) return;
     if (!data?.settings || typeof data.settings !== "object" || Array.isArray(data.settings)) throw new Error();
   } catch {
-    if (current()) officeReadProblem("settings");
+    if (current()) officeReadProblem("settings", entry, current);
     return;
   }
   const isAdmin = hc.resident ? hc.staffAdmin === true : staffCanManage();

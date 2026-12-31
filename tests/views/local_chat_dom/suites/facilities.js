@@ -453,6 +453,24 @@ async function checkInstallSettings() {
       receipts.push(receipt);
       return new Promise(resolve => {finish = resolve;});
     };
+    Object.assign(hc, admin);
+    const settingsRead = sandbox.api;
+    let returned = 0;
+    const entry = {section: "settings", focusSetting: "same", returnTo: {
+      label: "報告書作成に戻る", current: () => hc.actor === 31, open: () => {returned++;}
+    }};
+    sandbox.api = async route => {
+      assert.equal(route, "hc/settings");
+      throw new Error("合成の読取失敗");
+    };
+    await run("showOffice")(entry);
+    sandbox.api = settingsRead;
+    await button(hc.page, "もう一度読み込む").onclick();
+    await settle();
+    assert.equal(document.activeElement.name, "same");
+    await button(hc.page.querySelector(".settings-return"), entry.returnTo.label).onclick();
+    assert.equal(returned, 1);
+    assert.equal(posts.length, 0);
     for (const overrides of [{staffAdmin: false}, {user: null}, {resident: false, user: null}, {officeWide: false},
       {readOnly: true}, {actor: 32}]) {
       Object.assign(hc, admin, overrides);
