@@ -36,10 +36,13 @@ _SELECT = """SELECT o.*, p.name AS patient_name, e.visit_id, r.issued_on, r.inst
 _BOARD_ORDER = " ORDER BY o.priority='urgent' DESC,o.priority='high' DESC,o.due_on IS NULL,o.due_on,o.order_id"
 
 
+CONTENT_FIELDS = ("issued_on", "prescription_kind", "institution", "department",
+                  "prescriber", "lines", "prep_groups", "mixes")
+
+
 def content_digest(rx):
     # Bind the actual instructions, excluding receipt, confirmation, void and restore metadata.
-    content = [rx[key] for key in ("issued_on", "prescription_kind", "institution", "department",
-                                      "prescriber", "lines", "prep_groups", "mixes")]
+    content = [rx[key] for key in CONTENT_FIELDS]
     if rx.get("instructions"):
         content.append(rx["instructions"])
     # A transfer note only asks for a check next time; it changes nothing dispensed or taken.

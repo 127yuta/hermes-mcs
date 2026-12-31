@@ -74,11 +74,13 @@ def project_general_order(order) -> dict:
 
 
 def classify_inquiry_status(inquiry) -> str:
-    """照会を 4 区分（未回答・回答あり未判定・一部反映・取下げ）および解決済み/下書き/不明へ分類する。"""
+    """照会の回答と反映の状態を区別し、反映先が変わったときは要確認にする。"""
     if not isinstance(inquiry, dict) or not isinstance((st := inquiry.get("status")), str):
         return "unknown"
     if st in ("draft", "withdrawn") or st in _UNRESOLVED_INQUIRIES:
         return st
+    if st == "reflected" and (inquiry.get("reflection_unverified") or inquiry.get("content_changed")):
+        return "answered_pending_decision"
     if st == "partial" or (st == "reflected" and inquiry.get("reflected_scope") == "partial"):
         return "partially_reflected"
     if st == "sent":

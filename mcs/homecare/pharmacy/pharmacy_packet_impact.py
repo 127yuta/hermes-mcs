@@ -215,6 +215,24 @@ def _versions(version, old):
     return {version, *(old or {}).get("_same_instruction_versions", ())}
 
 
+def _unjudged(version, live, required):
+    """同じ指示と確かめられない調剤のうち、内容が違うとも言えないものがあるかを返す。"""
+    contents = live.get("_instruction_contents")
+    if contents is None:
+        return False
+    own = contents.get(version)
+    for v in required:
+        other = contents.get(v)
+        if own is None or other is None:
+            return True
+        # 古い履歴にない調剤日や受付時刻、写し元は違いの根拠にならない。
+        # 指示・原本・今回だけの包装は、記録がないときに欄自体を省く。
+        fields = (own.keys() & other.keys()) | {"instructions", "paper_origin", "onetime"}
+        if all(own.get(key) == other.get(key) for key in fields):
+            return True
+    return False
+
+
 def collect(db, rx, *, for_order=False):
     """認可済み処方と明示参照で結ばれ、調剤時の内容を検証できる版だけを使う。"""
     patient, key = rx["patient_id"], rx["prescription_id"]
@@ -237,16 +255,16 @@ def collect(db, rx, *, for_order=False):
             continue
         origin = order["prescription_id"]
         old = archives[origin].get(order["content_version"])
-        if for_order and required.isdisjoint((origin, v) for v in (None, *_versions(order["content_version"], old))):
-            continue
         live = courses[origin]
         if live.get("voided_at"):
             continue
-        if not old:
+        # 版が違うというだけでは除外しない。調剤時の指示との一致を先に照合する。
+        if not old or not review_input.matches_course(db, old, order):
             incomplete = True
             continue
-        if not review_input.matches_course(db, old, order):
-            incomplete = True
+        if for_order and required.isdisjoint((origin, v) for v in (None, *_versions(order["content_version"], old))):
+            incomplete |= _unjudged(order["content_version"], archives[origin][live["version"]],
+                                    [v for pid, v in required if pid == origin])
             continue
         selected = changes if origin == key else {key}
         editions.append((dict(old, instruction_version=order["instruction_version"]),
