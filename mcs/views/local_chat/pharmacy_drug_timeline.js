@@ -638,6 +638,7 @@ function dtOnDay(view) {
       go.onclick = () => show(hit);
       return go;
     };
+    const seen = new Set();
     for (const row of view.data.rows) {
       for (const item of view.bars.get(row)) {
         const {line} = dtLine(view, item);
@@ -658,7 +659,12 @@ function dtOnDay(view) {
           if (doses?.length) {
             for (const timing of doses) {
               if (!timed.has(timing)) timed.set(timing, []);
-              timed.get(timing).push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));
+              // 重なる印（指定日と隔日など）が同じ薬の同じ時点を二重に並べないよう、行・時点ごとに一度だけ出す。
+              const seenKey = row.key + " " + timing;
+              if (!seen.has(seenKey)) {
+                seen.add(seenKey);
+                timed.get(timing).push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));
+              }
             }
           } else if (item.instructionOnly) uncertain.push(entry(`${name}（${dtPeriodDetail(item)}）`, item, opens));
           else if (item.parts) covered.push(entry(`${name}　${dtPartText(item, day)}`, item, opens));
