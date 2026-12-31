@@ -486,8 +486,9 @@ function dtKeys(grid) {
     const at = all.findIndex(row => row.includes(event.target));
     if (at < 0) return;
     const row = all[at], index = row.indexOf(event.target);
-    const near = other => other && other.reduce((best, mark) =>
-      Math.abs(dtDays(mark.dataset.start, event.target.dataset.start)) < Math.abs(dtDays(best.dataset.start, event.target.dataset.start)) ? mark : best);
+    // #1849 上下移動の近さは両端を含む表示日数ではなく暦日の差で測る。同日が必ず第一候補になり、等距離では並び順の先を固定で選ぶ。
+    const gap = mark => Math.abs(Math.round((Date.parse(mark.dataset.start) - Date.parse(event.target.dataset.start)) / 86400000));
+    const near = other => other && other.reduce((best, mark) => gap(mark) < gap(best) ? mark : best);
     const next = {ArrowLeft: row[index - 1], ArrowRight: row[index + 1], Home: row[0], End: row[row.length - 1],
       ArrowUp: near(all[at - 1]), ArrowDown: near(all[at + 1])}[event.key];
     if (event.key in {ArrowLeft: 1, ArrowRight: 1, Home: 1, End: 1, ArrowUp: 1, ArrowDown: 1}) {
