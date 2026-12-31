@@ -133,112 +133,93 @@ function opsSameOperator(back) {
     hc.readOnly === back.readOnly && hc.enabled === back.enabled;
 }
 function opsOfferScopeReturn(back) {
+  const changedScope = hc.scope !== back.scope;
+  if (changedScope && hc.scope !== "all") return;
+  const sameScreen = hcViewReads.follow(() => opsSameOperator(back) && hc.mode === "patients" &&
+    hc.patientView === "mcs" && inCurrentChannel(back.projectId));
+  const sameReader = postReadGuard();
+  // The timeline scrolls to the newest post. Keep the ordinary return beside the room actions.
+  const host = changedScope ? $("view-content") : $("heading-actions");
+  if (!host?.isConnected || !sameScreen() || !sameReader()) return;
   opsClearScopeReturn();
-  if (!opsSameOperator(back) || hc.scope !== "all" || hc.mode !== "patients" || !back.scope || back.scope === "all") return;
-  const host = hc.page?.isConnected ? hc.page : $("view-content");
-  if (!host?.isConnected) return;
-  const name = back.scopeName || [...($("hc-scope")?.options || [])].find(option => option.value === back.scope)?.textContent || "元の範囲";
-  const restore = el("button", "範囲を元に戻す", "text-button", {type: "button"});
-  restore.setAttribute("aria-label", `範囲を「${name}」に戻してMCS依頼へ戻る`);
-  const banner = el("div", null, "hc-inline state-note ops-scope-return", {role: "status"},
-    el("span", `範囲を「全体」に切り替えて開きました（元の範囲は「${name}」）。`), restore);
-  const view = hc.view;
-  const sameScreen = () => hc.view === view && hc.mode === "patients" && opsSameOperator(back);
-  const stillValid = () => banner.isConnected && sameScreen() && hc.scope === "all";
+  const restore = el("button", changedScope ? "範囲を元に戻す" : "MCS依頼の一覧に戻る",
+    changedScope ? "text-button" : "chip chip-link", {type: "button"});
+  const banner = el("div", null, "hc-inline ops-scope-return", {role: "status"});
+  if (changedScope) {
+    restore.setAttribute("aria-label", `範囲を「${back.scopeName}」に戻してMCS依頼へ戻る`);
+    banner.append(el("span", `範囲を「全体」に切り替えて開きました（元の範囲は「${back.scopeName}」）。`, "state-note"));
+  }
+  banner.append(restore);
+  const stillValid = () => banner.isConnected && sameScreen() && sameReader();
   const scopeSelect = $("hc-scope");
   const dismiss = () => {if (opsScopeReturnCleanup === cleanup) opsClearScopeReturn();};
-  const onScopeChange = () => {if (!stillValid()) dismiss();};
-  const onVisibility = () => {if (!stillValid()) dismiss();};
-  const observer = typeof MutationObserver === "function" && document.body
-    ? new MutationObserver(() => {if (!stillValid()) dismiss();})
-    : null;
+  const checkReturn = () => {if (!stillValid()) dismiss();};
+  const observer = typeof MutationObserver === "function" ? new MutationObserver(checkReturn) : null;
   const cleanup = () => {
     observer?.disconnect();
-    scopeSelect?.removeEventListener?.("change", onScopeChange);
-    document.removeEventListener?.("visibilitychange", onVisibility);
+    scopeSelect?.removeEventListener?.("change", checkReturn);
+    document.removeEventListener?.("visibilitychange", checkReturn);
     banner.remove();
   };
   opsScopeReturnCleanup = cleanup;
-  scopeSelect?.addEventListener?.("change", onScopeChange);
-  document.addEventListener?.("visibilitychange", onVisibility);
+  scopeSelect?.addEventListener?.("change", checkReturn);
+  document.addEventListener?.("visibilitychange", checkReturn);
   observer?.observe(document.body, {attributes: true, attributeFilter: ["data-mode", "data-view"]});
+  observer?.observe($("patient-name"), {childList: true});
+  observer?.observe($("hc-account-name"), {childList: true});
   restore.onclick = async () => {
     if (restore.disabled) return;
     if (!stillValid()) {dismiss(); return;}
     restore.disabled = true;
-    let switched = false;
-    try {switched = Boolean(await applyScope(back.scope, {current: stillValid}));}
-    catch (error) {
-      if (stillValid()) restore.disabled = false;
-      else dismiss();
-      fail(error);
-      return;
-    }
-    if (!switched) {
-      if (stillValid()) restore.disabled = false;
-      else dismiss();
-      return;
-    }
-    if (!sameScreen() || hc.scope !== back.scope) {
-      dismiss();
-      return;
+    if (changedScope) {
+      try {
+        if (!await applyScope(back.scope, {current: stillValid})) {
+          if (stillValid()) restore.disabled = false;
+          else dismiss();
+          return;
+        }
+      } catch (error) {
+        if (stillValid()) {restore.disabled = false; fail(error);}
+        else dismiss();
+        return;
+      }
     }
     dismiss();
-    await setScreen("operations", {
-      opsReturn: {
-        tab: "requests",
-        scope: back.scope,
-        user: back.user,
-        actor: back.actor,
-        readOnly: back.readOnly,
-        enabled: back.enabled,
-        filter: back.filter,
-        requestId: back.requestId,
-        projectId: back.projectId,
-      },
-    });
+    if (sameScreen() && hc.scope === back.scope) await setScreen("operations", {opsReturn: back});
   };
   host.prepend(banner);
 }
-// Rows outside the chosen scope say so and offer switching to 全体 before opening — the same rule
-// as the pharmacy cooperation screen's coopScopedOpen, kept local so this screen never depends on a module.
-function opsScopedOpen(label, allowed, open, returnContext = null) {
-  if (allowed) {
-    const button = el("button", label, "hc-toggle", {type: "button"});
-    button.onclick = open;
-    return [button];
-  }
-  const all = el("button", "全体に切り替えて開く", "text-button", {type: "button"});
-  all.onclick = async () => {
-    const back = returnContext ? {
-      scope: hc.scope,
-      scopeName: scopeLabel(),
-      user: hc.user,
-      actor: hc.actor,
-      readOnly: hc.readOnly,
-      enabled: hc.enabled,
-      ...returnContext(),
-    } : null;
-    if (!await applyScope("all")) return;
-    await open();
-    if (back) opsOfferScopeReturn(back);
+// Both links return to the applied filter, even when the room already belongs to the displayed scope.
+function opsRequestAllRow(item, filter, fromList) {
+  const allowed = scopeAllowsProject(item.project_id);
+  const link = (label, open) => {
+    const button = el("button", allowed ? label : "全体に切り替えて開く", allowed ? "hc-toggle" : "text-button", {type: "button"});
+    button.onclick = async () => {
+      if (!button.isConnected || !fromList() || !opsAvailable()) return;
+      const {view, mode, scope, user, actor, readOnly, enabled} = hc;
+      const back = {tab: "requests", scope, scopeName: scopeLabel(), user, actor, readOnly, enabled,
+        filter, requestId: item.request_id, projectId: item.project_id};
+      if (!allowed && !await applyScope("all", {current: fromList})) return;
+      if (hc.view !== view || hc.mode !== mode || !button.isConnected || !opsSameOperator(back) ||
+          hc.scope !== (allowed ? scope : "all")) return;
+      const reader = postReadGuard();
+      // setScreen starts the destination turn synchronously, before the room or post read settles.
+      const opening = open();
+      const current = hcViewReads.follow(sectionReads.patient.follow(reader));
+      try {await opening;}
+      catch (error) {if (current()) fail(error); return;}
+      if (current()) opsOfferScopeReturn(back);
+    };
+    return allowed ? [button] : [el("span", label), el("span", "（選んだ範囲の外）", "hc-quiet"), " ", button];
   };
-  return [el("span", label), el("span", "（選んだ範囲の外）", "hc-quiet"), " ", all];
-}
-// Cross-patient MCS requests (#467 read model). Rows keep the links a person already uses elsewhere:
-// the patient opens her room, the source opens the original post. Editing stays in the patient's own panel.
-function opsRequestAllRow(item, returnContext = null) {
-  const rowReturn = returnContext ? () => ({...returnContext(), requestId: item.request_id, projectId: item.project_id}) : null;
   const patientBox = el("span", null, "request-patient");
-  patientBox.append(...opsScopedOpen(item.patient_name || `MCS ID ${item.project_id}`,
-    scopeAllowsProject(item.project_id), () => openLinkedPatient(item.project_id).catch(fail), rowReturn));
+  patientBox.append(...link(item.patient_name || `MCS ID ${item.project_id}`, () => openLinkedPatient(item.project_id)));
   const row = requestSummaryRow(item, patientBox);
   row.dataset.requestId = String(item.request_id);
   row.dataset.projectId = String(item.project_id);
   const tools = el("div", null, "item-actions");
   if (item.source_message_id && item.source_state !== "source_missing") {
-    tools.append(...opsScopedOpen("起点の投稿を開く", scopeAllowsProject(item.project_id),
-      () => openLinkedMessage(item.project_id, item.source_message_id).catch(fail), rowReturn));
+    tools.append(...link("起点の投稿を開く", () => openLinkedMessage(item.project_id, item.source_message_id)));
   }
   if (tools.childElementCount) row.append(tools);
   return row;
@@ -267,7 +248,6 @@ function opsRequestsAllCard(current, returnTarget = null) {
   form.append(el("span", "状態", "hc-quiet"), status, mineLabel, assignee, show);
   const filterState = el("p", "", "hc-quiet ops-filter-state", {role: "status"});
   const box = el("div");
-  const inScope = careScopeGuard();
   let turn = 0;
   let filterEdits = 0;
   let applied = null;
@@ -323,10 +303,10 @@ function opsRequestsAllCard(current, returnTarget = null) {
     }
     updateFilterState();
   };
-  const returnContext = () => ({filter: applied ? {...applied} : currentFilter()});
   const load = async () => {
-    if (!current() || !inScope()) return;
+    if (!current()) return;
     const now = ++turn;
+    const currentList = () => turn === now && current() && box.isConnected;
     const requested = currentFilter();
     const targetReturn = pendingReturn;
     pendingReturn = null;
@@ -350,13 +330,13 @@ function opsRequestsAllCard(current, returnTarget = null) {
       let data;
       try {data = await operationsGet(`api/ops/requests-all?${params}`);}
       catch (error) {
-        if (turn !== now || !current() || !inScope() || !box.isConnected) return;
+        if (!currentList()) return;
         if (targetReturn) pendingReturn = targetReturn;
         // operationsGet errors carry internal codes as their message; show the reader-facing text.
         box.replaceChildren(readProblem("依頼の一覧を読み込めませんでした。", {message: operationErrorText(error)}, load));
         return;
       }
-      if (turn !== now || !current() || !inScope() || !box.isConnected) return;
+      if (!currentList()) return;
       applied = requested;
       updateFilterState();
       const items = (data.items || []).filter(item => Number.isSafeInteger(item.project_id) && item.request_id != null);
@@ -364,7 +344,7 @@ function opsRequestsAllCard(current, returnTarget = null) {
       let matchedRow = null;
       if (!items.length) nodes.push(el("p", "この条件の依頼はありません。", "hc-quiet"));
       for (const item of items) {
-        const row = opsRequestAllRow(item, returnContext);
+        const row = opsRequestAllRow(item, applied, currentList);
         if (targetReturn && item.request_id === targetReturn.requestId && item.project_id === targetReturn.projectId) {
           matchedRow = row;
         }
@@ -406,7 +386,8 @@ function opsRequestsAllCard(current, returnTarget = null) {
 
 async function showOperations(options = {}) {
   opsClearScopeReturn();
-  const current = hcScreen();
+  const turn = hcScreen(), reader = careScopeGuard();
+  const current = () => turn() && reader();
   shell.heading("運用", "システム通知とMCS依頼の確認");
   const box = el("div");
   const redraw = () => showOperations().catch(fail);

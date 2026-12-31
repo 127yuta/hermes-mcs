@@ -2886,8 +2886,10 @@ async function checkNotificationOperationsScreen() {
   const prevReviewAction = sandbox.reviewAction;
   const prevSetTimeout = sandbox.setTimeout;
   const prevApplyScope = sandbox.applyScope, prevOpenLinkedPatient = sandbox.openLinkedPatient, prevSetScreen = sandbox.setScreen;
+  const prevOpenLinkedMessage = sandbox.openLinkedMessage;
+  const room = run("state"), {project, openPatient} = room;
   try {
-    run('hc.enabled = true; hc.resident = true; hc.readOnly = false; hc.csrf = "op-csrf"; hc.actor = 3; hc.user = {staff_id: 3, admin: true}; hc.scope = "all"; hc.scopeResolved = null');
+    run('hc.mode = "operations"; hc.enabled = true; hc.resident = true; hc.readOnly = false; hc.csrf = "op-csrf"; hc.actor = 3; hc.user = {staff_id: 3, admin: true}; hc.scope = "all"; hc.scopeResolved = null');
     const definition = run('hcScreens.definition("operations")');
     assert.equal(definition.label, "運用");
     assert.equal(definition.listKind, "none");
@@ -3011,11 +3013,21 @@ async function checkNotificationOperationsScreen() {
       run(`hc.scope = ${JSON.stringify(next)}; hc.scopeResolved = ${next === "all" ? "null" : "{patients: [1], projects: [101]}"}`);
       return true;
     };
-    sandbox.openLinkedPatient = async () => {
-      run('hc.mode = "patients"; hc.patientView = "mcs"; hc.page = null');
+    const opened = [];
+    let waitRoom = null;
+    sandbox.openLinkedPatient = async project => {
+      opened.push([project]);
+      run('hcScreen(); hc.mode = "patients"; hc.patientView = "mcs"; hc.page = null');
+      Object.assign(room, {project, openPatient: null});
+      if (waitRoom) await waitRoom;
+    };
+    sandbox.openLinkedMessage = async (project, message) => {
+      await sandbox.openLinkedPatient(project);
+      opened.at(-1).push(message);
     };
     sandbox.setScreen = (key, opts) => {
       assert.equal(key, "operations");
+      home.mode = key;
       return run("showOperations")(opts);
     };
     const outRow = run("hc.page").querySelectorAll(".request-row").find(node => node.dataset.requestId === "502");
@@ -3038,6 +3050,58 @@ async function checkNotificationOperationsScreen() {
     assert.equal(document.activeElement?.dataset?.requestId, "502");
     assert.ok(document.activeElement.classList.contains("register-search-hit"));
     assert.match(content(document.activeElement), /元の依頼/);
+
+    // Both in-scope entries keep the applied conditions and row, without touching scope.
+    const form = home.page.querySelector(".ops-requests-filter");
+    const status = form.querySelector("select");
+    status.value = "open";
+    status.onchange();
+    form.onsubmit({preventDefault() {}});
+    await tick();
+    const filteredRoute = "api/ops/requests-all?status=open&assignee=%E5%90%88%E6%88%90+%E6%8B%85%E5%BD%93A&limit=100";
+    assert.equal(fetched.at(-1).route, filteredRoute);
+    for (const [label, target] of [["合成 範囲内", [101]], ["起点の投稿を開く", [101, 901]]]) {
+      const inRow = home.page.querySelectorAll(".request-row").find(node => node.dataset.requestId === "501");
+      const typed = find(home.page.querySelector(".ops-requests-filter"), node => node.tagName === "input" && node.type !== "checkbox");
+      typed.value = "合成 未適用";
+      typed.oninput();
+      await button(inRow, label).onclick();
+      assert.deepEqual(opened.at(-1), target);
+      const back = document.getElementById("heading-actions").querySelector(".ops-scope-return");
+      assert.ok(back);
+      assert.doesNotMatch(content(back), /全体に切り替え|範囲を元に戻す/);
+      fetched.length = 0;
+      await button(back, "MCS依頼の一覧に戻る").onclick();
+      await tick();
+      assert.deepEqual(fetched.map(entry => entry.route), [filteredRoute]);
+      assert.equal(home.page.querySelector(".ops-requests-filter").querySelector("select").value, "open");
+      assert.equal(document.activeElement.dataset.requestId, "501");
+      assert.match(content(document.activeElement), /元の依頼/);
+      assert.deepEqual(scopeEvents, ["all", "mine"]);
+    }
+
+    // A late room read belongs only to the initiating view, operator and room.
+    const initiatingUser = home.user;
+    for (const change of ["room", "turn", "staff", "today"]) {
+      let release;
+      waitRoom = new Promise(resolve => {release = resolve;});
+      const out = home.page.querySelectorAll(".request-row").find(node => node.dataset.requestId === "502");
+      const opening = button(out, "全体に切り替えて開く").onclick();
+      await tick();
+      assert.equal(room.project, 202);
+      if (change === "room") room.project = 101;
+      if (change === "turn") run("hcScreen()");
+      if (change === "staff") Object.assign(home, {actor: 9, user: {staff_id: 9}});
+      if (change === "today") home.mode = "today";
+      release();
+      await opening;
+      assert.equal(viewContent.querySelector(".ops-scope-return"), null, change);
+      waitRoom = null;
+      Object.assign(home, {mode: "operations", actor: 4, user: initiatingUser});
+      await sandbox.applyScope("mine");
+      await run("showOperations()");
+      await tick();
+    }
 
     // If the target request is no longer in the list on return, show a status note instead of focusing an unrelated row.
     returnMissing = true;
@@ -3132,7 +3196,8 @@ async function checkNotificationOperationsScreen() {
         assert.equal(route, "hc/scope");
         return new Promise(resolve => {resolveScope = resolve;});
       };
-      run("opsOfferScopeReturn")({scope: "mine", scopeName: "自分", user: home.user, actor: home.actor,
+      room.project = 202;
+      run("opsOfferScopeReturn")({scope: "mine", scopeName: "自分", projectId: 202, user: home.user, actor: home.actor,
         readOnly: home.readOnly, enabled: home.enabled});
       const restoring = button(viewContent, "範囲を元に戻す").onclick();
       await tick();
@@ -3203,7 +3268,9 @@ async function checkNotificationOperationsScreen() {
     sandbox.setTimeout = prevSetTimeout;
     sandbox.applyScope = prevApplyScope;
     sandbox.openLinkedPatient = prevOpenLinkedPatient;
+    sandbox.openLinkedMessage = prevOpenLinkedMessage;
     sandbox.setScreen = prevSetScreen;
+    Object.assign(room, {project, openPatient});
     Object.assign(home, {resident, csrf, user, staffAdmin, readOnly, actor, scope, scopeResolved, mode, patientView, enabled});
   }
 }
