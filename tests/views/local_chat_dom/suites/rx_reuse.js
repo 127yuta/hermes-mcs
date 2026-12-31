@@ -324,7 +324,7 @@ async function automaticReportHistory() {
     recipient_relation: "physician", label: "相談の事項", sources: [source], reasons: ["この宛先への共有許可を確認できません。"],
     premises: [], prescriptions: []};
   const items = [{...base, document_id: 4, confirmed_version: 1, latest: 2, provided_on: "2026-12-10"},
-    {...base, document_id: 4, confirmed_version: null}, {...base, report_id: 4, status: "confirmed"}];
+    {...base, document_id: 4, confirmed_version: null, latest: 2, provided_on: null}, {...base, report_id: 4, status: "confirmed"}];
   const view = sandbox.hearingImpacts(1, {visit: 8, version: 1}, () => true, {choice: () => assert.fail("自動転記は手動引用ではない")});
   document.body.append(view);
   try {
@@ -342,11 +342,12 @@ async function automaticReportHistory() {
     assert.equal(destinations[0][0].document_id, 4);
     assert.equal(destinations[0][2].expectedVersion, undefined, "report impact never reuses prescription expectedVersion");
     assert.equal(destinations[0][2].workTarget.documentVersion, 6);
-    assert.equal(destinations[0][2].workTarget.confirmedVersion, 1);
-    assert.equal(destinations[0][2].workTarget.listedProvidedOn, "2026-12-10");
+    assert.equal(destinations[0][2].workTarget.confirmedVersion, 2, "旧版の行からも最新の確定版を渡す");
+    assert.equal(destinations[0][2].workTarget.listedProvidedOn, null, "旧版の提供日は最新の確定版と比べない");
+    assert.match(destinations[0][2].workTarget.documentReviewReason, /^確定 第1版（旧版）　この宛先/);
     assert.equal(destinations[1][0].document_id, 4);
     assert.equal(destinations[1][2].workTarget.documentVersion, 6);
-    assert.equal(destinations[1][2].workTarget.confirmedVersion, null, "unconfirmed report keeps confirmedVersion null, not 0");
+    assert.equal(destinations[1][2].workTarget.confirmedVersion, 2, "訂正中の下書きは前の確定版を渡す");
     assert.equal(destinations[2][0].report_id, 4);
     assert.equal(destinations[2][0].document_id, undefined);
     assert.equal(h.posts.length, 0);

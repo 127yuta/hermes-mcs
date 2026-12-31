@@ -556,14 +556,15 @@ function hearingImpacts(patient, target, current, removals = null) {
           openRegisterSearchHit({source: "reports", patient_id: patient, report_id: row.report_id}, "reports", {caption: row.recipient})));
         else if (row.document_id) {
           const documentVersion = Number.isSafeInteger(row.version) && row.version > 0 ? row.version : null;
-          const confirmedVersion = Number.isSafeInteger(row.confirmed_version) && row.confirmed_version > 0 ? row.confirmed_version : null;
+          // The row may be an older edition: its number stays in the reason, and the latest edition is what the paper is compared with.
+          const confirmedVersion = Number.isSafeInteger(row.latest) && row.latest > 0 ? row.latest : null;
           panel.append(open(row.confirmed_version ? "報告書の版と訂正履歴を確認" : "下書きを確認", () =>
             openRegisterSearchHit({source: "reports", patient_id: patient, document_id: row.document_id}, "reports", {
               caption: row.recipient, openDocument: true, workTarget: {
                 patient, visit: from.visit_id, documentKind: "pharmacy.visit_report",
                 organization: row.recipient_organization_id, contact: row.recipient_contact_id, relation: row.recipient_relation,
-                documentVersion, confirmedVersion, listedProvidedOn: row.provided_on || null,
-                documentReviewReason: reasons[0] || "",
+                documentVersion, confirmedVersion, listedProvidedOn: prior ? null : row.provided_on || null,
+                documentReviewReason: [prior && number, reasons[0]].filter(Boolean).join("　"),
               }})));
         }
         else if (row.purpose === "record" || row.purpose === "plan") {

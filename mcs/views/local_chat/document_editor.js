@@ -361,48 +361,38 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
     const listedConfVer = validVer(workReview.confirmedVersion);
     const currentDocVer = validVer(record.version);
     const currentConfVer = validVer(record.confirmed_version);
+    const sameEdition = listedConfVer != null && listedConfVer === currentConfVer;
     const changes = [];
+    // Every change of the text, the state or the edition moves the document version. A provision moves none of them.
     if (listedDocVer != null && currentDocVer != null && listedDocVer !== currentDocVer) {
       changes.push(`文書版が第${listedDocVer}版から第${currentDocVer}版に更新されました`);
     }
-    if ((workReview.confirmedVersion !== undefined || listedDocVer != null) && listedConfVer !== currentConfVer) {
-      if (listedConfVer == null && currentConfVer != null) {
-        changes.push(`一覧の時点では未確定でしたが、現在は確定 第${currentConfVer}版です`);
-      } else if (listedConfVer != null && currentConfVer == null) {
-        changes.push("確定版の状態が変わりました（現在は未確定）");
-      } else if (listedConfVer != null && currentConfVer != null) {
-        changes.push(`確定版が第${listedConfVer}版から第${currentConfVer}版に更新されました`);
-      }
+    if (listedConfVer != null && currentConfVer != null && !sameEdition) {
+      changes.push(`確定版が第${listedConfVer}版から第${currentConfVer}版に更新されました`);
+    } else if (workReview.status === "draft" && currentConfVer != null) {
+      changes.push(`一覧の時点では未確定でしたが、現在は確定 第${currentConfVer}版です`);
     }
-    if (record.status === "correcting" && workReview.status !== "correcting") {
-      changes.push(currentConfVer ? `確定後に訂正中です（前の確定 第${currentConfVer}版）` : "確定後に訂正中です");
+    if (record.status === "correcting" && workReview.status === "confirmed") {
+      changes.push(`確定後に訂正中です（前の確定 第${currentConfVer}版）`);
     }
     const provisionNotes = [];
-    if (Array.isArray(provisions)) {
+    if (Array.isArray(provisions) && currentConfVer != null) {
       const active = provisions.filter(row => !row.reversed && row.reverses == null);
-      const hasReversal = provisions.some(row => row.reversed || row.reverses != null);
-      const latestForCurrent = currentConfVer ? active.find(row => row.confirmed_version === currentConfVer) : null;
-      if (latestForCurrent) {
-        if (workReview.providedOn && latestForCurrent.provided_on !== workReview.providedOn) {
-          changes.push(`提供の記録が ${workReview.providedOn} から ${latestForCurrent.provided_on} に差し替わっています`);
-        } else if (!workReview.providedOn && /提供/.test(workReview.reason || "")) {
-          changes.push(`最新の確定 第${currentConfVer}版への提供が記録されています（${latestForCurrent.provided_on}）`);
-        }
-        provisionNotes.push(`最新の提供記録: 確定 第${currentConfVer}版（${latestForCurrent.provided_on}）`);
-      } else if (currentConfVer) {
-        if (workReview.providedOn && hasReversal) {
-          changes.push("一覧の時点の提供記録が打ち消されています");
-        } else if (hasReversal) {
-          changes.push("提供の記録に打ち消しがあります");
-        }
-        const olderActive = active[0];
-        provisionNotes.push(olderActive
-          ? `最新の提供記録: 旧版（確定 第${olderActive.confirmed_version}版・${olderActive.provided_on}）のみ。確定 第${currentConfVer}版の提供の記録はまだありません`
-          : `確定 第${currentConfVer}版の提供の記録はまだありません`);
+      const daysOf = edition => [...new Set(active.filter(row => row.confirmed_version === edition).map(row => row.provided_on))].sort();
+      const days = daysOf(currentConfVer), listed = workReview.providedOn;
+      const older = Math.max(0, ...active.map(row => row.confirmed_version).filter(edition => edition < currentConfVer));
+      // A list gives the earliest provision of its edition, or true when it only knows that there was one.
+      // Without one, only a list that also gives the state says that there was none.
+      if (sameEdition && listed) {
+        if (listed !== true && days.length && !days.includes(listed)) changes.push(`${listed} の提供の記録が打ち消されています`);
+        else if (!days.length) changes.push("一覧の時点の提供の記録が打ち消されています");
+        else if (listed !== true && days[0] < listed) changes.push(`${days[0]} の提供の記録が追加されています`);
+      } else if (sameEdition && workReview.status && days.length) {
+        changes.push(`確定 第${currentConfVer}版への提供が記録されています（${days.join("、")}）`);
       }
-      if (hasReversal && !changes.some(text => text.includes("打ち消"))) {
-        provisionNotes.push("打ち消された提供記録があります");
-      }
+      provisionNotes.push(days.length ? `現在の提供の記録: 確定 第${currentConfVer}版（${days.join("、")}）` : older ?
+        `現在の提供の記録: 旧版（確定 第${older}版・${daysOf(older).join("、")}）のみ。確定 第${currentConfVer}版の提供の記録はまだありません` :
+        `確定 第${currentConfVer}版の提供の記録はまだありません`);
     }
     if (!changes.length) return;
     const summary = el("div", null, "document-worklist-updated",

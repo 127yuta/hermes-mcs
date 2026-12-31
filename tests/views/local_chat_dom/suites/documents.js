@@ -6538,6 +6538,181 @@ async function checkDocumentWorklistVersionReview() {
   });
 }
 
+// 一覧の応答の形から実際のクリックで得た行き先を文書画面へ渡し、一覧の後に起きた変化だけを変化と伝える。
+async function checkDocumentWorklistReviewClaims() {
+  await withList(async h => {
+    const hc = run("hc"), before = {...hc}, focus = document.activeElement;
+    const saved = {setScreen: sandbox.setScreen, hcPost: sandbox.hcPost, api: sandbox.api,
+      openRegisterSearchHit: sandbox.openRegisterSearchHit, AbortController: sandbox.AbortController};
+    const openHit = sandbox.openRegisterSearchHit, posts = [], kind = "pharmacy.visit_report", day = "2026-12-23";
+    const office = {organization_id: 5, contact_id: null, relation: "caremanager"};
+    let record, provisions, listed;
+    const paper = over => synthetic({document_id: 13, patient_id: 3, visit_id: 41, kind, status: "confirmed", version: 4,
+      confirmed_version: 2, recipient: office,
+      header: {patient: {name: "合成 患者"}, recipient: {organization: "合成 居宅", relation: "caremanager"}}, ...over});
+    // サーバーは登録した順に返し、打ち消しは元の行を指す別の行で残る。
+    const given = (id, edition, on, over = {}) => ({provision_id: id, document_id: 13, confirmed_version: edition,
+      provided_on: on, method: "hand", reversed: false, reverses: null, recipient: office, ...over});
+    const undone = (id, edition, on) => [given(id, edition, on, {reversed: true}), given(id + 1, edition, on, {reverses: id})];
+    const baseApi = saved.api;
+    sandbox.hcPost = async (...args) => {posts.push(args); return {record: {}};};
+    sandbox.api = async (path, params) => {
+      if (path === "hc/pharmacy/change-worklist") return {items: [listed], patients: 1, total: 1, date: day, visits: 1};
+      if (path === "hc/pharmacy/hearing-reuse") return {patient_id: 3, visit: {visit_id: 41, version: 1}, items: [listed]};
+      if (path === "hc/document") return {record: structuredClone(record)};
+      if (path === "hc/document-provisions") return {provisions: structuredClone(provisions), methods: {hand: "手渡し"}};
+      if (path === "hc/document-version") return {record: {...structuredClone(record), current: true, digest: "a".repeat(64)}};
+      return baseApi(path, params);
+    };
+    const target = async click => {
+      let hit;
+      sandbox.openRegisterSearchHit = (...args) => {hit = args;};
+      try {await click();} finally {sandbox.openRegisterSearchHit = openHit;}
+      assert.ok(hit, "一覧から文書を開く");
+      return hit;
+    };
+    const sources = {
+      today: row => target(async () => {
+        listed = {patient_id: 3, patient: "合成 患者", kind: "document", id: 13, visit_id: 41, document_kind: kind,
+          organization: 5, contact: null, relation: "caremanager", recipient: "合成 居宅", staff_id: null, staff: "", due: "", time: "", ...row};
+        const host = sandbox.el("main"), stop = new AbortController(), kept = {...hc};
+        sandbox.AbortController = AbortController;
+        Object.assign(hc, {page: host, mode: "today", patient: null, todayPlaces: new Map(), readOnly: false, enabled: true, resident: true,
+          staff: [{staff_id: 1, active: true, name: "合成 甲", qualifications: ["pharmacy.pharmacist"]}],
+          meta: {...hc.meta, write_level: "clinical_confirm", modules: [{name: "pharmacy"}]}});
+        document.body.append(host);
+        try {
+          const panel = sandbox.todayChangeWork(stop.signal, null, null, sandbox.todayBoardPlace);
+          host.append(panel.box);
+          await panel.load(day);
+          button(host, "文書を開く").onclick();
+        } finally {
+          stop.abort();
+          host.remove();
+          Object.assign(hc, kept);
+          sandbox.AbortController = saved.AbortController;
+        }
+      }),
+      hearing: row => target(async () => {
+        listed = {patient_id: 3, automatic: true, target_id: 13, document_id: 13, purpose: "care_manager", recipient: "合成 居宅",
+          recipient_organization_id: 5, recipient_contact_id: null, recipient_relation: "caremanager", label: "相談の事項",
+          sources: [{source_kind: "record", source_id: 7, source_version: 2, fact_id: 3, fact_version: 1, visit_id: 41,
+            visit_date: "2026-12-01", start: 4, end: 10, restricted: true}],
+          reasons: ["この宛先への共有許可を確認できません。"], premises: [], prescriptions: [], ...row};
+        const view = sandbox.hearingImpacts(3, {visit: 41, version: 1}, () => true);
+        document.body.append(view);
+        try {
+          view.open = true;
+          await view.ontoggle();
+          button(view, row.confirmed_version ? "報告書の版と訂正履歴を確認" : "下書きを確認").onclick();
+        } finally {view.remove();}
+      }),
+      outputs: row => target(async () => sandbox.reportDocumentLink({patient_id: 3, visit_id: 41, document_id: 13, organization_id: 5,
+        contact_id: null, recipient_kind: "caremanager", ...row}).onclick()),
+    };
+    const banner = async (source, row, over, rows) => {
+      record = paper(over);
+      provisions = rows;
+      const hit = await sources[source](row);
+      h.rows[1] = {...h.rows[1], kind, visit_id: 41, document_id: 13, recipient: office, status: record.status,
+        version: record.version, confirmed_version: record.confirmed_version};
+      let opened;
+      sandbox.setScreen = (_, options) => {opened = options;};
+      openHit(...hit);
+      const card = showReportsForSearch(hc, opened);
+      await card.registerReady;
+      await opened.onShown("edit");
+      await settle();
+      const editor = card.querySelector(".document-editor");
+      assert.ok(editor, "対象の文書が開く");
+      if (["confirmed", "correcting"].includes(record.status)) assert.match(content(editor), /提供の記録/);
+      const text = content(editor.querySelector(".document-worklist-updated") || sandbox.el("div"));
+      hc.page.remove();
+      return text;
+    };
+    const draft = {status: "correcting", version: 5, confirmed_version: 2, correction_reason: "合成の訂正理由"};
+    // [名前, 一覧, 一覧の行, 現在の文書, 現在の提供の記録]。どれも一覧の後に何も起きていない。
+    const unchanged = [
+      ["A 提供済みの文書", "today", {version: 4, edition: 2, label: "提供先の再確認"}, {}, [given(1, 2, "2026-12-01")]],
+      ["B 訂正中の文書", "today", {version: 5, edition: null, label: "文書の処方を再確認"}, draft, [given(1, 2, "2026-12-01")]],
+      ["C 影響一覧の旧版", "hearing", {version: 4, confirmed_version: 1, latest: 2, provided_on: "2026-12-01"}, {},
+        [given(1, 1, "2026-12-01"), given(2, 2, "2026-12-10")]],
+      ["C 影響一覧の訂正中の下書き", "hearing", {version: 5, confirmed_version: null, latest: 2, provided_on: null}, draft,
+        [given(1, 2, "2026-12-10")]],
+      ["D 一覧の前の打ち消し", "today", {version: 4, edition: 2, label: "訂正後の提供先を再確認"}, {},
+        [given(1, 1, "2026-12-01"), ...undone(2, 2, "2026-12-02")]],
+      ["D 月次の一覧の前の打ち消し", "outputs", {status: "confirmed", version: 4, confirmed_version: 2, provided_on: null,
+        message: "提供の記録が見つかりません"}, {}, undone(1, 2, "2026-12-02")],
+      ["E 後から古い日付を登録", "outputs", {status: "confirmed", version: 4, confirmed_version: 2, provided_on: "2026-12-03",
+        message: ""}, {}, [given(1, 2, "2026-12-05"), given(2, 2, "2026-12-03")]],
+      ["E 影響一覧の現在の版", "hearing", {version: 4, confirmed_version: 2, latest: 2, provided_on: "2026-12-03"}, {},
+        [given(1, 2, "2026-12-05"), given(2, 2, "2026-12-03")]],
+      ["未確定の下書き", "outputs", {status: "draft", version: 2, confirmed_version: 0, provided_on: null,
+        message: "報告書が確定していません"}, {status: "draft", version: 2, confirmed_version: 0}, []],
+      ["月次の訂正中", "outputs", {status: "correcting", version: 5, confirmed_version: 2, provided_on: "2026-12-01", message: "訂正中です"},
+        draft, [given(1, 2, "2026-12-01")]],
+      ["知らない確認理由", "today", {version: 4, edition: 2, label: "別の理由"}, {}, [given(1, 2, "2026-12-01")]],
+    ];
+    // 一覧の後に実際に起きた変化。変化の文と現在の事実を分け、どちらも書込みはしない。
+    const changed = [
+      ["文書版と確定版", "today", {version: 4, edition: 2, label: "訂正後の提供先を再確認"}, {version: 6, confirmed_version: 3},
+        [given(1, 1, "2026-12-01")], [/第4版から第6版/, /確定版が第2版から第3版/, /確定 第3版の提供の記録はまだありません/],
+        /提供の記録が|打ち消され/],
+      ["確定から訂正中", "today", {version: 4, edition: 2, label: "提供先の再確認"}, draft, [given(1, 2, "2026-12-01")],
+        [/第4版から第5版/, /前の確定 第2版/, /合成の訂正理由/, /現在の提供の記録: 確定 第2版（2026-12-01）/], /確定版が|打ち消され/],
+      ["提供済みの版から次の版", "outputs", {status: "confirmed", version: 4, confirmed_version: 2, provided_on: "2026-12-01", message: ""},
+        {version: 6, confirmed_version: 3}, [given(1, 2, "2026-12-01")], [/確定版が第2版から第3版/,
+          /旧版（確定 第2版・2026-12-01）のみ/], /打ち消|追加/],
+      ["次の版の確定と提供", "today", {version: 4, edition: 2, label: "訂正後の提供先を再確認"}, {version: 6, confirmed_version: 3},
+        [given(1, 1, "2026-12-01"), given(2, 3, "2026-12-20")], [/確定版が第2版から第3版/,
+          /現在の提供の記録: 確定 第3版（2026-12-20）/], /への提供が記録|打ち消/],
+      ["一覧の時点の状態が分からない訂正中", "today", {version: 5, edition: null, label: "文書の処方を再確認"}, {...draft, version: 6},
+        [given(1, 2, "2026-12-01")], [/第5版から第6版/, /現在の状態: 確定後に訂正中/], /未確定でした|確定版が|への提供が記録/],
+      ["下書きから確定", "outputs", {status: "draft", version: 2, confirmed_version: 0, provided_on: null, message: "報告書が確定していません"},
+        {version: 3, confirmed_version: 1}, [], [/未確定でしたが、現在は確定 第1版/], /打ち消|への提供が記録/],
+      ["提供の追加", "today", {version: 4, edition: 2, label: "訂正後の提供先を再確認"}, {},
+        [given(1, 1, "2026-12-01"), given(2, 2, "2026-12-10")], [/確定 第2版への提供が記録されています（2026-12-10）/], /第4版から|打ち消/],
+      ["月次の提供の追加", "outputs", {status: "confirmed", version: 4, confirmed_version: 2, provided_on: null,
+        message: "出力の記録が見つかりません"}, {}, [given(1, 2, "2026-12-10")], [/確定 第2版への提供が記録されています（2026-12-10）/], /打ち消/],
+      ["日付の分からない提供の打ち消し", "today", {version: 4, edition: 2, label: "提供先の再確認"}, {}, undone(1, 2, "2026-12-01"),
+        [/一覧の時点の提供の記録が打ち消されています/, /確定 第2版の提供の記録はまだありません/], /への提供が記録/],
+      ["提供の打ち消し", "hearing", {version: 4, confirmed_version: 2, latest: 2, provided_on: "2026-12-01"}, {}, undone(1, 2, "2026-12-01"),
+        [/一覧の時点の提供の記録が打ち消されています/], /への提供が記録|から .* に/],
+      ["打ち消して別の日付", "outputs", {status: "confirmed", version: 4, confirmed_version: 2, provided_on: "2026-12-01", message: ""}, {},
+        [...undone(1, 2, "2026-12-01"), given(3, 2, "2026-12-03")], [/2026-12-01 の提供の記録が打ち消されています/,
+          /現在の提供の記録: 確定 第2版（2026-12-03）/], /から 2026/],
+      ["より古い日付の追加", "outputs", {status: "confirmed", version: 4, confirmed_version: 2, provided_on: "2026-12-05", message: ""}, {},
+        [given(1, 2, "2026-12-05"), given(2, 2, "2026-12-03")], [/2026-12-03 の提供の記録が追加されています/,
+          /現在の提供の記録: 確定 第2版（2026-12-03、2026-12-05）/], /打ち消|差し替/],
+      ["影響一覧の旧版から開き、最新も進んだ", "hearing", {version: 4, confirmed_version: 1, latest: 2, provided_on: "2026-12-01"},
+        {version: 6, confirmed_version: 3}, [given(1, 1, "2026-12-01"), given(2, 2, "2026-12-10")],
+        [/確定版が第2版から第3版/, /確定 第1版（旧版）/, /旧版（確定 第2版・2026-12-10）のみ/], /第1版から|打ち消|2026-12-01 の提供/],
+    ];
+    const wrong = [];
+    try {
+      Object.assign(hc, {mode: "patients", patient: 3, patientIdentity: {patient_id: 3, name: "合成 患者"}});
+      Object.assign(hc.meta, {documents: {[kind]: [1]}, drafters: {[kind]: "訪問報告書"}});
+      for (const [name, ...parts] of unchanged) {
+        const text = await banner(...parts);
+        if (text) wrong.push(`${name}: 変化がないのに「${text}」`);
+      }
+      for (const [name, source, row, over, rows, expected, never] of changed) {
+        const text = await banner(source, row, over, rows);
+        if (!text.includes("一覧の後に更新")) wrong.push(`${name}: 変化を伝えない`);
+        for (const pattern of expected) if (!pattern.test(text)) wrong.push(`${name}: ${pattern} がない「${text}」`);
+        if (never.test(text)) wrong.push(`${name}: ${never} がある「${text}」`);
+      }
+      assert.equal(wrong.join("\n"), "");
+      assert.equal(posts.length, 0, "開くだけでは書込みをしない");
+    } finally {
+      if (hc.page !== before.page) hc.page?.remove();
+      Object.assign(hc, before);
+      Object.assign(sandbox, saved);
+      document.activeElement = focus;
+    }
+  });
+}
+
 async function checkVisitReportOfficeSettingsReturn() {
   await withReportMaker(async h => {
     const savedResident = run("({resident: hc.resident, staffAdmin: hc.staffAdmin})");
@@ -6779,4 +6954,5 @@ module.exports = [
   each(checkEditorStopsWritesForAnotherPatient),
   each(checkEarlierVersionsAreReadOnly),
   whenPharmacy(each(checkDocumentWorklistVersionReview)),
+  whenPharmacy(each(checkDocumentWorklistReviewClaims)),
 ];
