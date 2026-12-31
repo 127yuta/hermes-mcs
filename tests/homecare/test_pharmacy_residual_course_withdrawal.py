@@ -245,6 +245,67 @@ class ResidualCourseWithdrawal(TestCase):
                     self.confirm_current()
                 self.assert_held()
 
+    # ---- 使用を記録せず照会を終えた後の、同じコードの薬の表記の訂正 ----
+    def rewrite_a(self, **changes):
+        """A の行だけを通常の訂正で書き換える。訂正前の B の行と訂正版を返す。"""
+        a, b = self.stored()["lines"]
+        saved = self.correct([_line(a, 1, **changes), _line(b, 2)])
+        return b, saved
+
+    def assert_b_apart(self, before, saved):
+        seen = self.evidence()
+        row = seen["lines"][1]
+        self.assertEqual(saved["lines"][1], before)
+        self.assertNotIn(2, self.decisions(seen))
+        self.assertEqual((row["planned_days"], row["started_on"], row["ended_on"]), (28, DAY, END))
+        self.assertEqual(self.preview(2)["reason"], "no_item")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_residual_uses").fetchone()[0], 0)
+
+    def test_respelling_a_after_closing_the_inquiry_keeps_the_stock_held(self):
+        for action, how in ((a, h) for a in partition.SUPPLY for h in ("withdraw", "rejected")):
+            with self.subTest(action=action, close=how):
+                self.setUp()
+                self.register(A, B)
+                self.answer_21_days(A)
+                self.save({1: action})
+                self.close(how)
+                self.assert_held()
+                b, saved = self.rewrite_a(drug_name=f"{A}「合成屋」")
+                self.assert_b_apart(b, saved)
+                self.assert_held()
+
+    def test_respelling_a_while_the_inquiry_is_open_does_not_reuse_the_choice(self):
+        for action in partition.SUPPLY:
+            with self.subTest(action=action):
+                self.setUp()
+                self.register(A, B)
+                self.answer_21_days(A)
+                self.save({1: action})
+                b, saved = self.rewrite_a(drug_name=f"{A}「合成屋」")
+                self.assert_b_apart(b, saved)
+                seen = self.evidence()
+                a = seen["lines"][0]
+                with self.subTest("選択"):
+                    self.assertEqual(self.decisions(seen).get(1, {}).get("status"), "review")
+                with self.subTest("予定"):
+                    self.assertEqual((a["planned_days"], a["started_on"], a["ended_on"]), (None, None, None))
+                with self.subTest("依頼の案"):
+                    self.assert_held()
+
+    def test_another_code_after_closing_the_inquiry_does_not_inherit_the_hold(self):
+        """対照。別の薬コードへの差し替えには、A の選択も保留も引き継がない。"""
+        for action, how in ((a, h) for a in partition.SUPPLY for h in ("withdraw", "rejected")):
+            with self.subTest(action=action, close=how):
+                self.setUp()
+                self.register(A, B)
+                self.answer_21_days(A)
+                self.save({1: action})
+                self.close(how)
+                b, saved = self.rewrite_a(drug_name=C, drug_code="690000003")
+                self.assert_b_apart(b, saved)
+                self.assertNotIn(1, self.decisions(self.evidence()))
+                self.assertEqual(self.preview(1)["reason"], "no_item")
+
 
 for _name in SHARED:
     setattr(ResidualCourseWithdrawal, _name, getattr(partition.ResidualCoursePartition, _name))
