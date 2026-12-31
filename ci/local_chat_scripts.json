@@ -6040,6 +6040,7 @@
      "PATIENT_FORM",
      "PATIENT_GROUPS",
      "careRangeGuard",
+     "careScopeGuard",
      "hc",
      "hcNav",
      "loadHcPatients",
@@ -6124,7 +6125,6 @@
     "opsRequestsAllCard",
     "opsSameOperator",
     "opsScopeReturnCleanup",
-    "opsScopedOpen",
     "retireOperationHold",
     "showOperations"
    ],
@@ -6150,6 +6150,7 @@
      "hcMain",
      "hcScreen",
      "hcScreens",
+     "hcViewReads",
      "openLinkedMessage",
      "openLinkedPatient",
      "pickList",
@@ -6157,7 +6158,12 @@
      "scopeLabel",
      "setScreen"
     ],
+    "app_runtime.js": [
+     "inCurrentChannel",
+     "sectionReads"
+    ],
     "app.js": [
+     "postReadGuard",
      "shell"
     ],
     "ops.js": [
@@ -6377,6 +6383,7 @@
     "DOCUMENT_EARLIER_NOTE",
     "DOCUMENT_PRINT_NOTE",
     "DOCUMENT_VERSION_MOVED",
+    "documentBundleEdition",
     "documentBundlePrint",
     "documentDelivery",
     "documentDeliveryProblem",
@@ -6394,7 +6401,8 @@
     "documentProvisionRow",
     "documentProvisions",
     "documentVersionOf",
-    "outputBody"
+    "outputBody",
+    "updateDocumentBundle"
    ],
    "needs": {
     "ui_kit.js": [
@@ -6406,6 +6414,7 @@
      "sectionRuntime"
     ],
     "homecare_registry.js": [
+     "WRITE_GUARD_MOVED",
      "careScopeGuard",
      "hc",
      "longDay",
@@ -6505,7 +6514,8 @@
      "refreshDocumentConfirmation"
     ],
     "document_delivery.js": [
-     "documentPrintChoice"
+     "documentPrintChoice",
+     "updateDocumentBundle"
     ]
    },
    "needs_at_load": {}
@@ -8447,6 +8457,7 @@
      "recordActions"
     ],
     "app_runtime.js": [
+     "acquisitionLabel",
      "api"
     ],
     "record_forms.js": [
@@ -8513,6 +8524,9 @@
     ],
     "homecare_registry.js": [
      "hc"
+    ],
+    "app_runtime.js": [
+     "acquisitionLabel"
     ],
     "record_forms.js": [
      "revealEditorField"
@@ -10522,6 +10536,7 @@
     "DISCHARGE_SCHEDULE",
     "DISCHARGE_STATES",
     "HANDOFF_STATES",
+    "continuationDischarge",
     "continuationPeriod",
     "continuationSource",
     "dischargeChoices",
@@ -11750,6 +11765,7 @@
     "planIssuesInFlight",
     "planRef",
     "reportScope",
+    "visitReportChoiceKey",
     "visitReportContext",
     "visitReportCopies",
     "visitReportExcludedInput",
@@ -11770,7 +11786,8 @@
     "visitReportResultProblem",
     "visitReportResults",
     "visitReportSource",
-    "visitReportStage"
+    "visitReportStage",
+    "visitReportTransfers"
    ],
    "needs": {
     "ui_kit.js": [
@@ -11967,7 +11984,8 @@
      "documentReview"
     ],
     "document_delivery.js": [
-     "documentBundlePrint"
+     "documentBundlePrint",
+     "updateDocumentBundle"
     ],
     "pharmacy_parts.js": [
      "pharmacyReferenceDenied",
@@ -12318,6 +12336,7 @@
      "hcPost",
      "hcScreen",
      "hcScreens",
+     "hcViewReads",
      "historyPages",
      "markPatient",
      "openMcs",
@@ -12330,9 +12349,11 @@
      "showHcPatient"
     ],
     "app_runtime.js": [
+     "acquisitionLabel",
      "api"
     ],
     "app.js": [
+     "postReadGuard",
      "shell"
     ],
     "record_forms.js": [
@@ -12668,6 +12689,7 @@
      "visitWhen"
     ],
     "app_runtime.js": [
+     "acquisitionLabel",
      "api"
     ],
     "app.js": [
