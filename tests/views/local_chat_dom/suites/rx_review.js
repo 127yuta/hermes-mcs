@@ -816,6 +816,23 @@ async function checkPartialPeriodHandover() {
     const status = form.querySelector(".rx-period-status");
     assert.match(content(status), /開始日未入力　1薬[\s\S]*剤3 合成薬3/);
     const start = rxRps(form)[2].inputs.started_on, jump = button(status, "開始日へ");
+    for (const update of [{...current, version: current.version + 1}, {...current, voided_at: 1796000000}]) {
+      let answer;
+      h.answers["hc/pharmacy/prescriptions"] = () => new Promise(resolve => {answer = resolve;});
+      form.entryVisibility(true);
+      const reading = form.entryVisibility(false);
+      await settle();
+      assert.ok(jump.disabled, "the earlier start position is held during the fresh read");
+      answer({items: [update]});
+      await reading;
+      assert.ok(jump.disabled, "another edition or a cancellation cannot supply the position");
+      jump.click();
+      assert.notEqual(document.activeElement, start);
+      h.answers["hc/pharmacy/prescriptions"] = {items: [current]};
+      form.entryVisibility(true);
+      await form.entryVisibility(false);
+      assert.ok(!jump.disabled, "only a matching edition restores the shortcut");
+    }
     jump.click();
     assert.equal(document.activeElement, start);
     assert.equal(start.value, "");

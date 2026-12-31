@@ -1247,7 +1247,7 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage, navigation) {
 
 // A previous answer may become stale while the form is covered. Recheck the edition
 // independently of the cursor: typing can retire the return point without changing the source.
-function rxEntryResume(form, capture, {grid, activeField, focusField, resumePreview} = {}) {
+function rxEntryResume(form, capture, {grid, activeField, focusField, resumePreview, refreshStart} = {}) {
   const guide = el("div", null, "rx-undo-bar rx-entry-return", {hidden: true});
   const status = el("span", "", "", {role: "status"});
   const back = el("button", "編集に戻る", "text-button", {type: "button"});
@@ -1264,19 +1264,22 @@ function rxEntryResume(form, capture, {grid, activeField, focusField, resumePrev
     guide.hidden = true;
     status.textContent = "";
   };
-  const ready = () => visible() && !interrupted && !check;
+  const held = () => !!(interrupted || check);
+  const ready = () => visible() && !held();
   const {wait, approval, interrupt, invalidate} = rxEntryDecisions(ready, () => check?.pending);
   const reset = (owner, replacement) => {
     invalidate();
     check = null;
     clear();
     interrupted = owner ? capture(owner, replacement) : null;
+    refreshStart?.();
   };
   const pause = visit => {
     if (form.refreshActorRead?.()) return;
     invalidate();
     clear();
     check = visit.verify ? visit : null;
+    refreshStart?.();
     visit.parked = true;
     visit.pending = null;
   };
@@ -1317,6 +1320,7 @@ function rxEntryResume(form, capture, {grid, activeField, focusField, resumePrev
     check = null;
     // A failed answer check retires approval even when another drug is still editable.
     const verified = visit.resume(data) !== false;
+    refreshStart?.();
     if (!verified && decision.current()) invalidate();
     resumePreview?.();
     if (point) point.verified = verified;
@@ -1374,6 +1378,7 @@ function rxEntryResume(form, capture, {grid, activeField, focusField, resumePrev
     check = null;
     guide.hidden = true;
     interrupted = capture();
+    refreshStart?.();
     if (!grid) return;
     const field = activeField();
     // Skip only the shared screen curtain. A parked form is still hidden.
@@ -1409,7 +1414,7 @@ function rxEntryResume(form, capture, {grid, activeField, focusField, resumePrev
   // Removing the guide on pointer focus could move a button before click.
   const dismissPoint = () => {if (point) clear();};
   for (const type of ["click", "input"]) form.addEventListener(type, dismissPoint);
-  return {reset, ready, approval, dismissPoint,
+  return {reset, ready, held, approval, dismissPoint,
     // Choosing again ends the earlier proposal before the next prompt opens.
     // Only the draft actually in the form may still need a return check.
     choosePrevious: () => {
@@ -1690,9 +1695,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const draftNotice = el("span"), draftLimits = el("span");
   form.draftSavedNote.append(draftNotice, draftLimits);
   let busy = false, blocked = false, pending = null, entryPhase = "";
-  const showState = () => {
+  const refreshStart = () => {
     const jump = current && after.querySelector(".rx-missing-start");
-    if (jump) jump.disabled = form.dataset.unsaved === "true" || busy || blocked || !!pending;
+    if (jump) jump.disabled = form.dataset.unsaved === "true" || busy || blocked || !!pending || form.entryResume.held();
+  };
+  const showState = () => {
+    refreshStart();
     let statusCode = current ? (form.dataset.unsaved === "true" ? "unsaved" : "saved") : "unsaved";
     let text = current ? rxPrescriptionEditionLabel(current) +
       (form.dataset.unsaved === "true" ? "・変更は未保存" : "") :
@@ -2218,7 +2226,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         return evidenceReady;
       },
       canReturn: () => canCompare() && !patientChanged() && !busy && revision === edits && stage === form.dataset.stage};
-  }, {grid, activeField, focusField, resumePreview});
+  }, {grid, activeField, focusField, resumePreview, refreshStart});
   grid.instructionSelectionInput = event => {
     rememberPosition(event);
     resume.dismissPoint();
@@ -4208,7 +4216,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         const jump = el("button", "開始日へ", "button rx-missing-start", {type: "button"});
         const target = {row, key: row.dataset.key, period: rp};
         jump.onclick = () => {
-          if (!jump.isConnected || jump.disabled || !valid()) return;
+          if (!jump.isConnected || jump.disabled || !resume.ready() || !valid()) return;
           if (!sameEdition() || rp.inputs.started_on.value || snapshot() !== baseline) {
             navigation.explain("処方の版か入力が変わりました。現在の開始日を確認してください。", heading);
             return;
@@ -4220,6 +4228,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     if (status.querySelector("button")) context.insertBefore(after, next);
     after.append(status);
+    refreshStart();
   }
   function recheckPatient() {
     const retry = el("button", "患者情報の表示を更新する", "text-button rx-reload-person", {type: "button"});
