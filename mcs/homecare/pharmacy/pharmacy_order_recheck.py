@@ -49,6 +49,10 @@ def _verified_use(row, order, valid, size):
             and row.get("prescription_version") == order["current_version"]
             and order.get("current_digest") and row.get("prescription_digest") == order["current_digest"]):
         return row
+    linked_no = row.get("linked_line_no")
+    if (valid and positive(linked_no) and linked_no <= size and row.get("linked_verified") is True
+            and positive(row.get("linked_inquiry_id")) and row.get("prescription_id") != order["prescription_id"]):
+        return dict(row, line_no=linked_no)
     return dict(row, line_no=None, unavailable=True)
 
 

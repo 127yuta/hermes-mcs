@@ -200,7 +200,10 @@ def _in_scope(item, order) -> bool:
     if item.get("order_id") is not None and not _same_id(item["order_id"], order["order_id"]):
         return False
     rx_id = item.get("prescription_id")
-    return rx_id is None or _same_id(rx_id, order["prescription_id"]) or _same_id(item.get("reflected_prescription_id"), order["prescription_id"])
+    if rx_id is None or _same_id(rx_id, order["prescription_id"]) or _same_id(item.get("reflected_prescription_id"), order["prescription_id"]):
+        return True
+    linked = item.get("linked_prescription_ids")
+    return isinstance(linked, (list, tuple)) and any(_same_id(row, order["prescription_id"]) for row in linked)
 
 
 def _clean_origin(v) -> str | dict:
@@ -246,6 +249,7 @@ def build_pharmacist_diff_view(
             flags.add("residual_use_cancelled")
         inq_id = row.get("inquiry_id") if _pos_int(row.get("inquiry_id")) else None
         rec = {"use_id": row.get("use_id"), "item_key": row.get("item_key"), "line_no": row.get("line_no"), "inquiry_id": inq_id,
+               "linked_verified": row.get("linked_verified") is True,
                "cancelled": cancelled, "status_kind": None, "unresolved": False, "needs_recheck": cancelled or row_unavail or not active_rem}
         if not cancelled and not row_unavail and active_rem and inq_id is not None:
             active_res.setdefault(inq_id, []).append(rec)
@@ -267,7 +271,8 @@ def build_pharmacist_diff_view(
             if inq_id in active_res:
                 dedup_inqs.add(inq_id)
                 for u in active_res[inq_id]:
-                    u["status_kind"], u["unresolved"], u["needs_recheck"] = kind, unresolved, u["needs_recheck"] or unresolved
+                    use_unresolved = unresolved and not u["linked_verified"]
+                    u["status_kind"], u["unresolved"], u["needs_recheck"] = kind, use_unresolved, u["needs_recheck"] or use_unresolved
                 continue
         inquiries.append({"inquiry_id": inq_id, "status_kind": kind, "target_key": row.get("target_key") or row.get("target_drug"), "unresolved": unresolved})
     for inq_id, recs in active_res.items():

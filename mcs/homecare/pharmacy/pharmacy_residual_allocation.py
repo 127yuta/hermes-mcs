@@ -2,6 +2,8 @@
 from collections import defaultdict
 from decimal import Decimal
 from fractions import Fraction
+import json
+import sqlite3
 import sys
 
 from homecare_records import InvalidFields, require_same_version
@@ -39,7 +41,7 @@ def related_items(db, patient, prescription):
     return rows
 
 
-def _origins(db, rx):
+def _origins(db, rx, items):
     # A cancellation has a second balance event with the same use_id. Only the first
     # event identifies the measured edition, including its unit before any later edit.
     rows = db.execute("""
@@ -56,7 +58,8 @@ def _origins(db, rx):
               AND (u.cancelled_at IS NULL OR e.event_id<(
                   SELECT min(c.event_id) FROM audit_events c
                   WHERE c.entity_id=u.use_id AND c.kind='pharmacy.residual.cancel-use')))
-        WHERE u.patient_id=? AND u.prescription_id=?""", (rx["patient_id"], rx["prescription_id"]))
+        WHERE u.patient_id=? AND u.item_key IN (SELECT value FROM json_each(?))""",
+        (rx["patient_id"], json.dumps([row["item_key"] for row in items])))
     return {row["use_id"]: row for row in rows}
 
 
@@ -145,10 +148,152 @@ def _use_at_origin(use, origins, row, edition):
             and origins[use["use_id"]]["prescription_digest"] == adjustments._audited_digest(edition))
 
 
-def registered(db, rx, original, items):
+def inquiry_links(original, courses):
+    """適用済み照会が結ぶ元行と反映先行を、現在の読取り行キーへ対応づける。"""
+    links = {}
+    for line, course in zip(original["lines"], courses or (), strict=True):
+        eff = course.effective
+        inquiry = eff.get("applied_inquiry_id")
+        endpoints = {
+            (eff.get("source_prescription_id"), eff.get("source_ordinal")),
+            (eff.get("effective_prescription_id"), eff.get("effective_ordinal")),
+        }
+        endpoints = {row for row in endpoints if positive(row[0]) and positive(row[1])}
+        if not positive(inquiry) or len(endpoints) < 2:
+            continue
+        links[line["line_key"]] = {"inquiry_id": inquiry, "endpoints": endpoints, "line": line}
+    return links
+
+
+def _archived_inquiry_evaluation(db, patient, row):
+    """反映版の監査記録が一意な照会だけを、後の訂正前の行対応として再生する。"""
+    if not positive(row.get("reflected_version")) or not positive(row.get("reflected_prescription_id")):
+        return None
+    from pharmacy_change_impact import audited_prescriptions
+
+    pid = row["reflected_prescription_id"]
+    ref = {"patient_id": patient, "prescription_id": pid}
+    try:
+        record = audited_prescriptions(db, ref, row["reflected_version"], version=row["reflected_version"]).get(row["reflected_version"])
+        if not adjustments._audited_digest(record):
+            return None
+        edition = {"instructions": [], "void_kind": None, "voided_at": None, **record}
+        checked = adjustments._evaluate(db, patient, edition, row, {pid: edition}, archived=True)
+    except (sqlite3.Error, AttributeError, IndexError, KeyError, TypeError, ValueError, RuntimeError):
+        return None
+    return checked if checked.get("resolution") == "candidate" else None
+
+
+def _unchanged_current_line(rx, original, row, rows, meta):
+    """訂正前の行と内容が一致する現行行だけを返す。行が変わっていれば推測でたどらない。"""
+    try:
+        current, _, current_meta = adjustments._rx_rows(rx, positions=False)
+        paired, err = adjustments._pair_after(row, rows, current, meta, current_meta)
+    except (sqlite3.Error, AttributeError, IndexError, KeyError, TypeError, ValueError, RuntimeError):
+        return None
+    if err or paired is None or paired["line_digest"] != row["line_digest"]:
+        return None
+    return original["lines"][paired["ordinal"] - 1] if paired["ordinal"] <= len(original["lines"]) else None
+
+
+def _related_inquiry_rows(db, patient, pid):
+    direct = adjustments._inquiry_rows(db, patient, pid)
+    shared = sorted({pid for row in direct for pid in (row.get("prescription_id"), row.get("reflected_prescription_id")) if positive(pid)})
+    if not shared:
+        return direct
+    marks = ",".join("?" for _ in shared)
+    rows = db.execute(
+        f"{adjustments._INQ_SELECT}WHERE i.patient_id=? AND i.status IN ('reflected','partial') "
+        f"AND (i.prescription_id IN ({marks}) OR i.reflected_prescription_id IN ({marks})) ORDER BY i.inquiry_id ASC",
+        (patient, *shared, *shared)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _add_historical_inquiry_links(db, rx, original, links):
+    """適用後の訂正で外れた照会も、監査上確定した行対応に限って履歴へ残す。"""
+    existing = {link["inquiry_id"] for link in links.values()}
+    try:
+        rows = _related_inquiry_rows(db, rx["patient_id"], rx["prescription_id"])
+    except sqlite3.Error:
+        return links
+    evaluated = {}
+    for row in rows:
+        if row.get("status") not in ("reflected", "partial"):
+            continue
+        checked = _archived_inquiry_evaluation(db, rx["patient_id"], row)
+        if checked is not None and checked.get("updates"):
+            evaluated[row.get("inquiry_id")] = row, checked
+    claims = defaultdict(set)
+    for inquiry, (_, checked) in evaluated.items():
+        for update in checked["updates"]:
+            for side in ("source_key", "reflected_key"):
+                claims[side, update[side]].add(inquiry)
+    conflicted = {inquiry for inquiry, (_, checked) in evaluated.items()
+                  if any(len(claims[side, update[side]]) > 1
+                         for update in checked["updates"] for side in ("source_key", "reflected_key"))}
+    for row in rows:
+        inquiry = row.get("inquiry_id")
+        source_id, reflected_id = row.get("prescription_id"), row.get("reflected_prescription_id")
+        if (inquiry in existing or inquiry in conflicted or inquiry not in evaluated
+                or rx["prescription_id"] not in (source_id, reflected_id)):
+            continue
+        checked = evaluated[inquiry][1]
+        for update in checked.get("updates", ()):
+            before, after = update.get("before"), update.get("after")
+            if not before or not after:
+                continue
+            endpoints = {(source_id, before["ordinal"]), (reflected_id, after["ordinal"])}
+            endpoints = {endpoint for endpoint in endpoints if positive(endpoint[0]) and positive(endpoint[1])}
+            if len(endpoints) < 2:
+                continue
+            if rx["prescription_id"] == reflected_id:
+                archived, archived_rows, archived_meta = after, update["after_rows"], update["after_meta"]
+            else:
+                archived, archived_rows, archived_meta = before, update["before_rows"], update["before_meta"]
+            target = _unchanged_current_line(rx, original, archived, archived_rows, archived_meta)
+            key = target["line_key"] if target else f"inquiry-history:{inquiry}:{before['ordinal']}:{after['ordinal']}"
+            if key in links:
+                if links[key]["inquiry_id"] == inquiry:
+                    continue
+                key = f"{key}:inquiry:{inquiry}"
+            links[key] = {"inquiry_id": inquiry, "endpoints": endpoints, "line": target,
+                          "historical": target is None}
+        existing.add(inquiry)
+    return links
+
+
+def attach_inquiry_items(db, patient, prescription, links):
+    """照会に明示された残薬だけを対象にする。品目未指定の照会は行対応だけを使う。"""
+    rows = {row["inquiry_id"]: row for row in adjustments._inquiry_rows(db, patient, prescription)}
+    for link in links.values():
+        row = rows.get(link["inquiry_id"])
+        link["residual_item_key"] = row and row.get("residual_item_key")
+    return links
+
+
+def linked_inquiry_map(db, rx, original, courses):
+    """現在適用中の照会と、後の訂正で外れた確定済み照会の行対応を返す。"""
+    links = inquiry_links(original, courses)
+    _add_historical_inquiry_links(db, rx, original, links)
+    return attach_inquiry_items(db, rx["patient_id"], rx["prescription_id"], links)
+
+
+def inquiry_item_matches(use, link):
+    return not link.get("residual_item_key") or link["residual_item_key"] == use["item_key"]
+
+
+def _inquiry_link(use, links):
+    matches = [(key, link) for key, link in links.items()
+               if (use["prescription_id"], use["line_no"]) in link["endpoints"]]
+    return matches[0] if len(matches) == 1 else (None, None)
+
+
+def registered(db, rx, original, items, *, courses=()):
     """Keep an unresolved or cancelled use in history without assigning it to a corrected line."""
-    origins = _origins(db, rx)
+    origins = _origins(db, rx, items)
     targets = {line["ordinal"]: line for line in original["lines"]}
+    target_keys = {line["line_key"]: line for line in original["lines"]}
+    links = linked_inquiry_map(db, rx, original, courses)
     retained = {rx["version"]: True}
     products = defaultdict(list)
     for line in original["lines"]:
@@ -156,20 +301,31 @@ def registered(db, rx, original, items):
     result = []
     for row in items:
         for use in row["uses"]:
-            if use["prescription_id"] != rx["prescription_id"]:
+            direct = use["prescription_id"] == rx["prescription_id"]
+            linked_key, linked = _inquiry_link(use, links)
+            if linked and not inquiry_item_matches(use, linked):
+                if not direct:
+                    continue
+                linked_key, linked = None, None
+            if not direct and linked is None:
                 continue
             origin = origins[use["use_id"]]
-            target = targets.get(use["line_no"])
+            target = targets.get(use["line_no"]) if direct else (target_keys.get(linked_key) if linked else None)
             # Confirming a course can advance the edition without replacing a single line.
             # Reuse the same ordinal check as the inquiry reader when the digest is unchanged.
             version = use["prescription_version"]
-            if version not in retained and version < rx["version"] and not use["content_changed"]:
+            if direct and version not in retained and version < rx["version"] and not use["content_changed"]:
                 retained[version] = not adjustments._has_line_update_between(
                     db, rx["patient_id"], rx["prescription_id"], version, rx["version"])
-            current = (target and retained.get(version)
-                       and origin["prescription_digest"] == original["content_digest"]
-                       and use["drug_system"] == target["code_system"]
-                       and use["drug_key"] == (target["drug_code"] or target["drug_name"]))
+            product_match = bool(target and use["drug_system"] == target["code_system"]
+                                 and use["drug_key"] == (target["drug_code"] or target["drug_name"]))
+            if direct:
+                current = (target and retained.get(version)
+                           and origin["prescription_digest"] == original["content_digest"] and product_match)
+            else:
+                # 反映先の別処方では、その処方の内容が変わっていないことだけを確認する。
+                # 変更済みなら行を推測でたどらず、事実の使用だけを要確認の履歴へ残す。
+                current = bool(target and not use["content_changed"] and product_match)
             reasons = []
             if not current:
                 reasons.append("target_changed")
@@ -186,12 +342,30 @@ def registered(db, rx, original, items):
                     reasons.append("check_balance")
             state = "cancelled" if use["cancelled_at"] is not None else "recheck" if reasons else "active"
             fields = {key: use[key] for key in (
-                "use_id", "version", "prescription_id", "prescription_version", "current_version", "line_no",
-                "rp_no", "drug_system", "drug_key", "used_quantity", "suggested_days", "created_by", "created_at",
-                "cancelled_by", "cancelled_at", "reason")}
-            result.append(dict(fields, item_key=row["item_key"], item_version=origin["item_version"],
+                "use_id", "version", "prescription_id", "prescription_version", "current_version",
+                "line_no", "rp_no", "drug_system", "drug_key", "used_quantity", "suggested_days", "started_on",
+                "suggested_end", "created_by", "created_at", "updated_at", "cancelled_by", "cancelled_at", "reason",
+                "content_changed")}
+            result.append(dict(fields, item_key=row["item_key"], item_version=origin["item_version"], removed=row.get("removed"),
+                               prescription_digest=origin["prescription_digest"],
                                current_item_version=row["version"], unit=origin["unit"], balance_event_id=origin["event_id"],
-                               line_key=target["line_key"] if current else None, state=state, reasons=reasons))
+                               line_key=target["line_key"] if current else None, state=state, reasons=reasons,
+                               **({"linked_inquiry_id": linked["inquiry_id"], "linked_line_key": linked_key,
+                                   "linked_line_no": target["ordinal"] if target else None,
+                                   "linked_prescription_ids": sorted({pid for pid, _ in linked["endpoints"]})} if linked else {})))
+    # 既に複数の有効な使用があるときは、どちらかを自動採用しない。履歴は残し、
+    # その照会に結び付く行では確認理由だけを返す。
+    linked_uses = defaultdict(list)
+    for use in result:
+        if use["cancelled_at"] is None and use.get("linked_inquiry_id") and use.get("linked_line_key"):
+            linked_uses[use["linked_line_key"], use["linked_inquiry_id"], use["item_key"]].append(use)
+    for uses in linked_uses.values():
+        if len({use["use_id"] for use in uses}) < 2:
+            continue
+        for use in uses:
+            use["state"] = "recheck"
+            if "linked_use_conflict" not in use["reasons"]:
+                use["reasons"].append("linked_use_conflict")
     return result, origins
 
 
