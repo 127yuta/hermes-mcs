@@ -1132,6 +1132,12 @@ async function drawPatient(patientId, tab, current, section = "", listed = null,
   } else if (tab === "profile" || tab === "visits" && !patientVisitTarget(section)) params[tab] = "1";
   const personal = tab === "sheet" || params.register || params.visits;
   if (hc.actor != null && personal) params.actor = hc.actor;
+  // A new operator can reopen the same work card, but not the former operator's visit, draft or callback.
+  if (params.register_focus === "work") {
+    const entry = params.register_entry;
+    current.reloadForActor = () => showHcPatient(patientId, tab, section || entry, null, null,
+      {patient: patientId, section: entry, current: careScopeGuard()});
+  }
   // The loading page asks again when the operator changes before the answer.
   if (personal && current.reloadForActor && !hc.page.reloadForActor) {
     Object.assign(hc.page, {reloadForActor: current.reloadForActor, loadsForActor: true});
@@ -1173,7 +1179,8 @@ async function drawPatientData(data, {patientId, tab, current, section = "", sch
        : moduleTab ? await moduleTab(patientId, current, data) : hcNav.registerView(patientId, data, current);
   if (!current()) return;
   hcMain(content);
-  hc.page.reloadForActor = () => showHcPatient(patientId, tab, section);
+  hc.page.reloadForActor = data.register_focus === "work" && current.reloadForActor
+    ? current.reloadForActor : () => showHcPatient(patientId, tab, section);
 }
 async function newPatient(current) {
   shell.heading("新しい患者", "患者情報");

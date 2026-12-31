@@ -152,6 +152,22 @@ class PatientInitialReadsTest(unittest.TestCase):
             for focus in ("work", "rest"):
                 self.assertEqual(normal, self.read("patient", {**params, "register_focus": focus}))
 
+    def test_register_providers_accept_the_arguments_they_advertise(self):
+        def register(hook, **options):
+            module = homecare_modules.Module("example", "合成", api=SimpleNamespace(register_sections=hook, **options))
+            return homecare_modules.Registry([module])
+
+        def split(db, ctx, patient, *, focus=None):
+            return {}
+
+        flags = {"REGISTER_WORK_SECTIONS": {"work"}, "REGISTER_ENTRIES": {"all": (), "records": ()}}
+        register(split, REGISTER_WORK_SECTIONS={"work"})
+        register(pharmacy_api.register_sections, **flags)
+        with self.assertRaisesRegex(ValueError, "invalid register_sections"):
+            register(split, **flags)
+        with self.assertRaisesRegex(ValueError, "invalid register_sections"):
+            register(lambda db, ctx, patient, *, focus=None, entry=None: {}, **flags)
+
     def test_register_focus_only_runs_requested_pages_and_omits_failed_pages(self):
         params = {"patient": "1", "register": "1"}
         calls = []

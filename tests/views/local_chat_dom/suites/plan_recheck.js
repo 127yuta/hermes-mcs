@@ -287,6 +287,35 @@ async function checkPaperDestinations() {
     assert.equal(stale.querySelector(".rx-record"), null);
     assert.match(content(stale), /照合できません/);
     assert.deepEqual([count(other), count(route), h.posts.length], [1, 3, 0]);
+    // The first response belongs to the old reader. Keep the shortcut, never that reader's selection.
+    const firstActor = hc.actor, patientApi = sandbox.patientApi;
+    nav.focusRegisterSection = () => {};
+    try {
+      for (const section of ["reports", "records"]) {
+        const requests = [];
+        let finish;
+        sandbox.patientApi = async (kind, params) => {
+          if (kind === "hc/patient") {
+            requests.push({...params});
+            if (requests.length === 1) await new Promise(resolve => {finish = resolve;});
+          }
+          return patientApi(kind, params);
+        };
+        hc.actor = 1;
+        const original = sandbox.showHcPatient(1, "edit", section, () => assert.fail("old navigation ran"), null,
+          {patient: 1, section, current: () => hc.actor === 1, visit: 77, reportReturn: {visit: 77}});
+        await settle();
+        assert.ok(hc.page.loadsForActor);
+        hc.actor = 2;
+        await hc.page.reloadForActor();
+        finish();
+        await original;
+        assert.deepEqual(requests.map(q => [q.actor, q.register_entry, q.register_focus]), [[1, section, "work"], [2, section, "work"]]);
+        const selected = document.getElementById("heading-actions").firstElementChild.patientTurn.workTarget;
+        assert.equal(selected.section, section);
+        assert.ok(selected.current() && !selected.visit && !selected.reportReturn);
+      }
+    } finally {hc.actor = firstActor;}
   } finally {
     hc.page?.remove();
     nav.focusRegisterSection = previous.focus;
