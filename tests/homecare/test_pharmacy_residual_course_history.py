@@ -67,7 +67,7 @@ class ResidualCourseHistory(TestCase):
     def reflect_elsewhere(self, saved):
         values = {"patient_id": self.pid, "prescription_kind": "regular", "institution": "合成病院",
                   "department": "合成内科", "issued_on": DAY, "prep_groups": [], "mixes": [],
-                  "lines": [session.line(A, 1, amount="2", days=21, started_on=DAY, ended_on=session.SHORT_END,
+                  "lines": [session.line(A, 1, amount="2", usage=session.USAGE, days=21, started_on=DAY, ended_on=session.SHORT_END,
                                          drug_code="690000001")]}
         digest = self.reading("薬剤師", "prescription.preview", {"values": values})["digest"]
         other = self.ok("薬剤師", "prescription.create", {

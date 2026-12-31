@@ -90,7 +90,8 @@ class ResidualCourseIdentity(TestCase):
         changes = {
             "期間": lambda drug: _line(drug, drug["rp_no"], days=14, ended_on="2027-01-17", started_on="2027-01-04"),
             "用量": lambda drug: _line(session.line(
-                drug["drug_name"], drug["rp_no"], amount="3", drug_code=drug["drug_code"], days=drug["days"],
+                drug["drug_name"], drug["rp_no"], amount="3", drug_code=drug["drug_code"], usage=drug["usage"],
+                days=drug["days"],
                 started_on=drug["started_on"], ended_on=drug["ended_on"]), drug["rp_no"]),
         }
         for name, change in changes.items():
