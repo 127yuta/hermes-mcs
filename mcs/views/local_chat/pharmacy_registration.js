@@ -94,7 +94,8 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
           // decision on this very row supplies a local date to compare against.
           const local = medication?.medication_changes?.find(item => item?.relation === key && item.position === entry.position);
           if (!Number.isInteger(entry.position) || sent[entry.position - 1]?.drug.drug_name !== entry.drug_name ||
-              entry.source_ref || typeof day !== "string" || !isDayValue(day) || day.startsWith("0000") ||
+              entry.source_ref || entry.transfer_evidence !== "pharmacist" ||
+              typeof day !== "string" || !isDayValue(day) || day.startsWith("0000") ||
               !Number.isFinite(dayOf(day).getTime()) || shiftDay(day, 0) !== day || local && local.starts_on !== day) throw new Error();
           return `転院（発効日 ${day}、薬剤師が指定）`;
         }

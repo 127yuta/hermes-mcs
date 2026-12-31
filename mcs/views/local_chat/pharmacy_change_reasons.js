@@ -489,11 +489,33 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
         text[part] || "薬ごとの変更と訂正前の行を確認してください。", entries[+index - 1] ? "薬の変更" + index + "　" : "");
     }
   }
-  function restore(number) {
-    if (!removed.delete(number)) return;
+  const restoreNotice = el("p", null, "hc-caution", {role: "alert", tabIndex: -1});
+  function otherTransfer(row, except) {
+    return entries.find(entry => entry !== except && entry.item.relation === "care_transfer" && entry.after?.key === row.key);
+  }
+  function restore(number, close) {
+    const original = saved.get(number);
+    if (!original || !removed.has(number) || !rxMedicationClinical()) return;
+    if (original.item.relation === "care_transfer") {
+      // Undo replaces this decision's own correction, never another transfer on the same row.
+      const correction = entries.find(entry => entry.corrects === number);
+      const row = rxMedicationResolve(original.after, rxMedicationRows(grid));
+      const conflict = row && otherTransfer(row, correction);
+      if (conflict || !row && !correction) {
+        restoreNotice.textContent = conflict ?
+          `${row.position}行目には転院の指定（発効日 ${conflict.item.starts_on}）があります。` +
+          "元に戻すには、この指定を開いて「この変更を外す」を押し、もう一度撤回を取り消してください。" :
+          "転院の対象薬が変わりました。薬と用量・用法を元に戻してから撤回を取り消してください。";
+        if (conflict) buttons.get(conflict).before(restoreNotice);
+        else list.append(restoreNotice);
+        focus(restoreNotice);
+        return;
+      }
+    }
+    close?.();
+    removed.delete(number);
     entries = entries.filter(entry => entry.corrects !== number);
     const index = entries.findIndex(entry => (entry.number || entry.corrects || Infinity) > number);
-    const original = saved.get(number);
     entries.splice(index < 0 ? entries.length : index, 0, original);
     commit(original);
   }
@@ -512,8 +534,9 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
       list.append(edit);
     });
     for (const [n, reason] of removed) {
+      const allowed = grid.changeScope(), sameEdition = grid.editionScope();
       const undo = button(`変更${n}の${RX_MED_WITHDRAW[reason]}を取り消す`, () => {
-        if (grid.changeScope()() && !drafting) restore(n);
+        if (!drafting && allowed() && sameEdition() && Array.from(list.children).includes(undo)) restore(n);
       });
       list.append(undo);
     }
@@ -620,7 +643,7 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
   function open(source, entry, suggested) {
     if (drafting) return focus(drafting.first);
     if (entry && !entries.includes(entry)) return;
-    const allowed = grid.changeScope();
+    const allowed = grid.changeScope(), sameEdition = grid.editionScope();
     if (!allowed() || !canWriteNonclinical() || grid.prepInput || grid.instructionInput) return;
     const rows = rxMedicationRows(grid);
     const after = entry ? rxMedicationResolve(entry.after, rows) || entry.after : rows.find(row => row.source === source);
@@ -629,8 +652,9 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
     const oldOnly = entry ? !item.position : !after;
     const clinical = rxMedicationClinical();
     const first = rxSelect("med_previous", {"": oldOnly ? "旧指示を選択" : "指定なし"});
+    restoreNotice.remove();
     const session = drafting = {first};
-    const valid = () => drafting === session && allowed() && canWriteNonclinical() && clinical === rxMedicationClinical();
+    const valid = () => drafting === session && allowed() && sameEdition() && canWriteNonclinical() && clinical === rxMedicationClinical();
     const sameRows = (actual = rxMedicationRows(grid)) => actual.length === rows.length &&
       rows.every((row, i) => row.rp === actual[i].rp && row.line.mix_no === actual[i].line.mix_no &&
         rxMedicationResolve(row, actual)?.position === i + 1);
@@ -805,13 +829,12 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
     });
     const undoCorrection = () => {
       if (!valid()) return;
-      close();
-      restore(entry.corrects);
+      restore(entry.corrects, close);
     };
     function transferInput() {
       if (!clinical || !after) return fail(effective, "薬剤師の確定権限と対象薬を確認してください。");
       if (!effective.value || effective.validity?.valid === false) return fail(effective, "転院の発効日を入力してください。");
-      if (entries.some(other => other !== entry && other.item.relation === "care_transfer" && other.after?.key === after.key)) {
+      if (otherTransfer(after, entry)) {
         return fail(effective, "この薬には転院の指定があります。「やめる」で戻り、指定済みの変更を開いてください。");
       }
       return {relation: "care_transfer", position: after.position, starts_on: effective.value, timings: [],
