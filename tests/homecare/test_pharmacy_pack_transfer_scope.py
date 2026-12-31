@@ -61,16 +61,16 @@ class PackTransferScope(TestCase):
         self.assertEqual(current["version"], version)
         return self.w.update(current, **values)
 
-    def pack(self, version):
+    def pack(self, version, **kind):
         """その版で調剤し、包の中身を観察する。"""
-        order = self.write("dispensing.create", prescription=self.key, expected_version=version)
+        order = self.write("dispensing.create", prescription=self.key, expected_version=version, **kind)
         self.write("dispensing.step", id=order["order_id"], step="input", action="done",
                    expected_version=order["version"])
         visit = homecare_visits.create(self.db, kit.REGISTRY, dict(
             patient_id=self.patient, staff_id=self.actor, kind="pharmacy.home_visit", visit_date=DAY), actor=self.actor)
         read = homecare_api.read(self.db, "pharmacy/home-observations", {"patient": self.patient}, **self.options)
         targets = [{k: row[k] for k in (*home._IDS, "digest")} for row in read["targets"]
-                   if row["prescription_version"] == version]
+                   if (row["prescription_id"], row["prescription_version"]) == (self.key, version)]
         self.assertEqual(len(targets), 2)
         values = dict(patient_id=self.patient, visit_id=visit["visit_id"], visit_version=visit["version"],
                       place_kind="calendar", place="自宅", timing="evening", starts_on=DAY, ends_on=LAST,
@@ -96,6 +96,83 @@ class PackTransferScope(TestCase):
         result = packet_impact.collect(self.db, rx.prescription(self.db, change["prescription_id"]))
         self.assertEqual({c["drug_name"] for slot in result["slots"] for c in slot["changes"]}, {B})
         self.assertNotIn("target_unknown", [item["reason"] for item in result["pending"]])
+
+    def order_diff(self, change):
+        """指図差分の旧包投影と、公開の指図詳細の中止の確認先。"""
+        current = rx.prescription(self.db, change["prescription_id"])
+        result = packet_impact.collect(self.db, current, for_order=True)
+        order = self.write("dispensing.create", prescription=change["prescription_id"],
+                           expected_version=current["version"])
+        session = dict(resident=True, auth_method="session", staff_id=self.actor)
+        detail = homecare_api.read(self.db, "pharmacy/dispensing.order",
+                                   {"id": order["order_id"], "part": "pharmacist-diff"}, registry=kit.REGISTRY,
+                                   allowed={11}, actor_context=session)["record"]["pharmacist_diff"]
+        target, = [t for t in detail["targets"] if t["target_key"] == "change:1"]
+        return result, target["old_pack_scope"], detail
+
+    def assert_order_stops_b(self, change, *origins):
+        result, pack_scope, detail = self.order_diff(change)
+        entries = [c for slot in result["slots"] for c in slot["changes"]]
+        self.assertEqual({c["drug_name"] for c in entries}, {B}, result)
+        self.assertEqual({c["target"]["prescription_version"] for c in entries}, set(origins))
+        self.assertEqual({(c["target"]["position"], c["change"]["relation"]) for c in entries}, {(2, "stop")})
+        self.assertFalse(result["incomplete_history"])
+        self.assertNotIn("old_pack_review", detail["unavailable_sources"])
+        self.assertTrue(pack_scope["slots"], pack_scope)
+
+    def assert_order_held(self, change):
+        result, pack_scope, detail = self.order_diff(change)
+        self.assertEqual([c for slot in result["slots"] for c in slot["changes"]], [], result)
+        self.assertTrue(result["incomplete_history"])
+        self.assertIn("old_pack_review", detail["unavailable_sources"])
+        self.assertNotEqual(detail["review_status"], "no_review_needed")
+
+    def test_order_diff_reaches_the_pack_of_the_transfer_only_version(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.pack(2)
+        self.assert_order_stops_b(change, 2)
+
+    def test_order_diff_reaches_the_earlier_pack(self):
+        self.pack(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.assert_order_stops_b(self.stop_b(2), 1)
+
+    def test_order_diff_keeps_both_dispensed_editions(self):
+        change = self.stop_b(1)
+        self.pack(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.pack(2, kind="partial")
+        self.assert_order_stops_b(change, 1, 2)
+
+    def test_order_diff_holds_a_corrected_prescription(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER], note="合成の訂正")
+        self.pack(2)
+        self.assert_order_held(change)
+
+    def test_order_diff_holds_a_cancelled_prescription(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.pack(2)
+        current = rx.prescription(self.db, self.key)
+        self.write("prescription.void", id=self.key, expected_version=current["version"], note="合成の取消",
+                   kind="other")
+        self.assert_order_held(change)
+
+    def test_order_diff_holds_when_the_record_of_a_version_is_missing(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.pack(2)
+        # 合成の一時DBだけで監査を欠落させる。
+        for name, in self.db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='audit_events'"
+                                     ).fetchall():
+            self.db.execute(f'DROP TRIGGER "{name}"')
+        deleted = self.db.execute("DELETE FROM audit_events WHERE entity_id=? AND kind='pharmacy.prescription.create' "
+                                  "AND json_extract(after_json,'$.prescription_id')=?", (self.key, self.key))
+        self.assertEqual(deleted.rowcount, 1)
+        self.db.commit()
+        self.assert_order_held(change)
 
     def assert_unknown_target(self, change, origin):
         for row in self.reviews(change, origin):
