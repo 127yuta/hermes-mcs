@@ -52,7 +52,8 @@ class DisclosureTest(unittest.TestCase):
         self.assertFalse(self.read(**kw)["expanded"])
         result = self.read(expanded=True, **kw)
         self.assertTrue(result["expanded"], result)
-        self.assertNotRegex(str(result), r"\d{4}-\d\d-\d\d")
+        undated = dict(result, details=[{k: v for k, v in row.items() if k != "transfer_on"} for row in result["details"] or ()])
+        self.assertNotRegex(str(undated), r"\d{4}-\d\d-\d\d")
         self.assertTrue(all(row["recheck_required"] for row in result["details"]))
         return result
 
@@ -132,7 +133,7 @@ class DisclosureTest(unittest.TestCase):
         self.assertNotIn("時点不明", str(view))
 
     def test_current_instruction_without_comparison_respects_latest_changes(self):
-        for kind, label in (("stop", "中止"), ("transfer", "転院")):
+        for kind, label in (("stop", "中止"), ("transfer", "別包")):  # 転院は今回の包装を消さない。
             event = dict(patient_id=7, authorized=True, kind=kind, position=2)
             view = self.read(comparison=None, latest_events=[event])
             self.assertEqual(view["status"], "not_fetched")
@@ -148,7 +149,12 @@ class DisclosureTest(unittest.TestCase):
         self.assertIn("onetime_restore_blocked", stopped["details"][1]["reasons"])
         self.assertIn("composition_changed_by_stop", stopped["details"][1]["reasons"])
         self.assertIn("copack_member_departed", stopped["details"][1]["reasons"])
-        for kind in ("transfer", "strength_change"):
+        moved = self.opened(latest_events=[dict(patient_id=7, authorized=True, kind="transfer", position=2)])
+        self.assertIn("latest_transfer", moved["details"][3]["reasons"])
+        self.assertEqual((moved["details"][3]["label"], moved["details"][0]["label"]), ("次回要確認", "次回に照合する"))
+        self.assertNotIn("copack_member_departed", str(moved))
+        self.assertNotIn("onetime_restore_blocked", str(moved))
+        for kind in ("strength_change",):
             with self.subTest(kind=kind):
                 changed = self.opened(latest_events=[dict(patient_id=7, authorized=True, kind=kind, position=2)])
                 reasons = changed["details"][1]["reasons"]
@@ -200,8 +206,33 @@ class DisclosureTest(unittest.TestCase):
             self.assertIsNone(self.slot.read("edit", self.draft, request=old, **self.args))
             self.assertEqual(vars(self.slot), vars(disclosure.Disclosure()))
 
+    def test_care_transfer_shows_the_date_in_details_only(self):
+        plain = self.opened()
+        change = dict(relation="care_transfer", position=2, starts_on="2026-03-10", timings=[], confirmation="confirmed", evidence="pharmacist")
+        view = self.change_view([change])
+        self.assertEqual(view["status"], "ready")
+        for row, before in zip(view["details"], plain["details"], strict=True):
+            if row["position"] == 2:
+                self.assertEqual((row["transfer_on"], row["label"]), ("2026-03-10", "次回要確認"))
+                self.assertIn("care_transfer", row["reasons"])
+                self.assertEqual(row["drug_name"], before["drug_name"])
+            else:
+                self.assertEqual(row, before)
+        for row, before in zip(view["current"], plain["current"], strict=True):
+            self.assertNotIn("transfer_on", row)
+            self.assertEqual(row["text"].split("。")[0], before["text"].split("。")[0])  # 薬の包装の説明は残る。
+        self.assertNotIn("中止", str(view))
+        self.assertEqual(self.change_view([])["details"], plain["details"])  # 撤回すれば元に戻る。
+        self.assertEqual(self.change_view([change], next_issued_on="2026-03-09")["details"], plain["details"])
+        self.draft["lines"][0]["care_transfer_on"] = "2026-03-05"
+        carried = self.change_view([])["details"]
+        self.assertEqual([row.get("transfer_on") for row in carried], ["2026-03-05", "2026-03-05", None, None])
+
     def test_change_instruction(self):
-        for relation, label in (("stop", "中止"), ("transfer", "転院"), ("switch", "切替前の薬")):
+        view = self.change_view([med_change("transfer")])  # 根拠のそろわない旧い指定は、終了にせず要確認。
+        self.assertEqual((view["details"][2]["label"], view["details"][0]["label"]), ("次回要確認", "次回に照合する"))
+        self.assertNotIn("転院", str(view))
+        for relation, label in (("stop", "中止"), ("switch", "切替前の薬")):
             view = self.change_view([med_change(relation)])
             self.assertIn("medication_change_stop", view["details"][2]["reasons"])
             self.assertIn(f"朝は{label}。", view["current"][2]["text"])
@@ -210,7 +241,7 @@ class DisclosureTest(unittest.TestCase):
                 self.assertNotIn("中止", str(view))
                 self.assertNotIn("composition_changed_by_stop", str(view))
 
-        for relation in ("stop", "transfer", "switch"):
+        for relation in ("stop", "switch"):
             for confirmation in ("pending", "conflict"):
                 view = self.change_view([med_change(relation, confirmation)])
                 self.assert_change_recheck(view)

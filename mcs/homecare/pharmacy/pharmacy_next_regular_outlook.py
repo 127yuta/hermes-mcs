@@ -16,6 +16,8 @@ CANDIDATE, ENDS_THIS_TIME, NEEDS_RECHECK, INSUFFICIENT_BASIS = "candidate_if_sam
 CLASSIFICATIONS = (CANDIDATE, ENDS_THIS_TIME, NEEDS_RECHECK, INSUFFICIENT_BASIS)
 _NARCOTIC = ("narcotic_concentration", "narcotic_device", "narcotic_rate", "narcotic_rescue")
 _LEFTOVER, _NARCOTIC_KEYS = ("days", "leftover_adjustment", "quantity", "reduction"), ("concentration", "rate", "device", "pump", "rescue", "pca")
+_MOVES = ("care_transfer", "transfer")  # 転院。どの形でも中止・終了・減薬にはしない。
+_CARE_TRANSFER_KEYS = frozenset(("relation", "position", "starts_on", "timings", "confirmation", "evidence"))
 _ORIGINS = frozenset(("auto", "manual_retype_auto", "batch_reference", "manual", "cleared"))
 _BLOCKS = {"approval": ("approval", "confirmed_by", "confirmed_at", "period_confirmed_by", "period_confirmed_at", "pharmacist_confirmation", "confirmation"),
            "actuals": ("actuals", "dispensed_at", "delivered_at", "dispensing_link", "deliveries", "dispensed_quantity", "dispensed_days", "filled_at"),
@@ -87,14 +89,12 @@ def _collect_events(events, patient_id):
     return {"void_ids": {v for v in voids if positive(v)},
             "unverified": [rsn for rsn, hit in (("latest_event_unverified", hidden), ("latest_void_unscoped", not all(map(positive, voids)))) if hit],
             "defaults": defs, "targeted": [ev for ev in active if ev.get("kind") in ("stop", "transfer", "strength_change")]}
-
 def _match_zd_event(ev, *, prod=None, name_fold="", ref=None):
-    if _patient_wide(ev):
+    if _patient_wide(ev) and ev["kind"] != "transfer":
         return True
     if ref and ev.get("source_position") == ref.get("source_position") and ev.get("source_prescription_id") in (None, ref.get("source_prescription_id")):
         return True
     return bool((prod and ev.get("code_system") and ev.get("drug_code") and _product(ev) == prod) or (name_fold and _name(ev) == name_fold))
-
 def _source_line(rows, patient_id, prescription_id, position, version=None):
     """別処方の指す行を引く。閲覧できない行や範囲外は None（呼出側は安全側へ倒す）。"""
     for rx in rows:
@@ -106,7 +106,6 @@ def _source_line(rows, patient_id, prescription_id, position, version=None):
         if isinstance(lines, list) and positive(position) and position <= len(lines) and isinstance(lines[position - 1], dict):
             return lines[position - 1]
     return None
-
 def _same_drug(lines, ref):
     """コード体系を問わず、コードか薬名が一致する今回行。どちらも無ければ None。"""
     code, name = _code(ref), _name(ref)
@@ -114,17 +113,33 @@ def _same_drug(lines, ref):
         return None
     return [p for p, ln in enumerate(lines, 1) if isinstance(ln, dict) and (
         code and _code(ln) == code or name and _name(ln) == name)]
-
 def _referred_lines(draft, sources, prescription_id, position, version=None, ref=None):
     """別処方が指す薬と同じ今回行。薬を特定できなければ None、該当行がなければ空。"""
     if ref is None and positive(prescription_id):
         ref = _source_line(sources, draft["patient_id"], prescription_id, position, version)
     return _same_drug(draft["lines"], ref or {})
 
+def _transfer_targets(ev, draft, sources):
+    """旧い試算入力の転院は、指している薬の行だけを返す。薬を特定できなければ推定しない。"""
+    position, own = ev.get("position"), ev.get("prescription_id")
+    pid = ev.get("source_prescription_id") if position is None and own is None else own
+    if pid not in (None, draft.get("prescription_id")):
+        return _referred_lines(draft, sources, pid, ev.get("source_position") if position is None else position, ref=ev if _code(ev) or _name(ev) else None) or ()
+    named = _same_drug(draft["lines"], ev) or ()
+    return (*named, position) if positive(position) and position <= len(draft["lines"]) else named
+def _care_transfer_date(line, moves):
+    """適用する発効日と、確認が要るかを返す。今回の薬剤師の明示を、過去の根拠の日付より優先する。"""
+    care = [c for c in moves if c["relation"] == "care_transfer"]
+    stated = [c["starts_on"] for c in care if c.keys() <= _CARE_TRANSFER_KEYS and c.get("confirmation") == "confirmed"
+              and c.get("evidence") == "pharmacist" and not c.get("timings") and calendar_date(c.get("starts_on"))]
+    carried = line.get("care_transfer_on")
+    unread = carried is not None and not calendar_date(carried)
+    return min(stated, default=None if unread else carried), unread or len(stated) != len(care)
 def _event_effects(events, draft, prods, name_folds, sources):
     lines, n = draft["lines"], len(draft["lines"])
     all_p = range(1, n + 1)
     kinds, rechecks = {i: set() for i in all_p}, {i: set() for i in all_p}
+    moved = set()
     def add(bag, targets, val):
         for p in targets:
             bag[p].add(val)
@@ -132,6 +147,9 @@ def _event_effects(events, draft, prods, name_folds, sources):
         add(rechecks, all_p, reason)
     for ev in events["targeted"]:
         kind, has_pos = ev["kind"], ev.get("position") is not None
+        if kind == "transfer":
+            moved.update(_transfer_targets(ev, draft, sources))
+            continue
         has_code, has_sys, has_name = bool(_code(ev)), bool(ev.get("code_system")), bool(_name(ev))
         unscoped = not (has_pos or has_code or has_name)
         # 行番号しか手掛かりがないイベントは、source_position と対の処方IDから薬を引いて照合する。
@@ -159,7 +177,7 @@ def _event_effects(events, draft, prods, name_folds, sources):
                 add(rechecks if ep is None else kinds, all_p if ep is None else [p for p in all_p if prods[p - 1] == ep], f"latest_{kind}_invalid_code" if ep is None else kind)
             if has_name:
                 add(kinds, [p for p in all_p if name_folds[p - 1] == _name(ev)], kind)
-    return kinds, rechecks
+    return kinds, rechecks, moved
 
 def _collect_changes(draft, sources):
     """今回行を指す変更と、別処方の中止・保留で要再確認となる今回行を返す。形が読めなければ None。"""
@@ -192,7 +210,6 @@ def _collect_changes(draft, sources):
             else:
                 external.update(targets)
     return cur, prev_map, external, oob
-
 def _line_orders(draft, pos):
     out = []
     for item in (x for x in (draft.get("instructions") or ()) if isinstance(x, dict) and x.get("targets")):
@@ -202,14 +219,12 @@ def _line_orders(draft, pos):
         except (KeyError, TypeError, ValueError, IndexError):
             continue
     return out
-
 def _blocked(draft, line, adj, orders):
     found = {"reduction"} if isinstance(adj, dict) and (adj.get("kind") == "leftover" or adj.get("category") == "residual") else set()
     for src in (s for s in (draft, line, adj or {}, *(orders or ())) if isinstance(s, dict)):
         for bag in (src, src.get("value") if isinstance(src.get("value"), dict) else {}):
             found.update(tag for tag, keys in _BLOCKS.items() if any(bag.get(k) not in (None, False, "", [], {}) for k in keys))
     return sorted(found)
-
 def _eval_period(draft, origins, context, checked, source):
     if type(checked) is not bool or (origins is not None and (not isinstance(origins, list) or len(origins) != len(draft["lines"]))):
         return "invalid", None, None
@@ -223,7 +238,6 @@ def _eval_period(draft, origins, context, checked, source):
         return "guard", reviewed, period_guard.decide(reviewed, reviewed, checked=checked)
     except (KeyError, TypeError, ValueError, IndexError, AttributeError):
         return "invalid", None, None
-
 def _restore_block(draft, work, normal, history_latest, eff_defaults, void_ids, draft_stopped):
     """今回限りの包装を復元してはいけない理由。無ければ None。"""
     cur_h = history_latest.get(draft.get("prescription_id")) if positive(draft.get("prescription_id")) else None
@@ -241,7 +255,6 @@ def _restore_block(draft, work, normal, history_latest, eff_defaults, void_ids, 
     if eff_defaults is not None and eff_defaults != work.get("defaults_revision"):
         return "defaults_revision_changed"
     return None
-
 def _protected_packaging(rx, rows):
     """保存時に原本や確認の対象になる行は、同包相手でも自動で戻さない。"""
     if from_paper(rx) or rx.get("entry_method", "manual") not in ("manual", "copy"):
@@ -255,8 +268,6 @@ def _protected_packaging(rx, rows):
         if any(((order.get("value") or {}).get("confirmation") or {}).get("confirmed_by") for order in _line_orders(rx, p)):
             return True
     return False
-
-
 def _history_blocks_restore(history, void_ids, work, normal, rows):
     """有効な処方で今回または通常版の対象薬に中止・休薬・切替・置換や未確認の参照がないか。"""
     affected = {normal["prescription_id"]: (normal["version"], {work["copy_row_ids"][p - 1] for p in rows})}
@@ -364,7 +375,7 @@ def _eval_zero_dispense(draft, history, zd_inputs):
 
 def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=None, period_context=None,
              period_checked=False, period_source=None, line_adjustments=None, zero_dispense_inputs=None,
-             latest_events=(), latest_defaults_revision=None, disabled=False, recovery=False):
+             latest_events=(), latest_defaults_revision=None, next_issued_on=None, disabled=False, recovery=False):
     """今回の未保存案と有効履歴から次回定期の見通し4区分と独立軸を純粋読取で算出する。"""
     if type(disabled) is not bool or type(recovery) is not bool:
         return _empty("failed", reason="invalid_flag")
@@ -372,6 +383,8 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
         return _empty("disabled", disabled=True, reason="recovery_disabled")
     if not isinstance(draft, dict) or not positive(draft.get("patient_id")) or not isinstance(draft.get("lines"), list) or _is_voided(draft):
         return _empty("failed", reason="invalid_draft")
+    if next_issued_on is not None and not calendar_date(next_issued_on):
+        return _empty("failed", reason="invalid_next_issued_on")
     pid = draft["patient_id"]
     hist, events = _latest(history, "prescription_id", pid), _collect_events(latest_events, pid)
     if hist is None or events is None:
@@ -390,27 +403,34 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
     draft_stopped = draft.get("stopped") is True or bool(cur_h and cur_h.get("stopped") is True)
     names = [((ln.get("drug_name") or "").strip() if isinstance(ln, dict) else "") for ln in draft["lines"]]
     prods, name_folds = [_product(ln) for ln in draft["lines"]], [search_fold(nm) for nm in names]
-    ev_kinds, ev_rechecks = _event_effects(events, draft, prods, name_folds, sources)
+    ev_kinds, ev_rechecks, ev_moved = _event_effects(events, draft, prods, name_folds, sources)
     issued_ok, pre, excluded = calendar_date(draft.get("issued_on")), [], set()
     for pos, (line, name, prod) in enumerate(zip(draft["lines"], names, prods, strict=True), 1):
         orders, ev_k, ev_rc, cur_c, prev_c = _line_orders(draft, pos), ev_kinds[pos], ev_rechecks[pos], cur_chgs[pos], prev_chgs[pos]
+        moves = [c for c in (*cur_c, *prev_c) if c.get("relation") in _MOVES]
+        cur_c, prev_c = ([c for c in rows if c.get("relation") not in _MOVES] for rows in (cur_c, prev_c))
+        transfer_on, move_unverified = _care_transfer_date(line, moves)
+        if next_issued_on and transfer_on and next_issued_on < transfer_on:
+            transfer_on = None  # 次回の処方日が発効日より前なら、まだ適用しない。
+        legacy_move = pos in ev_moved or any(c["relation"] == "transfer" for c in moves)
         temp = onetime.temporary_line(draft, line, cur_c)
-        chg_ends = any(c.get("relation") in ("stop", "transfer") for c in (*cur_c, *prev_c)) or any(c.get("relation") == "switch" and c.get("confirmation") not in ("pending", "conflict") for c in prev_c)
+        chg_ends = any(c.get("relation") == "stop" for c in (*cur_c, *prev_c)) or any(c.get("relation") == "switch" and c.get("confirmation") not in ("pending", "conflict") for c in prev_c)
         chg_recheck = (line.get("later_change_recheck") is True or chg_oob or pos in external_chgs or any(map(onetime.needs_change_review, cur_c))
                        or any(c.get("confirmation") in ("pending", "conflict") or c.get("relation") in ("hold", "replace", "total", "none", "unknown") for c in prev_c))
-        ends = bool(ev_k & {"stop", "transfer"}) or draft_stopped or line.get("stopped") is True or temp or chg_ends
+        ends = "stop" in ev_k or draft_stopped or line.get("stopped") is True or temp or chg_ends
         crush = draft.get("crush_restricted") is True or line.get("crush_restricted") is True or any(line.get(k) is not None for k in ("crush_feasible", "crush_confirmed", "crush_judgment")) or any(g.get("kind") == "crush" and pos in (g.get("positions") or ()) for g in draft.get("prep_groups") or ()) or any(o.get("kind") == "processing" for o in orders)
         narc = any(o.get("kind") in ("narcotic_pca", "continuous_infusion") for o in orders) or bool(line.get("narcotic") or line.get("narcotic_pca") or line.get("continuous_infusion")) or line.get("route") == "continuous_sc" or any(line.get(k) is not None for k in _NARCOTIC_KEYS)
         bad = not issued_ok or draft.get("original_read") is False or bool(draft.get("unreadable_targets")) or bool(line.get("unreadable_direction")) or not name or not prod or line.get("role") == "unknown"
         if ends or bad or "strength_change" in ev_k or bool(ev_rc) or crush or narc or chg_recheck:
             excluded.add(pos)
-        pre.append((pos, line, orders, name, prod, ev_k, ev_rc, temp, chg_ends, chg_recheck, ends, crush, narc, bad))
+        moved = {} if ends else {k: v for k, v in (("latest_transfer", legacy_move), ("care_transfer", transfer_on), ("medication_change_recheck", move_unverified)) if v}
+        pre.append((pos, line, orders, name, prod, ev_k, ev_rc, temp, chg_ends, chg_recheck, ends, crush, narc, bad, moved))
     pkg_plan = _eval_packaging(draft, normal, hist, eff_def, events["void_ids"], excluded, draft_stopped=draft_stopped)
     zd_status, zd_res, zd_sources = _eval_zero_dispense(draft, history, zero_dispense_inputs)
     zd_refs = {r["position"]: r for r in (zd_res or {}).get("references", ())}
     broken = {p for g in draft.get("prep_groups") or () if g.get("kind") == "one_pack" and set(g.get("positions") or ()) & excluded for p in g.get("positions") or ()}
     items = []
-    for pos, line, orders, name, prod, ev_k, ev_rc, temp, chg_ends, chg_recheck, ends, crush, narc, bad in pre:
+    for pos, line, orders, name, prod, ev_k, ev_rc, temp, chg_ends, chg_recheck, ends, crush, narc, bad, moved in pre:
         adj = adjs.get(pos)
         leftover = (isinstance(adj, dict) and (adj.get("kind") == "leftover" or adj.get("category") == "residual" or any(adj.get(k) not in (None, 0, False, "") for k in _BLOCKS["reduction"]))
                     or any(line.get(k) not in (None, 0, False, "") for k in _BLOCKS["reduction"]) or isinstance(line.get("residual_adjustment"), dict) and bool(line["residual_adjustment"]))
@@ -424,7 +444,7 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
         unconf = not saved_confirmed and (not start or line.get("period_confirmed") is False or (p_obj is not None and p_obj.basis == "unconfirmed") or origin in ("auto", "manual_retype_auto", "batch_reference", "cleared") or (pmode is not None and origin == "unknown_draft"))
         p_status = "insufficient" if bad or date_bad else "ends_this_time" if ends else "confirmed" if saved_confirmed else "unknown" if origin == "unknown_draft" and (pmode is not None or not unconf) else "unconfirmed"
         p_reasons = () if bad or date_bad or ends or saved_confirmed else ("period_origin_unknown",) if p_status == "unknown" and not unconf else ("period_unconfirmed",)
-        reasons = ([*(["invalid_date" if date_bad else "insufficient_basis"] if bad or date_bad else ()), *(["latest_transfer"] if "transfer" in ev_k else ()), *(["latest_stop"] if "stop" in ev_k or draft_stopped else ()),
+        reasons = ([*(["invalid_date" if date_bad else "insufficient_basis"] if bad or date_bad else ()), *(["latest_stop"] if "stop" in ev_k or draft_stopped else ()),
                     *(["medication_change_stop"] if chg_ends and not temp else ()), *(["temporary_addition"] if temp else ()), *(["latest_strength_change"] if "strength_change" in ev_k else ()), *sorted(ev_rc),
                     *(["crush_recheck_required"] if crush else ()), *(["narcotic_continuous_sc_recheck_required"] if narc else ()), *(["period_unconfirmed"] if not ends and not (bad or date_bad) and unconf else ()), *(["medication_change_recheck"] if not ends and chg_recheck else ())])
         if ends:
@@ -445,11 +465,14 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
             pkg = _pkg("carry", "packaging_only" if leftover else "normal", False, (), ["packaging_only_with_leftover" if leftover else "ordinary_carry"])
         if pkg["action"] == "unset" and not ends and not (bad or date_bad):
             reasons.extend(pkg["reasons"])
-        cls = INSUFFICIENT_BASIS if bad or date_bad else ENDS_THIS_TIME if ends else NEEDS_RECHECK if ("strength_change" in ev_k or bool(ev_rc) or crush or narc or unconf or pkg["action"] == "unset" or chg_recheck) else CANDIDATE
+        reasons += [reason for reason in moved if reason not in reasons]  # 包装と同包薬の判定には入れない。
+        cls = INSUFFICIENT_BASIS if bad or date_bad else ENDS_THIS_TIME if ends else NEEDS_RECHECK if ("strength_change" in ev_k or bool(ev_rc) or crush or narc or unconf or pkg["action"] == "unset" or chg_recheck or moved) else CANDIDATE
         ot_kind = "temporary_addition" if temp else "leftover_adjustment" if leftover else "onetime_packaging" if pos in pkg_plan["marked"] else "none"
         items.append(_item("draft_line", pos, None, name, prod, cls, reasons or ["same_composition_candidate"], {"previous_ref": bool(previous), "zero_dispense_ref": zd_refs.get(pos)}, cls == CANDIDATE, False, pkg,
                            _period_axis(p_status, confirmed=bool(saved_confirmed and not (bad or date_bad or ends)), origin=origin, has_cand=bool(start), can_confirm=can_confirm, init=bool(reviewed.initial_checked) if pmode == "guard" else False, checked=confirm_checked, reasons=p_reasons),
                            ot_kind, _LEFTOVER if leftover else (), [ot_kind] if ot_kind != "none" else (), _blocked(draft, line, adj, orders), [*(_LEFTOVER if leftover else ()), *(["crush_feasibility"] if crush else ()), *(_NARCOTIC if narc else ())]))
+        if "care_transfer" in moved:
+            items[-1]["transfer_on"] = moved["care_transfer"]
     zd_pkg, zd_per = _pkg("none", reasons=["confirmation_only"]), _period_axis("not_applicable", reasons=["confirmation_only"])
     if zd_status == "failed":
         items.append(_item("zero_dispense_followup", None, None, "", None, INSUFFICIENT_BASIS, ["zero_dispense_failed"], {}, False, True, zd_pkg, _period_axis("insufficient", reasons=["zero_dispense_failed"]), "zero_dispense_followup", ["auto_addition"], ["zero_dispense_failed"], (), ()))
@@ -463,7 +486,7 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
                 sname, sprod = (src.get("drug_name") or "").strip(), _product(src)
                 ev_k = {ev["kind"] for ev in events["targeted"] if _match_zd_event(ev, ref=ref, prod=sprod, name_fold=search_fold(sname))}
                 blk = {k for e in entry.get("evidence") or () for k in (("inquiry_result",) if e.get("inquiry_id") else ()) + ("reduction",)}
-                items.append(_item("zero_dispense_followup", None, ref, sname, sprod, ENDS_THIS_TIME if ev_k & {"stop", "transfer"} else dcls,
+                items.append(_item("zero_dispense_followup", None, ref, sname, sprod, ENDS_THIS_TIME if "stop" in ev_k else dcls,
                                    [f"latest_{k}" for k in sorted(ev_k & {"stop", "transfer", "strength_change"})] + [entry.get("reason", "zero_dispense_previous_not_dispensed")], {"evidence_count": len(entry.get("evidence") or ())},
                                    False, True, zd_pkg, zd_per, "zero_dispense_followup", ["auto_addition", "days", "quantity", "reduction"], ["previous_zero_dispense"], blk, ["actuals", "approval", "inquiry_result", "reduction"]))
     pg = ({"can_register": reviewed.can_register, "can_confirm": reviewed.can_confirm, "initial_checked": reviewed.initial_checked, "confirm_checked": bool(decision and decision.confirm_periods),
