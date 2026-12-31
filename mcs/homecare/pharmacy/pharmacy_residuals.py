@@ -1,5 +1,6 @@
 """訪問時の残薬確認と薬ごとの数量・持ち帰りを記録する。"""
 from decimal import Decimal
+import hashlib
 import json
 import math
 import time
@@ -7,11 +8,13 @@ import time
 from homecare_records import (InvalidFields, get, page, record_id, require_actor, require_same_version,
                               text_field, unknown_fields)
 from homecare_store import Conflict, audit
+import homecare_carryovers
 import pharmacy_dispensing as dispensing
 import pharmacy_prescriptions as prescriptions
 from pharmacy_receipts import active_prescription, active_visit, local_minute, patient_reference
 import pharmacy_residual_adjustments as adjustments
 import pharmacy_residual_regimen as regimen
+from pharmacy_state_comparisons import unobserved
 from pharmacy_staff import require_pharmacist
 
 TEXT = {"drug_name": 180, "drug_code": 80, "code_system": 40, "unit": 18,
@@ -200,73 +203,212 @@ def write_tx(db, op, body, *, actor):
     return after
 
 
-# A late entry for an older visit must not supersede a later count. Without a visit use the JST entry date.
-# Cancelling a visit does not undo a use. Keep the earlier balance unavailable until the last use is cancelled.
-_RECOUNT = """
-SELECT max(coalesce(v.visit_date,date(n.created_at,'unixepoch','+9 hours')))
-FROM pharmacy_residual_items n LEFT JOIN visits v ON v.visit_id=n.visit_id
-WHERE n.patient_id=i.patient_id AND n.removed=0
-  AND (v.visit_id IS NULL OR v.status<>'cancelled' OR EXISTS (
-       SELECT 1 FROM pharmacy_residual_uses u WHERE u.item_key=n.item_key AND u.cancelled_at IS NULL))
-  AND CASE WHEN n.drug_code='' OR i.drug_code='' THEN n.drug_name=i.drug_name
-           ELSE n.code_system=i.code_system AND n.drug_code=i.drug_code END
-  AND (coalesce(v.visit_date,date(n.created_at,'unixepoch','+9 hours')),n.item_key)
-      > (coalesce((SELECT visit_date FROM visits WHERE visit_id=i.visit_id),
-                  date(i.created_at,'unixepoch','+9 hours')),i.item_key)
-"""
+# 入力順は実測順ではない。日付が重ならない訪問だけを日付で比べ、同日は実終了が実開始より
+# 前の組だけを確定順とする。訪問外・同日の時刻欠落・同時刻・時間帯の重なりは新旧を決めない。
+def _as_visit(row):
+    """共通の訪問実績順の判定へ渡す形。残薬行では status を visit_status として持つ。"""
+    return {"patient_id": row["patient_id"], "visit_id": row["visit_id"], "visit_date": row["visit_date"],
+            "status": row["visit_status"], "actual_start_time": row["actual_start_time"],
+            "actual_end_time": row["actual_end_time"], "actual_end_next_day": row["actual_end_next_day"]}
 
 
-# Same replacement rule as _RECOUNT, ranked once for the whole patient. A coded item is superseded
-# by the same code or by an uncoded item of the same name. An uncoded item matches either by name.
-# Keep taken items and cancelled visits with active uses in the ranking, never in the displayed list.
-_ON_HAND = """
-WITH counted AS (
-    SELECT i.item_key,i.drug_name,i.drug_code,i.code_system,v.visit_date,
-           i.taken_at IS NULL AND v.status IS NOT 'cancelled' AS available,
-           row_number() OVER (ORDER BY coalesce(v.visit_date,date(i.created_at,'unixepoch','+9 hours')),i.item_key) AS seq
-    FROM pharmacy_residual_items i LEFT JOIN visits v ON v.visit_id=i.visit_id
-    WHERE i.patient_id=:patient AND i.removed=0 AND (v.status IS NOT 'cancelled' OR EXISTS (
-        SELECT 1 FROM pharmacy_residual_uses u WHERE u.item_key=i.item_key AND u.cancelled_at IS NULL))
-), ranked AS (
-    SELECT item_key,visit_date,drug_code,available,seq,
-           max(seq) OVER (PARTITION BY code_system,drug_code) AS last_code,
-           max(seq) OVER (PARTITION BY drug_name) AS last_name,
-           max(seq) FILTER (WHERE drug_code='') OVER (PARTITION BY drug_name) AS last_uncoded
-    FROM counted
-), on_hand AS (
-    SELECT item_key,visit_date FROM ranked WHERE available AND
-        CASE WHEN drug_code='' THEN seq=last_name
-             ELSE seq=last_code AND seq>coalesce(last_uncoded,0) END
-), edition AS (
-    -- Both versions only increase. Include removed rows so cancellation also invalidates earlier pages.
-    SELECT coalesce(sum(i.version+coalesce(v.version,0)),0) AS revision
-    FROM pharmacy_residual_items i LEFT JOIN visits v ON v.visit_id=i.visit_id WHERE i.patient_id=:patient
-)
-"""
+def _certainly_before(first, second):
+    """first の計数が second より確実に前か。予定時刻・作成順・IDでは決めない。"""
+    if not first.get("visit_id") or not second.get("visit_id"):
+        return False
+    if first.get("visit_status") == "cancelled" or second.get("visit_status") == "cancelled":
+        return False
+    return homecare_carryovers.earlier_visit(_as_visit(first), _as_visit(second))
+
+
+def _single_confirmed_place(row):
+    """現行版の現物確認が1か所へ確かめられる場所だけ。申告や旧版では別現物と断定しない。"""
+    places = row.get("confirmed_places") or set()
+    return next(iter(places)) if len(places) == 1 else None
+
+
+def _confirmed_separate(first, second):
+    first_place, second_place = _single_confirmed_place(first), _single_confirmed_place(second)
+    return bool(first_place and second_place and first_place[1].casefold() != second_place[1].casefold())
+
+
+def _product_relation(first, second):
+    """同じ薬の同じ単位だけを確定できる。保管場所の差だけでは別現物と断定しない。"""
+    if _confirmed_separate(first, second):
+        return "incompatible"
+    first_coded, second_coded = bool(first["drug_code"]), bool(second["drug_code"])
+    if first_coded and second_coded:
+        if (first["code_system"], first["drug_code"]) == (second["code_system"], second["drug_code"]):
+            relation = "same"
+        else:
+            return "incompatible"
+    elif first["drug_name"] != second["drug_name"]:
+        return "incompatible"
+    else:
+        # コードを持たない旧記録は、表示名と単位が一致するときだけ同じ対象の候補とみなす。
+        relation = "same"
+    if first.get("unit") and second.get("unit") and first["unit"] != second["unit"]:
+        return "incompatible"
+    if (first.get("storage") or "") != (second.get("storage") or ""):
+        return "uncertain"
+    return relation
+
+
+def _count_rows(db, patient):
+    rows = [dict(row) for row in db.execute("""
+        SELECT i.item_key,i.patient_id,i.visit_id,i.drug_name,i.code_system,i.drug_code,i.quantity,i.unit,i.storage,
+               i.reason,i.appearance,i.action,i.note,i.reuse,i.taken_at,i.removed,i.version,i.created_at,
+               v.visit_date,v.status AS visit_status,v.version AS visit_version,
+               v.actual_start_time,v.actual_end_time,v.actual_end_next_day,
+               EXISTS(SELECT 1 FROM pharmacy_residual_uses u WHERE u.item_key=i.item_key AND u.cancelled_at IS NULL)
+                   AS active_use
+        FROM pharmacy_residual_items i LEFT JOIN visits v USING(patient_id,visit_id)
+        WHERE i.patient_id=? ORDER BY i.item_key""", (patient,))]
+    for row in rows:
+        row["confirmed_places"] = set()
+    by_item = {row["item_key"]: row for row in rows}
+    if by_item:
+        # 現行の直接観察が現行の残薬版へ向いているときだけ、別場所の現物と確認できた証拠にする。
+        observed = db.execute("""
+            SELECT o.place_kind,o.place,t.value AS target
+            FROM pharmacy_home_observations o JOIN visits v USING(patient_id,visit_id)
+            JOIN json_each(o.targets) t
+            WHERE o.patient_id=? AND o.cancelled=0 AND o.source='direct' AND o.result='set' AND v.status!='cancelled'
+              AND NOT EXISTS(SELECT 1 FROM pharmacy_home_observations n WHERE n.supersedes=o.observation_id)""",
+            (patient,))
+        for row in observed:
+            target = json.loads(row["target"])
+            item = by_item.get(target.get("item_key"))
+            place = row["place"].strip()
+            unknown = unobserved(place.casefold()) or place in ("不詳", "場所不明", "確認できず", "?", "？")
+            if item and target.get("item_version") == item["version"] and place and not unknown:
+                item["confirmed_places"].add((row["place_kind"], place))
+    return rows
+
+
+def _count_competitor(row):
+    return not row["removed"] and (row["visit_status"] != "cancelled" or row["active_use"])
+
+
+def _order_relation(first, second):
+    """second が first より後なら after。測定対象か順序を確かめられなければ unclear。"""
+    if first["item_key"] == second["item_key"] or not _count_competitor(second):
+        return None
+    product = _product_relation(first, second)
+    if product == "incompatible":
+        return None
+    if _certainly_before(first, second):
+        order = "after"
+    elif _certainly_before(second, first):
+        order = "before"
+    else:
+        order = "unclear"
+    reasons = []
+    if product == "uncertain":
+        # 別現物か再計数かを確かめられない記録は、新旧どちら側でも活用根拠にしない。
+        reasons.append("product_unconfirmed")
+    if (first.get("storage") or "") != (second.get("storage") or ""):
+        reasons.append("storage_unclear")
+    if order == "before" and not reasons:
+        return None
+    if order == "unclear":
+        reasons.append("order_unclear")
+    elif order == "after" and second["quantity"] is None:
+        reasons.append("unmeasured_recount")
+    if reasons:
+        return "unclear", tuple(dict.fromkeys(reasons))
+    return "after", ()
+
+
+def _order_evidence(row, others):
+    keys = ("item_key", "visit_id", "version", "visit_version", "drug_name", "code_system", "drug_code",
+            "quantity", "unit", "storage", "taken_at", "removed", "visit_date", "visit_status",
+            "actual_start_time", "actual_end_time", "actual_end_next_day", "active_use")
+    relevant = [row]
+    for other in others:
+        if other["item_key"] != row["item_key"] and _product_relation(row, other) != "incompatible":
+            relevant.append(other)
+    packed = []
+    for item in sorted(relevant, key=lambda x: x["item_key"]):
+        state = {key: item.get(key) for key in keys}
+        state["confirmed_places"] = sorted(item.get("confirmed_places") or [])
+        packed.append(state)
+    return hashlib.sha256(json.dumps(packed, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()[:24]
+
+
+def annotate_count_order(rows, others):
+    """実測順が確かな再計数と、新旧を確かめられない競合を各行へ付ける。書き込みはしない。"""
+    states = {}
+    for row in rows:
+        recounted, unclear = [], set()
+        for other in others:
+            relation = _order_relation(row, other)
+            if relation is None:
+                continue
+            outcome, reasons = relation
+            if outcome == "after":
+                recounted.append(other)
+            else:
+                unclear.update(reasons)
+        if recounted:
+            latest = max(recounted, key=lambda item: (item.get("visit_date") or "", item["item_key"]))
+            row["recounted_on"] = latest.get("visit_date")
+        else:
+            row["recounted_on"] = None
+        row["recount_unclear"] = bool(unclear) and not row["recounted_on"]
+        row["recount_unclear_reasons"] = sorted(unclear) if row["recount_unclear"] else []
+        row["recount_order_revision"] = _order_evidence(row, [o for o in others if _count_competitor(o)])
+        states[row["item_key"]] = {key: row[key] for key in
+                                   ("recounted_on", "recount_unclear", "recount_unclear_reasons", "recount_order_revision")}
+    return states
+
+
+def apply_count_order(db, patient, rows):
+    """画面や確定処理へ渡す行へ、同じ患者の全履歴から見た実測順だけを付ける。"""
+    if not rows:
+        return rows
+    all_rows = _count_rows(db, patient)
+    states = annotate_count_order(all_rows, all_rows)
+    empty = {"recounted_on": None, "recount_unclear": False, "recount_unclear_reasons": [], "recount_order_revision": ""}
+    for row in rows:
+        row.update(states.get(row["item_key"], empty))
+    return rows
+
+
+def count_order_state(db, row):
+    rows = _count_rows(db, row["patient_id"])
+    states = annotate_count_order(rows, rows)
+    return states.get(row["item_key"], {"recounted_on": None, "recount_unclear": False,
+                                        "recount_unclear_reasons": [], "recount_order_revision": ""})
+
 
 
 def _previsit(db, patient, params):
-    """First five, an independent exact count, or one continuation. Never expand the full history in Python."""
-    args = {"patient": patient}
+    """最初の5件・独立した件数・または continuation。新旧判定は実測順の共通実装だけを使う。"""
+    rows = _count_rows(db, patient)
+    annotate_count_order(rows, rows)
+    revision = sum((row["version"] or 0) + (row.get("visit_version") or 0) for row in rows)
+    # 現物確認も実測順の根拠なので、訂正や取消でページの版を失効させる。
+    revision += db.execute("SELECT coalesce(sum(version),0) FROM pharmacy_home_observations WHERE patient_id=?",
+                           (patient,)).fetchone()[0]
+    current = [row for row in rows if not row["removed"] and not row["taken_at"]
+               and row["visit_status"] != "cancelled" and not row["recounted_on"]]
+    current.sort(key=lambda row: row["item_key"], reverse=True)
     if params["part"] == "previsit-count":
         if "before" in params:
             raise ValueError("bad_request")
-        row = db.execute(_ON_HAND + "SELECT revision,(SELECT count(*) FROM on_hand) AS total FROM edition", args).fetchone()
-        return {"patient_id": patient, **dict(row)}
+        return {"patient_id": patient, "revision": revision, "total": len(current)}
     if params["part"] != "previsit":
         raise ValueError("bad_request")
     limit = 50 if "before" in params else 5
-    args.update(before=record_id(params["before"]) if "before" in params else None, limit=limit + 1)
-    rows = [dict(row) for row in db.execute(_ON_HAND + """
-        SELECT e.revision,i.patient_id,i.item_key,i.version,i.visit_id,h.visit_date,i.drug_name,i.quantity,i.unit,
-               i.reason,i.storage,i.appearance,i.action,i.reuse,i.note
-        FROM on_hand h JOIN pharmacy_residual_items i USING(item_key) CROSS JOIN edition e
-        WHERE :before IS NULL OR h.item_key<:before ORDER BY h.item_key DESC LIMIT :limit""", args)]
-    revision = rows[0]["revision"] if rows else None
-    for row in rows:
-        del row["revision"]
-    return {"patient_id": patient, "revision": revision, "items": rows[:limit], "more": len(rows) > limit}
-
+    before = record_id(params["before"]) if "before" in params else None
+    if before is not None:
+        current = [row for row in current if row["item_key"] < before]
+    keys = ("patient_id", "item_key", "version", "visit_id", "visit_date", "drug_name", "quantity", "unit",
+            "reason", "storage", "appearance", "action", "reuse", "note", "recounted_on", "recount_unclear",
+            "recount_unclear_reasons", "recount_order_revision")
+    shown = [{key: row.get(key) for key in keys} for row in current[:limit + 1]]
+    return {"patient_id": patient, "revision": revision, "items": shown[:limit], "more": len(shown) > limit}
 
 def listing(db, patient, visit, params):
     if "part" in params:
@@ -285,7 +427,7 @@ def listing(db, patient, visit, params):
     def fetch(limit, offset):
         rows = []
         for r in db.execute(
-                f"SELECT i.*, ({_RECOUNT}) AS recounted_on, "
+                "SELECT i.*, NULL AS recounted_on, "
                 "v.visit_date, v.status='cancelled' AS visit_cancelled "
                 f"FROM pharmacy_residual_items i LEFT JOIN visits v ON v.visit_id=i.visit_id "
                 f"WHERE {where} ORDER BY i.item_key DESC LIMIT ? OFFSET ?",
@@ -296,6 +438,7 @@ def listing(db, patient, visit, params):
         return rows
 
     result = page(fetch, params, size=50)
+    apply_count_order(db, patient, result["items"])
     _attach_uses(db, result["items"])
     dispensing.attach_removals(db, patient, result["items"], "item_key")
     if visit is not None:
@@ -359,8 +502,8 @@ def _attach_uses(db, rows):
 
 def related_items(db, patient, prescription):
     """Read potential matches, including superseded counts and uses whose target line was corrected."""
-    rows = [dict(row) for row in db.execute(f"""
-        SELECT i.*, ({_RECOUNT}) AS recounted_on, v.visit_date, v.version AS visit_version,
+    rows = [dict(row) for row in db.execute("""
+        SELECT i.*, NULL AS recounted_on, v.visit_date, v.version AS visit_version,
                v.status AS visit_status, last.actor_staff_id AS recorded_by, last.at AS recorded_at,
                i.quantity IS NULL AND EXISTS (
                    SELECT 1 FROM audit_events a WHERE a.kind='pharmacy.residual.save' AND a.entity_id=i.item_key
@@ -376,6 +519,7 @@ def related_items(db, patient, prescription):
             OR EXISTS (SELECT 1 FROM pharmacy_residual_uses u WHERE u.patient_id=i.patient_id
                        AND u.item_key=i.item_key AND u.prescription_id=?))
         ORDER BY i.item_key""", (patient, prescription, prescription))]
+    apply_count_order(db, patient, rows)
     _attach_uses(db, rows)
     dispensing.attach_removals(db, patient, rows, "item_key")
     return rows
@@ -420,7 +564,8 @@ def _plan(db, row, rx, body, uses, *, courses):
     if any(u["prescription_id"] == rx["prescription_id"] and u["cancelled_at"] is None for u in uses):
         raise Conflict("residual_duplicate")
 
-    if db.execute(f"SELECT ({_RECOUNT}) FROM pharmacy_residual_items i WHERE i.item_key=?", (row["item_key"],)).fetchone()[0]:
+    order = count_order_state(db, row)
+    if order["recounted_on"] or order["recount_unclear"]:
         raise Conflict("residual_recounted")
     lines = matching_lines(row, rx)
     if not lines:

@@ -198,7 +198,7 @@ def test_previsit_residual_recount_by_date_code_and_name_and_page_changes(world)
 
     def save(name, code="", day=visit):
         return write(db, actor, "save", values={"patient_id": pid, "visit_id": day, "drug_name": name,
-                     "code_system": "synthetic" if code else "", "drug_code": code})
+                     "code_system": "synthetic" if code else "", "drug_code": code, "quantity": 1, "unit": "錠"})
 
     newer = save("合成薬A", "A")
     save("合成薬A", "B")  # Different codes, same name: neither count replaces the other.
@@ -211,11 +211,23 @@ def test_previsit_residual_recount_by_date_code_and_name_and_page_changes(world)
     def compare():
         legacy = pharmacy_api.read(db, "residuals", {"patient": pid})["items"]
         expected = [r["item_key"] for r in legacy if not (r["taken_at"] or r["recounted_on"] or r["visit_cancelled"])]
-        page = pharmacy_api.read(db, "residuals", {"patient": pid, "part": "previsit"})
-        assert [r["item_key"] for r in page["items"]] == expected
-        assert all(r["quantity"] is None for r in page["items"])
+        items, before, revision = [], None, None
+        while True:
+            params = {"patient": pid, "part": "previsit"}
+            if before is not None:
+                params["before"] = before
+            page = pharmacy_api.read(db, "residuals", params)
+            revision = page["revision"] if revision is None else revision
+            assert page["revision"] == revision
+            items.extend(page["items"])
+            if not page["more"]:
+                break
+            assert page["items"]
+            before = page["items"][-1]["item_key"]
+        assert [r["item_key"] for r in items] == expected
+        assert all(r["quantity"] == 1 for r in items)
         count = pharmacy_api.read(db, "residuals", {"patient": pid, "part": "previsit-count"})
-        assert count["total"] == len(expected) and count["revision"] == page["revision"]
+        assert count["total"] == len(expected) and count["revision"] == revision
         return count
 
     first = compare()

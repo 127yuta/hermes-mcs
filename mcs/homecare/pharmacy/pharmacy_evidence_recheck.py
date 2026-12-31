@@ -15,7 +15,7 @@ _ANSWER = "version status answered_at answer_digest reflected_version reflected_
 _COUNT = {"quantity_changed": "quantity remaining", "unit_changed": "unit", "scope_changed": "scope confirmed_scope candidate_lines",
           "place_changed": "storage place place_kind", "version_changed": "version effective_version valid_version visit_version",
           "observed_at_changed": "observed_at recorded_at visit_date",
-          "count_state_changed": "reuse taken_at taken_quantity recounted_on cleared reasons removals"}
+          "count_state_changed": "reuse taken_at taken_quantity recounted_on recount_unclear recount_order_revision cleared reasons removals"}
 
 
 def _id(value):

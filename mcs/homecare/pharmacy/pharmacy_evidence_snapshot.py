@@ -56,7 +56,7 @@ def _counts(data, targets):
         item = _pick(row, "item_key version visit_id visit_version visit_date visit_status recorded_at reasons")
         item.update(candidate_lines=[{"position": targets[n - 1]["position"]} for n in sorted(lines)],
                     uses=uses, removed="removed" in row["reasons"])
-        for field in "storage quantity remaining unit reuse taken_at taken_quantity recounted_on removals".split():
+        for field in "storage quantity remaining unit reuse taken_at taken_quantity recounted_on recount_unclear recount_order_revision removals".split():
             item[field] = payload_hash(row[field])
         yield item
 

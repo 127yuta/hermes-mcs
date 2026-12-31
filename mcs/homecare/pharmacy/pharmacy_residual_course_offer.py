@@ -82,7 +82,8 @@ def _select(rx, position, item_key, items):
         return items[item_key], None
     found = [row for row in items.values()
              if position in residuals.matching_lines(row, rx) and row["reuse"] and not row["removed"]
-             and not row["taken_at"] and not row["recounted_on"] and row["visit_status"] != "cancelled"]
+             and not row["taken_at"] and not row["recounted_on"] and not row["recount_unclear"]
+             and row["visit_status"] != "cancelled"]
     if len(found) == 1:
         return found[0], None
     return None, "multiple_items" if found else "no_item"
@@ -131,7 +132,7 @@ def _evidence(item):
     if item is None:
         return None
     fields = ("item_key", "version", "code_system", "drug_code", "drug_name", "unit", "quantity", "taken_quantity",
-              "taken_at", "reuse", "removed", "recounted_on")
+              "taken_at", "reuse", "removed", "recounted_on", "recount_unclear", "recount_order_revision")
     return [[item[key] for key in fields],
             sorted([use["use_id"], use["version"], use["cancelled_at"]] for use in item["uses"])]
 

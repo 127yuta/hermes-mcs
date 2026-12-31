@@ -498,6 +498,7 @@ function previsitResiduals(patientId, current, readPart) {
       row.item_key < (i ? rows[i - 1].item_key : before));
   const entry = row => {
     const node = residualDescription(row);
+    if (row.recount_unclear) node.append(el("p", "どちらが新しい実測か確認してください。", "hc-caution"));
     if (row.visit_id) node.append(el("button", "残薬を確認した訪問を見る", "text-button", {type: "button",
       onclick: () => current() && node.isConnected && setScreen("patients", {patient: patientId, tab: "visits",
         section: {visit: row.visit_id, date: row.visit_date}})}));

@@ -63,6 +63,8 @@ def _count(row, rx, source, origins):
         reasons.append("visit_cancelled")
     if row["recounted_on"]:
         reasons.append("recounted")
+    if row.get("recount_unclear"):
+        reasons.append("recount_unclear")
     if row["removed"]:
         reasons.append("removed")
     if not row["reuse"]:
@@ -83,11 +85,12 @@ def _count(row, rx, source, origins):
     elif balance is None:
         reasons.append("check_balance")
     # Arithmetic after a take-back or use is useful for reconciliation, never an authorization for another use.
-    if any(key in reasons for key in ("removed", "recounted", "visit_cancelled")):
+    if any(key in reasons for key in ("removed", "recounted", "recount_unclear", "visit_cancelled")):
         balance = None
     item = _fields(row, "item_key", "version", "visit_id", "visit_version", "visit_date", "visit_status",
                    "created_at", "updated_at", "recorded_at", "recorded_by", "drug_name", "code_system", "drug_code", "storage",
-                   "quantity", "unit", "reuse", "taken_at", "taken_by", "taken_quantity", "recounted_on")
+                   "quantity", "unit", "reuse", "taken_at", "taken_by", "taken_quantity", "recounted_on",
+                   "recount_unclear", "recount_unclear_reasons", "recount_order_revision")
     return dict(item, remaining=balance, candidate_lines=list(matches), reasons=reasons,
                 uses=uses, removals=row.get("removals", []))
 

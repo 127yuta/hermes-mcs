@@ -641,9 +641,10 @@ const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answe
   answers["hc/pharmacy/previsit-sheet"] = () => ({sheet});
   answers["hc/pharmacy/expected-next"] = () => ({patient_id: 7, expected: null, correctable: []});
   answers["hc/pharmacy/residuals"] = ({part}) => part === "previsit-count" ? {patient_id: 7, revision: 8, total: 6} :
-    {patient_id: 7, revision: 8, items: [6, 5, 4, 3, 2].map(key => residual(key)), more: true};
+    {patient_id: 7, revision: 8, items: [residual(6, {recount_unclear: true}), ...[5, 4, 3, 2].map(key => residual(key))], more: true};
   const box = await show({project: null}), text = content(box);
   assert.match(text, /要確認・食い違い[\s\S]*処方を前回と比べられません[\s\S]*前回からの変化[\s\S]*処方と残薬[\s\S]*前回の処方がないため、まだ比較できません[\s\S]*前回の持越し[\s\S]*確定した訪問の記録がまだありません/);
+  assert.match(text, /どちらが新しい実測か確認してください/);
   assert.match(text, /1〜5件目 \/ 6件/);
   assert.doesNotMatch(text, /合成薬7|合成薬8|見込み日を直す/);
   assert.equal(calls.filter(([kind]) => kind === "hc/pharmacy/previsit-sheet").length, 1, "the parts share one read");

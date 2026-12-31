@@ -1,4 +1,5 @@
 """残薬の照合は、訪問の申告、現物と使用、処方元の予測を合算・保存しない。"""
+from datetime import date, timedelta
 import time
 import uuid
 
@@ -24,6 +25,13 @@ def issue(db, actor, patient, *, name="合成薬A", drugs=None, institution="合
 
 def count(db, actor, record, quantity, **fields):
     drug = record["lines"][0]
+    if "visit_id" not in fields:
+        sequence = db.execute("SELECT count(*) FROM pharmacy_residual_items WHERE patient_id=?",
+                              (record["patient_id"],)).fetchone()[0]
+        day = (date(2026, 1, 1) + timedelta(days=sequence)).isoformat()
+        seen = visits.create(db, kit.REGISTRY, {"patient_id": record["patient_id"], "visit_date": day,
+                             "kind": "pharmacy.home_visit"}, actor=actor)
+        fields["visit_id"] = seen["visit_id"]
     values = dict(patient_id=record["patient_id"], drug_name=drug["drug_name"], quantity=quantity, unit="錠",
                   reuse=True, code_system=drug["code_system"], drug_code=drug["drug_code"])
     return api.write(db, "residual.save", {"values": {**values, **fields}}, actor=actor)["record"]
