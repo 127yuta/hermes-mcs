@@ -16,6 +16,8 @@
     "mcs/views/local_chat/patient_visits.js",
     "mcs/views/local_chat/schedule.js",
     "mcs/views/local_chat/homecare.css",
+    "docs/guides/LOCAL_CHAT.md",
+    "docs/specs/local-chat-vocabulary.md",
     "tests/views/local_chat_dom/suites/visits.js",
     "tests/views/local_chat_dom/suites/coordination.js"
   ]
