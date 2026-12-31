@@ -2775,9 +2775,11 @@ async function checkFacilityBoard() {
 // ---------- Actual times entered while completing a round (schedule.js roundActualEditor), in the real review dialog ----------
 async function checkRoundActualTimes() {
   const run = code => vm.runInContext(code, sandbox), proto = Element.prototype;
+  const home = run("hc"), {enabled, actor, csrf, navLoaded} = home;
+  const network = run("connection"), {lost, timer, recovery} = network;
   const names = ["showModal", "close", "setCustomValidity", "checkValidity"];
   const previous = {proto: names.map(name => [name, Object.getOwnPropertyDescriptor(proto, name)]),
-    fetch: sandbox.fetch, observer: sandbox.ResizeObserver};
+    fetch: sandbox.fetch, observer: sandbox.ResizeObserver, changeDay: sandbox.changeScheduleDay};
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.navLoaded = false');
   proto.showModal = function() {this.open = true;};
   proto.close = function() {this.open = false; this.onclose?.();};
@@ -2807,6 +2809,9 @@ async function checkRoundActualTimes() {
   const shown = ({start, end, mark}) => [start.value, end.value, Boolean(mark.checked)];
   const kept = card => !card.querySelectorAll("p").find(node => node.textContent.startsWith("入力した実際の時刻")).hidden;
   try {
+    // A completed round opens the day. Do not feed its independent GETs to the POST-only stub.
+    const refreshed = [];
+    sandbox.changeScheduleDay = day => {refreshed.push(day);};
     const card = run("roundCard")(round);
     assert.equal(kept(card), false);
     let review = open(card);
@@ -2929,8 +2934,12 @@ async function checkRoundActualTimes() {
     assert.equal(run("roundActualDrafts.size"), 0);
     assert.equal(run("roundDecision")(round, "round.cancel").controls.some(node => node.querySelector(".round-actual")), false);
     await settle();
+    assert.ok(refreshed.length && refreshed.every(day => day === round.round_date));
+    assert.deepEqual([network.lost, network.timer, network.recovery], [lost, timer, recovery]);
   } finally {
-    run("for (const draft of roundActualDrafts.values()) trackPageDraft(draft, false); roundActualDrafts.clear(); hc.actor = 1");
+    run("for (const draft of roundActualDrafts.values()) trackPageDraft(draft, false); roundActualDrafts.clear()");
+    sandbox.changeScheduleDay = previous.changeDay;
+    Object.assign(home, {enabled, actor, csrf, navLoaded});
     for (const dialog of document.body.querySelectorAll(".action-review")) dialog.remove();
     for (const [name, held] of previous.proto) {
       if (held) Object.defineProperty(proto, name, held);
