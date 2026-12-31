@@ -47,8 +47,9 @@ class PackTransferScope(TestCase):
         drugs = [line(name, n, days=4, amount="2", per_day=2, timings=["morning", "evening"],
                       started_on=DAY, drug_code=f"69000000{n}") for n, name in enumerate((A, B), 1)]
         group = dict(group_no=1, kind="one_pack", positions=[1, 2], timings=[], label="合成包", note="")
-        self.key = rx.create(self.db, dict(patient_id=self.patient, issued_on=DAY, institution="合成医院",
-                             lines=drugs, prep_groups=[group], mixes=[]), actor=self.actor)["prescription_id"]
+        self.values = dict(patient_id=self.patient, issued_on=DAY, institution="合成医院",
+                           lines=drugs, prep_groups=[group], mixes=[])
+        self.key = rx.create(self.db, self.values, actor=self.actor)["prescription_id"]
 
     def write(self, op, **body):
         return homecare_api.write(self.db, "pharmacy/" + op, dict(actor=self.actor, **body), **self.options)["record"]
@@ -72,6 +73,10 @@ class PackTransferScope(TestCase):
         order = self.write("dispensing.create", prescription=self.key, expected_version=version, **kind)
         self.write("dispensing.step", id=order["order_id"], step="input", action="done",
                    expected_version=order["version"])
+        self.observe(version, packet=packet, packet_until=packet_until)
+
+    def observe(self, version, *, packet=False, packet_until=STOP):
+        """その版の包の中身を観察する。指図は作らない。"""
         visit = homecare_visits.create(self.db, kit.REGISTRY, dict(
             patient_id=self.patient, staff_id=self.actor, kind="pharmacy.home_visit", visit_date=DAY), actor=self.actor)
         read = homecare_api.read(self.db, "pharmacy/home-observations", {"patient": self.patient}, **self.options)
@@ -433,3 +438,79 @@ class PackTransferScope(TestCase):
         self.write("prescription.void", id=self.key, expected_version=current["version"], note="合成の取消",
                    kind="other")
         self.assert_unknown_target(change, 2)
+
+    def test_an_unstarted_regular_order_does_not_hide_the_confirmed_partial_pack(self):
+        # 通常指図は未着手(版も内容の指紋もない)。包は一部調剤の指図で作る。
+        self.write("dispensing.create", prescription=self.key, expected_version=1)
+        self.pack(1, kind="partial", packet=True)
+        self.assertEqual([tuple(row) for row in self.db.execute(
+            "SELECT kind,content_version,content_digest IS NULL FROM pharmacy_dispensing_orders "
+            "WHERE prescription_id=? ORDER BY order_id", (self.key,))], [("regular", None, 1), ("partial", 1, 0)])
+        change = self.stop_b(1)
+        current = rx.prescription(self.db, change["prescription_id"])
+        entries = home.history(self.db, self.patient, include_old=True, include_instruction=True, include_packet=True)
+        _, incomplete = review_input.collect(self.db, current, entries)
+        impacted = packet_impact.collect(self.db, current)
+        result, pack_scope, detail = self.order_diff(change)
+        # 影響一覧の見直し・旧包の影響・指図差分のどれも、確認済みの包の根拠を保つ。
+        self.assertEqual(
+            (incomplete, impacted["incomplete_history"], result["incomplete_history"],
+             "old_pack_review" in detail["unavailable_sources"], self.confirmed(pack_scope)),
+            (False, False, False, False, [(1, 2)]))
+
+    def test_an_unstarted_regular_order_alone_stays_unconfirmed(self):
+        self.write("dispensing.create", prescription=self.key, expected_version=1)
+        self.observe(1, packet=True)
+        self.assert_order_held(self.stop_b(1))
+
+    def copied_editions(self, *, note=None):
+        """処方を複製し、v1を調剤→別処方が中止→v2で転院を追記して調剤→v3で別の訂正。"""
+        # 複製は保存済みの行を欄ごと引き継ぐ。APIの登録は指図も自動で作るので、シナリオを混ぜないよう直接登録する。
+        lines = [{k: v for k, v in row.items() if k != "position"}
+                 for row in rx.prescription(self.db, self.key)["lines"]]
+        # 同日・同内容の重複確認を避けるため、発行日だけを1日前にする。
+        values = dict(self.values, issued_on="2026-01-09", lines=lines, copied_from=self.key)
+        digest = rx.draft(self.db, values, expected_source_version=1)["digest"]
+        copied = rx.create(self.db, values, actor=self.actor, expected_source_version=1, expected_digest=digest)
+        self.assertEqual(copied["copy_origin"], {"kind": "history", "source_version": 1})
+        self.key = copied["prescription_id"]
+        self.pack(1)
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER], **({"note": note} if note else {}))
+        self.pack(2, kind="partial", packet=True, packet_until=LAST)
+        self.revise(2, note="合成の再訂正")
+        return change
+
+    def drop_copy_origin(self, version):
+        """内容の指紋に入らない copy_origin だけを、指定した版の監査から欠落させる。"""
+        self.rewrite_audit(version, lambda record: record.pop("copy_origin"))
+
+    def test_order_diff_keeps_both_editions_of_a_copied_prescription(self):
+        change = self.copied_editions()
+        self.assert_order_stops_b(change, 1, 2)
+
+    def test_order_diff_stays_unconfirmed_when_only_the_copy_origin_is_missing(self):
+        for missing in (1, 2):
+            with self.subTest(missing=missing):
+                self.doCleanups()
+                self.setUp()
+                change = self.copied_editions()
+                self.drop_copy_origin(missing)
+                result, pack_scope, detail = self.order_diff(change)
+                self.assertTrue(result["incomplete_history"])
+                self.assertIn("old_pack_review", detail["unavailable_sources"])
+                self.assertFalse(pack_scope and pack_scope["complete"])
+
+    def test_order_diff_excludes_a_provably_different_edition_despite_a_missing_copy_origin(self):
+        # v2のメモの訂正は両方の記録で確かめられるので、copy_originの欠落があっても別内容と言える。
+        for missing in (1, 2):
+            with self.subTest(missing=missing):
+                self.doCleanups()
+                self.setUp()
+                change = self.copied_editions(note="合成の訂正")
+                self.drop_copy_origin(missing)
+                result, _, detail = self.order_diff(change)
+                self.assertEqual({c["target"]["prescription_version"] for slot in result["slots"]
+                                  for c in slot["changes"]}, {1})
+                self.assertFalse(result["incomplete_history"])
+                self.assertNotIn("old_pack_review", detail["unavailable_sources"])
