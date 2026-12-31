@@ -1,4 +1,5 @@
 """保存済み処方の採用根拠を同じ読取範囲から集める。スナップショットはサーバー内専用。"""
+from collections import defaultdict
 from contextlib import nullcontext
 import sqlite3
 
@@ -10,7 +11,9 @@ import pharmacy_carryover as carryover
 import pharmacy_evidence_recheck as recheck
 import pharmacy_home_observations as home
 from pharmacy_instructions import _signature, positions
+from pharmacy_medication_changes import CARE_TRANSFER, dose_changes
 import pharmacy_medication_review as review
+import pharmacy_pack_review_input as pack_input
 import pharmacy_pack_review_scope as pack
 import pharmacy_packet_evidence as packets
 import pharmacy_prep as prep
@@ -81,6 +84,43 @@ def _supply(data):
     yield dict(observation_id="forecast", prescription_id=data["prescription_id"], digest=payload_hash(dates))
 
 
+def _same_instructions(db, rx, courses, rows):
+    """転院の追記だけが違う版は同じ指示として、今回の版と観察の版番号を合わせる。判定は旧包の見直しと同じ。"""
+    pid, version = rx["prescription_id"], rx["version"]
+    editions = pack_input.load_editions(db, rx["patient_id"], {pid: courses[pid]}, rows)
+    same = editions[pid][version].get("_same_instruction_versions", ())
+    old = dict(rx, _same_instruction_versions=same)
+
+    # 同じ指示でも、旧版の保存位置には欠番がある。行順の一致を確認できた版だけを結ぶ。
+    live = pack.stored_positions(rx)
+    links = {}
+    for number, source in editions[pid].items():
+        if number == version or number not in same:
+            continue
+        keys = pack.stored_positions(source)
+        if len(keys) == len(live):
+            links[number] = {key: pos for key, pos in zip(keys, live, strict=True) if key is not None}
+
+    def mapped(refs, *, compare=False):
+        result = []
+        for ref in refs:
+            source_version = ref.get("prescription_version")
+            if ref.get("prescription_id") == pid and source_version != version and source_version in same:
+                position = links.get(source_version, {}).get(ref.get("position"))
+                if compare:
+                    # 比較では証拠の版を残す。行が不明なら同じ処方の一行だけに絞らない。
+                    ref = dict(ref, position=position)
+                elif position is not None:
+                    ref = dict(ref, position=position, prescription_version=version)
+            result.append(ref)
+        return result
+
+    seen = [dict(row, targets=mapped(row["targets"]),
+                 packet=row["packet"] and dict(row["packet"], members=mapped(row["packet"]["members"])))
+            for row in rows]
+    return old, seen, mapped
+
+
 def _observations(db, data, rx, courses):
     # Use the same packet-bearing rows as packet_evidence.collect, retaining superseded and cancelled records.
     rows = home._rows(db, "o.patient_id=?", (data["patient_id"],), include_old=True, include_packet=True)
@@ -88,8 +128,11 @@ def _observations(db, data, rx, courses):
     selected = [r for r in rows if r["observation_id"] in places]
     if len(selected) != len(places):
         raise ValueError
+    if not selected:
+        return
+    old, seen, mapped = _same_instructions(db, rx, courses, selected)
     impacts = {}
-    for result in pack.review_scope(rx, courses.values(), selected):
+    for result in pack.review_scope(old, courses.values(), seen):
         ref = result["reference"]
         impacts.setdefault(ref.observation[0], []).append(result)
     for row in selected:
@@ -104,8 +147,11 @@ def _observations(db, data, rx, courses):
                      "current stale witnessed cancelled targets")
         packet = row["packet"]
         if packet:
-            item["packet"] = packet
-            item["targets"] = [m for m in packet["members"] if m["prescription_id"] == rx["prescription_id"]]
+            members = mapped(packet["members"], compare=True)
+            item["packet"] = dict(packet, members=members)
+            item["targets"] = [m for m in members if m["prescription_id"] == rx["prescription_id"]]
+        else:
+            item["targets"] = mapped(item["targets"], compare=True)
         reviews = impacts.get(key, [])
         slots = [r["reference"].moment for r in reviews
                  if r["reference"].moment[0] and r["reference"].moment[1] in home.TIMING_WORDS]
@@ -205,6 +251,27 @@ def _default_rows(rx, targets, defaults):
                    axes=["packaging"], digest=digests[group])
 
 
+def _inherited(db, rx, events, editions):
+    """定期の見通しと同じ経路で、確認した継続と写し元の行を通って届く変更だけを拾う。"""
+    trace = history.check_copied_rows(db, rx, events, editions, include_direct=True)
+    for anchor, index, key, slot, at in trace.stops:
+        event = events[index]
+        before = event["before"]
+        if not before or key != (before["prescription_id"], before["version"], before["position"]):
+            continue
+        times = event["item"].get("timings")
+        if not times or slot is None or at is None or slot in times or at in times:
+            yield anchor, index
+
+
+def _change_id(course, event):
+    """転院の記録を足したり外したりしても、指示の番号がずれないようにする。"""
+    ident, item = course["prescription_id"], event["item"]
+    if item["relation"] == CARE_TRANSFER:
+        return f"transfer:{ident}:{item['position']}"
+    return f"rx:{ident}:{len(dose_changes(course['medication_changes'][:event['number']]))}"
+
+
 def _changes(db, rx, courses, ctx, basis, editions):
     pid = rx["prescription_id"]
     for row in (*basis["dispensing_records"], *basis["stale_unmatched"]):
@@ -220,17 +287,22 @@ def _changes(db, rx, courses, ctx, basis, editions):
         if pos is not None:
             item["target_ids"] = [pos]
         yield item
-    events, _ = review._events(db, rx["patient_id"], courses)
-    for event in events:
-        item, ident = event["item"], event["prescription_id"]
+    events, referenced = review._events(db, rx["patient_id"], courses, include_transfers=True)
+    inherited = defaultdict(set)
+    for n, index in _inherited(db, courses[pid], events, {**referenced, **{
+            (key, course["version"]): course for key, course in courses.items()}}):
+        inherited[index].add(n)
+    for index, event in enumerate(events):
+        item, ident, before = event["item"], event["prescription_id"], event["before"]
         prior = item.get("previous", {})
-        if prior.get("prescription_id", ident) == pid and prior and (
-                not event["before"] or prior.get("version", rx["version"]) != rx["version"]):
+        if prior.get("prescription_id", ident) == pid and prior and (not before or before["version"] != rx["version"]):
             # The ordinal on a historical edition cannot be applied to a newly ordered prescription.
+            # 転院を足しただけの版は、共通の履歴判定が現行の行に結び付けている。
             raise ValueError
-        lines = {ref["position"] for ref in (event["before"], event["after"]) if ref and ref["prescription_id"] == pid}
+        lines = {ref["position"] for ref in (before, event["after"]) if ref and ref["prescription_id"] == pid}
+        lines |= inherited.get(index, set())
         if lines:
-            yield dict(change_id=f"rx:{ident}:{event['number']}", kind=item["relation"],
+            yield dict(change_id=_change_id(courses[ident], event), kind=item["relation"],
                        digest=payload_hash([item, event["issues"], event["slots"]]),
                        target_ids=sorted(rx["lines"][n - 1]["position"] for n in lines))
     if rx["prescription_kind"] != "regular":

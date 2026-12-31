@@ -1565,7 +1565,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const instructions = el("div", null, "rx-adjustments", grid.legend, grid.prepPanel,
     ...(grid.instructionPanel ? [grid.instructionPanel] : []));
   const entrySummary = el("div", null, "rx-entry-summary");
-  const lines = el("div", null, "rx-lines", entrySummary, shortcuts, instructions, original,
+  const transferNotes = el("div", null, "rx-regular-label", {hidden: true});
+  const showTransfers = source => {
+    const notes = rxWholeTransferNotes(source);
+    transferNotes.hidden = !notes.length;
+    transferNotes.replaceChildren(...notes.map(text => el("span", text, "hc-caution")));
+  };
+  if (copiedFrom) showTransfers(copySource);
+  const lines = el("div", null, "rx-lines", entrySummary, transferNotes, shortcuts, instructions, original,
     el("div", null, "rx-grid-scroll", grid.table), grid.missing, grid.undoBar);
   grid.history = rxBatchHistory(grid, lines);
   lines.append(grid.history.bar);
@@ -3095,6 +3102,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   let referenceError;
   const readError = error => {
+    if (current && error.code === "invalid_fields" && error.fields?.includes("mix_recheck")) {
+      return "処方を保存していません。外用混合の処方量と配合量をもう一度確認してください。";
+    }
     if (grid.onetime && error.code === "invalid_fields" && error.fields?.includes("onetime.disabled")) {
       temporaryWarning = "処方を保存していません。" + grid.onetime.stop();
       return temporaryWarning;
@@ -3587,17 +3597,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "用法を読み取れないため写していません。処方の履歴で用法を直してください。";
         return;
       }
-      const changes = previous.medication_changes || [];
-      const needsChoice = !terms && previous.prescription_kind === "regular" && changes.some(change =>
+      const wholeRegular = !terms && previous.prescription_kind === "regular";
+      const needsChoice = wholeRegular && rxDosingChanges(previous).some(change =>
         ["temporary", "bridge", "unknown"].includes(change.role) || change.relation !== "none" || change.confirmation !== "confirmed");
-      if (needsChoice && !explicitWhole) {
+      const transfers = wholeRegular && !explicitWhole ? rxWholeTransferNotes(previous) : [];
+      if ((needsChoice || transfers.length) && !explicitWhole) {
         stages.select("reception");
-        const warning = "定期処方に臨時薬や変更指示があります。定期薬だけを写すには、今回の処方日を入力して「前回の定期」を選んでください。全行を写す場合、薬ごとの変更指示は引き継ぎません。";
-        const whole = el("button", `${rxSourceEdition(previous)} の全行を写す（区分は空欄）`, "button", {type: "button",
+        const warning = needsChoice ?
+          "定期処方に臨時薬や変更指示があります。定期薬だけを写すには、今回の処方日を入力して「前回の定期」を選んでください。全行を写す場合、薬ごとの変更指示は引き継ぎません。" :
+          "今回の処方日を入力して「前回の定期」を選ぶと、転院の発効日をもとに対象の薬を確認できます。";
+        const whole = el("button", rxSourceEdition(previous) + " の全行を写す" + (needsChoice ? "（区分は空欄）" : ""), "button", {type: "button",
           onclick: () => doFrom(source, {explicitWhole: true,
             active: () => active() && (!scope || scope.current()) && mixed.contains(whole) && !mixed.hidden})});
         mixed.hidden = false;
-        mixed.replaceChildren(el("span", warning, "hc-caution", {role: "status"}), whole);
+        mixed.replaceChildren(el("span", [...transfers, warning].join("　"), "hc-caution", {role: "status"}), whole);
         message.textContent = "処方はまだ写していません。";
         if (!document.hidden) focusReadingStart(issued, form);
         return;
@@ -3722,6 +3735,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     issued.value = terms?.issued_on || "";
     // The grid reads the source while restoring dated instructions. Bind the whole edition first.
     copySource = previous;
+    showTransfers(terms ? null : previous);
     copiedFrom = {id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on,
       dispensed_on: previous.dispensed_on || null, requireKind: needsChoice};
     selectedSource = latest;
@@ -4301,6 +4315,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const dates = dated ? rxReadDates(checked.header, dated) : [["処方日", input.issued_on]];
       const previous = reviewReturn?.sameEdition() && rxInputTarget(grid, reviewReturn.target) && reviewReturn.target;
       const corrections = rxReviewCorrections(grid, submitted, previous);
+      const mixReview = current && checked.mix_recheck !== undefined &&
+        rxReviewMixAmounts(checked.mix_recheck, submitted, corrections);
+      if (mixReview?.blocked) {
+        endReview(mixReview.blocked.warning);
+        if (stillReviewing() && submission.matches()) navigation.move(mixReview.blocked);
+        return;
+      }
       dates[0] = corrections.field(dates[0], {input: issued});
       const institutionField = input.institution ? ["医療機関", input.institution] :
         corrections.field(["医療機関", "未入力"], {input: institution});
@@ -4330,6 +4351,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
         nextRegular.register(checked, submission, reviewCurrent))]);
       if (read) details.push(...read.review(checked));
       if (!current && defaults?.review) details.push(["調剤の初期値", defaults.review]);
+      if (!current && !transferNotes.hidden) {
+        for (const notice of transferNotes.children) details.push(["写し元の転院", notice.textContent]);
+      }
       if (!current && !priorNotes.hidden) {
         for (const row of priorNotes.querySelectorAll("p")) details.push(["前回の参考情報", row.textContent]);
       }
@@ -4408,6 +4432,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           el("label", null, "rx-confirm-periods", release, el("span", "上記の混合指示を解除し、対象薬の混合の印も外す")));
       }
       const prepReason = el("input", null, "", {name: "prep_reason", maxLength: 200});
+      if (mixReview) controls.unshift(...mixReview.controls);
       controls.push(...medicationReview, rxLabeled("調剤方法を変えた理由（任意・200字まで）", prepReason));
       if (checked.instruction_comparison?.items?.length) {
         controls.push(el("div", null, "rx-instruction-comparison-review",
@@ -4429,10 +4454,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
         accept: accept(), acceptSize: box ? accept(true) : null, decision: joined || decision,
         collect: problems => {
           if ((release && !release.checked) || (carry && !carry.checked) || (separate && !separate.checked)) return null;
+          const mixChecks = mixReview && mixReview.collect();
+          if (mixReview && !mixChecks) return null;
           const registration = (joined || decision)?.collect(problems);
           if ((joined || decision) && !registration) return null;
           if (box?.checked && (box.disabled || !periods.review?.can_confirm)) return null;
-          return {confirm: box?.checked, prepReason: prepReason.value.trim(), registration};
+          return {confirm: box?.checked, prepReason: prepReason.value.trim(), registration, mixChecks};
         },
       }, decision?.dismissMatches);
       nextRegular.back();
@@ -4471,6 +4498,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ...asRequest(submission), ...submission.periods, expected_period_digest: periods.review.digest,
         ...(review.expected_allergies_digest ? {expected_allergies_digest: review.expected_allergies_digest} : {}),
       };
+      if (current && choice.mixChecks?.length) body.mix_recheck = choice.mixChecks;
       if (input.regular_copy) body.values.regular_copy = checked.regular_copy;
       if (joined || decision) {
         if (!choice.registration) throw new Error("別処方として登録する理由を確認してください。");
@@ -4679,6 +4707,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     defaults?.remove();
     delete grid.defaultPrep;
     priorNotes.remove();
+    transferNotes.remove();
     applicable = null;
     readFocus.reset();
     comparedBooks = current.three_layer?.dispensing_sources;

@@ -368,15 +368,17 @@ def _damaged_audit_record(raw):
         return {}
 
 
-def audited_prescriptions(db, rx, through, *, version=None, retained_rows=False):
+def audited_prescriptions(db, rx, through, *, version=None, retained_rows=False, with_event_id=False):
     """指定版までの一意な監査記録を、登録時や訂正時の行対応も含めて読む。"""
     if through < 1 or rx.get("void_kind") == "wrong_patient":
         return {}
     key = rx["prescription_id"]
-    return audit_batch(db, rx["patient_id"], {key: through}, version=version, retained_rows=retained_rows).get(key, {})
+    return audit_batch(db, rx["patient_id"], {key: through}, version=version, retained_rows=retained_rows,
+                       with_event_id=with_event_id).get(key, {})
 
 
-def audit_batch(db, patient, limits, *, version=None, retained_rows=False, prior_positions=False):
+def audit_batch(db, patient, limits, *, version=None, retained_rows=False, prior_positions=False,
+                with_event_id=False):
     """同じ患者の処方ごとに指定版までの監査を一括取得する。"""
     wanted = [[key, through] for key, through in limits.items() if through > 0]
     if not wanted:
@@ -384,7 +386,7 @@ def audit_batch(db, patient, limits, *, version=None, retained_rows=False, prior
     kinds = ["pharmacy.prescription." + name for name in _EVENTS]
     rows = db.execute("""
         SELECT a.entity_id,a.after_json,a.kind,json_extract(a.after_json,'$.version'),
-               CASE WHEN ? THEN a.before_json END
+               CASE WHEN ? THEN a.before_json END, a.event_id
         FROM json_each(?) w JOIN audit_events a ON a.entity_id=json_extract(w.value,'$[0]')
         WHERE a.kind IN (SELECT value FROM json_each(?))
           AND CASE WHEN json_valid(a.after_json) THEN json_extract(a.after_json,'$.patient_id')=?
@@ -393,7 +395,7 @@ def audit_batch(db, patient, limits, *, version=None, retained_rows=False, prior
             AND (? IS NULL OR json_extract(a.after_json,'$.version')=?) END""",
         (prior_positions, json.dumps(wanted), json.dumps(kinds), patient, version, version))
     result, seen = {}, set()
-    for key, raw, kind, v, prior in rows:
+    for key, raw, kind, v, prior, event_id in rows:
         editions = result.setdefault(key, {})
         # 読み取れない記録も同じ版の一意性の判定に含める。
         if type(v) is not int or v < 1:
@@ -417,6 +419,8 @@ def audit_batch(db, patient, limits, *, version=None, retained_rows=False, prior
                 if (before.get("prescription_id") == key and before.get("patient_id") == patient
                         and before.get("version") == v - 1 and "instruction_positions" in before):
                     record["_prior_positions"] = before["instruction_positions"]
+            if with_event_id:
+                record["_event_id"] = event_id
             editions[v] = record
     return result
 

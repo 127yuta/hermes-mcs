@@ -33,7 +33,9 @@ CREATE TABLE pharmacy_residual_uses(use_id INTEGER, patient_id INTEGER, prescrip
   used_quantity REAL, version INTEGER, updated_at REAL, inquiry_id INTEGER, cancelled_at TEXT);
 CREATE TABLE pharmacy_residual_items(item_key INTEGER, patient_id INTEGER, removed INTEGER);
 CREATE TABLE pharmacy_inquiries(inquiry_id INTEGER, patient_id INTEGER, prescription_id INTEGER, reflected_prescription_id INTEGER,
-  status TEXT, target_drug TEXT, answered_at TEXT, version INTEGER, updated_at REAL);
+  status TEXT, target_drug TEXT, answered_at TEXT, version INTEGER, updated_at REAL, sent_at TEXT,
+  sent_prescription_version INTEGER, reflected_version INTEGER, prescription_digest TEXT, reflected_scope TEXT);
+CREATE TABLE pharmacy_prescriptions(prescription_id INTEGER, patient_id INTEGER, version INTEGER, voided_at REAL);
 INSERT INTO staff VALUES(1,1),(2,1);
 INSERT INTO staff_qualifications VALUES(1,'pharmacy.pharmacist'),(2,'core.clerk');
 """)
@@ -85,7 +87,8 @@ class Evidence(TestCase):
         self.addCleanup(db.close)
         db.execute("INSERT INTO pharmacy_residual_items VALUES(7,10,0)")
         db.execute("INSERT INTO pharmacy_residual_uses VALUES(11,10,100,7,1,'a',1,1,'sys','drug',1.0,1,2.0,501,NULL)")
-        db.execute("INSERT INTO pharmacy_inquiries VALUES(501,10,100,NULL,'sent','合成薬A',NULL,1,3.0)")
+        db.execute("INSERT INTO pharmacy_inquiries(inquiry_id,patient_id,prescription_id,status,target_drug,"
+                   "version,updated_at) VALUES(501,10,100,'sent','合成薬A',1,3.0)")
         period = {"rp_no": 1, "started_on": "2026-12-29", "ended_on": "2027-01-11", "origin": "manual", "previous_end": None, "basis": "b"}
         saved = {"patient_id": 10, "prescription_id": 100, "version": 1, "period_origins": [period]}
         db.execute("INSERT INTO audit_events(entity_id,kind,after_json) VALUES(100,'pharmacy.prescription.create',?)",

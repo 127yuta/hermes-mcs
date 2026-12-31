@@ -1389,12 +1389,40 @@ function rxPrepEditor(grid, unmark) {
   };
   const hasUnnamedTarget = item => (item._scope === "prescription" || item._scope === "rp") &&
     targetRows(item, grid.rows()).some(row => grid.needsName(row));
+  // Only a named material of a topical instruction can be checked on correction.
+  // Index the component by its original row key, even after other rows have moved.
+  const topicalParts = item => loadedInstructions.mode === "edit" && item.kind === "topical_mix" &&
+    item.status === "confirmed" ? item.value?.components : null;
+  const topicalMaterial = (item, key) => topicalParts(item)?.some(part =>
+    item._order[part.line_no - 1] === key && (part.quantity || part.tube_size || part.ratio));
+  const amountOnly = (before, after) => (before.amount !== after.amount || before.unit !== after.unit) &&
+    rxEqual({...before, amount: after.amount, unit: after.unit}, after);
+  grid.reviewableMixAmount = (mix, before, after) => amountOnly(before.dosage, after.dosage) &&
+    grid.instructions.some(item => topicalMaterial(item, before.key) &&
+      (item._scope !== "mix" || item._preps.includes(mix)));
   const changedTarget = (item, rows) => {
     if (!item._binding?.drugs.length || item._missingTarget ||
         (item._scope === "mix" || item._scope === "group") && resolveTargets(item, rows).length !== item._preps.length) return "target";
     const {courses: previous, ...original} = item._binding;
     const {courses, ...current} = binding(item, rows);
-    if (!rxEqual(original, current) || hasUnnamedTarget(item)) return "target";
+    if (hasUnnamedTarget(item)) return "target";
+    if (!rxEqual(original, current)) {
+      const parts = topicalParts(item);
+      if (!parts?.length || !rxEqual(previous, courses)) return "target";
+      let recheck = false;
+      const drugs = current.drugs.map((drug, i) => {
+        const was = original.drugs[i];
+        if (!was || !amountOnly(was.dosage, drug.dosage)) return drug;
+        if (topicalMaterial(item, drug.key)) recheck = true;
+        // An RP may also contain medicines outside the explicitly listed mixture.
+        // Only the amount and unit may differ. Keep the identity and course bound.
+        else if (item._scope !== "rp" ||
+            parts.some(part => !item._order[part.line_no - 1] || item._order[part.line_no - 1] === drug.key)) return drug;
+        return {...drug, dosage: was.dosage};
+      });
+      if (!rxEqual(original, {...current, drugs})) return "target";
+      return recheck ? "amount" : "";
+    }
     if (!rxEqual(previous, courses)) return "course";
     const checked = pcaContexts.get(item);
     return checked && !sameContext(checked, pcaContext(item)) ? "pca" : "";
@@ -1517,7 +1545,7 @@ function rxPrepEditor(grid, unmark) {
       const targets = scope === "prescription" ? [{scope}] : numbers.filter(Boolean).map(number => ({scope, number}));
       return {kind: item.kind, status: item.status, timings: item.timings?.slice(), starts_on: item.starts_on, ends_on: item.ends_on,
         origin: item.origin && {...originFor(item)}, _needsReconfirm: item._needsReconfirm, targets, stale,
-        value: stale ? undefined : currentValue(item, rows)};
+        value: !stale || stale === "amount" ? currentValue(item, rows) : undefined};
     });
     const viewSource = grid.viewSource?.();
     return {lines, prep_groups, mixes, mixNumbers, instructions, rows, viewSource, displayCurrent: grid.displayScope(),
@@ -1767,10 +1795,10 @@ function rxPrepEditor(grid, unmark) {
     const nodes = [];
     grid.instructions.forEach((item, index) => {
       const {stale, positions} = model.instructions[index];
-      const problem = stale === "pca" ? "関連する注射指示を再確認" :
+      const problem = stale === "amount" ? "保存前に配合量を確認" : stale === "pca" ? "関連する注射指示を再確認" :
         stale === "course" ? "用法・期間を再確認" : stale ? "対象を再確認" : "";
       if (problem) flaggedTargets.set(item, {problem, change: model.instructions[index].item.stale});
-      const needs = rxIxNeedsConfirm(item);
+      const needs = stale === "amount" || rxIxNeedsConfirm(item);
       const target = item._scope === "prescription" ? "処方全体" : item._scope === "rp" ?
         item._rps.map(rp => "剤" + rp.number).join("・") : [...positions].map(n => n + "行目").join("・");
       const label = stale ? rxInstructionLine((RX_IX_KINDS[item.kind] || "追加指示").split("（")[0], problem) :
@@ -1841,6 +1869,12 @@ function rxPrepEditor(grid, unmark) {
       return "対象の組を特定できません。組を作り直しても指示は戻りません。原本を確認し、「この指示を外す」を選んで入力し直してください。";
     }
     if (hasUnnamedTarget(item)) return unnamedWarning(editing);
+    if (item._scope === "mix") {
+      const {checkRatios, numbers} = grid.mixPlan();
+      const mix = item._preps.find(prep => checkRatios.has(prep));
+      if (mix) return (editing ? "「やめる」で戻り、" : "") +
+        `「${rxMixLabel(mix.mix_no, numbers)}」を開いて原本の比率を確認し、「入力に反映」を押してください。`;
+    }
     return editing ?
       "対象の薬・分量・服用時点を原本と照合してください。変更を取り消す場合は「やめる」で戻り、対象を元に戻します。変更する場合は「この指示を外す」を選び、指示を入力し直してください。" :
       "対象の薬や分量が変わったか、服用時点を確認できません。原本に戻すか、指示を外して入力し直してください。";
@@ -1894,6 +1928,7 @@ function rxPrepEditor(grid, unmark) {
         duplicate: "対象と適用期間、服用時点が同じ指示の重複を確認してください。",
         diluent: "調製方法と希釈液の加え方を照合し、希釈液の量と対象の薬を確認してください。",
         components: "各薬の配合量・単位・役割を原本と照合してください。",
+        mix_recheck: "外用混合の確認内容が変わりました。原本の処方量と配合量をもう一度確認してください。",
         total_volume: "採取量・希釈液量と仕上がり液量を確認してください。",
         finish_quantity: "各薬の量と仕上がり量を確認してください。",
         containers: "仕上がり量と容器数・1容器分の量を確認してください。",
@@ -2163,7 +2198,11 @@ function rxPrepEditor(grid, unmark) {
     const statusSelect = rxSelect("ix_status", {"": "状態を選択", ...RX_IX_STATES}, existing?._needsReconfirm ? "" : existing?.status);
     const change = existing && changedTarget(existing, rows);
     const blocked = existing && (unsupported(existing) ? unreadableWarning : change === "target" ? targetWarning(existing, true) : "");
-    if (component) {
+    if (component && (component.recheck || change === "amount") && existing && topicalMaterial(existing, component.source.dataset.key)) {
+      // The review identifies the material even when only part of an RP is
+      // mixed and there is no entry for the whole group in the dispensing view.
+      if (blocked || change && change !== "amount" || !targetRows(existing, rows).includes(component.source)) return;
+    } else if (component) {
       const model = rxDoseProjection(grid.displayRx());
       const entry = rxMixtureEntries(model).active.get(grid.instructions.indexOf(existing) + 1);
       if (blocked || !model.index.current() || !entry?.editable || !entry.rows.some(r => r.source === component.source)) return;
@@ -2488,7 +2527,10 @@ function rxPrepEditor(grid, unmark) {
     // A component can disappear while the selection is edited. Keep the stable
     // instruction input for validation and resuming an unfinished edit.
     const material = component && grid.instructionInput.rxMaterial(component);
-    if (material) return material;
+    if (material) {
+      if (component.warning) warn(component.warning, material);
+      return material;
+    }
     if (change === "pca" && control) warn(pcaMessage(existing), control);
     else if (Object.hasOwn(RX_PRN_INTERVALS, part) && control) warn(intervalWarning, control);
     else grid.instructionInput.focus();

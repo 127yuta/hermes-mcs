@@ -143,7 +143,8 @@ function rxViewReference(grid, ref, submitted) {
   const at = member && {timing, member: source(member)};
   const item = number && (submitted ? submitted.references : grid.instructions)[number - 1];
   // A material of a mixture is one field of its instruction.
-  if (ref.component) return {item, kind: "instructions", component: source(ref.component), field: ref.field};
+  if (ref.component) return {item, kind: "instructions", component: source(ref.component), field: ref.field,
+    recheck: Boolean(submitted)};
   if (number) return {item, kind: "instructions", rule: ref.rule, ...at};
   const kind = group ? "prep_groups" : "mixes";
   const index = group?.group_no ?? mix?.mix_no;
@@ -220,7 +221,8 @@ function rxInputTarget(grid, ref) {
         item.timings?.length && !item.timings.includes(ref.timing))) return null;
     const {component, field} = ref;
     if (component) return input && grid.table.contains(component) ? {input, open: restore =>
-      grid.openInstruction(item.kind, null, item, null, {source: component, field, restore})} : null;
+      grid.openInstruction(item.kind, null, item, null, {source: component, field, restore,
+        recheck: ref.recheck, warning: ref.warning})} : null;
     return input && {input, open: () => grid.openInstruction(item.kind, null, item,
       item.kind === "packing" && item.status === "confirmed" ? "packing" : null)};
   }

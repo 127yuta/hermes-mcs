@@ -1,0 +1,23 @@
+{
+  "category": "fixed",
+  "title": "前回の定期を選んだときに、間にある別の処方と転院の発効日を表示",
+  "summary": "前回の定期処方の後に臨時の処方や区分が未入力の処方があれば、処方ごとに薬名と元の行を確認できます。転院のために保留した薬には記録で確認できた発効日と薬剤師の指定を表示します。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "転院の指定だけがある定期処方は、全行を写しても区分を選び直す必要はありません。転院の指定は写しません。",
+    "日数を訂正して薬を別の剤に分けたときも、元の薬と用法・用量が変わらず、対象が一つに決まれば転院の指定が残ります。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_change_reasons.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_rx_batches.js",
+    "tests/homecare/test_pharmacy_regular_history.py",
+    "tests/views/local_chat_dom/suites/rx_change_reasons.js",
+    "tests/views/local_chat_dom/suites/rx_day_groups.js",
+    "tests/views/local_chat_dom/suites/rx_previous_do.js",
+    "tests/views/local_chat_dom/suites/rx_residual_evidence.js",
+    "docs/specs/pharmacy-next-regular-disclosure.md",
+    "docs/guides/manual/prescriptions.md"
+  ]
+}

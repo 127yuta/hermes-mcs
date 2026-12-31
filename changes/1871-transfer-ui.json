@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "転院後に次回の定期処方で確認する薬を指定",
+  "summary": "確定権限のある薬剤師が処方の行で転院と発効日を指定すると、その薬だけ次回の見通しに「次回要確認」と発効日が表示されます。転院だけで薬を中止せず、ほかの薬の扱いも変えません。",
+  "upgrade": "設定の変更は不要です。薬剤師本人がサインインし、対象薬の「臨時・変更を指定」から「転院（次回要確認）」を選びます。",
+  "details": ["登録済みの処方では訂正画面で発効日を直したり、転院の指定を撤回したりできます。入院、転居、処方元の変更から転院を推定しません。"],
+  "refs": ["mcs/views/local_chat/pharmacy_change_reasons.js", "mcs/views/local_chat/pharmacy_registration.js", "mcs/views/local_chat/pharmacy_history.js"]
+}

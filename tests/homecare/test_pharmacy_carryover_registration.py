@@ -113,6 +113,27 @@ class CarryoverRegistration(TestCase):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM pharmacy_prescriptions").fetchone()[0], 2)
         self.assertEqual(self.confirm(record)["version"], record["version"] + 1)
 
+    def test_preview_traces_only_the_dates_actually_adopted_before_a_future_transfer(self):
+        from test_pharmacy_transfer_continuation import transfer
+
+        self.old = self.w.update(self.old, lines=self.old["lines"], prep_groups=[], mixes=[],
+                                 medication_changes=[transfer(1, "2026-12-15"), transfer(2, "2026-12-16")])
+        params = self.declared(self.adopted(lines=(1,)))
+        data = dict(values=self.values(), entry_summary=True, next_regular_outlook=True)
+        before = self.db.total_changes
+        rows = self.w.write("prescription.preview", {**data, **params})["next_regular_outlook"]
+        manual = self.w.write("prescription.preview", data)["next_regular_outlook"]
+        self.assertEqual(self.db.total_changes, before)
+        self.assertEqual(rows["status"], "ready", rows)
+        self.assertEqual(manual["status"], "ready", manual)
+        self.assertEqual([r.get("transfer_on") for r in manual["details"]], [None, None])
+        self.assertEqual([r.get("transfer_on") for r in rows["details"]], ["2026-12-15", None])
+        saved = self.create(self.body(self.adopted(lines=(1,))))
+        after = self.w.write("prescription.preview", {
+            "id": saved["prescription_id"], "expected_version": saved["version"], "values": {"note": "合成"},
+            "next_regular_outlook": True, "entry_summary": True})["next_regular_outlook"]
+        self.assertEqual([r.get("transfer_on") for r in after["details"]], ["2026-12-15", None])
+
     def test_registration_and_confirmation_in_one_transaction(self):
         record = self.create(self.body(confirm_periods=True))
         self.assertEqual(record["version"], 2)

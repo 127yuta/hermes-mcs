@@ -282,11 +282,14 @@ class StaffReconciliation(TestCase):
         evidence, compared = self.views(new)
         count, = evidence["counts"]
         self.assertEqual((count["quantity"], count["remaining"], len(count["uses"])), (14, 0, 1))
-        # 手元の7日を使っても、21日からさらに引いて14日にはしない。予定は手元分を含む28日。
+        # 手元の7日を使っても、21日からさらに引いて14日にはしない。期間の選択がないAだけを保留する。
         # 照会と残薬の記録は結び付けていないので、Aの行は「残薬の確認が必要」のまま。
         self.assertEqual([(line["original_days"], line["effective_days"], line["active_days"], line["planned_days"],
                            line["disp_days"], line["reasons"]) for line in evidence["reconciliation"]["lines"]],
-                         [(28, 21, 7, 28, None, ["residual_item_unconfirmed"]), (28, 28, None, 28, None, [])])
+                         [(28, 21, 7, None, None, ["residual_item_unconfirmed"]), (28, 28, None, 28, None, [])])
+        a, b = evidence["reconciliation"]["lines"]
+        self.assertEqual((a["course_decision"]["status"], a["started_on"], a["ended_on"]), ("review", None, None))
+        self.assertNotIn("course_decision", b)
         first, second = self.days(compared)
         self.assertEqual({role: first[role] for role in ("paper_qr", "original", "saved", "notebook_actual")},
                          {"paper_qr": 28, "original": 28, "saved": 21, "notebook_actual": 28})
