@@ -16,6 +16,7 @@ import pharmacy_expected
 import pharmacy_instruction_diff as instruction_diff
 import pharmacy_instruction_store as instruction_store
 import pharmacy_instructions as instruction_rules
+from pharmacy_medication_changes import dose_changes
 import pharmacy_prescriptions
 from pharmacy_settings import SETTINGS
 from pharmacy_staff import require_pharmacist
@@ -41,8 +42,9 @@ def content_digest(rx):
                                       "prescriber", "lines", "prep_groups", "mixes")]
     if rx.get("instructions"):
         content.append(rx["instructions"])
-    if rx.get("medication_changes"):
-        content.append({"medication_changes": rx["medication_changes"]})
+    # A transfer note only asks for a check next time; it changes nothing dispensed or taken.
+    if changes := dose_changes(rx.get("medication_changes")):
+        content.append({"medication_changes": changes})
     # Prescriptions without a sealed paper keep their original byte sequence.
     if work_digest := (rx.get("paper_origin") or {}).get("work_digest"):
         content.append(work_digest)
