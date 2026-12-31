@@ -206,8 +206,11 @@ def _saved_inputs(db, rx, *, changes=(), peers=(), restoring=False):
 
 
 def _same_normal(db, source, version):
-    """写した版の監査と照合する。期間確定などで版だけ進んでも、別の版を写し元にしない。"""
+    """写した版の監査と照合する。期間確定などで版だけ進んでも、別の版を写し元にしない。
+
+    転院の記録は薬や包装を変えないので、後からの追記や撤回では別の版と扱わない。"""
     from pharmacy_change_impact import archived_prescriptions
+    from pharmacy_medication_changes import dose_changes
 
     old = archived_prescriptions(db, source, version).get(version)
     if not old or old.get("onetime") is not None or old.get("voided_at") is not None:
@@ -215,7 +218,8 @@ def _same_normal(db, source, version):
     fields = ("source_id", "institution", "department", "issued_on", "prescription_kind", "prep_groups", "mixes")
     lines = [{k: v for k, v in line.items() if k != "position"} for line in source["lines"]]
     return (all(old.get(k) == source.get(k) for k in fields) and old["lines"] == lines
-            and all(old.get(k, []) == source.get(k, []) for k in ("instructions", "medication_changes")))
+            and old.get("instructions", []) == source.get("instructions", [])
+            and dose_changes(old.get("medication_changes")) == dose_changes(source.get("medication_changes")))
 
 
 def _check_remake(db, before, rx, marker):
