@@ -1,13 +1,16 @@
 """紙の特殊日程を転記するまでの残薬換算・継続案。すべて合成の処方。"""
 from copy import deepcopy
+from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from homecare_records import InvalidFields
 from homecare_store import Conflict
 from pharmacy_carryover_evidence import Evidence
 import pharmacy_regular_continuation as continuation
 from pharmacy_residual_adjustments import conversion_courses
 from pharmacy_residuals import _plan, day_reasons
 from pharmacy_rp_split_plan import _amount
+from pharmacy_rp_split_review import _check_shortening
 
 
 HOLD = "paper_schedule_untranscribed"
@@ -48,6 +51,421 @@ def test_untranscribed_only_on_original_line():
     assert day_reasons(rx) == ["", ""]
     rx["copy_origin"] = {"kind": "previous_do"}
     assert day_reasons(rx) == ["", ""]
+
+
+class PaperScheduleNoticeTests(TestCase):
+    def test_on_off_day_source_notes_hold_only_the_untranscribed_drug(self):
+        for text in ("１日服用１日休み", "7日服用7日休止"):
+            with self.subTest(text=text):
+                rx = _rx(text)
+                original = deepcopy(rx)
+                self.assertEqual(day_reasons(rx, proposed_days=21), [HOLD, ""])
+                self.assertEqual(rx, original)
+
+    def test_visit_and_pharmacy_closure_source_notes_do_not_hold(self):
+        for text in ("来週受診", "薬局は7日休み", "14日間休まず服用", "1月3日休診", "1/31までに受診",
+                     "次回1/31までに受診", "1/31までに再診"):
+            with self.subTest(text=text):
+                self.assertEqual(day_reasons(_rx(text)), ["", ""])
+
+    def test_cycle_lengths_and_start_side_must_be_confirmed_for_the_original_drug(self):
+        for note in ("7日服用7日休止", "7日服用、7日休薬", "朝食後7日服用7日休薬"):
+            rx = _rx(note)
+            row = rx["lines"][0]
+            row.update(started_on="2027-01-01", ended_on="2027-01-14", timings=["morning"])
+            row["direction"]["supplements"] = [{"kind": "5", "text": note}]
+            self.assertEqual(day_reasons(rx), [HOLD, ""])
+            row["direction"]["supplements"] = []
+            value = {"pattern": "cycle", "on_days": 7, "off_days": 7, "phase": "on"}
+            rule = {"kind": "schedule", "targets": [{"scope": "rp", "number": 1}],
+                    "status": "confirmed", "value": value}
+            rx["instructions"] = [rule]
+            self.assertEqual(day_reasons(rx), ["schedule", ""])
+            for change in ({"on_days": 1}, {"off_days": 6}, {"phase": "unknown"}):
+                with self.subTest(note=note, change=change):
+                    rule["value"] = dict(value, **change)
+                    self.assertEqual(day_reasons(rx), [HOLD, ""])
+
+    def test_repeating_course_checks_its_count_times_and_lengths_together(self):
+        for text, matched in (("14日間服用7日間休薬を繰り返す", True), ("1日2回朝夕食後14日間服用7日間休薬", True),
+                              ("1日1回朝夕食後14日間服用7日間休薬", False), ("1日2回朝昼食後14日間服用7日間休薬", False),
+                              ("1日2回朝夕食後14日間服用8日間休薬", False), ("毎日朝夕食後14日間服用7日間休薬", False)):
+            with self.subTest(text=text):
+                rx = _rx(text)
+                rx["lines"][0].update(started_on="2027-01-04", ended_on="2027-01-31", per_day=2, days=28,
+                                      timings=["morning", "evening"], usage="1日2回朝夕食後")
+                self.assertEqual(day_reasons(rx), [HOLD, ""])
+                rx["instructions"] = [dict(kind="schedule", targets=[dict(scope="line", number=1)], status="confirmed",
+                                           value=dict(pattern="cycle", on_days=14, off_days=7, phase="on"))]
+                self.assertEqual(day_reasons(rx), ["schedule" if matched else HOLD, ""])
+
+    def test_separate_non_calendar_supplements_do_not_block_shortening(self):
+        rx = _rx()
+        del rx["paper_origin"]
+        row = rx["lines"][0]
+        row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28, timings=["morning"])
+        for note in ("水で服用", "1/24まで、水で服用", "1/31までに受診", "多めの水で服用", "噛まずに服用",
+                     "1日1回1/24まで", "次回1/31までに受診", "1/31までに再診"):
+            row["direction"]["supplements"] = [dict(kind="5", text=note)]
+            _check_shortening(rx, {1: 21}, {1: {}})
+        for note in ("水で服用、隔日", "水で服用、夕食後", "1/31までに受診、1/31まで服用", "合成の補足",
+                     "1日2回1/24まで", "噛まずに服用、1/31までに終了", "1/31までに再診、隔日"):
+            with self.subTest(note=note), self.assertRaises(InvalidFields):
+                row["direction"]["supplements"] = [dict(kind="5", text=note)]
+                _check_shortening(rx, {1: 21}, {1: {}})
+
+    def test_original_finish_must_agree_with_the_recorded_and_proposed_end(self):
+        rx = _rx("1/14で終了")
+        rx["lines"][0].update(started_on="2027-01-01", ended_on="2027-01-14")
+        for days in (5, 9, 14):
+            self.assertEqual(day_reasons(rx, proposed_days=days), ["", ""])
+        self.assertEqual(day_reasons(rx, proposed_days=21), [HOLD, ""])
+        del rx["lines"][0]["ended_on"]
+        self.assertEqual(day_reasons(rx, proposed_days=14), [HOLD, ""])
+
+    def test_unmatched_course_in_a_longer_direction_stays_on_its_own_row(self):
+        for note in ("朝食後7日服用7日休止", "服薬は７日間内服後、７日間休止", "朝食後1/8で終了",
+                     "7日間服用後は7日休止", "7日間服用、次の7日間は休み",
+                     "7日投与7日お休み", "7日服用7日休", "７日服用７日休んで", "1/8で服用終了",
+                     "1/8服用終了", "薬局は土日休み、1/24服用終了"):
+            with self.subTest(note=note):
+                self.assertEqual(day_reasons(_rx(note)), [HOLD, ""])
+
+    def test_the_original_timing_and_deadline_must_both_match(self):
+        supply = dict(started_on="2027-01-11", ended_on="2027-01-31", days=21)
+        for note in ("朝食後1/31まで", "1/31まで服用してください", "朝食後1月31日で服用終了", "1日1回朝食後1/31まで"):
+            with self.subTest(note=note):
+                rx = _rx(note)
+                row = rx["lines"][0]
+                row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28, timings=["morning"])
+                self.assertEqual(day_reasons(rx), ["", ""])
+                _check_shortening(rx, {1: 21}, {1: {"supply": supply}})
+                with self.assertRaises(InvalidFields):
+                    _check_shortening(rx, {1: 21}, {1: {}})
+                if "朝" in note:
+                    row["usage"] = "1日1回朝食前"
+                    self.assertEqual(day_reasons(rx), [HOLD, ""])
+                    row["usage"] = "1日1回朝食後"
+                    self.assertEqual(day_reasons(rx), ["", ""])
+                    for times in (["evening"], [], ["morning", "evening"]):
+                        row["timings"] = times
+                        self.assertEqual(day_reasons(rx), [HOLD, ""])
+                        with self.assertRaises(InvalidFields):
+                            _check_shortening(rx, {1: 21}, {1: {"supply": supply}})
+
+    def test_original_daily_deadline_does_not_match_an_alternate_day_course(self):
+        rx = _rx("毎日1/31まで")
+        row = rx["lines"][0]
+        row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28, timings=["morning"])
+        self.assertEqual(day_reasons(rx), ["", ""])
+        row["interval_days"] = 2
+        self.assertEqual(day_reasons(rx), [HOLD, ""])
+        del row["interval_days"]
+        rx["instructions"] = [dict(kind="schedule", targets=[dict(scope="line", number=1)],
+                                   status="confirmed", value=dict(pattern="every_other_day"))]
+        self.assertEqual(day_reasons(rx), [HOLD, ""])
+
+    def test_daily_dose_or_clock_in_the_original_is_not_a_measurement_reminder(self):
+        for text, hold in (("毎日朝食後に1錠服用", True), ("毎日朝8時に服用", True), ("連日投与", True),
+                           ("毎日血圧測定", False), ("毎日朝食後に体温測定", False)):
+            for source in ("same_field", "separate_fields", "comment"):
+                with self.subTest(text=text, source=source):
+                    rx = _rx(text + "、1/24まで" if source == "same_field" else "1/24まで")
+                    row = rx["lines"][0]
+                    row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28, interval_days=2,
+                               timings=["morning"], per_day=1, usage="1日1回朝食後")
+                    if source == "separate_fields":
+                        rx["paper_origin"]["lines"][0]["usage"] = text
+                    if source == "comment":
+                        row["comment"] = text
+                    if hold:
+                        with self.assertRaises(InvalidFields):
+                            _check_shortening(rx, {1: 21}, {1: {}})
+                    else:
+                        _check_shortening(rx, {1: 21}, {1: {}})
+
+    def test_morning_and_evening_remain_one_timing_group_before_the_end_date(self):
+        for text in ("朝、夕食後、1/24まで", "朝、夕食後1/24まで", "1日2回、朝夕食後、1/24まで"):
+            with self.subTest(text=text):
+                rx = _rx(text)
+                row = rx["lines"][0]
+                row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28,
+                           timings=["morning", "evening"], per_day=2, usage="1日2回朝夕食後")
+                _check_shortening(rx, {1: 21}, {1: {}})
+                row.update(timings=["morning"], per_day=1, usage="1日1回朝食後")
+                with self.assertRaises(InvalidFields):
+                    _check_shortening(rx, {1: 21}, {1: {}})
+
+    def test_daily_instruction_and_recorded_slot_survive_a_separate_deadline(self):
+        for source in ("same_field", "separate_fields", "comment", "supplement"):
+            for text, daily, spaced in (("連日投与", True, False), ("毎日服用すること", True, False),
+                                        ("毎日朝食後に服用すること", True, False), ("朝食後に投与", True, True),
+                                        ("夕食後に服用すること", False, False), ("1日2回服用すること", False, False)):
+                with self.subTest(source=source, text=text):
+                    note = text + "、1/24まで"
+                    rx = _rx(note if source == "same_field" else "1/24まで")
+                    row = rx["lines"][0]
+                    row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28,
+                               timings=["morning"], per_day=1, usage="1日1回朝食後")
+                    if source == "separate_fields":
+                        rx["paper_origin"]["lines"][0]["usage"] = text
+                    elif source == "comment":
+                        row["comment"] = note
+                    elif source == "supplement":
+                        row["direction"]["supplements"].append(dict(kind="5", text=note))
+                    for gap, allowed in ((1, daily), (2, spaced)):
+                        if gap == 2:
+                            row["interval_days"] = gap
+                        if allowed:
+                            _check_shortening(rx, {1: 21}, {1: {}})
+                        else:
+                            with self.assertRaises(InvalidFields):
+                                _check_shortening(rx, {1: 21}, {1: {}})
+
+    def test_daily_deadline_checks_both_spacing_fields_but_allows_changes_in_amount(self):
+        note = "毎日朝食後1/24まで"
+        amounts = [dict(quantity=dict(amount=n, unit="錠", basis="product", meaning="single"))
+                   for n in ("2", "1")]
+        taper = [dict(amounts[0], starts_on="2027-01-04", ends_on="2027-01-12"),
+                 dict(amounts[1], starts_on="2027-01-13", ends_on="2027-01-24")]
+        for source in ("paper", "comma", "separate_fields", "supplement", "comment"):
+            with self.subTest(source=source):
+                rx = _rx(note if source == "paper" else "")
+                original = rx["paper_origin"]["lines"][0]
+                if source == "comma":
+                    original["usage_supplements"][0]["text"] = "毎日朝食後、1/24まで"
+                if source == "separate_fields":
+                    original["usage"] = "連日朝食後"
+                    original["usage_supplements"][0]["text"] = "1/24まで"
+                row = rx["lines"][0]
+                row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28,
+                           timings=["morning"], per_day=1, usage="1日1回朝食後")
+                supplements = row["direction"]["supplements"]
+                if source == "supplement":
+                    supplements.append(dict(kind="5", text=note))
+                if source == "comment":
+                    row["comment"] = note
+                _check_shortening(rx, {1: 21}, {1: {}})
+                row["interval_days"] = 2
+                with self.assertRaises(InvalidFields):
+                    _check_shortening(rx, {1: 21}, {1: {}})
+                del row["interval_days"]
+                supplements.append(dict(kind="3", text="隔日"))
+                with self.assertRaises(InvalidFields):
+                    _check_shortening(rx, {1: 21}, {1: {}})
+                supplements.pop()
+                for pattern, steps in (("alternating", amounts), ("titration", taper)):
+                    rx["instructions"] = [dict(kind="schedule", status="confirmed",
+                                               targets=[dict(scope="line", number=1)],
+                                               starts_on="2027-01-04", ends_on="2027-01-24",
+                                               value=dict(pattern=pattern, steps=steps))]
+                    _check_shortening(rx, {1: 21}, {1: {}})
+                rx["instructions"][0]["value"]["steps"] = [taper[0], dict(taper[1], starts_on="2027-01-14")]
+                with self.assertRaises(InvalidFields):
+                    _check_shortening(rx, {1: 21}, {1: {}})
+
+    def test_deadline_with_a_count_cannot_supply_unrecorded_timings(self):
+        rx = _rx("1日1回1/31まで")
+        row = rx["lines"][0]
+        row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28)
+        for slots, reason in (([], HOLD), (["morning", "evening"], HOLD), (["morning"], "")):
+            row["timings"] = slots
+            self.assertEqual(day_reasons(rx), [reason, ""])
+        row["usage"] = "1日2回朝夕食後"
+        self.assertEqual(day_reasons(rx), [HOLD, ""])
+
+    def test_qr_timing_is_checked_for_conversion_and_shortening_even_without_a_deadline(self):
+        for source in ("usage", "supplement"):
+            for text, allowed in (("毎日夜8時に服用", False), ("夕食後に服用すること", False),
+                                  ("1日2回", False), ("朝食前", False), ("毎日朝食後に1錠服用", True),
+                                  ("毎日血圧を測定", True), ("毎日朝8時に体温測定", True)):
+                with self.subTest(source=source, text=text):
+                    rx = _rx(text if source == "supplement" else "")
+                    if source == "usage":
+                        rx["paper_origin"]["lines"][0]["usage"] = text
+                    rx["lines"][0].update(started_on="2027-01-01", ended_on="2027-01-31", days=31,
+                                          timings=["morning"], per_day=1, usage="1日1回朝食後")
+                    self.assertEqual(day_reasons(rx), ["" if allowed else HOLD, ""])
+                    if allowed:
+                        _check_shortening(rx, {1: 21}, {1: {}})
+                    else:
+                        with self.assertRaises(InvalidFields):
+                            _check_shortening(rx, {1: 21}, {1: {}})
+                        _check_quantity_only(rx)
+
+    def test_no_recorded_timings_do_not_hide_a_clock_or_an_inconsistent_original(self):
+        for note, reason in (("毎日朝食後", ""), ("毎日朝8時に服用", HOLD), ("1日2回朝食後", HOLD),
+                             ("毎日朝食後、1/31まで", HOLD)):
+            with self.subTest(note=note):
+                rx = _rx(note)
+                row = rx["lines"][0]
+                row.update(started_on="2027-01-01", ended_on="2027-01-31", days=31)
+                self.assertEqual(day_reasons(rx), [reason, ""])
+                row.update(usage="朝食前")
+                self.assertEqual(day_reasons(rx), [HOLD, ""])
+                with self.assertRaises(InvalidFields):
+                    _check_shortening(rx, {1: 21}, {1: {}})
+
+    def test_each_drug_has_one_meal_phase_per_timing_across_all_its_fields(self):
+        for field in ("comment", "supplement", "qr_usage", "qr_same_field", "comment_only"):
+            for note in ("朝食前", "朝食後", "朝食直前"):
+                with self.subTest(field=field, note=note):
+                    rx = _rx("朝食前")
+                    line = rx["lines"][0]
+                    line.update(started_on="2027-01-04", ended_on="2027-01-31", days=28,
+                                timings=["morning"], per_day=1, usage="1日1回")
+                    source = rx["paper_origin"]["lines"][0]
+                    if field == "comment":
+                        line["comment"] = note
+                    elif field == "supplement":
+                        line["direction"]["supplements"] = [dict(kind="5", text=note)]
+                    elif field == "qr_usage":
+                        source["usage"] = note
+                    elif field == "qr_same_field":
+                        source["usage_supplements"][0]["text"] += "、" + note
+                    else:
+                        del rx["paper_origin"]
+                        line["comment"] = "朝食前、" + note
+                    if note == "朝食前":
+                        self.assertEqual(day_reasons(rx), ["unconfirmed" if field == "supplement" else "", ""])
+                        _check_shortening(rx, {1: 21}, {1: {}})
+                    else:
+                        self.assertEqual(day_reasons(rx), ["schedule" if field == "comment_only" else HOLD, ""])
+                        with self.assertRaises(InvalidFields):
+                            _check_shortening(rx, {1: 21}, {1: {}})
+                        _check_quantity_only(rx)
+                    _check_shortening(rx, {2: 10}, {2: {}})
+
+    def test_unresolved_meal_sequences_are_not_treated_as_contact_notes(self):
+        for text in ("朝食前・朝食後", "朝食前と朝食後", "朝食前 朝食後", "朝食前／朝食後",
+                     "朝食前および朝食後", "朝食前ならびに朝食後", "朝食前か朝食後", "朝食前又は朝食後",
+                     "朝食前もしくは朝食後", "朝食前か朝食後のいずれか", "朝食前と朝食後の2回", "①朝食前②朝食後",
+                     "1日1回朝食前・1日2回朝食後", "朝食前・朝食後1/31まで"):
+            for field in ("usage", "comment", "original"):
+                with self.subTest(field=field, text=text):
+                    rx = _rx(text if field == "original" else "朝食前")
+                    line = rx["lines"][0]
+                    line.update(started_on="2027-01-04", ended_on="2027-01-31", days=28,
+                                timings=["morning"], per_day=1, usage="1日1回")
+                    if field != "original":
+                        line[field] = text
+                    self.assertEqual(day_reasons(rx), [HOLD, ""])
+                    with self.assertRaises(InvalidFields):
+                        _check_shortening(rx, {1: 21}, {1: {}})
+                    _check_quantity_only(rx)
+                    _check_shortening(rx, {2: 10}, {2: {}})
+
+        for text in ("朝食前・朝食後に血圧測定", "朝食前および朝食後に血圧測定", "朝食前か朝食後に来局"):
+            with self.subTest(contact=text):
+                rx = _rx("朝食前")
+                rx["lines"][0].update(timings=["morning"], per_day=1, usage="1日1回", comment=text)
+                self.assertEqual(day_reasons(rx), ["", ""])
+                _check_shortening(rx, {1: 21}, {1: {}})
+
+    def test_original_meal_requires_consistent_times_and_count_in_the_registered_usage(self):
+        for usage in ("1日2回", "毎日夜8時に服用", "1日1回夜8時", "1日1回朝食前、1/31まで", "朝食前に1錠服用"):
+            with self.subTest(usage=usage):
+                rx = _rx("朝食後")
+                rx["lines"][0].update(timings=["morning"], per_day=1, usage=usage)
+                self.assertEqual(day_reasons(rx), [HOLD, ""])
+                with self.assertRaises(InvalidFields):
+                    _check_shortening(rx, {1: 7}, {1: {}})
+
+    def test_shortening_checks_meal_phase_without_a_structured_schedule(self):
+        for source in ("comment", "supplement"):
+            for note in ("朝食前", "朝食前、1/24まで", "朝食前1/24まで", "朝食後、1/24まで"):
+                with self.subTest(source=source, note=note):
+                    rx = _rx("")
+                    del rx["paper_origin"]
+                    row = rx["lines"][0]
+                    row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28,
+                               timings=["morning"], per_day=1, usage="1日1回朝食後")
+                    if source == "comment":
+                        row["comment"] = note
+                    else:
+                        row["direction"]["supplements"] = [dict(kind="5", text=note)]
+                    if note == "朝食後、1/24まで":
+                        _check_shortening(rx, {1: 21}, {1: {}})
+                    else:
+                        with self.assertRaises(InvalidFields):
+                            _check_shortening(rx, {1: 21}, {1: {}})
+                    _check_shortening(rx, {2: 10}, {2: {}})
+
+    def test_only_a_matching_daily_note_can_be_used_to_convert_quantity_into_days(self):
+        rx = _rx()
+        del rx["paper_origin"]
+        row = rx["lines"][0]
+        row.update(started_on="2027-01-01", ended_on="2027-01-14")
+        for note in ("1/14で終了", "1月14日まで服用", "薬局は7日休み", "来週受診"):
+            with self.subTest(note=note):
+                row["comment"] = note
+                self.assertEqual(day_reasons(rx), ["", ""])
+        for note in ("1/8で終了", "1/8まで", "隔日", "朝食後7日服用7日休止", "1日服用1日休み"):
+            with self.subTest(note=note):
+                row["comment"] = note
+                self.assertEqual(day_reasons(rx), ["schedule", ""])
+        row["comment"] = "1/14で終了"
+        self.assertEqual(day_reasons(rx, proposed_days=21), ["schedule", ""])
+
+    def test_separate_timing_and_deadline_preserve_quantity_only_for_the_affected_drug(self):
+        for source in ("comment", "qr", "qr_fields"):
+            for text, allowed in (("夕食後に服用すること", False), ("毎日夜8時に服用", False),
+                                  ("毎日8:00", False), ("1日2回服用すること", False),
+                                  ("毎日朝食後に1錠服用", True), ("朝食後に服用すること", True),
+                                  ("毎日朝食後に体温測定", True), ("毎日服用すること", True)):
+                with self.subTest(source=source, text=text):
+                    note = text + "、1/31まで"
+                    rx = _rx(note if source == "qr" else "1/31まで")
+                    row = rx["lines"][0]
+                    row.update(started_on="2027-01-01", ended_on="2027-01-31", days=31,
+                               timings=["morning"], per_day=1, usage="1日1回朝食後")
+                    if source == "comment":
+                        del rx["paper_origin"]
+                        row["comment"] = note
+                    elif source == "qr_fields":
+                        rx["paper_origin"]["lines"][0]["usage"] = text
+                    reason = "schedule" if source == "comment" else HOLD
+                    self.assertEqual(day_reasons(rx), ["" if allowed else reason, ""])
+                    if not allowed:
+                        _check_quantity_only(rx)
+
+    def test_an_end_in_the_original_and_the_entered_line_does_not_override_an_instruction(self):
+        rx = _rx("1/10で終了")
+        rx["lines"][0].update(started_on="2027-01-04", ended_on="2027-01-10", days=7, timings=["morning"])
+        rule = dict(kind="schedule", targets=[dict(scope="line", number=1)], status="confirmed",
+                    ends_on="2027-01-12", value=dict(pattern="daily"))
+        rx["instructions"] = [rule]
+        self.assertEqual(day_reasons(rx), [HOLD, ""])
+        rule["ends_on"] = "2027-01-10"
+        self.assertEqual(day_reasons(rx), ["", ""])
+
+    def test_shortening_without_a_period_keeps_the_original_or_supplement_limit(self):
+        for source in ("paper", "supplement"):
+            for note in ("1/31で終了", "1月31日終了", "1/31に終了", "1/31で服用終了", "7日間服用した後7日間休み"):
+                with self.subTest(source=source, note=note):
+                    rx = _rx(note)
+                    row = rx["lines"][0]
+                    row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28, timings=["morning"])
+                    if source == "supplement":
+                        del rx["paper_origin"]
+                        row["direction"]["supplements"] = [dict(kind="5", text=note)]
+                    with self.assertRaises(InvalidFields):
+                        _check_shortening(rx, {1: 21}, {1: {}})
+                    _check_shortening(rx, {2: 10}, {2: {}})
+                    if "終了" in note:
+                        supply = dict(started_on="2027-01-11", ended_on="2027-01-31", days=21)
+                        _check_shortening(rx, {1: 21}, {1: {"supply": supply}})
+
+    def test_closure_notices_do_not_hide_a_separate_period_limit(self):
+        for note in ("薬局は1/3まで休み", "薬局は日曜休み", "薬局は1週間休み", "デイサービスは7日休み"):
+            rx = _rx(note)
+            rx["lines"][0]["comment"] = note
+            self.assertEqual(day_reasons(rx), ["", ""])
+            rx["lines"][0]["comment"] += "、1/20終了"
+            self.assertEqual(day_reasons(rx), ["schedule", ""])
+
+    def test_stated_finish_date_source_note_holds_the_untranscribed_drug(self):
+        self.assertEqual(day_reasons(_rx("1/8で終了")), [HOLD, ""])
 
 
 def test_supplement_kinds_and_spacing():
@@ -266,7 +684,15 @@ def test_missing_draft_instructions_without_previous_match():
 
 
 def test_residual_quantity_preserved_without_days_or_end():
-    rx = _rx("休薬")
+    for note in ("休薬", "７日服用７日休止", "1/8で終了"):
+        _check_quantity_only(_rx(note))
+        manual = _rx("")
+        del manual["paper_origin"]
+        manual["lines"][0]["comment"] = note
+        _check_quantity_only(manual)
+
+
+def _check_quantity_only(rx):
     rx.update(institution="", department="", prescriber="", prep_groups=[], mixes=[])
     line = rx["lines"][0]
     line.update(started_on="2027-01-01", drug_name="合成薬A")

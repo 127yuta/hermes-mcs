@@ -753,6 +753,92 @@ class CourseScheduleTests(TestCase):
         self.assertTrue(_plan(_inst(value={"pattern": "every_other_day", "calendar_days": 5}),
                               starts_on="9999-12-30", ends_on=None)["truncated"])
 
+    def _assert_not_daily(self, note):
+        plan = _plan(comment=note)
+        self.assertEqual((plan["status"], plan["planned_doses"], plan["first_dose"]), ("unresolved", None, None))
+
+    def test_one_day_on_one_day_off_comment_is_not_counted_as_daily(self):
+        self._assert_not_daily("１日服用１日休み")
+
+    def test_seven_days_on_seven_days_off_comment_is_not_counted_as_daily(self):
+        self._assert_not_daily("7日服用7日休止")
+        self._assert_not_daily("服薬は７日間内服後、７日間休止")
+        for note in ("７日投与７日休み", "７日間服用した後７日間休み", "７日投与７日休薬",
+                     "7日間服用後は7日休止", "7日間服用、次の7日間は休み", "三日間は休薬",
+                     "7日投与7日お休み", "7日服用7日休", "７日服用７日休んで"):
+            self._assert_not_daily(note)
+
+    def test_cycle_notice_must_agree_with_the_confirmed_pattern_for_all_timings(self):
+        cycle = _inst(value={"pattern": "cycle", "on_days": 7, "off_days": 7, "phase": "on"})
+        for text in ("7日服用7日休止", "７日服用・７日休薬", "１週間内服、１週間休み", "朝食後7日服用7日休薬"):
+            with self.subTest(text=text):
+                for phase, count in (("on", 8), ("off", 7)):
+                    cycle["value"]["phase"] = phase
+                    self.assertEqual(_plan(cycle, comment=text, ends_on=_day(18))["planned_doses"], count)
+                for rule in (_inst(value={"pattern": "daily"}), _inst(value={"pattern": "every_other_day"}),
+                             dict(cycle, timings=["morning"]), dict(cycle, value=dict(cycle["value"], off_days=6))):
+                    plan = _plan(rule, comment=text, timings=["morning", "evening"], ends_on=_day(18))
+                    self.assertIn("free_text_non_daily", plan["unresolved_reasons"])
+                    self.assertIsNone(plan["planned_doses"])
+
+    def test_repeated_cycle_needs_every_day_and_the_same_phase(self):
+        on = _inst(value={"pattern": "cycle", "on_days": 3, "off_days": 2, "phase": "on"})
+        first = dict(on, ends_on=_day(6))
+        rest = dict(on, starts_on=_day(7), value=dict(on["value"], phase="off"))
+        note = "３日内服後に２日休む"
+        self.assertEqual(_plan(first, rest, comment=note)["planned_doses"], 5)
+        for second in (dict(on, starts_on=_day(7)), dict(rest, starts_on=_day(8))):
+            self.assertIn("free_text_non_daily", _plan(first, second, comment=note)["unresolved_reasons"])
+
+    def test_one_day_on_one_day_off_can_confirm_an_entered_two_day_interval(self):
+        note = "１日服用１日休み"
+        for plan in (_plan(comment=note, interval_days=2),
+                     _plan(_inst(value={"pattern": "every_other_day"}), comment=note)):
+            self.assertEqual(plan["planned_doses"], 4)
+
+    def test_end_notice_uses_the_instruction_end_and_not_the_original_row_end(self):
+        daily = dict(_inst(value={"pattern": "daily"}), ends_on=_day(8))
+        for note in ("1/8で終了", "１月８日まで", "2027-01-08で終了"):
+            for end in (None, _day(10)):
+                with self.subTest(note=note, row_end=end):
+                    self.assertEqual(_plan(daily, comment=note, ends_on=end)["planned_doses"], 5)
+        self.assertIsNone(_plan(daily, comment="1/10で終了")["planned_doses"])
+        computed = _inst(value={"pattern": "daily", "calendar_days": 5})
+        self.assertIsNone(_plan(computed, ends_on=None, comment="1/8で終了")["planned_doses"])
+
+    def test_dated_instruction_applies_when_splitting_without_a_structured_schedule(self):
+        row = dict(started_on=_day(4), ended_on=_day(10), days=7, comment="1/8で終了", timings=["morning"])
+        self.assertFalse(dose_schedule.fits_calendar_days(row, [], ["morning"], 4))
+        self.assertTrue(dose_schedule.fits_calendar_days(row, [], ["morning"], 5))
+        self.assertFalse(dose_schedule.fits_calendar_days(dict(row, comment="7日服用7日休止"), [], ["morning"], 5))
+        self.assertTrue(dose_schedule.fits_calendar_days(dict(row, comment="受付終了"), [], ["morning"], 5))
+
+    def test_visit_and_pharmacy_closure_notices_keep_the_daily_schedule(self):
+        for note in ("来週受診", "薬局は7日休み", "薬局は日曜休み", "薬局は1/3まで休み",
+                     "薬局は土日休み", "薬局は1週間休み", "デイサービスは7日休み", "7日間休まず服用", "1月3日休診"):
+            with self.subTest(note=note):
+                plan = _plan(comment=note)
+                self.assertEqual((plan["status"], plan["planned_doses"]), ("resolved", 7))
+
+    def test_timing_before_end_date_is_checked_with_the_same_daily_rules(self):
+        for text, count in (("朝食後1/10まで", 7), ("1/10まで服用してください", 7),
+                            ("夕食後1/10まで", None), ("朝食後1/9まで", None)):
+            with self.subTest(text=text):
+                self.assertEqual(_plan(comment=text)["planned_doses"], count)
+                direction = {"form": "1", "supplements": [{"kind": "5", "text": text}]}
+                self.assertEqual(_plan(direction=direction)["planned_doses"], count)
+
+    def test_stated_finish_date_must_match_the_recorded_end(self):
+        for text in ("1/8終了", "１月８日に終了", "2027-01-08で終了", "1/8で服用終了", "1月8日投与を終了"):
+            with self.subTest(text=text):
+                self.assertIsNone(_plan(comment=text)["planned_doses"])
+                self.assertEqual(_plan(comment=text, ends_on=_day(8))["planned_doses"], 5)
+        matched = _plan(comment="1/8で終了", ends_on=_day(8))
+        self.assertEqual((matched["status"], matched["planned_doses"], matched["ends_on"]), ("resolved", 5, _day(8)))
+        mismatched = _plan(comment="1/8で終了")
+        self.assertEqual((mismatched["status"], mismatched["planned_doses"], mismatched["ends_on"]),
+                         ("unresolved", None, _day(10)))
+
     def test_no_inferred_phase_or_end_from_issue_or_dispensing(self):
         rule = _inst(value={"pattern": "every_other_day"})
         for fields, reason in [({"starts_on": None, "issued_on": _day(4)}, "issue_day_not_start"),
