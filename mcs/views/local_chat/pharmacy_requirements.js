@@ -75,17 +75,22 @@ const contactDocSaves = new Map(), contactDocReads = new Map(), contactDocAsked 
 const contactDocSaved = patientId => contactDocSaves.get(patientId)?.count || 0;
 const contactDocSaveEnded = patientId =>
   contactDocSaves.set(patientId, {count: contactDocSaved(patientId) + 1, view: hc.view});
-// Per patient: a write whose outcome is unknown. It may still land, so an entry offers nothing before the reader has
-// checked again (``checked``), and says so beside a delivery that can be recorded after that. Only the write itself,
-// found in the history (``landed``), ends the doubt: any other change of the row may be somebody else's.
-// ``view``: the screen turn that has read it last.
+// A history row identifies a reversal by the original delivery ID. It cannot identify a delivery request:
+// another operator may have recorded exactly the same thing. Hold each missing receipt until its own retry
+// succeeds. No field or request key is persisted or offered to a different operator.
 const contactDocDoubts = new Map();
-// What was sent, for the person who sent it, while the server still knows its key. The same delivery sent again under
-// that key is stored once, even if the first one lands later.
-function contactDocResend(patientId) {
-  const doubt = contactDocDoubts.get(patientId), elapsed = Date.now() - doubt?.at;
-  return doubt?.sent.request_key && doubt.actor === hc.actor && doubt.user === hc.user &&
-    elapsed >= 0 && elapsed <= RESEND_WINDOW_MS ? doubt.sent : null;
+function contactDocResend(patientId, templateVersion) {
+  const doubt = contactDocDoubts.get(patientId);
+  if (!doubt?.deliveries || !hc.meta?.request_key_ops?.includes?.("delivered-document.record")) return [];
+  const now = Date.now();
+  // Keep the warning, but drop the form values once their key cannot be used.
+  const live = doubt.deliveries.filter(({at}) => now >= at && now - at <= RESEND_WINDOW_MS);
+  if (live.length !== doubt.deliveries.length) {
+    doubt.unkeyed = true;
+    doubt.deliveries = live;
+  }
+  return live.filter(({actor, user, sent}) => actor === hc.actor && user === hc.user &&
+    sent.values.template_version === templateVersion).map(entry => entry.sent);
 }
 // All four entries read their row through this. It notes who asked for the row and how many saves had finished by then,
 // so that an answer overtaken by a save or by another operator is read again instead of shown. The register reads its
@@ -117,25 +122,27 @@ async function refreshContactDocs(patientId, {heldOnly = false, checked = false}
   const doubt = contactDocDoubts.get(patientId);
   let latest, landed = false;
   try {
-    // The history first: a write found there is also in the row that is read after it.
+    // Look up the reversal first, then read the resulting status. A delivery receipt is never inferred from these rows.
     if (doubt) {
       const history = await api("hc/delivered-documents", {patient: patientId, doc_kind: CONTACT_DOC_KIND});
-      if (history?.patient_id !== patientId) throw new Error("contact_doc_history");
-      landed = history.items.some(item => item.patient_id === patientId && item.doc_kind === CONTACT_DOC_KIND && doubt.landed(item, doubt.sent));
+      if (history?.patient_id !== patientId || !Array.isArray(history.items)) throw new Error("contact_doc_history");
+      landed = doubt.landed && history.items.some(item => item.patient_id === patientId &&
+        item.doc_kind === CONTACT_DOC_KIND && doubt.landed(item));
     }
     const {contact_document: row} = await api("hc/pharmacy/cooperation/enrollment", {patient: patientId});
     if (inScope() && row?.patient_id === patientId && row.doc_kind === CONTACT_DOC_KIND &&
         ["version_unknown", "before_first_visit", "missing", "delivered", "redelivery_candidate"].includes(row.status) &&
         (row.status === "version_unknown" || validContactDocVersion(row.current_version))) latest = row;
   } catch { /* Leave the stale buttons unavailable until the result has been verified. */ }
+  const current = contactDocReads.get(patientId) === reading && reading.saves === contactDocSaved(patientId);
   if (contactDocReads.get(patientId) === reading) contactDocReads.delete(patientId);
-  if (doubt && latest && contactDocDoubts.get(patientId) === doubt) {
+  if (current && doubt && latest && contactDocDoubts.get(patientId) === doubt) {
     doubt.view = hc.view;
     doubt.checked ||= checked;
     // Taking a record back twice is refused by the server. Only a delivery can be recorded twice.
-    if (landed || checked && !doubt.repeatable) contactDocDoubts.delete(patientId);
+    if (landed || checked && doubt.landed) contactDocDoubts.delete(patientId);
     // A row that was asked for earlier may be the one from before the write.
-    if (landed) contactDocSaveEnded(patientId);
+    if (landed || checked) contactDocSaveEnded(patientId);
   }
   for (const update of apply) update(latest);
 }
@@ -149,10 +156,13 @@ function contactDocSlot(patientId, initial, current, render) {
   const draw = () => {
     const doubt = contactDocDoubts.get(patientId), offered = !doubt || doubt.checked;
     const child = offered && render(doc, refresh);
-    slot.hidden = offered && !child;
+    slot.hidden = !doubt && !child;
     slot.replaceChildren(...(!offered ? recheck("交付状況は要再確認です。直前の保存が反映されたか、まだ確認できません。少し待ってから再確認してください。") :
-      !child ? [] : doubt ? [...recheck("直前の保存は、まだ反映を確認できていません。" +
-        (canWriteNonclinical() ? "もう一度記録すると二重になることがあります。" : "")), child] : [child]));
+      [
+        ...(doubt ? recheck("保存結果が分からない交付があります。" +
+          (canWriteNonclinical() ? "もう一度記録すると二重になることがあります。" : "")) : []),
+        ...(child ? [child] : []),
+      ]));
   };
   function invalidate() {
     const asked = ++turn;
@@ -217,7 +227,7 @@ function contactDocSlot(patientId, initial, current, render) {
 }
 
 // A second entry point may be visible while the first one is waiting for a response.
-// ``landed(item, sent)``: whether an item of the history is what this request has sent.
+// Only a reversal can be confirmed from the history alone.
 function contactDocAction(patientId, label, reload) {
   const action = recordActions(label, reload);
   const submit = async (decide, options) => action.submit(async () => {
@@ -240,13 +250,23 @@ function contactDocAction(patientId, label, reload) {
         return error => {
           contactDocSaving.delete(patientId);
           contactDocSaveEnded(patientId);
-          const unknown = error?.code === "outcome_unknown", repeatable = op === "delivered-document.record";
-          const earlier = contactDocDoubts.get(patientId);
-          // A delivery in doubt stays so whatever becomes of a reversal.
-          if (unknown && earlier?.repeatable && !repeatable) contactDocDoubts.set(patientId, {...earlier, checked: false});
-          else if (unknown) contactDocDoubts.set(patientId, {landed, sent, repeatable, actor, user, checked: false,
-            at: sent.request_key && earlier?.sent.request_key === sent.request_key ? earlier.at : started});
-          else if (!error && earlier?.repeatable === repeatable) contactDocDoubts.delete(patientId);
+          const unknown = error?.code === "outcome_unknown", earlier = contactDocDoubts.get(patientId);
+          if (op === "delivered-document.record") {
+            const waiting = earlier?.deliveries || [];
+            // Only an exact resend uses the original object. Never restart its expiry on another lost reply.
+            const retry = waiting.find(entry => entry.sent === sent);
+            if (unknown) {
+              const deliveries = waiting.filter(entry => entry !== retry);
+              if (sent.request_key) deliveries.unshift(retry || {sent, actor, user, at: started});
+              contactDocDoubts.set(patientId, {deliveries, unkeyed: earlier?.unkeyed || !sent.request_key, checked: false});
+            } else if (!error && retry) {
+              earlier.deliveries = waiting.filter(entry => entry !== retry);
+              if (!earlier.deliveries.length && !earlier.unkeyed) contactDocDoubts.delete(patientId);
+            }
+          } else if (unknown) {
+            // Recheck the state after a reversal even if another delivery is still pending.
+            contactDocDoubts.set(patientId, {...(earlier?.deliveries ? earlier : {landed}), checked: false});
+          }
           // Said to anyone still on this patient's screen. Elsewhere it would seem to be about whoever is shown there;
           // the entries say it themselves when the patient is opened again.
           if (unknown && !closingSession && hc.enabled && hc.mode === mode && hc.patient === patientId && hc.user === user && canWriteNonclinical() &&
@@ -286,32 +306,35 @@ function contactDocDeliveryControl(patientId, doc, reload, options = {}) {
     method.value = "hand";
     const recipient = el("input", null, "", {type: "text", name: "recipient", maxLength: 100, placeholder: "例: 本人、家族"});
     const note = el("textarea", null, "", {name: "note", maxLength: 200, rows: 2});
-    const op = "delivered-document.record", last = contactDocResend(patientId);
-    const again = last?.values.template_version === templateVersion ? last.values : null;
+    const op = "delivered-document.record", pending = contactDocResend(patientId, templateVersion);
+    const again = pending[0]?.values;
+    let retry;
     if (again) for (const field of [day, method, recipient, note]) field.value = again[field.name];
     return {
       op,
       blocked: () => {
         if (button.disabled) return "下書きや設定の版を確認できるまで、交付は記録できません。";
-        if (again && contactDocResend(patientId) !== last) return "同じ番号で送り直せません。交付の履歴を確認してください。";
+        const live = contactDocResend(patientId, templateVersion);
+        if (pending.some(sent => !live.includes(sent))) return "同じ番号で送り直せません。交付の履歴を確認してください。";
       },
       body: answer => {
         const values = {
           patient_id: patientId, doc_kind: doc.doc_kind || CONTACT_DOC_KIND, template_version: templateVersion,
           delivered_on: answer.delivered_on, method: answer.method, recipient: answer.recipient, note: answer.note,
         };
-        if (again && Object.keys(values).every(name => again[name] === values[name])) return last;
+        retry = pending.find(sent => Object.keys(values).every(name => sent.values[name] === values[name]));
+        if (retry) return retry;
         const key = hc.meta?.request_key_ops?.includes?.(op) && newRequestKey();
         return key ? {values, request_key: key} : {values};
       },
-      landed: (item, {values}) => item.state === "active" && item.delivery_id > (doc.delivery_id || 0) &&
-        ["template_version", "delivered_on", "method", "recipient", "note"].every(name => (item[name] ?? "") === values[name]),
+      verify: data => !retry || (Number.isSafeInteger(data?.record?.delivery_id) && data.record.delivery_id > 0 &&
+        Object.keys(retry.values).every(name => (data.record[name] ?? "") === retry.values[name])),
       review: {
         title: label,
         fields: [rxPatient(patientId), ["文書", "連絡先と緊急時の注意事項の文書"], ["記録される版", `第${templateVersion}版`]],
         description: "患者・家族へ連絡先と緊急時の注意事項を説明して渡した事実を記録します（薬袋に記載した場合も同じ記録に残せます）。医師等への文書提供の記録とは別です。" +
-          (again ? "直前に送った内容を入れています。同じ内容のまま記録すれば、直前の保存が反映されても二重になりません。内容を変えると別の記録になります。" :
-            contactDocDoubts.has(patientId) ? "直前の保存が後から反映されると、二重の記録になります。" : ""),
+          (again ? "保存結果が分からない交付の内容を入れています。同じ内容なら同じ受付番号で送り直すため、二重になりません。別の内容は新しい交付になります。" :
+            contactDocDoubts.has(patientId) ? "前の送信が後から反映されると、二重の記録になります。" : ""),
         controls: [
           reviewField("渡した日（必須）", day),
           reviewField("渡し方", method),

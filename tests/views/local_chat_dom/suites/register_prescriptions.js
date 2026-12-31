@@ -1602,7 +1602,7 @@ async function checkContactDocOperators() {
     }
 
     // 4. The operator changes while a delivery is being saved: it is sent once, never announced as the next one's own,
-    //    and every entry then shows the record, whether the answer arrived or was lost.
+    //    and all entries require a recheck after a lost answer even if another record matches.
     for (const lost of [false, true]) for (const actors of [[2], [2, 1]]) {
       view = await mount();
       let finish;
@@ -1619,11 +1619,19 @@ async function checkContactDocOperators() {
       assert.equal(h.posts.length, 1);
       docs[1] = delivered; stored = contactDocStored(h.posts, 5); reads.length = 0;
       finish(); await saving; await settle();
-      stored = null;
       assert.equal(h.posts.length, 1);
-      for (const value of text()) assert.doesNotMatch(value, /未交付/);
-      for (const slot of slots().slice(0, 3)) assert.match(content(slot), /交付記録あり/);
       assert.deepEqual(reads, [1]);
+      for (const value of text()) assert.doesNotMatch(value, /未交付/);
+      if (lost) {
+        shows(/要再確認/);
+        await button(slots()[0], "交付状況を再確認").onclick(); await settle();
+        shows(/もう一度記録すると二重/);
+        assert.deepEqual(reads, [1, 1]);
+        assert.equal(h.posts.length, 1);
+        h.run("contactDocDoubts").clear();
+      }
+      stored = null;
+      for (const slot of slots().slice(0, 3)) assert.match(content(slot), /交付記録あり/);
       if (home.actor === 2) assert.doesNotMatch(content(host), /交付を記録しました/);
       assert.equal(draft.value, "合成 計画編集中");
     }
@@ -1848,7 +1856,12 @@ async function checkContactDocLateReads() {
     view.req.querySelector("form").onsubmit({preventDefault() {}}); await settle();
     lose(); await lost; await settle(); await settle();
     await arrive();
-    allDelivered("unknown result");
+    assert.equal(slots().length, 4);
+    for (const slot of slots()) {
+      assert.match(content(slot), /要再確認/);
+      assert.equal(button(slot, title), null, "another delivery cannot settle this request");
+    }
+    h.run("contactDocDoubts").clear();
     assert.equal(h.posts.length, 1);
 
     // 6. A visit opened again joins a request that is still pending from before the save.
@@ -1977,7 +1990,18 @@ async function checkContactDocDetachedSave() {
           await button(slots()[0], "交付状況を再確認").onclick(); await quiet();
         }
         if (result.after === delivered) {
-          assert.ok(slots().every(slot => !/未交付|要再確認/.test(content(slot))), "a recorded delivery is never shown as missing");
+          if (unsure) {
+            if (!result.broken) {
+              for (const slot of slots()) assert.match(content(slot), UNSETTLED);
+              assert.equal(offers().length, 0);
+              await button(slots()[0], "交付状況を再確認").onclick(); await quiet();
+            }
+            for (const slot of slots()) {
+              assert.match(content(slot), TWICE);
+              assert.doesNotMatch(content(slot), /未交付/);
+            }
+            assert.match(content(view.plan), /交付記録あり/);
+          } else assert.ok(slots().every(slot => !/未交付|要再確認|二重/.test(content(slot))), "confirmed by the original write");
           await pressed.onclick(); await quiet();
           assert.equal(h.posts.length, 1);
         } else if (unsure) {
@@ -2001,7 +2025,13 @@ async function checkContactDocDetachedSave() {
           await draw(); unsettled();
           if (end === "結果不明・後から確定") {row = delivered; record.rows = [contactDocStored(h.posts, 5)];}
           await button(slots()[3], "交付状況を再確認").onclick(); await quiet();
-          if (row === delivered) assert.ok(slots().every(slot => !/未交付|要再確認|二重/.test(content(slot))));
+          if (row === delivered) {
+            for (const slot of slots()) {
+              assert.match(content(slot), TWICE);
+              assert.doesNotMatch(content(slot), /未交付/);
+            }
+            assert.match(content(view.plan), /交付記録あり/);
+          }
           else {
             assert.ok(offers().length >= 2, "an unrecorded delivery can be recorded after checking");
             for (const slot of slots()) assert.match(content(slot), TWICE);
@@ -2011,7 +2041,10 @@ async function checkContactDocDetachedSave() {
             h.writes["delivered-document.record"] = ({values}) => {row = delivered; return {ok: true, data: {record: {...values, delivery_id: 5}}};};
             await button(view.plan, title).onclick(); await quiet();
             assert.equal(h.posts.length, 2);
-            assert.ok(slots().every(slot => !/未交付|要再確認|二重/.test(content(slot))));
+            for (const slot of slots()) {
+              assert.doesNotMatch(content(slot), /未交付/);
+              assert.match(content(slot), TWICE, "without a receipt the first delivery is still in doubt");
+            }
           }
           assert.equal(h.posts.length, row === delivered && end === "結果不明・後から確定" ? 1 : 2);
         } else assert.ok(offers().length >= 2, "an unrecorded delivery can still be recorded");
@@ -2074,15 +2107,15 @@ async function checkContactDocDetachedSave() {
     for (const slot of slots()) assert.match(content(slot), UNSETTLED);
     await button(slots()[0], "交付状況を再確認").onclick(); await quiet();
     for (const slot of slots()) assert.doesNotMatch(content(slot), /要再確認|二重/);
-    // A delivery of an earlier day is stored without becoming the latest one. Once it is saved, nothing is in doubt.
+    // Without an idempotency key a second write is independent, even if the entered fields are identical.
     h.writes["delivered-document.record"] = () => {throw unknown;};
     await button(view.plan, title).onclick(); await quiet();
     await button(slots()[0], "交付状況を再確認").onclick(); await quiet();
     for (const slot of slots().slice(0, 3)) assert.match(content(slot), TWICE);
     h.writes["delivered-document.record"] = ({values}) => ({ok: true, data: {record: {...values, delivery_id: 4}}});
     await button(view.plan, title).onclick(); await quiet();
-    for (const slot of slots()) assert.doesNotMatch(content(slot), /要再確認|二重/);
-    // Only the write itself ends the doubt. ``shown``: what the entries were drawn with; it may be older than the ledger.
+    for (const slot of slots()) assert.match(content(slot), TWICE);
+    // The history identifies a reversal, but contains no receipt for a delivery.
     const again = {...delivered, status: "redelivery_candidate", level: "confirm", current_version: 2, label: "合成の第2版の渡し直し候補"};
     const none = {...missing, current_version: 2}, item = (delivery_id, over = {}) => ({delivery_id, patient_id: 1, doc_kind: kind,
       template_version: 1, delivered_on: "2026-07-10", method: "hand", method_label: "手渡し", recipient: "", note: "",
@@ -2105,11 +2138,11 @@ async function checkContactDocDetachedSave() {
     row = {...again, status: "delivered", delivery_id: 7, delivered_version: 2, label: "合成の別の交付記録あり"};
     record.rows = [item(7, {template_version: 2, method: "mail"}), ...record.rows];
     await draw(); all(UNSETTLED);
-    await check(); all(/直前の保存は、まだ反映を確認できていません/);
-    // It lands behind a later one: the row does not change, but the history has it.
+    await check(); all(TWICE);
+    // A later ID can even belong to a pre-existing record for an earlier date.
     record.rows = [...record.rows, contactDocStored(h.posts, 8)];
-    await draw();
-    for (const slot of slots()) assert.doesNotMatch(content(slot), /要再確認|二重|未交付/);
+    await draw(); all(TWICE);
+    for (const slot of slots()) assert.doesNotMatch(content(slot), /未交付/);
     // The same content was recorded and taken back earlier. That is not the one that was sent.
     await begin(missing, [contactDocStored(h.posts, 5, {template_version: 1, state: "reversed"})]);
     await button(view.plan, title).onclick(); await quiet();
@@ -2129,7 +2162,11 @@ async function checkContactDocDetachedSave() {
     assert.match(content(slots()[0]), /交付記録あり/);
     arrive(); await quiet(); late = null; await quiet();
     assert.equal(slots().length, 2);
-    for (const slot of slots()) {assert.match(content(slot), /交付記録あり/); assert.doesNotMatch(content(slot), /未交付|要再確認/);}
+    for (const slot of slots()) {
+      assert.match(content(slot), /交付記録あり/);
+      assert.doesNotMatch(content(slot), /未交付/);
+      assert.match(content(slot), TWICE);
+    }
     // A record found in the freshly read history is taken back, whatever the entry was drawn with.
     h.writes["delivered-document.reverse"] = () => {throw unknown;};
     await begin(missing, []);
@@ -2180,7 +2217,7 @@ async function checkContactDocDetachedSave() {
       assert.doesNotMatch(seen.description, /二重/);
       await submit();
       assert.deepEqual([seen.recipient, seen.method], ["合成 家族", "mail"]);
-      assert.match(seen.description, /同じ内容のまま記録すれば、直前の保存が反映されても二重になりません/);
+      assert.match(seen.description, /同じ内容なら同じ受付番号で送り直すため、二重になりません/);
       assert.deepEqual(sent(), lost, "the same request, key included");
       all(UNSETTLED); await check();
       // Something else is another delivery, and is not held back.
@@ -2188,6 +2225,51 @@ async function checkContactDocDetachedSave() {
       assert.equal(sent().values.recipient, "合成 本人");
       assert.notEqual(sent().request_key, lost.request_key);
       assert.equal(h.posts.length, 3);
+      const lostB = sent(), storeRecord = ({values}) => ({ok: true, data: {record: {...values, delivery_id: 8}}});
+      all(UNSETTLED); await check();
+      // The second lost reply doesn't supersede the first. Neither retry settles the other delivery.
+      h.writes["delivered-document.record"] = storeRecord;
+      await submit(field => {field("recipient").value = "合成 家族";});
+      assert.deepEqual(sent(), lost, "A is still outstanding after losing B");
+      all(TWICE);
+      await submit();
+      assert.deepEqual(sent(), lostB, "B is still outstanding after settling A");
+      for (const slot of slots()) assert.doesNotMatch(content(slot), /要再確認|二重/);
+      assert.equal(h.posts.length, 5);
+      // An independent success doesn't settle a delivery in doubt, either.
+      h.writes["delivered-document.record"] = () => {throw unknown;};
+      lost = await first();
+      h.writes["delivered-document.record"] = storeRecord;
+      await submit(field => {field("method").value = "hand";});
+      assert.notEqual(sent().request_key, lost.request_key);
+      all(TWICE);
+      await submit();
+      assert.deepEqual(sent(), lost);
+      for (const slot of slots()) assert.doesNotMatch(content(slot), /要再確認|二重/);
+      // The row and all optional fields can be identical. Only a receipt proves who sent this one.
+      h.writes["delivered-document.record"] = () => {throw unknown;};
+      await begin(missing, []);
+      await submit();
+      lost = sent();
+      row = delivered; record.rows = [contactDocStored(h.posts, 5, {staff_name: "合成 職員乙"})];
+      await check();
+      all(TWICE);
+      row = missing; record.rows[0].state = "reversed"; await draw();
+      all(TWICE);
+      await submit();
+      assert.deepEqual(sent(), lost, "taking back somebody else's record keeps the original key");
+      assert.equal(h.posts.length, 2, "reading the history never sends a delivery");
+      // Even when a retry got a reply, never drop the key if the reply points to another patient.
+      await check();
+      h.writes["delivered-document.record"] = ({values}) => ({ok: true, data: {record: {...values, delivery_id: 6, patient_id: 2}}});
+      await submit();
+      assert.deepEqual(sent(), lost);
+      all(UNSETTLED); await check();
+      h.writes["delivered-document.record"] = storeRecord;
+      await submit();
+      assert.deepEqual(sent(), lost);
+      for (const slot of slots()) assert.doesNotMatch(content(slot), /要再確認|二重/);
+      h.writes["delivered-document.record"] = () => {throw unknown;};
       // The server answers the first request once more: it is stored once.
       lost = await first();
       h.writes["delivered-document.record"] = body => {
@@ -2207,7 +2289,7 @@ async function checkContactDocDetachedSave() {
         await change();
         await submit();
         assert.equal(seen.recipient, "", name);
-        assert.match(seen.description, /直前の保存が後から反映されると、二重の記録になります/, name);
+        assert.match(seen.description, /前の送信が後から反映されると、二重の記録になります/, name);
         assert.notEqual(sent().request_key, lost.request_key, name);
         h.run("Date").now = now; Object.assign(home, {user: old.user, actor: 1});
       }
@@ -2215,7 +2297,7 @@ async function checkContactDocDetachedSave() {
       await first();
       const attempts = h.posts.length;
       await submit(() => {h.run("Date").now = () => now() + 24 * 3600e3;});
-      assert.match(seen.description, /同じ内容のまま記録すれば/);
+      assert.match(seen.description, /同じ内容なら同じ受付番号で/);
       assert.equal(h.posts.length, attempts);
       assert.match(content(view.plan), /同じ番号で送り直せません。交付の履歴を確認/);
       h.run("Date").now = now;
@@ -2224,7 +2306,7 @@ async function checkContactDocDetachedSave() {
       h.run("Date").now = () => now() + 60e3; await submit();
       assert.equal(sent().request_key, lost.request_key);
       await check();
-      assert.ok(h.run("contactDocDoubts").get(1).at <= now());
+      assert.ok(h.run("contactDocDoubts").get(1).deliveries[0].at <= now());
     } finally {
       h.run("Date").now = now; sandbox.newRequestKey = newKey;
       if (operations === undefined) delete home.meta.request_key_ops; else home.meta.request_key_ops = operations;
@@ -2234,7 +2316,7 @@ async function checkContactDocDetachedSave() {
     await begin(missing, []);
     await button(view.plan, title).onclick(); await quiet(); await check();
     home.readOnly = true; await draw();
-    all(/直前の保存は、まだ反映を確認できていません/);
+    all(/保存結果が分からない交付があります/);
     for (const slot of slots()) assert.doesNotMatch(content(slot), /二重/);
     home.readOnly = false; record = {version: 1, rows: []};
     // Whoever has opened another patient or another screen, or may no longer record, hears nothing about this patient.
