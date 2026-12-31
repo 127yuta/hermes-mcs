@@ -18,7 +18,7 @@ import pharmacy_expected as expected
 from pharmacy_instruction_fields import calendar_span
 import pharmacy_instructions as instructions_model
 from pharmacy_instructions import SCHEDULE_PATTERNS, START_BASES, positions as target_positions
-from pharmacy_medication_changes import SLOTS
+from pharmacy_medication_changes import SLOTS, dose_changes
 import pharmacy_schedule_text as schedule_text
 import pharmacy_usage
 import pharmacy_usage_master as usage_master
@@ -678,7 +678,7 @@ def _affects_previous(event, plan):
 def expand_prescription_schedules(lines, *, instructions=None, groups=None, medication_changes=None, max_days: int = MAX_PLAN_DAYS) -> list[dict]:
     """処方内の複数薬（同包を含む）を1薬ごとに独立展開して返す。入力や保存状態は変更しない。"""
     events, previous = {}, {}
-    for change in medication_changes or ():
+    for change in dose_changes(medication_changes):
         if not isinstance(change, dict):
             continue
         if (pos := change.get("position")) is not None:

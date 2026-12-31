@@ -210,6 +210,11 @@ def _order_origins(rx):
     return required, incomplete
 
 
+def _versions(version, old):
+    """調剤した版と、指示が同じと確かめた版。版の記録を読めないときは調剤した版だけ。"""
+    return {version, *(old or {}).get("_same_instruction_versions", ())}
+
+
 def collect(db, rx, *, for_order=False):
     """認可済み処方と明示参照で結ばれ、調剤時の内容を検証できる版だけを使う。"""
     patient, key = rx["patient_id"], rx["prescription_id"]
@@ -231,12 +236,12 @@ def collect(db, rx, *, for_order=False):
         if order["cancelled"]:
             continue
         origin = order["prescription_id"]
-        if for_order and (origin, order["content_version"]) not in required and (origin, None) not in required:
+        old = archives[origin].get(order["content_version"])
+        if for_order and required.isdisjoint((origin, v) for v in (None, *_versions(order["content_version"], old))):
             continue
         live = courses[origin]
         if live.get("voided_at"):
             continue
-        old = archives[origin].get(order["content_version"])
         if not old:
             incomplete = True
             continue
@@ -246,5 +251,11 @@ def collect(db, rx, *, for_order=False):
         selected = changes if origin == key else {key}
         editions.append((dict(old, instruction_version=order["instruction_version"]),
                          [courses[k] for k in sorted(selected & courses.keys())]))
-    verified = {(old["prescription_id"], v) for old, _ in editions for v in (old["version"], None)}
-    return project(patient, editions, rows, incomplete=incomplete or not required <= verified, for_order=for_order)
+    verified = {(old["prescription_id"], v) for old, _ in editions for v in (None, *_versions(old["version"], old))}
+    result = project(patient, editions, rows, incomplete=incomplete or not required <= verified, for_order=for_order)
+    if for_order:
+        # 指図詳細の内部の照合用。参照の版と旧包の版が違っても同じ指示と確かめた組で、公開応答には載せない。
+        result["same_instruction_editions"] = sorted(
+            (old["prescription_id"], v, old["version"]) for old, _ in editions
+            for v in _versions(old["version"], old) if v != old["version"])
+    return result

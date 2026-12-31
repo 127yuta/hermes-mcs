@@ -14,10 +14,13 @@ import pharmacy_staff
 SLOTS = ("waking", "morning", "noon", "evening", "bedtime")
 _ROLES = ("continue", "new", "temporary", "bridge", "unknown")
 _STOP = ("stop", "hold")
-_RELATIONS = ("none", "add", "total", "replace", "switch", *_STOP, "resume", "unknown")
+# 転院は薬の増減や中止と別の補助記録。薬剤師が対象薬と発効日を明示したときだけ保存する。
+CARE_TRANSFER = "care_transfer"
+_RELATIONS = ("none", "add", "total", "replace", "switch", *_STOP, "resume", "unknown", CARE_TRANSFER)
 _FIELDS = {"role", "relation", "position", "previous", "timings", "starts_on", "first_timing", "ends_on",
            "last_timing", "evidence", "reason_id", "reason_version", "confirmation", "pending_reason"}
 INPUTS = ("medication_changes", "medication_withdrawals", "regular_copy")
+_TRANSFER_FIELDS = {"relation", "position", "starts_on", "timings", "confirmation", "evidence"}
 
 
 def _clinical(values):
@@ -107,9 +110,58 @@ def product(line):
     return None
 
 
+def valid_transfer(item):
+    """保存と次回の見通しで使う。時点の限定、旧指示、未確定は受け付けない。"""
+    return (item.keys() | {"timings"} == _TRANSFER_FIELDS and item.get("timings", []) == []
+            and item["relation"] == CARE_TRANSFER and item["confirmation"] == "confirmed"
+            and item["evidence"] == "pharmacist" and positive(item["position"]) and calendar_date(item["starts_on"]))
+
+
+def _care_transfer(item, field):
+    if not valid_transfer(item):
+        raise InvalidFields([field])
+    return {**item, "timings": []}
+
+
+def dose_changes(items):
+    """時点や投与量の計算に使う扱いを順に返す。転院の記録は薬の増減や中止ではないため除く。"""
+    return [item for item in items or ()
+            if not (isinstance(item, dict) and item.get("relation") == CARE_TRANSFER)]
+
+
+def _inherits_transfer(items, lines, copied):
+    """複製元と同じ行に同じ発効日を付け直す指定と、別の行と言い切れない指定を見つける。"""
+    from pharmacy_copy import registered_lines
+    from pharmacy_regular_history import continuation_keys
+
+    carried = [prior for prior in copied.get("medication_changes", ()) if prior.get("relation") == CARE_TRANSFER]
+    if not carried:
+        return False
+    source = registered_lines(copied)
+    # 行の位置ではなく内容で比べるので、キーの先頭（薬と用量・時点）だけを使う。
+    old, new = ([key[0] for key in continuation_keys(rows)] for rows in (source, lines))
+
+    def same_drug(before, current):
+        name = (before.get("drug_name") or "").strip()
+        return (product(before) is not None and product(before) == product(current)
+                or name == (current.get("drug_name") or "").strip())
+
+    for item in items:
+        if item["relation"] != CARE_TRANSFER:
+            continue
+        line, identity = lines[item["position"] - 1], new[item["position"] - 1]
+        marked = [prior["position"] - 1 for prior in carried if prior["starts_on"] == item["starts_on"]]
+        if (any(same_drug(source[i], line) for i in marked)
+                and (identity not in old or identity in [old[i] for i in marked])):
+            return True
+    return False
+
+
 def _shape(item, field):
     if not isinstance(item, dict) or item.keys() - _FIELDS:
         raise InvalidFields([field])
+    if item.get("relation") == CARE_TRANSFER:
+        return _care_transfer(item, field)
     relation, status = item.get("relation"), item.get("confirmation")
     if relation not in _RELATIONS or status not in ("confirmed", "pending", "conflict"):
         raise InvalidFields([field])
@@ -180,23 +232,57 @@ def _binding(item, keys):
     return canonical(bound)
 
 
+def _transfer_keys(before, after):
+    """転院の記録を前後の版で結ぶ行キー。服用の指示ではなく照合先なので、日数と期間の訂正では同じ行とする。
+
+    日数と期間を外すと同じになる行が複数ある組は、内容を変えずに移っただけの場合に限って結ぶ。"""
+    from pharmacy_regular_history import continuation_keys
+
+    sides = [([key[0] for key in continuation_keys(rows)], [key[0] for key in instructions.course_line_keys(rows)],
+              instructions.course_line_keys(rows)) for rows in (before, after)]
+    (old_drugs, old_rows, _), (new_drugs, new_rows, _) = sides
+
+    def group(drugs, rows, drug):
+        return Counter(row for other, row in zip(drugs, rows, strict=True) if other == drug)
+
+    def key(side, pos):
+        drugs, _, full = sides[side]
+        drug = drugs[pos]
+        if old_drugs.count(drug) == new_drugs.count(drug) == 1:
+            return "drug", drug
+        if group(old_drugs, old_rows, drug) == group(new_drugs, new_rows, drug):
+            return full[pos]
+        return "unclear", side, pos
+
+    return [[key(side, pos) for pos in range(len(sides[side][0]))] for side in (0, 1)]
+
+
 def _retained(before, items, lines, withdrawals):
     old = before.get("medication_changes", []) if before else []
     removed = _withdrawals(withdrawals, old)
     if not old:
         return set()
-    original = instructions.course_line_keys(before["lines"])
-    revised = instructions.course_line_keys(lines)
-    remaining = Counter(_binding(item, original) for i, item in enumerate(old, 1) if i not in removed)
+    ordinary = [instructions.course_line_keys(rows) for rows in (before["lines"], lines)]
+    transfer = _transfer_keys(before["lines"], lines)
+
+    def bind_row(item, side):
+        return _binding(item, (transfer if item["relation"] == CARE_TRANSFER else ordinary)[side])
+
+    remaining = Counter(bind_row(item, 0) for i, item in enumerate(old, 1) if i not in removed)
     retained = set()
     for i, item in enumerate(items):
-        binding = _binding(item, revised)
+        binding = bind_row(item, 1)
         if remaining[binding]:
             remaining[binding] -= 1
             retained.add(i)
     if any(remaining.values()):
         raise InvalidFields(["medication_withdrawals"])
     return retained
+
+
+def check_retained(before, items, lines):
+    """取下げなしの訂正で before の記録を items のまま保てることを、保存と同じ照合で確かめる。"""
+    _retained(before, items, lines, [])
 
 
 def _matching_rows(original, revised, origin, current_origin):
@@ -352,13 +438,10 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None, l
     if not isinstance(raw, list) or len(raw) > instructions.MAX_INSTRUCTIONS:
         raise InvalidFields(["medication_changes"])
     items = [_shape(item, f"medication_changes.{i}") for i, item in enumerate(raw, 1)]
-    if len(set(map(canonical, items))) != len(items):
+    moved = [item["position"] for item in items if item["relation"] == CARE_TRANSFER]
+    if len(set(map(canonical, items))) != len(items) or len(set(moved)) != len(moved):
+        # 同じ薬の転院日が複数あると、どれが正しいか決められない。
         raise InvalidFields(["medication_changes"])
-    if copied:
-        for item in items:
-            if any({**item, "position": None} == {**prior, "position": None}
-                   for prior in copied.get("medication_changes", ())):
-                raise InvalidFields(["medication_changes"])
     refs = set()
     for item in items:
         previous = item.get("previous", {})
@@ -368,6 +451,11 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None, l
             raise InvalidFields(["medication_changes.previous"])
         if item.get("position", 0) > len(lines):
             raise InvalidFields(["medication_changes.position"])
+    if copied:
+        carried = [{**prior, "position": None} for prior in copied.get("medication_changes", ())]
+        if any({**item, "position": None} in carried for item in items if item["relation"] != CARE_TRANSFER) \
+                or _inherits_transfer(items, lines, copied):
+            raise InvalidFields(["medication_changes"])
     withdrawals = values.get("medication_withdrawals", [])
     retained = _retained(before, items, lines, withdrawals)
     courses = load_courses(db, patient, {key for key, _ in refs})

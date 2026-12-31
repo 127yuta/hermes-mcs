@@ -1159,7 +1159,9 @@ def _same_medication_changes(before, lines, items):
     """指示の内容が同じで、今回の行を指す番号がどれも同じ薬の同じ行を指し続ける場合だけ真。
 
     他の版への参照は番号も含めて一致が必要。行が移る場合は、内容から一意に同定できる行だけ番号を読み替える。"""
-    old = before.get("medication_changes", [])
+    # 転院の記録は次回の確認用で、今回の服用期間を変えない。
+    old = medication.dose_changes(before.get("medication_changes"))
+    items = medication.dose_changes(items)
     if len(old) != len(items):
         return False
     if not old:
