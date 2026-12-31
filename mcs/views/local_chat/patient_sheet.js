@@ -224,10 +224,12 @@ async function drawSheet(data, current, pending, full) {
 const SHEET_STALE_MS = 5 * 60 * 1000;
 // A section the reader opened or closed is named by its class and summary, so the re-read sheet shows it the same way.
 // Two records can share every word of their heading, so a record's row (sheetRecord) is named by its patient, number and
-// edition instead. A section inside another one is named within it. What cannot be told apart is not restored.
+// edition instead. Its child panels are identified by their kind within that row, independent of the heading.
+// What cannot be told apart is not restored.
 function sheetDetailsKey(node) {
   const outer = node.parentElement?.closest("details"), within = outer ? sheetDetailsKey(outer) : "";
-  const own = node.sheetRecord ? node.sheetRecord.key : `${node.className}|${node.querySelector("summary")?.textContent.trim() || ""}`;
+  const own = node.sheetRecord ? node.sheetRecord.key : outer?.sheetRecord ? node.className || null :
+    `${node.className}|${node.querySelector("summary")?.textContent.trim() || ""}`;
   return within == null || own == null ? null : `${within}\n${own}`;
 }
 function sheetDetails(root) {
@@ -247,16 +249,18 @@ function sheetDetailsState(root) {
 }
 function restoreSheetDetails(root, state) {
   const nodes = sheetDetails(root);
-  for (const [key, node] of nodes) {
+  function restore(node, key) {
     const open = state.open.get(key);
-    if (open === undefined || node.open === open) continue;
-    // A panel left open inside a closed row waits for its row. Opening it now would read a record nobody is looking at.
+    if (open === undefined) return;
+    // A panel inside a closed row must not start a read.
     let outer = node.parentElement?.closest("details");
     while (outer?.open) outer = outer.parentElement?.closest("details");
-    if (open && outer) continue;
-    if (open) node.sheetRecord?.show();
-    node.open = open;
+    if (open && outer) return;
+    if (node.open !== open) node.open = open;
+    // A lazy row's children did not exist when we indexed the sheet.
+    if (open && node.sheetRecord?.show()) sheetDetails(node).forEach(restore);
   }
+  nodes.forEach(restore);
   // The reader had this record open. Say what became of it, and never pass another row off as it.
   const told = new Set();
   for (const record of state.records) {

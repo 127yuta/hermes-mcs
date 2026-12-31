@@ -5,7 +5,7 @@ const {Element, document, listeners, sandbox, realApi, realOpsPost, content, fin
 } = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
 const {residentSession} = require("../resident_support");
-const {direct} = require("../registry");
+const {direct, whenPharmacy} = require("../registry");
 
 // Daily screens: patients are named by name (an ID only tells two same-named patients apart), unfinished reads say so,
 // notices needing action are not buried, the list's place survives a return, and one name per recorded state.
@@ -598,6 +598,35 @@ async function checkDailyWorkUx() {
     assert.equal(after.children[0].open, true, "an opened history survives the automatic re-read");
     assert.ok(!after.children[1].open);
   } finally {sandbox.__realNow = realNow; run("Date.now = __realNow; delete globalThis.__realNow; delete globalThis.__readAt");}
+}
+
+// Two older rows share a heading. Only the matching edition may recover its lazy child panels.
+function checkSheetPrescriptionPanels() {
+  const h = rxWorkspaceHarness(), entry = h.run("rxSheetEntry");
+  const sheet = (...records) => h.run("el")("div", null, "hc-sheet", ...records.map(rx => entry(rx, false)));
+  const first = rxPreviousRecord(), other = {...first, prescription_id: 8};
+  try {
+    const before = sheet(first, other), row = before.firstElementChild;
+    row.open = true;
+    row.ontoggle();
+    const comparison = row.querySelector(".rx-med-details");
+    comparison.open = true;
+    comparison.querySelector("summary").textContent = "合成の別見出し";
+    const state = h.run("sheetDetailsState")(before);
+    const redraw = (...records) => {
+      const after = sheet(...records);
+      h.run("restoreSheetDetails")(after, state);
+      return after.querySelectorAll(".rx-record");
+    };
+    const [closed, opened] = redraw(other, first);
+    assert.equal(closed.open, false);
+    assert.equal(opened.open, true);
+    assert.equal(opened.querySelector(".rx-med-details").open, true);
+    assert.ok(!opened.querySelector(".rx-dose-table").open);
+    for (const records of [[other], [first, first], [{...first, version: first.version + 1}], [{...first, patient_id: 2}]]) {
+      assert.ok(redraw(...records).every(node => !node.open && !node.querySelector(".rx-med-details")));
+    }
+  } finally {h.restore();}
 }
 
 function checkProblemDescriptions() {
@@ -3273,6 +3302,7 @@ module.exports = [
   direct(checkRoundFailures),
   direct(checkTodayApprovalAndReceipt),
   direct(checkDailyWorkUx),
+  whenPharmacy(direct(checkSheetPrescriptionPanels)),
   direct(checkNotificationOperationsScreen),
   direct(checkSystemNewsNotices),
 ];
