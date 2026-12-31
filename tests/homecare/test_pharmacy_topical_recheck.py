@@ -9,6 +9,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import homecare_api
+import homecare_history
 import homecare_testkit as kit
 from rx_testkit import line
 from test_pharmacy_medication_changes import _world
@@ -131,6 +132,14 @@ class TopicalRecheck(RecheckCase):
                 again = self.body({**record, "version": 3}, [_ointment("A", "10", 1), _ointment("B", "30", 2)],
                                   _mix("10", "20"))
                 self.refused("mix_recheck", lambda: self.preview({**again, "mix_recheck": decisions}))
+
+    def test_audit_names_the_changed_lines_and_mix_review_without_showing_the_decision_data(self):
+        _, body = self.raised()
+        self.update(body, self.decisions(body))
+        entries = homecare_history.audit_log(self.db, kind="pharmacy.prescription.update", registry=kit.REGISTRY)
+        entry, = entries["items"]
+        self.assertEqual(entry["kind_label"], "処方の変更")
+        self.assertEqual(entry["summary"], "変更: 明細・外用混合の配合量の確認")
 
     def test_wrong_extra_and_mistyped_decisions_are_refused(self):
         _, body = self.raised()
