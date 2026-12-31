@@ -9226,6 +9226,9 @@
     "INQUIRY_CATEGORY",
     "INQUIRY_CHANNEL",
     "INQUIRY_KIND",
+    "RX_ZERO_OUTCOME",
+    "RX_ZERO_PREPARE_STATE",
+    "RX_ZERO_ROLE",
     "inquiryDraft",
     "inquiryEntry",
     "inquiryPrescription",
@@ -9234,6 +9237,11 @@
     "paperDrugSearch",
     "pharmacyInquiries",
     "rxInquiryLinks",
+    "rxZeroCancel",
+    "rxZeroDispenseHistory",
+    "rxZeroDispensePanel",
+    "rxZeroExistingFacts",
+    "rxZeroLineDose",
     "visitProposals"
    ],
    "needs": {
@@ -9251,6 +9259,7 @@
     "record_forms.js": [
      "canWriteNonclinical",
      "hasEditors",
+     "newRequestKey",
      "restrictToActor"
     ],
     "contacts.js": [
@@ -9273,6 +9282,12 @@
     "pharmacy_drugs.js": [
      "rxDrugChoice",
      "rxDrugCount"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxLabeled"
+    ],
+    "pharmacy_dose_view.js": [
+     "rxDose"
     ],
     "pharmacy_editor.js": [
      "rxReceivedNow"

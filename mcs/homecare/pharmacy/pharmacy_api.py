@@ -688,12 +688,16 @@ def _read_pending_receipts(db, params, ctx):
 
 def _read_zero_dispense_adjustments(db, params, ctx):
     converted = dict(params)
-    if "id" in converted:
-        converted["id"] = _id(converted.get("id"))
+    for key in ("id", "inquiry", "inquiry_version", "prescription_version"):
+        if key in converted:
+            converted[key] = _id(converted.get(key))
     if "prescription" in converted:
         _paper_rx(db, params)
         converted["prescription"] = _id(converted.get("prescription"))
-    return zero_dispense.listing(db, _id(converted.get("patient")), converted)
+    patient = _id(converted.get("patient"))
+    if converted.get("part") == "prepare":
+        return zero_dispense.prepare(db, patient, converted)
+    return zero_dispense.listing(db, patient, converted)
 
 
 def _read_missing_starts(db, params, ctx):

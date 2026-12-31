@@ -8,6 +8,7 @@ import homecare_links
 from homecare_records import InvalidFields, get as records_get, page, require_same_version, text_field, unknown_fields
 from homecare_store import Conflict, audit
 from mcs_util import positive
+import pharmacy_copy
 import pharmacy_dispensing_sources as dispensing_sources
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_adjustments as residual_adjustments
@@ -59,8 +60,8 @@ def _audited_line(db, rx, version, position):
     return course, line, dispensing_sources.line_digest(comparable)
 
 
-def _within_inquiry_scope(db, source, course, position, inquiry):
-    """照会の範囲を、既存の部分反映読取りと同じ規則で元の処方行へ照合する。
+def _scoped_rows(db, source, course, inquiry):
+    """照会の範囲を、既存の部分反映読取りと同じ規則で元の処方行へ対応付ける。
 
     ``pos:`` は保存済みの行番号、記録の ``source_position`` は表示順。両者が混ざると
     欠番のある紙で別行を選ぶため、ここで対応付けた行だけを有効とする。"""
@@ -68,10 +69,14 @@ def _within_inquiry_scope(db, source, course, position, inquiry):
         "SELECT position FROM pharmacy_prescription_lines WHERE prescription_id=? ORDER BY position",
         (source["prescription_id"],))]
     if len(stored) != len(course["lines"]):
-        return False
+        return [], "line_positions_unavailable"
     rows = [dict(line, ordinal=index, position=stored[index - 1], line_key=stored[index - 1])
             for index, line in enumerate(course["lines"], 1)]
-    scoped, error = residual_adjustments._resolve_scope(inquiry, rows, has_stored_positions=True)
+    return residual_adjustments._resolve_scope(inquiry, rows, has_stored_positions=True)
+
+
+def _within_inquiry_scope(db, source, course, position, inquiry):
+    scoped, error = _scoped_rows(db, source, course, inquiry)
     return error is None and any(row.get("ordinal") == position for row in scoped or ())
 
 
@@ -230,6 +235,9 @@ def listing(db, patient, params):
     if "id" in params:
         where += " AND a.adjustment_id=?"
         args.append(params["id"])
+    if "inquiry" in params:
+        where += " AND a.inquiry_id=?"
+        args.append(params["inquiry"])
     if "prescription" in params:
         rx = params["prescription"]
         where += (" AND (a.prescription_id=? OR a.source_prescription_id=? OR EXISTS ("
@@ -242,6 +250,105 @@ def listing(db, patient, params):
             f"WHERE {where} ORDER BY a.adjustment_id DESC LIMIT ? OFFSET ?", (*args, limit, offset))]
 
     return page(fetch, params, size=50)
+
+
+def _line_summary(line):
+    keys = ("drug_name", "drug_code", "code_system", "line_kind", "usage", "per_day", "timings", "direction",
+            "interval_days", "days", "times", "started_on", "ended_on", "route", "administration",
+            "daily_quantity", "quantity_unit", "total_quantity", "total_unit", "dose")
+    result = {key: line.get(key) for key in keys if line.get(key) not in (None, "")}
+    dosage = line.get("dosage")
+    if isinstance(dosage, dict):
+        result["dosage"] = dosage
+    return result
+
+
+def _prepare_unavailable(reason, base):
+    return {**base, "available": False, "reason": reason, "candidates": [], "existing": []}
+
+
+def prepare(db, patient, params):
+    """照会反映の入力欄が保存と同じ規則で結べる元行だけを読み取る。
+
+    回答や範囲から薬を推定して保存対象を広げない。版が変わっていれば競合として返し、
+    一意に結べないときは入力候補を空にする。書込みはしない。"""
+    bad = []
+    inquiry_id = _positive(params, bad, "inquiry")
+    inquiry_version = _positive(params, bad, "inquiry_version")
+    target_id = _positive(params, bad, "prescription")
+    target_version = _positive(params, bad, "prescription_version")
+    scope = params.get("reflected_scope") or ""
+    if not isinstance(scope, str) or len(scope) > 500:
+        bad.append("reflected_scope")
+        scope = ""
+    if bad:
+        raise InvalidFields(bad)
+    row = db.execute("SELECT * FROM pharmacy_inquiries WHERE inquiry_id=?", (inquiry_id,)).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    inquiry = dict(row)
+    require_same_version(inquiry, inquiry_version)
+    if inquiry["patient_id"] != patient:
+        raise InvalidFields(["inquiry"])
+    target = _active_prescription(db, patient, target_id, "prescription")
+    require_same_version(target, target_version)
+    base = {"patient_id": patient, "inquiry_id": inquiry_id, "inquiry_version": inquiry_version,
+            "prescription_id": target_id, "prescription_version": target_version,
+            "answer": inquiry.get("answer") or "", "answer_source": inquiry.get("answer_source") or "",
+            "target_drug": inquiry.get("target_drug") or "", "reflected_scope": scope}
+    if inquiry["category"] != "residual":
+        return _prepare_unavailable("not_residual", base)
+    if inquiry["status"] != "sent" or inquiry["answered_at"] is None:
+        return _prepare_unavailable("not_answered", base)
+    source_id = inquiry["prescription_id"]
+    if not positive(source_id):
+        return _prepare_unavailable("source_unlinked", base)
+    source = _active_prescription(db, patient, source_id, "source_prescription_id")
+    base.update(source_prescription_id=source_id, source_prescription_version=source["version"],
+                source_issued_on=source["issued_on"], source_institution=source.get("institution") or "",
+                source_department=source.get("department") or "", source_prescriber=source.get("prescriber") or "")
+    if (source_id == target_id or not source["issued_on"] < target["issued_on"]
+            or _series(db, source) != _series(db, target)):
+        return _prepare_unavailable("series_mismatch", base)
+    editions = audited_prescriptions(db, source, source["version"], version=source["version"])
+    saved = editions.get(source["version"])
+    course = archived_course(saved) if saved else None
+    if not course:
+        return _prepare_unavailable("source_version_unavailable", base)
+    probe = dict(inquiry, reflected_scope=scope.strip(), status="partial" if scope.strip() else "reflected")
+    scoped, error = _scoped_rows(db, source, course, probe)
+    if error is not None:
+        return _prepare_unavailable(error, base)
+    if not scoped:
+        return _prepare_unavailable("target_unclear", base)
+
+    positions = sorted({row["ordinal"] for row in scoped})
+    rows = [dict(row) for row in db.execute(
+        "SELECT * FROM pharmacy_zero_dispense_adjustments WHERE patient_id=? AND cancelled_at IS NULL AND ("
+        "inquiry_id=? OR (prescription_id=? AND source_prescription_id=? AND source_prescription_version=?)) "
+        "ORDER BY adjustment_id", (patient, inquiry_id, target_id, source_id, source["version"]))]
+    exact = [row for row in rows if row["prescription_id"] == target_id and
+             row["source_prescription_id"] == source_id and row["source_prescription_version"] == source["version"] and
+             row["source_position"] in positions]
+    linked = [row for row in rows if row["inquiry_id"] == inquiry_id]
+    existing = []
+    seen = set()
+    for item in (*exact, *linked):
+        if item["adjustment_id"] not in seen:
+            seen.add(item["adjustment_id"])
+            existing.append(item)
+    candidates = []
+    for position in positions:
+        line = course["lines"][position - 1]
+        comparable = {key: value for key, value in line.items() if key != "position"}
+        digest = dispensing_sources.line_digest(comparable)
+        try:
+            text = pharmacy_copy.line_text(course, position)
+        except (KeyError, TypeError, ValueError):
+            text = line.get("drug_name") or ""
+        candidates.append({"source_position": position, "source_digest": digest, "line_text": text,
+                           "line": _line_summary(line)})
+    return {**base, "available": True, "reason": None, "candidates": candidates, "existing": existing}
 
 
 def evaluation_input(row):

@@ -1,6 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {sandbox, content, button, settle} = require("../runtime");
+const {sandbox, content, button, settle, StubEvent, document} = require("../runtime");
+const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
 const {collected, whenPharmacy} = require("../registry");
 
 async function receiptStates() {
@@ -1038,6 +1039,196 @@ async function visitPaperInputs() {
   }
 }
 module.exports.push(whenPharmacy(collected("436 visit paper inputs", visitPaperInputs)));
+
+
+async function zeroDispenseResolution() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
+  document.body.append(host);
+  const target = rxPreviousRecord({prescription_id: 12, version: 6});
+  const line = target.lines[0], digest = "c".repeat(64);
+  const zeroCandidate = {source_position: 1, source_digest: digest, line_text: "見本錠A 5mg 1錠 朝食後 28日分", line};
+  const prepare = {patient_id: 1, inquiry_id: 4, inquiry_version: 3, prescription_id: 12, prescription_version: 6,
+    answer: "見本錠Aは残薬のため今回は出しません", answer_source: "合成医への電話", target_drug: "見本錠A 5mg",
+    reflected_scope: "見本錠Aのみ", source_prescription_id: 7, source_prescription_version: 3,
+    source_issued_on: "2026-11-19", source_institution: "合成クリニック", source_department: "内科",
+    available: true, reason: null, existing: [],
+    candidates: [zeroCandidate]};
+  const row = {patient_id: 1, inquiry_id: 4, version: 3, kind: "inquiry", category: "residual", status: "sent",
+    target_drug: "見本錠A 5mg", answer: prepare.answer, answer_source: prepare.answer_source};
+  const zeroRoute = "hc/pharmacy/zero-dispense-adjustments";
+  h.answers["hc/pharmacy/prescriptions"] = {items: [target], more: false, history_revision: "6"};
+  h.answers[zeroRoute] = params => params.part === "prepare" ? prepare : {items: [], more: false};
+  h.writes["pharmacy/inquiry.resolve"] = () => ({ok: true, data: {record: {inquiry_id: 4, version: 4, status: "partial"},
+    zero_dispense_adjustments: []}});
+  const input = (control, value) => {
+    control.value = value;
+    control.dispatchEvent(new StubEvent("input"));
+  };
+  const open = async () => {
+    const form = await sandbox.inquiryResolution(row, async () => {}, []);
+    host.append(form);
+    input(form.querySelector('[name="status"]'), "partial");
+    input(form.querySelector('[name="reflected_prescription_id"]'), "12");
+    h.type(form, prepare.reflected_scope, form.querySelector('[name="reflected_scope"]'));
+    h.flush();
+    await settle();
+    return form;
+  };
+  try {
+    const form = await open();
+    const read = h.reads.find(([path]) => path === zeroRoute);
+    assert.deepEqual(read[1], {patient: 1, part: "prepare", inquiry: 4, inquiry_version: 3,
+      prescription: 12, prescription_version: 6, reflected_scope: "見本錠Aのみ"});
+    assert.match(content(form), /元の処方　2026-11-19　合成クリニック 内科　第3版/);
+    assert.match(content(form), /当時の用法　見本錠A 5mg 1錠 朝食後 28日分/);
+    assert.match(content(form), /回答済み範囲　見本錠Aのみ/);
+    assert.match(content(form), /今回の処方/);
+    assert.match(content(form), /1行目　見本錠A 5mg/);
+    const check = form.querySelector('[name="zero_record_1"]'), outcome = form.querySelector('[name="zero_outcome_1"]');
+    const role = form.querySelector('[name="zero_role_1"]'), reason = form.querySelector('[name="zero_reason_1"]');
+    assert.equal(check.checked, false);
+    assert.equal(outcome.value, "");
+    assert.equal(role.value, "");
+    assert.equal(reason.value, "");
+    assert.equal(outcome.disabled, true);
+    check.checked = true;
+    check.dispatchEvent(new StubEvent("input"));
+    input(outcome, "removed");
+    input(role, "continue");
+    h.type(form, "残薬があるため医師の回答どおり外した", reason);
+    assert.equal(outcome.disabled, false);
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    const sent = h.posts.filter(([path]) => path === "api/hc/pharmacy/inquiry.resolve").at(-1)[1];
+    assert.equal(sent.zero_dispense_adjustments.length, 1);
+    assert.deepEqual(sent.zero_dispense_adjustments[0], {source_prescription_id: 7, source_prescription_version: 3,
+      source_position: 1, source_digest: digest, category: "residual", outcome: "removed", scope: "linked",
+      role: "continue", reason: "残薬があるため医師の回答どおり外した"});
+    const review = h.reviews.at(-1);
+    assert.equal(review.fields.filter(([name]) => String(name).startsWith("非交付の理由")).length, 1);
+    assert.match(review.fields.map(([name, value]) => name + " " + (value?.textContent ?? value)).join("\n"),
+      /処方から外れた　継続予定あり　残薬があるため医師の回答どおり外した/);
+
+    // 明示しなければ通常どおり照会確定だけを送る。手帳欠落を既定の非交付にしない。
+    host.replaceChildren();
+    const plain = await open();
+    await plain.onsubmit({preventDefault() {}});
+    await settle();
+    const plainSent = h.posts.filter(([path]) => path === "api/hc/pharmacy/inquiry.resolve").at(-1)[1];
+    assert.equal(Object.hasOwn(plainSent, "zero_dispense_adjustments"), false);
+
+    // 入力後に対象が変わった場合は、隠れた入力を別の薬へ転記せず保存を止める。
+    host.replaceChildren();
+    Object.assign(prepare, {available: true, reason: null, candidates: [zeroCandidate], existing: []});
+    const staleForm = await open();
+    const staleCheck = staleForm.querySelector('[name="zero_record_1"]');
+    staleCheck.checked = true;
+    staleCheck.dispatchEvent(new StubEvent("input"));
+    input(staleForm.querySelector('[name="zero_outcome_1"]'), "not_dispensed");
+    input(staleForm.querySelector('[name="zero_role_1"]'), "temporary");
+    h.type(staleForm, "残薬があるため", staleForm.querySelector('[name="zero_reason_1"]'));
+    prepare.candidates = [{...zeroCandidate, source_position: 2, source_digest: "d".repeat(64),
+      line: {...line, drug_name: "見本錠B 5mg"}, line_text: "見本錠B 5mg 1錠 朝食後 28日分"}];
+    h.type(staleForm, "見本錠Bのみ", staleForm.querySelector('[name="reflected_scope"]'));
+    h.flush();
+    await settle();
+    const writesBefore = h.posts.filter(([path]) => path === "api/hc/pharmacy/inquiry.resolve").length;
+    await staleForm.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.posts.filter(([path]) => path === "api/hc/pharmacy/inquiry.resolve").length, writesBefore);
+    assert.match(content(staleForm), /理由を別の薬へ写さないため/);
+
+    // すでに確定済みなら入力欄を出さず、同じ理由を二度保存しない。
+    host.replaceChildren();
+    prepare.existing = [{adjustment_id: 8, patient_id: 1, prescription_id: 12, prescription_version: 6,
+      source_prescription_id: 7, source_prescription_version: 3, source_position: 1, outcome: "removed",
+      role: "continue", reason: "残薬があるため医師の回答どおり外した", version: 1, cancelled_at: null}];
+    const existing = await open();
+    assert.equal(existing.querySelector('[name="zero_record_1"]'), null);
+    assert.match(content(existing), /記録済み　処方から外れた　継続予定あり/);
+    await existing.onsubmit({preventDefault() {}});
+    await settle();
+    const existingSent = h.posts.filter(([path]) => path === "api/hc/pharmacy/inquiry.resolve").at(-1)[1];
+    assert.equal(Object.hasOwn(existingSent, "zero_dispense_adjustments"), false);
+
+    // 元の薬が一意でない、または手帳の明細がないだけなら、断定せず入力欄を出さない。
+    host.replaceChildren();
+    Object.assign(prepare, {available: false, reason: "ambiguous_target", candidates: [], existing: []});
+    const unclear = await open();
+    assert.equal(unclear.querySelector('[name="zero_record_1"]'), null);
+    assert.match(content(unclear), /元の行を一意に結べません/);
+    host.replaceChildren();
+    Object.assign(prepare, {reason: "target_unclear"});
+    const noDetail = await sandbox.inquiryResolution({...row, target_drug: ""}, async () => {}, []);
+    host.append(noDetail);
+    input(noDetail.querySelector('[name="status"]'), "reflected");
+    input(noDetail.querySelector('[name="reflected_prescription_id"]'), "12");
+    await settle();
+    assert.match(content(noDetail), /手帳に明細なし/);
+    assert.doesNotMatch(content(noDetail), /この薬について残薬による非交付の理由を記録する/);
+    assert.equal(noDetail.querySelector('[name="zero_record_1"]'), null);
+
+    // 事務職には薬剤師の決定操作を出さない。照合事実と引継ぎだけを表示する。
+    host.replaceChildren();
+    Object.assign(prepare, {available: true, reason: null, candidates: [zeroCandidate], existing: []});
+    h.model.staff[0].qualifications = ["core.clerk"];
+    const clerk = await open();
+    assert.equal(clerk.querySelector('[name="zero_record_1"]'), null);
+    assert.equal(clerk.querySelector('[name="zero_outcome_1"]'), null);
+    assert.match(content(clerk), /理由の確定は薬剤師が行います/);
+  } finally {
+    host.remove();
+    h.restore();
+  }
+}
+module.exports.push(whenPharmacy(collected("2010 zero-dispense inquiry resolution", zeroDispenseResolution)));
+
+
+async function zeroDispenseHistoryAndCancel() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div"), crypto = sandbox.crypto;
+  sandbox.crypto = {randomUUID: () => "55555555-5555-4555-8555-000000000001"};
+  document.body.append(host);
+  const item = {adjustment_id: 8, patient_id: 1, inquiry_id: 4, inquiry_version: 4, version: 1,
+    prescription_id: 12, prescription_version: 6, source_prescription_id: 7, source_prescription_version: 3,
+    source_position: 1, outcome: "removed", role: "continue", reason: "合成の取消前理由", scope: "linked",
+    cancelled_at: null, cancel_reason: ""};
+  const row = {patient_id: 1, inquiry_id: 4, version: 4, kind: "inquiry", category: "residual", status: "partial",
+    content: "合成の照会", rationale: "合成の根拠", target_drug: "見本錠A", answer: "合成の回答",
+    reflected_prescription_id: 12, reflected_version: 6, current_version: 6, resolved_at: 1798000000};
+  const zeroRoute = "hc/pharmacy/zero-dispense-adjustments";
+  h.answers[zeroRoute] = {items: [item], more: false};
+  h.writes["pharmacy/zero-dispense.cancel"] = () => ({ok: true, data: {record: {...item, version: 2,
+    cancelled_at: 1798000100, cancelled_by: 1, cancel_reason: "入力した行が違った"}}});
+  try {
+    const entry = sandbox.inquiryEntry(row, async () => {});
+    host.append(entry);
+    entry.open = true;
+    const panel = [...entry.querySelectorAll("details")].find(part => part.querySelector("summary")?.textContent === "残薬による非交付の記録");
+    assert.ok(panel);
+    panel.open = true;
+    await panel.ontoggle();
+    await settle();
+    assert.match(content(entry), /記録済み　処方から外れた　継続予定あり　合成の取消前理由/);
+    assert.equal(content(entry).split("合成の取消前理由").length - 1, 1);
+    button(entry, "非交付理由の記録を取り消す").click();
+    await settle();
+    const form = host.querySelector("form");
+    assert.ok(form, content(host));
+    h.type(form, "入力した行が違った", form.querySelector('[name="reason"]'));
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    const sent = h.posts.filter(([path]) => path === "api/hc/pharmacy/zero-dispense.cancel").at(-1)[1];
+    assert.equal(sent.id, 8);
+    assert.equal(sent.expected_version, 1);
+    assert.equal(sent.reason, "入力した行が違った");
+    assert.match(sent.request_key, /^\d+-[0-9a-f-]{36}$/);
+  } finally {
+    host.remove();
+    if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
+    h.restore();
+  }
+}
+module.exports.push(whenPharmacy(collected("2010 zero-dispense history cancel", zeroDispenseHistoryAndCancel)));
 
 async function paperReadSwitches() {
   const {document} = require("../runtime");

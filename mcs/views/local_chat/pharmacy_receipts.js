@@ -38,7 +38,7 @@ function rxPaperAction(label, build) {
 
 function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
   {preview = null, reviewInputs = null, inline = null, failure = null, guard = null, onReviewChanged = null,
-    draft = null, clock = null} = {}) {
+    draft = null, clock = null, verify = null} = {}) {
   const form = el("form", null, "visit-task-form"), actions = recordActions(label, reload);
   const grid = el("div", null, "work-fields", spec.map(s => rxPaperField(s, defaults[s[0]])));
   const submit = el("button", label, "button button-primary", {type: "submit"});
@@ -106,7 +106,8 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
       } : null,
       verify: ({record}) => record?.version === (body.expected_version || 0) + 1 &&
         (!inline || inline.verify(record, body.values || body)) &&
-        (body.item_key ? record.item_key === body.item_key : body.id ? (record.receipt_id ?? record.inquiry_id ?? record.work_item_id) === body.id : record.patient_id === body.values.patient_id)};
+        (!verify || verify(record, body)) &&
+        (body.item_key ? record.item_key === body.item_key : body.id ? (record.receipt_id ?? record.inquiry_id ?? record.work_item_id ?? record.adjustment_id) === body.id : record.patient_id === body.values.patient_id)};
     return actions.submit(preview ? async () => {
       try {
         fields.push(...await preview(body));
