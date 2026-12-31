@@ -114,6 +114,33 @@ class CooperationSheetTest(unittest.TestCase):
         self.assertEqual([row["case_id"] for row in part["cooperation_cases"]], [*requested[3::-1], accepted])
         self.assertEqual(part["cooperation_cases_more"], {"requested": 0, "accepted": 0})
 
+    def test_office_queues_share_a_revision_across_states_and_pages_within_scope(self):
+        homecare_links.link(self.db, self.patient, 11, actor=self.staff)
+
+        def queue(status, offset=0):
+            return homecare_api.read(self.db, "pharmacy/cooperation/cases", {"status": status, "offset": str(offset)},
+                                     registry=REGISTRY, allowed={11})
+
+        cases = [self.case("requested") for _ in range(51)]
+        accepted = queue("accepted")
+        first = queue("requested")
+        self.assertEqual(accepted["items"], [])
+        self.assertEqual(first["history_revision"], accepted["history_revision"])
+        self.assertTrue(first["more"])
+        self.assertEqual([row["case_id"] for row in first["items"]], cases[:0:-1])
+        cooperation.create_case(self.db, {"patient_id": self.other, "status": "accepted", "reason": "合成の範囲外"},
+                                actor=self.staff)
+        self.assertEqual(queue("accepted"), accepted)
+        cooperation.update_case(self.db, cases[-1], {"status": "accepted"}, expected_version=1, actor=self.staff)
+        beyond = queue("requested", 50)
+        self.assertEqual(beyond["items"], [])
+        self.assertNotEqual(beyond["history_revision"], first["history_revision"])
+        requested, accepted = queue("requested"), queue("accepted")
+        self.assertEqual(requested["history_revision"], accepted["history_revision"])
+        self.assertEqual(beyond["history_revision"], accepted["history_revision"])
+        self.assertEqual([row["case_id"] for row in requested["items"]], cases[-2::-1])
+        self.assertEqual([row["case_id"] for row in accepted["items"]], [cases[-1]])
+
     def test_a_restricted_launch_reads_the_summary_only_for_patients_in_its_rooms(self):
         homecare_links.link(self.db, self.patient, 11, actor=self.staff)
         urgent = self.event("urgent", 9)

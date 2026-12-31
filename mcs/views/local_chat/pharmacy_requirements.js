@@ -132,7 +132,7 @@ async function refreshContactDocs(patientId, {heldOnly = false, checked = false}
   const reading = {inScope, apply, saves: contactDocSaved(patientId)};
   contactDocReads.set(patientId, reading);
   const doubt = contactDocDoubts.get(patientId);
-  let latest, landed = false;
+  let latest, denied, landed = false;
   try {
     // Look up the reversal first, then read the resulting status. A delivery receipt is never inferred from these rows.
     if (doubt) {
@@ -145,7 +145,9 @@ async function refreshContactDocs(patientId, {heldOnly = false, checked = false}
     if (inScope() && row?.patient_id === patientId && row.doc_kind === CONTACT_DOC_KIND &&
         ["version_unknown", "before_first_visit", "missing", "delivered", "redelivery_candidate"].includes(row.status) &&
         (row.status === "version_unknown" || validContactDocVersion(row.current_version))) latest = row;
-  } catch { /* Leave the stale buttons unavailable until the result has been verified. */ }
+  } catch (error) {
+    if (patientReadDenied(error)) denied = error;
+  }
   const current = contactDocReads.get(patientId) === reading && reading.saves === contactDocSaved(patientId);
   if (contactDocReads.get(patientId) === reading) contactDocReads.delete(patientId);
   if (current && doubt && latest && contactDocDoubts.get(patientId) === doubt) {
@@ -156,9 +158,9 @@ async function refreshContactDocs(patientId, {heldOnly = false, checked = false}
     // A row that was asked for earlier may be the one from before the write.
     if (landed || checked) contactDocSaveEnded(patientId);
   }
-  for (const update of apply) update(latest);
+  for (const update of apply) update(latest, current && inScope() ? denied : null);
 }
-function contactDocSlot(patientId, initial, current, render) {
+function contactDocSlot(patientId, initial, current, render, onDenied = null) {
   const slot = el("div", null, "contact-doc-slot actor-restricted");
   let doc = initial, guard = contactDocWriteGuard(patientId), turn = 0, unread = false, held = false;
   const live = () => current() && guard() && slot.isConnected;
@@ -185,8 +187,9 @@ function contactDocSlot(patientId, initial, current, render) {
     for (const button of slot.querySelectorAll("button")) button.disabled = true;
     slot.hidden = false;
     slot.replaceChildren(el("p", "交付状況を確認しています…", "hc-quiet", {role: "status"}));
-    return latest => {
+    return (latest, denied) => {
       if (asked !== turn || !slot.isConnected) return;
+      if (denied && onDenied && live()) return onDenied(denied);
       held = live() && contactDocSaving.has(patientId);
       if (held) {
         slot.replaceChildren(el("p", "交付の記録を確認中です。終わると交付状況を表示します。", "hc-quiet", {role: "status"}));

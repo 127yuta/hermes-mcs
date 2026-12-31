@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "在宅協力薬局の閲覧拒否後の表示と代行案件の見落としを修正",
+  "summary": "直接連絡の入力中に操作者を選び、交付状況の読取りを拒否された場合は、在宅協力薬局欄の患者情報を隠し、登録を止めます。一時的な通信障害では入力を残します。代行案件の読込み中に状態が変わり、一覧の件数を確かめられない場合は「要再確認」と表示します。",
+  "upgrade": "追加操作は不要です。案件の履歴が変わったときは「もう一度読み込む」で依頼中と引受け済を先頭から確認できます。",
+  "details": [
+    "交付状況の再確認でも、現在の操作者と閲覧範囲に対する拒否を登録欄全体に反映します。再読込みで古い入力を自動送信しません。",
+    "事業所の閲覧範囲内で、依頼中と引受け済の案件に共通の履歴版を照合します。別の版で取得した先頭ページや続きのページは混ぜません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_cooperation.js",
+    "mcs/views/local_chat/pharmacy_requirements.js",
+    "mcs/homecare/pharmacy/pharmacy_cooperation.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py"
+  ]
+}
