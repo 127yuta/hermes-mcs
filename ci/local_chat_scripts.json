@@ -2478,6 +2478,7 @@
     "roundContactVisit",
     "roundLastContact",
     "syncContactRefresh",
+    "todayReturn",
     "visitContactAdder",
     "visitContactForm",
     "visitContactPanel",
@@ -2500,6 +2501,7 @@
      "dayLabel",
      "focusOperator",
      "hc",
+     "hcNav",
      "hcPost",
      "kindLabel",
      "ledgerIdentity",
@@ -3499,6 +3501,9 @@
     ],
     "schedule_slots.js": [
      "slotMinute"
+    ],
+    "schedule.js": [
+     "openDayVisit"
     ]
    },
    "needs_at_load": {
@@ -9741,7 +9746,6 @@
      "openPatient",
      "patientScopeDenied",
      "scopeAllowsPatient",
-     "setScreen",
      "siteToday"
     ],
     "app_runtime.js": [
@@ -9754,7 +9758,11 @@
      "leaveEditors"
     ],
     "contacts.js": [
-     "contactAdder"
+     "contactAdder",
+     "todayReturn"
+    ],
+    "schedule.js": [
+     "openDayVisit"
     ],
     "pharmacy_parts.js": [
      "pharmacyReferenceDenied"

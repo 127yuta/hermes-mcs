@@ -207,15 +207,18 @@ function dayVisitRef({visit_id, patient_id, start_time, created_at, version}) {
 const isCalendarDay = date => /^\d{4}-\d{2}-\d{2}$/.test(date || "") && date >= "0001-01-01" &&
   Number.isFinite(dayOf(date).valueOf()) && shiftDay(date, 0) === date;
 // One appointment as it stands now, whatever its status. Null when the ledger no longer gives exactly that one.
-async function readDayVisit(patient, visit) {
-  const {items} = await api("hc/visits", {patient, visit});
-  const row = Array.isArray(items) && items.length === 1 ? items[0] : null;
-  return row?.patient_id === patient && row.visit_id === visit && isCalendarDay(row.visit_date) ? row : null;
+// The board of the last seven days knows a visit by its number and day only, so without a patient that day is read.
+async function readDayVisit(patient, visit, date) {
+  const {items} = await api("hc/visits", patient ? {patient, visit} : scopeParams({date}));
+  const rows = Array.isArray(items) ? patient ? items : items.filter(item => item.visit_id === visit) : [];
+  const [row] = rows;
+  return rows.length === 1 && row.visit_id === visit && (patient ? row.patient_id === patient : row.patient_id) &&
+    isCalendarDay(row.visit_date) ? row : null;
 }
 // A list outlives the appointments it names. Read the visit again before leaving, so a moved or missing one is
 // explained beside its link. ``wholeRound`` opens the round that the visit belongs to now.
 async function openDayVisit(button, {patient, visit, date, label, wholeRound = false, checkReturn = null}) {
-  if (explainPatientScope(button.parentElement, patient, button)) return;
+  if (patient && explainPatientScope(button.parentElement, patient, button)) return;
   const page = hc.page;
   page.visitLinkNote?.remove();
   const note = el("p", "訪問を確認しています…", "state-note", {role: "status"});
@@ -225,7 +228,7 @@ async function openDayVisit(button, {patient, visit, date, label, wholeRound = f
   const valid = () => page.visitLinkNote === note && button.isConnected && current();
   button.after(note);
   let row;
-  try {row = await readDayVisit(patient, visit);}
+  try {row = await readDayVisit(patient, visit, date);}
   catch {
     if (valid()) note.textContent = "訪問を確認できませんでした。通信状態を確かめて、もう一度押してください。";
     return;
@@ -233,7 +236,7 @@ async function openDayVisit(button, {patient, visit, date, label, wholeRound = f
   if (!valid()) return;
   if (!row) {note.textContent = "この訪問を確認できません。一覧を更新してください。"; return;}
   const target = wholeRound && row.round_id ? {roundTarget: {date: row.visit_date, roundId: row.round_id, visits: [visit], label, current}} :
-    {chartTarget: {patientId: patient, visitId: visit, date: row.visit_date, created: row.created_at, staff: "all", label, current}};
+    {chartTarget: {patientId: row.patient_id, visitId: visit, date: row.visit_date, created: row.created_at, staff: "all", label, current}};
   const open = () => valid() && setScreen("visits", {date: row.visit_date, ...target, checkReturn});
   if (row.visit_date === date) return open();
   note.replaceChildren(`訪問日が${longDay(row.visit_date)}に変わっています。`,
@@ -2266,5 +2269,6 @@ hcScreens.register("visits", {label: "訪問", order: 50,
     checkReturn: options.checkReturn || options.chartTarget?.checkReturn, chartTarget: options.chartTarget,
     roundTarget: options.roundTarget}),
   available: () => hc.enabled, listKind: "hc"});
+hcNav.openDayVisit = (...args) => openDayVisit(...args);
 hcNav.readVisitPeriod = (...args) => readVisitPeriod(...args);
 hcNav.writeVisitPeriod = (...args) => writeVisitPeriod(...args);

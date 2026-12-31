@@ -2256,16 +2256,19 @@ function boardMark(person, date, mark) {
   const ids = boardMessages(person, [mark]);
   const label = (ITEM_KIND_LABELS[mark.kind] && itemKindLabel(mark.kind)) || BOARD_LABELS[mark.kind] || hc.vocabulary?.followup_kinds?.[mark.kind] || followupKindFallback[mark.kind] || mark.label || "記録";
   const text = mark.count > 1 ? `${label} ${mark.count}` : label;
-  const visit = mark.kind === "visit" && (mark.refs || []).some(ref => ref?.visit_id);
+  const visits = mark.kind === "visit" ? (mark.refs || []).map(ref => ref?.visit_id).filter(id => Number.isSafeInteger(id) && id > 0) : [];
+  // Several visits are no single destination: that mark opens the day and says so.
+  const visit = visits.length > 0, oneVisit = visits.length === 1 && !(mark.count > 1) && visits[0];
   const node = el(ids.length || visit ? "button" : "span", text, "board-mark");
   node.dataset.kind = mark.kind;
   if (!ids.length && !visit) return node;
   node.type = "button";
   const subject = `${person.patient_name || "患者"}（${boardSource(person)}）`;
-  const action = visit ? "訪問予定を開く" : ids.length === 1 ? "投稿を開く" : "投稿を選択";
+  const action = oneVisit ? "訪問予定を開く" : visit ? "この日の訪問一覧を開く" : ids.length === 1 ? "投稿を開く" : "投稿を選択";
   node.setAttribute("aria-label", `${text}　${subject}　${longDay(date)}　${action}`);
   node.title = `${dayLabel(date)}　${action}`;
   node.onclick = () => {
+    if (oneVisit) return hcNav.openDayVisit(node, {patient: person.patient_id, visit: oneVisit, date, label: "7日間の一覧で選んだ訪問"});
     if (visit) return setScreen("visits", {date});
     if (ids.length === 1) return openLinkedMessage(ids[0][1], ids[0][0]);
     const list = el("div", null, "board-posts");

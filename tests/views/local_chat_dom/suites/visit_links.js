@@ -2,7 +2,7 @@
 // Links from other lists to one appointment or one round: what is read again, where it lands and the way back.
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {Element, document, sandbox, content, button, settle} = require("../runtime");
-const {collected} = require("../registry");
+const {collected, whenPharmacy} = require("../registry");
 
 const run = code => vm.runInContext(code, sandbox);
 const DAY = "2026-06-18", MOVED = "2026-06-20";
@@ -253,6 +253,142 @@ async function checkWayBack() {
   });
 }
 
+// One call told a facility about a whole round. 「今日」 keeps it on one line in both lists.
+async function checkContactRounds() {
+  await withLists(async h => {
+    const early = [visit(21, {round_id: 2}), visit(22, {round_id: 2})];
+    const late = [visit(31, {...other, round_id: 3, start_time: "15:00"}), visit(32, {...other, round_id: 3, start_time: "15:00"})];
+    h.visits = [...early, ...late];
+    h.rounds = [round(2, early), round(3, late, {start_time: "15:00"})];
+    h.answers["hc/visit-contacts"] = () => ({items: late.map(row => ({...row, facility_name: "合成施設", contact: {state: "none", recorded: false}}))});
+    const panel = run("visitContactPanel")(undefined, sandbox.api);
+    document.body.append(panel);
+    await panel.loaded;
+    button(panel, "合成施設　巡回 2人").onclick();
+    assert.match(content(await h.land()), /合成 患者31[\s\S]*合成 患者32/);
+    const back = () => {
+      button(h.page(), "今日に戻る").onclick();
+      const {screen, options: {noticeTarget}} = h.moves.at(-1);
+      assert.deepEqual([screen, noticeTarget.screen, noticeTarget.current()], ["today", "today", true]);
+      return noticeTarget;
+    };
+    assert.equal(back().visitContact, 31);
+    panel.remove();
+    h.answers["hc/contact-followups"] = () => ({omitted: 0, items: [{contact_id: 6, thread_id: 5, patient_id: 32, patient: "合成 患者32", visit_id: 32,
+      visit_date: DAY, others: 1, purpose_label: "訪問前の連絡", recipient_name: "合成施設", result_label: "不在", contacted_at: "2026-06-16T09:00"}]});
+    const replies = run("contactFollowups")(undefined, sandbox.api);
+    document.body.append(replies);
+    await replies.loaded; await settle();
+    const open = button(replies, "訪問予定を開く");
+    assert.equal(open.getAttribute("aria-label"), "訪問予定を開く　合成 患者32（患者ID 32）　ほか1人の訪問");
+    await open.onclick();
+    assert.equal(h.moves.at(-1).options.roundTarget.roundId, 3);
+    assert.ok((await h.land()).matches(".round-card"));
+    assert.equal(back().contact, 5);
+    // The round no longer holds this visit: the visit itself is what the call was about.
+    h.visits = [...early, late[0], {...late[1], round_id: null}];
+    h.rounds[1] = round(3, [late[0]]);
+    await open.onclick();
+    assert.equal((await h.land()).dayRecord.visitId, 32);
+    replies.remove();
+  });
+}
+
+// The change worklist names the same call by its round's day. A reply due on another day is not that day.
+async function checkWorklistRound() {
+  await withLists(async h => {
+    const rows = [visit(31, {round_id: 3}), visit(32, {round_id: 3})];
+    h.visits = rows; h.rounds = [round(3, rows)];
+    Object.assign(h.hc, {resident: true, meta: {...h.hc.meta, write_level: "clinical_confirm", modules: [{name: "pharmacy"}]},
+      staff: [{staff_id: 1, name: "合成 職員一", active: true, qualifications: ["pharmacy.pharmacist"]}]});
+    const row = {kind: "contact", id: 5, version: 6, patient_id: 31, patient: "合成 患者31", label: "返事待ち", due: "2026-06-17", visit_id: 31, round_day: DAY};
+    const place = {screen: "today", row: "change:x", changeWork: true, focus: "x", index: 0, owner: "all", day: "2026-06-16", offset: 0};
+    const group = run("changeWorkAction")(row, () => true, () => place, () => {}, () => {});
+    const host = new Element("div");
+    host.append(group); document.body.append(host); h.hc.page = host;
+    await button(group, "予定を開く").onclick();
+    await settle();
+    assert.equal(h.moves[0].options.date, DAY);
+    assert.ok((await h.land()).matches(".round-card"));
+    button(h.page(), "今日に戻る").onclick();
+    const {noticeTarget} = h.moves.at(-1).options;
+    assert.deepEqual([noticeTarget.changeWork, noticeTarget.focus, noticeTarget.owner, noticeTarget.current()], [true, "x", "all", true]);
+    h.moves.length = 0;
+    h.visits = [visit(31, {round_id: 3, visit_date: MOVED}), rows[1]];
+    await button(group, "予定を開く").onclick();
+    await settle();
+    assert.equal(h.moves.length, 0);
+    assert.match(content(host), /訪問日が2026年6月20日/);
+    host.remove();
+  });
+}
+
+// The last seven days know a visit by its number and day. The facility board also knows the patient.
+async function checkBoardVisit() {
+  await withLists(async h => {
+    h.visits = [visit(8, {patient_id: 7}), visit(7, other)];
+    h.answers["hc/visits"] = params => ({items: h.visits.filter(row => params.date ? row.visit_date === params.date :
+      row.patient_id === params.patient && row.visit_id === params.visit)});
+    const host = new Element("div"), room = {patient_name: "合成 患者7", project_id: 70};
+    document.body.append(host); h.hc.page = host;
+    const mark = (person, refs, count = refs.length) => {
+      const node = run("boardMark")(person, DAY, {kind: "visit", count, ref_count: count, refs});
+      host.replaceChildren(node);
+      return node;
+    };
+    const plain = mark(room, [{visit_id: 7}]);
+    assert.match(plain.getAttribute("aria-label"), /　訪問予定を開く$/);
+    await plain.onclick();
+    assert.deepEqual(h.reads.at(-1), ["hc/visits", {date: DAY}]);
+    assert.equal((await h.land()).dayRecord.visitId, 7);
+    h.hc.page = host;
+    await mark({...room, patient_id: 7}, [{visit_id: 7}]).onclick();
+    assert.deepEqual(h.reads.at(-1), ["hc/visits", {patient: 7, visit: 7}]);
+    assert.equal(h.moves.length, 2);
+    await mark(room, [{visit_id: 99}]).onclick();
+    assert.equal(h.moves.length, 2);
+    assert.match(content(host), /この訪問を確認できません/);
+    const day = mark(room, [{visit_id: 7}, {visit_id: 8}]);
+    assert.match(day.getAttribute("aria-label"), /この日の訪問一覧を開く$/);
+    day.onclick();
+    assert.deepEqual({...h.moves.at(-1).options}, {date: DAY});
+    host.remove();
+  });
+}
+
+async function checkUrgentVisit() {
+  await withLists(async h => {
+    const input = value => ({value, validity: {valid: true}}), form = new Element("form"), message = new Element("div"), sent = [];
+    const people = [31, 32].map(id => ({patient_id: id, name: "合成 患者" + id, status: "active", version: 3}));
+    h.answers["hc/patients"] = () => ({items: people});
+    const proposal = ids => ({staff_id: 1, day: DAY, kind: "core.other", visit_minutes: 30, ordering_note: "", unplaceable: [],
+      items: ids.map((id, i) => ({patient_id: id, start_time: `1${i}:00`, end_time: `1${i}:30`})),
+      versions: {staff: 1, patients: Object.fromEntries(ids.map(id => [id, 3]))}});
+    const register = async ids => {
+      Object.assign(h.hc, {page: form, staff: h.hc.staff.map(person => ({...person, version: 1}))});
+      sandbox.hcPost = async () => ({proposal: proposal(ids)});
+      const {box} = run("visitPlanner")({day: input(DAY), time: input("09:00"), kind: input("core.other"), minutes: input("30"),
+        save: {submit: decision => sent.push(decision), message, controls: new Element("fieldset")}, form, current: () => true, reload() {}});
+      form.replaceChildren(box, message); document.body.append(form);
+      box.open = true; await box.ontoggle(); await settle();
+      const [staff, pick] = box.querySelectorAll("select");
+      staff.validity = {valid: true}; staff.value = "1"; staff.onchange();
+      for (const id of ids) {pick.value = String(id); pick.onchange();}
+      await button(box, "予定案を表示").onclick();
+      button(box, "登録内容を確認").onclick();
+      sent.at(-1).onResult({visits: ids.map((id, i) => visit(100 + id, {patient_id: id, start_time: `1${i}:00`}))});
+    };
+    h.visits = [visit(9), visit(131, {patient_id: 31})];
+    await register([31]);
+    await button(message, "登録した訪問を見る").onclick();
+    assert.equal((await h.land()).dayRecord.visitId, 131);
+    await register([31, 32]);
+    button(message, "この日の訪問を見る").onclick();
+    assert.deepEqual({...h.moves.at(-1).options}, {date: DAY}, "several new visits are the day's plan");
+    form.remove();
+  });
+}
+
 const MONTH = "2026-05";
 const monthVisit = (id, extra = {}) => ({visit_id: id, date: "2026-05-10", status: "planned", kind: "合成の訪問", staff: "合成 職員一", staff_id: 1,
   start_time: "10:00", purposes: [], contact_recorded: null, contact_required: false, actual_start_time: null, actual_end_time: null, ...extra});
@@ -411,6 +547,10 @@ module.exports = [
   collected("a round that cannot be shown leaves its reason", checkRoundNotFound),
   collected("the way back to the list", checkWayBack),
   collected("a registered round is opened, not its day", checkRegisteredRound),
+  collected("a told round is opened from both contact lists", checkContactRounds),
+  whenPharmacy(collected("a told round is opened from the change worklist", checkWorklistRound)),
+  collected("one visit is opened from the last seven days", checkBoardVisit),
+  collected("one urgent visit is opened after it is registered", checkUrgentVisit),
   collected("month lines name their visit", checkMonthLines),
   collected("the way back to the month", checkMonthReturn),
 ];

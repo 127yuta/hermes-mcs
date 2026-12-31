@@ -422,7 +422,8 @@ function visitContactPanel(screenSignal, read, back = null) {
     const name = round ? `${visit.facility_name}　巡回 ${rows.length}人` : contactPerson(visit);
     const states = new Map(rows.map(row => visitContactState({...row, status: "planned"})).filter(Boolean).map(state => [state[0], state]));
     const open = el("button", name, "text-button notice-patient", {type: "button", onclick: () => round ?
-      setScreen("visits", {date: visit.visit_date}) : scopeAllowsPatient(visit.patient_id) && openPatient(visit.patient_id,
+      setScreen("visits", {date: visit.visit_date, checkReturn: todayReturn({visitContact: visit.visit_id}), roundTarget: {date: visit.visit_date,
+        roundId: visit.round_id, visits: rows.map(row => row.visit_id), label: `${visit.facility_name}の巡回`, current: careScopeGuard()}}) : scopeAllowsPatient(visit.patient_id) && openPatient(visit.patient_id,
         {back: {screen: "today", visitContact: visit.visit_id}, tab: "visits", section: {visit: visit.visit_id, date: visit.visit_date}})});
     const line = el("li", null, "notice-row", el("div", null, "notice-info",
       el("div", null, "notice-title", [...states.values()].map(state => chip(...state)), open),
@@ -514,6 +515,11 @@ const contactReturn = (box, fallback) => thread => {
   if (box.hidden) fallback()?.focus({preventScroll: true});
   else focusReadingStart(line ? line.querySelector(".notice-patient") : fallback(), line);
 };
+// The way back to one line of 「今日」, named as a chart opened from there names it.
+function todayReturn(origin) {
+  const current = careScopeGuard();
+  return {current, label: "今日に戻る", open: () => setScreen("today", {noticeTarget: {...origin, screen: "today", current}})};
+}
 // Who follows up, as the closing names them: staff of one name carry their IDs, and nobody is said to be nobody.
 const contactStaff = row => row.next_staff_id ? staffLabel(row.next_staff_id) : "担当未定";
 
@@ -533,7 +539,10 @@ function contactFollowups(screenSignal, read = api) {
       el("p", [row.next_staff_id ? `担当　${contactStaff(row)}` : contactStaff(row), row.due_date && `期限　${contactDue(row)}`].filter(Boolean).join("　"), "hc-quiet")));
     Object.assign(line, {threadId: row.thread_id, contactId: row.contact_id, patientId: row.patient_id, resume: open});
     if (row.others) {
-      const day = el("button", "訪問予定を開く", "button", {type: "button", onclick: () => setScreen("visits", {date: row.visit_date})});
+      const day = el("button", "訪問予定を開く", "button", {type: "button", "aria-label": `訪問予定を開く　${name}　ほか${row.others}人の訪問`});
+      // The call covered a round. Its visit says which one, and whether it has moved since.
+      day.onclick = () => hcNav.openDayVisit(day, {patient: row.patient_id, visit: row.visit_id, date: row.visit_date, wholeRound: true,
+        label: "連絡した巡回", checkReturn: todayReturn({contact: row.thread_id})});
       line.append(el("div", null, "notice-actions", day));
       line.resume = day;
     } else if (canWriteNonclinical()) {

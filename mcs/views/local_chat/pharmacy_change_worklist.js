@@ -63,7 +63,10 @@ function changeWorkAction(row, current, remember, reload, deny) {
       if (existing) {
         existing.resume.focus();
         existing.scrollIntoView?.({block: "center"});
-      } else if (row.round_day) setScreen("visits", {date: row.round_day});
+      } else if (row.round_day) {
+        openDayVisit(button, {patient, visit: row.visit_id, date: row.round_day, wholeRound: true, label: "連絡した巡回",
+          checkReturn: todayReturn(back)});
+      }
       else if (!row.visit_id && canWriteNonclinical()) {
         if (!group.editor) {
           group.editor = contactAdder("続きを記録", {patient_id: patient, name: row.patient},
