@@ -13,6 +13,7 @@ import pharmacy_home_observations as home
 from pharmacy_instructions import _signature, positions
 from pharmacy_medication_changes import CARE_TRANSFER, dose_changes
 import pharmacy_medication_review as review
+import pharmacy_pack_review_input as pack_input
 import pharmacy_pack_review_scope as pack
 import pharmacy_packet_evidence as packets
 import pharmacy_prep as prep
@@ -83,6 +84,24 @@ def _supply(data):
     yield dict(observation_id="forecast", prescription_id=data["prescription_id"], digest=payload_hash(dates))
 
 
+def _same_instructions(db, rx, courses, rows):
+    """転院の追記だけが違う版は同じ指示として、今回の版と観察の版番号を合わせる。判定は旧包の見直しと同じ。"""
+    pid, version = rx["prescription_id"], rx["version"]
+    editions = {pid: {version: rx}}
+    pack_input._mark_same_instructions(db, rx["patient_id"], {pid: courses[pid]}, editions)
+    old = editions[pid][version]
+    same = old.get("_same_instruction_versions", ())
+
+    def current(refs):
+        return [dict(ref, prescription_version=version)
+                if ref.get("prescription_id") == pid and ref.get("prescription_version") in same else ref
+                for ref in refs]
+
+    return old, [dict(row, targets=current(row["targets"]),
+                      packet=row["packet"] and dict(row["packet"], members=current(row["packet"]["members"])))
+                 for row in rows]
+
+
 def _observations(db, data, rx, courses):
     # Use the same packet-bearing rows as packet_evidence.collect, retaining superseded and cancelled records.
     rows = home._rows(db, "o.patient_id=?", (data["patient_id"],), include_old=True, include_packet=True)
@@ -90,8 +109,9 @@ def _observations(db, data, rx, courses):
     selected = [r for r in rows if r["observation_id"] in places]
     if len(selected) != len(places):
         raise ValueError
+    old, seen = _same_instructions(db, rx, courses, selected)
     impacts = {}
-    for result in pack.review_scope(rx, courses.values(), selected):
+    for result in pack.review_scope(old, courses.values(), seen):
         ref = result["reference"]
         impacts.setdefault(ref.observation[0], []).append(result)
     for row in selected:
