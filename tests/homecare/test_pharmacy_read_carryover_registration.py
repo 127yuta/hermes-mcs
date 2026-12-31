@@ -226,6 +226,39 @@ class ReadCarryoverApi(TestCase):
             self.w.write("prescription.create", body)
         self.assertEqual(self.db.total_changes, before)
 
+    def test_an_older_direction_edition_cannot_authorize_packing_even_with_a_recorded_slot(self):
+        rows = [dict(self.coded_line(name, slots=codes.AM), rp_no=n) for n, name in enumerate("AB", 1)]
+        with patch.object(codes.usage_master, "EDITION", "20240301"):
+            for row in rows:
+                row["direction"]["edition"] = codes.usage_master.EDITION
+            self.source = self.w.create("2026-12-03", rows, prep_groups=[dict(self.group, timings=[])])
+        for current in ((), codes.AM):
+            with self.subTest(current=current):
+                lines = [dict(self.coded_line(name, slots=current), rp_no=n) for n, name in enumerate("AB", 1)]
+                self.values = self.w.values("2026-12-29", lines)
+                shown = self.preview()
+                self.assertEqual(shown["proposals"]["prep_groups"], [])
+                self.assertCountEqual([r["position"] for r in shown["comparisons"] if r["reason"] == "usage_changed"],
+                                      [1, 2])
+
+    def test_a_separate_drug_code_cannot_cover_an_extra_copy_at_the_same_time(self):
+        rows = [dict(self.coded_line(name), rp_no=n) for n, name in enumerate("ABC", 1)]
+        groups = [dict(self.group, timings=[]), dict(kind="separate", group_no=2, positions=[3], timings=[])]
+        self.source = self.w.create("2026-12-03", rows, prep_groups=groups)
+        self.values = self.w.values("2026-12-29", rows)
+        shown = self.preview()
+        self.assertCountEqual([(g["kind"], g["positions"]) for g in shown["proposals"]["prep_groups"]],
+                              [("one_pack", [1, 2]), ("separate", [3])])
+        self.values["lines"].append(dict(self.coded_line("C"), rp_no=4))
+        before = self.db.total_changes
+        revised = self.preview()
+        self.assertEqual(revised["proposals"]["prep_groups"], [])
+        self.assertEqual([r["added_positions"] for r in revised["comparisons"] if r["reason"] == "group_member_added"],
+                         [[3, 4]])
+        self.assertCountEqual([r["position"] for r in revised["holds"] if r["reason"] == "ambiguous_previous_match"],
+                              [3, 4])
+        self.assertEqual(self.db.total_changes, before)
+
     def test_group_with_different_hours_cannot_expand_morning_to_every_slot(self):
         self.coded_pair(first=codes.TWICE)
         chosen = self.adoption()

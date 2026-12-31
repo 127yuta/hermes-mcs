@@ -56,7 +56,8 @@ def _usage_sig(line):
     _req(not isinstance(d, dict) or raw_s is None or (isinstance(raw_s, list) and all(isinstance(s, dict) for s in raw_s)), "direction.supplements")
     code, form, supps = ((_norm(d.get("code")), _norm(d.get("form")), tuple(sorted((_norm(s.get("kind")), _norm(s.get("text"))) for s in (raw_s or ())))) if isinstance(d, dict) else ("", _norm(line.get("form")), ()))
     text, key, timings = _norm(line.get("usage")), code if code and code != DUMMY_CODE else "", tuple(_timings(line["timings"], "timings")) if line.get("timings") is not None else None
-    return (text, key, form, timings, line.get("per_day") if positive(line.get("per_day")) else None, line.get("interval_days") if positive(line.get("interval_days")) else None, supps) if key or text else None
+    edition = _norm(d.get("edition")) if key else ""
+    return (text, key, edition, form, timings, line.get("per_day") if positive(line.get("per_day")) else None, line.get("interval_days") if positive(line.get("interval_days")) else None, supps) if key or text else None
 def _pkey(line):
     cs, code = _norm(line.get("code_system")), _norm(line.get("drug_code"))
     return (cs, code) if cs and code else None
@@ -168,6 +169,9 @@ def _match_lines(cur_lines, prev_lines, explicit, route, current, previous, rx_b
         for r in src:
             if _excluded_line_reason(r, rx) is None and (k := _pkey(r)) is not None:
                 bucket.setdefault(k, []).append(r["position"])
+    # 同一製品でも複数行あれば、以前の別包で今回の全行を説明することはできない。
+    unique_previous = {positions[0]: prev_by_key[key][0] for key, positions in cur_by_key.items()
+                       if len(positions) == 1 and len(prev_by_key.get(key, ())) == 1 and positions[0] not in exp_map}
     matched, cur_to_prev, comps, holds, used_prev = {}, {}, [], [], set()
     for r in cur_lines:
         pos, rp_no = r["position"], r.get("rp_no")
@@ -184,8 +188,8 @@ def _match_lines(cur_lines, prev_lines, explicit, route, current, previous, rx_b
                 holds.append({"position": pos, "reason": "split_origin_ambiguous" if st == "split_origin_ambiguous" else f"match_{st}"})
                 continue
             prev_pos = exp["previous_position"]
-        elif key and len(prev_by_key.get(key, ())) == 1 and len(cur_by_key.get(key, ())) == 1:
-            prev_pos = prev_by_key[key][0]
+        elif pos in unique_previous:
+            prev_pos = unique_previous[pos]
         elif key and (len(prev_by_key.get(key, ())) > 1 or (len(prev_by_key.get(key, ())) == 1 and len(cur_by_key.get(key, ())) > 1)):
             holds.append({"position": pos, "reason": "ambiguous_previous_match"})
             continue
@@ -208,7 +212,7 @@ def _match_lines(cur_lines, prev_lines, explicit, route, current, previous, rx_b
         else:
             used_prev.add(prev_pos)
             matched[prev_pos], cur_to_prev[pos] = pos, prev_pos
-    return matched, cur_to_prev, comps, holds, prev_by_key
+    return matched, cur_to_prev, comps, holds, unique_previous
 
 def _onetime_exclusions(previous, prev_lines):
     groups, lines = set(), set()
@@ -307,7 +311,7 @@ def plan_read_carryover(current, previous, *, entry_route, protected=None, line_
     # 原本の未解決行と今回だけの印は、時点を補っていない記録を根拠にする。
     by_pos = {n: history.comparison_line(row) for n, row in by_pos.items()}
     cur_lines = list(by_pos.values())
-    matched, cur_to_prev, comps, holds, prev_by_key = _match_lines(
+    matched, cur_to_prev, comps, holds, unique_previous = _match_lines(
         cur_lines, list(prev_by_pos.values()), line_matches, entry_route, current, previous, rx_blocks, blocked_rps, blocked_lines)
     result["continuation"] = _continuation(current, cur_lines, cur_to_prev)
     onetime_nos, onetime_lines = _onetime_exclusions(previous, prev_lines)
@@ -326,7 +330,7 @@ def plan_read_carryover(current, previous, *, entry_route, protected=None, line_
         if pos in cur_to_prev:
             pp = cur_to_prev[pos]
             return (pp, timing) not in occupied and timing not in (prev_by_pos[pp].get("timings") or ())
-        return not ((key := _pkey(row)) and any((pp, timing) in occupied for pp in prev_by_key.get(key, ())))
+        return (unique_previous.get(pos), timing) not in occupied
     for g in prev_groups:
         gno, gkind, g_pos = g["group_no"], g.get("kind"), g["positions"]
         if "all" in onetime_nos or gno in onetime_nos or any(p in onetime_lines for p in g_pos):
