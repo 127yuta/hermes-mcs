@@ -1728,21 +1728,26 @@ async function checkCooperationScreens() {
 }
 // A register starts its screen turn before its read finishes. Only that turn can offer the return.
 async function checkCoopScopeReturn(run, main) {
-  const home = run("hc"), {actor, mode, patient, patientView, patientIdentity, scope, scopeResolved} = home;
+  const home = run("hc"), {actor, mode, page, patient, patientView, patientIdentity, scope, scopeResolved} = home;
+  const room = run("state"), {project, openPatient} = room;
+  const host = document.getElementById("view-content");
   const prior = {applyScope: sandbox.applyScope, setScreen: sandbox.setScreen};
   try {
+    sandbox.applyScope = async (next, {current}) => {
+      if (!current()) return false;
+      home.scope = next;
+      home.scopeResolved = next === "all" ? null : scopeResolved;
+      if (next !== "all") {
+        home.patient = null;
+        room.project = null;
+      }
+      return true;
+    };
     for (const change of ["patient", "today", "turn", "operator", "unchanged"]) {
       Object.assign(home, {actor, mode: "pharmacy.cooperation", scope, scopeResolved});
       await run('showCooperationScreen({month: "2026-11"})');
       await settle();
       let release, returned = null;
-      sandbox.applyScope = async (next, {current}) => {
-        if (!current()) return false;
-        home.scope = next;
-        home.scopeResolved = next === "all" ? null : scopeResolved;
-        if (next !== "all") home.patient = null;
-        return true;
-      };
       sandbox.setScreen = async (key, options) => {
         if (key !== "patients") {returned = key; return;}
         assert.equal(options.patient, 1);
@@ -1773,8 +1778,48 @@ async function checkCoopScopeReturn(run, main) {
         assert.equal(returned, "pharmacy.cooperation");
       }
     }
+    // An unlinked template opens a room through openMcs. No register page or patient identity is mounted.
+    for (const change of ["room", "turn", "operator", "today", "unchanged"]) {
+      Object.assign(home, {actor, mode: "pharmacy.cooperation", scope, scopeResolved});
+      await run('showCooperationScreen({month: "2026-11"})');
+      await settle();
+      let release, returned = null;
+      sandbox.setScreen = async (key, options) => {
+        if (key !== "patients") {returned = key; return;}
+        assert.equal(options.view, "mcs");
+        assert.equal(options.project, 101);
+        assert.equal(options.openRoom, true);
+        run('hcScreen(); hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = hc.page = null');
+        Object.assign(room, {project: options.project, openPatient: null});
+        await new Promise(resolve => {release = resolve;});
+      };
+      const row = find(main, node => node.tagName === "tr" && content(node).includes("テンプレート6"));
+      const opening = button(row, "全体に切り替えて開く").onclick();
+      await settle();
+      assert.equal(home.scope, "all");
+      assert.equal(home.page, null);
+      if (change === "room") room.project = 102;
+      if (change === "turn") run("hcScreen()");
+      if (change === "operator") home.actor = actor === 9 ? 10 : 9;
+      if (change === "today") home.mode = "today";
+      release();
+      await opening;
+      const banner = host.querySelector(".coop-scope-return");
+      if (change !== "unchanged") {
+        assert.equal(banner, null, change);
+        continue;
+      }
+      assert.ok(banner, "the MCS reader has a return even without a register page");
+      assert.match(content(banner), /範囲を「全体」に切り替えて開きました/);
+      await button(banner, "範囲を元に戻す").onclick();
+      assert.equal(home.scope, "mine");
+      assert.equal(returned, "pharmacy.cooperation");
+      assert.equal(host.querySelector(".coop-scope-return"), null);
+    }
   } finally {
-    Object.assign(home, {actor, mode, patient, patientView, patientIdentity, scope, scopeResolved});
+    run("opsClearScopeReturn()");
+    Object.assign(room, {project, openPatient});
+    Object.assign(home, {actor, mode, page, patient, patientView, patientIdentity, scope, scopeResolved});
     Object.assign(sandbox, prior);
   }
 }

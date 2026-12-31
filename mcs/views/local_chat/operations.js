@@ -133,24 +133,31 @@ function opsSameOperator(back) {
     hc.readOnly === back.readOnly && hc.enabled === back.enabled;
 }
 function opsOfferScopeReturn(back) {
+  offerRoomScopeReturn(back, {
+    listName: "MCS依頼", className: "ops-scope-return", sameOperator: () => opsSameOperator(back),
+    returnToList: () => setScreen("operations", {opsReturn: back}),
+  });
+}
+// A room has no hc.page until an editor opens. Its return must survive panel changes and cancelled edits.
+function offerRoomScopeReturn(back, {listName, className, sameOperator, returnToList}) {
   const changedScope = hc.scope !== back.scope;
   if (changedScope && hc.scope !== "all") return;
-  const sameScreen = hcViewReads.follow(() => opsSameOperator(back) && hc.mode === "patients" &&
-    hc.patientView === "mcs" && inCurrentChannel(back.projectId));
+  const sameScreen = hcViewReads.follow(() => sameOperator() && hc.mode === "patients" && hc.patientView === "mcs");
   const sameReader = postReadGuard();
+  const sameRoom = () => sameScreen() && sameReader() && inCurrentChannel(back.projectId);
   // The timeline scrolls to the newest post. Keep the ordinary return beside the room actions.
   const host = changedScope ? $("view-content") : $("heading-actions");
-  if (!host?.isConnected || !sameScreen() || !sameReader()) return;
+  if (!host?.isConnected || !sameRoom()) return;
   opsClearScopeReturn();
-  const restore = el("button", changedScope ? "範囲を元に戻す" : "MCS依頼の一覧に戻る",
+  const restore = el("button", changedScope ? "範囲を元に戻す" : `${listName}の一覧に戻る`,
     changedScope ? "text-button" : "chip chip-link", {type: "button"});
-  const banner = el("div", null, "hc-inline ops-scope-return", {role: "status"});
+  const banner = el("div", null, `hc-inline ${className}`, {role: "status"});
   if (changedScope) {
-    restore.setAttribute("aria-label", `範囲を「${back.scopeName}」に戻してMCS依頼へ戻る`);
+    restore.setAttribute("aria-label", `範囲を「${back.scopeName}」に戻して${listName}へ戻る`);
     banner.append(el("span", `範囲を「全体」に切り替えて開きました（元の範囲は「${back.scopeName}」）。`, "state-note"));
   }
   banner.append(restore);
-  const stillValid = () => banner.isConnected && sameScreen() && sameReader();
+  const stillValid = () => banner.isConnected && sameRoom();
   const scopeSelect = $("hc-scope");
   const dismiss = () => {if (opsScopeReturnCleanup === cleanup) opsClearScopeReturn();};
   const checkReturn = () => {if (!stillValid()) dismiss();};
@@ -171,21 +178,16 @@ function opsOfferScopeReturn(back) {
     if (restore.disabled) return;
     if (!stillValid()) {dismiss(); return;}
     restore.disabled = true;
-    if (changedScope) {
-      try {
-        if (!await applyScope(back.scope, {current: stillValid})) {
-          if (stillValid()) restore.disabled = false;
-          else dismiss();
-          return;
-        }
-      } catch (error) {
-        if (stillValid()) {restore.disabled = false; fail(error);}
-        else dismiss();
-        return;
-      }
+    try {
+      if (changedScope && !await applyScope(back.scope, {current: stillValid})) return;
+      // Installing the old scope can clear the room and its reader on the patient states panel.
+      if (sameScreen() && hc.scope === back.scope) await returnToList();
+    } catch (error) {
+      if (stillValid()) fail(error);
+    } finally {
+      if (stillValid()) restore.disabled = false;
+      else dismiss();
     }
-    dismiss();
-    if (sameScreen() && hc.scope === back.scope) await setScreen("operations", {opsReturn: back});
   };
   host.prepend(banner);
 }

@@ -806,7 +806,7 @@ function openCoopPatient(patientId) {
 // The lists cover the whole office (settlement totals must stay whole). A row outside the chosen patient range says so
 // and offers switching the range to 全体 before opening; access checks are unchanged. The opened page then offers the
 // way back: the earlier range and the list the row came from.
-function coopScopedOpen(label, allowed, open, patientId = null) {
+function coopScopedOpen(label, allowed, open, {patientId, projectId} = {}) {
   if (allowed) {
     const button = el("button", label, "hc-toggle", {type: "button"});
     button.onclick = open;
@@ -817,26 +817,35 @@ function coopScopedOpen(label, allowed, open, patientId = null) {
   all.onclick = async () => {
     if (!all.isConnected || !fromList()) return;
     const {scope, mode, user, actor, enabled, readOnly, view} = hc;
+    const scopeName = scopeLabel();
     const sameOperator = () => !closingSession && user === hc.user && actor === hc.actor &&
       enabled === hc.enabled && readOnly === hc.readOnly;
     if (!await applyScope("all", {current: fromList}) || hc.scope !== "all" || !sameOperator() ||
         hc.view !== view || hc.mode !== mode || !all.isConnected) return;
     const reader = postReadGuard();
     const opening = open();
+    if (projectId != null) {
+      const current = hcViewReads.follow(sectionReads.patient.follow(reader));
+      await opening;
+      if (current() && sameOperator()) offerRoomScopeReturn({scope, scopeName, projectId}, {
+        listName: "在宅協力薬局", className: "coop-scope-return", sameOperator, returnToList: () => setScreen(mode),
+      });
+      return;
+    }
     // Other pharmacy lists select their register synchronously, before the patient read.
     const patient = patientId ?? hc.patient;
     const sameScreen = hcViewReads.follow(() => sameOperator() && hc.mode === "patients" && hc.patientView === "unified");
     const current = () => sameScreen() && reader() && patient != null && hc.patient === patient &&
       hc.patientIdentity?.patient_id === patient;
     await opening;
-    if (current()) coopOfferScopeReturn({scope, screen: mode}, current, sameScreen);
+    if (current()) coopOfferScopeReturn({scope, scopeName, screen: mode}, current, sameScreen);
   };
   return [el("span", label), el("span", "（選んだ範囲の外）", "hc-quiet"), " ", all];
 }
 function coopOfferScopeReturn(back, current, sameScreen) {
   const page = hc.page;
   if (!page?.isConnected || hc.scope !== "all" || back.scope === "all") return;
-  const name = [...($("hc-scope")?.options || [])].find(option => option.value === back.scope)?.textContent || "元の範囲";
+  const name = back.scopeName;
   const restore = el("button", "範囲を元に戻す", "text-button", {type: "button"});
   restore.setAttribute("aria-label", `範囲を「${name}」に戻して一覧へ戻る`);
   const active = () => page === hc.page && restore.isConnected && current();
@@ -852,7 +861,7 @@ function coopOfferScopeReturn(back, current, sameScreen) {
 function coopPatientButton(row) {
   const cell = el("td");
   cell.append(...coopScopedOpen(row.patient_name || `患者${row.patient_id}`, scopeAllowsPatient(row.patient_id),
-    () => openCoopPatient(row.patient_id), row.patient_id));
+    () => openCoopPatient(row.patient_id), {patientId: row.patient_id}));
   return cell;
 }
 async function showCooperationScreen(options = {}) {
@@ -1033,7 +1042,8 @@ async function showCooperationScreen(options = {}) {
   const unlinkedRow = event => {
     const line = el("tr");
     const first = el("td");
-    first.append(...coopScopedOpen(`テンプレート${event.template_no}`, scopeAllowsProject(event.project_id), () => openMcs(event.project_id).catch(fail)));
+    first.append(...coopScopedOpen(`テンプレート${event.template_no}`, scopeAllowsProject(event.project_id),
+      () => openMcs(event.project_id).catch(fail), {projectId: event.project_id}));
     const excerpt = el("td", COOP_EVENT_KIND[event.event_kind] || "MCS投稿");
     if (event.body_excerpt?.trim()) {
       excerpt.append(el("details", null, "coop-excerpt", el("summary", "原文の抜粋"), el("p", event.body_excerpt)));

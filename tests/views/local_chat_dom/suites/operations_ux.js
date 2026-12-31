@@ -2886,8 +2886,9 @@ async function checkNotificationOperationsScreen() {
   const prevReviewAction = sandbox.reviewAction;
   const prevSetTimeout = sandbox.setTimeout;
   const prevApplyScope = sandbox.applyScope, prevOpenLinkedPatient = sandbox.openLinkedPatient, prevSetScreen = sandbox.setScreen;
-  const prevOpenLinkedMessage = sandbox.openLinkedMessage;
-  const room = run("state"), {project, openPatient} = room;
+  const prevOpenLinkedMessage = sandbox.openLinkedMessage, prevApi = sandbox.api;
+  const room = run("state"), {project, openPatient, panel, observationReader, lastProject} = room;
+  const {navLoaded, navCounts, editorDrafts} = home;
   try {
     run('hc.mode = "operations"; hc.enabled = true; hc.resident = true; hc.readOnly = false; hc.csrf = "op-csrf"; hc.actor = 3; hc.user = {staff_id: 3, admin: true}; hc.scope = "all"; hc.scopeResolved = null');
     const definition = run('hcScreens.definition("operations")');
@@ -3008,10 +3009,42 @@ async function checkNotificationOperationsScreen() {
     // Out-of-scope row switches to 全体, mounts return banner even when openMcs clears hc.page to null,
     // and returning restores the original scope, filter, and target request row.
     const scopeEvents = [];
-    sandbox.applyScope = async next => {
-      scopeEvents.push(next);
-      run(`hc.scope = ${JSON.stringify(next)}; hc.scopeResolved = ${next === "all" ? "null" : "{patients: [1], projects: [101]}"}`);
-      return true;
+    sandbox.api = async (route, params) => {
+      assert.equal(route, "hc/scope");
+      return {scope: params.scope, patients: [1], projects: [101]};
+    };
+    sandbox.applyScope = async (next, options) => {
+      const applied = await prevApplyScope(next, options);
+      if (applied) scopeEvents.push(next);
+      return applied;
+    };
+    // The in-room editor mounts a page without starting a new screen turn. Exercise both real leave paths.
+    const cancelReturn = async restore => {
+      const navigate = sandbox.setScreen, before = home.scope;
+      let reviews = 0;
+      home.editorDrafts = false;
+      sandbox.setScreen = prevSetScreen;
+      sandbox.reviewAction = async () => {reviews++; return false;};
+      run('requestFormPanel({mode: "edit", project: state.project, item: {title: "合成の依頼", status: "open"}})');
+      const form = home.page.querySelector(".request-form"), title = form.querySelector("textarea");
+      try {
+        title.value = "合成の編集中の依頼";
+        form.dispatchEvent(new sandbox.Event("input"));
+        assert.equal(run("hasEditors(hc.page)"), true);
+        await restore.onclick();
+        assert.equal(reviews, 1);
+        assert.equal(home.scope, before);
+        assert.equal(home.mode, "patients");
+        assert.equal(title.value, "合成の編集中の依頼");
+        assert.equal(run("hasEditors(hc.page)"), true);
+        assert.ok(restore.closest(".ops-scope-return")?.isConnected && !restore.disabled,
+          "cancelling the leave review keeps the return available");
+      } finally {
+        sandbox.trackEditor(form, false);
+        sandbox.setScreen = navigate;
+        sandbox.reviewAction = prevReviewAction;
+        home.editorDrafts = editorDrafts;
+      }
     };
     const opened = [];
     let waitRoom = null;
@@ -3040,10 +3073,14 @@ async function checkNotificationOperationsScreen() {
     assert.ok(returnBanner, "return banner mounts on #view-content when MCS view has hc.page === null");
     assert.match(content(returnBanner), /範囲を「全体」に切り替えて開きました/);
 
+    await cancelReturn(button(returnBanner, "範囲を元に戻す"));
+    // On the states panel the real scope installation retires the observation reader and clears state.project.
+    run('hc.page = null; state.panel = "states"; state.observationReader = patientReadGuard(state.project)');
     // Returning restores original scope, MCS依頼 tab, assignee filter, and highlights/focuses request 502.
     fetched.length = 0;
     await button(returnBanner, "範囲を元に戻す").onclick();
     await tick();
+    assert.equal(room.project, null, "the old scope removed the out-of-scope room");
     assert.deepEqual(scopeEvents, ["all", "mine"]);
     assert.equal(viewContent.querySelector(".ops-scope-return"), null);
     assert.equal(fetched[0].route, "api/ops/requests-all?status=active&assignee=%E5%90%88%E6%88%90+%E6%8B%85%E5%BD%93A&limit=100");
@@ -3071,7 +3108,9 @@ async function checkNotificationOperationsScreen() {
       assert.ok(back);
       assert.doesNotMatch(content(back), /全体に切り替え|範囲を元に戻す/);
       fetched.length = 0;
-      await button(back, "MCS依頼の一覧に戻る").onclick();
+      const restore = button(back, "MCS依頼の一覧に戻る");
+      if (target.length === 1) await cancelReturn(restore);
+      await restore.onclick();
       await tick();
       assert.deepEqual(fetched.map(entry => entry.route), [filteredRoute]);
       assert.equal(home.page.querySelector(".ops-requests-filter").querySelector("select").value, "open");
@@ -3186,7 +3225,7 @@ async function checkNotificationOperationsScreen() {
 
     // The scope read belongs to the patient screen, even when the MCS view has no hc.page.
     const beforeReturn = {api: sandbox.api, applyScope: sandbox.applyScope, setScreen: sandbox.setScreen};
-    const beforeView = {scope: home.scope, scopeResolved: home.scopeResolved, mode: home.mode, page: home.page};
+    const beforeView = {scope: home.scope, scopeResolved: home.scopeResolved, mode: home.mode, page: home.page, actor: home.actor};
     try {
       let resolveScope, returned = 0;
       Object.assign(home, {scope: "all", scopeResolved: null, mode: "patients", page: null});
@@ -3208,6 +3247,26 @@ async function checkNotificationOperationsScreen() {
       assert.equal(home.scopeResolved, null);
       assert.equal(returned, 0);
       assert.equal(viewContent.querySelector(".ops-scope-return"), null);
+
+      // A successful scope switch still cannot navigate for a newer screen or another operator.
+      for (const change of ["turn", "operator"]) {
+        Object.assign(home, {mode: "patients", scope: "all", scopeResolved: null});
+        room.project = 202;
+        sandbox.applyScope = async (next, {current}) => {
+          assert.ok(current());
+          home.scope = next;
+          room.project = null;
+          if (change === "turn") run("hcScreen()");
+          else home.actor++;
+          return true;
+        };
+        run("opsOfferScopeReturn")({scope: "mine", scopeName: "自分", projectId: 202, user: home.user, actor: home.actor,
+          readOnly: home.readOnly, enabled: home.enabled});
+        await button(viewContent, "範囲を元に戻す").onclick();
+        assert.equal(home.scope, "mine");
+        assert.equal(returned, 0, change);
+        assert.equal(viewContent.querySelector(".ops-scope-return"), null);
+      }
     } finally {
       run("opsClearScopeReturn")();
       Object.assign(sandbox, beforeReturn);
@@ -3270,8 +3329,10 @@ async function checkNotificationOperationsScreen() {
     sandbox.openLinkedPatient = prevOpenLinkedPatient;
     sandbox.openLinkedMessage = prevOpenLinkedMessage;
     sandbox.setScreen = prevSetScreen;
-    Object.assign(room, {project, openPatient});
-    Object.assign(home, {resident, csrf, user, staffAdmin, readOnly, actor, scope, scopeResolved, mode, patientView, enabled});
+    sandbox.api = prevApi;
+    Object.assign(room, {project, openPatient, panel, observationReader, lastProject});
+    Object.assign(home, {resident, csrf, user, staffAdmin, readOnly, actor, scope, scopeResolved, mode, patientView, enabled,
+      navLoaded, navCounts, editorDrafts});
   }
 }
 
