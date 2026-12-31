@@ -142,6 +142,52 @@ async function checkContinuationOneDrug() {
   } finally {panel?.remove(); h.restore();}
 }
 
+// The other originals, in the shape the server returns them: today's stay carries no edition of its own.
+async function checkContinuationOriginals() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  let panel;
+  try {
+    const ends = {starts_on: "2027-01-08", ends_on: "2027-01-08", timing: null, scope: "unknown", hold: false};
+    const data = {patient_id: 1, counts: {pending: 1, unassigned: 0}, handoff_counts: [], items: [careLine(), careHeader()]};
+    panel = await openDischarge(h, data, () => careReply([
+      careItem({...ends, reasons: ["residency_start"], reference: {residency_id: 4, version: 3}}),
+      careItem({reasons: ["pack_unclear"], reference: {observation_id: 7, version: 1, visit_version: 3}})]));
+    const entry = find(panel, n => n.tagName === "summary" && /^この薬の継続を確認/.test(n.textContent));
+    await toggle(entry);
+    const origin = async start => {
+      const summary = find(entry.parentNode, n => n.tagName === "summary" && n.textContent.startsWith(start));
+      await toggle(summary, false);
+      await toggle(summary);
+      return content(summary.parentNode);
+    };
+    const stay = {patient_id: 1, residency_id: 4, facility_id: 2, started_on: "2027-01-08", ended_on: null, label: "合成ホーム / 201"};
+    const sheet = current_residency => {h.answers["hc/patient"] = {patient: {patient_id: 1, current_residency}, absences: []};};
+    sheet(stay);
+    assert.match(await origin("入退居の記録 4"), /合成ホーム \/ 201.*2027-01-08/s);
+    // The boundary moved after the check, or the resident has moved on: neither is shown as this record.
+    sheet({...stay, started_on: "2027-01-09"});
+    assert.match(await origin("入退居の記録 4"), /表示後に記録が変わりました/);
+    for (const other of [{...stay, residency_id: 5}, undefined]) {
+      sheet(other);
+      assert.match(await origin("入退居の記録 4"), /現在の入居先の記録ではありません/);
+    }
+    const seen = {patient_id: 1, visit_id: 2, visit_version: 3, current: true, observation_id: 7, version: 1, starts_on: "2027-01-05",
+      ends_on: "2027-01-05", timing: "morning", place_kind: "bag", place: "合成別室", source: "direct", targets: [], result: "unclear",
+      actor_name: "合成職員", created_at: 1700000000};
+    h.answers["hc/pharmacy/home-observations"] = {patient_id: 1, items: [seen]};
+    assert.match(await origin("訪問先の現物記録 7"), /合成別室/);
+    h.answers["hc/pharmacy/home-observations"] = {patient_id: 1, items: [{...seen, version: 2}]};
+    assert.match(await origin("訪問先の現物記録 7"), /表示後に記録が変わりました/);
+    // A row without a full reference has nothing to check. The rest of its record is still shown.
+    data.items = [careLine({prescription_version: null, position: null}), careHeader()];
+    const legacy = await openDischarge(h, data);
+    assert.match(content(legacy), /合成薬乙.*元の処方を見る/s);
+    assert.doesNotMatch(content(legacy), /の継続を確認/);
+    legacy.remove();
+    assert.deepEqual(h.posts, []);
+  } finally {panel?.remove(); h.restore();}
+}
+
 // The previous prescription read as a whole: three rows are affected, and the fourth is not named.
 async function checkContinuationRows() {
   const h = rxWorkspaceHarness({pharmacist: true});
@@ -682,6 +728,7 @@ module.exports = [
   whenPharmacy(collected("929 discharge inquiry owner", checkDischargeInquiryOwner)),
   whenPharmacy(collected("929 discharge releases old records", checkDischargeRead)),
   whenPharmacy(collected("N02 continuation names the affected row only", checkContinuationOneDrug)),
+  whenPharmacy(collected("N02 continuation opens stays and packs", checkContinuationOriginals)),
   whenPharmacy(collected("N02 continuation reads a whole prescription once", checkContinuationRows)),
   whenPharmacy(collected("N03 first visit apart from today", checkFirstVisitHandoff)),
 ];

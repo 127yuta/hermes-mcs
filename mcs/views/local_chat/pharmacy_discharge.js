@@ -162,8 +162,11 @@ function continuationSource(item, patient, original) {
   }];
   if (ref.residency_id) return ["入退居の記録 " + ref.residency_id + " ・ 第" + ref.version + "版", async () => {
     const data = await sheet(), stay = data?.patient.current_residency;
-    // Only today's stay is on the patient. An earlier one is kept with the facility.
-    return data && (stay?.residency_id === ref.residency_id ? stay.version === ref.version &&
+    // Only today's stay is on the patient, without its edition: the check just repeated covers that, and the boundary
+    // is compared here. An earlier stay is kept with the facility.
+    const same = (reason, day) => !item.reasons.includes(reason) || day === item.starts_on;
+    return data && (stay?.residency_id === ref.residency_id ?
+      same("residency_start", stay.started_on) && same("residency_end", stay.ended_on) &&
       kv([["入居先", stay.label], ["入居期間", continuationPeriod(stay.started_on, stay.ended_on)]]) :
       el("p", "現在の入居先の記録ではありません。施設の画面で入退居を確認してください。"));
   }];
@@ -184,6 +187,7 @@ function continuationSource(item, patient, original) {
 // Check one saved prescription against stays, discharges and packs, on demand and without writing. ``position`` and
 // ``lines`` use the saved row numbers, never the display order. ``current`` is the registered new prescription.
 // Nothing is kept: opening reads again, and an original is read only after the same check is still current.
+// The result is null when a saved identifier is missing, so test it before appending.
 function pharmacyContinuation({patient, prescription, version, position = null, through = "", current: compared = null}, active,
     {lines = [], origin = null} = {}) {
   const id = value => Number.isSafeInteger(value) && value > 0;
@@ -381,9 +385,10 @@ function dischargeList(patient, current, data, reload, original) {
         return current() && rx?.patient_id === patient && rx.prescription_id === line.prescription_id &&
           !rx.voided_at && rx.version === line.prescription_version ? rxSummary(rx) : null;
       }, reload));
-      if (line.prescription_id) row.append(pharmacyContinuation({patient, prescription: line.prescription_id,
+      const continuation = pharmacyContinuation({patient, prescription: line.prescription_id,
         version: line.prescription_version, position: line.position}, current,
-      {lines: [{position: line.position, drug_name: line.details.drug}], origin: line}));
+      {lines: [{position: line.position, drug_name: line.details.drug}], origin: line});
+      if (continuation) row.append(continuation);
       if (line.version > 1) row.append(history(line));
       if (editable && (line.state === "unchecked" || dischargeClinical())) row.append(dischargeEditor(patient, current, reload, header, line));
       section.append(row);
