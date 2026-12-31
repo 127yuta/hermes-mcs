@@ -975,14 +975,17 @@ def _reflected_positions(db, rx, row, history, saved):
     return {change["before"]["ordinal"] for change in checked["updates"]}
 
 
+def _answered_before_edit(rx, row):
+    return (row["category"] == "residual" and row["answered_at"] and row["prescription_id"] == rx["prescription_id"]
+            and row["sent_prescription_version"] and row["sent_prescription_version"] < rx["version"])
+
+
 def _course_choices(db, rx, rows, lines, courses, evals):
     """同じ処方への回答後の訂正だけで監査を読み、薬剤師が選んだ期間を照合する。"""
     from pharmacy_change_impact import audited_prescriptions
     from pharmacy_residual_course_history import closure_version, decisions, split_for
 
-    inquiries = [row for row in rows if row["category"] == "residual" and row["answered_at"]
-                 and row["prescription_id"] == rx["prescription_id"]
-                 and row["sent_prescription_version"] and row["sent_prescription_version"] < rx["version"]]
+    inquiries = [row for row in rows if _answered_before_edit(rx, row)]
     if not inquiries:
         return
     history = audited_prescriptions(db, rx, rx["version"], with_event_id=True)
@@ -1022,7 +1025,7 @@ def _evaluated_prescription(db, patient, pid, rows):
     return rx, original, evals, effective, courses, sent_days
 
 
-def retained_reflections(db, rx, entries):
+def _only_confirmed_since(db, rx, entries):
     """同じ処方に反映した残薬照会のうち、反映後の変更が期間確定だけのもの。"""
     pid, version = rx["prescription_id"], rx["version"]
     candidates = {row["inquiry_id"]: row["reflected_version"] for row in entries
@@ -1039,12 +1042,33 @@ def retained_reflections(db, rx, entries):
         if event["kind"] != "pharmacy.prescription.confirm-periods":
             break
         since -= 1
-    confirmed = {ident for ident, edition in candidates.items() if edition >= since}
-    if not confirmed:
-        return set()
-    patient = rx["patient_id"]
-    _, _, _, effective, _, _ = _evaluated_prescription(db, patient, pid, _inquiry_rows(db, patient, pid))
-    return confirmed.intersection(effective["applied_inquiry_ids"])
+    return {ident for ident, edition in candidates.items() if edition >= since}
+
+
+def continuation_review(db, rx, current, reconciliation):
+    """反映後に期間だけを確定した照会と、扱いを要確認の前回行を、同じ照合から返す。
+
+    使用記録の照合があれば再利用する。ない場合も、今回と前回を併せて取得した照会のうち
+    前回に関わるものだけを、残薬照合と同じ順序で一度だけ評価する。
+    """
+    pid = rx["prescription_id"]
+    sql = _INQ_SELECT + ("WHERE i.patient_id=? AND (i.prescription_id IN (?,?) OR i.reflected_prescription_id IN (?,?)) "
+                         "ORDER BY i.inquiry_id")
+    entries = [dict(row) for row in db.execute(sql, (rx["patient_id"], pid, current, pid, current))]
+    # attach_content_changes は公開用の行から照合値を除く。反映した版の検証には除く前の値が要る。
+    rows = [row.copy() for row in entries if pid in (row["prescription_id"], row["reflected_prescription_id"])]
+    dispensing.attach_content_changes(db, entries, "reflected_prescription_id", "reflected_version")
+    confirmed = _only_confirmed_since(db, rx, entries)
+    if reconciliation:
+        effective = reconciliation["basis"]["effective_after_inquiry"]
+        decisions = (line.get("course_decision") for line in reconciliation["lines"])
+    elif confirmed or any(_answered_before_edit(rx, row) for row in rows):
+        _, _, _, effective, courses, _ = _evaluated_prescription(db, rx["patient_id"], pid, rows)
+        decisions = (course.course_decision for course in courses)
+    else:
+        return entries, set(), {}
+    pending = {n: choice for n, choice in enumerate(decisions, 1) if choice and choice["status"] == "review"}
+    return entries, confirmed.intersection(effective["applied_inquiry_ids"]), pending
 
 
 def conversion_courses(db, rx):

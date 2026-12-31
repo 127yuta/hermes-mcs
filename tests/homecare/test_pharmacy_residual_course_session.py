@@ -78,8 +78,9 @@ class ResidualCourseSession(TestCase):
         return prescriptions.prescription(self.db, self.rx["prescription_id"])
 
     # ---- 合成の準備(事務の手入力と薬剤師の期間確認) ----
-    def register(self, stock=15, usage=USAGE):
-        lines = [line(name, rp, amount=amount, usage=usage, days=28, started_on=DAY, ended_on=END, drug_code=code)
+    def register(self, stock=15, usage=USAGE, **direction):
+        lines = [line(name, rp, amount=amount, usage=usage, days=28, started_on=DAY, ended_on=END,
+                      drug_code=code, **direction)
                  for name, rp, amount, code in ((A, 1, "2", "690000001"), ("合成薬B", 1, "1", "690000002"),
                                                 ("合成薬Z", 2, "1", "690000791"))]
         values = {"patient_id": self.pid, "prescription_kind": "regular", "institution": "合成診療所",

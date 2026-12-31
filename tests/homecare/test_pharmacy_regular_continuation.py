@@ -478,9 +478,16 @@ class TestContinuationFromLedger(TestCase):
         inquiry("resolve", answer, status="reflected", reflected_prescription_id=key, reflected_scope="合成薬A")
         if not confirm_first:
             edited = confirm(edited)
-        self.assertEqual(self.starts(self.read(current)), ["2027-01-22", "2027-01-29"])
+
+        def assert_undecided():
+            # 短い処方の反映と期間の確定だけでは、手持ちを先に使うか期間を短縮するかは決まらない。
+            result = self.read(current)
+            self.assertEqual(self.starts(result), [None, "2027-01-29"])
+            self.assertIn("residual_review", result["lines"][0]["reasons"])
+
+        assert_undecided()
         confirmed = confirm(edited)
-        self.assertEqual(self.starts(self.read(current)), ["2027-01-22", "2027-01-29"])
+        assert_undecided()
         self.w.update(confirmed, **changed, note="合成の追記")
         result = self.read(current)
         self.assertEqual(self.starts(result), [None, "2027-01-29"])

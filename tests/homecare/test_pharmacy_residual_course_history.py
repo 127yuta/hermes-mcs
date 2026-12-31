@@ -8,6 +8,7 @@ import test_pharmacy_residual_course_session as session
 
 DAY, END, A = session.DAY, session.END, session.A
 PERIODS = session.PERIODS
+DAILY = dict(usage="１日１回朝食後　服用", code="1011000400000000", per_day=1, timings=["morning"])
 SHARED = ("setUp", "ok", "ledger", "reading", "refused", "stored", "evidence", "decisions", "register",
           "answer_21_days", "request", "answered_request", "course", "split_body", "assert_b_unchanged")
 
@@ -113,6 +114,49 @@ class ResidualCourseHistory(TestCase):
                     # 処方の行は書き換えない。
                     self.assertEqual(self.stored()["lines"], saved["lines"])
                     self.assert_b_unchanged(saved, seen)
+
+    def next_dates(self, previous):
+        """手入力で「前回の続き」を指定した場合と前回Do。次回の日数は14日のまま。"""
+        drugs = [session.line(name, rp, amount=amount, days=14, drug_code=code, **DAILY)
+                 for name, rp, amount, code in ((A, 1, "2", "690000001"), ("合成薬B", 2, "1", "690000002"),
+                                                ("合成薬Z", 3, "1", "690000791"))]
+        values = dict(patient_id=self.pid, prescription_kind="regular", institution="合成診療所",
+                      department="合成内科", issued_on="2027-01-20", lines=drugs, prep_groups=[], mixes=[])
+        key = previous["prescription_id"]
+        source, = self.db.execute("SELECT source_id FROM pharmacy_prescriptions WHERE prescription_id=?", (key,)).fetchone()
+        copied = dict(values=dict(values, copied_from=key), expected_source_version=previous["version"],
+                      expected_previous_key=f"source:{source}")
+        manual = dict(values=values, read_carryover={"entry_route": "manual", "protected": {}, "preview": True,
+                      "previous": {"prescription_id": key, "version": previous["version"]}})
+        for body in (copied, manual):
+            shown = self.reading("事務", "prescription.preview", dict(body, regular_starts=True))
+            plan = shown["regular_starts"]
+            self.assertEqual(len(plan["lines"]), 3, plan)
+            targets = (plan.get("carryover") or {}).get("targets", ())
+            self.assertTrue(targets, [(l["position"], l["decision"], l["reasons"]) for l in plan["lines"]])
+            yield {t["target"]["number"]: (t["on"], t["through"]) for t in targets}
+
+    def test_next_course_uses_the_choice_for_a_only_even_after_the_dates_are_confirmed(self):
+        for action, expected in [(None, None), ("shorten", ("2027-01-25", "2027-02-07")),
+                                 ("residual_first", ("2027-02-01", "2027-02-14"))]:
+            with self.subTest(action=action):
+                self.setUp()
+                self.register(stock=14, **DAILY)
+                self.answer_21_days()
+                body = self.split_body(action, self.course()["revision"] if action else None)
+                saved = self.ok("薬剤師", "prescription.update", body)["record"]
+                self.ok("薬剤師", "inquiry.resolve", {
+                    "id": self.inquiry["inquiry_id"], "expected_version": self.inquiry["version"], "status": "reflected",
+                    "reflected_prescription_id": saved["prescription_id"], "prescription_version": saved["version"],
+                    "reflected_scope": A})
+                confirmed = self.ok("薬剤師", "prescription.confirm-periods", {
+                    "id": saved["prescription_id"], "expected_version": saved["version"]})["record"]
+                # 現物の残りによる保留と、期間の選択による保留を分けて調べる。
+                self.ok("薬剤師", "residual.remove", {
+                    "item_key": self.stock["item_key"], "expected_version": self.stock["version"], "reason": "合成取消"})
+                other = {n: ("2027-02-01", "2027-02-14") for n in (2, 3)}
+                wanted = {1: expected, **other} if expected else other
+                self.assertEqual(list(self.next_dates(confirmed)), [wanted, wanted])
 
     def test_confirming_periods_and_correcting_only_the_note_keep_the_chosen_dates(self):
         for action in PERIODS:
