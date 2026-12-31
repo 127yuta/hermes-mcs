@@ -20,7 +20,8 @@ from pharmacy_expected import (checked_line_timings, line_timings, resolve_line_
                                schedule_due, schedule_interval, timing_bounds, timing_schedules)
 from pharmacy_instruction_fields import WEEKDAYS
 from pharmacy_instructions import course_line_keys, positions as instruction_positions
-from pharmacy_medication_changes import SLOTS, load_courses, product, reference_conflict, source_editions, timings_match
+from pharmacy_medication_changes import (CARE_TRANSFER, SLOTS, dose_changes, load_courses, product,
+                                         reference_conflict, source_editions, timings_match)
 from pharmacy_paper_lifecycle import traced_lines
 import pharmacy_regular_history as history
 import pharmacy_sources as sources
@@ -67,10 +68,11 @@ def _previous_timings(line, lines):
     return checked_line_timings(line, lines)
 
 
-def _events(db, patient, courses, fields=_LINE_FIELDS):
+def _events(db, patient, courses, fields=_LINE_FIELDS, *, include_transfers=False):
     """時点別の判断と、その旧行を取り出した処方版を同じ読取りから返す。"""
     rows = [(rx, n, item) for rx in courses.values()
-            for n, item in enumerate(rx.get("medication_changes", ()), 1)]
+            for n, item in enumerate(rx.get("medication_changes", ()), 1)
+            if include_transfers or item.get("relation") != CARE_TRANSFER]
     refs = {(ref["prescription_id"], ref["version"]) for _, _, item in rows
             if "prescription_id" in (ref := item.get("previous", {}))}
     live = {**courses, **load_courses(db, patient, {key for key, _ in refs} - courses.keys())}
@@ -144,6 +146,8 @@ def _period(event, on, slot):
 
 def _state(event, on, slot):
     item = event["item"]
+    if item["relation"] == CARE_TRANSFER:
+        return "unaffected"  # 履歴には示すが、服用時点への指示ではない。
     affected = _affected(event)
     if affected and slot not in affected:
         return "unaffected"
@@ -547,7 +551,7 @@ def _detail(db, patient, params, on):
         courses = {key: selected}
     else:
         selected = current
-    recorded, _ = _events(db, patient, courses, _DETAIL_FIELDS)
+    recorded, _ = _events(db, patient, courses, _DETAIL_FIELDS, include_transfers=True)
     events, _ = _resolve(recorded, on, slots)
     visible = [event for event in events if event["prescription_id"] == key
                or (event["item"].get("previous") or {}).get("prescription_id") == key]
@@ -652,6 +656,39 @@ def _lineage_holds(events, decisions, day, slot, index, row, at):
                for timing in (decisions if check in (None, "unknown") else (check,)))
 
 
+def copied_outlook(db, record, draft, *, editing):
+    """登録前の案にも、写し元の先にある指示と、現行版で明示された転院だけを引き継ぐ。"""
+    key, patient = record["prescription_id"], record["patient_id"]
+    courses = _active(db, patient, {key})
+    if key not in courses or courses[key]["version"] != record["version"] or courses[key].get("voided_at"):
+        return {}, set()
+    if not history.readable_changes(courses):
+        # 既存の注意と明細を残す。読めない記録から転院や中止を推定しない。
+        return {}, set(range(1, len(draft["lines"]) + 1))
+    transfers = history.transfers_by_course(courses)
+    if editing:
+        # 当該処方の指定は下書きが正。訂正で撤回した発効日を旧版から戻さない。
+        transfers.pop(key, None)
+    if not transfers and not record.get("copied_from"):
+        return {}, set()
+    recorded, referenced = _events(db, patient, courses)
+    editions = {**referenced, **{(k, rx["version"]): rx for k, rx in courses.items()}}
+    trace = history.check_copied_rows(db, courses[key], recorded, editions, transfers=transfers)
+    held = set(trace.held)
+    if trace.stops:
+        on = draft["issued_on"]
+        _, events, decisions = next(_period_decisions(courses, recorded, referenced, [on]))
+        for position, index, old, slot, at in trace.stops:
+            if _lineage_holds(events, decisions, on, slot, index, old, at):
+                held.add(position)
+    if not trace.transfers and not held:
+        return {}, set()
+    previous, current = copying.registered_lines(record), copying.registered_lines(draft)
+    links = history._copy_links(previous, current, draft)
+    dates = {n: trace.transfers[pos].starts_on for n, pos in enumerate(links, 1) if pos in trace.transfers}
+    return dates, {n for n, pos in enumerate(links, 1) if pos in held}
+
+
 def _copy_warning(ref, event, slot, overlaps, index, reason):
     """複製固有の制約だけを加える。旧行・今回の行の有効性は時点ごとの判定に従う。"""
     item, key = event["item"], _key(ref)
@@ -729,7 +766,7 @@ def _overlap_periods(courses, bounded):
     """定期の複製と実際の服用期間を分ける。bounded は今回・別紙の処方IDと照合した通常期間。"""
     periods, short, current = {}, {}, {}
     for rx in courses:
-        changes = rx.get("medication_changes", ())
+        changes = dose_changes(rx.get("medication_changes"))
         defined = {item.get("position") for item in changes}
         continuing = {(item["position"], slot) for item in changes if item.get("role") == "continue"
                       for slot in item["timings"] or SLOTS}
@@ -1249,7 +1286,9 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                 current_ends[pos] = source_ends[window.source] = window.end
     # 複製の系譜は日ごとに読み直さず、ここで一度だけ辿る。
     editions = {**referenced, **{(rx["prescription_id"], rx["version"]): rx for rx in courses.values()}}
-    copied = [history.check_copied_rows(db, courses[item["prescription_id"]], recorded, editions) for item in items]
+    transfers = history.transfers_by_course(courses)
+    copied = [history.check_copied_rows(db, courses[item["prescription_id"]], recorded, editions, transfers=transfers)
+              for item in items]
     windows = _review_intervals(courses, recorded, referenced, source_keys, on, through, bounded)
     for day, _, events, decisions, overlaps in windows:
         if current:
@@ -1260,7 +1299,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
             for pos, issues in reasons.items():
                 if day <= current_ends.get(pos, through):
                     result["current_reasons"][pos].update(issues)
-        for item, (_, stops) in zip(items, copied, strict=True):
+        for item, lineage in zip(items, copied, strict=True):
             source = group(item)
             rows = _review_rows(item["rows"], item["skipped"], events, decisions, overlaps, day)
             if day in renewals[source]:
@@ -1280,7 +1319,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                     ref["checks"][slot].update(issues)
                 ref["references"].update(row["references"])
             # 複製元の行が今回の時点で外れていても中止とは断定せず、継続の確認を求める。
-            for position, index, old, anchor_slot, at in stops:
+            for position, index, old, anchor_slot, at in lineage.stops:
                 ref = item["rows"][position - 1]
                 if day > source_ends.get(_key(ref), through):
                     continue
@@ -1289,14 +1328,22 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                         issues.add("continuation_unknown")
                         event = events[index]
                         ref["references"].add((event["prescription_id"], event["version"], event["number"]))
-    for item, (held, _) in zip(items, copied, strict=True):
+    for item, lineage in zip(items, copied, strict=True):
         source = group(item)
         history.check_fills(item, regulars[source], courses)
-        for position in held:
+        for position in lineage.held:
             for checks in item["rows"][position - 1]["checks"].values():
                 checks.add("continuation_unknown")
         if issued_on is not None:
             history.check_rows(item, courses[item["prescription_id"]], recorded, through, source_ends)
+        for position, transfer in lineage.transfers.items():
+            if (issued_on or on) < transfer.starts_on:
+                continue
+            ref = item["rows"][position - 1]
+            for checks in ref["checks"].values():
+                if not checks.intersection(_EXCLUDED):
+                    checks.add(CARE_TRANSFER)
+                    ref["references"].add(transfer.reference)
         prescription_issues = {ref["reason"] for ref in item.get("issues", ())}
         rows = item["rows"] = [_summarize(ref, prescription_issues) for ref in item["rows"]]
         item["positions"] = [row["position"] for row in rows if row["status"] == "eligible"]

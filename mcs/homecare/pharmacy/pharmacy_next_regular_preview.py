@@ -4,6 +4,7 @@ import sqlite3
 import homecare_links
 from mcs_util import canonical
 import pharmacy_medication_changes as medication
+import pharmacy_medication_review as review
 import pharmacy_next_regular_disclosure as disclosure
 import pharmacy_onetime_packaging as packaging
 import pharmacy_onetime_store as store
@@ -148,6 +149,12 @@ def _project(db, body, draft, shown):
                               (patient,)).fetchone()[0]
     if rx["onetime"] is None or not rx.get("content_changed"):
         _check_later_changes(db, rx, before, source)
+    if before or source:
+        dates, held = review.copied_outlook(db, before or source, rx, editing=bool(before))
+        if dates or held:
+            rx["lines"] = [{**line, **({"care_transfer_on": dates[n]} if n in dates else {}),
+                            **({"later_change_recheck": True} if n in held else {})}
+                           for n, line in enumerate(rx["lines"], 1)]
     refs = {ref["prescription_id"] for item in rx.get("medication_changes", ())
             if "prescription_id" in (ref := item.get("previous", {}))}
     history = list(medication.load_courses(db, patient, refs).values())

@@ -16,7 +16,7 @@ CANDIDATE, ENDS_THIS_TIME, NEEDS_RECHECK, INSUFFICIENT_BASIS = "candidate_if_sam
 CLASSIFICATIONS = (CANDIDATE, ENDS_THIS_TIME, NEEDS_RECHECK, INSUFFICIENT_BASIS)
 _NARCOTIC = ("narcotic_concentration", "narcotic_device", "narcotic_rate", "narcotic_rescue")
 _LEFTOVER, _NARCOTIC_KEYS = ("days", "leftover_adjustment", "quantity", "reduction"), ("concentration", "rate", "device", "pump", "rescue", "pca")
-_MOVES, _CARE_TRANSFER_KEYS = ("care_transfer", "transfer"), frozenset(("relation", "position", "starts_on", "timings", "confirmation", "evidence"))  # 根拠は前者だけ
+_MOVES = (medication.CARE_TRANSFER, "transfer")  # 根拠は前者だけ
 _ORIGINS = frozenset(("auto", "manual_retype_auto", "batch_reference", "manual", "cleared"))
 _BLOCKS = {"approval": ("approval", "confirmed_by", "confirmed_at", "period_confirmed_by", "period_confirmed_at", "pharmacist_confirmation", "confirmation"),
            "actuals": ("actuals", "dispensed_at", "delivered_at", "dispensing_link", "deliveries", "dispensed_quantity", "dispensed_days", "filled_at"),
@@ -165,15 +165,16 @@ def _without_moves(rx):
     """包装の照合へ渡す写し。読み取り専用の発効日は真正な印の照合に入れず、転院の指定でほかの薬の包装を変えない。"""
     if not isinstance(rx, dict):
         return rx
-    lines, changes = rx.get("lines"), rx.get("medication_changes")
-    return {**rx, **({"lines": [{k: v for k, v in ln.items() if k != "care_transfer_on"} if isinstance(ln, dict) else ln for ln in lines]} if isinstance(lines, list) else {}), **({"medication_changes": [c for c in changes if not (isinstance(c, dict) and c.get("relation") in _MOVES)]} if isinstance(changes, (list, tuple)) else {})}
+    result = rx.copy()
+    if isinstance(lines := rx.get("lines"), list):
+        result["lines"] = [{k: v for k, v in ln.items() if k != "care_transfer_on"} if isinstance(ln, dict) else ln for ln in lines]
+    if isinstance(changes := rx.get("medication_changes"), (list, tuple)):
+        result["medication_changes"] = [c for c in changes if not (isinstance(c, dict) and c.get("relation") in _MOVES)]
+    return result
 def _care_transfer_date(line, stated):
-    """発効日と確認要否を返す。今回の指定は過去の根拠より優先し、不備や複数指定は日付を出さず保留する。"""
+    """今回の明示を優先し、重複や不備があれば発効日を決めない。"""
     if stated:
-        c = stated[0]
-        complete = (len(stated) == 1 and c.keys() <= _CARE_TRANSFER_KEYS and c.get("confirmation") == "confirmed"
-                    and c.get("evidence") == "pharmacist" and not c.get("timings") and calendar_date(c.get("starts_on")))
-        return (c["starts_on"], False) if complete else (None, True)
+        return (stated[0]["starts_on"], False) if len(stated) == 1 and medication.valid_transfer(stated[0]) else (None, True)
     carried = line.get("care_transfer_on")
     return (carried, False) if carried is None or calendar_date(carried) else (None, True)
 def _collect_changes(draft, sources):
@@ -190,7 +191,7 @@ def _collect_changes(draft, sources):
         if not isinstance(c, dict):
             return None
         if c.get("relation") in _MOVES:
-            if c["relation"] == "care_transfer" and positive(p := c.get("position")) and p <= n:
+            if c["relation"] == medication.CARE_TRANSFER and positive(p := c.get("position")) and p <= n:
                 care[p].append(c)
             continue
         prev = c.get("previous")

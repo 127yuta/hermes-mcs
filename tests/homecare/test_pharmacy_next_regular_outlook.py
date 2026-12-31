@@ -498,7 +498,8 @@ class NextRegularOutlookTest(unittest.TestCase):
         del no_date["starts_on"]
         for change in (no_date, self.care(starts_on="2026/04/01"), self.care(evidence="prescription"),
                        self.care(confirmation="pending"), self.care(role="continue"), self.care(ends_on="2026-04-30"),
-                       self.care(timings=["morning"]), self.care(previous={"position": 1})):
+                       self.care(timings=["morning"]), self.care(previous={"position": 1}),
+                       *(self.care(timings=invalid) for invalid in (None, "", {}, False))):
             with self.subTest(change=change):
                 first, other = self.moved(lines, [change])["items"]
                 self.assertNotIn("transfer_on", first)

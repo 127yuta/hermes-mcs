@@ -110,11 +110,15 @@ def product(line):
     return None
 
 
+def valid_transfer(item):
+    """保存と次回の見通しで使う。時点の限定、旧指示、未確定は受け付けない。"""
+    return (item.keys() | {"timings"} == _TRANSFER_FIELDS and item.get("timings", []) == []
+            and item["relation"] == CARE_TRANSFER and item["confirmation"] == "confirmed"
+            and item["evidence"] == "pharmacist" and positive(item["position"]) and calendar_date(item["starts_on"]))
+
+
 def _care_transfer(item, field):
-    """時点の限定、旧指示、未確定は受け付けない。"""
-    if (item.keys() | {"timings"} != _TRANSFER_FIELDS or item.get("timings", []) != []
-            or item["confirmation"] != "confirmed" or item["evidence"] != "pharmacist"
-            or not positive(item["position"]) or not calendar_date(item["starts_on"])):
+    if not valid_transfer(item):
         raise InvalidFields([field])
     return {**item, "timings": []}
 
