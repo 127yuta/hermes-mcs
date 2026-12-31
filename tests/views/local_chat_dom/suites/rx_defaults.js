@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {button, content, document, find, findAll, listeners, sandbox, settle} = require("../runtime");
+const {StubEvent, button, content, document, find, findAll, listeners, sandbox, settle} = require("../runtime");
 const {rxChecked, rxElectronicLine, rxOutlookEditor, rxOutlookReply, rxWorkspaceHarness, rxPreviousRecord,
   RX_TEST_AM} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
@@ -1658,6 +1658,54 @@ async function checkClearedUntimedPacking(mode) {
 // 一時保存の案内は、開き直すと失われる項目だけを、その状態のときだけ示す（保存する中身は変えない）。
 const RX_DRAFT_SAVED = "一時保存済み（未登録）", RX_DRAFT_LOST = "　開き直すと入れ直しが必要：";
 const RX_DRAFT_REMOVED = "　開き直して「定期（前回の続き）」を選ぶと、外した一包化・包外が再び入ることがあります。";
+async function checkRestoredCorrection() {
+  const h = rxWorkspaceHarness({pharmacist: true}), {editorDrafts} = h.model, crypto = sandbox.crypto;
+  try {
+    h.model.editorDrafts = true;
+    sandbox.crypto = {subtle: {digest: async () => new Uint8Array(32)}};
+    const source = rxPreviousRecord(), {group_no, kind, positions, timings} = source.prep_groups[0];
+    const onetime = {prescription_id: 7, version: 3, binding: "a".repeat(64), digest: "b".repeat(64),
+      normal: null, targets: [{group_no, kind, positions, timings}]};
+    const record = {...source, lines: source.lines.slice(0, 2), rp_numbers: [1, 1], mixes: [], onetime,
+      medication_changes: [{relation: "care_transfer", position: 1, starts_on: "2026-11-25",
+        timings: [], confirmation: "confirmed", evidence: "pharmacist"}]};
+    h.writes["editor-draft"] = () => ({ok: true, data: {version: "a".repeat(64), value: '[[0,"合成の復元メモ"]]'}});
+    const form = h.run("rxForm")(1, record, () => assert.fail("no registration"));
+    document.body.append(form);
+    // The stub DOM needs the draft selector and attribute checks for this header-only draft.
+    const memo = form.querySelector('[name="note"]'), query = form.querySelectorAll.bind(form), matches = form.matches.bind(form);
+    form.querySelectorAll = selector => selector.includes("select:not([multiple])") ? [memo] : query(selector);
+    form.matches = selector => selector === "[data-draft-bound]" ? Boolean(form.dataset.draftBound) : matches(selector);
+    memo.hasAttribute = name => memo.getAttribute(name) !== null;
+    memo.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+    await settle();
+    await button(form, "下書きを復元").onclick();
+    assert.equal(memo.value, "合成の復元メモ");
+    const notice = () => {
+      const node = form.querySelector(".editor-draft");
+      assert.ok(!node.hidden);
+      assert.match(content(node), /一時保存した項目を復元しました/);
+      return content(node);
+    };
+    const registered = /印は登録済みの第3版.*薬ごとの変更は、登録済みの第3版/s;
+    assert.match(notice(), registered);
+    for (const [remove, undo] of [["「今回だけ」をすべて解除", "解除を取り消す"], ["この変更を撤回", "変更1の撤回を取り消す"]]) {
+      if (remove === "この変更を撤回") form.grid.medication.targets()[0].click();
+      button(form, remove).click();
+      assert.match(notice(), /未保存/);
+      assert.doesNotMatch(notice(), /登録済みの第3版/);
+      button(form, undo).click();
+      assert.match(notice(), registered);
+      assert.doesNotMatch(notice(), /未保存/);
+    }
+    assert.deepEqual(h.posts.filter(([path]) => path.endsWith("/editor-draft")).map(([, body]) => body.op), ["read", "read"]);
+    assert.equal(h.updated().length, 0);
+  } finally {
+    h.model.editorDrafts = editorDrafts;
+    sandbox.crypto = crypto;
+    h.restore();
+  }
+}
 async function checkDraftLimits(mode) {
   const h = rxWorkspaceHarness({pharmacist: true}), crypto = sandbox.crypto;
   const note = form => content(form.draftSavedNote).replace(/\n/g, "");
@@ -1729,17 +1777,17 @@ async function checkDraftLimits(mode) {
         normal: null, targets: [{group_no, kind, positions, timings}]};
       const form = h.run("rxForm")(1, two({prescription_id: 7, version: 3, onetime}), () => {});
       await tick();
-      assert.match(form.draftRestoredNote, /「今回だけ」の印は登録済みの第3版の内容です。/);
+      assert.match(form.draftRestoredNote.textContent, /「今回だけ」の印は登録済みの第3版の内容です。/);
       const saved = "下書きを一時保存済み";
       assert.equal(note(form), saved);
       button(form.grid.legend, "「今回だけ」をすべて解除").click();
       assert.ok(form.grid.onetime.request().onetime.clear);
       assert.equal(note(form), saved + RX_DRAFT_LOST + "「今回だけ」の解除（登録済みの指定に戻ります）。");
-      assert.doesNotMatch(form.draftRestoredNote, /印は登録済み/);
-      assert.match(form.draftRestoredNote, /未保存/);
+      assert.doesNotMatch(form.draftRestoredNote.textContent, /印は登録済み/);
+      assert.match(form.draftRestoredNote.textContent, /未保存/);
       button(form.grid.legend, "解除を取り消す").click();
       assert.equal(note(form), saved);
-      assert.match(form.draftRestoredNote, /印は登録済みの第3版/);
+      assert.match(form.draftRestoredNote.textContent, /印は登録済みの第3版/);
       assert.equal(h.updated().length, 0);
       return;
     }
@@ -1750,23 +1798,23 @@ async function checkDraftLimits(mode) {
       await tick();
       const saved = "下書きを一時保存済み";
       assert.equal(note(form), saved, "registered instructions come back with the prescription");
-      assert.match(form.draftRestoredNote, /表示中の追加指示と薬ごとの変更は、登録済みの第3版の内容です。/);
-      assert.doesNotMatch(form.draftRestoredNote, /いつもの調剤方法/, "a correction has no defaults to lose");
+      assert.match(form.draftRestoredNote.textContent, /表示中の追加指示と薬ごとの変更は、登録済みの第3版の内容です。/);
+      assert.doesNotMatch(form.draftRestoredNote.textContent, /いつもの調剤方法/, "a correction has no defaults to lose");
       grid.moveRow(grid.rows()[0], null);
       assert.equal(note(form), saved, "a new row order is not a changed instruction");
       const [item] = grid.instructions.splice(0, 1);
       grid.prepEdited();
       assert.equal(note(form), saved + RX_DRAFT_LOST + "追加指示の変更（登録済みの内容に戻ります）。");
-      assert.doesNotMatch(form.draftRestoredNote, /表示中の追加指示/);
-      assert.match(form.draftRestoredNote, /未保存/);
+      assert.doesNotMatch(form.draftRestoredNote.textContent, /表示中の追加指示/);
+      assert.match(form.draftRestoredNote.textContent, /未保存/);
       grid.instructions.push(item);
       grid.prepEdited();
       assert.equal(note(form), saved);
       grid.medication.load({...record, medication_changes: []});
       grid.changed();
       assert.equal(note(form), saved + RX_DRAFT_LOST + "薬ごとの変更（登録済みの内容に戻ります）。");
-      assert.doesNotMatch(form.draftRestoredNote, /登録済みの第3版/);
-      assert.match(form.draftRestoredNote, /未保存/);
+      assert.doesNotMatch(form.draftRestoredNote.textContent, /登録済みの第3版/);
+      assert.match(form.draftRestoredNote.textContent, /未保存/);
       return;
     }
     // 前回と照合できる入力。手入力だけが下書きを使う。
@@ -1911,7 +1959,7 @@ async function checkDraftLimits(mode) {
   }
 }
 
-module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryResponses,
+module.exports = [checkRxDefaults, checkRestoredCorrection, checkPrepHistoryCoverage, checkPrepHistoryResponses,
   checkPrepRegisterReferences, checkPrepRegisterMissingPage,
   checkPrepRegisterHistoryUpdates, checkPrepRegisterMissingTarget, checkPrepRegisterOmittedSource,
   checkPrepRegisterOlderSource, checkPrepRegisterOlderSourceRevision,
