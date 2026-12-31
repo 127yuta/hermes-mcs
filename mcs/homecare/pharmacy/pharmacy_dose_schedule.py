@@ -158,9 +158,7 @@ class _TextTimings:
     """同じ薬の記載を相互に照合する。本文から時点や回数を補って登録・計算しない。"""
 
     def __init__(self, slots, per_day, reasons):
-        self.slots = set(slots)
-        self.count = per_day or len(slots) or None
-        self.phases = {}
+        self.timings = schedule_text.TimingAgreement(slots, per_day)
         self.reasons = reasons
         self.daily = None
         self.ends = set()
@@ -187,22 +185,11 @@ class _TextTimings:
                                or schedule_text.other_condition(schedule_text.compact_note(text), None))
                 _add(self.reasons, non_daily_code if conditional else unconfirmed_code)
             return
-        count, mentioned = parsed
-        for slot, phase in mentioned.items():
-            if not authoritative and phase in ("事中", "2時間後") and self.phases.get(slot) != phase:
-                _add(self.reasons, unconfirmed_code)
-            if phase and self.phases.setdefault(slot, phase) != phase:
-                _add(self.reasons, conflict_code)
-        if authoritative:
-            return
-        if mentioned:
-            if self.slots and mentioned.keys() != self.slots:
-                _add(self.reasons, conflict_code)
-            self.slots.update(mentioned)
-        for n in (count, len(mentioned) or None):
-            if n is not None and self.count not in (None, n):
-                _add(self.reasons, conflict_code)
-            self.count = self.count or n
+        if not authoritative and any(phase in ("事中", "2時間後") and self.timings.phases.get(slot) != phase
+                                     for slot, phase in parsed[1].items()):
+            _add(self.reasons, unconfirmed_code)
+        if not self.timings.check(parsed, authoritative=authoritative):
+            _add(self.reasons, conflict_code)
 
 
 def _supplement_instruction(sup: dict) -> str:

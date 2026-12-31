@@ -1046,25 +1046,22 @@ def has_untranscribed_special_schedule(target, line, schedules, *, slots, ends=(
                 for rule in schedules or ()):
             return True
         needed.remove("daily")
-    # 期限や周期と併記した回数・時点には、従来どおり登録行の時点が必要。
-    only_timing = len(needed) == 1
+    transcribed = _transcribed_schedule_kinds(line)
+    original = {k for k in needed if isinstance(k, tuple) and k[0] == "course_timings"}
+    if original:
+        # 期限や周期と併記した時点は登録欄での照合が必要。独立した記載も同じ薬の全欄で比べる。
+        if not slots and needed - original:
+            return True
+        notes = original | transcribed | _paper_schedule_text_kinds(line.get("comment"))
+        timings = {k[1] for k in notes if isinstance(k, tuple) and k[0] == "course_timings"}
+        if not schedule_text.matches_course_timings(timings, slots, line, standalone=len(timings) == 1):
+            return True
+        needed -= original
     for kind in tuple(needed):
-        if isinstance(kind, tuple) and kind[0] == "course_timings":
-            if not slots and not only_timing:
-                return True
-            if slots == [] and not line.get("usage") and not line.get("per_day"):
-                # 時点を記録していない行で、通常の用法だけを特別な日程と扱わない。
-                parsed = schedule_text.parse_daily_text(kind[1])
-                if not parsed or (parsed[1] and parsed[0] not in (None, len(parsed[1]))):
-                    return True
-            elif not schedule_text.matches_course_timing(kind[1], slots, line.get("usage")):
-                return True
-            needed.remove(kind)
-        elif isinstance(kind, tuple) and kind[0] == "end":
+        if isinstance(kind, tuple) and kind[0] == "end":
             if not all(schedule_text.matches_end(kind[1], end) for end in ends or [line.get("ended_on")]):
                 return True
             needed.remove(kind)
-    transcribed = _transcribed_schedule_kinds(line)
     if schedules:
         # 同じ種類の用法補足があっても、一部の期間・時点だけの追加指示では原文を満たさない。
         transcribed.discard("alternate_day")

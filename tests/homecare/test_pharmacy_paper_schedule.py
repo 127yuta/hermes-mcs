@@ -306,6 +306,45 @@ class PaperScheduleNoticeTests(TestCase):
                 with self.assertRaises(InvalidFields):
                     _check_shortening(rx, {1: 21}, {1: {}})
 
+    def test_each_drug_has_one_meal_phase_per_timing_across_all_its_fields(self):
+        for field in ("comment", "supplement", "qr_usage", "qr_same_field", "comment_only"):
+            for note in ("朝食前", "朝食後", "朝食直前"):
+                with self.subTest(field=field, note=note):
+                    rx = _rx("朝食前")
+                    line = rx["lines"][0]
+                    line.update(started_on="2027-01-04", ended_on="2027-01-31", days=28,
+                                timings=["morning"], per_day=1, usage="1日1回")
+                    source = rx["paper_origin"]["lines"][0]
+                    if field == "comment":
+                        line["comment"] = note
+                    elif field == "supplement":
+                        line["direction"]["supplements"] = [dict(kind="5", text=note)]
+                    elif field == "qr_usage":
+                        source["usage"] = note
+                    elif field == "qr_same_field":
+                        source["usage_supplements"][0]["text"] += "、" + note
+                    else:
+                        del rx["paper_origin"]
+                        line["comment"] = "朝食前、" + note
+                    if note == "朝食前":
+                        self.assertEqual(day_reasons(rx), ["unconfirmed" if field == "supplement" else "", ""])
+                        _check_shortening(rx, {1: 21}, {1: {}})
+                    else:
+                        self.assertEqual(day_reasons(rx), ["schedule" if field == "comment_only" else HOLD, ""])
+                        with self.assertRaises(InvalidFields):
+                            _check_shortening(rx, {1: 21}, {1: {}})
+                        _check_quantity_only(rx)
+                    _check_shortening(rx, {2: 10}, {2: {}})
+
+    def test_original_meal_requires_consistent_times_and_count_in_the_registered_usage(self):
+        for usage in ("1日2回", "毎日夜8時に服用", "1日1回夜8時", "1日1回朝食前、1/31まで", "朝食前に1錠服用"):
+            with self.subTest(usage=usage):
+                rx = _rx("朝食後")
+                rx["lines"][0].update(timings=["morning"], per_day=1, usage=usage)
+                self.assertEqual(day_reasons(rx), [HOLD, ""])
+                with self.assertRaises(InvalidFields):
+                    _check_shortening(rx, {1: 7}, {1: {}})
+
     def test_shortening_checks_meal_phase_without_a_structured_schedule(self):
         for source in ("comment", "supplement"):
             for note in ("朝食前", "朝食前、1/24まで", "朝食前1/24まで", "朝食後、1/24まで"):

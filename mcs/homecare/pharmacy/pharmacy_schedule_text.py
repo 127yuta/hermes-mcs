@@ -462,46 +462,78 @@ def has_course_limit(text):
     return _REST_SPAN.search(text) or _ISO_END.search(text) or _END.search(text)
 
 
-def matches_course_timing(prefix, slots, usage):
-    """時点欄が空なら用法の記載と比べる。服用時点の補完には使わない。"""
-    stated = parse_daily_text(prefix)
-    if not stated or slots is None:
-        return False
-    claimed, named = stated
-    parsed = parse_daily_text(usage) if isinstance(usage, str) else None
-    if not named:
-        # 回数だけなら時点を作らず、記録した時点数や用法に反しないか調べる。
-        if not slots or claimed not in (None, len(slots)):
-            return False
-        if not parsed:
-            return True
+class TimingAgreement:
+    """1薬の記載を順不同で照合する。照合に使った時点で登録欄を補わない。"""
+
+    def __init__(self, slots, per_day):
+        self.slots = set(slots)
+        self.count = per_day or len(slots) or None
+        self.phases = {}
+
+    def check(self, parsed, *, authoritative=False):
         count, mentioned = parsed
-        return count in (None, len(slots)) and (not mentioned or mentioned.keys() == set(slots))
-    if claimed not in (None, len(named)) or (slots and named.keys() != set(slots)):
-        return False
-    if not parsed or not parsed[1]:
-        return bool(slots)
-    count, mentioned = parsed
-    if count not in (None, len(mentioned)) or mentioned.keys() != named.keys():
-        return False
-    return all(not phase or mentioned[slot] in (None, phase) for slot, phase in named.items())
+        for slot, phase in mentioned.items():
+            if phase and self.phases.setdefault(slot, phase) != phase:
+                return False
+        if authoritative:
+            # 正式用法の時点と回数は用法マスタで照合済み。
+            return True
+        if mentioned:
+            if self.slots and mentioned.keys() != self.slots:
+                return False
+            self.slots.update(mentioned)
+        for n in (count, len(mentioned) or None):
+            if n is not None and self.count not in (None, n):
+                return False
+            self.count = self.count or n
+        return True
 
 
-def daily_note_conflict(comment, ends, *, slots, usage):
-    """日数で残薬を扱う場合も、日程の指定と単なる連絡を区別する。"""
-    for part in paper_clauses(compact_note(comment)):
+def _timed_clauses(text):
+    for part in paper_clauses(compact_note(text)):
         if timed := course_timing(part):
-            timing, part = timed
+            yield timed
         else:
             _, timing = note_schedule(part)
-        if timing and not matches_course_timing(timing, slots, usage):
-            return True
+            yield timing, part
+
+
+def matches_course_timings(timings, slots, line, *, standalone=False):
+    """用法に「1日1回」とだけあっても、ほかの欄にある食前・食後を相互に照合する。"""
+    if not timings:
+        return True
+    if slots is None:
+        return False
+    usage, per_day = line.get("usage"), line.get("per_day")
+    checks = TimingAgreement(slots, per_day)
+    if isinstance(usage, str):
+        for timing, _ in _timed_clauses(usage):
+            if timing and (not (parsed := parse_daily_text(timing)) or not checks.check(parsed)):
+                return False
+    registered = bool(checks.slots)
+    # 特別な日程がない旧行では、通常の用法だけで日数換算を止めない。
+    plain = standalone and not usage and not per_day
+    for timing in timings:
+        stated = parse_daily_text(timing)
+        if not stated or not checks.check(stated):
+            return False
+        if not slots and not plain and not (registered and stated[1]):
+            return False
+    return True
+
+
+def daily_note_conflict(line, ends, *, slots):
+    """日数で残薬を扱う場合も、日程の指定と単なる連絡を区別する。"""
+    timings = []
+    for timing, part in _timed_clauses(line["comment"]):
+        if timing:
+            timings.append(timing)
         if stated := stated_end(part):
             if not all(matches_end(stated, end) for end in ends):
                 return True
         elif other_condition(part, None) or spacing_key(part):
             return True
-    return False
+    return not matches_course_timings(timings, slots, line)
 
 
 def other_condition(text, end):
