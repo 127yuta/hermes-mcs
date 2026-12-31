@@ -1,0 +1,136 @@
+"""#1871 転院の追記だけの版で作った旧包にも、別の処方の中止を同じ指示として当てる。
+
+公開の処方・調剤・観察APIだけで作る完全合成の一時DB。薬Aと薬Bを一包にし、別の処方が薬Bを中止し、
+元の処方には薬Aの転院だけを追記する。"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+from unittest import TestCase
+from unittest.mock import patch
+import uuid
+
+import homecare_api
+import homecare_links
+import homecare_testkit as kit
+import homecare_visits
+import pharmacy_home_observations as home
+import pharmacy_pack_review_input as review_input
+import pharmacy_packet_impact as packet_impact
+import pharmacy_prescriptions as rx
+from rx_testkit import line
+from test_pharmacy_medication_changes import _World
+
+DAY, STOP, MOVED, LAST = "2026-01-10", "2026-01-11", "2026-01-12", "2026-01-13"
+A, B = "合成薬A", "合成薬B"
+TRANSFER = dict(relation="care_transfer", position=1, starts_on=MOVED, timings=[],
+                confirmation="confirmed", evidence="pharmacist")
+
+
+class PackTransferScope(TestCase):
+    def setUp(self):
+        self.enterContext(patch("mcs_util.load_config", return_value={}))
+        self.db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.actor, self.patient = kit.staff_and_patient(self.db)
+        homecare_links.link(self.db, self.patient, 11, actor=self.actor)
+        self.enterContext(patch("pharmacy_rx_products._lookup", return_value={}))
+        self.enterContext(patch("pharmacy_copy.generic_resolver", return_value=None))
+        self.w = _World(self.db, staff_and_patient=(self.actor, self.patient))
+        self.options = dict(registry=kit.REGISTRY, allowed={11},
+                            actor_context=dict(resident=True, auth_method="session", staff_id=self.actor))
+        drugs = [line(name, n, days=4, amount="2", per_day=2, timings=["morning", "evening"],
+                      started_on=DAY, drug_code=f"69000000{n}") for n, name in enumerate((A, B), 1)]
+        group = dict(group_no=1, kind="one_pack", positions=[1, 2], timings=[], label="合成包", note="")
+        self.key = rx.create(self.db, dict(patient_id=self.patient, issued_on=DAY, institution="合成医院",
+                             lines=drugs, prep_groups=[group], mixes=[]), actor=self.actor)["prescription_id"]
+
+    def write(self, op, **body):
+        return homecare_api.write(self.db, "pharmacy/" + op, dict(actor=self.actor, **body), **self.options)["record"]
+
+    def stop_b(self, version):
+        stop = dict(relation="stop", previous=dict(prescription_id=self.key, version=version, position=2),
+                    timings=["evening"], starts_on=STOP, first_timing="evening", evidence="prescription",
+                    confirmation="confirmed")
+        values = dict(patient_id=self.patient, issued_on=STOP, institution="合成別院", prep_groups=[], mixes=[],
+                      lines=[line("合成薬C", days=4, started_on=STOP, drug_code="690000003")],
+                      medication_changes=[stop])
+        return rx.create(self.db, values, actor=self.actor, expected_digest=rx.draft(self.db, values)["digest"])
+
+    def revise(self, version, **values):
+        current = rx.prescription(self.db, self.key)
+        self.assertEqual(current["version"], version)
+        return self.w.update(current, **values)
+
+    def pack(self, version):
+        """その版で調剤し、包の中身を観察する。"""
+        order = self.write("dispensing.create", prescription=self.key, expected_version=version)
+        self.write("dispensing.step", id=order["order_id"], step="input", action="done",
+                   expected_version=order["version"])
+        visit = homecare_visits.create(self.db, kit.REGISTRY, dict(
+            patient_id=self.patient, staff_id=self.actor, kind="pharmacy.home_visit", visit_date=DAY), actor=self.actor)
+        read = homecare_api.read(self.db, "pharmacy/home-observations", {"patient": self.patient}, **self.options)
+        targets = [{k: row[k] for k in (*home._IDS, "digest")} for row in read["targets"]
+                   if row["prescription_version"] == version]
+        self.assertEqual(len(targets), 2)
+        values = dict(patient_id=self.patient, visit_id=visit["visit_id"], visit_version=visit["version"],
+                      place_kind="calendar", place="自宅", timing="evening", starts_on=DAY, ends_on=LAST,
+                      result="set", source="direct", precision="minute", observed_at=DAY + "T10:00", targets=targets)
+        self.write("home-observation.save", request_key=f"{int(time.time() * 1000)}-{uuid.uuid4().hex}",
+                   values=values, expected_version=0)
+
+    def reviews(self, change, origin):
+        """影響一覧の旧包の見直しと、指図差分の対象を、どちらも公開の入力組立てから作る。"""
+        current = rx.prescription(self.db, change["prescription_id"])
+        entries = home.history(self.db, self.patient, include_old=True, include_instruction=True, include_packet=True)
+        found, _ = review_input.collect(self.db, current, entries)
+        rows = [row for group in found.values() for row in group
+                if row["reference"]["origin"] == {"prescription_id": self.key, "version": origin}]
+        self.assertTrue(rows)
+        return rows
+
+    def assert_stops_b(self, change, origin):
+        for row in self.reviews(change, origin):
+            self.assertEqual(([d["drug_name"] for d in row["changed"]], row["pending"]), ([B], []), row)
+            self.assertNotIn("target_unknown", row["reasons"])
+            self.assertEqual([c["drug_name"] for c in row["medication_changes"]], [B])
+        result = packet_impact.collect(self.db, rx.prescription(self.db, change["prescription_id"]))
+        self.assertEqual({c["drug_name"] for slot in result["slots"] for c in slot["changes"]}, {B})
+        self.assertNotIn("target_unknown", [item["reason"] for item in result["pending"]])
+
+    def assert_unknown_target(self, change, origin):
+        for row in self.reviews(change, origin):
+            self.assertEqual(row["changed"], [], row)
+            self.assertIn("target_unknown", row["reasons"])
+
+    def test_pack_of_the_transfer_only_version_keeps_the_stop(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.pack(2)
+        self.assert_stops_b(change, 2)
+
+    def test_stop_written_against_the_transfer_only_version_reaches_the_earlier_pack(self):
+        self.pack(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.assert_stops_b(self.stop_b(2), 1)
+
+    def test_correcting_the_prescription_keeps_the_target_unknown(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER], note="合成の訂正")
+        self.pack(2)
+        self.assert_unknown_target(change, 2)
+
+    def test_a_correction_after_the_transfer_keeps_the_target_unknown(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.pack(2)
+        self.revise(2, note="合成の訂正")
+        self.assert_unknown_target(change, 2)
+
+    def test_cancelled_prescription_is_not_treated_as_the_same(self):
+        change = self.stop_b(1)
+        self.revise(1, medication_changes=[TRANSFER])
+        self.pack(2)
+        current = rx.prescription(self.db, self.key)
+        self.write("prescription.void", id=self.key, expected_version=current["version"], note="合成の取消",
+                   kind="other")
+        self.assert_unknown_target(change, 2)
