@@ -633,8 +633,36 @@ function visitPrescriptionChanges(diff, current, form, reload) {
 // Keep the first visible drug when changing width. A single long instruction can always grow.
 function visitPrescriptionSheet(rx) {
   const sheet = rxSummary(rx);
+  const table = sheet.querySelector(".rx-table"), rows = [...table.querySelector("tbody").children];
+  // #1978 訪問中の処方行から、その薬の残薬の計数欄へ直接移動する入口。訪問の記録の外ではCSSで隠す。
+  rows.forEach((row, i) => {
+    const line = rx.lines[i];
+    if (!line || !row.children.length) return;
+    const key = JSON.stringify([line.code_system || "", line.drug_code || line.drug_name]);
+    const jump = el("button", "残薬を数える", "text-button rx-residual-jump", {type: "button",
+      "aria-label": (line.drug_name || "") + "の残薬を数える", onclick: async () => {
+        const record = jump.closest(".visit-run-record");
+        const box = record?.querySelector(".visit-residuals");
+        if (!box) return;
+        if (!box.open) box.open = true;
+        // 計数欄は詳細を開いてから非同期に読み込まれる。現れるまで待って数量欄へ移動する。
+        for (let waited = 0; waited < 50; waited++) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+          if (!box.isConnected) return;
+          const counter = [...box.querySelectorAll(".residual-counter")]
+            .find(node => node.dataset.drugKey === key);
+          if (counter) {
+            const input = counter.querySelector('[name="quantity"]');
+            input?.scrollIntoView?.({block: "nearest", inline: "nearest"});
+            input?.focus();
+            return;
+          }
+          if (box.querySelector(".hc-caution, .state-note")) return;
+        }
+      }});
+    row.children[row.children.length - 1].append(el("div", null, "rx-residual-jump-cell", jump));
+  });
   if (rx.lines.length < 2 || !globalThis.ResizeObserver) return sheet;
-  const table = sheet.querySelector(".rx-table"), rows = [...table.querySelectorAll("tbody tr")];
   // A page can begin in the middle of a group. Repeat its original number on each drug.
   const numbers = rx.rp_numbers?.length === rows.length ? rx.rp_numbers : rxRpNumbers(rx.lines);
   rows.forEach((row, i) => {
