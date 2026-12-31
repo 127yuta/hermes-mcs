@@ -1,9 +1,11 @@
 """#1735 #1747 #1749 #1751 #1768 A01〜A06 の前回定期・手入力を、事務の受付と薬剤師の再読で通す。すべて合成。
 
 通信ソケットを開かず、常駐画面の HTTP 処理にセッション Cookie と CSRF を渡す。画面の操作と認証基盤は確かめない。
-前回の処方の登録も要求処理を通し、期間の確定だけを薬剤師が行う。処方せんQR・お薬手帳QRは通さない。
+前回の処方の登録も要求処理を通し、期間の確定だけを薬剤師が行う。
+手入力は、前回を選ばない通常の入力と、#1874「定期(前回の続き)」を明示した入力(``read_carryover``)を分けて通す。処方せんQR・お薬手帳QRは通さない。
 交付日の入力欄はないので、交付の記録は作らない。日付の正解は test_pharmacy_regular_timeline_a と同じ正解表。"""
 from copy import deepcopy
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -118,6 +120,76 @@ class StaffRegularA(TestCase):
         body["expected_period_digest"] = review["digest"]
         return body
 
+    # ---- 手入力の「定期(前回の続き)」。画面(pharmacy_defaults.js の rxReadCarry)が送る順に写す ----
+    def manual(self, day, data, keys, *, groups=(), exclusions=()):
+        drugs = self.drugs(data, keys)
+        for number in exclusions:
+            drugs[number - 1].update(pack_exclusion="preference", pack_exclusion_note="")
+        return self.w.values(day, drugs, prescription_kind="regular", prep_groups=list(groups))
+
+    def periods_of(self, values, origins=None, used=False):
+        version, = self.db.execute("SELECT version FROM patients WHERE patient_id=?", (self.w.pid,)).fetchone()
+        return {"period_origins": origins or [{"origin": "unknown_draft"} for _ in values["lines"]],
+                "period_context": {"generation": 1, "auto_used": used}, "expected_patient_version": version}
+
+    def choose(self, values, *, protected=None, **extra):
+        """通常の試算で返る前回を照合キーにし、「前回の続き」を選んだ試算を事務と薬剤師に送る。何も書かない。"""
+        before = self.ledger()
+        first = self.call("事務", "prescription.preview", {"values": values, **extra})
+        self.assertEqual(first["comparison_state"], "ok")
+        request = {"entry_route": "manual", "protected": protected or {},
+                   "previous": {key: first["previous"][key] for key in ("prescription_id", "version")}}
+        body = {"values": values, "read_carryover": dict(request, preview=True), "regular_starts": True,
+                **self.periods_of(values), **extra}
+        shown, other = (self.call(role, "prescription.preview", body) for role in ("事務", "薬剤師"))
+        self.assertEqual(self.ledger(), before)
+        for key in ("read_carryover", "regular_starts"):
+            self.assertEqual(shown[key], other[key])
+        return request, shown["read_carryover"], shown["regular_starts"]
+
+    def adopt(self, values, request, offered, plan, **extra):
+        """候補の調剤方法と開始日を空欄へ入れ、自動分を外した下書きで再照合してから、登録する内容を組む。"""
+        adopted, groups = {}, deepcopy(values["prep_groups"])
+        if not groups and not any(line.get("pack_exclusion") for line in values["lines"]):
+            adopted = deepcopy(offered["proposals"])
+            groups = [{"group_no": n, "kind": item["kind"], "positions": item["positions"], "timings": item["timings"]}
+                      for n, item in enumerate(adopted["prep_groups"], 1)]
+        values = dict(deepcopy(values), prep_groups=groups)
+        taking = any(adopted.values())
+        probe = {"values": values, "read_carryover": dict(request, preview=True),
+                 **self.periods_of(values), **extra}
+        again = self.call("事務", "prescription.preview", probe)["read_carryover"]
+        for name, items in adopted.items():
+            for item in items:
+                self.assertIn(item, again["proposals"][name])
+        targets = self.proposed(plan)
+        self.assertLessEqual(set(targets), {row["position"] for row in again["continuation"] if row["eligible"]})
+        origins = [{"origin": "unknown_draft"} for _ in values["lines"]]
+        for number, (on, through) in targets.items():
+            values["lines"][number - 1].update(started_on=on, ended_on=through)
+            origins[number - 1]["origin"] = "auto"
+        body = {"values": values, **extra}
+        if targets or taking:
+            body.update(self.periods_of(values, origins, used=bool(targets)),
+                        read_carryover=dict(request, adopted=adopted, candidate_digest=again["candidate_digest"]))
+        if targets:
+            body["carryover"] = plan["carryover"]
+            review = self.call("事務", "prescription.preview", body)["period_review"]
+            self.assertTrue(review["can_register"])
+            body["expected_period_digest"] = review["digest"]
+        return body
+
+    def created_by(self, record):
+        """作成の監査に残る、誰が何を明示したか。"""
+        row, = self.db.execute("SELECT actor_staff_id, after_json FROM audit_events "
+                               "WHERE kind='pharmacy.prescription.create' AND entity_id=?",
+                               (record["prescription_id"],)).fetchall()
+        saved = json.loads(row["after_json"])
+        self.assertEqual(row["actor_staff_id"], self.clerk)
+        carried = sorted(item["target"] for item in (saved.get("carryover") or {}).get("targets", ()))
+        taken = (saved.get("read_carryover") or {}).get("adopted", {})
+        return carried, [(g["kind"], g["positions"]) for g in taken.get("prep_groups", ())], saved.get("prep_default")
+
     # ---- A01 ----
     def a01(self):
         data = replay("A01")
@@ -189,6 +261,44 @@ class StaffRegularA(TestCase):
                 self.assertEqual((self.packs(found), [line["pack_exclusion"] for line in found["lines"]]),
                                  ([], [""] * 12))
 
+    def test_a01_manual_continuation_offers_the_previous_packs_despite_a_later_default(self):
+        packs = [("one_pack", list(range(1, 12))), ("separate", [12])]
+        for default in (False, True):
+            with self.subTest(default=default):
+                self.patient()
+                data, keys, old, _ = self.a01()
+                if default:
+                    self.patient_default(old)
+                values = self.manual(data["entry"]["issued_on"], data, keys)
+                request, offered, plan = self.choose(values)
+                self.assertEqual([(g["kind"], g["positions"]) for g in offered["proposals"]["prep_groups"]], packs)
+                body = self.adopt(values, request, offered, plan)
+                saved = self.create(body)
+                found = self.reread(saved)
+                self.assertEqual((self.packs(found), self.periods(found)), (packs, [(FIRST, LAST)] * 12))
+                self.assertEqual([line["pack_exclusion"] for line in found["lines"]], [""] * 12)
+                self.assertEqual(self.created_by(saved), (list(range(1, 13)), packs, None))
+
+    def test_a01_manual_continuation_keeps_a_default_the_clerk_already_applied(self):
+        data, keys, old, groups = self.a01()
+        self.patient_default(old)
+        values = self.manual(data["entry"]["issued_on"], data, keys, groups=[dict(groups[1], group_no=1)],
+                             exclusions=range(1, 12))
+        claim = {"revision": 1, "effective_on": "2026-12-01", "group_nos": [], "exclusion_positions": list(range(1, 12))}
+        # 画面は、入力済みの欄を保護の印にして送る。
+        protected = {str(n): {"packing": "original", "pack_exclusion": "original"} for n in range(1, 12)}
+        protected["12"] = {"packing": {"morning": "manual"}, "pack_exclusion": "manual"}
+        request, offered, plan = self.choose(values, protected=protected, prep_default=claim)
+        self.assertEqual(offered["proposals"]["prep_groups"], [])
+        self.assertTrue(offered["conflicts"])
+        saved = self.create(self.adopt(values, request, offered, plan, prep_default=claim))
+        found = self.reread(saved)
+        self.assertEqual((self.packs(found), self.periods(found)), ([("separate", [12])], [(FIRST, LAST)] * 12))
+        self.assertEqual([line["pack_exclusion"] for line in found["lines"]], ["preference"] * 11 + [""])
+        carried, taken, default = self.created_by(saved)
+        self.assertEqual((carried, taken, default["exclusion_positions"]),
+                         (list(range(1, 13)), [], list(range(1, 12))))
+
     # ---- A02〜A04 ----
     def test_a02_only_the_supported_dates_are_filled_for_each_drug(self):
         data = replay("A02")
@@ -233,19 +343,74 @@ class StaffRegularA(TestCase):
                              [("from_previous_next_day", FIRST), ("specify_start_date", None)])
         self.assertEqual(self.periods(self.reread(self.create(body))), [(None, None)] * 2)
 
-    def test_a02_a03_a04_a06_manual_entry_gets_no_start_proposal(self):
+    def test_a02_a03_a04_a06_manual_entry_without_choosing_continuation_gets_no_start(self):
         for ident in ("A02", "A03", "A04", "A06"):
             with self.subTest(ident):
                 self.patient()
                 data = replay(ident)
                 keys = list(data["lines"])
                 self.previous(data, keys, confirmed=ident != "A06")
-                # 前回を複製せずに打ち込むと、前回が確定していても提案の行も持ち越し案もない。
+                # 「前回の続き」を選ばない通常の入力(regular_startsだけ)には、前回が確定していても提案の行も持ち越し案もない。
+                # 選んだ場合は下の test_..._continuation_... で、同じ入力に提案が出る。
                 body = {"values": self.w.values(data["entry"]["issued_on"], self.drugs(data, keys))}
                 plan, rows = self.starts(body)
                 self.assertEqual((rows, plan["carryover"]), ({}, None))
                 found = self.reread(self.create(body))
                 self.assertEqual(self.periods(found), [(None, None)] * len(keys))
+
+    def test_a02_a03_a04_a06_manual_continuation_fills_only_supported_dates(self):
+        a02 = replay("A02")["expected"]["facts"]["starts"]
+        blank = (None, None)
+        expected = {"A02": [blank, (a02["B"], "2027-02-04"), (FIRST, LAST)], "A03": [(FIRST, LAST)] * 2,
+                    "A04": [blank] * 2, "A06": [blank] * 2}
+        stops = {"A02": {"A": "issued_on_after_next_day"}, "A03": {},
+                 "A04": dict.fromkeys("AZ", "issued_on_after_next_day"), "A06": dict.fromkeys("AZ", "period_unconfirmed")}
+        for ident, periods in expected.items():
+            with self.subTest(ident):
+                self.patient()
+                data = replay(ident)
+                keys = list(data["lines"])
+                self.previous(data, keys, confirmed=ident != "A06")
+                values = self.manual(data["entry"]["issued_on"], data, keys)
+                request, offered, plan = self.choose(values)
+                # 薬の対応は全行で取れる。開始日が入るかは、行ごとの提案で決まる。
+                self.assertEqual([row["eligible"] for row in offered["continuation"]], [True] * len(keys))
+                self.assertEqual(offered["proposals"]["prep_groups"], [])
+                rows = {keys[row["position"] - 1]: row for row in plan["lines"]}
+                for key, row in rows.items():
+                    if key in stops[ident]:
+                        self.assertEqual(row["decision"], "reference_only")
+                        self.assertIn(stops[ident][key], row["reasons"])
+                    else:
+                        self.assertEqual((row["decision"], row["reasons"]), ("auto_initial", []))
+                filled = [n for n, dates in enumerate(periods, 1) if dates != blank]
+                self.assertEqual(sorted(self.proposed(plan)), filled)
+                saved = self.create(self.adopt(values, request, offered, plan))
+                self.assertEqual(self.periods(self.reread(saved)), periods)
+                self.assertEqual(self.created_by(saved), (filled, [], None))
+
+    def test_a03_manual_continuation_is_collated_again_at_registration(self):
+        data = replay("A03")
+        keys = list(data["lines"])
+        old = self.previous(data, keys)
+        values = self.manual(data["entry"]["issued_on"], data, keys)
+        request, offered, plan = self.choose(values)
+        body = self.adopt(values, request, offered, plan)
+        reviewed = self.reviewed("事務", body)
+        for field, request_body in (
+                # 確認した候補を外すと確認値が合わず、照合キーの版を変えると候補の照合で止まる。
+                ("expected_digest", {k: v for k, v in reviewed.items() if k != "read_carryover"}),
+                ("read_carryover", dict(reviewed, read_carryover=dict(
+                    reviewed["read_carryover"], previous=dict(request["previous"], version=1))))):
+            with self.subTest(field):
+                self.refused("事務", "prescription.create", request_body, error="invalid_fields", fields=[field])
+        # 提案の後に薬剤師が前回の期間を訂正すると、事務の同じ登録要求は通らない。
+        dates = {key: {"started_on": "2026-12-06", "ended_on": "2027-01-02"} for key in keys}
+        edit = {"id": old["prescription_id"], "expected_version": old["version"],
+                "values": {"lines": self.drugs(data, keys, **dates), "prep_groups": [], "mixes": []}}
+        edit["expected_digest"] = self.call("薬剤師", "prescription.preview", edit)["digest"]
+        self.call("薬剤師", "prescription.update", edit)
+        self.refused("事務", "prescription.create", reviewed, error="invalid_fields", fields=["carryover"])
 
     # ---- A05・A06 ----
     def test_a05_clerk_cannot_confirm_the_first_evening(self):
