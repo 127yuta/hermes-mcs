@@ -10410,16 +10410,16 @@
     "buildingReview",
     "contactDocAction",
     "contactDocAsked",
-    "contactDocDelivery",
     "contactDocDeliveryControl",
     "contactDocDisplay",
-    "contactDocDoubt",
     "contactDocDoubts",
     "contactDocHistoryDetails",
     "contactDocHistoryState",
     "contactDocReader",
     "contactDocReads",
     "contactDocRedeliveryCard",
+    "contactDocResend",
+    "contactDocSaveEnded",
     "contactDocSaved",
     "contactDocSaves",
     "contactDocSaving",
@@ -10449,6 +10449,7 @@
      "WRITE_GUARD_MOVED",
      "applyScope",
      "careScopeGuard",
+     "closingSession",
      "hc",
      "kindLabel",
      "ledgerPatient",
@@ -10465,7 +10466,9 @@
      "api"
     ],
     "record_forms.js": [
-     "canWriteNonclinical"
+     "RESEND_WINDOW_MS",
+     "canWriteNonclinical",
+     "newRequestKey"
     ],
     "patient_register.js": [
      "focusRegisterSection"
