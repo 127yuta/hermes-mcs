@@ -6963,6 +6963,10 @@ async function checkDocumentWorklistReviewClaims() {
       ["月次の訂正中", "outputs", {status: "correcting", version: 5, confirmed_version: 2, provided_on: "2026-12-01", message: "訂正中です"},
         draft, [given(1, 2, "2026-12-01")]],
       ["知らない確認理由", "today", {version: 4, edition: 2, label: "別の理由"}, {}, [given(1, 2, "2026-12-01")]],
+      ["旧版の提供だけを訂正", "today", {version: 4, edition: 2, label: "提供先の再確認", provided_on: "2026-12-01", provision_events: 1},
+        {}, [...undone(1, 1, "2026-11-30"), given(3, 2, "2026-12-01")]],
+      ["打ち消しと再提供は一覧にも反映済み", "outputs", {version: 4, confirmed_version: 2, status: "confirmed",
+        provided_on: "2026-12-01", provision_events: 3}, {}, [...undone(1, 2, "2026-12-01"), given(3, 2, "2026-12-01")]],
     ];
     // 一覧の後に実際に起きた変化。変化の文と現在の事実を分け、どちらも書込みはしない。
     const changed = [
@@ -6987,6 +6991,14 @@ async function checkDocumentWorklistReviewClaims() {
         message: "出力の記録が見つかりません"}, {}, [given(1, 2, "2026-12-10")], [/確定 第2版への提供が記録されています（2026-12-10）/], /打ち消/],
       ["日付の分からない提供の打ち消し", "today", {version: 4, edition: 2, label: "提供先の再確認"}, {}, undone(1, 2, "2026-12-01"),
         [/一覧の時点の提供の記録が打ち消されています/, /確定 第2版の提供の記録はまだありません/], /への提供が記録/],
+      ["今日から提供日の変更", "today", {version: 4, edition: 2, label: "提供先の再確認", provided_on: "2026-12-01", provision_events: 1}, {},
+        [...undone(1, 2, "2026-12-01"), given(3, 2, "2026-12-03")], [/2026-12-01 の提供の記録が打ち消されています/,
+          /現在の提供の記録: 確定 第2版（2026-12-03）/], /提供履歴が更新/],
+      ...["today", "outputs", "hearing"].map(source => ["同日で提供方法を訂正 " + source, source,
+        {version: 4, edition: 2, confirmed_version: 2, latest: 2, label: "提供先の再確認", status: "confirmed",
+          provided_on: "2026-12-01", provision_events: 1}, {},
+        [...undone(1, 2, "2026-12-01"), {...given(3, 2, "2026-12-01"), method: "mail"}],
+        [/確定 第2版の提供履歴が更新/, /現在の提供の記録: 確定 第2版（2026-12-01）/], /打ち消され|追加され/]),
       ["提供の打ち消し", "hearing", {version: 4, confirmed_version: 2, latest: 2, provided_on: "2026-12-01"}, {}, undone(1, 2, "2026-12-01"),
         [/一覧の時点の提供の記録が打ち消されています/], /への提供が記録|から .* に/],
       ["打ち消して別の日付", "outputs", {status: "confirmed", version: 4, confirmed_version: 2, provided_on: "2026-12-01", message: ""}, {},

@@ -88,15 +88,14 @@ function changeWorkAction(row, current, remember, reload, deny) {
     } else if (row.kind === "document") {
       const documentVersion = Number.isSafeInteger(row.version) && row.version > 0 ? row.version : null;
       const confirmedVersion = Number.isSafeInteger(row.edition) && row.edition > 0 ? row.edition : null;
-      // The answer has no provision field, but each reason is given only with (true) or without (false) a provision of
-      // the latest confirmed edition. Another reason says nothing about it.
-      const provided = confirmedVersion ? {"提供先の再確認": true, "訂正後の提供先を再確認": false,
-        "文書の処方を再確認": false}[row.label] : undefined;
+      // Only older responses lack the date. Their known reasons indicate presence, never a date.
+      const provided = !confirmedVersion ? undefined : Object.hasOwn(row, "provided_on") ? row.provided_on :
+        {"提供先の再確認": true, "訂正後の提供先を再確認": false, "文書の処方を再確認": false}[row.label];
       openRegisterSearchHit({source: "reports", patient_id: patient, document_id: row.id}, "reports", {
         caption: label, openDocument: true, workTarget: {patient, visit: row.visit_id, documentKind: row.document_kind,
           organization: row.organization, contact: row.contact, relation: row.relation,
           documentVersion, confirmedVersion, documentStatus: provided === undefined ? null : "confirmed",
-          listedProvidedOn: provided || null, documentReviewReason: row.label || "", back}});
+          listedProvidedOn: provided || null, provisionEvents: row.provision_events, documentReviewReason: row.label || "", back}});
     } else if (row.kind === "assessment") {
       for (const other of hc.page.querySelectorAll(".change-action")) {
         if (other !== group && other.details?.open && !hasEditors(other.details)) other.details.open = false;

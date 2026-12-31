@@ -30,7 +30,7 @@ def editions(db, allowed, document_ids, history):
                "d.recipient_contact_id,d.recipient_relation,d.status,d.confirmed_version AS latest")
     drafts = db.execute(
         f"SELECT {columns},d.schema_version,d.binding_json,d.draft_json,d.updated_at AS at,d.document_id AS id,"
-        "NULL AS confirmed_version,NULL AS provided_on,o.name AS office,c.name AS contact "
+        "NULL AS confirmed_version,NULL AS provided_on,NULL AS provision_events,o.name AS office,c.name AS contact "
         "FROM documents d LEFT JOIN organizations o ON o.organization_id=d.recipient_organization_id "
         "LEFT JOIN organization_contacts c ON c.contact_id=d.recipient_contact_id AND c.organization_id=o.organization_id "
         f"WHERE {scope} AND d.status IN ('draft','correcting') ORDER BY d.document_id", args)
@@ -41,7 +41,8 @@ def editions(db, allowed, document_ids, history):
         "v.values_json,v.header_json,v.digest,v.reason,"
         "(SELECT MIN(p.provided_on) FROM document_provisions p WHERE p.document_id=d.document_id "
         "AND p.confirmed_version=v.confirmed_version AND p.reverses IS NULL AND NOT EXISTS "
-        "(SELECT 1 FROM document_provisions r WHERE r.reverses=p.provision_id)) AS provided_on "
+        "(SELECT 1 FROM document_provisions r WHERE r.reverses=p.provision_id)) AS provided_on, "
+        f"{delivery.PROVISION_EVENTS.format(document='d.document_id', edition='v.confirmed_version')} "
         f"FROM documents d JOIN document_versions v USING(document_id) WHERE {scope}{latest} ORDER BY v.version_id", args)
 
 
@@ -105,7 +106,7 @@ def _reasons(db, allowed, document_ids=None, *, history=False, gaps=None):
     for row, fields, state, key, version in _compare(db, allowed, document_ids=document_ids, history=history, gaps=gaps):
         if state == context.PIN_CORRECTED:
             for field in fields:
-                yield {k: row[k] for k in (*_TARGET, "provided_on", "visit_id")} | {
+                yield {k: row[k] for k in (*_TARGET, "provided_on", "provision_events", "visit_id")} | {
                     "field": field, "prescription_id": key, "prescription_version": None,
                     "current_version": version, "reason": "処方の内容が変わりました"}
 

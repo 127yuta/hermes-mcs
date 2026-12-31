@@ -381,14 +381,21 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
       const daysOf = edition => [...new Set(active.filter(row => row.confirmed_version === edition).map(row => row.provided_on))].sort();
       const days = daysOf(currentConfVer), listed = workReview.providedOn;
       const older = Math.max(0, ...active.map(row => row.confirmed_version).filter(edition => edition < currentConfVer));
+      const events = workReview.provisionEvents;
+      const historyChanged = sameEdition && Number.isSafeInteger(events) && events >= 0 &&
+        provisions.filter(row => row.confirmed_version === currentConfVer).length !== events;
       // A list gives the earliest provision of its edition, or true when it only knows that there was one.
       // Without one, only a list that also gives the state says that there was none.
-      if (sameEdition && listed) {
-        if (listed !== true && days.length && !days.includes(listed)) changes.push(`${listed} の提供の記録が打ち消されています`);
-        else if (!days.length) changes.push("一覧の時点の提供の記録が打ち消されています");
-        else if (listed !== true && days[0] < listed) changes.push(`${days[0]} の提供の記録が追加されています`);
-      } else if (sameEdition && workReview.status && days.length) {
+      if (sameEdition && listed && !days.length) {
+        changes.push("一覧の時点の提供の記録が打ち消されています");
+      } else if (sameEdition && typeof listed === "string" && !days.includes(listed)) {
+        changes.push(`${listed} の提供の記録が打ち消されています`);
+      } else if (sameEdition && typeof listed === "string" && days[0] < listed) {
+        changes.push(`${days[0]} の提供の記録が追加されています`);
+      } else if (sameEdition && !listed && workReview.status && days.length) {
         changes.push(`確定 第${currentConfVer}版への提供が記録されています（${days.join("、")}）`);
+      } else if (historyChanged) {
+        changes.push(`確定 第${currentConfVer}版の提供履歴が更新されています`);
       }
       provisionNotes.push(days.length ? `現在の提供の記録: 確定 第${currentConfVer}版（${days.join("、")}）` : older ?
         `現在の提供の記録: 旧版（確定 第${older}版・${daysOf(older).join("、")}）のみ。確定 第${currentConfVer}版の提供の記録はまだありません` :

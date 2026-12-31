@@ -175,6 +175,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
         status: target.documentStatus || null,
         reason: target.documentReviewReason || "",
         providedOn: target.listedProvidedOn || null,
+        provisionEvents: target.provisionEvents,
       } : null;
       if (shown !== item.document_id) open(item, button, target?.back, review);
       else if (review) detail.querySelector(".document-editor")?.refreshWorklistReview?.(review);

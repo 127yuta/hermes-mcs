@@ -1,0 +1,24 @@
+{
+  "category": "fixed",
+  "title": "訪問報告書を開いたときに提供の訂正を表示",
+  "summary": "「今日」の変更作業、月次の報告書一覧、聞き取りの影響一覧から訪問報告書を開くと、一覧を見た後で提供日や提供方法が訂正されたことが分かります。",
+  "upgrade": "追加の操作はありません。",
+  "details": [
+    "同じ文書の同じ確定版を対象に、提供日と、打ち消しを含む提供履歴の件数を照合します。提供日が変わらない訂正も「一覧の後に更新」と表示します。",
+    "旧版だけの訂正は、現在の確定版への提供の変更としては表示しません。履歴の件数を含まない従来の一覧では、分かる範囲で提供日や提供の有無を比べます。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_document_delivery.py",
+    "mcs/homecare/pharmacy/pharmacy_change_worklist.py",
+    "mcs/homecare/pharmacy/pharmacy_change_documents.py",
+    "mcs/homecare/pharmacy/pharmacy_reuse_impacts.py",
+    "mcs/homecare/pharmacy/pharmacy_report_status.py",
+    "mcs/views/local_chat/pharmacy_change_worklist.js",
+    "mcs/views/local_chat/pharmacy_report_outputs.js",
+    "mcs/views/local_chat/pharmacy_reuse.js",
+    "mcs/views/local_chat/patient_documents.js",
+    "mcs/views/local_chat/document_editor.js",
+    "tests/homecare/test_pharmacy_report_status.py",
+    "tests/views/local_chat_dom/suites/documents.js"
+  ]
+}

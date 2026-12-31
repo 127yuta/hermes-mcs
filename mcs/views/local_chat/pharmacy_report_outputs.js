@@ -207,7 +207,7 @@ function reportDocumentLink(row, label) {
     documentKind: "pharmacy.visit_report", organization: row.organization_id, contact: row.contact_id,
     relation: row.recipient_kind, documentVersion, confirmedVersion,
     documentStatus: row.status || null, documentReviewReason: row.message || "",
-    listedProvidedOn: row.provided_on || null} : null;
+    listedProvidedOn: row.provided_on || null, provisionEvents: row.provision_events} : null;
   const link = el("button", label || title + " を開く", "text-button", {type: "button"});
   if (document_id) link.dataset.reportDocument = String(document_id);
   link.onclick = () => {

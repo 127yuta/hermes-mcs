@@ -564,6 +564,7 @@ function hearingImpacts(patient, target, current, removals = null) {
                 patient, visit: from.visit_id, documentKind: "pharmacy.visit_report",
                 organization: row.recipient_organization_id, contact: row.recipient_contact_id, relation: row.recipient_relation,
                 documentVersion, confirmedVersion, listedProvidedOn: prior ? null : row.provided_on || null,
+                provisionEvents: prior ? null : row.provision_events,
                 documentReviewReason: [prior && number, reasons[0]].filter(Boolean).join("　"),
               }})));
         }

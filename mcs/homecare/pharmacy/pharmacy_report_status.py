@@ -75,12 +75,14 @@ def read(db, params, ctx):
     coverage = """(SELECT c.kind FROM patient_coverages c WHERE c.patient_id=v.patient_id
                    AND c.started_on<=v.visit_date AND (c.ended_on='' OR c.ended_on>=v.visit_date)
                    ORDER BY c.started_on DESC LIMIT 1)""" if table_exists(db, "patient_coverages") else "NULL"
+    events = (delivery.PROVISION_EVENTS.format(document="a.document_id", edition="a.confirmed_version")
+              if table_exists(db, "document_provisions") else "NULL AS provision_events")
     rows = db.execute(f"""
         SELECT v.visit_id,v.visit_date,v.start_time,v.created_at AS visit_created_at,v.patient_id,p.name AS patient_name,r.record_id,
                v.kind AS visit_kind,{coverage} AS coverage_kind,
                a.report_id,a.document_id,a.recipient_kind,a.recipient,a.organization_id,a.contact_id,
                a.status,a.version,a.confirmed_version,a.digest,a.provided_on,o.output_version,{mark} AS copied_at,
-               {report_mark} AS report_copied_at
+               {report_mark} AS report_copied_at,{events}
         FROM {CARE_VISITS} v JOIN patients p ON p.patient_id=v.patient_id
         JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id AND r.patient_id=v.patient_id
         LEFT JOIN {visit_report.report_rows(db)} a ON a.record_id=r.record_id AND a.patient_id=v.patient_id
