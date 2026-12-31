@@ -23,7 +23,7 @@ _DAY_LIMIT = re.compile(
 _DAY_GROUP = rf"(?:平日|祝日|休日|{_DAY}(?:から|[〜~−-]){_DAY})"
 _DAY_GROUP_TEXT = re.compile(_DAY_GROUP)
 _PRINT_GROUP = re.compile(rf"(?:(?:袋|薬袋|ラベル|分包紙)に)?{_DAY_GROUP}を?印[字刷](?:してください)?")
-_WATER = re.compile(r"水(?:だけ|のみ)で(?:服用|内服|飲む)(?:する|してください)?")
+_WATER = re.compile(r"水(?:だけ|のみ)?で(?:服用|内服|飲む)(?:する|してください)?")
 _VISIT = re.compile(r"(?:[1-9]|1[0-2])月[0-9]{1,2}回受診")
 _NUMBER = r"[0-9一二三四五六七八九十]{1,3}"
 _RANGE = rf"{_NUMBER}(?:[〜~−・-]|から){_NUMBER}"
@@ -34,7 +34,7 @@ _REST = r"(?:休薬|休止|お?休(?:み|む|んで|(?=$|[、,。;])))"
 _CYCLE = re.compile(
     rf"(?<![0-9])([0-9]{{1,3}})(日|週)間?(?:連続)?{_TAKE}"
     r"(?:(?:した|の)?(?:後|あと)[には]?|して|し)?[・、,]?"
-    rf"([0-9]{{1,3}})(日|週)間?は?{_REST}")
+    rf"([0-9]{{1,3}})(日|週)間?は?{_REST}(?:を?繰り返す)?")
 # 服用期間の直後に限らず、休む期間の明記だけでも連日とは扱わない。
 _REST_SPAN = re.compile(rf"{_NUMBER}(?:日|週)間?は?{_REST}")
 _DOSE_RANGE = re.compile(rf"{_RANGE}回")
@@ -56,6 +56,7 @@ _CLOSURE = re.compile(
     r"(?:は|が|の)?(?:お?休み|休業|休局)(?:です)?")
 _END = re.compile(r"(?:(\d{4})[年/])?(\d{1,2})[月/](\d{1,2})日?" + _FINISH)
 _ISO_END = re.compile(r"(\d{4}-\d{2}-\d{2})" + _FINISH)
+_VISIT_BY = re.compile(r"(?:[0-9]{4}[-/年])?[0-9]{1,2}[-/月][0-9]{1,2}日?までに受診(?:してください)?")
 _SCHEDULE_CUE = re.compile(
     rf"初日|最終日|[0-9]+(?:月|/|-)[0-9]+日?(?:から|{_FINISH})|(?:服用|内服)休止|"
     r"漸減|漸増|休薬|再開|交互|必要時|適宜|疼痛時|頓[服用](?!と別包)")
@@ -196,11 +197,16 @@ def parse_daily_text(text: str):
 
 def course_timing(part):
     """時点の直後に、句末まで続く期限か周期が明記されている場合だけ分ける。"""
-    if timing := slot_timing(part, 0):
-        stop = timing[0]
-        course = part[stop:]
-        if stated_end(course) or _CYCLE.fullmatch(course):
-            return part[:stop], course
+    for pattern in (_ISO_END, _END, _CYCLE):
+        match = pattern.search(part)
+        if not match or not match.start() or match.end() != len(part):
+            continue
+        prefix = part[:match.start()]
+        if pattern is _CYCLE and ("毎日" in prefix or "連日" in prefix):
+            continue
+        parsed = parse_daily_text(prefix)
+        if parsed and parsed[1]:
+            return prefix, match[0]
     return None
 
 
@@ -215,7 +221,8 @@ def clauses(text, daily=None):
 
 def _joined_clauses(text, daily):
     """「月、水、金」や「朝、夕食後」は一つの指示として残し、併記された別の句を分ける。"""
-    parts = (part for part in re.split("[、,。;]", text) if part and not _CLOSURE.fullmatch(part))
+    parts = (part for part in re.split("[、,。;]", text)
+             if part and not (_CLOSURE.fullmatch(part) or _VISIT_BY.fullmatch(part) or _WATER.fullmatch(part)))
     current = next(parts, None)
     for part in parts:
         combined = current + "、" + part
@@ -404,16 +411,16 @@ def has_course_limit(text):
 
 def matches_course_timing(prefix, slots, usage):
     """時点欄が空なら用法の記載と比べる。服用時点の補完には使わない。"""
-    _, named, phase = slot_timing(prefix, 0)
-    if slots is None or (slots and named != set(slots)):
+    claimed, named = parse_daily_text(prefix)
+    if slots is None or claimed not in (None, len(named)) or (slots and named.keys() != set(slots)):
         return False
     parsed = parse_daily_text(usage) if isinstance(usage, str) else None
     if not parsed or not parsed[1]:
         return bool(slots)
     count, mentioned = parsed
-    if count not in (None, len(mentioned)) or mentioned.keys() != named:
+    if count not in (None, len(mentioned)) or mentioned.keys() != named.keys():
         return False
-    return not phase or all(value in (None, phase) for value in mentioned.values())
+    return all(not phase or mentioned[slot] in (None, phase) for slot, phase in named.items())
 
 
 def daily_note_conflict(comment, ends, *, slots, usage):

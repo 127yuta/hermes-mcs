@@ -63,7 +63,7 @@ class PaperScheduleNoticeTests(TestCase):
                 self.assertEqual(rx, original)
 
     def test_visit_and_pharmacy_closure_source_notes_do_not_hold(self):
-        for text in ("来週受診", "薬局は7日休み", "14日間休まず服用", "1月3日休診"):
+        for text in ("来週受診", "薬局は7日休み", "14日間休まず服用", "1月3日休診", "1/31までに受診"):
             with self.subTest(text=text):
                 self.assertEqual(day_reasons(_rx(text)), ["", ""])
 
@@ -85,6 +85,32 @@ class PaperScheduleNoticeTests(TestCase):
                     rule["value"] = dict(value, **change)
                     self.assertEqual(day_reasons(rx), [HOLD, ""])
 
+    def test_repeating_course_checks_its_count_times_and_lengths_together(self):
+        for text, matched in (("14日間服用7日間休薬を繰り返す", True), ("1日2回朝夕食後14日間服用7日間休薬", True),
+                              ("1日1回朝夕食後14日間服用7日間休薬", False), ("1日2回朝昼食後14日間服用7日間休薬", False),
+                              ("1日2回朝夕食後14日間服用8日間休薬", False), ("毎日朝夕食後14日間服用7日間休薬", False)):
+            with self.subTest(text=text):
+                rx = _rx(text)
+                rx["lines"][0].update(started_on="2027-01-04", ended_on="2027-01-31", per_day=2, days=28,
+                                      timings=["morning", "evening"], usage="1日2回朝夕食後")
+                self.assertEqual(day_reasons(rx), [HOLD, ""])
+                rx["instructions"] = [dict(kind="schedule", targets=[dict(scope="line", number=1)], status="confirmed",
+                                           value=dict(pattern="cycle", on_days=14, off_days=7, phase="on"))]
+                self.assertEqual(day_reasons(rx), ["schedule" if matched else HOLD, ""])
+
+    def test_separate_non_calendar_supplements_do_not_block_shortening(self):
+        rx = _rx()
+        del rx["paper_origin"]
+        row = rx["lines"][0]
+        row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28, timings=["morning"])
+        for note in ("水で服用", "1/24まで、水で服用", "1/31までに受診"):
+            row["direction"]["supplements"] = [dict(kind="5", text=note)]
+            _check_shortening(rx, {1: 21}, {1: {}})
+        for note in ("水で服用、隔日", "水で服用、夕食後", "1/31までに受診、1/31まで服用", "合成の補足"):
+            with self.subTest(note=note), self.assertRaises(InvalidFields):
+                row["direction"]["supplements"] = [dict(kind="5", text=note)]
+                _check_shortening(rx, {1: 21}, {1: {}})
+
     def test_original_finish_must_agree_with_the_recorded_and_proposed_end(self):
         rx = _rx("1/14で終了")
         rx["lines"][0].update(started_on="2027-01-01", ended_on="2027-01-14")
@@ -104,7 +130,7 @@ class PaperScheduleNoticeTests(TestCase):
 
     def test_the_original_timing_and_deadline_must_both_match(self):
         supply = dict(started_on="2027-01-11", ended_on="2027-01-31", days=21)
-        for note in ("朝食後1/31まで", "1/31まで服用してください", "朝食後1月31日で服用終了"):
+        for note in ("朝食後1/31まで", "1/31まで服用してください", "朝食後1月31日で服用終了", "1日1回朝食後1/31まで"):
             with self.subTest(note=note):
                 rx = _rx(note)
                 row = rx["lines"][0]
@@ -113,7 +139,7 @@ class PaperScheduleNoticeTests(TestCase):
                 _check_shortening(rx, {1: 21}, {1: {"supply": supply}})
                 with self.assertRaises(InvalidFields):
                     _check_shortening(rx, {1: 21}, {1: {}})
-                if note.startswith("朝"):
+                if "朝" in note:
                     row["usage"] = "1日1回朝食前"
                     self.assertEqual(day_reasons(rx), [HOLD, ""])
                     row["usage"] = "1日1回朝食後"
