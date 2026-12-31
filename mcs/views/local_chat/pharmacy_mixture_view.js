@@ -73,6 +73,59 @@ function rxMixtureField(part) {
   if (part?.tube_size) return "tube_size_amount";
 }
 
+function rxMixtureSite(site) {
+  const side = {left: "左", right: "右", bilateral: "両側", unspecified: "左右指定なし"}[site?.laterality];
+  return site?.location && "部位 " + site.location + (side ? "（" + side + "）" : "");
+}
+
+// One preview owns these choices. Never put the decision or its binding in
+// the editable prescription, the next preview or a restored draft.
+function rxReviewMixAmounts(checks, submitted, corrections) {
+  const controls = [], choices = [], seen = new Set();
+  const invalid = () => {throw new Error("外用混合の原料と処方量を照合できません。入力を残しています。もう一度確認してください。");};
+  if (!Array.isArray(checks)) invalid();
+  for (const result of checks) {
+    const {instruction_no, line_no, binding, comparison} = result || {};
+    if (!Number.isInteger(instruction_no) || !Number.isInteger(line_no) ||
+        typeof binding !== "string" || !binding.trim() ||
+        !["partial", "equal", "unknown", "exceeds"].includes(comparison)) invalid();
+    const key = instruction_no + "_" + line_no;
+    const entry = submitted.sent[line_no - 1], item = submitted.references[instruction_no - 1];
+    const order = submitted.instructions[instruction_no - 1];
+    const parts = order?.value?.components?.filter(c => c.line_no === line_no);
+    if (seen.has(key) || !entry || !item || order?.kind !== "topical_mix" || order.status !== "confirmed" ||
+        parts?.length !== 1 || !rxMixtureField(parts[0])) invalid();
+    seen.add(key);
+    const part = parts[0], {drug_name, dosage} = entry.drug;
+    const label = rxInstructionLine(`追加指示${instruction_no}　${line_no}行目　${drug_name}`, rxMixtureSite(order.value.site));
+    const amount = rxRecordedQuantity(dosage.amount, dosage.unit);
+    const amounts = rxInstructionLine("処方量 " + amount,
+      ...rxInstructionComponentFields(part, order.value));
+    const field = !part.quantity && part.tube_size ? "tube_size_amount" : rxMixtureField(part);
+    const target = {kind: "instructions", item, component: entry.row, field, recheck: true};
+    if (comparison === "exceeds") {
+      target.warning = rxInstructionLine(label, amounts, "配合量が処方量を超えています。原本を確認し、量を直してください。");
+      return {blocked: target};
+    }
+    const partial = comparison === "partial";
+    const q = part.quantity;
+    const stated = q?.basis === "product" && ["total", "preparation"].includes(q.meaning) && q.unit === dosage.unit;
+    const text = !partial ? "処方量と混合指示を原本で照合した" : stated ?
+      `処方量${amount}のうち${rxRecordedQuantity(q.amount, q.unit)}を使う` : "処方量の一部だけを使う";
+    const box = el("input", null, "", {name: "mix_recheck_" + key, type: "checkbox", required: true,
+      "aria-label": rxInstructionLine(label, amounts, text)});
+    box.oninvalid = () => box.setCustomValidity(`追加指示${instruction_no}の${line_no}行目を確認するか、原料を直してください。`);
+    box.oninput = () => box.setCustomValidity("");
+    controls.push(el("section", null, "hc-caution", el("strong", label), el("p", amounts),
+      comparison === "unknown" ? el("p", "量の大小を比較できません。原本の量・単位・比率を確認してください。") : null,
+      el("label", null, "rx-confirm-periods rx-confirm-material", box, el("span", text)),
+      corrections.jump(line_no + "行目の原料を直す", target)));
+    choices.push({box, answer: {instruction_no, line_no, binding, decision: partial ? "partial" : "confirmed"}});
+  }
+  return {controls, collect: () => choices.every(({box}) => box.checked && !box.disabled) &&
+    choices.map(({answer}) => answer)};
+}
+
 function rxMixtureComponent(row, part, entry, jump, multiple) {
   const {item, number} = entry;
   const field = rxMixtureField(part);
@@ -94,11 +147,10 @@ function rxMixtureComponent(row, part, entry, jump, multiple) {
 
 function rxMixtureScope(item, mix) {
   const {method, mix_scope, ratio_text, dosage_form, site} = item.value;
-  const side = {left: "左", right: "右", bilateral: "両側", unspecified: "左右指定なし"}[site?.laterality];
   const form = {powder: "散剤", granule: "顆粒", dry_syrup: "ドライシロップ", liquid: "液剤"}[dosage_form];
   return rxInstructionLine(rxTimings(item.timings),
     item.starts_on && "適用開始 " + item.starts_on, item.ends_on && "適用終了 " + item.ends_on, form,
-    site?.location && "部位 " + site.location + (side ? "（" + side + "）" : ""),
+    rxMixtureSite(site),
     ...rxInstructionMixture({method, mix_scope}),
     ratio_text && ratio_text !== mix?.ratio_text && "指示の比率 " + ratio_text);
 }

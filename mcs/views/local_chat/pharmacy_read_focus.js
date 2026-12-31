@@ -220,7 +220,8 @@ function rxInputTarget(grid, ref) {
         item.timings?.length && !item.timings.includes(ref.timing))) return null;
     const {component, field} = ref;
     if (component) return input && grid.table.contains(component) ? {input, open: restore =>
-      grid.openInstruction(item.kind, null, item, null, {source: component, field, restore})} : null;
+      grid.openInstruction(item.kind, null, item, null, {source: component, field, restore,
+        recheck: ref.recheck, warning: ref.warning})} : null;
     return input && {input, open: () => grid.openInstruction(item.kind, null, item,
       item.kind === "packing" && item.status === "confirmed" ? "packing" : null)};
   }

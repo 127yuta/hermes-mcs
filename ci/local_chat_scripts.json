@@ -7778,6 +7778,8 @@
     "rxMixtureFinish",
     "rxMixtureGroups",
     "rxMixtureScope",
+    "rxMixtureSite",
+    "rxReviewMixAmounts",
     "rxViewMixture"
    ],
    "needs": {
@@ -7790,6 +7792,7 @@
      "rxInstructionMixture",
      "rxPeriodsOverlap",
      "rxPrepTimingsOverlap",
+     "rxRecordedQuantity",
      "rxTimings",
      "rxViewAction"
     ]
@@ -8740,6 +8743,9 @@
      "rxLineCount",
      "rxShownForm",
      "rxViewPortionCodes"
+    ],
+    "pharmacy_mixture_view.js": [
+     "rxReviewMixAmounts"
     ],
     "pharmacy_dose_table.js": [
      "rxDoseTable",

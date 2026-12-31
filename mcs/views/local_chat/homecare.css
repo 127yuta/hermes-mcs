@@ -2892,6 +2892,8 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-after { display: grid; gap: var(--space-8); }
 .rx-do-next { justify-self: start; min-height: var(--size-44); text-align: start; }
 .rx-confirm-periods { display: flex; align-items: center; gap: var(--space-8); min-height: var(--size-44); font-weight: 600; }
+.rx-confirm-material { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+.rx-confirm-material .field-problem { grid-column: 1 / -1; color: var(--danger); }
 .rx-period-status { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-8) var(--space-12); }
 .rx-period-status .button[aria-disabled="true"] { cursor: default; color: var(--muted-ink); background: var(--muted-bg); border-color: var(--muted-line); }
 .rx-workspace[data-stage="review"] .rx-next .rx-jump { display: inline-flex; align-self: center; }
@@ -2927,6 +2929,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-instruction-editor[hidden] { display: none; }
 .rx-instruction-editor .field-problem { color: var(--danger); white-space: normal; grid-column: 1 / -1; }
 .rx-instruction-editor [aria-invalid="true"] { border-color: var(--danger); }
+.rx-instruction-editor select[name=ix_kind] { overflow: clip; }
 .rx-ix-targets {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-6); min-width: 0; margin: 0;
   padding: var(--space-8); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg);
