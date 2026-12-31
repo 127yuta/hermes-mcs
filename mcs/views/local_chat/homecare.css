@@ -1424,6 +1424,8 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 .rx-table small.rx-product-warning { color: var(--warn-ink); font-weight: 600; }
 /* A chart column can be narrow on a desktop, while a tablet dialog may fit the full table. */
 @media screen {
+  /* An original prescription can also open outside the patient record and dispensing board. */
+  .rx-read { container-type: inline-size; }
   @container (width >= 46rem) {
     .rx-table td.rx-rp-repeat .rx-rp-value { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .rx-table td.rx-rp-repeat:nth-child(4)::after { content: "同じ用法"; font-size: var(--fs-xs); color: var(--muted); }
