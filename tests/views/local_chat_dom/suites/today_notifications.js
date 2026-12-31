@@ -1972,6 +1972,21 @@ async function checkSummarySearchRetention() {
     assert.equal(drugBox.querySelector("input").value, "", "query is never copied to drug search");
     assert.equal(calls.filter(([k]) => k === "drug-search").length, 0, "drug search is never auto-triggered");
 
+    // 29: the dictionary keeps its own submitted term and results across the same round trip,
+    // without copying the global-search term or reading again just because the tab was hidden.
+    const drugInput = drugBox.querySelector("input");
+    drugInput.value = "合成薬";
+    drugInput.oninput();
+    await drugBox.querySelector("form").onsubmit({preventDefault() {}});
+    await tick();
+    assert.match(content(drugBox), /合成薬/);
+    assert.deepEqual(calls.filter(([k]) => k === "drug-search").map(([, params]) => params.q), ["合成薬"]);
+    select("まとめ配信");
+    select("薬剤辞書検索");
+    assert.equal(drugInput.value, "合成薬");
+    assert.match(content(drugBox), /合成薬/);
+    assert.equal(calls.filter(([k]) => k === "drug-search").length, 1, "hiding and restoring the tab does not search again");
+
     select("全体検索");
     await tick();
     assert.equal(input.value, "合成");

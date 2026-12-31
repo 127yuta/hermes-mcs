@@ -854,7 +854,7 @@ async function checkDirectoryPublication() {
   const saved = {hc: {...hc}, state: {...state}, directory: document.body.dataset.directory,
     pending: run("pendingSnapshotGeneration"), search: search.value, badges: run("hcNav").refreshNavBadges,
     hidden: document.hidden, schema: run("hcNav").loadProfileFields,
-    api: sandbox.api, fetch: sandbox.workspaceFetch};
+    api: sandbox.api, fetch: sandbox.workspaceFetch, post: sandbox.hcPost};
   const snapshot = generation_id => ({generation_id, generated_at: 1793491200});
   const mismatch = "cursor_scope_or_generation_changed";
   try {
@@ -1184,6 +1184,8 @@ async function checkDirectoryPublication() {
     assert.equal(list.querySelector(".directory-feedback"), null);
     assert.match(content(list), /表示内容が変わりました/);
     run("hcNav").loadProfileFields = async () => null;
+    const creates = [];
+    sandbox.hcPost = async (op, body) => {creates.push([op, body]);};
     for (const phase of ["probe", "retry"]) {
       document.body.dataset.directory = "true";
       const {done} = await submit(phase === "retry", phase === "probe" ?
@@ -1195,6 +1197,7 @@ async function checkDirectoryPublication() {
       assert.doesNotMatch(content(list), /読み込んでいます/);
       assert.match(content(list), /もう一度読み込む/);
       assert.equal(byId("patient-name").textContent, "新しい患者");
+      assert.deepEqual(creates, [], "opening a new-patient draft never creates the patient");
     }
   } finally {
     document.hidden = saved.hidden;
@@ -1209,6 +1212,7 @@ async function checkDirectoryPublication() {
     search.value = saved.search;
     sandbox.api = saved.api;
     sandbox.workspaceFetch = saved.fetch;
+    sandbox.hcPost = saved.post;
   }
 }
 
