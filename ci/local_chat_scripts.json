@@ -2031,6 +2031,7 @@
     ],
     "record_forms.js": [
      "adder",
+     "canWriteNonclinical",
      "preserveEditors",
      "recordForm",
      "recordWrite",
@@ -6379,6 +6380,7 @@
     "documentOutputRequest",
     "documentOutputStale",
     "documentPrint",
+    "documentPrintChoice",
     "documentPrintPreview",
     "documentPrinted",
     "documentProvisionForm",
@@ -6496,7 +6498,7 @@
      "refreshDocumentConfirmation"
     ],
     "document_delivery.js": [
-     "documentBundlePrint"
+     "documentPrintChoice"
     ]
    },
    "needs_at_load": {}
@@ -6567,6 +6569,7 @@
      "el",
      "panelReads",
      "readProblem",
+     "watchActionFocus",
      "watchPanelRemoval"
     ],
     "homecare_registry.js": [
@@ -11986,6 +11989,7 @@
      "careRangeGuard",
      "careScopeGuard",
      "hc",
+     "historyPages",
      "ledgerPatient",
      "patientWriteGuard",
      "recordActions",
