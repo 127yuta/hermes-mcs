@@ -129,6 +129,17 @@ class SchedulePeriod(TestCase):
                 self.assertNotIn("recorded_end", found)
                 self.assertIsNone(expected.expected_after([course], ISSUED))
 
+    def test_prn_interval_uses_the_instruction_or_the_row_but_never_the_issue_date(self):
+        instruction = _schedule(None, pattern="prn_conditional")
+        instruction["value"].update(condition="発熱時", calendar_days=2)
+        course = _course(line_kind="prn", days=None, started_on="2028-02-28")
+        self.assertEqual(expected.schedule_interval(course, ISSUED, dict(instruction, starts_on="2028-03-02")),
+                         ("2028-03-02", "2028-03-03", ()))
+        self.assertEqual(expected.schedule_interval(course, ISSUED, instruction), ("2028-02-28", "2028-02-29", ()))
+        self.assertEqual(expected.schedule_interval(dict(course, started_on=None), ISSUED, instruction), (None, None, ()))
+        instruction["value"]["start_basis"] = "unknown"
+        self.assertEqual(expected.schedule_interval(course, ISSUED, instruction), (None, None, ()))
+
     def test_a_later_titration_step_cannot_supply_the_missing_first_start(self):
         instruction = _schedule("first_dose", pattern="titration")
         quantity = {"amount": "2", "unit": "錠", "basis": "product", "meaning": "single"}

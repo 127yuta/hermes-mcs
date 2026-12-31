@@ -21,6 +21,7 @@ import pharmacy_medication_review as review
 import pharmacy_read_session as session
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_evidence as residual_evidence
+from rx_testkit import line as prescription_line
 from rx_timeline_cases import CASES, replay
 from techo_testkit import encode, example, oral_rp
 import test_pharmacy_care_transitions as care
@@ -253,6 +254,20 @@ class TestCarryover(TestCase):
         old, drugs = self._overlap_case()
         schedules = [care._daily(5, 7), care._daily(8, 10, timing="evening")]
         self.w.create("2027-01-03", _twice_daily("A", 6), kind="temporary", instructions=schedules)
+        for day, held in ((4, []), (7, ["morning"]), (8, ["evening"]), (11, [])):
+            source, = self.w.regular(f"2027-01-{day:02}")
+            self.assertEqual([c["timing"] for c in source["rows"][0]["checks"] if c["reasons"]], held)
+        for rows, _ in self._windows(old, drugs, "DBAC"):
+            self._check_overlap(rows, morning=(5, 7), evening=(8, 10))
+
+    def test_overlap_prn_uses_each_confirmed_instruction_window(self):
+        old, drugs = self._overlap_case()
+        prn = prescription_line("合成薬A", 1, form="2", usage="発熱時", times=3, days=None, per_day=None,
+                                timings=["morning", "evening"], drug_code="690000001")
+        schedules = [care._daily(5, None), care._daily(8, None, timing="evening")]
+        for rule in schedules:
+            rule["value"] = dict(pattern="prn_conditional", condition="発熱時", calendar_days=3)
+        self.w.create("2027-01-03", [prn], kind="temporary", instructions=schedules)
         for day, held in ((4, []), (7, ["morning"]), (8, ["evening"]), (11, [])):
             source, = self.w.regular(f"2027-01-{day:02}")
             self.assertEqual([c["timing"] for c in source["rows"][0]["checks"] if c["reasons"]], held)

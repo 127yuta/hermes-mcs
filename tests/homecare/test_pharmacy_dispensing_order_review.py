@@ -221,6 +221,33 @@ class PacketProjection(TestCase):
         self.assertTrue(incomplete)
         self.assertFalse(scopes["line:1"]["complete"])
 
+    def test_only_the_matching_change_keeps_the_companions_unverified_schedule(self):
+        import pharmacy_packet_impact as packets
+        import test_pharmacy_pack_review_scope as sample
+
+        morning = sample._stop(relation="replace", position=1, timings=[sample.AM], first_timing=sample.AM)
+        current = dict(sample._change(morning, sample._stop(), key=20), lines=[{"position": 3, "drug_name": "合成薬C"}])
+        for rule in (dict(pattern="cycle", on_days=1, off_days=1, phase="unknown"),
+                     dict(pattern="weekdays", weekdays=["mon"], dose_days=2)):
+            with self.subTest(pattern=rule["pattern"]):
+                # B の夕だけが不明。旧処方の A の保存位置は2、今回の朝の置換先は3。
+                old = sample._old(dict(sample.DAILY, targets=[dict(scope="line", number=2)], value=rule,
+                                       starts_on=sample.START, ends_on=sample.END))
+                result = packets.project(7, [(old, [current])], [], for_order=True)
+                targets = dict(prescription_id=11, prescription_version=3, position=2, instruction_version=2)
+                self.assertEqual(len(result["slots"]), 2 * len(sample.DAYS))
+                self.assertIsNone(result["scheduled_dose_count"])
+                self.assertEqual(result["pending"], [
+                    dict(day=day, timing=sample.PM, target=targets, reason="schedule_unknown",
+                         change=dict(prescription_id=20, version=4, number=2), observations=[])
+                    for day in sample.DAYS])
+                scopes, incomplete = order_packets.line_scopes(result, current, [3])
+                self.assertFalse(incomplete)
+                self.assertEqual(set(scopes), {"line:1", "change:2"})
+                self.assertEqual(scopes["line:1"]["pending"], [])
+                self.assertEqual(scopes["change:2"]["pending"], result["pending"])
+                self.assertFalse(scopes["change:2"]["complete"])
+
     def test_unreadable_targets_do_not_get_an_old_pack_scope(self):
         _, rx, _, _ = self.fixture()
         with patch("pharmacy_packet_impact.collect") as collect:

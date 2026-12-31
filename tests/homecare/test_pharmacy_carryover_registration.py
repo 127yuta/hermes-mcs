@@ -1,5 +1,6 @@
 """#1858 前回由来の期間の欄を、登録と期間確定の取引内で照合する。すべて架空の患者と一時DB。"""
 import json
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -15,7 +16,9 @@ import pharmacy_carryover_registration as registration
 import pharmacy_prescriptions as prescriptions
 import pharmacy_receipts
 import pharmacy_registration_evidence as evidence
+import pharmacy_sources
 from test_pharmacy_medication_changes import _drug, _packing, _world
+from test_pharmacy_regular_history import _Routes
 
 START, END = "2026-12-08", "2026-12-14"
 
@@ -72,6 +75,15 @@ class CarryoverRegistration(TestCase):
     def counts(self):
         return [self.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in
                 ("pharmacy_prescriptions", "pharmacy_dispensing_orders", "audit_events", "write_requests")]
+
+    def ledger(self):
+        """全表の内容。職員セッションの利用時刻は業務の書込みに数えない。"""
+        tables = [name for name, in self.db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%'")]
+        rows = {name: [dict(row) for row in self.db.execute(f'SELECT * FROM "{name}"')] for name in tables}
+        for session in rows["staff_sessions"]:
+            del session["last_used_at"]
+        return rows
 
     def refused(self, error, body):
         before = self.counts()
@@ -301,6 +313,61 @@ class CarryoverRegistration(TestCase):
         self.assertIsNone(record["period_confirmed_at"])
         self.assertEqual(len(self.saved(record)["targets"]), 2)
         self.assertEqual(self.create(request), record)
+
+    def test_staff_create_checks_the_source_version_and_replays_after_a_previous_amount_correction(self):
+        screen = _Routes(self.db, self.w.actor, self.w.pid)
+        self.assertEqual([(row["started_on"], row["ended_on"]) for row in self.old["lines"]],
+                         [("2026-12-01", "2026-12-07")] * 2)
+        self.assertIsNotNone(self.old["period_confirmed_at"])
+        body = self.start_request()
+        proposal = screen.preview(body)["regular_starts"]
+        self.assertEqual([(item["target"]["number"], item["on"], item["through"])
+                          for item in proposal["carryover"]["targets"]],
+                         [(1, START, END), (2, START, END)])
+        body.pop("regular_starts")
+        for target in proposal["carryover"]["targets"]:
+            line = body["values"]["lines"][target["target"]["number"] - 1]
+            line.update(started_on=target["on"], ended_on=target["through"])
+        body.update(self.declared(proposal["carryover"]))
+        preview = screen.preview(body)
+        period = preview["period_review"]
+        self.assertEqual([(row["started_on"], row["ended_on"], row["origin"]) for row in period["periods"]],
+                         [(START, END, "auto")] * 2)
+        self.assertTrue(period["can_register"])
+        self.assertTrue(period["can_confirm"])
+        self.assertFalse(period["initial_checked"])
+        key = f"{int(time.time() * 1000)}-synthetic-carryover-retry"
+        request = {**body, "expected_digest": preview["digest"], "expected_period_digest": period["digest"],
+                   "confirm_periods": True, "request_key": key}
+        # 初回登録前なら、この処方元の最新はまだ写し元。ほかの確認値を固定し、版だけを変える。
+        previous = pharmacy_sources.previous_for_patient(self.db, self.w.pid)
+        self.assertEqual([item["prescription_id"] for item in previous], [self.old["prescription_id"]])
+        before = self.ledger()
+        older = dict(request, expected_source_version=request["expected_source_version"] - 1)
+        self.assertEqual(screen.request("prescription.create", older, status=409)["error"], "version_conflict")
+        self.assertEqual(self.ledger(), before)
+
+        first = screen.request("prescription.create", request)
+        record = first["record"]
+        self.assertEqual(record["version"], 2)
+        self.assertEqual(record["period_confirmed_by"], self.w.actor)
+        self.assertIsNotNone(record["period_confirmed_at"])
+        self.assertEqual([(row["started_on"], row["ended_on"]) for row in record["lines"]], [(START, END)] * 2)
+
+        lines = [_drug(name, amount=amount, days=7, started_on="2026-12-01", ended_on="2026-12-07")
+                 for name, amount in (("A", "2"), ("B", "1"))]
+        version = self.old["version"]
+        self.old = self.w.update(self.old, lines=lines, prep_groups=[], mixes=[])
+        self.assertEqual(self.old["version"], version + 1)
+        self.assertEqual([row["dosage"]["amount"] for row in self.old["lines"]], ["2", "1"])
+        stored = self.ledger()
+        replayed = screen.request("prescription.create", dict(request))
+        self.assertEqual(replayed, first)
+        self.assertEqual(self.ledger(), stored)
+
+        answer = screen.request("prescription.create", dict(request, request_key=key + "-new"), status=409)
+        self.assertEqual(answer["error"], "version_conflict")
+        self.assertEqual(self.ledger(), stored)
 
     def test_start_preview_preserves_explicit_clears_and_dates(self):
         for start, end in ((START, END), (START, None), ("2026-12-09", "2026-12-15")):

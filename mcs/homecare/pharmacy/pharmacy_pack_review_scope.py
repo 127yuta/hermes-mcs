@@ -1,5 +1,6 @@
 """旧版の予定と現物記録から、一包化後の変更で見直す範囲だけを返す。"""
 from datetime import date
+from functools import lru_cache
 from itertools import pairwise
 from operator import itemgetter
 from typing import NamedTuple
@@ -10,6 +11,7 @@ import pharmacy_directions
 import pharmacy_expected as expected
 from pharmacy_instructions import course_line_keys, positions
 from pharmacy_medication_changes import SLOTS, product
+from pharmacy_packet_calendar import dose_calendar
 from pharmacy_state_comparisons import unobserved
 
 _edition = itemgetter("prescription_id", "version")
@@ -160,7 +162,43 @@ def _pack_context(old, day, slot):
     return packs, excluded, uncertain
 
 
-def _companions(old, changed, affected, day, slot, reasons):
+def _companion_periods(old, number, slot):
+    """指示ごとの期間を先に求める。指示の空白を薬品行の期間で埋めない。"""
+    if not positive(number) or number > len(old["lines"]):
+        yield None, None, None
+        return
+    line = old["lines"][number - 1]
+    slots = expected.line_timings(line)
+    if slots and slot not in slots:
+        return
+    readable = (slot in slots and not old.get("unreadable_targets") and line["line_kind"] == "regular"
+                and not any(pharmacy_directions.spacing(line)))
+    # 時点が未入力でも、夕だけの指示を朝の包へ広げない。包の時点は指示を絞るためだけに使う。
+    for timing, pending, rules in expected.timing_schedules(old, number, slots or [slot]):
+        if timing and timing != slot:
+            continue
+        for first, last in pending:
+            yield first or line.get("started_on"), last or line.get("ended_on"), None
+        # 未確認の例外だけなら、該当する日以外には薬品行の日程が残る。
+        for rule in rules or (None,):
+            selected = (rule,) if rule else ()
+            bounds = expected.timing_bounds(line, old["issued_on"], slots, selected)
+            period = expected.TimingPeriod(timing, *bounds, (), selected)
+            active = dose_calendar(period, line, slots) if readable else None
+            if active is not None:
+                yield period.start, period.end, active
+                continue
+            # 服用日は未確認でも、指示の暦日数や段階の終端は照合できる。
+            # 薬品行の日数から仮に求めた終了日で、指示の期間を打ち切らない。
+            if rule:
+                first, last, _ = expected.schedule_interval(
+                    line, old["issued_on"], rule, fallback_start=line.get("started_on"))
+            else:
+                first, last = period.start, period.end
+            yield first or line.get("started_on"), last or line.get("ended_on"), None
+
+
+def _companions(old, changed, affected, day, slot, reasons, calendar_for):
     packs, excluded, uncertain = _pack_context(old, day, slot)
     if any(pack & changed and pack & selected for selected in uncertain for pack in packs):
         reasons.add("pack_unknown")
@@ -169,8 +207,17 @@ def _companions(old, changed, affected, day, slot, reasons):
     members = set().union(*(pack for pack in packs if pack & active)) - excluded
     if changed - members:
         reasons.add("pack_unknown")
-    return {n: all(daily for _, _, daily in spans) for n in members - affected
-            if (spans := list(_spans(old, n, slot, day, day)))}
+    candidates = {}
+    for n in members - affected:
+        matches = [active for start, end, active in calendar_for(n, slot)
+                   if not day or ((not start or start <= day) and (not end or day <= end))]
+        if not matches:
+            continue
+        if not day or len(matches) != 1 or matches[0] is None:
+            candidates[n] = False
+        elif matches[0](day):
+            candidates[n] = True
+    return candidates
 
 
 def _position_numbers(old, refs):
@@ -303,7 +350,7 @@ def _by_day(old, items, resumes, row):
     return result
 
 
-def _review(old, row, ref, by_day, handling, historical):
+def _review(old, row, ref, by_day, handling, historical, calendar_for):
     day, slot = ref.moment
     changed, pending, reasons = set(), set(), set()
     confirmed = {n for n, it, b, d, t in by_day[day] if b and d and day and not t and it["confirmation"] == "confirmed" and it["relation"] not in ("unknown", "resume")}
@@ -329,7 +376,7 @@ def _review(old, row, ref, by_day, handling, historical):
     observed = not historical and not reasons
     affected = {n for n, *_ in by_day[day]}
     undated = {n for n, item, *_ in by_day.get(None, ()) if not item.get("starts_on")}
-    candidates = _companions(old, changed, affected, day, slot, reasons) if changed else {}
+    candidates = _companions(old, changed, affected, day, slot, reasons, calendar_for) if changed else {}
     if day and undated & (changed | pending | candidates.keys()):
         reasons.add("change_unknown")
     if changed and None in affected | undated:
@@ -366,6 +413,11 @@ def review_scope(old, changes, observations, *, handling=None, with_change_numbe
     patient = old["patient_id"]
     rows = [row for row in observations if row["patient_id"] == patient]
     editions = {_edition(rx): rx for rx in changes if rx["patient_id"] == patient and rx.get("void_kind") != "wrong_patient"}
+
+    @lru_cache(maxsize=128)
+    def calendar_for(number, slot):
+        return tuple(_companion_periods(old, number, slot))
+
     result = {}
     for (key, version), change in editions.items():
         historical = (change.get("voided_at") is not None or old.get("voided_at") is not None
@@ -379,7 +431,7 @@ def review_scope(old, changes, observations, *, handling=None, with_change_numbe
                 ref = Reference(_edition(change), _edition(old), (row["observation_id"], row["version"]),
                                 (day, row["timing"]), (row["place_kind"], row["place"]))
                 if ref not in result:
-                    result[ref] = _review(old, row, ref, by_day, (handling or {}).get(ref, {}), historical)
+                    result[ref] = _review(old, row, ref, by_day, (handling or {}).get(ref, {}), historical, calendar_for)
                     if result[ref] and with_change_numbers:
                         changed = {d["position"] for d in result[ref]["changed"]}
                         result[ref]["change_numbers"] = sorted({it["change_no"] for pos, it, bound, daily, tail

@@ -2,7 +2,9 @@
 
 薬剤師の確認点そのものの内容と、版や常駐の条件は test_pharmacy_dispensing_order_review が扱う。
 """
+from contextlib import contextmanager
 import json
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -22,6 +24,34 @@ from test_pharmacy_medication_changes import _drug, _packing, _world
 
 DAY = "2027-01-04"
 BOARD, VISITS, ORDER = "pharmacy/dispensing.board", "pharmacy/dispensing.by-visits", "pharmacy/dispensing.order"
+PRESCRIPTIONS = "pharmacy/prescriptions"
+LISTING_REVIEW_TABLES = (
+    ("pharmacy_inquiries", "patient_id"),
+    ("pharmacy_residual_uses", "prescription_id"),
+    ("pharmacy_residual_items", "item_key"),
+    ("staff_qualifications", "code"),
+)
+
+
+@contextmanager
+def watch_listing_evidence_reads(db):
+    """一覧で読んではいけない表の実列READだけを集め、authorizerを必ず外す。"""
+    hits = {table: set() for table, _column in LISTING_REVIEW_TABLES}
+
+    def authorize(action, arg, detail, schema, source):
+        if action == sqlite3.SQLITE_READ and arg in hits:
+            hits[arg].add(detail)
+        if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE):
+            return sqlite3.SQLITE_OK
+        if action == sqlite3.SQLITE_TRANSACTION and arg in ("BEGIN", "ROLLBACK"):
+            return sqlite3.SQLITE_OK
+        return sqlite3.SQLITE_DENY
+
+    db.set_authorizer(authorize)
+    try:
+        yield hits
+    finally:
+        db.set_authorizer(None)
 
 
 class OrderListingScope(TestCase):
@@ -130,6 +160,22 @@ class OrderListingScope(TestCase):
                  f"&actor={actor or self.actor}&part=pharmacist-diff")
         return self.read(ORDER, query, actor=session or actor)
 
+    def handoff(self, order):
+        """薬剤師が選んだ指図を、現在の指図版と処方版で引継ぎ詳細として読む。"""
+        row = self.read(ORDER, f"id={order['id']}")["record"]
+        query = (f"part=handoff&id={order['id']}&version={row['version']}"
+                 f"&patient={order['patient']}&prescription={order['rx']}"
+                 f"&prescription_version={row['current_version']}&actor={self.actor}")
+        return self.read(ORDER, query)["handoff"]
+
+    def resolve_handoff(self, patient, rx, *, order=None):
+        """登録済みの処方から指図を解決する読取り。order を付けるとその指図に限定する。"""
+        query = (f"part=dispensing-handoff&patient={patient}&id={rx['prescription_id']}"
+                 f"&version={rx['version']}&actor={self.actor}")
+        if order is not None:
+            query += f"&order={order['id']}"
+        return self.read(PRESCRIPTIONS, query)
+
     def three(self):
         first = self.order(self.patient, "AB", code_base="690000001")
         alone = (self.board(), self.by_visits([first]), self.detail(first))
@@ -160,6 +206,31 @@ class OrderListingScope(TestCase):
             self.detail(first)
         self.assertEqual(built.call_count, 1)
 
+    def test_listing_routes_do_not_read_inquiry_residual_or_staff_qualification_tables(self):
+        orders = list(self.three()[:3])
+        expected = {order["id"] for order in orders}
+        self.assertTrue(all(order["inquiry"] and order["item"] for order in orders))
+        before = self.db.total_changes
+        with watch_listing_evidence_reads(self.db) as hits:
+            listed = self.board()
+            grouped = self.by_visits(orders)
+        self.assertEqual(set(listed), expected)
+        self.assertEqual({row["order_id"] for rows in grouped.values() for row in rows}, expected)
+        empty = {table: set() for table, _column in LISTING_REVIEW_TABLES}
+        self.assertEqual(hits, empty)
+        self.assertEqual(self.db.total_changes, before)
+
+        with watch_listing_evidence_reads(self.db) as positive:
+            for table, column in LISTING_REVIEW_TABLES:
+                self.db.execute(f"SELECT {column} FROM {table} LIMIT 1").fetchall()
+                self.assertIn(column, positive[table])
+        for columns in positive.values():
+            columns.clear()
+        for table, column in LISTING_REVIEW_TABLES:
+            self.db.execute(f"SELECT {column} FROM {table} LIMIT 1").fetchall()
+        self.assertEqual(positive, empty)
+        self.assertEqual(self.db.total_changes, before)
+
     def test_the_selected_detail_carries_only_its_own_residual_use_and_inquiry(self):
         first, sibling, foreign, (_, _, before) = self.three()
         for order in (first, sibling, foreign):
@@ -171,6 +242,43 @@ class OrderListingScope(TestCase):
             self.assertEqual(reply["prescription"]["prescription_id"], order["rx"])
         # 同じ患者の別の指図と他患者の記録が増えても、選んだ指図の応答は変わらない。
         self.assertEqual(self.detail(first), before)
+
+    def test_handoff_diff_links_and_resolution_stay_inside_the_selected_order_scope(self):
+        first, sibling, foreign, _ = self.three()
+        before = self.db.total_changes
+        for order in (first, sibling, foreign):
+            with self.subTest(order=order["id"]):
+                view = self.handoff(order)
+                self.assertEqual(view["role"], "pharmacist")
+                diff = view["diff"]
+                use, = diff["residual_uses"]
+                self.assertEqual((use["item_key"], use["line_no"], use["inquiry_id"]),
+                                 (order["item"], 1, None))
+                inquiry, = diff["inquiries"]
+                self.assertEqual(inquiry["inquiry_id"], order["inquiry"])
+                target = {"patient": order["patient"], "prescription": order["rx"],
+                          "prescriptionVersion": order["record"]["version"]}
+                use_link, = [link for link in view["links"] if link["kind"] == "on_hand"]
+                inquiry_link, = [link for link in view["links"] if link["kind"] == "inquiry"]
+                self.assertEqual((use_link["destination"], use_link["line"], use_link["target"]),
+                                 ("line", 1, target))
+                self.assertEqual((inquiry_link["inquiry_id"], inquiry_link["destination"], inquiry_link["line"],
+                                  inquiry_link["dated_on"], inquiry_link["target"]),
+                                 (order["inquiry"], "inquiry", None, DAY, target))
+                for link in view["links"]:
+                    if link["target"] is not None:
+                        self.assertEqual(link["target"], target)
+
+        for label, order in (("sibling", sibling), ("foreign", foreign)):
+            with self.subTest(label):
+                handoff = self.resolve_handoff(order["patient"], order["record"], order=first)["handoff"]
+                self.assertEqual((handoff["state"], handoff["target"], handoff["candidates"]),
+                                 ("not_found", None, []))
+        for label, patient, rx in (("other_patient_with_ab", self.other, first["record"]),
+                                   ("ab_patient_with_foreign", self.patient, foreign["record"])):
+            with self.subTest(label), self.assertRaisesRegex(ValueError, "^not_found$"):
+                self.resolve_handoff(patient, rx, order=first)
+        self.assertEqual(self.db.total_changes, before)
 
     def test_another_patient_prescription_or_staff_adds_nothing_to_the_plain_record(self):
         first, sibling, foreign, _ = self.three()
