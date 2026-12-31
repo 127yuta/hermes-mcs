@@ -138,7 +138,7 @@ def save_tx(db, values, *, actor, registry, allowed=None):
     source = _active_prescription(db, patient, source_id, "source_prescription_id")
     require_same_version(target, target_version)
     require_same_version(source, source_version)
-    if source_id == target_id or not source["issued_on"] < target["issued_on"] or _series(db, source) != _series(db, target):
+    if source_id == target_id or source["issued_on"] > target["issued_on"] or _series(db, source) != _series(db, target):
         raise InvalidFields(["source_prescription_id"])
     course, _, digest = _audited_line(db, source, source_version, position)
     if values.get("source_digest") not in (None, "", digest):

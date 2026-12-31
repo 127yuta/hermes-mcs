@@ -16,7 +16,7 @@
 
 公開APIは `pharmacy/zero-dispense.save`・`pharmacy/zero-dispense.cancel`・読取りの `pharmacy/zero-dispense-adjustments`。保存と取消はログインした薬剤師の `clinical_confirm` 操作で、患者・職員権限と launch scope を既存の共通経路で確認する。
 
-保存時は調整先・元処方が同じ患者で有効であり、指定版が現在版と一致し、元処方・調整先の発行順と処方元系列が一致することを確かめる。元処方は改変しない。調整先に元行や0日分を新たに作らず、残薬実測・活用・調剤・受取・服用・中止も更新しない。
+保存時は調整先・元処方が同じ患者で有効であり、指定版が現在版と一致し、元処方が調整先より後の日付でなく、処方元系列が一致することを確かめる。同日の別紙は別IDなら対象にできる。元処方は改変しない。調整先に元行や0日分を新たに作らず、残薬実測・活用・調剤・受取・服用・中止も更新しない。
 
 `prescription.create`・`prescription.update` の `zero_dispense_adjustments`、または `inquiry.resolve` の `zero_dispense_adjustments` に同じ項目を渡すと、処方保存や照会反映確定と同じ取引で保存する。不正な明示記録がある場合は処方や照会反映も残らない。照会反映では調整先・照会ID・版を取引内の確定結果から補う。新規登録でこの項目を使う場合は処方登録の `request_key` が必要。
 

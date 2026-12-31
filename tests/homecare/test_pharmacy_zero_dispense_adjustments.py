@@ -15,6 +15,7 @@ import pharmacy_dispensing_sources as dispensing_sources
 import pharmacy_prescriptions as prescriptions
 import pharmacy_zero_dispense_adjustments as zero_dispense
 from pharmacy_zero_dispense_followups import evaluate
+from rx_separate_testkit import separate_decision
 from rx_testkit import line
 
 
@@ -54,11 +55,13 @@ class _World:
         return {"patient_id": self.pid, "issued_on": day, "institution": "合成診療所", "department": "合成内科",
                 "prescription_kind": "regular", "lines": drugs, "prep_groups": [], "mixes": [], **extra}
 
-    def create(self, day, drugs, **extra):
+    def create(self, day, drugs, separate=False, **extra):
         values = self.values(day, drugs, **extra)
         body = {"values": values}
         preview = self.write("prescription.preview", body)
         body["expected_digest"] = preview["digest"]
+        if separate:
+            body.update(separate_decision(preview))
         self.serial += 1
         body["request_key"] = f"{int(time.time() * 1000)}-synthetic-rx-{self.serial:04}"
         return self.write("prescription.create", body)["record"]
@@ -164,6 +167,17 @@ def test_versions_positions_series_and_patient_are_checked(tmp_path):
 
         same_name = w.save_zero(target, source, position=2)["record"]
         assert same_name["source_position"] == 2
+
+        # 同日に別紙で分けた処方も、別IDで同じ処方元系列なら明示記録の対象にできる。
+        same_day_source = w.create("2026-12-07", [_drug("D")], separate=True)
+        same_day_target = w.create("2026-12-07", [_drug("E")], separate=True)
+        same_day = w.save_zero(same_day_target, same_day_source)["record"]
+        assert (same_day["source_prescription_id"], same_day["prescription_id"]) == (
+            same_day_source["prescription_id"], same_day_target["prescription_id"])
+        later_source = w.create("2026-12-08", [_drug("F")])
+        with pytest.raises(InvalidFields):
+            w.save_zero(target, later_source)
+
         with pytest.raises(InvalidFields):
             w.save_zero(target, source, position=3)
         with pytest.raises(Conflict, match="version_conflict"):
