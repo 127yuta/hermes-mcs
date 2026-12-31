@@ -979,8 +979,9 @@ def _paper_schedule_text_kinds(text, *, dose_range=True):
         if schedule_text.has_course_limit(part):
             kinds.add(("course_text", part))
             continue
-        if not re.search(r"(?:増量|減量)(?:済み|済|した)", part):
-            kinds.update(kind for kind, pattern in _PAPER_SCHEDULE_TEXT if pattern.search(part))
+        past_dose = re.search(r"(?:増量|減量)(?:済み|済|した)", part)
+        kinds.update(kind for kind, pattern in _PAPER_SCHEDULE_TEXT
+                     if pattern.search(part) and not (past_dose and kind in ("taper", "taper_increase")))
         frequency = schedule_text.has_frequency(part, dose_range=dose_range)
         weekdays = schedule_text.has_weekdays(part)
         if frequency:
