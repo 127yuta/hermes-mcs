@@ -96,6 +96,11 @@ class RegistrationAfterRecount(TestCase):
         self.assertEqual((order["step"], order["status"], order["ready"]), ("set", "ready", True))
         return order
 
+    def assert_lines(self, lines, started_on, ended_on):
+        self.assertEqual([(row["drug_name"], row["dosage"]["amount"], row["dosage"]["unit"], row["days"],
+                           row.get("started_on"), row.get("ended_on")) for row in lines],
+                         [(name, "1", "錠", 28, started_on, ended_on) for name in NAMES])
+
     def assert_regular_only(self, items):
         self.assertEqual([[row["line"]["drug_name"] for row in item["rows"]] for item in items], [NAMES])
 
@@ -140,7 +145,8 @@ class RegistrationAfterRecount(TestCase):
         # 入力は同じで、残数を含む2つの確認値と要求番号だけが変わる。
         self.assertEqual(self.differing(fresh, stale), {"expected_digest", "expected_period_digest", "request_key"})
         saved = self.w.write("prescription.create", fresh)["record"]
-        self.assertEqual([line["drug_name"] for line in saved["lines"]], NAMES)
+        self.assertEqual(saved["issued_on"], "2027-01-10")
+        self.assert_lines(saved["lines"], "2027-01-10", "2027-02-06")
 
         use = dict(item_key=stock["item_key"], prescription=saved["prescription_id"],
                    prescription_version=saved["version"], days=4)
@@ -148,7 +154,17 @@ class RegistrationAfterRecount(TestCase):
         with self.assertRaisesRegex(Conflict, "version_conflict"):
             self.w.write("residual.use", dict(use, expected_version=stock["version"]))
         self.assertEqual((self.db.total_changes, self.counts()), (before, counts))
-        self.w.write("residual.use", dict(use, expected_version=recounted["version"]))
+        used = self.w.write("residual.use", dict(use, expected_version=recounted["version"]))["record"]
+        # 数え直した4錠を1日1錠で4日分使い、残りはない。
+        self.assertEqual(self.counts(), (counts[0], counts[1], counts[2] + 1))
+        self.assertEqual((used["quantity"], used["remaining"]), (4, 0))
+        entry, = used["uses"]
+        self.assertEqual({key: entry[key] for key in (
+            "prescription_id", "prescription_version", "line_no", "used_quantity", "suggested_days",
+            "started_on", "suggested_end", "cancelled_at")}, {
+            "prescription_id": saved["prescription_id"], "prescription_version": saved["version"], "line_no": 1,
+            "used_quantity": 4, "suggested_days": 4, "started_on": "2027-01-10", "suggested_end": "2027-01-13",
+            "cancelled_at": None})
 
         registered = self.order(saved)
         finished = self.dispense_through_set(saved)
@@ -160,12 +176,15 @@ class RegistrationAfterRecount(TestCase):
         self.assert_regular_only(sources)
         source, = sources
         self.assertEqual((source["prescription_id"], source["positions"]), (saved["prescription_id"], [1, 2]))
+        self.assert_lines([row["line"] for row in source["rows"]], "2027-01-10", "2027-02-06")
         body = _copy(self.w, source, NEXT, _lines(), positions=source["positions"],
                      institution=source["institution"])
         counts = self.counts()
         following = self.w.write("prescription.create", self.w.request(**body))["record"]
         self.assertEqual(self.counts(), (counts[0] + 1, counts[1] + 1, counts[2]))
-        self.assertEqual([line["drug_name"] for line in following["lines"]], NAMES)
+        # 次回は量と日数が同じで、交付日は次回の日。服用期間はまだ入らない。
+        self.assertEqual(following["issued_on"], "2027-02-07")
+        self.assert_lines(following["lines"], None, None)
 
         order = self.order(following)
         self.assertNotEqual(order["order_id"], finished["order_id"])
