@@ -91,7 +91,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
   const about = item => (!workspace || item.kind === workspace.kind) &&
     (visitId == null || item.visit_id === visitId) &&
     (!period || JSON.stringify(item.period) === JSON.stringify(period));
-  const pendingConfirmations = new Map(), printing = new Map();
+  const pendingConfirmations = new Map(), printing = {open: false, picked: new Map()};
   let printScope = null;
   let shown = null, selection = 0, choosing = false;
   const valid = () => box.isConnected && hc.patient === patientId && scopeAllowsPatient(patientId);
@@ -222,12 +222,16 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
     status.textContent = !workspace && rows.length ? `${rows.length}件` : "";
     // Two or more confirmed documents print together, one output record each.
     const printable = rows.filter(item => item.confirmed_version > 0 && item.status === "confirmed");
-    if (!printScope?.()) {printing.clear(); printScope = scope;}
-    const held = bundle.contains(document.activeElement);
-    bundle.replaceChildren(...(canWriteNonclinical() && printable.length >= 2 && !printable.every(covered) ?
-      [documentPrintChoice(printable, printing, {load: () => refresh(), onReadError: denied,
-        describe: item => [documentTitle(item), documentRowText(item, organizations)]})] : []));
-    if (held) bundle.querySelector("button")?.focus({preventScroll: true});
+    const offered = canWriteNonclinical() && printable.length >= 2 && !printable.every(covered);
+    if (!offered || !printScope?.()) Object.assign(printing, {open: false, picked: new Map()});
+    const {actor} = hc;
+    printScope = () => range() && (!actor || actor === hc.actor);
+    const active = document.activeElement, held = bundle.contains(active), checked = active?.dataset?.printDocument;
+    bundle.replaceChildren(...(offered ? [documentPrintChoice(printable, printing, {load: () => refresh(), onReadError: denied,
+      describe: item => [documentTitle(item), documentRowText(item, organizations)]})] : []));
+    // Never leave the focus on the button that would drop the choice.
+    if (held) (checked && bundle.querySelector(`input[data-print-document="${checked}"]`) ||
+      printing.open && bundle.querySelector('p[data-print-count="1"]') || bundle.querySelector("button"))?.focus({preventScroll: true});
     // The reader may have returned to a different row while a save was refreshing this list.
     const selected = list.contains(document.activeElement) && document.activeElement.closest(".document-row")?.dataset.documentId;
     const entries = rows.map(item => row(item, organizations));

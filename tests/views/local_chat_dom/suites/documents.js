@@ -2172,8 +2172,14 @@ async function checkDocumentPrintChoice() {
         return {record: confirmedVersion({document_id: params.id, confirmed_version: item.confirmed_version, version: item.version})};
       } finally {active--;}
     };
+    let refuse = null;
     sandbox.hcPost = async (op, body) => {
       posts.push([op, JSON.parse(JSON.stringify(body))]);
+      if (refuse) {
+        const error = refuse;
+        refuse = null;
+        throw error;
+      }
       return {records: body.documents.map(entry => confirmedVersion({document_id: entry.id,
         confirmed_version: entry.confirmed_version, version: entry.expected_version, output_id: entry.id}))};
     };
@@ -2291,9 +2297,83 @@ async function checkDocumentPrintChoice() {
         assert.deepEqual(boxes(view).flatMap((box, i) => box.checked ? [i + 1] : []), [4], "変わった文書だけ選択から外す");
         assert.match(content(view), /内容が変わった1件を選択から外しました。/);
         assert.deepEqual(buttons(view), ["選んだ1件を印刷"]);
-        assert.equal(document.activeElement, button(view, "選択をやめる"));
-        h.rows.pop();
+        assert.match(content(document.activeElement), /1件を選択中/, "選択を消すボタンへ移さない");
+        pick(view, 5);
+        assert.doesNotMatch(content(view), /選択から外しました/);
+      });
+      await wrong("確認画面の後に1件更新", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        pick(view, 4); pick(view, 7);
+        refuse = Object.assign(new Error("合成の競合"), {code: "version_conflict", fields: [], batchIndex: 2});
+        sandbox.reviewAction = async review => {
+          reviews.push(review);
+          h.rows[6] = {...h.rows[6], version: 5, confirmed_version: 2};
+          return true;
+        };
+        await button(view, "選んだ2件を印刷").onclick();
+        sandbox.reviewAction = async review => {reviews.push(review); return checkSheet;};
+        assert.deepEqual([reviews.length, posts.length, papers.length], [1, 1, 0], "1件でも変われば全件を印刷しない");
+        assert.match(content(view), /確認中に内容が変わりました。出力していません。/);
+        assert.equal(boxes(view).filter(box => box.checked).length, 2);
+        await button(view, "選んだ2件を印刷").onclick();
+        assert.match(content(view), /表示の後に文書が変わりました/);
+        await button(view, "画面を更新する").onclick();
+        await settle();
+        assert.deepEqual(boxes(view).flatMap((box, i) => box.checked ? [i + 1] : []), [4]);
+        assert.deepEqual([posts.length, papers.length], [1, 0]);
+      });
+      await wrong("記録後、印刷の直前に1件更新", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        pick(view, 4); pick(view, 7);
+        await button(view, "選んだ2件を印刷").onclick();
+        const read = sandbox.api;
+        sandbox.api = async (path, params) => params.bundle ? {digests: ["a".repeat(64), "b".repeat(64)]} : read(path, params);
+        assert.equal(await papers[0].check(), false);
+        sandbox.api = read;
+        assert.equal(posts.length, 1);
+      });
+      await wrong("読み直しても選択中の場所に残る", async () => {
+        const view = await start(31);
         view.remove();
+        const part = run("patientDocuments")(3);
+        document.body.append(part.node);
+        await part.ready;
+        button(part.node, "対象を選ぶ").onclick();
+        await part.refresh();
+        assert.ok(button(part.node, "選択をやめる"), "選ぶ前でも開いたままにする");
+        pick(part.node, 9);
+        document.activeElement = boxes(part.node)[8];
+        await part.refresh();
+        assert.equal(document.activeElement, boxes(part.node)[8]);
+        assert.equal(boxes(part.node)[8].checked, true);
+        const all = h.rows;
+        h.rows = [all[8]];
+        await part.refresh();
+        h.rows = all;
+        await part.refresh();
+        assert.equal(boxes(part.node).filter(box => box.checked).length, 0, "印刷の欄が消えたら選択も終える");
+      });
+      await wrong("画面が残ったまま操作者が変わる", async () => {
+        hc.actor = null;
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        pick(view, 4);
+        const choice = findAll(view, node => node.refreshActor && /確定した文書は/.test(content(node))).at(-1);
+        assert.match(choice.className, /actor-restricted/);
+        hc.actor = 1;
+        choice.refreshActor();
+        assert.deepEqual(buttons(view), ["選んだ1件を印刷"], "操作者を選ぶ前の選択は、選んだ人が引き継ぐ");
+        hc.actor = 2;
+        choice.refreshActor();
+        assert.deepEqual([buttons(view), Boolean(button(view, "対象を選ぶ"))], [[], true]);
+        assert.equal(boxes(view).filter(box => box.checked).length, 0);
+        hc.actor = 1;
+      });
+      await wrong("ほかの場所でまとめて印刷する文書", async () => {
+        const view = await start(31, {covered: () => true});
+        assert.equal(button(view, "対象を選ぶ"), null);
       });
       await wrong("30件に減っても選択を保つ", async () => {
         const view = await start(31);

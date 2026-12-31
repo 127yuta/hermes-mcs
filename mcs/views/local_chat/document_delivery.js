@@ -151,30 +151,36 @@ function documentBundlePrint(rows, {load, read = api, closed = null, onReadError
 }
 
 // One paper run holds up to 30 documents (the route's limit). With more, the operator names the ones to print: none is
-// picked beforehand and none is read until its print button is pressed. `picked` ({document_id: edition}) belongs to the
-// list, so the choice outlives a new read of it; a document that changed since is no longer picked.
-function documentPrintChoice(rows, picked, {describe, load, onReadError}) {
-  const limit = 30;
-  if (rows.length <= limit && !picked.size) return documentBundlePrint(rows, {load, onReadError});
+// picked beforehand and none is read until its print button is pressed. `choice` ({open, picked: {document_id: edition}})
+// belongs to the list, so it outlives a new read of it; a document that changed since is no longer picked.
+function documentPrintChoice(rows, choice, {describe, load, onReadError}) {
+  const limit = 30, {picked} = choice;
+  if (rows.length <= limit && !picked.size) {
+    choice.open = false;
+    return documentBundlePrint(rows, {load, onReadError});
+  }
   const edition = row => `${row.confirmed_version}.${row.version}`;
-  const before = picked.size;
+  let lost = picked.size;
   for (const [id, chosen] of picked) {
     if (!rows.some(row => row.document_id === id && edition(row) === chosen)) picked.delete(id);
   }
-  const lost = before - picked.size;
-  const count = el("p", "", "hc-quiet", {role: "status"}), print = el("div");
+  lost -= picked.size;
+  const count = el("p", "", "hc-quiet", {role: "status", tabIndex: -1, "data-print-count": "1"}), print = el("div");
   const update = () => {
     const selected = rows.filter(row => picked.has(row.document_id)), n = selected.length;
-    count.textContent = n > limit ? `${n}件を選択中。${limit}件以下にしてください。` : `${n}件を選択中（1回に1〜${limit}件）`;
+    count.textContent = (lost ? `内容が変わった${lost}件を選択から外しました。` : "") +
+      (n > limit ? `${n}件を選択中。${limit}件以下にしてください。` : `${n}件を選択中（1回に1〜${limit}件）`);
     print.replaceChildren(...(n && n <= limit ?
       [documentBundlePrint(selected, {load, onReadError, label: `選んだ${n}件を印刷`})] : []));
   };
   const list = el("fieldset", null, "report-group", el("legend", "印刷する文書"));
   const checks = rows.map(row => {
-    const check = el("input", null, "", {type: "checkbox", checked: picked.has(row.document_id)});
+    const check = el("input", null, "", {type: "checkbox", checked: picked.has(row.document_id),
+      "data-print-document": String(row.document_id)});
     check.onchange = () => {
       if (check.checked) picked.set(row.document_id, edition(row));
       else picked.delete(row.document_id);
+      lost = 0;
       update();
     };
     const [title, facts] = describe(row);
@@ -182,27 +188,36 @@ function documentPrintChoice(rows, picked, {describe, load, onReadError}) {
       el("label", null, "hc-check", check, el("span", title, "", el("small", facts, "hc-quiet")))));
     return check;
   });
-  if (lost) list.append(el("p", `内容が変わった${lost}件を選択から外しました。`, "hc-caution"));
   list.append(count, print);
   const toggle = el("button", null, "button", {type: "button"});
   const show = open => {
+    choice.open = open;
     list.hidden = !open;
     toggle.textContent = open ? "選択をやめる" : "対象を選ぶ";
     toggle.setAttribute("aria-expanded", String(open));
     update();
   };
-  toggle.onclick = () => {
-    const opening = list.hidden;
-    if (!opening) {
-      picked.clear();
-      for (const check of checks) check.checked = false;
-      if (rows.length <= limit) return load();
-    }
-    show(opening);
+  const clear = () => {
+    picked.clear();
+    lost = 0;
+    for (const check of checks) check.checked = false;
+    show(false);
   };
-  show(before > 0);
-  return el("div", null, "", el("p",
+  toggle.onclick = () => {
+    if (list.hidden) return show(true);
+    clear();
+    if (rows.length <= limit) return load();
+  };
+  show(choice.open);
+  const box = el("div", null, "actor-restricted", el("p",
     `確定した文書は${rows.length}件です。まとめて印刷できるのは1回に${limit}件までです。`, "hc-quiet"), toggle, list);
+  // The page can stay when the operator changes. A choice made before anyone was named belongs to the first one named.
+  let actor = hc.actor;
+  box.refreshActor = box.refreshActorRead = () => {
+    if (actor && actor !== hc.actor) clear();
+    actor = hc.actor;
+  };
+  return box;
 }
 
 // The provisions of one document: each with its method, day and version; a wrong one is reversed, never edited.
