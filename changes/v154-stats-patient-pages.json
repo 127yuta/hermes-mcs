@@ -11,6 +11,7 @@
   "refs": [
     "mcs/homecare/core/homecare_stats.py",
     "mcs/homecare/core/homecare_api.py",
+    "scripts/development/careboard_demo/operations.json",
     "tests/homecare/test_homecare_stats.py"
   ]
 }
