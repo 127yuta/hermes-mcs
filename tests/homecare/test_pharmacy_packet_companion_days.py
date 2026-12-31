@@ -132,6 +132,14 @@ class CompanionDoseDaysTest(TestCase):
                 self.assertEqual(result["pending"], [])
                 self.assertEqual(result["scheduled_dose_count"], 14)
 
+    def test_specific_dates_keep_only_the_listed_companion_days(self):
+        selected = [DAYS[2], DAYS[8], DAYS[-1]]
+        self.course(_schedule(dict(pattern="specific_dates", dates=selected, dose_days=3, calendar_days=14), 2), b_days=3)
+        result = self.packets()
+        self.assertEqual(self.companions(result), self.expected(selected))
+        self.assertEqual(result["pending"], [])
+        self.assertEqual(result["scheduled_dose_count"], 14)
+
     def test_morning_and_evening_stop_keeps_every_slot_of_the_daily_drug(self):
         self.course(_schedule(_WEEKLY, 2), a_timings=(AM, PM))
         result = self.packets()
@@ -156,7 +164,10 @@ class CompanionDoseDaysTest(TestCase):
         self.assertEqual(result["candidate_packet_count"], 28)
         self.assertEqual(result["confirmed_slot_count"], 28)
         self.assertEqual({item["reason"] for item in result["pending"]}, {"schedule_unknown"})
-        self.assertFalse({item.get("timing") for item in result["pending"]} - {PM, None})
+        self.assertEqual([(item["day"], item["timing"]) for item in result["pending"]], [(day, PM) for day in DAYS])
+        self.assertTrue(all(item["target"] == self.a and len(item["observations"]) == 1
+                            for item in result["pending"]))
+        self.assertIsNone(result["scheduled_dose_count"])
         self.assertFalse(result["complete"])
 
     def test_observed_members_stay_separate_from_the_planned_companion(self):

@@ -1,5 +1,6 @@
 """旧版の予定と現物記録から、一包化後の変更で見直す範囲だけを返す。"""
 from datetime import date
+from functools import cache
 from itertools import pairwise
 from operator import itemgetter
 from typing import NamedTuple
@@ -10,6 +11,7 @@ import pharmacy_directions
 import pharmacy_expected as expected
 from pharmacy_instructions import course_line_keys, positions
 from pharmacy_medication_changes import SLOTS, product
+from pharmacy_packet_calendar import dose_calendar
 from pharmacy_state_comparisons import unobserved
 
 _edition = itemgetter("prescription_id", "version")
@@ -160,7 +162,22 @@ def _pack_context(old, day, slot):
     return packs, excluded, uncertain
 
 
-def _companions(old, changed, affected, day, slot, reasons):
+def _companion_calendar(old, number, slot):
+    """非連日の指示だけを全期間で照合する。読めない時点や別記の間隔は補わない。"""
+    if not positive(number) or number > len(old["lines"]):
+        return None
+    line = old["lines"][number - 1]
+    slots = expected.line_timings(line)
+    if (slot not in slots or old.get("unreadable_targets") or line["line_kind"] != "regular"
+            or any(pharmacy_directions.spacing(line))):
+        return None
+    for period in expected.timing_periods(old, number, slots):
+        if not period.timing or period.timing == slot:
+            return dose_calendar(period, line, slots)
+    return None
+
+
+def _companions(old, changed, affected, day, slot, reasons, calendar_for):
     packs, excluded, uncertain = _pack_context(old, day, slot)
     if any(pack & changed and pack & selected for selected in uncertain for pack in packs):
         reasons.add("pack_unknown")
@@ -169,8 +186,19 @@ def _companions(old, changed, affected, day, slot, reasons):
     members = set().union(*(pack for pack in packs if pack & active)) - excluded
     if changed - members:
         reasons.add("pack_unknown")
-    return {n: all(daily for _, _, daily in spans) for n in members - affected
-            if (spans := list(_spans(old, n, slot, day, day)))}
+    candidates = {}
+    for n in members - affected:
+        spans = list(_spans(old, n, slot, day, day))
+        if not spans:
+            continue
+        if len(spans) == 1 and spans[0][2]:
+            candidates[n] = True
+        elif day and len(spans) == 1 and (active := calendar_for(n, slot)):
+            if active(day):
+                candidates[n] = True
+        else:
+            candidates[n] = False
+    return candidates
 
 
 def _position_numbers(old, refs):
@@ -303,7 +331,7 @@ def _by_day(old, items, resumes, row):
     return result
 
 
-def _review(old, row, ref, by_day, handling, historical):
+def _review(old, row, ref, by_day, handling, historical, calendar_for):
     day, slot = ref.moment
     changed, pending, reasons = set(), set(), set()
     confirmed = {n for n, it, b, d, t in by_day[day] if b and d and day and not t and it["confirmation"] == "confirmed" and it["relation"] not in ("unknown", "resume")}
@@ -329,7 +357,7 @@ def _review(old, row, ref, by_day, handling, historical):
     observed = not historical and not reasons
     affected = {n for n, *_ in by_day[day]}
     undated = {n for n, item, *_ in by_day.get(None, ()) if not item.get("starts_on")}
-    candidates = _companions(old, changed, affected, day, slot, reasons) if changed else {}
+    candidates = _companions(old, changed, affected, day, slot, reasons, calendar_for) if changed else {}
     if day and undated & (changed | pending | candidates.keys()):
         reasons.add("change_unknown")
     if changed and None in affected | undated:
@@ -366,6 +394,11 @@ def review_scope(old, changes, observations, *, handling=None, with_change_numbe
     patient = old["patient_id"]
     rows = [row for row in observations if row["patient_id"] == patient]
     editions = {_edition(rx): rx for rx in changes if rx["patient_id"] == patient and rx.get("void_kind") != "wrong_patient"}
+
+    @cache
+    def calendar_for(number, slot):
+        return _companion_calendar(old, number, slot)
+
     result = {}
     for (key, version), change in editions.items():
         historical = (change.get("voided_at") is not None or old.get("voided_at") is not None
@@ -379,7 +412,7 @@ def review_scope(old, changes, observations, *, handling=None, with_change_numbe
                 ref = Reference(_edition(change), _edition(old), (row["observation_id"], row["version"]),
                                 (day, row["timing"]), (row["place_kind"], row["place"]))
                 if ref not in result:
-                    result[ref] = _review(old, row, ref, by_day, (handling or {}).get(ref, {}), historical)
+                    result[ref] = _review(old, row, ref, by_day, (handling or {}).get(ref, {}), historical, calendar_for)
                     if result[ref] and with_change_numbers:
                         changed = {d["position"] for d in result[ref]["changed"]}
                         result[ref]["change_numbers"] = sorted({it["change_no"] for pos, it, bound, daily, tail

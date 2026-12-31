@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "同じ包に入る予定の薬を服用日ごとに照合",
+  "summary": "薬の変更で見直す包について、曜日や日付を指定した薬と、服用と休薬を繰り返す薬を、服用日の同包予定にだけ含めます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "同包薬の周期が分からないときは、その薬が入る可能性のある日と時点を未確認とし、変更薬の予定や現物の記録は残します。",
+    "朝と夕に別の変更があれば、同包を確認できない時点と同じ変更だけに未確認の理由を示します。"
+  ],
+  "refs": [
+    "docs/specs/pharmacy-packet-impact.md",
+    "mcs/homecare/pharmacy/pharmacy_packet_calendar.py",
+    "mcs/homecare/pharmacy/pharmacy_pack_review_scope.py",
+    "mcs/homecare/pharmacy/pharmacy_packet_impact.py"
+  ]
+}
