@@ -225,17 +225,23 @@ async function checkWayBack() {
     await link({checkReturn}).node.onclick();
     const back = () => button(h.page(), "合成の一覧に戻る");
     const focus = await h.land();
-    back().onclick();
+    // The day's own return is above every earlier visit. The visit that was opened carries one as well.
+    const near = () => h.page().querySelectorAll(".entry-return");
+    assert.equal(near().length, 1);
+    assert.ok(focus.closest(".visit-wrap").contains(near()[0]));
+    assert.equal(near()[0].textContent, "合成の一覧に戻る");
+    near()[0].onclick();
     assert.equal(opened, 1);
     // Opening the chart and coming back to the day keeps the way back to the list.
     focus.onclick();
     const {chartOrigin} = h.moves.at(-1).options;
     assert.equal(chartOrigin.checkReturn, checkReturn);
     await h.land({screen: "visits", options: {date: DAY, chartTarget: chartOrigin}});
-    assert.ok(back());
+    assert.ok(back() && near().length === 1);
     await run("changeScheduleDay")(DAY, {period: {mode: "month", current: () => true}});
     await settle();
     assert.ok(back(), "the month keeps it too");
+    assert.equal(near().length, 0);
     // An open edit is settled before the list is told to restore its place.
     await h.land(h.moves[0]);
     const form = new Element("form"), field = new Element("input");
@@ -266,6 +272,7 @@ async function checkContactRounds() {
     await panel.loaded;
     button(panel, "合成施設　巡回 2人").onclick();
     assert.match(content(await h.land()), /合成 患者31[\s\S]*合成 患者32/);
+    assert.ok(h.page().querySelector(".entry-return").closest(".round-card"));
     const back = () => {
       button(h.page(), "今日に戻る").onclick();
       const {screen, options: {noticeTarget}} = h.moves.at(-1);

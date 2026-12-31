@@ -114,7 +114,9 @@ function offerScheduleReturn(nav, current, checkReturn) {
     if (!current() || !checkReturn.current()) return;
     return hasEditors(hc.page) ? leaveEditors(hc.page, open, {current}) : checkReturn.open();
   };
-  nav.append(el("button", checkReturn.label, "text-button", {type: "button", onclick: open}));
+  const back = (cls = "text-button") => el("button", checkReturn.label, cls, {type: "button", onclick: open});
+  hc.page.returnFromEntry = back;
+  nav.append(back());
 }
 async function showVisitMonth(date, period, current, focus, change, checkReturn) {
   const month = calendarMonthOf(date), from = calendarStart(month);
@@ -724,6 +726,14 @@ function focusDayVisit(target) {
 function focusScheduleEntry(list, row, label, missing = "を現在の一覧で確認できません。日時や担当を確認してください。") {
   if (row) {
     if (row.tagName.toLowerCase() !== "button") row.tabIndex = -1;
+    // The return above the day can be a long scroll away, so the record that was asked for carries one too.
+    const wrap = row.closest(".visit-wrap");
+    const place = wrap ? wrap.querySelector(".visit-shortcuts") || wrap : row.closest(".round-card, .event-card")?.querySelector(".visit-top");
+    const back = place && hc.page?.returnFromEntry?.("text-button entry-return");
+    if (back) {
+      hc.page.querySelector(".entry-return")?.remove();
+      place.append(back);
+    }
     return focusDayVisit(row);
   }
   const note = el("p", label + missing, "state-note", {role: "status", tabIndex: -1});
