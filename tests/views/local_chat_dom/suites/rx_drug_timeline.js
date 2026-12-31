@@ -1994,6 +1994,54 @@ async function checkDrugTimelineAndResidualsOnActorSwitch() {
   });
 }
 
+// #1813: the shared axis geometry keeps every edge finite -- no zero-width, negative or NaN ratio --
+// across same-day, year-crossing, leap-day, month-end, single-day-overlap, fully-outside and reversed input.
+// Moments never enter this geometry: the axis places inclusive calendar dates only, and a day-precision
+// record is not a midnight moment, so the two cannot be mixed here by mistake.
+function checkTimeAxisSharedGeometry() {
+  const place = vm.runInContext("axisPlace", sandbox);
+  const inside = vm.runInContext("axisInside", sandbox);
+  const ratios = vm.runInContext("axisRatios", sandbox);
+  const days = vm.runInContext("axisDayCount", sandbox);
+  const clip = vm.runInContext("axisClipRange", sandbox);
+  const view = {from: "2026-12-15", to: "2027-01-14"};
+  for (const [start, end] of [["2027-01-14", "2027-01-14"], ["2026-12-31", "2027-01-01"], ["2026-12-15", "2027-01-14"],
+      ["2026-12-01", "2026-12-31"], ["2026-12-20", "2027-01-05"]]) {
+    const placed = place(view, start, end);
+    assert.ok(placed, `${start}..${end}`);
+    for (const key of ["from", "span"]) assert.ok(Number.isFinite(placed[key]) && placed[key] >= 0, `${key} of ${start}..${end}`);
+    assert.ok(placed.span > 0, `span of ${start}..${end}`);
+  }
+  // A year-crossing range counts both endpoint days, never one.
+  assert.equal(days("2026-12-31", "2027-01-01"), 2);
+  // 2028 is a leap year: its February has 29 days and a one-day range on 2/29 spans exactly one of them.
+  const leap = {from: "2028-02-01", to: "2028-02-29"};
+  assert.equal(days("2028-02-01", "2028-02-29"), 29);
+  const onLeap = place(leap, "2028-02-29", "2028-02-29");
+  assert.equal(onLeap.first, "2028-02-29");
+  assert.ok(Math.abs(onLeap.span - 100 / 29) < 1e-9, "one day of 29");
+  // Month-end clipping: a band crossing the window end continues after it and clips exactly at the edge.
+  const band = place(view, "2027-01-10", "2027-02-10");
+  assert.equal(band.last, "2027-01-14");
+  assert.equal(band.continues.before, false);
+  assert.equal(band.continues.after, true);
+  const prior = place(view, "2026-11-01", "2026-12-20");
+  assert.equal(prior.first, "2026-12-15");
+  assert.equal(prior.continues.before, true);
+  assert.equal(prior.continues.after, false);
+  // A single overlapping day is inside; fully outside and reversed ranges are not.
+  assert.equal(inside(view, "2026-12-15", "2026-12-15"), true);
+  assert.equal(place(view, "2027-02-01", "2027-02-10"), null);
+  assert.equal(place(view, "2026-11-01", "2026-11-30"), null);
+  assert.equal(inside(view, "2027-01-05", "2027-01-01"), false);
+  // The edge geometry alone still yields finite ratios for the open-ended input callers place unconditionally.
+  const edges = clip(view, "2026-12-20", null);
+  assert.equal(edges.first, "2026-12-20");
+  assert.equal(edges.last, "2026-12-20");
+  const ratio = ratios(view, edges.first, edges.last);
+  assert.ok(Number.isFinite(ratio.from) && Number.isFinite(ratio.span) && ratio.span > 0);
+}
+
 module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineMaterialHasTheServersShape", checkDrugTimelineMaterialHasTheServersShape)),
   whenPharmacy(collected("1425 checkDrugTimelineReadsOnlyWhenOpened", checkDrugTimelineReadsOnlyWhenOpened)),
@@ -2040,4 +2088,5 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineReadsOnlyTheRequestedCandidates", checkDrugTimelineReadsOnlyTheRequestedCandidates)),
   whenPharmacy(collected("1425 checkDrugTimelineExpiresNearReads", checkDrugTimelineExpiresNearReads)),
   whenPharmacy(collected("drug timeline and residuals on actor switch", checkDrugTimelineAndResidualsOnActorSwitch)),
+  whenPharmacy(collected("1813 checkTimeAxisSharedGeometry", checkTimeAxisSharedGeometry)),
 ];

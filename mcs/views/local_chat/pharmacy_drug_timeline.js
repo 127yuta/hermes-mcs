@@ -47,7 +47,8 @@ const dtInquiriesCut = through => `照会・提案が多いため、${longDay(th
 const dtInquiriesReach = (through, day) => !through || day < through;
 const dtPrepWords = change => `調剤方法の変更・${change.text}・理由 ${change.reason}`;
 
-const dtDays = (from, to) => Math.round((dayOf(to) - dayOf(from)) / 864e5) + 1;
+// Inclusive calendar-day count, shared with the symptom plot through pharmacy_time_axis.
+const dtDays = axisDayCount;
 const dtMonthEnd = date => monthDates(date).end;
 function dtWindow(end, months) {
   return {from: monthDates(end, 1 - months).start, to: end};
@@ -161,7 +162,7 @@ function dtDisplayItems(view, item) {
   // for the day list. Adjacent steps remain separately reachable, including after clipping.
   const bars = [];
   for (const part of ranges.sort((a, b) => a.start.localeCompare(b.start))) {
-    if (part.end < view.from || part.start > view.to) continue;
+    if (!axisInside(view, part.start, part.end)) continue;
     const prior = bars.at(-1);
     if (prior && part.start <= prior.end) {
       if (part.end > prior.end) prior.end = part.end;
@@ -209,10 +210,10 @@ function dtPeriodDetail(item) {
 }
 // Place a span on the axis as two ratios; the stylesheet turns them into a position (no inline style text: CSP).
 function dtPlace(node, view, start, end) {
-  const total = dtDays(view.from, view.to);
-  const first = start < view.from ? view.from : start, last = !end || end > view.to ? (end ? view.to : first) : end;
-  node.style.setProperty("--from", String((dtDays(view.from, first) - 1) / total * 100));
-  node.style.setProperty("--span", String(Math.max(dtDays(first, last), 1) / total * 100));
+  const {first, last} = axisClipRange(view, start, end);
+  const ratios = axisRatios(view, first, last);
+  node.style.setProperty("--from", String(ratios.from));
+  node.style.setProperty("--span", String(ratios.span));
   node.dataset.from = first;
   node.dataset.to = last;
 }
