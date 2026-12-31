@@ -830,7 +830,12 @@ async function checkCoopReaderChange() {
   };
   const post = (id, kind = "report") => ({event_id: id, patient_id: 1, case_id: null, event_kind: kind, posted_at: "2026-12-01T12:00:00+09:00"});
   const page = Array.from({length: 20}, (_, i) => post(100 - i));
+  // The contact document is looked for on the page itself.
+  document.body.append(main);
   try {
+    const contactDocument = {patient_id: 1, doc_kind: "pharmacy.emergency_contact_doc", current_version: 2, status: "missing",
+      level: "confirm", label: "記録が見つかりません"};
+    h.answers["hc/pharmacy/cooperation/enrollment"] = {contact_document: contactDocument};
     let reads = [], hold = null, failIncidents = true;
     const read = async (route, params = {}) => {
       reads.push([route.split("/").pop(), params.offset || 0]);
@@ -843,7 +848,7 @@ async function checkCoopReaderChange() {
       if (route.endsWith("/incidents") && failIncidents) throw Object.assign(new Error("合成の一時失敗"), {status: 503});
       if (route.endsWith("/enrollment")) return {record: {enrollment_id: 1, patient_id: 1, version: 1, status: "active", contracted: 1,
         patient_explained: 1, professions_explained: 1, initial_document_delivered: 1, backup_pharmacy_name: "合成協力"},
-        contact_document: {current_version: 2, status: "missing", level: "confirm", label: "記録が見つかりません"}};
+        contact_document: contactDocument};
       if (route === "hc/delivered-documents") return {patient_id: 1, items: [], kinds: {"pharmacy.emergency_contact_doc": {}},
         summary: {"pharmacy.emergency_contact_doc": {current_version: 2, latest: null}}};
       if (route.endsWith("/profile")) return {record: {profile_id: 1, patient_id: 1, version: 1, management_no: `K-${actor}`},
@@ -992,8 +997,149 @@ async function checkCoopReaderChange() {
     assert.equal(recovered.length, 4);
     assert.equal(h.posts.length, 0);
   } finally {
-    sandbox.api = prevApi; home.officeWide = savedOfficeWide; main.replaceChildren(); h.restore();
+    sandbox.api = prevApi; home.officeWide = savedOfficeWide; main.replaceChildren(); main.remove(); main.isConnected = true; h.restore();
   }
+}
+
+// What an earlier operator read about the contact document is never offered to the next one as a record to make:
+// the server also accepts an earlier edition and a second delivery, so only this screen can hold the old button back.
+async function checkCoopContactDocActor() {
+  const h = rxWorkspaceHarness(), home = h.run("hc"), main = document.createElement("div");
+  const kind = "pharmacy.emergency_contact_doc", ENROLLMENT = "hc/pharmacy/cooperation/enrollment", RECORD = "連絡先文書の交付を記録";
+  const missing = version => ({patient_id: 1, doc_kind: kind, current_version: version, status: "missing", level: "confirm", label: `合成の第${version}版は未交付`});
+  const denied = Object.assign(new Error("forbidden"), {status: 403, code: "project_not_allowed"});
+  let doc, gate, asked;
+  const answer = async (route, params = {}) => {
+    if (route === ENROLLMENT) {
+      ++asked;
+      const now = doc;
+      if (gate) await gate;
+      if (now instanceof Error) throw now;
+      return {record: {enrollment_id: 1, patient_id: 1, version: 1, status: "active"}, contact_document: now};
+    }
+    if (route === "hc/delivered-documents") return {patient_id: params.patient, items: [], kinds: {[kind]: {}}, summary: {[kind]: {current_version: doc.current_version, latest: null}}};
+    return {record: null, items: [], more: false};
+  };
+  const choose = async actor => {
+    home.actor = actor;
+    for (const control of [main.children[0], ...main.children[0].querySelectorAll(".actor-restricted")]) control.refreshActor();
+    await settle();
+  };
+  const block = () => main.querySelector(".contact-doc-slot");
+  const mount = async actor => {
+    home.actor = actor; doc = missing(2); gate = null; h.posts.length = 0;
+    const section = h.run("coopPatientSection")(1, () => true, answer);
+    main.replaceChildren(section);
+    await section.registerReady;
+    // As in a browser, a block that was replaced is no longer connected.
+    const first = block();
+    Object.defineProperty(first, "isConnected", {get: () => block() === first, set() {}});
+    asked = 0;
+    return {section, old: button(block(), RECORD)};
+  };
+  const wait = () => {let open; gate = new Promise(done => {open = done;}); return async () => {gate = null; open(); await settle();};};
+  const draft = section => {
+    button(section, "＋ 直接連絡を記録").onclick();
+    const field = section.querySelector('[name="subject"]');
+    h.type(field.closest("form"), "未保存の合成メモ", field);
+    return field;
+  };
+  const drop = () => {for (const control of h.run("[...changedEditors.keys()]")) h.run("trackEditor")(control, false);};
+  // Until the present operator's answer is here, neither the old state nor a way to record from it is shown.
+  const held = async old => {
+    assert.doesNotMatch(content(block()), /合成の第2版は未交付/);
+    assert.match(content(block()), /交付状況を確認しています|要再確認/);
+    assert.equal(button(block(), RECORD), null);
+    await old.onclick(); await settle();
+    assert.equal(h.posts.length, 0, "the button drawn for the earlier operator records nothing");
+  };
+  const records = async version => {
+    assert.match(content(block()), new RegExp(`合成の第${version}版は未交付`));
+    await button(block(), RECORD).onclick(); await settle();
+    assert.deepEqual(h.posts.map(([, body]) => body.values.template_version), [version]);
+    h.posts.length = 0;
+  };
+  document.body.append(main);
+  try {
+    sandbox.api = answer;
+    h.review(({collect}) => collect ? collect() : true);
+    h.writes["delivered-document.record"] = ({values}) => ({ok: true, data: {record: {...values, delivery_id: 9}}});
+
+    // 1. Nothing is being entered: the section's own read brings the new answer, without a second one.
+    let {section, old} = await mount(1), release = wait();
+    doc = missing(3);
+    await choose(2);
+    await held(old);
+    await release();
+    assert.equal(asked, 1);
+    await records(3);
+
+    // 2. A draft keeps the section as it is. Only the contact document is read again, and the draft stays.
+    ({section, old} = await mount(null));
+    let field = draft(section);
+    release = wait(); doc = missing(3);
+    await choose(1);
+    await held(old);
+    await release();
+    assert.equal(asked, 1);
+    await records(3);
+    const history = block().querySelector(".contact-doc-history");
+    history.open = true; await history.ontoggle(); await settle();
+    assert.match(content(history), /未交付/);
+    assert.deepEqual([field.isConnected, field.value], [true, "未保存の合成メモ"]);
+    assert.match(content(section), /再表示を保留しています/);
+    drop();
+
+    // 3. An answer that fails, is refused, or belongs to another patient leaves nothing to record from. It can be asked for again.
+    for (const wrong of [new Error("合成の一時失敗"), denied, {...missing(3), patient_id: 2}]) {
+      ({section, old} = await mount(null));
+      field = draft(section);
+      doc = wrong;
+      await choose(1);
+      assert.match(content(block()), /要再確認/);
+      await held(old);
+      doc = missing(4);
+      await button(block(), "交付状況を再確認").onclick(); await settle();
+      await records(4);
+      assert.equal(field.value, "未保存の合成メモ");
+      drop();
+    }
+
+    // 4. Input begun while the section is being read again holds the section back, not the new answer.
+    ({section, old} = await mount(1));
+    release = wait(); doc = missing(3);
+    await choose(2);
+    field = draft(section);
+    await release();
+    assert.match(content(section), /再表示を保留しています/);
+    await records(3);
+    assert.equal(field.value, "未保存の合成メモ");
+    drop();
+
+    // 5. Chosen again while that answer is on its way: it belongs to the operator before and is not shown.
+    ({section, old} = await mount(null));
+    field = draft(section);
+    release = wait();
+    await choose(1);
+    await choose(2);
+    doc = missing(5);
+    await release();
+    await held(old);
+    if (button(block(), "交付状況を再確認")) {await button(block(), "交付状況を再確認").onclick(); await settle();}
+    await records(5);
+    drop();
+
+    // 6. While a delivery is still being saved, the next operator cannot record it a second time.
+    ({section, old} = await mount(1));
+    let finish;
+    h.writes["delivered-document.record"] = ({values}) => new Promise(done => {finish = () => done({ok: true, data: {record: {...values, delivery_id: 9}}});});
+    const saving = old.onclick(); await settle();
+    assert.equal(h.posts.length, 1);
+    await choose(2);
+    await button(block(), RECORD)?.onclick(); await settle();
+    assert.equal(h.posts.length, 1);
+    finish(); await saving; await settle();
+  } finally {main.remove(); h.restore();}
 }
 
 async function checkCoopContactDelivery() {
@@ -1834,6 +1980,7 @@ module.exports = [
   direct(checkCoopFourthNotice),
   direct(checkCoopSheetSummary),
   direct(checkCoopReaderChange),
+  direct(checkCoopContactDocActor),
   direct(checkCooperationScreens),
   direct(checkPharmacyOfficeScreen),
   direct(checkPrevisitRecordEvidence),
