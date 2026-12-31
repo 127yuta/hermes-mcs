@@ -1125,6 +1125,9 @@ function rxSavedDoseTables(read, {history = false} = {}) {
   return tables;
 }
 
+const rxNeedsSourceRead = rx => !rx.three_layer && (rx.paper_origin || rx.has_linked_dispensing) &&
+  !rx.lines.some(rxUnreadableTiming);
+
 function rxReadView(rx, {dispense, impact, change, details = rxHistoryDetails(rx), targetWarningShown = false, cautionNode, numbered = true} = {}) {
   rx = rxCheckedTargets(rx);
   const info = rxEntryInfo(rx);
@@ -1138,7 +1141,7 @@ function rxReadView(rx, {dispense, impact, change, details = rxHistoryDetails(rx
   if (rx.prescription_id && rx.version && rx.void_kind !== "wrong_patient") {
     view.append(rxMedicationHistory(rx, impact, change));
   }
-  if (rx.three_layer || (rx.paper_origin || rx.has_linked_dispensing) && !rx.lines.some(rxUnreadableTiming)) view.append(details.load(record => {
+  if (rx.three_layer || rxNeedsSourceRead(rx)) view.append(details.load(record => {
     // Keep the search hit, keyboard focus and an open timing table in place.
     rx = record;
     for (const note of tables.flatMap(node => [...node.querySelectorAll(".rx-portion-note")])) {
@@ -1162,11 +1165,16 @@ function rxReadView(rx, {dispense, impact, change, details = rxHistoryDetails(rx
 }
 function rxSheetEntry(rx, expanded) {
   const headline = rxHeadline(rx), entry = el("details", null, "rx-record", headline);
-  // A paper original is compared by its own read, so a closed row waits until it is opened.
-  const show = () => {if (entry.childElementCount === 1) entry.append(rxReadView(rx, {numbered: false}));};
-  entry.ontoggle = () => {if (entry.open) show();};
+  const current = rxPaperReadGuard();
+  const show = () => {
+    if (entry.childElementCount !== 1 || !current()) return false;
+    entry.append(rxReadView(rx, {numbered: false}));
+    return true;
+  };
+  // Wait for the initial toggle before starting a read: the sheet may restore this row as closed first.
+  entry.ontoggle = () => {if (entry.open && entry.isConnected) show();};
   entry.open = expanded;
-  if (expanded) show();
+  if (expanded && !rxNeedsSourceRead(rx)) show();
   const {patient_id: patient, prescription_id: id, version} = rx, edition = rxEditionKey(rx);
   const label = rxPrescriptionEditionLabel(rx) || RX_NUMBER_MISSING;
   // The patient sheet keeps an open row open by these, across a re-read. See sheetDetailsKey.
