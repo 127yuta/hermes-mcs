@@ -853,7 +853,9 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
         const times = cleared.get(row) || new Set();
         for (const group of prior) {
           if (!packing(group) || !group.keys.includes(row.dataset.key)) continue;
-          for (const time of group.timings.length ? group.timings : grid.rpOf(row).values().timings) {
+          // Without a time on the group or the row, the operator removed the packing of every time.
+          const cells = [group.timings, grid.rpOf(row).values().timings].find(list => list.length) || Object.keys(RX_TIMINGS);
+          for (const time of cells) {
             if (!grid.prep.groups.some(g => packing(g) && g.keys.includes(row.dataset.key) &&
                 (!g.timings?.length || g.timings.includes(time)))) times.add(time);
           }

@@ -4,8 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
-from homecare_records import InvalidFields
-from mcs_util import payload_hash
+from homecare_fields import InvalidFields
+from mcs_values import payload_hash
 
 OMITTED = object()
 _REASONS = ("additional", "other_department", "distinct")

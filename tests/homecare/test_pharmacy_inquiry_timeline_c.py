@@ -11,11 +11,12 @@ import rx_timeline_cases as catalog
 from rx_testkit import line
 
 CODES = {"A": "690000001", "B": "690000002", "Z": "690000791"}
+DAY, END, SHORT_END = "2027-01-04", "2027-01-31", "2027-01-24"
 RP = {"A": 1, "B": 1, "Z": 2}  # A と B は同じ剤、Z は別の剤。正解表の12剤の紙の Rp 番号は使わない。
 
 
 class InquiryTimelineC(TestCase):
-    def fresh(self, case_id):
+    def fresh(self, case_id, **fields):
         temp = self.enterContext(TemporaryDirectory())
         self.db = self.enterContext(closing(kit.connect(Path(temp) / "synthetic.db")))
         self.actor, self.pid = kit.staff_and_patient(self.db)
@@ -23,7 +24,7 @@ class InquiryTimelineC(TestCase):
         entry = self.case["entry"]
         started = entry.get("started_on", entry["issued_on"])
         lines = [line(item["name"], RP[key], amount=item["daily"], unit=item["unit"], drug_code=CODES[key],
-                      days=item["days"], started_on=started) for key, item in self.case["lines"].items()]
+                      days=item["days"], started_on=started, **fields) for key, item in self.case["lines"].items()]
         values = {"patient_id": self.pid, "prescription_kind": "regular", "lines": lines,
                   **{key: entry[key] for key in ("institution", "department", "issued_on")}}
         self.rx = prescriptions.create(self.db, values, actor=self.actor,
@@ -83,9 +84,16 @@ class InquiryTimelineC(TestCase):
         listed = self.read("inquiries")
         self.assertEqual((listed["unanswered_count"], listed["items"][0]["status"]), (1, "sent"))
 
-    def test_c02_only_the_answered_drug_moves_to_21_days(self):
+    def test_c02_the_chosen_shortening_ends_only_a_on_january_24(self):
+        self.split_c02("shorten")
+
+    def test_c02_without_a_choice_only_the_planned_period_waits_for_review(self):
+        self.split_c02(None)
+
+    def split_c02(self, action):
         # 回答が変わった後の保存拒否と監査の対応は test_pharmacy_rp_split_review.py が確かめている。
-        self.fresh("C02")
+        # 期間を選べるように、正解表どおり朝1回の定期とし、元の終了日も明記する。
+        self.fresh("C02", usage="1日1回朝食後", ended_on=END)
         answered, facts = self.case["events"][0], self.case["expected"]["facts"]
         days = answered["detail"]["days"]
         row = self.step("send", self.inquiry("合成の残薬調整"), sent_at=answered["recorded"])
@@ -96,6 +104,13 @@ class InquiryTimelineC(TestCase):
                         if item["drug_name"] == self.case["lines"]["A"]["name"])
         spec = {"inquiry_id": row["inquiry_id"], "expected_version": row["version"],
                 "days_by_line": [{"position": position, "days": days}]}
+        if action:
+            shown = self.write("prescription.preview", **base, residual_course_preview={
+                "position": position, "inquiry_id": row["inquiry_id"], "expected_version": row["version"],
+                "days": days})["residual_course"]
+            short = {"started_on": DAY, "ended_on": SHORT_END, "days": days}
+            self.assertEqual(shown["periods"], {action: {"course": short, "supply": short}})
+            spec["days_by_line"][0].update(course_action=action, course_revision=shown["revision"])
         plan = self.write("prescription.preview", **base, rp_split_preview=spec)["rp_split"]["plan"]
         # 分離案の対応。指定は A だけで、Z は剤番号が 2 から 3 に詰め直される。
         self.assertEqual({key: next((link["original_rp"], link["old_rp"], link["rp_no"]) for link in plan["trace"]
@@ -109,9 +124,11 @@ class InquiryTimelineC(TestCase):
         before, after = self.by_drug(self.rx), self.by_drug(saved)
         self.assertEqual({key: after[key]["days"] for key in facts["days"]}, facts["days"])
         self.assertNotEqual(after["A"]["rp_no"], after["B"]["rp_no"])
-        # 日数と剤番号のほかは、どの薬も保つ。
+        # 日数と剤番号のほかは、どの薬も保つ。短くした A の終了日は、選べば1/24、選ばなければ空になる。
+        ends = {"A": SHORT_END if action else None, "B": END, "Z": END}
         for key in before:
-            self.assertEqual(after[key], dict(before[key], days=after[key]["days"], rp_no=after[key]["rp_no"]), key)
+            self.assertEqual(after[key], dict(before[key], days=after[key]["days"], rp_no=after[key]["rp_no"],
+                                              ended_on=ends[key]), key)
         self.assertEqual((before["Z"]["rp_no"], after["Z"]["rp_no"], after["Z"]["days"]), (2, 3, 28))
 
         self.step("resolve", row, status="partial", reflected_prescription_id=saved["prescription_id"],
@@ -125,17 +142,25 @@ class InquiryTimelineC(TestCase):
         z = effective["Z"]
         self.assertEqual((z["rp_no"], z["original_rp_no"], z["split_from_original_rp"], z["days"], z["original_days"],
                           z["ended_on"], z["conflict"]), (3, 3, None, 28, 28, "2027-01-31", False))
-        self.assertEqual((lines["Z"]["planned_days"], lines["Z"]["ended_on"]), (28, "2027-01-31"))
+        for key in ("B", "Z"):
+            self.assertEqual((lines[key]["planned_days"], lines[key]["started_on"], lines[key]["ended_on"]),
+                             (28, DAY, END), key)
         self.assertEqual({item["rp_no"]: item["split_original_rp"]
                           for item in seen["reconciliation"]["basis"]["dispensing_plan"]},
                          {after["A"]["rp_no"]: True, after["B"]["rp_no"]: True, after["Z"]["rp_no"]: False})
         for key in ("A", "B"):
             self.assertEqual((effective[key]["original_rp_no"], effective[key]["split_from_original_rp"]),
                              (facts["original_rp"], facts["original_rp"]))
-        # 正解表の「Aは1/24まで、Bは1/31まで」。処方行には保存されず、読取りが開始日と日数から出す。
-        self.assertEqual({key: (effective[key]["ended_on"], lines[key]["ended_on"]) for key in ("A", "B")},
-                         {"A": ("2027-01-24", "2027-01-24"), "B": ("2027-01-31", "2027-01-31")})
+        # 正解表の「Aは1/24まで、Bは1/31まで」。処方とeffectiveの日数・日付は、期間の選択によらない。
+        self.assertEqual({key: (effective[key]["days"], effective[key]["ended_on"]) for key in ("A", "B")},
+                         {"A": (21, SHORT_END), "B": (28, END)})
         self.assertEqual(prescriptions.prescription(self.db, self.rx["prescription_id"]), saved)
+        # 服用予定は、薬剤師が期間の短縮を選んだ場合だけ1/24まで。選んでいなければ予定だけを要確認にする。
+        a = lines["A"]
+        self.assertEqual((a["planned_days"], a["started_on"], a["ended_on"]),
+                         (21, DAY, SHORT_END) if action else (None, None, None))
+        if not action:
+            self.assertEqual(a.get("course_decision", {}).get("status"), "review")
 
     def test_c06_a_collected_quantity_is_not_restored(self):
         # 使用中の回収の拒否は test_pharmacy_residual_evidence.py の

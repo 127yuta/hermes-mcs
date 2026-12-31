@@ -6,7 +6,7 @@ from decimal import Decimal
 import re
 import unicodedata
 
-from mcs_util import strict_json
+from mcs_values import strict_json
 import pharmacy_dosage as dosage
 from pharmacy_rp import read_stored_timings
 import pharmacy_usage_master as master

@@ -485,25 +485,44 @@ def _answered_reductions(db, inquiry, rx, scoped, targets):
     if inquiry["prescription_id"] != rx["prescription_id"]:
         return set()
     sent = inquiries_mod._sent_prescription(db, inquiry)
-    if not sent or sent.get("unreadable_targets"):
-        return set()
-    before, _, old_meta = _rx_rows({"instructions": [], **sent}, positions=False)
+    return set(_reduced_sources(sent, rx, inquiry, scoped, targets))
+
+
+def _reduced_sources(sent, rx, inquiry, scoped, targets=(), *, designated=(), split_result=None):
+    """日数が減った可能性のある行ごとに、保留の根拠となる送信時の行番号と日数を残す。"""
+    unknown = not sent or sent.get("unreadable_targets")
+    if unknown:
+        if inquiry["status"] not in ("withdrawn", "rejected"):
+            return {}
+        if not split_result:
+            current, _, _ = _rx_rows(rx, positions=False)
+            named = scoped or _scope_names(inquiry["target_drug"], current)
+            return {line["ordinal"]: {} for line in named or current}
+        # 分離直後の処方は対象薬の照合にだけ使う。分離した元行は _split_rows が別に扱う。
+        designated = ()
+    before, _, old_meta = _rx_rows({"instructions": [], **(split_result if unknown else sent)}, positions=False)
     current, _, meta = _rx_rows(rx, positions=False)
     sent_scope, _ = _resolve_scope(inquiry, before, has_stored_positions=False)
-    matches = _review_candidates(before, current, old_meta, meta)
+    if not sent_scope and not inquiry.get("reflected_scope"):
+        # 薬名の列挙は保留する行の絞り込みに使い、反映済みとはしない。
+        sent_scope = _scope_names(inquiry["target_drug"], before)
     if scoped and not sent_scope:
-        targets.update(line["ordinal"] for line in scoped)
-    reduced = set()
+        targets = set(targets).union(line["ordinal"] for line in scoped)
+    # 回答が対象にした薬と分離時に実際に日数を変えた薬の両方を照合する。
+    named = set(designated).union(r["ordinal"] for r in sent_scope or ())
+    matches = _review_candidates(before, current, old_meta, meta)
+    reduced = {}
     for line in current:
         if type(line["days"]) is not int or line["days"] <= 0:
             continue
-        if not sent_scope and scoped and line["ordinal"] not in targets:
-            continue
         candidates = matches[line["ordinal"]]
-        if sent_scope and line["ordinal"] not in targets:
-            candidates = [row for row in candidates if row in sent_scope]
-        if any(type(row["days"]) is int and row["days"] > line["days"] for row in candidates):
-            reduced.add(line["ordinal"])
+        if (sent_scope or scoped) and line["ordinal"] not in targets:
+            candidates = [row for row in candidates if row["ordinal"] in named]
+        if unknown:
+            if candidates:
+                reduced[line["ordinal"]] = {}
+        elif any(type(row["days"]) is int and row["days"] > line["days"] for row in candidates):
+            reduced[line["ordinal"]] = {row["ordinal"]: row["days"] for row in candidates}
     return reduced
 
 
@@ -598,7 +617,7 @@ def _current(db, pid):
     return prescriptions.prescription(db, pid, for_review=True, positions=True, include_empty_instructions=True)
 
 
-def _evaluate(db, patient, rx, row, cache):
+def _evaluate(db, patient, rx, row, cache, *, archived=False):
     st, pid = row["status"], rx["prescription_id"]
     rel = "both" if row["prescription_id"] == pid == row["reflected_prescription_id"] else ("reflected" if row["reflected_prescription_id"] == pid else "source")
     base = {k: row[k] for k in ("inquiry_id", "version", "prescription_id", "reflected_prescription_id", "sent_prescription_version",
@@ -619,7 +638,7 @@ def _evaluate(db, patient, rx, row, cache):
     ref_rx = cache[ref_id] if ref_id in cache else cache.setdefault(ref_id, _current(db, ref_id))
     if ref_rx["patient_id"] != patient or ref_rx["void_kind"] == "wrong_patient" or ref_rx["voided_at"] is not None or ref_rx.get("unreadable_targets") or row["reflected_version"] > ref_rx["version"]:
         return {**base, "resolution": "source_stale", "reason": "reflected_unavailable"}
-    ref_rows, ref_clean, ref_meta = _rx_rows(ref_rx, positions=True)
+    ref_rows, ref_clean, ref_meta = _rx_rows(ref_rx, positions=not archived)
     src_id = row["prescription_id"]
     if src_id == ref_id:
         src_rx, src_rows, src_clean, src_meta = ref_rx, ref_rows, ref_clean, ref_meta
@@ -912,6 +931,85 @@ def _inquiry_rows(db, patient, pid):
     return [dict(r) for r in db.execute(_INQ_SQL, (patient, pid, pid))]
 
 
+def _resolution_records(db, evaluations):
+    """照会を閉じた順序と、後の訂正で失効した反映の記録を一括で読む。"""
+    wanted = [ev["inquiry_id"] for ev in evaluations if ev["status"] in ("withdrawn", "rejected")
+              or ev["reason"] in ("reflected_content_changed", "source_content_changed")]
+    if not wanted:
+        return {}
+    rows = db.execute("""
+        SELECT entity_id, event_id, kind, after_json FROM audit_events
+        WHERE kind IN ('pharmacy.inquiry.resolve','pharmacy.inquiry.withdraw')
+          AND entity_id IN (SELECT value FROM json_each(?))
+        GROUP BY entity_id HAVING count(*)=1
+    """, (json.dumps(wanted),))
+    result = {}
+    for key, event_id, kind, raw in rows:
+        record = loads_dict(raw)
+        if (kind == "pharmacy.inquiry.withdraw") == (record.get("status") == "withdrawn"):
+            result[key] = event_id, record
+    return result
+
+
+def _reflected_positions(db, rx, row, history, saved):
+    """別の薬を訂正する前の回答と反映版を照合し、選択の根拠にできる送信時の行番号だけ返す。"""
+    version = row["reflected_version"]
+    pid = rx["prescription_id"]
+    if (pid != row["reflected_prescription_id"] or not version
+            or not row["sent_prescription_version"] < version < rx["version"]):
+        return set()
+    record = history.get(version)
+    if not _audited_digest(record):
+        return set()
+    # 反映の確定が一意で、照会・対象・回答と結び付いている場合だけ当時の範囲を確認する。
+    fields = ("patient_id", "inquiry_id", "version", "status", "prescription_id", "sent_prescription_version",
+              "answered_at", "answer", "answer_source", "target_drug", "reflected_scope",
+              "reflected_prescription_id", "reflected_version", "prescription_digest")
+    if any(saved.get(k) != row[k] for k in fields):
+        return set()
+    # 監査記録の行順を保存位置とはみなさない。現行版の反映判定や有効日数は変更しない。
+    edition = {"instructions": [], "void_kind": None, "voided_at": None, **record}
+    checked = _evaluate(db, rx["patient_id"], edition, row, {pid: edition}, archived=True)
+    if checked["resolution"] != "candidate":
+        return set()
+    return {change["before"]["ordinal"] for change in checked["updates"]}
+
+
+def _answered_before_edit(rx, row):
+    return (row["category"] == "residual" and row["answered_at"] and row["prescription_id"] == rx["prescription_id"]
+            and row["sent_prescription_version"] and row["sent_prescription_version"] < rx["version"])
+
+
+def _course_choices(db, rx, rows, lines, courses, evals):
+    """同じ処方への回答後の訂正だけで監査を読み、薬剤師が選んだ期間を照合する。"""
+    from pharmacy_change_impact import audited_prescriptions
+    from pharmacy_residual_course_history import closure_version, decisions, split_for
+
+    inquiries = [row for row in rows if _answered_before_edit(rx, row)]
+    if not inquiries:
+        return
+    history = audited_prescriptions(db, rx, rx["version"], with_event_id=True)
+    records = _resolution_records(db, evals)
+    # 有効な回答で選び直した期間を先に照合する。古い撤回・却下を読む順序で結果を変えない。
+    selected = {}
+    for inquiry in sorted(inquiries, key=lambda row: row["status"] in ("withdrawn", "rejected")):
+        sent = history.get(inquiry["sent_prescription_version"])
+        split = split_for(inquiry, history)
+        scoped, _ = _resolve_scope(inquiry, lines, has_stored_positions=False)
+        designated = {row["position"] for row in split["days_by_line"]
+                      if isinstance(row, dict) and type(row.get("position")) is int} if split else ()
+        after = history[inquiry["sent_prescription_version"] + 1] if split else None
+        reduced = _reduced_sources(sent, rx, inquiry, scoped, designated=designated, split_result=after)
+        event_id, saved = records.get(inquiry["inquiry_id"], (None, None))
+        closed_at, reflected = None, ()
+        if saved:
+            if inquiry["status"] in ("withdrawn", "rejected"):
+                closed_at = closure_version(rx, history, inquiry, event_id, saved)
+            else:
+                reflected = _reflected_positions(db, rx, inquiry, history, saved)
+        decisions(rx, inquiry, history, courses, reduced, selected, split=split, reflected=reflected, closed_at=closed_at)
+
+
 def _evaluated_prescription(db, patient, pid, rows):
     """Resolve the same editions, scopes and competing inquiries for reading and recording a use."""
     rx = _current(db, pid)
@@ -923,10 +1021,11 @@ def _evaluated_prescription(db, patient, pid, rows):
     evals = [_evaluate(db, patient, rx, r, cache) for r in rows]
     competing = _competing_evals(db, patient, rx, rows, evals, cache)
     effective, courses, sent_days = _build_effective(original, evals, pid, orig_meta, cache, competing)
+    _course_choices(db, rx, rows, orig_rows, courses, evals)
     return rx, original, evals, effective, courses, sent_days
 
 
-def retained_reflections(db, rx, entries):
+def _only_confirmed_since(db, rx, entries):
     """同じ処方に反映した残薬照会のうち、反映後の変更が期間確定だけのもの。"""
     pid, version = rx["prescription_id"], rx["version"]
     candidates = {row["inquiry_id"]: row["reflected_version"] for row in entries
@@ -943,19 +1042,40 @@ def retained_reflections(db, rx, entries):
         if event["kind"] != "pharmacy.prescription.confirm-periods":
             break
         since -= 1
-    confirmed = {ident for ident, edition in candidates.items() if edition >= since}
-    if not confirmed:
-        return set()
-    patient = rx["patient_id"]
-    _, _, _, effective, _, _ = _evaluated_prescription(db, patient, pid, _inquiry_rows(db, patient, pid))
-    return confirmed.intersection(effective["applied_inquiry_ids"])
+    return {ident for ident, edition in candidates.items() if edition >= since}
+
+
+def continuation_review(db, rx, current, reconciliation):
+    """反映後に期間だけを確定した照会と、扱いを要確認の前回行を、同じ照合から返す。
+
+    使用記録の照合があれば再利用する。ない場合も、今回と前回を併せて取得した照会のうち
+    前回に関わるものだけを、残薬照合と同じ順序で一度だけ評価する。
+    """
+    pid = rx["prescription_id"]
+    sql = _INQ_SELECT + ("WHERE i.patient_id=? AND (i.prescription_id IN (?,?) OR i.reflected_prescription_id IN (?,?)) "
+                         "ORDER BY i.inquiry_id")
+    entries = [dict(row) for row in db.execute(sql, (rx["patient_id"], pid, current, pid, current))]
+    # attach_content_changes は公開用の行から照合値を除く。反映した版の検証には除く前の値が要る。
+    rows = [row.copy() for row in entries if pid in (row["prescription_id"], row["reflected_prescription_id"])]
+    dispensing.attach_content_changes(db, entries, "reflected_prescription_id", "reflected_version")
+    confirmed = _only_confirmed_since(db, rx, entries)
+    if reconciliation:
+        effective = reconciliation["basis"]["effective_after_inquiry"]
+        decisions = (line.get("course_decision") for line in reconciliation["lines"])
+    elif confirmed or any(_answered_before_edit(rx, row) for row in rows):
+        _, _, _, effective, courses, _ = _evaluated_prescription(db, rx["patient_id"], pid, rows)
+        decisions = (course.course_decision for course in courses)
+    else:
+        return entries, set(), {}
+    pending = {n: choice for n, choice in enumerate(decisions, 1) if choice and choice["status"] == "review"}
+    return entries, confirmed.intersection(effective["applied_inquiry_ids"]), pending
 
 
 def conversion_courses(db, rx):
     """Resolve applied and competing inquiries for a scoped candidate, preview or use."""
     patient, pid = rx["patient_id"], rx["prescription_id"]
     rows = _inquiry_rows(db, patient, pid) if rx.get("inquiry_count") != 0 else ()
-    if any(row["status"] in ("reflected", "partial") for row in rows):
+    if any(row["status"] in ("reflected", "partial") or row["category"] == "residual" and row["answered_at"] for row in rows):
         _, original, _, _, courses, _ = _evaluated_prescription(db, patient, pid, rows)
         regimen.check_regimen(courses, original["lines"])
         return courses
