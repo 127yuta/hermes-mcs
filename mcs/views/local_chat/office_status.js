@@ -684,7 +684,7 @@ async function showLocalAI(options = {}) {
   const audioOps = typeof buildAudioOpsPanel === "function" ? buildAudioOpsPanel({
     csrf: () => hc.csrf,
     canOperate: canOperateAudio,
-    onOpenSettings: () => setScreen("office", {section: "settings"}),
+    onOpenSettings: () => current() && setScreen("office", {section: "settings", focusSetting: "core.audio.recording_enabled"}),
     isVisible: () => current(),
     signal: current.signal,
   }) : null;

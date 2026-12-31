@@ -386,6 +386,22 @@ function audioManagerProgressSteps(stage, progress) {
   return list;
 }
 
+// A return to the same numeric recording must still name the same patient and visit or meeting.
+function audioManagerTarget(item) {
+  return [item.audio_id, item.patient_id, item.context_kind, item.visit_id, item.meeting_id].join("/");
+}
+
+function audioManagerReader() {
+  const scope = careScopeGuard();
+  const {login, resident, staffAdmin, tenantAdmin, personalViewer, officeWide} = hc;
+  const staff = hc.user?.staff_id, level = hc.meta?.write_level;
+  const admin = !resident && staffCanManage();
+  let valid = true;
+  return () => valid &&= scope() && hc.login === login && hc.resident === resident && hc.user?.staff_id === staff &&
+    hc.staffAdmin === staffAdmin && hc.tenantAdmin === tenantAdmin && hc.personalViewer === personalViewer &&
+    hc.officeWide === officeWide && hc.meta?.write_level === level && (resident || staffCanManage() === admin);
+}
+
 function buildAudioManagerPanel(options = {}) {
   const {
     apiFn = null,
@@ -393,6 +409,7 @@ function buildAudioManagerPanel(options = {}) {
     onNavigateTarget = null,
     onOpenLocalAI = null,
     initialAudio = null,
+    initialPlace = null,
     initialContext = "",
     initialState = "",
     initialPatient = null,
@@ -412,7 +429,7 @@ function buildAudioManagerPanel(options = {}) {
   const listReads = panelReads(screenSignal);
   const detailReads = panelReads(screenSignal);
   const listLimit = 50;
-  let listOffset = 0;
+  let pendingPlace = initialPlace;
   let allItems = [];
   let counts = {};
   let selectedAudioId = Number.isSafeInteger(Number(initialAudio)) && Number(initialAudio) > 0 ? Number(initialAudio) : null;
@@ -425,7 +442,7 @@ function buildAudioManagerPanel(options = {}) {
   const stacked = globalThis.matchMedia?.("(max-width: 899px)");
   const backToList = el("button", "録音一覧に戻る", "text-button", {
     type: "button",
-    onclick: () => reveal(listHost.querySelector(`[data-audio-id="${selectedAudioId}"]`)),
+    onclick: () => root.focusSelection(),
   });
   function reveal(target) {
     if (!target) return;
@@ -635,13 +652,12 @@ function buildAudioManagerPanel(options = {}) {
   }
 
   async function loadList({append = false} = {}) {
+    if (!isAlive()) return null;
     if (appliedQuery == null) return flushSearch();
+    const resume = pendingPlace;
     const {signal, current: stillCurrent} = listReads.begin(isAlive);
-    if (!append) {
-      listOffset = 0;
-      topStatus.textContent = "録音の一覧を読み込んでいます…";
-    }
-    const query = {limit: listLimit, offset: listOffset};
+    if (!append) topStatus.textContent = "録音の一覧を読み込んでいます…";
+    const query = {limit: listLimit};
     if (contextSelect.value) query.context = contextSelect.value;
     if (stateSelect.value) query.state = stateSelect.value;
     if (Number.isSafeInteger(Number(initialPatient)) && Number(initialPatient) > 0) query.patient = Number(initialPatient);
@@ -649,17 +665,30 @@ function buildAudioManagerPanel(options = {}) {
     if (typeof patientFilter === "function") Object.assign(query, patientFilter());
 
     try {
-      const data = await callApi("hc/audio-recordings", query, signal ? {signal} : {});
-      if (!stillCurrent()) return null;
-      if (!data || !Array.isArray(data.items)) throw new Error("録音の一覧を読み込めませんでした。");
+      // Re-read only as far as the page that held the selection. Do not open
+      // the first row of an intermediate page or retain any old list data.
+      const rows = append ? [...allItems] : [];
+      let data, hasMore;
+      do {
+        data = await callApi("hc/audio-recordings", {...query, offset: rows.length}, signal ? {signal} : {});
+        if (!stillCurrent()) return null;
+        if (!Array.isArray(data?.items)) throw new Error("録音の一覧を読み込めませんでした。");
+        rows.push(...data.items);
+        // counts.total は絞り込み前の件数なので、続きの有無はサーバーの more で決める。
+        hasMore = Boolean(data.more ?? data.has_more);
+      } while (resume?.target && hasMore && data.items.length && rows.length < resume.loaded &&
+        !data.items.some(item => item.audio_id === resume.audio));
       counts = data.counts || {};
-      allItems = append ? [...allItems, ...data.items] : [...data.items];
-      listOffset = allItems.length;
+      allItems = rows;
       topStatus.textContent = "";
-      // counts.total は絞り込み前の件数なので、続きの有無はサーバーの more で決める。
-      const hasMore = Boolean(data.more ?? data.has_more);
+      if (resume) selectedAudioId = resume.audio;
+      pendingPlace = null;
+      const selected = allItems.find(item => item.audio_id === selectedAudioId);
+      const missing = selectedAudioId != null && (!selected || (resume?.target && audioManagerTarget(selected) !== resume.target));
+      if (missing) clearDetail("指定した録音を確認できませんでした。一覧から選び直してください。");
       renderList(hasMore);
-      if (selectedAudioId != null && allItems.some(item => item.audio_id === selectedAudioId)) {
+      if (missing) return data;
+      if (selected) {
         if (!append) await loadDetail(selectedAudioId);
       } else if (!append && allItems.length) {
         await selectRecording(allItems[0].audio_id);
@@ -1087,7 +1116,10 @@ function buildAudioManagerPanel(options = {}) {
     try {
       const data = await callApi("hc/audio-recording", {audio: audioId}, signal ? {signal} : {});
       if (!stillCurrent() || selectedAudioId !== audioId) return null;
-      if (!data || !data.recording) throw new Error("録音の詳細を読み込めませんでした。");
+      const row = allItems.find(item => item.audio_id === audioId);
+      if (data?.recording?.audio_id !== audioId || (row && audioManagerTarget(row) !== audioManagerTarget(data.recording))) {
+        throw new Error("録音の詳細を読み込めませんでした。");
+      }
       const banner = renderDetail(data);
       if (source && stacked?.matches && document.activeElement === source) reveal(banner);
       return data;
@@ -1104,6 +1136,7 @@ function buildAudioManagerPanel(options = {}) {
   searchInput.addEventListener("input", () => {
     if (appliedQuery == null || searchInput.value.trim() === appliedQuery) return;
     appliedQuery = null;
+    pendingPlace = null;
     clearResults();
   });
   const flushSearch = bindDebouncedSearch(searchInput, () => appliedQuery, next => {
@@ -1112,12 +1145,23 @@ function buildAudioManagerPanel(options = {}) {
   }, {delay: 200});
 
   contextSelect.onchange = stateSelect.onchange = () => {
+    pendingPlace = null;
     clearResults();
     return loadList();
   };
   refreshBtn.onclick = () => loadList({append: false});
 
-  root.load = () => loadList({append: false});
+  root.capturePlace = () => {
+    if (pendingPlace) return pendingPlace;
+    const row = allItems.find(item => item.audio_id === selectedAudioId);
+    return {
+      context: contextSelect.value, state: stateSelect.value, patient: initialPatient,
+      q: flushSearch.composing() ? appliedQuery || "" : searchInput.value.trim(),
+      audio: selectedAudioId, target: row && audioManagerTarget(row), loaded: allItems.length,
+    };
+  };
+  root.focusSelection = () => reveal(listHost.querySelector(`[data-audio-id="${selectedAudioId}"]`));
+  root.load = () => loadList();
   root.selectRecording = selectRecording;
   root.dispose = () => {
     flushSearch?.cancel?.();
@@ -1133,17 +1177,32 @@ async function showAudioManager(options = {}) {
   closeDetail();
   markPatient(null);
   shell.heading("録音管理", "訪問・カンファレンスの録音・処理進捗・文字起こし・ローカル要約");
+  const page = officePage("recordings");
+  const explicit = ["audio", "context", "state", "patient", "q"].some(key => Object.hasOwn(options, key));
+  const resume = explicit ? null : page.officePlace?.value;
+  const entry = resume || options;
+  const valid = audioManagerReader();
   const panel = buildAudioManagerPanel({
-    initialAudio: options.audio ?? null,
-    initialContext: options.context || "",
-    initialState: options.state || "",
-    initialPatient: options.patient ?? null,
-    initialQuery: options.q || "",
-    current,
+    initialPlace: resume,
+    initialAudio: entry.audio ?? null,
+    initialContext: entry.context || "",
+    initialState: entry.state || "",
+    initialPatient: entry.patient ?? null,
+    initialQuery: entry.q || "",
+    current: () => current() && valid(),
     signal: current.signal,
   });
-  hcMain(officePage("recordings", panel));
+  page.officePlace = hc.actor ? {valid, capture: panel.capturePlace} : null;
+  page.querySelector(".office-content").append(panel);
+  hcMain(page);
+  // Allow the office switcher to take its normal initial focus first.
+  if (resume?.target) await Promise.resolve();
+  if (!current() || !valid()) return;
+  const origin = document.activeElement;
+  const focus = resume?.target && (origin === document.body || page.contains(origin) && !panel.contains(origin)) &&
+    watchActionFocus(origin, {reading: true, owner: panel});
   await panel.load();
+  if (focus && focus() && current() && valid() && panel.getSelectedAudioId() === resume.audio) panel.focusSelection();
 }
 
 if (typeof officeScreens !== "undefined") {
