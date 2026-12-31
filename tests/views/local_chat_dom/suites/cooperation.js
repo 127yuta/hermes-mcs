@@ -1208,9 +1208,10 @@ async function checkPharmacyOfficeScreen() {
           derivation: "issue_day_substituted", days: 28}}],
       uncomputable: [{patient_id: 3, name: null}]}};
     prep = {patients: [], uncomputable: [{patient_id: 3, name: "範囲外 患者"}]};
-    missing = {items: [{patient_id: 1, name: "合成 花子", prescription_id: 41, issued_on: "2026-11-02", institution: "合成医院"},
+    missing = {items: [{patient_id: 1, name: "合成 花子", prescription_id: 41, version: 3, issued_on: "2026-11-02", institution: "合成医院"},
       {patient_id: 3, name: "範囲外 患者", prescription_id: 42, issued_on: "2026-11-01", institution: ""}], truncated: false, limit: 200};
-    usage = {items: [{patient_id: 1, name: "合成 花子", prescription_id: 41, position: 2, issued_on: "2026-11-02", institution: "合成医院",
+    usage = {items: [{patient_id: 1, name: "合成 花子", prescription_id: 43, version: 5, position: 7, line_number: 2,
+      issued_on: "2026-11-02", institution: "合成医院",
       drug_name: "合成確認錠", dose: "1回1錠", usage: "朝食後"},
     {patient_id: 3, name: "範囲外 患者", prescription_id: 42, position: 1, issued_on: "2026-11-01",
       drug_name: "範囲外の薬", dose: "範囲外の分量", usage: "範囲外の用法"}], truncated: true, limit: 200};
@@ -1289,6 +1290,27 @@ async function checkPharmacyOfficeScreen() {
       sandbox.ledgerPatient = ledger;
     }
     assert.match(content(section("用法の確認")), /合成医院・2行目/);
+    const destinations = [];
+    const originalNavigate = sandbox.setScreen;
+    try {
+      sandbox.setScreen = (name, {patient, section, workTarget, onShown}) => {
+        destinations.push([name, patient, section, workTarget?.prescription, workTarget?.prescriptionVersion, !!onShown]);
+      };
+      const required = section("服用開始の未入力");
+      await button(required, "合成 花子").onclick();
+      await required.querySelector("tbody").children[0].children[1].querySelector("button").onclick();
+      await section("用法の確認").querySelector("tbody").children[0].children[1].querySelector("button").onclick();
+      assert.deepEqual(destinations, [
+        ["patients", 1, "prescriptions", undefined, undefined, false],
+        ["patients", 1, "prescriptions", 41, 3, true],
+        ["patients", 1, "prescriptions", 43, 5, true],
+      ]);
+    } finally {
+      sandbox.setScreen = originalNavigate;
+    }
+    const redelivery = section("連絡先文書の渡し直し候補");
+    assert.ok(redelivery?.querySelector(".contact-doc-redelivery"));
+    assert.ok(!reads.some(([key]) => key === "hc/delivered-documents.redelivery"));
     assert.doesNotMatch(screen, /範囲外 患者/, "a row outside the chosen range keeps the name hidden");
     assert.match(content(section("服用開始の未入力")), /患者ID 3[\s\S]*（選んだ範囲の外）/);
     assert.ok(button(section("用法の確認"), "合成 花子"), "a row inside the range is named");

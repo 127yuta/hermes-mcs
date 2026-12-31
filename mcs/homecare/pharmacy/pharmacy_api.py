@@ -687,7 +687,7 @@ def _read_pending_receipts(db, params, ctx):
 def _read_missing_starts(db, params, ctx):
     clause, values = homecare_links.scope_clause(db, ctx.allowed, "p.patient_id")
     items, truncated = _office_list(db.execute(
-        "SELECT p.patient_id, pa.name, p.prescription_id, p.issued_on, p.institution FROM pharmacy_prescriptions p "
+        "SELECT p.patient_id, pa.name, p.prescription_id, p.version, p.issued_on, p.institution FROM pharmacy_prescriptions p "
         "JOIN patients pa ON pa.patient_id=p.patient_id "
         f"WHERE {prescriptions.EFFECTIVE} AND EXISTS (SELECT 1 FROM pharmacy_prescription_lines l "
         "WHERE l.prescription_id=p.prescription_id AND l.started_on IS NULL) " + clause +
@@ -712,9 +712,12 @@ def _read_pending_periods(db, params, ctx):
 
 def _read_usage_review(db, params, ctx):
     # Historical rows with no kind: keep the original wording and never derive a proposed prescription.
+    # Stored positions may have gaps. Count all lines in this edition, including classified ones.
     clause, values = homecare_links.scope_clause(db, ctx.allowed, "p.patient_id")
     rows, truncated = _office_list(db.execute(
-        "SELECT l.prescription_id, l.position, l.drug_name, l.dose, l.usage, p.patient_id, pa.name, p.issued_on, p.institution "
+        "SELECT l.prescription_id, p.version, l.position, l.drug_name, l.dose, l.usage, p.patient_id, pa.name, "
+        "p.issued_on, p.institution, (SELECT COUNT(*) FROM pharmacy_prescription_lines prior "
+        "WHERE prior.prescription_id=l.prescription_id AND prior.position<=l.position) AS line_number "
         "FROM pharmacy_prescription_lines l JOIN pharmacy_prescriptions p ON p.prescription_id=l.prescription_id "
         "JOIN patients pa ON pa.patient_id=p.patient_id "
         f"WHERE l.line_kind='' AND {prescriptions.EFFECTIVE} " + clause +

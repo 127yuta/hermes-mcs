@@ -352,7 +352,10 @@ function contactDocRedeliveryCard(current, readPart = api, openScoped = null) {
       for (const row of data.items) {
         const allowed = row.patient_name !== null && scopeAllowsPatient(row.patient_id);
         const patientLabel = (allowed && (ledgerPatient(row.patient_id)?.name || row.patient_name)) || `患者ID ${row.patient_id}`;
-        const openDoc = pharmacyPatientOpen(row.patient_id, "requirements");
+        const openDoc = pharmacyPatientOpen(row.patient_id, "requirements", tab => {
+          if (tab !== "edit" || hc.patient !== row.patient_id) return;
+          return hc.page?.querySelector('[data-register-section="requirements"]')?.focusContactDocument?.();
+        });
         const patientCell = el("td");
         patientCell.append(...scopedNodes(patientLabel, allowed, openDoc));
         const infoParts = [
@@ -639,5 +642,13 @@ function pharmacyRequirements(patientId, current, readPart = api) {
   };
   const node = card(title, [choose, part.box], {wide: true});
   node.dataset.registerSection = "requirements";
+  node.focusContactDocument = async () => {
+    const heading = node.querySelector("h3"), signal = heading?.registerFocus;
+    await part.ready;
+    if (!current() || !node.isConnected || !scopeAllowsPatient(patientId) || signal?.aborted ||
+        !heading || heading.registerFocus !== signal || document.activeElement !== heading) return;
+    const target = node.querySelector(".contact-doc-section")?.querySelector("h4");
+    if (target) focusRegisterSection(node, target);
+  };
   return {node, refresh: part.refresh};
 }

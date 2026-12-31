@@ -26,8 +26,8 @@ function inquiryState(row) {
 }
 
 // Opens the register of one patient at one section.
-function pharmacyPatientOpen(patientId, section) {
-  return () => setScreen("patients", {patient: patientId, tab: "edit", section});
+function pharmacyPatientOpen(patientId, section, onShown) {
+  return () => setScreen("patients", {patient: patientId, tab: "edit", section, onShown});
 }
 
 // A prescription is named the way the office reads it: issue date and institution, never an internal number.

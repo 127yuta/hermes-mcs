@@ -1616,15 +1616,34 @@ async function checkContactDocRedeliveryList() {
     assert.match(txt, /患者ID 2[\s\S]*選んだ範囲の外/);
     await button(cardNode, "連絡先文書を開く").onclick();
     assert.deepEqual(JSON.parse(JSON.stringify(moves[0])), ["patients", {patient: 1, tab: "edit", section: "requirements"}]);
+    assert.equal(typeof moves[0][1].onShown, "function");
     cardNode.remove();
 
     // Verify pharmacyRequirements marks its card with registerSection="requirements" for direct return.
     h.answers["hc/pharmacy/requirements"] = () => ({requirements: {
       patient_id: 1, month: "2026-07", monthly_count: 0, monthly_kinds: [], per_kind: {},
       has_count_exception: false, filing: {filed: true}, building_candidates: [], items: [],
+      contact_document: {doc_kind: "pharmacy.emergency_contact_doc", status: "redelivery_candidate", current_version: 3,
+        delivered_version: 1, label: "第3版を確認"},
     }});
     const reqPart = h.run("pharmacyRequirements")(1, () => true);
     assert.equal(reqPart.node.dataset.registerSection, "requirements");
+    document.body.append(reqPart.node);
+    try {
+      const heading = reqPart.node.querySelector("h3");
+      heading.focus();
+      await reqPart.node.focusContactDocument();
+      const documentHeading = reqPart.node.querySelector(".contact-doc-section")?.querySelector("h4");
+      assert.ok(documentHeading, content(reqPart.node));
+      assert.equal(document.activeElement, documentHeading);
+      heading.focus();
+      const delayed = reqPart.node.focusContactDocument();
+      reqPart.node.querySelector("button").focus();
+      await delayed;
+      assert.equal(document.activeElement, reqPart.node.querySelector("button"), "no refocus after another action");
+    } finally {
+      reqPart.node.remove();
+    }
 
     // module_disabled is reported explicitly and not disguised as 0 candidates.
     h.answers["hc/delivered-documents.redelivery"] = () => Promise.reject(Object.assign(new Error("disabled"), {status: 400, code: "module_disabled"}));

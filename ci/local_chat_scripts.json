@@ -10403,6 +10403,9 @@
     "record_forms.js": [
      "canWriteNonclinical"
     ],
+    "patient_register.js": [
+     "focusRegisterSection"
+    ],
     "pharmacy_parts.js": [
      "pharmacyPart",
      "pharmacyPatientOpen",
@@ -12291,6 +12294,7 @@
     "officeDayInput",
     "officeListCut",
     "officeListProblem",
+    "officePrescriptionCell",
     "overdueCard",
     "pharmacyFollowup",
     "pharmacyFollowupCards",
@@ -12426,6 +12430,7 @@
      "coveragePeriods"
     ],
     "pharmacy_requirements.js": [
+     "contactDocRedeliveryCard",
      "pharmacyRequirements"
     ],
     "pharmacy_brief_digest.js": [
