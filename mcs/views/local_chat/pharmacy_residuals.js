@@ -654,6 +654,10 @@ function residualCorrection(row) {
           "今の使用記録を再読み込みしてください。");
       }
       result.replaceChildren(...(usage ? facts.items.filter(item => !usage.includes(item)) : facts.items));
+      // Only the verified original connects the editor's ordinal to a saved prescription row.
+      const continuation = pharmacyContinuation({patient, prescription, version, position: line.position},
+        () => current() && form.entryResume.ready(), {drug: line.drug_name});
+      if (continuation) result.append(continuation);
       if (split && facts.canEstimate && grid.canSplit()) {
         const offer = residualCourseControl(rx, ordinal, () => current() && originalSchedule() && grid.canSplit(),
           null, null, data);
@@ -1019,6 +1023,7 @@ function residualCourseControl(rx, position, current, answer, invalidate, eviden
     if (request.days !== offer.requested_days && offer.status === "proposed")
       report.append(el("p", "回答で入力した" + request.days + "日分と依頼案が異なります。", "hc-caution"));
     const options = el("div", null, "", {role: "radiogroup", "aria-label": name + "　回答後の扱い"});
+    let continuation;
     for (const [action, text] of Object.entries(residualActions)) {
       const period = offer.periods[action];
       if (!period) continue;
@@ -1030,6 +1035,11 @@ function residualCourseControl(rx, position, current, answer, invalidate, eviden
         invalidate();
         chosen = {period, entry: {course_action: action, course_revision: offer.revision,
           ...(request.item_key && {item_key: request.item_key})}};
+        continuation?.remove();
+        continuation = pharmacyContinuation({patient: offer.patient_id, prescription: offer.prescription_id,
+          version: offer.version, position: answer.storedPosition, through: period.course.ended_on},
+          () => live() && chosen?.period === period && rx.version === offer.version, {drug: offer.drug_name});
+        if (continuation) report.append(continuation);
       });
       const [course, supply] = residualPeriods(period);
       options.append(el("label", null, "rx-batch-check", pick,
@@ -1188,7 +1198,8 @@ function residualSplitFields({row, grid, rx, sources, item, title, current, pane
     const input = el("input", null, "", {type: "text", inputMode: "numeric", autocomplete: "off"});
     const days = () => /^[1-9]\d{0,2}$/.test(input.value.trim()) && Number(input.value) < line.days ? Number(input.value) : null;
     const offer = item.category === "residual" && residualCourseControl(rx, position,
-      () => current() && grid.canSplit() && !form.rxComposing, {item, days, group: row.amountRow.id + "-supply-" + position}, invalidate);
+      () => current() && grid.canSplit() && !form.rxComposing,
+      {item, days, storedPosition: prepared.positions[position - 1], group: row.amountRow.id + "-supply-" + position}, invalidate);
     input.addEventListener("change", event => event.stopPropagation());
     input.addEventListener("input", event => {
       event.stopPropagation?.();

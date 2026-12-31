@@ -460,6 +460,57 @@ async function checkCourseAfterSave() {
     /照会の回答か反映先を確認/, /訂正時の選択|照会の回答が変わっています/);
 }
 
+const careRoute = "hc/pharmacy/discharge";
+const continuationChecks = area => area.querySelectorAll("details").filter(node =>
+  /^この薬の継続を確認/.test(node.querySelector("summary")?.textContent));
+const continuationReply = (rx, through = null) => ({patient_id: 1, prescription_id: 7, version: 3,
+  position: 4, drug_name: rx.lines[0].drug_name, through, revision: "care", items: [
+    {scope: "linked", positions: [4], timing: "morning", starts_on: "2026-11-21", ends_on: "2026-11-22",
+      reasons: ["overnight"], hold: true, destination: "discharge", reference: {absence_id: 8, version: 2}}]});
+
+async function checkCorrectionContinuation() {
+  const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
+  try {
+    const rx = rxPreviousRecord(), form = h.run("rxForm")(1, rx, () => assert.fail("read only"));
+    document.body.append(form);
+    await settle();
+    button(form, "処方内容").click();
+    const [first] = form.grid.rows(), area = first.moreBox, before = form.grid.collect().lines;
+    first.openMore();
+    const load = button(area, "残薬調整を確認");
+    assert.equal(continuationChecks(area).length, 0);
+    const bad = h.answers[route] = evidence(rx);
+    bad.reconciliation.basis.original_prescription.lines[1].position = 4;
+    await load.onclick();
+    assert.equal(continuationChecks(area).length, 0);
+    h.answers[route] = evidence(rx);
+    await load.onclick();
+    assert.equal(continuationChecks(area).length, 1);
+    assert.ok(!h.reads.some(([path]) => path === careRoute));
+    const [check] = continuationChecks(area), start = h.reads.length;
+    h.answers[careRoute] = continuationReply(rx);
+    check.open = true;
+    await check.ontoggle();
+    assert.deepEqual(h.reads.slice(start), [[careRoute, {patient: 1, part: "care-transitions", prescription: 7, version: 3, position: 4}]]);
+    assert.match(content(check), /対象薬.*見本錠A 5mg（4行目）.*外泊/s);
+    assert.doesNotMatch(content(check), /見本錠B/);
+    for (const [owner, key, replacement] of [[rx, "version", 4], [h.model, "patient", 2],
+      [h.model.staff[0], "qualifications", []], [first.inputs.drug_code, "value", rx.lines[1].drug_code]]) {
+      const value = owner[key];
+      let finish;
+      h.answers[careRoute] = () => new Promise(resolve => {finish = resolve;});
+      const pending = check.ontoggle();
+      owner[key] = replacement;
+      finish(continuationReply(rx));
+      await pending;
+      assert.doesNotMatch(content(check), /外泊|対象薬/);
+      owner[key] = value;
+    }
+    assert.deepEqual(form.grid.collect().lines, before);
+    assert.deepEqual(h.posts, []);
+  } finally {document.activeElement = prior; h.restore();}
+}
+
 async function checkResidualCourse() {
   const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
   const rx = rxPreviousRecord();
@@ -526,7 +577,21 @@ async function checkResidualCourse() {
       options().forEach((o, i) => {o.checked = n === i;});
       options()[n].dispatchEvent(new StubEvent("change"));
     };
+    const periodChecks = () => continuationChecks(check.parentNode);
+    assert.equal(periodChecks().length, 0);
+    choose(1);
+    assert.ok(!h.reads.some(([path]) => path === careRoute));
+    const [checkPeriod] = periodChecks(), writes = h.posts.length;
+    h.answers[careRoute] = continuationReply(rx, short.ended_on);
+    checkPeriod.open = true;
+    await checkPeriod.ontoggle();
+    assert.deepEqual(h.reads.filter(([path]) => path === careRoute), [[careRoute,
+      {patient: 1, part: "care-transitions", prescription: 7, version: 3, position: 4, through: short.ended_on}]]);
+    assert.match(content(checkPeriod), /見本錠A 5mg（4行目）.*外泊/s);
+    assert.equal(h.posts.length, writes);
     choose(0);
+    assert.ok(!area.contains(checkPeriod));
+    assert.doesNotMatch(content(area), /外泊/);
     const split = splitResponse(rx), next = split.data.rp_split.plan.lines[0];
     h.writes[preview] = () => split;
     const compare = button(area, "変更前後を比較");
@@ -2087,6 +2152,7 @@ async function checkScheduleEvidence() {
 }
 
 module.exports = [whenPharmacy(collected("1783 残薬の使用・交付案と照会後の日数の試算を区別", checkScheduleEvidence)),
+  whenPharmacy(collected("N02 訂正元の保存行を確認後に継続を照合し、権限・患者・版・薬の変更で破棄", checkCorrectionContinuation)),
   whenPharmacy(collected("残薬の照会と訪問記録を必要なときだけ版を照合して読む", checkResidualReferences)),
   whenPharmacy(collected("残薬の非交付と未知の理由をそれぞれ残す", () =>
     checkDeliveryReview({route: "prior_inquiry", reasons: ["zero_delivery", "new_reason"], not_dispensed: true},

@@ -189,15 +189,21 @@ function continuationSource(item, patient, original) {
 // Nothing is kept: opening reads again, and an original is read only after the same check is still current.
 // The result is null when a saved identifier is missing, so test it before appending.
 function pharmacyContinuation({patient, prescription, version, position = null, through = "", current: compared = null}, active,
-    {lines = [], origin = null} = {}) {
+    {lines = [], origin = null, drug = null} = {}) {
   const id = value => Number.isSafeInteger(value) && value > 0;
-  if (![patient, prescription, version].every(id) || position !== null && !id(position) ||
+  if (![patient, prescription, version].every(id) || (position === null ? origin || drug !== null || !lines.length : !id(position)) ||
+      drug !== null && (typeof drug !== "string" || !drug.trim()) ||
       compared && (!id(compared.prescription_id) || !id(compared.version) || compared.prescription_id === prescription)) return null;
   const params = {patient, part: "care-transitions", prescription, version, ...(position && {position}), ...(through && {through}),
     ...(compared && {current: compared.prescription_id, current_version: compared.version})};
-  const label = position ? "この薬の継続を確認" : "前回の薬の継続を確認";
-  const names = new Map(lines.map(line => [line.position, line.drug_name]));
-  return pharmacyReadPanel(patient, label, async (reload, valid, summary, original) => {
+  const label = position ? ["この薬の継続を確認", drug, through && through + "まで"].filter(Boolean).join("　") : "前回の薬の継続を確認";
+  const matches = data => data?.patient_id === patient && data.prescription_id === prescription && data.version === version &&
+    (data.position ?? null) === position && (data.through || "") === through &&
+    (data.current?.prescription_id ?? null) === (params.current ?? null) &&
+    (data.current?.version ?? null) === (params.current_version ?? null) &&
+    typeof data.revision === "string" && data.revision.trim() &&
+    (!position || typeof data.drug_name === "string" && data.drug_name.trim() && (!drug || data.drug_name === drug));
+  const panel = pharmacyReadPanel(patient, label, async (reload, valid, summary, original) => {
     const stop = (state, text) => {
       if (valid()) summary.textContent = label + "　" + state;
       return el("p", text, "state-note", {role: "alert"});
@@ -209,12 +215,12 @@ function pharmacyContinuation({patient, prescription, version, position = null, 
       if (error?.code === "version_conflict") return stop("処方が変わりました", "処方の版が変わりました。画面を更新して、処方を選び直してください。");
       throw error;
     }
-    const known = n => names.has(n) && (!position || n === position);
-    if (data.patient_id !== patient || data.prescription_id !== prescription || data.version !== version ||
-        (data.position ?? null) !== position || (data.through || "") !== through ||
-        (data.current?.prescription_id ?? null) !== (compared?.prescription_id ?? null) ||
-        (data.current?.version ?? null) !== (compared?.version ?? null) || !data.revision || !Array.isArray(data.items) ||
-        data.items.some(item => !item.reference || !Array.isArray(item.reasons) || !item.positions?.length || !item.positions.every(known))) {
+    // Discharge details are free text. The prescription's own name belongs to the checked edition and stored row.
+    const names = position ? new Map([[position, data?.drug_name]]) : new Map(lines.map(line => [line.position, line.drug_name]));
+    if (!matches(data) || !Array.isArray(data.items) ||
+        data.items.some(item => !item?.reference || !["linked", "unknown"].includes(item.scope) || typeof item.hold !== "boolean" ||
+          !Array.isArray(item.reasons) || !Array.isArray(item.positions) ||
+          !item.positions.length || !item.positions.every(n => names.has(n)))) {
       return stop("照合できません", "処方の行を照合できません。画面を更新して、処方を選び直してください。");
     }
     // Without a proposed end the server holds every course. That is how this check was asked, not a finding about the drug.
@@ -222,6 +228,7 @@ function pharmacyContinuation({patient, prescription, version, position = null, 
       .filter(item => item.reasons.length)
       .sort((a, b) => Number(b.hold) - Number(a.hold) || Number(a.scope === "unknown") - Number(b.scope === "unknown"));
     const box = el("div", null, "previsit-lines");
+    if (position) box.append(el("p", `処方 ${prescription} ・ 第${version}版 ・ ${position}行目　${data.drug_name}`, "hc-quiet"));
     if (!through) box.append(el("p", "今回の終了日を指定せずに照合しています。", "hc-quiet"));
     if (!items.length) box.append(el("p", "入退院・外泊・入退居・現物の記録に、確認が必要なものは見つかりません。"));
     for (const item of items) {
@@ -240,13 +247,19 @@ function pharmacyContinuation({patient, prescription, version, position = null, 
         ["今回の処方の初回", starts],
         ["元の記録", own ? "この退院記録" : source ? null : "参照先を確認できません"],
       ]), own || !source ? null : pharmacyEvidence(source[0], async () => {
-        await original("hc/pharmacy/discharge", {...params, revision: data.revision});
+        const checked = await original("hc/pharmacy/discharge", {...params, revision: data.revision});
+        if (!matches(checked) || checked.revision !== data.revision || checked.drug_name !== data.drug_name) {
+          reload.hold("照合の根拠が変わりました。処方を確認し直してください。");
+          return null;
+        }
         const node = await source[1]();
         return valid() ? node : null;
       }, reload)));
     }
     return box;
   }, {current: active, loading: "入退院・外泊・現物の記録と照合しています…", failure: "継続の確認に必要な記録を読み込めませんでした。"});
+  bindDisclosureEscape(panel);
+  return panel;
 }
 
 const HANDOFF_STATES = {
@@ -387,8 +400,7 @@ function dischargeList(patient, current, data, reload, original) {
           !rx.voided_at && rx.version === line.prescription_version ? rxSummary(rx) : null;
       }, reload));
       const continuation = pharmacyContinuation({patient, prescription: line.prescription_id,
-        version: line.prescription_version, position: line.position}, current,
-      {lines: [{position: line.position, drug_name: line.details.drug}], origin: line});
+        version: line.prescription_version, position: line.position}, current, {origin: line});
       if (continuation) row.append(continuation);
       if (line.version > 1) row.append(history(line));
       if (editable && (line.state === "unchecked" || dischargeClinical())) row.append(dischargeEditor(patient, current, reload, header, line));

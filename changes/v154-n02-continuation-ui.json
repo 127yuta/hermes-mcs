@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "薬の継続を確認するときに、処方に記録された薬名と行を表示",
+  "summary": "退院明細の薬名が処方と異なる場合も、処方に記録された薬名・版・行番号で照合結果を示します。前回の定期薬を保留した理由や服用期間の訂正からも、対象の薬を開いたときだけ入退院・外泊・入退居などの記録を確認できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "処方や保存行を特定できない場合は、ほかの薬に結果を表示しません。",
+    "訂正で服用期間を選んだ場合は、その終了日までを照合します。照合だけで処方・残薬・照会を変更することはありません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_discharge.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_residuals.js"
+  ]
+}
