@@ -20,6 +20,7 @@ from pharmacy_expected import (checked_line_timings, line_timings, resolve_line_
                                schedule_due, schedule_interval, timing_bounds, timing_schedules)
 from pharmacy_instruction_fields import WEEKDAYS
 from pharmacy_instructions import course_line_keys, positions as instruction_positions
+from pharmacy_onetime_packaging import blocks_previous
 from pharmacy_medication_changes import (CARE_TRANSFER, SLOTS, dose_changes, load_courses, product,
                                          reference_conflict, source_editions, timings_match)
 from pharmacy_paper_lifecycle import traced_lines
@@ -661,10 +662,21 @@ def _lineage_holds(events, decisions, day, slot, index, row, at):
 
 
 def copied_outlook(db, record, draft, *, editing):
-    """登録前の案にも、写し元の先にある指示と、現行版で明示された転院だけを引き継ぐ。"""
-    key, patient = record["prescription_id"], record["patient_id"]
-    courses = _active(db, patient, {key})
-    if key not in courses or courses[key]["version"] != record["version"] or courses[key].get("voided_at"):
+    """登録前の案にも、写し元の先にある指示と、現行版で明示された転院だけを引き継ぐ。
+
+    record は訂正前の版か写し元。手入力の新規は None で、継続の確認が指す行だけを辿る。
+    戻り値は下書きの行番号で、発効日と要確認の行を返す。
+    """
+    # 下書きを一つの版として、保存済みの版と同じ系譜の照合に通す。
+    edition = dict(draft, prescription_id=0, version=1)
+    referenced_ids = {ref["prescription_id"] for refs in history.continuations(edition).values()
+                      for ref, _ in refs if ref and ref["prescription_id"]}
+    key = record and record["prescription_id"]
+    if not key and not referenced_ids:
+        return {}, set()
+    patient = draft["patient_id"]
+    courses = _active(db, patient, referenced_ids | ({key} if key else set()))
+    if key and (key not in courses or courses[key]["version"] != record["version"] or courses[key].get("voided_at")):
         return {}, set()
     if not history.readable_changes(courses):
         # 既存の注意と明細を残す。読めない記録から転院や中止を推定しない。
@@ -673,24 +685,26 @@ def copied_outlook(db, record, draft, *, editing):
     if editing:
         # 当該処方の指定は下書きが正。訂正で撤回した発効日を旧版から戻さない。
         transfers.pop(key, None)
-    if not transfers and not record.get("copied_from"):
+    if not transfers and not (record and record.get("copied_from")):
         return {}, set()
     recorded, referenced = _events(db, patient, courses)
     editions = {**referenced, **{(k, rx["version"]): rx for k, rx in courses.items()}}
-    trace = history.check_copied_rows(db, courses[key], recorded, editions, transfers=transfers)
+    preset = (("linked", courses[key], history.draft_links(courses[key], edition), False) if key
+              else ("end", None, None, False))
+    trace = history.check_copied_rows(db, edition, recorded, editions, transfers=transfers, preset=preset,
+                                      own={key} if key else ())
     held = set(trace.held)
     if trace.stops:
         on = draft["issued_on"]
         _, events, decisions = next(_period_decisions(courses, recorded, referenced, [on]))
         for position, index, old, slot, at in trace.stops:
-            if _lineage_holds(events, decisions, on, slot, index, old, at):
+            item, before = recorded[index]["item"], recorded[index]["before"]
+            # 見通しは次回の話なので、中止などは直接の写し元と同じく発効日が先でも要確認にする。
+            named = _key(before) == old and blocks_previous(item, restoring=True) and (
+                slot is None or not item.get("timings") or slot in item["timings"])
+            if named or _lineage_holds(events, decisions, on, slot, index, old, at):
                 held.add(position)
-    if not trace.transfers and not held:
-        return {}, set()
-    previous, current = copying.registered_lines(record), copying.registered_lines(draft)
-    links = history._copy_links(previous, current, draft)
-    dates = {n: trace.transfers[pos].starts_on for n, pos in enumerate(links, 1) if pos in trace.transfers}
-    return dates, {n for n, pos in enumerate(links, 1) if pos in held}
+    return {n: transfer.starts_on for n, transfer in trace.transfers.items()}, held
 
 
 def _copy_warning(ref, event, slot, overlaps, index, reason):
