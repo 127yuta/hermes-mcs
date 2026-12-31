@@ -24,6 +24,7 @@ const operationErrors = {
   access_log_unavailable: "操作を記録できないため実行できません。",
   admin_required: "この操作は管理者だけができます。",
   connection_lost: "サーバーに接続できませんでした。結果は一覧の再読込で確認してください。",
+  cursor_scope_or_generation_changed: "一覧の基準が変わりました。最初から読み込み直してください。",
   error_403: "この操作は今は使えません。職員としてログインしているか確かめてください。",
 };
 function operationErrorText(error) {
@@ -197,7 +198,7 @@ function offerRoomScopeReturn(back, {listName, className, sameOperator, returnTo
   host.prepend(banner);
 }
 // Both links return to the applied filter, even when the room already belongs to the displayed scope.
-function opsRequestAllRow(item, filter, fromList) {
+function opsRequestAllRow(item, filter, fromList, place = () => ({})) {
   const allowed = scopeAllowsProject(item.project_id);
   const link = (label, open) => {
     const button = el("button", allowed ? label : "全体に切り替えて開く", allowed ? "hc-toggle" : "text-button", {type: "button"});
@@ -205,7 +206,7 @@ function opsRequestAllRow(item, filter, fromList) {
       if (!button.isConnected || !fromList() || !opsAvailable()) return;
       const {view, mode, scope, user, actor, readOnly, enabled} = hc;
       const back = {tab: "requests", scope, scopeName: scopeLabel(), user, actor, readOnly, enabled,
-        filter, requestId: item.request_id, projectId: item.project_id};
+        filter, requestId: item.request_id, projectId: item.project_id, status: item.status, ...place()};
       if (!allowed && !await applyScope("all", {current: fromList})) return;
       if (hc.view !== view || hc.mode !== mode || !button.isConnected || !opsSameOperator(back) ||
           hc.scope !== (allowed ? scope : "all")) return;
@@ -254,13 +255,20 @@ function opsRequestsAllCard(current, returnTarget = null) {
   const form = el("form", null, "hc-inline ops-requests-filter");
   form.append(el("span", "状態", "hc-quiet"), status, mineLabel, assignee, show);
   const filterState = el("p", "", "hc-quiet ops-filter-state", {role: "status"});
-  const box = el("div");
+  const box = el("div"), list = el("div"), tail = el("div");
   let turn = 0;
   let filterEdits = 0;
   let applied = null;
-  let pendingReturn = returnTarget?.requestId != null
-    ? {requestId: returnTarget.requestId, projectId: returnTarget.projectId}
-    : null;
+  let rows = [];
+  let pagesLoaded = 0;
+  let nextCursor = null;
+  let legacyTruncated = false;
+  let loadingMore = false;
+  let moreError = null;
+  let returnRestore = null;
+  let listMounted = false;
+  let initialReturn = returnTarget?.requestId != null ? {...returnTarget} : null;
+  let pendingTarget = null;
   const currentFilter = () => ({
     status: status.value,
     mine: mine.checked,
@@ -310,36 +318,192 @@ function opsRequestsAllCard(current, returnTarget = null) {
     }
     updateFilterState();
   };
-  const load = async () => {
+  const requestKey = item => `${item.project_id}:${item.request_id}`;
+  const routeFor = (filter, cursor = null) => {
+    const params = new URLSearchParams();
+    if (filter.status) params.set("status", filter.status);
+    if (filter.mine) params.set("mine", "1");
+    else if (filter.assignee) params.set("assignee", filter.assignee);
+    params.set("limit", "100");
+    if (cursor) params.set("cursor", cursor);
+    return `api/ops/requests-all?${params}`;
+  };
+  function drawTail(currentList) {
+    tail.replaceChildren();
+    if (loadingMore) {
+      tail.append(el("p", "続きの依頼を読み込んでいます…", "hc-quiet", {role: "status"}));
+      return;
+    }
+    if (moreError) {
+      const changed = moreError?.message === "cursor_scope_or_generation_changed";
+      const problem = readProblem(changed ? "一覧の基準が変わりました。" : "続きの依頼を読み込めませんでした。",
+        {message: operationErrorText(moreError)}, null, currentList);
+      const retry = el("button", changed ? "最初から読み込む" : "もう一度読み込む", "text-button");
+      bindReadButton(retry, async () => {
+        if (changed) {
+          if (returnRestore?.target) pendingTarget = returnRestore.target;
+          await load({useApplied: true});
+          return;
+        }
+        const automatic = Boolean(returnRestore);
+        const ok = await loadMore(currentList, {automatic});
+        if (ok && returnRestore) await continueReturn(currentList);
+      }, currentList);
+      problem.append(retry);
+      tail.append(problem);
+      return;
+    }
+    if (nextCursor) {
+      const more = el("button", "続きを表示", "text-button output-more", {type: "button"});
+      more.onclick = () => loadMore(currentList);
+      tail.append(more);
+      return;
+    }
+    if (legacyTruncated) {
+      tail.append(el("p", "100件を超えたため一部だけ表示しています。状態や担当で絞り込んでください。", "state-note"));
+    }
+  }
+  function appendPage(data, currentList) {
+    const seen = new Set(rows.map(row => row.key));
+    const added = [];
+    for (const item of data.items || []) {
+      if (!Number.isSafeInteger(item.project_id) || item.request_id == null) continue;
+      const key = requestKey(item);
+      if (seen.has(key)) continue;
+      const index = rows.length;
+      const node = opsRequestAllRow(item, applied, currentList, () => ({
+        loadedCount: rows.length, pagesLoaded, requestIndex: index,
+      }));
+      const row = {key, item, node, index};
+      rows.push(row);
+      seen.add(key);
+      added.push(row);
+    }
+    if (!listMounted) {
+      const empty = rows.length ? [] : [el("p", "この条件の依頼はありません。", "hc-quiet")];
+      list.replaceChildren(...rows.map(row => row.node), ...empty);
+      box.replaceChildren(list, tail);
+      listMounted = true;
+    } else if (added.length) {
+      list.append(...added.map(row => row.node));
+    }
+    pagesLoaded++;
+    nextCursor = data.truncated && typeof data.next_cursor === "string" && data.next_cursor ? data.next_cursor : null;
+    legacyTruncated = Boolean(data.truncated) && !nextCursor;
+    moreError = null;
+    drawTail(currentList);
+    return added;
+  }
+  async function loadMore(currentList, {automatic = false} = {}) {
+    if (!nextCursor || loadingMore || !currentList()) return false;
+    const cursor = nextCursor, editTurn = filterEdits;
+    loadingMore = true;
+    moreError = null;
+    drawTail(currentList);
+    let data;
+    try {
+      data = await operationsGet(routeFor(applied, cursor));
+    } catch (error) {
+      if (!currentList()) return false;
+      loadingMore = false;
+      if (error?.message === "cursor_scope_or_generation_changed" && returnRestore && (returnRestore.restarts || 0) < 1) {
+        await load({useApplied: true, restore: {...returnRestore, restarts: (returnRestore.restarts || 0) + 1}});
+        return false;
+      }
+      moreError = error;
+      drawTail(currentList);
+      return false;
+    }
+    if (!currentList()) return false;
+    loadingMore = false;
+    const added = appendPage(data, currentList);
+    if (!automatic && added.length && filterEdits === editTurn) {
+      const first = added[0].node;
+      first.tabIndex = -1;
+      first.focus({preventScroll: true});
+      first.scrollIntoView({block: "nearest", inline: "nearest"});
+    }
+    return true;
+  }
+  function finishReturn(currentList, settleFocus, editTurn) {
+    const target = returnRestore?.target;
+    if (!target) return;
+    returnRestore = null;
+    const matched = rows.find(row => row.item.request_id === target.requestId && row.item.project_id === target.projectId);
+    const active = ["open", "in_progress"];
+    const completed = Boolean(matched && active.includes(target.status) && !active.includes(matched.item.status));
+    let focusTarget = null;
+    if (matched && !completed) {
+      matched.node.classList.add("register-search-hit");
+      matched.node.querySelector(".request-head")?.append(el("span", "元の依頼", "hit-reason"));
+      if (target.status && matched.item.status !== target.status) {
+        matched.node.querySelector(".request-head")?.append(el("span", "状態が変わりました", "hit-reason"));
+      }
+      matched.node.tabIndex = -1;
+      focusTarget = matched.node;
+    } else {
+      const missing = el("p", completed
+        ? "元の依頼は完了または対象外の状態に変わっています。"
+        : "元の依頼は現在の条件の取得済み範囲に見つかりませんでした。状態や期限が変わった可能性があります。",
+        "state-note", {role: "status"});
+      missing.tabIndex = -1;
+      const at = Number.isSafeInteger(target.requestIndex) ? Math.max(0, Math.min(target.requestIndex, rows.length)) : rows.length;
+      if (!rows.length) list.replaceChildren(missing);
+      else if (rows[at]) rows[at].node.before(missing);
+      else list.append(missing);
+      focusTarget = missing;
+    }
+    const canFocus = settleFocus();
+    if (focusTarget && box.isConnected && canFocus && filterEdits === editTurn) {
+      focusTarget.focus({preventScroll: true});
+      focusTarget.scrollIntoView({block: "center", inline: "nearest"});
+    }
+  }
+  async function continueReturn(currentList, settleFocus = returnRestore?.settleFocus, editTurn = returnRestore?.editTurn) {
+    while (returnRestore && nextCursor && pagesLoaded < returnRestore.wantedPages) {
+      const ok = await loadMore(currentList, {automatic: true});
+      if (!ok || !currentList()) return;
+    }
+    if (returnRestore && (pagesLoaded >= returnRestore.wantedPages || !nextCursor)) {
+      finishReturn(currentList, settleFocus, editTurn);
+    }
+  }
+  const load = async (options = null) => {
     if (!current()) return;
     const now = ++turn;
     const currentList = () => turn === now && current() && box.isConnected;
-    const requested = currentFilter();
-    const targetReturn = pendingReturn;
-    pendingReturn = null;
-    const editTurn = filterEdits;
+    const restart = options && typeof options === "object" ? options.restore || null : null;
+    const useApplied = Boolean(options && typeof options === "object" && options.useApplied && applied);
+    const requested = useApplied ? {...applied} : currentFilter();
+    const targetReturn = restart?.target || initialReturn || pendingTarget;
+    initialReturn = null;
+    pendingTarget = null;
+    const editTurn = restart?.editTurn ?? filterEdits;
     const origin = document.activeElement;
     const alreadyInFilter = Boolean(origin && origin !== document.body && form.contains(origin));
-    const finishFocus = targetReturn && returnTarget.allowFocus !== false && !alreadyInFilter
+    const finishFocus = !restart && targetReturn && returnTarget.allowFocus !== false && !alreadyInFilter
       ? watchActionFocus(origin, {reading: true}) : null;
     let focusSettled = false;
-    const settleFocus = () => {
+    const settleFocus = restart?.settleFocus || (() => {
       if (!finishFocus || focusSettled) return false;
       focusSettled = true;
       return finishFocus();
-    };
+    });
+    rows = [];
+    pagesLoaded = 0;
+    nextCursor = null;
+    legacyTruncated = false;
+    loadingMore = false;
+    moreError = null;
+    returnRestore = null;
+    listMounted = false;
     box.replaceChildren(el("p", "依頼を読み込んでいます…", "hc-quiet", {role: "status"}));
-    const params = new URLSearchParams();
-    if (requested.status) params.set("status", requested.status);
-    if (requested.mine) params.set("mine", "1");
-    else if (requested.assignee) params.set("assignee", requested.assignee);
-    params.set("limit", "100");
     try {
       let data;
-      try {data = await operationsGet(`api/ops/requests-all?${params}`);}
+      try {data = await operationsGet(routeFor(requested));}
       catch (error) {
         if (!currentList()) return;
-        if (targetReturn) pendingReturn = targetReturn;
+        if (targetReturn) pendingTarget = targetReturn;
         // operationsGet errors carry internal codes as their message; show the reader-facing text.
         box.replaceChildren(readProblem("依頼の一覧を読み込めませんでした。", {message: operationErrorText(error)}, load));
         return;
@@ -347,46 +511,17 @@ function opsRequestsAllCard(current, returnTarget = null) {
       if (!currentList()) return;
       applied = requested;
       updateFilterState();
-      const items = (data.items || []).filter(item => Number.isSafeInteger(item.project_id) && item.request_id != null);
-      const nodes = [];
-      let matchedRow = null;
-      if (!items.length) nodes.push(el("p", "この条件の依頼はありません。", "hc-quiet"));
-      for (const item of items) {
-        const row = opsRequestAllRow(item, applied, currentList);
-        if (targetReturn && item.request_id === targetReturn.requestId && item.project_id === targetReturn.projectId) {
-          matchedRow = row;
-        }
-        nodes.push(row);
-      }
-      if (data.truncated) nodes.push(el("p", "100件を超えたため一部だけ表示しています。状態や担当で絞り込んでください。", "state-note"));
-      let focusTarget = null;
+      appendPage(data, currentList);
       if (targetReturn) {
-        if (matchedRow) {
-          matchedRow.classList.add("register-search-hit");
-          matchedRow.querySelector(".request-head")?.append(el("span", "元の依頼", "hit-reason"));
-          matchedRow.tabIndex = -1;
-          focusTarget = matchedRow;
-        } else {
-          const missing = el("p", data.truncated
-            ? "元の依頼は先頭100件の範囲に見つかりませんでした。状態や担当で絞り込んで確認してください。"
-            : "元の依頼は現在の条件の一覧に見つかりませんでした。状態が変わった可能性があります。",
-          "state-note", {role: "status"});
-          missing.tabIndex = -1;
-          nodes.unshift(missing);
-          focusTarget = missing;
-        }
-      }
-      box.replaceChildren(...nodes);
-      const canFocus = settleFocus();
-      if (focusTarget && box.isConnected && canFocus && filterEdits === editTurn) {
-        focusTarget.focus({preventScroll: true});
-        focusTarget.scrollIntoView({block: "center", inline: "nearest"});
+        returnRestore = restart || {target: targetReturn, wantedPages: Math.max(1, targetReturn.pagesLoaded || 1),
+          settleFocus, editTurn, restarts: 0};
+        await continueReturn(currentList, settleFocus, editTurn);
       }
     } finally {
       settleFocus();
     }
   };
-  form.onsubmit = event => {event.preventDefault(); pendingReturn = null; load();};
+  form.onsubmit = event => {event.preventDefault(); initialReturn = null; pendingTarget = null; load();};
   return {node: card("MCS依頼の一覧", [
     el("p", "すべての患者の依頼を横断で確認します。依頼の作成と編集は、患者ごとの依頼一覧から行います。", "hc-note"),
     form, filterState, box], {wide: true}), load};

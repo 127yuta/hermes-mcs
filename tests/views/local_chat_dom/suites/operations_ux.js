@@ -3182,7 +3182,7 @@ async function checkNotificationOperationsScreen() {
         requestId: 502, projectId: 202},
     });
     await tick();
-    assert.match(content(document.activeElement), /元の依頼は現在の条件の一覧に見つかりませんでした/);
+    assert.match(content(document.activeElement), /元の依頼は現在の条件の取得済み範囲に見つかりませんでした/);
     returnMissing = false;
 
     // Starting to edit filters while the return list is still loading must not lose focus when load() finishes.
@@ -3365,6 +3365,175 @@ async function checkNotificationOperationsScreen() {
     Object.assign(room, {project, openPatient, panel, observationReader, lastProject});
     Object.assign(home, {resident, csrf, user, staffAdmin, readOnly, actor, scope, scopeResolved, mode, patientView, enabled,
       navLoaded, navCounts, editorDrafts});
+  }
+}
+
+// Cross-patient MCS requests page through cursor pages without duplicating rows or losing the return target.
+async function checkOperationsRequestPagination() {
+  const run = code => vm.runInContext(code, sandbox);
+  const home = run("hc"), {resident, csrf, user, staffAdmin, readOnly, actor, scope, scopeResolved, mode, patientView, enabled, page} = home;
+  const room = run("state"), {project, openPatient, panel, observationReader, lastProject} = room;
+  const prevFetch = sandbox.fetch, prevSetScreen = sandbox.setScreen, prevOpenLinkedPatient = sandbox.openLinkedPatient;
+  const tick = async () => {for (let i = 0; i < 50; i++) await Promise.resolve();};
+  const makeItems = count => Array.from({length: count}, (_, index) => {
+    const id = index + 1;
+    return {request_id: id, project_id: id === 101 ? 210 : 100 + (id % 5), patient_name: id === 101 ? "合成 対象101" : "合成 同名",
+      source_message_id: 900 + id, title: `合成の依頼${id}`, assignee: "合成 担当", due_date: id > 100 ? null : "2027-01-05",
+      status: id % 5 ? "open" : "in_progress", updated_at: 1793491200 + id, source_state: "ok"};
+  });
+  let count = 0, items = [], failC2 = false, waitC2 = null, omitTarget = false, legacy = false, staleC2Once = false,
+    completeTarget = false;
+  const rebuild = () => {
+    items = makeItems(count);
+    if (omitTarget) items = items.map(row => row.request_id === 101 ? {...row, project_id: 999, patient_name: "合成 別患者"} : row);
+    if (completeTarget) items = items.map(row => row.request_id === 101 && row.project_id === 210 ? {...row, status: "done"} : row);
+  };
+  const fetched = [], opened = [];
+  try {
+    run('hc.mode = "operations"; hc.enabled = true; hc.resident = true; hc.readOnly = false; hc.csrf = "op-csrf"; hc.actor = 4; hc.user = {staff_id: 4, admin: false}; hc.staffAdmin = false; hc.scope = "all"; hc.scopeResolved = null');
+    sandbox.fetch = async route => {
+      fetched.push(route);
+      if (!route.startsWith("api/ops/requests-all")) return reply({items: [], more: false});
+      const qs = new URLSearchParams(route.split("?")[1] || "");
+      const cursor = qs.get("cursor");
+      if (cursor === "c2" && waitC2) await waitC2;
+      if (cursor === "c2" && staleC2Once) {
+        staleC2Once = false;
+        return reply({error: "cursor_scope_or_generation_changed"}, false, 400);
+      }
+      if (cursor === "c2" && failC2) return reply({error: "result_unavailable"}, false, 503);
+      const pageNumber = cursor ? Number(cursor.slice(1)) : 1;
+      const start = (pageNumber - 1) * 100, pageItems = items.slice(start, start + 100);
+      const end = start + pageItems.length, more = end < items.length;
+      return reply({items: pageItems, truncated: legacy && !cursor ? true : more,
+        next_cursor: legacy ? null : more ? `c${pageNumber + 1}` : null});
+    };
+    sandbox.openLinkedPatient = async projectId => {
+      opened.push(projectId);
+      run('hcScreen(); hc.mode = "patients"; hc.patientView = "mcs"; hc.page = null');
+      Object.assign(room, {project: projectId, openPatient: null});
+    };
+    sandbox.setScreen = (key, options) => {
+      assert.equal(key, "operations");
+      home.mode = key;
+      return run("showOperations")(options);
+    };
+    const open = async options => {await run("showOperations")(options); await tick();};
+    const rows = () => run("hc.page").querySelectorAll(".request-row");
+    const cursors = () => fetched.map(route => new URLSearchParams(route.split("?")[1] || "").get("cursor"));
+
+    // Exactly 100 rows need no continuation operation or read; 101 rows reach row 101 with one operation.
+    count = 100; rebuild(); await open();
+    assert.equal(rows().length, 100);
+    assert.equal(button(run("hc.page"), "続きを表示"), null);
+    assert.deepEqual(cursors(), [null]);
+    count = 101; rebuild(); fetched.length = 0; await open();
+    assert.equal(rows().length, 100);
+    await button(run("hc.page"), "続きを表示").onclick();
+    await tick();
+    assert.equal(rows().length, 101);
+    assert.equal(document.activeElement.dataset.requestId, "101");
+    assert.equal(button(run("hc.page"), "続きを表示"), null);
+    assert.deepEqual(cursors(), [null, "c2"]);
+
+    // A failed segment keeps the first page, retries only that cursor, ignores a double click,
+    // and does not apply or steal focus for an unsubmitted assignee edit (including IME composition input).
+    count = 201; rebuild(); await open();
+    let form = run("hc.page").querySelector(".ops-requests-filter");
+    let typed = find(form, node => node.tagName === "input" && node.type !== "checkbox");
+    typed.value = "合成 担当";
+    typed.oninput({isComposing: true});
+    form.onsubmit({preventDefault() {}});
+    await tick();
+    assert.ok(fetched.at(-1).includes("assignee=%E5%90%88%E6%88%90+%E6%8B%85%E5%BD%93"));
+    assert.equal(rows().length, 100);
+    fetched.length = 0;
+    failC2 = true;
+    await button(run("hc.page"), "続きを表示").onclick();
+    await tick();
+    assert.equal(rows().length, 100, "a failed continuation keeps the rows already read");
+    assert.match(content(run("hc.page")), /続きの依頼を読み込めませんでした/);
+    failC2 = false;
+    fetched.length = 0;
+    let release;
+    waitC2 = new Promise(resolve => {release = resolve;});
+    const retry = button(run("hc.page"), "もう一度読み込む");
+    const retrying = retry.onclick();
+    await Promise.resolve();
+    retry.onclick();
+    assert.equal(fetched.length, 1, "a double click does not duplicate the continuation read");
+    typed.focus();
+    typed.value = "合成 未適用";
+    typed.oninput({isComposing: true});
+    release();
+    waitC2 = null;
+    await retrying;
+    await tick();
+    assert.equal(rows().length, 200);
+    assert.deepEqual(cursors(), ["c2"], "retry rereads only the failed cursor");
+    assert.equal(document.activeElement, typed, "an unsubmitted filter edit keeps focus");
+    assert.match(run("hc.page").querySelector(".ops-filter-state").textContent, /条件を変更しています/);
+    await button(run("hc.page"), "続きを表示").onclick();
+    await tick();
+    assert.equal(rows().length, 201);
+    assert.equal(button(run("hc.page"), "続きを表示"), null);
+
+    // Returning from the patient restores the applied filter and all three loaded pages, then focuses the exact row.
+    const targetRow = rows().find(row => row.dataset.requestId === "101" && row.dataset.projectId === "210");
+    await button(targetRow, "合成 対象101").onclick();
+    await tick();
+    assert.deepEqual(opened, [210]);
+    const back = document.getElementById("heading-actions").querySelector(".ops-scope-return");
+    assert.ok(back);
+    fetched.length = 0;
+    staleC2Once = true;
+    await button(back, "MCS依頼の一覧に戻る").onclick();
+    await tick();
+    assert.deepEqual(cursors(), [null, "c2", null, "c2", "c3"],
+      "a changed read basis restarts once from the applied first page, then restores the three expanded pages");
+    assert.equal(rows().length, 201);
+    form = run("hc.page").querySelector(".ops-requests-filter");
+    typed = find(form, node => node.tagName === "input" && node.type !== "checkbox");
+    assert.equal(typed.value, "合成 担当");
+    assert.equal(document.activeElement.dataset.requestId, "101");
+    assert.equal(document.activeElement.dataset.projectId, "210");
+    assert.match(content(document.activeElement), /元の依頼/);
+
+    // If the exact patient/request pair disappeared, the explanation stays at its original position;
+    // the same request number on another patient is not focused instead.
+    omitTarget = true; rebuild(); fetched.length = 0;
+    await open({opsReturn: {tab: "requests", scope: "all", user: home.user, actor: home.actor,
+      readOnly: false, enabled: true, filter: {status: "active", mine: false, assignee: "合成 担当"},
+      requestId: 101, projectId: 210, pagesLoaded: 3, requestIndex: 100}});
+    assert.deepEqual(cursors(), [null, "c2", "c3"]);
+    assert.match(content(document.activeElement), /元の依頼は現在の条件の取得済み範囲に見つかりませんでした/);
+    assert.equal(document.activeElement.nextElementSibling?.dataset?.projectId, "999");
+    assert.equal(document.activeElement.dataset?.requestId, undefined);
+
+    // A target completed while away is explained at its old position rather than treated as the same workable request.
+    omitTarget = false; completeTarget = true; rebuild();
+    await open({opsReturn: {tab: "requests", scope: "all", user: home.user, actor: home.actor,
+      readOnly: false, enabled: true, filter: {status: "active", mine: false, assignee: "合成 担当"},
+      requestId: 101, projectId: 210, status: "open", pagesLoaded: 3, requestIndex: 100}});
+    assert.match(content(document.activeElement), /元の依頼は完了または対象外の状態に変わっています/);
+    completeTarget = false;
+
+    // Empty results and the old truncated API do not offer a continuation that would re-add the same first page.
+    count = 0; rebuild(); await open();
+    assert.match(content(run("hc.page")), /この条件の依頼はありません/);
+    assert.equal(button(run("hc.page"), "続きを表示"), null);
+    count = 101; legacy = true; rebuild(); await open();
+    assert.equal(rows().length, 100);
+    assert.equal(button(run("hc.page"), "続きを表示"), null);
+    assert.match(content(run("hc.page")), /100件を超えたため一部だけ表示しています/);
+    legacy = false;
+  } finally {
+    run("opsClearScopeReturn()");
+    sandbox.fetch = prevFetch;
+    sandbox.setScreen = prevSetScreen;
+    sandbox.openLinkedPatient = prevOpenLinkedPatient;
+    Object.assign(room, {project, openPatient, panel, observationReader, lastProject});
+    Object.assign(home, {resident, csrf, user, staffAdmin, readOnly, actor, scope, scopeResolved, mode, patientView, enabled, page});
   }
 }
 
@@ -3564,5 +3733,6 @@ module.exports = [
   whenPharmacy(direct(checkSheetPrescriptionPanels)),
   direct(checkSuggestionDecisionFocus),
   direct(checkNotificationOperationsScreen),
+  direct(checkOperationsRequestPagination),
   direct(checkSystemNewsNotices),
 ];

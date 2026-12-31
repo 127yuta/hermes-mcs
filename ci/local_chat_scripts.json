@@ -6137,6 +6137,7 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindReadButton",
      "card",
      "chip",
      "el",
