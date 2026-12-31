@@ -408,6 +408,15 @@ function residualPlaceText(p) {
   return [homeObservationText(p), checked, scope].filter(Boolean).join(" ・ ");
 }
 
+// WebKit can leave focus on a containing pane after a click. A later scroll
+// in either the grid or the outer page takes precedence over a pending read.
+function watchResidualPosition(action, form, grid) {
+  const origin = document.activeElement, port = grid.table.parentElement, page = scroller();
+  const startedHere = origin?.contains(action), inner = port.scrollTop, outer = page.scrollTop;
+  const follow = watchActionFocus(origin, {reading: true});
+  return () => follow() && startedHere && !form.rxComposing && port.scrollTop === inner && page.scrollTop === outer;
+}
+
 // loadedPosition is the ordinal in the saved edition. Database positions can have gaps.
 function residualCorrection(row) {
   const form = row.closest("form"), grid = form?.grid, rx = grid?.savedComparison?.record() || grid?.record;
@@ -612,6 +621,7 @@ function residualCorrection(row) {
     const loading = "残薬調整を確認しています…";
     if (previous) unverified(loading);
     else result.replaceChildren(el("p", loading));
+    const stayed = !shared && document.activeElement === button ? watchResidualPosition(button, form, grid) : null;
     try {
       const params = {patient, prescription, part: "evidence"};
       const data = await (shared ? shared(params) : api("hc/pharmacy/residuals", params, {signal: read.signal}));
@@ -719,8 +729,10 @@ function residualCorrection(row) {
               fields.remove();
               for (const item of usage) item.remove();
               result.prepend(el("p", reason, "hc-caution"));
-              if (focused) button.focus();
-              if (document.activeElement === button) area.scrollIntoView?.({block: "nearest"});
+              if (focused) {
+                button.focus();
+                button.scrollIntoView?.({block: "nearest", inline: "nearest"});
+              }
             }
           };
           if (previous) {
@@ -746,11 +758,12 @@ function residualCorrection(row) {
         else result.replaceChildren(el("p", "残薬調整を照合できません。処方の版を確認し、もう一度読み込んでください。", "hc-caution"));
       }
     } finally {
+      const reveal = stayed?.();
       if (read.current()) {
         if (!guard()) clear();
         else {
           button.textContent = "残薬調整を再読み込み";
-          if (document.activeElement === button) area.scrollIntoView?.({block: "nearest"});
+          if (reveal && document.activeElement === button) button.scrollIntoView?.({block: "nearest", inline: "nearest"});
         }
         area.refreshActor();
       }
@@ -1178,14 +1191,10 @@ function residualSplitFields({row, grid, rx, sources, item, title, current, pane
   const compare = el("button", "変更前後を比較", "button", {type: "button"});
   const result = el("div", null, "", {role: "status"});
   const form = panel.closest("form");
-  // WebKit may leave focus on the containing pane after a click. Follow only
-  // this action, and respect movement in both the grid and the outer page.
   const watchResult = (action, live) => {
-    const origin = document.activeElement, port = grid.table.parentElement, page = scroller();
-    const startedHere = origin?.contains(action), inner = port.scrollTop, outer = page.scrollTop;
-    const follow = watchActionFocus(origin, {reading: true});
+    const stayed = watchResidualPosition(action, form, grid);
     return () => {
-      if (follow() && startedHere && !form.rxComposing && live() && port.scrollTop === inner && page.scrollTop === outer)
+      if (stayed() && live())
         result.firstElementChild?.scrollIntoView?.({block: "nearest", inline: "nearest"});
     };
   };

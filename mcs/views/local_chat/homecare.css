@@ -2412,6 +2412,8 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 @media screen {
   .rx-grid-scroll[data-rx-pages] { overflow-y: hidden; overflow-anchor: none; scroll-behavior: auto; }
   .rx-grid-scroll[data-rx-pages="scroll"] { overflow-y: auto; }
+  /* Keep the right edge of record summaries clear of the overlay scrollbar. */
+  .rx-grid-scroll[data-rx-pages="scroll"] .rx-trial-report { padding-inline-end: var(--space-8); }
   .rx-grid-scroll[data-rx-pages]::after { content: ""; display: block; height: var(--rx-page-tail); }
   .rx-grid tr[data-page-away] { opacity: 0; pointer-events: none; }
   .rx-grid-scroll[data-rx-pages] .rx-usage-choices { position: static; width: auto; margin-top: var(--space-4); }

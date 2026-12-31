@@ -142,8 +142,26 @@ async function checkEvidence() {
     assert.ok(load && !load.closest(".actor-restricted").hidden);
     assert.equal(h.reads.filter(([r]) => r === route).length, 0);
     const data = h.answers[route] = evidence(rx), rec = data.reconciliation;
+    load.focus();
     await load.onclick();
     assert.deepEqual(h.reads.filter(([r]) => r === route), [[route, {patient: 1, prescription: 7, part: "evidence"}]]);
+    assert.equal(load.scrollOptions?.block, "nearest", "keep the focused button, not the whole long breakdown, visible");
+    assert.equal(load.closest(".actor-restricted").scrollOptions, undefined);
+    const port = form.grid.table.parentElement;
+    for (const leave of [() => port.scrollTop++, () => {
+      for (const handler of [...listeners.wheel]) handler({type: "wheel", target: port});
+    }, () => first.inputs.drug_name.focus()]) {
+      let respond;
+      load.focus();
+      load.scrollOptions = null;
+      h.answers[route] = () => new Promise(resolve => {respond = resolve;});
+      const waiting = load.onclick();
+      leave();
+      respond(data);
+      await waiting;
+      assert.equal(load.scrollOptions, null, "a late reload cannot take the reader back");
+    }
+    h.answers[route] = data;
     assert.match(content(area), /処方　28日分.*交付案　28日分.*手持ち（使用後）　0錠.*使用記録あり　7錠/s);
     assert.doesNotMatch(content(area), /交付実績|7日分/);
     const byName = () => {
