@@ -11,6 +11,7 @@
   "refs": [
     "mcs/views/local_chat/statistics.js",
     "mcs/views/local_chat/homecare.js",
-    "tests/views/local_chat_dom/suites/patient_board.js"
+    "tests/views/local_chat_dom/suites/patient_board.js",
+    "scripts/development/careboard_demo/operations.json"
   ]
 }
