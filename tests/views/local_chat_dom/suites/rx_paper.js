@@ -483,7 +483,9 @@ async function receiptBacklogFilterKeepsUnsavedEditor() {
   const host = document.createElement("div"), priorPlaces = h.model.receiptBacklogPlaces;
   try {
     delete h.model.receiptBacklogPlaces;
-    h.answers["hc/pharmacy/receipts.entry-backlog"] = backlogAnswer([backlogRow(1)]);
+    const rows = [backlogRow(1, {assignment: "unassigned", assignee_staff_id: null}),
+      ...Array.from({length: 50}, (_, index) => backlogRow(index + 2))];
+    h.answers["hc/pharmacy/receipts.entry-backlog"] = backlogAnswer(rows);
     const current = h.run("careScopeGuard")();
     current.signal = new AbortController().signal;
     const box = h.run("receiptEntryBacklog")(current);
@@ -496,13 +498,18 @@ async function receiptBacklogFilterKeepsUnsavedEditor() {
     const form = row.querySelector("form"), reason = form.querySelector('[name="reason"]');
     h.type(form, "合成の取消理由", reason);
     const reads = h.reads.filter(([route]) => route === "hc/pharmacy/receipts.entry-backlog").length;
-    button(box, "自分 1件").onclick();
+    button(box, "自分 50件").onclick();
     await settle();
     assert.equal(reason.value, "合成の取消理由");
     assert.ok(box.contains(form), "changing the filter does not discard the unsaved cancellation");
     assert.ok(box.querySelector(".draft-refresh"));
     assert.match(content(box), /入力待ちの受取の再表示を保留しています/);
     assert.equal(h.reads.filter(([route]) => route === "hc/pharmacy/receipts.entry-backlog").length, reads);
+    button(box, "さらに表示").onclick();
+    await settle();
+    const pages = h.reads.filter(([route]) => route === "hc/pharmacy/receipts.entry-backlog");
+    assert.equal(pages.at(-1)[1].assignment, undefined, "the held filter does not change pagination of the shown list");
+    assert.ok(box.querySelector('[data-receipt-id="51"]'), "the next row of the shown filter is not skipped");
   } finally {
     host.remove();
     h.model.receiptBacklogPlaces = priorPlaces;

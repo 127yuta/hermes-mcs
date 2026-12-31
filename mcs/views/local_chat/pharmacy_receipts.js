@@ -432,9 +432,10 @@ function receiptEntryBacklog(current, request = null) {
   const notice = el("p", "", "hc-quiet", {role: "status"});
   let generation = 0, noticeText = "", todayArrival = request?.origin === "today" && !receiptBacklogResumeValid(request);
 
-  async function read(resume = null, focusFilter = false) {
+  async function read(resume = null, focusFilter = false, nextFilter = undefined) {
     const turn = ++generation, actor = hc.actor, scope = careRangeGuard();
-    if (preserveEditors(box, () => read(resume, focusFilter), "入力待ちの受取")) return;
+    if (preserveEditors(box, () => read(resume, focusFilter, nextFilter), "入力待ちの受取")) return;
+    if (nextFilter !== undefined) place.filter = nextFilter;
     const live = () => turn === generation && actor === hc.actor && scope() && box.isConnected;
     box.hidden = false;
     box.replaceChildren(el("p", "入力待ちの受取を確認しています…", "hc-quiet", {role: "status"}));
@@ -477,9 +478,8 @@ function receiptEntryBacklog(current, request = null) {
       if (value && value !== place.filter && !counts[key]) continue;
       picks.append(el("button", label + " " + counts[key] + "件", "chip chip-filter", {type: "button",
         "aria-pressed": String(value === place.filter), onclick: () => {
-          place.filter = value;
           noticeText = "";
-          return read(null, true);
+          return read(null, true, value);
         }}));
     }
     const list = el("ol", null, "care-records rx-entry-backlog-list");
