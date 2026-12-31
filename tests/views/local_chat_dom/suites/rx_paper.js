@@ -934,7 +934,7 @@ async function visitPaperInputs() {
       if (path === "hc/pharmacy/work-items") return {items: [{...visit, episode_id: 2, status: "open", kind: "entry",
         title: "入力", work_item_id: 3, version: 2}]};
       if (path === "hc/pharmacy/visit-run") return {visit, planned_calls: [{organization: "合成医院"}]};
-      if (path === "hc/pharmacy/prescriptions") return {items: [{patient_id: 7, institution: "合成医院", prescriber: "合成医"}]};
+      if (path === "hc/pharmacy/prescriptions") return {items: [{patient_id: 7, institution: "合成医院", prescriber: "合成医", issued_on: "2026-12-01"}]};
       if (path === "hc/files") return {items: [{patient_id: 7, file_id: 6, title: "合成書類"}]};
       if (path === "hc/visits") return params.offset ? {items: [{...visit, visit_id: 99}]} :
         {items: Array.from({length: 11}, (_, i) => ({...visit, visit_id: i + 1})), more: true};

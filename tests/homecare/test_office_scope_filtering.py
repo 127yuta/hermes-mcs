@@ -670,9 +670,10 @@ def test_handover_changed_drops_out_of_scope_patient_rows(world):
     """#1206: handover-changed compares office-wide but displays patient rows only in scope,
     like recipient-schedule-stale."""
     db, actor, inside, outside = world
-    month = TODAY[:7]
+    day = visits.site_today()
+    month = day[:7]
     for pid in (inside, outside):
-        _visit(db, actor, pid)
+        _visit(db, actor, pid, day)
 
     def write(op, body):
         return homecare_api.write(db, op, {"actor": actor, **body}, registry=REGISTRY, allowed=None,
@@ -686,10 +687,10 @@ def test_handover_changed_drops_out_of_scope_patient_rows(world):
     for pid in (inside, outside):
         target = {"recipient_type": "patient", "recipient_id": pid, "month": month}
         write("recipient-schedule.issue", {**target, "expected_preview": preview(pid)["revision"]})
-        write("handover.record", {"values": {**target, "method": "hand", "handed_on": TODAY},
+        write("handover.record", {"values": {**target, "method": "hand", "handed_on": day},
                                   "expected_preview": preview(pid)["revision"]})
-    _visit(db, actor, inside)
-    _visit(db, actor, outside)
+    _visit(db, actor, inside, day)
+    _visit(db, actor, outside, day)
 
     restricted = _read(db, "handover-changed", {"month": month}, {11})["handovers"]["changed"]
     assert {row["recipient_id"] for row in restricted if row["recipient_type"] == "patient"} == {inside}

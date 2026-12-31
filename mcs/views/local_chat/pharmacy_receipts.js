@@ -478,7 +478,9 @@ function visitReceipts(visit, current, changed) {
       const planned = call?.external_id ? run.planned_calls?.find(row => row.external_id === call.external_id) :
         run.planned_calls?.length === 1 ? run.planned_calls[0] : null;
       const institution = call?.organization || planned?.organization;
-      const rx = institution && call?.doctor ? null : await residualLatestRx(patient, current).catch(() => null);
+      const latest = institution && call?.doctor ? null :
+        await residualLatestRx(patient, current, visit.visit_date).catch(() => null);
+      const rx = latest?.record;
       const same = !institution || institution === rx?.institution;
       const source = institution || (!call?.doctor || call.doctor === rx?.prescriber ? rx?.institution : "");
       const spec = [["channel", "受け取った相手（必須）", "select", {"": "選択してください",
