@@ -7427,6 +7427,7 @@
     "rxDayCandidates",
     "rxDayEvidence",
     "rxDaySelection",
+    "rxDosingChanges",
     "rxInvalidateAutoStart",
     "rxRememberDates",
     "rxRpCaption",
@@ -8732,6 +8733,7 @@
      "rxBatchNavigator",
      "rxBatchPendingInput",
      "rxBatchStarts",
+     "rxDosingChanges",
      "rxScheduleImpact"
     ],
     "pharmacy_dose_view.js": [
@@ -8817,7 +8819,8 @@
      "rxSavedDoseTables",
      "rxSourceEdition",
      "rxSourceFold",
-     "rxTable"
+     "rxTable",
+     "rxWholeTransferNotes"
     ],
     "pharmacy_change_reasons.js": [
      "rxMedicationEditor"
@@ -9418,6 +9421,7 @@
     "rxRegularDates",
     "rxRegularDraft",
     "rxRegularExceptions",
+    "rxRegularIntervening",
     "rxRegularIssue",
     "rxRegularMatches",
     "rxRegularReason",
@@ -9439,6 +9443,7 @@
     "rxVisitCandidates",
     "rxVoidForm",
     "rxVoidKinds",
+    "rxWholeTransferNotes",
     "scheduleDayButton"
    ],
    "needs": {
@@ -9558,6 +9563,7 @@
      "RX_MISSING_TARGET_NOTICE",
      "rxAsNeeded",
      "rxDoseParts",
+     "rxDoseValidDay",
      "rxInstructionState",
      "rxLineCount",
      "rxPortionLabel",
