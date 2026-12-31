@@ -559,7 +559,12 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
         for item in row["items"]:
             found = day_points.get((item["prescription_id"], item["position"]))
             if found:
-                item["day_points"] = found
+                # 表示中の期間の外へ射影しない。別の処方で止めた薬は表示の終わりで切れ、
+                # 中止後の日を服用の予定にしない。
+                if item.get("start") and item.get("end"):
+                    found = {day: points for day, points in found.items() if item["start"] <= day <= item["end"]}
+                if found:
+                    item["day_points"] = found
     causes = _causes(db, patient_id, drawn)
     # Visits and inquiries near every listed change, by the day its prescription was issued: a course issued
     # in May and changed there is read with May's visits even in a window from July.
