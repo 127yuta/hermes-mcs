@@ -151,7 +151,7 @@ def _project(draft, summary, result, evidence, changes):
             text = f"今回の{slot}は{instruction}" if pos is not None else f"{slot}は前回非交付"
             current.append({**target, "text": f"{text}。{condition}"})
             if ready:
-                extra = {"transfer_on": item["transfer_on"]} if "transfer_on" in item else {}
+                extra = {key: item[key] for key in ("transfer_on", "transfer_evidence") if key in item}
                 basis.append((target, cls, bucket, reasons, period, item["confirmation_only"], extra))
     zero = result["summary"]["zero_dispense_status"]
     if not ready:
