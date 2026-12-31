@@ -731,23 +731,14 @@ def fits_calendar_days(line, rules, slots, days):
         return False
     shortened = dict(line, days=days, ended_on=None, derived_end=None)
     reasons = []
-    # 備考の終了日だけを短縮後の期間と照合する。確定済みの日程や登録する終了日は変えない。
+    # 追加指示の有無にかかわらず、用法と備考・補足の時点、期限を同じ条件で照合する。
     end = _resolve_dates(shortened, [], _MAX_PLAN_DAYS_HARD)[1]
-    if not rules:
-        # 追加指示がなくても、備考の期限や周期を短縮だけで取り除かない。
-        checks = _TextTimings(slots or (), line.get("per_day"), reasons)
-        _check_comment(shortened, slots, checks, reasons, (), ())
-        if supplements:
-            _check_supplements(shortened, line["direction"], checks, reasons, (), slots)
-        if checks.daily and any(pharmacy_directions.spacing(shortened)):
-            return False
-        return checks.matches_end(end) and not reasons
     direction, entry = _direction_and_entry(shortened, reasons)
     _, _, checks, rules = _resolve_timings(dict(shortened, ended_on=end), direction, entry, reasons, rules, ())
     if not checks.matches_end(end):
         return False
     daily = checks.daily
-    interval = _checked_interval(shortened, direction, rules, slots, reasons)
+    interval = _checked_interval(shortened, direction, rules, slots, reasons) if rules else None
     # 暦日だけの照合では、時点未入力や正式用法がないこと自体は不一致ではない。
     # 補足や備考に残る別の日程、時点や回数の矛盾は通常の服用予定と同じく保留する。
     tolerated = {"timings_unresolved"}
@@ -761,6 +752,8 @@ def fits_calendar_days(line, rules, slots, days):
             daily = "usage_direction_unresolved"
     if slots is None or set(reasons) - tolerated:
         return False
+    if not rules:
+        return not (daily and any(pharmacy_directions.spacing(shortened)))
     return all(_fits_calendar_rule(shortened, rule, slots, interval, daily) for rule in rules)
 
 

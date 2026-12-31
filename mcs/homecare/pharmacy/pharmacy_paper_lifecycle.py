@@ -952,7 +952,7 @@ _PAPER_SCHEDULE_TEXT = (
 )
 
 
-def _paper_schedule_text_kinds(text, *, dose_range=True, timing_notes=None):
+def _paper_schedule_text_kinds(text, *, dose_range=True):
     """用法の続きや補足用法にある日程語だけを種類へ写す。日付や周期はここで作らない。"""
     if not isinstance(text, str):
         return set()
@@ -964,9 +964,6 @@ def _paper_schedule_text_kinds(text, *, dose_range=True, timing_notes=None):
         timed = schedule_text.course_timing(part)
         dosing = timed[0] if timed else part
         daily, timing = schedule_text.note_schedule(dosing)
-        if timing_notes is not None and not timed and timing:
-            # 期限と別の欄・句にある回数や時点も、同じ薬の原本内で照合する。
-            timing_notes.add(timing)
         if daily:
             kinds.add("daily")
         if timed:
@@ -982,10 +979,15 @@ def _paper_schedule_text_kinds(text, *, dose_range=True, timing_notes=None):
             kinds.add(("course_text", part))
             continue
         kinds.update(kind for kind, pattern in _PAPER_SCHEDULE_TEXT if pattern.search(part))
-        if schedule_text.has_frequency(part, dose_range=dose_range):
+        frequency = schedule_text.has_frequency(part, dose_range=dose_range)
+        weekdays = schedule_text.has_weekdays(part)
+        if frequency:
             kinds.add(("frequency_text", part))
-        if schedule_text.has_weekdays(part):
+        if weekdays:
             kinds.add(("weekday_text", part))
+        # 「週に1回服用」など、すでに周期として扱った回数は含めない。
+        if timing and not (timed or frequency or weekdays):
+            kinds.add(("course_timings", timing))
     return kinds
 
 
@@ -993,8 +995,7 @@ def _paper_schedule_kinds(target, *, dose_range=True):
     """処方せんQRの用法と補足から、登録行で照合する日程を集める。"""
     if not isinstance(target, dict):
         return set()
-    timing_notes = set()
-    kinds = _paper_schedule_text_kinds(target.get("usage"), dose_range=dose_range, timing_notes=timing_notes)
+    kinds = _paper_schedule_text_kinds(target.get("usage"), dose_range=dose_range)
     for key in ("usage_supplements", "supplements"):
         for item in target.get(key) or ():
             if not isinstance(item, dict):
@@ -1003,9 +1004,7 @@ def _paper_schedule_kinds(target, *, dose_range=True):
             if key == "usage_supplements" and (kind := _PAPER_USAGE_SCHEDULE_KINDS.get(item.get("kind"))):
                 kinds.add(kind)
             for field in ("label", "text"):
-                kinds.update(_paper_schedule_text_kinds(item.get(field), dose_range=dose_range, timing_notes=timing_notes))
-    if any(isinstance(k, tuple) and k[0] == "end" for k in kinds):
-        kinds.update(("course_timings", timing) for timing in timing_notes)
+                kinds.update(_paper_schedule_text_kinds(item.get(field), dose_range=dose_range))
     return kinds
 
 
@@ -1047,9 +1046,18 @@ def has_untranscribed_special_schedule(target, line, schedules, *, slots, ends=(
                 for rule in schedules or ()):
             return True
         needed.remove("daily")
+    # 期限や周期と併記した回数・時点には、従来どおり登録行の時点が必要。
+    only_timing = len(needed) == 1
     for kind in tuple(needed):
         if isinstance(kind, tuple) and kind[0] == "course_timings":
-            if not slots or not schedule_text.matches_course_timing(kind[1], slots, line.get("usage")):
+            if not slots and not only_timing:
+                return True
+            if slots == [] and not line.get("usage") and not line.get("per_day"):
+                # 時点を記録していない行で、通常の用法だけを特別な日程と扱わない。
+                parsed = schedule_text.parse_daily_text(kind[1])
+                if not parsed or (parsed[1] and parsed[0] not in (None, len(parsed[1]))):
+                    return True
+            elif not schedule_text.matches_course_timing(kind[1], slots, line.get("usage")):
                 return True
             needed.remove(kind)
         elif isinstance(kind, tuple) and kind[0] == "end":

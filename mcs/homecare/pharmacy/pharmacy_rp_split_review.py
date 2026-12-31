@@ -65,7 +65,7 @@ def _check_shortening(rx, days, edits):
             continue
         if period := edits[pos].get("supply"):
             line = {**line, **period}
-        slots = expected.line_timings(line)
+        slots = expected.resolve_line_timings(line)
         rules = {id(rule): rule for _, _, items in expected.timing_schedules(rx, pos, slots) for rule in items}
         if targets and targets[pos - 1]:
             end = prescriptions.period_end(line.get("started_on"), days[pos])

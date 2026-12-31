@@ -274,6 +274,58 @@ class PaperScheduleNoticeTests(TestCase):
         row["usage"] = "1日2回朝夕食後"
         self.assertEqual(day_reasons(rx), [HOLD, ""])
 
+    def test_qr_timing_is_checked_for_conversion_and_shortening_even_without_a_deadline(self):
+        for source in ("usage", "supplement"):
+            for text, allowed in (("毎日夜8時に服用", False), ("夕食後に服用すること", False),
+                                  ("1日2回", False), ("朝食前", False), ("毎日朝食後に1錠服用", True),
+                                  ("毎日血圧を測定", True), ("毎日朝8時に体温測定", True)):
+                with self.subTest(source=source, text=text):
+                    rx = _rx(text if source == "supplement" else "")
+                    if source == "usage":
+                        rx["paper_origin"]["lines"][0]["usage"] = text
+                    rx["lines"][0].update(started_on="2027-01-01", ended_on="2027-01-31", days=31,
+                                          timings=["morning"], per_day=1, usage="1日1回朝食後")
+                    self.assertEqual(day_reasons(rx), ["" if allowed else HOLD, ""])
+                    if allowed:
+                        _check_shortening(rx, {1: 21}, {1: {}})
+                    else:
+                        with self.assertRaises(InvalidFields):
+                            _check_shortening(rx, {1: 21}, {1: {}})
+                        _check_quantity_only(rx)
+
+    def test_no_recorded_timings_do_not_hide_a_clock_or_an_inconsistent_original(self):
+        for note, reason in (("毎日朝食後", ""), ("毎日朝8時に服用", HOLD), ("1日2回朝食後", HOLD),
+                             ("毎日朝食後、1/31まで", HOLD)):
+            with self.subTest(note=note):
+                rx = _rx(note)
+                row = rx["lines"][0]
+                row.update(started_on="2027-01-01", ended_on="2027-01-31", days=31)
+                self.assertEqual(day_reasons(rx), [reason, ""])
+                row.update(usage="朝食前")
+                self.assertEqual(day_reasons(rx), [HOLD, ""])
+                with self.assertRaises(InvalidFields):
+                    _check_shortening(rx, {1: 21}, {1: {}})
+
+    def test_shortening_checks_meal_phase_without_a_structured_schedule(self):
+        for source in ("comment", "supplement"):
+            for note in ("朝食前", "朝食前、1/24まで", "朝食前1/24まで", "朝食後、1/24まで"):
+                with self.subTest(source=source, note=note):
+                    rx = _rx("")
+                    del rx["paper_origin"]
+                    row = rx["lines"][0]
+                    row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28,
+                               timings=["morning"], per_day=1, usage="1日1回朝食後")
+                    if source == "comment":
+                        row["comment"] = note
+                    else:
+                        row["direction"]["supplements"] = [dict(kind="5", text=note)]
+                    if note == "朝食後、1/24まで":
+                        _check_shortening(rx, {1: 21}, {1: {}})
+                    else:
+                        with self.assertRaises(InvalidFields):
+                            _check_shortening(rx, {1: 21}, {1: {}})
+                    _check_shortening(rx, {2: 10}, {2: {}})
+
     def test_only_a_matching_daily_note_can_be_used_to_convert_quantity_into_days(self):
         rx = _rx()
         del rx["paper_origin"]
