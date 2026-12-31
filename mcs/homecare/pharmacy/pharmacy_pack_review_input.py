@@ -125,7 +125,8 @@ def _same_instruction_groups(db, patient, key, live, records):
         head = live if latest == live["version"] else records.get(latest)
         if latest in proven or not head:
             continue
-        previous = {(key, version) for version in range(1, latest)}
+        # 直前の版から連続する区間は transfer_only_editions が一度にたどる。
+        previous = {(key, latest - 1)}
         same = history.transfer_only_editions(db, patient, {key: head}, previous, audits={key: records})
         if same:
             group = frozenset({latest, *(version for _, version in same)})
@@ -147,7 +148,7 @@ def _instruction_content(records, version, live):
     """内容を比べられる版の処方内容。記録の欠落・破損・現行の行との食い違いは None。"""
     record = records.get(version)
     if (not record or not history.readable_changes({version: record})
-            or any(line.get("unreadable_direction") for line in record["lines"])):
+            or any("timings" not in line or line.get("unreadable_direction") for line in record["lines"])):
         return None
     content = history._course_and_transfers(record)
     if version == live["version"] and content != history._course_and_transfers(live):
@@ -168,6 +169,11 @@ def load_editions(db, patient, courses, observations):
     """調剤時の版の行だけを照合する。訂正で詰めた番号を観察の保存位置には使わない。"""
     limits = {key: item["version"] for key, item in courses.items() if item["version"] > 1}
     archives = impact.audit_batch(db, patient, limits, prior_positions=True)
+    for records in archives.values():
+        for version, record in list(records.items()):
+            if (record.get("unreadable_targets") or not isinstance(record.get("paper_origin") or {}, dict)
+                    or not record.keys() >= set(dispensing.CONTENT_FIELDS)):
+                del records[version]
     links, targets = defaultdict(list), defaultdict(lambda: defaultdict(set))
     if limits:
         for link in sources.linked_editions(db, patient, prescription_ids=tuple(limits)).values():

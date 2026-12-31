@@ -309,6 +309,10 @@ class PackTransferScope(TestCase):
         for label, referenced, version, edit in (
                 ("新しい版の時点欄が読めない", 1, 2, damaged_timings),
                 ("古い版の時点欄が読めない", 2, 1, damaged_timings),
+                ("古い版の時点欄がない", 2, 1, lambda r: r["lines"][0].pop("timings")),
+                ("古い版の発行日がない", 2, 1, lambda r: r.pop("issued_on")),
+                ("古い版の調剤方法がない", 2, 1, lambda r: r.pop("prep_groups")),
+                ("古い版の量が調剤時と違う", 2, 1, lambda r: r["lines"][0].update(daily_quantity="5")),
                 ("現行の行と最新の監査が食い違う", 1, 2, differs_from_saved)):
             with self.subTest(label):
                 self.doCleanups()
@@ -319,6 +323,18 @@ class PackTransferScope(TestCase):
                 self.assertTrue(result["incomplete_history"])
                 self.assertIn("old_pack_review", detail["unavailable_sources"])
                 self.assertFalse(pack_scope and pack_scope["complete"])
+
+    def test_an_unverified_different_edition_cannot_be_silently_excluded(self):
+        change = self.both_editions(1, note="合成の修正")
+        with self.db:
+            changed = self.db.execute(
+                "UPDATE pharmacy_dispensing_orders SET content_digest=? WHERE prescription_id=? AND content_version=2",
+                ("0" * 64, self.key))
+        self.assertEqual(changed.rowcount, 1)
+        result, pack_scope, detail = self.order_diff(change)
+        self.assertTrue(result["incomplete_history"])
+        self.assertIn("old_pack_review", detail["unavailable_sources"])
+        self.assertFalse(pack_scope and pack_scope["complete"])
 
     def test_order_diff_compares_the_pack_editions_even_after_a_later_correction(self):
         change = self.both_editions(1)

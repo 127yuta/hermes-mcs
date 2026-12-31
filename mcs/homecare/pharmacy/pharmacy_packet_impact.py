@@ -247,17 +247,15 @@ def collect(db, rx, *, for_order=False):
         origin = order["prescription_id"]
         old = archives[origin].get(order["content_version"])
         live = courses[origin]
+        if live.get("voided_at"):
+            continue
+        # 版が違うというだけでは除外しない。調剤時の指示との一致を先に照合する。
+        if not old or not review_input.matches_course(db, old, order):
+            incomplete = True
+            continue
         if for_order and required.isdisjoint((origin, v) for v in (None, *_versions(order["content_version"], old))):
             incomplete |= _unjudged(order["content_version"], archives[origin][live["version"]],
                                     [v for pid, v in required if pid == origin])
-            continue
-        if live.get("voided_at"):
-            continue
-        if not old:
-            incomplete = True
-            continue
-        if not review_input.matches_course(db, old, order):
-            incomplete = True
             continue
         selected = changes if origin == key else {key}
         editions.append((dict(old, instruction_version=order["instruction_version"]),
