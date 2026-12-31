@@ -1731,7 +1731,7 @@ async function checkCoopScopeReturn(run, main) {
   const home = run("hc"), {actor, mode, page, patient, patientView, patientIdentity, scope, scopeResolved} = home;
   const room = run("state"), {project, openPatient} = room;
   const host = document.getElementById("view-content");
-  const prior = {applyScope: sandbox.applyScope, setScreen: sandbox.setScreen};
+  const prior = {applyScope: sandbox.applyScope, setScreen: sandbox.setScreen, api: sandbox.api};
   try {
     sandbox.applyScope = async (next, {current}) => {
       if (!current()) return false;
@@ -1816,6 +1816,70 @@ async function checkCoopScopeReturn(run, main) {
       assert.equal(returned, "pharmacy.cooperation");
       assert.equal(host.querySelector(".coop-scope-return"), null);
     }
+    // Another template from the same room is not the selected post. Returning must not
+    // replay the excerpt we saw before leaving, or fetch every intervening page.
+    const rows = Array.from({length: 101}, (_, i) => ({project_id: 101, event_id: 201 - i,
+      template_no: 6, event_kind: "urgent", organization: i === 100 ? "合成の元投稿" : "別の投稿"}));
+    const reads = [], older = "以前の患者未確定の投稿を表示";
+    const origin = () => find(main, node => node.tagName === "tr" && content(node).includes("合成の元投稿"));
+    let result = "initial", options;
+    sandbox.api = async (path, params = {}) => {
+      if (path !== "hc/pharmacy/cooperation/events/unlinked") return prior.api(path, params);
+      const offset = params.offset || 0;
+      reads.push(offset);
+      if (offset === 100 && result === "failed") throw Object.assign(Error("offline"), {status: 503});
+      if (offset === 100 && result === "denied") throw Object.assign(Error("forbidden"), {status: 403});
+      const items = rows.slice(offset, offset + 50).map(row => ({...row}));
+      if (!offset && result === "recent") items[0] = {...rows.at(-1)};
+      if (offset === 100 && result === "moved") items[0].project_id = 102;
+      if (offset === 100) items[0].body_excerpt = result === "initial" ? "移動前" : "再読取後";
+      return {items, more: offset < 100};
+    };
+    sandbox.setScreen = async (key, next) => {
+      if (key === "pharmacy.cooperation") {
+        home.mode = key;
+        options = next;
+        return run("showCooperationScreen")(next);
+      }
+      assert.equal(key, "patients");
+      run('hcScreen(); hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = hc.page = null');
+      Object.assign(room, {project: next.project, openPatient: null});
+    };
+    Object.assign(home, {actor, mode: "pharmacy.cooperation", scope, scopeResolved});
+    await run('showCooperationScreen({month: "2026-11"})');
+    await button(main, older).onclick(); await button(main, older).onclick();
+    await button(origin(), "全体に切り替えて開く").onclick();
+    result = "back";
+    await button(host.querySelector(".coop-scope-return"), "範囲を元に戻す").onclick();
+    await settle();
+    assert.ok(origin(), "the post on page three is visible on return");
+    assert.equal(document.activeElement, origin());
+    assert.match(content(origin()), /元の投稿/);
+    assert.match(content(origin()), /再読取後/);
+    assert.deepEqual(reads, [0, 50, 100, 0, 100]);
+    assert.equal(JSON.stringify(options).includes("移動前"), false);
+    await button(main, older).onclick(); await button(main, older).onclick();
+    assert.equal(main.querySelectorAll("tr").filter(row => content(row).includes("合成の元投稿")).length, 1);
+    result = "moved";
+    await run("showCooperationScreen")(options);
+    assert.equal(main.querySelector(".register-search-hit"), null);
+    assert.match(content(main), /元の投稿.*見つかりません/);
+    result = "failed";
+    await run("showCooperationScreen")(options);
+    assert.match(content(main), /元の投稿.*読み込めません/);
+    assert.match(content(main), /別の投稿/);
+    result = "back";
+    await button(main, "もう一度読み込む").onclick(); await settle();
+    assert.ok(origin());
+    result = "recent";
+    reads.length = 0;
+    await run("showCooperationScreen")(options);
+    assert.deepEqual(reads, [0], "no older read when the returned post is already in the first page");
+    assert.ok(origin().classList.contains("register-search-hit"));
+    result = "denied";
+    await run("showCooperationScreen")(options);
+    assert.doesNotMatch(content(main), /別の投稿|合成の元投稿|合成の代行依頼/);
+    assert.ok(main.querySelector(".read-problem"));
   } finally {
     run("opsClearScopeReturn()");
     Object.assign(room, {project, openPatient});

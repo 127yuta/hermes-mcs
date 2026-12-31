@@ -12325,10 +12325,12 @@
      "reviewAction",
      "reviewField",
      "rowTable",
-     "tabbedPanels"
+     "tabbedPanels",
+     "watchActionFocus"
     ],
     "homecare_registry.js": [
      "applyScope",
+     "careOperatorReadGuard",
      "careScopeGuard",
      "clipped",
      "closingSession",
