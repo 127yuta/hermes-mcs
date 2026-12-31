@@ -1,4 +1,5 @@
 """年表の変化の「きっかけ」（#1425）: 薬剤師が選んだ訪問・照会だけを処方に結び、外すと記録が残る — 完全合成。"""
+from copy import deepcopy
 import sqlite3
 
 import pytest
@@ -6,6 +7,7 @@ import pytest
 import homecare_api
 import homecare_testkit as kit
 import homecare_visits as visits
+import pharmacy_api
 import pharmacy_change_causes as causes
 import pharmacy_drug_timeline as timeline
 import pharmacy_inquiries as inquiries
@@ -524,3 +526,43 @@ def test_reason_comparison_keeps_sites_and_administration_for_each_edition(world
     old = read(version=2, position=1, choices="1")["choices"][0]
     assert old["prescription_id"] == key and old["version"] == 1
     assert old["direction"]["supplements"] == [{"kind": "6", "text": "右上腕"}]
+
+
+@pytest.mark.parametrize("kind", ["regular", "temporary"])
+def test_opening_the_outlook_keeps_the_change_cause_and_its_visit(world, kind):
+    db, actor, _clerk, patient, _other = world
+    drug = {"days": 14, "timings": ["morning"], "per_day": 1, "drug_code": "690000011"}
+    values = {"patient_id": patient, "issued_on": "2026-12-22", "institution": "合成医院",
+              "lines": [line("合成薬A錠5mg", started_on="2026-12-22", **drug)]}
+    before_rx = prescriptions.create(db, values, actor=actor)
+    visit = _visit(db, actor, patient, day="2026-12-28")
+    joined = _join(db, actor, before_rx, visit)
+    values = {**values, "issued_on": "2027-01-05", "prescription_kind": kind,
+              "lines": [line("合成薬A錠5mg", amount="2", started_on="2027-01-05", **drug)]}
+    draft, stored = deepcopy(values), list(db.iterdump())
+
+    def preview(**opened):
+        return pharmacy_api.write(db, "prescription.preview", {"values": values, **opened},
+                                  actor=actor, registry=REGISTRY)
+
+    plain = preview()
+    assert "next_regular_outlook" not in plain
+    for _ in range(2):
+        shown = preview(next_regular_outlook=True)
+        outlook = shown.pop("next_regular_outlook")
+        assert shown == plain
+        row, = outlook["current"]
+        assert (row["position"], row["drug_name"], row["timing"]) == (1, "合成薬A錠5mg", "morning")
+        if kind == "regular":
+            assert (outlook["status"], outlook["expanded"]) == ("ready", True)
+            assert row["text"] == "今回の朝は包装指定なし。次回は同じ構成なら包装指定なしが候補"
+            detail, = outlook["details"]
+            assert (detail["drug_name"], detail["label"], detail["period_confirmed"]) == (
+                "合成薬A錠5mg", "次回に照合する", False)
+        else:
+            assert (outlook["status"], outlook["expanded"], outlook["details"]) == ("temporary_only", False, None)
+            assert row["text"] == "今回の朝は臨時・包装指定なし。次回の見通しは未判定"
+    assert values == draft and list(db.iterdump()) == stored
+    kept, = causes.live(db, patient)
+    assert (kept["cause_id"], kept["prescription_id"], kept["visit_id"]) == (
+        joined["cause_id"], before_rx["prescription_id"], visit["visit_id"])

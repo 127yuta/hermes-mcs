@@ -1,4 +1,6 @@
 """残薬活用の二重控除、薬の同一性、日数案と確定の分離。"""
+from copy import deepcopy
+
 import pytest
 
 import homecare_links
@@ -484,3 +486,41 @@ def test_cancelled_visit_does_not_recount_or_allow_use_or_new_links(world, visit
                                         "values": {"patient_id": pid, "visit_id": cancelled_id, "kind": "proposal",
                                                    "category": "residual", "content": "合成の訂正提案"}}, actor=clerk)["record"]
     assert edited_inquiry["content"] == "合成の訂正提案"
+
+
+@pytest.mark.parametrize("kind", ["regular", "temporary"])
+def test_opening_the_outlook_does_not_repeat_or_change_a_residual_use(world, kind):
+    db, actor, _, row, _ = world
+    drug = {"days": 7, "amount": "2", "timings": ["morning"], "per_day": 1}
+    values = {"patient_id": row["patient_id"], "issued_on": "2026-12-10", "institution": "合成医院",
+              "lines": [line("合成薬A", started_on="2026-12-10", **drug)]}
+    record = rx.create(db, values, actor=actor)
+    used = use(db, actor, row, record, used_quantity=6)["record"]
+    values = {**values, "issued_on": "2026-12-17", "prescription_kind": kind,
+              "lines": [line("合成薬A", started_on="2026-12-17", **drug)]}
+    draft, stored = deepcopy(values), list(db.iterdump())
+
+    def preview(**opened):
+        return pharmacy_api.write(db, "prescription.preview", {"values": values, **opened},
+                                  actor=actor, registry=kit.REGISTRY)
+
+    plain = preview()
+    assert "next_regular_outlook" not in plain
+    for _ in range(2):
+        shown = preview(next_regular_outlook=True)
+        outlook = shown.pop("next_regular_outlook")
+        assert shown == plain
+        item, = outlook["current"]
+        assert (item["position"], item["drug_name"], item["timing"]) == (1, "合成薬A", "morning")
+        if kind == "regular":
+            assert (outlook["status"], outlook["expanded"]) == ("ready", True)
+            assert item["text"] == "今回の朝は包装指定なし。次回は同じ構成なら包装指定なしが候補"
+            detail, = outlook["details"]
+            assert (detail["drug_name"], detail["label"], detail["period_confirmed"]) == (
+                "合成薬A", "次回に照合する", False)
+        else:
+            assert (outlook["status"], outlook["expanded"], outlook["details"]) == ("temporary_only", False, None)
+            assert item["text"] == "今回の朝は臨時・包装指定なし。次回の見通しは未判定"
+    # 残薬の使用記録は1件のまま。見通しを開いても控除も処方も増えない。
+    assert values == draft and list(db.iterdump()) == stored
+    assert used["remaining"] == 8 and len(used["uses"]) == 1
