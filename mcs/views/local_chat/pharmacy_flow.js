@@ -251,7 +251,7 @@ function pharmacyFlow(active, target, current) {
     if (!visit) return setScreen("patients", {patient, tab: "visits", workTarget: {...target, current: scope}});
     const openDay = origin => setScreen("visits", {date: origin.date,
       chartTarget: {...origin, work: pharmacyDaySelection(target)}});
-    if (back?.current()) return openDay(back);
+    if (back?.visitId === visit && back.current?.()) return openDay(back);
     // An order's delivery date can differ from the visit date.
     if (reading) return;
     reading = true;

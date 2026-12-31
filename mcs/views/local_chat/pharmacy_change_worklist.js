@@ -5,9 +5,15 @@ function canReadChangeWork() {
     hc.enabledModules().some(mod => mod.name === "pharmacy" && mod.canReadChangeWork?.());
 }
 function changeWorkKey(r) {
-  return [r.patient_id, r.kind, r.id, r.version, r.kind === "handover" ? r.visit_id : "",
+  return [r.patient_id, r.kind, r.id, r.version, r.kind === "handover" || r.kind === "order" ? r.visit_id : "",
     r.kind === "document" ? (r.edition ?? "") : "",
     r.inquiry_version, r.record_version, r.current_version].join("/");
+}
+function changeRoundReturn(back) {
+  if (back.screen !== "visits") return todayReturn(back);
+  const current = careScopeGuard();
+  return {current, label: "訪問予定に戻る",
+    open: () => current() && setScreen("visits", {date: back.date, chartTarget: {...back, current}})};
 }
 function changeWorkSubject(row) {
   return [row.purpose, row.recipient, row.kind === "order" && "処方 " + row.prescription,
@@ -66,7 +72,7 @@ function changeWorkAction(row, current, remember, reload, deny) {
         existing.scrollIntoView?.({block: "center"});
       } else if (row.round_day) {
         openDayVisit(button, {patient, visit: row.visit_id, date: row.round_day, wholeRound: true, label: "連絡した巡回",
-          checkReturn: todayReturn(back)});
+          checkReturn: changeRoundReturn(back)});
       }
       else if (!row.visit_id && canWriteNonclinical()) {
         if (!group.editor) {
@@ -81,6 +87,7 @@ function changeWorkAction(row, current, remember, reload, deny) {
         patient,
         prescription: row.prescription,
         prescriptionVersion: Number.isSafeInteger(row.current_version) && row.current_version > 0 ? row.current_version : 0,
+        visit: row.visit_id,
         order: row.id,
         orderVersion: Number.isSafeInteger(row.version) && row.version > 0 ? row.version : null,
         back,

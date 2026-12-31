@@ -342,6 +342,17 @@ async function checkWorklistRound() {
     button(h.page(), "今日に戻る").onclick();
     const {noticeTarget} = h.moves.at(-1).options;
     assert.deepEqual([noticeTarget.changeWork, noticeTarget.focus, noticeTarget.owner, noticeTarget.current()], [true, "x", "all", true]);
+    const visitPlace = {screen: "visits", date: DAY, patientId: 31, visitId: 31, staff: 1,
+      created: rows[0].created_at, period: {mode: "week", owner: "mine"}};
+    const scheduled = run("changeWorkAction")(row, () => true, () => visitPlace, () => {}, () => {});
+    host.append(scheduled);
+    await button(scheduled, "予定を開く").onclick();
+    await settle();
+    assert.ok((await h.land()).matches(".round-card"));
+    button(h.page(), "訪問予定に戻る").onclick();
+    const {chartTarget, date} = h.moves.at(-1).options;
+    assert.deepEqual([date, chartTarget.visitId, chartTarget.patientId, chartTarget.staff, chartTarget.period.mode,
+      chartTarget.current()], [DAY, 31, 31, 1, "week", true]);
     h.moves.length = 0;
     h.visits = [visit(31, {round_id: 3, visit_date: MOVED}), rows[1]];
     await button(group, "予定を開く").onclick();

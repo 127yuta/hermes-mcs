@@ -251,6 +251,7 @@ module.exports.push(whenPharmacy(collected("1588 同じ提案の使用回を区�
 async function worklistOrderAndDocumentVersions() {
   // B + N09: carry prescriptionVersion/orderVersion for orders and documentVersion/confirmedVersion for documents.
   await workday(async ({home, host, signal, moves, rows, reply}) => {
+    rows[0] = {...rows[0], visit_id: 17};
     rows[2] = {...rows[2], id: 5, visit_id: 6, version: 4, edition: 2, document_kind: "pharmacy.visit_report",
       organization: 19, contact: 7, relation: "physician", label: "訂正後の提供先を再確認"};
     const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
@@ -265,6 +266,7 @@ async function worklistOrderAndDocumentVersions() {
     assert.equal(moves[0][2].workTarget.prescriptionVersion, 2);
     assert.equal(moves[0][2].workTarget.orderVersion, 1);
     assert.equal(moves[0][2].workTarget.order, 3);
+    assert.equal(moves[0][2].workTarget.visit, 17);
     assert.ok(moves[0][2].workTarget.back?.changeWork);
 
     // 2. Document click carries documentVersion and confirmedVersion separately (never expectedVersion).
@@ -409,6 +411,36 @@ async function worklistOrderAndDocumentVersions() {
           assert.match(boardText, /職員のログインと閲覧範囲を確認してください/);
         } else {
           assert.match(boardText, /指図または処方の版が変わりました/, `${role}: catches order version 1 -> 2 mismatch`);
+        }
+      }
+      // Today can point to an order linked to a visit on a different day from the due date.
+      home.staff[0].qualifications = ["pharmacy.pharmacist"];
+      const appointment = {patient_id: 1, visit_id: 17, visit_date: DAY, created_at: 49, status: "planned",
+        kind: "pharmacy.home_visit", start_time: "09:00"};
+      for (const state of ["planned", "cancelled", "reassigned"]) {
+        const record = {...baseOrder, version: 1, visit_id: state === "reassigned" ? 18 : 17, visit_created_at: 49,
+          visit_date: DAY, visit_status: state === "cancelled" ? state : "planned", due_on: "2026-12-25"};
+        const target = {patient: 1, prescription: 8, prescriptionVersion: 2, order: 3, orderVersion: 1, visit: 17,
+          back: {screen: "today", changeWork: true}, current: sandbox.careScopeGuard()};
+        sandbox.api = async (route, params) => {
+          if (route.endsWith(".board")) return {items: [record], total: 1};
+          if (route.endsWith(".order")) return {record, prescription: baseRx,
+            handoff: {role: "pharmacist", has_order: true, order: record, diff: null, links: [], reference_state: "verified"}};
+          if (route === "hc/visits" && params.visit === 17 && params.patient === 1) return {items: [appointment]};
+          return {items: []};
+        };
+        sandbox.showDispensingBoard({patient: 1, prescription: 8, workTarget: target});
+        await settle();
+        const detail = home.page.querySelector(".dispensing-detail");
+        if (state === "planned") {
+          assert.match(content(detail), /訪問ID 17/);
+          let opened;
+          sandbox.setScreen = (screen, options) => {opened = {screen, ...options};};
+          await button(detail.querySelector(".pharmacy-flow"), "スケジュール").onclick();
+          assert.deepEqual([opened.screen, opened.date, opened.chartTarget.visitId], ["visits", DAY, 17]);
+        } else {
+          assert.match(content(detail), /指図の状態または関連訪問が変わりました/);
+          assert.equal(detail.querySelector(".record-actions"), null);
         }
       }
       assert.equal(posts.length, 0, "viewing never selects/confirms an order or writes");
