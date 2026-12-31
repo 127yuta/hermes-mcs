@@ -87,10 +87,9 @@ def _supply(data):
 def _same_instructions(db, rx, courses, rows):
     """転院の追記だけが違う版は同じ指示として、今回の版と観察の版番号を合わせる。判定は旧包の見直しと同じ。"""
     pid, version = rx["prescription_id"], rx["version"]
-    editions = {pid: {version: rx}}
-    pack_input._mark_same_instructions(db, rx["patient_id"], {pid: courses[pid]}, editions)
-    old = editions[pid][version]
-    same = old.get("_same_instruction_versions", ())
+    editions = pack_input.load_editions(db, rx["patient_id"], {pid: courses[pid]}, rows)
+    same = editions[pid][version].get("_same_instruction_versions", ())
+    old = dict(rx, _same_instruction_versions=same)
 
     def current(refs):
         return [dict(ref, prescription_version=version)
@@ -109,6 +108,8 @@ def _observations(db, data, rx, courses):
     selected = [r for r in rows if r["observation_id"] in places]
     if len(selected) != len(places):
         raise ValueError
+    if not selected:
+        return
     old, seen = _same_instructions(db, rx, courses, selected)
     impacts = {}
     for result in pack.review_scope(old, courses.values(), seen):

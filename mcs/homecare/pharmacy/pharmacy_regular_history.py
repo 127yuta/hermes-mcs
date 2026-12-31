@@ -539,8 +539,10 @@ def stops_after(events, index, since, pair=()):
     if start[0] != since[0]:
         return False
     times = item.get("timings")
-    return any(slot and (not times or slot in times) and medication.SLOTS.index(slot) >= since[1]
-               for slot in pair)
+    # 朝から夕へ移った薬などは、元の時点を指定した中止も移動後の時点で照合する。
+    if times and not any(slot in times for slot in pair):
+        return False
+    return any(slot and medication.SLOTS.index(slot) >= since[1] for slot in pair)
 
 
 def _copy_stops(ancestors, unread, mine, events, editions):

@@ -45,6 +45,31 @@ class EvidenceTransferContinuity(TestCase):
         rx = self.create(base.MOVED, BOTH, self.carry(old, base.MOVED, "evening"))
         self.check(rx, old, ("morning",), {1: "unchanged"})
 
+    def test_a_stop_at_the_source_time_reaches_the_evening_when_the_time_moved(self):
+        for old_slots, new_slots, stopped in (
+            (("morning",), ("evening",), ("morning",)),
+            (("morning", "noon"), BOTH, ("noon",)),
+            (("morning", "noon"), BOTH, ("morning", "noon")),
+        ):
+            with self.subTest(before=old_slots, after=new_slots, stopped=stopped):
+                self.reset()
+                old = self.create(base.ISSUED, old_slots)
+                change = dict(self.carry(old, base.MOVED), first_timing="evening")
+                rx = self.create(base.MOVED, new_slots, change)
+                self.check(rx, old, stopped, {1: "changed"})
+
+    def test_only_the_shifted_time_counts_after_an_evening_continuation(self):
+        old = self.create(base.ISSUED, ("morning", "noon"))
+        rx = self.create(base.MOVED, BOTH, dict(self.carry(old, base.MOVED), first_timing="evening"))
+        self.check(rx, old, ("morning",), {1: "unchanged"})
+
+    def test_same_day_stop_after_the_source_was_corrected_to_an_earlier_time(self):
+        old = self.create(base.ISSUED, ("evening",))
+        rx = self.create(base.MOVED, ("evening",), self.carry(old, base.MOVED, "evening"))
+        corrected = self.w.update(old, lines=[_drug("A", slots=("morning",), amount="2", started_on=base.ISSUED)],
+                                  prep_groups=[], mixes=[])
+        self.check(rx, corrected, ("morning",), {1: "changed"})
+
     def test_timed_stop_after_the_source_timing_was_corrected(self):
         old = self.create(base.ISSUED, ("morning",))
         rx = self.create(base.MOVED, ("morning",), self.carry(old, base.MOVED, "morning"))
