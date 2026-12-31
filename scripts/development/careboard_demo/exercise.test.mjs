@@ -254,7 +254,7 @@ test("a board without replay data keeps free use and prescription history, and r
     assert(choices[name].hidden && choices[name].disabled);
     assert(ids["demo-omitted"].textContent.includes(name));
   }
-  assert.match(ids["demo-omitted"].textContent, /処方箋とお薬手帳/);
+  assert.match(ids["demo-omitted"].textContent, /処方せんQRと電子お薬手帳QR/);
   for (const name of ["rx", "memo"]) assert(!choices[name].hidden && !choices[name].disabled);
   assert(!ids["demo-open"].hidden);
   ids["demo-open"].onclick();
