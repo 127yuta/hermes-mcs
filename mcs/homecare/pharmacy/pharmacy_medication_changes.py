@@ -228,17 +228,46 @@ def _binding(item, keys):
     return canonical(bound)
 
 
+def _transfer_keys(before, after):
+    """転院の記録を前後の版で結ぶ行キー。服用の指示ではなく照合先なので、日数と期間の訂正では同じ行とする。
+
+    日数と期間を外すと同じになる行が複数ある組は、内容を変えずに移っただけの場合に限って結ぶ。"""
+    from pharmacy_regular_history import continuation_keys
+
+    sides = [([key[0] for key in continuation_keys(rows)], [key[0] for key in instructions.course_line_keys(rows)],
+              instructions.course_line_keys(rows)) for rows in (before, after)]
+    (old_drugs, old_rows, _), (new_drugs, new_rows, _) = sides
+
+    def group(drugs, rows, drug):
+        return Counter(row for other, row in zip(drugs, rows, strict=True) if other == drug)
+
+    def key(side, pos):
+        drugs, _, full = sides[side]
+        drug = drugs[pos]
+        if old_drugs.count(drug) == new_drugs.count(drug) == 1:
+            return "drug", drug
+        if group(old_drugs, old_rows, drug) == group(new_drugs, new_rows, drug):
+            return full[pos]
+        return "unclear", side, pos
+
+    return [[key(side, pos) for pos in range(len(sides[side][0]))] for side in (0, 1)]
+
+
 def _retained(before, items, lines, withdrawals):
     old = before.get("medication_changes", []) if before else []
     removed = _withdrawals(withdrawals, old)
     if not old:
         return set()
-    original = instructions.course_line_keys(before["lines"])
-    revised = instructions.course_line_keys(lines)
-    remaining = Counter(_binding(item, original) for i, item in enumerate(old, 1) if i not in removed)
+    ordinary = [instructions.course_line_keys(rows) for rows in (before["lines"], lines)]
+    transfer = _transfer_keys(before["lines"], lines)
+
+    def bind_row(item, side):
+        return _binding(item, (transfer if item["relation"] == CARE_TRANSFER else ordinary)[side])
+
+    remaining = Counter(bind_row(item, 0) for i, item in enumerate(old, 1) if i not in removed)
     retained = set()
     for i, item in enumerate(items):
-        binding = _binding(item, revised)
+        binding = bind_row(item, 1)
         if remaining[binding]:
             remaining[binding] -= 1
             retained.add(i)
