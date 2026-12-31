@@ -18,6 +18,7 @@ import pharmacy_dosage
 from pharmacy_dosage import with_unit
 import pharmacy_instruction_diff as instruction_diff
 from pharmacy_medication_changes import product as medication_product
+import pharmacy_expected as expected
 import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
@@ -1141,7 +1142,7 @@ def select_comparison(db, rx, skip=()):
         # Only the optional comparison can be omitted. The copy source is checked separately.
         return {"previous": None, "state": problem, "unchosen": reference(found)}
     other = _previous(db, rx, None, skip) if previous is None else None
-    return _selection_result(key, previous, other)
+    return _selection_result(key, previous, other, rx=rx)
 
 
 def partner_reference(selection):
@@ -1153,9 +1154,37 @@ def partner_reference(selection):
     return None
 
 
-def _selection_result(key, previous, other):
+def _untranscribed_positions(rx):
+    """紙の特殊日程（隔日・曜日指定・漸増減・休薬・指定日）の転記が未確認の行の位置（#1933）。
+
+    既存の未転記判定（pharmacy_paper_lifecycle.has_untranscribed_special_schedule）を再利用し、
+    紙との対応が取れる行だけを調べる。対応の取れない行は未転記とは決めず、自由文から新しく用法を分類しない。"""
+    if not rx or not rx.get("paper_origin") or not rx.get("lines"):
+        return []
+    try:
+        targets = paper._paper_targets(rx["paper_origin"], rx["lines"])
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return []
+    out = []
+    for pos, line in enumerate(rx["lines"], 1):
+        target = targets[pos - 1] if pos - 1 < len(targets) else None
+        if not target:
+            continue
+        slots = expected.resolve_line_timings(line)
+        rules = [rule for _, _, items in expected.timing_schedules(rx, pos, slots) for rule in items]
+        ends = (line["ended_on"],) if line.get("ended_on") else ()
+        if paper.has_untranscribed_special_schedule(target, line, rules, slots=slots, ends=ends):
+            out.append(pos)
+    return out
+
+
+def _selection_result(key, previous, other, rx=None):
     if previous is not None:
-        return {"previous": previous, "state": "ok", "unchosen": None}
+        result = {"previous": previous, "state": "ok", "unchosen": None}
+        untranscribed = {"current": _untranscribed_positions(rx), "previous": _untranscribed_positions(previous)}
+        if any(untranscribed.values()):
+            result["untranscribed"] = untranscribed
+        return result
     if other is None:
         return {"previous": None, "state": "first", "unchosen": None}
     state = "unlinked" if key is None else "no_same_source"
@@ -1186,7 +1215,7 @@ def compared_courses(db, patient_id, limit):
     def comparisons():
         for rx, key, previous, other in page:
             selection = (select_comparison(db, rx) if rx["prescription_kind"] == "temporary"
-                         else _selection_result(key, previous, other))
+                         else _selection_result(key, previous, other, rx=rx))
             # Keep the selected edition even when it is outside the page and cannot be compared.
             current_problem = comparison_problem(rx)
             reason = current_problem or comparison_problem(previous)
@@ -1327,6 +1356,15 @@ def diff_lines(rx, selection, *, include_instructions=False):
     rows = (display_differences(course_details(previous, rx)) if include_instructions
             else compare_course(previous, rx))
     caution = _comparison_caution(previous, rx)
+    untranscribed = selection.get("untranscribed") or {}
+    if untranscribed.get("current") or untranscribed.get("previous"):
+        # 転記前の『変更なし』を防ぐ（#1933）。計算できた併用薬の差分は載せ、未転記の行だけを保留とする。
+        note = ("紙の特殊日程（隔日・曜日指定・漸増減・休薬・指定日）の転記が未確認の行があります。"
+                "原本で確認してください。")
+        if not rows:
+            return head + ([caution] if caution else []) + [
+                "特殊日程の転記が未確認のため、前回と同じとは断定できません。原本で確認してください。"]
+        return head + ([caution] if caution else []) + rows + [note]
     return head + ([caution] if caution else []) + (rows or ["前回から変わりはありません。"])
 
 

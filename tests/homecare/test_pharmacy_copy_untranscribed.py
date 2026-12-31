@@ -1,0 +1,95 @@
+"""#1933 紙の特殊日程の未転記がある処方の比較は『変更なし』を断定しない。すべて合成データ。"""
+import homecare_catalog
+import homecare_records as records
+import pharmacy_copy as copying
+import pharmacy_prescriptions as prescriptions
+from rx_testkit import line as rx_line
+
+REGISTRY = homecare_catalog.registry(["pharmacy"])
+
+
+def _staff(db):
+    return records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
+                          actor=None, registry=REGISTRY)["staff_id"]
+
+
+def _patient(db, actor):
+    return records.create(db, "patient", {"name": "合成 花子", "phone": "000"}, actor=actor, registry=REGISTRY)["patient_id"]
+
+
+def _paper_origin(*codes):
+    """登録薬と同じ順の原本行。先頭の行にだけ「隔日」の用法補足がある。"""
+    rows = [{"origin_position": n, "origin_key": f"synthetic-{n}", "drug_code": code, "code_system": "mhlw_medicine"}
+            for n, code in enumerate(codes, 1)]
+    rows[0]["usage_supplements"] = [{"kind": "5", "text": "隔日"}]
+    return {"lines": rows}
+
+
+def _untranscribed_rx(db, patient, actor, issued_on, *, with_paper=True):
+    values = {"patient_id": patient, "issued_on": issued_on, "institution": "合成病院", "prescription_kind": "regular",
+              "lines": [rx_line("合成錠A", amount="1", single="1", per_day=1, usage="1日1回 朝食後", days=14,
+                                drug_code="999999991", code_system="mhlw_medicine")]}
+    if with_paper:
+        values["paper_origin"] = _paper_origin("999999991")
+        return prescriptions.create(db, values, actor=actor,
+                                    expected_digest=prescriptions.draft(db, values)["digest"])
+    return prescriptions.create(db, values, actor=actor)
+
+
+def test_positions_detected_only_for_untranscribed_lines():
+    rx = {"lines": [{"rp_no": 1, "position": 1, "line_kind": "regular", "drug_code": "999999991",
+                     "code_system": "mhlw_medicine", "days": 14},
+                    {"rp_no": 2, "position": 2, "line_kind": "regular", "drug_code": "999999992",
+                     "code_system": "mhlw_medicine", "days": 14}],
+          "paper_origin": {"lines": [
+              {"origin_position": 1, "origin_key": "s-1", "drug_code": "999999991", "code_system": "mhlw_medicine",
+               "usage_supplements": [{"kind": "5", "text": "隔日"}]},
+              {"origin_position": 2, "origin_key": "s-2", "drug_code": "999999992", "code_system": "mhlw_medicine"}]},
+          "instructions": []}
+    assert copying._untranscribed_positions(rx) == [1]
+    # 紙の対応が無ければ未転記とは決めない。
+    assert copying._untranscribed_positions({**rx, "paper_origin": None}) == []
+    assert copying._untranscribed_positions(None) == []
+    assert copying._untranscribed_positions({"lines": []}) == []
+
+
+def test_comparison_never_claims_no_change_before_transcription(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    _untranscribed_rx(db, patient, actor, "2026-10-31")
+    rx = _untranscribed_rx(db, patient, actor, "2026-11-20")
+    selection = copying.select_comparison(db, rx)
+    assert selection["state"] == "ok"
+    assert selection["untranscribed"]["current"] == [1]
+    assert selection["untranscribed"]["previous"] == [1]
+    rows = copying.diff_lines(rx, selection)
+    assert not any("前回から変わりはありません" in row for row in rows)
+    assert any("前回と同じとは断定できません" in row for row in rows)
+
+
+def test_comparison_without_paper_keeps_no_change(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    _untranscribed_rx(db, patient, actor, "2026-10-31", with_paper=False)
+    rx = _untranscribed_rx(db, patient, actor, "2026-11-20", with_paper=False)
+    selection = copying.select_comparison(db, rx)
+    assert "untranscribed" not in selection
+    rows = copying.diff_lines(rx, selection)
+    assert any("前回から変わりはありません" in row for row in rows)
+
+
+def test_differences_still_shown_with_confirmation_note(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    _untranscribed_rx(db, patient, actor, "2026-10-31")
+    values = {"patient_id": patient, "issued_on": "2026-11-20", "institution": "合成病院",
+              "prescription_kind": "regular",
+              "lines": [rx_line("合成錠A", amount="2", single="1", per_day=2,
+                                usage="1日2回 朝夕食後", days=14,
+                                drug_code="999999991", code_system="mhlw_medicine")],
+              "paper_origin": _paper_origin("999999991")}
+    rx = prescriptions.create(db, values, actor=actor, expected_digest=prescriptions.draft(db, values)["digest"])
+    selection = copying.select_comparison(db, rx)
+    rows = copying.diff_lines(rx, selection)
+    assert any("変わりはありません" not in row for row in rows[1:])
+    assert any("転記が未確認の行があります" in row for row in rows)
