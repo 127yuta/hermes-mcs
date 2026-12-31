@@ -8781,7 +8781,8 @@
      "rxReviewedAmount",
      "rxReviewedDosage",
      "rxRpNumbers",
-     "rxSupplementText"
+     "rxSupplementText",
+     "rxTimings"
     ],
     "pharmacy_directions.js": [
      "rxDirectionFormConflict"

@@ -690,7 +690,7 @@ function rxDefaultsSection(patientId, current, readPart, patient = null) {
 function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
   const bar = el("div", null, "rx-default-bar rx-read-carry", {role: "status"});
   let offer, selected, applied, dates, comparable, changing = false;
-  let stopped = false;
+  let stopped = false, undoControl = null;
   const paused = () => stopped || hc.meta?.module_recovery?.pharmacy?.includes("read_carryover");
   const hint = el("span", "前回からの自動入力は一時停止中です。", "hc-quiet");
   const pausedText = "前回の調剤方法と服用開始日の自動入力は一時停止中です。";
@@ -957,7 +957,7 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
     finally {changing = false;}
     const summary = [...added.map(({group}) => group.timings.map(t => RX_TIMINGS[t]).join("・") + " " + RX_PREP_KINDS[group.kind] + group.keys.length + "薬"),
       ...(marks.size ? ["包外" + marks.size + "薬"] : [])].join("・");
-    const undo = el("button", "調剤の自動分を外す", "text-button", {type: "button", onclick: () => {
+    const undo = undoControl = el("button", "調剤の自動分を外す", "text-button", {type: "button", onclick: () => {
       if (!available() || !bar.contains(undo) || !applied || !remove("調剤の自動分を外しました。")) return;
       bar.tabIndex = -1;
       bar.focus();
@@ -1103,5 +1103,6 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
   };
   const restoreDates = () => {if (selected) selected.restore = true;};
   return {bar, refresh, compare, draft, retained, reset, renew, beforeEdit, captureUndo, restoreDates, removed, stop, withdrawOffer: hide,
+    undoTarget: () => available() && applied && undoControl?.isConnected ? undoControl : null,
     request: auto => applied?.request || (auto ? dates?.request : null)};
 }

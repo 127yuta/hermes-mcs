@@ -540,7 +540,22 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
       load.textContent = searchLabel;
     }
   };
-  return {container, selected, problem, refresh, expired, registered};
+  const reviewState = () => {
+    if (book) {
+      if (!canLink) return null;
+      const unchecked = [...checks.values()].find(input => !input.checked);
+      return {label: "電子お薬手帳QRとの登録",
+        detail: draft.patient === "unknown" ? "QR未登録　原本で患者を確認" : "電子お薬手帳QR",
+        target: () => unchecked || null, signature: JSON.stringify(["book", draft.read_id, unchecked ? "unchecked" : "confirmed"])};
+    }
+    const choice = choices.get(select.value);
+    if (!choice) return null;
+    const unchecked = [...checks.values()].find(input => !input.checked);
+    const qr = choice.unknown || draft?.patient === "unknown" ? "QR未登録　" : "";
+    return {label: "一緒に登録する調剤資料", detail: qr + choice.label + (unchecked ? "　原本で患者を確認" : ""),
+      target: () => unchecked || select, signature: JSON.stringify(["choice", choice.link, !unchecked])};
+  };
+  return {container, selected, problem, refresh, expired, registered, reviewState};
 }
 
 // The same dialog owns the correspondence, the optional separate-registration reason,

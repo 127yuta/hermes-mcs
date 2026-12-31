@@ -428,8 +428,8 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
       focus(drafting.first);
     }
   });
-  let entries, saved, removed, drafting, previous, signature, originals;
-  const buttons = new Map();
+  let entries, saved, removed, drafting, previous, signature, originals, reviewSerial = 0;
+  const buttons = new Map(), withdrawalButtons = new Map();
   const focus = node => {
     revealEditorField(node);
     node.focus();
@@ -447,7 +447,7 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
     originals = new Map(rows.filter(r => r.original && r.original.prescription_id === rx?.prescription_id &&
       r.original.version === rx.version && r.original.patient_id === patient).map(row => [row.original.position, row]));
     entries = (rx?.medication_changes || []).map((item, i) => ({
-      number: i + 1, item, after: item.position && originals.get(item.position),
+      number: i + 1, reviewId: "saved:" + (i + 1), item, after: item.position && originals.get(item.position),
       before: item.previous?.prescription_id ? item.previous : item.previous && originals.get(item.previous.position),
     }));
     saved = new Map(entries.map(entry => [entry.number, entry]));
@@ -461,6 +461,33 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
     const medication_changes = entries.map(entry => rxMedicationValue(entry, rows));
     const medication_withdrawals = [...removed].map(([number, reason]) => ({number, reason}));
     return {medication_changes, ...(removed.size && {medication_withdrawals})};
+  }
+  function reviewEntries() {
+    const rows = rxMedicationRows(grid);
+    const clean = (key, value) => key === "position" ? undefined : value;
+    const corrections = new Set(entries.map(entry => entry.corrects).filter(Boolean));
+    const targetText = entry => {
+      const row = entry.after || entry.before;
+      const target = row?.line?.drug_name || (row && `処方${row.prescription_id}・第${row.version}版・${row.position}行目`);
+      const times = entry.item.timings?.length ? entry.item.timings.map(t => RX_TIMINGS[t]).join("・") : "";
+      return [target, times].filter(Boolean).join("　");
+    };
+    const changes = entries.map(entry => ({
+      type: "薬ごとの変更", label: "薬ごとの変更", detail: targetText(entry),
+      identity: entry.reviewId || entry,
+      item: entry, target: () => buttons.get(entry), openTarget: true,
+      signature: JSON.stringify(["change", rxMedicationValue(entry, rows)], clean),
+    }));
+    const withdrawals = [...removed].filter(([number]) => !corrections.has(number)).map(([number, reason]) => ({
+      type: "薬ごとの変更", label: "薬ごとの変更の撤回", detail: `変更${number}　${RX_MED_WITHDRAW[reason]}`,
+      identity: "saved:" + number, target: () => withdrawalButtons.get(number) || null,
+      signature: JSON.stringify(["withdrawal", number, reason]),
+    }));
+    const medication_changes = entries.map(entry => rxMedicationValue(entry, rows));
+    const medication_withdrawals = [...removed].map(([number, reason]) => ({number, reason}));
+    const current = !entries.length && !removed.size ? {} :
+      {medication_changes, ...(removed.size && {medication_withdrawals})};
+    return {items: [...changes, ...withdrawals], serialized: JSON.stringify(current, clean)};
   }
   function unlinked(entry) {
     if (entry.corrects) return "この訂正を取り消し、登録時の判断を確認してください。";
@@ -530,6 +557,7 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
   }
   function renderEntries(changes) {
     buttons.clear();
+    withdrawalButtons.clear();
     list.replaceChildren();
     entries.forEach((entry, i) => {
       const item = changes[i], row = entry.after || entry.before;
@@ -547,6 +575,7 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
       const undo = button(`変更${n}の${RX_MED_WITHDRAW[reason]}を取り消す`, () => {
         if (!drafting && allowed() && sameEdition() && Array.from(list.children).includes(undo)) restore(n);
       });
+      withdrawalButtons.set(n, undo);
       list.append(undo);
     }
   }
@@ -868,7 +897,8 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
         return fail(reason, "判断を変えるときは登録時の変更理由を使えません。今回の根拠を選び直してください。");
       }
       if (entry?.number && !clinical) return fail(first, "登録済みの変更の訂正には薬剤師の確定権限が必要です。");
-      const updated = {before, after, item: next, corrects: entry?.number || entry?.corrects};
+      const updated = {before, after, item: next, corrects: entry?.number || entry?.corrects,
+        reviewId: entry?.reviewId || "new:" + ++reviewSerial};
       if (entry?.number) removed.set(entry.number, "correction");
       if (entry) entries.splice(entries.indexOf(entry), 1, updated);
       else entries.push(updated);
@@ -1011,7 +1041,7 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
     } else if (item.reason_id) readReasons(true);
   }
   load(current);
-  return {panel, load, open, collect, problems, compare,
+  return {panel, load, open, collect, problems, compare, reviewEntries,
     get editing() {return drafting?.first;},
     canSubmit: () => rxMedicationClinical() || !removed.size && !entries.some(needsPharmacist),
     targets: () => [...buttons.values()],

@@ -2383,6 +2383,27 @@ async function medicationTransferOutlook(inherited = false) {
   } finally {done();}
 }
 
+
+async function medicationWithdrawalLeaveReview() {
+  const {h, form, med, done} = medicationCase();
+  try {
+    await settle();
+    assert.equal(form.leaveReview(), null);
+    med.targets()[0].click();
+    button(form, "この変更を撤回").click();
+    const review = form.leaveReview();
+    assert.equal(review.fields[0][1], "薬ごとの変更1項目");
+    assert.match(content(review.controls[0]), /薬ごとの変更の撤回/);
+    let left = false;
+    h.review(() => false);
+    await h.run("leaveEditors")(form, () => {left = true;});
+    assert.equal(left, false);
+    assert.match(document.activeElement.textContent, /変更1の撤回を取り消す/);
+    document.activeElement.click();
+    assert.equal(form.leaveReview(), null);
+  } finally {done();}
+}
+
 module.exports = [
   whenPharmacy(collected("1871 転院を明示した薬だけを並べ替え後の行と発効日で登録する", medicationTransfer)),
   whenPharmacy(collected("1871 転院の発効日を訂正し、対象を失った指定は別の薬へ移さず撤回する", medicationTransferCorrection)),
@@ -2445,4 +2466,5 @@ module.exports = [
   whenPharmacy(collected("1596 withdraw only the selected historical reason", withdrawPastReason)),
   whenPharmacy(collected("1596 exact prior line, observation and quote", pastReason)),
   whenPharmacy(collected("1596 original wording and pharmacist handoff", editReason)),
+  whenPharmacy(collected("1989 withdrawal is one outside-draft item and undoing it clears the review", medicationWithdrawalLeaveReview)),
 ];

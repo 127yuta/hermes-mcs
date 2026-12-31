@@ -2041,31 +2041,150 @@ function rxForm(patientId, record, onSaved, options = {}) {
     "前の下書きがあります。入力中の指示を反映するか「やめる」を選んでから、下書きを確認してください。" : "";
   // Reopening loads the registered instructions and medication changes again.
   // Only a difference from what this entry loaded is lost with the form.
-  const outsideDraft = () => {
+  const instructionDetail = item => {
+    if (!item) return "";
+    const kind = (RX_IX_KINDS[item.kind] || "追加指示").split("（")[0];
+    const origin = {manual: "手入力", corrected: "訂正", prescription: "前の処方", dispensing: "調剤記録"}[item.origin?.kind];
+    const rows = grid.instructionRows?.(item, grid.rows().filter(row => row.inputs.drug_name.value.trim())) || [];
+    const names = [...new Set(rows.map(row => row.inputs.drug_name.value.trim()).filter(Boolean))];
+    const drugs = names.slice(0, 2).join("・") + (names.length > 2 ? "など" : "");
+    return [kind, origin, drugs, item.timings?.length && rxTimings(item.timings)].filter(Boolean).join("　");
+  };
+  const instructionData = () => {
     const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
-    const instructions = (grid.collectInstructions?.() || []).map(({origin, targets, ...item}) =>
-      [item, targets.map(({scope, number}) => [scope, scope === "line" ? rows[number - 1]?.dataset.key : number])]);
+    const references = [];
+    const collected = grid.collectInstructions?.(references) || [];
+    const items = collected.map(({origin, targets, ...item}, index) => {
+      const serialized = [item, targets.map(({scope, number}) =>
+        [scope, scope === "line" ? rows[number - 1]?.dataset.key : number])];
+      const source = references[index];
+      return {type: "追加指示", label: "追加指示", detail: instructionDetail(source), identity: source,
+        item: source, instruction: source, serialized, signature: JSON.stringify(serialized)};
+    });
+    return {items, serialized: JSON.stringify([items.map(entry => entry.serialized),
+      grid.instructions?.map(item => Boolean(item._needsReconfirm))])};
+  };
+  const outsideDraft = () => {
+    const instructions = instructionData();
+    const medication = grid.medication.reviewEntries();
     return {
-      instructions: JSON.stringify([instructions, grid.instructions?.map(item => Boolean(item._needsReconfirm))]),
-      medication: JSON.stringify(grid.medication.collect(), (key, value) => key === "position" ? undefined : value),
+      instructions: instructions.serialized,
+      instructionItems: instructions.items,
+      medication: medication.serialized,
+      medicationItems: medication.items,
     };
   };
   let loaded = null;
+  const reviewKey = entry => entry.identity ?? entry.item;
+  const changedReviewItems = (before, after) => {
+    const keyed = new Map(), signatures = new Map(), unmatched = new Set();
+    before.forEach((entry, index) => {
+      unmatched.add(index);
+      const key = reviewKey(entry);
+      if (key != null && !keyed.has(key)) keyed.set(key, index);
+      if (!signatures.has(entry.signature)) signatures.set(entry.signature, []);
+      signatures.get(entry.signature).push(index);
+    });
+    const changed = [];
+    for (const currentItem of after) {
+      let index, key = reviewKey(currentItem);
+      if (key != null && keyed.has(key) && unmatched.has(keyed.get(key))) index = keyed.get(key);
+      if (index == null) index = (signatures.get(currentItem.signature) || []).find(i => unmatched.has(i));
+      if (index == null) changed.push({...currentItem, added: true});
+      else {
+        unmatched.delete(index);
+        if (before[index].signature !== currentItem.signature) changed.push({...currentItem, changed: true});
+      }
+    }
+    for (const index of unmatched) {
+      changed.push({...before[index], item: null, instruction: null, target: null, removed: true});
+    }
+    return changed;
+  };
+  const outsideReviewItems = () => {
+    if (["saving", "unknown"].includes(form.dataset.rxStatus)) return [];
+    if (!loaded) {
+      const link = options.read && !current && linkage?.reviewState?.();
+      return link ? [{type: "調剤資料", ...link, reviewIndex: 0}] : [];
+    }
+    const now = outsideDraft();
+    const items = [];
+    items.push(...grid.onetime?.reviewEntries?.() || []);
+    if (defaults?.hasApplied()) {
+      items.push({type: "いつもの調剤方法", label: "いつもの調剤方法の反映分",
+        detail: defaults.review || "患者既定の調剤方法", target: () => defaults.undoTarget?.()});
+    }
+    if (carry?.request()) {
+      items.push({type: "前回からの調剤方法", label: "前回から入れた調剤方法",
+        detail: "調剤方法と開始日の自動分", target: () => carry.undoTarget?.()});
+    }
+    if (!current || now.instructions !== loaded.instructions) {
+      const changed = current ? changedReviewItems(loaded.instructionItems, now.instructionItems) : now.instructionItems;
+      for (const item of changed) {
+        items.push({...item, detail: [item.detail, item.removed && "対象は外されています",
+          item.changed && current && "登録済みの内容に戻ります"].filter(Boolean).join("　")});
+      }
+    }
+    if (!current || now.medication !== loaded.medication) {
+      const changed = current ? changedReviewItems(loaded.medicationItems, now.medicationItems) : now.medicationItems;
+      for (const item of changed) {
+        items.push({...item, detail: [item.detail, item.removed && "対象は外されています",
+          item.changed && current && "登録済みの内容に戻ります"].filter(Boolean).join("　")});
+      }
+    }
+    const link = !current && linkage?.reviewState?.();
+    if (link) items.push({type: "調剤資料", ...link});
+    return items.map((item, index) => ({...item, type: item.type || item.label, reviewIndex: index}));
+  };
+  const outsideSummary = items => {
+    const priority = ["追加指示", "薬ごとの変更", "「今回だけ」", "いつもの調剤方法", "前回からの調剤方法", "調剤資料"];
+    const types = [...new Set(items.map(item => item.type))].sort((a, b) => priority.indexOf(a) - priority.indexOf(b));
+    return types.length === 1 ? types[0] + items.length + "項目" : types[0] + "など" + items.length + "項目";
+  };
   const leftOut = () => {
-    if (!loaded) return "";
-    const {instructions, medication} = outsideDraft();
-    const mark = grid.onetime?.request().onetime;
-    const items = [
-      mark?.clear && "「今回だけ」の解除（登録済みの指定に戻ります）",
-      (mark?.group_nos?.length || mark?.exclusion_positions?.length) && "「今回だけ」の指定",
-      defaults?.hasApplied() && "いつもの調剤方法の反映分",
-      carry?.request() && "前回から入れた調剤方法",
-      instructions !== loaded.instructions && (current ? "追加指示の変更（登録済みの内容に戻ります）" : "追加指示"),
-      medication !== loaded.medication && (current ? "薬ごとの変更（登録済みの内容に戻ります）" : "薬ごとの変更"),
-      !current && linkage?.selected() && "一緒に登録する調剤資料",
-    ].filter(Boolean);
-    return [items.length && "　開き直すと入れ直しが必要：" + items.join("、") + "。",
+    if (options.read && !current) return "";
+    const items = outsideReviewItems();
+    return [items.length && "　一時保存の対象外　" + outsideSummary(items) + "。開き直すと入れ直しが必要。",
       carry?.removed(values) && "　開き直して「定期（前回の続き）」を選ぶと、外した一包化・包外が再び入ることがあります。"].filter(Boolean).join("");
+  };
+  const activateOutsideItem = item => {
+    if (!form.isConnected) return false;
+    if (item.instruction && grid.instructions.includes(item.instruction) &&
+        navigation.move({item: item.instruction, kind: "instructions"})) return true;
+    const target = item.target?.();
+    if (!target?.isConnected || target.disabled) return false;
+    if (item.openTarget) {
+      target.click();
+      if (!grid.medication.editing) return false;
+    } else focusField(target, {preventScroll: true});
+    target.scrollIntoView?.({block: "nearest", inline: "nearest"});
+    return true;
+  };
+  form.leaveReview = () => {
+    const items = outsideReviewItems();
+    if (!items.length) return null;
+    let chosen = null;
+    const list = el("ul", null, "rx-leave-review", {"aria-label": "一時保存の対象外"});
+    for (const item of items) {
+      const text = [item.label, item.detail].filter(Boolean).join("　");
+      const choice = el("button", text, "text-button rx-leave-review-choice", {type: "button", onclick: () => {
+        chosen = item;
+        choice.closest("dialog")?.close();
+      }});
+      list.append(el("li", null, "", choice));
+    }
+    return {
+      fields: [["一時保存の対象外", outsideSummary(items)]],
+      controls: [list],
+      activate: () => {
+        const item = chosen || (items.length === 1 ? items[0] : null);
+        return item ? activateOutsideItem(item) : false;
+      },
+      fallback: () => {
+        focusField(heading, {preventScroll: true});
+        return true;
+      },
+    };
   };
   const restoredNote = limits => {
     const intro = "一時保存した項目を復元しました。";

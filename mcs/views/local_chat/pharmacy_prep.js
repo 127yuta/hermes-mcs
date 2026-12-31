@@ -487,6 +487,24 @@ function rxPrepEditor(grid, unmark) {
       if (numbers.length + positions.length !== chosen.size) return {onetime: {group_nos: []}};
       return {onetime: {...source, ...(numbers.length && {group_nos: numbers}), ...(positions.length && {exclusion_positions: positions})}};
     }
+    function reviewEntries() {
+      const list = entries();
+      if (cleared) syncStored(list);
+      if (saved) {
+        return cleared ? [{type: "「今回だけ」", label: "「今回だけ」の解除", detail: review(list), signature: "clear",
+          target: () => controls.get("saved")}] : [];
+      }
+      const eligible = currentEligibility();
+      return list.flatMap(item => chosen.has(item.key) && !undecided(item) && eligible(item) ?
+        [{type: "「今回だけ」", label: "「今回だけ」の指定", detail: item.text, signature: item.key,
+          target: () => {
+            const direct = controls.get(item.key) || controls.get("regular:" + item.key);
+            if (direct) return direct;
+            const positions = grid.prepPositions();
+            const key = positions.get(item.owner) || positions.get(item.group);
+            return key ? grid.prepTarget(...key.split(".")) : null;
+          }}] : []);
+    }
     function matches(record, asked) {
       if (!asked || asked.clear) return record.onetime == null;
       if (asked.source_binding && (asked.source_binding !== copying?.binding() ||
@@ -637,7 +655,7 @@ function rxPrepEditor(grid, unmark) {
       if (!paused()) return "";
       return chosen.size ? unavailable : copying?.copyProblem() || "";
     }
-    return {start, restoreDraft, rememberChoices, request, matches, review, draw, recoveryProblem,
+    return {start, restoreDraft, rememberChoices, request, matches, review, draw, recoveryProblem, reviewEntries,
       stop() {
         stopped = true;
         grid.refreshPrepLegend();
