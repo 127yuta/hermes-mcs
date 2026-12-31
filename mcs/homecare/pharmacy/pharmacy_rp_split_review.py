@@ -82,8 +82,6 @@ def _candidate(db, key, version, request, ctx):
                                  | {item["position"] for item in marker.get("exclusions", [])})
     if rx.get("unreadable_targets") or any(row.get("unreadable_direction") for row in rx["lines"]):
         raise InvalidFields(["rp_split.lines"])
-    if any("confirmation" in item.get("value", {}) for item in rx.get("instructions", [])):
-        raise InvalidFields(["rp_split.instructions"])
     _check_shortening(rx, days)
     rx["residual_day_reasons"] = residuals.day_reasons(rx)
     evidence = residual_evidence.read(db, rx["patient_id"], key, allowed=ctx.allowed)
@@ -100,7 +98,22 @@ def _candidate(db, key, version, request, ctx):
         old = rx["lines"][pos - 1]
         if size == old["days"] or len(branches[old["rp_no"]]) < 2:
             raise InvalidFields(["answer.targets"])
+    if not instructions.confirmations_retained(rx, dict(plan, instructions=_carried_instructions(rx, plan)), set(days)):
+        raise InvalidFields(["rp_split.confirmation"])
     return rx, plan
+
+
+def _carried_instructions(rx, plan):
+    """元の指示を、分離案の行と剤の番号へ置き換える。内容と確認は変えない。"""
+    numbers = {row["old_line"]: row["line_no"] for row in plan["trace"]}
+    orders = instructions.ordered_targets(rx["instructions"], numbers)
+    for item, link in zip(orders, plan["review_instructions"], strict=True):
+        item["targets"] = link["targets"]
+    return orders
+
+
+def _checks(items):
+    return [item.get("value", {}).get("confirmation") for item in items]
 
 
 def preview(db, key, body, ctx):
@@ -133,11 +146,10 @@ def _check_sources(rx, plan, draft):
             ref["position"] = numbers[ref["position"]]
     if draft.get("medication_changes", []) != changes or draft.get("medication_withdrawals"):
         raise InvalidFields(["rp_split.medication_changes"])
-    orders = instructions.ordered_targets(rx["instructions"], numbers)
-    for item, link in zip(orders, plan["review_instructions"], strict=True):
-        item["targets"] = link["targets"]
-    if draft.get("instructions", []) != orders:
-        raise InvalidFields(["rp_split.instructions"])
+    orders = _carried_instructions(rx, plan)
+    saved = draft.get("instructions", [])
+    if saved != orders:
+        raise InvalidFields(["rp_split.confirmation" if _checks(saved) != _checks(orders) else "rp_split.instructions"])
 
 
 def review(db, draft, version, request, ctx, *, onetime):
