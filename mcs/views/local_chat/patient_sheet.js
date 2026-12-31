@@ -51,12 +51,14 @@ function visitChangeValue(label, value) {
   if (label === "患者") return `患者ID ${value}`;
   if (label === "巡回") return `巡回番号 ${value}`;
   if (label === "訪問時刻の連絡済み") return value ? "連絡済み" : "印なし";
+  if (label === "終了は翌日") return value ? "はい" : "いいえ";
   return String(value);
 }
-function visitHistoryEntry(item, current) {
-  const when = item.visit_date ? visitWhen(item) : null;
+// ``mixed`` marks a list of several visits, where the change before this one is not the next row.
+function visitHistoryEntry(item, current, mixed = false) {
+  const when = item.visit_date ? `訪問予定 ${visitWhen(item)}` : null;
   const row = el("details", null, "visit-change");
-  const names = {series_id: "繰り返し番号", staff_name: "担当者名"}, internal = ["created_at", "visit_id"];
+  const names = {series_id: "繰り返し番号", staff_name: "担当者名"}, internal = ["登録日時", "訪問"];
   const changed = item.kind === "visit.update" ? item.fields.map(part => part.field)
     .filter(name => name !== "staff_name" && !internal.includes(name)).map(name => names[name] || name) : [];
   const about = [changed.length && `変更した項目　${changed.join("、")}`, item.batches?.length && "まとめ操作"].filter(Boolean).join(" ・ ");
@@ -64,7 +66,7 @@ function visitHistoryEntry(item, current) {
     el("b", item.kind_label),
     el("span", [when, `訪問番号 ${item.entity_id}`].filter(Boolean).join(" ・ ")),
     about ? el("span", about) : null,
-    el("span", [postTime(item.at), item.actor].filter(Boolean).join(" ・ "), "hc-quiet"));
+    el("span", [`${item.kind === "visit.create" ? "登録" : "変更"} ${postTime(item.at)}`, item.actor].filter(Boolean).join(" ・ "), "hc-quiet"));
   row.append(head);
   row.ontoggle = () => {
     if (!row.open || row.childElementCount > 1) return;
@@ -84,6 +86,7 @@ function visitHistoryEntry(item, current) {
       const name = batch.kind === "core.revert" ? "元に戻した変更" : batch.kind_label;
       row.append(batchHistory(`まとめ操作　${name}（操作番号 ${batch.batch_id}）`, batch.batch_id, current, item.entity_id));
     }
+    if (mixed) row.append(visitHistory(item.entity_id, current));
   };
   return row;
 }
@@ -114,33 +117,41 @@ hcNav.visitHistory = (...args) => visitHistory(...args);
 function historyCard(patientId, current) {
   const title = "訪問予定の変更履歴";
   const box = el("div");
+  let turn = 0;
   const read = page => api("hc/history/patient", {patient: patientId, ...page}).catch(error => {
     if (current() && box.isConnected && patientReadDenied(error)) invalidatePatient();
     throw error;
   });
   const show = async () => {
+    const now = ++turn, shown = () => turn === now && current();
     box.replaceChildren(el("p", "変更履歴を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
       const first = await read();
-      if (!current() || !box.isConnected) return;
+      if (!shown() || !box.isConnected) return;
       const list = el("div", null, "visit-changes");
       if (!first.items.length) {
         box.replaceChildren(el("p", "訪問予定の変更履歴はまだありません。", "hc-quiet", {role: "status"}));
         return;
       }
-      const pages = historyPages(list, first, item => visitHistoryEntry(item, current),
+      const pages = historyPages(list, first, item => visitHistoryEntry(item, shown, true),
         offset => read({offset, through: first.through}),
-        "以前の変更を表示", current);
+        "以前の変更を表示", shown);
       box.replaceChildren(list, pages);
       if (document.activeElement === document.body) list.querySelector("summary").focus({preventScroll: true});
     } catch (error) {
-      if (current() && box.isConnected) box.replaceChildren(readProblem("訪問予定の変更履歴を読み込めませんでした。", error, show));
+      if (shown() && box.isConnected) box.replaceChildren(readProblem("訪問予定の変更履歴を読み込めませんでした。", error, show));
     }
   };
-  const button = el("button", null, "text-button", {type: "button", onclick: () => {
-    button.hidden = true;
-    show();
-  }}, icon("list"), el("span", "履歴を読む"));
+  // An open history holds the sheet's own re-read back (sheetInUse), so the same button puts it away.
+  const name = el("span", "履歴を読む");
+  const button = el("button", null, "text-button", {type: "button", "aria-expanded": "false", onclick: () => {
+    const open = button.getAttribute("aria-expanded") !== "true";
+    button.setAttribute("aria-expanded", String(open));
+    name.textContent = open ? "履歴を閉じる" : "履歴を読む";
+    if (open) return show();
+    ++turn;
+    box.replaceChildren();
+  }}, icon("list"), name);
   box.classList.add("sheet-history");
   return card(title, [box], {actions: [button]});
 }

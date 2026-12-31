@@ -2385,6 +2385,152 @@ async function checkSheetRecords() {
   }
 }
 
+// The replies below keep the names and shapes homecare_history gives: a visit's own columns arrive under their labels.
+const historyField = (field, before, after) => ({field, before, after});
+const visitChange = (visit, version, extra = {}) => ({at: 1798700000 + version, kind: "visit.update", kind_label: "予定の変更", actor: "合成 二郎",
+  entity_id: visit, version, visit_date: "2026-12-30", start_time: "10:00", fields: [historyField("担当", 2, 1), historyField("staff_name", "合成 二郎", "合成 一郎")], ...extra});
+const visitCreated = visit => visitChange(visit, 1, {kind: "visit.create", kind_label: "予定の登録", fields: [
+  historyField("終了は翌日", null, null), historyField("登録日時", null, 1798692527.605628), historyField("種類", null, "core.other"),
+  historyField("患者", null, 1), historyField("担当", null, 1), historyField("訪問時刻の連絡済み", null, 0), historyField("日付", null, "2026-12-30"),
+  historyField("訪問", null, visit)]});
+const visitDone = visitChange(1, 4, {visit_date: "2026-12-27", start_time: "14:00", fields: [historyField("終了は翌日", null, 1),
+  historyField("実際の終了", null, "00:20"), {field: "結果", changed: true}, historyField("状態", "planned", "done")]});
+const visitUndone = visitChange(3, 3, {batches: [{batch_id: 2, kind: "core.revert", kind_label: "取り消し"}]});
+const visitMoved = visit => visitChange(visit, 2, {batches: [{batch_id: 9, kind: "core.reassign", kind_label: "振り直し"}]});
+
+async function withPatientHistory(check) {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), nav = run("hcNav");
+  const saved = {...Object.fromEntries(["api", "hcPost", "setScreen", "reviewAction"].map(key => [key, sandbox[key]])), query: document.querySelector};
+  const before = {...home}, {invalidatePatient} = nav;
+  const page = document.createElement("div"), h = {run, home, page, reads: [], writes: [], live: true, answers: {}};
+  document.body.append(page);
+  try {
+    document.querySelector = () => null;
+    Object.assign(home, {actor: 1, scope: "all", scopeResolved: null, readOnly: false, page});
+    for (const name of ["hcPost", "setScreen", "reviewAction"]) sandbox[name] = async (...args) => {h.writes.push([name, ...args]);};
+    sandbox.api = async (kind, params = {}) => {
+      h.reads.push([kind, {...params}]);
+      if (!Object.hasOwn(h.answers, kind)) throw new Error("unexpected " + kind);
+      return structuredClone(await h.answers[kind](params));
+    };
+    page.append(run("historyCard")(1, () => h.live));
+    h.box = page.children[0].children[1];
+    h.toggle = () => page.querySelectorAll("button").find(node => /履歴を(読む|閉じる)/.test(content(node)));
+    h.press = async () => {await h.toggle().onclick(); await settle();};
+    h.rows = (root = h.box) => root.querySelector(".visit-changes")?.children.filter(node => node.className === "visit-change") || [];
+    h.set = async (node, open = true) => {node.open = open; await node.ontoggle(); await settle(); return node;};
+    h.details = (root, start) => root.querySelectorAll("details").find(node => content(node.querySelector("summary")).trim().startsWith(start));
+    await check(h);
+    assert.deepEqual(h.writes, [], "reading a history saves nothing, moves nowhere and asks nothing");
+    assert.ok(!h.reads.some(([kind]) => ["hc/history/day", "hc/visit-batch"].includes(kind)), "no day is read and no withheld value is looked up");
+  } finally {
+    page.remove(); nav.invalidatePatient = invalidatePatient;
+    document.querySelector = saved.query; delete saved.query;
+    Object.assign(sandbox, saved);
+    for (const key of Object.keys(home)) if (!(key in before)) delete home[key];
+    Object.assign(home, before);
+  }
+}
+
+const PATIENT_HISTORY = "hc/history/patient", VISIT_HISTORY = "hc/history/visit", BATCH_HISTORY = "hc/history/batch";
+// What the server stores for itself is no change to read, and the visit's day is never taken for the day of the change.
+const checkHistoryWording = () => withPatientHistory(async h => {
+  h.answers[PATIENT_HISTORY] = () => ({items: [visitDone, visitCreated(3)], more: false, offset: 50, through: 20});
+  await h.press();
+  const [done, created] = h.rows();
+  const heads = [done, created].map(row => content(row.querySelector("summary")));
+  assert.match(heads[0], /訪問予定 12\/27\(日\) 14:00 ・ 訪問番号 1[\s\S]*変更 \d+\/\d+ [\d:]+ ・ 合成 二郎/);
+  assert.match(heads[1], /訪問予定 12\/30\(水\) 10:00 ・ 訪問番号 3[\s\S]*登録 \d+\/\d+ [\d:]+ ・ 合成 二郎/);
+  await h.set(done); await h.set(created);
+  assert.match(content(done), /終了は翌日\s*登録なし → はい/);
+  assert.match(content(done), /結果\s*変更あり/);
+  assert.doesNotMatch(content(created), /登録日時|1798692527|訪問\s*3(?!\d)(?!.*訪問番号)/s);
+  assert.deepEqual(created.querySelectorAll("dt").map(content), ["種類", "患者", "担当", "訪問時刻の連絡済み", "日付"]);
+});
+
+// The patient's list mixes visits. From a row the reader follows that visit alone, and the number it returns opens the operation.
+const checkHistoryPath = () => withPatientHistory(async h => {
+  h.answers[PATIENT_HISTORY] = () => ({items: [visitUndone, visitDone, visitMoved(3)], more: false, offset: 50, through: 20});
+  h.answers[VISIT_HISTORY] = ({id}) => ({items: [visitUndone, visitMoved(3), visitCreated(3)].filter(item => item.entity_id === id), more: false, offset: 50});
+  h.answers[BATCH_HISTORY] = ({id}) => id === 2 ? {entries: [], kind: "core.revert", kind_label: "取り消し", visits: [3]} :
+    {kind: "core.reassign", kind_label: "振り直し", visits: [1, 3], entries: [{at: 1798700000, kind: "visit_batch.apply", kind_label: "その他の操作",
+      actor: "合成 一郎", entity_id: 9, fields: [historyField("visit_ids", null, [1, 3])]}]};
+  await h.press();
+  const [undo, plain] = h.rows();
+  for (const row of [undo, plain]) await h.set(row);
+  assert.deepEqual(h.reads, [[PATIENT_HISTORY, {patient: 1}]], "opening a change reads nothing more");
+  assert.equal(h.details(plain, "まとめ操作"), undefined, "a change without an operation number offers none");
+  await h.set(h.details(undo, "まとめ操作　元に戻した変更（操作番号 2）"));
+  assert.match(content(undo), /この訪問の1つ前の変更から開けます/);
+  const own = h.details(undo, "この訪問の変更履歴");
+  assert.ok(own, "the visit's own changes are followed from its row");
+  await h.set(own);
+  const mine = h.rows(own);
+  assert.equal(mine.length, 3);
+  assert.ok(mine.every(row => /訪問番号 3(?!\d)/.test(content(row))));
+  await h.set(mine[1]);
+  assert.equal(h.details(mine[1], "この訪問の変更履歴"), undefined, "the visit's own list does not open itself again");
+  await h.set(h.details(mine[1], "まとめ操作　振り直し（操作番号 9）"));
+  assert.match(content(mine[1]), /対象の訪問番号\s*1、3（今の表示範囲で2件）[\s\S]*実行[\s\S]*合成 一郎/);
+  assert.deepEqual(h.reads.slice(1), [[BATCH_HISTORY, {id: 2}], [VISIT_HISTORY, {id: 3}], [BATCH_HISTORY, {id: 9}]]);
+  assert.deepEqual(h.page.querySelectorAll("button, form, input, select").map(node => content(node).trim()), ["履歴を閉じる"], "nothing here undoes or edits");
+  // The next operator, or another range, starts from closed panels.
+  h.home.actor = 2;
+  for (const node of h.page.querySelectorAll(".actor-restricted")) node.refreshActor?.();
+  assert.equal(own.open, false);
+  assert.equal(h.rows(own).length, 0);
+  const count = h.reads.length;
+  Object.assign(h.home, {scope: "mine", scopeResolved: {patients: [1], projects: []}});
+  await h.set(own);
+  assert.equal(h.reads.length, count);
+  assert.match(content(own), /表示の条件が変わりました/);
+});
+
+// An open history holds the sheet's own re-read back, so the reader can put it away.
+const checkHistoryClose = () => withPatientHistory(async h => {
+  let answer = {items: [visitDone], more: true, offset: 50, through: 20};
+  h.answers[PATIENT_HISTORY] = () => answer;
+  assert.equal(h.toggle().getAttribute("aria-expanded"), "false");
+  await h.press();
+  assert.equal(h.rows().length, 1);
+  assert.deepEqual([h.toggle().hidden, h.toggle().getAttribute("aria-expanded"), content(h.toggle()).trim()], [false, "true", "履歴を閉じる"]);
+  assert.equal(h.run("sheetInUse()"), true);
+  let resolve;
+  answer = new Promise(done => {resolve = done;});
+  const more = button(h.page, "以前の変更を表示").onclick();
+  assert.deepEqual(h.reads.at(-1), [PATIENT_HISTORY, {patient: 1, offset: 1, through: 20}], "the next page follows what was read, up to where the reading began");
+  await h.press();
+  assert.equal(content(h.box), "");
+  assert.equal(h.run("sheetInUse()"), false);
+  assert.deepEqual([h.toggle().getAttribute("aria-expanded"), content(h.toggle()).trim()], ["false", "履歴を読む"]);
+  resolve({items: [visitCreated(1)], more: false, offset: 100, through: 20});
+  await more; await settle();
+  assert.equal(content(h.box), "", "a page asked for before closing is dropped");
+  // Closed while the first page is on its way, then opened again: only the later answer is shown.
+  const slow = [];
+  h.answers[PATIENT_HISTORY] = () => new Promise(done => slow.push(done));
+  const first = h.toggle().onclick();
+  await h.press();
+  const second = h.toggle().onclick();
+  slow[1]({items: [visitCreated(3)], more: false, offset: 50, through: 21});
+  await second; await settle();
+  slow[0]({items: [visitDone, visitDone], more: false, offset: 50, through: 20});
+  await first; await settle();
+  assert.deepEqual(h.rows().map(row => /訪問番号 3/.test(content(row))), [true]);
+  await h.press();
+  h.answers[PATIENT_HISTORY] = () => ({items: [], more: false, offset: 0});
+  await h.press();
+  assert.match(content(h.page), /変更履歴はまだありません/);
+  // A refusal takes the chart away even when its history was closed meanwhile.
+  let gone = 0;
+  h.run("hcNav").invalidatePatient = () => {++gone;};
+  h.answers[PATIENT_HISTORY] = async () => {throw Object.assign(new Error("合成の拒否"), {code: "project_not_allowed", status: 403});};
+  await h.press();
+  const refused = h.toggle().onclick();
+  await h.press(); await refused; await settle();
+  assert.equal(gone, 1);
+});
+
 module.exports = [
   direct(checkOfficeSystem),
   direct(checkPatientDirectory),
@@ -2395,4 +2541,7 @@ module.exports = [
   direct(checkPatientChannel),
   direct(checkModulePatientTab),
   whenPharmacy(collected("再読込した患者シートの処方は番号と版で開閉を戻し、別の行へ移さない", checkSheetRecords)),
+  collected("V5-10 変更履歴は内部の値を出さず、訪問の予定日と変更した日時を区別する", checkHistoryWording),
+  collected("V5-10 患者の履歴の行から訪問の履歴、まとめ操作の順にたどる", checkHistoryPath),
+  collected("V5-10 患者の変更履歴を閉じて戻る", checkHistoryClose),
 ];

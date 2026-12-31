@@ -163,7 +163,7 @@ function absenceBatch(patient, row, batch, reload, current) {
   const label = `${when}　${batch.item_count}件取り消し`;
   const item = el("li", null, "absence-batch", el("span", label));
   if (batch.status === "reverted") item.append(chip("復元済み", "muted"));
-  else if (batch.status === "confirmed") {
+  else if (batch.status === "confirmed" && canWriteNonclinical()) {
     const actions = recordActions(`${label}の操作`, reload);
     actions.controls.append(el("button", "元に戻す", "text-button",
       {type: "button", onclick: () => actions.submit(() => restoreAbsenceVisits(patient, row, batch))}));
@@ -188,7 +188,8 @@ function absenceEntry(patient, row, batches, reload, refreshVisits, current = ()
     {type: "button", onclick: () => actions.submit(endAbsence(patient, row))}));
   actions.controls.append(el("button", "期間内の予定を取り消す", "text-button",
     {type: "button", onclick: () => actions.submit(() => cancelAbsenceVisits(patient, row))}));
-  entry.append(actions.box, edit.area);
+  // Without permission to write, the period and its history are read only.
+  if (canWriteNonclinical()) entry.append(actions.box, edit.area);
   if (batches.length) {
     entry.append(el("h5", "訪問予定の取り消し履歴"),
       el("ul", null, "absence-history", ...batches.map(batch => absenceBatch(patient, row, batch, changedVisits, current))));
