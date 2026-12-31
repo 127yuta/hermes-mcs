@@ -413,6 +413,16 @@ function registerReads(patientId, data, current) {
   return {work, read, prepare};
 }
 
+function patientAbsenceSection(patientId, data, current, refreshVisits) {
+  let refresh, generation = 0;
+  const section = registerSection("入院・外泊・休止", (box, reload, initial) => {
+    const turn = ++generation;
+    refresh = reload;
+    return patientAbsences(box, patientId, reload, () => current() && turn === generation, initial ? data : null, refreshVisits);
+  }, canWriteNonclinical() ? {label: "＋ 不在期間を登録する", form: added => absenceForm(patientId, added)} : null);
+  return {section, reloadAbsences: () => refresh?.()};
+}
+
 function registerCore(patientId, data, current, readPart, sections) {
   // Saving the basic form refreshes only the heading and the list, so open visit or prescription forms keep their input.
   const basic = card("基本情報", [recordForm("patient", PATIENT_FORM, data.patient, async saved => {
@@ -433,16 +443,10 @@ function registerCore(patientId, data, current, readPart, sections) {
   const communications = patientCommunications(data.patient, current);
   const visits = patientVisitSection(data.patient, current, "訪問", readPart);
   const reloadVisits = visits.reload;
-  let reloadAbsences = null;
-  let periodRead = 0;
-  const absences = registerSection("入院・外泊・休止", (box, reload, initial) => {
-    const turn = ++periodRead;
-    reloadAbsences = reload;
-    return patientAbsences(box, patientId, reload, () => current() && turn === periodRead, initial ? data : null, () => reloadVisits?.());
-  }, {label: "＋ 不在期間を登録する", form: added => absenceForm(patientId, added)});
+  const {section: absences, reloadAbsences} = patientAbsenceSection(patientId, data, current, () => reloadVisits?.());
   const preferences = preferenceSection(data.patient, current, readPart);
   const externalVisits = externalVisitSection(data.patient, current, () => reloadVisits?.(), readPart);
-  const meetings = meetingSection(data.patient, current, () => reloadAbsences?.(), () => reloadVisits?.(), readPart);
+  const meetings = meetingSection(data.patient, current, reloadAbsences, () => reloadVisits?.(), readPart);
   const seriesSec = registerSection("繰り返しの訪問", (box, reload) => patientSeries(box, data.patient, async () => {await reload(); await reloadVisits?.();}, current, readPart),
     {label: "＋ 繰り返しを作る", form: added => seriesForm(data.patient, async () => {await added(); await reloadVisits?.();})});
   // A module that shows the insurance periods in its own card keeps the only entry to them.

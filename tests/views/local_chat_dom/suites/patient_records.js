@@ -1040,9 +1040,11 @@ async function checkReadOnlyAbsences() {
     };
     const show = async attrs => {
       Object.assign(home, {actor: 1, scope: "all", scopeResolved: null, ...attrs});
-      const draw = () => run("patientAbsences")(box, 7, draw, () => true);
-      await draw();
-      return ["訂正", "最終日を記録", "期間内の予定を取り消す", "元に戻す"].filter(name => button(box, name));
+      const data = await sandbox.api("hc/patient", {patient: 7});
+      const {section} = run("patientAbsenceSection")(7, data, () => true);
+      box.replaceChildren(section);
+      await settle();
+      return ["＋ 不在期間を登録する", "訂正", "最終日を記録", "期間内の予定を取り消す", "元に戻す"].filter(name => button(box, name));
     };
     for (const attrs of [{readOnly: false, meta: {...home.meta, write_level: "read_only"}}, {readOnly: true, meta: {...home.meta, write_level: "nonclinical_write"}}]) {
       assert.deepEqual(await show(attrs), []);
@@ -1056,7 +1058,7 @@ async function checkReadOnlyAbsences() {
     }
     // The intended path stays with those who may write.
     assert.deepEqual(await show({readOnly: false, meta: {...home.meta, write_level: "nonclinical_write"}}),
-      ["訂正", "最終日を記録", "期間内の予定を取り消す", "元に戻す"]);
+      ["＋ 不在期間を登録する", "訂正", "最終日を記録", "期間内の予定を取り消す", "元に戻す"]);
   } finally {
     box.remove();
     Object.assign(sandbox, saved);
