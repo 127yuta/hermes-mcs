@@ -1,0 +1,7 @@
+{
+  "category": "fixed",
+  "title": "転院を記録した薬の継続を次回の候補に反映",
+  "summary": "転院した薬の確認が必要なときは、前回の定期の候補にも発効日を示します。転院の記録だけを直しても、ほかの薬の継続や中止の判定は変わりません。",
+  "details": ["発効日の後に継続を確認した薬は、前回Doで写しても古い転院の記録だけで再確認を求めません。", "処方に別の訂正があったときや、途中の版を確認できないときは、以前の指示を改めて確認します。"],
+  "refs": ["#1871", "#1784", "mcs/homecare/pharmacy/pharmacy_regular_history.py", "docs/specs/pharmacy-medication-changes.md"]
+}

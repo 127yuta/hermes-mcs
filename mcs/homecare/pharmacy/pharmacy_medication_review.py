@@ -77,6 +77,7 @@ def _events(db, patient, courses, fields=_LINE_FIELDS, *, include_transfers=Fals
             if "prescription_id" in (ref := item.get("previous", {}))}
     live = {**courses, **load_courses(db, patient, {key for key, _ in refs} - courses.keys())}
     editions = source_editions(db, live, refs)
+    equivalent = history.transfer_only_editions(db, patient, live, editions)
     reasons = medication_evidence(db, patient, {i["reason_id"] for _, _, i in rows if "reason_id" in i})
     events = []
     for rx, number, item in rows:
@@ -89,7 +90,10 @@ def _events(db, patient, courses, fields=_LINE_FIELDS, *, include_transfers=Fals
             if "prescription_id" in previous:
                 old, version = previous["prescription_id"], previous["version"]
                 source = editions.get((old, version))
-                if not source or live[old]["voided_at"] is not None or old != key and live[old]["version"] != version:
+                if old != key and (old, version) in equivalent:
+                    # 旧行への指示は記録した版のまま、時点別の判定だけを同一内容の現行行に結び付ける。
+                    source = live[old]
+                elif not source or live[old]["voided_at"] is not None or old != key and live[old]["version"] != version:
                     issues.append("previous_changed")
             before = _line(source, previous["position"], fields)
             if not before:
@@ -611,9 +615,9 @@ def _changed_references(courses, events, editions):
         previous = event["item"].get("previous", {})
         rx = courses.get(previous.get("prescription_id"))
         stale = "previous_changed" in event["issues"]
-        if not rx or (not stale and previous["version"] == rx["version"]):
-            continue
         before = event["before"]
+        if not rx or (not stale and (before or previous)["version"] == rx["version"]):
+            continue
         drug = product(before["line"]) if before else None
         # 自処方は日数・期間を除いて異なると分かる行を外す。参照切れや不明な行は重なる範囲を保留する。
         old, origin = identity(editions[_key(before)[:2]], before["position"]) if before and not stale else (None, None)
@@ -1344,6 +1348,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                 if not checks.intersection(_EXCLUDED):
                     checks.add(CARE_TRANSFER)
                     ref["references"].add(transfer.reference)
+                    ref.update(transfer_on=transfer.starts_on, transfer_evidence="pharmacist")
         prescription_issues = {ref["reason"] for ref in item.get("issues", ())}
         rows = item["rows"] = [_summarize(ref, prescription_issues) for ref in item["rows"]]
         item["positions"] = [row["position"] for row in rows if row["status"] == "eligible"]

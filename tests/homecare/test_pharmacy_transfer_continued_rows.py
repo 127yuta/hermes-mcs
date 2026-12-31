@@ -76,6 +76,10 @@ class ContinuedRows(TestCase):
             current, rows = self.candidates(on, rx)
             self.assertEqual((rows[A][0], rows[B]), ("review", ("eligible", [])), rows)
             self.assertIn("care_transfer", rows[A][1], rows)
+            a, other = current["rows"]
+            self.assertEqual((a["transfer_on"], a["transfer_evidence"]), (MOVED, "pharmacist"))
+            for field in ("transfer_on", "transfer_evidence"):
+                self.assertNotIn(field, other)
             self.assertEqual(current["positions"], [2])
             before = self.db.total_changes
             with self.assertRaises(InvalidFields):
@@ -92,6 +96,9 @@ class ContinuedRows(TestCase):
             current, rows = self.candidates(on, rx)
             self.assertEqual(rows, {A: ("eligible", []), B: ("eligible", [])})
             self.assertEqual(current["positions"], [1, 2])
+            for row in current["rows"]:
+                self.assertNotIn("transfer_on", row)
+                self.assertNotIn("transfer_evidence", row)
         with self.subTest(f"{label} 見通し"):
             for row in self.saved_outlook(rx).values():
                 self.assert_no_transfer(row)
@@ -185,6 +192,47 @@ class ContinuedRows(TestCase):
         self.assert_no_transfer(self.saved_outlook(p2)[B])
         with self.subTest("期間の確定"):
             self.confirmed(p2)
+
+    def test_redated_and_withdrawn_marks_preserve_only_unchanged_references(self):
+        p1 = self.first()
+        p2 = self.second(p1, CONFIRMED_ON, continued(p1, position=2), copied=True)
+        marked = self.mark(p1)
+        revised = self.record(marked, base.transfer(1, "2026-02-02"),
+                              medication_withdrawals=[{"number": 1, "reason": "correction"}])
+        old_day, _ = self.candidates(MOVED, p2)
+        self.assertEqual(old_day["positions"], [1, 2])
+        self.assertNotIn("transfer_on", old_day["rows"][0])
+        current, _ = self.candidates(AFTER, p2)
+        self.assertEqual(current["positions"], [2])
+        self.assertEqual(current["rows"][0]["transfer_on"], "2026-02-02")
+        base.TransferContinuation.withdraw(self, revised)
+        self.assert_released(p2)
+
+        # 監査の原本は変更せず、途中の1版を取得できない場合を作る。
+        from pharmacy_change_impact import audit_batch
+
+        def missing(*args, **options):
+            records = audit_batch(*args, **options)
+            records.get(marked["prescription_id"], {}).pop(marked["version"], None)
+            return records
+
+        with patch("pharmacy_regular_history.audit_batch", missing):
+            self.assertEqual(self.rows(AFTER, p2)[B], ("review", ["unavailable"]))
+
+    def test_an_intermediate_correction_does_not_become_a_transfer_only_change(self):
+        for what in ("用量", "メモを変更して戻す"):
+            with self.subTest(what):
+                self.reset()
+                p1 = self.first()
+                p2 = self.second(p1, CONFIRMED_ON, continued(p1, position=2), copied=True)
+                if what == "用量":
+                    other = _drug("B", 2, amount="2", started_on=ISSUED)
+                    p1 = self.w.update(p1, lines=[p1["lines"][0], other], prep_groups=[], mixes=[])
+                else:
+                    p1 = self.w.update(p1, note="合成の追記")
+                    p1 = self.w.update(p1, note="")
+                self.mark(p1)
+                self.assertEqual(self.rows(AFTER, p2)[B], ("review", ["unavailable"]))
 
     def test_recording_the_transfer_later_keeps_the_other_drug_stopped(self):
         p1 = self.first()
