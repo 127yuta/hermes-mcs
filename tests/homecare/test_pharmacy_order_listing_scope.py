@@ -28,6 +28,7 @@ PRESCRIPTIONS = "pharmacy/prescriptions"
 LISTING_REVIEW_TABLES = (
     ("pharmacy_inquiries", "patient_id"),
     ("pharmacy_residual_uses", "prescription_id"),
+    ("pharmacy_residual_items", "item_key"),
     ("staff_qualifications", "code"),
 )
 

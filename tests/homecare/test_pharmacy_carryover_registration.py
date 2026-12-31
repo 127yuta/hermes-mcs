@@ -16,6 +16,7 @@ import pharmacy_carryover_registration as registration
 import pharmacy_prescriptions as prescriptions
 import pharmacy_receipts
 import pharmacy_registration_evidence as evidence
+import pharmacy_sources
 from test_pharmacy_medication_changes import _drug, _packing, _world
 from test_pharmacy_regular_history import _Routes
 
@@ -313,7 +314,7 @@ class CarryoverRegistration(TestCase):
         self.assertEqual(len(self.saved(record)["targets"]), 2)
         self.assertEqual(self.create(request), record)
 
-    def test_staff_create_resend_survives_only_a_previous_amount_correction(self):
+    def test_staff_create_checks_the_source_version_and_replays_after_a_previous_amount_correction(self):
         screen = _Routes(self.db, self.w.actor, self.w.pid)
         self.assertEqual([(row["started_on"], row["ended_on"]) for row in self.old["lines"]],
                          [("2026-12-01", "2026-12-07")] * 2)
@@ -338,6 +339,14 @@ class CarryoverRegistration(TestCase):
         key = f"{int(time.time() * 1000)}-synthetic-carryover-retry"
         request = {**body, "expected_digest": preview["digest"], "expected_period_digest": period["digest"],
                    "confirm_periods": True, "request_key": key}
+        # 初回登録前なら、この処方元の最新はまだ写し元。ほかの確認値を固定し、版だけを変える。
+        previous = pharmacy_sources.previous_for_patient(self.db, self.w.pid)
+        self.assertEqual([item["prescription_id"] for item in previous], [self.old["prescription_id"]])
+        before = self.ledger()
+        older = dict(request, expected_source_version=request["expected_source_version"] - 1)
+        self.assertEqual(screen.request("prescription.create", older, status=409)["error"], "version_conflict")
+        self.assertEqual(self.ledger(), before)
+
         first = screen.request("prescription.create", request)
         record = first["record"]
         self.assertEqual(record["version"], 2)
