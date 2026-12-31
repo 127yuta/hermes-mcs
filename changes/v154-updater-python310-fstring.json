@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "対応しているPython 3.10環境で更新処理が止まる問題を修正",
+  "summary": "更新・復旧の経路で読み込む訪問記録の集計が、対応しているPython 3.10の文法で解釈できない表記になっていた問題を修正しました。更新対象のMacでPython 3.10を使っている場合でも、更新処理が起動時の構文解釈で止まらなくなります。画面や保存データ、集計結果に変更はありません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "訪問記録の集計SQLを作る内部表記を、Python 3.10でも解釈できる形に変更しました。",
+    "更新・復旧の経路で読み込むファイルをPython 3.10の文法で検査する既存の合成試験を通し、画面テストの誤検出と薬局作業一覧の提供履歴件数の期待値もあわせて整えました。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_visit_marks.py",
+    "tests/meta/test_updater_py310_grammar.py",
+    "tests/views/test_local_chat.py",
+    "tests/views/local_chat_dom/suites/cooperation.js",
+    "tests/homecare/test_pharmacy_change_worklist.py"
+  ]
+}

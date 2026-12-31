@@ -3,7 +3,7 @@
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, content, find, button, settle, reply, timers} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
-const {direct} = require("../registry");
+const {direct, whenPharmacy} = require("../registry");
 
 // Link writes also refresh the navigation counts. Check requests after the UI has handled any read failures.
 function linkFixture(run, enabled) {
@@ -2513,15 +2513,15 @@ function rxHistoricalRecord(extra = {}) {
 }
 
 module.exports = [
-  direct(checkCoopFourthNotice),
-  direct(checkCoopSheetSummary),
-  direct(checkCoopShortcutExpansion),
-  direct(checkCoopReaderChange),
-  direct(checkCoopContactDocActor),
-  direct(checkCooperationScreens),
-  direct(checkPharmacyOfficeScreen),
-  direct(checkPrevisitRecordEvidence),
-  direct(checkPharmacyExpectationAndCandidates),
+  whenPharmacy(direct(checkCoopFourthNotice)),
+  whenPharmacy(direct(checkCoopSheetSummary)),
+  whenPharmacy(direct(checkCoopShortcutExpansion)),
+  whenPharmacy(direct(checkCoopReaderChange)),
+  whenPharmacy(direct(checkCoopContactDocActor)),
+  whenPharmacy(direct(checkCooperationScreens)),
+  whenPharmacy(direct(checkPharmacyOfficeScreen)),
+  whenPharmacy(direct(checkPrevisitRecordEvidence)),
+  whenPharmacy(direct(checkPharmacyExpectationAndCandidates)),
   direct(checkGroupLinkScreens),
   direct(checkModuleCheckRules),
   direct(checkMcsProfessionals),

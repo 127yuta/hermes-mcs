@@ -54,7 +54,8 @@ def unrecorded(db, *, through, patient_ids=None, assignee=None, limit, offset=0)
     work = ("EXISTS (SELECT 1 FROM pharmacy_visit_episodes e JOIN pharmacy_work_items x USING(episode_id) "
             "WHERE e.visit_id=v.visit_id AND x.kind='{}' AND x.status IN ({}))")
     unfinished = ",".join(f"'{status}'" for status in episodes.UNFINISHED)
-    finished = ",".join(f"{work.format(kind, "'done'")} AS {kind}_done" for kind in ("drug_history", "report"))
+    done_status = "'done'"
+    finished = ",".join(f"{work.format(kind, done_status)} AS {kind}_done" for kind in ("drug_history", "report"))
     rows = [dict(row) for row in db.execute(
         "SELECT * FROM (SELECT v.visit_id,v.patient_id,p.name AS patient_name,v.visit_date,v.start_time,v.kind,v.staff_id,"
         "s.name AS staff_name,"
