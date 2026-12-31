@@ -92,6 +92,8 @@ function rxWorkInstructionSource({summary, items}, target) {
 // Only a fresh detail can carry the pharmacist's evidence. A list row or a write receipt cannot.
 function rxOrderReview(order, rx, diff, work, current, links, verified) {
   if (!diff || !current() || order.status === "cancelled" || order.voided || rx.voided_at) return null;
+  const referenceKey = (ref, change) => JSON.stringify([ref.kind, ref.target_key || "", ref.dated_on || "",
+    change?.timing || "", change?.packetState || "", change?.placeKind || "", change?.place || "", change?.observation || ""]);
   const box = el("section", null, "dispensing-diff rx-instruction-changes actor-restricted",
     {"aria-label": "薬剤師の確認点"}, el("h3", "薬剤師の確認点"));
   box.refreshActor = box.refreshActorRead = () => {if (!current()) box.remove();};
@@ -158,7 +160,7 @@ function rxOrderReview(order, rx, diff, work, current, links, verified) {
       "対象薬未確認", changes.join("　")]);
   }
   // Stops and holds have a change number, not a line in the new prescription.
-  // Carry only the identifiers of one confirmed observation, never the packet contents.
+  // Carry exact observation or place identifiers only, never the packet contents.
   const orderChange = ref => {
     const validDay = day => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day) && !day.startsWith("0000") &&
       Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day;
@@ -166,35 +168,107 @@ function rxOrderReview(order, rx, diff, work, current, links, verified) {
     if (matches.length !== 1 || !Array.isArray(rx.medication_changes)) return null;
     const index = rx.medication_changes.findIndex((_, i) => ref.target_key === "change:" + (i + 1));
     const item = rx.medication_changes[index], number = index + 1;
-    if (item?.confirmation !== "confirmed" || !["stop", "hold"].includes(item.relation) || item.position != null) return null;
     if (ref.kind === "change_first") {
+      if (item?.confirmation !== "confirmed" || !["stop", "hold"].includes(item.relation) || item.position != null) return null;
       return validDay(ref.dated_on) && item.starts_on === ref.dated_on ? {number, day: ref.dated_on} : null;
     }
+    if (ref.kind !== "same_pack") return null;
+    const positive = value => Number.isSafeInteger(value) && value > 0;
+    const state = ref.packet_state;
+    if (!positive(ref.change_number) || typeof ref.change_relation !== "string" || !validDay(ref.dated_on) ||
+        !rxTimings([ref.timing]) || !["confirmed", "unconfirmed", "unknown"].includes(state) ||
+        typeof ref.old_pack_complete !== "boolean" || ![ref.origin_prescription_id, ref.origin_prescription_version,
+          ref.origin_position].every(positive) ||
+        !(ref.origin_instruction_version == null || positive(ref.origin_instruction_version))) return null;
+    const changeNumber = ref.change_number, changeItem = rx.medication_changes[changeNumber - 1];
+    if (changeItem?.confirmation !== "confirmed" || changeItem.relation !== ref.change_relation) return null;
+    if (["stop", "hold"].includes(changeItem.relation)) {
+      if (changeItem.position != null || ref.target_key !== "change:" + changeNumber) return null;
+    } else if (!positive(changeItem.position) || ref.target_key !== "line:" + changeItem.position) return null;
     const scope = matches[0].old_pack_scope;
     if (scope?.origin !== "packet_impact" || scope.prescription_id !== rx.prescription_id ||
         scope.prescription_version !== rx.version || scope.incomplete_history !== false || scope.indefinite_unconfirmed?.length ||
-        !Array.isArray(scope.slots) || !Array.isArray(scope.pending ?? [])) return null;
-    // The API orders slots by administration date and time. A different slot can still be pending.
-    for (const slot of scope.slots) {
-      if (slot?.change?.number !== number || slot.change.relation !== item.relation ||
-          slot.evidence?.state !== "confirmed" || slot.evidence.unconfirmed?.length ||
-          !Array.isArray(slot.evidence.candidates) || slot.evidence.candidates.length !== 1) continue;
-      const {day, timing, target} = slot, packet = slot.evidence.candidates[0], old = item.previous;
-      if (!validDay(day) || !rxTimings([timing]) || packet?.day !== day || packet.timing !== timing ||
-          scope.pending?.some(p => !validDay(p?.day) || p.day === day && (!rxTimings([p.timing]) || p.timing === timing)) ||
-          ![packet.observation_id, packet.version, packet.packets, target?.prescription_id, target?.prescription_version,
-            target?.position, old?.position].every(n => Number.isSafeInteger(n) && n > 0) ||
-          !Array.isArray(packet.matched_targets) || packet.matched_targets.filter(t => rxEqual(t, target)).length !== 1 ||
-          target.prescription_id !== (old.prescription_id ?? rx.prescription_id)) continue;
-      // A verified same_pack link can cover transfer-only editions. The destination
-      // still checks the actual observation, its edition and the original change.
-      if ((old.prescription_id == null) !== (old.version == null)) continue;
-      if (old.version != null && (!Number.isSafeInteger(old.version) || old.version < 1 ||
-          target.prescription_version !== old.version && !verified)) continue;
-      return {number, day, timing, observation: packet.observation_id, observationVersion: packet.version,
-        origin: target.prescription_id, originVersion: target.prescription_version};
+        scope.complete !== ref.old_pack_complete || !Array.isArray(scope.slots) || !Array.isArray(scope.pending ?? [])) return null;
+    const oldKey = target => target && target.prescription_id === ref.origin_prescription_id &&
+      target.prescription_version === ref.origin_prescription_version && target.position === ref.origin_position &&
+      (target.instruction_version ?? null) === (ref.origin_instruction_version ?? null);
+    const targetShape = line => line && positive(line.prescription_id) && positive(line.prescription_version) &&
+      positive(line.position) && (line.instruction_version == null || positive(line.instruction_version));
+    const slots = scope.slots.filter(slot => slot?.day === ref.dated_on && slot.timing === ref.timing &&
+      typeof slot.drug_name === "string" && slot.drug_name &&
+      slot.change?.number === changeNumber && slot.change.relation === changeItem.relation &&
+      oldKey(slot.target));
+    if (slots.length !== 1) return null;
+    for (const row of scope.pending ?? []) {
+      if (!validDay(row?.day) || row.change?.prescription_id !== rx.prescription_id ||
+          row.change.version !== rx.version || !positive(row.change.number) || !oldKey(row.target)) return null;
+      if (row.change.number === changeNumber && row.day === ref.dated_on && row.timing === ref.timing &&
+          rxEqual(row.target, slots[0].target)) return null;
     }
-    return null;
+    const slot = slots[0], evidence = slot.evidence, target = slot.target, old = changeItem.previous;
+    if (!old || !positive(old.position) || old.position !== ref.origin_position ||
+        target.prescription_id !== (old.prescription_id ?? rx.prescription_id)) return null;
+    if ((old.prescription_id == null) !== (old.version == null)) return null;
+    if (old.version != null && (!positive(old.version) ||
+        target.prescription_version !== old.version && !verified)) return null;
+    const base = {number: changeNumber, day: ref.dated_on, timing: ref.timing, packetState: state,
+      drugName: slots[0].drug_name, origin: target.prescription_id,
+      originVersion: target.prescription_version, originPosition: target.position,
+      originInstructionVersion: target.instruction_version ?? null, place: null, placeKind: null};
+    const candidates = evidence.candidates ?? [], unconfirmed = evidence.unconfirmed ?? [];
+    const evidenceState = evidence.state;
+    if (!Array.isArray(candidates) || !Array.isArray(unconfirmed) ||
+        !["confirmed", "unconfirmed", "unknown"].includes(evidenceState) ||
+        evidenceState === "confirmed" && (!candidates.length || unconfirmed.length) ||
+        evidenceState === "unknown" && (candidates.length || unconfirmed.length) ||
+        evidenceState === "unconfirmed" && !unconfirmed.length) return null;
+    if (state !== "confirmed") {
+      if ([ref.observation_id, ref.observation_version].some(value => value != null) ||
+          state === "unconfirmed" && !unconfirmed.length ||
+          state === "unknown" && (unconfirmed.length || ref.place != null || ref.place_kind != null)) return null;
+      if (state === "unknown") return {...base, unavailable: true};
+      const refPlace = ref.place ?? null, refPlaceKind = ref.place_kind ?? null;
+      if ((refPlace == null) !== (refPlaceKind == null)) return null;
+      for (const packet of candidates) {
+        if (packet?.day !== ref.dated_on || packet.timing !== ref.timing ||
+            !positive(packet.observation_id) || !positive(packet.version) ||
+            typeof packet.place_kind !== "string" || !packet.place_kind ||
+            typeof packet.place !== "string" || !packet.place ||
+            !positive(packet.packets) || !Array.isArray(packet.matched_targets) ||
+            packet.matched_targets.some(line => !targetShape(line))) return null;
+      }
+      let matched = false;
+      for (const row of unconfirmed) {
+        if (row?.day !== ref.dated_on || row.timing !== ref.timing || !Array.isArray(row.target_lines) ||
+            row.target_lines.some(line => !targetShape(line))) return null;
+        const place = row.place ?? null, placeKind = row.place_kind ?? null;
+        if ((place == null) !== (placeKind == null)) return null;
+        const count = row.target_lines.filter(line => rxEqual(line, target)).length;
+        if (count > 1) return null;
+        if (count === 1 && place === refPlace && placeKind === refPlaceKind) matched = true;
+      }
+      return matched ? {...base, place: refPlace, placeKind: refPlaceKind} : null;
+    }
+    if (!positive(ref.observation_id) || !positive(ref.observation_version) ||
+        typeof ref.place_kind !== "string" || !ref.place_kind || typeof ref.place !== "string" || !ref.place ||
+        !candidates.length) return null;
+    const matching = [], targetRows = [];
+    for (const packet of candidates) {
+      if (packet?.day !== ref.dated_on || packet.timing !== ref.timing ||
+          !positive(packet.observation_id) || !positive(packet.version) ||
+          typeof packet.place_kind !== "string" || !packet.place_kind ||
+          typeof packet.place !== "string" || !packet.place ||
+          !positive(packet.packets) || !Array.isArray(packet.matched_targets) ||
+          packet.matched_targets.some(line => !targetShape(line))) return null;
+      const count = packet.matched_targets.filter(row => rxEqual(row, target)).length;
+      if (count) targetRows.push(count);
+      if (count === 1 && packet.observation_id === ref.observation_id && packet.version === ref.observation_version &&
+          packet.place_kind === ref.place_kind && packet.place === ref.place) matching.push(packet);
+    }
+    if (matching.length !== 1 || targetRows.some(count => count !== 1)) return null;
+    const packet = matching[0];
+    return {...base, observation: packet.observation_id, observationVersion: packet.version,
+      place: packet.place, placeKind: packet.place_kind};
   };
   const destinations = {on_hand: ["手持ちと交付", "residual"], change_first: ["変更初回", "change_history"],
     same_pack: ["同包", "pack_review"], not_dispensed: ["前回非交付", "followup"],
@@ -210,31 +284,36 @@ function rxOrderReview(order, rx, diff, work, current, links, verified) {
       [...diff.inquiries, ...diff.residual_uses].some(row => row.inquiry_id === ref.inquiry_id);
     if (ref.kind === "inquiry" && !inquiry) continue;
     const match = same && ref.destination === "line" && matchingLine(ref.line, ref.target_key, true);
-    const specific = same && destination === ref.destination && ["change_first", "same_pack"].includes(ref.kind) &&
-      !(typeof ref.target_key === "string" && ref.target_key.startsWith("line:"));
+    const specific = same && destination === ref.destination && (ref.kind === "same_pack" ||
+      ref.kind === "change_first" && !(typeof ref.target_key === "string" && ref.target_key.startsWith("line:")));
     const change = specific && orderChange(ref);
     const date = change?.timing ? change.day + rxTimings([change.timing]) : ref.dated_on;
-    const label = [name, inquiry && ref.inquiry_id, date, match && match.line.drug_name,
+    const label = [name, change?.drugName, change?.place, inquiry && ref.inquiry_id, date, match && match.line.drug_name,
       match && rxTimings(match.line.timings)].filter(Boolean).join(" ");
     let link;
     if (match) {
       link = rxInstructionLink(work, ref.line, false, current);
-    } else if ((same || other) && destination === ref.destination && (!specific || change)) {
+    } else if ((same || other) && destination === ref.destination && (!specific || change && !change.unavailable)) {
       const orderReference = {destination, ...(change && {change}), inquiry: inquiry ? ref.inquiry_id : null, current: careScopeGuard(),
         prescription: target.prescription, version: target.prescriptionVersion};
-      link = rxInstructionLink({...work, orderReference}, null, false, current);
-      if (change) link.textContent = "変更" + change.number + (change.timing ? "の旧包を開く" : "を開く");
+      const returnReference = referenceKey(ref, change);
+      link = rxInstructionLink({...work, orderReference, returnReference}, null, false, current);
+      link.setAttribute("data-order-reference", returnReference);
+      if (change) link.textContent = "変更" + change.number + (change.timing ?
+        (change.packetState && change.packetState !== "confirmed" ? "の旧包の未確認を開く" : "の旧包を開く") : "を開く");
       else link.textContent = other ? "処方ID " + target.prescription + " 第" + target.prescriptionVersion + "版を開く" : "確認先を開く";
     }
     if (link) link.setAttribute("aria-label", label + "　" + link.textContent);
     const existing = inquiry && rows.find(row => row[0] === "照会 " + ref.inquiry_id);
-    const action = link || (specific ? "変更と確認先を照合できません" : "参照先の版を確認できません");
+    const action = link || (specific ? change?.unavailable ?
+      "旧包の確認先を特定できません。指図を開き直してください" :
+      "変更と確認先を照合できません。指図を開き直してください" : "参照先の版を確認できません");
     if (existing) {
       existing[0] = label;
       existing[1] = el("div", null, "hc-inline", el("span", existing[1]), action);
     } else if (change) {
       const when = el("time", null, "", {dateTime: change.day}, date.slice(0, 5), el("wbr"), date.slice(5));
-      rows.push([el("span", name + " ", "", when), action]);
+      rows.push([el("span", [name, change.drugName, change.place].filter(Boolean).join(" ") + " ", "", when), action]);
     } else rows.push([label, action]);
   }
   const flags = new Set(diff.status_flags || []);
@@ -935,7 +1014,7 @@ function showDispensingBoard(options = {}) {
     };
   }
 
-  function render(data, {audit = null, present = panel, review = null, registration = null} = {}) {
+  function render(data, {audit = null, present = panel, review = null, registration = null, returnFocus = null} = {}) {
     const row = data.record, id = row.order_id;
     const ix = rxWorkInstructionNotice(row.instruction_summary ? row : {...data, ...row}, "dispensing_board");
     const missingTarget = ix.missingTarget || Boolean(data.prescription.unreadable_targets);
@@ -1170,6 +1249,17 @@ function showDispensingBoard(options = {}) {
       el("details", null, "", {open: Boolean(row.changed)}, el("summary", "処方の内容"),
         rxReadView(data.prescription, {targetWarningShown: missingTarget})), action.box,
       el("h3", "工程の記録"), el("ol", null, "", row.events.map(event => el("li", eventText(event), "", ...removalTargets(row.patient_id, event.removal)))));
+    let restored = false;
+    if (returnFocus && evidence) {
+      const origin = Array.from(evidence.querySelectorAll("button"))
+        .find(node => node.dataset.orderReference === returnFocus);
+      if (origin) {
+        origin.focus();
+        origin.scrollIntoView?.({block: "nearest"});
+        restored = true;
+      }
+    }
+    return restored;
   }
   function showSaved(record, patient, prescription, kind, id = record?.order_id) {
     if (!Number.isSafeInteger(id) || id < 1 || record?.order_id !== id || record.patient_id !== patient ||
@@ -1286,8 +1376,10 @@ function showDispensingBoard(options = {}) {
       if (registration && !bound && !(registration.local && handoff === null))
         return present(handoff === null ? denied : "指図を照合できませんでした");
       const diff = handoffRead ? bound && handoff.role === "pharmacist" && handoff.diff : pharmacist_diff;
-      render(data, {present, registration, review: requested && diff && {diff, current: live,
+      const returnFocus = expected?.returnReference || null;
+      const restored = render(data, {present, registration, returnFocus, review: requested && diff && {diff, current: live,
         links: bound && handoff.links, verified: bound && handoff.reference_state === "verified"}});
+      if (restored) delete expected.returnReference;
     } catch (error) {
       if (!current() || turn !== selection) return;
       if (!sameScope()) return present("表示範囲を確認してください");

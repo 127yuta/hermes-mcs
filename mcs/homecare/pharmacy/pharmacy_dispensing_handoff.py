@@ -4,6 +4,7 @@ from __future__ import annotations
 from homecare_records import InvalidFields, calendar_date
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_diff_view as diff_view
+from pharmacy_medication_changes import SLOTS
 
 # 確認先の種類 → 行へ移れないときの戻り先。A=手持ちと交付、B=変更初回、E=同包、F=前回非交付、D=期間未確定。
 _DESTINATIONS = {"on_hand": "residual", "change_first": "change_history", "same_pack": "pack_review",
@@ -113,6 +114,155 @@ def _line_number(key, rows, shown_keys, prescription) -> int | None:
     return number if _positive(number) and isinstance(lines, list) and number <= len(lines) else None
 
 
+
+def _packet_target_key(line):
+    if not isinstance(line, dict):
+        return None
+    values = [line.get("prescription_id"), line.get("prescription_version"),
+              line.get("position"), line.get("instruction_version")]
+    if not all(map(_positive, values[:3])) or not (values[3] is None or _positive(values[3])):
+        return None
+    return tuple(values)
+
+
+def _packet_reference_shape(ref):
+    required = ("change_number", "origin_prescription_id", "origin_prescription_version", "origin_position")
+    if not all(_positive(ref.get(name)) for name in required):
+        return False
+    instruction = ref.get("origin_instruction_version")
+    if not (instruction is None or _positive(instruction)):
+        return False
+    if not isinstance(ref.get("change_relation"), str) or not ref["change_relation"]:
+        return False
+    if not calendar_date(ref.get("dated_on")) or ref.get("timing") not in SLOTS:
+        return False
+    state = ref.get("packet_state")
+    if state not in ("confirmed", "unconfirmed", "unknown") or type(ref.get("old_pack_complete")) is not bool:
+        return False
+    observed = all(_positive(ref.get(name)) for name in ("observation_id", "observation_version"))
+    located = isinstance(ref.get("place_kind"), str) and bool(ref["place_kind"]) \
+        and isinstance(ref.get("place"), str) and bool(ref["place"])
+    if state == "confirmed":
+        return observed and located
+    return all(ref.get(name) is None for name in ("observation_id", "observation_version")) \
+        and (located or all(ref.get(name) is None for name in ("place_kind", "place")))
+
+
+def _packet_target_matches(target, ref):
+    return _packet_target_key(target) == (ref["origin_prescription_id"], ref["origin_prescription_version"],
+                                          ref["origin_position"], ref["origin_instruction_version"])
+
+
+def _packet_evidence_shape(evidence):
+    state = evidence.get("state")
+    candidates, rows = evidence.get("candidates"), evidence.get("unconfirmed")
+    return (state in ("confirmed", "unconfirmed", "unknown") and isinstance(candidates, list)
+            and isinstance(rows, list) and not (state == "confirmed" and (not candidates or rows))
+            and not (state == "unknown" and (candidates or rows)) and not (state == "unconfirmed" and not rows))
+
+
+def _confirmed_packet_matches(evidence, ref, old):
+    candidates = evidence.get("candidates")
+    if not candidates:
+        return False
+    matched_rows, target_rows = 0, []
+    for row in candidates:
+        if (not isinstance(row, dict) or row.get("day") != ref["dated_on"] or row.get("timing") != ref["timing"]
+                or not _positive(row.get("packets")) or not _positive(row.get("observation_id"))
+                or not _positive(row.get("version")) or not isinstance(row.get("place_kind"), str) or not row["place_kind"]
+                or not isinstance(row.get("place"), str) or not row["place"] or not isinstance(row.get("matched_targets"), list)):
+            return False
+        matched = [_packet_target_key(line) for line in row["matched_targets"]]
+        if None in matched:
+            return False
+        count = matched.count(old)
+        if count:
+            target_rows.append((row, count))
+        if count == 1 and (row["observation_id"], row["version"], row["place_kind"], row["place"]) == \
+                (ref["observation_id"], ref["observation_version"], ref["place_kind"], ref["place"]):
+            matched_rows += 1
+    return matched_rows == 1 and all(count == 1 for _, count in target_rows)
+
+
+def _unconfirmed_packet_matches(evidence, ref, old):
+    candidates, rows = evidence.get("candidates"), evidence.get("unconfirmed")
+    if not isinstance(candidates, list) or not isinstance(rows, list):
+        return False
+    if ref["packet_state"] == "unknown":
+        return all(ref.get(name) is None for name in ("place_kind", "place"))
+    if not rows:
+        return False
+    places = set()
+    for row in rows:
+        if (not isinstance(row, dict) or row.get("day") != ref["dated_on"] or row.get("timing") != ref["timing"]
+                or not isinstance(row.get("target_lines"), list)):
+            return False
+        place_kind, place = row.get("place_kind"), row.get("place")
+        located = isinstance(place_kind, str) and bool(place_kind) and isinstance(place, str) and bool(place)
+        if not located and (place_kind is not None or place is not None):
+            return False
+        targets = [_packet_target_key(line) for line in row["target_lines"]]
+        if None in targets or targets.count(old) > 1:
+            return False
+        if targets.count(old) == 1:
+            places.add((place_kind, place))
+    return (ref.get("place_kind"), ref.get("place")) in places
+
+
+def _packet_pending_clear(scope, ref, old, source):
+    rows = scope.get("pending")
+    if (scope.get("incomplete_history") is not False or scope.get("indefinite_unconfirmed") != []
+            or not isinstance(rows, list) or not _positive(source.get("prescription_id"))
+            or scope.get("prescription_id") != source["prescription_id"]
+            or scope.get("prescription_version") != source.get("prescription_version")):
+        return False
+    for row in rows:
+        change = row.get("change") if isinstance(row, dict) else None
+        target_key = _packet_target_key(row.get("target")) if isinstance(row, dict) else None
+        if (not isinstance(row, dict) or not calendar_date(row.get("day")) or not isinstance(change, dict)
+                or change.get("prescription_id") != scope["prescription_id"]
+                or change.get("version") != scope["prescription_version"]
+                or not _positive(change.get("number")) or target_key is None):
+            return False
+        if (change["number"] == ref["change_number"] and target_key == old
+                and row["day"] == ref["dated_on"] and row.get("timing") == ref["timing"]):
+            return False
+    return True
+
+
+def _packet_reference_matches(ref, targets):
+    """引継ぎ参照を、画面に出ている旧包範囲の1つの日・時点へ再照合する。"""
+    if not _packet_reference_shape(ref):
+        return False
+    rows = [row for row in targets if isinstance(row, dict) and row.get("target_key") == ref.get("target_key")]
+    if len(rows) != 1:
+        return False
+    source = rows[0]
+    scope = source.get("old_pack_scope")
+    if not isinstance(scope, dict) or scope.get("origin") != "packet_impact" or not isinstance(scope.get("slots"), list):
+        return False
+    old = (ref["origin_prescription_id"], ref["origin_prescription_version"],
+           ref["origin_position"], ref["origin_instruction_version"])
+    if not _packet_pending_clear(scope, ref, old, source):
+        return False
+    matched = []
+    for slot in scope["slots"]:
+        if not isinstance(slot, dict) or slot.get("day") != ref["dated_on"] or slot.get("timing") != ref["timing"]:
+            continue
+        change, target, evidence = slot.get("change"), slot.get("target"), slot.get("evidence")
+        if (not isinstance(change, dict) or change.get("number") != ref["change_number"]
+                or change.get("relation") != ref["change_relation"] or not isinstance(slot.get("drug_name"), str)
+                or not slot["drug_name"] or not _packet_target_matches(target, ref)
+                or not isinstance(evidence, dict) or not _packet_evidence_shape(evidence)):
+            continue
+        if ref["packet_state"] == "confirmed" and not _confirmed_packet_matches(evidence, ref, old):
+            continue
+        if ref["packet_state"] != "confirmed" and not _unconfirmed_packet_matches(evidence, ref, old):
+            continue
+        matched.append(slot)
+    return len(matched) == 1 and scope.get("complete") is ref["old_pack_complete"]
+
+
 def _links(order, prescription, diff, evidence, instruction_version, restricted) -> tuple[list, str]:
     references = evidence.get("references") if isinstance(evidence, dict) else None
     if references is None:
@@ -141,13 +291,17 @@ def _links(order, prescription, diff, evidence, instruction_version, restricted)
         if kind == "inquiry" and (not _positive(inquiry_id) or inquiry_id not in inquiries):
             complete = False
             continue
+        if kind == "same_pack" and not _packet_reference_matches(ref, evidence.get("targets") or ()):
+            complete = False
+            continue
         # 参照行の版は、その行の処方がこの指図の処方と確かめられる場合だけ使う。
         bound = _positive(ref.get("prescription_id")) and ref["prescription_id"] == order["prescription_id"]
         version = ref.get("source_prescription_version" if other else "prescription_version")
         version = version if bound and _positive(version) else None
         dated = ref.get("dated_on") if calendar_date(ref.get("dated_on")) else None
         key, line = ref.get("target_key"), None
-        if line_allowed and not other and version is not None and version == prescription.get("version") \
+        if kind != "same_pack" and line_allowed and not other and version is not None \
+                and version == prescription.get("version") \
                 and instruction_version is not UNKNOWN and "instruction_version" in ref \
                 and type(ref["instruction_version"]) is type(instruction_version) \
                 and ref["instruction_version"] == instruction_version:
@@ -155,9 +309,13 @@ def _links(order, prescription, diff, evidence, instruction_version, restricted)
         complete = complete and version is not None
         target = None if version is None else {
             "patient": order["patient_id"], "prescription": source, "prescriptionVersion": version}
+        packet = {name: ref.get(name) for name in
+                  ("change_number", "change_relation", "origin_prescription_id", "origin_prescription_version",
+                   "origin_position", "origin_instruction_version", "timing", "packet_state", "place_kind", "place",
+                   "observation_id", "observation_version", "old_pack_complete")} if kind == "same_pack" else {}
         links.append({
             "kind": kind, "destination": "line" if line else _DESTINATIONS[kind], "line": line, "target": target,
-            "inquiry_id": inquiry_id, "dated_on": dated,
+            "inquiry_id": inquiry_id, "dated_on": dated, **packet,
             "target_key": key if isinstance(key, str) and key in shown else None})
     return links, "verified" if complete else "partial_unavailable"
 

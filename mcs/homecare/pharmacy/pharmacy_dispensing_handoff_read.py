@@ -93,52 +93,129 @@ def _current_target(target, order, current_version):
         and _same_id(target.get("prescription_version"), current_version)
 
 
-def _confirmed_slot(slot, key, changes, proofs, current_prescription):
-    """実包の観測と旧行の保存キー、今回の確定変更と移動先をそれぞれ照合する。"""
+def _packet_slot_change(slot, key, changes, proofs, current_prescription):
+    """実包の旧行・今回の確定変更・移動先を照合し、観測状態の判定へ渡す。"""
     if (not isinstance(slot, dict) or not calendar_date(slot.get("day"))
             or slot.get("timing") not in SLOTS):
-        return False
+        return None
     old = packets._try_line_key(slot.get("target"))
     change, evidence = slot.get("change"), slot.get("evidence")
     if not old or not isinstance(change, dict) or not isinstance(evidence, dict):
-        return False
+        return None
     number = change.get("number")
     if not positive(number) or number > len(changes):
-        return False
+        return None
     item = changes[number - 1]
     if not isinstance(item, dict) or item.get("confirmation") != "confirmed":
-        return False
+        return None
     relation, previous = item.get("relation"), item.get("previous")
     if (relation in (None, "none", "unknown") or relation != change.get("relation")
             or not isinstance(previous, dict) or not order_review._change_previous_shape(previous)):
-        return False
+        return None
     if not isinstance(proofs, (set, frozenset)):
-        return False
+        return None
     if "prescription_id" in previous:
         # 版が違う参照は、旧包投影が同じ指示と確かめた版の組がある場合だけ通す。
         if not _same_id(previous.get("prescription_id"), old[0]) or not (
                 _same_id(previous.get("version"), old[1])
                 or ("same_instruction", old[0], previous.get("version"), old[1]) in proofs):
-            return False
+            return None
     elif old[0] != current_prescription:
-        return False
+        return None
     if (key, number, relation, order_review._change_previous_key(previous), old, slot["day"], slot["timing"]) not in proofs:
-        return False
+        return None
     if relation in ("stop", "hold"):
         if "position" in item or key != f"change:{number}":
-            return False
+            return None
     elif not positive(item.get("position")) or key != f"line:{item['position']}":
-        return False
-    candidates = evidence.get("candidates")
-    if evidence.get("state") != "confirmed" or evidence.get("unconfirmed") != [] \
-            or not isinstance(candidates, list) or len(candidates) != 1:
-        return False
-    row = candidates[0]
-    if not isinstance(row, dict) or row.get("day") != slot["day"] or row.get("timing") != slot["timing"] \
-            or not positive(row.get("packets")) or not isinstance(row.get("matched_targets"), list):
-        return False
-    matched = list(map(packets._try_line_key, row["matched_targets"]))
-    return None not in matched and matched.count(old) == 1
+        return None
+    return {"change_number": number, "change_relation": relation,
+            "origin_prescription_id": old[0], "origin_prescription_version": old[1],
+            "origin_position": old[2], "origin_instruction_version": old[3],
+            "dated_on": slot["day"], "timing": slot["timing"]}
+
+
+def _confirmed_slots(slot, key, changes, proofs, current_prescription):
+    """一意に照合できた実包ごとへ、場所と観測の版を付ける。"""
+    base = _packet_slot_change(slot, key, changes, proofs, current_prescription)
+    if base is None:
+        return []
+    evidence = slot["evidence"]
+    state = evidence.get("state")
+    candidates, missing = evidence.get("candidates"), evidence.get("unconfirmed")
+    if (state not in ("confirmed", "unconfirmed", "unknown") or not isinstance(candidates, list)
+            or not isinstance(missing, list) or state == "confirmed" and (not candidates or missing)
+            or state == "unknown" and (candidates or missing) or state == "unconfirmed" and not missing
+            or not candidates):
+        return []
+    old = (base["origin_prescription_id"], base["origin_prescription_version"],
+           base["origin_position"], base["origin_instruction_version"])
+    rows, seen, matched_rows = [], set(), []
+    for row in candidates:
+        if (not isinstance(row, dict) or row.get("day") != slot["day"] or row.get("timing") != slot["timing"]
+                or not positive(row.get("packets")) or not isinstance(row.get("matched_targets"), list)
+                or not positive(row.get("observation_id")) or not positive(row.get("version"))
+                or not isinstance(row.get("place_kind"), str) or not row["place_kind"]
+                or not isinstance(row.get("place"), str) or not row["place"]):
+            return []
+        matched = list(map(packets._try_line_key, row["matched_targets"]))
+        if None in matched:
+            return []
+        if matched.count(old):
+            matched_rows.append((row, matched.count(old)))
+    if any(count != 1 for _, count in matched_rows):
+        return []
+    for row, _ in matched_rows:
+        identity = (row["observation_id"], row["version"], row["place_kind"], row["place"])
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rows.append({**base, "packet_state": "confirmed", "place_kind": row["place_kind"], "place": row["place"],
+                     "observation_id": row["observation_id"], "observation_version": row["version"]})
+    return rows
+
+
+def _unconfirmed_slots(slot, key, changes, proofs, current_prescription):
+    """現物未確認の対象時点を場所ごとに分ける。観測済みと混ぜず、観測IDは付けない。"""
+    base = _packet_slot_change(slot, key, changes, proofs, current_prescription)
+    if base is None:
+        return []
+    evidence = slot["evidence"]
+    state = evidence.get("state")
+    candidates, rows = evidence.get("candidates"), evidence.get("unconfirmed")
+    if (state not in ("confirmed", "unconfirmed", "unknown") or not isinstance(candidates, list)
+            or not isinstance(rows, list) or state == "confirmed" and (not candidates or rows)
+            or state == "unknown" and (candidates or rows) or state == "unconfirmed" and not rows):
+        return []
+    old = (base["origin_prescription_id"], base["origin_prescription_version"],
+           base["origin_position"], base["origin_instruction_version"])
+    if state == "unknown":
+        return [{**base, "packet_state": state}]
+    if state == "confirmed" or not rows:
+        return []
+    details, seen = [], set()
+    for row in rows:
+        if (not isinstance(row, dict) or row.get("day") != slot["day"] or row.get("timing") != slot["timing"]
+                or not isinstance(row.get("target_lines"), list)):
+            return []
+        place_kind, place = row.get("place_kind"), row.get("place")
+        located = isinstance(place_kind, str) and bool(place_kind) and isinstance(place, str) and bool(place)
+        if not located and (place_kind is not None or place is not None):
+            return []
+        targets = list(map(packets._try_line_key, row["target_lines"]))
+        if None in targets or targets.count(old) > 1:
+            return []
+        if targets.count(old) != 1:
+            continue
+        identity = (place_kind, place)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        detail = {**base, "packet_state": state}
+        if located:
+            detail.update(place_kind=place_kind, place=place)
+        details.append(detail)
+    return details
 
 
 def _separate_pending(row, slot, scope):
@@ -154,17 +231,34 @@ def _separate_pending(row, slot, scope):
             and (row["day"] != slot["day"] or row.get("timing") in SLOTS and row["timing"] != slot["timing"]))
 
 
-def _backed_old_pack(scope, key, order, current_version, changes, proofs):
-    """一部の日だけ観測済みでも、その実包へ戻れる。未確認や保留だけでは結ばない。"""
-    return (isinstance(scope, dict) and scope.keys() == _OLD_PACK_KEYS and scope["origin"] == "packet_impact"
+def _old_pack_references(scope, key, order, current_version, changes, proofs, current):
+    """日・時点ごとの旧包参照を返す。確認済みか未確認かは参照ごとに分ける。"""
+    if not (isinstance(scope, dict) and scope.keys() == _OLD_PACK_KEYS and scope["origin"] == "packet_impact"
             and _same_id(scope["prescription_id"], order["prescription_id"])
             and _same_id(scope["prescription_version"], current_version)
             and type(scope["complete"]) is bool and scope["incomplete_history"] is False
             and scope["indefinite_unconfirmed"] == [] and isinstance(scope["pending"], list)
-            and isinstance(scope["slots"], list) and isinstance(changes, list)
-            and any(_confirmed_slot(slot, key, changes, proofs, order["prescription_id"])
-                    and all(_separate_pending(row, slot, scope) for row in scope["pending"])
-                    for slot in scope["slots"]))
+            and isinstance(scope["slots"], list) and isinstance(changes, list)):
+        return []
+    refs, seen = [], set()
+    for slot in scope["slots"]:
+        if not isinstance(slot, dict) or not all(_separate_pending(row, slot, scope) for row in scope["pending"]):
+            continue
+        details = _confirmed_slots(slot, key, changes, proofs, order["prescription_id"]) + \
+            _unconfirmed_slots(slot, key, changes, proofs, order["prescription_id"])
+        for detail in details:
+            identity = tuple(detail.get(name) for name in
+                             ("change_number", "origin_prescription_id", "origin_prescription_version",
+                              "origin_position", "origin_instruction_version", "dated_on", "timing",
+                              "packet_state", "observation_id", "observation_version", "place_kind", "place"))
+            if identity in seen:
+                continue
+            seen.add(identity)
+            ref = _base_reference(order, {"prescription_version": current_version}, "same_pack", key,
+                                  detail["dated_on"], **current)
+            ref.update(detail, old_pack_complete=scope["complete"])
+            refs.append(ref)
+    return refs
 
 
 def _residual_reference(order, use, *, current_version, current_instruction_version):
@@ -238,8 +332,8 @@ def _references(order, evidence, *, current_version, current_instruction_version
             refs.append(_base_reference(order, target, "change_first", key, dated_on, **current))
         if target.get("period_unknown") is True and target.get("line_no") is not None:
             refs.append(_base_reference(order, target, "period_unknown", key, None, **current))
-        if _backed_old_pack(target.get("old_pack_scope"), key, order, current_version, changes, packet_proofs):
-            refs.append(_base_reference(order, target, "same_pack", key, None, **current))
+        refs.extend(_old_pack_references(target.get("old_pack_scope"), key, order, current_version,
+                                         changes, packet_proofs, current))
     for inquiry in evidence.get("inquiries") or ():
         if ref := _inquiry_reference(order, inquiry, **current):
             refs.append(ref)

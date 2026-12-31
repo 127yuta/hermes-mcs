@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "調剤指図から旧包の該当時点へ直接戻る",
+  "summary": "置換や中止で残った旧包について、調剤指図の確認先が変更後の行へ代用されず、照合できた服用日と服用時点ごとに分かれます。現物が一意に確認できたときはその観測へ、未確認のときは該当時点の旧包内訳へ移り、戻ると元の確認箇所に戻ります。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "旧包の参照は変更番号、元の処方版と行、指示版、対象日、服用時点、現物の場所と観測版を照合します。",
+    "確認済みと未確認を分け、未確認の参照に観測IDは付けず、分かる場所は場所だけを示します。現物を見ただけで回収や再セットを完了扱いにしません。",
+    "訂正や取消で範囲が変わったときは再照合し、移動先を確かめられない場合は開き直しを求めます。",
+    "確認先へ移る患者画面では、作業中の処方欄と担当者を照合する読取項目を受け付けます。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_dispensing_handoff_read.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing_handoff.py",
+    "mcs/views/local_chat/pharmacy_dispensing.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/ops/local_chat/local_chat_homecare.py"
+  ]
+}

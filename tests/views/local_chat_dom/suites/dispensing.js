@@ -1195,6 +1195,39 @@ async function checkPharmacistOrderReview() {
     await open(1);
     assert.equal(panel(), null);
     assert.match(content(root), /指図を取得できません/);
+
+    const changeItem = {relation: "stop", starts_on: "2027-01-14", first_timing: "evening", timings: ["evening"],
+      evidence: "prescription", confirmation: "confirmed",
+      previous: {prescription_id: 31, version: 2, position: 7}};
+    const packetTarget = {prescription_id: 31, prescription_version: 2, position: 7, instruction_version: 4};
+    const packet = {day: "2027-01-14", timing: "evening", packets: 1, observation_id: 31, version: 2,
+      place_kind: "calendar", place: "自宅", matched_targets: [packetTarget]};
+    read = id => {
+      const result = response(id);
+      result.prescription.medication_changes = [changeItem];
+      result.record.pharmacist_diff.targets = [{target_key: "change:1", old_pack_scope: {
+        origin: "packet_impact", prescription_id: 23, prescription_version: 3, incomplete_history: false,
+        complete: false, pending: [], indefinite_unconfirmed: [],
+        slots: [{day: packet.day, timing: packet.timing, target: packetTarget, drug_name: "合成薬A",
+          change: {number: 1, relation: "stop"}, evidence: {state: "confirmed", candidates: [packet], unconfirmed: []}}]}}];
+      return result;
+    };
+    links = [{kind: "same_pack", destination: "pack_review", line: null,
+      target: {patient: 17, prescription: 23, prescriptionVersion: 3}, target_key: "change:1", dated_on: packet.day,
+      change_number: 1, change_relation: "stop", origin_prescription_id: 31, origin_prescription_version: 2,
+      origin_position: 7, origin_instruction_version: 4, timing: "evening", packet_state: "confirmed",
+      place_kind: "calendar", place: "自宅", observation_id: 31, observation_version: 2, old_pack_complete: false}];
+    state = "verified";
+    await open(0);
+    const packetAction = button(panel(), "変更1の旧包を開く");
+    assert.ok(packetAction);
+    const returnKey = packetAction.dataset.orderReference;
+    const returned = {patient: 17, prescription: 23, prescriptionVersion: 3, order: 8, orderVersion: 1,
+      current: () => true, returnReference: returnKey};
+    sandbox.showDispensingBoard({patient: 17, prescription: 23, workTarget: returned});
+    await settle();
+    assert.equal(document.activeElement?.dataset.orderReference, returnKey);
+    assert.equal(document.activeElement?.textContent, "変更1の旧包を開く");
     assert.deepEqual(posts, []);
     assert.deepEqual(reviews, []);
   });

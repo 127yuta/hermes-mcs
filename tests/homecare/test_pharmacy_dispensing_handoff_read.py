@@ -110,14 +110,13 @@ class ReferenceTest(Fixture):
         old = dict(prescription_id=rx + 1, prescription_version=3, position=2, instruction_version=4)
         item = dict(relation="replace", position=1, confirmation="confirmed",
                     previous=dict(prescription_id=rx + 1, version=3, position=2))
-        candidate = dict(day="2026-12-08", timing="morning", packets=1, matched_targets=[old])
+        candidate = dict(day="2026-12-08", timing="morning", packets=1, matched_targets=[old],
+                         observation_id=11, version=2, place_kind="calendar", place="自宅 居間")
         observed = dict(state="confirmed", candidates=[candidate], unconfirmed=[])
         slot = dict(day=candidate["day"], timing="morning", change=dict(number=1, relation="replace"),
                     target=old, drug_name="合成薬", planned_companions=[], evidence=observed)
-        missing = dict(slot, day="2026-12-09", evidence=dict(state="unconfirmed", candidates=[],
-                       unconfirmed=[dict(target_lines=[old], reason="no_observation")]))
         scope = dict(origin="packet_impact", prescription_id=rx, prescription_version=2,
-                     complete=False, incomplete_history=False, slots=[slot, missing], indefinite_unconfirmed=[], pending=[])
+                     complete=False, incomplete_history=False, slots=[slot], indefinite_unconfirmed=[], pending=[])
 
         proof = ("line:1", 1, "replace", ("versioned", rx + 1, 3, 2), (rx + 1, 3, 2, 4),
                  candidate["day"], candidate["timing"])
@@ -129,6 +128,12 @@ class ReferenceTest(Fixture):
 
         ref, = links()
         self.assertEqual((ref["kind"], ref["target_key"], ref["instruction_version"]), ("same_pack", "line:1", 1))
+        self.assertEqual((ref["packet_state"], ref["dated_on"], ref["timing"], ref["observation_id"],
+                          ref["observation_version"], ref["place_kind"], ref["place"]),
+                         ("confirmed", "2026-12-08", "morning", 11, 2, "calendar", "自宅 居間"))
+        self.assertEqual((ref["change_number"], ref["change_relation"], ref["origin_prescription_id"],
+                          ref["origin_prescription_version"], ref["origin_position"], ref["origin_instruction_version"]),
+                         (1, "replace", rx + 1, 3, 2, 4))
         later = dict(target=old, day="2026-12-11", timing="morning",
                      change=dict(prescription_id=rx, version=2, number=1))
         self.assertEqual(links(dict(scope, pending=[later])), [ref])
@@ -151,15 +156,26 @@ class ReferenceTest(Fixture):
             self.assertEqual(links(dict(scope, pending=[pending])), [])
         for overrides in (dict(prescription_version=1), dict(prescription_id=rx + 1), dict(incomplete_history=True),
                       dict(pending=[dict(target=old)]), dict(indefinite_unconfirmed=[dict(target_lines=[old])]),
-                      dict(slots=[missing]), dict(slots=[dict(slot, change=dict(number=2, relation="replace"))]),
+                      dict(slots=[dict(slot, change=dict(number=2, relation="replace"))]),
                       dict(slots=[dict(slot, evidence=dict(observed, candidates=[]))]),
-                      dict(slots=[dict(slot, evidence=dict(observed, candidates=[candidate, candidate]))]),
                       dict(slots=[dict(slot, evidence=dict(observed, candidates=[
                           dict(candidate, matched_targets=[old, old])]))]),
                       dict(slots=[dict(slot, evidence=dict(observed, candidates=[
                           dict(candidate, matched_targets=[old, None])]))])):
             with self.subTest(overrides=overrides):
                 self.assertEqual(links(dict(scope, **overrides)), [])
+        self.assertEqual(links(dict(scope, slots=[dict(slot, evidence=dict(observed, candidates=[candidate, candidate]))])), [ref])
+        switch_item = dict(item, relation="switch")
+        switch_slot = dict(slot, change=dict(number=1, relation="switch"))
+        switch_proof = ("line:1", 1, "switch", ("versioned", rx + 1, 3, 2), (rx + 1, 3, 2, 4),
+                        candidate["day"], candidate["timing"])
+        switched, = links(dict(scope, slots=[switch_slot]), change=switch_item, proofs={switch_proof})
+        self.assertEqual((switched["change_relation"], switched["observation_id"]), ("switch", 11))
+        other_place = dict(candidate, observation_id=12, place="施設 保管庫")
+        unrelated = dict(candidate, observation_id=13, place="自宅 玄関", matched_targets=[dict(old, position=9)])
+        refs = links(dict(scope, slots=[dict(slot, evidence=dict(observed, candidates=[candidate, unrelated, other_place]))]))
+        self.assertEqual([(row["observation_id"], row["place"]) for row in refs],
+                         [(11, "自宅 居間"), (12, "施設 保管庫")])
         for field in old:
             wrong = dict(old, **{field: old[field] + 1})
             with self.subTest(field=field):
@@ -170,6 +186,92 @@ class ReferenceTest(Fixture):
                        dict(item, previous=dict(item["previous"], instruction_version=4)),
                        dict(item, previous={k: v for k, v in item["previous"].items() if k != "version"})):
             self.assertEqual(links(change=change), [])
+
+    def test_confirmed_morning_and_unconfirmed_evening_stay_separate(self):
+        patient, rx = self.w.pid, self.rx["prescription_id"]
+        old = dict(prescription_id=rx + 1, prescription_version=3, position=2, instruction_version=4)
+        item = dict(relation="replace", position=1, confirmation="confirmed",
+                    previous=dict(prescription_id=rx + 1, version=3, position=2))
+        candidate = dict(day="2026-12-08", timing="morning", packets=1, matched_targets=[old],
+                         observation_id=11, version=2, place_kind="calendar", place="自宅 居間")
+        slots = [dict(day="2026-12-08", timing="morning", change=dict(number=1, relation="replace"),
+                      target=old, drug_name="合成薬", planned_companions=[],
+                      evidence=dict(state="confirmed", candidates=[candidate], unconfirmed=[])),
+                 dict(day="2026-12-08", timing="evening", change=dict(number=1, relation="replace"),
+                      target=old, drug_name="合成薬", planned_companions=[],
+                      evidence=dict(state="unconfirmed", candidates=[], unconfirmed=[
+                          dict(day="2026-12-08", timing="evening", target_lines=[old], reason="no_observation")]))]
+        scope = dict(origin="packet_impact", prescription_id=rx, prescription_version=2,
+                     complete=False, incomplete_history=False, slots=slots, indefinite_unconfirmed=[], pending=[])
+        proofs = {("line:1", 1, "replace", ("versioned", rx + 1, 3, 2), (rx + 1, 3, 2, 4),
+                   "2026-12-08", timing) for timing in ("morning", "evening")}
+        refs = self.refs({"targets": [_target(patient, rx, 2, 1, old_pack_scope=scope)]},
+                         changes=[item], proofs=proofs)
+        self.assertEqual([(row["timing"], row["packet_state"], row.get("observation_id")) for row in refs],
+                         [("morning", "confirmed", 11), ("evening", "unconfirmed", None)])
+
+    def test_sixty_changed_lines_keep_distinct_packet_targets(self):
+        patient, rx = self.w.pid, self.rx["prescription_id"]
+        changes, proofs, targets = [], set(), []
+        for number in range(1, 61):
+            old = dict(prescription_id=rx + 1, prescription_version=3, position=number, instruction_version=4)
+            changes.append(dict(relation="replace", position=number, confirmation="confirmed",
+                                previous=dict(prescription_id=rx + 1, version=3, position=number)))
+            candidate = dict(day="2026-12-08", timing="morning", packets=1, matched_targets=[old],
+                             observation_id=100 + number, version=2, place_kind="calendar", place="自宅 居間")
+            slot = dict(day="2026-12-08", timing="morning", change=dict(number=number, relation="replace"),
+                        target=old, drug_name=f"合成薬{number}", planned_companions=[],
+                        evidence=dict(state="confirmed", candidates=[candidate], unconfirmed=[]))
+            scope = dict(origin="packet_impact", prescription_id=rx, prescription_version=2,
+                         complete=False, incomplete_history=False, slots=[slot], indefinite_unconfirmed=[], pending=[])
+            targets.append(_target(patient, rx, 2, number, old_pack_scope=scope))
+            proofs.add((f"line:{number}", number, "replace", ("versioned", rx + 1, 3, number),
+                        (rx + 1, 3, number, 4), "2026-12-08", "morning"))
+        refs = self.refs({"targets": targets}, changes=changes, proofs=proofs)
+        self.assertEqual(len(refs), 60)
+        self.assertEqual(len({(row["target_key"], row["origin_position"], row["observation_id"]) for row in refs}), 60)
+        self.assertEqual([row["origin_position"] for row in refs], list(range(1, 61)))
+
+    def test_unconfirmed_packet_reference_keeps_day_timing_without_an_observation(self):
+        patient, rx = self.w.pid, self.rx["prescription_id"]
+        old = dict(prescription_id=rx + 1, prescription_version=3, position=2, instruction_version=4)
+        item = dict(relation="replace", position=1, confirmation="confirmed",
+                    previous=dict(prescription_id=rx + 1, version=3, position=2))
+        missing_row = dict(day="2026-12-09", timing="morning", target_lines=[old], reason="no_observation")
+        slot = dict(day="2026-12-09", timing="morning", change=dict(number=1, relation="replace"),
+                    target=old, drug_name="合成薬", planned_companions=[],
+                    evidence=dict(state="unconfirmed", candidates=[], unconfirmed=[missing_row]))
+        scope = dict(origin="packet_impact", prescription_id=rx, prescription_version=2,
+                     complete=False, incomplete_history=False, slots=[slot], indefinite_unconfirmed=[], pending=[])
+        proof = ("line:1", 1, "replace", ("versioned", rx + 1, 3, 2), (rx + 1, 3, 2, 4),
+                 "2026-12-09", "morning")
+        target = _target(patient, rx, 2, 1, old_pack_scope=scope)
+        ref, = self.refs({"targets": [target]}, changes=[item], proofs={proof})
+        self.assertEqual((ref["kind"], ref["packet_state"], ref["dated_on"], ref["timing"]),
+                         ("same_pack", "unconfirmed", "2026-12-09", "morning"))
+        self.assertFalse({"observation_id", "observation_version", "place_kind", "place"} & set(ref))
+        wrong_day = dict(slot, day="2026-12-10")
+        target = _target(patient, rx, 2, 1, old_pack_scope=dict(scope, slots=[wrong_day]))
+        self.assertEqual(self.refs({"targets": [target]}, changes=[item], proofs={proof}), [])
+
+        home_row = dict(missing_row, place_kind="calendar", place="自宅 居間")
+        facility_row = dict(missing_row, place_kind="calendar", place="施設 保管庫")
+        unrelated = dict(home_row, place="自宅 玄関", target_lines=[dict(old, position=9)])
+        multi_slot = dict(slot, evidence=dict(state="unconfirmed", candidates=[],
+                                              unconfirmed=[home_row, unrelated, facility_row]))
+        target = _target(patient, rx, 2, 1, old_pack_scope=dict(scope, slots=[multi_slot]))
+        refs = self.refs({"targets": [target]}, changes=[item], proofs={proof})
+        self.assertEqual([(row["place"], row["packet_state"], row.get("observation_id")) for row in refs],
+                         [("自宅 居間", "unconfirmed", None), ("施設 保管庫", "unconfirmed", None)])
+
+        confirmed = dict(day="2026-12-09", timing="morning", packets=1, matched_targets=[old],
+                         observation_id=11, version=2, place_kind="calendar", place="自宅 居間")
+        mixed_slot = dict(slot, evidence=dict(state="unconfirmed", candidates=[confirmed],
+                                              unconfirmed=[facility_row]))
+        target = _target(patient, rx, 2, 1, old_pack_scope=dict(scope, slots=[mixed_slot]))
+        refs = self.refs({"targets": [target]}, changes=[item], proofs={proof})
+        self.assertEqual([(row["place"], row["packet_state"], row.get("observation_id")) for row in refs],
+                         [("自宅 居間", "confirmed", 11), ("施設 保管庫", "unconfirmed", None)])
 
     def test_inquiries_use_only_sent_dates_ids_and_matching_versions(self):
         patient, rx = self.w.pid, self.rx["prescription_id"]
