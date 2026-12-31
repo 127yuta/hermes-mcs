@@ -1450,7 +1450,7 @@ async function checkRunResiduals() {
   const old = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
   const visit = {patient_id: 3, visit_id: 5, visit_date: "2026-12-20"};
   const drug = {drug_name: "合成薬A", code_system: "synthetic", drug_code: "abc", quantity_unit: "錠"};
-  const rx = {patient_id: 3, issued_on: "2026-12-19", lines: [drug, {...drug}, {drug_name: "合成薬B", total_unit: "包"}]};
+  const rx = {patient_id: 3, issued_on: "2026-12-19", prescription_kind: "temporary", lines: [drug, {...drug}, {drug_name: "合成薬B", total_unit: "包"}]};
   const rows = sandbox.residualDrugRows(visit, rx, [{...drug, item_key: 6, quantity: 0, unit: "錠"}]);
   assert.equal(rows.length, 2);
   assert.equal(rows[0].item_key, 6);
@@ -1474,6 +1474,42 @@ async function checkRunResiduals() {
     assert.equal(kept.find(row => row.unit === first).unit_conflict, undefined, "an exact saved record stays editable");
     assert.equal(kept.find(row => row.unit !== first).unit_conflict, true);
   }
+  const savedOnly = sandbox.residualDrugRows(visit, null, [{...drug, item_key: 8, quantity: 2, unit: "錠"}]);
+  assert.deepEqual([savedOnly.length, savedOnly[0].item_key], [1, 8], "saved residuals do not depend on a prescription candidate");
+  const pageRx = (id, day, extra = {}) => ({patient_id: 3, prescription_id: id, issued_on: day,
+    prescription_kind: id % 2 ? "temporary" : "regular", lines: [], ...extra});
+  const latestOf = async (pages, day = visit.visit_date) => {
+    const reads = [];
+    sandbox.api = async (route, params) => {
+      assert.equal(route, "hc/pharmacy/prescriptions");
+      reads.push(params.offset);
+      return pages[params.offset / 20] || {items: [], more: false};
+    };
+    return {latest: await sandbox.residualLatestRx(3, () => true, day), reads};
+  };
+  const future = Array.from({length: 20}, (_, index) => pageRx(100 + index, "2026-12-21"));
+  const sameDayVoided = pageRx(80, "2026-12-20", {voided_at: 1});
+  const sameDay = pageRx(79, "2026-12-20");
+  const earlier = pageRx(70, "2026-12-06");
+  let found = await latestOf([{items: future, more: true}, {items: [sameDayVoided, sameDay, earlier], more: false}]);
+  assert.deepEqual(found.reads, [0, 20], "a page of twenty future prescriptions does not stop the search");
+  assert.equal(found.latest.record.prescription_id, 79);
+  assert.equal(found.latest.skippedFuture, true);
+  found = await latestOf([{items: [pageRx(90, "2026-12-20"), pageRx(89, "2026-12-20")], more: false}]);
+  assert.equal(found.latest.record.prescription_id, 90, "same-day order is the register's order, not a merge");
+  found = await latestOf([{items: future, more: false}]);
+  assert.deepEqual([found.latest.record, found.latest.skippedFuture], [null, true]);
+  sandbox.api = async () => {throw new Error("must not read");};
+  found = {latest: await sandbox.residualLatestRx(3, () => true, "unknown")};
+  assert.equal(found.latest.unknownVisitDate, true);
+  const wrongPatient = async () => {
+    sandbox.api = async () => ({items: [{...pageRx(1, "2026-12-20"), patient_id: 4}], more: false});
+    try {
+      await sandbox.residualLatestRx(3, () => true, visit.visit_date);
+      return false;
+    } catch {return true;}
+  };
+  assert.equal(await wrongPatient(), true, "a late-arriving row for another patient is rejected");
   const box = sandbox.visitResiduals(visit, () => true);
   document.body.append(box);
   const writes = [];
@@ -1497,6 +1533,9 @@ async function checkRunResiduals() {
     box.open = true;
     box.ontoggle();
     await settle();
+    assert.match(content(box), /12\/19\(.\)の臨時処方から表示しています/);
+    assert.match(sandbox.residualRxScope({record: null, skippedFuture: true}), /訪問後の処方は候補にせず/);
+    assert.match(sandbox.residualRxScope({record: null, unknownVisitDate: true}), /候補は推定しません/);
     const heldDraft = sandbox.residualCount(3, visit, {drug_name: "合成薬C", unit: "錠", unit_conflict: true}, () => true);
     box.append(heldDraft);
     const heldCount = heldDraft.querySelector('[name="quantity"]');

@@ -1856,16 +1856,39 @@ function residualDrugRows(visit, rx, items) {
   return [...rows.values()];
 }
 
-async function residualLatestRx(patient, current) {
-  let offset = 0;
+const residualValidDay = day => isDayValue(day) && Number.isFinite(dayOf(day).getTime()) && shiftDay(day, 0) === day;
+
+async function residualLatestRx(patient, current, visitDate) {
+  if (!residualValidDay(visitDate)) return {record: null, skippedFuture: false, unknownVisitDate: true};
+  let offset = 0, skippedFuture = false;
   while (current()) {
     const page = await api("hc/pharmacy/prescriptions", {patient, offset});
     if (page.items.some(row => row.patient_id !== patient)) throw new Error();
-    const rx = page.items.find(row => row.voided_at == null);
-    if (rx || !page.more) return rx;
+    const rx = page.items.find(row => {
+      if (row.voided_at != null || !residualValidDay(row.issued_on)) return false;
+      if (row.issued_on > visitDate) {
+        skippedFuture = true;
+        return false;
+      }
+      return true;
+    });
+    if (rx) return {record: rx, skippedFuture, unknownVisitDate: false};
+    if (!page.more) return {record: null, skippedFuture, unknownVisitDate: false};
     if (!page.items.length) throw new Error();
     offset += page.items.length;
   }
+}
+
+function residualRxScope(latest) {
+  const rx = latest?.record;
+  if (rx) {
+    const kind = RX_KINDS[rx.prescription_kind] || "定期・臨時は未入力";
+    return [dayLabel(rx.issued_on) + "の" + kind + "処方から表示しています。ほかの薬は処方履歴で確認してください。",
+      latest.skippedFuture && "訪問後の処方は候補に含めていません。"].filter(Boolean).join(" ");
+  }
+  if (latest?.unknownVisitDate) return "訪問日が不明なため、処方からの候補は推定しません。保存済みの残薬だけを表示します。";
+  if (latest?.skippedFuture) return "訪問日までの処方が見つかりません。訪問後の処方は候補にせず、処方履歴で確認してください。";
+  return "訪問日までの処方が見つかりません。保存済みの残薬がある場合だけ表示します。";
 }
 
 // ``inDraft`` is the count inside the visit record's draft: it saves by itself, and "no leftovers" is the draft's own mark.
@@ -1905,7 +1928,8 @@ function visitResiduals(visit, current, inDraft = false) {
     const part = pharmacyPart("薬ごとの残薬", current, async () => {
       const first = initialRows ? opening : read(0);
       initialRows = false;
-      const [rx, initial] = await Promise.all([residualLatestRx(patient, current), first]);
+      const [latest, initial] = await Promise.all([residualLatestRx(patient, current, visit.visit_date), first]);
+      const rx = latest?.record;
       const items = [];
       while (current()) {
         const page = items.length ? await read(items.length) : initial;
@@ -1926,9 +1950,9 @@ function visitResiduals(visit, current, inDraft = false) {
           {prescription_id: rx.prescription_id, version: rx.version, position: row.rx_position};
         return [editor, pharmacyHomeObservations(patient, current, {visit, target})];
       });
-      return {rx, forms};
-    }, ({rx, forms}) => el("div", null, "",
-      el("p", rx ? "直近の処方　" + rx.issued_on : "直近の処方が見つかりません。", "hc-quiet"),
+      return {rx, forms, latest};
+    }, ({rx, forms, latest}) => el("div", null, "",
+      el("p", residualRxScope(latest), "hc-quiet"),
       el("p", "未確認の薬は空欄のままにします。保存済みの未計数の薬は残薬ありに含めます。数えて残っていなければ0を入れ" +
         (inDraft ? "ます。数は下書きと同じく自動で保存します。" : "、薬ごとに保存します。"), "hc-quiet"), forms));
     counts.append(part.box);
