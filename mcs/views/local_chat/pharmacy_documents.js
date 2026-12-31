@@ -476,6 +476,11 @@ function visitReportFirstPaper(patientId, visit, form, available, key) {
   return {node: view.node, render, stop};
 }
 
+// A transfer keeps handwritten notes. Bind the choice to the draft actually shown, including after settings.
+const visitReportChoiceKey = entry => entry.document?.retarget ?
+  JSON.stringify([documentRecipientKey(entry), entry.document.document_id, entry.document.version]) : documentRecipientKey(entry);
+const visitReportTransfers = entries => entries.filter(entry => entry.document?.retarget).map(visitReportChoiceKey).sort();
+
 // Keep the message and the exact recipients across a re-read, never an earlier check of the old reports.
 function visitReportForm(patientId, materials, {reread, done, kept, onChanged, onPrepared, onDenied, grouped, fixed, source}) {
   const form = el("form", null, "hc-form visit-report-form", {noValidate: true});
@@ -568,9 +573,7 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged, o
   form.append(status);
   const label = "報告書の作成";
   const reset = guardForm(form, label);
-  // Reusing a selection may transfer handwritten notes. Bind it to the draft actually shown.
-  const choiceKey = ({entry}) => entry.document?.retarget ?
-    JSON.stringify([documentRecipientKey(entry), entry.document.document_id, entry.document.version]) : documentRecipientKey(entry);
+  const choiceKey = ({entry}) => visitReportChoiceKey(entry);
   if (canDraft && materials.record) bindEditorDraft(form, ["visitReport", patientId, visit.visit_id, visit.created_at, visit.version, visit.visit_date,
     materials.record.record_id, materials.record.version, available.map(choiceKey)]);
   if (kept) {
@@ -600,7 +603,8 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged, o
           visitVersion: visit.version,
           recordId: materials.record.record_id,
           recordVersion: materials.record.version,
-          recipientKeys: (materials.recipients || []).map(entry => documentRecipientKey(entry)),
+          recipientKeys: materials.recipients.map(documentRecipientKey),
+          transfers: visitReportTransfers(materials.recipients),
         };
         const returnTo = {
           label: "元の報告書作成に戻る",
@@ -938,10 +942,13 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
     // Keep the return snapshot through a source re-selection and any superseded material reads.
     if (officeReturn && chosen.visit_id === officeReturn.visit && chosen.visit_created_at === officeReturn.created) {
       const beforeRecipients = JSON.stringify([...(officeReturn.recipientKeys || [])].sort());
+      const changedRecipients = beforeRecipients !== JSON.stringify(materials.recipients.map(documentRecipientKey).sort());
+      const changedTransfers = JSON.stringify(officeReturn.transfers || []) !== JSON.stringify(visitReportTransfers(materials.recipients));
       officeReturn = null;
-      const afterRecipients = JSON.stringify((materials.recipients || []).map(entry => documentRecipientKey(entry)).sort());
-      if (beforeRecipients !== afterRecipients) {
-        effectiveNotice = "事業所の設定から戻った間に宛先が変わりました。最新の宛先を確認して選び直してください。";
+      if (changedRecipients || changedTransfers) {
+        effectiveNotice = changedRecipients ?
+          "事業所の設定から戻った間に宛先が変わりました。最新の宛先を確認して選び直してください。" :
+          "事業所の設定中に引き継ぐ下書きが変わりました。文書番号と版を確認し、宛先を選び直してください。";
         effectiveKept = {forceReselect: true};
       }
       wantFocus = true;
