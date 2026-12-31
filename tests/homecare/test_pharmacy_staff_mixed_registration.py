@@ -87,11 +87,27 @@ class StaffMixedRegistration(TestCase):
         body = mixed.MixedRegistration.draft(self, confirmed=False)
         body["values"]["lines"][0]["one_pack"] = False  # A は今回だけ別包
         body["onetime"] = {"group_nos": [1]}
-        # 開始日の引き継ぎ案は薬剤師だけが開ける。事務は引き継がずに書き写す。
-        self.refused("事務", "prescription.preview", dict(body, regular_starts=True), error="pharmacist_required")
-        # 薬の扱いの確定も薬剤師だけ。事務は未確定のまま書き写す。
+        # 薬の扱いの確定は薬剤師だけ。事務は未確定のまま書き写す。
         self.refused("事務", "prescription.preview", body, error="pharmacist_required")
         body["values"]["medication_changes"][0].update(confirmation="pending", pending_reason="relation")
+        # 開始日の引き継ぎ案は、未確定の下書きなら事務も薬剤師と同じ内容を開ける。臨時の C は対象外。
+        plan, pharmacist = (self.call(role, "prescription.preview", dict(body, regular_starts=True))["regular_starts"]
+                            for role in ("事務", "薬剤師"))
+        self.assertEqual(plan, pharmacist)
+        targets = plan["carryover"]["targets"]
+        self.assertEqual([(t["target"]["number"], t["on"], t["through"]) for t in targets],
+                         [(n, "2027-01-10", "2027-02-06") for n in range(1, 21) if n != 3])
+        origins = [{"origin": "unknown_draft"} for _ in mixed._NOW]
+        for target in targets:
+            n = target["target"]["number"] - 1
+            body["values"]["lines"][n].update(started_on=target["on"], ended_on=target["through"])
+            origins[n]["origin"] = "auto"
+        version, = self.db.execute("SELECT version FROM patients WHERE patient_id=?", (self.w.pid,)).fetchone()
+        body.update(period_origins=origins, period_context={"generation": 1, "auto_used": True},
+                    expected_patient_version=version, carryover=plan["carryover"])
+        review = self.call("事務", "prescription.preview", body)["period_review"]
+        self.assertEqual((review["can_register"], review["initial_checked"]), (True, False))
+        body["expected_period_digest"] = review["digest"]
         return self.reviewed("事務", body)
 
     def register_after_lost_response(self):
@@ -106,6 +122,8 @@ class StaffMixedRegistration(TestCase):
         self.assertEqual(self.ledger(), stored)
         self.assertEqual(self.count(), before + 1)
         self.assertIsNone(saved["period_confirmed_at"])
+        self.assertEqual([line.get("started_on") or None for line in saved["lines"]],
+                         [None if n == 3 else "2027-01-10" for n in range(1, 21)])
         return saved
 
     def correct(self, saved):
