@@ -828,15 +828,47 @@ def assemble_session(
 
 
 def check_comparable_manifests(manifest_a: dict, manifest_b: dict) -> dict:
-    """2つの診断マニフェストが同一条件・同一PCMで比較可能かを検証する。"""
-    fp_a = manifest_a.get("fingerprints") or {}
-    fp_b = manifest_b.get("fingerprints") or {}
+    """2つの診断マニフェストの指紋・埋込条件が矛盾せず比較可能かを検証する。
+
+    台本やPCMの原本は受け取らないため、その実体との一致を保証するものではない。
+    """
+    fp_a, fp_b = manifest_a.get("fingerprints"), manifest_b.get("fingerprints")
+    fp_a = fp_a if isinstance(fp_a, dict) else {}
+    fp_b = fp_b if isinstance(fp_b, dict) else {}
+    keys = ("script_sha256", "pcm_sha256", "voice_versions_sha256", "generation_config_sha256")
     reasons: list[str] = []
-    for key in ("script_sha256", "pcm_sha256", "voice_versions_sha256", "generation_config_sha256"):
+    for key in keys:
         if not fp_a.get(key) or not fp_b.get(key) or fp_a.get(key) != fp_b.get(key):
             reasons.append(f"{key}_mismatch")
     if manifest_a.get("corpus_kind") != CORPUS_KIND or manifest_b.get("corpus_kind") != CORPUS_KIND:
         reasons.append("corpus_kind_mismatch")
+
+    for side, manifest, fingerprints in (("a", manifest_a, fp_a), ("b", manifest_b, fp_b)):
+        invalid = set()
+        for key in (*keys, "condition_fingerprint"):
+            value = fingerprints.get(key)
+            if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+                invalid.add(key)
+                reasons.append(f"{key}_invalid:{side}")
+        if not invalid and fingerprints["condition_fingerprint"] != _sha256_json({key: fingerprints[key] for key in keys}):
+            reasons.append(f"condition_fingerprint_mismatch:{side}")
+        assignment = manifest.get("voice_assignment")
+        metadata_fields = (
+            ("generation_config", manifest.get("generation_config")),
+            ("voice_versions", assignment.get("voice_versions") if isinstance(assignment, dict) else None),
+        )
+        for key, metadata in metadata_fields:
+            if not isinstance(metadata, dict):
+                reasons.append(f"{key}_invalid:{side}")
+                continue
+            try:
+                digest = _sha256_json(metadata)
+            except (TypeError, ValueError):
+                reasons.append(f"{key}_invalid:{side}")
+                continue
+            digest_key = f"{key}_sha256"
+            if digest_key not in invalid and digest != fingerprints[digest_key]:
+                reasons.append(f"{digest_key}_mismatch:{side}")
     return {
         "comparable": not reasons,
         "reasons": reasons,

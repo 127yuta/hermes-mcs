@@ -12,10 +12,17 @@ async function checkTodayVisitLine() {
   assert.equal(text([]), "今日の訪問予定はありません");
   assert.equal(text([visit(1, "09:30"), visit(2, "13:30"), visit(3, "11:30"), visit(4, null),
     visit(5, "10:10", {status: "done"}), visit(6, "10:20", {status: "cancelled"}), visit(7, "10:30", {kind: "pharmacy.task.collection"})]),
-  "今日の訪問 残り 4件・次は 11:30 合成 患者3さん", "done, cancelled and errands are not visits left");
+  "今日の訪問 残り 4件・予定時刻を過ぎた記録未確認 1件・この先の予定 11:30 合成 患者3さん", "done, cancelled and errands are not visits left");
+  assert.equal(text([visit(1, "09:30", {progress: {phase: "onsite"}}), visit(2, "11:30")]),
+    "今日の訪問 残り 2件・次は 11:30 合成 患者2さん", "a visit already in progress is not counted as unconfirmed");
   assert.equal(text([visit(7, "10:30", {kind: "pharmacy.task.collection"})]), "今日の訪問予定はありません");
   assert.equal(text([visit(1, "09:30", {status: "done"})]), "今日の訪問 残り 0件（実施 1件）");
-  assert.equal(text([visit(1, "09:30"), visit(2, null)]), "今日の訪問 残り 2件", "no later time is not shown as a next visit");
+  assert.equal(text([visit(1, "09:30", {progress: {phase: "planned"}}), visit(2, null)]),
+    "今日の訪問 残り 2件・予定時刻を過ぎた記録未確認 1件", "no later time is not shown as a next visit");
+  assert.equal(text([visit(2, null)]), "今日の訪問 残り 1件");
+  assert.equal(text([visit(1, "09:30"), visit(1, "14:00", {visit_id: 2})]),
+    "今日の訪問 残り 2件・予定時刻を過ぎた記録未確認 1件・この先の予定 14:00 合成 患者1さん",
+    "same patient with past unconfirmed and future visits keeps both meanings");
   assert.match(text([visit(1, "11:00", {patient_name: "合成 同名"}), visit(2, "12:00", {patient_name: "合成 同名"})]),
     /合成 同名さん（患者ID 1）/);
   assert.match(text([visit(4, "14:00"), visit(5, "14:00"), visit(1, "10:00"), visit(2, "10:00"),
@@ -23,13 +30,13 @@ async function checkTodayVisitLine() {
   /次は 10:00 合成 患者1さん・同時刻にほか1件$/, "only the earliest remaining time contributes to the number");
 
   const saved = {api: sandbox.api, setScreen: sandbox.setScreen}, home = run("hc"), before = {...home};
-  const reads = [], moves = [], realNow = run("Date.now"), targets = [], days = [];
+  const reads = [], moves = [], realNow = run("Date.now"), targets = [], days = [], checkReturns = [];
   let schedule = {visits: [visit(1, "23:59"), visit(2, "23:58")], events: []};
   try {
     Object.assign(home, {enabled: true, actor: 1, scope: "mine", scopeResolved: {patients: [1], projects: []}, todayKind: "", user: null,
       resident: false, todayPlaces: new Map(), meta: {...home.meta, visit_kinds: {}, modules: []}});
     run("Date.now = () => Date.UTC(2026, 5, 16, 2, 0)");
-    sandbox.setScreen = (key, options) => {moves.push([key, options.date]); targets.push(options.todayTarget);};
+    sandbox.setScreen = (key, options) => {moves.push([key, options.date]); targets.push(options.todayTarget); checkReturns.push(options.checkReturn);};
     sandbox.api = async (kind, params) => {
       reads.push([kind, params?.date]);
       if (kind === "hc/schedule") {
@@ -51,6 +58,7 @@ async function checkTodayVisitLine() {
     assert.deepEqual(moves, [["visits", run("siteToday()")]]);
     assert.equal(targets[0].next.visit_id, 1);
     assert.equal(targets[0].allStaff, false);
+    assert.equal(checkReturns[0].label, "今日に戻る");
     assert.doesNotMatch(JSON.stringify(targets[0]), /患者/);
     schedule = {visits: [visit(1, "11:30"), visit(1, "14:00", {visit_id: 3})]};
     await run("showToday()"); await tick(); await tick();
@@ -60,7 +68,7 @@ async function checkTodayVisitLine() {
     const n = reads.length;
     run("Date.now = () => Date.UTC(2026, 5, 16, 2, 31); snapshotNote()");
     assert.equal(first, line().querySelector("button"), "the clock keeps keyboard focus on the same button");
-    assert.match(content(first), /次は 14:00/);
+    assert.match(content(first), /予定時刻を過ぎた記録未確認 1件[\s\S]*この先の予定 14:00/);
     assert.equal(reads.length, n, "same-day clock updates do not reread the schedule");
     schedule = {visits: [visit(1, "09:15", {visit_date: "2026-06-17"})]};
     run("Date.now = () => Date.UTC(2026, 5, 16, 15); snapshotNote(); snapshotNote()");

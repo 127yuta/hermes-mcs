@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "設定から戻った時に破棄した報告書の入力を復元しない",
+  "summary": "事業所の設定へ移る際に破棄した報告書の本文や宛先は、元の訪問に戻っても復活しません。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "職員と閲覧範囲を確認し、最新の訪問・記録の版と宛先を一度だけ照合します。変更があった場合は選び直せます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_documents.js",
+    "tests/views/local_chat_dom/suites/documents.js"
+  ]
+}

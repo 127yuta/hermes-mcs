@@ -295,11 +295,13 @@ function previsitForecast(patientId, sheet, current, readPart, refresh = null) {
 function previsitContactDocument(sheet) {
   const doc = sheet?.contact_document;
   if (!doc || doc.status === "delivered") return null;
-  const label = doc.status === "before_first_visit" ? "緊急時の連絡先文書　" + doc.label : doc.label;
+  const label = doc.status === "before_first_visit" ? "緊急時の連絡先文書　" + doc.label :
+    doc.source === "care_plan" ? contactDocDisplay(doc).label : doc.label;
   return el("p", label, doc.level === "confirm" ? "hc-caution" : "hc-quiet");
 }
 function previsitDetails(patientId, current, sheet) {
-  const contact = previsitContactDocument(sheet);
+  const contact = sheet.contact_document && contactDocSlot(patientId, sheet.contact_document, current,
+    doc => previsitContactDocument({contact_document: doc}));
   const nextQuestions = typeof pharmacyTranscriptNextQuestionsPanel === "function" ? (() => {
     const panel = el("details", null, "hc-details", el("summary", "前回からの聞き残し・次回確認質問"));
     const body = el("div");
@@ -436,14 +438,16 @@ function previsitCarry(patientId, sheet, reload) {
 // The two preparation panels receive the same visit object for this run. Share only its pending
 // primary request. Each panel validates the response and handles access loss independently.
 const previsitRequests = new WeakMap();
-function previsitReader(read, onError, visit) {
+function previsitReader(patientId, read, onError, visit) {
+  const readDoc = contactDocReader(patientId, read, answer => answer.sheet?.contact_document);
   return async (route, params) => {
     try {
-      if (!visit || route !== "hc/pharmacy/previsit-sheet" || params.part !== "primary") return await read(route, params);
+      if (route !== "hc/pharmacy/previsit-sheet" || params.part !== "primary") return await read(route, params);
+      if (!visit) return await readDoc(() => read(route, params));
       const pending = previsitRequests.get(visit);
       if (pending && pending.read === read && pending.current() && pending.params.patient === params.patient &&
           pending.params.visit === params.visit && pending.params.visit_version === params.visit_version) return await pending.result;
-      const request = {read, params, current: careScopeGuard(), result: read(route, params)};
+      const request = {read, params, current: careScopeGuard(), result: readDoc(() => read(route, params))};
       previsitRequests.set(visit, request);
       try {return await request.result;}
       finally {if (previsitRequests.get(visit) === request) previsitRequests.delete(visit);}
@@ -455,7 +459,7 @@ function previsitReview(patientId, current, readPart = api, visit = null) {
   const title = "訪問前の1枚", node = card(title, [], {wide: true});
   let expired = false;
   const active = () => !expired && current();
-  const read = previsitReader(readPart, error => {
+  const read = previsitReader(patientId, readPart, error => {
     if (active() && (patientScopeDenied(error) || [401, 403].includes(error?.status))) {
       expired = true;
       node.replaceChildren(el("p", "閲覧範囲が変わりました。画面を更新してください。", "state-note"));
@@ -467,7 +471,8 @@ function previsitReview(patientId, current, readPart = api, visit = null) {
     previsitDetails(patientId, active, sheet)));
   if (!expired) node.append(part.box);
   node.dataset.registerSection = "previsit";
-  return {node, refresh: () => active() && part.refresh()};
+  const refresh = () => readPart.deferRefresh ? readPart.deferRefresh(part.ready, part.refresh) : part.refresh();
+  return {node, refresh: () => active() && refresh()};
 }
 // The same material inside 訪問前の確認, for reading only: a day is corrected on 訪問前の1枚. The parts share the first
 // read; one that failed is read again by itself.
@@ -565,7 +570,7 @@ function previsitResiduals(patientId, current, readPart) {
   });
 }
 function pharmacyPrevisit(patientId, current, onError = () => {}, visit = null) {
-  const readPart = previsitReader(api, onError, visit);
+  const readPart = previsitReader(patientId, api, onError, visit);
   let pending = null;
   const read = () => pending ||= previsitRead(patientId, readPart, visit).finally(() => {pending = null;});
   const compared = diff => diff.evidence.length === 2;

@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "処方の訂正で、交付の記録と確認が必要な理由を表示",
+  "summary": "「残薬調整を確認」で、非交付の記録、交付がゼロになる可能性、交付と非交付の記録の食い違いを区別します。対象の薬を表示したまま、調剤資料や照会の内容を確認できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "使用記録がなくても、用法・用量の変更や事前照会の確認が必要な理由は消えません。",
+    "照会や訪問記録は開いたときに読み取ります。内容を確認しても照会の送信や処方日数の変更は行いません。",
+    "調剤資料で未確認の項目は「用法」「用量区分」などの項目名で示します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_inquiries.js",
+    "mcs/views/local_chat/pharmacy_read_matches.js",
+    "mcs/views/local_chat/pharmacy_residuals.js",
+    "tests/homecare/test_pharmacy_residual_reconciliation.py",
+    "tests/views/local_chat_dom/suites/rx_residual_evidence.js",
+    "docs/specs/pharmacy-prescription-entry.md"
+  ]
+}

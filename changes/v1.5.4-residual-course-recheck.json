@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "別の薬を訂正した後も、照合が必要な残薬の使用記録に注意を表示",
+  "summary": "残薬の使い方を選んだ後でほかの薬の日数を訂正し、使用記録と処方の行が対応しなくなったときは、照会の反映が未記録でも対象の薬に注意を表示します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "古い行番号から使用量を引き継ぎません。取り消した記録や別の製品の記録は対象から外します。",
+    "訂正元の薬品名と、訂正時に選んだ期間の扱いを別の行に表示します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_residuals.js",
+    "tests/views/local_chat_dom/suites/rx_residual_evidence.js"
+  ]
+}

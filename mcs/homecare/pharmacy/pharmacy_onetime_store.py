@@ -287,7 +287,7 @@ _SELECTION = {"group_nos", "exclusion_positions"}
 _MARKS = ({"group_nos"}, {"exclusion_positions"}, _SELECTION)
 
 
-def _request(request, shapes):
+def _validate_onetime_request(request, shapes):
     if request is not None and (not isinstance(request, dict) or set(request) not in shapes
                                 or "clear" in request and request["clear"] is not True):
         raise InvalidFields(["onetime"])
@@ -299,7 +299,12 @@ def _request(request, shapes):
 
 
 def _creation_request(request):
-    return _request(request, (*_MARKS, {"source_binding"}, *(keys | {"source_binding"} for keys in _MARKS)))
+    return _validate_onetime_request(request, (*_MARKS, {"source_binding"}, *(keys | {"source_binding"} for keys in _MARKS)))
+
+
+def correction_request(request):
+    """訂正時の選択・再提示・解除を、試算と保存で同じ条件で確かめる。"""
+    return _validate_onetime_request(request, (*_MARKS, {"echo"}, {"echo", "clear"}))
 
 
 def review(db, body, draft, read, ctx, *, base):
@@ -328,7 +333,7 @@ def write_tx(db, prescription_id, request, *, before=None, copy_origin=None):
         raise RuntimeError("prescription write outside transaction")
     saved = before.get("onetime") if before else None
     if before:
-        request = _request(request, (*_MARKS, {"echo"}, {"echo", "clear"}))
+        request = correction_request(request)
         if saved is None and not request:
             return
     else:

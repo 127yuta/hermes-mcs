@@ -2,7 +2,7 @@
 // Facility kind, contacts, problems, meetings, the profile, files, sheets, conditions and allergies.
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, content, button, settle, reply, StubEvent} = require("../runtime");
-const {direct, whenPharmacy} = require("../registry");
+const {direct, collected, whenPharmacy} = require("../registry");
 
 async function checkFacilityKindForm() {
   const run = code => vm.runInContext(code, sandbox);
@@ -1023,6 +1023,50 @@ async function checkChartCopy() {
   }
 }
 
+// Without permission to write, an absence and the record of its bulk cancellation are still read. Nothing offers to undo it.
+async function checkReadOnlyAbsences() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home}, saved = {api: sandbox.api, hcPost: sandbox.hcPost};
+  const box = document.createElement("div"), reads = [];
+  const absence = {absence_id: 3, kind: "hospital", started_on: "2026-12-10", ended_on: null, version: 4, note: "合成の記録"};
+  document.body.append(box);
+  try {
+    sandbox.hcPost = async () => {throw new Error("nothing is written");};
+    sandbox.api = async (kind, params) => {
+      reads.push([kind, {...params}]);
+      if (kind === "hc/patient") return {patient: {patient_id: 7, name: "合成 例"}, absences: [absence]};
+      if (kind === "hc/visit-batches") return {items: [{absence_id: 3, batch_id: 9, at: 1793491200, item_count: 2, status: "confirmed"}]};
+      if (kind === "hc/history/batch") return {kind: "core.absence", kind_label: "不在のまとめての取り消し", visits: [1, 2], entries: []};
+      throw new Error("unexpected " + kind);
+    };
+    const show = async attrs => {
+      Object.assign(home, {actor: 1, scope: "all", scopeResolved: null, ...attrs});
+      const data = await sandbox.api("hc/patient", {patient: 7});
+      const {section} = run("patientAbsenceSection")(7, data, () => true);
+      box.replaceChildren(section);
+      await settle();
+      return ["＋ 不在期間を登録する", "訂正", "最終日を記録", "期間内の予定を取り消す", "元に戻す"].filter(name => button(box, name));
+    };
+    for (const attrs of [{readOnly: false, meta: {...home.meta, write_level: "read_only"}}, {readOnly: true, meta: {...home.meta, write_level: "nonclinical_write"}}]) {
+      assert.deepEqual(await show(attrs), []);
+      assert.match(content(box), /入院[\s\S]*現在[\s\S]*合成の記録[\s\S]*2件取り消し/);
+      reads.length = 0;
+      const record = box.querySelectorAll("details").find(node => /^この取り消しの記録（操作番号 9）/.test(content(node).trim()));
+      record.open = true;
+      await record.ontoggle();
+      assert.deepEqual(reads, [["hc/history/batch", {id: 9}]]);
+      assert.match(content(record), /対象の訪問番号\s*1、2/);
+    }
+    // The intended path stays with those who may write.
+    assert.deepEqual(await show({readOnly: false, meta: {...home.meta, write_level: "nonclinical_write"}}),
+      ["＋ 不在期間を登録する", "訂正", "最終日を記録", "期間内の予定を取り消す", "元に戻す"]);
+  } finally {
+    box.remove();
+    Object.assign(sandbox, saved);
+    for (const key of Object.keys(home)) if (!(key in before)) delete home[key];
+    Object.assign(home, before);
+  }
+}
+
 module.exports = [
   direct(checkFacilityKindForm),
   direct(checkKeypersonContacts),
@@ -1037,4 +1081,5 @@ module.exports = [
   direct(checkDeferredRegisterReads),
   direct(checkConditionAllergyDisplay),
   whenPharmacy(direct(checkChartCopy)),
+  collected("V5-10 書込みを許可していない構成では不在の記録を読むだけにする", checkReadOnlyAbsences),
 ];

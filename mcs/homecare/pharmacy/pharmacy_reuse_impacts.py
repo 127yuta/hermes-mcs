@@ -117,7 +117,8 @@ def _documents(db, patient, ids, uses, *, history, allowed=None, keys=None, cach
         else:
             values = documents.draft_values(row)
             office, contact = row["office"], row["contact"]
-        target = {k: row[k] for k in ("patient_id", "document_id", "version", "confirmed_version", "provided_on", *_RECIPIENT)}
+        target = {k: row[k] for k in ("patient_id", "document_id", "version", "confirmed_version",
+                                      "provided_on", "provision_events", *_RECIPIENT)}
         target.update(recipient="　".join(filter(None, (office, contact))), target_id=row["document_id"], latest=row["latest"])
         for pin in records_used:
             yield from _automatic(db, pin.row_id, values, target, cache, pin.version)

@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "在宅協力で範囲を戻したときに元の投稿を示す",
+  "summary": "患者が未確定の投稿から範囲を「全体」に切り替えて部屋を開いた後、元の範囲に戻すと、追加で表示した投稿も同じ部屋と投稿番号で確かめて一覧に示します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "先頭に元の投稿が見つからない場合は、移動前に開いていたページだけを追加で読み直します。見つからない場合と取得できなかった場合を区別し、別の投稿は選びません。",
+    "以前の抜粋は再利用しません。職員が替わったら古い読み取り結果を破棄し、閲覧できなくなった場合は一覧を閉じます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_cooperation.js",
+    "tests/views/local_chat_dom/suites/cooperation.js",
+    "ci/local_chat_scripts.json"
+  ]
+}

@@ -695,16 +695,18 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
     if (!first) target.tabIndex = -1;
     focusReadingStart(first || target, target);
   }
-  // A refusal to replay is not a rollback. Keep this draft locked while the
-  // operator checks a fresh history, without advancing to another prescription.
-  function unresolved(entry) {
+  // Neither a refused replay nor a duplicate found during editing identifies a version.
+  // Keep the input locked and refresh only this patient's history.
+  function checkHistory(entry) {
     const next = entry.form.querySelector(".rx-next"), message = next.querySelector(".state-note");
-    const status = message.textContent;
+    const state = entry.state;
+    let status;
     const check = el("button", "処方履歴を確認", "button button-primary");
-    const valid = () => live(entry) && current === entry && !document.hidden && entry.state === "unresolved";
+    const valid = () => live(entry) && current === entry && !document.hidden && entry.state === state;
     const owner = area.closest(".rx-register");
     const historyList = () => owner?.querySelector(".rx-history");
     bindReadButton(check, async () => {
+      status ??= message.textContent;
       const before = historyList();
       let target;
       try {
@@ -719,10 +721,12 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
       message.textContent = status;
       if (document.activeElement === check) focusHistory(target);
     }, valid);
-    const end = el("button", "入力を終了", "button", {type: "button", onclick: () => {
+    const actions = el("div", null, "rx-scan-actions", check);
+    next.append(actions);
+    if (state !== "unresolved") return;
+    actions.append(el("button", "入力を終了", "button", {type: "button", onclick: () => {
       if (valid()) return area.closest(".rx-scan")?.endEntry();
-    }});
-    next.append(el("div", null, "rx-scan-actions", check, end));
+    }}));
     trackEditor(entry.form, true, "登録結果が不明な処方");
   }
   function stop() {
@@ -815,9 +819,9 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
     if (state === "outcome_unknown" || state === "ready") entry.uncertain = state === "outcome_unknown";
     else if (state === "version_conflict" || state === "scan_unavailable") {
       for (const other of pending.values()) if (available(other)) other.state = state;
-    } else {
+    } else if (entry.state !== state) {
       entry.state = state;
-      if (state === "unresolved") unresolved(entry);
+      if (entry === current && (state === "unresolved" || state === "read_registered")) checkHistory(entry);
     }
     if (!current) showList("", choices.contains(document.activeElement));
     else describe(current);
@@ -898,7 +902,7 @@ function rxScanEntry(section, patientId, current, onDraft) {
   const host = el("div", null, "rx-scan-entry");
   section.querySelector(".card-actions").prepend(open);
   section.insertBefore(host, section.firstChild.nextElementSibling);
-  api("hc/settings", {module: "pharmacy"}).then(data => {
+  pharmacyRegisterSettings(patientId).then(data => {
     if (!current() || !hc.resident || data.settings?.["pharmacy.read.enabled"]?.value !== true) return;
     section.scanEnabled = true;
     section.rxStart.refresh();

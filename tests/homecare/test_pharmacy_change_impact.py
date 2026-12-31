@@ -6,6 +6,7 @@ import uuid
 import pytest
 
 import homecare_api
+from homecare_fields import InvalidFields
 import homecare_links
 import homecare_store
 import homecare_testkit as kit
@@ -56,8 +57,23 @@ def _pack_course(db, patient, actor):
              line("合成薬B錠5mg", 2, days=14, amount="2", per_day=2, timings=["morning", "evening"],
                   started_on=DAY, drug_code="690000002")]
     group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": [], "label": "合成包", "note": ""}
-    return rx.create(db, {"patient_id": patient, "issued_on": DAY, "institution": "合成医院",
-                          "lines": drugs, "prep_groups": [group], "mixes": []}, actor=actor)
+    values = {"patient_id": patient, "issued_on": DAY, "institution": "合成医院",
+              "lines": drugs, "prep_groups": [group], "mixes": []}
+    # 最初の合成処方と同日・同一処方元だが、別の処方を確認してから登録する。
+    before = db.total_changes
+    shown = rx.draft(db, values)
+    registration = shown["registration"]
+    assert registration["count"] == 1
+    choice = {"action": "separate", "reason": "distinct", "review": registration["review"]}
+    selected = rx.draft(db, values, registration_choice=choice)
+    assert selected["digest"] == registration["digests"]["distinct"] != shown["digest"]
+    assert db.total_changes == before
+    for unreviewed in ({}, {"expected_digest": shown["digest"]},
+                       {"registration_choice": choice, "expected_digest": shown["digest"]}):
+        with pytest.raises(InvalidFields) as error:
+            rx.create(db, values, actor=actor, **unreviewed)
+        assert error.value.fields == ["expected_digest"] and db.total_changes == before
+    return rx.create(db, values, actor=actor, registration_choice=choice, expected_digest=selected["digest"])
 
 
 def _target(row):

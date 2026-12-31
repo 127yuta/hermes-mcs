@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "訪問業務の競合後に担当別の一覧と件数を更新",
+  "summary": "ほかの職員が先に作業を終えたり、担当を変更したりしたときは、未完了の業務と、確定した薬歴・報告書を確認できない訪問を一緒に読み直します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "絞り込みの対象から外れた業務は一覧に残しません。変更した内容と記録されなかったことを表示し、引き続き同じ行を訂正するときは入力を残します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_visit_tasks.js",
+    "tests/views/local_chat_dom/suites/visit_task_reviews.js"
+  ]
+}

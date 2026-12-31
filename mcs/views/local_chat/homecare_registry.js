@@ -23,8 +23,12 @@ const LEGACY_MODE_MAP = {
   day: {screen: "visits"}, staff: {screen: "office", section: "staff"},
 };
 
+// Selecting A after B starts a new turn even if a read from A's previous turn is still pending.
+let careOperator = {id: null};
 const hc = {
-  enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null,
+  enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", resident: false, user: null,
+  get actor() {return careOperator.id;},
+  set actor(id) {if (id !== careOperator.id) careOperator = {id};},
   meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], people: [], patient: null, patientIdentity: null,
   day: null, mode: "patients", patientView: "unified", patientSection: null, infoProject: null, request: 0, view: 0, linkRequest: 0,
   scope: "all", scopeResolved: null, officeWide: false,
@@ -427,6 +431,11 @@ function careRangeGuard() {
 function careScopeGuard() {
   const {actor} = hc, range = careRangeGuard();
   return () => hc.actor === actor && range();
+}
+// A saved return destination can belong to the same operator again. An in-flight read cannot.
+function careOperatorReadGuard() {
+  const operator = careOperator, range = careRangeGuard();
+  return () => careOperator === operator && range();
 }
 function canFocusCareTarget({allowPanel = false} = {}) {
   const active = document.activeElement;

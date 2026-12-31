@@ -5,16 +5,18 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import sys
 from contextlib import closing, contextmanager
 import threading
 import time
 from datetime import datetime, timedelta
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 
 from mcs_view import View
 from access_log import AccessLogError
+import care_search
 import homecare_api
 import homecare_audio_retention
 import homecare_catalog
@@ -48,6 +50,15 @@ SESSION_COOKIE = "__Host-mcs_staff_session"
 UNLOCK_COOKIE = "__Host-mcs_unlocked"
 # Sessions issued before the prefix stay valid until they expire; the prefixed name always wins.
 LEGACY_SESSION_COOKIE = "mcs_staff_session"
+SEARCH_HEADER = "X-MCS-Search"
+
+
+def search_text(headers):
+    """Decode one private search header. A UTF-8 code point uses up to twelve ASCII bytes."""
+    if (len(headers) != 1 or len(headers[0]) > 12 * care_search.QUERY_LIMIT or not headers[0].isascii()
+            or re.search(r"%(?![0-9A-Fa-f]{2})", headers[0])):
+        raise ValueError("bad_query")
+    return unquote(headers[0], errors="strict")
 
 
 def one_param(params, name, default=None):
@@ -1160,7 +1171,7 @@ _READ_FIELDS = {
     "audio-status": frozenset({"visit", "meeting", "patient", "actor"}),
     "transcript": frozenset({"visit", "meeting", "patient", "actor"}),
     "transcript-segments": frozenset({"visit", "meeting", "patient", "audio", "version", "after", "limit", "actor"}),
-    "audio-recordings": frozenset({"context", "state", "patient", "q", "limit", "offset", "actor"}),
+    "audio-recordings": frozenset({"context", "state", "patient", "q", "limit", "offset", "scope", "actor", "search"}),
     "audio-recording": frozenset({"audio", "cursor", "limit", "actor"}),
     "transcript-segment-speakers": frozenset({"patient", "visit", "audio", "version", "after", "limit", "actor"}),
     "transcript-marks": frozenset({"patient", "visit", "audio", "version", "actor"}),
@@ -1179,7 +1190,7 @@ _READ_VARIANTS = {
 }
 
 
-def _read_params(route, query):
+def _read_params(route, query, *, search_headers=()):
     """A scoped preview includes the patient filter and acting staff in addition to the selected record."""
     if route == "visit-proposal":
         # Patient sequences and coordinates must not appear in URLs, browser history or referrers.
@@ -1202,6 +1213,14 @@ def _read_params(route, query):
         fields = preview_fields
     if fields and not fields.issuperset(params):
         raise ValueError("bad_arguments")
+    if route == "audio-recordings" and ("search" in params or search_headers):
+        # An old client may still send q. Never silently expand a filtered read if a header was lost.
+        if one_param(params, "search") != "1" or "q" in params:
+            raise ValueError("bad_arguments")
+        text = search_text(search_headers)
+        if not text.strip() or len(text) > care_search.QUERY_LIMIT:
+            raise ValueError("bad_query")
+        params["q"] = [text]
     return {key: one_param(params, key) for key in list(params)}
 
 
@@ -1233,7 +1252,7 @@ def _team_publication(server, db, route, *, intake=False):
 
 
 def answer(server, method, route, query=None, body=None, *, actor=None, session_member=None, record_access=None,
-           session_tag=None, record_rooms=None):
+           session_tag=None, record_rooms=None, search_headers=()):
     """The home-care records under api/hc/; a fresh connection per request keeps threads apart.
 
     ``actor`` is the authenticated staff member of a resident-mode read: it replaces whatever the page sent."""
@@ -1248,7 +1267,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                      "session_tag": session_tag if resident else None}
     try:
         if method == "GET":
-            params = _read_params(route, query)
+            params = _read_params(route, query, search_headers=search_headers)
             if resident:
                 actor = session_member
             if actor is not None:
@@ -1527,8 +1546,10 @@ def handle(handler, method, route, query=None, body=None):
                 return True
             return _record(handler, "GET", route, (projects[0] if len(projects) == 1 else None, projects), "submit")
 
+        headers = handler.headers.get_all(SEARCH_HEADER, ()) if method == "GET" and route == "audio-recordings" else ()
         result = answer(handler.server, method, route, query, body, actor=reader, session_member=session_member,
-                        record_access=record_access, session_tag=session_tag, record_rooms=record_rooms)
+                        record_access=record_access, session_tag=session_tag, record_rooms=record_rooms,
+                        search_headers=headers)
         if method == "GET" and route == "staff-security" and isinstance(result.get("sessions"), list):
             # The list names which login is this very screen, so ending it can say so first.
             with closing(homecare_store.connect_readonly(handler.server.homecare)) as db:

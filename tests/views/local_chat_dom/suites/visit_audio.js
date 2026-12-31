@@ -4,7 +4,7 @@
 // closes it, tells the Mac why, and says in the band fixed to the screen what reached the board. A piece without an
 // answer is sent again, holding at most 10 seconds. The consent form preselects nothing a person did not choose.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, listeners, sandbox, content, find, findAll, button, pharmacyLoaded, settle, runTimers, withoutTags} = require("../runtime");
+const {document, listeners, sandbox, content, find, findAll, button, pharmacyLoaded, settle, realApi, reply, withoutTags} = require("../runtime");
 const {collected} = require("../registry");
 const {visitParts} = require("./visit_parts");
 
@@ -33,6 +33,8 @@ async function withAudio(check, {stop = false} = {}) {
     values: Object.fromEntries(KEYS.filter(key => key in sandbox).map(key => [key, sandbox[key]])),
     baseURI: document.baseURI, visibility: document.visibilityState, notice: hc.notice, page: hc.page};
   try {
+    // Only advance this visit's clock. Earlier screens may still have real reconnect work queued.
+    saved.clock = audioTimers();
     await check(saved);
     // Checks that intentionally finish while recording use the button only on success.
     const owner = stop && run("audioOwner");
@@ -619,7 +621,7 @@ async function checkStopDeadline() {
     const posts = [];
     saved.browser([]);
     fakeBoard(saved, posts);
-    const timers = audioTimers(), answer = sandbox.hcPost;
+    const timers = saved.clock, answer = sandbox.hcPost;
     saved.release = () => timers.advance(10000);
     const box = saved.recorder();
     await settle();
@@ -678,7 +680,7 @@ async function checkLateStartReceipt() {
     saved.cleanup = () => {hc.actor = actor;};
     const made = saved.browser([]);
     fakeBoard(saved, posts);
-    const answer = sandbox.hcPost, timers = audioTimers();
+      const answer = sandbox.hcPost, timers = saved.clock;
     const box = saved.recorder();
     await settle();
     const original = {audio_id: 4, visit_id: 41, patient_id: 7, state: "recording", samples: 0, next_seq: 0};
@@ -828,7 +830,7 @@ async function checkRecorderLeftWhilePreparingClosesAtOnce() {
     assert.equal(made.contexts[0].closed, true);
     assert.equal(run("audioOwner"), null);
     assert.deepEqual(posts, []);
-    await runTimers();
+    await saved.clock.advance(10000);
     assert.deepEqual(posts, [], "the timed-out wait afterwards changes nothing");
   });
 }
@@ -860,7 +862,7 @@ async function checkRecorderStartGivenUpOnceHidden() {
     await settle();
     button(later, "録音を始める").onclick();
     await settle();
-    await runTimers();
+    await saved.clock.advance(10000);
     assert.equal(stuck.tracks[0].stopped, true);
     assert.deepEqual(posts, []);
     assert.ok(button(later, "録音を始める"), "the person can try again");
@@ -908,7 +910,7 @@ async function checkAStopWithoutAConnectionStillEnds() {
     const log = [], posts = [];
     const made = saved.browser(log);
     fakeBoard(saved, posts);
-    const answer = sandbox.hcPost, timers = audioTimers();
+    const answer = sandbox.hcPost, timers = saved.clock;
     const reachDeadline = () => timers.advance(10000);
     saved.release = reachDeadline;
     const box = saved.recorder();
@@ -1048,6 +1050,48 @@ async function checkRecorderEndsWithAHole() {
   });
 }
 
+async function checkRecorderDuringReconnect() {
+  await withAudio(async saved => {
+    const home = run("hc"), state = run("connection"), before = {...state};
+    const banner = document.getElementById("connection-band"), children = [...banner.children], hidden = banner.hidden;
+    const {resident} = home, {fetch} = sandbox, reads = [], posts = [];
+    saved.cleanup = () => {
+      Object.assign(state, before);
+      home.resident = resident;
+      sandbox.fetch = fetch;
+      banner.replaceChildren(...children);
+      banner.hidden = hidden;
+    };
+    home.resident = false;
+    Object.assign(state, {lost: false, missedRead: false, timer: null, build: null, newer: false, recovery: null});
+    const made = saved.browser([]);
+    fakeBoard(saved, posts);
+    const readAudio = sandbox.api;
+    sandbox.api = (path, ...args) => path === "session" ? realApi(path) : readAudio(path, ...args);
+    sandbox.fetch = async url => {
+      reads.push(url);
+      return reply({authenticated: true, resident: false});
+    };
+    const box = saved.recorder();
+    await settle();
+    await opened(box);
+    sandbox.connectionFailed(false);
+    assert.equal(state.lost, true);
+    await saved.clock.advance(5000);
+    await saved.clock.advance(0);
+    assert.deepEqual(reads, ["api/session?"]);
+    assert.equal(state.lost, false);
+    assert.equal(banner.hidden, true);
+    assert.ok(saved.statusReads.length);
+    assert.deepEqual(posts.map(item => item.op), ["audio.start"]);
+    assert.equal(made.tracks[0].stopped, undefined);
+    await button(band(), "録音を止める").onclick();
+    await settle();
+    assert.deepEqual(posts.map(item => item.op), ["audio.start", "audio.stop"]);
+    assert.equal(made.tracks[0].stopped, true);
+  });
+}
+
 async function checkRecorderSendsAPieceAgainAfterALostAnswer() {
   await withAudio(async saved => {
     const log = [], posts = [];
@@ -1065,7 +1109,7 @@ async function checkRecorderSendsAPieceAgainAfterALostAnswer() {
     };
     made.nodes[0].port.onmessage({data: second()});
     await settle();
-    await runTimers();
+    await saved.clock.advance(1000);
     const pieces = posts.filter(post => post.op === "audio.piece");
     assert.equal(pieces.length, 2);
     assert.deepEqual([pieces[0].body.seq, pieces[1].body.seq], [0, 0]);
@@ -1435,7 +1479,227 @@ async function checkRecorderLeftThePageIsForgotten() {
   });
 }
 
+async function checkBandTracksVisibleAreaAndRestoresOnClose() {
+  const prevRoot = document.documentElement;
+  const prevWatch = sandbox.watchVisibleArea;
+  const root = document.createElement("html");
+  let emit = null, aborted = 0, watchCount = 0;
+  document.documentElement = root;
+  sandbox.watchVisibleArea = onChange => {
+    watchCount += 1;
+    emit = onChange;
+    onChange({height: 844, bottom: 0});
+    return {abort() {aborted += 1;}};
+  };
+  try {
+    const state = run("audioBand()");
+    const node = state.node;
+    node.offsetHeight = 139;
+    const contextLine = find(node, item => item.className === "visit-audio-band-context");
+    const notice = find(node, item => item.className === "visit-audio-notice");
+    state.recording({
+      stop() {},
+      revoke() {},
+      contextLabel: "訪問",
+      subjectSummary: "長谷川 慶喜左衛門・在宅療養対象者甲（患者ID 101） ・ 2026年12月31日(木) 10:30〜11:00",
+    });
+    assert.equal(watchCount, 1);
+    assert.equal(node.dataset.tight, undefined);
+    assert.equal(root.style["--visit-audio-keyboard"], undefined);
+    assert.equal(root.style["--visit-audio-height"], "139px");
+    assert.equal(node.style["--visit-audio-context-max-h"], "92px");
+    assert.equal(node.style["--visit-audio-notice-max-h"], "84px");
+
+    // Simulate a shrinking visualViewport (e.g. on-screen keyboard) and overflowing context text.
+    contextLine.scrollHeight = 180;
+    contextLine.clientHeight = 52;
+    notice.scrollHeight = 10;
+    notice.clientHeight = 52;
+    emit({height: 480, bottom: 364});
+    assert.equal(node.dataset.tight, "true");
+    assert.equal(root.style["--visit-audio-keyboard"], "364px");
+    assert.equal(node.style["--visit-audio-context-max-h"], "52px");
+    assert.equal(node.style["--visit-audio-notice-max-h"], "52px");
+    assert.equal(contextLine.getAttribute("tabindex"), "0");
+    assert.equal(notice.getAttribute("tabindex"), null);
+
+    // Stopping keeps the band watched until dismissed; closing clears every property and aborts the watcher.
+    state.ended("録音を止めました。Macに録音を保存しました。訪問記録の保存は別です。");
+    assert.equal(aborted, 0);
+    button(node, "閉じる").onclick();
+    assert.equal(node.hidden, true);
+    assert.equal(aborted, 1);
+    assert.equal(node.dataset.tight, undefined);
+    assert.equal(root.style["--visit-audio-height"], undefined);
+    assert.equal(root.style["--visit-audio-keyboard"], undefined);
+    assert.equal(node.style["--visit-audio-context-max-h"], undefined);
+    assert.equal(node.style["--visit-audio-notice-max-h"], undefined);
+    assert.equal(contextLine.getAttribute("tabindex"), null);
+    assert.equal(notice.getAttribute("tabindex"), null);
+  } finally {
+    if (prevRoot === undefined) delete document.documentElement;
+    else document.documentElement = prevRoot;
+    if (prevWatch === undefined) delete sandbox.watchVisibleArea;
+    else sandbox.watchVisibleArea = prevWatch;
+  }
+}
+
+async function checkStopSummaryRefreshAndLifecycle() {
+  await withAudio(async saved => {
+    const hc = run("hc"), prevActor = hc.actor;
+    const posts = [], stopSummaryReads = [];
+    let summaryAnswer = null, holdSummary = null, segmentState = null, blocked = null;
+    saved.browser([]);
+    fakeBoard(saved, posts);
+    sandbox.AbortController = AbortController;
+    const origApi = sandbox.api;
+    const origPost = sandbox.hcPost;
+    sandbox.hcPost = async (op, body) => {
+      if (op === "audio.stop") segmentState = "sealed";
+      return origPost(op, body);
+    };
+    sandbox.api = async (path, query, opts) => {
+      if (path === "hc/audio-stop-summary") {
+        stopSummaryReads.push({query: {...query}, signal: opts?.signal});
+        if (holdSummary) {
+          return new Promise((resolve, reject) => {
+            const answer = summaryAnswer;
+            holdSummary = () => answer instanceof Error ? reject(answer) : resolve(answer);
+          });
+        }
+        if (summaryAnswer instanceof Error) throw summaryAnswer;
+        return summaryAnswer;
+      }
+      if (path === "hc/audio-status") {
+        saved.statusReads.push([path, {...query}]);
+        return status({blocked, can_start: !blocked, segments: segmentState ? [{audio_id: 5, state: segmentState, seconds: 1, has_gap: false}] : []});
+      }
+      return origApi(path, query, opts);
+    };
+    try {
+      hc.actor = 1;
+      const box = saved.recorder();
+      await settle();
+      await opened(box);
+      await button(band(), "録音を止める").onclick();
+      await settle();
+      const details = find(box, n => n.tagName === "details" && n.className.includes("visit-audio-stop-summary"));
+      assert.ok(details, "停止後の確認パネルが表示される");
+      blocked = "too_long";
+      run("audioChanged")(41, {released: {}});
+      await settle();
+      assert.ok(box.contains(details), "録音上限でも保存した区間を確認できる");
+      assert.equal(button(box, "録音を始める"), null);
+      assert.equal(stopSummaryReads.length, 0, "展開するまで hc/audio-stop-summary は呼ばれない");
+
+      // 期限経過の待機状態で展開 → 再取得ボタン表示、二重押下は1回のみ。
+      const pastSec = Math.floor(Date.now() / 1000) - 120;
+      summaryAnswer = {
+        visit_id: 41, patient_id: 7, audio_id: 5, audio_state: "sealed", sample_rate: 16000,
+        received_samples: 16000, received_seconds: 1, client_sent_samples: 16000, unconfirmed_samples: 0, has_gap: false,
+        transcript_state: "queued", job_stage: "deferred", deferred_reason: "audio_deferred_update",
+        next_attempt_at: pastSec, marks_visible: true, marks: [],
+      };
+      details.open = true;
+      details.ontoggle();
+      await settle();
+      assert.equal(stopSummaryReads.length, 1);
+      assert.match(content(details), /更新中のため一時待機/);
+      assert.match(content(details), /再試行の目安を過ぎています/);
+
+      // 再取得中の二重押下は二重リクエストせず、失敗時は古い待機表示を消去する。
+      summaryAnswer = new Error("offline");
+      holdSummary = true;
+      const firstRefresh = button(details, "最新の状態を確認").onclick();
+      button(details, "最新の状態を確認").onclick();
+      assert.equal(stopSummaryReads.length, 2, "再取得中の二重押下で増えない");
+      holdSummary();
+      holdSummary = null;
+      await firstRefresh;
+      assert.match(content(details), /最新の状態を読み込めませんでした/);
+      assert.doesNotMatch(content(details), /更新中のため一時待機/, "再取得失敗時に古い待機情報を残さない");
+
+      // 完了に遷移すると再取得ボタンが消える。
+      summaryAnswer = {
+        visit_id: 41, patient_id: 7, audio_id: 5, audio_state: "sealed", sample_rate: 16000,
+        received_samples: 16000, received_seconds: 1, client_sent_samples: 16000, unconfirmed_samples: 0, has_gap: false,
+        transcript_state: "ready", job_stage: "done", deferred_reason: null, next_attempt_at: null,
+        marks_visible: true, marks: [],
+      };
+      await button(details, "もう一度確認").onclick();
+      assert.match(content(details), /文字化済み（未確認）/);
+      assert.equal(button(details, "最新の状態を確認"), null, "完了後は待機用の再取得ボタンを出さない");
+
+      // 初回の読取りが終わる前に閉じて開き直す。中断を無視した古い応答も後から返す。
+      details.open = false;
+      details.ontoggle();
+      holdSummary = true;
+      details.open = true;
+      details.ontoggle();
+      await settle();
+      const finishOldRead = holdSummary, oldRead = stopSummaryReads.at(-1);
+      const beforeReopen = stopSummaryReads.length;
+      details.open = false;
+      details.ontoggle();
+      assert.equal(oldRead.signal.aborted, true);
+      holdSummary = null;
+      summaryAnswer = {
+        visit_id: 41, patient_id: 7, audio_id: 5, audio_state: "sealed", sample_rate: 16000,
+        received_samples: 16000, received_seconds: 1, client_sent_samples: 16000, unconfirmed_samples: 0, has_gap: false,
+        transcript_state: "queued", job_stage: "deferred", deferred_reason: "audio_deferred_recovery",
+        next_attempt_at: pastSec, marks_visible: true, marks: [],
+      };
+      details.open = true;
+      details.ontoggle();
+      await settle();
+      assert.equal(stopSummaryReads.length, beforeReopen + 1, "中断した読取りの完了を待たず再取得する");
+      assert.match(content(details), /復旧中のため一時待機/);
+      finishOldRead();
+      await settle();
+      assert.match(content(details), /復旧中のため一時待機/);
+      assert.doesNotMatch(content(details), /文字化済み（未確認）/);
+
+      // 職員切替後は追加読取なしで待機表示を破棄する。
+      hc.actor = 2;
+      const beforeScope = stopSummaryReads.length;
+      await button(details, "最新の状態を確認").onclick();
+      assert.equal(stopSummaryReads.length, beforeScope);
+      assert.match(content(details), /表示範囲または職員が変わったため/);
+      assert.doesNotMatch(content(details), /復旧中のため一時待機/);
+
+      // 閉じた後の初回読取りにも、更新ボタンと同じ職員・表示範囲の制限をかける。
+      hc.actor = 1;
+      for (const key of ["actor", "assignmentRevision"]) {
+        const before = hc[key];
+        details.open = false;
+        details.ontoggle();
+        holdSummary = true;
+        details.open = true;
+        details.ontoggle();
+        await settle();
+        hc[key] = key === "actor" ? 2 : "changed";
+        holdSummary();
+        holdSummary = null;
+        await settle();
+        assert.doesNotMatch(content(details), /復旧中のため一時待機|再試行の目安|読み込んでいます/);
+        assert.match(content(details), /表示範囲または職員が変わったため/);
+        hc[key] = before;
+      }
+
+      // 対象録音が削除済みへ変わると停止後確認パネル自体を取り除く。
+      hc.actor = 1;
+      segmentState = "deleted";
+      run("audioChanged")(41, {released: {}});
+      await settle();
+      assert.equal(find(box, n => n.tagName === "details" && n.className.includes("visit-audio-stop-summary")), null);
+    } finally {
+      hc.actor = prevActor;
+    }
+  });
+}
+
 module.exports = [
+  collected("N08-2 checkStopSummaryRefreshAndLifecycle", checkStopSummaryRefreshAndLifecycle),
   collected("S13-1 checkRunStopsBeforeReturningToAnOpenRow", checkRunStopsBeforeReturningToAnOpenRow),
   collected("S13-2 checkRecorderFailedHandoffReleasesMicrophone", checkRecorderFailedHandoffReleasesMicrophone),
   collected("V4-1 checkRecorderWaitsForTheServer", checkRecorderWaitsForTheServer),
@@ -1449,6 +1713,7 @@ module.exports = [
   collected("V4-2e checkLateStartReceipt", checkLateStartReceipt),
   collected("V4-3c checkStopDeadline", checkStopDeadline),
   collected("V4-3 checkRecorderSendsAndStops", checkRecorderSendsAndStops),
+  collected("V4-3f checkRecorderDuringReconnect", checkRecorderDuringReconnect),
   collected("V4-3d checkVisitCompletionWaitsForRecorder", checkVisitCompletionWaitsForRecorder),
   collected("V4-3e checkReopenedVisitWaitsForRecorder", checkReopenedVisitWaitsForRecorder),
   collected("V4-3b checkRecorderClosedRowStopsAsAPersonWould", checkRecorderClosedRowStopsAsAPersonWould),
@@ -1468,4 +1733,5 @@ module.exports = [
   collected("S9-8 checkConsentWithdrawalStopsListeningFirst", checkConsentWithdrawalStopsListeningFirst),
   collected("VA12 checkIndependentDiarizationConsent", checkIndependentDiarizationConsent),
   collected("S9-10 checkARefusalIsSaidWhereItStaysReadable", checkARefusalIsSaidWhereItStaysReadable),
+  collected("P6-1 checkBandTracksVisibleAreaAndRestoresOnClose", checkBandTracksVisibleAreaAndRestoresOnClose),
 ];

@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "見出しで省略された患者名や読み方、番号の末尾を確認できます",
+  "summary": "患者の読み方や生年月日が途中で切れたときは、見出しから氏名と患者IDと一緒に確認できます。MCSチャットでも、患者の列で名前や識別情報が収まらないときに、見出しを押して全文を読めます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "薬局から患者を開いたときも、狭い画面では患者IDの表示を優先します。",
+    "スマートフォンのMCSチャットでは、これまでどおり見出しから列を切り替えます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/patient_profile.css",
+    "mcs/views/local_chat/chat.js",
+    "mcs/views/local_chat/mcs.css",
+    "tests/views/local_chat_dom/suites/today_board.js",
+    "tests/views/local_chat_dom/suites/chat_focus.js"
+  ]
+}

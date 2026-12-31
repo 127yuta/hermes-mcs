@@ -585,18 +585,20 @@ def _labeled_residency(row):
     return found
 
 
-def residencies_on(db, patient_ids, on_date):
+def residencies_on(db, patient_ids, on_date, *, include_version=False):
     """The residency visible on ``on_date`` for each requested patient, as ``{patient_id: row}``.
 
     The row names the facility, unit and room label; ``label`` is the one-line place shared by the
-    patient sheet, visit cards and reports. Patients without a residency on that day are absent.
+    patient sheet, visit cards and reports. The patient detail also checks the source edition.
+    Patients without a residency on that day are absent.
     """
     ids = sorted({patient_id for patient_id in patient_ids if positive(patient_id)})
     if not ids or not records.calendar_date(on_date):
         return {}
     marks = ",".join("?" for _ in ids)
+    columns = _RESIDENCY_COLUMNS + (",r.version" if include_version else "")
     rows = db.execute(
-        f"""SELECT {_RESIDENCY_COLUMNS}
+        f"""SELECT {columns}
             FROM patient_residencies r {_RESIDENCY_JOINS}
             WHERE r.patient_id IN ({marks}) AND {RESIDENT_ON}""",
         [*ids, on_date, on_date])

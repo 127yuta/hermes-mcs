@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "施設の「次の施設訪問」と巡回の登録後から、その巡回へ直接移れるようにする",
+  "summary": "施設ボードの「次の施設訪問」と、巡回を登録した後の「登録した巡回を見る」で、その日の一覧ではなく目的の巡回へ移ります。別の担当の巡回でも表示し、施設のボードや巡回の登録へ戻るボタンを出します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "その日の応答にある巡回番号・施設・日付（登録後は登録日時と含まれる訪問も）を照合する。同じ日の別の施設や午前・午後の巡回とは取り違えない。",
+    "巡回が取り消された、または範囲外で確認できないときは、その理由とその日のすべての訪問を示す。",
+    "登録の応答から巡回を特定できないときは、これまでどおり「この日の訪問を見る」と表示し、日付だけで開くことを示す。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/facilities.js",
+    "mcs/views/local_chat/round_planner.js",
+    "tests/views/local_chat_dom/suites/facilities.js",
+    "tests/views/local_chat_dom/suites/visit_links.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

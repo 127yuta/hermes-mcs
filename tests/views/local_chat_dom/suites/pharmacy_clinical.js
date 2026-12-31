@@ -1,9 +1,9 @@
 "use strict";
 // Synthetic visits, no fetches or writes outside this harness.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {sandbox, content, settle, find, findAll, document} = require("../runtime");
+const {sandbox, content, settle, find, findAll, button, document} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
-const {rxWorkspaceHarness} = require("../rx_support");
+const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
 const run = code => vm.runInContext(code, sandbox);
 
 async function checkDischargeRead() {
@@ -46,6 +46,347 @@ async function checkDischargeRead() {
     assert.deepEqual(h.posts, []);
   } finally {h.restore();}
 }
+// Four saved rows: one is affected, one candidate cannot be tied to a row. The other rows are never named as affected.
+const CARE_ROUTE = "hc/pharmacy/discharge";
+const careItem = extra => ({scope: "linked", positions: [2], timing: "morning", starts_on: "2027-01-05", ends_on: "2027-01-05",
+  hold: true, reasons: ["discharged", "reconciliation_pending", "check_remaining", "check_restart"], destination: "discharge",
+  reference: {transition_id: 1, transition_version: 3, root_id: 2, version: 1}, ...extra});
+const careReply = (items, extra = {}) => ({patient_id: 1, prescription_id: 31, version: 4, position: 2,
+  drug_name: "合成薬乙", through: null, revision: "r1", items: [
+  // The server adds this to every course read without a proposed end. It is a condition of the read, not a finding.
+  careItem({starts_on: null, ends_on: null, reasons: ["proposed_end_unknown"], destination: "prescriptions",
+    reference: {prescription_id: 31, version: 4}}), ...items], ...extra});
+const careLine = extra => ({root_id: 2, entry_id: 2, version: 1, patient_id: 1, state: "unchecked", transition_id: 1, stale: false,
+  owner_id: 1, owner_active: true, prescription_id: 31, prescription_version: 4, position: 2, details: {drug: "合成薬乙"}, ...extra});
+const careHeader = extra => ({root_id: 1, entry_id: 1, version: 3, patient_id: 1, state: "schedule", transition_id: null, stale: false,
+  details: {hospital: "合成病院", discharged_on: "2027-01-05"}, ...extra});
+async function openDischarge(h, data, care) {
+  h.answers[CARE_ROUTE] = params => params.part === "care-transitions" ? care(params) : data;
+  const panel = run("pharmacyDischarge")(1, () => true, data.counts);
+  document.body.append(panel);
+  panel.open = true;
+  await panel.ontoggle();
+  return panel;
+}
+const toggle = async (summary, open = true) => {summary.parentNode.open = open; await summary.parentNode.ontoggle();};
+
+async function checkContinuationOneDrug() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  let panel;
+  try {
+    const seen = [];
+    const data = {patient_id: 1, counts: {pending: 1, unassigned: 0}, handoff_counts: [], items: [
+      careLine({details: {drug: "退院明細の合成薬甲"}}),
+      careLine({root_id: 4, entry_id: 4, position: null, details: {drug: "行番号のない薬"}}),
+      careLine({root_id: 5, entry_id: 5, prescription_id: null, prescription_version: null, position: null, details: {drug: "合成薬丁"}}),
+      careHeader()]};
+    let reply = careReply([careItem(),
+      careItem({scope: "unknown", timing: null, starts_on: "2027-01-08", ends_on: null, reasons: ["hospital", "open_end", "check_inpatient_use"],
+        reference: {absence_id: 9, version: 2}}),
+      careItem({hold: false, starts_on: "2027-01-03", ends_on: "2027-01-03", reasons: ["plan_replaced"]})]);
+    panel = await openDischarge(h, data, params => {seen.push({...params}); return reply;});
+    // Nothing is read for the rows until one is opened, and a row without a prescription has nothing to read.
+    assert.equal(seen.length, 0);
+    const entries = findAll(panel, n => n.tagName === "summary" && /^この薬の継続を確認/.test(n.textContent));
+    assert.equal(entries.length, 1);
+    assert.match(content(entries[0].parentNode.parentNode), /退院明細の合成薬甲/);
+    await toggle(entries[0]);
+    assert.deepEqual(seen, [{patient: 1, part: "care-transitions", prescription: 31, version: 4, position: 2}]);
+    const shown = content(entries[0].parentNode);
+    assert.match(shown, /処方 31 ・ 第4版 ・ 2行目　合成薬乙/);
+    assert.doesNotMatch(shown, /退院明細の合成薬甲|行番号のない薬/);
+    assert.match(shown, /対象薬.*合成薬乙（2行目）.*時点・期間.*朝.*2027-01-05.*退院時の照合が未完了/s);
+    assert.match(shown, /対象の薬を特定できません.*影響を否定できない薬.*合成薬乙（2行目）.*入院、終了日が未定、入院中の持参薬の使用を確認/s);
+    assert.match(shown, /参考.*変更前の退院予定/s);
+    // The missing end is said once. A hold is never worded as stopping the medicine.
+    assert.equal(shown.match(/今回の終了日を指定せずに照合/g).length, 1);
+    assert.doesNotMatch(shown, /proposed_end|中止|全薬|再開日|false|undefined/);
+    assert.match(shown, /元の記録\s*この退院記録/);
+    // The absence is read only on request, and only after the same check is confirmed to be current.
+    h.answers["hc/patient"] = {patient: {patient_id: 1}, absences: [{absence_id: 9, version: 2, kind: "hospital",
+      started_on: "2027-01-08", ended_on: null, note: "合成のメモ"}]};
+    const origins = findAll(entries[0].parentNode, n => n.tagName === "summary" && /^不在の記録 9/.test(n.textContent));
+    await toggle(origins[0]);
+    assert.equal(seen.at(-1).revision, "r1");
+    assert.match(content(origins[0].parentNode), /入院.*2027-01-08.*合成のメモ/s);
+    // Evidence corrected in between is not opened: the check itself is read again instead.
+    const held = reply, before = seen.length, sheets = h.reads.filter(([route]) => route === "hc/patient").length;
+    reply = null;
+    h.answers[CARE_ROUTE] = params => {
+      seen.push({...params});
+      if (params.revision) throw Object.assign(new Error("409"), {code: "version_conflict", status: 409});
+      return params.part ? held : data;
+    };
+    await toggle(origins[0], false);
+    await toggle(origins[0]);
+    assert.deepEqual(seen.slice(before).map(params => params.revision), ["r1", undefined]);
+    assert.equal(h.reads.filter(([route]) => route === "hc/patient").length, sheets);
+    assert.doesNotMatch(content(entries[0].parentNode), /合成のメモ/);
+    h.answers[CARE_ROUTE] = params => {seen.push({...params}); return reply;};
+    // A reply for another row, edition or patient stops at the heading.
+    for (const wrong of [{position: 3}, {version: 5}, {prescription_id: 32}, {patient_id: 2}, {drug_name: undefined},
+      {drug_name: "  "}, {items: [careItem({positions: [2, 3]})]}]) {
+      reply = careReply([careItem()], wrong);
+      await toggle(entries[0], false);
+      await toggle(entries[0]);
+      assert.match(entries[0].textContent, /照合できません/);
+      assert.doesNotMatch(content(entries[0].parentNode), /対象薬|2027-01-05/);
+    }
+    // An edition replaced since is explained once, without retrying by itself.
+    const count = seen.length;
+    reply = Promise.reject(Object.assign(new Error("409"), {code: "version_conflict", status: 409}));
+    reply.catch(() => {});
+    await toggle(entries[0], false);
+    await toggle(entries[0]);
+    assert.equal(seen.length, count + 1);
+    assert.match(content(entries[0].parentNode), /処方の版が変わりました/);
+    // A new parent edition invalidates unchanged lines shown on the earlier discharge page.
+    for (const reference of [{transition_id: 1, transition_version: 4}, {transition_id: 7, transition_version: 3}]) {
+      reply = careReply([careItem({reference: {...reference, root_id: 2, version: 1}})]);
+      await toggle(entries[0], false);
+      await toggle(entries[0]);
+      assert.match(content(entries[0].parentNode), /退院記録が変わりました/);
+      assert.doesNotMatch(content(entries[0].parentNode), /この退院記録|退院時の照合が未完了/);
+    }
+    // Correcting the date to before the prescription can remove both references from the result.
+    reply = careReply([]);
+    let latest = data, lookups = 0;
+    h.answers[CARE_ROUTE] = params => {
+      if (params.part) return reply;
+      lookups++;
+      return latest;
+    };
+    for (const items of [
+      [careHeader({version: 4, details: {discharged_on: "2027-01-04"}}), careLine()],
+      [careHeader(), careLine({version: 2})], [careHeader()], [careHeader(), careLine({transition_id: 8})],
+    ]) {
+      latest = {...data, items};
+      await toggle(entries[0], false);
+      await toggle(entries[0]);
+      assert.match(content(entries[0].parentNode), /退院記録が変わりました/);
+      assert.doesNotMatch(content(entries[0].parentNode), /確認が必要なものは見つかりません/);
+    }
+    // A truly unchanged origin can still have no relevant events.
+    latest = data;
+    await toggle(entries[0], false);
+    await toggle(entries[0]);
+    assert.equal(lookups, 5);
+    assert.match(content(entries[0].parentNode), /確認が必要なものは見つかりません/);
+    // Revalidation must not open an original for another edition of the evidence.
+    reply = held;
+    await toggle(entries[0], false);
+    await toggle(entries[0]);
+    assert.equal(lookups, 5, "the exact edition in the reply needs no extra read");
+    reply = {...held, revision: "r2"};
+    await toggle(find(entries[0].parentNode, n => n.tagName === "summary" && /^不在の記録 9/.test(n.textContent)));
+    assert.match(content(entries[0].parentNode), /照合の根拠が変わりました/);
+    assert.equal(h.reads.filter(([route]) => route === "hc/patient").length, sheets);
+    assert.deepEqual(h.posts, []);
+  } finally {panel?.remove(); h.restore();}
+}
+
+async function checkRegularContinuation() {
+  const h = rxWorkspaceHarness();
+  const route = "hc/pharmacy/prescriptions";
+  try {
+    const source = rxPreviousRecord({effective_source_id: 21});
+    const candidate = {patient_id: 1, prescription_id: 7, version: 3, issued_on: source.issued_on,
+      prescription_kind: "regular", effective_source_id: 21, source_key: "source:21", institution: source.institution,
+      department: source.department, rp_count: 1, drug_count: 2, issues: [], positions: []};
+    const other = {...candidate, department: "別科", prescription_id: 8};
+    const dated = item => ({...item, revision: "a".repeat(64), positions: [1], review_count: 1, excluded_count: 0,
+      rows: source.lines.slice(0, 2).map((line, i) => ({line, prescription_id: item.prescription_id, version: item.version,
+        issued_on: item.issued_on, position: i + 1, stored_position: i ? (item === other ? null : 9) : 4,
+        status: i ? "review" : "eligible", checks: [{status: i ? "review" : "eligible", reasons: i ? ["care_transfer"] : []}]}))});
+    h.answers[route] = q => q.part === "previous-regular" ?
+      {patient_id: 1, issued_on: q.issued_on, on: q.issued_on, through: q.issued_on, unresolved: [],
+        items: [candidate, other].map(item => q.issued_on ? dated(item) : item)} :
+      {items: [source], previous: [candidate], more: false};
+    const form = h.run("rxForm")(1, null, () => assert.fail("read only"));
+    document.body.append(form);
+    await settle();
+    const area = form.querySelector(".rx-regular-sources");
+    const checks = () => findAll(area, n => n.tagName === "summary" && /^この薬の継続を確認/.test(n.textContent));
+    assert.equal(checks().length, 0);
+    h.type(form, "2026-12-25", form.querySelector('[name="issued_on"]'));
+    await settle();
+    assert.match(content(area), /保留　元の2行目 見本錠B/);
+    assert.equal(checks().length, 1);
+    const [entry] = checks();
+    const before = form.grid.collect().lines, start = h.reads.length;
+    assert.ok(!h.reads.some(([path]) => path === CARE_ROUTE));
+    const reply = {patient_id: 1, prescription_id: 7, version: 3, position: 9, drug_name: source.lines[1].drug_name,
+      through: null, revision: "r1", items: [careItem({positions: [9], reasons: ["readmitted"]})]};
+    h.answers[CARE_ROUTE] = reply;
+    await toggle(entry);
+    assert.deepEqual(h.reads.slice(start), [[CARE_ROUTE, {patient: 1, part: "care-transitions", prescription: 7, version: 3, position: 9}]]);
+    assert.match(content(entry.parentNode), /対象薬.*見本錠B 10mg（9行目）.*再入院/s);
+    assert.doesNotMatch(content(entry.parentNode), /見本錠A|別科/);
+    await toggle(entry, false);
+    h.answers[CARE_ROUTE] = {...reply, drug_name: source.lines[0].drug_name};
+    await toggle(entry);
+    assert.match(content(entry.parentNode), /照合できません/);
+    assert.doesNotMatch(content(entry.parentNode), /再入院|見本錠A/);
+    await toggle(entry, false);
+    let finish;
+    h.answers[CARE_ROUTE] = () => new Promise(resolve => {finish = resolve;});
+    const pending = toggle(entry);
+    h.model.staff.push({staff_id: 2, active: true, name: "合成薬剤師", qualifications: ["pharmacy.pharmacist"]});
+    h.model.actor = 2;
+    form.refreshActorRead();
+    finish(reply);
+    await pending;
+    assert.doesNotMatch(content(area), /再入院|この薬の継続を確認/);
+    assert.deepEqual(form.grid.collect().lines, before);
+    assert.deepEqual(h.posts, []);
+  } finally {h.restore();}
+}
+
+// A room or a visit may be corrected between the continuity check and the original read.
+async function checkContinuationOriginals() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  let panel;
+  try {
+    const ends = {starts_on: "2027-01-08", ends_on: "2027-01-08", timing: null, scope: "unknown", hold: false};
+    const data = {patient_id: 1, counts: {pending: 1, unassigned: 0}, handoff_counts: [], items: [careLine(), careHeader()]};
+    panel = await openDischarge(h, data, () => careReply([
+      careItem({...ends, reasons: ["residency_start"], reference: {residency_id: 4, version: 3}}),
+      careItem({reasons: ["pack_unclear"], reference: {observation_id: 7, version: 1, visit_version: 3}})]));
+    const entry = find(panel, n => n.tagName === "summary" && /^この薬の継続を確認/.test(n.textContent));
+    await toggle(entry);
+    const origin = async start => {
+      const summary = find(entry.parentNode, n => n.tagName === "summary" && n.textContent.startsWith(start));
+      await toggle(summary, false);
+      await toggle(summary);
+      return content(summary.parentNode);
+    };
+    const stay = {patient_id: 1, residency_id: 4, version: 3, facility_id: 2, started_on: "2027-01-08", ended_on: null, label: "合成ホーム / 201"};
+    const sheet = current_residency => {h.answers["hc/patient"] = {patient: {patient_id: 1, current_residency}, absences: []};};
+    sheet(stay);
+    assert.match(await origin("入退居の記録 4"), /合成ホーム \/ 201.*2027-01-08/s);
+    // The boundary moved after the check, or the resident has moved on: neither is shown as this record.
+    sheet({...stay, started_on: "2027-01-09"});
+    assert.match(await origin("入退居の記録 4"), /表示後に記録が変わりました/);
+    for (const version of [undefined, 4]) {
+      sheet({...stay, version, label: "合成ホーム / 301"});
+      const changed = await origin("入退居の記録 4");
+      assert.match(changed, /表示後に記録が変わりました/);
+      assert.doesNotMatch(changed, /301/);
+    }
+    for (const other of [{...stay, residency_id: 5}, undefined]) {
+      sheet(other);
+      assert.match(await origin("入退居の記録 4"), /現在の入居先の記録ではありません/);
+    }
+    const seen = {patient_id: 1, visit_id: 2, current_visit_version: 3, current: true, observation_id: 7, version: 1, starts_on: "2027-01-05",
+      ends_on: "2027-01-05", timing: "morning", place_kind: "bag", place: "合成別室", source: "direct", targets: [], result: "unclear",
+      actor_name: "合成職員", created_at: 1700000000};
+    h.answers["hc/pharmacy/home-observations"] = {patient_id: 1, items: [seen]};
+    assert.match(await origin("訪問先の現物記録 7"), /合成別室/);
+    for (const diff of [{version: 2}, {current: false}, {current_visit_version: 4}, {visit_cancelled: true}]) {
+      h.answers["hc/pharmacy/home-observations"] = {patient_id: 1, items: [{...seen, ...diff}]};
+      const changed = await origin("訪問先の現物記録 7");
+      assert.match(changed, /表示後に記録が変わりました/);
+      assert.doesNotMatch(changed, /合成別室/);
+    }
+    h.answers["hc/patient"] = {patient: {patient_id: 1}, clinical_restricted: true};
+    await origin("入退居の記録 4");
+    assert.match(content(panel), /閲覧権限を確認/);
+    assert.doesNotMatch(content(panel), /現在の入居先の記録ではありません|合成ホーム|現物記録 7|合成薬乙/);
+    // A row without a full reference has nothing to check. The rest of its record is still shown.
+    data.items = [careLine({prescription_version: null, position: null}), careHeader()];
+    const legacy = await openDischarge(h, data);
+    assert.match(content(legacy), /合成薬乙.*元の処方を見る/s);
+    assert.doesNotMatch(content(legacy), /の継続を確認/);
+    legacy.remove();
+    assert.deepEqual(h.posts, []);
+  } finally {panel?.remove(); h.restore();}
+}
+
+// The previous prescription read as a whole: three rows are affected, and the fourth is not named.
+async function checkContinuationRows() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  let panel;
+  try {
+    const lines = ["甲", "乙", "丙", "丁"].map((name, i) => ({position: i + 1, drug_name: "合成薬" + name}));
+    const source = {patient: 1, prescription: 31, version: 4, through: "2027-01-20", current: {prescription_id: 40, version: 2}};
+    let sent;
+    h.answers[CARE_ROUTE] = params => {
+      sent = {...params};
+      return {...careReply([]), position: null, drug_name: undefined, through: "2027-01-20", current: {prescription_id: 40, version: 2},
+        items: [careItem({positions: [1, 2]}), careItem({positions: [3], timing: "evening", reasons: ["discharged", "future_reason"]})]};
+    };
+    // An unsaved prescription, a half reference or the same prescription twice is never sent.
+    for (const wrong of [{prescription: null}, {version: 0}, {current: {prescription_id: 40}}, {current: {prescription_id: 31, version: 4}}]) {
+      assert.equal(run("pharmacyContinuation")({...source, ...wrong}, () => true, {lines}), null);
+    }
+    panel = run("pharmacyContinuation")(source, () => true, {lines});
+    document.body.append(panel);
+    panel.open = true;
+    await panel.ontoggle();
+    assert.deepEqual(sent, {patient: 1, part: "care-transitions", prescription: 31, version: 4, through: "2027-01-20",
+      current: 40, current_version: 2});
+    const shown = content(panel);
+    assert.match(shown, /合成薬甲（1行目）、合成薬乙（2行目）.*朝.*合成薬丙（3行目）.*夕.*原本の確認が必要/s);
+    assert.doesNotMatch(shown, /合成薬丁|終了日を指定せず|future_reason/);
+    assert.deepEqual(h.posts, []);
+  } finally {panel?.remove(); h.restore();}
+}
+
+async function checkFirstVisitHandoff() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const nav = run("hcNav"), open = nav.openDayVisit;
+  try {
+    const first = {transition_id: 1, transition_version: 3, counted_version: 2, status: "minute", visit_id: 7, visit_version: 5,
+      unchecked: 1, unassigned: 1, unknown: 0};
+    const read = async (extra, header = {}, line = {}) => {
+      const data = {patient_id: 1, counts: {pending: 0, unassigned: 0}, handoff_counts: extra ? [{...first, ...extra}] : [],
+        items: [careLine({state: "confirmed", ...line}), careHeader(header)]};
+      const panel = await openDischarge(h, data);
+      panel.remove();
+      return panel;
+    };
+    // The same record with nothing outstanding today reads differently when the first visit could not be judged.
+    const [none, two] = [await read({}), await read({unknown: 2})];
+    assert.notEqual(content(none), content(two));
+    assert.match(content(two), /初回訪問時.*未照合 1件.*担当未定 1件.*当時の状態を確認できない 2件.*現在.*未解決なし/s);
+    assert.match(content(two), /第2版の時点.*現在は第3版/s);
+    // Counts can overlap: no total. The badge and the outstanding count stay as they were.
+    assert.doesNotMatch(content(two), /[34]件|false/);
+    assert.equal(two.querySelector("summary").textContent, "退院時の薬の照合");
+    assert.match(content(await read({unchecked: 0, unassigned: 0})), /初回訪問時.*未照合・担当未定・確認できない薬なし/s);
+    assert.match(content(await read({status: "day"})), /終了時刻の記録なし/);
+    // A missing number is never a zero, and a period that cannot be settled gives no number.
+    assert.match(content(await read({unassigned: null})), /担当未定 不明/);
+    assert.match(content(await read({unknown: -1})), /当時の状態を確認できない 不明/);
+    const blank = {counted_version: null, visit_id: null, visit_version: null, unchecked: null, unassigned: null, unknown: null};
+    for (const [status, text] of [["before_discharge", /退院前/], ["awaiting_visit", /初回訪問の実施記録なし/], ["readmitted", /再入院/],
+      ["superseded", /次の退院/], ["ambiguous_discharge", /同じ日の退院記録/], ["ambiguous_visit", /特定できません/],
+      ["not_recorded", /訪問より後に登録/], ["unknown_time", /前後を確認できません/], ["later_status", /確認できません/]]) {
+      const shown = content(await read({...blank, status}));
+      assert.match(shown, text);
+      assert.doesNotMatch(shown, /未照合 0件|担当未定 0件|初回訪問を開く|集計の時点|false/);
+    }
+    assert.match(content(await read({transition_version: 2})), /初回訪問時.*照合できません/s);
+    for (const invalid of [{counted_version: null}, {counted_version: 4}, {counted_version: -1},
+      {visit_version: 0}, {visit_version: null}, {visit_id: -1}]) {
+      const shown = content(await read(invalid));
+      assert.match(shown, /初回訪問時.*確認できません.*現在.*未解決なし/s);
+      assert.doesNotMatch(shown, /未照合 1件|担当未定 1件|初回訪問を開く|集計の時点/);
+    }
+    // Neither a cancelled plan nor a discharge that has not happened has a first visit.
+    assert.doesNotMatch(content(await read(null)), /初回訪問/);
+    const now = await read({}, {}, {state: "different", owner_active: false});
+    assert.match(content(now), /現在.*未解決 1件（担当未定 1件）/s);
+    const moves = [];
+    nav.openDayVisit = (...args) => moves.push(args);
+    const visit = button(now, "初回訪問を開く");
+    visit.onclick({currentTarget: visit});
+    assert.equal(moves[0][0], visit);
+    assert.deepEqual({...moves[0][1]}, {patient: 1, visit: 7, version: 5, label: "退院後の初回訪問"});
+    assert.deepEqual(h.posts, []);
+  } finally {nav.openDayVisit = open; h.restore();}
+}
+
 async function checkDischargeInquiryOwner() {
   const h = rxWorkspaceHarness({pharmacist: true});
   try {
@@ -507,4 +848,9 @@ module.exports = [
   whenPharmacy(collected("930 symptoms guard unsaved edits, clear filters and restore focus", checkSymptomsUxAndFocus)),
   whenPharmacy(collected("929 discharge inquiry owner", checkDischargeInquiryOwner)),
   whenPharmacy(collected("929 discharge releases old records", checkDischargeRead)),
+  whenPharmacy(collected("N02 continuation names the affected row only", checkContinuationOneDrug)),
+  whenPharmacy(collected("N02 前回定期の保留行だけを保存行番号で照合し、職員交代で破棄", checkRegularContinuation)),
+  whenPharmacy(collected("N02 continuation opens stays and packs", checkContinuationOriginals)),
+  whenPharmacy(collected("N02 continuation reads a whole prescription once", checkContinuationRows)),
+  whenPharmacy(collected("N03 first visit apart from today", checkFirstVisitHandoff)),
 ];

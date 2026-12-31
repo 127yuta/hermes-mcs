@@ -321,6 +321,16 @@ class Store:
 STORE = Store()
 
 
+def discard_staff(staff_id):
+    """ログアウト時は同じ職員の読取結果と再照合の根拠をともに破棄する。"""
+    # 再照合の読取りは調剤の根拠を経由してこのモジュールを使う。
+    import pharmacy_evidence_resume
+
+    if type(staff_id) is int:
+        STORE.discard_staff(staff_id)
+        pharmacy_evidence_resume.STORE.discard_staff(staff_id)
+
+
 def token(value):
     """画面から来た番号の形だけを確かめる。形が違えば無い番号と同じ。"""
     return value if isinstance(value, str) and _TOKEN.fullmatch(value) else None

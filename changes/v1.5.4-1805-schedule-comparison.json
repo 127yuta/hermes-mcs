@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "服用指示と調剤方法の比較結果を分けて表示",
+  "summary": "前回の処方にない「初回は夕」などの服用指示があるときは、剤の見出しに「指示比較不能」と表示します。包装や粉砕などの方法は、それぞれの比較結果に従います。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "服用指示と調剤方法の両方で確認が必要なときは、指示の件数と調剤方法を比較できない薬の数を分けて示します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "tests/views/local_chat_dom/suites/rx_prep.js"
+  ]
+}

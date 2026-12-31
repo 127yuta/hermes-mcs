@@ -1,0 +1,24 @@
+{
+  "category": "added",
+  "title": "担当交代やまとめ操作の理由を、訪問のその場で読めるように",
+  "summary": "訪問予定の一覧と訪問の詳細で「変更履歴」を開くと、その訪問がいつ、だれに、どう変更されたかを読めます。「まとめ操作」を開くと、対象の訪問、実行した人と時刻、元に戻したかどうかも分かります。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "訪問予定の一覧では、登録後に変更された訪問だけに「変更履歴」を出す。訪問の詳細ではいつも出す。",
+    "不在の「訪問予定の取り消し履歴」からも、その取り消しの記録を読める。「元に戻す」とは別の欄で、読むだけでは予定は変わらない。",
+    "一部だけ元に戻した操作では、戻さなかった訪問と理由を示す。元に戻した変更は、訪問の取り消しと区別する。",
+    "開いたときだけ読み取り、閉じると消す。対象の訪問は、今の表示範囲で見えるものだけを示す。",
+    "備考など内容を残さない項目は、これまでどおり「変更あり」とだけ示す。変更履歴の見出しに、変更した項目の名前を添える。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/absences.js",
+    "mcs/views/local_chat/patient_sheet.js",
+    "mcs/views/local_chat/patient_visits.js",
+    "mcs/views/local_chat/schedule.js",
+    "mcs/views/local_chat/homecare.css",
+    "docs/guides/LOCAL_CHAT.md",
+    "docs/specs/local-chat-vocabulary.md",
+    "tests/views/local_chat_dom/suites/visits.js",
+    "tests/views/local_chat_dom/suites/coordination.js"
+  ]
+}

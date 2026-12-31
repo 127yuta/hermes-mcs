@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "録音の上限に達したときも保存した区間の確認を残す",
+  "summary": "訪問の録音が長さの上限に達しても、保存された録音の受領範囲や文字起こしの状態を停止後に確認できます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "新しい録音は開始できません。録音の削除や閲覧範囲の変更に伴う表示の制限は維持します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/visit_audio.js",
+    "tests/views/local_chat_dom/suites/visit_audio.js"
+  ]
+}

@@ -259,7 +259,16 @@ async function showSuggestions(report = null) {
     const warning = (data.result?.warnings || []).map(visitWarning).filter(Boolean).join("。");
     const name = item.patient_name ? `${item.patient_name}（患者ID ${item.patient_id}）` : `候補 ${item.suggestion_id}`;
     receipt.textContent = `${name}　${message}${warning}`;
-    rows.delete(row); row.remove(); filter(); receipt.focus();
+    // Disabling the submitter can leave focus on body. Keep a reader who moved elsewhere in place.
+    const resume = row.contains(document.activeElement) || document.activeElement === document.body;
+    const visible = [...rows.keys()].filter(candidate => !candidate.hidden);
+    const index = visible.indexOf(row);
+    rows.delete(row); row.remove(); filter();
+    if (resume && index >= 0) {
+      const target = visible[index + 1] || visible[index - 1] || receipt;
+      target.tabIndex = -1;
+      target.focus();
+    }
   };
   const load = async () => {
     if (busy || !current()) return;

@@ -824,6 +824,47 @@ async function checkScanQueueHistory() {
 }
 
 async function checkScanQueueLifetime() {
+  const history = "hc/pharmacy/prescriptions";
+  for (const stage of ["preview", "create", "parked"]) {
+    await withReads([scanDraft("A"), scanDraft("B")], async ({h, card, panel, open, action, discards}) => {
+      const kind = stage === "create" ? "create" : "preview";
+      h.writes["pharmacy/prescription." + kind] = () => ({ok: false, status: 409, data: {error: "read_registered"}});
+      const form = await open("A"), next = form.querySelector(".rx-next");
+      await submitRead(form);
+      const check = button(next, "処方履歴を確認"), back = form.querySelector(".rx-read-switch");
+      assert.ok(check && !button(next, "入力を終了"));
+      assert.match(content(next), /登録済み/);
+      assert.match(content(next), /未保存.*消えます/);
+      assert.ok(button(form, "登録前に確認").disabled && !back.disabled);
+      const old = card.querySelector(".rx-history");
+      h.answers[history] = () => {throw new Error("合成の失敗");};
+      await check.onclick();
+      assert.equal(card.querySelector(".rx-history"), old);
+      assert.match(content(next), /履歴を更新できません.*登録済み/);
+      let finish;
+      h.answers[history] = () => new Promise(resolve => {finish = resolve;});
+      const reading = check.onclick();
+      await settle();
+      const count = h.reads.length;
+      await check.onclick();
+      assert.equal(h.reads.length, count);
+      if (stage === "parked") back.onclick();
+      finish({items: [rxPreviousRecord({prescription_id: 71, version: 3})], previous: [], more: false});
+      await reading;
+      if (stage !== "parked") {
+        const fresh = card.querySelector(".rx-history");
+        assert.ok(fresh !== old && fresh.contains(document.activeElement));
+        assert.doesNotMatch(content(next), /履歴を更新できません/);
+        assert.equal(panel.querySelector(".rx-workspace"), form);
+        back.onclick();
+      }
+      assert.equal(document.activeElement, action("B"));
+      assert.equal(action("A"), undefined);
+      assert.equal(h.created().length, stage === "create" ? 1 : 0);
+      assert.equal(discards(), 0);
+    });
+  }
+
   // A background preview for a parked form must not overwrite or focus the current one.
   await withReads([scanDraft("A"), scanDraft("B")], async ({h, panel, action, open}) => {
     let expire;

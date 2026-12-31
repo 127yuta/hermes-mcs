@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "開始日を引き継ぐ薬を処方の上部に表示",
+  "summary": "事務が前回の処方を使うとき、登録前に開始日が空欄の薬と薬剤師への引き継ぎ内容を確認できます。薬剤師は訂正画面から対象の開始日欄に移れます。",
+  "upgrade": "追加の操作はありません。",
+  "details": [
+    "確認待ちの臨時の指定がある行には「臨時・未確認」を添えます。前回の開始日案がある場合も、開始日が空欄なら服用期間は未確定です。",
+    "保存済みの複数の薬のうち、開始日を入力していない1薬が単独の剤にあるとき、剤番号と薬名を表示します。訂正画面の「開始日へ」でその欄に移れます。日付の入力や期間の確定は行いません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_registration.js",
+    "tests/views/local_chat_dom/suites/rx_confirmation_pages.js",
+    "tests/views/local_chat_dom/suites/rx_review.js"
+  ]
+}

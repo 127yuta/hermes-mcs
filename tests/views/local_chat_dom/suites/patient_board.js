@@ -2,7 +2,8 @@
 // Office system, the patient directory and board, the ledger timeline and the patient's tabs.
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, content, find, button, tick, settle, listeners, realApi} = require("../runtime");
-const {direct} = require("../registry");
+const {rxPreviousRecord} = require("../rx_support");
+const {direct, collected, whenPharmacy} = require("../registry");
 
 // Record the arguments at entry and the outcome on the original promise. The page catches
 // read failures, so an assertion made only inside a stub can otherwise go unnoticed.
@@ -1584,6 +1585,7 @@ async function checkLedgerTimeline() {
   assert.match(content(timeline), /合成投稿 4/);
   await checkSheetPost(patient);
   await checkSheetProgress(patient);
+  await checkPatientLoadOperator(patient);
   await checkSheetReread(patient);
   await checkChartTabSwitch(patient);
 }
@@ -1752,6 +1754,203 @@ async function checkSheetProgress(base) {
     sandbox.AbortController = previousController;
     sandbox.api = prev;
     Object.assign(home, old);
+  }
+}
+// A chart asked for under one operator is not drawn for the next: while it is still loading, choosing another reads it
+// again at once, and nothing waits for the earlier answer.
+async function checkPatientLoadOperator(base) {
+  const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
+  const home = run("hc"), nav = run("hcNav"), select = document.getElementById("hc-actor"), chosen = select.value;
+  const saved = {api: sandbox.api, AbortController: sandbox.AbortController, startNotificationCenter: sandbox.startNotificationCenter,
+    setTimeout: sandbox.setTimeout};
+  const old = Object.fromEntries(["scope", "scopeResolved", "readOnly", "enabled", "actor", "staff", "patient", "mode", "page", "meta"]
+    .map(key => [key, home[key]]));
+  const {registerView, drawSheet, patientEditor, loadProfileFields} = nav;
+  let calls, drawn;
+  const next = () => new Promise(setImmediate);
+  const opened = () => new Promise(done => setTimeout(done, 60));  // Another patient's read waits out a quick selection.
+  const reply = (id, extra = {}) => ({patient: {...base, patient_id: id, version: 2}, mcs: {project_id: null, kind: null, since: null}, history: [], ...extra});
+  const charts = () => calls.filter(call => ["hc/patient", "hc/sheet"].includes(call.kind));
+  const asked = () => charts().map(({params}) => [params.patient, params.actor ?? null]);
+  const answer = async (call, extra) => {call.resolve(reply(call.params.patient, extra)); await next(); await next();};
+  const choose = async id => {select.value = id; select.onchange(); await next();};  // Not the read that follows it.
+  const start = async (tab, {actor = 1, patient = 1} = {}) => {
+    calls = []; drawn = []; home.actor = actor; home.mode = "patients"; select.value = String(actor ?? "");
+    run("stopPatientReads()");
+    run("showHcPatient")(patient, tab); await next();
+    assert.equal(charts().length, 1);
+    return {first: charts()[0]};
+  };
+  const waiting = () => Boolean(home.page.querySelector(".is-loading"));
+  try {
+    Object.assign(home, {scope: "all", scopeResolved: null, enabled: true, readOnly: false, meta: {...home.meta, modules: []},
+      staff: [{staff_id: 1, active: true}, {staff_id: 2, active: true}, {staff_id: 3, active: false}]});
+    sandbox.AbortController = AbortController;
+    sandbox.startNotificationCenter = () => {};
+    sandbox.setTimeout = setTimeout;
+    sandbox.api = (kind, params = {}, options = {}) => new Promise((resolve, reject) =>
+      calls.push({kind, params: {...params}, signal: options.signal, resolve, reject}));
+    const draw = tab => (id, data) => {
+      drawn.push([tab, data.patient.patient_id, data.answerFor, home.actor]);
+      return document.createElement("div");
+    };
+    nav.registerView = draw("edit");
+    nav.drawSheet = data => {run("hcMain")(draw("sheet")(null, data));};
+    nav.loadProfileFields = async () => ({});
+    nav.patientEditor = () => {drawn.push(["profile"]); return document.createElement("div");};
+    const missed = [];
+    const check = async (name, body) => {try {await body();} catch (error) {missed.push(`${name}: ${error.message} ${JSON.stringify([asked(), drawn])}`);}};
+
+    for (const tab of ["edit", "sheet"]) {
+      await check(`${tab} 交代`, async () => {
+        const {first} = await start(tab);
+        await choose("2");
+        assert.deepEqual(asked(), [[1, 1], [1, 2]]);
+        assert.ok(first.signal.aborted, "the earlier read is stopped");
+        // The earlier answer has not come, and is not waited for.
+        await answer(charts()[1], {answerFor: 2});
+        assert.deepEqual(drawn, [[tab, 1, 2, 2]]);
+        assert.equal(waiting(), false);
+        await answer(first, {answerFor: 1});
+        assert.equal(drawn.length, 1);
+      });
+      await check(`${tab} A→B→A`, async () => {
+        const {first} = await start(tab);
+        await choose("2"); await choose("1");
+        assert.deepEqual(asked(), [[1, 1], [1, 2], [1, 1]]);
+        await answer(charts()[1], {answerFor: 2}); await answer(first, {answerFor: 1});
+        assert.deepEqual(drawn, []);
+        assert.equal(waiting(), true);
+        await answer(charts()[2], {answerFor: 1});
+        assert.deepEqual(drawn, [[tab, 1, 1, 1]]);
+        assert.equal(waiting(), false);
+      });
+      await check(`${tab} 失敗`, async () => {
+        const {first} = await start(tab);
+        await choose("2");
+        first.reject(new Error("合成の遅れた失敗")); await next();
+        assert.doesNotMatch(content(panel), /読み込めませんでした/);
+        charts()[1].reject(new Error("合成の失敗")); await next(); await next();
+        assert.match(content(panel), /読み込めませんでした/);
+        assert.equal(waiting(), false);
+        button(panel, "もう一度読み込む").onclick(); await next();
+        assert.deepEqual(asked().at(-1), [1, 2]);
+        await answer(charts().at(-1), {answerFor: 2});
+        assert.deepEqual(drawn, [[tab, 1, 2, 2]]);
+      });
+      await check(`${tab} 別患者`, async () => {
+        const {first} = await start(tab);
+        await choose("2");
+        run("showHcPatient")(2, tab); await opened();
+        assert.deepEqual(asked(), [[1, 1], [1, 2], [2, 2]]);
+        await answer(charts()[2], {answerFor: 2}); await answer(charts()[1], {answerFor: 2}); await answer(first, {answerFor: 1});
+        assert.deepEqual(drawn, [[tab, 2, 2, 2]]);
+        await choose("1");
+        assert.equal(asked().filter(([patient]) => patient === 1).length, 2, "the chart that was left is not read again");
+      });
+      await check(`${tab} 職員未選択から`, async () => {
+        const {first} = await start(tab, {actor: null});
+        await choose("2");
+        assert.deepEqual(asked(), [[1, null], [1, 2]]);
+        await answer(charts()[1], {answerFor: 2}); await answer(first, {answerFor: null});
+        assert.deepEqual(drawn, [[tab, 1, 2, 2]]);
+      });
+      // Nothing changes hands: the read that is running is the one that is drawn.
+      await check(`${tab} 交代なし`, async () => {
+        for (const id of ["1", "3"]) {
+          const {first} = await start(tab);
+          await choose(id);
+          assert.equal(home.actor, 1);
+          assert.equal(first.signal.aborted, false);
+          await answer(first, {answerFor: 1});
+          assert.deepEqual(drawn, [[tab, 1, 1, 1]]);
+          assert.deepEqual(asked(), [[1, 1]]);
+        }
+      });
+    }
+    await check("訪問・業務", async () => {
+      await start("visits");
+      await choose("2");
+      assert.deepEqual(asked(), [[1, 1], [1, 2]]);
+    });
+    await check("職員を未選択に戻す", async () => {
+      const {first} = await start("edit");
+      await choose("");
+      assert.deepEqual(asked(), [[1, 1], [1, null]]);
+      await answer(first, {answerFor: 1}); await answer(charts()[1], {answerFor: null});
+      assert.deepEqual(drawn, [["edit", 1, null, null]]);
+    });
+    // The list inside a card that a work row asked for is still the place that opens.
+    await check("業務から開いた子の一覧", async () => {
+      home.meta = {...home.meta, modules: [{name: "synthetic"}]};
+      home.modules.synthetic = {registerParents: {child: "parent"}, registerWork: ["parent"]};
+      const card = document.createElement("section"), panel = document.createElement("details");
+      card.dataset.registerSection = "parent"; panel.dataset.registerChild = "child";
+      panel.append(document.createElement("summary")); card.append(panel);
+      const view = nav.registerView;
+      nav.registerView = (...args) => {const root = view(...args); root.append(card); return root;};
+      try {
+        calls = []; drawn = []; home.actor = 1; select.value = "1";
+        run("stopPatientReads()");
+        run("showHcPatient")(1, "edit", "child", null, null, {patient: 1, current: () => home.actor === 1}); await next();
+        select.value = "2";
+        const switched = select.onchange(); await next();
+        assert.deepEqual(asked(), [[1, 1], [1, 2]]);
+        await answer(charts()[1], {answerFor: 2}); await switched;
+        assert.deepEqual(drawn, [["edit", 1, 2, 2]]);
+        assert.equal(panel.open, true);
+      } finally {
+        nav.registerView = view;
+        delete home.modules.synthetic;
+        home.meta = {...home.meta, modules: []};
+      }
+    });
+    // An open sheet that reads itself again is not a loading page.
+    await check("表示中の再読込", async () => {
+      const {first} = await start("sheet");
+      await answer(first, {answerFor: 1});
+      const again = () => {}, turn = Object.assign(() => true, {reloadForActor() {}});
+      home.page.reloadForActor = again;
+      run("drawPatient")(1, "sheet", turn, "", null, true); await next();
+      assert.equal(home.page.reloadForActor, again);
+      assert.equal(Boolean(home.page.loadsForActor), false);
+    });
+    // Input in progress is asked about first; staying keeps the read and the operator.
+    await check("確認中", async () => {
+      const {first} = await start("edit");
+      const leave = sandbox.leaveEditors; let proceed;
+      sandbox.leaveEditors = (_root, change) => {proceed = change;};
+      try {
+        await choose("2");
+        assert.equal(home.actor, 1);
+        assert.equal(String(select.value), "1");
+        assert.deepEqual(asked(), [[1, 1]]);
+        assert.equal(first.signal.aborted, false);
+        proceed(); await next();
+        assert.deepEqual(asked(), [[1, 1], [1, 2]]);
+      } finally {sandbox.leaveEditors = leave;}
+    });
+    // This answer does not depend on the operator.
+    await check("職員によらない画面", async () => {
+      const {first} = await start("profile");
+      await choose("2");
+      assert.deepEqual(asked(), [[1, null]]);
+      assert.equal(first.signal.aborted, false);
+    });
+    await check("別画面", async () => {
+      const {first} = await start("edit");
+      run("hcScreen")(); run("hcMain")(document.createElement("div")); home.mode = "facilities";
+      await choose("2"); await answer(first, {answerFor: 1});
+      assert.deepEqual(asked(), [[1, 1]]);
+      assert.deepEqual(drawn, []);
+    });
+    assert.deepEqual(missed, []);
+  } finally {
+    run("stopPatientReads()");
+    Object.assign(sandbox, saved);
+    Object.assign(nav, {registerView, drawSheet, patientEditor, loadProfileFields});
+    Object.assign(home, old);
+    select.value = chosen;
   }
 }
 // A re-read of an open sheet keeps it until the new one has arrived: offline it is all the reader has.
@@ -2178,6 +2377,19 @@ async function checkParallelSheetBrief() {
 }
 async function checkModulePatientTab() {
   const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
+  const hc = run("hc"), before = {meta: hc.meta, modules: hc.modules, enabled: hc.enabled, mode: hc.mode};
+  const api = sandbox.api, state = run("state"), project = state.project;
+  hc.meta = {...hc.meta};
+  hc.modules = {...hc.modules};
+  try {
+    await exerciseModulePatientTab(run, main);
+  } finally {
+    Object.assign(hc, before);
+    sandbox.api = api;
+    state.project = project;
+  }
+}
+async function exerciseModulePatientTab(run, main) {
   run(`hc.enabled = true; hc.meta.modules = [{name: "synthetic"}];
        hc.modules.synthetic = {patientTab: {key: "modulex", label: "職種の記録", render: async (patientId, current, data) => {
          const box = el("section", null, "card"); box.append(el("h3", "職種の記録"), el("p", data.patient.name)); return box;
@@ -2199,7 +2411,6 @@ async function checkModulePatientTab() {
   await retry.onclick(); await settle();
   assert.ok(actions && content(actions).includes("職種の記録"), "an enabled module can add a patient tab");
   assert.match(content(main), /職種の記録[\s\S]*合成 花子/);
-  const mode = run("hc.mode");
   run('hc.mode = "modulex"');
   sandbox.api = async () => ({patient: {patient_id: 2, name: "別の合成患者", status: "active"}});
   await run("showHcPatient(1)");
@@ -2213,10 +2424,319 @@ async function checkModulePatientTab() {
   assert.equal(run("hc.view"), view, "a previous error cannot reopen a tab");
   assert.match(content(main), /職種の記録[\s\S]*合成 花子/);
   assert.equal(actions.querySelector(".tab").textContent, "職種の記録");
-  sandbox.hcModeForTest = mode;
-  run('hc.mode = hcModeForTest; delete hc.modules.synthetic; hc.meta.modules = []; state.project = null');
-  delete sandbox.hcModeForTest;
 }
+
+// Two prescriptions of one day, source, prescriber and length share every word of their heading.
+// Only the number and the edition tell which row the reader had open when the sheet is read again.
+async function checkSheetRecords() {
+  const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view"), home = run("hc");
+  const saved = {api: sandbox.api, query: document.querySelector}, old = {};
+  for (const key of ["scope", "scopeResolved", "readOnly", "enabled", "actor", "mode", "patient", "page"]) old[key] = home[key];
+  const modules = home.meta.modules, connection = run("connection"), lost = connection.lost;
+  const rx = (id, extra = {}) => rxPreviousRecord({prescription_id: id, version: 2, ...extra});
+  const patient = {patient_id: 1, name: "合成 花子", kana: "", birth_date: null, status: "active", version: 2, conditions: [], keypersons: []};
+  const label = "薬ごとの変更と服用時点を照合";
+  let list = [rx(8), rx(7)], sheets = 0, reads = [], details = [];
+  const stamp = () => panel.querySelector(".sheet-stamp"), rows = () => panel.querySelectorAll(".rx-record");
+  const row = id => rows()[list.findIndex(item => item.prescription_id === id)];
+  const medication = node => node.querySelectorAll("details").find(item => content(item.querySelector("summary")) === label);
+  const shape = () => rows().map((node, i) => [list[i].prescription_id, Boolean(node.open), Boolean(medication(node)?.open)]);
+  const notes = () => panel.querySelectorAll(".state-note").map(content).filter(text => /処方/.test(text));
+  // A browser fires toggle for every section that is open when it is drawn, and for each change afterwards.
+  const set = async (node, open) => {node.open = open; node.shown = open; await node.ontoggle?.(); await settle();};
+  const fire = async () => {
+    for (let node; (node = panel.querySelectorAll("details").find(item => Boolean(item.open) !== Boolean(item.shown)));) await set(node, node.open);
+  };
+  const again = async () => {
+    reads = []; details = [];
+    await button(stamp(), "更新する").onclick(); await settle(); await fire();
+  };
+  const arrange = async (...states) => {
+    for (const [id, open, child] of states) {
+      await set(row(id), true);
+      await set(medication(row(id)), child);
+      await set(row(id), open);
+    }
+    assert.deepEqual(states.map(([id]) => shape().find(item => item[0] === id)), states);
+  };
+  try {
+    connection.lost = false;
+    document.querySelector = () => null;
+    home.meta.modules = [{name: "pharmacy"}];
+    Object.assign(home, {actor: 1, scope: "all", scopeResolved: null, enabled: true, readOnly: true});
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/sheet") {
+        sheets++;
+        return {patient, mcs: {project_id: null, kind: null, since: null}, profile_sections: [], sheet_revision: "61:2026-12-20",
+          team: [], next_visits: [], recent_visits: [], professionals: [], files: [],
+          modules: {pharmacy: {label: "最近の処方", prescriptions: list}}};
+      }
+      if (kind === "hc/audio-consent") return {patient_id: 1, consent: null, history: [], recording_enabled: false,
+        choices: {recipient: {}, recording: {}}};
+      if (kind === "hc/pharmacy/prescriptions" && params.part === "medication-changes") {
+        reads.push(params.id);
+        const item = list.find(one => one.prescription_id === params.id);
+        return {patient_id: 1, prescription_id: item.prescription_id, version: item.version, current_version: item.version,
+          on: params.on, historical: false, voided: false, events: [], withdrawals: [],
+          lines: item.lines.map((line, i) => ({prescription_id: item.prescription_id, version: item.version, position: i + 1, line}))};
+      }
+      if (kind === "hc/pharmacy/prescriptions") {
+        details.push(params.id);
+        return {items: [{...list.find(one => one.prescription_id === params.id), three_layer: null}], more: false};
+      }
+      return {items: []};
+    };
+    await run('showHcPatient(1, "sheet")'); await settle(); await fire();
+    assert.equal(rows().length, 2);
+
+    for (const states of [[[8, true, true], [7, false, false]], [[8, false, false], [7, true, true]]]) {
+      list = [rx(8), rx(7)];
+      await again();
+      await arrange(...states);
+      await again();
+      assert.deepEqual(shape(), states, "each row keeps its own state");
+      assert.deepEqual(reads, [states.find(state => state[2])[0]], "only the open comparison is read again, once");
+      // A newer sheet may list them the other way round.
+      list = [rx(7), rx(8)];
+      await again();
+      assert.deepEqual(shape(), [states[1], states[0]]);
+      assert.deepEqual(reads, [states.find(state => state[2])[0]]);
+      assert.deepEqual(notes(), []);
+    }
+    assert.match(content(row(8).querySelector("summary")), /処方ID 8・第2版/, "rows that read the same show their numbers");
+    assert.match(content(row(7).querySelector("summary")), /処方ID 7・第2版/);
+
+    // A comparison left open inside a closed row costs no read until its row is opened.
+    list = [rx(8), rx(7)];
+    await again();
+    await arrange([8, false, true], [7, false, false]);
+    await again();
+    assert.deepEqual([reads, details], [[], []], "a closed row reads nothing");
+    assert.deepEqual(shape(), [[8, false, false], [7, false, false]]);
+
+    // Another edition is another text: its row says so instead of passing for the one that was open.
+    await arrange([8, false, false], [7, true, true]);
+    list = [rx(8), rx(7, {version: 3})];
+    await again();
+    assert.deepEqual(reads, [], "the comparison of the earlier edition is not opened on the new one");
+    assert.deepEqual(notes(), ["処方ID 7・第2版は第3版に更新されています。内容を確かめ直してください。"]);
+    assert.equal(row(7).previousElementSibling.className, "state-note", "the note stands at the row it is about");
+    assert.equal(shape()[0][1], false, "the other row stays as it was");
+    await again();
+    assert.deepEqual(notes(), [], "it is said once");
+
+    await arrange([8, false, false], [7, true, false]);
+    list = [rx(8)];
+    await again();
+    assert.deepEqual([shape(), reads], [[[8, false, false]], []], "the row that is left is not opened for the one that went");
+    assert.deepEqual(notes(), ["開いていた処方ID 7・第3版を、更新後の表示で確認できません。「処方歴を開く」で確かめてください。"]);
+    assert.doesNotMatch(content(row(8).querySelector("summary")), /処方ID/, "a heading of its own needs no number");
+
+    // The same number twice, or no number: nothing on the sheet tells the rows apart, so none is chosen.
+    for (const wrong of [[rx(7), rx(7)], [rx(7), rx(null)], [rx(7, {version: null}), rx(7, {version: null})]]) {
+      list = [rx(8), rx(7)];
+      await again();
+      await arrange([8, false, false], [7, true, true]);
+      list = wrong;
+      const first = rows()[1];
+      await again();
+      assert.notEqual(rows()[1], first);
+      if (wrong[1].prescription_id === null) {
+        assert.deepEqual(reads, [7]);
+        assert.match(content(rows()[1].querySelector("summary")), /処方IDは未取得/);
+        await set(rows()[1], true);
+        await again();
+        assert.match(notes().join(), /処方IDは未取得.*確認できません/);
+      } else {
+        assert.deepEqual(reads, []);
+        assert.equal(notes().length, 1);
+        assert.match(notes()[0], /^開いていた処方ID 7・第2版を、更新後の表示で確認できません/);
+      }
+    }
+
+    // A row made from a paper original compares it by a read of its own, only once the row is opened.
+    const paper = {paper_origin: {trace: null}, issued_on: "2026-11-18"};
+    list = [rx(8), rx(7, paper)];
+    await again();
+    assert.deepEqual(details, []);
+    await set(row(7), true);
+    assert.deepEqual(details, [7]);
+
+    // Another operator starts from the sheet's own defaults, and what the previous one opened is not mentioned.
+    list = [rx(8), rx(7)];
+    await again();
+    await arrange([8, false, false], [7, true, true]);
+    const state = run("sheetDetailsState")(panel), before = shape();
+    reads = [];
+    home.actor = 2;
+    await home.page.reloadForActor(); await settle(); await fire();
+    assert.notDeepEqual(shape(), before);
+    assert.deepEqual([shape().map(item => item[2]), reads, notes()], [[false, false], [], []]);
+    assert.equal(state.records.length, 1);
+    // The same when the operator changes while the new sheet is being drawn.
+    await arrange([8, false, false], [7, true, true]);
+    const draw = sandbox.drawPatientData;
+    try {
+      sandbox.drawPatientData = async (...args) => {await draw(...args); home.actor = 1;};
+      await again();
+      assert.deepEqual([shape().map(item => item[2]), reads, notes()], [[false, false], [], []]);
+    } finally {sandbox.drawPatientData = draw;}
+    assert.ok(sheets > 10);
+  } finally {
+    connection.lost = lost;
+    document.querySelector = saved.query;
+    sandbox.api = saved.api;
+    home.meta.modules = modules;
+    run("stopPatientReads()");
+    Object.assign(home, old);
+  }
+}
+
+// The replies below keep the names and shapes homecare_history gives: a visit's own columns arrive under their labels.
+const historyField = (field, before, after) => ({field, before, after});
+const visitChange = (visit, version, extra = {}) => ({at: 1798700000 + version, kind: "visit.update", kind_label: "予定の変更", actor: "合成 二郎",
+  entity_id: visit, version, visit_date: "2026-12-30", start_time: "10:00", fields: [historyField("担当", 2, 1), historyField("staff_name", "合成 二郎", "合成 一郎")], ...extra});
+const visitCreated = visit => visitChange(visit, 1, {kind: "visit.create", kind_label: "予定の登録", fields: [
+  historyField("終了は翌日", null, null), historyField("登録日時", null, 1798692527.605628), historyField("種類", null, "core.other"),
+  historyField("患者", null, 1), historyField("担当", null, 1), historyField("訪問時刻の連絡済み", null, 0), historyField("日付", null, "2026-12-30"),
+  historyField("訪問", null, visit)]});
+const visitDone = visitChange(1, 4, {visit_date: "2026-12-27", start_time: "14:00", fields: [historyField("終了は翌日", null, 1),
+  historyField("実際の終了", null, "00:20"), {field: "結果", changed: true}, historyField("状態", "planned", "done")]});
+const visitUndone = visitChange(3, 3, {batches: [{batch_id: 2, kind: "core.revert", kind_label: "取り消し"}]});
+const visitMoved = visit => visitChange(visit, 2, {batches: [{batch_id: 9, kind: "core.reassign", kind_label: "振り直し"}]});
+
+async function withPatientHistory(check) {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), nav = run("hcNav");
+  const saved = {...Object.fromEntries(["api", "hcPost", "setScreen", "reviewAction"].map(key => [key, sandbox[key]])), query: document.querySelector};
+  const before = {...home}, {invalidatePatient} = nav;
+  const page = document.createElement("div"), h = {run, home, page, reads: [], writes: [], live: true, answers: {}};
+  document.body.append(page);
+  try {
+    document.querySelector = () => null;
+    Object.assign(home, {actor: 1, scope: "all", scopeResolved: null, readOnly: false, page});
+    for (const name of ["hcPost", "setScreen", "reviewAction"]) sandbox[name] = async (...args) => {h.writes.push([name, ...args]);};
+    sandbox.api = async (kind, params = {}) => {
+      h.reads.push([kind, {...params}]);
+      if (!Object.hasOwn(h.answers, kind)) throw new Error("unexpected " + kind);
+      return structuredClone(await h.answers[kind](params));
+    };
+    page.append(run("historyCard")(1, () => h.live));
+    h.box = page.children[0].children[1];
+    h.toggle = () => page.querySelectorAll("button").find(node => /履歴を(読む|閉じる)/.test(content(node)));
+    h.press = async () => {await h.toggle().onclick(); await settle();};
+    h.rows = (root = h.box) => root.querySelector(".visit-changes")?.children.filter(node => node.className === "visit-change") || [];
+    h.set = async (node, open = true) => {node.open = open; await node.ontoggle(); await settle(); return node;};
+    h.details = (root, start) => root.querySelectorAll("details").find(node => content(node.querySelector("summary")).trim().startsWith(start));
+    await check(h);
+    assert.deepEqual(h.writes, [], "reading a history saves nothing, moves nowhere and asks nothing");
+    assert.ok(!h.reads.some(([kind]) => ["hc/history/day", "hc/visit-batch"].includes(kind)), "no day is read and no withheld value is looked up");
+  } finally {
+    page.remove(); nav.invalidatePatient = invalidatePatient;
+    document.querySelector = saved.query; delete saved.query;
+    Object.assign(sandbox, saved);
+    for (const key of Object.keys(home)) if (!(key in before)) delete home[key];
+    Object.assign(home, before);
+  }
+}
+
+const PATIENT_HISTORY = "hc/history/patient", VISIT_HISTORY = "hc/history/visit", BATCH_HISTORY = "hc/history/batch";
+// What the server stores for itself is no change to read, and the visit's day is never taken for the day of the change.
+const checkHistoryWording = () => withPatientHistory(async h => {
+  h.answers[PATIENT_HISTORY] = () => ({items: [visitDone, visitCreated(3)], more: false, offset: 50, through: 20});
+  await h.press();
+  const [done, created] = h.rows();
+  const heads = [done, created].map(row => content(row.querySelector("summary")));
+  assert.match(heads[0], /訪問予定 12\/27\(日\) 14:00 ・ 訪問番号 1[\s\S]*変更 \d+\/\d+ [\d:]+ ・ 合成 二郎/);
+  assert.match(heads[1], /訪問予定 12\/30\(水\) 10:00 ・ 訪問番号 3[\s\S]*登録 \d+\/\d+ [\d:]+ ・ 合成 二郎/);
+  await h.set(done); await h.set(created);
+  assert.match(content(done), /終了は翌日\s*登録なし → はい/);
+  assert.match(content(done), /結果\s*変更あり/);
+  assert.doesNotMatch(content(created), /登録日時|1798692527|訪問\s*3(?!\d)(?!.*訪問番号)/s);
+  assert.deepEqual(created.querySelectorAll("dt").map(content), ["種類", "患者", "担当", "訪問時刻の連絡済み", "日付"]);
+});
+
+// The patient's list mixes visits. From a row the reader follows that visit alone, and the number it returns opens the operation.
+const checkHistoryPath = () => withPatientHistory(async h => {
+  h.answers[PATIENT_HISTORY] = () => ({items: [visitUndone, visitDone, visitMoved(3)], more: false, offset: 50, through: 20});
+  h.answers[VISIT_HISTORY] = ({id}) => ({items: [visitUndone, visitMoved(3), visitCreated(3)].filter(item => item.entity_id === id), more: false, offset: 50});
+  h.answers[BATCH_HISTORY] = ({id}) => id === 2 ? {entries: [], kind: "core.revert", kind_label: "取り消し", visits: [3]} :
+    {kind: "core.reassign", kind_label: "振り直し", visits: [1, 3], entries: [{at: 1798700000, kind: "visit_batch.apply", kind_label: "その他の操作",
+      actor: "合成 一郎", entity_id: 9, fields: [historyField("visit_ids", null, [1, 3])]}]};
+  await h.press();
+  const [undo, plain] = h.rows();
+  for (const row of [undo, plain]) await h.set(row);
+  assert.deepEqual(h.reads, [[PATIENT_HISTORY, {patient: 1}]], "opening a change reads nothing more");
+  assert.equal(h.details(plain, "まとめ操作"), undefined, "a change without an operation number offers none");
+  await h.set(h.details(undo, "まとめ操作　元に戻した変更（操作番号 2）"));
+  assert.match(content(undo), /この訪問の1つ前の変更から開けます/);
+  const own = h.details(undo, "この訪問の変更履歴");
+  assert.ok(own, "the visit's own changes are followed from its row");
+  await h.set(own);
+  const mine = h.rows(own);
+  assert.equal(mine.length, 3);
+  assert.ok(mine.every(row => /訪問番号 3(?!\d)/.test(content(row))));
+  await h.set(mine[1]);
+  assert.equal(h.details(mine[1], "この訪問の変更履歴"), undefined, "the visit's own list does not open itself again");
+  await h.set(h.details(mine[1], "まとめ操作　振り直し（操作番号 9）"));
+  assert.match(content(mine[1]), /対象の訪問番号\s*1、3（今の表示範囲で2件）[\s\S]*実行[\s\S]*合成 一郎/);
+  assert.deepEqual(h.reads.slice(1), [[BATCH_HISTORY, {id: 2}], [VISIT_HISTORY, {id: 3}], [BATCH_HISTORY, {id: 9}]]);
+  assert.deepEqual(h.page.querySelectorAll("button, form, input, select").map(node => content(node).trim()), ["履歴を閉じる"], "nothing here undoes or edits");
+  // The next operator, or another range, starts from closed panels.
+  h.home.actor = 2;
+  for (const node of h.page.querySelectorAll(".actor-restricted")) node.refreshActor?.();
+  assert.equal(own.open, false);
+  assert.equal(h.rows(own).length, 0);
+  const count = h.reads.length;
+  Object.assign(h.home, {scope: "mine", scopeResolved: {patients: [1], projects: []}});
+  await h.set(own);
+  assert.equal(h.reads.length, count);
+  assert.match(content(own), /表示の条件が変わりました/);
+});
+
+// An open history holds the sheet's own re-read back, so the reader can put it away.
+const checkHistoryClose = () => withPatientHistory(async h => {
+  let answer = {items: [visitDone], more: true, offset: 50, through: 20};
+  h.answers[PATIENT_HISTORY] = () => answer;
+  assert.equal(h.toggle().getAttribute("aria-expanded"), "false");
+  await h.press();
+  assert.equal(h.rows().length, 1);
+  assert.deepEqual([h.toggle().hidden, h.toggle().getAttribute("aria-expanded"), content(h.toggle()).trim()], [false, "true", "履歴を閉じる"]);
+  assert.equal(h.run("sheetInUse()"), true);
+  let resolve;
+  answer = new Promise(done => {resolve = done;});
+  const more = button(h.page, "以前の変更を表示").onclick();
+  assert.deepEqual(h.reads.at(-1), [PATIENT_HISTORY, {patient: 1, offset: 1, through: 20}], "the next page follows what was read, up to where the reading began");
+  await h.press();
+  assert.equal(content(h.box), "");
+  assert.equal(h.run("sheetInUse()"), false);
+  assert.deepEqual([h.toggle().getAttribute("aria-expanded"), content(h.toggle()).trim()], ["false", "履歴を読む"]);
+  resolve({items: [visitCreated(1)], more: false, offset: 100, through: 20});
+  await more; await settle();
+  assert.equal(content(h.box), "", "a page asked for before closing is dropped");
+  // Closed while the first page is on its way, then opened again: only the later answer is shown.
+  const slow = [];
+  h.answers[PATIENT_HISTORY] = () => new Promise(done => slow.push(done));
+  const first = h.toggle().onclick();
+  await h.press();
+  const second = h.toggle().onclick();
+  slow[1]({items: [visitCreated(3)], more: false, offset: 50, through: 21});
+  await second; await settle();
+  slow[0]({items: [visitDone, visitDone], more: false, offset: 50, through: 20});
+  await first; await settle();
+  assert.deepEqual(h.rows().map(row => /訪問番号 3/.test(content(row))), [true]);
+  await h.press();
+  h.answers[PATIENT_HISTORY] = () => ({items: [], more: false, offset: 0});
+  await h.press();
+  assert.match(content(h.page), /変更履歴はまだありません/);
+  // A refusal takes the chart away even when its history was closed meanwhile.
+  let gone = 0;
+  h.run("hcNav").invalidatePatient = () => {++gone;};
+  h.answers[PATIENT_HISTORY] = async () => {throw Object.assign(new Error("合成の拒否"), {code: "project_not_allowed", status: 403});};
+  await h.press();
+  const refused = h.toggle().onclick();
+  await h.press(); await refused; await settle();
+  assert.equal(gone, 1);
+});
 
 module.exports = [
   direct(checkOfficeSystem),
@@ -2227,4 +2747,8 @@ module.exports = [
   direct(checkLedgerTimeline),
   direct(checkPatientChannel),
   direct(checkModulePatientTab),
+  whenPharmacy(collected("再読込した患者シートの処方は番号と版で開閉を戻し、別の行へ移さない", checkSheetRecords)),
+  collected("V5-10 変更履歴は内部の値を出さず、訪問の予定日と変更した日時を区別する", checkHistoryWording),
+  collected("V5-10 患者の履歴の行から訪問の履歴、まとめ操作の順にたどる", checkHistoryPath),
+  collected("V5-10 患者の変更履歴を閉じて戻る", checkHistoryClose),
 ];

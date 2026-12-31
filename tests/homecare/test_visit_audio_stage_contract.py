@@ -220,6 +220,37 @@ def test_the_check_before_a_switch_sends_the_same_settings(tmp_path, stage_log):
         assert head["settings"] == pipeline.stage_settings(head["stage"], candidate)
 
 
+def _stub_silent_stages(monkeypatch, align_rows):
+    stages = []
+
+    def command(_root, stage, _candidate):
+        stages.append(stage)
+        rows = align_rows if stage == "align" else []
+        return [sys.executable, "-c", "import sys; sys.stdin.buffer.read(); print(sys.argv[1])", json.dumps(rows)]
+
+    monkeypatch.setattr(pipeline, "_generation_stage_command", command)
+    return stages
+
+
+def test_empty_alignment_is_allowed_only_for_the_synthetic_switch_probe(tmp_path, monkeypatch):
+    stages = _stub_silent_stages(monkeypatch, [])
+    candidate = _candidate(tmp_path, diarizer="fluidaudio_diarizer", rule="overlap_weighted")
+    pipeline.check_candidate_stages(tmp_path, candidate, b"\x05\x00" * 4000, timeout_s=30.0)
+    assert stages == ["asr", "align", "diarize"]
+
+    rows = [{"n": 0, "start_sample": 0, "end_sample": 4000, "text": "確認"}]
+    with pytest.raises(ValueError, match="invalid_fields"):
+        _run(tmp_path, "align", candidate, 4000, asr_rows=rows)
+    assert stages[-1] == "align"
+
+
+def test_switch_probe_still_rejects_malformed_alignment_rows(tmp_path, monkeypatch):
+    stages = _stub_silent_stages(monkeypatch, [{}])
+    with pytest.raises(ValueError, match="invalid_fields"):
+        pipeline.check_candidate_stages(tmp_path, _candidate(tmp_path), b"\x05\x00" * 4000, timeout_s=30.0)
+    assert stages == ["asr", "align"]
+
+
 def test_switch_rejects_an_undecodable_dictionary_even_when_its_hash_matches(tmp_path, stage_log):
     candidate = _candidate(tmp_path, dictionary_bytes=b"\xff\xfe")
     with pytest.raises(audio_asr.AudioAlignError) as stopped:

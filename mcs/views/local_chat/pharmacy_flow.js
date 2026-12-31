@@ -74,12 +74,12 @@ function pharmacyRegisterFlow(card, patient, current, step) {
   return menu;
 }
 
-function pharmacyDaySelection({prescription, prescriptionVersion, order, orderKind, sourceOnly}) {
-  return {prescription, prescriptionVersion, order, orderKind, sourceOnly};
+function pharmacyDaySelection({prescription, prescriptionVersion, order, orderVersion, orderKind, sourceOnly}) {
+  return {prescription, prescriptionVersion, order, orderVersion, orderKind, sourceOnly};
 }
 
 function pharmacyWithoutPrescription(target) {
-  return {...target, prescription: null, prescriptionVersion: null, order: null, orderKind: null, sourceOnly: false};
+  return {...target, prescription: null, prescriptionVersion: null, order: null, orderVersion: null, orderKind: null, sourceOnly: false};
 }
 
 function pharmacySelectWork(current, target) {
@@ -251,17 +251,15 @@ function pharmacyFlow(active, target, current) {
     if (!visit) return setScreen("patients", {patient, tab: "visits", workTarget: {...target, current: scope}});
     const openDay = origin => setScreen("visits", {date: origin.date,
       chartTarget: {...origin, work: pharmacyDaySelection(target)}});
-    if (back?.current()) return openDay(back);
+    if (back?.visitId === visit && back.current?.()) return openDay(back);
     // An order's delivery date can differ from the visit date.
     if (reading) return;
     reading = true;
     note.textContent = "訪問を確認中…";
     try {
-      const {items} = await api("hc/visits", {patient, visit});
+      const row = await readDayVisit(patient, visit);
       if (!valid()) return;
-      const row = items.length === 1 && items[0];
-      if (!row || !pharmacyMatchesVisit(target, row, row.created_at) || !pharmacyWorkVisit(row) ||
-          !isDayValue(row.visit_date)) throw new Error();
+      if (!row || !pharmacyMatchesVisit(target, row, row.created_at) || !pharmacyWorkVisit(row)) throw new Error();
       note.textContent = "";
       const chartTarget = {patientId: patient, visitId: visit, date: row.visit_date, created: row.created_at,
         staff: "all", current: scope};

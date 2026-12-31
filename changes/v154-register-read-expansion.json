@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "登録内容を展開するときの協力薬局と訪問前の情報の二重取得を防ぐ",
+  "summary": "登録内容の展開前に職員を替えたときは、選び直した職員の一括取得結果を在宅協力薬局の各欄に表示します。展開中に更新があり、一括取得に失敗したときも、再試行で取得した「訪問前の1枚」を余分な読み込みで置き換えません。",
+  "upgrade": "追加の操作は不要です。閲覧範囲と代行案件の登録条件は変わりません。",
+  "details": [
+    "一括取得の開始後に更新があり、そのまま展開に成功した場合は、引き続き「訪問前の1枚」を読み直します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/patient_register.js",
+    "mcs/views/local_chat/pharmacy_cooperation.js",
+    "mcs/views/local_chat/pharmacy_previsit.js"
+  ]
+}

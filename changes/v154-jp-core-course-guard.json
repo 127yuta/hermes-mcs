@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "薬の変更を反映できない処方はJP Core変換を保留する",
+  "summary": "服用期間の指定や中止を落としたまま通常の用法で出力しないよう、確認済みでも変更を表せない処方は全薬の処方・調剤データの変換を保留します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "服用条件に影響しない転院の記録だけなら、従来どおり変換できます。台帳は書き換えず、外部送信もしません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_jp_core.py",
+    "tests/homecare/test_pharmacy_jp_core.py",
+    "docs/specs/pharmacy-jp-core.md"
+  ]
+}

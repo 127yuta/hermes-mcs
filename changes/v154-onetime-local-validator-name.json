@@ -1,0 +1,13 @@
+{
+  "category": "changed",
+  "title": "今回だけの包装指定の内部検証を通信処理と区別",
+  "summary": "今回だけの包装指定の確認・登録・訂正は従来どおりです。内部の入力検証をMCS通信と区別する名前に整理し、通信検査での誤検出を解消しました。",
+  "upgrade": "追加操作は不要です。入力検証、保存形式、通信、承認条件は変更していません。",
+  "details": [
+    "登録前の見通しと保存処理で同じ入力検証を使います。入力の許可条件と例外処理は変更していません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_onetime_store.py",
+    "mcs/homecare/pharmacy/pharmacy_next_regular_preview.py"
+  ]
+}

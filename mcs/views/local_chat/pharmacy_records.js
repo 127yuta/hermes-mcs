@@ -526,9 +526,11 @@ function pharmacyRecordEntry(record, limits, reload) {
     }
     if (!draft) panels.set("revisions", ["訂正履歴", () => recordCorrections(record)]);
     if (!draft) {
-      const target = {patient: record.patient_id, visit: record.visit_id, date: record.visit_date,
-        time: record.start_time, created: record.visit_created_at};
-      body.append(reportPageButton(record.patient_id, () => entry.isConnected, target));
+      if (record.visit_status !== "cancelled") {
+        const target = {patient: record.patient_id, visit: record.visit_id, date: record.visit_date,
+          time: record.start_time, created: record.visit_created_at};
+        body.append(reportPageButton(record.patient_id, () => entry.isConnected, target));
+      }
       if (Object.keys(hc.meta?.documents || {}).some(kind => !documentKinds[kind]?.workspace)) {
         panels.set("documents", ["この訪問の文書", () =>
           patientDocuments(record.patient_id, {visitId: record.visit_id}).node]);

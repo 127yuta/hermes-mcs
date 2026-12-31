@@ -91,11 +91,12 @@ hcNav.recordActions = function(label, reload, refreshScope = null) {
         message.setAttribute("aria-busy", "true");
         trackEditor(message, true, pending);
       }
-      let data;
+      let data, problem;
       const release = request.hold?.();
       try {
         data = await hcPost(op, typeof body === "function" ? body(choice) : body, {quiet: true, verify: request.verify});
       } catch (error) {
+        problem = error;
         // A lost response does not mean an assignment was left unchanged.
         if (refreshScope && error.code === "outcome_unknown" && !closingSession) {
           await refreshAfterWrite(refreshScope, false);
@@ -134,7 +135,7 @@ hcNav.recordActions = function(label, reload, refreshScope = null) {
           if (document.activeElement === document.body) message.focus();
         }
         return;
-      } finally {release?.();}
+      } finally {release?.(problem);}  // Told how the write ended even when this control has left the screen.
       refused = null;
       // A draft held outside the screen is settled by the save itself, wherever the operator is now.
       request.clearPageDraft?.();
@@ -873,6 +874,13 @@ hcNav.invalidatePatient = function() {
 };
 hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "", onShown = null, answer = null, workTarget = null) {
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab, section, onShown, null, workTarget));
+  // A child list belongs to a work card even when the rest of the register is deferred.
+  const parent = tab === "edit" && typeof section === "string" && section &&
+    hc.meta.modules?.map(({name}) => hc.modules[name]?.registerParents?.[section]).find(key => typeof key === "string");
+  if (parent) {
+    if (workTarget && (workTarget.patient !== patientId || !workTarget.current())) return;
+    workTarget = {...workTarget, section: parent, patient: patientId, current: careScopeGuard()};
+  }
   const current = hcScreen();
   // Keep the selection within this patient's tabs, outside the URL and other charts.
   if (workTarget?.patient === patientId && workTarget.current()) current.workTarget = workTarget;
@@ -910,6 +918,7 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
   const name = keep ? $("patient-name").textContent : listed?.name || "患者";
   shell.heading(name, keep ? $("patient-meta").textContent : "患者情報", [], keep ? [strip] : [], `患者ID ${patientId}`);
   hcMain(el("p", "読込中…", "empty is-loading", {role: "status"}));
+  current.reloadForActor = () => showHcPatient(patientId, tab, section, onShown);
   const follow = section && (tab === "edit" || tab === "sheet") && watchActionFocus(document.activeElement, {reading: true});
   const requested = state.generation;
   let problem;
@@ -940,7 +949,15 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
       return;
     }
     if (tab === "edit" && section) {
-      const card = hc.page?.querySelector(`[data-register-section="${section}"]`);
+      const card = hc.page?.querySelector(`[data-register-section="${parent || section}"]`);
+      if (parent && card) {
+        const panel = card.querySelector(`[data-register-child="${section}"]`);
+        if (panel && workTarget.current() && hc.patientIdentity?.patient_id === patientId && scopeAllowsPatient(patientId)) {
+          panel.open = true;
+          if (canFocus) hcNav.focusRegisterSection(card, panel.querySelector("summary"));
+        }
+        return;
+      }
       // An explicit retry belongs to this card even if the reader moved during the patient read.
       if (card && onShown?.retryRegisterHit) card.retryRegisterHit = onShown.retryRegisterHit;
       if (canFocus) hcNav.focusRegisterSection?.(card);
@@ -1027,14 +1044,13 @@ hcNav.patientHeading = function(patient, tab, projectId = null) {
     return;
   }
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
-  chips.push(...(hcNav.facilityReturnAction?.(patient.patient_id) || []));
   const origin = patientChartOrigin(patient_id);
   if (origin) {
     const current = () => patientChartOrigin(patient_id) === origin;
     const visit = origin.screen === "visits";
-    chips.push(restrictToActor(el("button", visit ? "訪問予定に戻る" : origin.noticeId ? "お知らせに戻る" : "今日に戻る",
+    chips.push(restrictToActor(el("button", origin.label || (visit ? "訪問予定に戻る" : origin.noticeId ? "お知らせに戻る" : "今日に戻る"),
       visit ? "button schedule-return" : "button notice-return", {
-      type: "button", onclick: () => current() && setScreen(origin.screen),
+      type: "button", onclick: () => current() && setScreen(origin.screen, {chartReturn: true}),
     }), current));
   }
   const actions = [];
@@ -1108,10 +1124,24 @@ async function drawPatient(patientId, tab, current, section = "", listed = null,
     if (work?.patient === patientId && work.section && work.current() &&
         hc.meta.modules?.some(({name}) => hc.modules[name]?.registerWork?.includes(work.section))) {
       params.register_focus = "work";
+      params.register_entry = work.section;
+    } else if (hc.meta.modules?.some(({name}) => hc.modules[name]?.registerWork)) {
+      params.register_entry = "all";
     }
     if (hc.meta.modules?.some(({name}) => hc.modules[name]?.registerProfile)) params.profile = "1";
   } else if (tab === "profile" || tab === "visits" && !patientVisitTarget(section)) params[tab] = "1";
-  if (hc.actor != null && (tab === "sheet" || params.register || params.visits)) params.actor = hc.actor;
+  const personal = tab === "sheet" || params.register || params.visits;
+  if (hc.actor != null && personal) params.actor = hc.actor;
+  // A new operator can reopen the same work card, but not the former operator's visit, draft or callback.
+  if (params.register_focus === "work") {
+    const entry = params.register_entry;
+    current.reloadForActor = () => showHcPatient(patientId, tab, section || entry, null, null,
+      {patient: patientId, section: entry, current: careScopeGuard()});
+  }
+  // The loading page asks again when the operator changes before the answer.
+  if (personal && current.reloadForActor && !hc.page.reloadForActor) {
+    Object.assign(hc.page, {reloadForActor: current.reloadForActor, loadsForActor: true});
+  }
   const primary = answer || (tab === "timeline" ? patientApi("hc/sheet-timeline", scopeParams(params))
     : tab === "sheet" ? patientApi("hc/sheet", scopeParams(fullSheet ? params : {...params, part: "overview"}))
     : patientApi("hc/patient", params));
@@ -1149,7 +1179,8 @@ async function drawPatientData(data, {patientId, tab, current, section = "", sch
        : moduleTab ? await moduleTab(patientId, current, data) : hcNav.registerView(patientId, data, current);
   if (!current()) return;
   hcMain(content);
-  hc.page.reloadForActor = () => showHcPatient(patientId, tab, section);
+  hc.page.reloadForActor = data.register_focus === "work" && current.reloadForActor
+    ? current.reloadForActor : () => showHcPatient(patientId, tab, section);
 }
 async function newPatient(current) {
   shell.heading("新しい患者", "患者情報");
@@ -1845,35 +1876,42 @@ hcNav.applyScope = async function(scope, options) {
     if (request === scopeRequest) settledScopeRequest = request;
   }
 };
-async function resolveScopeRequest(request, scope, {initial = false, fromPicker = false} = {}) {
+async function resolveScopeRequest(request, scope, {initial = false, fromPicker = false, current = null} = {}) {
   // The picker can return to the displayed scope while a previous lookup is still pending.
   const changing = !initial && (fromPicker || scope !== hc.scope);
   const assignments = assignmentRead, select = $("hc-scope");
+  const active = () => {
+    if (request !== scopeRequest) return false;
+    if (!current || current()) return true;
+    select.value = hc.scope;
+    scopeNote();
+    return false;
+  };
   let resolved = null;
   if (scope !== "all") {
     scopeNote("切り替え中です。表示は変更前の範囲です。");
     try {
       resolved = await readScope(scope);
     } catch {
-      if (request === scopeRequest) {
+      if (active()) {
         select.value = hc.scope;
         scopeNote("範囲を切り替えられませんでした。選び直してください。");
       }
       return false;
     }
   }
-  if (request !== scopeRequest) return false;
+  if (!active()) return false;
   if (hasEditors(hc.page)) {
     select.value = hc.scope;
     const review = {page: hc.page, current: hcViewReads.follow(careScopeGuard())};
     if (changing) scopeLeaveReviews.add(review);
     try {
       const proceed = await leaveEditors(review.page, () => true);
-      if (request !== scopeRequest) return false;
+      if (!active()) return false;
       if (!proceed) {scopeNote(); return false;}
     } finally {scopeLeaveReviews.delete(review);}
   }
-  if (scope === "mine" && assignments !== assignmentRead) return applyScope(scope, {initial, fromPicker});
+  if (scope === "mine" && assignments !== assignmentRead) return applyScope(scope, {initial, fromPicker, current});
   installScope(scope, resolved);
   return true;
 }
@@ -2256,16 +2294,19 @@ function boardMark(person, date, mark) {
   const ids = boardMessages(person, [mark]);
   const label = (ITEM_KIND_LABELS[mark.kind] && itemKindLabel(mark.kind)) || BOARD_LABELS[mark.kind] || hc.vocabulary?.followup_kinds?.[mark.kind] || followupKindFallback[mark.kind] || mark.label || "記録";
   const text = mark.count > 1 ? `${label} ${mark.count}` : label;
-  const visit = mark.kind === "visit" && (mark.refs || []).some(ref => ref?.visit_id);
+  const visits = mark.kind === "visit" ? (mark.refs || []).map(ref => ref?.visit_id).filter(id => Number.isSafeInteger(id) && id > 0) : [];
+  // Several visits are no single destination: that mark opens the day and says so.
+  const visit = visits.length > 0, oneVisit = visits.length === 1 && !(mark.count > 1) && visits[0];
   const node = el(ids.length || visit ? "button" : "span", text, "board-mark");
   node.dataset.kind = mark.kind;
   if (!ids.length && !visit) return node;
   node.type = "button";
   const subject = `${person.patient_name || "患者"}（${boardSource(person)}）`;
-  const action = visit ? "訪問予定を開く" : ids.length === 1 ? "投稿を開く" : "投稿を選択";
+  const action = oneVisit ? "訪問予定を開く" : visit ? "この日の訪問一覧を開く" : ids.length === 1 ? "投稿を開く" : "投稿を選択";
   node.setAttribute("aria-label", `${text}　${subject}　${longDay(date)}　${action}`);
   node.title = `${dayLabel(date)}　${action}`;
   node.onclick = () => {
+    if (oneVisit) return hcNav.openDayVisit(node, {patient: person.patient_id, visit: oneVisit, date, label: "7日間の一覧で選んだ訪問"});
     if (visit) return setScreen("visits", {date});
     if (ids.length === 1) return openLinkedMessage(ids[0][1], ids[0][0]);
     const list = el("div", null, "board-posts");
@@ -2554,7 +2595,9 @@ hcNav.setScreen = function(key, options = {}) {
       options.chartTarget = origin;
     }
   }
-  hc.chartOrigin = key === "patients" && options.chartOrigin?.screen === hc.mode ? options.chartOrigin : null;
+  // A link inside the chart may open the same patient again. That is still the trip that began at ``origin``.
+  hc.chartOrigin = key !== "patients" ? null : options.chartOrigin?.screen === hc.mode ? options.chartOrigin :
+    origin && patientChartOrigin(options.patient) || null;
   keepPrevisitPlace(key === "patients" ? options.linked?.patient ?? options.patient : null);
   if (hc.mode !== key) hc.notice = null;  // a saved write's note belongs to the screen that saved it
   const previousPatient = hc.patient;
@@ -2852,9 +2895,11 @@ async function initHomecare() {
       const choice = ++actorChoice;
       const next = $("hc-actor").value;
       if (String(hc.actor || "") === next) return;
-      // The patient sheet includes operator-specific messages even when no form is dirty.
+      // The sheet and Today both have operator-specific reads even without an open editor.
+      // An unowned draft on Today stays in place for the first operator.
+      const refreshToday = hc.mode === "today" && hc.page && (hc.actor || !hasEditors(hc.page));
       const reloadForActor = hc.page?.isConnected && hc.page.reloadForActor &&
-        (hc.page.querySelector(".hc-sheet") || hc.actor && hasEditors(hc.page)) ? hc.page.reloadForActor : null;
+        (refreshToday || hc.page.loadsForActor || hc.page.querySelector(".hc-sheet") || hc.actor && hasEditors(hc.page)) ? hc.page.reloadForActor : null;
       // Input made before anyone was chosen belongs to whoever is chosen now: refresh around it, never rebuild it.
       const keepInput = !hc.actor && ["visits", "office"].includes(hc.mode) &&
         (hasEditors(hc.page) || [...hc.page?.querySelectorAll("form") || []].some(form => form.refreshActor));

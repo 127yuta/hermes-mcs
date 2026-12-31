@@ -135,7 +135,7 @@ const fetch = (() => {
     const floating = !notice.hidden && barOut;
     notice.classList.toggle("demo-floating", floating);
     const parent = floating ? document.body : bar.parentElement;
-    if (parent && notice.parentElement !== parent) {
+    if (parent && (notice.parentElement !== parent || (!floating && notice.previousElementSibling !== bar))) {
       const active = notice.contains(document.activeElement) ? document.activeElement : null;
       if (floating) document.body.append(notice);
       else bar.after(notice);
@@ -150,10 +150,15 @@ const fetch = (() => {
     const site = bar.parentElement;
     const compact = matchMedia("(max-width: 699px), (max-height: 600px)");
     const placeBar = () => {
-      const parent = compact.matches && heading.offsetHeight ? heading : site;
-      if (bar.parentElement === parent) return;
+      // Dispensing shares the title row with its controls and reserves the top
+      // corner for refresh. Keep both rows intact, including on a patient list.
+      const dispensing = document.body.dataset.mode === "pharmacy.dispensing";
+      const after = compact.matches && dispensing ? site.querySelector(".app-bar") : null;
+      const parent = compact.matches && !dispensing && heading.offsetHeight ? heading : site;
+      if (bar.parentElement === parent && bar.previousElementSibling === after) return;
       const active = bar.contains(document.activeElement) ? document.activeElement : null;
-      parent.prepend(bar);
+      if (after) after.after(bar);
+      else parent.prepend(bar);
       syncFloating();
       active?.focus({preventScroll: true});
     };
@@ -170,6 +175,7 @@ const fetch = (() => {
     };
     compact.addEventListener("change", scheduleBar);
     new ResizeObserver(scheduleBar).observe(heading);
+    new MutationObserver(scheduleBar).observe(document.body, {attributes: true, attributeFilter: ["data-mode"]});
     placeBar();
   }
   if (bar && typeof IntersectionObserver === "function") {

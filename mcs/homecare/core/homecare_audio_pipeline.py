@@ -1323,6 +1323,7 @@ def run_candidate_stage(
                 on_child=on_child,
                 output_limit=output_limit - spent,
                 budget=budget,
+                allow_empty=synthetic_probe,
                 # 5 分を超える発言は分割の終わりで切る。はみ出した語は時刻なしで残る。
                 asr_rows=[
                     {
@@ -1382,7 +1383,7 @@ def check_candidate_stages(
 ) -> None:
     """切替の直前に、構成が使う全工程へ短い合成音声を渡し、本番と同じ取り決めで応答することを確かめる。
 
-    合成音声は発話ではないので、文字起こしと話者の区間が 0 件でも合格とする。
+    合成音声は発話ではないので、文字起こし・単語の時刻付け・話者分離の各工程で 0 件の応答を認める。
     呼び出し元は画面サーバーの待ち受けの中なので、全工程を合わせて ``timeout_s`` で打ち切る。
     """
     samples = len(pcm) // audio.SAMPLE_BYTES

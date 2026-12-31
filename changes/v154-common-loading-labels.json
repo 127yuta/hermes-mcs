@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "今日と薬局の受取・調剤で取得状況の表示をそろえる",
+  "summary": "取得できなかった情報やまだ読み込んでいない記録を、今日と薬局の画面で共通の言葉で案内します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "今日の連絡と台帳では、読み上げにも画面と同じ状態を使います。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/today.js",
+    "mcs/views/local_chat/pharmacy_dispensing.js",
+    "mcs/views/local_chat/pharmacy_read_focus.js",
+    "mcs/views/local_chat/pharmacy_read_review.js"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "録音停止後の処理待ち理由と再試行の目安を区別し、待機中のみ手動再取得できるようにしました",
+  "summary": "録音停止後の確認表示で、処理枠の空き待ち・資源待ち・更新中・復旧中・状態未確認を待機理由ごとに平易に表示し、未知の理由は内部コードやパスを出さず「処理待ち・理由を確認できません」とします。待機中で有効な次回試行時刻がある場合だけ「再試行の目安」（完了時刻ではない）を示し、期限経過後を含め待機対象があるときだけ既存の audioRead 経路で最新の状態を手動再取得できます。二重リクエストや常時監視を行わず、失敗・削除・録音切替・職員や範囲の変更時に古い待機情報を残しません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "audioStopSummaryView で job_stage・deferred_reason・next_attempt_at を区別表示し、待機対象があるときだけ手動再取得ボタンを提供する。",
+    "visit_audio.js の停止後確認パネルから既存 audioRead（signal 対応）へ接続し、二重読取抑止・対象ID照合・失敗/削除/同意取消/別録音開始/職員変更時の破棄を行う。",
+    "テスト専用の公開メソッドは設けず、visit_audio と visit_audio_review の DOM 契約試験で通し検証した。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/visit_audio_review.js",
+    "mcs/views/local_chat/visit_audio.js",
+    "tests/views/local_chat_dom/suites/visit_audio_review.js",
+    "tests/views/local_chat_dom/suites/visit_audio.js"
+  ]
+}

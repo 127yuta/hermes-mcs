@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "退院後の初回訪問を確認できないときは当時の集計を表示しない",
+  "summary": "初回訪問や集計時点の退院記録の版を確かめられないときは、当時の件数と初回訪問へのリンクを出さず、現在の未解決件数を別に表示します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "件数を取得できないときは「不明」とし、0件と区別します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_discharge.js",
+    "tests/views/local_chat_dom/suites/pharmacy_clinical.js"
+  ]
+}

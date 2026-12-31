@@ -629,8 +629,34 @@ async function checkHearingReceipt() {
   });
 }
 
+async function checkRecordEntryReportButtonGuard() {
+  const hc = vm.runInContext("hc", sandbox), before = {patient: hc.patient, actor: hc.actor, scope: hc.scope, meta: hc.meta};
+  const savedApi = sandbox.api;
+  const limits = Object.fromEntries(vm.runInContext("PHARMACY_RECORD_FIELDS", sandbox).map(([k]) => [k, 500]));
+  const base = {record_id: 21, patient_id: 4, visit_id: 11, visit_version: 2, visit_date: "2026-12-31", start_time: "14:00",
+    visit_created_at: 1798690000, visit_kind: "pharmacy.home_visit", visit_status: "done", status: "confirmed", version: 2,
+    updated_at: 1798695000, confirmed_at: 1798695100, confirmed_by: 1, staff_name: "合成 薬剤師", patient_specific: "午後訪問の確認"};
+  sandbox.api = async () => ({record: null});
+  Object.assign(hc, {patient: 4, actor: 1, scope: "all", meta: {...hc.meta, write_level: "clinical_confirm", documents: {}}});
+  try {
+    const active = sandbox.pharmacyRecordEntry(base, limits, () => {});
+    const cancelled = sandbox.pharmacyRecordEntry({...base, record_id: 22, visit_id: 12, visit_status: "cancelled"}, limits, () => {});
+    document.body.append(active, cancelled);
+    active.open = true; active.ontoggle();
+    cancelled.open = true; cancelled.ontoggle();
+    assert.ok(button(active, "報告書を開く"), "active confirmed visit offers report shortcut");
+    assert.equal(button(cancelled, "報告書を開く"), null, "cancelled visit hides report shortcut");
+    active.remove();
+    cancelled.remove();
+  } finally {
+    sandbox.api = savedApi;
+    Object.assign(hc, before);
+  }
+}
+
 module.exports = [
   whenPharmacy(collected("RC-13 checkHearingReceipt", checkHearingReceipt)),
+  whenPharmacy(collected("RC-14 checkRecordEntryReportButtonGuard", checkRecordEntryReportButtonGuard)),
   whenPharmacy(collected("RC-1 checkRowsSayWhatIsWritten", checkRowsSayWhatIsWritten)),
   whenPharmacy(collected("RC-2 checkChangesSaveByThemselves", checkChangesSaveByThemselves)),
   whenPharmacy(collected("RC-3 checkRefusedAndLostSaves", checkRefusedAndLostSaves)),

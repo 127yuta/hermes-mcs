@@ -70,7 +70,8 @@ def _current(db, patient, key, version):
             or not isinstance(rx.get("copy_origin", {}), dict)
             or any(not positive(line["position"]) or not positive(line["rp_no"]) or line.get("unreadable_direction")
                    for line in rx["lines"])
-            or any(item["confirmation"] != "confirmed" for item in rx.get("medication_changes", ()))):
+            # 転院以外の変更は、確認済みでも明細だけでは服用条件を表せない。
+            or any(not changes.valid_transfer(item) for item in rx.get("medication_changes", ()))):
         return None
     if db.execute("SELECT 1 FROM pharmacy_inquiries WHERE patient_id=? AND prescription_id=? "
                   "AND kind='inquiry' AND status='sent'", (patient, key)).fetchone():

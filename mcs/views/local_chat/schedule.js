@@ -109,8 +109,14 @@ function offerScheduleReturn(nav, current, checkReturn) {
   if (!checkReturn?.current()) return;
   // Only this visit screen carries the filters. Never put the query in the URL or persistent settings.
   hc.page.checkReturn = checkReturn;
-  nav.append(el("button", "予定チェックに戻る", "text-button", {type: "button", onclick: () =>
-    current() && checkReturn.current() && setScreen("office", {section: "checks", checkReturn})}));
+  // The list marks its return only once the open edits are settled, so a refused move leaves no mark behind.
+  const open = () => {
+    if (!current() || !checkReturn.current()) return;
+    return hasEditors(hc.page) ? leaveEditors(hc.page, open, {current}) : checkReturn.open();
+  };
+  const back = (cls = "text-button") => el("button", checkReturn.label, cls, {type: "button", onclick: open});
+  hc.page.returnFromEntry = back;
+  nav.append(back());
 }
 async function showVisitMonth(date, period, current, focus, change, checkReturn) {
   const month = calendarMonthOf(date), from = calendarStart(month);
@@ -200,6 +206,47 @@ function changeScheduleDay(date, options) {
 function dayVisitRef({visit_id, patient_id, start_time, created_at, version}) {
   return {visit_id, patient_id, start_time, created_at, version};
 }
+const isCalendarDay = date => /^\d{4}-\d{2}-\d{2}$/.test(date || "") && date >= "0001-01-01" &&
+  Number.isFinite(dayOf(date).valueOf()) && shiftDay(date, 0) === date;
+// One appointment as it stands now, whatever its status. Null when the ledger no longer gives exactly that one.
+// The board of the last seven days knows a visit by its number and day only, so without a patient that day is read.
+async function readDayVisit(patient, visit, date) {
+  const {items} = await api("hc/visits", patient ? {patient, visit} : scopeParams({date}));
+  const rows = Array.isArray(items) ? patient ? items : items.filter(item => item.visit_id === visit) : [];
+  const [row] = rows;
+  return rows.length === 1 && row.visit_id === visit && (patient ? row.patient_id === patient : row.patient_id) &&
+    isCalendarDay(row.visit_date) ? row : null;
+}
+// A list outlives the appointments it names. Read the visit again before leaving, so a moved or missing one is
+// explained beside its link. ``wholeRound`` opens the round that the visit belongs to now. A list that knows the edition
+// but not the day gives ``version`` instead of ``date``.
+async function openDayVisit(button, {patient, visit, date, version = null, label, wholeRound = false, checkReturn = null}) {
+  if (patient && explainPatientScope(button.parentElement, patient, button)) return;
+  const page = hc.page;
+  page.visitLinkNote?.remove();
+  const note = el("p", "訪問を確認しています…", "state-note", {role: "status"});
+  const current = careScopeGuard();
+  // Only the last link pressed may leave its list.
+  page.visitLinkNote = note;
+  const valid = () => page.visitLinkNote === note && button.isConnected && current();
+  button.after(note);
+  let row;
+  try {row = await readDayVisit(patient, visit, date);}
+  catch {
+    if (valid()) note.textContent = "訪問を確認できませんでした。通信状態を確かめて、もう一度押してください。";
+    return;
+  }
+  if (!valid()) return;
+  if (!row) {note.textContent = "この訪問を確認できません。一覧を更新してください。"; return;}
+  if (version !== null && row.version !== version) {note.textContent = "訪問の記録が変わりました。一覧を更新してください。"; return;}
+  const target = wholeRound && row.round_id ? {roundTarget: {date: row.visit_date, roundId: row.round_id, visits: [visit], label, current}} :
+    {chartTarget: {patientId: row.patient_id, visitId: visit, date: row.visit_date, created: row.created_at,
+      visitVersion: version, staff: "all", label, current}};
+  const open = () => valid() && setScreen("visits", {date: row.visit_date, ...target, checkReturn});
+  if (row.visit_date === date || !date && version !== null) return open();
+  note.replaceChildren(`訪問日が${longDay(row.visit_date)}に変わっています。`,
+    el("button", "変更後の訪問を開く", "text-button", {type: "button", onclick: open}));
+}
 function savedScheduleAction(record) {
   const {visit_id, event_id, visit_date, event_date, created_at, version} = record;
   const date = visit_date || event_date;
@@ -249,13 +296,13 @@ function watchScheduleRotation(signal) {
 }
 
 async function showDay(date, {period = null, from = date, focus = "", weekOpen = false, range = null, searchTarget = null,
-  visitTarget: shortcut = null, availability = null, savedTarget = null, checkReturn = null, chartTarget = null} = {}) {
+  visitTarget: shortcut = null, availability = null, savedTarget = null, checkReturn = null, chartTarget = null,
+  roundTarget = null} = {}) {
   const current = hcScreen();
   const {signal} = current;
   closeDetail(); markPatient(null);
   // Calendar days only. Invalid deep links must not silently show another day's patients.
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < "0001-01-01" ||
-      !Number.isFinite(dayOf(date).valueOf()) || shiftDay(date, 0) !== date) {
+  if (!isCalendarDay(date)) {
     shell.heading("訪問予定");
     hcMain(readProblem("指定された日付を確認できません。日付を選び直してください。"), dayNav(""));
     return;
@@ -264,7 +311,7 @@ async function showDay(date, {period = null, from = date, focus = "", weekOpen =
   watchScheduleRotation(signal);
   if (savedTarget && hc.notice) hc.notice.action = null;
   if (chartTarget?.current() && chartTarget.date === date) period = chartTarget.period;
-  if (searchTarget || shortcut) period = null;
+  if (searchTarget || shortcut || roundTarget) period = null;
   // A direct jump to a saved appointment may need a different filter, but keep the comparison week.
   if (savedTarget && !savedTarget.source) period = {mode: period?.mode === "week" ? "week" : "day", from: period?.from};
   const change = (next, choice, key) => current() && changeScheduleDay(next, {period: choice, focus: key});
@@ -299,8 +346,11 @@ async function showDay(date, {period = null, from = date, focus = "", weekOpen =
   };
   const navigate = (next, key) => current() && changeScheduleDay(next, {from, range, focus: key,
     weekOpen: key === "week-day" || expanded()});
-  // Keep the dates the reader is comparing, but start a fresh count on a retry.
-  const retryDay = () => current() && changeScheduleDay(date, {from, weekOpen: expanded(), range: weekRange(false)});
+  // Keep the dates the reader is comparing, but start a fresh count on a retry. A record that could not be looked up
+  // yet is still the one the reader came for.
+  const asked = {chartTarget, roundTarget};
+  const retryDay = () => current() && changeScheduleDay(date, {from, weekOpen: expanded(), range: weekRange(false),
+    ...(board?.unread ? asked : board?.roundsUnread ? {roundTarget: asked.roundTarget} : {})});
   const nav = dayNav(date, navigate), week = el("div", null, "day-week-content", {id: "day-week"}), body = el("div");
   nav.append(toggle);
   if (CALENDAR_MONTH.test(calendarMonthOf(date))) nav.querySelector(".day-date").before(el("button", "月表示", "button day-month",
@@ -399,7 +449,8 @@ async function showDay(date, {period = null, from = date, focus = "", weekOpen =
     const fromList = shortcut?.current() && canFocusCareTarget() && shortcut.date === date ? shortcut : null;
     const visitTarget = saved?.visit ? {next: saved.visit, source: saved.source || "saved"} : fromList;
     if (chartTarget && (chartTarget.date !== date || !awaitingChartReturn(chartTarget))) chartTarget = null;
-    board = dayBoard(date, data, groups && {items: groups}, meetingJump, {searchedEvent: found, visitTarget,
+    const wanted = roundTarget?.current() && canFocusCareTarget() && roundTarget.date === date ? roundTarget : null;
+    board = dayBoard(date, data, groups && {items: groups}, meetingJump, {searchedEvent: found, visitTarget, roundTarget: wanted,
       returnStaff: chartTarget?.staff, signal, week: strip, retry: retryDay, period});
     board.querySelector(".day-visits").append(meetings);
     placeUnassigned();
@@ -621,12 +672,14 @@ function dayChartTarget(button, day) {
   const saved = day.returnWork;
   if (back.workVisit && saved?.current() && saved.date === back.date && sameDayRecord(back, saved)) back.work = saved.work;
   if (button.gridKey) back.compact = day.querySelector(".time-grid-filter").querySelector("input").checked;
+  if (hc.page?.checkReturn) back.checkReturn = hc.page.checkReturn;
   return back;
 }
 function dayChartLink(button, row) {
   const {visit_id, meeting_id, patient_id, created_at} = row;
   button.classList.add("day-chart-link");
   button.dayRecord = {visitId: visit_id, meetingId: meeting_id, patientId: patient_id, created: created_at};
+  if (visit_id) button.visitVersion = row.version;
   if (visit_id && visitWork(row.kind)?.supportsFlow?.(row)) {
     button.dayRecord.workVisit = true;
     button.dayRecord.time = row.start_time;
@@ -645,12 +698,14 @@ function focusDayChartPlace(board, target) {
   const matches = [...board.querySelectorAll("button")].filter(button =>
     button.gridKey === target.gridKey && sameDayRecord(button.dayRecord, target));
   const link = matches.length === 1 ? matches[0] : null;
+  if (link && target.visitVersion != null && link.visitVersion !== target.visitVersion)
+    return focusScheduleEntry(entries, null, target.label || "元の訪問", "の記録が変わりました。一覧を更新してください。");
   // The grid and list can both be rebuilt while this day stays on screen.
   if (link?.dayRecord.workVisit && target.work && target.current() && target.date === hc.day) {
     link.closest(".day-visits").returnWork = target;
     if (link.dayFlow) link.dayFlow.open = true;
   }
-  if (!link || !target.gridKey) return focusScheduleEntry(entries, link, target.meetingId ? "元の会議" : "元の訪問");
+  if (!link || !target.gridKey) return focusScheduleEntry(entries, link, target.label || (target.meetingId ? "元の会議" : "元の訪問"));
   board.querySelector(".day-filters").querySelector(".board-options").open = true;
   const grid = link.closest(".day-grid");
   grid.revealField();
@@ -674,13 +729,20 @@ function dayVisitButton(visit, cls, planned) {
 function focusDayVisit(target) {
   focusReadingStart(target, target?.closest(".round-card, .meeting-card") || target);
 }
-function focusScheduleEntry(list, row, label) {
+function focusScheduleEntry(list, row, label, missing = "を現在の一覧で確認できません。日時や担当を確認してください。") {
   if (row) {
     if (row.tagName.toLowerCase() !== "button") row.tabIndex = -1;
+    // The return above the day can be a long scroll away, so the record that was asked for carries one too.
+    const wrap = row.closest(".visit-wrap");
+    const place = wrap ? wrap.querySelector(".visit-shortcuts") || wrap : row.closest(".round-card, .event-card")?.querySelector(".visit-top");
+    const back = place && hc.page?.returnFromEntry?.("text-button entry-return");
+    if (back) {
+      hc.page.querySelector(".entry-return")?.remove();
+      place.append(back);
+    }
     return focusDayVisit(row);
   }
-  const note = el("p", label + "を現在の一覧で確認できません。日時や担当を確認してください。", "state-note",
-    {role: "status", tabIndex: -1});
+  const note = el("p", label + missing, "state-note", {role: "status", tabIndex: -1});
   list.prepend(note);
   focusReadingStart(note);
 }
@@ -1519,7 +1581,9 @@ function appendVisitShortcuts(parent, visit, link, start = null) {
   const flow = visitWork(visit.kind)?.dayFlow?.(visit, back);
   const contact = visitContactAdder({visit}, {current: () => link.isConnected, saved: () => changeScheduleDay(visit.visit_date),
     onSaved: row => {contact.close(); return visitContactSaved(visit, row);}});
-  if (!start && !task && !chat && !flow && !contact) return;
+  // The registration is version 1. Only a visit written again has a change to explain, so an unchanged card stays short.
+  const history = visit.version > 1 ? hcNav.visitHistory?.(visit.visit_id, () => link.isConnected, "変更履歴", "visit-history") : null;
+  if (!start && !task && !chat && !flow && !contact && !history) return;
   const tools = el("div", null, "visit-shortcuts");
   parent.append(tools);
   if (start) tools.append(start);
@@ -1534,6 +1598,10 @@ function appendVisitShortcuts(parent, visit, link, start = null) {
     link.dayFlow = flow;
     if (flow.preparation) tools.append(flow.preparation);
     tools.append(flow);
+  }
+  if (history) {
+    history.querySelector("summary").setAttribute("aria-label", `変更履歴　${visitIdentity(visit)}`);
+    tools.append(history);
   }
 }
 function visitMoveWrap(visit, reload, {allowMove = true, week} = {}) {
@@ -1962,6 +2030,14 @@ function dayRoundsMatch(date, visits, rounds) {
   return remaining.size === 0;
 }
 
+// A list elsewhere names its round by number. Never stand in the day's first round or patient for it.
+function matchDayRound(rounds, {roundId, facilityId, created, visits}) {
+  const matches = rounds.filter(round => round.round_id === roundId), round = matches[0];
+  return matches.length === 1 && (facilityId == null || round.facility_id === facilityId) &&
+    (created == null || round.created_at === created) &&
+    (!visits || round.visits.some(visit => visits.includes(visit.visit_id))) ? round : null;
+}
+
 // The tab list, native picker and shortcuts all select the same filter. The board
 // owns changes to that filter and checks for unsaved edits before switching.
 function dayStaffControls(staff, selected, selectStaff, entriesBox) {
@@ -2044,8 +2120,9 @@ function dayStaffControls(staff, selected, selectStaff, entriesBox) {
   return {people, owner, shortcuts, sync, reveal};
 }
 
-function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarget, returnStaff, signal, week, period,
+function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarget, roundTarget, returnStaff, signal, week, period,
   retry = () => changeScheduleDay(date)} = {}) {
+  const wantedRound = roundTarget && roundsData ? matchDayRound(roundsData.items || [], roundTarget) : null;
   // Never present a batch action as applying only to the visible part of a round: a split one is listed visit by visit.
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(round => !round.split)};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
@@ -2064,11 +2141,13 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     const problem = data?.items ? "訪問と巡回の内容が一致しません。" :
       data?.events ? "この日の訪問を読み込めませんでした。" : "この日の訪問と職員の予定を読み込めませんでした。";
     const notice = readProblem(problem, null, retry);
+    board.unread = true;
     list.append(notice, entriesBox);
     for (const event of data?.events || []) entriesBox.append(eventCard(event, date, event === searchedEvent));
     // Closing a visit asked for no search: a day that could not be read says only that, never that the visit is not in it.
     if (visitTarget?.next) board.focusVisit = () => visitTarget.source === "progress" ?
       focusReadingStart(notice.querySelector("button"), notice) : focusScheduleEntry(entriesBox, null, targetLabel);
+    else if (roundTarget) board.focusVisit = () => focusReadingStart(notice.querySelector("button"), notice);
     board.append(list);
     return board;
   }
@@ -2087,6 +2166,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   board.append(list, route.card);
   // A failed rounds read still leaves individual visits visible.
   const events = data.events || [], roundsFailed = !roundsData, tools = dayTools(date);
+  board.roundsUnread = roundsFailed;
   const failures = [];
   if (data.events === null) failures.push("職員の予定を読み込めませんでした。");
   if (roundsFailed) failures.push("巡回を読み込めませんでした。巡回の訪問は1件ずつ表示しています。");
@@ -2099,6 +2179,9 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   for (const [key, name] of booked) staff.set(key, name);
   if (held === "none") staff.set("none", assignedName(null));
   let who = dayStaffStart(staff, booked, returnStaff);
+  // A round is one card only for the staff member who makes all of its visits.
+  const roundShown = round => who === "all" || ((round.staff_id ?? "none") === who &&
+    round.visits?.every(visit => (visit.staff_id ?? "none") === who));
   list.selectedStaff = () => who;
   // Follow a shortcut for this day only. A count without a specific visit covers all staff.
   if (visitTarget) {
@@ -2119,6 +2202,15 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     };
   }
   if (searchedEvent && who !== "all") who = searchedEvent.staff_id;
+  if (roundTarget) {
+    const {label} = roundTarget, shown = wantedRound && !wantedRound.split;
+    // Meetings that arrive later must not bring back the colleague chosen before, whose list lacks this round.
+    returnStaff = who = shown && roundShown(wantedRound) ? who : "all";
+    const reason = roundsFailed ? "を読み込めませんでした。" : wantedRound ?
+      "は、一部の患者だけが表示範囲にあるため、訪問ごとに並べています。" : "を現在の一覧で確認できません。";
+    board.focusVisit = () => focusScheduleEntry(entriesBox, shown && placed.find(entry =>
+      entry.source?.round_id === wantedRound.round_id).card, label, `${reason}${longDay(date)}のすべての訪問を表示しています。`);
+  }
   const operator = hc.actor, turn = hc.view;
   const selectStaff = key => {
     const current = () => hc.actor === operator && hc.view === turn;
@@ -2217,8 +2309,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     }
     if (joined) counts.append(chip(`同行 ${joined}`));
     counts.append(meetingCount);
-    const rounds = roundsData?.items?.filter(round => who === "all" || ((round.staff_id ?? "none") === who &&
-      round.visits?.every(visit => (visit.staff_id ?? "none") === who))) || [];
+    const rounds = roundsData?.items?.filter(roundShown) || [];
     const shownEvents = events.filter(event => who === "all" || event.staff_id === who);
     const roundIds = new Set(rounds.map(round => round.round_id));
     const separate = shown.filter(visit => !visit.round_id || !roundIds.has(visit.round_id));
@@ -2268,7 +2359,9 @@ function dayStaffStart(staff, booked, returnStaff) {
 hcScreens.register("visits", {label: "訪問", order: 50,
   show: options => showDay(options.date || hc.day || siteToday(), {period: options.period, searchTarget: options.searchTarget,
     visitTarget: options.checkTarget || options.todayTarget || options.chatVisitTarget,
-    checkReturn: options.checkReturn, chartTarget: options.chartTarget}),
+    checkReturn: options.checkReturn || options.chartTarget?.checkReturn, chartTarget: options.chartTarget,
+    roundTarget: options.roundTarget}),
   available: () => hc.enabled, listKind: "hc"});
+hcNav.openDayVisit = (...args) => openDayVisit(...args);
 hcNav.readVisitPeriod = (...args) => readVisitPeriod(...args);
 hcNav.writeVisitPeriod = (...args) => writeVisitPeriod(...args);
