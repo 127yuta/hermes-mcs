@@ -3,7 +3,7 @@
 // Editor, review and history share the same projection and navigation checks.
 function rxDrawDoseView(body, rx, view, jump, context) {
   body.replaceChildren();
-  const model = rxDoseProjection(rx);
+  const model = rxDoseProjection(rx, {forDisplay: true});
   const activate = jump && ((ref, button) => {
     if (model.index.current() && canWriteNonclinical() && body.contains(button)) jump(ref, button, view);
   });

@@ -200,7 +200,7 @@ function rxViewScopeMatches(item, groups) {
 
 function rxDoseDayCheck(row, timings, {includeCalendar = true} = {}) {
   const special = row.schedules.filter(({item}) => item.status === "confirmed" &&
-    item.value?.pattern && item.value.pattern !== "daily" &&
+    item.value?.pattern && (item.value.pattern !== "daily" || row.reviewDaily) &&
     (!timings?.length || !item.timings?.length || item.timings.some(t => timings.includes(t))));
   // Conditional PRN instructions have no calendar. Preserve their original scope.
   const prn = special.filter(({item}) => item.value.pattern === "prn_conditional");
@@ -284,7 +284,7 @@ function rxDisplayIndex(rx, rows, groups, mixes, instructions) {
 
 // Each reference belongs to exactly one revision or one live editor. A missing
 // target never becomes an instruction for whichever row now has that number.
-function rxDoseProjection(rx, {dailyOnly = true, paper = null} = {}) {
+function rxDoseProjection(rx, {dailyOnly = true, paper = null, forDisplay = false} = {}) {
   rx = rxCheckedTargets(rx);
   const rows = rx.lines.map((line, index) => {
     const master = line.direction_master || rx.direction_masters?.[line.direction?.code];
@@ -348,6 +348,9 @@ function rxDoseProjection(rx, {dailyOnly = true, paper = null} = {}) {
     // stricter all-schedule guard on slots for bulk preparation changes.
     row.recordedSlots ??= row.slots;
     row.schedules = row.instructions.filter(({item}) => item.kind === "schedule" && !["none", "not_applicable"].includes(item.status));
+    row.checkSupplement = row.line.direction?.supplements?.some(s => s.kind === "1" || s.kind === "5");
+    // Do not change the eligibility of bulk edits when withholding a displayed dose.
+    row.reviewDaily = forDisplay && row.checkSupplement;
     if (dailyOnly && rxDoseDayCheck(row)) {
       row.slots = null;
       const check = rxDoseDayCheck(row, row.recordedSlots, {includeCalendar: !row.reason});
