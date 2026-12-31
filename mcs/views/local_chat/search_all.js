@@ -43,14 +43,14 @@ function careSearchGroups() {
 }
 
 const CARE_SEARCH_MEMORY_MS = 120000;
-function careSearchRetentionGuard() {
+function careSearchRetentionGuard({sameGeneration = true} = {}) {
   const inScope = careScopeGuard();
-  const generation = typeof state !== "undefined" ? state.generation : undefined;
+  const generation = sameGeneration && typeof state !== "undefined" ? state.generation : undefined;
   const {staffAdmin, officeWide, summary, personalViewer} = hc;
   const writeLevel = hc.meta?.write_level;
   const groupsKey = careSearchGroups().join(",");
   return () => inScope() &&
-    (typeof state === "undefined" || state.generation === generation) &&
+    (!sameGeneration || typeof state === "undefined" || state.generation === generation) &&
     hc.staffAdmin === staffAdmin &&
     hc.officeWide === officeWide &&
     hc.summary === summary &&
@@ -84,7 +84,7 @@ function installCareSearch() {
   button.rememberSearch = (q, group, order, key) => {
     forget();
     if (closingSession || document.hidden || !q || group === "screens") return;
-    recent = {q, group, order, key, current: careSearchRetentionGuard(), until: Date.now() + CARE_SEARCH_MEMORY_MS};
+    recent = {q, group, order, key, current: careSearchRetentionGuard({sameGeneration: false}), until: Date.now() + CARE_SEARCH_MEMORY_MS};
     expiry = setTimeout(forget, CARE_SEARCH_MEMORY_MS);
     button.dataset.resume = "1";
     button.title = "直前の条件で再検索（⌘K / Ctrl+K）";

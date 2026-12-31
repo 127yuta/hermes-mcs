@@ -1045,12 +1045,60 @@ async function checkCareSearch() {
     timers.at(-1)();
     assert.equal(top.takeSearch(), null);
     const savedGen = run("state.generation");
+    const savedWriteLevel = run("hc.meta?.write_level");
+    const savedReadOnly = run("hc.readOnly");
+    const savedStaffAdmin = run("hc.staffAdmin");
     try {
-      run('state.generation = "gen-a"');
-      top.rememberSearch("合成", "all", "relevance", null);
-      run('state.generation = "gen-b"');
-      assert.equal(top.takeSearch(), null, "a snapshot generation change forgets remembered top search");
-    } finally {run("state").generation = savedGen;}
+      // A pending snapshot adopted when opening a search hit must not discard top-bar re-search
+      // conditions as long as operator, scope, permissions, and available groups stay identical.
+      run('hc.scopeResolved = {patients:[3],projects:[101]}; state.generation = "gen-a"');
+      tool.reset();
+      run('pendingSnapshot({generation_id: "gen-b", generated_at: "2026-12-31T10:01:00+09:00"})');
+      const prevSetScreen = sandbox.setScreen;
+      const reopenedCalls = [];
+      try {
+        sandbox.api = async (_kind, params) => {
+          reopenedCalls.push([run("state.generation"), params.q, params.group, params.order]);
+          return record({...reply, excerpt: `新版抜粋:${run("state.generation")}`}, task);
+        };
+        sandbox.setScreen = () => {run("usePendingSnapshot()");};
+        input.value = "受け取り"; filters[1].value = "latest";
+        await choose("tasks");
+        assert.equal(run("state.generation"), "gen-a");
+        await output.querySelector(".search-hit").onclick();
+        assert.equal(run("state.generation"), "gen-b", "navigation adopts the pending snapshot generation");
+        assert.equal(top.dataset.resume, "1");
+        const resumed = top.takeSearch();
+        assert.ok(resumed, "top search conditions survive a pure snapshot generation update");
+        assert.deepEqual([resumed.q, resumed.group, resumed.order], ["受け取り", "tasks", "latest"]);
+        tool.reset();
+        await tool.resume(resumed);
+        assert.deepEqual(reopenedCalls.at(-1), ["gen-b", "受け取り", "tasks", "latest"]);
+        assert.match(content(output), /前回開いた結果[\s\S]*新版抜粋:gen-b/);
+        assert.doesNotMatch(content(output), /新版抜粋:gen-a/);
+      } finally {sandbox.setScreen = prevSetScreen; run("pendingSnapshot(null)");}
+
+      // If permissions, operator, or scope also change alongside a generation update, forget immediately.
+      for (const mutate of [
+        () => run('state.generation = "gen-c"; hc.actor = 11'),
+        () => run('state.generation = "gen-c"; hc.scopeResolved = {patients:[9],projects:[909]}'),
+        () => run('state.generation = "gen-c"; hc.readOnly = true'),
+        () => run('state.generation = "gen-c"; hc.staffAdmin = true'),
+        () => run('state.generation = "gen-c"; hc.meta = {...hc.meta, write_level: "read_only"}'),
+      ]) {
+        run('state.generation = "gen-b"; hc.actor = 10; hc.scopeResolved = null; hc.readOnly = false; hc.staffAdmin = false');
+        run(`hc.meta = {...hc.meta, write_level: ${JSON.stringify(savedWriteLevel)}}`);
+        top.rememberSearch("合成", "all", "relevance", null);
+        mutate();
+        assert.equal(top.takeSearch(), null, "operator, scope, or permission change must still forget remembered top search");
+      }
+    } finally {
+      run("state").generation = savedGen;
+      run("hc").readOnly = savedReadOnly;
+      run("hc").staffAdmin = savedStaffAdmin;
+      run(`hc.meta = {...hc.meta, write_level: ${JSON.stringify(savedWriteLevel)}}`);
+      run("pendingSnapshot(null)");
+    }
     tool.cancel();
   } finally {
     Object.assign(sandbox, previous);
