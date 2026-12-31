@@ -3088,7 +3088,6 @@
     "facilityPlace",
     "facilityReader",
     "facilityResidentCount",
-    "facilityReturnAction",
     "facilityRowGuide",
     "facilityRowWaiting",
     "facilitySpec",
@@ -3134,7 +3133,6 @@
      "facilityRef",
      "hc",
      "hcMain",
-     "hcNav",
      "hcScreens",
      "itemKindLabel",
      "longDay",
@@ -3155,8 +3153,7 @@
      "acquisitionLabel",
      "api",
      "scopeParams",
-     "scroller",
-     "state"
+     "scroller"
     ],
     "app.js": [
      "shell"
@@ -3198,7 +3195,6 @@
    },
    "needs_at_load": {
     "homecare_registry.js": [
-     "hcNav",
      "hcScreens"
     ]
    }
@@ -5833,6 +5829,7 @@
      "openPatient",
      "openPatientRoom",
      "openPatientTab",
+     "patientReadDenied",
      "patientScopeDenied",
      "readPatientRoom",
      "refreshNavBadges",
@@ -8907,6 +8904,7 @@
      "field",
      "formValues",
      "guardForm",
+     "hasEditors",
      "staffLabel",
      "trackEditor"
     ],
@@ -9244,11 +9242,17 @@
     "RESIDUAL_REASONS",
     "RESIDUAL_STATES",
     "pharmacyResiduals",
+    "residualActions",
     "residualBase",
+    "residualChange",
     "residualChecks",
     "residualCorrection",
     "residualCorrectionFacts",
     "residualCount",
+    "residualCountText",
+    "residualCourseControl",
+    "residualCourseFits",
+    "residualDecisionFacts",
     "residualDescription",
     "residualDrugRows",
     "residualEntry",
@@ -9258,7 +9262,11 @@
     "residualForm",
     "residualLatestRx",
     "residualLineLabel",
+    "residualOfferMatches",
+    "residualOfferText",
     "residualPeriod",
+    "residualPeriodText",
+    "residualPeriods",
     "residualPlaceText",
     "residualSplit",
     "residualSplitComparison",
@@ -9273,6 +9281,7 @@
     "ui_kit.js": [
      "csrfPost",
      "el",
+     "fmt",
      "sectionRuntime",
      "watchActionFocus"
     ],
@@ -9284,6 +9293,7 @@
      "longDay",
      "sameReader",
      "scopeAllowsPatient",
+     "shiftDay",
      "visitWhen"
     ],
     "app_runtime.js": [
@@ -12200,6 +12210,7 @@
     "coopSave",
     "coopScopedOpen",
     "coopSheetNodes",
+    "coopSheetRest",
     "coopStateText",
     "coopTemplateButton",
     "coopTime",
