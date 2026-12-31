@@ -3,6 +3,7 @@
 通信ソケットを開かず、常駐画面の HTTP 処理にセッション Cookie と CSRF を渡す。画面の操作と認証基盤は確かめない。
 前回の処方の登録も要求処理を通し、期間の確定だけを薬剤師が行う。
 手入力は、前回を選ばない通常の入力と、#1874「定期(前回の続き)」を明示した入力(``read_carryover``)を分けて通す。処方せんQR・お薬手帳QRは通さない。
+A05は薬剤師が14日へ直した版の保存と事務の再読まで、A06は前回の確定後の訂正で確定が外れた場合も通す。試算の回数は保存の結果と分けて照合する。
 交付日の入力欄はないので、交付の記録は作らない。日付の正解は test_pharmacy_regular_timeline_a と同じ正解表。"""
 from copy import deepcopy
 import json
@@ -70,6 +71,13 @@ class StaffRegularA(TestCase):
         found, = [item for item in answer["items"] if item["prescription_id"] == record["prescription_id"]]
         self.assertEqual((found["version"], found["period_confirmed_at"]), (record["version"], None), sorted(found))
         return found
+
+    def unchanged_preview(self, body):
+        """薬剤師の試算。台帳を変えない。"""
+        before = self.ledger()
+        shown = self.call("薬剤師", "prescription.preview", body)
+        self.assertEqual(self.ledger(), before)
+        return shown
 
     def periods(self, record):
         return [(line.get("started_on"), line.get("ended_on")) for line in record["lines"]]
@@ -462,6 +470,48 @@ class StaffRegularA(TestCase):
         corrected = self.call("薬剤師", "prescription.update", edit)["record"]
         self.assertEqual(proposal(corrected), ("eligible", {"date": start, "timing": timing}, 55))
 
+        def registered(record):
+            """保存済みの版の回数。試算の適用前(``before``)だけを読み、Aの試算値は見ない。"""
+            request = {"id": record["prescription_id"], "expected_version": record["version"], "values": {},
+                       "schedule_preview": _request({"position": 1, "days": record["lines"][0]["days"]})}
+            lines = self.unchanged_preview(request)["schedule_preview"]["lines"]
+            return [tuple(line["before"][key] for key in ("first_dose", "last_dose", "planned_doses"))
+                    for line in lines]
+
+        def reread(record):
+            """事務の別セッションが読む保存済みの版。"""
+            answer = self.unchanged("事務", f"prescriptions?patient={self.w.pid}")
+            found, = [item for item in answer["items"] if item["prescription_id"] == record["prescription_id"]]
+            self.assertEqual(found["version"], record["version"])
+            return [line["days"] for line in found["lines"]]
+
+        def doses(last, count):
+            return ({"date": start, "timing": "evening"}, {"date": last, "timing": "evening"}, count)
+
+        z = ({"date": start, "timing": "morning"}, {"date": LAST, "timing": "morning"}, 28)
+        self.assertEqual((reread(corrected), registered(corrected)), ([28, 28], [doses(LAST, 55), z]))
+
+        # 14日の試算は27回を示すだけで、保存済みの版は28日・55回のまま。
+        trial = {"id": corrected["prescription_id"], "expected_version": corrected["version"], "values": {},
+                 "schedule_preview": _request({"position": 1, "days": 14})}
+        tried = self.unchanged_preview(trial)["schedule_preview"]["lines"]
+        self.assertEqual([line["after"]["planned_doses"] for line in tried], [27, 28])
+        self.assertEqual((reread(corrected), registered(corrected)), ([28, 28], [doses(LAST, 55), z]))
+
+        # 薬剤師がAだけを14日に直して登録する。事務は保存できず、再読すると27回でZは28回のまま。
+        lines = deepcopy(corrected["lines"])
+        lines[0]["days"] = 14
+        # 画面と同じく変更指示も送り直す。前の指示は訂正として取り消す。
+        shorten = {"id": corrected["prescription_id"], "expected_version": corrected["version"],
+                   "values": {"lines": lines, "prep_groups": corrected["prep_groups"], "mixes": corrected["mixes"],
+                              "medication_changes": corrected["medication_changes"],
+                              "medication_withdrawals": [{"number": n, "reason": "correction"}
+                                                         for n in range(1, len(corrected["medication_changes"]) + 1)]}}
+        shorten["expected_digest"] = self.call("薬剤師", "prescription.preview", shorten)["digest"]
+        self.refused("事務", "prescription.update", shorten, error="pharmacist_required")
+        shortened = self.call("薬剤師", "prescription.update", shorten)["record"]
+        self.assertEqual((reread(shortened), registered(shortened)), ([14, 28], [doses("2027-01-17", 27), z]))
+
     def test_a06_unconfirmed_previous_period_saves_no_date(self):
         data = replay("A06")
         keys = list(data["lines"])
@@ -474,3 +524,53 @@ class StaffRegularA(TestCase):
             self.check_start(rows[n], "reference_only", FIRST, ended, "period_unconfirmed")
             self.assertNotIn("start_choices", rows[n])
         self.assertEqual(self.periods(self.reread(self.create(body))), [(None, None)] * 2)
+
+    def test_a06_correction_that_unconfirms_the_previous_period_drops_the_candidate(self):
+        data = replay("A06")
+        keys = list(data["lines"])
+        ended = data["events"][0]["detail"]["ended_on"]
+        issued = data["entry"]["issued_on"]
+        for route in ("do", "manual"):
+            with self.subTest(route=route):
+                self.patient()
+                old = self.previous(data, keys)
+                # 訂正の前は確定した前回から候補が出る。事務はその候補の登録要求を確認まで進める。
+                if route == "do":
+                    body = self.do_body(data, old, keys, issued=issued)
+                    plan, _ = self.starts(body)
+                    body = self.take_proposal(body, plan)
+                else:
+                    values = self.manual(issued, data, keys)
+                    request, offered, plan = self.choose(values)
+                    body = self.adopt(values, request, offered, plan)
+                self.assertEqual(self.proposed(plan), {n: (FIRST, LAST) for n in (1, 2)})
+                prepared = self.reviewed("事務", body)
+
+                # 薬剤師が前回の開始日だけを訂正する。終了日は同じでも確定が外れる。
+                dates = {key: {"started_on": "2026-12-06", "ended_on": ended} for key in keys}
+                edit = {"id": old["prescription_id"], "expected_version": old["version"],
+                        "values": {"lines": self.drugs(data, keys, **dates), "prep_groups": [], "mixes": []}}
+                edit["expected_digest"] = self.call("薬剤師", "prescription.preview", edit)["digest"]
+                corrected = self.call("薬剤師", "prescription.update", edit)["record"]
+                self.assertIsNone(corrected["period_confirmed_at"])
+                # 前回Doは複製元の版の不一致、手入力は持ち越し案の照合で止まる。どちらも何も書かない。
+                if route == "do":
+                    self.refused("事務", "prescription.create", prepared, status=409, error="version_conflict")
+                else:
+                    self.refused("事務", "prescription.create", prepared, error="invalid_fields", fields=["carryover"])
+
+                # 同じ入力を開き直すと参考日だけになり、登録して再読しても開始日は空のまま。
+                if route == "do":
+                    body = self.do_body(data, corrected, keys, issued=issued)
+                    plan, rows = self.starts(body)
+                else:
+                    values = self.manual(issued, data, keys)
+                    request, offered, plan = self.choose(values)
+                    body = self.adopt(values, request, offered, plan)
+                    rows = {row["position"]: row for row in plan["lines"]}
+                self.assertIsNone(plan["carryover"])
+                for n in (1, 2):
+                    self.check_start(rows[n], "reference_only", FIRST, ended, "period_unconfirmed")
+                saved = self.create(body)
+                self.assertEqual(self.periods(self.reread(saved)), [(None, None)] * 2)
+                self.assertEqual(self.created_by(saved), ([], [], None))
