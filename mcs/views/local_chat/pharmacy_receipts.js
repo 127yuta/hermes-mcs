@@ -223,9 +223,10 @@ function rxPaperList(title, route, patient, current, render, create = null, para
     const read = async () => {
       samePage = rxPaperReadGuard();
       const resume = restore;
+      restore = null;
       const first = await fetchPage(0);
       // Refresh only on request. An insertion can move the last visible row onto the next page.
-      if (!resume) return first;
+      if (!resume) return {data: first};
       const rows = [...first.items];
       let page = first;
       while (page.more && rows.length < resume.shown + first.items.length &&
@@ -235,9 +236,9 @@ function rxPaperList(title, route, patient, current, render, create = null, para
           throw new Error("履歴が再び変わりました。表示を更新してください。");
         rows.push(...page.items);
       }
-      return {...first, items: rows, more: page.more};
+      return {data: {...first, items: rows, more: page.more}, resume};
     };
-    const part = pharmacyPart(title, current, read, (data, reload) => {
+    const part = pharmacyPart(title, current, read, ({data, resume}, reload) => {
       if (selected) {
         const [row] = data.items;
         if (!work.current() || data.more || data.items.length !== 1 ||
@@ -259,8 +260,6 @@ function rxPaperList(title, route, patient, current, render, create = null, para
       if (data.profile_status) list.append(el("p", "プロフィールでの処方箋の状況　" + data.profile_status, "hc-quiet"));
       if (create) list.append(create(reload));
       if (!data.items.length) list.append(el("p", "該当する記録はありません。", "hc-quiet"));
-      const resume = restore;
-      restore = null;
       let shown = 0, last;
       const draw = row => {
         const node = render(row, reload);
@@ -279,7 +278,10 @@ function rxPaperList(title, route, patient, current, render, create = null, para
       };
       const resync = async () => {
         const place = restore = {key: last, shown};
-        await reload();
+        const loading = reload();
+        // A sibling editor can postpone the read. A later manual retry starts from page one.
+        if (restore === place) restore = null;
+        await loading;
         const target = place.target;
         if (target?.isConnected && document.activeElement === part.box && root.open && current() && samePage()) {
           target.tabIndex = -1;

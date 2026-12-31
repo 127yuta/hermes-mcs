@@ -117,6 +117,32 @@ async function receiptContinuations() {
     assert.equal(document.activeElement.textContent, "受取 50");
     assert.equal(more(), null);
     assert.deepEqual(ids(), rows.map(r => r.receipt_id));
+    // Only the request to recover the old position may fetch more than the first page.
+    for (const failure of ["offline", "changed"]) {
+      rows = populate(51);
+      await list();
+      rows.unshift({receipt_id: 52, patient_id: 1});
+      version += "x";
+      await more().onclick();
+      const route = "hc/pharmacy/receipts.pending";
+      const page = h.answers[route], offsets = [];
+      h.answers[route] = args => {
+        offsets.push(args.offset);
+        if (offsets.length === 2) {
+          if (failure === "offline") throw new Error("合成・続きの取得失敗");
+          version += "x";
+        }
+        return page(args);
+      };
+      await button(host, "もう一度読み込む").onclick();
+      assert.deepEqual(offsets, [0, 50]);
+      assert.equal(ids().length, 0);
+      await button(host, "もう一度読み込む").onclick();
+      assert.deepEqual(offsets, [0, 50, 0], failure);
+      assert.deepEqual(ids(), rows.slice(0, 50).map(r => r.receipt_id));
+      await more().onclick();
+      assert.deepEqual(ids(), rows.map(r => r.receipt_id));
+    }
     const v = await list();
     wait = {};
     const pending = more().onclick();
