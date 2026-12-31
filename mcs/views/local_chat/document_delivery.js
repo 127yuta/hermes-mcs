@@ -100,6 +100,23 @@ function documentPrint(record, {closed, read = params => api("hc/document-versio
   return action.box;
 }
 
+// Patient summaries carry the revision numbers. Visit rows also carry the confirmed digest.
+const documentBundleEdition = (row, version) => row.document_id === version.document_id &&
+  row.patient_id === version.patient_id && row.status === "confirmed" && row.version === version.version &&
+  row.confirmed_version === version.confirmed_version && (row.digest == null || row.digest === version.digest);
+
+// Only the print controls wait for the preview to close. A new edition or a lost permission
+// retires the original action immediately, even if its output receipt is still in flight.
+function updateDocumentBundle(choice, rows, draw) {
+  const {pending} = choice;
+  if (pending?.current() && (!rows || pending.versions.every(version => rows.some(row => documentBundleEdition(row, version))))) {
+    pending.redraw = draw;
+    return;
+  }
+  choice.pending = null;
+  draw();
+}
+
 // Several confirmed documents of one patient on one paper run: one output record each, all or none.
 // `closed` runs once the paper is closed and the focus is back on the button, so a stage beside it can follow.
 function documentBundlePrint(rows, {load, read = api, closed = null, onReadError, choice, lockSelection,
@@ -121,17 +138,19 @@ function documentBundlePrint(rows, {load, read = api, closed = null, onReadError
   const queued = (...args) => new Promise((resolve, reject) => {waiting.push({args, resolve, reject}); next();});
   const fetchVersion = documentDeliveryReader(queued, onReadError);
   print.onclick = () => action.submit(async () => {
-    wanted = patientWriteGuard(rows[0].patient_id);
+    const allowed = patientWriteGuard(rows[0].patient_id), {view} = hc, level = hc.meta?.write_level;
+    wanted = () => allowed() && hc.view === view && canWriteNonclinical() && hc.meta?.write_level === level;
     const candidates = await Promise.all(rows.map(row => fetchVersion("hc/document-version", {id: row.document_id})
       .then(answer => answer?.record)));
     if (candidates.some((version, index) => !documentVersionOf(rows[index], version) || version.current !== true ||
-        version.status !== "confirmed" || version.confirmed_version !== rows[index].confirmed_version ||
-        version.version !== rows[index].version)) return {notice: DOCUMENT_CHANGED, stale: true};
+        version.status !== "confirmed" || !documentBundleEdition(rows[index], version))) {
+      return {notice: DOCUMENT_CHANGED, stale: true};
+    }
     return documentReview.bundle(candidates, queued, print, (versions, checks) => {
       const patient = versions[0].header?.patient?.name || `患者ID ${versions[0].patient_id}`;
       const documents = versions.map((v, index) => ({...outputBody(v), expected_check: checks[index]}));
       // The preview checks the original trigger again at print time. Keep the action mounted until close.
-      const pending = {current: () => print.isConnected && wanted() && canWriteNonclinical()};
+      const pending = {versions, current: () => print.isConnected && wanted()};
       const finish = error => {
         if (!choice || choice.pending !== pending) return;
         choice.pending = null;
@@ -140,6 +159,7 @@ function documentBundlePrint(rows, {load, read = api, closed = null, onReadError
         if (!error && pending.current()) pending.redraw?.();
       };
       return {op: "document.output-bundle", body: documentOutputRequest("document.output-bundle", {documents}),
+        blocked: () => wanted() ? "" : WRITE_GUARD_MOVED,
         // Changing the selection replaces this action. Keep it mounted from confirmation through the reply.
         hold: () => {
           if (choice) choice.pending = pending;
@@ -156,6 +176,7 @@ function documentBundlePrint(rows, {load, read = api, closed = null, onReadError
         verify: ({records}) => Array.isArray(records) && records.length === versions.length &&
           records.every((printed, index) => documentPrinted(versions[index], printed)),
         onResult: ({records}) => {
+          if (!pending.current() || (choice && choice.pending !== pending)) return;
           const sheet = documentPrintPreview(`文書 ${records.length}件`, print, records, checks, onReadError);
           if (choice && sheet?.addEventListener) sheet.addEventListener("close", () => finish(), {once: true});
           else finish();

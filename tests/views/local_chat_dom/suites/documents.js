@@ -6548,6 +6548,82 @@ async function checkVisitReportSetFollowsOneDocument() {
   });
 }
 
+async function checkVisitReportSetPendingPrint() {
+  for (const change of ["provision", "edition", "permission"]) await withReportMaker(async h => {
+    const confirmed = {status: "confirmed", version: 3, confirmed_version: 1, message: ""};
+    h.status = [setRow({...confirmed, digest: "合成1"}), setRow({...confirmed, digest: "合成2", document_id: 15,
+      recipient_kind: "caremanager", recipient: "合成 居宅", organization_id: 6})];
+    for (const row of h.status) h.drafts[row.document_id] = {...row, ...reportSubject(row.document_id),
+      header: {recipient: {organization: row.recipient}}};
+    const version = id => confirmedVersion(h.drafts[id]);
+    const read = sandbox.api, preview = sandbox.showPrintPreview, sheets = [];
+    sandbox.api = async (path, params) => {
+      if (path === "hc/document-version") return {record: version(params.id)};
+      if (path === "hc/document-review" && params.bundle) return {digests: ["a".repeat(64), "a".repeat(64)]};
+      return read(path, params);
+    };
+    sandbox.showPrintPreview = (title, trigger, ...papers) => {
+      const sheet = document.createElement("section");
+      sheet.requirePrintCheck = check => {sheet.check = check;};
+      sheets.push({sheet, trigger, papers});
+      return sheet;
+    };
+    let release;
+    const wait = new Promise(done => {release = done;});
+    h.write = async (op, body) => {
+      if (op === "document.provided") {
+        h.status[0].provided_on = body.values.provided_on;
+        return {record: {document_id: body.id, confirmed_version: body.confirmed_version}};
+      }
+      if (h.posts.length === 1) await wait;
+      return {records: body.documents.map(({id}) => ({...version(id), output_id: id}))};
+    };
+    const results = madeAnswer({record_id: 70}).record.results.map(row => ({...row, state: "kept", status: "confirmed"}));
+    const box = run("visitReportResults")(3, results, h.materials.recipients, () => {}, h.materials.visit, () => {}).node;
+    document.body.append(box);
+    const set = box.querySelector(".visit-report-set"), print = () => button(set, "確定した2件をまとめて印刷");
+    try {
+      button(box, "書面を開く").onclick();
+      await settle();
+      const trigger = print(), recording = trigger.onclick();
+      await settle();
+      assert.deepEqual(h.posts.map(([op]) => op), ["document.output-bundle"]);
+      if (change === "provision") {
+        const form = box.querySelector(".document-editor").querySelector(".document-provision-form");
+        form.closest("details").open = true;
+        named(form, "method").value = "hand";
+        await form.onsubmit({preventDefault() {}});
+        await settle();
+        assert.match(content(set), /提供した（/);
+        assert.equal(print(), trigger);
+        assert.match(content(set), /出力を記録しています/);
+        await print().onclick();
+      } else if (change === "edition") {
+        Object.assign(h.status[1], {version: 5, confirmed_version: 2, digest: "合成の新版"});
+        await set.refresh();
+      } else run('hc.meta.write_level = "read_only"');
+      release();
+      await recording;
+      assert.equal(h.posts.filter(([op]) => op === "document.output-bundle").length, 1);
+      assert.equal(sheets.length, change === "provision" ? 1 : 0, change);
+      if (change === "provision") {
+        const [{sheet, trigger: owner, papers}] = sheets;
+        assert.equal(owner, trigger);
+        assert.equal(papers.length, 2);
+        assert.equal(await sheet.check(), true);
+        sheet.dispatchEvent({type: "close"});
+        await settle();
+        assert.notEqual(print(), trigger);
+        assert.deepEqual(h.posts.map(([op]) => op), ["document.output-bundle", "document.provided"]);
+      }
+    } finally {
+      release();
+      sandbox.showPrintPreview = preview;
+      box.remove();
+    }
+  });
+}
+
 async function checkVisitReportSetKeepsEachProvision() {
   await withReportMaker(async h => {
     const confirmed = {status: "confirmed", version: 3, confirmed_version: 1, digest: "合成1", message: ""};
@@ -7128,6 +7204,49 @@ async function checkDocumentWorklistReviewClaims() {
   });
 }
 
+async function checkVisitReportOfficeTransferReturn() {
+  await withReportMaker(async h => {
+    const hc = run("hc"), {resident} = hc;
+    try {
+      hc.resident = false;
+      hc.staff[0].admin = true;
+      const manager = h.materials.recipients[1];
+      Object.assign(manager, {selected: true, former: []});
+      manager.document.retarget = true;
+      h.materials = reportMaterials({recipients: [manager], blockers: ["office_profile_missing"], office_missing: ["name"]});
+      const start = await maker(h);
+      button(start, "事業所の設定を開く").onclick();
+      const [, , settings] = h.screens.pop();
+      start.remove();
+      settings.returnTo.open();
+      const [, , {workTarget}] = h.screens.pop();
+      h.materials = reportMaterials({recipients: [manager]});
+      for (const [id, version] of [[15, 2], [17, 2], [15, 3]]) {
+        Object.assign(manager.document, {document_id: id, version});
+        const box = run("visitReportMaker")({patientId: 3, target: {...workTarget}, done() {}});
+        document.body.append(box);
+        await settle();
+        const [pick] = boxes(box);
+        assert.equal(run("hasEditors")(box), false);
+        if (id === 15 && version === 2) assert.ok(pick.checked);
+        else {
+          assert.match(content(box), /引き継ぐ下書きが変わりました。.*選び直してください/);
+          assert.equal(pick.checked, false);
+          await reportForm(box).onsubmit({preventDefault() {}});
+          assert.equal(h.posts.length, 0, "同じ宛先でも引き継ぐ文書か版が変わったら選び直す");
+          if (version === 3) {
+            pick.checked = true;
+            h.write = (_, body) => ({record: {record_id: body.record_id, old_reports: [], results: []}});
+            await reportForm(box).onsubmit({preventDefault() {}});
+            assert.deepEqual(h.posts.map(([, body]) => body.recipients[0].retarget), [{document_id: 15, version: 3}]);
+          }
+        }
+        box.remove();
+      }
+    } finally {hc.resident = resident;}
+  });
+}
+
 async function checkVisitReportOfficeSettingsReturn() {
   await withReportMaker(async h => {
     const savedResident = run("({resident: hc.resident, staffAdmin: hc.staffAdmin})");
@@ -7276,6 +7395,7 @@ async function checkVisitReportOfficeSettingsReturn() {
 
 module.exports = [
   whenPharmacy(each(checkVisitReportOfficeSettingsReturn)),
+  whenPharmacy(each(checkVisitReportOfficeTransferReturn)),
   each(checkDocumentPaper),
   each(checkDocumentPaperLeadAndOperationItems),
   each(checkDocumentPaperHeading),
@@ -7387,6 +7507,7 @@ module.exports = [
   whenPharmacy(each(checkReportCopyHistory)),
   whenPharmacy(each(checkVisitReportSetConfirmsInOrder)),
   whenPharmacy(each(checkVisitReportSetFollowsOneDocument)),
+  whenPharmacy(each(checkVisitReportSetPendingPrint)),
   whenPharmacy(each(checkVisitReportSetKeepsEachProvision)),
   whenPharmacy(each(checkVisitReportSetUpdatesOpenHistory)),
   whenPharmacy(each(checkVisitReportSetResumesFollow)),

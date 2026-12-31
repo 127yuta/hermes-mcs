@@ -183,14 +183,6 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
     return el("li", null, "document-row", {"data-document-id": String(item.document_id)},
       registerRecord(summary, item, "document_id"), button);
   }
-  // Only the print controls wait. The list and provision editor can still reflect a sibling save immediately.
-  function updateBundle(draw) {
-    if (printing.pending?.current()) printing.pending.redraw = draw;
-    else {
-      printing.pending = null;
-      draw();
-    }
-  }
   function drawBundle(rows, organizations, range) {
     // Two or more confirmed documents print together, one output record each.
     const printable = rows.filter(item => item.confirmed_version > 0 && item.status === "confirmed");
@@ -233,7 +225,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
       if (!current()) return;
       status.textContent = "";
       if (scope() && denied(error)) return;
-      updateBundle(() => bundle.replaceChildren());
+      updateDocumentBundle(printing, null, () => bundle.replaceChildren());
       // A failed refresh must not unmount a provision form or its leave guard. A new operator
       // may retry, but neither the old response nor its error details belong to that operator.
       const message = scope() ? "文書の一覧を読み込めませんでした。" : "操作者が変わりました。文書の一覧を更新してください。";
@@ -243,7 +235,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
       return;
     }
     status.textContent = !workspace && rows.length ? `${rows.length}件` : "";
-    updateBundle(() => {if (current() && requested()) drawBundle(rows, organizations, range);});
+    updateDocumentBundle(printing, rows, () => {if (current() && requested()) drawBundle(rows, organizations, range);});
     // The reader may have returned to a different row while a save was refreshing this list.
     const selected = list.contains(document.activeElement) && document.activeElement.closest(".document-row")?.dataset.documentId;
     const entries = rows.map(item => row(item, organizations));
