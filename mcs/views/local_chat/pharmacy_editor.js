@@ -3237,10 +3237,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       // A pending day count can be dismissed without another input event.
       previewPaused = !!grid.bulkDays;
       comparisonFailed();
-      const {corrections, inputs} = readFocus.issueCounts(issues);
-      const hint = corrections ? "確定権限のある薬剤師に訂正を依頼してください。" + (inputs ? "要入力の欄も確認してください。" : "") :
-        "必要な欄を入力すると、前回との違いが表示されます。";
-      outlook.replaceChildren(el("h3", "前回との違い"), el("p", hint, "hc-quiet"));
+      outlook.replaceChildren(el("h3", "前回との違い"), readFocus.comparisonHint(issues));
       return;
     }
     const submission = captureSubmission(values());

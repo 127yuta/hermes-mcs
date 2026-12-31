@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "処方の比較を保留したときに次の確認先を表示",
+  "summary": "処方入力の「前回との違い」で比較できない理由と、F8で次に確認できる欄が分かります。",
+  "upgrade": "追加の操作はありません。",
+  "details": [
+    "薬剤師の訂正が必要な場合は依頼先を示します。未入力の欄もある場合は、先に直せる欄を一緒に案内します。",
+    "欄を移動したり入力を直したりすると、次の確認先が更新されます。比較や登録に必要な条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_read_focus.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom/suites/rx_change_reasons.js"
+  ]
+}
