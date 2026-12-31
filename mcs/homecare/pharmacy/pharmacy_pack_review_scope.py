@@ -189,7 +189,10 @@ def _companion_periods(old, number, slot):
                 continue
             # 服用日は未確認でも、指示の暦日数や段階の終端は照合できる。
             # 薬品行の日数から仮に求めた終了日で、指示の期間を打ち切らない。
-            first, last = expected.schedule_bounds(line, old["issued_on"], rule) if rule else (period.start, period.end)
+            if rule:
+                first, last, _ = expected.schedule_interval(line, old["issued_on"], rule)
+            else:
+                first, last = period.start, period.end
             yield first or line.get("started_on"), last or line.get("ended_on"), None
 
 

@@ -227,6 +227,24 @@ class CompanionDoseDaysTest(TestCase):
         self.assertEqual([(row["day"], row["timing"], row["reason"]) for row in result["pending"]],
                          [(day, PM, "schedule_unknown") for day in DAYS[1:4]])
 
+    def test_prn_instruction_starts_on_its_own_date_not_the_issue_date(self):
+        rule = _schedule(dict(pattern="prn_conditional", condition="発熱時"), 2)
+        self.course(dict(rule, starts_on=DAYS[2], ends_on=DAYS[3]), b_prn=True)
+        result = self.packets()
+        self.assertEqual(self.companions(result), self.expected(()))
+        self.assertEqual([(row["day"], row["reason"]) for row in result["pending"]],
+                         [(day, "schedule_unknown") for day in DAYS[2:4]])
+
+    def test_impossible_weekday_count_cannot_rule_out_a_later_companion(self):
+        # 土曜を2回指定しているが、先頭4日には土曜が1日しかない。
+        rule = _schedule(dict(_WEEKLY, calendar_days=4), 2)
+        del rule["ends_on"]
+        self.course(rule, b_days=2)
+        result = self.packets()
+        self.assertEqual(self.companions(result), self.expected(()))
+        self.assertEqual([(row["day"], row["reason"]) for row in result["pending"]],
+                         [(day, "schedule_unknown") for day in DAYS])
+
     def test_explicit_calendar_or_stages_limit_the_unknown_companion_days(self):
         steps = [dict(starts_on=DAYS[i], ends_on=DAYS[i + 1], days=2,
                       quantity=dict(amount=amount, unit="錠", basis="product", meaning="single"))

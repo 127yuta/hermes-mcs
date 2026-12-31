@@ -447,6 +447,9 @@ def schedule_bounds(line, issued_on, rule):
         return start or dates[0], end or dates[-1]
     scoped = dict(line, days=None, ended_on=None, schedule_instructions=[rule])
     period, last = course_bounds(scoped, issued_on)
+    if period["mark"] == "point":
+        # 頓服を処方日に描くための日付は、追加指示の開始日を示さない。
+        return start or line.get("started_on"), end
     return period.get("start") or start, last.isoformat() if last else end
 
 
