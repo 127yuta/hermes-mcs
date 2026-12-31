@@ -1,8 +1,7 @@
-"""#1735 B02〜B04・B06 の手持ちの操作を、常駐画面の職員セッションで事務と薬剤師に分けて通す。すべて合成。
+"""#1735 B01〜B06 の手持ちの操作を、常駐画面の職員セッションで事務と薬剤師に分けて通す。すべて合成。
 
 通信ソケットを開かず、常駐画面の HTTP 処理にセッション Cookie と CSRF を渡す。画面の操作と認証基盤は確かめない。
-処方と訪問は内部の関数で用意する(準備)。要求の本文は `test_pharmacy_staff_supply_b` と同じ組立てを使う。
-B01・B05 はここでは通さない。"""
+処方と訪問は内部の関数で用意する(準備)。要求の本文は `test_pharmacy_staff_supply_b` と同じ組立てを使う。"""
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -77,6 +76,59 @@ class SupplyStaffRequests(TestCase):
             screen.server.allowed = {OTHER_ROOM}
             self.refused(role, op, body, error="project_not_allowed")
             screen.server.allowed = {ROOM}
+
+    def test_b01_clerk_count_keeps_the_report_apart_and_deducts_nothing(self):
+        self.prepare("B01")
+        record = self.current()
+        report, counted = (event["detail"] for event in self.case["events"])
+        self.assertEqual((report["quantity"], counted["quantity"]), (7, 5))
+        seen = self.visit(self.case["entry"]["issued_on"])
+        note = f"本人申告{report['quantity']}{report['unit']}"
+        request = self.count(counted["quantity"], seen, note=note)
+        self.outside("residual.save", request)
+        row = self.record("事務", "residual.save", request)
+        self.assertEqual((row["quantity"], row["note"], row["actor_staff_id"]), (5, note, self.ids["事務"]))
+        # 申告の7錠は同じ訪問の別の行にできない。実測と足し合わせない。
+        for role in self.screens:
+            self.refused(role, "residual.save", self.count(report["quantity"], seen),
+                         error="residual_duplicate", status=409)
+            shown, = self.items(role)
+            self.assertEqual((shown["quantity"], shown["remaining"], shown["note"], shown["uses"]), (5, 5, note, []))
+        # 申告との差の2錠を、事務は使用として引けない。
+        difference = self.use_body(row, record, used_quantity=report["quantity"] - counted["quantity"])
+        for op in ("residual.preview", "residual.use"):
+            self.refused("事務", op, difference, error="pharmacist_required")
+        self.assertEqual(self.use_count(), 0)
+        self.outside(f"residuals?patient={self.pid}")
+
+        remove = {"item_key": row["item_key"], "expected_version": row["version"], "reason": "合成の誤登録"}
+        self.outside("residual.remove", remove)
+        self.call("事務", "residual.remove", remove)
+        for role in self.screens:
+            self.assertEqual(self.items(role), [])
+
+    def test_b05_clerk_moves_one_bag_and_an_old_screen_is_refused(self):
+        self.prepare("B05")
+        self.current()
+        located, moved = (event["detail"] for event in self.case["events"])
+        stock, = self.case["stock"]
+        self.assertEqual((located["location"], moved["location"], stock["amount"], stock["unit"]),
+                         ("居室", "食堂", 1, "袋"))
+        seen = self.visit(self.case["entry"]["issued_on"])
+        row = self.record("事務", "residual.save", self.count(1, seen, unit="袋", storage="居室"))
+        move = self.count(1, seen, unit="袋", old=row, storage="食堂")
+        self.outside("residual.save", move)
+        # 移した先を新しい行にはできない。
+        for role in self.screens:
+            self.refused(role, "residual.save", self.count(1, seen, unit="袋", storage="食堂"),
+                         error="residual_duplicate", status=409)
+        after = self.record("事務", "residual.save", move)
+        self.assertEqual((after["item_key"], after["storage"]), (row["item_key"], "食堂"))
+        for role in self.screens:
+            shown, = self.items(role)
+            self.assertEqual((shown["item_key"], shown["quantity"], shown["unit"], shown["storage"]),
+                             (row["item_key"], 1, "袋", "食堂"))
+            self.refused(role, "residual.save", move, error="version_conflict", status=409)
 
     def test_b02_b03_clerk_recount_drops_the_pharmacists_confirmation(self):
         expected = {("B02", "base"): "2027-02-08", ("B02", "other"): "2027-02-09",
