@@ -337,8 +337,10 @@ async function checkTodayFullHeading() {
     const changes = new Map(), originalObserver = sandbox.MutationObserver;
     sandbox.MutationObserver = class {
       constructor(update) {this.update = update;}
-      observe(target) {this.target = target; changes.set(target, this.update);}
-      disconnect() {changes.delete(this.target);}
+      observe(target) {changes.set(target, this.update);}
+      disconnect() {
+        for (const [target, update] of changes) if (update === this.update) changes.delete(target);
+      }
     };
     const heading = (title, identity) => {
       const source = {get textContent() {return content(document.getElementById(identity));}};
@@ -383,6 +385,15 @@ async function checkTodayFullHeading() {
       h.run("checkPatientStateScope()");
       assert.ok(!dialogs[3].isConnected && !dialogs[3].open, "a staff change also retires the copy outside the detail");
       assert.equal(dialogs[3].closed, 1);
+      assert.equal(changes.size, 0);
+      const title = {textContent: "合成の長い氏名"}, id = {textContent: "患者ID 12"};
+      const meta = {textContent: "ゴウセイ 2000-01-01"};
+      sandbox.showHeading(title, id, display, {meta});
+      assert.match(content(dialogs[4]), /合成の長い氏名[\s\S]*患者ID 12[\s\S]*ゴウセイ 2000-01-01/);
+      assert.ok([title, id, meta].every(node => changes.has(node)));
+      meta.textContent = "変更後の読み方";
+      changes.get(meta)();
+      assert.ok(!dialogs[4].isConnected && !dialogs[4].open, "do not leave an outdated patient identifier on screen");
       assert.equal(changes.size, 0);
     } finally {
       document.createElement = create;

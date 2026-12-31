@@ -649,7 +649,7 @@ async function checkChatC5RoundTripRestoresOnce() {
 // A3-5 (#1062): the heading button opens the switcher only on a phone: there it announces a dialog; on the
 // PC it carries no 「表示を切り替える」 tooltip and no popup. Crossing the breakpoint updates both.
 async function checkChatC5HeadingButtonAttrs() {
-  const saved = a1Saved();
+  const saved = a1Saved(), show = sandbox.showHeading;
   try {
     await a1Open(c5Api(), {cols: [101]});
     for (const key of ["feed", "p101"]) {
@@ -660,7 +660,26 @@ async function checkChatC5HeadingButtonAttrs() {
     for (const key of ["feed", "p101"]) assert.equal(c5Head(key).getAttribute("aria-haspopup"), "dialog", `phone: the ${key} heading opens the switcher`);
     chatBreakpoint.change(false);
     for (const key of ["feed", "p101"]) assert.equal(c5Head(key).getAttribute("aria-haspopup"), null, `back on the PC the ${key} heading opens nothing`);
+    const title = c5Head("p101"), sub = title.querySelector(".chat-col-sub");
+    let shown;
+    sandbox.showHeading = (...args) => {shown = args;};
+    sub.clientWidth = 80;
+    sub.scrollWidth = 130;
+    a1Run("syncChatMobileVisibility()");
+    assert.equal(title.getAttribute("aria-haspopup"), "dialog");
+    title.onclick();
+    assert.equal(shown[0], title.querySelector(".chat-col-name"));
+    assert.equal(shown[1], sub);
+    assert.equal(shown[2], title);
+    assert.equal(shown[3].owner, a1Col("p101"), "the full heading leaves with its patient column");
+    shown = null;
+    sub.clientWidth = sub.scrollWidth;
+    a1Run("syncChatMobileVisibility()");
+    assert.equal(title.getAttribute("aria-haspopup"), null);
+    title.onclick();
+    assert.equal(shown, null);
   } finally {
+    sandbox.showHeading = show;
     chatBreakpoint.change(false);
     await a1Close(saved);
   }

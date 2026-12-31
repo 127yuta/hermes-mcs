@@ -13683,6 +13683,7 @@
     "syncChatSavedBadge",
     "syncChatVisitChanges",
     "toggleChatColumn",
+    "unwatchChatColumn",
     "updateChatHeading",
     "updateChatMobileBar",
     "writeChatCols"
@@ -13781,7 +13782,8 @@
      "syncStampControls"
     ],
     "boot.js": [
-     "previewMcsPatients"
+     "previewMcsPatients",
+     "showHeading"
     ],
     "record_forms.js": [
      "canWriteNonclinical",

@@ -128,19 +128,22 @@ function placeBoardControls() {
 }
 shell.placeBoardControls = placeBoardControls;
 wideBoard?.addEventListener?.("change", placeBoardControls);
-function showHeading(title, identity, display) {
+function showHeading(title, identity, display, {meta, owner = document.body} = {}) {
   const dialog = el("dialog", null, "action-review", {"aria-labelledby": "full-heading", "aria-describedby": "full-identity"});
   const name = el("h2", title.textContent, null, {id: "full-heading"});
-  const position = el("p", identity.textContent, null, {id: "full-identity"});
+  const caption = () => [identity.textContent, meta?.textContent].filter(Boolean).join(" · ");
+  const position = el("p", caption(), null, {id: "full-identity"});
   const details = el("div", null, "review-details", name, position, {tabIndex: 0});
   const close = el("button", "閉じる", "button", {type: "button"});
   // The full heading is a copy outside the panel. Retire it together with the detail that supplied it.
   const signal = title === $("detail-title") ? detailRun?.signal : null;
   // A later page of the list may add a room number to distinguish two patients with the same name.
-  const changes = signal && typeof MutationObserver === "function" ? new MutationObserver(() => {
-    position.textContent = identity.textContent;
+  const changes = typeof MutationObserver === "function" ? new MutationObserver(() => {
+    if (signal) position.textContent = caption();
+    else if (name.textContent !== title.textContent || position.textContent !== caption()) discard();
   }) : null;
-  changes?.observe(identity, {childList: true});
+  for (const source of signal ? [identity] : [identity, title, meta].filter(Boolean))
+    changes?.observe(source, {childList: true, characterData: true, subtree: true});
   const discard = () => {changes?.disconnect(); dialog.close(); dialog.remove();};
   signal?.addEventListener("abort", discard, {once: true});
   close.onclick = () => dialog.close();
@@ -149,33 +152,33 @@ function showHeading(title, identity, display) {
     changes?.disconnect();
     signal?.removeEventListener("abort", discard);
     dialog.remove();
-    if (signal?.aborted) return;
+    if (signal?.aborted || !display.isConnected) return;
     if (display.hidden && title.getClientRects().length) title.focus({preventScroll: true});
     else if (display.getClientRects().length) display.focus({preventScroll: true});
   };
   dialog.append(el("form", null, null, details, el("div", null, "review-actions", close)));
-  document.body.append(dialog);
+  owner.append(dialog);
   dialog.showModal();
 }
 // Keep short names as plain text. Unfold before measuring so a rotation can
 // restore the complete heading without changing the selected patient.
-function recordHeading(title, identity) {
+function recordHeading(title, identity, meta = null) {
   const group = title.parentElement, frame = group.parentElement;
   const display = el("button", null, "heading-reveal", icon("chevron"), {
     type: "button", hidden: true, "aria-label": "見出しをすべて表示", "aria-haspopup": "dialog",
-    "aria-describedby": `${title.id} ${identity.id}`,
+    "aria-describedby": [title.id, identity.id, meta?.id].filter(Boolean).join(" "),
   });
   group.append(display);
-  display.onclick = () => showHeading(title, identity, display);
+  display.onclick = () => showHeading(title, identity, display, {meta});
   return () => {
     if (!frame.offsetWidth) return;
     group.classList.remove("short-heading");
     const tall = identity.textContent && frame.scrollHeight > innerHeight * .26;
     const wrapped = (node, lines = 1) => node.getBoundingClientRect().height > lines * parseFloat(getComputedStyle(node).lineHeight) + 1;
     const longSheetName = frame.id === "page-head" && !$("patient-edit").hidden && wrapped(title, 2);
-    // Folding only shortens the title. A date or ID wrapping on its own stays
-    // fully visible and does not need a disclosure over a single-line title.
-    const short = Boolean(longSheetName || tall && wrapped(title));
+    // The chart may have room for the name but clip the reading or birth date beside it.
+    const clippedMeta = meta && identity.textContent && meta.scrollWidth > meta.clientWidth;
+    const short = Boolean(clippedMeta || longSheetName || tall && wrapped(title));
     group.classList.toggle("short-heading", short);
     if (!short && document.activeElement === display) title.focus({preventScroll: true});
     display.hidden = !short;
@@ -189,7 +192,7 @@ const touchTablet = globalThis.matchMedia?.("(min-width: 700px) and (max-width: 
 if (globalThis.ResizeObserver) {
   const blocks = ["site-header", "page-head", "page-sub", "patient-context", "error", "reader-age", "pipeline-band", "view-bar"].map($);
   const directoryTools = $("directory-tools"), patientForm = $("patient-form"), patientSearch = $("patient-search");
-  const fitPage = recordHeading($("patient-name"), $("patient-id"));
+  const fitPage = recordHeading($("patient-name"), $("patient-id"), $("patient-meta"));
   const fitDetail = recordHeading($("detail-title"), $("detail-position"));
   let previousFont;
   function fitReadingArea() {
@@ -321,7 +324,7 @@ if (globalThis.ResizeObserver) {
   const readingArea = new ResizeObserver(scheduleFit);
   for (const block of [...blocks, directoryTools, patientForm, $("heading-actions"), $("hc-modes"), $("detail-title").parentElement]) readingArea.observe(block);
   const headingText = new MutationObserver(scheduleFit);
-  for (const id of ["patient-name", "patient-id", "detail-title", "detail-position"]) {
+  for (const id of ["patient-name", "patient-id", "patient-meta", "detail-title", "detail-position"]) {
     headingText.observe($(id), {childList: true});
   }
   window.addEventListener("resize", () => {resizing = true; scheduleFit();});
