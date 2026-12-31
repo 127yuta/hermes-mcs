@@ -19,7 +19,8 @@ const DOCUMENT_PROBLEMS = {
   document_too_large: "文書全体が長すぎます。長い欄を短くしてください。",
   not_qualified: "この欄の保存やこの文書の確定には、必要な資格（確定では担当も）が要ります。資格を持つ職員が操作してください。",
 };
-const documentProblem = error => DOCUMENT_PROBLEMS[error?.code] || error?.message || "保存できませんでした。";
+const documentProblem = error => provisionDateErrorText(error) || DOCUMENT_PROBLEMS[error?.code] ||
+  error?.message || "保存できませんでした。";
 
 // Paper for a printed record: one table whose head rows the browser repeats on every printed page, so the
 // patient and the document number stay on page 2 without measuring heights. Text reaches the page only as textContent.

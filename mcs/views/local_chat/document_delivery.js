@@ -27,7 +27,9 @@ const documentPrinted = (version, printed) => documentVersionOf(version, printed
 function documentFacts(record, number = record.confirmed_version) {
   const recipient = record.header?.recipient;
   return [["患者", record.header?.patient?.name || `患者ID ${record.patient_id}`], ["文書", documentPaperTitle(record)],
-    ...(recipient ? [["宛先", documentRecipientText(recipient)]] : []), ["版", `確定 第${number}版`]];
+    ...(recipient ? [["宛先", documentRecipientText(recipient)]] : []),
+    ...(/^\d{4}-\d{2}-\d{2}$/.test(record.values?.visit_date || "") ? [["対象の訪問日", longDay(record.values.visit_date)]] : []),
+    ["版", `確定 第${number}版`]];
 }
 const outputBody = version => ({id: version.document_id, confirmed_version: version.confirmed_version,
   expected_version: version.version, expected_digest: version.digest});
@@ -340,9 +342,13 @@ function documentProvisionRow(row, data, owner, refresh, patientId, onReadError)
   // The recipient is the one in the heading of the version handed over, as it was confirmed.
   const recipient = row.recipient ? `宛先　${documentRecipientText(row.recipient)}` :
     row.recipient === null ? "宛先　確かめられません" : "";
-  const label = [longDay(row.provided_on), method, `確定 第${row.confirmed_version}版`, recipient].filter(Boolean).join(" ・ ");
+  const targetDay = row.provision_target_date ? `対象の訪問日　${longDay(row.provision_target_date)}` :
+    row.provided_date_state === "unknown" ? "対象の訪問日　確認できません" : "";
+  const label = [recordedDay(row.provided_on), method, `確定 第${row.confirmed_version}版`, recipient, targetDay]
+    .filter(Boolean).join(" ・ ");
   const item = el("li", null, "document-provision", {"data-provision-id": String(row.provision_id)},
     el("div", null, "", el("strong", label), ...(row.note ? [el("p", row.note, "hc-quiet")] : [])));
+  if (["before_visit", "unknown"].includes(row.provided_date_state)) item.append(chip("日付の確認が必要", "warn"));
   if (row.reverses != null) item.append(chip("打ち消しの記録", "muted"));
   else if (row.reversed) item.append(chip("打ち消し済み", "muted"));
   else {
@@ -358,7 +364,7 @@ function documentProvisionRow(row, data, owner, refresh, patientId, onReadError)
       }
       return task.submit({op: "document.provision-reverse", body: {id: row.provision_id},
         onDenied: error => onReadError?.(error, false),
-        review: {title: "この提供の記録を打ち消しますか", fields: [["渡した日", longDay(row.provided_on)], ["方法", method],
+        review: {title: "この提供の記録を打ち消しますか", fields: [["渡した日", recordedDay(row.provided_on)], ["方法", method],
           ["版", `確定 第${row.confirmed_version}版`], ["記録番号", String(row.provision_id)]],
         description: "元の記録を残して、打ち消しの記録を足します。", accept: "記録を打ち消す"},
         saved: "提供の記録を打ち消しました。"}, {guard: patientWriteGuard(patientId)});
@@ -446,7 +452,13 @@ function documentProvisionForm(record, version, data, {readVersion, onChanged, o
           fields: [...documentFacts(sent), ["方法", data.methods[values.method]],
           ["渡した日", longDay(values.provided_on)], ["メモ", values.note || "なし"]],
         description: "記録は上書きできません。誤って記録したときは、一覧から打ち消せます。", accept: "提供を記録"},
-        failure: documentDeliveryProblem, clearDraft: cleared, saved: "提供したことを記録しました。",
+        failure: error => {
+          const text = documentDeliveryProblem(error);
+          if (["provision_before_visit", "provision_date_unknown"].includes(error.code) &&
+              error.fields?.includes("provided_on")) issues.show([{input: date, text: provisionDateErrorText(error) || text}]);
+          return text;
+        },
+        clearDraft: cleared, saved: "提供したことを記録しました。",
         staleAction: "確定版の表示を更新する",
         staleNotice: "今回は記録を追加していません。「確定版の表示を更新する」を押してください。入力は残ります。"};
     }, {guard: patientWriteGuard(record.patient_id)});

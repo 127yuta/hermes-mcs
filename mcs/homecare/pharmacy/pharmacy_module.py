@@ -205,6 +205,7 @@ MODULE = Module(
                       "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
                       "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked",
                       "cause_already_linked", "office_profile_missing", "report_form_disabled",
+                      "provision_before_visit", "provision_date_unknown",
                       "report_form_replaced", "unconfirmed_instruction", *pharmacy_read_session.ERRORS}),
     # The finding kinds pharmacy_checks writes; stored by these strings, so they keep the ``pharmacy_`` spelling (#1025).
     check_rules={"pharmacy_weekly_limit": "週の訪問回数が目安を超過", "pharmacy_no_coverage": "保険の別が未登録",

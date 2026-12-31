@@ -120,7 +120,11 @@ function rxImpactDocument(area, item, detail, patient, current, reload) {
   })));
   for (const entry of detail.provisions) {
     const status = entry.reverses ? "提供記録を打ち消し" : entry.reversed ? "提供記録（打ち消し済み）" : "提供の記録";
-    area.append(el("p", [status, entry.provided_on, documentRecipientText(entry.recipient), postTime(entry.created_at)].join("　")));
+    const target = entry.provision_target_date ? "対象の訪問日 " + longDay(entry.provision_target_date) :
+      entry.provided_date_state === "unknown" ? "対象の訪問日 確認できません" : "";
+    const dateCheck = ["before_visit", "unknown"].includes(entry.provided_date_state) ? "日付の確認が必要" : "";
+    area.append(el("p", [status, entry.provided_on, target, dateCheck, documentRecipientText(entry.recipient),
+      postTime(entry.created_at)].filter(Boolean).join("　"), dateCheck ? "hc-caution" : ""));
   }
   for (const chart of detail.charts) {
     const status = !chart.mark ? "写した記録が見つかりません" : chart.changed ? "写した後に変更あり" : "写した記録あり";

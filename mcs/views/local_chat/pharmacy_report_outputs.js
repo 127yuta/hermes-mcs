@@ -335,7 +335,8 @@ function reportPrintGroup(rows, {canPrint, reload, setSaving, denied, showPaper}
           const check = checks[rows.indexOf(row)];
           check.checked = false;
           check.parentElement.querySelector("small").textContent = reportOutputState({
-            ...row, output_version: row.confirmed_version, message: row.provided_on ? "" : "提供の記録が見つかりません"});
+            ...row, output_version: row.confirmed_version,
+            message: row.provided_on ? "" : row.recorded_provided_on ? "日付の確認が必要" : "提供の記録が見つかりません"});
         }
         ready.clear();
         update();

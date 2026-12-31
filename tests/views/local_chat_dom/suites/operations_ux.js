@@ -1536,6 +1536,8 @@ async function checkElementAttributes() {
     const report = {report_id: 3, record_id: 4, patient_id: 1, version: 2, status: "confirmed", provided_on: ""};
     assert.match(sandbox.reportState(report), /提供の記録なし/);
     assert.match(sandbox.reportState({...report, provided_on: "2026-11-15"}), /記録済み/);
+    assert.match(sandbox.reportState({...report, provided_on: "2026-11-15", provided_date_state: "before_visit"}),
+      /提供日の確認が必要/);
     try {
       const doc = {...report, fields: [["宛先", "合成"]], source_version: 2, watermark: ""};
       sandbox.api = async (path, query) => {
@@ -1630,7 +1632,7 @@ async function checkElementAttributes() {
       assert.equal(attempts.at(-1)[1].expected_digest, reviewed.digest);
       assert.match(reviews.at(-1).fields.find(([key]) => key === "現在の訪問")[1], /中止.*第5版/);
       sandbox.hcPost = originalPost;
-      const confirmed = {...draft, status: "confirmed"};
+      const confirmed = {...draft, status: "confirmed", provision_target_date: "2026-11-14"};
       const loaded = reportDoc(confirmed, reportName);
       sandbox.api = async () => ({document: loaded});
       run("hc").meta.write_level = "read_only";
@@ -1679,6 +1681,17 @@ async function checkElementAttributes() {
       sandbox.reviewAction = async review => {reviews.push(review); return false;};
       await provision.onsubmit({preventDefault() {}});
       assert.match(reviews.at(-1).fields[0][1], /合成乙.*患者ID 1/);
+      assert.ok(reviews.at(-1).fields.some(([label, value]) => label === "対象の訪問日" && /2026年11月14日/.test(value)));
+      const note = provision.querySelector('[name="provided_note"]');
+      note.value = "  合成の拒否後に残すメモ  ";
+      sandbox.reviewAction = async review => {reviews.push(review); return true;};
+      sandbox.hcPost = async () => {throw Object.assign(new Error("合成の日付拒否"), {code: "provision_before_visit",
+        fields: ["provided_on"], provisionTargetDate: "2026-11-14"});};
+      await provision.onsubmit({preventDefault() {}});
+      assert.match(content(provision), /訪問日は11\/14です。提供日を確認してください。/);
+      assert.equal(day["aria-invalid"], "true");
+      assert.equal(provision.querySelector('[name="provided_method"]').value, "hand");
+      assert.equal(note.value, "  合成の拒否後に残すメモ  ");
       const provided = {...report, provided_on: "2026-11-15", provided_method: "hand"};
       const detail = sandbox.reportDetails(provided, reportData, reportDoc(provided, reportName), () => {});
       assert.match(content(detail), /報告を開いた時点/);

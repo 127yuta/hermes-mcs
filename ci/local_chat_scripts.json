@@ -319,10 +319,13 @@
     "pickList",
     "plannedVisitKinds",
     "printSheet",
+    "provisionDateErrorText",
+    "provisionTargetDay",
     "qualificationLabel",
     "readLinkedPost",
     "readPatientRoom",
     "recordActions",
+    "recordedDay",
     "refreshAfterWrite",
     "refreshNavBadges",
     "registerCard",
@@ -360,6 +363,7 @@
     "telLink",
     "todayReloadGuard",
     "updateAccountMenu",
+    "validCalendarDay",
     "visitChip",
     "visitContactState",
     "visitDefault",
@@ -2631,6 +2635,7 @@
      "patientRef",
      "patientWriteGuard",
      "recordActions",
+     "recordedDay",
      "registerSection",
      "siteToday"
     ],
@@ -6221,7 +6226,8 @@
     ],
     "homecare_registry.js": [
      "hc",
-     "longDay"
+     "longDay",
+     "provisionDateErrorText"
     ]
    },
    "needs_at_load": {}
@@ -6422,7 +6428,9 @@
      "hc",
      "longDay",
      "patientWriteGuard",
+     "provisionDateErrorText",
      "recordActions",
+     "recordedDay",
      "scopeAllowsPatient",
      "showPrintPreview",
      "siteToday"
@@ -9762,6 +9770,7 @@
      "documentIntent",
      "hc",
      "invalidatePatient",
+     "longDay",
      "patientScopeDenied",
      "scopeAllowsPatient"
     ],
@@ -11952,6 +11961,7 @@
      "invalidatePatient",
      "longDay",
      "patientWriteGuard",
+     "provisionDateErrorText",
      "scopeAllowsPatient",
      "scopeLeavePending",
      "siteToday"
@@ -12169,6 +12179,7 @@
      "ledgerIdentity",
      "longDay",
      "patientWriteGuard",
+     "provisionDateErrorText",
      "recordActions",
      "registerCard",
      "registerRecord",

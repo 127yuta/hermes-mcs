@@ -1900,6 +1900,8 @@ async function checkVisitPurposeHistory() {
     assert.equal(missing, true);
     assert.match(content(run("visitHistoryMarks")({record: "confirmed", report: "draft", provided: "none"})),
       /記録 確定.*報告 下書き.*提供 記録が見つからない/s);
+    assert.match(content(run("visitHistoryMarks")({record: "confirmed", report: "confirmed", provided: "date_check"})),
+      /提供 日付の確認が必要/);
   } finally {
     run("changedEditors.clear(); syncUnloadGuard()"); // the edited visit form was never saved
     sandbox.api = previous;

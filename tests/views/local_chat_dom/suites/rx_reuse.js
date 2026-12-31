@@ -325,7 +325,9 @@ async function automaticReportHistory() {
     premises: [], prescriptions: []};
   const items = [{...base, document_id: 4, confirmed_version: 1, latest: 2, provided_on: "2026-12-10"},
     {...base, document_id: 4, confirmed_version: null, latest: 2, provided_on: null}, {...base, report_id: 4, status: "confirmed"},
-    {...base, document_id: 5, target_id: 5, confirmed_version: null, latest: 0, provided_on: null}];
+    {...base, document_id: 5, target_id: 5, confirmed_version: null, latest: 0, provided_on: null},
+    {...base, document_id: 6, target_id: 6, confirmed_version: 1, latest: 1, provided_on: null,
+      recorded_provided_on: "2026-12-09", provided_date_state: "before_visit"}];
   const view = sandbox.hearingImpacts(1, {visit: 8, version: 1}, () => true, {choice: () => assert.fail("自動転記は手動引用ではない")});
   document.body.append(view);
   try {
@@ -334,6 +336,7 @@ async function automaticReportHistory() {
     view.open = true; await view.ontoggle();
     assert.match(content(view), /確定 第1版（旧版）/);
     assert.match(content(view), /2026-12-10 提供済み/);
+    assert.match(content(view), /2026-12-09 の提供の記録がありますが、日付の確認が必要です/);
     assert.match(content(view), /訪問記録からの自動転記/);
     assert.match(content(view), /下書きを作り直して/);
     assert.doesNotMatch(content(view), /undefined|外す引用/);

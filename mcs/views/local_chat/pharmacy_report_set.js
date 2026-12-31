@@ -7,6 +7,7 @@ const VISIT_REPORT_SET_STAGES = {draft: "下書き", correcting: "訂正中"};
 function visitReportSetStage(row) {
   if (row.status !== "confirmed") return VISIT_REPORT_SET_STAGES[row.status] || "状態を確認できない";
   if (row.provided_on) return `提供した（${row.provided_on}）`;
+  if (row.recorded_provided_on) return `提供日の確認が必要（${row.recorded_provided_on}）`;
   return row.confirmed_version > 0 && row.output_version === row.confirmed_version ? "出力した" : "確定済み";
 }
 function visitReportSetName(row) {
@@ -210,7 +211,7 @@ function visitReportSet({patientId, visitId, visitDate, visitCreatedAt, changed 
     const confirmed = current.filter(row => row.status === "confirmed" && row.confirmed_version > 0 && row.digest);
     provisions.update(confirmed);
     const state = JSON.stringify([hc.actor, hc.meta.write_level, hc.readOnly, current.map(row => [row.document_id, row.status, row.version, row.confirmed_version,
-      row.digest, row.provided_on, visitReportSetReasons(row, drafts.get(row.document_id))])]);
+      row.digest, row.provided_on, row.recorded_provided_on, row.provided_date_state, visitReportSetReasons(row, drafts.get(row.document_id))])]);
     if (state === drawn) return;
     drawn = state;
     confirmButton?.removeAttribute("aria-describedby");
@@ -346,7 +347,8 @@ function visitReportSet({patientId, visitId, visitDate, visitCreatedAt, changed 
 // An unknown result stops the run until the operator checks which writes succeeded.
 const visitReportRunName = target => target.name || (target.header?.recipient ? documentRecipientText(target.header.recipient) : "") ||
   `文書 ${target.document_id}`;
-async function visitReportRun(targets, request, {message, here, action, progress, done, unknown, recorded, skip, detached, onReadError}) {
+async function visitReportRun(targets, request, {message, here, action, progress, done, unknown, recorded, skip, detached, onReadError,
+    fieldProblem}) {
   const lines = el("ul", null, "visit-report-run");
   let completed = 0;
   message.replaceChildren(el("p", `${progress}…`), lines);
@@ -397,6 +399,7 @@ async function visitReportRun(targets, request, {message, here, action, progress
         message.focus();
         return null;
       }
+      fieldProblem?.(target, error);
       lines.append(el("li", `${name}：できませんでした（${documentProblem(error)}）`, "hc-caution"));
     } finally {
       trackEditor(message, false);
@@ -455,7 +458,7 @@ function visitReportProvisions({patientId, refresh, changed, valid, message, ava
         kept.row = row;
         kept.legend.textContent = visitReportSetName(row);
         kept.notice.textContent = notice(row);
-        kept.notice.hidden = !row.provided_on;
+        kept.notice.hidden = !row.provided_on && !row.recorded_provided_on;
         return kept;
       }
       const pick = el("input", null, "", {type: "checkbox", name: "provide", checked: !row.provided_on});
@@ -465,7 +468,7 @@ function visitReportProvisions({patientId, refresh, changed, valid, message, ava
       const id = `visit-report-provide-${index}-${++recordControlId}`;
       pick.id = id;
       const legend = el("legend", visitReportSetName(row));
-      const info = el("p", notice(row), "hc-quiet", {hidden: !row.provided_on});
+      const info = el("p", notice(row), "hc-quiet", {hidden: !row.provided_on && !row.recorded_provided_on});
       const set = el("fieldset", null, "hc-group", legend,
         el("label", null, "hc-field hc-check", {htmlFor: id}, pick, el("span", `確定 第${row.confirmed_version}版の提供を記録する`)),
         info,
@@ -482,7 +485,9 @@ function visitReportProvisions({patientId, refresh, changed, valid, message, ava
       ...entries.map(entry => entry.set), el("button", "記録内容を確認", "button button-primary", {type: "submit"}));
   }
   function notice(row) {
-    return row.provided_on ? `提供の記録があります（${row.provided_on}）。同じ日・方法の記録は重ねません。` : "";
+    if (row.provided_on) return `提供の記録があります（${row.provided_on}）。同じ日・方法の記録は重ねません。`;
+    if (row.recorded_provided_on) return `提供の記録があります（${row.recorded_provided_on}）が、日付の確認が必要です。`;
+    return "";
   }
   form.onsubmit = event => {event.preventDefault(); return submit().catch(fail);};
   async function submit() {
@@ -506,7 +511,8 @@ function visitReportProvisions({patientId, refresh, changed, valid, message, ava
     try {
       const choice = await reviewAction({title: `${chosen.length}通の提供を記録しますか`, owner: root,
         fields: chosen.map(entry => [visitReportSetName(entry.row),
-          `${methods[entry.method.value]} ・ ${longDay(entry.date.value)} ・ 確定 第${entry.row.confirmed_version}版`]),
+          `${methods[entry.method.value]} ・ ${longDay(entry.date.value)} ・ 確定 第${entry.row.confirmed_version}版` +
+          ` ・ 対象の訪問日 ${entry.row.provision_target_date ? longDay(entry.row.provision_target_date) : "確認できません"}`]),
         description: "宛先ごとに順に記録します。記録は上書きできません。誤って記録したときは、文書の提供の記録から打ち消せます。",
         accept: "提供を記録"});
       if (!here()) {if (root.isConnected) message.textContent = WRITE_GUARD_MOVED; return;}
@@ -523,7 +529,11 @@ function visitReportProvisions({patientId, refresh, changed, valid, message, ava
       const outcome = await visitReportRun(targets, target => ["document.provided",
         {id: target.document_id, confirmed_version: target.confirmed_version, expected_version: target.version, values: target.values},
         data => data?.record?.document_id === target.document_id && data.record.confirmed_version === target.confirmed_version],
-      {message, here, unknown, recorded, onReadError, action: "提供記録", progress: "提供を記録しています", done: "記録しました"});
+      {message, here, unknown, recorded, onReadError, action: "提供記録", progress: "提供を記録しています", done: "記録しました",
+        fieldProblem: (target, error) => {
+          const text = provisionDateErrorText(error);
+          if (text && error.fields?.includes("provided_on")) problems.show([{input: target.entry.date, text}]);
+        }});
       if (!outcome) return;
       changed();
       await refresh();

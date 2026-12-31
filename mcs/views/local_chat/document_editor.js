@@ -378,9 +378,12 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
     const provisionNotes = [];
     if (Array.isArray(provisions) && currentConfVer != null) {
       const active = provisions.filter(row => !row.reversed && row.reverses == null);
-      const daysOf = edition => [...new Set(active.filter(row => row.confirmed_version === edition).map(row => row.provided_on))].sort();
+      const validProvision = row => !["before_visit", "unknown"].includes(row.provided_date_state);
+      const dateCheck = active.filter(row => !validProvision(row));
+      const valid = active.filter(validProvision);
+      const daysOf = edition => [...new Set(valid.filter(row => row.confirmed_version === edition).map(row => row.provided_on))].sort();
       const days = daysOf(currentConfVer), listed = workReview.providedOn;
-      const older = Math.max(0, ...active.map(row => row.confirmed_version).filter(edition => edition < currentConfVer));
+      const older = Math.max(0, ...valid.map(row => row.confirmed_version).filter(edition => edition < currentConfVer));
       const events = workReview.provisionEvents;
       const historyChanged = sameEdition && Number.isSafeInteger(events) && events >= 0 &&
         provisions.filter(row => row.confirmed_version === currentConfVer).length !== events;
@@ -400,6 +403,10 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
       provisionNotes.push(days.length ? `現在の提供の記録: 確定 第${currentConfVer}版（${days.join("、")}）` : older ?
         `現在の提供の記録: 旧版（確定 第${older}版・${daysOf(older).join("、")}）のみ。確定 第${currentConfVer}版の提供の記録はまだありません` :
         `確定 第${currentConfVer}版の提供の記録はまだありません`);
+      if (dateCheck.length) {
+        const dates = [...new Set(dateCheck.map(row => row.provided_on))].sort();
+        provisionNotes.push(`日付の確認が必要な提供の記録があります（${dates.join("、")}）`);
+      }
     }
     if (!changes.length) return;
     const summary = el("div", null, "document-worklist-updated",
