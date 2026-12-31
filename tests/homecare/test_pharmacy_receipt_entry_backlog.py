@@ -181,6 +181,11 @@ def test_page_order_scope_auth_revision_and_constant_query_count(world):
     assert {row["patient_id"] for row in scoped["items"]} == {patient}
     assert scoped["counts"]["patients"] == 1
     assert read(db, clerk, allowed=set())["items"] == []
+    person_scope = read(db, clerk, {"scope": "person:" + str(patient)})
+    assert len(person_scope["items"]) == 27 and not person_scope["more"]
+    assert {row["patient_id"] for row in person_scope["items"]} == {patient}
+    other_scope = read(db, clerk, {"scope": "person:" + str(other_patient)})
+    assert other_scope["items"] and {row["patient_id"] for row in other_scope["items"]} == {other_patient}
 
     unassigned = read(db, clerk)
     assert unassigned["items"][49]["receipt_id"] == boundary["receipt_id"]

@@ -367,7 +367,7 @@ function receiptBacklogValid(data) {
 }
 
 async function receiptBacklogPage(filter, offset, options = {}) {
-  const params = {actor: hc.actor, offset};
+  const params = {actor: hc.actor, offset, scope: hc.scope || "all"};
   if (filter) params.assignment = filter;
   return receiptBacklogValid(await api("hc/pharmacy/receipts.entry-backlog", params, options));
 }

@@ -4,6 +4,7 @@ import time
 
 import homecare_links
 import homecare_profiles
+import homecare_scope
 from homecare_records import (InvalidFields, calendar_date, clock_time, get, page, page_offset, record_id,
                               require_actor, require_same_version, text_field, unknown_fields)
 from homecare_store import Conflict, audit
@@ -257,7 +258,7 @@ def entry_backlog(db, params, *, allowed, actor_context):
     if session.get("auth_method") != "session" or not positive(session.get("staff_id")):
         raise ValueError("auth_required")
     actor = session["staff_id"]
-    if set(params) - {"actor", "offset", "assignment"}:
+    if set(params) - {"actor", "offset", "assignment", "scope"}:
         raise ValueError("bad_request")
     if "actor" in params and record_id(params["actor"]) != actor:
         raise ValueError("auth_required")
@@ -267,7 +268,9 @@ def entry_backlog(db, params, *, allowed, actor_context):
         raise ValueError("bad_request")
     require_actor(db, actor)
     offset = page_offset(params)
-    clause, args = homecare_links.scope_clause(db, allowed, "r.patient_id")
+    selected = homecare_links.compose_scope(homecare_links.in_scope_patient_ids(db, allowed),
+                                            homecare_scope.visit_filter(db, params.get("scope", "all"), actor=actor))
+    clause, args = homecare_links.patients_clause(selected, "r.patient_id")
     rows = [dict(row) for row in db.execute(
         "SELECT r.receipt_id,r.patient_id,p.name AS patient_name,r.channel,r.received_at,r.visit_id,"
         "r.institution,r.prescriber,r.issued_on,r.prescription_id,r.version AS receipt_version,r.cancelled_at,"

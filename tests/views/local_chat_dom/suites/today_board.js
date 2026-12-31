@@ -1029,8 +1029,8 @@ async function checkReceiptBacklogRow() {
     const main = tasks.querySelector(".rx-entry-backlog-open");
     assert.match(content(main), /入力待ち 4枚/);
     assert.match(content(main), /自分 2枚・担当なし 1枚・訪問なし 1枚/);
-    assert.deepEqual(h.reads("hc/pharmacy/receipts.entry-backlog").map(params => [params.actor, params.assignment, params.offset]),
-      [[1, undefined, 0]]);
+    assert.deepEqual(h.reads("hc/pharmacy/receipts.entry-backlog").map(params => [params.actor, params.assignment, params.offset, params.scope]),
+      [[1, undefined, 0, "all"]]);
     await main.onclick();
     assert.equal(JSON.stringify(h.moves.at(-1)), JSON.stringify(["pharmacy.office", {receiptBacklog: {filter: "mine", origin: "today"}}]));
     await button(tasks, "訪問なし 1件").onclick();
