@@ -153,9 +153,10 @@ function documentBundlePrint(rows, {load, read = api, closed = null, onReadError
       const pending = {versions, current: () => print.isConnected && wanted()};
       const finish = error => {
         if (!choice || choice.pending !== pending) return;
-        choice.pending = null;
         // Preserve the refusal or read-back action until the operator responds to it.
-        if (!error || !action.controls.disabled) lockSelection?.(false);
+        if (error && action.controls.disabled && pending.current()) return;
+        choice.pending = null;
+        lockSelection?.(false);
         if (!error && pending.current()) pending.redraw?.();
       };
       return {op: "document.output-bundle", body: documentOutputRequest("document.output-bundle", {documents}),
@@ -167,6 +168,12 @@ function documentBundlePrint(rows, {load, read = api, closed = null, onReadError
           return error => {if (error || !pending.current()) finish(error);};
         },
         onDenied: error => onReadError?.(error, false),
+        onReadBack: () => {
+          if (!pending.current() || choice?.pending && choice.pending !== pending) return;
+          // Only the operator's own read-back can replace an unresolved output with a new action.
+          if (choice) choice.pending = null;
+          return load();
+        },
         review: {title: `${versions.length}件をまとめて印刷しますか`, fields: [["患者", patient], ...versions.map(version => [
           documentPaperTitle(version), [documentRecipientText(version.header?.recipient), `確定 第${version.confirmed_version}版`,
             `文書 ${version.document_id}`].filter(Boolean).join(" ・ ")])],

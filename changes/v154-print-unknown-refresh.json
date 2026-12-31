@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "印刷記録の結果を確認するまで重複操作を防ぐ",
+  "summary": "まとめて印刷した結果が分からないとき、別の報告書の提供状況が更新されても結果確認の案内を残します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "同じ確定版の一覧が更新されても、画面を更新して確認するまで再度の出力操作はできません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/document_delivery.js",
+    "tests/views/local_chat_dom/suites/documents.js"
+  ]
+}

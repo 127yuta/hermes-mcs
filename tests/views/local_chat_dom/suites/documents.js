@@ -6549,7 +6549,7 @@ async function checkVisitReportSetFollowsOneDocument() {
 }
 
 async function checkVisitReportSetPendingPrint() {
-  for (const change of ["provision", "edition", "permission"]) await withReportMaker(async h => {
+  for (const change of ["provision", "unknown", "edition", "permission"]) await withReportMaker(async h => {
     const confirmed = {status: "confirmed", version: 3, confirmed_version: 1, message: ""};
     h.status = [setRow({...confirmed, digest: "合成1"}), setRow({...confirmed, digest: "合成2", document_id: 15,
       recipient_kind: "caremanager", recipient: "合成 居宅", organization_id: 6})];
@@ -6576,6 +6576,7 @@ async function checkVisitReportSetPendingPrint() {
         return {record: {document_id: body.id, confirmed_version: body.confirmed_version}};
       }
       if (h.posts.length === 1) await wait;
+      if (change === "unknown") throw Object.assign(new Error("合成の応答不明"), {code: "outcome_unknown"});
       return {records: body.documents.map(({id}) => ({...version(id), output_id: id}))};
     };
     const results = madeAnswer({record_id: 70}).record.results.map(row => ({...row, state: "kept", status: "confirmed"}));
@@ -6598,6 +6599,22 @@ async function checkVisitReportSetPendingPrint() {
         assert.equal(print(), trigger);
         assert.match(content(set), /出力を記録しています/);
         await print().onclick();
+      } else if (change === "unknown") {
+        // The other report's provision arrives after the output lost its response.
+        release();
+        await recording;
+        const recover = button(set, "画面を更新する");
+        assert.ok(recover);
+        h.status[0].provided_on = "2026-06-18";
+        await set.refresh();
+        assert.match(content(set), /提供した（/);
+        assert.ok(set.contains(recover));
+        await print().onclick();
+        assert.equal(h.posts.length, 1);
+        await recover.onclick();
+        await settle();
+        assert.notEqual(print(), trigger);
+        assert.ok(!set.contains(recover));
       } else if (change === "edition") {
         Object.assign(h.status[1], {version: 5, confirmed_version: 2, digest: "合成の新版"});
         await set.refresh();
