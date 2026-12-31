@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "患者コンテキスト品質確認の内部整理",
+  "summary": "患者コンテキストの表示、更新、品質確認の動作は変わりません。概況修復で使う判定の分類を同じ責務の内部処理へ集約し、重複した分岐だけを整理しました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "不支持・重要欠落・判定不能・保持の分類規則と公開可否の判定は従来どおりです。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_quality_receipts.py",
+    "mcs/patients/patient_context_quality_controller.py",
+    "mcs/patients/patient_context_refresh_readiness.py"
+  ],
+  "meaning_contract": "unchanged"
+}

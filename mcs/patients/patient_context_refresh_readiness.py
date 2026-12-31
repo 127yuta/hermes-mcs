@@ -66,19 +66,13 @@ def _summary_repair_publication(db, pid, cfg, doc, meta, captured, assessment, r
         answers = patient_context_quality_receipts._quality_answers(db, pid, original['audit_key'], page)
         if set(answers) != set(page):
             return False
-        for fid in page:
-            answer = answers[fid]
-            choice = answer['choice']
-            if choice == 'ambiguous':
-                return False
-            if fid in selected and choice in ('not_supported', 'contradicts'):
-                rejected.add(fid)
-                failures.append({'fact_id': fid, 'code': choice})
-            elif fid not in selected and choice == 'important_missing':
-                missing.add(fid)
-                failures.append({'fact_id': fid, 'code': choice})
-            elif choice != ('supports' if fid in selected else 'omission_ok'):
-                return False
+        finding_status, found = patient_context_quality_receipts._summary_answer_findings(answers, selected, fact_ids=page)
+        if finding_status is not None:
+            return False
+        page_failures, page_missing, page_rejected = found
+        failures.extend(page_failures)
+        missing.update(page_missing)
+        rejected.update(page_rejected)
     new_ids = candidate['fact_ids']
     allowed = selected | missing
     if not failures or not missing <= set(new_ids) or rejected & set(new_ids) or not set(new_ids) <= allowed:

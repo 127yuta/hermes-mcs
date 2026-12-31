@@ -78,18 +78,13 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
             answers = patient_context_quality_receipts._quality_answers(reader.db, pid, identity["audit_key"], ids[offset:offset + 12])
             if set(answers) != set(ids[offset:offset + 12]):
                 return "deferred", None
-            for fact_id, answer in answers.items():
-                choice = answer["choice"]
-                if choice == "ambiguous":
-                    return "failed", None
-                if fact_id in selected and choice in ("not_supported", "contradicts"):
-                    rejected.add(fact_id)
-                    failures.append({"fact_id": fact_id, "code": choice})
-                elif fact_id not in selected and choice == "important_missing":
-                    missing.add(fact_id)
-                    failures.append({"fact_id": fact_id, "code": choice})
-                elif choice != ("supports" if fact_id in selected else "omission_ok"):
-                    return "held", None
+            finding_status, found = patient_context_quality_receipts._summary_answer_findings(answers, selected)
+            if finding_status is not None:
+                return finding_status, None
+            page_failures, page_missing, page_rejected = found
+            failures.extend(page_failures)
+            missing.update(page_missing)
+            rejected.update(page_rejected)
         return None, (failures, missing, rejected)
 
     (status, evidence), receipt_fence = patient_context_quality_receipts._quality_read(ledger, deadline, read_failures)
