@@ -1,10 +1,12 @@
 """Resident-screen human-approval operations: preview, confirm, receipt lookup and the requests read.
 
 Synthetic only — a real ledger and its published snapshot, never any live data."""
+from contextlib import contextmanager
 import json
 import sqlite3
 import time
 import uuid
+from urllib.parse import quote
 
 import pytest
 
@@ -230,6 +232,162 @@ def test_request_reads_do_not_treat_a_withdrawn_post_as_unchanged(env, tmp_path)
         status, raw = call(env.server, "GET", "/api/" + path, cookie=env.cookie)
         assert status == 200
         assert [(r["request_id"], r["source_state"]) for r in json.loads(raw)["items"]] == [(1, "source_missing")]
+
+
+def _publish_request_rows(env, tmp_path, count):
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        store.db.execute("DELETE FROM requests")
+        for request_id in range(1, count + 1):
+            due_date = None if request_id > 100 or count <= 100 and request_id % 7 == 0 else f"2027-01-{request_id % 5 + 1:02d}"
+            assignee = "合成 薬剤師" if request_id % 3 == 0 else "別 職員"
+            status = "open" if request_id % 5 else "in_progress"
+            store.db.execute(
+                "INSERT INTO requests(request_id,project_id,source_message_id,source_hash,title,assignee,due_date,"
+                "status,revision,created_at,updated_at) VALUES(?,1,100,?,?,?,?,?,1,?,?)",
+                (request_id, HASH1, f"合成依頼{request_id}", assignee, due_date, status, 1000 + request_id, 1000 + request_id))
+    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    store.close()
+
+
+def _expected_request_order(count, *, active=True, mine=False):
+    rows = []
+    for request_id in range(1, count + 1):
+        due_date = None if request_id > 100 or count <= 100 and request_id % 7 == 0 else f"2027-01-{request_id % 5 + 1:02d}"
+        status = "open" if request_id % 5 else "in_progress"
+        if active and status not in ("open", "in_progress"):
+            continue
+        if mine and request_id % 3:
+            continue
+        rows.append((request_id, due_date))
+    return [request_id for request_id, _due in sorted(rows, key=lambda row: (row[1] is None, row[1] or "", -row[0]))]
+
+
+def _request_page(env, query):
+    status, raw = call(env.server, "GET", "/api/ops/requests-all?" + query, cookie=env.cookie)
+    return status, json.loads(raw)
+
+
+def _request_ids(env, query, *, limit=100):
+    items, cursor, lengths = [], None, []
+    for _page in range(20):
+        page_query = query + f"&limit={limit}"
+        if cursor:
+            page_query += "&cursor=" + quote(cursor, safe="")
+        status, result = _request_page(env, page_query)
+        assert status == 200
+        assert result["truncated"] is bool(result["next_cursor"])
+        items.extend(result["items"])
+        lengths.append(len(result["items"]))
+        cursor = result["next_cursor"]
+        if not cursor:
+            return [row["request_id"] for row in items], lengths
+    raise AssertionError("request pages did not finish")
+
+
+def test_requests_all_pages_follow_the_same_due_date_order_without_gaps(env, tmp_path):
+    expected_lengths = {0: [0], 1: [1], 99: [99], 100: [100], 101: [100, 1], 200: [100, 100], 201: [100, 100, 1]}
+    for count in (0, 1, 99, 100, 101, 200, 201):
+        _publish_request_rows(env, tmp_path, count)
+        ids, lengths = _request_ids(env, "status=active")
+        assert ids == _expected_request_order(count)
+        assert len(ids) == len(set(ids))
+        assert lengths == expected_lengths[count]
+
+
+def test_requests_all_active_pages_exclude_a_cancelled_row(env, tmp_path):
+    _publish_request_rows(env, tmp_path, 101)
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        store.db.execute("UPDATE requests SET status='cancelled' WHERE request_id=1")
+    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    store.close()
+    ids, _lengths = _request_ids(env, "status=active")
+    assert ids == [request_id for request_id in _expected_request_order(101) if request_id != 1]
+    status, cancelled = _request_page(env, "status=cancelled&limit=100")
+    assert status == 200 and [row["request_id"] for row in cancelled["items"]] == [1]
+
+
+def test_requests_all_uniform_assignee_pages_match_the_reported_boundary(env, tmp_path):
+    _publish_request_rows(env, tmp_path, 201)
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        store.db.execute("UPDATE requests SET assignee='合成 薬剤師',due_date='2027-01-10',status='open'")
+    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    store.close()
+
+    status, first = _request_page(env, "status=active&mine=1&limit=100")
+    assert status == 200 and first["truncated"] is True
+    assert [row["request_id"] for row in first["items"]] == list(range(201, 101, -1))
+    status, second = _request_page(env, "status=active&mine=1&limit=100&cursor=" + quote(first["next_cursor"], safe=""))
+    assert status == 200 and second["truncated"] is True
+    assert [row["request_id"] for row in second["items"]] == list(range(101, 1, -1))
+    status, third = _request_page(env, "status=active&mine=1&limit=100&cursor=" + quote(second["next_cursor"], safe=""))
+    assert status == 200 and third["truncated"] is False
+    assert [row["request_id"] for row in third["items"]] == [1]
+
+    status, wide = _request_page(env, "status=active&mine=1&limit=200")
+    assert status == 200 and wide["truncated"] is True
+    assert [row["request_id"] for row in wide["items"]] == list(range(201, 1, -1))
+    status, last = _request_page(env, "status=active&mine=1&limit=200&cursor=" + quote(wide["next_cursor"], safe=""))
+    assert status == 200 and last["truncated"] is False
+    assert [row["request_id"] for row in last["items"]] == [1]
+
+
+def test_requests_all_assignee_filter_pages_without_skipping_mismatched_rows(env, tmp_path):
+    _publish_request_rows(env, tmp_path, 201)
+    ids, lengths = _request_ids(env, "status=active&mine=1", limit=10)
+    assert ids == _expected_request_order(201, mine=True)
+    assert len(ids) == len(set(ids)) and lengths[-1] <= 10
+    explicit, _lengths = _request_ids(env, "status=active&assignee=" + quote("合成 薬剤師"), limit=10)
+    assert explicit == ids
+
+
+def test_requests_all_pages_keep_one_snapshot_query_per_page(env, tmp_path, monkeypatch):
+    _publish_request_rows(env, tmp_path, 201)
+    statements = []
+    original = chat.ChatHandler._view
+
+    @contextmanager
+    def counting_view(handler):
+        with original(handler) as view:
+            view.db.set_trace_callback(statements.append)
+            yield view
+
+    monkeypatch.setattr(chat.ChatHandler, "_view", counting_view)
+    _ids, lengths = _request_ids(env, "status=active")
+    reads = [sql for sql in statements if "FROM requests r" in sql]
+    assert len(reads) == len(lengths) == 3
+    assert all("JOIN patients p" in sql and "LEFT JOIN messages m" in sql for sql in reads)
+
+    statements.clear()
+    _ids, lengths = _request_ids(env, "status=active&mine=1", limit=10)
+    reads = [sql for sql in statements if "FROM requests r" in sql]
+    assert len(reads) == len(lengths) == 7
+
+
+def test_requests_all_continuation_is_bound_to_filters_scope_and_snapshot(env, tmp_path):
+    _publish_request_rows(env, tmp_path, 201)
+    status, first = _request_page(env, "status=active&limit=100")
+    assert status == 200 and first["next_cursor"]
+    cursor = quote(first["next_cursor"], safe="")
+    for changed in ("status=open&limit=100", "status=active&mine=1&limit=100", "status=active&limit=50"):
+        status, result = _request_page(env, changed + "&cursor=" + cursor)
+        assert (status, result) == (400, {"error": "cursor_scope_or_generation_changed"})
+    env.server.allowed = {1}
+    status, result = _request_page(env, "status=active&limit=100&cursor=" + cursor)
+    assert (status, result) == (400, {"error": "cursor_scope_or_generation_changed"})
+    env.server.allowed = None
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        store.db.execute("UPDATE requests SET status='cancelled' WHERE request_id=1")
+    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    store.close()
+    status, result = _request_page(env, "status=active&limit=100&cursor=" + cursor)
+    assert (status, result) == (400, {"error": "cursor_scope_or_generation_changed"})
+    for malformed in ("x", quote("AAAA.x", safe="")):
+        status, result = _request_page(env, "status=active&limit=100&cursor=" + malformed)
+        assert (status, result) == (400, {"error": "bad_request"})
 
 
 def test_receipt_query_is_audited_even_when_pending_and_fail_closed(env, tmp_path):
