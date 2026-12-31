@@ -1712,7 +1712,8 @@ async function checkCoopContactDeliveryReviewAndGuards() {
 async function checkCooperationScreens() {
   const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
   if (!run("Boolean(hc.modules.pharmacy)")) return;
-  const originalApi = sandbox.api;
+  const originalApi = sandbox.api, home = run("hc");
+  const {enabled, meta, officeWide} = home;
   try {
     await checkCoopEnrollmentDefault();
     await checkCoopContactDelivery();
@@ -1720,10 +1721,13 @@ async function checkCooperationScreens() {
     await checkCoopDraftRaces();
     await checkCoopCaseReadiness();
     await checkCoopPanels(run, main);
-  } finally {sandbox.api = originalApi;}
+  } finally {
+    Object.assign(home, {enabled, meta, officeWide});
+    sandbox.api = originalApi;
+  }
 }
 async function checkCoopPanels(run, main) {
-  run('hc.enabled = true; hc.meta.modules = [{name: "pharmacy"}]; hc.officeWide = true');
+  run('hc.enabled = true; hc.meta = {...hc.meta, modules: [{name: "pharmacy"}]}; hc.officeWide = true');
   assert.equal(Boolean(run('hcScreens.items["pharmacy.cooperation"].available()')), true, "the cooperation screen is reachable with the module on");
   const requested = {case_id: 3, patient_id: 1, patient_name: "合成 花子", status: "requested", requested_at: "", reason: "合成の代行依頼"};
   sandbox.api = async (kind, params) => {
@@ -1886,7 +1890,6 @@ async function checkCoopPanels(run, main) {
     cooperation_profile: {medical_narcotics: 1, narcotics_note: "合成の注意"}, cooperation_cases: [{status: "accepted", reason: "合成の代行"}],
     cooperation_events: []}, go);
   assert.match(content(sheet), /在宅協力薬局: 利用中（開始手続きの記録あり）[\s\S]*医療用麻薬あり（合成の注意）[\s\S]*代行案件: 引受け・合成の代行/);
-  run("hc.meta.modules = []; hc.enabled = false");
 }
 // The pharmacy office screen: nothing is dropped silently, a cut list says so, and every row names a prescription the
 // way the office reads it. Out-of-range rows keep the name hidden and offer the way back after switching to 全体.

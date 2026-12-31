@@ -924,7 +924,9 @@ async function checkOfficePrescriptionLinks() {
 async function checkMissingStartAfterCancel() {
   const h = rxWorkspaceHarness({pharmacist: true});
   try {
-    const current = rxPreviousRecord({lines: [rxElectronicLine()], rp_numbers: [1], prep_groups: [], mixes: [],
+    const lines = [rxElectronicLine(), rxElectronicLine("合成錠乙", {rp_no: 2, drug_code: "690000002",
+      started_on: "2026-11-20", ended_on: "2026-11-26"})];
+    const current = rxPreviousRecord({lines, rp_numbers: [1, 2], prep_groups: [], mixes: [],
       period_confirmed_at: null, period_confirmed_by: null});
     const form = h.run("rxForm")(1, current, () => assert.fail("cancelled"));
     document.body.append(form);
