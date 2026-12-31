@@ -1522,7 +1522,59 @@ async function packetSelectedHistory() {
   });
 }
 
+async function countedReference() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const visit = {patient_id: 1, visit_id: 3, version: 4, staff_id: 1, visit_date: "2026-12-24"};
+    const rxTarget = {digest: "b".repeat(64), prescription_id: 4, prescription_version: 2, position: 1,
+      drug_name: "合成参照錠", drug_code: "690000002", direction: {form: "1"}, dosage: {amount: "2", unit: "錠"}};
+    const itemTarget = {digest: "c".repeat(64), item_key: 7, item_version: 2, drug_name: "合成参照残薬"};
+    const base = {patient_id: 1, visit_id: 3, current: true, version: 1, starts_on: "2026-12-21",
+      ends_on: "2026-12-23", timing: "morning", place_kind: "bag", source: "direct", observed_at: "2026-12-21",
+      result: "set", actor_name: "合成職員", created_at: 1700000000, visit_date: "2026-12-24", recorded_visit_date: "2026-12-24"};
+    const rows = [
+      {...base, observation_id: 10, place: "残薬へ直接記録", targets: [itemTarget]},
+      {...base, observation_id: 11, place: "処方行へ記録", targets: [rxTarget]},
+      {...base, observation_id: 12, place: "両方を対象にした観察", targets: [itemTarget, rxTarget]},
+      {...base, observation_id: 13, place: "処方の別行", targets: [{...rxTarget, position: 2}]},
+      {...base, observation_id: 14, place: "残薬の前版", stale: true, targets: [{...itemTarget, item_version: 1, stale: true}]},
+      {...base, observation_id: 15, place: "処方の前版", stale: true, targets: [{...rxTarget, prescription_version: 1, position: 2, stale: true}]},
+      {...base, observation_id: 16, place: "別の処方", targets: [{...rxTarget, prescription_id: 8}]},
+      {...base, observation_id: 17, place: "現行残薬と処方前版", targets: [itemTarget, {...rxTarget, prescription_version: 1, stale: true}]},
+      {...base, observation_id: 18, place: "残薬前版と現行処方", targets: [{...itemTarget, item_version: 1, stale: true}, rxTarget]}
+    ];
+    const data = {patient_id: 1, items: rows, visits: [visit], targets: [itemTarget, rxTarget],
+      groups: rows.map(row => ({ids: [row.observation_id], ...row}))};
+    h.answers[route] = data;
+    const target = {item_key: 7, version: 2, prescription_target: {prescription_id: 4, version: 2, position: 1}};
+    const panel = run("pharmacyHomeObservations")(1, () => true, {visit, target});
+    panel.open = true; await panel.ontoggle();
+    assert.equal(h.reads.length, 1, "the reference uses the same observation read");
+    assert.match(content(panel), /絞り込み.*合成参照残薬/s);
+    assert.match(content(panel), /参照.*合成参照錠.*現物確認も表示/s);
+    for (const label of ["残薬へ直接記録", "処方行へ記録", "両方を対象にした観察"]) assert.match(content(panel), new RegExp(label));
+    for (const label of ["処方の別行", "別の処方"]) assert.doesNotMatch(content(panel), new RegExp(label));
+    assert.equal((content(panel).match(/観察 12 ・ 第1版/g) || []).length, 1, "one observation is not duplicated");
+    for (const id of [17, 18]) assert.equal((content(panel).match(new RegExp("観察 " + id + " ・ 第1版", "g")) || []).length, 1,
+      "a current match is not repeated as a previous edition");
+    assert.equal(sandbox.homeMatches(rxTarget, target), false, "the counted item itself does not become the prescription line");
+    assert.equal(sandbox.homeReferenceMatches(rxTarget, target), true, "the confirmed counting reference is visible");
+    assert.equal(sandbox.homeReferenceMatches(rxTarget, {...target, prescription_target: {prescription_id: 4, version: 2}}), false,
+      "an incomplete line reference is ignored");
+    const itemHistory = find(panel, n => n.tagName === "details" && n.firstChild.textContent === "この残薬の以前の版");
+    const rxHistory = find(panel, n => n.tagName === "details" && n.firstChild.textContent.includes("参照した処方の以前の版"));
+    assert.match(content(itemHistory), /残薬の前版/);
+    assert.match(content(rxHistory), /現在の行との対応は未確認.*処方の前版/s);
+    find(panel, n => n.tagName === "button" && n.textContent === "新しい観察を記録").onclick();
+    await settle();
+    const checked = findAll(panel, n => n.name === "target" && n.checked);
+    assert.equal(checked.length, 1, "the reference does not widen the direct observation target");
+    assert.equal(checked[0].value, itemTarget.digest);
+  } finally {sandbox.stopPatientReads(); h.restore();}
+}
+
 module.exports = [whenPharmacy(collected("1585 separate observation editions, visits and operators", observations)),
+  whenPharmacy(collected("1972 a counted residual references its exact prescription observation without merging targets", countedReference)),
   whenPharmacy(collected("1585 a save acknowledgement belongs to its original operator and read-back", savedObservation)),
   whenPharmacy(collected("1778 record only the witnessed subset and preserve its editions through cancellation", packetHistory)),
   whenPharmacy(collected("1778 a changed scope never carries a packet into a new observation or legacy server", packetScope)),
