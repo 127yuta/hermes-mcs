@@ -338,6 +338,25 @@ def test_prepare_read_matches_inquiry_scope_without_writing(tmp_path):
             w.read_zero(**{**params, "inquiry_version": answered["version"] + 1})
 
 
+def test_prepare_read_http_params_cover_browser_contract(tmp_path):
+    # ブラウザーは件名・版・反映範囲をURLのクエリで送る。許可欄に無いと照合欄だけが開かない。
+    from urllib.parse import urlencode
+
+    import local_chat_homecare
+
+    with closing(kit.connect(tmp_path / "ledger.db")) as db, _world(db) as w:
+        source = w.create("2026-11-09", [_drug("A"), _drug("B", 2)])
+        target = w.create("2026-12-07", [_drug("B")])
+        answered = _answered_inquiry(w, source)
+        query = urlencode({"patient": w.pid, "part": "prepare", "inquiry": answered["inquiry_id"],
+                           "inquiry_version": answered["version"], "prescription": target["prescription_id"],
+                           "prescription_version": target["version"], "reflected_scope": "合成薬Aのみ",
+                           "actor": w.actor, "scope": "all"})
+        params = local_chat_homecare._read_params("pharmacy/zero-dispense-adjustments", query)
+        found = homecare_api.read(db, "pharmacy/zero-dispense-adjustments", params, registry=kit.REGISTRY, allowed=None)
+        assert found["available"] is True and len(found["candidates"]) == 1
+
+
 def test_prepare_keeps_source_line_when_target_reuses_position_and_distinguishes_strength(tmp_path):
     with closing(kit.connect(tmp_path / "ledger.db")) as db, _world(db) as w:
         five = line("合成薬A 5mg", 1, drug_code="690000101", amount="1", days=28, per_day=1, timings=["morning"])
