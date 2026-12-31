@@ -1,0 +1,328 @@
+"""#1735 C02・C03 に頓用、混合、注射を1種類ずつ重ね、薬剤師の変更確認を常駐画面の職員セッションで通す。すべて合成。
+
+通信ソケットを開かず、常駐画面の HTTP 処理にセッション Cookie と CSRF を渡す。画面の操作と認証基盤は確かめない。
+処方は手入力だけで、処方せんQR・お薬手帳QRは通さない。交付案21日を渡す公開APIはないので、そこだけは
+サーバーの照合関数を読取りで呼ぶ(保存しない試算値)。重ねる薬の処方量・配合量は一度も変えない。"""
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+from unittest import TestCase
+from unittest.mock import patch
+import uuid
+
+import homecare_links
+import homecare_testkit as kit
+import pharmacy_prescriptions as prescriptions
+import pharmacy_residual_reconciliation as reconciliation
+import rx_timeline_cases as catalog
+from rx_testkit import line
+from test_pharmacy_regular_history import _Routes
+
+ROOM = 11
+DAY, END = "2027-01-04", "2027-01-31"
+CODES = {"A": "690000001", "B": "690000002", "Z": "690000791"}
+
+
+def _instruction(kind, scope, number, **value):
+    return {"kind": kind, "targets": [{"scope": scope, "number": number}], "origin": {"kind": "manual"},
+            "status": "confirmed", "value": value}
+
+
+def _grams(amount, meaning="preparation"):
+    return {"amount": str(amount), "unit": "g", "basis": "product", "meaning": meaning}
+
+
+def _overlay(kind, rp_no, position):
+    """重ねる行・混合・指示。``position`` は重ねる先頭の行の番号。"""
+    if kind == "頓用":
+        rows = [line("合成頓用薬", rp_no, form="2", times=10, total_quantity=10, total_unit="錠", drug_code="690000011", started_on=DAY)]
+        item = _instruction("schedule", "line", position, pattern="prn_conditional", condition="合成の疼痛時",
+                            min_interval_hours=6,
+                            quantity={"amount": "1", "unit": "錠", "basis": "product", "meaning": "single"})
+        return rows, [], item
+    if kind == "混合":
+        rows = [line("合成軟膏" + name, rp_no, form="3", amount=str(amount), unit="g", total_quantity=amount,
+                     total_unit="g", mix_no=1, drug_code=f"69000002{n}",
+                     started_on=DAY)
+                for n, (name, amount) in enumerate((("甲", 10), ("乙", 20)), 1)]
+        item = _instruction(
+            "topical_mix", "mix", 1, method="compound",
+            components=[{"line_no": position + n, "quantity": _grams(amount)} for n, amount in enumerate((10, 20))],
+            finish_quantity=_grams(30), site={"location": "前腕"},
+            containers={"count": 1, "per_container": _grams(30, "container"), "kind": "jar"})
+        return rows, [{"mix_no": 1, "rp_no": rp_no, "ratio_text": "1:2", "note": "合成"}], item
+    rows = [line("合成自己注射", rp_no, form="5", amount="2", unit="本", total_quantity=2, total_unit="本",
+                 route="subcutaneous", drug_code="690000031", started_on=DAY)]
+    item = _instruction("injection", "line", position, route="subcutaneous", technique="self_injection", device="pen",
+                        dispensed_units={"count": 2, "unit": "本"})
+    return rows, [], item
+
+
+OVERLAYS = ("頓用", "混合", "注射")
+
+
+class StaffCMixedChanges(TestCase):
+    def setUp(self):
+        self.enterContext(patch("mcs_util.load_config", return_value={}))
+
+    def fresh(self):
+        self.db = kit.connect(Path(self.enterContext(TemporaryDirectory())) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.pharmacist, self.pid = kit.staff_and_patient(self.db)
+        homecare_links.link(self.db, self.pid, ROOM, actor=self.pharmacist)
+        clerk = kit.staff(self.db, self.pharmacist)["staff_id"]
+        self.screens = {role: _Routes(self.db, staff, self.pid)
+                        for role, staff in (("薬剤師", self.pharmacist), ("事務", clerk))}
+        for screen in self.screens.values():
+            screen.server.allowed = {ROOM}
+
+    # ---- 公開 API と台帳 ----
+    def call(self, role, op, body=None, *, status=200):
+        return self.screens[role].request(op, body, status=status)
+
+    def ledger(self):
+        """全表の内容。職員セッションの利用時刻は業務の書込みに数えない。"""
+        tables = [name for name, in self.db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%'")]
+        rows = {name: [dict(row) for row in self.db.execute(f'SELECT * FROM "{name}"')] for name in tables}
+        for session in rows["staff_sessions"]:
+            del session["last_used_at"]
+        return rows
+
+    def refused(self, role, op, body, error):
+        before = self.ledger()
+        answer = self.call(role, op, body, status=400)
+        self.assertEqual(answer["error"], error, answer)
+        self.assertEqual(self.ledger(), before)
+
+    def reading(self, role, op, body=None):
+        """確認・試算・読取り。どの表も変えない。"""
+        before = self.ledger()
+        answer = self.call(role, op, body)
+        self.assertEqual(self.ledger(), before, op)
+        return answer
+
+    def stored(self, record):
+        return prescriptions.prescription(self.db, record["prescription_id"])
+
+    def register(self, base_lines, kind):
+        """事務が原本を手入力し、薬剤師が期間を1回確認する。"""
+        rows, mixes, item = _overlay(kind, base_lines[-1]["rp_no"] + 1, len(base_lines) + 1)
+        values = {"patient_id": self.pid, "prescription_kind": "regular", "institution": "合成診療所",
+                  "department": "合成内科", "issued_on": DAY, "lines": [*base_lines, *rows], "prep_groups": [],
+                  "mixes": mixes, "instructions": [item]}
+        digest = self.reading("事務", "prescription.preview", {"values": values})["digest"]
+        record = self.call("事務", "prescription.create", {
+            "values": values, "expected_digest": digest,
+            "request_key": f"{int(time.time() * 1000)}-{uuid.uuid4().hex}"})["record"]
+        return self.confirm(record)
+
+    def confirm(self, record):
+        target = {"id": record["prescription_id"], "expected_version": record["version"]}
+        self.refused("事務", "prescription.confirm-periods", target, "pharmacist_required")
+        return self.call("薬剤師", "prescription.confirm-periods", target)["record"]
+
+    def evidence(self, record):
+        path = f"residuals?patient={self.pid}&actor={self.pharmacist}&part=evidence" \
+               f"&prescription={record['prescription_id']}"
+        return self.reading("薬剤師", path)["reconciliation"]
+
+    def assert_overlay_kept(self, before, after, first):
+        """重ねた行・混合・指示は、剤番号のほかは保存値のまま。"""
+
+        def strip(rows):
+            return [{key: value for key, value in row.items() if key != "rp_no"} for row in rows]
+
+        self.assertEqual(strip(after["lines"][first:]), strip(before["lines"][first:]))
+        self.assertEqual(strip(after["mixes"]), strip(before["mixes"]))
+        self.assertEqual(after["instructions"], before["instructions"])
+        self.assertEqual(after["prep_groups"], before["prep_groups"])
+
+    def c02_lines(self):
+        case = catalog.replay("C02")
+        return case, [line(case["lines"][key]["name"], rp, drug_code=CODES[key], days=case["lines"][key]["days"],
+                           started_on=DAY) for key, rp in (("A", 1), ("B", 1), ("Z", 2))]
+
+    def answered(self, record, days):
+        """事務が照会を作り、薬剤師が送り、事務が回答を書き取る。"""
+        row = self.call("事務", "inquiry.save", {"values": {
+            "patient_id": self.pid, "prescription_id": record["prescription_id"], "kind": "inquiry",
+            "category": "residual", "target_drug": record["lines"][0]["drug_name"], "content": "合成の残薬調整",
+            "rationale": "合成の残薬", "to_whom": "合成医", "channel": "phone"}})["record"]
+        send = {"id": row["inquiry_id"], "expected_version": row["version"], "sent_at": DAY + "T09:00",
+                "prescription_version": record["version"]}
+        self.refused("事務", "inquiry.send", send, "pharmacist_required")
+        row = self.call("薬剤師", "inquiry.send", send)["record"]
+        return self.call("事務", "inquiry.answer", {
+            "id": row["inquiry_id"], "expected_version": row["version"], "answered_at": DAY + "T10:00",
+            "answer": f"合成薬Aのみ{days}日分へ変更", "answer_source": "合成医に電話確認"})["record"]
+
+    def test_c02_only_a_is_shortened_beside_each_overlay(self):
+        for kind in OVERLAYS:
+            with self.subTest(kind=kind):
+                self.fresh()
+                case, base = self.c02_lines()
+                before = self.register(base, kind)
+                days = case["events"][0]["detail"]["days"]
+                row = self.answered(before, days)
+                target = {"id": before["prescription_id"], "expected_version": before["version"]}
+                spec = {"inquiry_id": row["inquiry_id"], "expected_version": row["version"],
+                        "days_by_line": [{"position": 1, "days": days}]}
+                preview = {**target, "rp_split_preview": spec}
+                self.refused("事務", "prescription.preview", preview, "pharmacist_required")
+                answer = self.reading("薬剤師", "prescription.preview", preview)["rp_split"]
+                self.assertIsNone(answer["error"], answer)
+                plan = answer["plan"]
+                # 分離案だけで重ねた薬を保つ。指示の対象は行・混合の番号のまま返る。
+                self.assertEqual([item["targets"] for item in plan["review_instructions"]],
+                                 [item["targets"] for item in before["instructions"]])
+                self.assertFalse([key for key in plan["review"] if not key.endswith(".period")], plan["review"])
+
+                # 編集は A の日数の1回だけ。ほかの値は分離案と保存済みの指示をそのまま送る。
+                body = {**target, "rp_split": spec,
+                        "values": {**{key: plan[key] for key in ("lines", "prep_groups", "mixes")},
+                                   "instructions": before["instructions"]}}
+                body["expected_digest"] = self.reading("薬剤師", "prescription.preview", body)["digest"]
+                self.refused("事務", "prescription.update", body, "pharmacist_required")
+                saved = self.call("薬剤師", "prescription.update", body)["record"]
+                self.assertEqual(saved["version"], before["version"] + 1)
+                self.assertEqual(self.stored(saved)["lines"], saved["lines"])
+
+                a, b, z = saved["lines"][:3]
+                self.assertEqual((a["days"], b["days"], z["days"]), (21, 28, 28))
+                self.assertEqual([row["rp_no"] for row in saved["lines"]],
+                                 [1, 2, 3] + [4] * (len(saved["lines"]) - 3))
+                for old, new in zip(before["lines"][:3], saved["lines"][:3], strict=True):
+                    changed = {key for key in old if old[key] != new[key]}
+                    self.assertLessEqual(changed, {"days", "rp_no", "ended_on"}, new["drug_name"])
+                self.assert_overlay_kept(before, saved, 3)
+                if kind == "混合":
+                    self.assertEqual((saved["mixes"][0]["rp_no"], saved["mixes"][0]["ratio_text"]), (4, "1:2"))
+                    self.assertEqual([row["total_quantity"] for row in saved["lines"][3:]], [10, 20])
+                # 期間が変わったので、薬剤師の期間確認は取り直す。
+                self.assertIsNone(saved["period_confirmed_at"])
+
+                self.call("薬剤師", "inquiry.resolve", {
+                    "id": row["inquiry_id"], "expected_version": row["version"], "status": "partial",
+                    "reflected_prescription_id": saved["prescription_id"], "prescription_version": saved["version"],
+                    "reflected_scope": "合成薬Aのみ"})
+                confirmed = self.confirm(self.stored(saved))
+                self.assert_overlay_kept(before, confirmed, 3)
+                seen = self.evidence(confirmed)
+                effective = seen["basis"]["effective_after_inquiry"]
+                self.assertEqual(effective["conflicts"], [])
+                self.assertEqual([item["applied_inquiry_id"] for item in effective["lines"]],
+                                 [row["inquiry_id"]] + [None] * (len(confirmed["lines"]) - 1))
+                self.assertEqual([(item["original_days"], item["planned_days"], item["ended_on"])
+                                  for item in seen["lines"][:3]],
+                                 [(28, 21, "2027-01-24"), (28, 28, END), (28, 28, END)])
+                self.assertEqual([item["drug_name"] for item in effective["lines"]],
+                                 [item["drug_name"] for item in confirmed["lines"]])
+                # 重ねた薬の行に、A の調整の注意を繰り返さない。
+                self.assertEqual([item["reasons"] for item in seen["lines"][1:]], [[]] * (len(seen["lines"]) - 1))
+
+    def test_c03_keeps_28_7_and_21_apart_beside_each_overlay(self):
+        for kind in OVERLAYS:
+            with self.subTest(kind=kind):
+                self.fresh()
+                case = catalog.replay("C03")
+                facts, stock = case["expected"]["facts"], case["stock"][0]
+                self.assertEqual((stock["amount"], stock["unit"]), (7, "日分"))  # A は1日1錠なので7錠
+                base = [line(case["lines"][key]["name"], rp, drug_code=CODES[key], days=facts["prescribed"],
+                             started_on=DAY, ended_on=END) for key, rp in (("A", 1), ("Z", 2))]
+                rx = self.register(base, kind)
+                item = self.call("事務", "residual.save", {"values": {
+                    "patient_id": self.pid, "drug_name": base[0]["drug_name"], "code_system": "mhlw_medicine",
+                    "drug_code": CODES["A"], "quantity": 7, "unit": "錠", "reuse": True}})["record"]
+                use = {"item_key": item["item_key"], "expected_version": item["version"],
+                       "prescription": rx["prescription_id"], "prescription_version": rx["version"],
+                       "days": 7, "line_no": 1}
+                for op in ("residual.preview", "residual.use"):
+                    self.refused("事務", op, use, "pharmacist_required")
+                plan = self.reading("薬剤師", "residual.preview", use)["plan"]
+                self.assertEqual((plan["used_quantity"], plan["line_no"]), (7, 1))
+
+                def trial():
+                    before = self.ledger()
+                    result = reconciliation.read(
+                        self.db, self.pid, rx["prescription_id"], actor=self.pharmacist, allowed={ROOM},
+                        registry=kit.REGISTRY, expected_version=rx["version"],
+                        explicit_deliveries=[{"position": 1, "days": facts["delivered"]}],
+                        draft_uses=[] if used else [{"item_key": item["item_key"], "item_version": item["version"],
+                                                     "line_no": 1, "days": 7}])
+                    self.assertEqual(self.ledger(), before)
+                    return result
+
+                used = False
+                draft = trial()
+                first = draft["lines"][0]
+                self.assertEqual((first["original_days"], draft["draft_uses"][0]["days"], first["disp_days"],
+                                  first["planned_days"], first["active_days"]), (28, 7, 21, 28, None))
+
+                self.call("薬剤師", "residual.use", use)
+                used = True
+                # 保存されるのは手元の7日だけ。交付案の21日は公開の読取りに現れない。
+                shown = self.evidence(rx)
+                self.assertEqual([(row["original_days"], row["active_days"], row["planned_days"], row["disp_days"])
+                                  for row in shown["lines"][:2]], [(28, 7, 28, None), (28, None, 28, None)])
+                self.assertEqual(shown["basis"]["explicit_deliveries"], [])
+                checked = trial()
+                self.assertEqual([(row["original_days"], row["active_days"], row["planned_days"], row["disp_days"])
+                                  for row in checked["lines"][:2]], [(28, 7, 28, 21), (28, None, 28, None)])
+                self.assertEqual((checked["lines"][0]["started_on"], checked["lines"][0]["ended_on"]), (DAY, END))
+                # 重ねた行には使用も交付案も付かず、残薬の注意も繰り返さない。
+                for row in checked["lines"][2:]:
+                    self.assertEqual((row["use_id"], row["active_days"], row["disp_days"], row["reasons"]),
+                                     (None, None, None, []))
+                self.assertEqual(len(checked["lines"]), len(rx["lines"]))
+                # 処方は版も内容も変わらず、期間の再確認も要らない。
+                after = self.stored(rx)
+                self.assertEqual([after[key] for key in ("version", "lines", "mixes", "instructions",
+                                                         "period_confirmed_at")],
+                                 [rx[key] for key in ("version", "lines", "mixes", "instructions",
+                                                      "period_confirmed_at")])
+                self.assertIsNotNone(after["period_confirmed_at"])
+
+    def test_c02_split_helper_stops_at_a_confirmed_injection_and_a_correction_keeps_it(self):
+        """現状の確認。薬剤師確認を持つ注射が別の行にあると剤分離案は作れず、通常の訂正で剤番号も直す。"""
+        self.fresh()
+        _, base = self.c02_lines()
+        pump = line("合成持続注", 3, form="5", amount="1", unit="袋", total_quantity=1, total_unit="袋",
+                    route="continuous_sc", drug_code="690000041", started_on=DAY)
+        item = _instruction(
+            "narcotic_pca", "line", 4, narcotic_status="narcotic", route="continuous_sc", pca_status="disabled",
+            applied_at=DAY + "T09:00", device_kind="合成ポンプ",
+            basal_rate={"amount": "1", "numerator_unit": "mL", "time_unit": "hour"},
+            concentration={"numerator_amount": "10", "numerator_unit": "mg", "denominator_amount": "1",
+                           "denominator_unit": "mL"},
+            delivery_form={"container": "tamper_evident_pump", "recipient": "patient_or_family",
+                           "tamper_evident_checked": True, "flow_lock_checked": True},
+            confirmation={"status": "confirmed", "evidence_version": "合成根拠1", "evidence_date": DAY,
+                          "confirmed_by": self.pharmacist})
+        values = {"patient_id": self.pid, "prescription_kind": "regular", "institution": "合成診療所",
+                  "department": "合成内科", "issued_on": DAY, "lines": [*base, pump], "prep_groups": [], "mixes": [],
+                  "instructions": [item]}
+        digest = self.reading("薬剤師", "prescription.preview", {"values": values})["digest"]
+        rx = self.call("薬剤師", "prescription.create", {
+            "values": values, "expected_digest": digest,
+            "request_key": f"{int(time.time() * 1000)}-{uuid.uuid4().hex}"})["record"]
+        row = self.answered(rx, 21)
+        target = {"id": rx["prescription_id"], "expected_version": rx["version"]}
+        answer = self.reading("薬剤師", "prescription.preview", {**target, "rp_split_preview": {
+            "inquiry_id": row["inquiry_id"], "expected_version": row["version"],
+            "days_by_line": [{"position": 1, "days": 21}]}})["rp_split"]
+        self.assertEqual(answer, {"plan": None, "error": "rp_split.instructions"})
+
+        lines = deepcopy([{key: line_[key] for key in prescriptions.LINE_FIELDS if key in line_}
+                          for line_ in rx["lines"]])
+        lines[0].update(days=21, ended_on=None)
+        for row_, number in zip(lines, (1, 2, 3, 4), strict=True):
+            row_["rp_no"] = number
+        body = {**target, "values": {"lines": lines, "prep_groups": [], "mixes": [],
+                                     "instructions": rx["instructions"]}}
+        body["expected_digest"] = self.reading("薬剤師", "prescription.preview", body)["digest"]
+        saved = self.call("薬剤師", "prescription.update", body)["record"]
+        self.assertEqual([(row_["days"], row_["rp_no"]) for row_ in saved["lines"]],
+                         [(21, 1), (28, 2), (28, 3), (rx["lines"][3]["days"], 4)])
+        self.assertEqual(saved["instructions"], rx["instructions"])
