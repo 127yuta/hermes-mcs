@@ -372,10 +372,10 @@ function registerReads(patientId, data, current) {
   const work = registerReader(data.register);
   if (data.register_focus !== "work") return {work, read: work};
   const version = data.patient.version, room = data.history?.[0]?.link_id, scope = careRangeGuard();
-  let release;
+  let release, waiting = true;
   const ready = new Promise(resolve => {release = resolve;});
   const live = () => current() && scope() && hc.patient === patientId;
-  async function prepare(apply) {
+  async function load(apply) {
     if (!live()) return false;
     const actor = hc.actor;
     const params = {patient: patientId, register: "1", register_focus: "rest"};
@@ -395,6 +395,13 @@ function registerReads(patientId, data, current) {
     if (!live()) throw new DOMException("Patient changed", "AbortError");
     return reader(...args);
   });
+  // A change before the first request is already covered by the forthcoming snapshot.
+  read.waiting = () => waiting;
+  async function prepare(apply) {
+    waiting = false;
+    try {return await load(apply);}
+    catch (error) {waiting = true; throw error;}
+  }
   return {work, read, prepare};
 }
 

@@ -469,7 +469,7 @@ function previsitReview(patientId, current, readPart = api, visit = null) {
     previsitDetails(patientId, active, sheet)));
   if (!expired) node.append(part.box);
   node.dataset.registerSection = "previsit";
-  return {node, refresh: () => active() && part.refresh()};
+  return {node, refresh: () => active() && (readPart.waiting?.() ? part.ready : part.refresh())};
 }
 // The same material inside 訪問前の確認, for reading only: a day is corrected on 訪問前の1枚. The parts share the first
 // read; one that failed is read again by itself.
