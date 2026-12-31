@@ -91,11 +91,12 @@ hcNav.recordActions = function(label, reload, refreshScope = null) {
         message.setAttribute("aria-busy", "true");
         trackEditor(message, true, pending);
       }
-      let data;
+      let data, problem;
       const release = request.hold?.();
       try {
         data = await hcPost(op, typeof body === "function" ? body(choice) : body, {quiet: true, verify: request.verify});
       } catch (error) {
+        problem = error;
         // A lost response does not mean an assignment was left unchanged.
         if (refreshScope && error.code === "outcome_unknown" && !closingSession) {
           await refreshAfterWrite(refreshScope, false);
@@ -134,7 +135,7 @@ hcNav.recordActions = function(label, reload, refreshScope = null) {
           if (document.activeElement === document.body) message.focus();
         }
         return;
-      } finally {release?.();}
+      } finally {release?.(problem);}  // Told how the write ended even when this control has left the screen.
       refused = null;
       // A draft held outside the screen is settled by the save itself, wherever the operator is now.
       request.clearPageDraft?.();

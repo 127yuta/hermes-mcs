@@ -68,7 +68,8 @@ function contactDocDisplay(doc) {
 }
 
 // Keep the parent forms mounted. Only the contact-document status is shared by these four views.
-const contactDocSaving = new Set();
+// One delivery per patient is saved at a time. ``reread``: something asked for the row meanwhile.
+const contactDocSaving = new Map();
 // Per patient: how many deliveries have finished saving, and the screen turn in which the last one did.
 const contactDocSaves = new Map(), contactDocReads = new Map(), contactDocAsked = new WeakMap();
 const contactDocSaved = patientId => contactDocSaves.get(patientId)?.count || 0;
@@ -88,10 +89,13 @@ function contactDocReader(patientId, readPart, rowOf = answer => answer.contact_
 // Use a fresh patient-scoped read, never the register's initial snapshot. All four routes
 // use contact_document_status; the enrollment and the care plan keep their own lifetimes.
 // Each entry takes the answer only while it still belongs to the operator who asked.
-async function refreshContactDocs(patientId) {
+async function refreshContactDocs(patientId, {heldOnly = false} = {}) {
+  // A row read now may be the one from before the delivery. It is read when the save ends.
+  const saving = contactDocSaving.get(patientId);
+  if (saving) {saving.reread = true; return;}
   const inScope = careScopeGuard(), apply = [];
   for (const {contact} of document.body.querySelectorAll(".contact-doc-slot")) {
-    if (contact?.patientId === patientId && contact.live()) apply.push(contact.invalidate());
+    if (contact?.patientId === patientId && contact.live() && (!heldOnly || contact.held())) apply.push(contact.invalidate());
   }
   if (!apply.length) return;
   const reading = {inScope, apply, saves: contactDocSaved(patientId)};
@@ -108,7 +112,7 @@ async function refreshContactDocs(patientId) {
 }
 function contactDocSlot(patientId, initial, current, render) {
   const slot = el("div", null, "contact-doc-slot actor-restricted");
-  let doc = initial, guard = contactDocWriteGuard(patientId), turn = 0, unread = false;
+  let doc = initial, guard = contactDocWriteGuard(patientId), turn = 0, unread = false, held = false;
   const live = () => current() && guard() && slot.isConnected;
   const draw = () => {
     const child = render(doc, refresh);
@@ -117,7 +121,7 @@ function contactDocSlot(patientId, initial, current, render) {
   };
   function invalidate() {
     const asked = ++turn;
-    unread = false;
+    unread = held = false;
     doc = null;
     const open = slot.querySelector(".contact-doc-history")?.open;
     const focus = slot.contains(document.activeElement);
@@ -126,7 +130,10 @@ function contactDocSlot(patientId, initial, current, render) {
     slot.replaceChildren(el("p", "交付状況を確認しています…", "hc-quiet", {role: "status"}));
     return latest => {
       if (asked !== turn || !slot.isConnected) return;
-      if (!live() || !latest) {
+      held = live() && contactDocSaving.has(patientId);
+      if (held) {
+        slot.replaceChildren(el("p", "交付の記録を確認中です。終わると交付状況を表示します。", "hc-quiet", {role: "status"}));
+      } else if (!live() || !latest) {
         slot.replaceChildren(el("p", "交付状況は要再確認です。記録を確かめてください。", "hc-caution", {role: "alert"}));
         if (live()) slot.append(el("button", "交付状況を再確認", "text-button", {type: "button", onclick: refresh}));
       } else {
@@ -145,14 +152,18 @@ function contactDocSlot(patientId, initial, current, render) {
     };
   }
   const refresh = async () => {if (guard() && current()) await refreshContactDocs(patientId);};
-  slot.contact = {patientId, live, invalidate};
+  slot.contact = {patientId, live, invalidate, held: () => held};
   // The entries asked together share one read. ``ready`` is the parent's own read, which may replace this entry first.
   const reread = ready => {
     invalidate();
     unread = true;
-    Promise.resolve(ready).then(() => {if (unread && slot.isConnected) refresh();});
+    Promise.resolve(ready).then(() => {
+      if (!unread || !slot.isConnected) return;
+      if (contactDocSaving.has(patientId)) invalidate()(null);
+      else refresh();
+    });
   };
-  // What the earlier operator read is not offered again. A delivery being saved is read when it ends.
+  // What the earlier operator read is not offered again.
   slot.refreshActor = (ready = null) => {
     if (!slot.isConnected || !current() || guard()) return;
     guard = contactDocWriteGuard(patientId);
@@ -160,7 +171,9 @@ function contactDocSlot(patientId, initial, current, render) {
     else invalidate()(null);
   };
   const fresh = contactDocAsked.get(initial), reading = contactDocReads.get(patientId);
-  if (!fresh || fresh()) draw();
+  // While a delivery is being saved, whatever was read may be the row from before it.
+  if (contactDocSaving.has(patientId)) reread();
+  else if (!fresh || fresh()) draw();
   // Sections of one register are drawn one after another. A later one joins the read an earlier one has started.
   else if (reading?.inScope() && reading.saves === contactDocSaved(patientId)) reading.apply.push(invalidate());
   else reread();
@@ -176,26 +189,28 @@ function contactDocAction(patientId, label, reload) {
     const {blocked, onDenied} = request;
     return {...request,
       blocked: () => contactDocSaving.has(patientId) ? "交付の記録を確認中です。" : blocked?.(),
+      // However the save ends, and whoever is on whichever screen by then, the entries are settled here. recordActions
+      // itself tells only the control that was pressed, while it is still on the screen of the same operator.
       hold: () => {
-        contactDocSaving.add(patientId);
-        const inScope = careScopeGuard(), {view} = hc;
-        return () => {
+        const saving = {reread: false}, inScope = careScopeGuard(), {view, patient} = hc;
+        contactDocSaving.set(patientId, saving);
+        return error => {
           contactDocSaving.delete(patientId);
           contactDocSaves.set(patientId, {count: contactDocSaved(patientId) + 1, view: hc.view});
-          // recordActions tells only the operator and the screen that saved. For any other it is a record read again.
-          if (!inScope() || view !== hc.view) refreshContactDocs(patientId);
+          const unknown = error?.code === "outcome_unknown";
+          // The record may exist. This is said to anyone still on the patient, for the entries may offer it again.
+          if (unknown && patient === hc.patient && scopeAllowsPatient(patientId)) {
+            showNotice("交付記録の保存結果は要再確認です。記録を確認してから操作してください。", "warn");
+          }
+          const attached = action.box.isConnected && inScope() && view === hc.view;
+          // A refused delivery changed nothing: its reason stays, and only the entries that waited are read.
+          if (error && !unknown && !saving.reread) refreshContactDocs(patientId, {heldOnly: true});
+          else if (error || !attached) refreshContactDocs(patientId);
         };
       },
-      onDenied: error => {
-        if (error.code === "outcome_unknown") {
-          showNotice("交付記録の保存結果は要再確認です。記録を確認してから操作してください。", "warn");
-          reload();
-          return true;
-        }
-        return onDenied?.(error);
-      },
+      onDenied: error => error.code === "outcome_unknown" || onDenied?.(error),
     };
-  }, {...options, onDetached: reload});
+  }, options);
   return {...action, submit};
 }
 

@@ -1478,6 +1478,14 @@ async function checkContactDocumentSync() {
   } finally {host.remove(); h.restore();}
 }
 
+// As in a browser, an entry that was replaced is no longer connected, nor is the control inside it that is saving.
+function contactDocConnections(host) {
+  for (const name of [".contact-doc-slot", ".record-operations"]) for (const node of host.querySelectorAll(name)) {
+    if (!Object.getOwnPropertyDescriptor(node, "isConnected").get) Object.defineProperty(node, "isConnected",
+      {get: () => host.isConnected && host.querySelectorAll(name).includes(node), set() {}, configurable: true});
+  }
+}
+
 // The four entries share one patient's contact document. After the operator changes, none offers what the earlier
 // one read, and a delivery that finishes saving later is shown to the present operator as a fact read again.
 async function checkContactDocOperators() {
@@ -1507,9 +1515,7 @@ async function checkContactDocOperators() {
     return {items: [], record: null};
   };
   const slots = () => host.querySelectorAll(".contact-doc-slot"), text = () => slots().map(content);
-  // As in a browser, an entry that was replaced is no longer connected.
-  const connect = () => {for (const slot of slots()) if (!Object.getOwnPropertyDescriptor(slot, "isConnected").get)
-    Object.defineProperty(slot, "isConnected", {get: () => slots().includes(slot), set() {}, configurable: true});};
+  const connect = () => contactDocConnections(host);
   const choose = async actor => {
     home.actor = actor;
     for (const control of [...host.querySelectorAll(".actor-restricted")]) control.refreshActor();
@@ -1596,19 +1602,18 @@ async function checkContactDocOperators() {
       assert.equal(h.posts.length, 1);
       for (const actor of actors) await choose(actor);
       assert.deepEqual(reads, actors.map(() => 1), "only the cooperation section reads before the save ends");
-      for (const slot of slots().slice(1)) assert.match(content(slot), /要再確認/);
-      for (const control of buttons()) await control.onclick();
+      shows(/交付の記録を確認中です/);
+      assert.equal(slots().flatMap(slot => slot.querySelectorAll("button")).length, 0);
+      for (const control of view.old) await control.onclick();
       await settle();
       assert.equal(h.posts.length, 1);
       docs[1] = delivered; reads.length = 0;
       finish(); await saving; await settle();
       assert.equal(h.posts.length, 1);
       for (const value of text()) assert.doesNotMatch(value, /未交付/);
-      if (home.actor === 2) {
-        for (const slot of slots().slice(0, 3)) assert.match(content(slot), /交付記録あり/);
-        assert.deepEqual(reads, [1]);
-        assert.doesNotMatch(content(host), /交付を記録しました/);
-      }
+      for (const slot of slots().slice(0, 3)) assert.match(content(slot), /交付記録あり/);
+      assert.deepEqual(reads, [1]);
+      if (home.actor === 2) assert.doesNotMatch(content(host), /交付を記録しました/);
       assert.equal(draft.value, "合成 計画編集中");
     }
     h.writes["delivered-document.record"] = save;
@@ -1794,7 +1799,8 @@ async function checkContactDocLateReads() {
     view = await mount(1, read, h.run("hcTurn")()); finish = await saving(button(view.plan, title));
     const reopened = h.run("hcTurn")();
     await mount(1, h.run("registerReader")(bundle(1)), reopened);
-    assert.equal(slots().filter(slot => /未交付/.test(content(slot))).length, 4);
+    for (const slot of slots()) assert.match(content(slot), /交付の記録を確認中です/);
+    assert.equal(slots().flatMap(slot => slot.querySelectorAll("button")).length, 0);
     reads.length = 0;
     await finish();
     allDelivered("register drawn during the save");
@@ -1845,6 +1851,157 @@ async function checkContactDocLateReads() {
     assert.doesNotMatch(content(joined.node), /未交付|要再確認|確認しています/);
     assert.deepEqual(reads, [ENROLLMENT]);
   } finally {host.remove(); h.restore();}
+}
+
+// The control that is saving can leave the screen before the answer: the month is changed, the register is opened again
+// or the operator changes. However the save ends, an entry drawn meanwhile offers nothing until it has, and is read
+// again once. Only a delivery known to be unrecorded can be recorded again.
+async function checkContactDocDetachedSave() {
+  const h = rxWorkspaceHarness(), home = h.run("hc"), host = document.createElement("div");
+  const kind = "pharmacy.emergency_contact_doc", title = "連絡先文書の交付を記録", ENROLLMENT = "hc/pharmacy/cooperation/enrollment";
+  const missing = {patient_id: 1, doc_kind: kind, status: "missing", level: "confirm", current_version: 1, label: "合成の第1版は未交付"};
+  const delivered = {...missing, status: "delivered", level: "ok", source: "delivered_documents", delivered_on: "2026-07-10",
+    delivered_version: 1, delivery_id: 5, method_label: "手渡し", label: "合成の交付記録あり"};
+  const WARNING = /交付記録の保存結果は要再確認です/, WAITING = /確認中です。終わると交付状況を表示します/, old = {actor: home.actor, patient: home.patient, notice: home.notice};
+  let row, reads, broken, record;
+  const read = async key => {
+    const contact_document = row;
+    if (key === ENROLLMENT) {
+      reads++;
+      if (broken) throw new Error("合成の通信断");
+      return {record: null, contact_document};
+    }
+    if (key === "hc/pharmacy/care-plans") return {plans: [], contact_document};
+    if (key === "hc/pharmacy/requirements") {
+      if (broken === "month") throw new Error("合成の通信断");
+      return {requirements: {patient_id: 1, month: "2026-07", monthly_count: 0, per_kind: {}, filing: {}, items: [],
+        building_candidates: [], contact_document}};
+    }
+    if (key === "hc/delivered-documents") return {patient_id: 1, items: record.rows, kinds: {[kind]: {}},
+      summary: {[kind]: {current_version: record.version, latest: record.rows[0]}}};
+    return {items: [], record: null};
+  };
+  const slots = () => host.querySelectorAll(".contact-doc-slot"), offers = () => slots().map(slot => button(slot, title)).filter(Boolean);
+  const quiet = async () => {await settle(); contactDocConnections(host); await settle(); contactDocConnections(host);};
+  let view;
+  const draw = async () => {
+    const current = h.run("hcTurn")();
+    const coop = h.run("coopPatientSection")(1, current, read), plan = h.run("pharmacyPlans")(1, current, read);
+    const req = h.run("pharmacyRequirements")(1, current, read).node;
+    host.replaceChildren(coop, plan, req, h.run("previsitDetails")(1, current, {contact_document: row}));
+    await Promise.all([coop.registerReady, plan.registerReady]); await quiet();
+    view = {coop, plan, req};
+  };
+  const actor = async id => {
+    home.actor = id;
+    for (const control of [...host.querySelectorAll(".actor-restricted")]) control.refreshActor();
+    await quiet();
+  };
+  const month = async () => {view.req.querySelector("form").onsubmit({preventDefault() {}}); await quiet();};
+  const refusal = Object.assign(new Error("合成の拒否"), {code: "invalid_fields", fields: []});
+  const unknown = Object.assign(new Error("不明"), {code: "outcome_unknown", fields: []});
+  // What leaves the screen: the pressed entry, how, and who is there when the save ends.
+  const ways = {
+    "月切替": ["req", month], "押した欄を残した月切替": ["plan", month], "月切替の失敗": ["req", async () => {broken = "month"; await month(); broken = false;}],
+    "開き直し": ["plan", draw], "交代": ["plan", () => actor(2)], "交代して戻る": ["plan", async () => {await actor(2); await actor(1);}],
+    "協力薬局から交代して戻る": ["coop", async () => {await actor(2); await actor(1);}],
+  };
+  try {
+    sandbox.api = read;
+    document.body.append(host);
+    h.review(({collect}) => collect ? collect() : true);
+    const missed = [];
+    for (const [way, [source, leave]] of Object.entries(ways)) for (const [end, result] of Object.entries({
+      "結果不明・記録済み": {error: unknown, after: delivered}, "結果不明・未記録": {error: unknown, after: missing},
+      "結果不明・通信断": {error: unknown, after: delivered, broken: true},
+      "拒否": {error: refusal, after: missing}, "成功": {after: delivered}})) {
+      let finish = null, saving = null;
+      try {
+        Object.assign(home, {actor: 1, patient: 1, notice: null}); row = missing; reads = 0; broken = false; h.posts.length = 0;
+        await draw();
+        h.writes["delivered-document.record"] = ({values}) => new Promise((done, fail) => {finish = () => result.error ?
+          fail(result.error) : done({ok: true, data: {record: {...values, delivery_id: 5}}});});
+        const pressed = button(view[source], title), before = slots();
+        saving = pressed.onclick(); await quiet();
+        await leave();
+        // An entry drawn or emptied since then waits for the save, and has nothing to press.
+        for (const slot of slots()) if (!before.includes(slot) || !button(slot, title) && /確認/.test(content(slot))) {
+          assert.match(content(slot), WAITING);
+          assert.equal(slot.querySelectorAll("button").length, 0);
+        }
+        for (const control of [pressed, ...offers()]) await control.onclick();
+        await quiet();
+        assert.equal(h.posts.length, 1, "sent once while it is being saved");
+        const waited = slots().some(slot => WAITING.test(content(slot)));
+        row = result.after; broken = Boolean(result.broken); reads = 0;
+        finish(); await saving; await quiet();
+        assert.ok(slots().every(slot => !WAITING.test(content(slot))), "nothing keeps waiting");
+        assert.equal(reads, result.error === refusal && !waited ? 0 : 1, "read again once");
+        const unsure = result.error === unknown;
+        assert.equal(WARNING.test(home.notice?.text || ""), unsure, `notice ${JSON.stringify(home.notice)}`);
+        if (result.broken) {
+          assert.equal(offers().length, 0);
+          for (const slot of slots()) assert.match(content(slot), /要再確認/);
+          // The connection comes back later.
+          broken = false;
+          await button(slots()[0], "交付状況を再確認").onclick(); await quiet();
+        }
+        if (result.after === delivered) {
+          assert.ok(slots().every(slot => !/未交付|要再確認/.test(content(slot))), "a recorded delivery is never shown as missing");
+          await pressed.onclick(); await quiet();
+          assert.equal(h.posts.length, 1);
+        } else assert.ok(offers().length >= 2, "an unrecorded delivery can still be recorded");
+      } catch (error) {
+        missed.push(`${way} × ${end}: ${error.message.split("\n")[0]}`);
+        finish?.(); await saving; await quiet();  // The next case starts with no delivery being saved.
+      }
+    }
+    assert.deepEqual(missed, []);
+    // A refusal is explained where it was pressed, and takes nothing off the other entries.
+    Object.assign(home, {actor: 1, patient: 1, notice: null}); row = missing; broken = false; h.posts.length = 0; await draw(); reads = 0;
+    h.writes["delivered-document.record"] = () => {throw refusal;};
+    await button(view.plan, title).onclick(); await quiet();
+    assert.match(content(view.plan), /合成の拒否/);
+    assert.equal(offers().length, 3);
+    assert.equal(reads, 0);
+    // Another entry asks for the newest state meanwhile: it is read when the save ends, and the pressed control stays.
+    const opened = async section => {
+      const history = section.querySelector(".contact-doc-history");
+      history.open = true; await history.ontoggle(); await quiet();
+      return history;
+    };
+    record = {version: 2, rows: []}; await draw();
+    const newer = button(await opened(view.coop), "画面を更新する");
+    let refuse;
+    h.writes["delivered-document.record"] = () => new Promise((_, fail) => {refuse = () => fail(refusal);});
+    const pressing = button(view.plan, title).onclick(); await quiet(); reads = 0;
+    await newer.onclick(); await quiet();
+    assert.equal(reads, 0);
+    assert.match(content(view.plan), /保存しています/);
+    refuse(); await pressing; await quiet();
+    assert.equal(reads, 1);
+    // A record taken back elsewhere is news to every entry.
+    row = delivered;
+    record = {version: 1, rows: [{delivery_id: 5, patient_id: 1, doc_kind: kind, template_version: 1, delivered_on: "2026-07-10", method: "hand",
+      method_label: "手渡し", created_at: 1796000000, state: "active", enabled: true, label: "合成の文書"}]};
+    await draw();
+    const undo = button(await opened(view.plan), "この記録を打ち消す");
+    h.writes["delivered-document.reverse"] = () => {row = missing; throw Object.assign(new Error("済み"), {code: "already_reversed", fields: []});};
+    reads = 0;
+    await undo.onclick(); await quiet();
+    assert.equal(reads, 1);
+    for (const slot of slots()) assert.match(content(slot), /未交付/);
+    // Another patient on the screen hears nothing about this one.
+    let lose;
+    h.writes["delivered-document.record"] = () => new Promise((_, fail) => {lose = () => fail(unknown);});
+    const left = button(view.plan, title).onclick(); await quiet();
+    home.patient = 2; h.run("hcTurn")(); host.replaceChildren(); home.notice = null; reads = 0;
+    lose(); await left; await quiet();
+    assert.equal(home.notice, null);
+    assert.equal(reads, 0);
+  } finally {
+    host.remove(); Object.assign(home, old); h.restore();
+  }
 }
 
 async function checkContactDocUnifiedAndHistory() {
@@ -2259,6 +2416,7 @@ module.exports = [
   whenPharmacy(collected("交付後に同じ患者の4欄を1回で更新し編集中の計画を保つ", checkContactDocumentSync)),
   whenPharmacy(collected("交付状況の4欄は前の操作者の応答から記録させず、保存中の交代後も読み直す", checkContactDocOperators)),
   whenPharmacy(collected("交付の保存前に始めた読取りが後から届いても、4欄とも未交付へ戻さない", checkContactDocLateReads)),
+  whenPharmacy(collected("交付の保存中に押した欄が画面から外れても、結果不明の交付を続けて記録させない", checkContactDocDetachedSave)),
   whenPharmacy(collected("連絡先文書の交付は算定要件・計画・協力薬局で確認した版を記録する", checkContactDeliveryReviewedVersion)),
   whenPharmacy(collected("連絡先文書の下書きが表示と同じ版か確認できなければ、交付を止めて更新を案内する", checkContactDraftVersion)),
   whenPharmacy(collected("連絡先文書交付・同時複数名確認・体制基準年間実績の表示と記録導線", checkPharmacyRulesDom)),
