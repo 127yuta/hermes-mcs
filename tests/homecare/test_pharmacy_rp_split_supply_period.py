@@ -131,7 +131,7 @@ class SupplyPeriod(TestCase):
             "補足の隔日": supplement("3", "隔日"),
             "段階の補足": supplement("1", "合成の段階指示"),
             "未分類の補足": supplement("5", "合成の補足"),
-            **{text: line(usage=text) for text in ("隔日朝食後", "週1回月曜", "7日服用7日休薬", "漸減", "頓服")},
+            **{text: line(usage=text) for text in ("不定期", "合成用法", "隔日朝食後", "週1回月曜", "7日服用7日休薬", "漸減", "頓服")},
             **{"備考の" + text: line(comment=text) for text in ("隔日", "月・水・金のみ", "透析日のみ")},
             "時点と回数の矛盾": line(timings=["morning"]),
             "1日量なし": line(daily_quantity=None),

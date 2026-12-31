@@ -35,8 +35,8 @@ class ResidualCoursePartition(TestCase):
 
     def register(self, *names):
         """事務が原本と A の手持ち15錠を登録し、薬剤師が期間を確認する。"""
-        lines = [line(name, 1, amount=DRUGS[name][0], drug_code=DRUGS[name][1], days=28, started_on=DAY,
-                      ended_on=END) for name in names]
+        lines = [line(name, 1, amount=DRUGS[name][0], drug_code=DRUGS[name][1], usage=session.USAGE, days=28,
+                      started_on=DAY, ended_on=END) for name in names]
         values = {"patient_id": self.pid, "prescription_kind": "regular", "institution": "合成診療所",
                   "department": "合成内科", "issued_on": DAY, "lines": lines, "prep_groups": [], "mixes": []}
         digest = self.reading("事務", "prescription.preview", {"values": values})["digest"]
@@ -131,7 +131,8 @@ class ResidualCoursePartition(TestCase):
         target, spec, answer = self.split([{"position": 1, "days": 21}])
         self.assertEqual(answer, {"plan": None, "error": "answer.targets"})
         lines = [{key: value for key, value in line_.items() if key != "ended_on"}
-                 for line_ in (line(A, 1, amount="2", drug_code=DRUGS[A][1], days=21, started_on=DAY),)]
+                 for line_ in (line(A, 1, amount="2", drug_code=DRUGS[A][1], usage=session.USAGE, days=21,
+                                    started_on=DAY),)]
         body = {**target, "rp_split": spec, "values": {"lines": lines, "prep_groups": [], "mixes": []},
                 "expected_digest": "0" * 64}
         before = self.ledger()

@@ -21,6 +21,8 @@ ROOM = 11
 DAY, END = "2027-01-04", "2027-01-31"
 SHORT_END, SUPPLY_START = "2027-01-24", "2027-01-11"
 A = "合成薬A"
+# 連日で朝夕と読み取れる用法。期間の候補は、用法から連日と確かめられる定期の薬だけに出る。
+USAGE = "1日2回朝夕食後"
 BEFORE = {"started_on": DAY, "ended_on": END, "days": 28}
 SHORTENED = {"started_on": DAY, "ended_on": SHORT_END, "days": 21}
 # 手持ち7日を先に使うと、全体は1/31まで変えず、今回の分は1/11からの21日になる。
@@ -76,8 +78,8 @@ class ResidualCourseSession(TestCase):
         return prescriptions.prescription(self.db, self.rx["prescription_id"])
 
     # ---- 合成の準備(事務の手入力と薬剤師の期間確認) ----
-    def register(self, stock=15):
-        lines = [line(name, rp, amount=amount, days=28, started_on=DAY, ended_on=END, drug_code=code)
+    def register(self, stock=15, usage=USAGE):
+        lines = [line(name, rp, amount=amount, usage=usage, days=28, started_on=DAY, ended_on=END, drug_code=code)
                  for name, rp, amount, code in ((A, 1, "2", "690000001"), ("合成薬B", 1, "1", "690000002"),
                                                 ("合成薬Z", 2, "1", "690000791"))]
         values = {"patient_id": self.pid, "prescription_kind": "regular", "institution": "合成診療所",
@@ -245,6 +247,23 @@ class ResidualCourseSession(TestCase):
         shown = self.course(self.request())
         self.assert_course(shown, inquiry_id=None, inquiry_version=None, days=None, remaining_quantity=15,
                            on_hand_days=7, remainder_quantity=1, periods=PERIODS)
+        self.assertEqual(self.stored(), self.rx)
+
+    def test_a_usage_that_does_not_say_daily_offers_and_saves_no_period(self):
+        self.register(usage="合成用法")
+        self.answer_21_days()
+        for body in (self.request(), self.answered_request()):
+            shown = self.course(body)
+            self.assertEqual((shown["status"], shown["reason"], shown["periods"], shown["requested_days"]),
+                             ("review", "unconfirmed", {}, None))
+        target = {"id": self.rx["prescription_id"], "expected_version": self.rx["version"]}
+        for action in PERIODS:
+            with self.subTest(action=action):
+                spec = {"inquiry_id": self.inquiry["inquiry_id"], "expected_version": self.inquiry["version"],
+                        "days_by_line": [{"position": 1, "days": 21, "course_action": action,
+                                          "course_revision": shown["revision"]}]}
+                answer = self.reading("薬剤師", "prescription.preview", {**target, "rp_split_preview": spec})
+                self.assertEqual(answer["rp_split"], {"plan": None, "error": "rp_split.course_action"})
         self.assertEqual(self.stored(), self.rx)
 
     def test_a_save_with_the_revision_from_before_a_recount_is_refused(self):

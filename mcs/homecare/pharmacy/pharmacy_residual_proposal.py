@@ -1,14 +1,46 @@
 """残薬の錠数から今回の依頼日数の案と、服用期間・今回分の日付を求める。読み取りだけで、何も保存しない。"""
 from decimal import Decimal
+import re
 
 from homecare_records import InvalidFields
 from homecare_store import Conflict
+from pharmacy_dose_schedule import expand_drug_schedule, fits_calendar_days
+import pharmacy_expected as expected
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residuals as residuals
 
 # _plan が断る理由を、画面へ返せる固定の符号に移す。
 _PLAN_REASONS = {"bad_transition": "item_unavailable", "residual_duplicate": "already_used",
                  "residual_recounted": "recounted"}
+
+
+_DAILY = {"status": "confirmed", "value": {"pattern": "daily"}}
+# 用法や備考の文を、連日の服用と読み取れなかったときの理由。
+_UNREAD = {"usage_daily_unconfirmed", "free_text_daily_unconfirmed"}
+# 時点も数字もない備考は共通の照合が連絡事項として読み飛ばすため、不定期の明記だけをここで拾う。
+_IRREGULAR = re.compile("不定期|不規則")
+
+
+def daily_usage(line, days):
+    """用法と備考の記載から ``days`` 日間の連日服用と確かめられるか。開始日や終了日がない行も判定する。"""
+    text = "".join(f"{line.get('usage') or ''} {line.get('comment') or ''}".split())
+    if _IRREGULAR.search(text) or not line.get("usage") and not line.get("timings"):
+        return False
+    if not line.get("started_on"):
+        # 日付は保存も返却もしない。記載の照合に開始日が必要なため仮に置く。
+        line = dict(line, started_on="2000-01-01", ended_on=None)
+    return (not _UNREAD.intersection(expand_drug_schedule(line).get("unresolved_reasons") or ())
+            and fits_calendar_days(line, [_DAILY], expected.line_timings(line), days))
+
+
+def daily_course(rx, position, supply):
+    """元の期間と今回分の期間の両方で連日の定期か。期間の候補と分離案の保存で同じ条件を使う。"""
+    line = rx["lines"][position - 1]
+    moved = dict(line, **supply)
+    lines = [moved if n == position else row for n, row in enumerate(rx["lines"], 1)]
+    return (not residuals.day_reasons(rx)[position - 1]
+            and not residuals.day_reasons(dict(rx, lines=lines))[position - 1]
+            and daily_usage(line, line.get("days")) and daily_usage(moved, supply["days"]))
 
 
 def regular_oral(line):
@@ -71,7 +103,7 @@ def proposal(db, rx, item, position, *, courses):
     on_hand = int(remaining // per_day)
     requested = max(days - on_hand, 0)
     reason = course.day_reason() or next((found for found in map(course.day_reason, (on_hand, requested))
-                                          if found), "")
+                                          if found), "") or ("" if daily_usage(line, days) else "unconfirmed")
     if reason:
         # 中止・減量・照会の反映は、先に付いた理由をそのまま返す。
         return review(course.reasons[0] if course.reasons else reason)
