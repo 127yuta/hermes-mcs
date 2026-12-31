@@ -689,7 +689,7 @@ function rxDefaultsSection(patientId, current, readPart, patient = null) {
 // verified for this draft can modify empty preparation cells.
 function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
   const bar = el("div", null, "rx-default-bar rx-read-carry", {role: "status"});
-  let offer, selected, applied, dates, changing = false, comparable = false;
+  let offer, selected, applied, dates, comparable, changing = false;
   let stopped = false;
   const paused = () => stopped || hc.meta?.module_recovery?.pharmacy?.includes("read_carryover");
   const hint = el("span", "前回からの自動入力は一時停止中です。", "hc-quiet");
@@ -888,10 +888,12 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
   };
   // A draft keeps the empty cell, not the decision to empty it. Read what
   // the next comparison would protect, after any undo or manual replacement.
-  const removed = () => {
+  const removed = read => {
+    if (!comparable || !route() || paused() || kind.value === "temporary") return false;
     const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
-    if (!comparable || !route() || kind.value === "temporary" || !rows.some(row => cleared.get(row)?.size)) return false;
-    return Object.values(protectedRows({input: grid.collect(), rows})).some(({packing}) =>
+    if (!rows.some(row => cleared.get(row)?.size)) return false;
+    const input = read();
+    return comparable === scope(input) && Object.values(protectedRows({input, rows})).some(({packing}) =>
       packing === "cleared" || Object.values(packing || {}).includes("cleared"));
   };
   function showExceptions({input}, result) {
@@ -1013,6 +1015,7 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
     if (!restore && (applied || selected?.removed) || submission.periods?.carryover || !submission.periods ||
         input.prescription_kind && !selected || !input.issued_on || !rows.length) return false;
     if (!data?.previous || data.comparison_state !== "ok") {
+      comparable = null;
       if (selected) warn("前回と照合できません。今回の処方を確認してください。");
       return false;
     }
@@ -1043,13 +1046,14 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
     if (restore && applied) verifyGroups(result, applied.request.adopted);
     if (!result?.candidate_digest || !result.continuation?.some(row => row.eligible === true) ||
         checked.previous?.prescription_id !== prescription_id || checked.previous?.version !== version) {
+      comparable = null;
       if (selected) warn("前回から引き継げる内容がありません。");
       return false;
     }
     if (!selected) {
       if (!kind.value && !offer) {
         offer = {previous: request.previous, rows, scope: scope(input), matches};
-        comparable = true;
+        comparable = offer.scope;
         note.after(option);
         bar.replaceChildren(continueHere);
       }

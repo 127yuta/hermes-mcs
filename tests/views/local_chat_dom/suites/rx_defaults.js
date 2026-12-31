@@ -1657,7 +1657,7 @@ async function checkClearedUntimedPacking(mode) {
 
 // 一時保存の案内は、開き直すと失われる項目だけを、その状態のときだけ示す（保存する中身は変えない）。
 const RX_DRAFT_SAVED = "一時保存済み（未登録）", RX_DRAFT_LOST = "　開き直すと入れ直しが必要：";
-const RX_DRAFT_REMOVED = "　外した一包化・包外は、開き直して「定期（前回の続き）」を選ぶと再び入ります。";
+const RX_DRAFT_REMOVED = "　開き直して「定期（前回の続き）」を選ぶと、外した一包化・包外が再び入ることがあります。";
 async function checkDraftLimits(mode) {
   const h = rxWorkspaceHarness({pharmacist: true}), crypto = sandbox.crypto;
   const note = form => content(form.draftSavedNote).replace(/\n/g, "");
@@ -1723,6 +1723,23 @@ async function checkDraftLimits(mode) {
       assert.equal(note(form), RX_DRAFT_SAVED);
       return;
     }
+    if (mode === "clear") {
+      const {group_no, kind, positions, timings} = previous.prep_groups[0];
+      const onetime = {prescription_id: 7, version: 3, binding: "a".repeat(64), digest: "b".repeat(64),
+        normal: null, targets: [{group_no, kind, positions, timings}]};
+      const form = h.run("rxForm")(1, two({prescription_id: 7, version: 3, onetime}), () => {});
+      await tick();
+      assert.match(form.draftRestoredNote, /「今回だけ」の印は登録済みの第3版の内容です。/);
+      const saved = "下書きを一時保存済み";
+      assert.equal(note(form), saved);
+      button(form.grid.legend, "「今回だけ」をすべて解除").click();
+      assert.ok(form.grid.onetime.request().onetime.clear);
+      assert.equal(note(form), saved + RX_DRAFT_LOST + "「今回だけ」の解除（登録済みの指定に戻ります）。");
+      button(form.grid.legend, "解除を取り消す").click();
+      assert.equal(note(form), saved);
+      assert.equal(h.updated().length, 0);
+      return;
+    }
     if (mode === "registered") {
       const medication = {relation: "new", role: "new", position: 1, timings: []};
       const record = {...two({instructions: [schedule], medication_changes: [medication]}), prescription_id: 7, version: 3, patient_id: 1};
@@ -1754,7 +1771,8 @@ async function checkDraftLimits(mode) {
     let checked;
     h.writes["pharmacy/prescription.preview"] = async body => {
       const request = body.read_carryover, known = request?.protected?.[1]?.packing;
-      const reply = rxChecked(body, {previous: mode === "first" ? null : previous, comparison_state: mode === "first" ? "none" : "ok",
+      const first = mode === "first" || body.values.institution === "別の合成医院";
+      const reply = rxChecked(body, {previous: first ? null : previous, comparison_state: first ? "none" : "ok",
         ...(request?.preview && {read_carryover: {candidate_digest: "d".repeat(64), conflicts: [],
           continuation: [1, 2].map(position => ({position, previous_position: position, eligible: true})),
           proposals: {prep_groups: known ? [] : [{kind: "one_pack", positions: [1, 2], timings: ["morning"], previous_group_no: 1}],
@@ -1862,6 +1880,15 @@ async function checkDraftLimits(mode) {
     h.type(form, "", kind);
     await tick();
     assert.equal(note(form), RX_DRAFT_SAVED + RX_DRAFT_REMOVED);
+    if (mode === "removed") {
+      const clinic = form.querySelector('[name="institution"]');
+      h.type(form, "別の合成医院", clinic);
+      await tick();
+      assert.equal(note(form), RX_DRAFT_SAVED, "no continuation at the new institution");
+      h.type(form, previous.institution, clinic);
+      await tick();
+      assert.equal(note(form), RX_DRAFT_SAVED + RX_DRAFT_REMOVED);
+    }
     // 登録結果が不明な間は、入れ直しを促さない。
     h.writes["pharmacy/prescription.create"] = () => ({unknown: true});
     await form.onsubmit({preventDefault() {}});
@@ -1913,6 +1940,6 @@ for (const mode of ["blank", "split", "exclude", "instructions", "exclude-dates"
 for (const mode of ["remove", "timed", "part", "narrow", "narrow-other", "again", "undo-remove", "undo-remove-timed", "undo-add", "known"]) {
   module.exports.push(whenPharmacy(collected("1874 untimed packing " + mode, () => checkClearedUntimedPacking(mode))));
 }
-for (const mode of ["once", "default", "added", "registered", "removed", "first", "scan", "press", "restored"]) {
+for (const mode of ["once", "default", "added", "registered", "clear", "removed", "first", "scan", "press", "restored"]) {
   module.exports.push(whenPharmacy(collected("1750 draft limits " + mode, () => checkDraftLimits(mode))));
 }

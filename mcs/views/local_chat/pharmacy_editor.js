@@ -1942,7 +1942,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const {instructions, medication} = outsideDraft();
     const mark = grid.onetime?.request().onetime;
     const items = [
-      (mark?.group_nos || mark?.exclusion_positions) && "「今回だけ」の指定",
+      mark?.clear && "「今回だけ」の解除（登録済みの指定に戻ります）",
+      (mark?.group_nos?.length || mark?.exclusion_positions?.length) && "「今回だけ」の指定",
       defaults?.hasApplied() && "いつもの調剤方法の反映分",
       carry?.request() && "前回から入れた調剤方法",
       instructions !== loaded.instructions && (current ? "追加指示の変更（登録済みの内容に戻ります）" : "追加指示"),
@@ -1950,7 +1951,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       !current && linkage?.selected() && "一緒に登録する調剤資料",
     ].filter(Boolean);
     return [items.length && "　開き直すと入れ直しが必要：" + items.join("、") + "。",
-      carry?.removed() && "　外した一包化・包外は、開き直して「定期（前回の続き）」を選ぶと再び入ります。"].filter(Boolean).join("");
+      carry?.removed(values) && "　開き直して「定期（前回の続き）」を選ぶと、外した一包化・包外が再び入ることがあります。"].filter(Boolean).join("");
   };
   const bindPrescription = () => {
     // The scan owns all unsaved documents in memory. Only a confirmed record
@@ -1960,6 +1961,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     showState();
     form.draftRestoredNote = "一時保存した項目を復元しました。" +
       (current ? "「今回だけ」の指定、追加指示と薬剤師の確認、薬ごとの変更は下書きに含まれません。" +
+        (current.onetime ? `「今回だけ」の印は登録済みの第${current.version}版の内容です。` : "") +
         (current.instructions?.length || current.medication_changes?.length ?
           `表示中の追加指示と薬ごとの変更は、登録済みの第${current.version}版の内容です。` : "") :
         "いつもの調剤方法の反映分、「今回だけ」の指定、追加指示と薬剤師の確認は下書きに含まれません。薬ごとの変更も対象外です。") +
