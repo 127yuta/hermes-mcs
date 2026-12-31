@@ -687,6 +687,10 @@ def _read_pending_receipts(db, params, ctx):
     return receipts.listing(db, params, allowed=ctx.allowed, pending=True)
 
 
+def _read_receipt_entry_backlog(db, params, ctx):
+    return receipts.entry_backlog(db, params, allowed=ctx.allowed, actor_context=ctx.actor_context)
+
+
 def _read_missing_starts(db, params, ctx):
     clause, values = homecare_links.scope_clause(db, ctx.allowed, "p.patient_id")
     items, truncated = _office_list(db.execute(
@@ -1218,6 +1222,7 @@ READS = {
     "receipts": homecare_registry.read(_read_receipts, subject="patient"),
     "receipts.of-prescription": homecare_registry.read(_read_rx_receipts, subject="patient", row_refs=_PAPER_RX),
     "receipts.pending": homecare_registry.read(_read_pending_receipts, subject="office"),
+    "receipts.entry-backlog": homecare_registry.read(_read_receipt_entry_backlog, subject="office", actor="required"),
     "prescriptions": homecare_registry.read(_read_prescriptions, subject="patient"),
     "dispensing-sources": homecare_registry.read(dispensing_api.read, subject="patient"),
     "prescription-copy": homecare_registry.read(_read_prescription_copy, subject="patient"),

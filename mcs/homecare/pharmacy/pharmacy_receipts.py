@@ -1,17 +1,20 @@
 """処方箋の到着を経路ごとに記録し、登録済みの処方に結ぶ。"""
+import json
 import time
 
 import homecare_links
 import homecare_profiles
-from homecare_records import (InvalidFields, calendar_date, clock_time, get, page, record_id,
+from homecare_records import (InvalidFields, calendar_date, clock_time, get, page, page_offset, record_id,
                               require_actor, require_same_version, text_field, unknown_fields)
 from homecare_store import Conflict, audit
+from mcs_util import positive
 from mcs_values import payload_hash
 import pharmacy_episodes as episodes
 import pharmacy_prescriptions as prescriptions
 
 CHANNELS = ("fax", "original", "visit_physician", "visit_family", "office", "other")
 INSTRUCTIONS = ("", "none", "inquiry", "inform", "reduce_inform")
+PENDING_RECEIPT_SQL = "(x.prescription_id IS NULL OR x.voided_at IS NOT NULL) AND r.cancelled_at IS NULL"
 FIELDS = ("residual_instruction", "patient_id", "channel", "received_at", "visit_id", "received_by", "institution",
           "prescriber", "issued_on", "file_id", "note")
 
@@ -174,6 +177,123 @@ def change_tx(db, op, body, *, actor):
     return after
 
 
+def _entry_work_rows(db, episode_ids):
+    if not episode_ids:
+        return {}
+    rows = db.execute(
+        "SELECT work_item_id,episode_id,status,assignee_staff_id,version FROM pharmacy_work_items "
+        "WHERE kind='entry' AND episode_id IN (SELECT value FROM json_each(?)) ORDER BY work_item_id",
+        (json.dumps(sorted(episode_ids)),)).fetchall()
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(row["episode_id"], []).append(dict(row))
+    return grouped
+
+
+def _valid_backlog_episode(row):
+    return (row["episode_id"] is not None and row["episode_phase"] != "cancelled"
+            and row["visit_status"] not in (None, "cancelled") and row["visit_kind"] in episodes.EPISODE_KINDS)
+
+
+def _entry_assignment(row, work_rows, actor):
+    """Classify one receipt by the entry work of the matching current episode, never by who received the paper."""
+    if row["visit_id"] is None:
+        return "no_visit", []
+    if row["visit_status"] is None:
+        return "unknown", []
+    if not _valid_backlog_episode(row):
+        return "no_work", []
+    active = [item for item in work_rows.get(row["episode_id"], []) if item["status"] in episodes.UNFINISHED]
+    if not active:
+        return "no_work", []
+    assignees = {item["assignee_staff_id"] for item in active}
+    if len(assignees) != 1:
+        return "assignment_conflict", active
+    assignee = next(iter(assignees))
+    if assignee is None:
+        return "unassigned", active
+    return ("mine" if assignee == actor else "other_staff"), active
+
+
+def _backlog_item(row, assignment, active):
+    valid_episode = _valid_backlog_episode(row)
+    match = "unlinked" if row["prescription_id"] is None else "voided_prescription"
+    if row["prescription_id"] is not None and row["prescription_version"] is None:
+        match = "unknown"
+    item = {
+        "receipt_id": row["receipt_id"], "patient_id": row["patient_id"], "patient_name": row["patient_name"],
+        "visit_id": row["visit_id"], "visit_date": row["visit_date"], "received_at": row["received_at"],
+        "channel": row["channel"], "institution": row["institution"], "prescriber": row["prescriber"],
+        "issued_on": row["issued_on"], "prescription_id": row["prescription_id"],
+        "prescription_version": row["prescription_version"], "version": row["receipt_version"],
+        "match": match,
+        "assignment": assignment, "visit_version": row["visit_version"],
+        "episode_id": row["episode_id"] if valid_episode else None,
+        "episode_version": row["episode_version"] if valid_episode else None,
+        "work_items": [{key: work[key] for key in ("work_item_id", "status", "assignee_staff_id", "version")}
+                       for work in active],
+    }
+    assignees = {work["assignee_staff_id"] for work in active}
+    item["assignee_staff_id"] = next(iter(assignees)) if len(assignees) == 1 else None
+    return item
+
+
+def _backlog_revision(rows, work_rows, candidate_episodes):
+    receipts = sorted((
+        row["receipt_id"], row["receipt_version"], row["cancelled_at"] is not None,
+        row["prescription_id"], row["prescription_version"], row["prescription_voided_at"] is not None,
+        row["visit_id"], row["visit_version"], row["visit_status"], row["visit_kind"],
+        row["episode_id"], row["episode_version"], row["episode_phase"])
+        for row in rows)
+    work = sorted((
+        item["episode_id"], item["work_item_id"], item["version"], item["status"], item["assignee_staff_id"])
+        for episode_id, items in work_rows.items() if episode_id in candidate_episodes for item in items)
+    return payload_hash({"receipts": receipts, "work": work})
+
+
+def entry_backlog(db, params, *, allowed, actor_context):
+    """Office-wide receipt input backlog in receipt units, with assignment taken only from live entry work."""
+    session = actor_context or {}
+    if session.get("auth_method") != "session" or not positive(session.get("staff_id")):
+        raise ValueError("auth_required")
+    actor = session["staff_id"]
+    if set(params) - {"actor", "offset"}:
+        raise ValueError("bad_request")
+    if "actor" in params and record_id(params["actor"]) != actor:
+        raise ValueError("auth_required")
+    require_actor(db, actor)
+    offset = page_offset(params)
+    clause, args = homecare_links.scope_clause(db, allowed, "r.patient_id")
+    rows = [dict(row) for row in db.execute(
+        "SELECT r.receipt_id,r.patient_id,p.name AS patient_name,r.channel,r.received_at,r.visit_id,"
+        "r.institution,r.prescriber,r.issued_on,r.prescription_id,r.version AS receipt_version,r.cancelled_at,"
+        "x.version AS prescription_version,x.voided_at AS prescription_voided_at,"
+        "e.episode_id,e.version AS episode_version,e.phase AS episode_phase,"
+        "v.version AS visit_version,v.status AS visit_status,v.kind AS visit_kind,v.visit_date "
+        "FROM pharmacy_rx_receipts r JOIN patients p ON p.patient_id=r.patient_id "
+        "LEFT JOIN pharmacy_prescriptions x ON x.prescription_id=r.prescription_id AND x.patient_id=r.patient_id "
+        "LEFT JOIN visits v ON v.visit_id=r.visit_id AND v.patient_id=r.patient_id "
+        "LEFT JOIN pharmacy_visit_episodes e ON e.visit_id=r.visit_id AND e.patient_id=r.patient_id "
+        f"WHERE {PENDING_RECEIPT_SQL} {clause} ORDER BY r.received_at,r.receipt_id", args)]
+    work_rows = _entry_work_rows(db, {row["episode_id"] for row in rows if row["episode_id"] is not None})
+    candidates = rows
+    classified = []
+    candidate_episodes = set()
+    for row in candidates:
+        assignment, active = _entry_assignment(row, work_rows, actor)
+        if row["episode_id"] is not None and active:
+            candidate_episodes.add(row["episode_id"])
+        classified.append(_backlog_item(row, assignment, active))
+    counts = {"receipts": len(classified), "patients": len({row["patient_id"] for row in classified}),
+              "work_items": len({work["work_item_id"] for row in classified for work in row["work_items"]}),
+              "unlinked": sum(row["match"] == "unlinked" for row in classified),
+              "voided_prescription": sum(row["match"] == "voided_prescription" for row in classified)}
+    for assignment in ("mine", "other_staff", "unassigned", "assignment_conflict", "no_visit", "no_work", "unknown"):
+        counts[assignment] = sum(row["assignment"] == assignment for row in classified)
+    return {"items": classified[offset:offset + 50], "more": offset + 50 < len(classified), "limit": 50,
+            "counts": counts, "history_revision": _backlog_revision(rows, work_rows, candidate_episodes)}
+
+
 def entry_candidate(db, patient, receipt, version):
     """Only the selected unlinked receipt at its reviewed version, without files, notes or instructions."""
     rows = db.execute(
@@ -186,7 +306,7 @@ def entry_candidate(db, patient, receipt, version):
 def listing(db, params, *, allowed, pending, prescription=None):
     clause, args = homecare_links.scope_clause(db, allowed, "r.patient_id")
     if pending:
-        where = "(x.prescription_id IS NULL OR x.voided_at IS NOT NULL) AND r.cancelled_at IS NULL"
+        where = PENDING_RECEIPT_SQL
         order = "r.received_at,r.receipt_id"
     else:
         where = "r.patient_id=?"
