@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "職員が元に戻っても切替前の交付情報を表示しない",
+  "summary": "職員を切り替えてから同じ職員に戻った場合も、交付状況は切替後に確認した版を保ちます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "台帳の一括取得と個別取得で職員の切替を検知します。設定からの復帰先や未保存の入力はこれまでどおり扱います。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare_registry.js",
+    "mcs/views/local_chat/patient_register.js",
+    "mcs/views/local_chat/pharmacy_requirements.js",
+    "tests/views/local_chat_dom/suites/register_prescriptions.js"
+  ]
+}

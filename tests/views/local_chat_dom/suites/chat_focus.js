@@ -648,8 +648,42 @@ async function checkChatC5RoundTripRestoresOnce() {
 
 // A3-5 (#1062): the heading button opens the switcher only on a phone: there it announces a dialog; on the
 // PC it carries no 「表示を切り替える」 tooltip and no popup. Crossing the breakpoint updates both.
+async function checkChatHeadingRotation() {
+  const saved = a1Saved(), create = document.createElement;
+  try {
+    await a1Open(c5Api(), {cols: [101, 102]});
+    a1Run('setActiveChatColumn("p102")');
+    document.createElement = tag => {
+      const node = create(tag);
+      if (tag === "dialog") {
+        node.showModal = () => {node.open = true; node.focus();};
+        node.close = () => {node.open = false; node.onclose();};
+      }
+      return node;
+    };
+    for (const key of ["p101", "p102"]) {
+      const title = c5Head(key), sub = title.querySelector(".chat-col-sub");
+      title.getClientRects = () => a1Col(key).inert ? [] : [{}];
+      sub.clientWidth = 80;
+      sub.scrollWidth = 130;
+      title.onclick();
+      const dialog = a1Col(key).querySelector("dialog[open]");
+      assert.ok(dialog, "a truncated column title opens the full heading");
+      chatBreakpoint.change(true);
+      assert.equal(dialog.open, key === "p102", "only the visible column can keep its modal open");
+      if (dialog.open) dialog.close();
+      assert.equal(document.activeElement, c5Head("p102"));
+      chatBreakpoint.change(false);
+    }
+  } finally {
+    document.createElement = create;
+    chatBreakpoint.change(false);
+    await a1Close(saved);
+  }
+}
+
 async function checkChatC5HeadingButtonAttrs() {
-  const saved = a1Saved();
+  const saved = a1Saved(), show = sandbox.showHeading;
   try {
     await a1Open(c5Api(), {cols: [101]});
     for (const key of ["feed", "p101"]) {
@@ -660,7 +694,26 @@ async function checkChatC5HeadingButtonAttrs() {
     for (const key of ["feed", "p101"]) assert.equal(c5Head(key).getAttribute("aria-haspopup"), "dialog", `phone: the ${key} heading opens the switcher`);
     chatBreakpoint.change(false);
     for (const key of ["feed", "p101"]) assert.equal(c5Head(key).getAttribute("aria-haspopup"), null, `back on the PC the ${key} heading opens nothing`);
+    const title = c5Head("p101"), sub = title.querySelector(".chat-col-sub");
+    let shown;
+    sandbox.showHeading = (...args) => {shown = args;};
+    sub.clientWidth = 80;
+    sub.scrollWidth = 130;
+    a1Run("syncChatMobileVisibility()");
+    assert.equal(title.getAttribute("aria-haspopup"), "dialog");
+    title.onclick();
+    assert.equal(shown[0], title.querySelector(".chat-col-name"));
+    assert.equal(shown[1], sub);
+    assert.equal(shown[2], title);
+    assert.equal(shown[3].owner, a1Col("p101"), "the full heading leaves with its patient column");
+    shown = null;
+    sub.clientWidth = sub.scrollWidth;
+    a1Run("syncChatMobileVisibility()");
+    assert.equal(title.getAttribute("aria-haspopup"), null);
+    title.onclick();
+    assert.equal(shown, null);
   } finally {
+    sandbox.showHeading = show;
     chatBreakpoint.change(false);
     await a1Close(saved);
   }
@@ -917,6 +970,7 @@ module.exports = [
   collected("A3-3 checkChatC5HiddenColumnKeepsPlace", checkChatC5HiddenColumnKeepsPlace),
   collected("A3-4 checkChatC5RoundTripRestoresOnce", checkChatC5RoundTripRestoresOnce),
   collected("A3-5 checkChatC5HeadingButtonAttrs", checkChatC5HeadingButtonAttrs),
+  collected("chat full heading follows the visible column on rotation", checkChatHeadingRotation),
   collected("A3-6 checkChatC5LinkDropsColumns", checkChatC5LinkDropsColumns),
   collected("A3-7 checkChatC5EntriesEverywhere", checkChatC5EntriesEverywhere),
   collected("A3-8 checkChatC5FilterReasons", checkChatC5FilterReasons),

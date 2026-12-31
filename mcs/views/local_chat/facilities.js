@@ -324,27 +324,32 @@ function openFacilityResident(facility, patientId, tab = "", sheet = null) {
   // An editor left open asks first; the way back is recorded only for the move that actually happens.
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openFacilityResident(facility, patientId, tab, sheet));
   facilityPlace().back = {facility_id: facility.facility_id, patient_id: patientId, scroll: scroller().scrollTop, ...(sheet ? {sheet} : {})};
-  const opened = setScreen("patients", {patient: patientId, fromPatient: true, ...(tab ? {tab} : {})});
-  // Any later screen change moves the request counter on, so the way back lasts only while this chart is shown.
-  hc.facilityReturn = {facility_id: facility.facility_id, name: `${facility.name}の${sheet ? "申し送り項目" : "ボード"}`, patient_id: patientId, request: state.patientRequest};
-  return opened;
+  return openPatient(patientId, {...(tab ? {tab} : {}),
+    back: {screen: "facilities", label: `${facility.name}の${sheet ? "申し送り項目" : "ボード"}へ戻る`}});
 }
-function facilityReturnAction(patientId) {
-  const from = hc.facilityReturn;
-  if (!from || from.patient_id !== patientId || from.request !== state.patientRequest) return [];
-  // The screen change moves the request counter on before the board draws, so the return is marked here, while this
-  // chart is still the one the way back belongs to.
-  const back = () => {
-    if (hasEditors(hc.page)) return leaveEditors(hc.page, back);
-    facilityPlace().returning = hc.facilityReturn === from && from.request === state.patientRequest;
+// Opens one round of this facility on its own day, where it is looked up again. ``panel`` is the part to come back to.
+function openFacilityRound(facility, {round_id, round_date, created_at, visits}, panel = "board") {
+  const current = careScopeGuard(), id = facility.facility_id, board = panel === "board";
+  const back = board ? {facility_id: id, round: true, scroll: scroller().scrollTop} : null;
+  const open = () => {
+    Object.assign(facilityPlace(), {id, panel, back, returning: board});
     return setScreen("facilities");
   };
-  return [el("button", `${from.name}へ戻る`, "button facility-return", {type: "button", onclick: back})];
+  return setScreen("visits", {date: round_date, checkReturn: {current, open, label: facility.name + (board ? "のボードへ戻る" : "の巡回の登録へ戻る")},
+    roundTarget: {date: round_date, roundId: round_id, facilityId: id, created: created_at,
+      visits: visits?.map(visit => visit.visit_id), label: `${facility.name}の巡回`, current}});
 }
 // After the return from a chart: the scroll position, and focus on the resident who was opened.
 function restoreFacilityPlace(host, back) {
   if (!back || !host.isConnected) return;
   if (back.scroll != null) scroller().scrollTop = back.scroll;
+  // The round may be over or cancelled by now. Its line still says what comes next.
+  if (back.round) {
+    const line = host.querySelector(".facility-next-round") || host.querySelector(".facility-board-summary");
+    if (line?.matches("p")) line.tabIndex = -1;
+    line?.focus({preventScroll: true});
+    return;
+  }
   const person = `[data-patient-id="${back.patient_id}"]`;
   host.querySelector(`.board-person${person}, .resident-name${person}`)?.focus({preventScroll: true});
 }
@@ -392,7 +397,7 @@ function facilityUnitSummary(unit, computed) {
   return parts.join("・");
 }
 // The whole facility in one line: waiting people and items, how many of them urgent, absent residents, next round.
-function facilityBoardSummary(data, nextRound) {
+function facilityBoardSummary(data, nextRound, facility = null) {
   const totals = data.totals || {}, rows = data.items || [];
   const line = el("p", null, "facility-board-summary");
   let parts = 0;
@@ -410,8 +415,8 @@ function facilityBoardSummary(data, nextRound) {
   if (nextRound === null) part(el("span", nextRoundLabel(null), "hc-quiet"));
   else if (nextRound) {
     const go = el("button", nextRoundLabel(nextRound), "text-button facility-next-round", {type: "button"});
-    go.setAttribute("aria-label", `${nextRoundLabel(nextRound)}　この日の訪問を開く`);
-    go.onclick = () => setScreen("visits", {date: nextRound.round_date});
+    go.setAttribute("aria-label", `${nextRoundLabel(nextRound)}　この巡回を開く`);
+    go.onclick = () => openFacilityRound(facility, nextRound);
     part(go);
   }
   return line;
@@ -490,7 +495,7 @@ function facilityBoardView(data, facility = null) {
   const tools = el("div", null, "board-tools", range);
   if (taken != null) tools.append(el("span", `MCS集計 ${postTime(taken)}時点`, "hc-quiet facility-board-taken"));
   tools.append(unitPick, waitingPick);
-  box.append(tools, facilityBoardSummary(data, facility && facility.active ? facility.next_round : undefined));
+  box.append(tools, facilityBoardSummary(data, facility && facility.active ? facility.next_round : undefined, facility));
   const notes = el("div", null, "facility-board-notes");
   if (!computed) notes.append(el("p", "確認項目の件数はまだ集計されていません。0件ではありません。", "visit-caution"));
   if (data.outside) notes.append(el("p", `MCS表示範囲外　${data.outside}人`, "hc-quiet"));
@@ -825,5 +830,8 @@ function facilityCandidateCard(group) {
   };
   return form;
 }
-hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: ({facility} = {}) => showFacilities(facility), available: () => hc.enabled, listKind: "hc"});
-hcNav.facilityReturnAction = (...args) => facilityReturnAction(...args);
+hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: ({facility, chartReturn} = {}) => {
+  // Only the return button on the chart asks for the row again. The navigation opens the facility at its top.
+  if (chartReturn) facilityPlace().returning = true;
+  return showFacilities(facility);
+}, available: () => hc.enabled, listKind: "hc"});

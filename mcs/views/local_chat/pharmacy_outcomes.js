@@ -95,7 +95,8 @@ function proposalOutcomeList(patient, current, plans = null, original = null) {
   const isRecord = recordList || outcomeIsRecord(singleOriginal);
   const requested = singleOriginal?.use;
   const title = requested ? "この使用回の再評価" : singleOriginal ?
-    (isRecord ? "この訪問記録の介入（実施確認・再評価）" : "この提案の実施確認・再評価") :
+    (isRecord ? "この訪問記録の介入（実施確認・再評価）" :
+      singleOriginal.caption ? singleOriginal.caption + "　実施確認・再評価" : "この提案の実施確認・再評価") :
     recordList ? "訪問記録の介入（実施確認・再評価）" :
       plans ? "提案の再評価（確認予定・申し送り）" : "実施確認・再評価";
   let filter = singleOriginal || plans ? "all" : "pending";

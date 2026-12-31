@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "処方、訪問記録、報告書の登録を開くときに必要な情報から読み込む",
+  "summary": "訪問記録や報告書から開いたときは、処方の準備を「すべての登録内容を表示」まで待ちます。先に開いた欄の入力はそのまま残ります。",
+  "upgrade": "追加の操作はありません。従来の登録画面を使う構成でも、すべての登録内容を確認できます。",
+  "details": [
+    "通常の登録と処方、訪問記録では報告書の一覧を先に取得せず、報告書の登録から開いたときに読み込みます。",
+    "職員を選ぶ端末でも処方の一括読取に選択中の職員を指定します。処方せんの読取と協力薬局の初期表示に使う事業所の設定は、同じ患者・担当者・閲覧条件で取得中の場合だけ共有します。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/patient_register.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/pharmacy_parts.js",
+    "mcs/views/local_chat/pharmacy_scan.js",
+    "mcs/views/local_chat/pharmacy_cooperation.js"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "一覧を読み直した後も元の投稿と操作中の位置を保つ",
+  "summary": "在宅協力で再読み込みが成功した後に、以前の一覧の応答が遅れて届いても、戻った投稿を表示し続けます。範囲を戻す間に別の欄へ移った場合は、在宅協力と運用のどちらでもその位置を保ちます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "元の投稿や依頼の目印は、ほかの欄を操作していても確認できます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_cooperation.js",
+    "tests/views/local_chat_dom/suites/cooperation.js",
+    "mcs/views/local_chat/operations.js"
+  ]
+}

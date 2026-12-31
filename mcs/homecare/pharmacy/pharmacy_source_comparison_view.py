@@ -230,16 +230,22 @@ def _unlisted(followups, context):
         if (followups["current_id"] != context["prescription_id"]
                 or [context["prescription_id"], context["version"]] not in followups["issue_versions"]):
             return "stale", [], None
+        display = "display_context" in followups
+        if display and followups["display_context"] != {k: context.get(k) for k in ("patient_id", "issued_on", "source_key")}:
+            return "stale", [], None
         items = []
         for found in followups["candidates"]:
-            basis = [{key: deepcopy(e[key]) for key in _BASIS if key in e} for e in found["evidence"]]
+            source = {key: found[key] for key in ("source_prescription_id", "source_prescription_version", "source_position")}
+            if display:
+                info = found["source_info"]
+                source.update({k: info[k] if isinstance(info[k], str) else None for k in ("drug_name", "strength", "issued_on")})
+            keys = (*_BASIS, "issued_on") if display else _BASIS
+            basis = [{key: deepcopy(e[key]) for key in keys if key in e} for e in found["evidence"]]
             previous = dict.fromkeys((e["prescription_id"], e["prescription_version"]) for e in basis)
             prescriptions = [{"prescription_id": i, "version": v} for i, v in previous]
             items.append({"non_dispensed_prescription": prescriptions,
                           "non_dispensed_basis": basis, "current_listing": "not_listed",
-                          "source": {key: found[key] for key in
-                                     ("source_prescription_id", "source_prescription_version", "source_position")},
-                          "return_ref": None})
+                          "source": source, "return_ref": None})
         return "ok", items, len(followups["unresolved"])
     except (KeyError, TypeError):
         return failed

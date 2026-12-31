@@ -43,7 +43,7 @@ class ModuleHooks(Protocol):
     def compact_chat_workspace(self, db: Connection, patient_id: int) -> dict: ...
     def guidance_visit(self, db: Connection, patient_id: int, module, *, before) -> dict | None: ...
     def brief_supplement(self, db: Connection, ctx, patient_id: int, channel, data, *, scope, digest) -> None: ...
-    def register_sections(self, db: Connection, ctx, patient_id: int, *, focus=None) -> dict: ...
+    def register_sections(self, db: Connection, ctx, patient_id: int, *, focus=None, entry=None, actor=None) -> dict: ...
 
 
 class VisitTasks(Protocol):
@@ -101,10 +101,17 @@ def validate(module):
         elif hook is None:
             continue
         if name == "register_sections":
-            # The initial page uses no keyword. Only providers of both halves receive a focus.
+            # Legacy, split, and entry-specific reads use only the keywords their providers opt into.
             _require_call(module.name, name, hook, args, {})
-            if not getattr(api, "REGISTER_WORK_SECTIONS", None):
-                continue
+            split = getattr(api, "REGISTER_WORK_SECTIONS", None)
+            entries = getattr(api, "REGISTER_ENTRIES", None) or ()
+            if split:
+                _require_call(module.name, name, hook, args, {"focus": None})
+            if "all" in entries:
+                _require_call(module.name, name, hook, args, {"entry": None, "actor": None})
+            if split and any(entry != "all" for entry in entries):
+                _require_call(module.name, name, hook, args, keywords)
+            continue
         _require_call(module.name, name, hook, args, keywords)
     write_context = getattr(getattr(api, "ROUTES", None), "write_context", None)
     if write_context is not None:

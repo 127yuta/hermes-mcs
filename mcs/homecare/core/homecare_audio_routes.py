@@ -9,6 +9,7 @@ import homecare_audio_diarization_store as diarization
 import homecare_audio_manager as audio_manager
 import homecare_audio_retention as retention
 import homecare_links as links
+import homecare_scope
 import homecare_transcript_curation as curation
 import homecare_transcript_projections as projections
 from homecare_records import record_id as _id
@@ -195,6 +196,8 @@ def write_refuse(db, body, op, ctx):
 def read_recordings(db, params, ctx):
     """訪問・カンファレンス双方の録音一覧を権限・範囲内で返す（録音管理画面）。"""
     pid = _id(params["patient"]) if params.get("patient") else None
+    scope, actor = homecare_scope.ledger_scope(params)
+    selected = homecare_scope.visit_filter(db, scope, actor=actor)
     raw_limit = params.get("limit")
     raw_offset = params.get("offset")
     limit = int(raw_limit) if isinstance(raw_limit, str) and raw_limit.isdecimal() else 50
@@ -202,7 +205,7 @@ def read_recordings(db, params, ctx):
     return audio_manager.list_recordings(
         db, registry=ctx.registry, allowed=ctx.allowed, actor_context=ctx.actor_context,
         context=params.get("context") or "all", state=params.get("state") or "all",
-        patient_id=pid, query=params.get("q") or "", limit=limit, offset=offset,
+        patient_id=pid, patient_ids=selected, query=params.get("q") or "", limit=limit, offset=offset,
         inference_runs=getattr(ctx, "inference_runs", None),
     )
 

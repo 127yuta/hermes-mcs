@@ -675,6 +675,7 @@ def list_recordings(
     context="all",
     state="all",
     patient_id=None,
+    patient_ids=None,
     query="",
     limit=50,
     offset=0,
@@ -701,7 +702,7 @@ def list_recordings(
     is_restored = audio.restored(db)
     empty_counts = {"total": 0, "visit": 0, "meeting": 0, "active": 0, "ready": 0, "failed": 0, "deleted": 0}
 
-    inside = links.in_scope_patient_ids(db, allowed)
+    inside = links.compose_scope(links.in_scope_patient_ids(db, allowed), patient_ids)
     if inside is not None and not inside:
         return {
             "items": [],

@@ -12,6 +12,7 @@ from homecare_modules import Module, Registry
 import local_chat_evidence
 import local_chat_homecare as hc
 import mcs_local_chat as chat
+import pharmacy_evidence_resume
 import pharmacy_read_session
 
 
@@ -109,14 +110,15 @@ def test_raw_and_large_posts_match_the_exact_module_path(op, expected):
 
 
 def test_signed_out_disposes_only_the_authenticated_staffs_pending_reads(monkeypatch):
-    dropped = []
+    dropped, evidence = [], []
     monkeypatch.setattr(pharmacy_read_session, "STORE", SimpleNamespace(discard_staff=dropped.append))
+    monkeypatch.setattr(pharmacy_evidence_resume, "STORE", SimpleNamespace(discard_staff=evidence.append))
     monkeypatch.setattr(hc, "handle", lambda *args, **kwargs: None)
     handler = SimpleNamespace(server=SimpleNamespace(tailnet_host="synthetic"), user={"staff_id": 7},
                               _route=lambda *, write: ("api/hc/session.signout", ""), _csrf_ok=lambda: True,
                               _cookie_header=lambda: "", _read_json=lambda limit: {})
     chat.ChatHandler.do_POST(handler)
-    assert dropped == [7]
+    assert dropped == evidence == [7]
 
 
 def test_disabled_provider_cannot_read_evidence():

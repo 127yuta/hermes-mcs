@@ -91,7 +91,8 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
   const about = item => (!workspace || item.kind === workspace.kind) &&
     (visitId == null || item.visit_id === visitId) &&
     (!period || JSON.stringify(item.period) === JSON.stringify(period));
-  const pendingConfirmations = new Map();
+  const pendingConfirmations = new Map(), printing = {open: false, picked: new Map()};
+  let printScope = null;
   let shown = null, selection = 0, choosing = false;
   const valid = () => box.isConnected && hc.patient === patientId && scopeAllowsPatient(patientId);
   const denied = (error, reading = true) => {
@@ -103,7 +104,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
     return true;
   };
   const toggle = id => list.querySelector(`button[data-document="${id}"]`);
-  function open(item, button, origin = null) {
+  function open(item, button, origin = null, workReview = null) {
     const documentId = item.document_id;
     if (choosing || scopeLeavePending(box) || !valid() || (button && button !== toggle(documentId))) return;
     const destination = documentKinds[item.kind]?.workspace;
@@ -126,7 +127,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
       const back = el("button", `文書 ${documentId} の行に戻る`, "text-button", {type: "button", onclick: () =>
         focusRegisterSection(box, toggle(documentId) || list)});
       const links = [back];
-      if (origin?.current()) {
+      if (typeof origin?.current === "function" && origin.current()) {
         const returnToList = el("button", origin.label, "text-button", {type: "button"});
         returnToList.onclick = () => {
           if (choosing || scopeLeavePending(box)) return;
@@ -141,7 +142,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
         links.push(returnToList);
       }
       detail.replaceChildren(...links, documentEditor(documentId, {patientId, onChanged: moved, onDenied: denied,
-        selection: () => selection, ...documentTarget(item)}));
+        selection: () => selection, workReview, ...documentTarget(item)}));
       if (button) focusRegisterSection(box, detail);
     }, {current: () => intent === selection && valid() && allowed() &&
       (button ? toggle(documentId) === button : Boolean(toggle(documentId)))}).catch(fail).finally(() => {
@@ -166,9 +167,35 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
       Number.isSafeInteger(target.organization) && Boolean(target.relation) && target.visit === item.visit_id &&
       target.documentKind === item.kind && target.organization === item.recipient?.organization_id &&
       target.contact === item.recipient?.contact_id && target.relation === item.recipient?.relation;
-    summary.openDocument = target => {if (shown !== item.document_id) open(item, button, target?.back);};
+    summary.openDocument = target => {
+      const review = target && (target.documentVersion != null || target.confirmedVersion != null ||
+        target.documentReviewReason || target.documentStatus || target.listedProvidedOn) ? {
+        documentVersion: Number.isSafeInteger(target.documentVersion) && target.documentVersion > 0 ? target.documentVersion : null,
+        confirmedVersion: Number.isSafeInteger(target.confirmedVersion) && target.confirmedVersion > 0 ? target.confirmedVersion : null,
+        status: target.documentStatus || null,
+        reason: target.documentReviewReason || "",
+        providedOn: target.listedProvidedOn || null,
+        provisionEvents: target.provisionEvents,
+      } : null;
+      if (shown !== item.document_id) open(item, button, target?.back, review);
+      else if (review) detail.querySelector(".document-editor")?.refreshWorklistReview?.(review);
+    };
     return el("li", null, "document-row", {"data-document-id": String(item.document_id)},
       registerRecord(summary, item, "document_id"), button);
+  }
+  function drawBundle(rows, organizations, range) {
+    // Two or more confirmed documents print together, one output record each.
+    const printable = rows.filter(item => item.confirmed_version > 0 && item.status === "confirmed");
+    const offered = canWriteNonclinical() && printable.length >= 2 && !printable.every(covered);
+    if (!offered || !printScope?.()) Object.assign(printing, {open: false, picked: new Map()});
+    const {actor} = hc;
+    printScope = () => range() && (!actor || actor === hc.actor);
+    const active = document.activeElement, held = bundle.contains(active), checked = active?.dataset?.printDocument;
+    bundle.replaceChildren(...(offered ? [documentPrintChoice(printable, printing, {load: () => refresh(), onReadError: denied,
+      describe: item => [documentTitle(item), documentRowText(item, organizations)]})] : []));
+    // Never leave the focus on the button that would drop the choice.
+    if (held) (checked && bundle.querySelector(`input[data-print-document="${checked}"]`) ||
+      printing.open && bundle.querySelector('p[data-print-count="1"]') || bundle.querySelector("button"))?.focus({preventScroll: true});
   }
   async function refresh(created = null, uncertain = null, kind = null) {
     const intent = selection;
@@ -198,7 +225,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
       if (!current()) return;
       status.textContent = "";
       if (scope() && denied(error)) return;
-      bundle.replaceChildren();
+      updateDocumentBundle(printing, null, () => bundle.replaceChildren());
       // A failed refresh must not unmount a provision form or its leave guard. A new operator
       // may retry, but neither the old response nor its error details belong to that operator.
       const message = scope() ? "文書の一覧を読み込めませんでした。" : "操作者が変わりました。文書の一覧を更新してください。";
@@ -208,10 +235,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
       return;
     }
     status.textContent = !workspace && rows.length ? `${rows.length}件` : "";
-    // Two or more confirmed documents print together, one output record each (up to 30, the route's limit).
-    const printable = rows.filter(item => item.confirmed_version > 0 && item.status === "confirmed");
-    bundle.replaceChildren(...(canWriteNonclinical() && printable.length >= 2 && printable.length <= 30 && !printable.every(covered) ?
-      [documentBundlePrint(printable, {load: () => refresh(), onReadError: denied})] : []));
+    updateDocumentBundle(printing, rows, () => {if (current() && requested()) drawBundle(rows, organizations, range);});
     // The reader may have returned to a different row while a save was refreshing this list.
     const selected = list.contains(document.activeElement) && document.activeElement.closest(".document-row")?.dataset.documentId;
     const entries = rows.map(item => row(item, organizations));

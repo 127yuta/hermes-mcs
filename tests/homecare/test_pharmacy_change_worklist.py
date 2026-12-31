@@ -136,7 +136,8 @@ def test_corrected_edition_needs_its_own_provision(world, monkeypatch):
     assert not work(world.db, world.pharmacist)["items"]
     with homecare_store.transaction(world.db):
         delivery.reverse_provision_tx(world.db, kit.REGISTRY, latest["provision_id"], actor=world.clerk)
-    assert work(world.db, world.pharmacist)["items"] == [item]
+    assert item["provision_events"] == 0
+    assert work(world.db, world.pharmacist)["items"] == [dict(item, provision_events=2)]
 
 
 def test_preserve_other_work_on_evidence_failure(calls, monkeypatch):

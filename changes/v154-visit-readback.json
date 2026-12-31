@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "訪問の進み具合と自分の保存結果を区別",
+  "summary": "訪問の中断や到着を記録した後に応答が途切れたときは、最新の状態を読み直します。同じ内容をほかの職員が記録した可能性があるため、自分の操作が成功したか分からないことを明示します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": ["最新の記録が中断中なら、中断の理由と再出発の操作を表示します。自動では再送しません。"],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_visit_run.js",
+    "tests/views/local_chat_dom/suites/visit_run.js"
+  ]
+}

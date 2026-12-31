@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "訪問報告書の一括印刷と引き継ぐ下書きの版を保護",
+  "summary": "一括印刷の応答を待つ間に別の報告書の提供を記録しても、出力を重ねずに印刷画面が開きます。事業所の設定中に引き継ぐ下書きが変わった場合は、同じ宛先でも選び直せます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "患者の文書一覧と訪問別の報告書で、出力の記録から印刷画面を閉じるまで印刷ボタンを維持します。確定版や権限が変わった場合は、遅れて届いた応答から印刷画面を開きません。",
+    "設定から戻ったときに引き継ぐ下書きの文書番号と版を照合します。どちらかが変わった場合は宛先の選択を外し、選び直すまで下書きを作成しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/document_delivery.js",
+    "mcs/views/local_chat/patient_documents.js",
+    "mcs/views/local_chat/pharmacy_report_set.js",
+    "mcs/views/local_chat/pharmacy_documents.js",
+    "tests/views/local_chat_dom/suites/documents.js"
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "処方の変更を監査ログで確認しやすくしました",
+  "summary": "外用混合の処方量を訂正したとき、管理者の監査ログに「明細」「外用混合の配合量の確認」と表示します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "調剤内容や監査記録は変更しません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_module.py",
+    "tests/homecare/test_pharmacy_topical_recheck.py"
+  ]
+}

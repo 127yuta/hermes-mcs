@@ -37,6 +37,27 @@ def test_legacy_review_reads_only_stored_inputs_and_does_not_change_them(db):
     assert db.total_changes == before
 
 
+def test_office_lists_link_only_to_the_revision_and_displayed_line_they_read(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    common = {"patient_id": patient, "issued_on": "2026-12-05", "institution": "合成医院"}
+    names = ("合成錠", "同名錠", "同名錠")
+    made = [historical(db, {**common, "lines": [{"drug_name": name} for name in names]}, actor=actor)
+            for _ in range(3)]
+    second, third = [record["prescription_id"] for record in made[1:]]
+    # An old stored position can differ from the line's ordinal in the register.
+    db.execute("UPDATE pharmacy_prescription_lines SET position=position+3 WHERE prescription_id=? AND position>1",
+               (third,))
+    db.execute("UPDATE pharmacy_prescriptions SET version=4 WHERE prescription_id=?", (third,))
+    before = db.total_changes
+    missing = pharmacy_api.read(db, "missing-starts", {}, registry=REGISTRY)["items"]
+    usage = pharmacy_api.read(db, "usage-review", {}, registry=REGISTRY)["items"]
+    assert [(row["prescription_id"], row["version"]) for row in missing[:2]] == [(third, 4), (second, 1)]
+    assert [(row["prescription_id"], row["version"], row["position"], row["line_number"]) for row in usage[:4]] == [
+        (third, 4, 1, 1), (third, 4, 5, 2), (third, 4, 6, 3), (second, 1, 1, 1)]
+    assert db.total_changes == before
+
+
 def _staff(db):
     return records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
                           actor=None, registry=REGISTRY)["staff_id"]

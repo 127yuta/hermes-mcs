@@ -71,6 +71,8 @@ function visitReportSet({patientId, visitId, visitDate, visitCreatedAt, changed 
   let busy = false, deferred = false, uncertain = null, drawn = "", ready = [];
   const available = () => valid() && !busy && !tools.hidden && !uncertain;
   const canConfirmHere = current => valid() && current() && rxProfession() && canConfirmClinical();
+  const printing = {};
+  let print = null;
   // A provision can replace the button before or after a scope review interrupts confirmation.
   // Match only the papers to be confirmed, including a changed heading at the same revision.
   let confirmButton = null, retry = null;
@@ -208,33 +210,46 @@ function visitReportSet({patientId, visitId, visitDate, visitCreatedAt, changed 
     const confirmed = current.filter(row => row.status === "confirmed" && row.confirmed_version > 0 && row.digest);
     provisions.update(confirmed);
     const state = JSON.stringify([hc.actor, hc.meta.write_level, hc.readOnly, current.map(row => [row.document_id, row.status, row.version, row.confirmed_version,
-      row.provided_on, visitReportSetReasons(row, drafts.get(row.document_id))])]);
+      row.digest, row.provided_on, visitReportSetReasons(row, drafts.get(row.document_id))])]);
     if (state === drawn) return;
     drawn = state;
     confirmButton?.removeAttribute("aria-describedby");
     confirmButton = null;
-    tools.replaceChildren();
+    // Refresh confirmation and provision independently of the button that owns the print preview.
+    for (const child of [...tools.children]) if (child !== print && child !== provisions) child.remove();
+    updateDocumentBundle(printing, confirmed, () => {
+      const focused = print?.contains(document.activeElement);
+      print?.remove();
+      print = null;
+      if (!confirmed.length || !canWriteNonclinical()) {
+        provisions.remove();
+        return;
+      }
+      const scope = careScopeGuard();
+      const action = documentBundlePrint(confirmed, {choice: printing, load: () => {drawn = ""; return refresh();},
+        closed: () => box.follow(), onReadError: (error, reading) => action.isConnected && scope() && onReadError(error, reading)});
+      print = action;
+      if (provisions.parentNode !== tools) tools.append(provisions);
+      provisions.before(print);
+      if (focused) print.querySelector("button")?.focus({preventScroll: true});
+    });
     if (!current.length) return;
     if (!canWriteNonclinical()) {
       tools.append(el("p", "この起動方法では閲覧だけができます。", "hc-quiet"));
       return;
     }
     if (open.length) {
-      if (!rxProfession()) tools.append(el("p", "確定は薬剤師が行います。", "hc-quiet"));
-      else if (!canConfirmClinical()) tools.append(el("p", "この起動方法では確定できません。サインインしてから確定してください。", "hc-quiet"));
+      const actions = [];
+      if (!rxProfession()) actions.push(el("p", "確定は薬剤師が行います。", "hc-quiet"));
+      else if (!canConfirmClinical()) actions.push(el("p", "この起動方法では確定できません。サインインしてから確定してください。", "hc-quiet"));
       else if (ready.length) {
         const confirm = el("button", `確定前に確認（${ready.length}通）`, "button button-primary", {type: "button"});
         confirmButton = confirm;
         confirm.onclick = () => confirmAll(ready, confirm).catch(fail);
-        tools.append(confirm);
+        actions.push(confirm);
       }
-      if (ready.length < open.length) tools.append(el("p", "止まっている文書は、1件ずつ開いて直してください。", "hc-quiet"));
-    }
-    if (confirmed.length) {
-      const scope = careScopeGuard();
-      const print = documentBundlePrint(confirmed, {load: () => {drawn = ""; return refresh();}, closed: () => box.follow(),
-        onReadError: (error, reading) => print.isConnected && scope() && onReadError(error, reading)});
-      tools.append(print, provisions);
+      if (ready.length < open.length) actions.push(el("p", "止まっている文書は、1件ずつ開いて直してください。", "hc-quiet"));
+      tools.prepend(...actions);
     }
   }
 

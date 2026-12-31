@@ -645,10 +645,13 @@ body.board-reading:not(.retain-account, [data-mode="collab"]):has(#hc-scope-bar:
 .patient-commands[open] { display: flex; align-items: start; gap: var(--space-6); }
 .patient-commands[open] > summary { flex: none; }
 .patient-commands .board-tools-content { padding: 0; }
-.short-heading { position: relative; display: block; min-width: 0; min-height: var(--size-44); }
+:is(.short-heading, .clipped-caption) { position: relative; min-width: 0; min-height: var(--size-44); }
+.short-heading { display: block; }
+.clipped-caption .patient-id { padding-inline-end: var(--space-24); }
+.clipped-caption .heading-reveal { align-items: end; }
 .short-heading :is(h1, h2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.25; padding-right: var(--space-24); }
 .short-heading .patient-id { display: block; line-height: 1.25; }
-.short-heading:has(.heading-reveal:hover) { background: var(--accent-soft); }
+:is(.short-heading, .clipped-caption):has(.heading-reveal:hover) { background: var(--accent-soft); }
 .heading-reveal { position: absolute; inset: 0; width: 100%; display: flex; align-items: start; justify-content: end; padding: .18rem 0 0; border: 0; background: none; color: var(--accent-ink); }
 .heading-reveal:focus-visible { outline-offset: 1px; }
 .patient-id { color: var(--accent-ink); font-size: var(--fs-sm); font-weight: 650; }

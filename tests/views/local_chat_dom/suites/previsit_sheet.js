@@ -502,6 +502,74 @@ const checkSelectedRecordBoundary = () => withCheck(async ({run, hc, calls, show
   assert.equal(calls.length, count + 1, "another read cannot silently reuse that response");
 });
 
+const checkPrevisitExpansion = () => withCheck(async ({run, host, answers, calls}) => {
+  const deferred = run("registerReads"), original = sandbox.patientApi;
+  const primary = "hc/pharmacy/previsit-sheet", patient = {patient_id: 7, version: 2};
+  const sheet = {patient_id: 7, prescription_diff: {state: "ok", items: ["合成の処方差分"], evidence: []},
+    carryover: {items: [], evidence: []}, expected_next: null};
+  const page = {patient, register: {"pharmacy/previsit-sheet": {params: {patient: "7", part: "primary"}, data: {sheet}}}};
+  answers[primary] = () => {throw new Error("更新後の個別読取に失敗");};
+  answers["hc/pharmacy/expected-next"] = () => ({patient_id: 7, expected: null, correctable: []});
+  const count = () => calls.filter(([key]) => key === primary).length;
+  try {
+    for (const amount of [0, 1, 3]) {
+      const plan = deferred(7, {patient, register_focus: "work"}, () => true);
+      const part = run("previsitReview")(7, () => true, plan.read);
+      host.replaceChildren(part.node);
+      if (amount === 3) {
+        sandbox.patientApi = async () => {throw new Error("一括読取に失敗");};
+        await assert.rejects(plan.prepare(), /一括読取/);
+      }
+      for (let i = 0; i < amount; i++) part.refresh();
+      await settle();
+      assert.equal(count(), 0);
+      sandbox.patientApi = async () => page;
+      await plan.prepare();
+      await settle();
+      assert.equal(count(), 0, "expansion supplies the newest pre-request refresh");
+      assert.match(content(part.node), /合成の処方差分/);
+    }
+    // A failed attempt cannot leave its refresh queued behind the next successful snapshot.
+    const retry = deferred(7, {patient, register_focus: "work"}, () => true);
+    const waiting = run("previsitReview")(7, () => true, retry.read);
+    host.replaceChildren(waiting.node);
+    let fail;
+    sandbox.patientApi = () => new Promise((_, reject) => {fail = reject;});
+    const failed = retry.prepare();
+    const changed = waiting.refresh();
+    fail(new Error("合成の一括取得失敗"));
+    await assert.rejects(failed, /一括取得失敗/);
+    assert.equal(count(), 0);
+    const forecasts = () => calls.filter(([key]) => key === "hc/pharmacy/expected-next").length;
+    const before = forecasts();
+    sandbox.patientApi = async () => page;
+    await retry.prepare();
+    await changed;
+    await settle();
+    assert.equal(count(), 0);
+    assert.equal(forecasts() - before, 1);
+    assert.match(content(waiting.node), /合成の処方差分/);
+    assert.doesNotMatch(content(waiting.node), /読み込めませんでした/);
+
+    let release;
+    const plan = deferred(7, {patient, register_focus: "work"}, () => true);
+    const part = run("previsitReview")(7, () => true, plan.read);
+    host.replaceChildren(part.node);
+    sandbox.patientApi = () => new Promise(resolve => {release = resolve;});
+    const opened = plan.prepare();
+    const refresh = part.refresh();
+    release(page);
+    await Promise.all([opened, refresh]); await settle();
+    assert.equal(count(), 1);
+    assert.match(content(part.node), /読み込めませんでした/);
+    assert.doesNotMatch(content(part.node), /合成の処方差分/);
+    answers[primary] = () => ({sheet});
+    await button(part.node, "もう一度読み込む").onclick(); await settle();
+    assert.equal(count(), 2);
+    assert.match(content(part.node), /合成の処方差分/);
+  } finally {sandbox.patientApi = original;}
+});
+
 const checkIndependentForecast = () => withCheck(async ({hc, calls, show, answers}) => {
   hc.meta.modules = [{name: "pharmacy"}];
   const sheet = {patient_id: 7, prescription_diff: {state: "ok", items: ["合成の処方差分"], evidence: [], unchosen: null},
@@ -1000,7 +1068,20 @@ const checkPrevisitChangeImpactRegression = () => withCheck(async ({hc, answers,
   }
 });
 
+function checkPrevisitContactSource() {
+  const contact = vm.runInContext("previsitContactDocument", sandbox);
+  const doc = {source: "care_plan", status: "redelivery_candidate", current_version: 2, delivered_on: "2026-01-12",
+    label: "旧計画書の渡し直し候補", method_label: "手渡し", level: "confirm"};
+  const message = content(contact({contact_document: doc}));
+  assert.match(message, /計画書に交付日の記録あり（2026-01-12）。交付時の版・渡し方は記録なし。.*第2版の渡し直し候補/);
+  assert.doesNotMatch(message, /手渡し/);
+  assert.equal(contact({contact_document: {...doc, status: "delivered"}}), null);
+}
+
+
 module.exports = [
+  whenPharmacy(collected("訪問前の1枚は展開開始前の更新だけをまとめる", checkPrevisitExpansion)),
+  whenPharmacy(collected("訪問前は計画書だけの交付日に渡し方を付けない", checkPrevisitContactSource)),
   whenPharmacy(collected("register visit history waits for explicit intent", checkRegisterHistory)),
   collected("schedule visit return to second appointment", checkScheduleRunReturn),
   whenPharmacy(collected("previsit citations point to fixed rows", checkBriefDigest)),

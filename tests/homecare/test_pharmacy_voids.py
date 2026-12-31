@@ -77,8 +77,11 @@ def test_restore_reason_is_audited_separately_from_the_prescription_note(db):
     assert prescriptions.for_patient(db, patient) == [restored]
     event = db.execute("SELECT before_json,after_json FROM audit_events WHERE kind='pharmacy.prescription.restore' "
                        "AND entity_id=?", (target["id"],)).fetchone()
-    assert json.loads(event["before_json"])["void_note"] == "合成の取消理由"
-    assert json.loads(event["after_json"]) == {**restored, "reason": "合成の復元理由"}
+    before = json.loads(event["before_json"])
+    assert before["void_note"] == "合成の取消理由"
+    assert before["instruction_positions"] == [1]
+    assert "instruction_positions" not in restored
+    assert json.loads(event["after_json"]) == {**restored, "reason": "合成の復元理由", "instruction_positions": [1]}
 
 
 @pytest.mark.parametrize(("op", "params"), [

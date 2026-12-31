@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "薬局の確認から処方や連絡先文書を直接開けます",
+  "summary": "「服用開始の未入力」で処方を押すとその処方の見出しに、「用法の確認」で行を押すと該当する薬に移ります。処方の版や行が一致しないときは、一覧を更新してください。患者名からはこれまでどおり処方の一覧を開けます。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "「連絡先文書の渡し直し候補」を開くと、以前の版を渡した患者を確認できます。患者を選ぶと連絡先文書の見出しに移ります。交付の記録は変わりません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/pharmacy_requirements.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

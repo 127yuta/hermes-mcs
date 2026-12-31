@@ -441,7 +441,7 @@ async function orderChangeTargets() {
   });
   const diff = {...order, order_version: 5, versions: {current: {prescription_id: 7, prescription_version: 3,
     digest: order.current_digest}, work_started: {}}, inquiries: [], residual_uses: [], unavailable_sources: [], targets};
-  const review = () => sandbox.rxOrderReview(order, rx, diff, work, () => true, links, true);
+  const review = (verified = true) => sandbox.rxOrderReview(order, rx, diff, work, () => true, links, verified);
   const board = review(), saved = sandbox.pharmacyOpenRegister, back = sandbox.pharmacyDispensingTarget;
   let entry, next;
   document.body.append(board);
@@ -478,6 +478,17 @@ async function orderChangeTargets() {
     assert.equal(countLinks(), 2);
     targets.pop();
     const scope = targets[1].old_pack_scope;
+    // A transfer can change the edition of the observed pack without changing its instructions.
+    second.previous.version = 1;
+    assert.equal(changeLinks(review(false)).length, 3, "版が違う旧包には照合済みの参照が必要");
+    const transferred = changeLinks(review());
+    assert.equal(transferred.length, 4);
+    transferred[3].click();
+    assert.equal(next.orderReference.change.originVersion, 2, "元の指示を上書きせず、観測した版へ戻る");
+    second.previous.prescription_id++;
+    assert.equal(countLinks(), 3, "別処方の旧包は開かない");
+    second.previous.prescription_id--;
+    second.previous.version = 2;
     scope.prescription_version++;
     assert.equal(countLinks(), 3);
     scope.prescription_version--;

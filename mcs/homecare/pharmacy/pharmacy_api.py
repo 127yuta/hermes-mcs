@@ -690,7 +690,7 @@ def _read_pending_receipts(db, params, ctx):
 def _read_missing_starts(db, params, ctx):
     clause, values = homecare_links.scope_clause(db, ctx.allowed, "p.patient_id")
     items, truncated = _office_list(db.execute(
-        "SELECT p.patient_id, pa.name, p.prescription_id, p.issued_on, p.institution FROM pharmacy_prescriptions p "
+        "SELECT p.patient_id, pa.name, p.prescription_id, p.version, p.issued_on, p.institution FROM pharmacy_prescriptions p "
         "JOIN patients pa ON pa.patient_id=p.patient_id "
         f"WHERE {prescriptions.EFFECTIVE} AND EXISTS (SELECT 1 FROM pharmacy_prescription_lines l "
         "WHERE l.prescription_id=p.prescription_id AND l.started_on IS NULL) " + clause +
@@ -715,9 +715,12 @@ def _read_pending_periods(db, params, ctx):
 
 def _read_usage_review(db, params, ctx):
     # Historical rows with no kind: keep the original wording and never derive a proposed prescription.
+    # Stored positions may have gaps. Count all lines in this edition, including classified ones.
     clause, values = homecare_links.scope_clause(db, ctx.allowed, "p.patient_id")
     rows, truncated = _office_list(db.execute(
-        "SELECT l.prescription_id, l.position, l.drug_name, l.dose, l.usage, p.patient_id, pa.name, p.issued_on, p.institution "
+        "SELECT l.prescription_id, p.version, l.position, l.drug_name, l.dose, l.usage, p.patient_id, pa.name, "
+        "p.issued_on, p.institution, (SELECT COUNT(*) FROM pharmacy_prescription_lines prior "
+        "WHERE prior.prescription_id=l.prescription_id AND prior.position<=l.position) AS line_number "
         "FROM pharmacy_prescription_lines l JOIN pharmacy_prescriptions p ON p.prescription_id=l.prescription_id "
         "JOIN patients pa ON pa.patient_id=p.patient_id "
         f"WHERE l.line_kind='' AND {prescriptions.EFFECTIVE} " + clause +
@@ -907,16 +910,22 @@ def _patient_record_filter(params):
     return {"patient_id": patient_id}
 
 
-def _cooperation_page(db, params, ctx, fetch, **filters):
+def _cooperation_page(db, params, ctx, fetch, *, revision=None, **filters):
     filters.update(_patient_record_filter(params))
     inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
-    return page(lambda limit, offset: fetch(db, patient_ids=inside,
-                                            limit=limit, offset=offset, **filters), params, size=50)
+    result = page(lambda limit, offset: fetch(db, patient_ids=inside,
+                                              limit=limit, offset=offset, **filters), params, size=50)
+    if revision is not None:
+        result["history_revision"] = revision(db, inside)
+    return result
 
 
 def _read_cooperation_cases(db, params, ctx):
+    status = params.get("status") or None
+    office_queue = status in cooperation.OPEN_CASE_STATUSES and not params.get("patient") and not params.get("month")
     return _cooperation_page(db, params, ctx, cooperation.list_cases,
-                             status=params.get("status") or None, month=params.get("month") or None)
+                             revision=cooperation.open_case_revision if office_queue else None,
+                             status=status, month=params.get("month") or None)
 
 
 def _read_cooperation_case(db, params, ctx):
@@ -2473,9 +2482,15 @@ ROUTES = homecare_registry.ModuleRoutes(READS, WRITES, patient_keys=("patient_a"
 
 
 REGISTER_WORK_SECTIONS = frozenset({"prescriptions", "sources", "reports"})
+REGISTER_ENTRIES = {
+    "all": frozenset(),
+    "prescriptions": frozenset({"prescriptions", "sources"}),
+    "records": frozenset(),
+    "reports": frozenset({"reports"}),
+}
 
 
-def register_sections(db, ctx, patient_id, *, focus=None):
+def register_sections(db, ctx, patient_id, *, focus=None, entry=None, actor=None):
     """First pages shown together in the pharmacy part of the patient information tab."""
     patient = {"patient": str(patient_id)}
     by_id = {"patient_id": str(patient_id)}
@@ -2487,7 +2502,16 @@ def register_sections(db, ctx, patient_id, *, focus=None):
                      "care-plan-materials": {**patient, "summary": "1"},
                      "prescriptions": {**patient, "offset": "0", "previous": "1"}, "sources": {},
                      "reports": {**by_id, "summary": "1"}, "care-plans": by_id})
-    if focus in ("work", "rest"):
+    if entry is not None and entry in REGISTER_ENTRIES:
+        # Only the report shortcut shows a list. The normal register links to that page.
+        if entry != "reports":
+            del requests["reports"]
+        if actor is not None and not (ctx.actor_context or {}).get("staff_id"):
+            requests["prescriptions"]["actor"] = str(actor)
+        active = REGISTER_ENTRIES[entry]
+        requests = {name: params for name, params in requests.items()
+                    if (name in active) == (focus == "work")}
+    elif focus in ("work", "rest"):
         requests = {name: params for name, params in requests.items()
                     if (name in REGISTER_WORK_SECTIONS) == (focus == "work")}
     return homecare_registry.initial_reads(db, ctx, READS, requests)
@@ -2527,14 +2551,10 @@ def sheet(db, patient_id):
     import homecare_visits
     today = homecare_visits.site_today()
     enrollment = cooperation.enrollment_for_sheet(db, patient_id)
-    cases = []
-    for status in cooperation.OPEN_CASE_STATUSES:
-        cases.extend(cooperation.list_cases(db, patient_id=patient_id, status=status, limit=5))
     return {"label": "最近の処方", "prescriptions": prescriptions.effective_for_patient(db, patient_id, limit=3),
             "coverage": coverages.on_day(db, patient_id, today), "coverage_on": today,
             "billing": care_reviews.of_patient(db, patient_id, today),
             "count_exception": patient_id in count_exceptions.on_day_of(db, [patient_id], today),
             "cooperation_enrollment": enrollment,
             "cooperation_profile": cooperation.profile_of(db, patient_id),
-            "cooperation_cases": sorted(cases, key=lambda row: row["case_id"], reverse=True)[:5],
-            "cooperation_events": cooperation.events_for_patient(db, patient_id, limit=5)}
+            **cooperation.sheet_summary(db, patient_id)}

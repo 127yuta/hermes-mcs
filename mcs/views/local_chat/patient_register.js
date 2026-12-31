@@ -220,7 +220,14 @@ function registerIndex(groups, workSection = "", prepare = null) {
         expand.disabled = false;
       }
     }
-    for (const entry of others) entry.hidden = false;
+    for (const entry of others) {
+      const card = entry.firstElementChild;
+      if (card?.registerExpand) {
+        card.before(card.registerExpand());
+        card.remove();
+      }
+      entry.hidden = false;
+    }
     problem.remove();
     expand.remove();
     if (focus) focusRegisterSection(target.firstElementChild);
@@ -372,30 +379,57 @@ function registerReads(patientId, data, current) {
   const work = registerReader(data.register);
   if (data.register_focus !== "work") return {work, read: work};
   const version = data.patient.version, room = data.history?.[0]?.link_id, scope = careRangeGuard();
-  let release;
+  let release, opening;
   const ready = new Promise(resolve => {release = resolve;});
   const live = () => current() && scope() && hc.patient === patientId;
-  async function prepare(apply) {
+  async function load(apply) {
     if (!live()) return false;
-    const actor = hc.actor;
+    const actor = hc.actor, readerScope = careOperatorReadGuard();
     const params = {patient: patientId, register: "1", register_focus: "rest"};
+    if (data.register_entry) params.register_entry = data.register_entry;
     if (actor != null) params.actor = actor;
     const fresh = await patientApi("hc/patient", params, current.signal);
     if (!live()) return false;
-    if (actor !== hc.actor || !fresh?.register || fresh.clinical_restricted || fresh.patient?.patient_id !== patientId ||
+    if (!readerScope() || !fresh?.register || fresh.clinical_restricted || fresh.patient?.patient_id !== patientId ||
         fresh.patient.version !== version || fresh.history?.[0]?.link_id !== room ||
         JSON.stringify(fresh.mcs) !== JSON.stringify(data.mcs)) {
       throw new Error("患者情報が変わりました。入力内容を確認してから患者情報を更新してください。");
     }
     apply?.(fresh);
+    // A section missing from this bundle may still be awaiting its own first page after the operator changes.
+    read.initialScope = readerScope;
+    delete read.deferRefresh;
     release(registerReader(fresh.register));
     return true;
   }
-  const read = (...args) => ready.then(reader => {
-    if (!live()) throw new DOMException("Patient changed", "AbortError");
+  // Check the section's owner at consumption time, before taking a one-use page.
+  const read = (...args) => read.ifCurrent(null, ...args);
+  read.ifCurrent = (valid, ...args) => ready.then(reader => {
+    if (!live() || valid && !valid()) throw new DOMException("Patient or reader changed", "AbortError");
     return reader(...args);
   });
+  // Initial reads survive a failed expansion. A refresh belongs only to the attempt
+  // already in flight: a later retry will itself include the change.
+  read.deferRefresh = (initial, refresh) => {
+    if (!opening) return initial;
+    return opening.then(opened => opened && live() && refresh(), () => false);
+  };
+  async function prepare(apply) {
+    opening = load(apply);
+    try {return await opening;}
+    finally {opening = null;}
+  }
   return {work, read, prepare};
+}
+
+function patientAbsenceSection(patientId, data, current, refreshVisits) {
+  let refresh, generation = 0;
+  const section = registerSection("入院・外泊・休止", (box, reload, initial) => {
+    const turn = ++generation;
+    refresh = reload;
+    return patientAbsences(box, patientId, reload, () => current() && turn === generation, initial ? data : null, refreshVisits);
+  }, canWriteNonclinical() ? {label: "＋ 不在期間を登録する", form: added => absenceForm(patientId, added)} : null);
+  return {section, reloadAbsences: () => refresh?.()};
 }
 
 function registerCore(patientId, data, current, readPart, sections) {
@@ -418,16 +452,10 @@ function registerCore(patientId, data, current, readPart, sections) {
   const communications = patientCommunications(data.patient, current);
   const visits = patientVisitSection(data.patient, current, "訪問", readPart);
   const reloadVisits = visits.reload;
-  let reloadAbsences = null;
-  let periodRead = 0;
-  const absences = registerSection("入院・外泊・休止", (box, reload, initial) => {
-    const turn = ++periodRead;
-    reloadAbsences = reload;
-    return patientAbsences(box, patientId, reload, () => current() && turn === periodRead, initial ? data : null, () => reloadVisits?.());
-  }, {label: "＋ 不在期間を登録する", form: added => absenceForm(patientId, added)});
+  const {section: absences, reloadAbsences} = patientAbsenceSection(patientId, data, current, () => reloadVisits?.());
   const preferences = preferenceSection(data.patient, current, readPart);
   const externalVisits = externalVisitSection(data.patient, current, () => reloadVisits?.(), readPart);
-  const meetings = meetingSection(data.patient, current, () => reloadAbsences?.(), () => reloadVisits?.(), readPart);
+  const meetings = meetingSection(data.patient, current, reloadAbsences, () => reloadVisits?.(), readPart);
   const seriesSec = registerSection("繰り返しの訪問", (box, reload) => patientSeries(box, data.patient, async () => {await reload(); await reloadVisits?.();}, current, readPart),
     {label: "＋ 繰り返しを作る", form: added => seriesForm(data.patient, async () => {await added(); await reloadVisits?.();})});
   // A module that shows the insurance periods in its own card keeps the only entry to them.
@@ -470,7 +498,8 @@ function registerView(patientId, data, current) {
   ].map(labels => labels.map(label => card(label))) : registerCore(patientId, data, current, readPart, sections);
   const parts = hc.meta.modules.filter(module => hc.modules[module.name]?.patient).map(module => {
     const entry = hc.modules[module.name];
-    return [module.label, entry.patient(patientId, current, readPart, entry.registerProfile ? data.patient : null, work)];
+    return [module.label, entry.patient(patientId, current, readPart, entry.registerProfile ? data.patient : null, work,
+      prepare && data.register_entry)];
   });
   function expand() {
     const versions = new Map(Array.from(page.querySelectorAll(".rx-allergies"), node => [node, node.readVersion()]));

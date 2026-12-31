@@ -14,7 +14,6 @@ import homecare_store
 import local_chat_homecare
 import local_chat_qr
 import pharmacy_evidence
-import pharmacy_evidence_resume
 import pharmacy_read_session as read_session
 
 MODULE = "pharmacy"
@@ -118,6 +117,4 @@ def _receive(handler, length, patient_id, staff_id, scan_id, reservation):
 
 def signed_out(staff_id):
     """ログアウトした職員の読取結果と再照合の根拠を破棄する。"""
-    if type(staff_id) is int:
-        read_session.STORE.discard_staff(staff_id)
-        pharmacy_evidence_resume.STORE.discard_staff(staff_id)
+    read_session.discard_staff(staff_id)

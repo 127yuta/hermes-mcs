@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "聞き取り影響確認からの報告書遷移に版文脈を引き継ぎ、取消済み訪問記録の報告書入口を除外",
+  "summary": "元の訪問記録や訪問メモの訂正後に「聞き取りを使った欄と宛先を確認」から報告書を開く際、一覧時点の文書版（documentVersion）・最新の確定版（confirmedVersion、未確定はnull）・その版の提供日（listedProvidedOn）・確認理由を引き継ぐようにしました。開く直前に訂正や別版確定・提供変更があった場合に「一覧の後に更新」を表示します。また、取消済み訪問の確定済み訪問記録では報告書作成の「報告書を開く」ボタンを表示しないようにしました。",
+  "upgrade": "追加操作は不要です。既存の再利用承認・原文と専門職判断の区別・安全ゲート・自動提供記録なし（0件）はそのまま維持します。",
+  "details": [
+    "pharmacy_reuse.js の hearingImpacts から openRegisterSearchHit を呼ぶ際に documentVersion・confirmedVersion（最新の確定版。未確定は null）・listedProvidedOn（最新の確定版の行だけ）・documentReviewReason を workTarget に付与し、既存の文書明細版照合経路へ接続した。",
+    "pharmacy_records.js の pharmacyRecordEntry で visit_status === 'cancelled' の確定記録に「報告書を開く」を出さないよう recordOutcomes と同じ条件に揃えた。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_reuse.js",
+    "mcs/views/local_chat/pharmacy_records.js",
+    "tests/views/local_chat_dom/suites/rx_reuse.js",
+    "tests/views/local_chat_dom/suites/record_checklist.js"
+  ]
+}

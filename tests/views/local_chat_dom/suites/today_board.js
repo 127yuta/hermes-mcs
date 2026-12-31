@@ -3,6 +3,7 @@
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, realApi, content, button, settle} = require("../runtime");
 const {residentSession} = require("../resident_support");
+const {visitParts} = require("./visit_parts");
 const {collected, whenPharmacy} = require("../registry");
 
 const DAY = "2026-06-16", KIND = "pharmacy.home_visit";
@@ -132,7 +133,7 @@ async function checkBoardParts() {
     const [late, open, stopped] = tasks.querySelectorAll(".today-board-row");
     assert.equal(late.querySelector(".today-item-open").querySelector(".chip-link").textContent, "訪問の用件・集金を開く");
     assert.match(content(late), /合成 患者1（患者ID 1）[\s\S]*合成の作業1[\s\S]*監査　期限[\s\S]*優先度 緊急[\s\S]*期限超過[\s\S]*未着手[\s\S]*詳細/);
-    assert.match(content(open), /期限 なし　担当 未定/);
+    assert.match(content(open), /期限 なし　業務担当 未定/);
     assert.match(content(stopped), /中断[\s\S]*中断の理由　合成の中断/);
     assert.equal(tasks.querySelectorAll(".card-actions").length, 0, "a line of work only opens its record");
     const finished = page.querySelector(".today-board-finished");
@@ -320,6 +321,45 @@ async function checkTodayRowDetail() {
   });
 }
 
+function checkHeadingCaptionOverflow() {
+  const height = sandbox.innerHeight, style = sandbox.getComputedStyle, active = document.activeElement;
+  const frame = document.createElement("header"), group = document.createElement("div");
+  const name = document.createElement("h1"), id = document.createElement("span"), meta = document.createElement("span");
+  name.textContent = "合成患者・同じ読み方の甲";
+  id.textContent = "患者ID 101";
+  meta.textContent = "ごうせいかんじゃ・こう　1942-05-14生";
+  frame.append(group, meta);
+  group.append(name, id);
+  frame.offsetWidth = 430;
+  frame.scrollHeight = 90;
+  name.getBoundingClientRect = () => ({height: 52});
+  meta.clientWidth = 420;
+  meta.scrollWidth = 518;
+  try {
+    sandbox.innerHeight = 812;
+    sandbox.getComputedStyle = () => ({lineHeight: "26px"});
+    const fit = sandbox.recordHeading(name, id, meta), display = group.querySelector(".heading-reveal");
+    fit();
+    assert.equal(display.hidden, false, "the clipped reading and birth date are available");
+    assert.equal(group.classList.contains("short-heading"), false, "the complete name still fits in two lines");
+    display.focus();
+    sandbox.innerHeight = 310;
+    fit();
+    assert.equal(group.classList.contains("short-heading"), true, "a shallow window still folds a tall heading");
+    sandbox.innerHeight = 812;
+    fit();
+    assert.equal(document.activeElement, display, "the caption still needs the same button");
+    meta.scrollWidth = meta.clientWidth;
+    fit();
+    assert.equal(display.hidden, true);
+    assert.equal(document.activeElement, name);
+  } finally {
+    sandbox.innerHeight = height;
+    sandbox.getComputedStyle = style;
+    document.activeElement = active;
+  }
+}
+
 async function checkTodayFullHeading() {
   await withBoard(async h => {
     h.answers["hc/schedule"] = () => ({visits: [visit(1)]});
@@ -336,8 +376,10 @@ async function checkTodayFullHeading() {
     const changes = new Map(), originalObserver = sandbox.MutationObserver;
     sandbox.MutationObserver = class {
       constructor(update) {this.update = update;}
-      observe(target) {this.target = target; changes.set(target, this.update);}
-      disconnect() {changes.delete(this.target);}
+      observe(target) {changes.set(target, this.update);}
+      disconnect() {
+        for (const [target, update] of changes) if (update === this.update) changes.delete(target);
+      }
     };
     const heading = (title, identity) => {
       const source = {get textContent() {return content(document.getElementById(identity));}};
@@ -382,6 +424,15 @@ async function checkTodayFullHeading() {
       h.run("checkPatientStateScope()");
       assert.ok(!dialogs[3].isConnected && !dialogs[3].open, "a staff change also retires the copy outside the detail");
       assert.equal(dialogs[3].closed, 1);
+      assert.equal(changes.size, 0);
+      const title = {textContent: "合成の長い氏名"}, id = {textContent: "患者ID 12"};
+      const meta = {textContent: "ゴウセイ 2000-01-01"};
+      sandbox.showHeading(title, id, display, {meta});
+      assert.match(content(dialogs[4]), /合成の長い氏名[\s\S]*患者ID 12[\s\S]*ゴウセイ 2000-01-01/);
+      assert.ok([title, id, meta].every(node => changes.has(node)));
+      meta.textContent = "変更後の読み方";
+      changes.get(meta)();
+      assert.ok(!dialogs[4].isConnected && !dialogs[4].open, "do not leave an outdated patient identifier on screen");
       assert.equal(changes.size, 0);
     } finally {
       document.createElement = create;
@@ -506,6 +557,7 @@ async function checkTodayWorkDetail() {
 async function checkTodayPrescriptionReturn() {
   const navigate = sandbox.setScreen;
   for (const readOnly of [true, false]) await withBoard(async h => {
+    const parts = visitParts();
     const {home, run} = h, nav = run("hcNav"), register = nav.registerView, state = run("state"), prior = {...state};
     const patient = {patient_id: 2, name: "合成 患者2", status: "active", version: 8, profile: {support: []}};
     h.answers["hc/schedule"] = () => ({visits: [visit(1), visit(2)]});
@@ -554,6 +606,7 @@ async function checkTodayPrescriptionReturn() {
       assert.equal(open.querySelector(".chip-link").textContent, "訪問を開く");
       await open.onclick();
       await settle();
+      parts.keep(home.page);
       assert.equal(home.chartOrigin.row, "visit:2");
       await button(home.page.querySelector(".pharmacy-flow"), label).onclick();
       await settle();
@@ -561,11 +614,13 @@ async function checkTodayPrescriptionReturn() {
       const step = home.page.querySelector("[aria-current]");
       assert.deepEqual([step.getAttribute("aria-current"), step.textContent], ["step", label]);
       assert.equal(h.reads("hc/patient").at(-1).register_focus, "work");
+      assert.equal(h.reads("hc/patient").at(-1).register_entry, "prescriptions");
       if (!readOnly) {
         items = [confirmed, selected];
         await saved(selected, {registered: true});
         await button(home.page.querySelector(".pharmacy-flow"), "訪問記録").onclick();
         await settle();
+        parts.keep(home.page);
         const reopen = button(home.page.querySelector(".pharmacy-flow"), label);
         const draft = document.createElement("input");
         home.page.append(draft);
@@ -726,6 +781,7 @@ async function checkTodayPrescriptionReturn() {
       Object.assign(sandbox, {rxEntry, reviewAction});
       nav.registerView = register;
       Object.assign(state, prior);
+      parts.close();
     }
   }, {readOnly});
 }
@@ -1214,14 +1270,20 @@ async function checkTodayOperatorDraft() {
       home.actor = null;
       await sandbox.initHomecare();
       assert.equal(home.actor, null);
+      answers.followups = () => ({items: [], counts: {urgent: home.actor === 2 ? 2 : 1},
+        next_cursor: null, not_counted: [], computed: true});
       const page = await h.open(), card = page.querySelector(".hc-notices");
       const choose = id => {operator.value = String(id); return operator.onchange();};
+      const links = () => home.page.querySelector(".today-section-links");
+      assert.match(content(links()), /MCS緊急\s*1件/);
       card.append(memo);
       memo.value = "合成の連絡";
       sandbox.trackEditor(memo, true, "連絡を記録");
       await choose(1);
       assert.equal(home.actor, 1);
       assert.equal(home.page, page, "the first selection keeps the unowned memo");
+      assert.equal(memo.value, "合成の連絡");
+      assert.match(content(links()), /MCS緊急\s*1件/);
       assert.ok(sandbox.hasEditors(page));
       await choose(2);
       assert.equal(home.actor, 1);
@@ -1233,6 +1295,28 @@ async function checkTodayOperatorDraft() {
       assert.equal(home.actor, 2);
       assert.notEqual(home.page, page);
       assert.equal(home.page.contains(memo), false);
+      assert.match(content(links()), /MCS緊急\s*2件/);
+      // No editor needs confirmation. The new operator still needs fresh links and a working jump.
+      await choose(1);
+      assert.equal(home.actor, 1);
+      assert.match(content(links()), /MCS緊急\s*1件/);
+      links().querySelectorAll("button").find(b => content(b).includes("MCS緊急")).onclick();
+      assert.equal(document.activeElement.textContent, "MCSの確認項目");
+      const followups = answers.followups;
+      let complete;
+      answers.followups = () => new Promise(resolve => {complete = resolve;});
+      const pending = choose(2);
+      await settle();
+      assert.equal(typeof complete, "function");
+      const old = home.page;
+      answers.followups = followups;
+      await choose(1);
+      assert.notEqual(home.page, old);
+      complete({...followups(), counts: {urgent: 42}});
+      await pending;
+      assert.match(content(links()), /MCS緊急\s*1件/);
+      assert.doesNotMatch(content(links()), /42件/);
+      assert.equal(h.posts.length, 0);
     } finally {
       sandbox.trackEditor(memo, false);
       Object.assign(sandbox, saved);
@@ -1407,6 +1491,7 @@ module.exports = [
   collected("today scope report follows the active screen", checkTodayScopeReport),
   collected("today shared row and detail reader", checkTodayRowDetail),
   collected("today full heading follows its detail reader", checkTodayFullHeading),
+  collected("a clipped patient caption does not shorten a legible name", checkHeadingCaptionOverflow),
   collected("today detail follows only its own record and receipt", checkTodayDetailReceipt),
   whenPharmacy(collected("today board parts", checkBoardParts)),
   whenPharmacy(collected("today work detail and filter", checkTodayWorkDetail)),
@@ -1572,6 +1657,136 @@ async function checkRecordingReviewOpensItsStatement() {
       {visit: 4, date: DAY, audioResume: {audio_id: 5, version: 2, segment: 14}});
   });
 }
+// V02 / P2: top summary links expose unsettled contacts and failures in one click without writes,
+// distinguish past unconfirmed visits from upcoming ones, and return to the opened visit row.
+async function checkTodaySectionLinksAndPastVisits() {
+  await withBoard(async h => {
+    const {home, run} = h;
+    // 10:30 JST on 2026-06-16 (UTC 01:30).
+    run("Date.now = () => Date.UTC(2026, 5, 16, 1, 30)");
+    let releaseContacts = null, failVisitContacts = false, visitContactItems = [
+      {visit_id: 6, patient_id: 6, patient_name: "合成 患者6", visit_date: DAY, start_time: "14:00", kind: KIND,
+        staff_id: 1, staff_name: "合成 一", round_id: null, facility_name: "",
+        contact: {state: "none", recorded: false, ask_before_done: true}},
+      {visit_id: 7, patient_id: 7, patient_name: "合成 患者7", visit_date: "2026-06-17", start_time: "10:00", kind: KIND,
+        staff_id: 1, staff_name: "合成 一", round_id: null, facility_name: "",
+        contact: {state: "in_progress", recorded: true, result_label: "折返し待ち", recipient_name: "長女", contacted_at: "2026-06-15T16:00:00+09:00"}},
+    ];
+    let followupItems = [
+      {thread_id: 301, contact_id: 401, patient_id: 6, patient: "合成 患者6", purpose_label: "訪問日時の調整",
+        recipient_name: "本人", result_label: "折返し待ち", contacted_at: "2026-06-15T15:00:00+09:00",
+        next_staff_id: 1, due_date: "2026-06-15", overdue: true, visit_id: 6, visit_date: DAY, others: 0},
+    ];
+    let noticeItems = [
+      {notice_id: "n-dup", patient_id: 6, patient: "合成 患者6", rule: "core.visit_contact", visit_id: 6, priority: "high", label: "訪問前の連絡が未確定", detail: "重複抑制"},
+      {notice_id: "n-high", patient_id: 3, patient: "合成 患者3", rule: "core.no_next_visit", priority: "high", label: "次の訪問が決まっていない", detail: "要対応"},
+    ];
+    let urgentCount = 1;
+    h.answers["hc/schedule"] = () => ({visits: [
+      visit(1, {start_time: "09:30", progress: null}),
+      visit(2, {start_time: "09:45", progress: progress("onsite")}),
+      visit(3, {start_time: "11:00", progress: null}),
+      visit(4, {start_time: "11:00", progress: null}),
+      visit(5, {patient_id: 1, patient_name: "合成 患者1", start_time: "13:00", progress: null}),
+      visit(6, {start_time: "14:00", progress: null}),
+      visit(7, {start_time: null, progress: null}),
+      visit(8, {start_time: "10:00", status: "cancelled"}),
+      visit(9, {start_time: "10:10", kind: "pharmacy.task.collection"}),
+    ]});
+    h.answers["hc/visit-contacts"] = () => {
+      if (failVisitContacts) throw new Error("合成: 連絡取得失敗");
+      if (releaseContacts === "hold") return new Promise(resolve => {releaseContacts = () => resolve({items: visitContactItems});});
+      return {items: visitContactItems};
+    };
+    h.answers["hc/contact-followups"] = () => ({items: followupItems, omitted: 0});
+    h.answers["hc/notices"] = () => ({items: noticeItems, acked_items: [], tallies: [], unavailable: []});
+    h.answers.followups = () => ({items: [], counts: urgentCount ? {urgent: urgentCount} : {}, next_cursor: null, not_counted: [], computed: true});
+    sandbox.hcPost = async (...args) => {h.posts.push(args); return {};};
+
+    // Pending contact read must be shown as loading, never silently zero.
+    releaseContacts = "hold";
+    const loadingOpen = h.open();
+    await settle();
+    const pendingNav = home.page.querySelector(".today-section-links");
+    assert.equal(pendingNav.hidden, false);
+    assert.match(content(pendingNav), /未確定の連絡を確認中/);
+    releaseContacts();
+    await loadingOpen;
+
+    const page = home.page;
+    const visitLine = page.querySelector(".today-visit-line");
+    assert.match(content(visitLine), /今日の訪問 残り 7件[\s\S]*予定時刻を過ぎた記録未確認 1件[\s\S]*この先の予定 11:00[\s\S]*同時刻にほか1件/);
+
+    // Past unconfirmed chip appears only on 09:30 (not on 09:45 onsite, 11:00, or same patient's 13:00).
+    const rows = part(page, "今日の訪問の一覧").querySelectorAll(".today-board-row");
+    assert.match(content(rows[0]), /予定時刻経過/);
+    assert.doesNotMatch(content(rows[1]), /予定時刻経過/);
+    assert.doesNotMatch(content(rows[2]), /予定時刻経過/);
+    assert.doesNotMatch(content(rows[4]), /予定時刻経過/);
+
+    // Top links expose all 4 sections without breaking notice deduplication (1 high notice, not 2).
+    const links = page.querySelector(".today-section-links");
+    assert.equal(links.hidden, false);
+    assert.match(content(links), /未確定の連絡[\s\S]*2件/);
+    assert.match(content(links), /連絡の返事待ち[\s\S]*1件/);
+    assert.match(content(links), /要対応のお知らせ[\s\S]*1件/);
+    assert.match(content(links), /MCS緊急[\s\S]*1件/);
+
+    // One click jumps focus to the heading without any write.
+    links.querySelectorAll("button").find(node => content(node).includes("未確定の連絡")).onclick();
+    assert.equal(h.posts.length, 0);
+    assert.equal(document.activeElement.textContent, "今日・明日の連絡が未確定の訪問 2件");
+
+    // Starting the 6th (folded) visit carries checkReturn and returning unfolds and focuses that row.
+    const more = part(page, "今日の訪問の一覧").querySelector(".today-board-more");
+    more.onclick();
+    const sixth = part(page, "今日の訪問の一覧").querySelectorAll(".today-board-row").find(row => row.dataset.boardRow === "visit:6");
+    button(sixth, "訪問を始める").onclick();
+    const [dest, opts] = h.moves.at(-1);
+    assert.equal(dest, "visits");
+    assert.equal(opts.todayTarget.next.visit_id, 6);
+    assert.equal(opts.checkReturn.label, "今日に戻る");
+
+    // Clear unfolded memory and verify returning to visit:6 unfolds it and restores focus.
+    home.todayPlaces.clear();
+    let returnedOptions = null;
+    const origSetScreen = sandbox.setScreen;
+    sandbox.setScreen = async (_key, options) => {returnedOptions = options;};
+    opts.checkReturn.open();
+    sandbox.setScreen = origSetScreen;
+    await h.open(returnedOptions);
+    const landedSixth = part(home.page, "今日の訪問の一覧").querySelectorAll(".today-board-row").find(row => row.dataset.boardRow === "visit:6");
+    assert.equal(landedSixth.hidden, false, "returning to a folded visit row unfolds it");
+    assert.equal(document.activeElement, landedSixth.querySelector("button"));
+
+    // Operator switch clears the previous operator's link counts immediately.
+    const activeLinks = home.page.querySelector(".today-section-links");
+    assert.equal(activeLinks.hidden, false);
+    activeLinks.refreshActorRead();
+    assert.equal(activeLinks.hidden, true);
+    assert.equal(content(activeLinks).trim(), "");
+
+    // Rereading visit contacts down to 0 removes the link cleanly; failure shows failure, never zero.
+    const vcPanel = home.page.querySelectorAll(".contact-followups").find(node => !node.classList.contains("contact-replies"));
+    visitContactItems = [];
+    await vcPanel.reread();
+    assert.doesNotMatch(content(activeLinks), /未確定の連絡/);
+    failVisitContacts = true;
+    await vcPanel.reread();
+    assert.match(content(activeLinks), /未確定の連絡[\s\S]*取得失敗/);
+
+    // When every secondary section is empty, the top link bar stays hidden.
+    failVisitContacts = false;
+    followupItems = [];
+    noticeItems = [];
+    urgentCount = 0;
+    await h.open();
+    assert.equal(home.page.querySelector(".today-section-links").hidden, true);
+  }, {meta: {qualifications: {}, roles: {}, visit_kinds: {[KIND]: "訪問"}, modules: [{name: "pharmacy"}],
+    write_level: "nonclinical_write", contact_purposes: {visit: "訪問日時の調整"}}});
+}
+module.exports.push(collected("today section links, past unconfirmed visits, and return", checkTodaySectionLinksAndPastVisits));
+
 module.exports.push(collected("today recordings wait for a settled schedule", checkRecordingReviewWaitsForSchedule));
 module.exports.push(collected("today recordings expire old reads and actions with the schedule", checkRecordingReviewExpiresWithSchedule));
 module.exports.push(collected("today recordings open the statement in the chart", checkRecordingReviewOpensItsStatement));

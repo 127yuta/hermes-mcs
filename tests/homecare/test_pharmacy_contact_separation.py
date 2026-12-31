@@ -8,6 +8,7 @@ import unittest
 
 import homecare_api
 import homecare_links
+import homecare_settings
 import homecare_statistics
 import homecare_store
 import homecare_testkit as kit
@@ -81,6 +82,47 @@ class ContactSeparation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "project_not_allowed"):
             self.read("cooperation/enrollment", patient=both, allowed={11})
         self.assertEqual(self.db.total_changes, before)
+
+    def test_only_the_common_ledger_can_supply_the_method_and_template(self):
+        pid = self.enroll(initial_document_delivered_on="2025-01-01")
+        self.write("pharmacy/care-plan.create", values={"patient_id": pid, "emergency_doc_on": "2025-01-02"})
+        kind = pharmacy_settings.CONTACT_DOC_KIND
+
+        def check(source, status, method="", label=""):
+            before = self.db.total_changes
+            info = self.read("cooperation/enrollment", patient=pid)
+            doc = info["contact_document"]
+            self.assertEqual(info["record"]["initial_document_delivered_on"], "2025-01-01")
+            self.assertEqual((doc["source"], doc["status"], doc["method"], doc["method_label"]),
+                             (source, status, method, label))
+            if source == "care_plan":
+                self.assertEqual((doc["delivery_id"], doc["delivered_version"], doc["delivered_on"]),
+                                 (None, 0, "2025-01-02"))
+            self.assertEqual(self.read("care-plans", patient_id=pid)["contact_document"], doc)
+            self.assertEqual(self.read("requirements", patient=pid, month="2025-01")["requirements"]["contact_document"], doc)
+            self.assertEqual(self.read("previsit-sheet", patient=pid, part="primary")["sheet"]["contact_document"], doc)
+            self.assertEqual(self.db.total_changes, before)
+            return doc["delivery_id"]
+
+        check("care_plan", "delivered")
+        with homecare_store.transaction(self.db):
+            homecare_settings.update_tx(self.db, kit.REGISTRY, self.actor, [
+                {"key": "pharmacy.cooperation.default_backup_pharmacy_phone", "value": "0000000000",
+                 "expected_version": 0}], reason="合成の変更", admin=True, resident=True)
+        check("care_plan", "redelivery_candidate")
+        self.assertEqual(homecare_api.read(self.db, "delivered-documents.redelivery", {"doc_kind": kind},
+                                           registry=kit.REGISTRY, allowed=None)["items"], [])
+        postal = self.write("delivered-document.record", values={
+            "patient_id": pid, "doc_kind": kind, "delivered_on": "2025-01-03", "method": "mail"})
+        self.assertEqual(check("delivered_documents", "delivered", "mail", "郵送"), postal["delivery_id"])
+        second = self.deliver(pid)
+        self.write("delivered-document.reverse", id=second["delivery_id"])
+        self.assertEqual(check("delivered_documents", "delivered", "mail", "郵送"), postal["delivery_id"])
+        self.write("delivered-document.reverse", id=postal["delivery_id"])
+        check("care_plan", "redelivery_candidate")
+        self.db.execute("UPDATE homecare_settings SET value_json='200000' WHERE key=?",
+                        (pharmacy_settings.CONTACT_DOC_VERSION_KEY,))
+        check("care_plan", "version_unknown")
 
     def test_corrections_and_reversal_change_only_their_own_document(self):
         pid = self.enroll(initial_document_delivered_on="2025-01-03")

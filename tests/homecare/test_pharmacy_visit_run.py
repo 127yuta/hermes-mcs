@@ -214,6 +214,29 @@ def test_block_resume_and_cancel_untouched_entry(desk):
     assert not w.db.execute("SELECT 1 FROM audit_events WHERE after_json LIKE '%合成の中断理由%'").fetchone()
 
 
+@pytest.mark.parametrize("phase", ["departed", "onsite"])
+def test_an_interrupted_visit_goes_on_only_through_a_new_departure(desk, phase):
+    w = desk
+    run = write(w, start(w), "progress", to="departed")["run"]
+    if phase == "onsite":
+        run = write(w, run, "progress", to="onsite")["run"]
+    with pytest.raises(ValueError, match="reason_required"):
+        write(w, run, "block", reason="　 ")
+    assert read(w, run["visit"]["visit_id"]) == run
+    held = write(w, run, "block", reason=" 合成の中断理由 ")["run"]
+    assert (held["episode"]["phase"], held["episode"]["blocked_reason"]) == ("blocked", "合成の中断理由")
+    assert held["episode"]["version"] == run["episode"]["version"] + 1 and held["visit"] == run["visit"]
+    held = write(w, held, "save", receipt="no", accompany={"state": "no", "absence": "no_house_call"})["run"]
+    for action, values in (("progress", {"to": "onsite"}), ("block", {"reason": "合成の二度目"}), ("finish", {"values": {}})):
+        with pytest.raises(ValueError, match="bad_transition"):
+            write(w, held, action, **values)
+        assert read(w, held["visit"]["visit_id"]) == held
+    again = write(w, held, "progress", to="departed")["run"]["episode"]
+    assert again["version"] == held["episode"]["version"] + 2
+    assert (again["phase"], again["blocked_reason"], again["onsite_at"]) == ("departed", None, None)
+    assert again["departed_at"] > run["episode"]["departed_at"]
+
+
 @pytest.mark.parametrize("departed", [False, True])
 def test_late_receipts_after_finish_open_only_one_entry(desk, departed):
     w = desk

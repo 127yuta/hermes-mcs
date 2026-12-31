@@ -873,7 +873,156 @@ async function checkModelScreenCancellation() {
   }
 }
 
+async function checkLocalAIEntryDistinctionAndFallbacks() {
+  const hc = vm.runInContext("hc", sandbox), prior = {...hc};
+  const saved = {api: sandbox.api, csrfPost: sandbox.csrfPost, setScreen: sandbox.setScreen, buildAudioOpsPanel: sandbox.buildAudioOpsPanel};
+  const screens = [], posts = [];
+  const defer = () => {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => {resolve = res; reject = rej;});
+    return {promise, resolve, reject};
+  };
+  try {
+    residentSession();
+    Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true, staffAdmin: true, officeWide: true, csrf: "tok"});
+    sandbox.csrfPost = async (route, body) => {
+      posts.push([route, body]);
+      return {ok: true, status: 200, data: {candidates: [], registry: {candidates: []}}};
+    };
+    sandbox.setScreen = (key, options) => screens.push([key, options]);
+
+    // 1) 専用リンクと汎用リンクの遷移先パラメータの区別（設定・録音管理・クラウド確認）
+    sandbox.api = async route => {
+      if (route === "hc/settings") return {visit_default: 30, settings: {"core.office.name": {module: "core", topic: "事業所情報", label: "事業所名", type: "str", value: "合成薬局", default: "", version: 1}}};
+      if (route === "hc/settings-history") return {items: [], more: false};
+      if (route === "hc/inference-purposes") return {purposes: []};
+      if (route === "hc/office-calendar") return {items: [], weekdays: [], holidays: []};
+      if (route === "hc/tags") return {tags: []};
+      return {items: []};
+    };
+    await vm.runInContext("showOfficeSettings()", sandbox);
+    button(hc.page, "LLM稼働状況を開く").onclick();
+    button(hc.page, "訪問録音の稼働状況・比較・切替を開く").onclick();
+    assert.equal(JSON.stringify(screens.slice(0, 2)), JSON.stringify([
+      ["office", {section: "local-ai"}],
+      ["office", {section: "local-ai", panel: "audio-ops"}],
+    ]));
+    const cloudCard = vm.runInContext("configSummaryCard", sandbox)({available: true, cloud_llm_budget: {mode: "auto", daily_cost_limit_usd: 40, monthly_cost_limit_usd: 360, default_caps: []}}, []);
+    cloudCard.querySelector("button").onclick();
+    assert.equal(JSON.stringify(screens.at(-1)), JSON.stringify(["office", {section: "local-ai", panel: "cloud"}]));
+    const amPanel = vm.runInContext("buildAudioManagerPanel", sandbox)({});
+    button(amPanel, "音声処理の稼働状況").onclick();
+    assert.equal(JSON.stringify(screens.at(-1)), JSON.stringify(["office", {section: "local-ai", panel: "audio-ops"}]));
+    amPanel.dispose();
+
+    // 2) 読込み順逆転（audio.status 先行・上部パネル遅延）でも録音見出しに着地維持、自動比較/切替/DLは0件
+    const dLlm = defer(), dProg = defer(), dStat = defer(), dRuns = defer(), dAudio = defer();
+    sandbox.api = route => ({
+      "ops/llm.status": dLlm.promise,
+      "ops/model.progress": dProg.promise,
+      "ops/model.status": dStat.promise,
+      "ops/model.runs": dRuns.promise,
+      "ops/audio.status": dAudio.promise,
+    }[route] || Promise.resolve({}));
+    const opening = vm.runInContext('showLocalAI({panel: "audio-ops"})', sandbox);
+    dAudio.resolve({at: 1800000000, flags: {recording_enabled: true, transcription_enabled: true}, selected_config: {state: "configured", display_name: "合成A"}, loaded_entity: {state: "idle"}, current_stage: "idle", queue: {}, timestamps: {}, health: {installation_state: "installed", observation_state: "fresh", resources: {state: "measured"}}, switch: {status: "idle"}, aggregates: {}});
+    await settle();
+    const audioHeading = find(hc.page, n => typeof n.className === "string" && n.className.split(" ").includes("audio-ops"))?.querySelector("h3");
+    assert.ok(audioHeading && document.activeElement === audioHeading, "録音パネル見出しへ直接着地");
+    dLlm.resolve({at: 1800000000, local: {at: 1799999900, counts: {responded: 1, failed: 0, not_sent: 0, unknown: 0}}, cloud: {at: 1799999900, counts: {responded: 0, failed: 0, not_sent: 0, unknown: 0}, providers: {}}, keys: {}, enabled: {}, stops: {}, policy: {state: "auto"}});
+    dProg.resolve({patients: {total: 0}, work: null});
+    dStat.resolve({enabled: true, active: "qwen", models: {qwen: "合成Qwen"}, metrics: {disk: 1e10, models: 1e10}, job: {state: "idle"}, results: {}});
+    dRuns.resolve({enabled: true, state: "idle", current: {name: "合成Qwen"}, models: [], texts: {}});
+    await opening;
+    assert.equal(document.activeElement, audioHeading, "上部パネル遅延完了後も着地維持");
+    assert.equal(posts.filter(([route, body]) => route === "api/ops/model.switch" || (route === "api/ops/model.runs" && body?.action !== "inspect")).length, 0, "自動比較・切替・DLを行わない");
+
+    // 3) 汎用リンクは先頭のまま着地を奪わない
+    document.activeElement = document.body;
+    await vm.runInContext("showLocalAI()", sandbox);
+    assert.equal(document.activeElement, document.body, "汎用入口は画面先頭のまま");
+
+    // 4) 読込み中に利用者が別操作を始めたら移動を中止
+    const d2Llm = defer(), d2Prog = defer(), d2Stat = defer(), d2Runs = defer(), d2Audio = defer();
+    sandbox.api = route => ({
+      "ops/llm.status": d2Llm.promise,
+      "ops/model.progress": d2Prog.promise,
+      "ops/model.status": d2Stat.promise,
+      "ops/model.runs": d2Runs.promise,
+      "ops/audio.status": d2Audio.promise,
+    }[route] || Promise.resolve({}));
+    const interrupted = vm.runInContext('showLocalAI({panel: "models"})', sandbox);
+    const otherBtn = find(hc.page, n => typeof n.className === "string" && n.className.split(" ").includes("tab"));
+    for (const fn of [...(listeners.pointerdown || [])]) fn({target: otherBtn});
+    otherBtn.focus();
+    d2Llm.resolve({at: 1800000000, keys: {}, enabled: {}, stops: {}, policy: {}});
+    d2Prog.resolve({patients: {total: 0}, work: null});
+    d2Stat.resolve({enabled: true, active: "qwen", models: {qwen: "合成Qwen"}, metrics: {disk: 1e10, models: 1e10}, job: {state: "idle"}, results: {}});
+    d2Runs.resolve({enabled: true, state: "idle", current: {name: "合成Qwen"}, models: [], texts: {}});
+    d2Audio.resolve({at: 1800000000, flags: {}, selected_config: {}, loaded_entity: {}, queue: {}, timestamps: {}, health: {}, switch: {}, aggregates: {}});
+    await interrupted;
+    assert.equal(document.activeElement, otherBtn, "利用者操作後は移動を中止してフォーカスを奪わない");
+
+    const otherReads = sandbox.api, lateCloud = defer();
+    sandbox.api = route => route === "ops/llm.status" ? lateCloud.promise : otherReads(route);
+    const pendingCloud = vm.runInContext('showLocalAI({panel: "cloud"})', sandbox);
+    await settle();
+    const activity = find(hc.page, n => String(n.className).split(" ").includes("card-llm-status"));
+    assert.equal(activity.querySelector("h3") === document.activeElement, false);
+    lateCloud.resolve({at: 1800000000, keys: {}, enabled: {}, stops: {}, policy: {}});
+    await pendingCloud;
+    const providers = activity.querySelector(".llm-provider-details");
+    assert.equal(providers.open, true);
+    assert.equal(document.activeElement === providers.querySelector("summary"), true);
+    sandbox.api = route => route === "ops/llm.status" ? Promise.reject(new Error("合成の通信断")) : otherReads(route);
+    await vm.runInContext('showLocalAI({panel: "cloud"})', sandbox);
+    assert.match(content(hc.page), /クラウドLLMの送信先と上限を表示できませんでした/);
+    button(hc.page, "事業所の設定に戻る").onclick();
+    assert.equal(JSON.stringify(screens.at(-1)), JSON.stringify(["office", {section: "settings"}]));
+    const missed = vm.runInContext('showLocalAI({panel: "cloud"})', sandbox);
+    const moved = find(hc.page, n => String(n.className).split(" ").includes("tab"));
+    for (const fn of [...(listeners.wheel || [])]) fn({type: "wheel", target: moved});
+    moved.focus();
+    await missed;
+    assert.equal(document.activeElement, moved);
+    assert.ok(button(hc.page, "事業所の設定に戻る"), "移動を中止しても取得失敗の案内を残す");
+    sandbox.api = otherReads;
+    await button(hc.page, "稼働状況を更新").onclick();
+    assert.ok(hc.page.querySelector(".llm-provider-details"));
+    assert.doesNotMatch(content(hc.page), /クラウドLLMの送信先と上限を表示できませんでした/);
+    assert.equal(button(hc.page, "事業所の設定に戻る"), null);
+    assert.deepEqual(posts.filter(([route, body]) =>
+      !["api/ops/audio.runs", "api/ops/model.runs"].includes(route) || body?.action !== "inspect"), []);
+    sandbox.api = otherReads;
+
+    // 5) 対象消失時は理由と設定への復帰を表示
+    sandbox.buildAudioOpsPanel = undefined;
+    await vm.runInContext('showLocalAI({panel: "audio-ops"})', sandbox);
+    assert.match(content(hc.page), /訪問録音の稼働状況・比較・切替を表示できません/);
+    assert.ok(button(hc.page, "事業所の設定に戻る"));
+
+    // 6) 権限なし（事務・非管理者）は設定画面へフォールバックし理由を表示
+    sandbox.buildAudioOpsPanel = saved.buildAudioOpsPanel;
+    hc.tenantAdmin = false;
+    hc.staffAdmin = false;
+    sandbox.api = async route => {
+      if (route === "hc/settings") return {visit_default: 30, settings: {"core.office.name": {module: "core", topic: "事業所情報", label: "事業所名", type: "str", value: "合成薬局", default: "", version: 1}}};
+      if (route === "hc/inference-purposes") return {purposes: []};
+      if (route === "hc/office-calendar") return {items: [], weekdays: [], holidays: []};
+      if (route === "hc/tags") return {tags: []};
+      return {items: []};
+    };
+    await vm.runInContext('showOffice({section: "local-ai", panel: "audio-ops"})', sandbox);
+    assert.equal(hc.officeSection, "settings");
+    assert.match(content(hc.page), /訪問録音の稼働状況・比較・切替を表示できません.*管理者の権限/);
+  } finally {
+    Object.assign(sandbox, saved);
+    Object.assign(hc, prior);
+  }
+}
+
 module.exports = [
+  collected("LLM稼働状況: 専用入口の直接着地・逆順耐性・別操作中止・権限なしと対象消失の復帰", checkLocalAIEntryDistinctionAndFallbacks),
   collected("LLM稼働状況: 更新が重なっても最新の応答と読込状態だけを反映", checkModelObservationOrder),
   collected("LLM稼働状況: 画面を離れたら4つの読み込みを中止", checkModelScreenCancellation),
   collected("LLM稼働状況: 非表示・再表示・手動更新と画面離脱で定期通信を重ねない", checkModelPollVisibility),

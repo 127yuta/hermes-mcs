@@ -476,6 +476,11 @@ function visitReportFirstPaper(patientId, visit, form, available, key) {
   return {node: view.node, render, stop};
 }
 
+// A transfer keeps handwritten notes. Bind the choice to the draft actually shown, including after settings.
+const visitReportChoiceKey = entry => entry.document?.retarget ?
+  JSON.stringify([documentRecipientKey(entry), entry.document.document_id, entry.document.version]) : documentRecipientKey(entry);
+const visitReportTransfers = entries => entries.filter(entry => entry.document?.retarget).map(visitReportChoiceKey).sort();
+
 // Keep the message and the exact recipients across a re-read, never an earlier check of the old reports.
 function visitReportForm(patientId, materials, {reread, done, kept, onChanged, onPrepared, onDenied, grouped, fixed, source}) {
   const form = el("form", null, "hc-form visit-report-form", {noValidate: true});
@@ -490,13 +495,19 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged, o
     ["保険の別", insurance]]));
   const blockers = materials.blockers || [];
   const permit = patientWriteGuard(patientId);
-  let firstProblem = null;
+  const canEditOffice = () => (hc.resident ? hc.staffAdmin === true :
+    hc.staff.some(person => person.staff_id === hc.actor && person.active && person.admin)) && canWriteNonclinical();
+  const officeLabels = {name: "事業所名（必須）", address: "事業所の住所", phone: "事業所の電話番号", fax: "事業所のFAX番号"};
+  const missingOfficeKeys = Array.isArray(materials.office_missing) && materials.office_missing.length
+    ? materials.office_missing : ["name"];
+  const missingOfficeText = missingOfficeKeys.map(k => officeLabels[k] || k).join("、");
+  let firstProblem = null, officeAction = null;
+  let syncOfficeAction = () => {};
   for (const code of blockers) {
     const line = el("p", VISIT_REPORT_BLOCKERS[code] || visitReportProblem(code), "hc-caution");
     if (code === "office_profile_missing") {
-      const settings = el("button", "事業所の設定を開く", "text-button", {type: "button"});
-      settings.onclick = () => setScreen("office", {section: "settings"});
-      line.append(" ", settings);
+      officeAction = el("span", null, "visit-report-office-action");
+      line.append(" ", officeAction);
     }
     if (code === "visit_not_done") {
       const pending = documentIntent(patientId);
@@ -524,9 +535,9 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged, o
   form.refreshActor = () => {
     key.readOnly = finished || !permit() || !canDraft || !canDraftClinical() || !rxProfession();
     writerNote.hidden = !canDraft || rxProfession();
+    syncOfficeAction();
     preview?.render();
   };
-  form.refreshActor();
   form.append(el("div", null, "hc-field visit-report-key", el("label", "一番伝えたいこと（任意）", "", {htmlFor: keyId}), key,
     el("small", "ここに書いた文は、選んだ宛先の新しい下書きすべての先頭に入ります。後から宛先ごとに直せます。", "hc-quiet"),
     writerNote));
@@ -562,17 +573,72 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged, o
   form.append(status);
   const label = "報告書の作成";
   const reset = guardForm(form, label);
-  // Reusing a selection may transfer handwritten notes. Bind it to the draft actually shown.
-  const choiceKey = ({entry}) => entry.document?.retarget ?
-    JSON.stringify([documentRecipientKey(entry), entry.document.document_id, entry.document.version]) : documentRecipientKey(entry);
+  const choiceKey = ({entry}) => visitReportChoiceKey(entry);
   if (canDraft && materials.record) bindEditorDraft(form, ["visitReport", patientId, visit.visit_id, visit.created_at, visit.version, visit.visit_date,
     materials.record.record_id, materials.record.version, available.map(choiceKey)]);
   if (kept) {
-    key.value = kept.message;
-    for (const row of available) row.box.checked = kept.selected.has(choiceKey(row));
-    reset.compare();
+    if (kept.forceReselect) {
+      for (const row of available) row.box.checked = false;
+      reset();
+    } else {
+      key.value = kept.message;
+      if (kept.selected) for (const row of available) row.box.checked = kept.selected.has(choiceKey(row));
+      reset.compare();
+    }
   }
   const selected = () => available.filter(row => row.box.checked);
+  syncOfficeAction = () => {
+    if (!officeAction) return;
+    if (canEditOffice()) {
+      const settings = el("button", "事業所の設定を開く", "text-button", {type: "button"});
+      settings.onclick = () => {
+        if (!form.isConnected || !permit() || !canEditOffice()) return;
+        const returnScope = careScopeGuard();
+        // Leaving discards edits. Keep only the references needed to check the new materials.
+        const snapshot = {
+          patient: patientId,
+          visit: visit.visit_id,
+          created: visit.created_at,
+          date: visit.visit_date,
+          visitVersion: visit.version,
+          recordId: materials.record.record_id,
+          recordVersion: materials.record.version,
+          recipientKeys: materials.recipients.map(documentRecipientKey),
+          transfers: visitReportTransfers(materials.recipients),
+        };
+        const returnTo = {
+          label: "元の報告書作成に戻る",
+          summary: `患者ID ${patientId}・${longDay(visit.visit_date)}（訪問番号 ${visit.visit_id}）の報告書作成`,
+          current: () => returnScope() && scopeAllowsPatient(patientId),
+          open: () => {
+            if (!returnTo.current()) return;
+            const workTarget = {
+              patient: patientId, visit: visit.visit_id, created: visit.created_at, date: visit.visit_date,
+              section: "reports", current: returnTo.current, reportReturn: snapshot,
+            };
+            const onShown = async tab => {
+              if (tab !== "edit" || hc.mode !== "patients" || hc.patient !== patientId || !returnTo.current()) return;
+              const card = hc.page?.querySelector('[data-register-section="reports"]');
+              if (!card) return;
+              await card.registerReady;
+              if (!card.isConnected || hc.mode !== "patients" || hc.patient !== patientId || !returnTo.current()) return;
+              const addArea = card.querySelector(".report-workspace")?.querySelector(".hc-adder");
+              if (addArea && (!addArea.firstChild || addArea.hidden) && typeof addArea.reveal === "function") {
+                addArea.reveal();
+              }
+            };
+            return setScreen("patients", {patient: patientId, tab: "edit", section: "reports", workTarget, onShown});
+          },
+        };
+        return setScreen("office", {section: "settings", focusSetting: "core.office.name", returnTo});
+      };
+      officeAction.replaceChildren(settings);
+    } else {
+      officeAction.replaceChildren(el("span",
+        `設定を変更する権限がありません。管理者へ次の不足項目の設定を依頼してください：${missingOfficeText}（自動での連絡や下書きの作成は行いません）。`));
+    }
+  };
+  form.refreshActor();
   if (canDraft && hc.actor && !blockers.length && available.length) {
     preview = visitReportFirstPaper(patientId, visit, form, available, key);
   }
@@ -807,6 +873,8 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
     return {current: valid, active, signal};
   }
   let records = [], chosenId = null, wantFocus = false, loading = null;
+  let officeReturn = target?.reportReturn && target.reportReturn.patient === patientId ? target.reportReturn : null;
+  if (officeReturn) target.reportReturn = null;
   const picker = el("div");
   const area = el("div");
   box.append(picker, area);
@@ -870,10 +938,25 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
       return;
     }
     trackEditor(area, false);
+    let effectiveNotice = notice, effectiveKept = kept;
+    // Keep the return snapshot through a source re-selection and any superseded material reads.
+    if (officeReturn && chosen.visit_id === officeReturn.visit && chosen.visit_created_at === officeReturn.created) {
+      const beforeRecipients = JSON.stringify([...(officeReturn.recipientKeys || [])].sort());
+      const changedRecipients = beforeRecipients !== JSON.stringify(materials.recipients.map(documentRecipientKey).sort());
+      const changedTransfers = JSON.stringify(officeReturn.transfers || []) !== JSON.stringify(visitReportTransfers(materials.recipients));
+      officeReturn = null;
+      if (changedRecipients || changedTransfers) {
+        effectiveNotice = changedRecipients ?
+          "事業所の設定から戻った間に宛先が変わりました。最新の宛先を確認して選び直してください。" :
+          "事業所の設定中に引き継ぐ下書きが変わりました。文書番号と版を確認し、宛先を選び直してください。";
+        effectiveKept = {forceReselect: true};
+      }
+      wantFocus = true;
+    }
     const form = visitReportForm(patientId, materials, {reread: readMaterials, done: id => done(id, chosen),
-      onPrepared: () => onPrepared?.(chosen), onDenied: refuse, kept, onChanged, grouped});
-    area.replaceChildren(...(notice ? [el("p", notice, "hc-caution", {role: "alert"})] : []), form);
-    if (notice || wantFocus) form.focusEntry();
+      onPrepared: () => onPrepared?.(chosen), onDenied: refuse, kept: effectiveKept, onChanged, grouped});
+    area.replaceChildren(...(effectiveNotice ? [el("p", effectiveNotice, "hc-caution", {role: "alert"})] : []), form);
+    if (effectiveNotice || wantFocus) form.focusEntry();
     wantFocus = false;
   });
   function switchRecord(select, next) {
@@ -898,6 +981,7 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
       area.replaceChildren(readProblem("元になる訪問記録を読み込めませんでした。", error, retry, active));
       return;
     }
+    const returned = officeReturn;
     const source = visitReportSource(records, previous ? {patient: patientId, visit: previous.visit_id,
       created: previous.visit_created_at} : target);
     if (!records.length || !source.input.value) {
@@ -919,15 +1003,20 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
       return;
     }
     const {input: select, row: latest} = source;
-    const reselect = previous && (previous.record_id !== latest.record_id || previous.version !== latest.version ||
+    const returnedChanged = Boolean(returned && (returned.recordId !== latest.record_id || returned.recordVersion !== latest.version ||
+      returned.visitVersion !== latest.visit_version || returned.date !== latest.visit_date ||
+      returned.created !== latest.visit_created_at));
+    const reselect = returnedChanged || Boolean(previous && (previous.record_id !== latest.record_id || previous.version !== latest.version ||
       previous.visit_version !== latest.visit_version || previous.visit_date !== latest.visit_date ||
-      previous.visit_created_at !== latest.visit_created_at);
+      previous.visit_created_at !== latest.visit_created_at));
     chosenId = reselect ? null : latest.record_id;
     if (reselect) {
       select.prepend(el("option", "訪問の記録を選択", "", {value: "", disabled: true}));
       select.value = "";
-      area.replaceChildren(el("p", "訪問か記録が変わりました。最新の訪問日と記録IDを確認して、選び直してください。",
-        "hc-caution", {role: "alert"}));
+      const reselectMsg = returnedChanged ?
+        "事業所の設定から戻った間に、訪問または訪問記録が変わりました。最新の訪問日と記録IDを確認して、選び直してください。" :
+        "訪問か記録が変わりました。最新の訪問日と記録IDを確認して、選び直してください。";
+      area.replaceChildren(el("p", reselectMsg, "hc-caution", {role: "alert"}));
     }
     if (records.length > 1 || reselect) {
       // Only an explicit choice of the original visit and record may recover its unsaved input.

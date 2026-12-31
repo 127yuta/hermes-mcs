@@ -682,7 +682,7 @@ const _audioOpsModule = (() => {
         measured: "計測済み", partial: "一部未測定", stale: "古い観測値", unmeasured: "未測定",
       }[resources.state] || "未測定";
       const resDetail = el("details", null, "ai-progress-detail",
-        el("summary", "ホスト資源と詳細状態", chip(resStateText, resources.state === "measured" ? "info" : "muted")),
+        el("summary", "ホスト資源と詳細状態", "", chip(resStateText, resources.state === "measured" ? "info" : "muted")),
         kv([
           ["メモリ負荷", PRESSURE_LABEL[resources.pressure] || "未測定"],
           ["空きメモリ余裕", formatBytes(resources.headroom_bytes)],

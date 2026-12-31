@@ -5,6 +5,7 @@ import sqlite3
 
 import homecare_carryovers as carryovers
 import homecare_contacts as contacts
+import homecare_document_delivery as delivery
 from homecare_document_context import ContextError
 import homecare_links as links
 import homecare_records as records
@@ -59,8 +60,9 @@ def _calls(db, patients, registry, day, by_patient):
 def _documents(db, patients, gaps):
     # A correction may have fixed all source references but only an old edition reached this recipient.
     clause, args = links.patients_clause(patients, "d.patient_id")
-    previous = db.execute("""
-        SELECT d.patient_id,d.document_id,d.version,d.confirmed_version,d.visit_id
+    previous = db.execute(f"""
+        SELECT d.patient_id,d.document_id,d.version,d.confirmed_version,d.visit_id,NULL AS provided_on,
+               {delivery.PROVISION_EVENTS.format(document='d.document_id', edition='d.confirmed_version')}
         FROM documents d WHERE d.kind=? AND d.status='confirmed' AND d.confirmed_version>1""" + clause + """
         AND EXISTS (SELECT 1 FROM document_provisions p WHERE p.document_id=d.document_id
            AND p.confirmed_version<d.confirmed_version AND p.reverses IS NULL AND NOT EXISTS
@@ -72,7 +74,8 @@ def _documents(db, patients, gaps):
     for row in pharmacy_change_documents.stale_documents(db, patients, gaps=gaps):
         reasons[row["document_id"]] = (row, "提供先の再確認" if row["provided_on"] else "文書の処方を再確認")
     for key, (row, reason) in reasons.items():
-        yield _item(row, "document", key, row["version"], reason, edition=row["confirmed_version"], visit_id=row["visit_id"])
+        yield _item(row, "document", key, row["version"], reason, edition=row["confirmed_version"], visit_id=row["visit_id"],
+                    provided_on=row["provided_on"], provision_events=row["provision_events"])
 
 
 def _decorate(db, page):

@@ -30,6 +30,7 @@
 |---|---|
 | コードの場所と検証方法を知る | [責務・依存・移植範囲](development/REPOSITORY_STRUCTURE.md) · [リポジトリ構成と開発リファレンス](development/DEVELOPMENT.md#構成) · [安全上の制約](../SECURITY.md) |
 | まちそいのUI/UXを設計・改善し、検証する | [DESIGN.md](../DESIGN.md) · [UX設計契約と自己改善手順](specs/ux-contract.md) · [デザイン体系選定](specs/design-system-basis.md) · [フロントエンド設計Skill](development/frontend-design/SKILL.md) |
+| 画面をまたぐ操作と改修の経緯を調べる | [共通の指針と版ごとの画面台帳](development/ui-ux/README.md) · [1.5.4の引き継ぎ](development/ui-ux/1.5.4-handoff.md) |
 | 画面・通知・操作案内を設計し、合成データで試す | [まちそいと外部通知の設計方針](specs/interaction-model.md) |
 | 患者情報の整理と表示を確認する | [患者背景の構造化契約](specs/patient-context.md) · [在宅薬局で扱う情報](specs/pharmacy-visit-information.md) · [介護・医療介入イベントの記録契約](specs/care-intervention-events.md) · [ローカル管理画面の語と状態](specs/local-chat-vocabulary.md) |
 | 事業所の外へ送信するときの宛先確認や承認の条件を調べる | [外へ送る操作の共通契約](specs/outbound-send-contract.md) · [予定を外へ知らせる経路の決定](specs/outbound-route-decision.md) |

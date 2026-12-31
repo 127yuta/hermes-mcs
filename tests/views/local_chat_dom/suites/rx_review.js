@@ -1,7 +1,7 @@
 "use strict";
 // Prescription entry (pharmacy): review consistency, amounts, menus, problem links and the confirmation lock.
 const assert = require("node:assert/strict");
-const {Element, document, content, find, button, settle} = require("../runtime");
+const {Element, document, content, find, button, sandbox, settle} = require("../runtime");
 const {RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, rxOfficial, rxElectronicLine, rxFillLine, rxChecked,
   rxReviewLinks, rxOutlookEditor, rxOutlookReply, rxWorkspaceHarness, rxRps, rxPreviousRecord} = require("../rx_support");
 const {direct, collected, whenPharmacy} = require("../registry");
@@ -801,6 +801,153 @@ async function checkInsertedDrugRemovedSupplements() {
 // Review 2026-12-20 (medium 2, #1122 check 12 on the rp table): a problem link reaches a field in a closed rp detail
 // row — the row opens; and the period confirmation (#1122 check 9) is one reviewed write, offered only when every
 // line has its start.
+async function checkPartialPeriodHandover() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const lines = Array.from({length: 20}, (_, i) => rxElectronicLine("合成薬" + (i + 1), {
+      drug_code: String(690000001 + i), rp_no: i + 1, days: i === 2 ? 3 : 28,
+      started_on: i === 2 ? null : "2027-01-10", ended_on: i === 2 ? null : "2027-02-06",
+    }));
+    const current = rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), issued_on: "2027-01-10",
+      prep_groups: [], mixes: [], period_confirmed_at: null, period_confirmed_by: null});
+    const form = h.run("rxForm")(1, current, () => {});
+    document.body.append(form);
+    await settle();
+    const status = form.querySelector(".rx-period-status");
+    assert.match(content(status), /開始日未入力　1薬[\s\S]*剤3 合成薬3/);
+    const start = rxRps(form)[2].inputs.started_on, jump = button(status, "開始日へ");
+    for (const update of [{...current, version: current.version + 1}, {...current, voided_at: 1796000000}]) {
+      let answer;
+      h.answers["hc/pharmacy/prescriptions"] = () => new Promise(resolve => {answer = resolve;});
+      form.entryVisibility(true);
+      const reading = form.entryVisibility(false);
+      await settle();
+      assert.ok(jump.disabled, "the earlier start position is held during the fresh read");
+      answer({items: [update]});
+      await reading;
+      assert.ok(jump.disabled, "another edition or a cancellation cannot supply the position");
+      jump.click();
+      assert.notEqual(document.activeElement, start);
+      h.answers["hc/pharmacy/prescriptions"] = {items: [current]};
+      form.entryVisibility(true);
+      await form.entryVisibility(false);
+      assert.ok(!jump.disabled, "only a matching edition restores the shortcut");
+    }
+    jump.click();
+    assert.equal(document.activeElement, start);
+    assert.equal(start.value, "");
+    assert.equal(form.querySelector('[name="confirm_periods"]'), null);
+    start.value = "2027-01-11";
+    start.dispatchEvent({type: "input", bubbles: true});
+    await settle();
+    assert.ok(!jump.isConnected || jump.disabled || jump.hidden);
+    assert.equal(start.value, "2027-01-11");
+    assert.equal(rxRps(form)[1].inputs.started_on.value, "2027-01-10");
+    assert.ok(h.posts.every(([op]) => op.endsWith(".preview")));
+    const more = structuredClone(current);
+    more.lines[4].started_on = more.lines[4].ended_on = null;
+    const several = h.run("rxForm")(1, more, () => {});
+    assert.match(content(several.querySelector(".rx-period-status")), /開始日未入力　2薬/);
+    assert.equal(several.querySelector(".rx-period-status button"), null);
+    form.remove();
+  } finally {h.restore();}
+}
+
+async function checkOfficePrescriptionLinks() {
+  const h = rxWorkspaceHarness(), {page} = h.model, {setScreen} = sandbox;
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    h.model.meta.modules = [{name: "pharmacy", search: {prescriptions: {
+      label: "処方", section: "prescriptions", records: {prescription_id: "処方"}}}}];
+    const moves = [];
+    sandbox.setScreen = (screen, options) => {moves.push({screen, ...options});};
+    const row = {patient_id: 1, name: "合成 花子", prescription_id: 7, issued_on: "2026-11-19", institution: "合成クリニック"};
+    for (const [card, path, byLine] of [["missingStartsCard", "missing-starts", false], ["usageReviewCard", "usage-review", true]]) {
+      h.model.mode = "pharmacy.office";
+      const route = "hc/pharmacy/" + path;
+      const legacy = byLine ? [{...row, position: 1, line_number: 2}, {...row, version: 3, position: 1},
+        {...row, version: 3, position: 1, line_number: 0}] : [row];
+      h.answers[route] = {items: legacy, truncated: false};
+      const panel = h.run(card)(() => true);
+      host.replaceChildren(panel);
+      await settle();
+      const rows = () => panel.querySelector("tbody").children;
+      assert.match(content(rows()[0]), /処方の版を確認できません/);
+      if (byLine) assert.match(content(rows()[1]), /行番号を確認できません/);
+      for (const tr of rows()) assert.equal(tr.children[1].querySelector("button"), null);
+      assert.equal(moves.length, 0);
+      rows()[0].children[0].querySelector("button").click();
+      const list = moves.pop();
+      assert.deepEqual([list.screen, list.patient, list.section, list.workTarget, list.onShown],
+        ["patients", 1, "prescriptions", undefined, undefined]);
+      h.answers[route] = {items: [{...row, version: 3, position: 1, line_number: 2}], truncated: false};
+      assert.equal(panel.querySelectorAll(".read-problem").length, 1);
+      await button(panel, "もう一度読み込む").onclick();
+      assert.equal(panel.querySelector(".read-problem"), null);
+      assert.equal(h.reads.filter(([key]) => key === route).length, 2);
+      rows()[0].children[1].querySelector("button").click();
+      const selected = moves.pop();
+      assert.deepEqual([selected.workTarget.prescription, selected.workTarget.prescriptionVersion], [7, 3]);
+      const target = async rx => {
+        h.model.mode = "patients";
+        const current = Object.assign(() => true, {workTarget: selected.workTarget});
+        const entry = h.run("rxEntry")(rx, () => {}, "read", null, current);
+        const section = h.run("card")("処方", [entry]);
+        section.dataset.registerSection = "prescriptions";
+        h.model.page = host;
+        host.replaceChildren(section);
+        section.querySelector("h3").focus();
+        await selected.onShown("edit");
+        return entry;
+      };
+      assert.ok(!(await target(rxPreviousRecord({version: 4}))).open);
+      assert.match(content(host), /選んだ処方の版を確認できません/);
+      if (byLine) {
+        assert.ok(!(await target(rxPreviousRecord({lines: [rxElectronicLine()], rp_numbers: [1], prep_groups: [], mixes: []}))).open);
+        assert.match(content(host), /選んだ処方の行を確認できません/);
+      }
+      const entry = await target(rxPreviousRecord());
+      assert.ok(entry.open);
+      assert.equal(document.activeElement, byLine ? entry.querySelector(".rx-table").querySelector("tbody").children[1] :
+        entry.querySelector("summary"));
+    }
+    assert.deepEqual(h.posts, []);
+  } finally {
+    host.remove();
+    h.model.page = page;
+    sandbox.setScreen = setScreen;
+    h.restore();
+  }
+}
+
+async function checkMissingStartAfterCancel() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const lines = [rxElectronicLine(), rxElectronicLine("合成錠乙", {rp_no: 2, drug_code: "690000002",
+      started_on: "2026-11-20", ended_on: "2026-11-26"})];
+    const current = rxPreviousRecord({lines, rp_numbers: [1, 2], prep_groups: [], mixes: [],
+      period_confirmed_at: null, period_confirmed_by: null});
+    const form = h.run("rxForm")(1, current, () => assert.fail("cancelled"));
+    document.body.append(form);
+    await settle();
+    const jump = button(form, "開始日へ"), start = rxRps(form)[0].inputs.started_on;
+    jump.click();
+    assert.equal(document.activeElement, start);
+    let locked;
+    h.review(() => {locked = jump.disabled; return false;});
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.reviews.length, 1);
+    assert.equal(locked, true);
+    assert.ok(!jump.disabled && form.contains(jump));
+    jump.focus();
+    jump.click();
+    assert.equal(document.activeElement, start);
+    assert.equal(start.value, "");
+    assert.equal(h.updated().length, 0);
+  } finally {h.restore();}
+}
+
 async function checkPrescriptionProblemLinkAndConfirmation() {
   const h = rxWorkspaceHarness({pharmacist: true});
   try {
@@ -1458,6 +1605,9 @@ async function savedEvidenceScope() {
 }
 
 module.exports = [
+  whenPharmacy(collected("P7 薬局の確認で処方の版と行が揃ったときだけ開く", checkOfficePrescriptionLinks)),
+  whenPharmacy(collected("1793 訂正の確認を取り消して開始日へ戻る", checkMissingStartAfterCancel)),
+  whenPharmacy(collected("1793 開始日が残る1薬を訂正する", checkPartialPeriodHandover)),
   whenPharmacy(collected("1882 登録後の指図選択を操作説明に表示", () => {
     const h = rxWorkspaceHarness();
     try {

@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "録音停止後の読み込み中に職員が替わったら表示を止める",
+  "summary": "録音を止めた後の状態や印を最初に読み込むときも、職員や表示範囲が変わった後に届いた情報は表示しません。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "読み込みが終わる前に担当範囲の割り当てが変わった場合も同じように扱います。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/visit_audio.js",
+    "tests/views/local_chat_dom/suites/visit_audio.js"
+  ]
+}

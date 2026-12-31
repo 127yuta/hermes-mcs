@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "予定を経由した訪問と指図の版を再照合する",
+  "summary": "退院後の初回訪問を開く途中で訪問記録が変わったときは、予定表で更新を知らせます。「今日の対応」から予定表を経て調剤に戻った場合も、選んだ指図や処方の版が変わっていれば操作を止めます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "薬剤師と一般職員のどちらも、予定表を開く前に選んだ版で照合します。指定のない通常の予定一覧は従来どおり開けます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_flow.js",
+    "tests/views/local_chat_dom/suites/change_worklist.js",
+    "mcs/views/local_chat/pharmacy_dispensing.js",
+    "mcs/views/local_chat/schedule.js",
+    "tests/views/local_chat_dom/suites/visit_links.js"
+  ]
+}

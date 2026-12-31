@@ -91,6 +91,11 @@ def output_bundle_tx(db, registry, entries, *, actor, allowed=None, today=None):
 
 # ---- 提供の記録 ----
 
+# 提供と打ち消しはいずれも追記。提供日が変わらない訂正も、文書と確定版を絞った行数で照合する。
+PROVISION_EVENTS = ("(SELECT COUNT(*) FROM document_provisions p "
+                    "WHERE p.document_id={document} AND p.confirmed_version={edition}) AS provision_events")
+
+
 def _clean(values):
     if not isinstance(values, dict) or records.unknown_fields(values, FIELDS):
         raise records.InvalidFields(["values"])

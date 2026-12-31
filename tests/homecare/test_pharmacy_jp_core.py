@@ -163,6 +163,25 @@ class Projection(unittest.TestCase):
             self.assertFalse(result["requests"] or result["dispenses"])
             self.assertTrue(result["rejected"])
 
+    def test_confirmed_course_boundaries_are_not_lost_but_transfer_alone_is_supported(self):
+        temporary = dict(relation="none", role="temporary", position=1, starts_on="2026-12-20", ends_on="2026-12-21",
+                         confirmation="confirmed", evidence="prescription")
+        transfer = dict(relation="care_transfer", position=1, starts_on="2026-12-20",
+                        confirmation="confirmed", evidence="pharmacist")
+        for change, expected in ((temporary, 0), (transfer, 1)):
+            with self.subTest(relation=change["relation"]):
+                values = dict(patient_id=self.patient, issued_on="2026-12-19", lines=[_drug(days=3, amount="0.1")],
+                              prep_groups=[], mixes=[], medication_changes=[change])
+                with patch("pharmacy_rx_products._lookup", return_value={}):
+                    digest = prescriptions.draft(self.db, values)["digest"]
+                    key = prescriptions.create(self.db, values, actor=self.actor, expected_digest=digest)["prescription_id"]
+                delivery = dict(self.delivery, prescription_id=key)
+                result = self.read(prescription_id=key, deliveries=[delivery])
+                self.assertEqual(len(result["requests"]), expected)
+                self.assertEqual(len(result["dispenses"]), expected)
+                self.assertEqual({r["kind"] for r in result["rejected"]},
+                                 set() if expected else {"MedicationRequest", "MedicationDispense"})
+
     def test_broken_snapshot_never_exposes_contents(self):
         rx = prescriptions.prescription(self.db, self.key, positions=True, include_instruction_state=True)
         for field in ("copy_origin", "supplements", "dosage"):

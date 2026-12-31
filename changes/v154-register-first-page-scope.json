@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "台帳の展開後に届いた交付状況を職員ごとに照合する",
+  "summary": "台帳を開いてから職員を切り替えたとき、前の職員が読み込んでいた交付状況で新しい表示を上書きしないようにしました。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "台帳の一括取得に含まれない欄も、読取り開始時の職員と担当範囲を照合します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/patient_register.js",
+    "tests/views/local_chat_dom/suites/register_prescriptions.js",
+    "mcs/views/local_chat/pharmacy_requirements.js"
+  ]
+}

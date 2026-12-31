@@ -488,12 +488,338 @@ async function checkReconfirmationPanelShowsBothReasonsAndExpirySafety() {
   }
 }
 
+const CONTACT_FOUND = {
+  question_id: 301,
+  auto_closed: false,
+  candidates: [{source_kind: "contact_log", source_id: 9, matched_terms: ["合成薬BB"], record: {
+    contacted_at: "2026-12-11T13:00", recipient_name: "合成 家族", channel_label: "電話", direction_label: "相手から",
+    result_label: "返事があった", actor_name: "合成 職員", memo: "合成薬BBは3本残っています",
+  }}],
+  checked: {source_kind: "contact_log", since: "2026-12-10", count: 2, omitted: false},
+  unchecked: ["mcs_reply", "rx_change"],
+};
+
+async function openDetails(root, label) {
+  const details = findAll(root, node => node.tagName === "details")
+    .find(node => label.test(content(node.querySelector("summary"))));
+  assert.ok(details, `${label} is shown`);
+  details.open = true;
+  await details.ontoggle();
+  await settle();
+  return details;
+}
+
+// 2回の訪問から登録した同じ質問。確認方法・理由・対象の訪問・メモは、それぞれ違う。
+const MEMBER = {drug_name: "合成薬BB", storage_location: "冷蔵庫", question_summary: "合成薬BBの残数を確認", state: "open",
+  state_label: "未確認", fact_id: null, target_visit_id: null, target_visit_date: "", resolution_note: ""};
+const MEMBERS = [
+  {...MEMBER, question_id: 301, source_visit_id: 41, source_visit_date: "2026-12-10", method: "physical",
+    method_label: "現物を確認", reason: "薬箱が見つからない", target_visit_id: 42, target_visit_date: "2026-12-24"},
+  {...MEMBER, question_id: 300, source_visit_id: 40, source_visit_date: "2026-11-26", method: "phone_ok",
+    method_label: "電話で確認可", reason: "家族が不在", state: "partial", state_label: "一部回答", resolution_note: "本数だけ確認"},
+];
+const groupOf = members => ({...members[0], topic_key: "topic-bb", merged_question_ids: members.map(row => row.question_id),
+  source_visit_ids: [...new Set(members.map(row => row.source_visit_id))]});
+
+async function withQuestions(check, {members = MEMBERS} = {}) {
+  ensureLoaded();
+  const saved = saveGlobals();
+  const h = {members, reads: [], posts: [], extra: [], live: true, answers: {}};
+  try {
+    let key = 0;
+    sandbox.newRequestKey = () => `synthetic-op-question-${++key}`;
+    sandbox.api = async (route, params) => {
+      h.reads.push({...params});
+      if (h.answers[params.part]) return h.answers[params.part](params);
+      if (params.part === "question-members") return {items: h.members};
+      return {patient_id: 7, items: [...(h.members.length ? [groupOf(h.members)] : []), ...h.extra]};
+    };
+    sandbox.hcPost = async (op, body) => {
+      h.posts.push(body);
+      if (h.save) return h.save(body);
+      return {record: {question_id: 400, state: body.state, superseded_ids: body.supersedes_ids || [body.supersedes]}};
+    };
+    h.panel = sandbox.pharmacyTranscriptNextQuestionsPanel({
+      patient: 7, visit: VISIT, targetVisit: TARGET_VISIT, guard: () => h.live,
+    }).panel;
+    document.body.append(h.panel);
+    await settle();
+    h.press = async label => {await button(h.panel, label).onclick(); await settle();};
+    h.choose = (index, checked) => {
+      const box = findAll(h.panel, node => node.tagName === "input" && node.type === "checkbox")[index];
+      box.checked = checked;
+      box.onchange();
+    };
+    h.note = () => find(h.panel, node => node.name === "resolution_note");
+    h.write = text => {h.note().value = text; h.note().oninput();};
+    h.parts = () => h.reads.map(read => read.part);
+    await check(h);
+    h.panel.remove();
+  } finally {
+    restoreGlobals(saved);
+  }
+}
+const versionConflict = () => {throw Object.assign(new Error("合成の競合"), {code: "version_conflict"});};
+
+async function checkGroupedQuestionRecordsOnlyTheShownOne() {
+  await withQuestions(async h => {
+    assert.match(content(h.panel), /同じ質問 2件・元訪問2回/);
+    assert.match(content(h.panel), /記録の対象：この1件（元訪問 2026-12-10/);
+    assert.deepEqual(h.parts(), ["questions"], "details are not read before they are opened");
+    for (const [label, state] of [["回答済みを記録", "answered"], ["一部回答を記録", "partial"], ["次回へ持越す", "carried_over"]]) {
+      await h.press(label);
+      const body = h.posts.at(-1);
+      assert.deepEqual([body.state, body.supersedes, body.supersedes_ids], [state, 301, undefined]);
+      assert.match(content(h.panel), /として1件を記録しました/);
+    }
+  });
+}
+
+async function checkGroupedQuestionBreakdownAndChoice() {
+  await withQuestions(async h => {
+    const details = await openDetails(h.panel, /同じ質問 2件/);
+    assert.deepEqual(h.reads.at(-1), {part: "question-members", patient: 7, target_visit: 42, record_id: 301});
+    const text = content(details);
+    for (const own of [/2026-12-10 ・ 現物を確認 ・ 未確認/, /理由：薬箱が見つからない/, /対象の訪問：2026-12-24/,
+      /2026-11-26 ・ 電話で確認可 ・ 一部回答/, /理由：家族が不在/, /対象の訪問：指定なし/, /前回のメモ：本数だけ確認/]) assert.match(text, own);
+    const boxes = findAll(details, node => node.type === "checkbox");
+    assert.deepEqual(boxes.map(box => Boolean(box.checked)), [true, false], "the others are never chosen in advance");
+    assert.equal(h.posts.length, 0);
+
+    h.choose(1, true);
+    assert.match(content(h.panel), /記録の対象：選択した2件/);
+    h.choose(0, false);
+    assert.match(content(h.panel), /記録の対象：この1件（元訪問 2026-11-26/);
+    assert.equal(h.note().value, "本数だけ確認", "the note belongs to the chosen question");
+    await h.press("一部回答を記録");
+    assert.deepEqual([h.posts[0].supersedes, h.posts[0].source_visit_id, h.posts[0].method, h.posts[0].reason, h.posts[0].supersedes_ids],
+      [300, 40, "phone_ok", "家族が不在", undefined]);
+
+    await openDetails(h.panel, /同じ質問 2件/);
+    h.choose(0, false);
+    assert.match(content(h.panel), /記録の対象を選んでください/);
+    assert.ok(button(h.panel, "回答済みを記録").disabled);
+    h.choose(0, true);
+    h.choose(1, true);
+    h.write("両方を確認");
+    await h.press("回答済みを記録");
+    assert.deepEqual([h.posts[1].supersedes, h.posts[1].supersedes_ids, h.posts[1].resolution_note], [301, [301, 300], "両方を確認"]);
+    assert.match(content(h.panel), /回答済みとして2件を記録しました/);
+  });
+}
+
+async function checkGroupedQuestionConflictKeepsTheNoteForAnotherChoice() {
+  await withQuestions(async h => {
+    await openDetails(h.panel, /同じ質問 2件/);
+    h.choose(1, true);
+    h.note().value = "未保存のメモ";
+    h.save = versionConflict;
+    // 別の担当が代表の質問を先に更新し、代表の番号が変わる。
+    h.members = [{...MEMBERS[0], question_id: 305, state: "partial", state_label: "一部回答"}, MEMBERS[1]];
+    await h.press("回答済みを記録");
+    assert.equal(h.posts.length, 1, "nothing is sent again by itself");
+    assert.match(content(h.panel), /記録していません。ほかの操作で質問が更新されたため、最新の内容を読み直しました。記録の対象を選び直してください/);
+    assert.equal(h.note().value, "未保存のメモ");
+    assert.deepEqual(h.reads.at(-1), {part: "question-members", patient: 7, target_visit: 42, record_id: 305});
+    assert.ok(button(h.panel, "回答済みを記録").disabled);
+    assert.match(content(h.panel), /記録の対象を選んでください/);
+    h.choose(0, true);
+    assert.match(content(h.panel), /記録の対象：この1件/);
+    h.members = [];
+    await h.press("回答済みを記録");
+    assert.match(content(h.panel), /記録していないメモ：未保存のメモ/);
+  });
+  await withQuestions(async h => {
+    h.write("書きかけ");
+    h.write("");
+    h.save = versionConflict;
+    h.members = [];
+    await h.press("回答済みを記録");
+    assert.doesNotMatch(content(h.panel), /記録していないメモ/, "an emptied note is not a note to keep");
+  });
+  await withQuestions(async h => {
+    h.write("301だけのメモ");
+    h.save = versionConflict;
+    h.members = [MEMBERS[1]];
+    await h.press("回答済みを記録");
+    assert.equal(h.note().value, "301だけのメモ");
+    for (const label of ["回答済みを記録", "一部回答を記録", "次回へ持越す"]) {
+      assert.ok(button(h.panel, label).disabled);
+      await h.press(label);
+    }
+    assert.equal(h.posts.length, 1, "残った別の質問へ自動でメモを付けない");
+    await h.press("この質問を選ぶ");
+    h.save = null;
+    h.write("300について確認");
+    await h.press("一部回答を記録");
+    assert.deepEqual([h.posts[1].supersedes, h.posts[1].resolution_note], [300, "300について確認"]);
+  });
+}
+
+// 読み直した後も競合が続くとき、開き直しは1回で止め、選び直しは人に任せる。
+async function checkRepeatedQuestionConflictStopsAfterOneReopening() {
+  const answers = {
+    "競合": versionConflict,
+    "件数不足": () => ({items: [MEMBERS[0]]}),
+    "代表なし": () => ({items: MEMBERS.map(row => ({...row, question_id: row.question_id + 90}))}),
+    "別の行に入替": () => ({items: [MEMBERS[0], {...MEMBERS[1], question_id: 299}]}),
+  };
+  for (const [name, answer] of Object.entries(answers)) {
+    for (const refused of [true, false]) await withQuestions(async h => {
+      h.answers["question-members"] = params => {
+        if (h.reads.length > 12) h.live = false;  // 止まらない不具合でも、試験は終わらせる
+        return answer(params);
+      };
+      h.write("未保存のメモ");
+      h.save = versionConflict;
+      if (refused) await h.press("回答済みを記録");
+      else await openDetails(h.panel, /同じ質問 2件/);
+      for (let i = 0; i < 12; i++) await settle();
+      assert.deepEqual(h.parts(), ["questions", ...(refused ? ["questions"] : []), "question-members", "questions"], name);
+      assert.equal(h.posts.length, refused ? 1 : 0, `${name}: nothing is sent again by itself`);
+      assert.equal(h.note().value, "未保存のメモ", name);
+      assert.match(content(h.panel), /最新の内容を読み直しました。記録の対象を選び直してください/, name);
+      assert.equal(/記録していません。ほかの操作で/.test(content(h.panel)), refused, `${name}: a refused record is still said to be unsaved`);
+
+      // 競合が収まれば、手動で開き直して選び、残したメモで記録できる。
+      delete h.answers["question-members"];
+      h.save = null;
+      await openDetails(h.panel, /同じ質問 2件/);
+      h.choose(0, true);
+      h.choose(1, true);
+      await h.press("回答済みを記録");
+      assert.deepEqual([h.posts.at(-1).supersedes_ids, h.posts.at(-1).resolution_note], [[301, 300], "未保存のメモ"], name);
+    });
+  }
+}
+
+async function checkQuestionWithUnknownOutcomeIsCheckedBeforeResending() {
+  for (const code of ["version_conflict", "visit_cancelled"]) for (const saved of [false, true]) await withQuestions(async h => {
+    h.write("最初の質問のメモ");
+    h.save = () => {throw Object.assign(new Error("合成の不明"), {code: "outcome_unknown"});};
+    await h.press("回答済みを記録");
+    h.answers["question-receipt"] = params => ({operation_id: params.operation_id, record: null});
+    await h.press("保存結果を確認する");
+    // 取消済みの元訪問の質問も、未確認の一覧と内訳には残る。
+    if (code === "version_conflict") h.members = [MEMBERS[1]];
+    h.save = () => {throw Object.assign(new Error("合成の拒否"), {code});};
+    await h.press("同じ内容を再送する");
+    assert.deepEqual(h.posts[1], h.posts[0]);
+    assert.equal(h.note().disabled, true, "再送の拒否だけでは最初の結果が分からない");
+    h.answers["question-receipt"] = () => ({operation_id: "wrong", record: null});
+    await h.press("保存結果を確認する");
+    assert.equal(h.note().disabled, true, "別の操作番号では解除しない");
+    h.answers["question-receipt"] = params => ({operation_id: params.operation_id,
+      record: saved ? {question_id: 402, state: "answered", superseded_ids: [301]} : null});
+    await h.press("保存結果を確認する");
+    assert.equal(!!button(h.panel, "同じ内容を再送する"), false);
+    assert.equal(h.posts.length, 2);
+    if (saved) return assert.match(content(h.panel), /回答済みとして1件を記録しました/);
+    assert.match(content(h.panel), /記録していません。.*選び直してください/);
+    assert.equal(h.note().value, "最初の質問のメモ");
+    assert.ok(!h.note().disabled && button(h.panel, "回答済みを記録").disabled);
+    if (code === "visit_cancelled") {
+      assert.match(content(h.panel), /訪問が取り消されました/);
+      assert.equal(h.parts().at(-1), "question-members");
+      h.choose(1, true);
+    } else await h.press("この質問を選ぶ");
+    assert.equal(button(h.panel, "回答済みを記録").disabled, false);
+    h.save = null;
+    await h.press("回答済みを記録");
+    const next = h.posts[2];
+    assert.notEqual(next.operation_id, h.posts[0].operation_id);
+    assert.deepEqual([next.supersedes, next.supersedes_ids, next.source_visit_id, next.resolution_note],
+      [300, undefined, 40, "最初の質問のメモ"]);
+  });
+  await withQuestions(async h => {
+    h.save = () => {throw Object.assign(new Error("合成の不明"), {code: "outcome_unknown"});};
+    await h.press("回答済みを記録");
+    const first = {...h.posts[0]};
+    assert.match(content(h.panel), /記録結果が分かりません/);
+    assert.ok(button(h.panel, "回答済みを記録").disabled);
+    h.answers["question-receipt"] = params => ({operation_id: params.operation_id, record: null});
+    await h.press("保存結果を確認する");
+    assert.equal(h.posts.length, 1, "checking does not write");
+    h.save = null;
+    h.extra = [{...MEMBER, question_id: 310, source_visit_id: 41, method: "patient", question_summary: "別の合成の質問"}];
+    await h.press("同じ内容を再送する");
+    assert.deepEqual({...h.posts[1]}, first, "the same operation is sent again");
+    assert.match(content(h.panel), /回答済みとして1件を記録しました/);
+
+    // 結果の確認が残る質問は、別の質問を記録して一覧を読み直しても消えない。
+    h.save = () => {throw Object.assign(new Error("合成の不明"), {code: "outcome_unknown"});};
+    await h.press("一部回答を記録");
+    h.save = null;
+    const other = findAll(h.panel, node => node.tagName === "button" && content(node) === "回答済みを記録").at(-1);
+    await other.onclick();
+    await settle();
+    assert.equal(h.posts.at(-1).supersedes, 310);
+    assert.ok(button(h.panel, "保存結果を確認する"));
+    h.answers["question-receipt"] = params => ({operation_id: params.operation_id,
+      record: {question_id: 401, state: "partial", superseded_ids: [301]}});
+    await h.press("保存結果を確認する");
+    assert.match(content(h.panel), /一部回答として1件を記録しました/);
+  });
+}
+
+async function checkQuestionEvidenceStatesAndLateAnswers() {
+  await withQuestions(async h => {
+    h.answers["question-evidence"] = () => ({...CONTACT_FOUND, question_id: 300});
+    await openDetails(h.panel, /関連する連絡記録（未照合）/);
+    assert.doesNotMatch(content(h.panel), /候補あり/);
+    assert.match(content(h.panel), /質問が更新された/);
+    assert.equal(h.posts.length, 0);
+  });
+  await withQuestions(async h => {
+    h.answers["question-evidence"] = () => ({...CONTACT_FOUND, candidates: []});
+    await openDetails(h.panel, /関連する連絡記録（未照合）/);
+    assert.deepEqual(h.reads.at(-1), {part: "question-evidence", patient: 7, target_visit: 42, record_id: 301});
+    assert.match(content(h.panel), /関連する連絡記録（候補なし）/);
+    assert.match(content(h.panel), /2026-12-10以降の連絡記録2件を照合しました。MCSの返信と処方の変更は照合していません/);
+    assert.doesNotMatch(content(h.panel), /対応なし|対応がありません/);
+    assert.equal(h.posts.length, 0);
+  });
+  await withQuestions(async h => {
+    h.answers["question-evidence"] = () => ({...CONTACT_FOUND, candidates: [], checked: {...CONTACT_FOUND.checked, omitted: true}});
+    await openDetails(h.panel, /関連する連絡記録/);
+    assert.match(content(h.panel), /関連する連絡記録（一部だけ照合・候補なし）/);
+  });
+  await withQuestions(async h => {
+    h.answers["question-evidence"] = async () => {throw new Error("合成の失敗");};
+    const details = await openDetails(h.panel, /関連する連絡記録/);
+    assert.match(content(details), /未照合/);
+    assert.match(content(details), /連絡記録を読み込めませんでした/);
+    h.answers["question-evidence"] = () => CONTACT_FOUND;
+    await button(details, "もう一度読み込む").onclick();
+    await settle();
+    for (const shown of [/2026-12-11 13:00/, /合成 家族/, /合成薬BBは3本残っています/]) assert.match(content(details), shown);
+  });
+  // 職員・患者を切り替えた後に届いた内訳と候補は表示しない。
+  await withQuestions(async h => {
+    const finish = {};
+    for (const part of ["question-members", "question-evidence"]) {
+      h.answers[part] = () => new Promise(resolve => {finish[part] = resolve;});
+    }
+    const opened = [/同じ質問 2件/, /関連する連絡記録/].map(label => {
+      const details = findAll(h.panel, node => node.tagName === "details").find(node => label.test(content(node.querySelector("summary"))));
+      details.open = true;
+      return details.ontoggle();
+    });
+    h.live = false;
+    finish["question-members"]({items: MEMBERS});
+    finish["question-evidence"](CONTACT_FOUND);
+    await Promise.all(opened);
+    await settle();
+    assert.doesNotMatch(content(h.panel), /家族が不在|3本残っています/);
+  });
+}
+
 async function checkNextQuestionsPanelManualResolutionWithoutAutoClose() {
   ensureLoaded();
   const saved = saveGlobals();
   const posts = [];
   try {
-    sandbox.api = async () => ({
+    sandbox.api = async (route, params) => params.part === "question-evidence" ? CONTACT_FOUND : ({
       patient_id: 7,
       target_visit_id: 42,
       recording_refused: true,
@@ -512,7 +838,6 @@ async function checkNextQuestionsPanelManualResolutionWithoutAutoClose() {
         state: "candidate_resolved",
         state_label: "解決候補あり（要確認）",
         audio_expired: true,
-        candidates: [{source_kind: "mcs_reply", summary: "合成薬BBは3本残っています"}],
       }],
     });
     sandbox.hcPost = async (op, body) => {
@@ -529,7 +854,9 @@ async function checkNextQuestionsPanelManualResolutionWithoutAutoClose() {
     const text = content(panel);
     assert.match(text, /過去録音の保存期限切れや今回訪問の録音拒否があっても、手入力で回答・一部回答・持越しを記録できます/);
     assert.match(text, /現物を確認/);
-    assert.match(text, /解決候補（1件・自動消込なし）/);
+    assert.match(text, /関連する連絡記録（未照合）/);
+    await openDetails(panel, /関連する連絡記録/);
+    assert.match(content(panel), /関連する連絡記録（候補あり 1件）/);
     assert.match(text, /合成薬BBの残数を確認/);
 
     const note = find(panel, node => node.tagName === "input" && node.name === "resolution_note");
@@ -603,4 +930,10 @@ module.exports = [
   whenPharmacy(collected("va46_reconfirmation_panel", checkReconfirmationPanelShowsBothReasonsAndExpirySafety)),
   whenPharmacy(collected("va47_next_questions_panel", checkNextQuestionsPanelManualResolutionWithoutAutoClose)),
   whenPharmacy(collected("va47_questions_read_again_after_recording", checkQuestionListIsReadAgainAfterRecording)),
+  whenPharmacy(collected("va47_group_records_the_shown_one", checkGroupedQuestionRecordsOnlyTheShownOne)),
+  whenPharmacy(collected("va47_group_breakdown_and_choice", checkGroupedQuestionBreakdownAndChoice)),
+  whenPharmacy(collected("va47_group_conflict_keeps_note", checkGroupedQuestionConflictKeepsTheNoteForAnotherChoice)),
+  whenPharmacy(collected("va47_repeated_conflict_stops", checkRepeatedQuestionConflictStopsAfterOneReopening)),
+  whenPharmacy(collected("va47_unknown_outcome_same_operation", checkQuestionWithUnknownOutcomeIsCheckedBeforeResending)),
+  whenPharmacy(collected("va47_evidence_states", checkQuestionEvidenceStatesAndLateAnswers)),
 ];

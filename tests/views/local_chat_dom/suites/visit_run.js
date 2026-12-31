@@ -997,6 +997,7 @@ module.exports = [
   whenPharmacy(collected("visit records respect the launch level before editing", checkRunAccess)),
   whenPharmacy(collected("visit progress, missing fields and protected writes", checkPharmacyRun)),
   whenPharmacy(collected("a lost answer is read back before anything is sent again", checkLostRunAnswer)),
+  whenPharmacy(collected("中断した訪問は再出発の記録だけで続け、中断は理由と版を付けて1回だけ送る", checkRunInterruption)),
   whenPharmacy(collected("closing a visit reads the day's rows again only when its progress may have changed", checkRunRowsReadBack)),
   collected("the next visit of today for the same staff member", checkNextVisit),
   whenPharmacy(collected("conversation candidates keep references and require insertion", checkConversationDraft)),
@@ -2100,8 +2101,9 @@ async function checkLostRunAnswer() {
     sandbox.hcPost = async (op, body) => {writes.push(body); run = after(run); throw lost();};
     const arrived = data => ({...data, episode: {...data.episode, version: 5, phase: "onsite"}});
     after = arrived;
-    assert.deepEqual(await open(), [], "the read shows that it was stored");
-    assert.match(content(host), /保存しました.*到着を記録済み/s);
+    assert.deepEqual(await open(), [], "the read shows the current state, not who recorded it");
+    assert.match(content(host), /最新の記録を表示しています.*到着を記録済み/s);
+    assert.doesNotMatch(content(host), /保存しました/);
     assert.equal(writes.length, 1);
     assert.equal(writes[0].expected_patient_version, sample.visit.patient_version);
     after = data => data;
@@ -2123,6 +2125,258 @@ async function checkLostRunAnswer() {
       assert.equal(writes.length, 1);
     }
   } finally {host.remove(); Object.assign(hc, before); Object.assign(sandbox, saved);}
+}
+
+// An interrupted visit goes on only through a recorded departure. Interrupting is its own write, with a reason.
+async function checkRunInterruption() {
+  const sample = require("../../../fixtures/visit_run_reply.json");
+  const hc = vm.runInContext("hc", sandbox), before = {...hc};
+  const saved = Object.fromEntries(["api", "hcPost", "visitWork", "visitVoiceBorrow", "visitReceipts", "visitProposals",
+    "reviewAction", "audioRecordingState", "MutationObserver"].map(key => [key, sandbox[key]]));
+  const host = document.createElement("div");
+  document.body.append(host);
+  const lost = () => Object.assign(new Error("保存結果を確認できませんでした。"), {code: "outcome_unknown"});
+  const phase = (name, more = {}) => ({...sample, missing: [], receipt: {...sample.receipt, state: "no"},
+    episode: {...sample.episode, phase: name, blocked_reason: name === "blocked" ? "合成の体調不良" : null, ...more}});
+  let run, writes, reloads, reviews, answer, reply, recording;
+  // The ledger of the server: a resumed visit starts again with its own times.
+  const store = (op, body) => {
+    const version = run.episode.version + (run.episode.phase === "blocked" && body.to === "departed" ? 2 : 1);
+    const episode = op.endsWith(".block") ? {phase: "blocked", blocked_reason: body.reason} :
+      body.to === "departed" ? {phase: "departed", blocked_reason: null, departed_at: 1781060000, onsite_at: null} : {phase: body.to};
+    run = {...run, episode: {...run.episode, ...episode, version}};
+    return {run};
+  };
+  const open = async () => {
+    writes = []; reviews = [];
+    const start = sandbox.visitRunButton({...sample.visit, visit_date: "2026-12-23"},
+      unchanged => reloads.push(unchanged), {patient_id: 7, version: sample.visit.patient_version, name: "合成 花子"});
+    host.replaceChildren(start);
+    await start.onclick();
+    return host.querySelector(".visit-run");
+  };
+  const tap = label => button(host, label).onclick();
+  const stage = slot => host.querySelectorAll(".visit-run-stage").find(node => !node.hidden)?.id === "visit-run-" + slot;
+  const steps = () => host.querySelector(".visit-run-body").querySelector(".tabs").children;
+  const interrupted = reason => {
+    assert.ok(stage("prepare"));
+    assert.match(content(host.querySelector(".visit-run-interrupted")), new RegExp("中断しています.*中断の理由　" + reason, "s"));
+    for (const label of ["記録せずに次へ", "到着を記録", "訪問を中断"]) assert.equal(button(host, label), null);
+    assert.ok(button(host, "再出発を記録して訪問中へ"));
+    assert.equal(steps()[1].getAttribute("aria-disabled"), "true");
+    assert.equal(steps()[2].getAttribute("aria-disabled"), "true");
+  };
+  try {
+    Object.assign(hc, {readOnly: false, actor: 1, scope: "all", staff: [{staff_id: 1, active: true, qualifications: []}],
+      modules: {pharmacy: {visitRun: {open: sandbox.pharmacyVisitRun,
+        onsite: () => sandbox.el("div", null, "record-checklist", sandbox.el("textarea", null, "", {name: "memo"}))}}},
+      meta: {modules: [{name: "pharmacy"}], visit_kinds: {[sample.visit.kind]: "合成訪問"}, write_level: "clinical_confirm"}});
+    sandbox.visitWork = () => null;
+    sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
+    sandbox.visitReceipts = sandbox.visitProposals = () => document.createElement("div");
+    sandbox.MutationObserver = undefined;
+    sandbox.audioRecordingState = () => recording;
+    sandbox.reviewAction = async review => {reviews.push(review); return answer;};
+    sandbox.api = withoutTags(async () => run);
+    sandbox.hcPost = async (op, body, {verify}) => {
+      writes.push([op, structuredClone(body)]);
+      const data = await reply(op, body);
+      if (!verify(data)) throw lost();
+      return data;
+    };
+    reloads = []; reply = store; recording = null; answer = "合成の体調不良";
+
+    // 1. Opened again while interrupted: neither the tab, nor a skip, nor a stale control sends or moves on.
+    run = phase("blocked");
+    await open();
+    interrupted("合成の体調不良");
+    await steps()[1].onclick?.();
+    await steps()[2].onclick?.();
+    assert.ok(stage("prepare"));
+    assert.deepEqual(writes, []);
+    // Coming back from a post to a later step finds the interruption, not the step.
+    await tap("閉じる");
+    const listed = {...sample.visit, visit_date: "2026-12-23"}, start = sandbox.visitRunButton(listed, unchanged => reloads.push(unchanged), {name: "合成 花子"});
+    host.replaceChildren(start);
+    await start.resumeRun({valid: () => true, patient: 7, run: {staff: 1, date: listed.visit_date, next: sandbox.dayVisitRef(listed), slot: "onsite"}});
+    assert.ok(host.querySelector(".visit-run"));
+    interrupted("合成の体調不良");
+    await tap("再出発を記録して訪問中へ");
+    assert.deepEqual(writes, [["pharmacy/visit-run.progress", {visit: 41, expected_patient_version: 8, expected_visit_version: 3,
+      expected_episode_version: 4, to: "departed"}]]);
+    assert.ok(stage("onsite"));
+    await tap("到着を記録");
+    assert.equal(writes[1][1].expected_episode_version, 6, "a resumed visit is two recorded steps on");
+    await tap("戻る");
+    assert.equal(host.querySelector(".visit-run-interrupted")?.hidden, true);
+    assert.equal(button(host, "再出発を記録して訪問中へ"), null);
+    await tap("閉じる");
+    assert.deepEqual(reloads.splice(0), [true]);
+
+    // 2. Interrupted on the way and at the patient's. The reason goes once, and the visit shows where it stands.
+    for (const from of ["departed", "onsite"]) {
+      run = phase(from);
+      await open();
+      await Promise.all([tap("訪問を中断"), tap("訪問を中断")]);
+      assert.deepEqual(writes, [["pharmacy/visit-run.block", {visit: 41, expected_patient_version: 8, expected_visit_version: 3,
+        expected_episode_version: 4, reason: "合成の体調不良"}]]);
+      assert.equal(reviews[0].reason.limit, 500);
+      assert.match(JSON.stringify(reviews[0].fields), /合成 花子.*患者ID 7/);
+      assert.doesNotMatch(reviews[0].description, /録音/);
+      interrupted("合成の体調不良");
+      await tap("再出発を記録して訪問中へ");
+      assert.equal(writes[1][1].expected_episode_version, 5);
+      assert.ok(button(host, "到着を記録"), "the next attempt has its own arrival");
+      await tap("閉じる");
+      assert.deepEqual(reloads.splice(0), [true], "interrupted and resumed: the row's times moved even in the same phase");
+    }
+    // The final form stays mounted. Only a time taken from the first arrival should follow the second one.
+    const arrival = clock => Date.parse("2026-12-23T" + clock + ":00+09:00") / 1000;
+    for (const manual of [null, "09:07", ""]) {
+      run = phase("onsite", {onsite_at: arrival("09:00")});
+      await open();
+      await tap("訪問を終える");
+      const start = host.querySelector('[name="actual_start_time"]');
+      assert.equal(start.value, "09:00");
+      if (manual !== null) {
+        start.value = manual;
+        start.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+      }
+      await tap("戻る");
+      await tap("訪問を中断");
+      await tap("再出発を記録して訪問中へ");
+      reply = (op, body) => {
+        const result = store(op, body);
+        result.run.episode.onsite_at = arrival("10:15");
+        return result;
+      };
+      await tap("到着を記録");
+      reply = store;
+      await tap("訪問を終える");
+      assert.equal(start.value, manual ?? "10:15");
+      assert.equal(sandbox.hasEditors(start.closest("form")), manual !== null);
+      await tap("閉じる");
+      reloads.length = 0;
+    }
+    // Not before leaving, and not once it is over.
+    run = phase("planned");
+    await open();
+    assert.ok(button(host, "記録せずに次へ"), "an ordinary visit can still skip the record");
+    await tap("記録せずに次へ");
+    assert.equal(button(host, "訪問を中断"), null);
+    assert.deepEqual(writes, []);
+    await tap("閉じる");
+    for (const change of [{episode: {...sample.episode, phase: "visit_finished"}}, {visit: {...sample.visit, status: "done", version: 4}}]) {
+      run = {...phase("onsite"), ...change};
+      await open();
+      assert.match(content(host), /訪問の進みを確認できませんでした/);
+      assert.equal(button(host, "訪問を中断"), null);
+      await tap("閉じる");
+    }
+    reloads = [];
+
+    // 3. No reason, no operator, or input that is not saved yet: nothing is sent.
+    run = phase("onsite");
+    await open();
+    answer = null;
+    await tap("訪問を中断");
+    assert.ok(stage("onsite"));
+    hc.actor = null;
+    await tap("訪問を中断");
+    assert.equal(reviews.length, 1, "without an operator the reason is not asked for");
+    hc.actor = 1; answer = "合成の体調不良";
+    const memo = host.querySelector('[name="memo"]');
+    sandbox.trackEditor(memo, true, "合成の記録");
+    await tap("訪問を中断");
+    assert.equal(reviews.length, 1);
+    assert.match(content(host), /入力した内容を先に保存してください/);
+    sandbox.trackEditor(memo, false);
+    assert.deepEqual(writes, []);
+
+    // 4. A recording belongs to its own control. Interrupting says that it goes on and does not stop it.
+    recording = "recording";
+    await tap("訪問を中断");
+    assert.match(reviews[1].description, /録音は続きます/);
+    assert.equal(writes.length, 1);
+    interrupted("合成の体調不良");
+    recording = null;
+    await tap("閉じる");
+
+    // 5. Refused: the reason stays for the next try with the same version.
+    run = phase("onsite");
+    await open();
+    reply = () => {throw Object.assign(new Error("合成の失敗"), {code: "unavailable"});};
+    await tap("訪問を中断");
+    assert.match(content(host), /保存できていません。合成の失敗/);
+    assert.ok(stage("onsite"));
+    reply = store;
+    await tap("訪問を中断");
+    assert.equal(reviews[1].reason.value, "合成の体調不良");
+    assert.deepEqual(writes.map(([, body]) => body.expected_episode_version), [4, 4]);
+    interrupted("合成の体調不良");
+    await tap("閉じる");
+
+    // 6. Another operator may have recorded the same reason. Show the current state without attributing the write.
+    run = phase("onsite");
+    await open();
+    reply = () => {run = phase("blocked", {version: 5}); throw lost();};
+    await tap("訪問を中断");
+    assert.equal(writes.length, 1);
+    interrupted("合成の体調不良");
+    assert.match(content(host), /今回の保存結果は不明です。最新の記録を表示しています/);
+    assert.doesNotMatch(content(host), /保存しました/);
+    reply = () => {throw lost();};
+    await tap("再出発を記録して訪問中へ");
+    assert.match(content(host), /保存できていません。もう一度お試しください/);
+    interrupted("合成の体調不良");
+    assert.equal(writes.length, 2);
+    await tap("閉じる");
+    const elsewhere = [
+      () => {run = phase("blocked", {version: 5, blocked_reason: "合成の別の理由"}); throw lost();},
+      () => {run = phase("onsite", {version: 5}); throw lost();},
+      () => {run = {...phase("blocked", {version: 5}), visit: {...sample.visit, staff_id: 2}}; throw lost();},
+      () => {throw Object.assign(new Error("合成の競合"), {code: "version_conflict"});},
+      // An answer about another visit, another version, or without the interruption is no success.
+      (op, body) => {const data = store(op, body); run = phase("onsite", {version: 6}); return {run: {...data.run, visit: {...data.run.visit, visit_id: 42}}};},
+      (op, body) => {const data = store(op, body); run = phase("onsite", {version: 6}); return {run: {...data.run, episode: {...data.run.episode, version: 4}}};},
+      (op, body) => {const data = store(op, body); run = phase("onsite", {version: 6}); return {run: {...data.run, episode: {...data.run.episode, phase: "onsite"}}};},
+    ];
+    for (const change of elsewhere) {
+      run = phase("onsite"); reloads = [];
+      await open();
+      reply = change;
+      await tap("訪問を中断");
+      assert.match(content(host), /開き直して/);
+      assert.doesNotMatch(content(host), /保存しました|保存しています|保存結果を確認しています/);
+      assert.equal(writes.length, 1);
+      await tap("閉じる");
+      assert.deepEqual(reloads, [true]);
+    }
+
+    // 7. The operator changes while the reason is written or the answer is awaited: nothing more is sent or shown.
+    reply = store;
+    for (const during of ["review", "write"]) {
+      run = phase("onsite");
+      hc.actor = 1;
+      const editor = await open();
+      const change = () => {hc.actor = 2; editor.refreshActor();};
+      if (during === "review") sandbox.reviewAction = async () => {change(); return "前の職員の理由";};
+      else {
+        sandbox.reviewAction = async () => "前の職員の理由";
+        reply = (op, body) => {const data = store(op, body); change(); return data;};
+      }
+      await tap("訪問を中断");
+      assert.equal(writes.length, during === "review" ? 0 : 1);
+      assert.match(content(editor), /開き直して/);
+      assert.doesNotMatch(content(editor), /前の職員の理由|合成 花子/);
+    }
+    // The next operator reads the interrupted visit again from the ledger.
+    reply = store;
+    await open();
+    interrupted("前の職員の理由");
+  } finally {
+    finishRun(host, () => {Object.assign(hc, before); Object.assign(sandbox, saved);});
+  }
 }
 
 // The day's rows show the recorded progress, so closing a visit whose progress may have changed reads them again, once.
