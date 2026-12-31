@@ -1,11 +1,11 @@
 """訂正で処方量が変わった薬の、前の版から引き継いだ外用混合の原料を照合する(J05)。
 
-今回の指示に対応する前の版の指示を決め、そこから値を残したまま薬の処方量か製品が変わった原料だけを対象にする。
-対応を一つに決められない原料は対象にする。値を入れ直した原料は通常の検査に任せる。単位の換算と量の推定はしない。照合の値(binding)は訂正元の版にだけ使える。
+今回の原料と前の版の原料を1対1で対応させ、値を残したまま薬の処方量か製品が変わった原料だけを対象にする。
+同じ番号の原料を優先し、対応を決められない原料は対象にする。値を入れ直した原料は通常の検査に任せる。単位の換算と量の推定はしない。照合の値(binding)は訂正元の版にだけ使える。
 """
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter
 from fractions import Fraction
 
 from homecare_records import InvalidFields
@@ -42,82 +42,81 @@ def _evidence(component, unit):
     count, tube = component.get("tube_count"), component.get("tube_size")
     package = {(tube["unit"], str(Fraction(tube["amount"])))} if tube else set()
     counted = {("本", str(count))} if count else set()
-    others = {(key, str(component[key])) for key in _OTHERS if key in component}
+    # 比の基準と濃度の記載は、入れ直しても同じ値になるため、残った値の根拠にしない。
+    others = {("ratio", str(component["ratio"]))} if "ratio" in component else set()
     stated = amounts | (counted if unit == "本" else set())
     return frozenset(stated or package or others), frozenset(amounts | package | counted | others)
 
 
-def _orders(lines, instructions):
-    """外用混合の指示ごとに、対応付けに使う情報と原料を取り出す。"""
-    orders = []
+def _components(lines, instructions):
+    """外用混合の原料を、番号(混合の番号と行番号)を付けて返す。指示ごとの内容の一覧も返す。"""
+    parts, orders, seen = [], Counter(), Counter()
     for number, item in enumerate(instructions, 1):
         if item.get("kind") != "topical_mix":
             continue
         value = item.get("value", {})
-        parts = []
+        # 左右のように同じ混合を指す指示は、並んだ順で区別する。
+        target = canonical(item.get("targets")).decode()
+        seen[target] += 1
+        order, contents = (target, seen[target]), []
         for component in value.get("components", ()):
             position = component.get("line_no")
             if not positive(position) or position > len(lines):
                 continue
             line = lines[position - 1]
             primary, every = _evidence(component, (line.get("dosage") or {}).get("unit"))
-            values = {key: component[key] for key in _AMOUNTS + _OTHERS if key in component}
+            values = canonical({key: component[key] for key in _AMOUNTS + _OTHERS if key in component}).decode()
+            content = _product(line), _prescribed(line), values
             parts.append({"instruction_no": number, "line_no": position, "component": component, "line": line,
-                          "product": _product(line), "prescribed": _prescribed(line), "primary": primary,
-                          "every": every, "values": canonical(values).decode()})
+                          "order": order, "number": (order, position), "product": content[0],
+                          "prescribed": content[1], "values": values, "content": content,
+                          "primary": primary, "every": every})
+            contents.append(repr(content))
         context = canonical({key: entry for key, entry in value.items() if key != "components"}).decode()
-        orders.append({"context": context, "drugs": Counter(part["product"] for part in parts), "parts": parts,
-                       "signature": (context, tuple(sorted(
-                           repr((part["product"], part["prescribed"], part["values"])) for part in parts)))})
-    return orders
+        orders[context, tuple(sorted(contents))] += 1
+    return parts, orders
 
 
-def _correspondents(previous, current):
-    """今回の指示ごとに、薬の組、重なる薬の数、部位や容器の順で最も近い前の指示を返す。複数なら全部。"""
-    before = Counter(old["signature"] for old in previous)
-    after = Counter(order["signature"] for order in current)
-    spare = before - after
+def _match(previous, current):
+    """照合が要る今回の原料と、その根拠になる前の原料を返す。前の原料は一度しか対応させない。"""
+    unused, pending = list(previous), list(current)
 
-    def nearest(order, pool):
-        scored = [((old["drugs"] == order["drugs"], sum((old["drugs"] & order["drugs"]).values()),
-                    old["context"] == order["context"]), old) for old in pool]
-        best = max((score for score, _ in scored if score[1]), default=None)
-        return [old for score, old in scored if score == best]
+    def pair(matches):
+        for new in list(pending):
+            old = next((entry for entry in unused if matches(new, entry)), None)
+            if old is not None:
+                unused.remove(old)
+                pending.remove(new)
+                yield new, old
 
-    result = []
-    for order in current:
-        found = nearest(order, previous)
-        exact = [old for old in found if old["signature"] == order["signature"]]
-        if not exact:
-            # そのまま残った指示は、直した指示の元の候補から外す。候補がなくなる場合は全部を見る。
-            found = nearest(order, [old for old in previous if spare[old["signature"]]]) or found
-        # 全く同じ指示は対応が決まる。ただし近い指示が消えたり変わったりしていれば、どれの続きか決められない。
-        elif not any(spare[old["signature"]] for old in found):
-            found = exact
-        result.append(found)
-    return result
+    def same_number(new, old):
+        return new["number"] == old["number"]
 
+    def same_drug(new, old):
+        return same_number(new, old) and new["product"] == old["product"]
 
-def _unchanged(current, correspondents):
-    """対応する前の指示のすべてで、同じ薬の同じ処方量に同じ値が載っていた原料を返す。"""
-    groups = defaultdict(list)
-    for order, found in zip(current, correspondents):
-        for part in order["parts"]:
-            matches = [[old for old in other["parts"] if old["product"] == part["product"]
-                        and old["prescribed"] == part["prescribed"] and old["every"] & part["primary"]]
-                       for other in found]
-            if matches and all(matches):
-                groups[part["product"], part["prescribed"], part["primary"]].append(
-                    (part, [old for rows in matches for old in rows]))
-    kept, claimed = set(), set()
-    for rows in groups.values():
-        lines = {part["line_no"] for part, _ in rows}
-        sources = {old["line_no"] for _, matches in rows for old in matches}
-        # 同じ値の行が前より増えていれば、どの行の量を直したか決められないので、全部を確かめる。
-        if len(lines) <= len(sources):
-            kept.update((part["instruction_no"], part["line_no"]) for part, _ in rows)
-            claimed.update((old["instruction_no"], old["line_no"]) for _, matches in rows for old in matches)
-    return kept, claimed
+    def retained(new, old):
+        return bool(old["every"] & new["primary"])
+
+    targets = []
+    # 同じ番号で何も変わらない原料。
+    list(pair(lambda new, old: same_number(new, old) and new["content"] == old["content"]))
+    # 同じ番号の同じ薬に値が残る。処方量が変わっていれば、ほかの行に似た値があっても照合する。
+    targets += [(new, [old]) for new, old in pair(lambda new, old: same_drug(new, old) and retained(new, old))
+                if new["prescribed"] != old["prescribed"]]
+    # 同じ混合の中で行が移った原料。
+    list(pair(lambda new, old: new["order"] == old["order"] and new["content"] == old["content"]))
+    # 同じ番号で薬だけが替わり、値が残る。
+    targets += [(new, [old]) for new, old in pair(lambda new, old: same_number(new, old) and retained(new, old))]
+    # 混合の番号が移った原料。
+    list(pair(lambda new, old: new["content"] == old["content"]))
+    # 同じ番号の薬で値を入れ直した原料。元の値は、ほかの原料の根拠にしない。
+    list(pair(lambda new, old: same_drug(new, old) and not any(retained(new, entry) for entry in unused)))
+    for new in pending:
+        sources = [old for old in unused if retained(new, old)]
+        if sources:
+            targets.append((new, sources))
+    return targets
 
 
 def _compare(component, line, *, same_product):
@@ -142,32 +141,24 @@ def _compare(component, line, *, same_product):
 
 def required(before, lines, instructions):
     """この訂正で照合が要る原料を、今回の指示と原料の番号順に返す。"""
-    previous = _orders(before["lines"], before.get("instructions", ()))
-    current = _orders(lines, instructions)
-    correspondents = _correspondents(previous, current)
-    kept, claimed = _unchanged(current, correspondents)
+    previous, previous_orders = _components(before["lines"], before.get("instructions", ()))
+    current, current_orders = _components(lines, instructions)
+    # 指示と行を並べ替えただけなら、薬も量も値も変わっていない。
+    if previous_orders == current_orders:
+        return []
     result = []
-    for order, found in zip(current, correspondents):
-        for part in order["parts"]:
-            if (part["instruction_no"], part["line_no"]) in kept:
-                continue
-            matched = [(old, other in found) for other in previous for old in other["parts"]
-                       if old["every"] & part["primary"]]
-            # 対応しない指示で今も使われている値は、この指示へ引き継いだ値とはみなさない。
-            matched = [(old, near) for old, near in matched
-                       if near or (old["instruction_no"], old["line_no"]) not in claimed]
-            if not matched:
-                continue
-            sources = [old for old, near in matched if near] or [old for old, _ in matched]
-            comparison = _compare(part["component"], part["line"],
-                                  same_product=any(old["product"] == part["product"] for old in sources))
-            entry = {"instruction_no": part["instruction_no"], "line_no": part["line_no"],
-                     "comparison": comparison}
-            entry["binding"] = payload_hash([
-                "topical-recheck", before["prescription_id"], before["version"], entry,
-                sorted({repr((old["product"], old["prescribed"], old["values"])) for old in sources}),
-                part["values"], part["product"], part["prescribed"]])
-            result.append(entry)
+    for part, sources in _match(previous, current):
+        entry = {"instruction_no": part["instruction_no"], "line_no": part["line_no"],
+                 "comparison": _compare(part["component"], part["line"],
+                                        same_product=any(old["product"] == part["product"] for old in sources))}
+        entry["binding"] = payload_hash([
+            "topical-recheck", before["prescription_id"], before["version"], entry,
+            sorted({repr(old["content"]) for old in sources}),
+            part["values"], part["product"], part["prescribed"],
+            # 示した混合の相手や部位が変わったら、同じ原料でも確認し直す。
+            {key: instructions[part["instruction_no"] - 1].get(key) for key in ("targets", "value")},
+            [other["content"] for other in current if other["instruction_no"] == part["instruction_no"]]])
+        result.append(entry)
     return sorted(result, key=lambda entry: (entry["instruction_no"], entry["line_no"]))
 
 
@@ -187,8 +178,9 @@ def check(targets, decisions, *, saving):
             raise InvalidFields(["mix_recheck"])
         key = item["instruction_no"], item["line_no"]
         target = expected.get(key)
+        # exceeds のように判断のない結果は、何を指定しても拒否する。
         if (target is None or key in confirmed or item["binding"] != target["binding"]
-                or item["decision"] != _DECISIONS.get(target["comparison"])):
+                or target["comparison"] not in _DECISIONS or item["decision"] != _DECISIONS[target["comparison"]]):
             raise InvalidFields(["mix_recheck"])
         confirmed[key] = {"instruction_no": key[0], "line_no": key[1], "comparison": target["comparison"],
                           "decision": item["decision"]}
