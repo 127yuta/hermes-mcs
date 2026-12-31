@@ -57,6 +57,16 @@ class ManualReferenceGap(TestCase):
              "reference_started_on": NEXT, "previous_ended_on": PREVIOUS_END, "before_issued_diff": 3}
             for n in (1, 2)])
 
+    def test_screen_shaped_request_keeps_the_difference(self):
+        # 画面は全行の由来、期間の文脈、患者の版、包装の保護も一緒に送る。
+        version = self.db.execute("SELECT version FROM patients WHERE patient_id=?", (self.w.pid,)).fetchone()[0]
+        body = self.body(period_origins=[{"origin": "unknown_draft"}] * 2,
+                         period_context={"generation": 1, "auto_used": False}, expected_patient_version=version)
+        body["read_carryover"]["protected"] = {}
+        rows = self.preview(body)["regular_starts"]["lines"]
+        self.assertEqual([(row["before_issued_diff"], row["reference_started_on"]) for row in rows], [(3, NEXT)] * 2)
+        self.assertFalse(any("start_choices" in row or "paper_source_check_required" in row for row in rows))
+
     def test_no_difference_when_issued_on_the_next_day(self):
         shown = self.preview(self.body(issued=NEXT))["regular_starts"]
         self.assert_no_gap(shown)
@@ -82,10 +92,16 @@ class ManualReferenceGap(TestCase):
         self.assert_no_gap(self.preview(self.body(lines=lines))["regular_starts"])
 
     def test_unconfirmed_previous_period_has_no_difference(self):
+        # 同じ日の確定済み処方があると別の理由でも保留になるため、別の患者に未確定の1件だけを作る。
+        self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
         self.old = self.previous(confirm=False)
+        self.assertIsNone(self.old["period_confirmed_at"])
         shown = self.preview(self.body())["regular_starts"]
         self.assert_no_gap(shown)
         self.assertNotIn("unconfirmed", shown)
+        for row in shown["lines"]:
+            self.assertIn("period_unconfirmed", row["reasons"])
+            self.assertNotIn("multiple_papers", row["reasons"])
 
     def test_paper_previous_has_no_difference(self):
         source = registration._source
