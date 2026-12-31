@@ -1832,7 +1832,7 @@ function chatForgetState(reason) {
       continue;
     }
     if (everything) {
-      cs.el?.querySelector("#full-heading")?.closest("dialog")?.close();
+      cs.el?.querySelector(".heading-dialog[open]")?.close();
       chatCancelRead(cs);
       chatResetWindow(cs);
       Object.assign(cs, {error: null, generation: null, name: null, newestKey: null, reviewedKey: null,
@@ -3266,6 +3266,7 @@ function syncChatMobileVisibility() {
   if (!deck || hc.mode !== "chats") return;
   // A folded feed unfolds on the phone (which has no fold control) and folds again on the PC.
   syncChatArrangement();
+  let closedHeading = false;
   for (const key of chatWorkspace.columns) {
     const cs = chatColumn(key);
     if (!cs.el) continue;
@@ -3274,6 +3275,11 @@ function syncChatMobileVisibility() {
     const wasHidden = cs.el.classList.contains("chat-col-hidden");
     cs.el.classList.toggle("chat-col-hidden", Boolean(hide));
     cs.el.inert = Boolean(hide);
+    const dialog = hide && !wasHidden && cs.el.querySelector(".heading-dialog[open]");
+    if (dialog) {
+      dialog.close();
+      closedHeading = true;
+    }
     syncChatFilterLayout(cs, mobile);
     if (wasHidden && !hide) chatShowPlace(cs);
     cs.headEls?.fitTitle();
@@ -3282,6 +3288,7 @@ function syncChatMobileVisibility() {
   if (invite) invite.classList.toggle("chat-col-hidden", Boolean(mobile && chatWorkspace.activeKey !== "feed" && chatWorkspace.columns.length > 1));
   document.body.classList.toggle("chat-mobile", Boolean(mobile));
   updateChatMobileBar();
+  if (closedHeading) chatFocusHead(chatColumnState.get(chatWorkspace.maximized || chatWorkspace.activeKey));
 }
 
 function setActiveChatColumn(key, {scroll = false} = {}) {

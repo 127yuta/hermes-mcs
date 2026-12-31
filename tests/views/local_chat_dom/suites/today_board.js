@@ -321,6 +321,45 @@ async function checkTodayRowDetail() {
   });
 }
 
+function checkHeadingCaptionOverflow() {
+  const height = sandbox.innerHeight, style = sandbox.getComputedStyle, active = document.activeElement;
+  const frame = document.createElement("header"), group = document.createElement("div");
+  const name = document.createElement("h1"), id = document.createElement("span"), meta = document.createElement("span");
+  name.textContent = "合成患者・同じ読み方の甲";
+  id.textContent = "患者ID 101";
+  meta.textContent = "ごうせいかんじゃ・こう　1942-05-14生";
+  frame.append(group, meta);
+  group.append(name, id);
+  frame.offsetWidth = 430;
+  frame.scrollHeight = 90;
+  name.getBoundingClientRect = () => ({height: 52});
+  meta.clientWidth = 420;
+  meta.scrollWidth = 518;
+  try {
+    sandbox.innerHeight = 812;
+    sandbox.getComputedStyle = () => ({lineHeight: "26px"});
+    const fit = sandbox.recordHeading(name, id, meta), display = group.querySelector(".heading-reveal");
+    fit();
+    assert.equal(display.hidden, false, "the clipped reading and birth date are available");
+    assert.equal(group.classList.contains("short-heading"), false, "the complete name still fits in two lines");
+    display.focus();
+    sandbox.innerHeight = 310;
+    fit();
+    assert.equal(group.classList.contains("short-heading"), true, "a shallow window still folds a tall heading");
+    sandbox.innerHeight = 812;
+    fit();
+    assert.equal(document.activeElement, display, "the caption still needs the same button");
+    meta.scrollWidth = meta.clientWidth;
+    fit();
+    assert.equal(display.hidden, true);
+    assert.equal(document.activeElement, name);
+  } finally {
+    sandbox.innerHeight = height;
+    sandbox.getComputedStyle = style;
+    document.activeElement = active;
+  }
+}
+
 async function checkTodayFullHeading() {
   await withBoard(async h => {
     h.answers["hc/schedule"] = () => ({visits: [visit(1)]});
@@ -1452,6 +1491,7 @@ module.exports = [
   collected("today scope report follows the active screen", checkTodayScopeReport),
   collected("today shared row and detail reader", checkTodayRowDetail),
   collected("today full heading follows its detail reader", checkTodayFullHeading),
+  collected("a clipped patient caption does not shorten a legible name", checkHeadingCaptionOverflow),
   collected("today detail follows only its own record and receipt", checkTodayDetailReceipt),
   whenPharmacy(collected("today board parts", checkBoardParts)),
   whenPharmacy(collected("today work detail and filter", checkTodayWorkDetail)),

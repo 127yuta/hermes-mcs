@@ -129,7 +129,7 @@ function placeBoardControls() {
 shell.placeBoardControls = placeBoardControls;
 wideBoard?.addEventListener?.("change", placeBoardControls);
 function showHeading(title, identity, display, {meta, owner = document.body} = {}) {
-  const dialog = el("dialog", null, "action-review", {"aria-labelledby": "full-heading", "aria-describedby": "full-identity"});
+  const dialog = el("dialog", null, "action-review heading-dialog", {"aria-labelledby": "full-heading", "aria-describedby": "full-identity"});
   const name = el("h2", title.textContent, null, {id: "full-heading"});
   const caption = () => [identity.textContent, meta?.textContent].filter(Boolean).join(" · ");
   const position = el("p", caption(), null, {id: "full-identity"});
@@ -173,15 +173,17 @@ function recordHeading(title, identity, meta = null) {
   return () => {
     if (!frame.offsetWidth) return;
     group.classList.remove("short-heading");
+    group.classList.remove("clipped-caption");
     const tall = identity.textContent && frame.scrollHeight > innerHeight * .26;
     const wrapped = (node, lines = 1) => node.getBoundingClientRect().height > lines * parseFloat(getComputedStyle(node).lineHeight) + 1;
     const longSheetName = frame.id === "page-head" && !$("patient-edit").hidden && wrapped(title, 2);
     // The chart may have room for the name but clip the reading or birth date beside it.
     const clippedMeta = meta && identity.textContent && meta.scrollWidth > meta.clientWidth;
-    const short = Boolean(clippedMeta || longSheetName || tall && wrapped(title));
+    const short = Boolean(longSheetName || tall && wrapped(title));
     group.classList.toggle("short-heading", short);
-    if (!short && document.activeElement === display) title.focus({preventScroll: true});
-    display.hidden = !short;
+    group.classList.toggle("clipped-caption", Boolean(clippedMeta && !short));
+    if (!short && !clippedMeta && document.activeElement === display) title.focus({preventScroll: true});
+    display.hidden = !short && !clippedMeta;
   };
 }
 // Keep the patient name visible. If enlarged labels or several notices leave
