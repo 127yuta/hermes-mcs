@@ -184,3 +184,59 @@ class TransferDraftHistory(TestCase):
         after = "2026-02-05"
         body = self.draft(p1, after, timed(after), changes=[continued_rows.continued(p1, on=after)])
         self.assert_no_transfer(self.draft_outlook(body)[A])
+
+    # ---- 4. 転院の記録がなく、写し元が手入力の継続・総量変更である見通し ----
+    def unrelated(self, *, marked):
+        """対象とつながらない処方の B。``marked`` だけがその転院の記録を変える。"""
+        rx = self.w.create(base.EARLIER, [_drug("B", 1, started_on=base.EARLIER)],
+                           kind="temporary", institution="合成別院")
+        if marked:
+            self.record(rx, base.transfer(1))
+
+    def manual_change(self, source, change):
+        """写し元を指定せず、``source`` の A への扱いを確認して手入力で登録する。"""
+        return self.save(dict(values=self.w.values(P2, timed(P2), changes=[change])))
+
+    def assert_only_a_stopped(self, outlooks):
+        """``outlooks()`` を B の転院の有無で読み、A はどちらも要確認、他の薬は同じであることを見る。"""
+        seen = {}
+        for marked in (False, True):
+            self.reset()
+            self.unrelated(marked=marked)
+            for label, rows in outlooks():
+                with self.subTest(label, b_transfer=marked):
+                    self.assert_stopped(rows)
+                others = {name: row for name, row in rows.items() if name != A}
+                seen.setdefault(label, []).append({
+                    name: (row["classification"], sorted(row["reasons"]), row.get("transfer_on"))
+                    for name, row in others.items()})
+        for label, (without, with_b) in seen.items():
+            with self.subTest(f"{label} の他の薬"):
+                self.assertEqual(without, with_b)
+
+    def copied_after_manual(self, change):
+        """P1 → 手入力の P2 の後に P1 の A が中止され、P2 を前回Do した P3 を登録前後で読む。"""
+        p1 = self.first()
+        p2 = self.manual_change(p1, change(p1))
+        self.stop(p1)
+        yield "下書き", self.draft_outlook(self.draft(p2, P3, timed(P3)))
+        yield "保存後", self.saved_outlook(self.copy(p2, P3, timed(P3)))
+
+    def test_a_previous_do_of_a_manual_continuation_keeps_the_stop_of_the_first_prescription(self):
+        self.assert_only_a_stopped(lambda: self.copied_after_manual(
+            lambda p1: continued_rows.continued(p1, on=P2)))
+
+    def test_a_previous_do_of_a_manual_total_change_keeps_the_stop_of_the_first_prescription(self):
+        self.assert_only_a_stopped(lambda: self.copied_after_manual(
+            lambda p1: _item("total", previous=_ref(p1, 1), role="continue", start=P2, ends_on="2026-02-08")))
+
+    def manual_after_copy(self):
+        """P1 → 前回Do の P2 の後に P1 の A が中止され、P2 を手入力で継続した P3 を登録前後で読む。"""
+        _, p2 = chain = self.chain()
+        self.stop(chain[0])
+        body = self.manual(p2, P3, P3)
+        yield "下書き", self.draft_outlook(body)
+        yield "保存後", self.saved_outlook(self.save(body))
+
+    def test_a_manual_continuation_of_a_previous_do_keeps_the_stop_of_the_first_prescription(self):
+        self.assert_only_a_stopped(self.manual_after_copy)
