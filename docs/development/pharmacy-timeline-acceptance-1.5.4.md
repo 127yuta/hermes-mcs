@@ -24,8 +24,8 @@
 | 例 | 確かめ方 | 確かめたこと | この確認に含まないこと | 根拠版 |
 | --- | --- | --- | --- | --- |
 | A01 | 要求処理 | 事務が前回を受け付け、薬剤師が期間を確定する。今回は事務が受け付け、薬剤師が読み直す。前回Doは12薬すべて1月4〜31日で、後から患者既定が届いても前回の包装を保つ。患者既定は事務が適用を明示した場合だけ11薬が包外になる。手入力は「定期（前回の続き）」を選ぶと前回の包装を提案し、選ばない通常の入力では包装を付けない。 | 画面の操作、処方せんQR。 | [393ab40b15](../../tests/homecare/test_pharmacy_staff_regular_a.py) |
-| A02〜A04・A06 | 要求処理 | 前回Doと手入力の「定期（前回の続き）」では、根拠のある行だけに開始日が入る。A02はBが1月8日、Zが1月4日で、Aは空欄。A03は1月4日。A04とA06は空欄。前回Doでは、A04の空白3日と選択肢、A06の参考日が事務と薬剤師に同じく返る。通常の手入力には開始日の提案がない。A03の手入力では、薬剤師が前回の期間を訂正すると事務の古い登録要求を拒否する。「定期（前回の続き）」の試算は、A02のAとA04の2薬に参考日との差3日を返し、日付の選択肢は返さない。 | 手入力の差の画面表示、画面の操作、処方せんQR、交付の記録。前回DoのA02の差の値。訂正で前回の確定が外れた場合のA06。 | [393ab40b15](../../tests/homecare/test_pharmacy_staff_regular_a.py)、[1c95f12d7e](../../tests/homecare/test_pharmacy_staff_regular_a.py) |
-| A05 | 要求処理 | 事務は夕からの開始を確認済みにできず、確認待ちで登録する。薬剤師の試算はこの版を保留にする。薬剤師が確認して訂正すると、試算は55回になる。事務は同じ訂正の試算も保存もできない。 | 画面の操作、処方せんQR。14日に直した場合の回数。55回は1行目のAの値で、Zの回数は確認していない。 | [393ab40b15](../../tests/homecare/test_pharmacy_staff_regular_a.py) |
+| A02〜A04・A06 | 要求処理 | 前回Doと手入力の「定期（前回の続き）」では、根拠のある行だけに開始日が入る。A02はBが1月8日、Zが1月4日で、Aは空欄。A03は1月4日。A04とA06は空欄。前回Doでは、A04の空白3日と選択肢、A06の参考日が事務と薬剤師に同じく返る。通常の手入力には開始日の提案がない。A03の手入力では、薬剤師が前回の期間を訂正すると事務の古い登録要求を拒否する。「定期（前回の続き）」の試算は、A02のAとA04の2薬に参考日との差3日を返し、日付の選択肢は返さない。A06では、前回の未確定に加え、訂正で確定が外れたときも両経路で確認した。古い提案では登録できず、再試算で参考日だけを示す。登録して読み直しても開始日は空欄。 | 手入力の差の画面表示、画面の操作、処方せんQR、交付の記録。前回DoのA02の差の値。 | [393ab40b15](../../tests/homecare/test_pharmacy_staff_regular_a.py)、[1c95f12d7e](../../tests/homecare/test_pharmacy_staff_regular_a.py)、[7c590f5518](../../tests/homecare/test_pharmacy_staff_regular_a.py) |
+| A05 | 要求処理 | 事務は夕からの開始を確認待ちで登録する。薬剤師が確認して訂正すると、Aは55回。Aだけを14日に直すと、試算でも登録後の再読でもAは27回、Zは28回。事務の確認と訂正は拒否される。 | 画面の操作、処方せんQR、薬ごとの初回時点の入力欄。 | [393ab40b15](../../tests/homecare/test_pharmacy_staff_regular_a.py)、[7c590f5518](../../tests/homecare/test_pharmacy_staff_regular_a.py) |
 | B01〜B06 | 直接API | 事務と薬剤師それぞれが使える残薬・残り日数の操作と、担当範囲外の拒否。 | HTTPの要求処理。数量と日付の照合はBの表の試験が受け持つ。 | [e90e409843](../../tests/homecare/test_pharmacy_staff_supply_b.py) |
 | B01 | 要求処理 | 事務が実測5錠を登録し、本人申告の7錠はメモに残す。同じ訪問に申告の行を足す操作は両職種とも拒否。差の2錠を事務が使用する操作も拒否し、使用記録は0件。事務は誤登録として削除できる。担当範囲外の登録・読取り・削除は拒否。 | 薬剤師による使用と削除、前回Do、訂正。 | [2330066d21](../../tests/homecare/test_pharmacy_supply_staff_requests.py) |
 | B02・B03 | 要求処理 | 事務が残り7日分を記録し、薬剤師が確認して日付を調整する（事務の確認と調整は拒否）。次回日は計算値の2月1日に対し、確認後はB02が2月8日（当日分を含む）と9日（除く）、B03が2月8日（前回分だけ）と1月11日（手元全部）。事務が数え直すと確認は失効する。保存した調整は残り、根拠が取り下げられたと示す。薬剤師が確認し直すと、調整の根拠が現在の数え直しと違うと示す。調整を取り消しても、古い根拠の要求は拒否。 | 前回Do。 | [2330066d21](../../tests/homecare/test_pharmacy_supply_staff_requests.py) |
@@ -33,13 +33,16 @@
 | B05 | 要求処理 | 事務が1袋の保管場所を居室から食堂へ移し、記録は1件のまま。同じ訪問の別の行は両職種とも拒否。移動前の画面からの訂正も拒否。 | 別の訪問で同じ現物を重複登録した場合。 | [2330066d21](../../tests/homecare/test_pharmacy_supply_staff_requests.py) |
 | B06 | 要求処理 | 単位なしの登録は両職種とも拒否。事務が単位を錠と申告した想定で3錠を登録する。日数からの換算は薬剤師でも拒否。数量1錠を明示する操作は薬剤師が使用でき、残りは2錠。事務の使用は拒否。 | 電子お薬手帳QR。単位の申告は正解表にない条件。 | [2330066d21](../../tests/homecare/test_pharmacy_supply_staff_requests.py) |
 | C03・C04・L03 | 要求処理 | 事務が原本と手元の数を登録する。期間の確定、照会の送付と反映、手帳の対応付け、残薬の使用は薬剤師が行う。 | QR画像の解読（合成の読取り結果に差し替え）。 | [6e0cde4f1a](../../tests/homecare/test_pharmacy_staff_reconciliation_c.py) |
+| C06 | 要求処理 | 使用中は回収できない。薬剤師が残薬の使用を取り消した後、事務が回収する。再使用、再取消、再回収はできず、両職種が残り0と経緯を読み直せる。 | 薬剤師が回収できるか、ロット、画面の操作。処方は内部APIで準備。 | [c84b2cfabb](../../tests/homecare/test_pharmacy_staff_requests_c06_l06.py) |
 | F01〜F06 | 要求処理 | 入退院と生活の変化で、事務の記録と薬剤師の判断を分けた。交代前の画面と担当範囲外の書込みも拒否。 | 画面の表示と操作。 | [6e71353937](../../tests/homecare/test_pharmacy_staff_transitions_f.py) |
 | H01・H02・H04 | 要求処理 | 事務が処方せんQRを読み取って登録し、備考を訂正する。薬剤師が訂正の前後を読み直す。H01は28日で、前回の記録に手順は付かず、照会・残薬確認・使用の記録は0件。H02は一致なら今回14日、矛盾なら事務と薬剤師の両方で下書きがない。H04は上限3回で、今回の回数は空欄。事務の期間確定は拒否。 | QR画像の解読（合成の読取り結果に差し替え）、画面の操作。 | [d74bdffcba](../../tests/homecare/test_pharmacy_staff_refill_h.py) |
-| H03 | 要求処理 | 日数が空欄のままでは、事務も薬剤師も確認と登録を拒否される。台帳は変わらない。 | 日数を手入力した登録（下のH表の追加実測）。QR画像の解読、画面の操作。 | [d74bdffcba](../../tests/homecare/test_pharmacy_staff_refill_h.py) |
+| H03 | 要求処理 | 日数が空欄なら、事務も薬剤師も確認と登録ができず、台帳は変わらない。事務が28日を手入力すると確認と登録ができる。元の指示は空欄のままで、期間は未確定。 | 薬剤師の判断の記録、QR画像の解読、画面の操作。 | [d74bdffcba](../../tests/homecare/test_pharmacy_staff_refill_h.py)、[3d2d01a94f](../../tests/homecare/test_pharmacy_staff_refill_h.py) |
 | H05 | 要求処理 | 別受付の指定がない登録は拒否。事務が別受付を指定して登録し、薬剤師が2件を別の記録として読み直す。別紙かどうかを製品や薬剤師が判断した記録ではない。 | 電子お薬手帳QR、QR画像の解読、画面の操作。 | [d74bdffcba](../../tests/homecare/test_pharmacy_staff_refill_h.py) |
 | H06 | 要求処理 | 事務が手入力で登録し、期間の確定は薬剤師が行う。分納の指図と配送作業は事務が作る。配送完了2件と取消1件でも期間は1本で、次は2月1日の見込み。配送作業への数量の指定は拒否。 | 訪問の作成（非HTTPで準備）、画面の操作。7錠と21錠の交付実績。 | [d74bdffcba](../../tests/homecare/test_pharmacy_staff_refill_h.py) |
 | I04 | 要求処理 | 旧規格の残薬は新規格に使えない。同じ規格でも事務の使用は拒否し、薬剤師は使用できる。 | 処方せんQRの経路。 | [c077c66bb1](../../tests/homecare/test_pharmacy_staff_packet_i_l.py) |
 | L01 | 要求処理 | 期間の確定は事務を拒否し、薬剤師が行う。旧包の現物は訪問担当の薬剤師が記録し、見直しは薬剤師だけが読める。 | 固定例の全24遷移の再実施。 | [c077c66bb1](../../tests/homecare/test_pharmacy_staff_packet_i_l.py) |
+| L04の派生 | 要求処理 | 事務が取り消した処方を復元する。両職種の古い訂正と前回Doを拒否し、復元後の指図の番号と種類を保つ。事務が新版を確認し直すと複製できる。 | 正解表の訂正から取消までの職員別確認、薬剤師による取消と復元、復元後の調剤工程と期間確定。 | [cb26799ff8](../../tests/homecare/test_pharmacy_staff_restore_l04.py) |
+| L06 | 要求処理 | 事務が手入力で登録し、薬剤師が期間を確定した後、事務が登録要求を2回再送。いずれも版の競合（409）で書き込みは0件。 | 同じ版への再送、両QRと訂正の職員別確認、実際の通信の途絶。 | [c84b2cfabb](../../tests/homecare/test_pharmacy_staff_requests_c06_l06.py) |
 | K01〜K06 | 要求処理 | 事務の転記と薬剤師の確認を分けた。古い確認を持ち越した保存と、担当範囲外の操作は拒否。 | 処方せんQR・電子お薬手帳QRと、年表の比較表示（K05の比較不能など）。 | [c9c6c627b7](../../tests/homecare/test_pharmacy_staff_injection_k.py) |
 | 麻薬PCA・加工の薬剤師確認 | 直接API | 通常起動を模した呼出しでは、新しい確認を保存できない。ログインした薬剤師を模した呼出しでは保存できる。 | 実際の起動とログイン、HTTPの要求処理。 | [f0980e9de0](../../tests/homecare/test_pharmacy_instruction_confirmation_level.py) |
 | #1793 の混在処方（72例の外） | 要求処理 | 事務も20薬中19薬の開始日案を受け取り、未確定のまま登録できる。臨時の薬の扱いと期間の確定は薬剤師が行う。 | 画面の表示と操作。 | [29077abb09](../../tests/homecare/test_pharmacy_staff_mixed_registration.py) |
@@ -62,8 +65,8 @@
 | A02 | 確定した終了日が12月31日と1月7日なら、開始日は1月1日と8日 | 前回Do・手入力 | 前回Doの試算／薬剤師。要求処理の前回Do・手入力／事務・薬剤師 | Aは処方日が1月1日より後なので確認待ち。Bは1月8日、Zは1月4日。Aの参考日との差3日は、前回Doと手入力の「定期（前回の続き）」のAPI試算で返る。手入力の差は画面に表示しない。 | [fb09e9e1c1](../../tests/homecare/test_pharmacy_regular_timeline_a.py)、[393ab40b15](../../tests/homecare/test_pharmacy_staff_regular_a.py)、[1c95f12d7e](../../tests/homecare/test_pharmacy_staff_regular_a.py) | #1749 |
 | A03 | 前倒し交付でも根拠のある翌日を維持 | 前回Do・処方せんQR・手入力 | 前回Doの試算・関数／薬剤師。要求処理の前回Do・手入力／事務・薬剤師 | 前倒しでも開始は1月4日。交付日を変えた対照は関数のみ。 | [fb09e9e1c1](../../tests/homecare/test_pharmacy_regular_timeline_a.py)、[393ab40b15](../../tests/homecare/test_pharmacy_staff_regular_a.py) | #1749 |
 | A04 | 遅い処方日は空白を表示 | 前回Do・処方せんQR・手入力 | 前回Doの試算／薬剤師。要求処理の前回Do・手入力／事務・薬剤師 | 空白は3日。自動で埋めず、前回終了の翌日（1月4日）からの開始か、日付の指定を選べる。手入力では開始日が空欄。「定期（前回の続き）」のAPI試算は差3日を返すが、選択肢は返さず、画面にも表示しない。 | [fb09e9e1c1](../../tests/homecare/test_pharmacy_regular_timeline_a.py)、[393ab40b15](../../tests/homecare/test_pharmacy_staff_regular_a.py)、[1c95f12d7e](../../tests/homecare/test_pharmacy_staff_regular_a.py)、[1c95f12d7e](../../tests/homecare/test_pharmacy_manual_reference_gap.py) | #1749 |
-| A05 | 当日夕からは朝へ拡張しない | 手入力・処方せんQR・訂正 | 手入力・訂正の試算／薬剤師。要求処理の手入力・訂正／事務・薬剤師 | 1月4日夕から1月31日夕まで55回。14日に直すと27回、Zは28回。14日の27回とZの28回は薬剤師の試算の結果で、職員を分けた試験では確認していない。 | [fb09e9e1c1](../../tests/homecare/test_pharmacy_regular_timeline_a.py)、[393ab40b15](../../tests/homecare/test_pharmacy_staff_regular_a.py) | #1751 |
-| A06 | 前回期間未確定は参考だけ | 前回Do・手入力・訂正 | 前回Do・訂正／薬剤師。要求処理の前回Do・手入力／事務・薬剤師 | 確定時は開始日を提案。未確定時は参考日だけ。期間の訂正で前回の確定が外れて根拠が消える場合は、薬剤師の試算と登録で、推定日を保存しないことを確かめた。職員を分けた試験は、一度も確定していない前回だけ。 | [fb09e9e1c1](../../tests/homecare/test_pharmacy_regular_timeline_a.py)、[393ab40b15](../../tests/homecare/test_pharmacy_staff_regular_a.py) | #1768 |
+| A05 | 当日夕からは朝へ拡張しない | 手入力・処方せんQR・訂正 | 手入力・訂正の試算／薬剤師。要求処理の手入力・訂正／事務・薬剤師 | 1月4日夕から1月31日夕まで55回。薬剤師がAだけを14日に直すと、試算と保存後の再読でAは27回、Zは28回。事務の訂正を拒否。 | [fb09e9e1c1](../../tests/homecare/test_pharmacy_regular_timeline_a.py)、[393ab40b15](../../tests/homecare/test_pharmacy_staff_regular_a.py)、[7c590f5518](../../tests/homecare/test_pharmacy_staff_regular_a.py) | #1751 |
+| A06 | 前回期間未確定は参考だけ | 前回Do・手入力・訂正 | 前回Do・訂正／薬剤師。要求処理の前回Do・手入力・訂正／事務・薬剤師 | 確定時は開始日を提案。未確定のままの場合も、訂正で確定が外れた場合も、参考日だけを返す。訂正前の提案では登録できず、再試算して登録した開始日は空欄。 | [fb09e9e1c1](../../tests/homecare/test_pharmacy_regular_timeline_a.py)、[393ab40b15](../../tests/homecare/test_pharmacy_staff_regular_a.py)、[7c590f5518](../../tests/homecare/test_pharmacy_staff_regular_a.py) | #1768 |
 
 ## B　手元の数量と期間
 
@@ -87,7 +90,7 @@
 | C03 | 処方28日・手元7日・今回交付21日を保持 | 手入力・処方せんQR・訂正 | 手入力・電子お薬手帳QR照合・関数／薬剤師 | 処方28日、手元7日、交付21日を別々に照合し、1月4日から31日まで28日を維持。交付日数は試験で明示した値。 | [e976354770](../../tests/homecare/test_pharmacy_residual_reconciliation.py)、[e976354770](../../tests/homecare/test_pharmacy_carryover.py) | #1762 |
 | C04 | 同じ7日を再加算／再減算しない | 手入力・処方せんQR・訂正 | 手入力・電子お薬手帳QR照合・関数／薬剤師 | 使用後の再読でも28日。7日分の再加算・再減算なし。根拠が重なると該当薬の次回開始日だけ保留。 | [e976354770](../../tests/homecare/test_pharmacy_residual_reconciliation.py)、[e976354770](../../tests/homecare/test_pharmacy_carryover.py) | #1762 |
 | C05 | 全量手元で前回非交付なら今回欠落を確認 | 前回Do・処方せんQR・電子お薬手帳QR | 関数・手入力・前回Do／薬剤師 | 対照用の元処方と非交付記録を渡すと関数は候補1件。製品は今回の記載なしと判定し、非交付の理由は取得しない。 | [459e76f6a6](../../tests/homecare/test_pharmacy_omission_timeline_cl.py) | #1766 |
-| C06 | 使用取消・回収で根拠を更新 | 手入力・訂正 | 手入力・取消／薬剤師 | 使用7を取り消して使用0。回収後の再使用と再取消を拒否。ロットは未確認。 | [eb857a0885](../../tests/homecare/test_pharmacy_inquiry_timeline_c.py) | #1759 |
+| C06 | 使用取消・回収で根拠を更新 | 手入力・訂正 | 手入力・取消／薬剤師。要求処理の使用・取消・回収／薬剤師・事務 | 7錠の使用を取り消すと使用量は0錠。事務が回収した後は再使用、再取消、再回収を拒否。ロットは未確認。 | [eb857a0885](../../tests/homecare/test_pharmacy_inquiry_timeline_c.py)、[c84b2cfabb](../../tests/homecare/test_pharmacy_staff_requests_c06_l06.py) | #1759 |
 
 ## D　薬ごとの変更
 
@@ -106,10 +109,14 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | E01 | 定期内の短期追加は次回Doから除外 | 前回Do・手入力 | 手入力・定期候補の照合／薬剤師 | 元の2行を保持し、定期候補は1行。短期追加の行だけ除外。 | [e976354770](../../tests/homecare/test_pharmacy_medication_changes.py) | #1748 |
 | E02 | 臨時の別薬で定期の起点不変 | 前回Do・手入力 | 手入力・定期候補の照合／薬剤師 | 直近の臨時処方を1件飛ばし、元の定期処方を提示。直近の処方自体は臨時のまま。 | [e976354770](../../tests/homecare/test_pharmacy_medication_changes.py) | #1748 |
-| E03 | 同一薬上乗せは別指示を維持 | 手入力・処方せんQR・訂正 | 手入力／薬剤師 | 1月6〜8日の朝は旧1と追加2を併記。9日の朝は旧指示。夕への追加なし。 | [e976354770](../../tests/homecare/test_pharmacy_medication_changes.py) | #1760 |
-| E04 | 変更後総量は加算しない | 手入力・処方せんQR・訂正 | 手入力／薬剤師 | 1月6〜8日の朝は新しい総量2だけ。9日の朝は旧指示。 | [e976354770](../../tests/homecare/test_pharmacy_medication_changes.py) | #1760 |
-| E05 | 期間限定置換の終了で旧指示を復活させない | 手入力・処方せんQR・訂正 | 手入力／薬剤師 | 1月6〜8日の朝は置換後の2だけ。9日の朝は確認待ちで定期候補から外れた。 | [e976354770](../../tests/homecare/test_pharmacy_medication_changes.py) | #1760 |
-| E06 | つなぎと次回定期が重なれば該当薬を保留 | 前回Do・手入力・訂正 | 手入力・定期候補の照合／薬剤師 | 1月4・5日はつなぎと重なる薬だけ除外。6日は2薬とも定期候補。 | [e976354770](../../tests/homecare/test_pharmacy_medication_changes.py) | #1760 |
+| E03 | 同一薬上乗せは別指示を維持 | 手入力・処方せんQR・訂正 | 手入力・訂正（直接API）／薬剤師 | 1月6〜8日の朝は旧1と追加2を併記。9日の朝は旧指示。夕への追加なし。終了日を7日から8日に訂正して行を入れ替えても、旧版は7日まで。 | [e976354770](../../tests/homecare/test_pharmacy_medication_changes.py)、[311630beb6](../../tests/homecare/test_pharmacy_temporary_corrections.py) | #1760 |
+| E04 | 変更後総量は加算しない | 手入力・処方せんQR・訂正 | 手入力・訂正（直接API）／薬剤師 | 1月6〜8日の朝は新しい総量2だけ。9日の朝は旧指示。終了日を7日から8日に訂正して行を入れ替えても、旧版は7日まで。 | [e976354770](../../tests/homecare/test_pharmacy_medication_changes.py)、[311630beb6](../../tests/homecare/test_pharmacy_temporary_corrections.py) | #1760 |
+| E05 | 期間限定置換の終了で旧指示を復活させない | 手入力・処方せんQR・訂正 | 手入力・訂正（直接API）／薬剤師 | 1月6〜8日の朝は置換後の2だけ。9日の朝は確認待ちで定期候補から外れた。終了日を7日から8日に訂正して行を入れ替えても、旧版は7日まで。 | [e976354770](../../tests/homecare/test_pharmacy_medication_changes.py)、[311630beb6](../../tests/homecare/test_pharmacy_temporary_corrections.py) | #1760 |
+| E06 | つなぎと次回定期が重なれば該当薬を保留 | 前回Do・手入力・訂正 | 手入力・定期候補の照合・訂正（直接API）／薬剤師 | 1月4・5日はつなぎと重なる薬だけ除外。6日は2薬とも定期候補。終了日を3日に訂正すると4日に両薬が候補に戻る。古い訂正と複製は版の競合で書き込み0件。 | [e976354770](../../tests/homecare/test_pharmacy_medication_changes.py)、[311630beb6](../../tests/homecare/test_pharmacy_temporary_corrections.py) | #1760 |
+
+E03〜E05では、正解表の増量（1から2、臨時3日）と、量を減らした派生例（2から1、28日）を分けた。いずれも、元の判断を撤回せずに終了日を差し替える試算と保存を拒否した。事務の操作と両QRはこの試験に含まない。
+
+中止と再開の派生例（[42889e8462](../../tests/homecare/test_pharmacy_medication_changes.py)）では、薬剤師が直接APIで再開を先に記録した。中止と再開が同じ1月9日なら定期候補から外れ、中止を撤回すると再開が有効になった。照会の回答の訂正、再開日の訂正、前回の行の並べ替えも確認した。旧版は元の行を指し、新版は参照先を選び直すまで該当薬を候補に戻さない。
 
 ## F　入退院と生活の変化
 
@@ -141,7 +148,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | H01 | 処方せんQRの62は手順だけ | 処方せんQR | 処方せんQR・訂正／事務。要求処理の処方せんQR・訂正／事務・薬剤師 | 照会と減数の情報提供を区別。28日を保ち、照会・残薬確認・使用の記録は各0件。 | [0b5858bf75](../../tests/homecare/test_pharmacy_fill_timeline_h.py)、[d74bdffcba](../../tests/homecare/test_pharmacy_staff_refill_h.py) | #1762 |
 | H02 | 63と102が一致したときだけ今回分を使う | 処方せんQR・訂正 | 処方せんQR・訂正／事務。要求処理の処方せんQR・訂正／事務・薬剤師 | 全42日のうち今回14日、3回中1回目。記載が矛盾すれば下書きなし。別処方のZは不変。 | [0b5858bf75](../../tests/homecare/test_pharmacy_fill_timeline_h.py)、[d74bdffcba](../../tests/homecare/test_pharmacy_staff_refill_h.py) | #1761 |
-| H03 | 81に分割の指示だけがあり、今回の量がなければ空欄 | 処方せんQR | 処方せんQR／事務。要求処理の処方せんQR／事務・薬剤師 | 今回分がないと日数は空欄で、空欄のままでは登録不可。別処方のZは不変。同じ原本の2剤は両方とも保留。固定した試験とは別の追加実測（合成、要求処理）では、事務が日数に28を手入力すると確認と登録が200になった。原指示の日数は空欄のまま、保存値と `paper.registered` は28日、`review` は真、期間は未確定。薬剤師の判断は記録していない。 | [0b5858bf75](../../tests/homecare/test_pharmacy_fill_timeline_h.py)、[d74bdffcba](../../tests/homecare/test_pharmacy_staff_refill_h.py) | #1761 |
+| H03 | 81に分割の指示だけがあり、今回の量がなければ空欄 | 処方せんQR | 処方せんQR／事務。要求処理の処方せんQR／事務・薬剤師 | 今回分の指示がないと日数は空欄で、空欄のままでは登録不可。別処方のZは不変。同じ原本の2剤はともに保留。事務が28日を手入力すると、原指示の日数は空欄のまま、保存値と `paper.registered` は28日、`review` は真、期間は未確定。薬剤師の判断は記録していない。 | [0b5858bf75](../../tests/homecare/test_pharmacy_fill_timeline_h.py)、[d74bdffcba](../../tests/homecare/test_pharmacy_staff_refill_h.py)、[3d2d01a94f](../../tests/homecare/test_pharmacy_staff_refill_h.py) | #1761 |
 | H04 | 64から今回回数を推定しない | 処方せんQR | 処方せんQR・訂正／事務。要求処理の処方せんQR・訂正／事務・薬剤師 | 上限3回、今回の回数は空欄。28日を維持。 | [0b5858bf75](../../tests/homecare/test_pharmacy_fill_timeline_h.py)、[d74bdffcba](../../tests/homecare/test_pharmacy_staff_refill_h.py) | #1761 |
 | H05 | 通常とリフィルの同日別紙を区別 | 処方せんQR・電子お薬手帳QR | 処方せんQR・訂正／事務。要求処理の処方せんQR・訂正／事務・薬剤師 | 別受付の明示前は登録不可。明示後は通常とリフィルを2件の別原本として再読。電子お薬手帳QRは未確認。 | [0b5858bf75](../../tests/homecare/test_pharmacy_fill_timeline_h.py)、[d74bdffcba](../../tests/homecare/test_pharmacy_staff_refill_h.py) | #1761 |
 | H06 | 分納・一部配送は新しい服用期間を作らない | 手入力・訂正 | 手入力・配送／薬剤師。要求処理の手入力・配送／事務・薬剤師 | 配送完了2件、予定取消1件。1月4〜31日の28回を維持し、次は2月1日の見込み。7錠と21錠の交付実績を保存する欄はない。 | [375d850d97](../../tests/homecare/test_pharmacy_fill_timeline_h.py)、[d74bdffcba](../../tests/homecare/test_pharmacy_staff_refill_h.py) | #1761 |
@@ -186,9 +193,9 @@
 | L01 | 残薬＋夕から変更＋臨時を同一処方にする | 手入力・前回Do・処方せんQR・電子お薬手帳QR・訂正 | 前回Do・訂正／薬剤師 | 8通りで並べ替え、訂正、再読。Aは28日、Bは1月4日夕に置換、Cは臨時3日、Dは28日。旧処方の服用期間は1月3日まで。 | [ffa50ab9cf](../../tests/homecare/test_pharmacy_fixed_timeline_l01.py) | #1764 |
 | L02 | 直前回だけ残薬調整、今回も欠落を検出 | 前回Do・処方せんQR・手入力 | 関数・手入力・前回Do・定期／薬剤師 | 非交付記録を渡した関数は候補1件。実際の保存は3経路ともZだけ。前回版にAがなく、理由は表示できない。 | [459e76f6a6](../../tests/homecare/test_pharmacy_omission_timeline_cl.py) | #1766 |
 | L03 | 照会後に電子お薬手帳QRが届いても原処方を保持 | 処方せんQR・電子お薬手帳QR・訂正 | 原本登録・電子お薬手帳QR・訂正／薬剤師 | 原本28日、照会後21日、手帳28日を区別。もう一方は28日を維持。交付は未確認。 | [5ab7cb7084](../../tests/homecare/test_pharmacy_residual_timeline_l03.py) | #1730 |
-| L04 | 訂正・取消後の旧画面を再照合 | 前回Do・訂正 | 訂正・取消・前回Do／薬剤師 | 訂正で版2、取消で版3。旧版による訂正と前回Doを拒否し、記録は不変。 | [eddfa9a3e3](../../tests/homecare/test_pharmacy_stale_timeline_l.py) | #1764 |
+| L04 | 訂正・取消後の旧画面を再照合 | 前回Do・訂正 | 訂正・取消・前回Do／薬剤師。派生例は要求処理／事務・薬剤師 | 訂正で版2、取消で版3。旧版での訂正と前回Doを拒否し、記録は不変。別の処方で、事務が取消後に復元した場合も旧版を拒否。 | [eddfa9a3e3](../../tests/homecare/test_pharmacy_stale_timeline_l.py)、[cb26799ff8](../../tests/homecare/test_pharmacy_staff_restore_l04.py) | #1764 |
 | L05 | 途中で患者を替えても案を混ぜない | 前回Do・処方せんQR・手入力 | 手入力・両QR・前回Do／薬剤師 | 同名の別患者の情報で登録を拒否。正しい患者では登録できた。画面の遅延応答は未測定。 | [eddfa9a3e3](../../tests/homecare/test_pharmacy_stale_timeline_l.py) | #1720 |
-| L06 | 二重送信・応答消失で登録件数不変 | 手入力・処方せんQR・電子お薬手帳QR・訂正 | 処方せんQR・訂正／薬剤師 | 初回に処方・原本・指図各1件。同じキーで2回再送しても書込0件。メモ訂正の再送は版競合、訂正は1回だけ。 | [c4dbfb9d65](../../tests/homecare/test_pharmacy_registration_timeline_l06.py) | #1735 |
+| L06 | 二重送信・応答消失で登録件数不変 | 手入力・処方せんQR・電子お薬手帳QR・訂正 | 処方せんQR・訂正／薬剤師。要求処理の手入力／事務・薬剤師 | 初回に処方・原本・指図各1件。同じキーで2回再送しても書込0件。メモ訂正の再送は版競合、訂正は1回だけ。手入力では期間確定後の再送2回を拒否。 | [c4dbfb9d65](../../tests/homecare/test_pharmacy_registration_timeline_l06.py)、[c84b2cfabb](../../tests/homecare/test_pharmacy_staff_requests_c06_l06.py) | #1735 |
 
 ## 固定例と派生例
 
