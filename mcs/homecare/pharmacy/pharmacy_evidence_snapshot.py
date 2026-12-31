@@ -1,4 +1,5 @@
 """保存済み処方の採用根拠を同じ読取範囲から集める。スナップショットはサーバー内専用。"""
+from collections import defaultdict
 from contextlib import nullcontext
 import sqlite3
 
@@ -10,6 +11,7 @@ import pharmacy_carryover as carryover
 import pharmacy_evidence_recheck as recheck
 import pharmacy_home_observations as home
 from pharmacy_instructions import _signature, positions
+from pharmacy_medication_changes import CARE_TRANSFER, dose_changes
 import pharmacy_medication_review as review
 import pharmacy_pack_review_scope as pack
 import pharmacy_packet_evidence as packets
@@ -205,6 +207,48 @@ def _default_rows(rx, targets, defaults):
                    axes=["packaging"], digest=digests[group])
 
 
+def _inherited(rx, events, editions):
+    """確認した継続で引き継いだ元の行への、別の処方の指示を(今回の行番号, 指示の添字)で返す。"""
+    pid = rx["prescription_id"]
+    pending = [(n, rx, n, ("", -1)) for n in range(1, len(rx["lines"]) + 1)]
+    ancestors, seen = defaultdict(list), set()
+    while pending:
+        anchor, current, pos, since = pending.pop()
+        for ref, change in history.continuations(current).get(pos, ()):
+            key = ref and (ref["prescription_id"], ref["version"])
+            source = ref and editions.get(key)
+            if not source or ref["position"] > len(source["lines"]) or (anchor, key, ref["position"]) in seen:
+                continue
+            seen.add((anchor, key, ref["position"]))
+            started = max(since, history.since_continued(
+                change, source["lines"][ref["position"] - 1], current["lines"][pos - 1]))
+            ancestors[anchor].append((source, ref["position"], started))
+            pending.append((anchor, source, ref["position"], started))
+
+    def same(rows, ref):
+        return any(history._same_row(source, pos, ref, editions) for source, pos, _ in rows)
+
+    for index, event in enumerate(events):
+        relation, before, after = event["item"]["relation"], event["before"], event["after"]
+        if event["prescription_id"] == pid or relation not in history._CHANGING or not before:
+            continue
+        for anchor, rows in ancestors.items():
+            # 系譜の行を変更後の行にする指示(途中の継続など)は、今回の薬を止めていない。
+            if after and relation not in ("stop", "hold") and same(rows, after):
+                continue
+            if any(history._same_row(source, pos, before, editions) and history.stops_after(events, index, since)
+                   for source, pos, since in rows):
+                yield anchor, index
+
+
+def _change_id(course, event):
+    """転院の記録を足したり外したりしても、指示の番号がずれないようにする。"""
+    ident, item = course["prescription_id"], event["item"]
+    if item["relation"] == CARE_TRANSFER:
+        return f"transfer:{ident}:{item['position']}"
+    return f"rx:{ident}:{len(dose_changes(course['medication_changes'][:event['number']]))}"
+
+
 def _changes(db, rx, courses, ctx, basis, editions):
     pid = rx["prescription_id"]
     for row in (*basis["dispensing_records"], *basis["stale_unmatched"]):
@@ -220,17 +264,22 @@ def _changes(db, rx, courses, ctx, basis, editions):
         if pos is not None:
             item["target_ids"] = [pos]
         yield item
-    events, _ = review._events(db, rx["patient_id"], courses)
-    for event in events:
-        item, ident = event["item"], event["prescription_id"]
+    events, referenced = review._events(db, rx["patient_id"], courses, include_transfers=True)
+    inherited = defaultdict(set)
+    for n, index in _inherited(courses[pid], events, {**referenced, **{
+            (key, course["version"]): course for key, course in courses.items()}}):
+        inherited[index].add(n)
+    for index, event in enumerate(events):
+        item, ident, before = event["item"], event["prescription_id"], event["before"]
         prior = item.get("previous", {})
-        if prior.get("prescription_id", ident) == pid and prior and (
-                not event["before"] or prior.get("version", rx["version"]) != rx["version"]):
+        if prior.get("prescription_id", ident) == pid and prior and (not before or before["version"] != rx["version"]):
             # The ordinal on a historical edition cannot be applied to a newly ordered prescription.
+            # 転院を足しただけの版は、共通の履歴判定が現行の行に結び付けている。
             raise ValueError
-        lines = {ref["position"] for ref in (event["before"], event["after"]) if ref and ref["prescription_id"] == pid}
+        lines = {ref["position"] for ref in (before, event["after"]) if ref and ref["prescription_id"] == pid}
+        lines |= inherited.get(index, set())
         if lines:
-            yield dict(change_id=f"rx:{ident}:{event['number']}", kind=item["relation"],
+            yield dict(change_id=_change_id(courses[ident], event), kind=item["relation"],
                        digest=payload_hash([item, event["issues"], event["slots"]]),
                        target_ids=sorted(rx["lines"][n - 1]["position"] for n in lines))
     if rx["prescription_kind"] != "regular":
