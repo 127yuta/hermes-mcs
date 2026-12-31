@@ -119,7 +119,9 @@ def _fresh(request, values, source, context, pharmacist):
     if source is None and (copied is not None or version is not None or request.get("expected_previous_key") is not None
                            or any(item["origin"]["kind"] == "prescription" for item in items)):
         return False
-    if source is not None and (not positive(copied) or source.get("prescription_id") != copied
+    if source is not None and (not isinstance(source, dict) or not positive(copied)
+                               or not all(positive(source.get(key)) for key in ("patient_id", "prescription_id", "version"))
+                               or source.get("prescription_id") != copied
                                or source.get("patient_id") != values["patient_id"] or source.get("void_kind") == "wrong_patient"
                                or version is not None and (not positive(version) or source.get("version") != version)):
         return False

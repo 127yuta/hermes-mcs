@@ -1,7 +1,9 @@
 """合成した入力だけで、処方登録時の期間選択と再送を照合する。"""
 from copy import deepcopy
+from dataclasses import replace
 from itertools import product
 
+from mcs_util import payload_hash
 import pharmacy_instructions as instructions
 from pharmacy_period_confirmation_guard import can_resend, decide, review
 from rx_testkit import line
@@ -278,3 +280,92 @@ def test_target_replacement_and_unresolved_reference():
     values["prep_groups"] = []
     current = review(body, origins, STAFF)
     assert not current.can_register and decide(shown, current, checked=True).recheck_instructions
+
+
+def test_copy_source_identity_is_strict_and_does_not_mutate_inputs():
+    malformed = (None, False, True, 0, -1, 2**63, "1", [], {})
+    for field, explicit in product(("patient_id", "prescription_id", "version"), (True, False)):
+        body, origins, previous = copied_form()
+        if not explicit:
+            body.pop("expected_source_version")
+        # Make True and 1.0 numerically equal to the requested identity even
+        # for patient and prescription IDs, not just the edition.
+        previous[field] = 1
+        if field == "patient_id":
+            body["values"]["patient_id"] = 1
+        elif field == "prescription_id":
+            body["values"]["copied_from"] = 1
+        for source in (dict(previous, **{field: value}) for value in (*malformed, 1.0)):
+            before = deepcopy((body, origins, source))
+            shown = review(body, origins, STAFF, source=source)
+            assert (shown.can_register, shown.can_confirm, shown.initial_checked) == (False, False, False)
+            for checked in (False, True):
+                assert shown.verb(checked) is None
+                decision = decide(shown, shown, checked=checked, request_key=KEY)
+                assert decision.invalidated and decision.verb is decision.pending is None
+                assert not decision.confirm_periods
+            assert (body, origins, source) == before
+        del previous[field]
+        assert not review(body, origins, STAFF, source=previous).can_register
+    for source in (None, False, 1, "unknown", [], {}):
+        body, origins, _ = copied_form()
+        assert not review(body, origins, STAFF, source=source).can_register
+
+
+def test_copy_source_refuses_resend_even_with_matching_old_receipt():
+    retry = dict(STAFF, operation="resend", state="outcome_unknown")
+    for field, value in (("patient_id", 7.0), ("prescription_id", 8.0), ("version", True), ("version", 1.0),
+                         ("version", None)):
+        body, origins, previous = copied_form()
+        if value is None:
+            # The old request may omit an expected edition; the actual
+            # source must still identify one.
+            body.pop("expected_source_version")
+        normal = review(body, origins, STAFF, source=previous)
+        assert normal.can_register and normal.can_confirm
+        source = dict(previous, **{field: value})
+        if value is None:
+            del source[field]
+        invalid = review(body, origins, STAFF, source=source)
+        assert not invalid.can_register
+        for checked in (False, True):
+            approved = decide(normal, normal, checked=checked, request_key=KEY)
+            request = dict(body, request_key=KEY)
+            if checked:
+                request["confirm_periods"] = True
+            before = deepcopy((request, origins, source))
+            assert can_resend(approved, request, origins, retry, source=previous, elapsed_ms=1)
+            assert not can_resend(approved, request, origins, retry, source=source, elapsed_ms=1)
+            # An older approval could bind the same invalid source bytes.
+            # Even if its digest matches, the current pure guard must refuse.
+            old_receipt = replace(approved, pending=payload_hash([invalid.digest, KEY, checked]))
+            assert not can_resend(old_receipt, request, origins, retry, source=source, elapsed_ms=1)
+            assert (request, origins, source) == before
+
+
+def test_copy_source_legacy_requested_edition_omission_and_valid_roles():
+    for edition, mode, role in product((1, 2**63 - 1), ("explicit", "omitted", "null"), ({}, CLERK, NORMAL)):
+        body, origins, previous = copied_form()
+        previous.update(patient_id=2**63 - 1, prescription_id=2**63 - 1, version=edition)
+        body["values"].update(patient_id=previous["patient_id"], copied_from=previous["prescription_id"])
+        if mode == "omitted":
+            body.pop("expected_source_version")
+        else:
+            body["expected_source_version"] = edition if mode == "explicit" else None
+        origins[0]["origin"] = "manual_retype_auto"
+        context = STAFF | role
+        before = deepcopy((body, origins, previous, context))
+        current = review(body, origins, context, source=previous)
+        assert current.can_register and current.can_confirm == (not role)
+        assert not current.initial_checked and current.periods[0].protected
+        selected = decide(current, current, checked=False, request_key=KEY)
+        assert selected.verb == "register"
+        retry = dict(context, operation="resend", state="outcome_unknown")
+        assert can_resend(selected, dict(body, request_key=KEY), origins, retry, source=previous, elapsed_ms=1)
+        assert not review(body, origins, context, source=dict(previous, patient_id=7)).can_register
+        assert not review(body, origins, context, source=dict(previous, prescription_id=8)).can_register
+        assert not review(body, origins, context, source=dict(previous, void_kind="wrong_patient")).can_register
+        if mode == "explicit":
+            other_edition = 2 if edition == 1 else 1
+            assert not review(body, origins, context, source=dict(previous, version=other_edition)).can_register
+        assert (body, origins, previous, context) == before
