@@ -577,10 +577,6 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged, o
     if (kept.forceReselect) {
       for (const row of available) row.box.checked = false;
       reset();
-      if (kept.message) {
-        key.value = kept.message;
-        reset.compare();
-      }
     } else {
       key.value = kept.message;
       if (kept.selected) for (const row of available) row.box.checked = kept.selected.has(choiceKey(row));
@@ -594,7 +590,8 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged, o
       const settings = el("button", "事業所の設定を開く", "text-button", {type: "button"});
       settings.onclick = () => {
         if (!form.isConnected || !permit() || !canEditOffice()) return;
-        const returnScope = careRangeGuard(), returnActor = hc.actor;
+        const returnScope = careScopeGuard();
+        // Leaving discards edits. Keep only the references needed to check the new materials.
         const snapshot = {
           patient: patientId,
           visit: visit.visit_id,
@@ -604,27 +601,23 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged, o
           recordId: materials.record.record_id,
           recordVersion: materials.record.version,
           recipientKeys: (materials.recipients || []).map(entry => documentRecipientKey(entry)),
-          kept: {
-            message: rxProfession() ? key.value : "",
-            selected: new Set(selected().map(choiceKey)),
-          },
         };
         const returnTo = {
           label: "元の報告書作成に戻る",
           summary: `患者ID ${patientId}・${longDay(visit.visit_date)}（訪問番号 ${visit.visit_id}）の報告書作成`,
-          current: () => returnScope() && sameReader(returnActor) && scopeAllowsPatient(patientId),
+          current: () => returnScope() && scopeAllowsPatient(patientId),
           open: () => {
             if (!returnTo.current()) return;
             const workTarget = {
               patient: patientId, visit: visit.visit_id, created: visit.created_at, date: visit.visit_date,
-              section: "reports", current: careRangeGuard(), reportReturn: snapshot,
+              section: "reports", current: returnTo.current, reportReturn: snapshot,
             };
             const onShown = async tab => {
-              if (tab !== "edit" || hc.mode !== "patients" || hc.patient !== patientId || !scopeAllowsPatient(patientId)) return;
+              if (tab !== "edit" || hc.mode !== "patients" || hc.patient !== patientId || !returnTo.current()) return;
               const card = hc.page?.querySelector('[data-register-section="reports"]');
               if (!card) return;
               await card.registerReady;
-              if (!card.isConnected || hc.mode !== "patients" || hc.patient !== patientId) return;
+              if (!card.isConnected || hc.mode !== "patients" || hc.patient !== patientId || !returnTo.current()) return;
               const addArea = card.querySelector(".report-workspace")?.querySelector(".hc-adder");
               if (addArea && (!addArea.firstChild || addArea.hidden) && typeof addArea.reveal === "function") {
                 addArea.reveal();
@@ -877,6 +870,7 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
   }
   let records = [], chosenId = null, wantFocus = false, loading = null;
   let officeReturn = target?.reportReturn && target.reportReturn.patient === patientId ? target.reportReturn : null;
+  if (officeReturn) target.reportReturn = null;
   const picker = el("div");
   const area = el("div");
   box.append(picker, area);
@@ -944,13 +938,9 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
     if (returnedFromSettings) {
       const beforeRecipients = JSON.stringify([...(returnedFromSettings.recipientKeys || [])].sort());
       const afterRecipients = JSON.stringify((materials.recipients || []).map(entry => documentRecipientKey(entry)).sort());
-      const priorMsg = returnedFromSettings.kept?.message || "";
-      const priorSel = returnedFromSettings.kept?.selected;
       if (beforeRecipients !== afterRecipients) {
         effectiveNotice = "事業所の設定から戻った間に宛先が変わりました。最新の宛先を確認して選び直してください。";
-        effectiveKept = {message: priorMsg, selected: new Set(), forceReselect: true};
-      } else if (priorMsg || (priorSel && priorSel.size > 0)) {
-        effectiveKept = {message: priorMsg, selected: priorSel && priorSel.size > 0 ? priorSel : null};
+        effectiveKept = {forceReselect: true};
       }
       wantFocus = true;
     }

@@ -7108,6 +7108,9 @@ async function checkVisitReportOfficeSettingsReturn() {
       // 2) 管理者薬剤師：書類 → 設定内の core.office.name へ既存移動で着地 → 復帰時に最新のみ再取得
       run("hc.actor = 1");
       const adminBox = await maker(h);
+      type(adminBox, "key_message", "設定へ移る時に破棄した合成文");
+      boxes(adminBox)[0].checked = false;
+      boxes(adminBox)[1].checked = true;
       const openBtn = button(adminBox, "事業所の設定を開く");
       assert.ok(openBtn);
       openBtn.onclick();
@@ -7152,20 +7155,29 @@ async function checkVisitReportOfficeSettingsReturn() {
       assert.equal(retOpts.section, "reports");
       assert.equal(retOpts.workTarget.reportReturn.recordId, 70);
       assert.equal(retOpts.workTarget.reportReturn.recordVersion, 3);
+      assert.equal(Object.hasOwn(retOpts.workTarget.reportReturn, "kept"), false, "移動のために破棄した入力を復帰情報に含めない");
+      const original = {...retOpts.workTarget};
+      run("hc.actor = 2");
+      assert.equal(original.current(), false, "職員交代後に前の復帰先を使わない");
+      run("hc.actor = 1");
 
       sandbox.api = savedSettingsApi;
       // 2a) 事業所名が設定されて復帰 → blocker解消・下書きボタン表示・自動作成0件
       h.materials = reportMaterials({blockers: [], office_missing: []});
       const returnedOk = run("visitReportMaker")({patientId: 3, target: retOpts.workTarget, done: id => h.opened.push(id)});
+      assert.equal(retOpts.workTarget.reportReturn, null, "作成欄を開き直しても設定からの復帰を繰り返さない");
       document.body.append(returnedOk);
       await settle();
       assert.ok(button(returnedOk, "下書きを作る"));
+      assert.equal(named(returnedOk, "key_message").value, "");
+      assert.deepEqual(boxes(returnedOk).map(box => box.checked), [true, false], "戻った時点の宛先を表示する");
+      assert.equal(run("hasEditors")(returnedOk), false);
       assert.equal(h.posts.length, 0, "復帰しても下書きを自動作成しない");
       returnedOk.remove();
 
       // 2b) 戻った間に訪問記録の版が変更 → 再選択を強制
       h.records[0] = {...h.records[0], version: 4};
-      const returnedVersionDrift = run("visitReportMaker")({patientId: 3, target: retOpts.workTarget, done: id => h.opened.push(id)});
+      const returnedVersionDrift = run("visitReportMaker")({patientId: 3, target: {...original}, done: id => h.opened.push(id)});
       document.body.append(returnedVersionDrift);
       await settle();
       assert.equal(find(returnedVersionDrift, n => n.tagName === "select")?.value, "");
@@ -7182,7 +7194,7 @@ async function checkVisitReportOfficeSettingsReturn() {
           contact_id: 99, contact: "合成 新担当医師", selected: true, document: null, former: [], old_reports: [], preview: null,
         }],
       });
-      const returnedRecipientDrift = run("visitReportMaker")({patientId: 3, target: retOpts.workTarget, done: id => h.opened.push(id)});
+      const returnedRecipientDrift = run("visitReportMaker")({patientId: 3, target: {...original}, done: id => h.opened.push(id)});
       document.body.append(returnedRecipientDrift);
       await settle();
       const recBoxes = boxes(returnedRecipientDrift);
