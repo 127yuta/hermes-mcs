@@ -480,7 +480,7 @@ async function checkDefaultDispensing(copy, recover = false) {
       record: {...values, prescription_id: 61, version: 1, rp_numbers: [1], entry_method: copy ? "copy" : "manual"},
       dispensing_source: {...source, version: 5, state: "linked", prescription_id: 61, prescription_version: 1}}});
     const note = () => content(form.draftSavedNote).replace(/\n/g, "");
-    assert.equal(note(), RX_DRAFT_SAVED + RX_DRAFT_LOST + "いつもの調剤方法の反映分、一緒に登録する調剤資料。");
+    assert.equal(note(), RX_DRAFT_SAVED + "　一時保存の対象外　いつもの調剤方法など2項目。開き直すと入れ直しが必要。");
     await submit();
     if (recover) {
       assert.equal(h.created().length, 0);
@@ -1656,7 +1656,7 @@ async function checkClearedUntimedPacking(mode) {
 }
 
 // 一時保存の案内は、開き直すと失われる項目だけを、その状態のときだけ示す（保存する中身は変えない）。
-const RX_DRAFT_SAVED = "一時保存済み（未登録）", RX_DRAFT_LOST = "　開き直すと入れ直しが必要：";
+const RX_DRAFT_SAVED = "一時保存済み（未登録）";
 const RX_DRAFT_REMOVED = "　開き直して「定期（前回の続き）」を選ぶと、外した一包化・包外が再び入ることがあります。";
 async function checkRestoredCorrection() {
   const h = rxWorkspaceHarness({pharmacist: true}), {editorDrafts} = h.model, crypto = sandbox.crypto;
@@ -1729,7 +1729,7 @@ async function checkDraftLimits(mode) {
       await tick();
       assert.equal(note(form), RX_DRAFT_SAVED, "a saved group is not lost");
       button(grid.legend, "今回だけ").click();
-      assert.equal(note(form), RX_DRAFT_SAVED + RX_DRAFT_LOST + "「今回だけ」の指定。");
+      assert.equal(note(form), RX_DRAFT_SAVED + "　一時保存の対象外　「今回だけ」1項目。開き直すと入れ直しが必要。");
       button(grid.legend, "印を外す").click();
       assert.equal(note(form), RX_DRAFT_SAVED);
       return;
@@ -1741,7 +1741,7 @@ async function checkDraftLimits(mode) {
       const {form} = await openDefaultCopy(h);
       assert.equal(note(form), RX_DRAFT_SAVED, "the copied instructions can be copied again");
       await button(form, "いつもの調剤方法を入れる").onclick();
-      assert.equal(note(form), RX_DRAFT_SAVED + RX_DRAFT_LOST + "いつもの調剤方法の反映分。");
+      assert.equal(note(form), RX_DRAFT_SAVED + "　一時保存の対象外　いつもの調剤方法1項目。開き直すと入れ直しが必要。");
       form.querySelector(".rx-default-bar").querySelector("button").click();
       assert.equal(note(form), RX_DRAFT_SAVED);
       await button(form, "いつもの調剤方法を入れる").onclick();
@@ -1766,7 +1766,7 @@ async function checkDraftLimits(mode) {
       const form = h.run("rxForm")(1, two(), () => {}), {grid} = form;
       grid.instructions.push({...schedule, _scope: "line", _keys: [grid.rows()[0].dataset.key], _rps: [], _preps: []});
       grid.prepEdited();
-      assert.equal(note(form), RX_DRAFT_SAVED + RX_DRAFT_LOST + "追加指示。");
+      assert.equal(note(form), RX_DRAFT_SAVED + "　一時保存の対象外　追加指示1項目。開き直すと入れ直しが必要。");
       grid.instructions.pop();
       grid.prepEdited();
       assert.equal(note(form), RX_DRAFT_SAVED);
@@ -1783,7 +1783,7 @@ async function checkDraftLimits(mode) {
       assert.equal(note(form), saved);
       button(form.grid.legend, "「今回だけ」をすべて解除").click();
       assert.ok(form.grid.onetime.request().onetime.clear);
-      assert.equal(note(form), saved + RX_DRAFT_LOST + "「今回だけ」の解除（登録済みの指定に戻ります）。");
+      assert.equal(note(form), saved + "　一時保存の対象外　「今回だけ」1項目。開き直すと入れ直しが必要。");
       assert.doesNotMatch(form.draftRestoredNote.textContent, /印は登録済み/);
       assert.match(form.draftRestoredNote.textContent, /未保存/);
       button(form.grid.legend, "解除を取り消す").click();
@@ -1805,7 +1805,7 @@ async function checkDraftLimits(mode) {
       assert.equal(note(form), saved, "a new row order is not a changed instruction");
       const [item] = grid.instructions.splice(0, 1);
       grid.prepEdited();
-      assert.equal(note(form), saved + RX_DRAFT_LOST + "追加指示の変更（登録済みの内容に戻ります）。");
+      assert.equal(note(form), saved + "　一時保存の対象外　追加指示1項目。開き直すと入れ直しが必要。");
       assert.doesNotMatch(form.draftRestoredNote.textContent, /表示中の追加指示/);
       assert.match(form.draftRestoredNote.textContent, /未保存/);
       grid.instructions.push(item);
@@ -1813,7 +1813,7 @@ async function checkDraftLimits(mode) {
       assert.equal(note(form), saved);
       grid.medication.load({...record, medication_changes: []});
       grid.changed();
-      assert.equal(note(form), saved + RX_DRAFT_LOST + "薬ごとの変更（登録済みの内容に戻ります）。");
+      assert.equal(note(form), saved + "　一時保存の対象外　薬ごとの変更1項目。開き直すと入れ直しが必要。");
       assert.doesNotMatch(form.draftRestoredNote.textContent, /登録済みの第3版/);
       assert.match(form.draftRestoredNote.textContent, /未保存/);
       return;
@@ -1867,13 +1867,13 @@ async function checkDraftLimits(mode) {
       await tick();
       assert.equal(fresh.grid.prep.groups.length, 1);
       assert.match(content(fresh.grid.readCarry.bar), /下書きに戻す前に外した調剤方法も入ることがあります。原本で確認してください。/);
-      assert.equal(note(fresh), RX_DRAFT_SAVED + RX_DRAFT_LOST + "前回から入れた調剤方法。");
+      assert.equal(note(fresh), RX_DRAFT_SAVED + "　一時保存の対象外　前回からの調剤方法1項目。開き直すと入れ直しが必要。");
       // 登録した調剤方法は、開き直しても登録済みの版から読める。
       const kept = h.run("rxForm")(1, record, () => {});
       await tick();
       button(kept, "定期（前回の続き）").click();
       await tick();
-      assert.equal(note(kept), RX_DRAFT_SAVED + RX_DRAFT_LOST + "前回から入れた調剤方法。");
+      assert.equal(note(kept), RX_DRAFT_SAVED + "　一時保存の対象外　前回からの調剤方法1項目。開き直すと入れ直しが必要。");
       h.writes["pharmacy/prescription.create"] = registered;
       await kept.onsubmit({preventDefault() {}});
       await tick();

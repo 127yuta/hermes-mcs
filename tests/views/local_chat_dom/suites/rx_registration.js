@@ -505,6 +505,14 @@ async function paperLinkSelection() {
     choice.value = "scan-1"; await choice.onchange();
     const paper = form.querySelector('[name="paper_patient_confirmed"]');
     const book = form.querySelector('[name="patient_confirmed"]');
+    const outside = form.leaveReview();
+    assert.equal(outside.fields[0][1], "調剤資料1項目");
+    assert.match(content(outside.controls[0]), /QR未登録　資料2.*原本で患者を確認/);
+    let left = false;
+    h.review(() => false);
+    await h.run("leaveEditors")(form, () => {left = true;});
+    assert.equal(left, false);
+    assert.equal(document.activeElement, paper);
     await submit(form);
     paper.checked = true; paper.onchange();
     await submit(form);

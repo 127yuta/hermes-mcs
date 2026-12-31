@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {button, content, document, settle, StubEvent} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord, rxReviewLinks} = require("../rx_support");
+const {rxWorkspaceHarness, rxPreviousRecord, rxReviewLinks, rxOutlookEditor, rxElectronicLine} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 function checkStage(form, key, index) {
@@ -134,5 +134,153 @@ async function checkDoseReviewReturn() {
   }
 }
 
-module.exports = [checkPrescriptionStages, checkCorrectionStages, checkDoseReviewReturn].map(check => whenPharmacy(collected(check.name, check)));
+async function checkOutsideDraftLeaveReview() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, rxPreviousRecord(), () => assert.fail("no save"));
+    document.body.append(form);
+    await settle();
+    const grid = form.grid;
+    assert.equal(form.leaveReview(), null);
+    const addInstruction = row => {
+      grid.openInstruction("schedule", row, null);
+      const editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+      const state = editor.querySelector('[name="ix_status"]');
+      state.value = "unknown";
+      state.onchange?.();
+      button(editor, "指示を反映").click();
+      assert.ok(editor.hidden, content(editor));
+    };
+    addInstruction(grid.rows()[0]);
+    assert.equal(form.leaveReview().fields[0][1], "追加指示1項目");
+    assert.match(content(form.draftSavedNote), /一時保存の対象外　追加指示1項目/);
+    let left = false;
+    h.review(() => false);
+    await h.run("leaveEditors")(form, () => {left = true;});
+    assert.equal(left, false);
+    assert.equal(grid.instructionInput?.rxItem, grid.instructions[0]);
+    button(grid.instructionPanel, "やめる").click();
+
+    addInstruction(grid.rows()[1]);
+    assert.equal(form.leaveReview().fields[0][1], "追加指示2項目");
+    h.review(() => false);
+    await h.run("leaveEditors")(form, () => {left = true;});
+    assert.equal(left, false);
+    assert.equal(document.activeElement, form.querySelector(".rx-person"));
+    let offered = 0;
+    h.review(options => {
+      const choices = options.controls.flatMap(node => [...node.querySelectorAll(".rx-leave-review-choice")]);
+      assert.equal(choices.length, 2);
+      offered = options.fields.filter(([label]) => label === "一時保存の対象外").length;
+      choices[1].click();
+      return false;
+    });
+    await h.run("leaveEditors")(form, () => {left = true;});
+    assert.equal(left, false);
+    assert.equal(offered, 1);
+    assert.equal(grid.instructionInput?.rxItem, grid.instructions[1]);
+    button(grid.instructionPanel, "やめる").click();
+
+    grid.instructionTarget(2).click();
+    button(grid.instructionPanel, "この指示を外す").click();
+    assert.equal(form.leaveReview().fields[0][1], "追加指示1項目");
+    grid.instructionTarget(1).click();
+    button(grid.instructionPanel, "この指示を外す").click();
+    assert.equal(form.leaveReview(), null);
+    assert.doesNotMatch(content(form.draftSavedNote), /一時保存の対象外/);
+  } finally {h.restore();}
+}
+
+async function checkOnetimeLeaveReview() {
+  const h = rxWorkspaceHarness();
+  try {
+    const {form, grid, toggle} = await rxOutlookEditor(h);
+    document.body.append(form);
+    toggle();
+    const review = form.leaveReview();
+    assert.equal(review.fields[0][1], "「今回だけ」1項目");
+    let left = false;
+    h.review(() => false);
+    await h.run("leaveEditors")(form, () => {left = true;});
+    assert.equal(left, false);
+    const active = document.activeElement;
+    assert.equal(active.getAttribute("aria-pressed"), "true");
+    assert.match(active.getAttribute("aria-label"), /今回だけ/);
+    assert.ok(grid.legend.contains(active));
+  } finally {h.restore();}
+}
+
+async function checkRemovedInstructionLeaveTarget() {
+  const h = rxWorkspaceHarness();
+  try {
+    const record = rxPreviousRecord({instructions: [{kind: "schedule", status: "confirmed", origin: {kind: "manual"},
+      targets: [{scope: "line", number: 1}], value: {pattern: "specific_dates", dates: ["2026-12-21"]}}]});
+    const form = h.run("rxForm")(1, record, () => assert.fail("no save"));
+    document.body.append(form);
+    await settle();
+    const grid = form.grid;
+    assert.equal(form.leaveReview(), null);
+    grid.instructionTarget(1).click();
+    const editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+    const state = editor.querySelector('[name="ix_status"]');
+    state.value = "unknown";
+    state.onchange?.();
+    button(editor, "指示を反映").click();
+    assert.equal(form.leaveReview().fields[0][1], "追加指示1項目");
+    grid.instructionTarget(1).click();
+    button(grid.instructionPanel, "この指示を外す").click();
+    const review = form.leaveReview();
+    assert.equal(review.fields[0][1], "追加指示1項目");
+    assert.match(content(review.controls[0]), /対象は外されています/);
+    let left = false;
+    h.review(() => false);
+    await h.run("leaveEditors")(form, () => {left = true;});
+    assert.equal(left, false);
+    assert.equal(document.activeElement, form.querySelector(".rx-person"));
+  } finally {h.restore();}
+}
+
+
+async function checkLastInstructionLeaveTarget() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = Array.from({length: 60}, (_, i) => rxElectronicLine(`合成錠${i + 1}`,
+      {drug_code: String(690010000 + i), timings: ["morning"]}));
+    const record = rxPreviousRecord({lines, rp_numbers: lines.map(() => 1), prep_groups: [], mixes: []});
+    const form = h.run("rxForm")(1, record, () => assert.fail("no save"));
+    document.body.append(form);
+    await settle();
+    const grid = form.grid, row = grid.rows()[59];
+    grid.openInstruction("schedule", row, null);
+    const editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+    const state = editor.querySelector('[name="ix_status"]');
+    state.value = "unknown";
+    state.onchange?.();
+    button(editor, "指示を反映").click();
+    assert.equal(form.leaveReview().fields[0][1], "追加指示1項目");
+    let left = false;
+    h.review(() => false);
+    await h.run("leaveEditors")(form, () => {left = true;});
+    assert.equal(left, false);
+    assert.equal(grid.instructionInput?.rxItem, grid.instructions[0]);
+    assert.equal(grid.instructionInput?.rxTargets().length, 1);
+    assert.equal(grid.instructionInput?.rxTargets()[0].dataset.key, row.dataset.key);
+  } finally {h.restore();}
+}
+
+
+async function checkCopiedInstructionCountsBeforeFirstSave() {
+  const h = rxWorkspaceHarness();
+  try {
+    const record = rxPreviousRecord({prescription_id: null, version: null, instructions: [
+      {kind: "schedule", status: "unknown", origin: {kind: "manual"}, targets: [{scope: "line", number: 2}], timings: ["morning"]},
+    ]});
+    const form = h.run("rxForm")(1, record, () => {});
+    document.body.append(form);
+    await settle();
+    assert.equal(form.leaveReview().fields[0][1], "追加指示1項目");
+  } finally {h.restore();}
+}
+
+module.exports = [checkPrescriptionStages, checkCorrectionStages, checkDoseReviewReturn, checkOutsideDraftLeaveReview, checkOnetimeLeaveReview, checkRemovedInstructionLeaveTarget, checkLastInstructionLeaveTarget, checkCopiedInstructionCountsBeforeFirstSave].map(check => whenPharmacy(collected(check.name, check)));
 module.exports.push(whenPharmacy(collected("1790 照会回答の変更後も別の薬の未反映の指示へ戻る", require("../rx_split_return"))));

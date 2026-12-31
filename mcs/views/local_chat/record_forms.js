@@ -113,6 +113,8 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
   const fields = [[active ? "対象" : "入力中", labels.join("、")]];
   if (waiting) fields.push(["結果待ち", `${waiting}か所`]);
   if (unsaved) fields.push(["未保存", `${unsaved}か所`]);
+  const leaveReviews = controls.map(control => control.leaveReview?.()).filter(Boolean);
+  for (const review of leaveReviews) fields.push(...review.fields || []);
   shell.openList(false);
   const review = reviewAction({
     title: locking ? "職員を切り替えますか" : needsCheck ? "保存結果が未確認です" :
@@ -125,12 +127,14 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
         "このまま閉じると入力中の内容は失われます。入力を残すには「戻る」を押してください。",
     accept: locking ? "入力を閉じてロック" : active ? "結果を待たずに閉じる" :
       reloading ? "入力を破棄して更新" : closing ? "入力を破棄して閉じる" : "入力を破棄して移動",
+    controls: leaveReviews.flatMap(review => review.controls || []),
   });
   for (const control of controls) editorLeaveDecisions.set(control, review);
   const earlier = controls.map(control => [control, changedEditors.get(control)]);
   try {
     if (!await review) {
-      focusChangedEditor(controls);
+      if (!leaveReviews.some(review => review.activate?.()) &&
+          !leaveReviews.some(review => review.fallback?.())) focusChangedEditor(controls);
       return false;
     }
     // The unlock belongs to this session. End it immediately, even when the draft store is offline.
