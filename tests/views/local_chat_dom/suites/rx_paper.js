@@ -70,10 +70,11 @@ async function receiptContinuations() {
         const page = {items: rows.slice(offset, offset + 50), more: offset + 50 < rows.length, history_revision: version};
         return wait ? new Promise(resolve => {wait.finish = () => resolve(page);}) : page;
       };
-      const view = sandbox.rxPaperList("この処方の受取", route, 1, () => true, row => {
+      const inquiry = route === "inquiries";
+      const view = sandbox.rxPaperList(inquiry ? "提案・照会" : "この処方の受取", route, 1, () => true, row => {
         const entry = document.createElement("p");
         entry.className = "synthetic-receipt";
-        entry.textContent = "受取 " + row.receipt_id;
+        entry.textContent = inquiry ? "照会 " + row.inquiry_id : "受取 " + row.receipt_id;
         return entry;
       }, null, {prescription}, 0);
       host.replaceChildren(view);
@@ -108,15 +109,19 @@ async function receiptContinuations() {
       assert.equal(document.activeElement.textContent, "受取 " + (n - 1));
       assert.equal(more(), null);
     }
-    rows = populate(51);
-    await list();
-    rows.unshift({receipt_id: 52, patient_id: 1});
-    version += "x";
-    await more().onclick();
-    await button(host, "もう一度読み込む").onclick();
-    assert.equal(document.activeElement.textContent, "受取 50");
-    assert.equal(more(), null);
-    assert.deepEqual(ids(), rows.map(r => r.receipt_id));
+    for (const [route, id, label] of [["receipts.pending", "receipt_id", "受取"], ["inquiries", "inquiry_id", "照会"]]) {
+      rows = Array.from({length: 51}, (_, i) => ({[id]: i + 1, patient_id: 1}));
+      await list(route);
+      rows.unshift({[id]: 52, patient_id: 1});
+      version += "x";
+      await more().onclick();
+      assert.match(content(host), /表示中に履歴が変わりました/);
+      assert.deepEqual(ids(), rows.slice(1, 51).map(r => r[id]));
+      await button(host, "もう一度読み込む").onclick();
+      assert.equal(document.activeElement.textContent, label + " 50");
+      assert.equal(more(), null);
+      assert.deepEqual(ids(), rows.map(r => r[id]));
+    }
     // Only the request to recover the old position may fetch more than the first page.
     for (const failure of ["offline", "changed"]) {
       rows = populate(51);

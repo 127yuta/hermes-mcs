@@ -4,10 +4,12 @@
   "summary": "登録画面に移ると、選んだ欄が開きます。連絡で照会を選んだときは、同じ患者の照会番号と版を確かめてその行を開きます。",
   "upgrade": "追加の操作はありません。",
   "details": [
+    "提案・照会の続きを開いたとき、一覧に追加や訂正があったり、対象の処方や反映先の処方の版が変わったりした場合は、表示の更新を案内します。別の患者の追加や訂正では、読み直しを求めません。",
     "該当する照会が見つからないときや版が変わったときは、連絡からの開き直しを案内します。",
     "計画を見直すときは、未評価の提案を日付、対象薬、提案番号で見分けられます。続きがあれば残りの件数を示し、「さらに表示」で確認できます。"
   ],
   "refs": [
+    "mcs/homecare/pharmacy/pharmacy_inquiries.py",
     "mcs/views/local_chat/homecare.js",
     "mcs/views/local_chat/pharmacy.js",
     "mcs/views/local_chat/pharmacy_receipts.js",

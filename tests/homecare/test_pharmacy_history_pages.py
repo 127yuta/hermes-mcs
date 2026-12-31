@@ -68,6 +68,48 @@ class HistoryPageTest(unittest.TestCase):
         self.assertEqual([r["receipt_id"] for r in self.read("receipts", patient=self.patient, offset=100)["items"]],
                          [ids[0], first["receipt_id"]])
 
+    def test_inquiry_pages_track_the_visible_list_and_prescription_versions(self):
+        key = rx.create(self.db, {"patient_id": self.patient, "issued_on": "2026-12-10",
+                                  "lines": [line("合成薬", days=7)]}, actor=self.actor)["prescription_id"]
+
+        def create(patient, **fields):
+            return self.write("inquiry.save", values={"patient_id": patient, "kind": "proposal",
+                              "category": "residual", "target_drug": "合成薬", "content": "合成の提案",
+                              "rationale": "合成の検討", "to_whom": "合成医", "channel": "phone", **fields})["inquiry_id"]
+
+        def proposals(offset=0, **filters):
+            return self.read("inquiries", patient=self.patient, offset=offset, **filters)
+
+        def linked(offset=0):
+            return self.read("inquiries.of-prescription", patient=self.patient, prescription=key, offset=offset)
+
+        ids = [create(self.patient, prescription_id=key) for _ in range(51)][::-1]
+        first, tail = proposals(), proposals(50)
+        self.assertTrue(first["more"])
+        self.assertFalse(tail["more"])
+        self.assertEqual([row["inquiry_id"] for row in first["items"] + tail["items"]], ids)
+        revision = first["history_revision"]
+        self.assertTrue(revision)
+        self.assertEqual(revision, tail["history_revision"])
+        single = proposals(id=ids[-1])["history_revision"]
+        target = linked()["history_revision"]
+        create(self.other)
+        self.assertEqual(proposals(50)["history_revision"], revision)
+        newest = create(self.patient)
+        shifted = proposals(50)
+        self.assertNotEqual(shifted["history_revision"], revision)
+        self.assertEqual(shifted["items"][0]["inquiry_id"], first["items"][-1]["inquiry_id"])
+        self.assertEqual(linked(50)["history_revision"], target)
+        self.write("inquiry.withdraw", id=ids[0], expected_version=1, reason="合成の取り下げ")
+        revised = proposals(50)
+        self.assertNotEqual(revised["history_revision"], shifted["history_revision"])
+        self.assertNotEqual(linked(50)["history_revision"], target)
+        self.assertEqual(proposals(id=ids[-1])["history_revision"], single)
+        self.assertEqual([row["inquiry_id"] for row in proposals()["items"] + revised["items"]], [newest, *ids])
+        rx.void(self.db, key, "duplicate", "", expected_version=1, actor=self.actor)
+        self.assertNotEqual(proposals(id=ids[-1])["history_revision"], single)
+        self.assertNotEqual(proposals(50)["history_revision"], revised["history_revision"])
+
     def test_residual_append_removal_and_separate_items(self):
         values = {"patient_id": self.patient, "drug_name": "合成薬", "quantity": 1, "unit": "錠"}
         row = self.write("residual.save", values=values)
