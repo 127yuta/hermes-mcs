@@ -689,6 +689,23 @@ def test_va51_stop_conditions_staged_rollback_and_non_offsettable_critical_error
         assert st_off["recording_enabled"] is False
         assert st_off["can_start"] is False
 
+        # 録音同意の撤回後も、音声機能へ戻らず手入力へ切り戻せる。
+        revoked = homecare_api.write(
+            db,
+            "audio-consent.revoke",
+            {
+                "actor": staff_a,
+                "patient": patient_a,
+                "expected_version": 1,
+                "revoked_on": today,
+            },
+            registry=REGISTRY,
+            allowed=None,
+        )
+        assert revoked["record"]["recording"] == "revoked"
+        assert revoked["deleted_segments"] >= 1
+        assert revoked["pending_segments"] == 0
+
         # 段階4: 手入力切戻し（通常記録作成・確定・次回確認質問の手入力が滞りなく完了する）
         with transaction(db):
             manual_rec = visit_records.create_tx(
@@ -705,6 +722,33 @@ def test_va51_stop_conditions_staged_rollback_and_non_offsettable_critical_error
                 db, REGISTRY, manual_rec["record_id"], expected_version=manual_rec["version"], actor=staff_a,
             )
         assert manual_rec["status"] == "confirmed"
+
+        # 録音を使わない訪問では、音声確認・印・候補採否の追加確認対象が0件のまま確定できる。
+        (manual_review_item,) = projections.review_summary_for_visits(
+            db, [v_manual["visit_id"]], staff_id=staff_a, allowed={101},
+        )["items"]
+        assert manual_review_item["state"] == "none"
+        assert manual_review_item["recording_count"] == 0
+        assert manual_review_item["resume_target"] is None
+        assert manual_review_item["segment_counts"] == {
+            "processing": 0,
+            "ready_unreviewed": 0,
+            "failed": 0,
+            "deferred": 0,
+            "reviewed": 0,
+            "unused": 0,
+            "offsite_excluded": 0,
+        }
+        audio_side_rows = sum(
+            db.execute(f"SELECT count(*) FROM {table} WHERE visit_id=?", (v_manual["visit_id"],)).fetchone()[0]
+            for table in (
+                "visit_audio",
+                "visit_audio_marks",
+                "visit_transcript_reviews",
+                "pharmacy_transcript_candidate_decisions",
+            )
+        )
+        assert audio_side_rows == 0
 
         # 重大中止条件5項目はいずれも作業時間大幅短縮（160秒短縮）で相殺されない
         for condition in (
