@@ -40,6 +40,12 @@ class SplitConfirmations(TestCase):
     def pharmacist(self):
         return kit.staff(self.db, self.actor, "合成 薬剤師乙", codes=("pharmacy.pharmacist",))["staff_id"]
 
+    def save_as(self, staff, body):
+        """別の職員として、同じ内容の確認と保存を行う。"""
+        body = {k: v for k, v in body.items() if k != "expected_digest"}
+        body["expected_digest"] = self.write("prescription.preview", staff=staff, **body)["digest"]
+        return self.write("prescription.update", staff=staff, **body)["record"]
+
     def held(self, **extra):
         """分離案は理由を返して保留し、何も書かない。"""
         self.select(**extra)
@@ -93,12 +99,13 @@ class SplitConfirmations(TestCase):
                     prescriptions.create(self.db, copied, actor=other, expected_digest=digest)
 
     def test_a_retained_check_survives_its_author_losing_the_qualification(self):
-        self.select(instructions=[transfer._pca(4, self.proof)])
+        self.select(instructions=[transfer._crush(3, self.proof)])
+        body = self.prepared(instructions=[transfer._crush(2, self.proof)])
         other = self.pharmacist()
         records.update(self.db, "staff", self.actor, {"qualifications": ["core.clerk"]},
                        expected_version=1, actor=self.actor, registry=kit.REGISTRY)
-        shown = self.write("prescription.preview", staff=other, **self.base, rp_split_preview=self.spec)
-        self.assertIsNone(shown["rp_split"]["error"])
+        saved = self.save_as(other, body)
+        self.assertEqual(saved["instructions"], [transfer._crush(2, self.proof)])
 
     def test_unconfirmed_and_contraindicated_states_stay_as_they_were(self):
         for status in ("unconfirmed", "unknown", "contraindicated"):
@@ -147,12 +154,12 @@ class SplitConfirmations(TestCase):
                     self.refused(op, altered)
         self.assertEqual(self.db.total_changes, before)
 
-    def refused(self, op, body):
+    def refused(self, op, body, field="rp_split.confirmation"):
         if op == "preview":
             body = {k: v for k, v in body.items() if k != "expected_digest"}
         with self.assertRaisesRegex(ValueError, "invalid_fields") as error:
             self.write("prescription." + op, **body)
-        self.assertEqual(error.exception.fields, ["rp_split.confirmation"])
+        self.assertEqual(error.exception.fields, [field])
 
     def test_save_collates_the_checks_again(self):
         self.select(instructions=[transfer._crush(3, self.proof)])
@@ -205,3 +212,149 @@ class SplitConfirmations(TestCase):
             instructions=[transfer._crush(number, self.proof)], paper_origin=origin))["record"]
         self.assertEqual(saved["instructions"][0]["value"]["confirmation"], self.proof)
         self.assertEqual(saved["paper_origin"]["trace"]["row_ids"], origin["trace"]["row_ids"])
+
+    def paper(self, lines, *items, codes=None):
+        """原本のある処方を登録し、その処方への回答済み照会を用意する。"""
+        rx = transfer.TestPcaTransfer.create(self, lines, *items, paper_codes=codes or [[]] * len(lines))
+        self.patient = rx["patient_id"]
+        self.base["id"] = rx["prescription_id"]
+        self.spec["inquiry_id"] = self.inquiry(rx)["inquiry_id"]
+        return rx
+
+    def paper_body(self, rx, *items):
+        """分離案の行順に原本の対応を並べ替えて、保存内容を組み立てる。"""
+        plan = self.preview()
+        self.assertIsNone(plan["error"], plan)
+        origin = deepcopy(rx["paper_origin"])
+        origin["trace"]["row_ids"] = [row["original_line"] for row in
+                                      sorted(plan["plan"]["trace"], key=lambda row: row["line_no"])]
+        return self.prepared(instructions=list(items), paper_origin=origin)
+
+    def test_paper_rows_of_the_same_drug_and_usage_are_told_apart_by_their_source_row(self):
+        # 第3行と同じ薬・用法の第1行がある。分離で第3行は第2行へ移るが、原本の行番号は変わらない。
+        self.lines = [self.oral("B"), self.oral("A"), self.oral("B")]
+        rx = self.paper(self.lines, transfer._crush(3, self.proof))
+        body = self.paper_body(rx, transfer._crush(2, self.proof))
+        # 同じ内容の別の行へ確認を移す保存は、どちらの操作でも拒否する。
+        moved = deepcopy(body)
+        moved["values"]["instructions"] = [transfer._crush(1, self.proof)]
+        before = self.db.total_changes
+        for op in ("preview", "update"):
+            with self.subTest(op=op):
+                self.refused(op, moved, "instructions.1.reconfirm")
+        self.assertEqual(self.db.total_changes, before)
+        saved = self.save_as(self.pharmacist(), body)
+        self.assertEqual(saved["instructions"], [transfer._crush(2, self.proof)])
+        self.assertEqual(saved["paper_origin"]["trace"]["row_ids"], [1, 3, 2])
+
+    def test_another_pharmacist_cannot_rewrite_a_retained_check(self):
+        self.select(instructions=[transfer._crush(3, self.proof)])
+        body = self.prepared(instructions=[transfer._crush(2, self.proof)])
+        other = self.pharmacist()
+        before = self.db.total_changes
+        # 確認と保存の前の確認は確認者本人を照合せず、分離の照合で拒否する。保存は先に本人の照合で拒否する。
+        for name, proof, saving in [
+                ("自分の確認に差し替える", dict(self.proof, confirmed_by=other), "rp_split.confirmation"),
+                ("自分の新しい根拠にする", dict(self.proof, confirmed_by=other, evidence_date="2026-12-02"),
+                 "rp_split.confirmation"),
+                ("元の確認者の名前で根拠を変える", dict(self.proof, evidence_version="合成原本2"),
+                 "instructions.1.confirmed_by"),
+                ("禁忌に変える", dict(self.proof, status="contraindicated"), "instructions.1.confirmed_by")]:
+            altered = dict(body, values=dict(body["values"], instructions=[transfer._crush(2, proof)]))
+            for op, field, sent in [("preview", "rp_split.confirmation",
+                                     {k: v for k, v in altered.items() if k != "expected_digest"}),
+                                    ("update", saving, altered)]:
+                with self.subTest(name, op=op):
+                    with self.assertRaisesRegex(ValueError, "invalid_fields") as error:
+                        self.write("prescription." + op, staff=other, **sent)
+                    self.assertEqual(error.exception.fields, [field])
+        self.assertEqual(self.db.total_changes, before)
+
+    def test_a_difference_outside_the_checked_instructions_is_not_reported_as_a_check(self):
+        self.select(instructions=[transfer._crush(3, self.proof)])
+        body = self.prepared(instructions=[transfer._crush(2, self.proof)])
+        unchecked = transfer._instruction("processing", 1, method="crush")
+        del unchecked["value"], unchecked["status"]
+        altered = deepcopy(body)
+        altered["values"]["instructions"].append(dict(unchecked, status="unknown"))
+        self.refused("update", altered, "rp_split.instructions")
+
+    def test_a_copied_prescription_keeps_its_own_check_and_duplicate_rows_stay_held(self):
+        source = self.select(instructions=[transfer._crush(3, self.proof)])
+        proof = dict(self.proof, evidence_date="2026-12-02", evidence_version="合成原本2")
+        self.select(instructions=[transfer._crush(3, proof)], copied_from=source["prescription_id"],
+                    prep_groups=[], mixes=[])
+        saved = self.save_as(self.pharmacist(), self.prepared(instructions=[transfer._crush(2, proof)]))
+        self.assertEqual(saved["instructions"][0]["value"]["confirmation"], proof)
+        # 写しには原本の行番号がないので、同じ薬・用法の行が移る案は通常の訂正と同じく保留する。
+        self.lines = [self.oral("B"), self.oral("A"), self.oral("B")]
+        source = self.select()
+        self.held(instructions=[transfer._crush(3, proof)], copied_from=source["prescription_id"],
+                  prep_groups=[], mixes=[])
+
+    def test_paper_checks_on_both_sibling_rows_cannot_trade_places(self):
+        self.lines = [self.oral("B"), self.oral("A"), self.oral("B")]
+        second = dict(self.proof, evidence_date="2026-12-02")
+        rx = self.paper(self.lines, transfer._crush(1, self.proof), transfer._crush(3, second))
+        body = self.paper_body(rx, transfer._crush(1, self.proof), transfer._crush(2, second))
+        swapped = deepcopy(body)
+        swapped["values"]["instructions"] = [transfer._crush(1, second), transfer._crush(2, self.proof)]
+        with self.assertRaisesRegex(ValueError, "invalid_fields"):
+            self.write("prescription.update", **swapped)
+        saved = self.write("prescription.update", **body)["record"]
+        self.assertEqual([item["value"]["confirmation"] for item in saved["instructions"]], [self.proof, second])
+
+    def test_a_pca_check_stays_bound_to_the_injection_on_the_same_product(self):
+        injection = transfer._instruction("injection", 4, route="continuous_sc", technique="continuous")
+        rx = self.select(instructions=[injection, transfer._pca(4, self.proof)])
+        moved = deepcopy(rx["instructions"])
+        body = self.prepared(instructions=moved)
+        altered = deepcopy(body)
+        altered["values"]["instructions"] = moved[1:]
+        before = self.db.total_changes
+        with self.assertRaisesRegex(ValueError, "invalid_fields"):
+            self.write("prescription.update", **altered)
+        self.assertEqual(self.db.total_changes, before)
+        saved = self.save_as(self.pharmacist(), body)
+        self.assertEqual(saved["instructions"], moved)
+
+    def test_a_stored_processing_without_its_method_is_refused_when_saving(self):
+        rx = self.select(instructions=[transfer._crush(3, self.proof)])
+        stored = prescriptions.prescription
+
+        def legacy(*args, **kwargs):
+            record = stored(*args, **kwargs)
+            for item in record.get("instructions", ()):
+                item["value"] = {k: v for k, v in item["value"].items() if k != "method"}
+            return record
+
+        with patch.object(prescriptions, "prescription", legacy):
+            shown = self.preview()
+            self.assertIsNone(shown["error"], shown)
+            values = {k: shown["plan"][k] for k in ("lines", "prep_groups", "mixes")}
+            item = transfer._crush(2, self.proof)
+            del item["value"]["method"]
+            with self.assertRaisesRegex(ValueError, "invalid_fields") as error:
+                self.write("prescription.preview", **self.base, values=dict(values, instructions=[item]),
+                           rp_split=self.spec)
+        self.assertEqual(error.exception.fields, ["instructions.1.method"])
+        self.assertEqual(prescriptions.prescription(self.db, rx["prescription_id"])["version"], 1)
+
+    def test_a_copy_with_timing_codes_tells_sibling_rows_apart_by_the_row_it_was_copied_from(self):
+        fields = dict(amount="2", per_day=2, portions=["1.5", "0.5"])
+        self.lines = [self.oral(name, **fields) for name in "BAB"]
+        source = self.paper(self.lines, codes=[["C1", "C2"]] * 3)
+        self.lines = source["lines"]
+        self.select(instructions=[transfer._crush(3, self.proof)], copied_from=source["prescription_id"],
+                    copy_row_ids=[1, 2, 3], prep_groups=[], mixes=[])
+        shown = self.preview()
+        self.assertIsNone(shown["error"], shown)
+        order = [row["old_line"] for row in sorted(shown["plan"]["trace"], key=lambda row: row["line_no"])]
+        self.assertEqual(order, [1, 3, 2])
+        body = self.prepared(instructions=[transfer._crush(2, self.proof)], copy_row_ids=order)
+        moved = dict(body, values=dict(body["values"], instructions=[transfer._crush(1, self.proof)]))
+        with self.assertRaisesRegex(ValueError, "invalid_fields"):
+            self.write("prescription.update", **moved)
+        saved = self.save_as(self.pharmacist(), body)
+        self.assertEqual(saved["instructions"], [transfer._crush(2, self.proof)])
+        self.assertEqual([row["portion_codes"] for row in saved["lines"]], [["C1", "C2"]] * 3)

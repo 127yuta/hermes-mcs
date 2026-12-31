@@ -98,22 +98,38 @@ def _candidate(db, key, version, request, ctx):
         old = rx["lines"][pos - 1]
         if size == old["days"] or len(branches[old["rp_no"]]) < 2:
             raise InvalidFields(["answer.targets"])
-    if not instructions.confirmations_retained(rx, dict(plan, instructions=_carried_instructions(rx, plan)), set(days)):
+    if not _confirmations_retained(rx, plan, set(days)):
         raise InvalidFields(["rp_split.confirmation"])
     return rx, plan
 
 
-def _carried_instructions(rx, plan):
-    """元の指示を、分離案の行と剤の番号へ置き換える。内容と確認は変えない。"""
-    numbers = {row["old_line"]: row["line_no"] for row in plan["trace"]}
-    orders = instructions.ordered_targets(rx["instructions"], numbers)
+def _carried(rx, plan):
+    """元の指示と原本の対応を、分離案の行と剤の順へ置き換える。内容と確認は変えない。"""
+    ordered = sorted(plan["trace"], key=lambda row: row["line_no"])
+    orders = instructions.ordered_targets(rx["instructions"], {row["old_line"]: row["line_no"] for row in ordered})
     for item, link in zip(orders, plan["review_instructions"], strict=True):
         item["targets"] = link["targets"]
-    return orders
+    origin = rx.get("paper_origin")
+    if origin:
+        origin = paper.clean_paper_origin(origin)
+        origin["trace"]["row_ids"] = [row["original_line"] for row in ordered]
+    return dict(plan, instructions=orders, paper_origin=origin)
 
 
-def _checks(items):
-    return [item.get("value", {}).get("confirmation") for item in items]
+def _confirmations_retained(rx, plan, changed):
+    """保存時の通常の訂正と同じ行の見分け方（原本の行、時点コードの引継ぎ元）で確認を照合する。"""
+    after = _carried(rx, plan)
+    old_ids = new_ids = None
+    if not after["paper_origin"] and any(paper.registered_codes(rx)):
+        old_ids = range(1, len(rx["lines"]) + 1)
+        new_ids = [row["old_line"] for row in sorted(plan["trace"], key=lambda row: row["line_no"])]
+    before = dict(rx, lines=prescriptions._instruction_lines(rx["lines"], rx, old_ids))
+    after["lines"] = prescriptions._instruction_lines(after["lines"], after, new_ids)
+    return instructions.confirmations_retained(before, after, changed)
+
+
+def _checked(items):
+    return [item for item in items if "confirmation" in item.get("value", {})]
 
 
 def preview(db, key, body, ctx):
@@ -133,11 +149,8 @@ def _check_sources(rx, plan, draft):
     ordered = sorted(plan["trace"], key=lambda row: row["line_no"])
     if "copy_row_ids" in draft and draft["copy_row_ids"] != [row["old_line"] for row in ordered]:
         raise InvalidFields(["rp_split.copy_row_ids"])
-    origin = rx.get("paper_origin")
-    if origin:
-        origin = paper.clean_paper_origin(origin)
-        origin["trace"]["row_ids"] = [row["original_line"] for row in ordered]
-    if draft.get("paper_origin") != origin:
+    carried = _carried(rx, plan)
+    if draft.get("paper_origin") != carried["paper_origin"]:
         raise InvalidFields(["rp_split.paper_origin"])
     numbers = {row["old_line"]: row["line_no"] for row in ordered}
     changes = deepcopy(rx.get("medication_changes", []))
@@ -146,10 +159,9 @@ def _check_sources(rx, plan, draft):
             ref["position"] = numbers[ref["position"]]
     if draft.get("medication_changes", []) != changes or draft.get("medication_withdrawals"):
         raise InvalidFields(["rp_split.medication_changes"])
-    orders = _carried_instructions(rx, plan)
-    saved = draft.get("instructions", [])
+    orders, saved = carried["instructions"], draft.get("instructions", [])
     if saved != orders:
-        raise InvalidFields(["rp_split.confirmation" if _checks(saved) != _checks(orders) else "rp_split.instructions"])
+        raise InvalidFields(["rp_split.confirmation" if _checked(saved) != _checked(orders) else "rp_split.instructions"])
 
 
 def review(db, draft, version, request, ctx, *, onetime):
