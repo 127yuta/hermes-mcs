@@ -174,14 +174,14 @@ function restoreMonthPlace(list, patients, place, wanted) {
   if (!awaitingChartReturn(place)) return;
   const own = people.find(person => person.patientId === place.patient);
   const visit = patients.find(row => row.patient_id === place.patient)?.visits.find(row => row.visit_id === place.visit);
-  if (own && visit && (!wanted || wanted(visit))) {
+  if (own && visit && (place.comparison || !wanted || wanted(visit))) {
     const line = [...show(own).querySelectorAll(".month-visit")].find(row => row.visitId === place.visit);
     return focusReadingStart(line.link, line);
   }
   const next = own || people[Math.min(place.index, people.length - 1)];
-  const note = el("p", `先ほどの${place.name}の訪問（${longDay(place.date)}）は、${visit ? "今の条件に当たらなくなりました" : "この月の一覧にありません"}。` +
-    (next ? "次の候補から続けられます。" : ""), "state-note", {tabIndex: -1});
-  if (next) show(next).before(note); else list.prepend(note);
+  const note = el("p", `先ほどの${place.name}の訪問（${longDay(place.date)}）は、${visit ? "今の条件に当たらなくなりました" : "この月の一覧にありません"}。`,
+    "state-note", {tabIndex: -1});
+  if (next) next.before(note); else list.prepend(note);
   focusReadingStart(note);
 }
 
@@ -210,6 +210,7 @@ function monthlyChecks(report, place = null) {
       const shown = [...list.querySelectorAll(".month-person")];
       const from = {current: careScopeGuard(), month: report.month, query: search.value, filter: filter.value, patient: row.patient_id,
         name: row.name, visit: visit.visit_id, date: visit.date, index: matches.indexOf(row), shown: shown.length,
+        comparison: Boolean(wanted && !wanted(visit)),
         opened: shown.filter(person => person.open).map(person => person.patientId)};
       return {current: from.current, label: "月の実績に戻る",
         open: () => setScreen("office", {section: "outputs", monthReturn: from})};

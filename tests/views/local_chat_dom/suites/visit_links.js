@@ -492,14 +492,15 @@ async function checkMonthReturn() {
     assert.equal(people(h).length, 45);
     assert.deepEqual(people(h).filter(row => row.open).map(row => row.patientId), [3, 41]);
     assert.match(focus.getAttribute("aria-label"), /患者41.*15:00/);
-    // The correction took the visit out of the filter: the filter stays, and the next patient is offered.
+    // A changed filter match must never open the next patient's record.
     const left = flags.filter(row => row.patient_id !== 41);
     focus = await backToMonthAgain(h, review(all, left));
     assert.equal(filters(h).code.value, "unassigned");
-    assert.match(content(focus), /合成 患者41の訪問（2026年5月10日.*）は、今の条件に当たらなくなりました。次の候補から続けられます/);
+    assert.match(content(focus), /合成 患者41の訪問（2026年5月10日.*）は、今の条件に当たらなくなりました。/);
     const list = focus.parentNode.children, after = list[list.indexOf(focus) + 1];
     assert.equal(after.patientId, 42);
-    assert.ok(after.open);
+    assert.ok(!after.open);
+    assert.deepEqual(people(h).filter(row => row.open).map(row => row.patientId), [3]);
     focus = await backToMonthAgain(h, review(all, []));
     assert.match(content(focus), /今の条件に当たらなくなりました。$/);
     assert.match(content(monthBox(h)), /条件に合う患者はいません/);
@@ -519,6 +520,20 @@ async function checkMonthReturn() {
     await showMonth(h, review(all, flags), options);
     assert.equal(filters(h).search.value, "");
     assert.equal(people(h).length, 20);
+  });
+  await withLists(async h => {
+    const data = review([person(7, [monthVisit(1), monthVisit(2, {start_time: "15:00"})])], [flag("unassigned", 1, 7)]);
+    await showMonth(h, data);
+    const {code} = filters(h);
+    code.value = "unassigned"; code.onchange();
+    h.visits = [visit(2, {patient_id: 7, visit_date: "2026-05-10", start_time: "15:00"})];
+    const comparison = unfold(people(h)[0]).querySelectorAll(".month-visit").find(line => line.visitId === 2);
+    await comparison.link.onclick();
+    assert.equal((await h.land()).dayRecord.visitId, 2);
+    const focus = await backToMonth(h, data);
+    assert.equal(filters(h).code.value, "unassigned");
+    assert.match(focus.getAttribute("aria-label"), /患者7.*15:00/);
+    assert.doesNotMatch(content(monthBox(h)), /今の条件に当たらなくなりました/);
   });
 }
 // The same trip answered by another state of the month.
