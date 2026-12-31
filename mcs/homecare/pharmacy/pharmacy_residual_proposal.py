@@ -11,6 +11,17 @@ _PLAN_REASONS = {"bad_transition": "item_unavailable", "residual_duplicate": "al
                  "residual_recounted": "recounted"}
 
 
+def regular_oral(line):
+    """定期の内服の行。頓用や外用は日数の案と期間の対象にしない。"""
+    return line.get("line_kind") == "regular" and (line.get("direction") or {}).get("form") in (None, "", "1")
+
+
+def already_reduced(course, line):
+    """照会の回答で今回の日数がすでに減っていれば、もう一度引かない。"""
+    days = line.get("days")
+    return {course.effective.get("days"), course.effective.get("original_days", days)} != {days}
+
+
 def proposal(db, rx, item, position, *, courses):
     """保存済みの定期内服錠1行について、残薬で足りる全日分を引いた依頼日数の案を返す。
 
@@ -37,7 +48,7 @@ def proposal(db, rx, item, position, *, courses):
         return review("product_mismatch")
     if len(matched) != 1:
         return review("duplicate_lines")
-    if line.get("line_kind") != "regular" or (line.get("direction") or {}).get("form") not in (None, "", "1"):
+    if not regular_oral(line):
         return review("not_regular_oral")
     if unit != "錠" or item["unit"] != unit:
         return review("unit")
@@ -64,8 +75,7 @@ def proposal(db, rx, item, position, *, courses):
     if reason:
         # 中止・減量・照会の反映は、先に付いた理由をそのまま返す。
         return review(course.reasons[0] if course.reasons else reason)
-    # 照会の回答ですでに日数を減らしていれば、残薬をもう一度引かない。
-    if course.effective.get("days") != days:
+    if already_reduced(course, line):
         return review("days_adjusted")
     result.update(on_hand_days=on_hand, remainder_quantity=float(remaining - per_day * on_hand),
                   requested_days=requested)
