@@ -302,6 +302,8 @@ async function withEditor(test) {
   // Neither the provision history nor the confirmed copy advances the editor's answer queue.
   // Check the calls here, outside the page's error handlers, even when a read was refused.
   const versions = [], provisions = [], checks = [], failures = [];
+  h.readFailures = failures;
+  h.checks = checks;
   let current;
   const read = async (path, params) => {
     assert.equal(params.id, 12);
@@ -315,7 +317,7 @@ async function withEditor(test) {
       return {issues: [], notices: confirmed ? ["合成の確定版の点検"] : [], digest: "a".repeat(64)};
     }
     if (path === "hc/document-version") {
-      const record = confirmedVersion({kind: current.kind, status: current.status, version: current.version});
+      const record = confirmedVersion({kind: current.kind, status: current.status, version: current.version, confirmed_version: current.confirmed_version});
       versions.push([structuredClone(params), run("hc.patient"), record.confirmed_version]);
       return {record: structuredClone(record)};
     }
@@ -323,9 +325,19 @@ async function withEditor(test) {
       provisions.push([structuredClone(params), run("hc.patient")]);
       return {provisions: [], methods: {hand: "手渡し"}, note_limit: 200};
     }
+    if (path === "hc/document-versions") {
+      return {versions: Array.from({length: current.confirmed_version || 0}, (_, index) => ({confirmed_version: index + 1,
+        digest: "合成の確定の照合値", confirmed_by: 1, confirmed_at: 1781049600, reason: "",
+        current: index + 1 === current.confirmed_version}))};
+    }
     assert.equal(path, "hc/document");
     h.reads++;
     if (h.pending) await h.pending;
+    if (h.readError) {
+      const error = h.readError;
+      h.readError = null;
+      throw error;
+    }
     current = next();
     return {record: structuredClone(current)};
   };
@@ -334,12 +346,12 @@ async function withEditor(test) {
     answer.catch(error => failures.push(error));
     return answer;
   };
-  h.checkDelivery = (box, mainReads, versionReads) => {
+  h.checkDelivery = (box, mainReads, versionReads, edition = 1) => {
     assert.equal(h.reads, mainReads);
     // A correction needs a separate copy for the review, in addition to the one for provisions.
-    assert.deepEqual(versions.splice(0), Array(versionReads).fill([{id: 12}, 3, 1]));
+    assert.deepEqual(versions.splice(0), Array(versionReads).fill([{id: 12}, 3, edition]));
     assert.deepEqual(provisions.splice(0), [[{id: 12}, 3]]);
-    assert.deepEqual(checks.splice(0), [[{id: 12, confirmed_version: 1}, 3]]);
+    assert.deepEqual(checks.splice(0), [[{id: 12, confirmed_version: edition}, 3]]);
     const delivery = box.querySelector(".document-delivery");
     assert.ok(delivery);
     assert.ok(delivery.querySelector(".read-problem") === null, "the confirmed copy, check and provision history must load");
@@ -351,6 +363,7 @@ async function withEditor(test) {
   sandbox.hcPost = async (op, body, options = {}) => {
     h.posts.push([op, JSON.parse(JSON.stringify(body))]);
     const answer = h.write ? await h.write(op, body) : {record: structuredClone(next())};
+    if (answer?.record?.document_id === 12) current = answer.record;
     if (options.verify && !options.verify(answer)) throw Object.assign(new Error("確認できません"), {code: "outcome_unknown", fields: []});
     return answer;
   };
@@ -1476,6 +1489,237 @@ async function checkEditorAsksWhenBothChangedAnItem() {
     assert.equal(button(box, "最新の記録と比べる"), null);
     assert.equal(named(box, "observed").value, "合成の別の人の所見");
     box.remove();
+  });
+}
+
+const confirmedAfterInput = (values = {}, overrides = {}) => synthetic({status: "confirmed", confirmed_version: 1, version: 3,
+  digest: "合成の確定後の照合値", values: {...synthetic().values, ...values}, ...overrides});
+const correctingAfterInput = (record, reason = "合成の訂正理由") => synthetic({status: "correcting", confirmed_version: record.confirmed_version,
+  version: record.version + 1, digest: "合成の訂正下書きの照合値", values: structuredClone(record.values), correction_reason: reason});
+
+async function openConfirmedComparison(h, typed, latest, {ime = false} = {}) {
+  h.answers = [synthetic()];
+  const box = await open(h);
+  const input = named(box, "observed");
+  input.value = typed;
+  box.querySelector("form").listeners.input({target: input, isComposing: ime});
+  assert.equal(run("hasEditors")(box.querySelector("form")), true);
+  if (ime) {
+    input.focus();
+    input.dispatchEvent({type: "compositionstart", bubbles: true});
+  }
+  box.refreshConfirmed();
+  assert.equal(input.value, typed);
+  if (!ime) assert.equal(input.readOnly, true, "confirmed paper no longer takes input");
+  if (ime) {
+    assert.equal(Boolean(input.readOnly), false, "an IME composition already under way may finish first");
+    assert.equal(document.activeElement, input, "opening the comparison does not commit an active IME composition");
+    input.dispatchEvent({type: "compositionend", bubbles: true});
+    assert.equal(input.readOnly, true);
+  }
+  assert.equal(button(box, "変更を保存").hidden, true);
+  assert.ok(button(box, "確定内容と照合"));
+  h.answers = [latest];
+  const reads = h.reads, posts = h.posts.length, reviews = h.checks.length;
+  await button(box, "確定内容と照合").onclick();
+  await settle();
+  assert.equal(document.activeElement?.textContent, "確定内容との照合", "the comparison keeps a readable return position");
+  assert.equal(h.reads, reads + 1);
+  assert.equal(h.posts.length, posts, "comparison itself writes nothing");
+  assert.equal(h.checks.length, reviews, "comparison alone adds no document review confirmation");
+  return box;
+}
+
+// A paper confirmed elsewhere is compared in the same editor. Zero differences say so, a local-only change is kept,
+// and a field changed on both sides waits for a choice instead of joining the texts. Only the explicit correction
+// procedure writes; the compared values are still unsaved input after it starts.
+async function checkEditorComparesConfirmedInput() {
+  for (const mode of ["same", "local", "both", "ime"]) await withEditor(async h => {
+    const typed = mode === "ime" ? "合成の変換中の入力" : "合成のこの画面の所見";
+    const remote = mode === "same" ? typed : mode === "both" ? "合成の確定側の所見" : synthetic().values.observed;
+    const latest = confirmedAfterInput({observed: remote});
+    const box = await openConfirmedComparison(h, typed, latest, {ime: mode === "ime"});
+    const panel = box.querySelector(".document-confirmed-compare");
+    assert.match(content(panel), /確定 第1版とこの画面の未保存入力を比べました/);
+    if (mode === "same") {
+      assert.match(content(panel), /差分はありません/);
+      assert.equal(find(panel, node => node.className === "patient-difference"), null);
+      assert.equal(button(panel, "訂正する"), null);
+      assert.equal(h.reviews.length + h.posts.length, 0);
+      box.remove();
+      return;
+    }
+    assert.equal(h.reviews.length, 0, "comparison stays in the editor instead of opening a save review");
+    assert.match(content(panel), /観察/);
+    assert.match(content(panel), mode === "both" ? /選択必須/ : /入力を残す/);
+    if (mode === "both") {
+      assert.match(content(panel), /保存済み[\s\S]*合成の確定側の所見[\s\S]*この画面の入力[\s\S]*合成のこの画面の所見/);
+      await button(panel, "訂正する").onclick();
+      assert.match(content(panel), /両方で変更した欄は、使う内容を選んでください/);
+      assert.equal(h.reviews.length + h.posts.length, 0, "an undecided field is never joined or sent");
+      for (const radio of findAll(panel, node => node.name === "compare-observed")) radio.checked = radio.value === "draft";
+    }
+    h.review = review => review.reason ? "合成の訂正理由" : true;
+    const correcting = correctingAfterInput(latest);
+    h.write = async () => ({record: structuredClone(correcting)});
+    const writes = h.posts.length;
+    await button(panel, "訂正する").onclick();
+    await settle();
+    assert.deepEqual(h.posts.slice(writes), [["document.correct", {id: 12, expected_version: 3, reason: "合成の訂正理由"}]]);
+    assert.equal(h.posts.some(([op]) => ["document.save", "document.confirm", "document.output", "document.provide"].includes(op)), false);
+    assert.equal(named(box, "observed").value, typed);
+    assert.equal(run("hasEditors")(box.querySelector("form")), true, "the compared choice remains an explicit unsaved edit");
+    h.checkDelivery(box, 2, 2);
+    box.remove();
+  });
+}
+
+// A second confirmation is compared against the version then confirmed. The correction starts from that newer
+// version, never from the draft this editor first showed.
+async function checkEditorComparesConfirmedRecorrection() {
+  await withEditor(async h => {
+    const initial = synthetic({status: "correcting", confirmed_version: 1, version: 4, correction_reason: "前の訂正"});
+    h.answers = [initial];
+    const box = await open(h);
+    h.checkDelivery(box, 1, 2);
+    type(box, "observed", "合成の再訂正の入力");
+    box.refreshConfirmed();
+    const latest = confirmedAfterInput({observed: "合成の再訂正の確定"}, {confirmed_version: 2, version: 5});
+    h.answers = [latest];
+    await button(box, "確定内容と照合").onclick();
+    await settle();
+    const panel = box.querySelector(".document-confirmed-compare");
+    assert.match(content(panel), /確定 第2版とこの画面の未保存入力を比べました/);
+    h.review = review => review.reason ? "合成の再訂正理由" : true;
+    h.write = async () => ({record: correctingAfterInput(latest, "合成の再訂正理由")});
+    for (const radio of findAll(panel, node => node.name === "compare-observed")) radio.checked = radio.value === "draft";
+    await button(panel, "訂正する").onclick();
+    await settle();
+    assert.deepEqual(h.posts.at(-1), ["document.correct", {id: 12, expected_version: 5, reason: "合成の再訂正理由"}]);
+    assert.equal(named(box, "observed").value, "合成の再訂正の入力");
+    h.checkDelivery(box, 2, 2, 2);
+    box.remove();
+  });
+}
+
+// A failed reread keeps the same input and offers a retry. A changed operator does not read at all, and a document of
+// another visit on the same day is not comparable. Neither path writes nor copies the input anywhere.
+async function checkEditorConfirmedComparisonGuards() {
+  await withEditor(async h => {
+    const latest = confirmedAfterInput({observed: "合成の確定側の所見"});
+    const box = await openConfirmedComparison(h, "合成の自分の所見", latest);
+    box.remove();
+
+    h.answers = [synthetic()];
+    const failed = await open(h);
+    type(failed, "observed", "合成の再読前の入力");
+    failed.refreshConfirmed();
+    h.readError = Object.assign(new Error("合成の読み込み失敗"), {code: "unavailable"});
+    await button(failed, "確定内容と照合").onclick();
+    await settle();
+    assert.match(content(failed), /確定内容を読み込めませんでした。入力は残っています/);
+    assert.equal(named(failed, "observed").value, "合成の再読前の入力");
+    h.answers = [latest];
+    await button(failed, "確定内容をもう一度読む").onclick();
+    await settle();
+    assert.match(content(failed), /確定内容との照合/);
+    assert.equal(named(failed, "observed").value, "合成の再読前の入力");
+    h.readFailures.length = 0;
+    failed.remove();
+
+    const recipient = {relation: "caremanager", organization_id: 6, contact_id: 9};
+    for (const [name, change] of [["another-visit", {visit_id: 41}], ["schema", {schema_version: 2}], ["recipient", {recipient}],
+      ["correcting", {status: "correcting"}], ["same-version", {version: 2}], ["same-edition", {confirmed_version: 0}]]) {
+      h.answers = [synthetic()];
+      const mismatched = await open(h);
+      type(mismatched, "observed", "合成の別対象の入力");
+      mismatched.refreshConfirmed();
+      h.answers = [confirmedAfterInput({}, change)];
+      await button(mismatched, "確定内容と照合").onclick();
+      await settle();
+      assert.match(content(mismatched), /確定内容と照合できません/, name);
+      assert.equal(button(mismatched, "訂正する"), null, name);
+      assert.equal(named(mismatched, "observed").value, "合成の別対象の入力", name);
+      mismatched.remove();
+    }
+
+    h.answers = [synthetic()];
+    const scoped = await open(h);
+    type(scoped, "observed", "合成の範囲変更前の入力");
+    scoped.refreshConfirmed();
+    const scopedReads = h.reads;
+    run("hc.patient = 4");
+    await button(scoped, "確定内容と照合").onclick();
+    await settle();
+    assert.equal(h.reads, scopedReads, "a patient outside the current range must not be read or compared");
+    assert.equal(named(scoped, "observed").value, "合成の範囲変更前の入力");
+    scoped.remove();
+    run("hc.patient = 3");
+
+    h.answers = [synthetic()];
+    const switched = await open(h);
+    type(switched, "observed", "合成の職員交代前の入力");
+    switched.refreshConfirmed();
+    const reads = h.reads;
+    run("hc.actor = 2");
+    await button(switched, "確定内容と照合").onclick();
+    await settle();
+    assert.equal(h.reads, reads, "a different operator must not read or compare this input");
+    assert.equal(named(switched, "observed").value, "合成の職員交代前の入力");
+    switched.remove();
+    assert.equal(h.posts.length, 0);
+  });
+}
+
+// A staged quotation removal is visible as a warning, but neither its use IDs nor its rewritten text is carried into
+// the correction. The person checks the quotation again in the correcting draft.
+async function checkEditorConfirmedComparisonDoesNotCarryQuoteRemoval() {
+  await withEditor(async h => {
+    const beforeModule = run("hc.modules.nursing");
+    let selectRemoval = null;
+    sandbox.savedRemovalModule = {editorRemovals(form, record, field) {
+      const input = field("observed"), markerInput = document.createElement("input");
+      markerInput.type = "hidden";
+      form.append(markerInput);
+      let selected = false;
+      selectRemoval = () => {
+        selected = true;
+        input.hidden = true;
+        markerInput.value = "99";
+        form.listeners.input({target: markerInput});
+      };
+      return {text: (key, control) => selected && key === "observed" ? "合成の引用を外した文" : control.value,
+        fields: () => selected ? new Set(["observed"]) : new Set(),
+        request: () => selected ? {uses: [99], current: () => true, fields: new Set(["observed"])} : {}};
+    }};
+    run("hc.modules.nursing = savedRemovalModule");
+    try {
+      h.answers = [synthetic()];
+      const box = await open(h);
+      selectRemoval();
+      assert.equal(run("hasEditors")(box.querySelector("form")), true);
+      box.refreshConfirmed();
+      const latest = confirmedAfterInput();
+      h.answers = [latest];
+      await button(box, "確定内容と照合").onclick();
+      await settle();
+      const panel = box.querySelector(".document-confirmed-compare");
+      assert.match(content(panel), /文字の内容は同じです/);
+      assert.match(content(panel), /引用を外す指定は訂正へ引き継ぎません/);
+      h.review = review => review.reason ? "合成の訂正理由" : true;
+      h.write = async () => ({record: correctingAfterInput(latest)});
+      await button(panel, "訂正する").onclick();
+      await settle();
+      assert.deepEqual(h.posts.at(-1), ["document.correct", {id: 12, expected_version: 3, reason: "合成の訂正理由"}]);
+      assert.equal(h.posts.some(([, body]) => body.removed_hearing_uses), false);
+      assert.equal(named(box, "observed").value, synthetic().values.observed);
+      h.checkDelivery(box, 2, 2);
+      box.remove();
+    } finally {
+      if (beforeModule === undefined) run("delete hc.modules.nursing");
+      else {sandbox.savedBeforeModule = beforeModule; run("hc.modules.nursing = savedBeforeModule");}
+      delete sandbox.savedRemovalModule;
+    }
   });
 }
 
@@ -6101,6 +6345,10 @@ async function checkVisitReportSetReadsBackConfirmation() {
         assert.match(content(editor), /書面は確定済みです/);
         assert.equal(named(editor, "observed").value, "合成の追記");
         assert.ok(run("hasEditors")(editor));
+        await button(editor, "確定内容と照合").onclick();
+        await settle();
+        assert.match(content(editor), /確定内容との照合[\s\S]*入力を残す[\s\S]*合成の追記/);
+        assert.deepEqual(h.posts.map(([op, body]) => [op, body.id]), [["document.confirm", 16]], "the batch comparison writes nothing");
       } else {
         assert.match(content(editor), /確定 第1版/);
         assert.equal(button(editor, "変更を保存"), null);
@@ -7454,6 +7702,10 @@ module.exports = [
   whenPharmacy(each(checkReportConfirmationNeedsPharmacist)),
   whenPharmacy(each(checkCarePlanReferencesAndPreview)),
   each(checkEditorAsksWhenBothChangedAnItem),
+  each(checkEditorComparesConfirmedInput),
+  each(checkEditorComparesConfirmedRecorrection),
+  each(checkEditorConfirmedComparisonGuards),
+  each(checkEditorConfirmedComparisonDoesNotCarryQuoteRemoval),
   each(checkEditorRedrawsAfterALostSave),
   each(checkEditorHoldsInputDuringOperations),
   each(checkEditorMarksRuleItemsAndIgnoresLook),

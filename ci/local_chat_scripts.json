@@ -6239,6 +6239,8 @@
     "documentCompare",
     "documentConfirmation",
     "documentConfirmationBlock",
+    "documentConfirmedComparison",
+    "documentConfirmedTargetProblem",
     "documentControl",
     "documentControlText",
     "documentEditor",
