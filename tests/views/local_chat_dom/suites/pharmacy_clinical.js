@@ -243,6 +243,7 @@ async function checkFirstVisitHandoff() {
     assert.match(content(await read({status: "day"})), /終了時刻の記録なし/);
     // A missing number is never a zero, and a period that cannot be settled gives no number.
     assert.match(content(await read({unassigned: null})), /担当未定 不明/);
+    assert.match(content(await read({unknown: -1})), /当時の状態を確認できない 不明/);
     const blank = {counted_version: null, visit_id: null, visit_version: null, unchecked: null, unassigned: null, unknown: null};
     for (const [status, text] of [["before_discharge", /退院前/], ["awaiting_visit", /初回訪問の実施記録なし/], ["readmitted", /再入院/],
       ["superseded", /次の退院/], ["ambiguous_discharge", /同じ日の退院記録/], ["ambiguous_visit", /特定できません/],
@@ -252,6 +253,12 @@ async function checkFirstVisitHandoff() {
       assert.doesNotMatch(shown, /未照合 0件|担当未定 0件|初回訪問を開く|集計の時点|false/);
     }
     assert.match(content(await read({transition_version: 2})), /初回訪問時.*照合できません/s);
+    for (const invalid of [{counted_version: null}, {counted_version: 4}, {counted_version: -1},
+      {visit_version: 0}, {visit_version: null}, {visit_id: -1}]) {
+      const shown = content(await read(invalid));
+      assert.match(shown, /初回訪問時.*確認できません.*現在.*未解決なし/s);
+      assert.doesNotMatch(shown, /未照合 1件|担当未定 1件|初回訪問を開く|集計の時点/);
+    }
     // Neither a cancelled plan nor a discharge that has not happened has a first visit.
     assert.doesNotMatch(content(await read(null)), /初回訪問/);
     const now = await read({}, {}, {state: "different", owner_active: false});

@@ -260,13 +260,14 @@ function dischargeHandoff(patient, header, lines, counts) {
   const [row, ...more] = (counts || []).filter(item => item.transition_id === header.root_id);
   if (!row) return null;
   const same = !more.length && row.transition_version === header.version;
-  const counted = same && ["minute", "day"].includes(row.status);
-  const known = counted && Number.isSafeInteger(row.visit_id) && row.visit_id > 0 && Number.isSafeInteger(row.visit_version);
+  const counted = same && ["minute", "day"].includes(row.status) &&
+    [header.version, row.counted_version, row.visit_id, row.visit_version].every(n => Number.isSafeInteger(n) && n > 0) &&
+    row.counted_version <= header.version;
   let then = same ? HANDOFF_STATES[row.status] || "初回訪問時の状態を確認できません" : "退院記録の版を照合できません。画面を更新してください。";
   if (counted) {
     const values = [["未照合", row.unchecked], ["担当未定", row.unassigned], ["当時の状態を確認できない", row.unknown]];
     then = values.every(([, n]) => n === 0) ? "未照合・担当未定・確認できない薬なし" :
-      values.filter(([, n]) => n !== 0).map(([name, n]) => name + " " + (Number.isSafeInteger(n) ? n + "件" : "不明")).join(" ・ ");
+      values.filter(([, n]) => n !== 0).map(([name, n]) => name + " " + (Number.isSafeInteger(n) && n > 0 ? n + "件" : "不明")).join(" ・ ");
     if (values.filter(([, n]) => n !== 0).length > 1) then += "（同じ薬を重ねて数えることがあります）";
   }
   const open = lines.filter(dischargePending), free = open.filter(line => !line.owner_active).length;
@@ -275,7 +276,7 @@ function dischargeHandoff(patient, header, lines, counts) {
       row.counted_version !== header.version && "退院記録の第" + row.counted_version + "版の時点（現在は第" + header.version + "版）"]
       .filter(Boolean).join(" ・ ")],
     ["現在", open.length ? "未解決 " + open.length + "件" + (free ? "（担当未定 " + free + "件）" : "") : "未解決なし"]]),
-  !known ? null : el("div", null, "card-actions", el("button", "初回訪問を開く", "text-button", {type: "button",
+  !counted ? null : el("div", null, "card-actions", el("button", "初回訪問を開く", "text-button", {type: "button",
     onclick: event => hcNav.openDayVisit(event.currentTarget,
       {patient, visit: row.visit_id, version: row.visit_version, label: "退院後の初回訪問"})})));
 }
