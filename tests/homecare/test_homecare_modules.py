@@ -429,7 +429,7 @@ PHARMACY_ERRORS = ("prescription_voided", "not_voided", "pharmacist_required", "
                    "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked",
                    "order_exists", "audit_incomplete", "same_person_audit", "cause_already_linked",
                    "residual_duplicate", "residual_recounted", "residual_conflict", "residual_days_unavailable",
-                   "office_profile_missing", "report_form_disabled", "report_form_replaced",
+                   "residual_amount_exceeds", "office_profile_missing", "report_form_disabled", "report_form_replaced",
                    "scan_unavailable", "scan_image_invalid", "scan_expired", "scan_limit",
                    "scan_timeout", "scan_too_many", "scan_too_large",
                    "read_rows", "read_registered", "unconfirmed_instruction", "zero_dispense_adjustment_exists",
