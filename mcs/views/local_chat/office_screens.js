@@ -21,6 +21,13 @@ function officeChoices() {
 }
 function officePage(current, ...nodes) {
   const page = el("div", null, "office-page");
+  // Carry only the return coordinates between consecutive office pages. Never keep
+  // the old panel (or its capture callback) alive through a subsequent section.
+  const previous = hc.page?.querySelector(".office-page");
+  if (previous?.isConnected && previous.officePlace?.valid()) {
+    const {valid, capture, value} = previous.officePlace;
+    page.officePlace = {valid, value: capture ? capture() : value};
+  }
   const choices = officeChoices();
   const go = async key => {
     if (key === current) return;
