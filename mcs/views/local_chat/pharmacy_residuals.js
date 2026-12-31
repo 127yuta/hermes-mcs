@@ -1084,8 +1084,9 @@ function residualSplit(row, grid, rx, eligible) {
   const panel = el("div"), status = el("p", "", "hc-quiet", {role: "status"});
   const box = el("div", null, "", load, status, panel);
   box.style.overflowWrap = "anywhere";
-  let turn = 0, sameScope;
+  let turn = 0, sameScope, pauseFields;
   const reset = () => {
+    pauseFields = null;
     sameScope = null;
     turn++;
     panel.replaceChildren();
@@ -1096,13 +1097,10 @@ function residualSplit(row, grid, rx, eligible) {
     if (!sameScope) return;
     turn++;
     sameScope = null;
-    if (!panel.querySelector("input")) return reset();
-    // A pending choice is not an adoption. Keep what the operator has typed,
-    // but never allow a late comparison to reuse the previous answer.
-    panel.querySelector(".rx-inquiry-facts")?.remove();
-    panel.querySelector('[role="status"]')?.replaceChildren();
-    for (const action of panel.querySelectorAll("button")) action.disabled = true;
-    for (const input of panel.querySelectorAll("input")) if (input.type === "radio") input.disabled = true;
+    if (!pauseFields) return reset();
+    // Keep the typed days, but retire the answer, every offer and the comparison together.
+    pauseFields();
+    pauseFields = null;
     status.textContent = "入力した日数は未反映です。回答を再読み込みして確認してください。";
   };
   box.refresh = () => {
@@ -1159,14 +1157,14 @@ function residualSplit(row, grid, rx, eligible) {
         panel.replaceChildren(facts);
         status.textContent = "処方を短縮する薬だけ、変更後の日数を入力してください。空欄の薬は変更しません。交付量だけの調整には使いません。" +
           (item.category === "residual" ? " 変更する薬の手持ちと期間を確認し、回答後の扱いを選んでください。" : "");
-        residualSplitFields({row, grid, rx, sources, item, title, current, panel, load, changed, stale, prepared});
+        pauseFields = residualSplitFields({row, grid, rx, sources, item, title, current, panel, facts, load, changed, stale, prepared});
       };
     }
   };
   return box;
 }
 
-function residualSplitFields({row, grid, rx, sources, item, title, current, panel, load, changed, stale, prepared}) {
+function residualSplitFields({row, grid, rx, sources, item, title, current, panel, facts, load, changed, stale, prepared}) {
   const compare = el("button", "変更前後を比較", "button", {type: "button"});
   const result = el("div", null, "", {role: "status"});
   const form = panel.closest("form");
@@ -1281,6 +1279,12 @@ function residualSplitFields({row, grid, rx, sources, item, title, current, pane
       reveal();
     }
   };
+  return () => {
+    facts.remove();
+    invalidate();
+    for (const {offer} of fields) if (offer) offer.clear();
+    for (const action of panel.querySelectorAll("button")) action.disabled = true;
+  };
 }
 
 function residualSplitComparison(grid, rx, plan, days, periods) {
@@ -1370,7 +1374,7 @@ function residualDecisionFacts(basis, line, check) {
   if (!pending && !(["partial", "reflected"].includes(answer.status) && answer.version === version + 1)) return hold();
   return {pending, items: [el("p", null, null, el("strong", "訂正時の選択　" + residualActions[action])),
     el("p", residualPeriodText(choice)),
-    el("p", "照会" + id + "・第" + version + "版の回答　" + (pending ? "照会の反映は未記録" :
+    el("p", "提案・照会" + id + "・第" + version + "版の回答　" + (pending ? "提案・照会の反映は未記録" :
       answer.status === "partial" ? "一部反映の記録あり" : "反映の記録あり"))]};
 }
 
@@ -1461,7 +1465,8 @@ function residualCorrectionFacts(data, line, previous, reference) {
   }
   if (selection) facts.push(...selection.items);
   if (prior || check.prior_inquiry_id || decision)
-    facts.push(rxInquiryLinks(data, {...reference, id: check.prior_inquiry_id || decision?.inquiry_id}));
+    facts.push(rxInquiryLinks(data, {...reference, id: check.prior_inquiry_id || decision?.inquiry_id,
+      course: !check.prior_inquiry_id && !!decision}));
   add(line.days == null && line.times == null ? "処方日数" : "処方", days(line.days), line.times != null && line.times + "回分");
   if (check.original_days != null && check.original_days !== line.days) add("変更前の処方", days(check.original_days));
   if (check.prior_inquiry_id && !conflict) {
