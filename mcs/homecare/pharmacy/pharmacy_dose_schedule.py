@@ -28,7 +28,6 @@ _EXCLUDED_KINDS = frozenset({"prn", "topical", "injection", "other"})
 _EXCLUDED_FORMS = frozenset({"2", "3", "4", "5", "6", "9"})
 _EXCLUDED_INST_KINDS = frozenset({"injection", "injection_mix", "continuous_infusion", "narcotic_pca", "topical_mix"})
 _NON_DAILY = frozenset(p for p in SCHEDULE_PATTERNS if p not in ("daily", "prn_conditional"))
-_DAILY_MARKER = re.compile("毎日|連日")
 _HOURLY = re.compile(r"([0-9]+)時間(?:毎|ごと|おき|置き)")
 _PRINT_TARGET = r"(?:曜日|日付|服用日|患者名|氏名|服用量|薬品名)"
 _PACKAGING_ONLY = re.compile(
@@ -179,7 +178,7 @@ class _TextTimings:
         # 正式用法だけはマスタの時点判定と同じく、全角空白より後の投与方法を切り離す。
         compact = schedule_text.compact_text(text.split("　", 1)[0] if authoritative else text)
         # 用量や時刻の併記で文全体が読めなくても、明示された頻度は失わない。
-        if _DAILY_MARKER.search(compact):
+        if schedule_text.DAILY_MARKER.search(compact):
             self.daily = non_daily_code
         parsed = schedule_text.parse_daily_text(compact)
         if not parsed:

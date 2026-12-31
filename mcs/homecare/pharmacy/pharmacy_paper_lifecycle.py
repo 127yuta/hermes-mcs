@@ -961,8 +961,12 @@ def _paper_schedule_text_kinds(text, *, dose_range=True):
     if schedule_text.STOP.search(compact):
         kinds.add(("stop", compact))
     for part in schedule_text.clauses(compact):
-        if timed := schedule_text.course_timing(part):
-            kinds.add(("course_timings", timed[0]))
+        timed = schedule_text.course_timing(part)
+        dosing = timed[0] if timed else part
+        if schedule_text.DAILY_MARKER.search(dosing) and schedule_text.parse_daily_text(dosing):
+            kinds.add("daily")
+        if timed:
+            kinds.add(("course_timings", dosing))
             part = timed[1]
         if stated := schedule_text.stated_end(part):
             kinds.add(("end", stated))
@@ -1028,15 +1032,16 @@ def has_untranscribed_special_schedule(target, line, schedules, *, slots, ends=(
     needed = _paper_schedule_kinds(target, dose_range=line.get("line_kind") != "topical")
     if not needed:
         return False
+    if "daily" in needed:
+        # 交互量と漸減は服用量だけが変わる場合がある。段階の空白は日別の照合で確かめる。
+        if any(directions.spacing(line)) or any(
+                rule.get("status") not in ("none", "not_applicable")
+                and (rule.get("value") or {}).get("pattern") not in ("daily", "alternating", "titration")
+                for rule in schedules or ()):
+            return True
+        needed.remove("daily")
     for kind in tuple(needed):
         if isinstance(kind, tuple) and kind[0] == "course_timings":
-            if "毎日" in kind[1] or "連日" in kind[1]:
-                # 交互量と漸減は服用量だけが変わる場合がある。段階の空白は日別の照合で確かめる。
-                if any(directions.spacing(line)) or any(
-                        rule.get("status") not in ("none", "not_applicable")
-                        and (rule.get("value") or {}).get("pattern") not in ("daily", "alternating", "titration")
-                        for rule in schedules or ()):
-                    return True
             if not slots or not schedule_text.matches_course_timing(kind[1], slots, line.get("usage")):
                 return True
             needed.remove(kind)

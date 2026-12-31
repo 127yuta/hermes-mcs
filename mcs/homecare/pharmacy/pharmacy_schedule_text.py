@@ -88,6 +88,7 @@ def weekday_key(text):
     return None
 
 
+DAILY_MARKER = re.compile("毎日|連日")
 DAILY_COUNT_PREFIX = re.compile(r"(?:(?:1|一)日に?|毎日)([0-9]{1,2}|[一二三四五六七八九十]{1,3})回")
 DOSE_VERBS = tuple(prefix + verb for verb in (
     "服用してください", "内服してください", "飲んでください", "服用する", "内服する", "飲用する",

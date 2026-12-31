@@ -171,9 +171,15 @@ class PaperScheduleNoticeTests(TestCase):
                    for n in ("2", "1")]
         taper = [dict(amounts[0], starts_on="2027-01-04", ends_on="2027-01-12"),
                  dict(amounts[1], starts_on="2027-01-13", ends_on="2027-01-24")]
-        for source in ("paper", "supplement", "comment"):
+        for source in ("paper", "comma", "separate_fields", "supplement", "comment"):
             with self.subTest(source=source):
                 rx = _rx(note if source == "paper" else "")
+                original = rx["paper_origin"]["lines"][0]
+                if source == "comma":
+                    original["usage_supplements"][0]["text"] = "毎日朝食後、1/24まで"
+                if source == "separate_fields":
+                    original["usage"] = "連日朝食後"
+                    original["usage_supplements"][0]["text"] = "1/24まで"
                 row = rx["lines"][0]
                 row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28,
                            timings=["morning"], per_day=1, usage="1日1回朝食後")
