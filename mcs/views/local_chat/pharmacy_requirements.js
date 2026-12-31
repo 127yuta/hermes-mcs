@@ -101,8 +101,8 @@ function contactDocReader(patientId, readPart, rowOf = answer => answer.contact_
     bundled = false;
     const answer = await read(), row = answer && rowOf(answer);
     if (row) {
-      const inScope = requested || careScopeGuard();
-      contactDocAsked.set(row, () => revision === contactDocSaved(patientId) && inScope());
+      const inScope = requested || readPart.initialScope;
+      contactDocAsked.set(row, () => revision === contactDocSaved(patientId) && inScope?.());
     }
     return answer;
   };

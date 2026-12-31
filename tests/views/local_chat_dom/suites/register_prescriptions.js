@@ -1888,6 +1888,28 @@ async function checkContactDocLateReads() {
       for (const slot of slots()) assert.match(content(slot), /第3版は未交付/);
       assert.deepEqual(reads, [], "no extra contact document read");
       assert.deepEqual(h.posts, []);
+
+      // An omitted bundle page starts an individual read as A. No delivery slot exists there at actor change.
+      reset();
+      h.run("hcTurn")();
+      h.model.actor = 1;
+      state[1] = patient => ({...missing(patient), current_version: 2, label: "合成の第2版は未交付"});
+      const late = h.run("registerReads")(1, {patient: h.patient, register_focus: "work", register_entry: "records"}, () => true);
+      const split = await mount(1, late.read);
+      const pages = bundle(1), releasePlan = hold(PLANS);
+      delete pages[PLANS.slice(3)];
+      sandbox.patientApi = async () => ({patient: h.patient, register: pages});
+      await late.prepare();
+      await settle();
+      assert.deepEqual(reads, [PLANS]);
+      h.model.actor = 2;
+      state[1] = patient => ({...missing(patient), current_version: 3, label: "合成の第3版は未交付"});
+      for (const control of host.querySelectorAll(".actor-restricted")) control.refreshActor();
+      await settle();
+      await releasePlan();
+      assert.doesNotMatch(content(split.plan), /第2版は未交付/);
+      assert.match(content(split.plan), /第3版は未交付/);
+      assert.deepEqual(h.posts, []);
     } finally {sandbox.patientApi = originalApi; h.model.actor = 1;}
 
     // 1. The plans are read again while the delivery is being saved, and that answer arrives last.

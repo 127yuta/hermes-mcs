@@ -384,18 +384,20 @@ function registerReads(patientId, data, current) {
   const live = () => current() && scope() && hc.patient === patientId;
   async function load(apply) {
     if (!live()) return false;
-    const actor = hc.actor;
+    const actor = hc.actor, readerScope = careScopeGuard();
     const params = {patient: patientId, register: "1", register_focus: "rest"};
     if (data.register_entry) params.register_entry = data.register_entry;
     if (actor != null) params.actor = actor;
     const fresh = await patientApi("hc/patient", params, current.signal);
     if (!live()) return false;
-    if (actor !== hc.actor || !fresh?.register || fresh.clinical_restricted || fresh.patient?.patient_id !== patientId ||
+    if (!readerScope() || !fresh?.register || fresh.clinical_restricted || fresh.patient?.patient_id !== patientId ||
         fresh.patient.version !== version || fresh.history?.[0]?.link_id !== room ||
         JSON.stringify(fresh.mcs) !== JSON.stringify(data.mcs)) {
       throw new Error("患者情報が変わりました。入力内容を確認してから患者情報を更新してください。");
     }
     apply?.(fresh);
+    // A section missing from this bundle may still be awaiting its own first page after the operator changes.
+    read.initialScope = readerScope;
     delete read.deferRefresh;
     release(registerReader(fresh.register));
     return true;
