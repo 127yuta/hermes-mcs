@@ -244,9 +244,10 @@ function rxOrderReview(order, rx, diff, work, current, links, verified) {
   if (diff.changed) rows.unshift(["処方変更", "作業開始後に調剤内容が変更"]);
   if (!rows.length && diff.review_status === "review_required") rows.push(["指図", "確認が必要です"]);
   if (!rows.length && diff.review_status === "no_review_needed" && !diff.unavailable_sources.length) return null;
-  const edition = n => Number.isSafeInteger(n) && n > 0 ? "第" + n + "版" : "未取得";
+  const missing = acquisitionLabel("not_fetched");
+  const edition = n => Number.isSafeInteger(n) && n > 0 ? "第" + n + "版" : missing;
   box.append(el("div", null, "dispensing-line hc-quiet",
-    ["交付日 " + (rx.issued_on || "未取得"), "登録 " + edition(diff.versions.registered?.prescription_version),
+    ["交付日 " + (rx.issued_on || missing), "登録 " + edition(diff.versions.registered?.prescription_version),
       "現在 " + edition(rx.version), "作業開始 " + (start.locked ? edition(start.content_version) : "未固定")].map(text => el("span", text))));
   if (rows.length) {
     const {table, body} = rowTable(["対象", "変更・未確認"], {label: "指図の変更と未確認事項"});

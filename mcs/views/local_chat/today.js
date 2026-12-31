@@ -1686,10 +1686,11 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         if (signal?.aborted || !nav.isConnected) return;
         const buttons = [];
         const pending = [];
+        const failed = acquisitionLabel("fetch_failed");
         if (visitContacts) {
           const problem = visitContacts.querySelector(".read-problem");
           if (problem) {
-            buttons.push(metric("未確定の連絡", "取得失敗", "warn", "今日・明日の連絡が未確定の訪問（取得失敗）へ移動", () => reveal(visitContacts)));
+            buttons.push(metric("未確定の連絡", failed, "warn", `今日・明日の連絡が未確定の訪問（${failed}）へ移動`, () => reveal(visitContacts)));
           } else if (!visitContactsSettled && visitContacts.listed === null) {
             pending.push("未確定の連絡");
           } else if (!visitContacts.hidden && (visitContacts.listed?.size || 0) > 0) {
@@ -1700,7 +1701,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         if (contacts) {
           const problem = contacts.querySelector(".read-problem");
           if (problem) {
-            buttons.push(metric("連絡の返事待ち", "取得失敗", "warn", "連絡の返事待ち（取得失敗）へ移動", () => reveal(contacts)));
+            buttons.push(metric("連絡の返事待ち", failed, "warn", `連絡の返事待ち（${failed}）へ移動`, () => reveal(contacts)));
           } else if (!contactsSettled && contacts.hidden) {
             pending.push("連絡の返事待ち");
           } else if (!contacts.hidden) {
@@ -1713,7 +1714,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         }
         if (noticeState.jump) {
           if (noticeState.failed) {
-            buttons.push(metric("台帳のお知らせ", "取得失敗", "warn", "台帳のお知らせ（取得失敗）へ移動", noticeState.jump));
+            buttons.push(metric("台帳のお知らせ", failed, "warn", `台帳のお知らせ（${failed}）へ移動`, noticeState.jump));
           } else if (noticeState.count > 0) {
             const badge = `${noticeState.count}件${noticeState.partial ? "（一部未取得）" : ""}`;
             buttons.push(metric("要対応のお知らせ", badge, "warn", `要対応のお知らせ ${badge}へ移動`, noticeState.jump));

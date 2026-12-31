@@ -671,7 +671,7 @@ function rxChangeNavigation(form, context, navigation) {
     const line = (name, items) => {
       if (items.length) host.append(el("strong", name), el("div", null, "", items));
     };
-    const state = {not_fetched: "未取得", loading: "照合中", failed: "取得失敗"};
+    const state = {not_fetched: acquisitionLabel("not_fetched"), loading: "照合中", failed: acquisitionLabel("fetch_failed")};
     if (Object.hasOwn(state, result.status)) {
       line("調剤・服用", [el("span", state[result.status], "hc-quiet")]);
       return;

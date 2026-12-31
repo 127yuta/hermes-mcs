@@ -608,7 +608,7 @@ function rxSavedEvidence(item, data) {
     other_prescription: "別の処方・版", unidentified: "対応未確認", latest_is_other_temporary: "直近の臨時とは別",
     temporary_order_unknown: "臨時との順序は未確認"};
   const fields = {days: "日数", quantity: "数量", times: "回数", dose: "1回量"};
-  const states = {blank: "空欄", unfetched: "未取得", unconfirmed: "未確認"};
+  const states = {blank: "空欄", unfetched: acquisitionLabel("not_fetched"), unconfirmed: "未確認"};
   const reasons = {no_base: "原指示を確認できません", no_input: "入力を確認できません",
     type_mismatch: "形式が異なります", value_conflict: "記録が一致しません"};
   const title = {manual_only: "手入力のみ", notebook_only: "電子お薬手帳QRの調剤記録のみ"}[item.input_path];
