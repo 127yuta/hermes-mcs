@@ -11,6 +11,30 @@ _STATUS = {"failed": "比較または見通しの取得に失敗", "not_fetched"
            "new_patient": "新患のため比較元なし", "temporary_only": "臨時薬のみ", "disabled": "見通しを停止中", "expired": "版が失効。再取得が必要です", "denied": "閲覧できません", "unknown": "根拠を確認できません"}
 _PACK = {"one_pack": "一包化", "separate": "別包"}
 _END_LABELS = {"stop": "中止", "switch": "切替前の薬"}
+_ZERO_UNKNOWN = (("scope_unknown", "前回の調整範囲を確認"), ("unreadable", "前回の処方を読み取れません"),
+                 ("source_changed", "元の処方が変わっています"), ("previous_changed", "前回の処方版が変わっています"),
+                 ("answer_changed", "照会結果が変わっています"), ("period_unknown", "前回の期間を確認"),
+                 ("continuation_unknown", "継続予定か確認"), ("product_unknown", "薬の対応を確認"),
+                 ("decision_unknown", "中止や移行の確定を確認"), ("origin_unknown", "調整の根拠を確認"))
+_ZERO_END = (("latest_stop", "中止"), ("stop", "中止"), ("switch", "切替"), ("replace", "差替"), ("transfer", "移行"), ("ended", "終了"))
+
+
+def _zero_dispense_text(item, cls, reasons, timing):
+    """前回非交付の候補を、明示根拠・未確定範囲・解決済み理由へ分けて短く示す。"""
+    slot = TIMING_WORDS.get(timing, timing) if timing else ""
+    prefix = f"{slot}は" if slot else ""
+    if cls == outlook.ENDS_THIS_TIME:
+        for reason, label in _ZERO_END:
+            if reason in reasons:
+                return f"{prefix}前回の{label}を確認", "次回の追加なし"
+        return f"{prefix}前回の調整結果を確認", "次回の追加なし"
+    if (cls == outlook.NEEDS_RECHECK and "zero_dispense_previous_not_dispensed" in reasons
+            and item.get("basis", {}).get("evidence_count")):
+        return "前回は残薬で交付なし", "次回は自動追加せず確認"
+    for reason, label in _ZERO_UNKNOWN:
+        if reason in reasons:
+            return f"{prefix}{label}", "次回は自動追加せず確認"
+    return f"{prefix}前回の調整根拠を確認", "次回は自動追加せず確認"
 
 
 def _key(value, patient):
@@ -136,7 +160,7 @@ def _project(draft, summary, result, evidence, changes):
         for timing in dict.fromkeys(timings):
             target = dict(position=stored, drug_name=item["drug_name"], timing=timing, source_ref=item["source_ref"])
             if pos is None:
-                instruction, condition = "前回非交付", "次回は自動追加せず確認"
+                text, condition = _zero_dispense_text(item, cls, reasons, timing)
             else:
                 instruction = _instruction(draft, pos, timing, reasons, changes)
                 condition = "次回は要確認"
@@ -147,8 +171,8 @@ def _project(draft, summary, result, evidence, changes):
                     condition = f"次回は同じ構成なら{future}が候補"
                 elif cls == outlook.ENDS_THIS_TIME:
                     condition = "次回の追加なし"
-            slot = TIMING_WORDS.get(timing, timing or "時点不明")
-            text = f"今回の{slot}は{instruction}" if pos is not None else f"{slot}は前回非交付"
+                slot = TIMING_WORDS.get(timing, timing or "時点不明")
+                text = f"今回の{slot}は{instruction}"
             current.append({**target, "text": f"{text}。{condition}"})
             if ready:
                 extra = {key: item[key] for key in ("transfer_on", "transfer_evidence") if key in item}

@@ -61,6 +61,34 @@ class DisclosureTest(unittest.TestCase):
         self.draft["medication_changes"] = changes
         return self.opened(**kw)
 
+    def zero_inputs(self, adjust=None, line_update=None, source_update=None, decisions=()):
+        self.draft = course(4, [drug("合成C", 3, started_on="2026-04-01")], [])
+        f = drug("合成F", 6, started_on="2026-02-01")
+        f.update(line_update or {})
+        b = drug("合成B", 2, started_on="2026-02-01")
+        src, prev = course(10, [f, b], []), course(11, [b], [])
+        src["issued_on"], prev["issued_on"] = "2026-02-01", "2026-03-01"
+        src.update(source_update or {})
+        record = dict(patient_id=7, authorized=True, source_prescription_id=10, source_prescription_version=1,
+                      source_position=1, prescription_id=11, prescription_version=1, adjustment_id=4, version=1,
+                      category="residual", outcome="not_dispensed", role="continue", scope="linked", cancelled_at=None)
+        record.update(adjust or {})
+        return dict(prescriptions=[src, prev], adjustments=[record], decisions=list(decisions)), prev
+
+    @staticmethod
+    def zero_decision(relation):
+        return dict(patient_id=7, authorized=True, source_prescription_id=10, source_prescription_version=1,
+                    source_position=1, prescription_id=11, prescription_version=1, version=1, relation=relation,
+                    confirmation="confirmed", scope="linked", cancelled_at=None)
+
+    def zero_view(self, **kw):
+        inputs, prev = self.zero_inputs(**kw)
+        return self.opened(previous=prev, zero_dispense_inputs=inputs)
+
+    @staticmethod
+    def zero_rows(view, key="current"):
+        return [row for row in view[key] if row["position"] is None]
+
     def assert_change_recheck(self, view, index=2):
         self.assertIn("変更要確認。次回は要確認", view["current"][index]["text"])
         row = view["details"][index]
@@ -187,7 +215,63 @@ class DisclosureTest(unittest.TestCase):
         self.assertFalse(d["period_confirmed"])
         self.assertTrue(follow["confirmation_only"])
         self.assertEqual((follow["drug_name"], follow["timing"]), ("合成F", "morning"))
-        self.assertIn("前回非交付", view["current"][-1]["text"])
+        self.assertIn("残薬で交付なし", view["current"][-1]["text"])
+
+    def test_zero_dispense_projection_uses_explicit_evidence_only(self):
+        inputs, prev = self.zero_inputs()
+        args = dict(previous=prev, zero_dispense_inputs=inputs)
+        closed = self.read(**args)
+        self.assertFalse(closed["expanded"])
+        view = self.read(expanded=True, **args)
+        rows = self.zero_rows(view)
+        self.assertEqual([row["text"] for row in rows],
+                         ["前回は残薬で交付なし。次回は自動追加せず確認", "前回は残薬で交付なし。次回は自動追加せず確認"])
+        moved = self.read("registration", **args)
+        self.assertEqual((moved["current"], moved["details"]), (view["current"], view["details"]))
+        detail = self.zero_rows(view, "details")[0]
+        self.assertEqual((detail["label"], detail["classification"]), ("次回要確認", disclosure.outlook.NEEDS_RECHECK))
+        self.assertEqual(detail["reasons"].count("zero_dispense_previous_not_dispensed"), 1)
+        self.assertNotIn("前回非交付", str(view))
+
+    def test_zero_dispense_unknown_scope_is_not_called_not_dispensed(self):
+        view = self.zero_view(adjust={"scope": "unknown"})
+        rows = self.zero_rows(view)
+        self.assertEqual([row["text"] for row in rows],
+                         ["朝は前回の調整範囲を確認。次回は自動追加せず確認", "夕は前回の調整範囲を確認。次回は自動追加せず確認"])
+        detail = self.zero_rows(view, "details")[0]
+        self.assertEqual((view["status"], detail["classification"]), ("unknown", disclosure.outlook.INSUFFICIENT_BASIS))
+        self.assertIn("scope_unknown", detail["reasons"])
+        self.assertNotIn("交付なし", str(rows))
+
+    def test_zero_dispense_without_a_timing_does_not_invent_one(self):
+        view = self.zero_view(line_update={"timings": []})
+        rows = self.zero_rows(view)
+        self.assertEqual(len(rows), 1)
+        self.assertIsNone(rows[0]["timing"])
+        self.assertEqual(rows[0]["text"], "前回は残薬で交付なし。次回は自動追加せず確認")
+        self.assertNotIn("時点不明", str(view))
+        unknown = self.zero_view(adjust={"scope": "unknown"}, line_update={"timings": []})
+        self.assertEqual(self.zero_rows(unknown)[0]["text"], "前回の調整範囲を確認。次回は自動追加せず確認")
+
+    def test_zero_dispense_unreadable_and_changed_versions_keep_the_actual_state(self):
+        unreadable = self.zero_view(source_update={"original_read": False})
+        self.assertIn("前回の処方を読み取れません", self.zero_rows(unreadable)[0]["text"])
+        changed = self.zero_view(source_update={"voided_at": "2026-03-01T00:00:00"})
+        self.assertIn("元の処方が変わっています", self.zero_rows(changed)[0]["text"])
+        for view in (unreadable, changed):
+            self.assertNotIn("交付なし", str(self.zero_rows(view)))
+
+    def test_zero_dispense_resolved_reasons_are_not_called_not_dispensed(self):
+        for relation, label in (("stop", "中止"), ("switch", "切替"), ("replace", "差替"), ("transfer", "移行")):
+            with self.subTest(relation=relation):
+                view = self.zero_view(decisions=[self.zero_decision(relation)])
+                row = self.zero_rows(view)[0]
+                detail = self.zero_rows(view, "details")[0]
+                self.assertEqual(row["text"], f"朝は前回の{label}を確認。次回の追加なし")
+                self.assertEqual((detail["label"], detail["classification"]), ("今回で終了", disclosure.outlook.ENDS_THIS_TIME))
+                self.assertNotIn("交付なし", row["text"])
+        ended = self.zero_view(line_update={"ended_on": "2026-02-20"}, source_update={"prescription_kind": "temporary"})
+        self.assertIn("前回の終了を確認。次回の追加なし", self.zero_rows(ended)[0]["text"])
 
     def test_late_response(self):
         old = self.slot.begin()
