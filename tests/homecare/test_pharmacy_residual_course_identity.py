@@ -13,6 +13,24 @@ import test_pharmacy_residual_course_session as session
 A, B = partition.A, partition.B
 SHARED = ("setUp", "ok", "ledger", "reading", "refused", "stored", "evidence", "decisions", "register",
           "answer_21_days", "course", "choice", "split")
+# A の服用を毎日と確かめられなくする備考と、期間内の 1/5〜8 だけの日程指示。
+CONDITIONAL_NOTES = ("不定期", "デイサービスの日のみ服用")
+INSIDE = ("2027-01-05", "2027-01-08")
+# 対照。服薬の条件ではない備考と、服用全体の始まる前や終わった後の日程指示。
+PLAIN_NOTE = "受診は不定期"
+BEFORE, AFTER = ("2026-12-20", "2027-01-03"), ("2027-02-01", "2027-02-05")
+ORDERS = ("非連日", "未確認")
+
+
+def _schedule(position, kind, starts_on, ends_on):
+    """指定の行の日程指示。「未確認」は内容を確かめていない指示。"""
+    item = {"kind": "schedule", "targets": [{"scope": "line", "number": position}], "origin": {"kind": "manual"},
+            "status": "confirmed", "starts_on": starts_on, "ends_on": ends_on,
+            "value": {"pattern": "every_other_day"}}
+    if kind == "未確認":
+        del item["value"]
+        item["status"] = "unknown"
+    return item
 
 
 def _line(drug, rp, **changes):
@@ -33,13 +51,18 @@ class ResidualCourseIdentity(TestCase):
         body["expected_digest"] = self.reading("薬剤師", "prescription.preview", body)["digest"]
         saved = self.ok("薬剤師", "prescription.update", body)["record"]
         self.assertEqual([row["drug_name"] for row in saved["lines"]], [A, B])
+        self.at_save = self.read_decisions()[1]
         return saved
 
-    def correct(self, lines):
+    def correct(self, lines, instructions=()):
         body = {"id": self.rx["prescription_id"], "expected_version": self.stored()["version"],
-                "values": {"lines": lines, "prep_groups": [], "mixes": []}}
+                "values": {"lines": lines, "prep_groups": [], "mixes": [], "instructions": list(instructions)}}
         body["expected_digest"] = self.reading("薬剤師", "prescription.preview", body)["digest"]
         return self.ok("薬剤師", "prescription.update", body)["record"]
+
+    def chosen(self):
+        """保存直後の A の選択。"""
+        return self.at_save.get(1, {})
 
     def read_decisions(self):
         """読み直しは何も書かない(reading が全表を照合する)。行の番号ごとの照合行と選択を返す。"""
@@ -157,6 +180,76 @@ class ResidualCourseIdentity(TestCase):
         self.assert_review(rows, decisions, 1)
         self.assertEqual((rows[2]["planned_days"], rows[2]["started_on"], rows[2]["ended_on"]), planned_b)
         self.assertEqual(self.stored()["lines"], corrected["lines"])
+
+    # ---- 行の日数と量を変えずに、服用する日が変わる訂正 ----
+    def correct_one(self, position, *, note=None, order=None, dates=INSIDE):
+        """A(1行目)か B(2行目)だけに、備考か日程指示を足す。日数、期間、量は変えない。"""
+        saved = self.choose({1: "residual_first"})
+        lines = [_line(drug, drug["rp_no"], **({"comment": note} if note and pos == position else {}))
+                 for pos, drug in enumerate(saved["lines"], 1)]
+        return saved, self.correct(lines, [_schedule(position, order, *dates)] if order else ())
+
+    def use_seven_days(self, corrected):
+        """薬剤師が手持ち14錠(7日分)の使用を試算して記録する。入力した量は残る。開始日と終了日の案を返す。"""
+        body = {"item_key": self.stock["item_key"], "expected_version": self.stock["version"],
+                "prescription": corrected["prescription_id"], "prescription_version": corrected["version"],
+                "line_no": 1, "used_quantity": 14}
+        plan = self.reading("薬剤師", "residual.preview", body)["plan"]
+        used, = self.ok("薬剤師", "residual.use", body)["record"]["uses"]
+        for found in (plan, used):
+            self.assertEqual(found["used_quantity"], 14)
+        self.assertEqual((used["started_on"], used["suggested_end"]), (plan["started_on"], plan["suggested_end"]))
+        self.assertEqual(self.stored()["lines"], corrected["lines"])
+        return plan["started_on"], plan["suggested_end"]
+
+    def assert_a_held(self, saved, corrected):
+        rows, decisions = self.read_decisions()
+        with self.subTest("Aの予定"):
+            self.assert_review(rows, decisions, 1)
+        with self.subTest("B"):
+            self.assertNotIn(2, decisions)
+            self.assertEqual((rows[2]["planned_days"], rows[2]["started_on"], rows[2]["ended_on"]),
+                             (28, session.DAY, session.END))
+            self.assertEqual(corrected["lines"][1], saved["lines"][1])
+        with self.subTest("手持ちの使用案"):
+            self.assertEqual(self.use_seven_days(corrected), (None, None))
+
+    def assert_a_kept(self, expected, corrected):
+        rows, decisions = self.read_decisions()
+        with self.subTest("Aの予定"):
+            self.assert_selected(rows, decisions, 1, expected, "residual_first")
+        with self.subTest("手持ちの使用案"):
+            self.assertEqual(self.use_seven_days(corrected), (session.DAY, "2027-01-10"))
+
+    def test_a_conditional_note_on_the_chosen_drug_holds_its_plan_and_dates(self):
+        for note in CONDITIONAL_NOTES:
+            with self.subTest(note=note):
+                self.setUp()
+                self.assert_a_held(*self.correct_one(1, note=note))
+
+    def test_a_schedule_inside_the_course_of_the_chosen_drug_holds_its_plan_and_dates(self):
+        for order in ORDERS:
+            with self.subTest(order=order):
+                self.setUp()
+                self.assert_a_held(*self.correct_one(1, order=order))
+
+    def test_the_same_change_on_the_other_drug_keeps_the_choice(self):
+        changes = [{"note": note} for note in CONDITIONAL_NOTES] + [{"order": order} for order in ORDERS]
+        for change in changes:
+            with self.subTest(**change):
+                self.setUp()
+                saved, corrected = self.correct_one(2, **change)
+                self.assert_a_kept(self.chosen(), corrected)
+                self.assertEqual(corrected["lines"][0], saved["lines"][0])
+
+    def test_a_note_or_schedule_that_does_not_touch_the_course_keeps_the_choice(self):
+        changes = [{"note": PLAIN_NOTE}] + [{"order": order, "dates": dates}
+                                            for order in ORDERS for dates in (BEFORE, AFTER)]
+        for change in changes:
+            with self.subTest(**change):
+                self.setUp()
+                _, corrected = self.correct_one(1, **change)
+                self.assert_a_kept(self.chosen(), corrected)
 
 
 for _name in SHARED:
