@@ -189,6 +189,8 @@ HOMECARE_ERROR_CODES = frozenset({
     "bad_project_ids", "bad_route_data", "bad_transition", "billing_on_hold", "block_size_must_be_positive", "coverage_migration_pending", "episode_closed",
     "invalid_cooperation_history", "invalid_packaging", "invalid_period", "no_applicable_rule", "not_available", "notify_level_changed", "route_busy",
     "route_plan_expired", "route_timeout", "unknown_output_kind", "urgent_already_booked", "version_conflict", "visit_settled", "visit_warnings_changed",
+    "ambiguous_source", "bad_previous", "bad_previous_position", "duplicate_transfer", "inquiry_conflict",
+    "invalid_evidence", "invalid_packet_target", "unreadable_lines",
 })
 UPDATE_ERROR_CODES = frozenset({
     "agreed_on_required", "agreed_with_required", "developer_login_invalid", "invalid_notices_document", "model_lock_missing",
