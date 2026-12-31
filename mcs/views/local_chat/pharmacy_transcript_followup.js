@@ -717,7 +717,7 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
   );
   panel.append(addDetails);
 
-  // 用件ごとの未記録のメモ。別の担当の更新で質問の番号が変わっても、同じ用件へ引き継ぐ。
+  // 書きかけのメモは残す。対象の質問が入れ替わったら、選び直すまで記録しない。
   const noteDrafts = new Map();
   const topicOf = item => item.topic_key || item.question_id;
   // 表示中の質問。読み直す前の内訳・候補が後から届いても、ここに無ければ使わない。
@@ -788,7 +788,9 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
   function questionEntry(item, topic) {
     const section = el("section", null, "document-check");
     const count = item.merged_question_ids?.length || 1;
-    let chosen = [item];
+    const draft = noteDrafts.get(topic);
+    const reselect = draft && (draft.ids.length !== 1 || draft.ids[0] !== item.question_id);
+    let chosen = reselect ? [] : [item];
     const live = () => guard() && shown.get(topic) === entry;
     const methodText = row => row.method_label || TRANSCRIPT_FOLLOWUP_QUESTION_METHODS[row.method] || row.method;
     const stateText = row => row.state_label || TRANSCRIPT_FOLLOWUP_QUESTION_STATES[row.state] || row.state;
@@ -831,11 +833,13 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
     function drawMembers(data, body, title, lead) {
       const rows = data?.items || [];
       // 開くまでに別の担当が更新していたら、古い代表のまま選ばせない。
-      if (rows.length < 2 || !rows.some(row => row.question_id === item.question_id)) return changed(lead);
-      const picked = new Set([item.question_id]);
+      const ids = new Set(rows.map(row => row.question_id));
+      if (rows.length !== count || ids.size !== count || !ids.has(item.question_id) ||
+          !item.merged_question_ids.every(id => ids.has(id))) return changed(lead);
+      const picked = new Set(chosen.map(row => row.question_id));
       body.replaceChildren(el("p", "一緒に記録する質問を選んでください。選ばなかった質問は変わりません。", "hc-quiet"),
         ...rows.map(row => {
-          const box = el("input", null, "", {type: "checkbox", checked: row.question_id === item.question_id});
+          const box = el("input", null, "", {type: "checkbox", checked: picked.has(row.question_id)});
           box.onchange = () => {
             if (entry.waiting()) {
               box.checked = !box.checked;  // 結果を確かめている間は、送った対象を変えない
@@ -844,6 +848,7 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
             if (box.checked) picked.add(row.question_id);
             else picked.delete(row.question_id);
             chosen = rows.filter(each => picked.has(each.question_id));
+            if (noteDrafts.has(topic)) keepNote();
             showChosen();
           };
           const own = [
@@ -858,6 +863,7 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
     }
 
     const evidence = detailBox("関連する連絡記録（未照合）", "question-evidence", "連絡記録を読み込めませんでした。", (data, body, title) => {
+      if (data?.question_id !== item.question_id) return changed();
       const {checked, candidates} = data;
       const found = candidates.length ? `候補あり ${candidates.length}件` : "候補なし";
       title.textContent = `関連する連絡記録（${checked.omitted ? "一部だけ照合・" : ""}${found}）`;
@@ -872,7 +878,8 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
     });
 
     const noteCtrl = followupInput("確認結果メモ（任意）", "resolution_note", {maxLength: 200});
-    const keepNote = () => noteDrafts.set(topic, {text: noteCtrl.input.value, question: item.question_summary});
+    const keepNote = () => noteDrafts.set(topic, {text: noteCtrl.input.value, question: item.question_summary,
+      ids: chosen.map(row => row.question_id)});
     noteCtrl.input.oninput = keepNote;
     const rowStatus = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
     const actions = [["回答済みを記録", "answered", "button button-primary"], ["一部回答を記録", "partial", "button"],
@@ -890,8 +897,13 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
         : `記録の対象：この1件（元訪問 ${[row.source_visit_date, methodText(row), stateText(row)].join(" ・ ")}${row.reason ? ` ・ 理由：${row.reason}` : ""}）`;
     }
     // 更新された質問は記録せず、メモを残して最新の一覧から選び直してもらう。内訳を開き直すのは、断られた記録の後の1回だけ。
-    const changed = (lead = "", reopen = null) => load(
-      `${lead}ほかの操作で質問が更新されたため、最新の内容を読み直しました。${count > 1 ? "記録の対象を選び直してください。" : ""}`, reopen && {topic: reopen, lead});
+    function changed(lead = "", reopen = null) {
+      chosen = [];
+      keepNote();
+      showChosen();
+      return load(`${lead}ほかの操作で質問が更新されたため、最新の内容を読み直しました。記録の対象を選び直してください。`,
+        reopen && {topic: reopen, lead});
+    }
 
     const submission = followupSubmission({
       root: section, buttons: actions, status: rowStatus, guard, verb: "記録",
@@ -912,12 +924,11 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
       },
       async onRejected(error) {
         if (error?.code !== "version_conflict") return;
-        keepNote();
         await changed("記録していません。", topic);
       },
     });
     function record(state) {
-      if (!submission.canStart() || !chosen.length) return;
+      if (!live() || !submission.canStart() || !chosen.length) return;
       const lead = chosen.find(row => row.question_id === item.question_id) || chosen[0];
       const targetVisitId = state === "carried_over" ? null : (targetVisit?.visit_id || lead.target_visit_id || null);
       return submission.send({
@@ -950,6 +961,18 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
       if (meta) section.append(el("p", meta, "hc-quiet"));
       if (item.reason) section.append(el("p", `理由：${item.reason}`, "hc-quiet"));
       section.append(evidence.box);
+      if (reselect) {
+        const confirm = el("p", "記録する前に、残った質問とメモを確認してください。", "state-note",
+          el("button", "この質問を選ぶ", "button", {type: "button", onclick: () => {
+            if (!live()) return;
+            chosen = [item];
+            keepNote();
+            showChosen();
+            confirm.remove();
+            noteCtrl.input.focus();
+          }}));
+        section.append(confirm);
+      }
     }
     section.append(noteCtrl.node, el("div", null, "hearing-actions", ...actions), rowStatus);
     showChosen();

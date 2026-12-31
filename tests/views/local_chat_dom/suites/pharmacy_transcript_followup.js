@@ -621,6 +621,9 @@ async function checkGroupedQuestionConflictKeepsTheNoteForAnotherChoice() {
     assert.match(content(h.panel), /記録していません。ほかの操作で質問が更新されたため、最新の内容を読み直しました。記録の対象を選び直してください/);
     assert.equal(h.note().value, "未保存のメモ");
     assert.deepEqual(h.reads.at(-1), {part: "question-members", patient: 7, target_visit: 42, record_id: 305});
+    assert.ok(button(h.panel, "回答済みを記録").disabled);
+    assert.match(content(h.panel), /記録の対象を選んでください/);
+    h.choose(0, true);
     assert.match(content(h.panel), /記録の対象：この1件/);
     h.members = [];
     await h.press("回答済みを記録");
@@ -634,6 +637,23 @@ async function checkGroupedQuestionConflictKeepsTheNoteForAnotherChoice() {
     await h.press("回答済みを記録");
     assert.doesNotMatch(content(h.panel), /記録していないメモ/, "an emptied note is not a note to keep");
   });
+  await withQuestions(async h => {
+    h.write("301だけのメモ");
+    h.save = versionConflict;
+    h.members = [MEMBERS[1]];
+    await h.press("回答済みを記録");
+    assert.equal(h.note().value, "301だけのメモ");
+    for (const label of ["回答済みを記録", "一部回答を記録", "次回へ持越す"]) {
+      assert.ok(button(h.panel, label).disabled);
+      await h.press(label);
+    }
+    assert.equal(h.posts.length, 1, "残った別の質問へ自動でメモを付けない");
+    await h.press("この質問を選ぶ");
+    h.save = null;
+    h.write("300について確認");
+    await h.press("一部回答を記録");
+    assert.deepEqual([h.posts[1].supersedes, h.posts[1].resolution_note], [300, "300について確認"]);
+  });
 }
 
 // 読み直した後も競合が続くとき、開き直しは1回で止め、選び直しは人に任せる。
@@ -642,6 +662,7 @@ async function checkRepeatedQuestionConflictStopsAfterOneReopening() {
     "競合": versionConflict,
     "件数不足": () => ({items: [MEMBERS[0]]}),
     "代表なし": () => ({items: MEMBERS.map(row => ({...row, question_id: row.question_id + 90}))}),
+    "別の行に入替": () => ({items: [MEMBERS[0], {...MEMBERS[1], question_id: 299}]}),
   };
   for (const [name, answer] of Object.entries(answers)) {
     for (const refused of [true, false]) await withQuestions(async h => {
@@ -664,6 +685,7 @@ async function checkRepeatedQuestionConflictStopsAfterOneReopening() {
       delete h.answers["question-members"];
       h.save = null;
       await openDetails(h.panel, /同じ質問 2件/);
+      h.choose(0, true);
       h.choose(1, true);
       await h.press("回答済みを記録");
       assert.deepEqual([h.posts.at(-1).supersedes_ids, h.posts.at(-1).resolution_note], [[301, 300], "未保存のメモ"], name);
@@ -704,6 +726,13 @@ async function checkQuestionWithUnknownOutcomeIsCheckedBeforeResending() {
 }
 
 async function checkQuestionEvidenceStatesAndLateAnswers() {
+  await withQuestions(async h => {
+    h.answers["question-evidence"] = () => ({...CONTACT_FOUND, question_id: 300});
+    await openDetails(h.panel, /関連する連絡記録（未照合）/);
+    assert.doesNotMatch(content(h.panel), /候補あり/);
+    assert.match(content(h.panel), /質問が更新された/);
+    assert.equal(h.posts.length, 0);
+  });
   await withQuestions(async h => {
     h.answers["question-evidence"] = () => ({...CONTACT_FOUND, candidates: []});
     await openDetails(h.panel, /関連する連絡記録（未照合）/);

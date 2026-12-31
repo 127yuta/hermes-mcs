@@ -1763,6 +1763,21 @@ def test_a_changed_or_unrelated_question_refuses_the_whole_answer(tmp_path):
         db.close()
 
 
+def test_a_cancelled_source_visit_refuses_single_and_grouped_answers(tmp_path):
+    db, _ = _connect_db(tmp_path, "question-cancelled.db")
+    try:
+        group = _grouped_questions(db)
+        first, second = group.asked
+        visits.update(db, kit.REGISTRY, group.days[0], {"status": "cancelled"}, expected_version=1, actor=group.actor)
+        before = _question_rows(db), db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
+        for source, lead, others in ((0, first, None), (1, second, [second, first])):
+            with pytest.raises(ValueError, match="visit_cancelled"):
+                group.save("refused", **group.sources[source], state="answered", supersedes=lead, supersedes_ids=others)
+            assert (_question_rows(db), db.execute("SELECT count(*) FROM audit_events").fetchone()[0]) == before
+    finally:
+        db.close()
+
+
 def test_questions_with_different_summaries_are_never_answered_together(tmp_path):
     db, _ = _connect_db(tmp_path, "question-summaries.db")
     try:
@@ -1850,8 +1865,11 @@ def test_question_details_are_read_from_the_ledger_only_when_opened(tmp_path):
 
         # 画面が送る項目は、登録済みの問い合わせ項目だけにする。
         assert set(evidence) | {"operation_id"} <= pharmacy_http.ROUTES.read_fields["transcript-followup"]
-        # 先に回答された質問から開いても、今の行だけを返す。
+        # 照合は指定した質問に限る。内訳は選び直すために最新の行を返す。
+        assert followup.read(db, {**evidence, "record_id": str(first)}, group.ctx)["question_id"] == first
         group.save("done", **group.sources[1], state="answered", supersedes=second)
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            followup.read(db, evidence, group.ctx)
         assert [row["question_id"] for row in
                 followup.read(db, {"part": "question-members", **params}, group.ctx)["items"]] == [first]
         # 質問の番号は、同じ患者・対象の訪問の範囲で開く読取りだけが受け付ける。

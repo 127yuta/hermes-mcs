@@ -2612,6 +2612,7 @@ def save_next_question_tx(
                 raise records.InvalidFields(["supersedes_ids"])
             if member["state"] == "answered":
                 raise Conflict("version_conflict")
+            _load_visit(db, patient_id, member["source_visit_id"])
             members.append(member)
     elif state == "open":
         # 同一用件の重複登録防止（同一患者・元訪問で、同じ用件の未完了行があれば返す）
@@ -2829,14 +2830,14 @@ def question_evidence(db, registry, **scope) -> dict:
     MCSの返信と処方の変更は、範囲を決めて読める経路がないため照合せず、``unchecked`` で伝える。
     """
     rows = _same_topic_questions(db, **scope)
-    if not rows:
+    if not any(row["question_id"] == scope["question_id"] for row in rows):
         raise Conflict("version_conflict")
     since = min(row["source_visit_date"] for row in rows)
     history = contacts.for_patient(db, registry, scope["patient_id"])
     logs = {row["contact_id"]: row for thread in history["items"] for row in thread["rows"]
             if row["memo"] and not row["reversed"] and row["contacted_at"][:10] >= since}
     found = reconcile_question_candidates(
-        db, patient_id=scope["patient_id"], question_id=rows[0]["question_id"],
+        db, patient_id=scope["patient_id"], question_id=scope["question_id"],
         contact_logs=[{"contact_id": key, "memo": row["memo"]} for key, row in sorted(logs.items(), reverse=True)],
     )
     shown = ("contacted_at", "recipient_name", "channel_label", "direction_label", "result_label", "actor_name", "memo")
