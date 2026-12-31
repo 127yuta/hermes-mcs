@@ -657,12 +657,11 @@ function buildAudioManagerPanel(options = {}) {
     const resume = pendingPlace;
     const {signal, current: stillCurrent} = listReads.begin(isAlive);
     if (!append) topStatus.textContent = "録音の一覧を読み込んでいます…";
-    const query = {limit: listLimit};
+    const query = scopeParams({limit: listLimit});
     if (contextSelect.value) query.context = contextSelect.value;
     if (stateSelect.value) query.state = stateSelect.value;
     if (Number.isSafeInteger(Number(initialPatient)) && Number(initialPatient) > 0) query.patient = Number(initialPatient);
     if (appliedQuery.trim()) query.q = appliedQuery.trim();
-    if (typeof patientFilter === "function") Object.assign(query, patientFilter());
 
     try {
       // Re-read only as far as the page that held the selection. Do not open

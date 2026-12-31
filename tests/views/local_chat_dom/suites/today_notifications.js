@@ -649,6 +649,9 @@ async function checkCareSearch() {
     await realApi("search-all", {q: query, group: "all", scope: "home", actor: 8});
     assert.equal(sent.url, "api/search-all?group=all&scope=home&actor=8");
     assert.equal(decodeURIComponent(sent.options.headers["X-MCS-Search"]), query);
+    await realApi("hc/audio-recordings", {scope: "mine", actor: 8, q: query, offset: 50});
+    assert.equal(sent.url, "api/hc/audio-recordings?scope=mine&actor=8&offset=50&search=1");
+    assert.equal(decodeURIComponent(sent.options.headers["X-MCS-Search"]), query);
     sandbox.workspaceFetch = previous.workspaceFetch;
     run('hc.actor = 8; hc.enabled = true; hc.readOnly = false; hc.resident = false; hc.scope = "home"; hc.scopeResolved = {patients: [3], projects: [101]}');
     const tool = run("careSearchSection(() => true)");

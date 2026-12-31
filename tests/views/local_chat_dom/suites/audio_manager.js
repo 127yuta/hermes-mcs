@@ -943,6 +943,7 @@ async function checkAudioOfficeReturn() {
       await open("recordings");
       assert.equal(field("患者検索").value, "");
       assert.equal(lists.at(-1).patient, undefined);
+      if (change.scope) assert.deepEqual(lists.at(-1), {scope: "mine", actor: 1, offset: 0, limit: 50});
       for (const key of Object.keys(change)) hc[key] = before[key];
     }
     waitDetail = true;
