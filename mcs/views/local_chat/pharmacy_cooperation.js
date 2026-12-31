@@ -104,9 +104,14 @@ function coopCaseForm(patientId, record, onSaved, prepare = null) {
   const shaped = record ? {...record,
     physician_requested: record.physician_requested == null ? "unknown" : record.physician_requested ? "yes" : "no",
     base_amount: record.base_amount ?? "", transport_amount: record.transport_amount ?? 0, rate_percent: record.rate_percent ?? 150} : null;
+  const write = coopWrite("case", "case_id", coopCaseValues);
   const form = recordForm("cooperation-case", COOP_CASE_FORM, shaped, onSaved, {
     fixed: {patient_id: patientId}, createLabel: "代行案件を登録", prepare,
-    idField: "case_id", request: coopWrite("case", "case_id", coopCaseValues),
+    idField: "case_id", request: (current, values, extra) => {
+      // A sibling save can start a new read while recordForm awaits preparation.
+      extra.checkReady?.();
+      return write(current, values);
+    },
     groups: coopGroups(COOP_CASE_FORM, [
       ["依頼", ["status", "requested_at", "needed_by", "urgency", "reason", "request_details"]],
       ["訪問・報告", ["visitor_name", "planned_visit_at", "reported_at", "report_summary"]],
@@ -285,8 +290,8 @@ function coopCaseSummary(row) {
   return [coopStateText(row), row.requested_at ? coopTime(row.requested_at) : "手入力",
           clipped(row.reason || row.request_details), amount];
 }
-function coopEventList(caseId, holder) {
-  api("hc/pharmacy/cooperation/case", {id: caseId}).then(data => {
+function coopEventList(caseId, holder, readPage) {
+  readPage("hc/pharmacy/cooperation/case", {id: caseId}).then(data => {
     if (!holder.isConnected) return;
     if (!data.events.length) {holder.replaceChildren(el("p", "この案件に対応付いたMCS投稿はありません。", "hc-quiet")); return;}
     const list = el("ul", null, "hc-identity-list");
@@ -303,13 +308,13 @@ function coopEventList(caseId, holder) {
     holder.replaceChildren(el("h4", "取り込んだMCS投稿"), list);
   }).catch(() => {if (holder.isConnected) holder.replaceChildren(el("p", "MCS投稿の対応付けを読み込めませんでした。", "state-note"));});
 }
-function coopCaseEditor(patientId, row, reload) {
+function coopCaseEditor(patientId, row, reload, readPage) {
   const wrap = el("div");
   const tools = el("div", null, "hc-inline");
   tools.append(coopTemplateButton("依頼文を写す", {kind: "request", patient: patientId, case: row.case_id}),
                coopTemplateButton("返信文を写す", {kind: "availability", patient: patientId, case: row.case_id}),
                coopTemplateButton("報告文を写す", {kind: "report", patient: patientId, case: row.case_id}));
-  const events = el("div"); coopEventList(row.case_id, events);
+  const events = el("div"); coopEventList(row.case_id, events, readPage);
   wrap.append(tools, events, coopCaseForm(patientId, row, reload));
   return wrap;
 }
@@ -336,6 +341,18 @@ function coopToggle(label, makeForm) {
 
 const coopCaptureRead = promise => promise.then(data => ({ok: true, data}), error => ({ok: false, error}));
 const coopDeniedError = results => results.find(res => !res.ok && patientReadDenied(res.error))?.error || null;
+
+// A failed continuation normally stays beside its button. Loss of access retires the whole
+// display that issued the read, including any previously loaded pages.
+function coopPageReader(read, active, deny) {
+  return async (...args) => {
+    try {return await read(...args);}
+    catch (error) {
+      if (active() && patientReadDenied(error)) deny(error);
+      throw error;
+    }
+  };
+}
 
 // Patient-linked MCS posts not yet tied to a case: keep the top 3 summary lines, expose
 // fetched overflow and any hidden urgent/plan-change posts without auto-fetching all pages.
@@ -368,6 +385,7 @@ function coopPatientNotices(patientId, firstAnswer, readPart, active) {
     const planChangeCount = extraEvents.filter(event => event.event_kind === "plan_change").length;
     const parts = [];
     if (extraEvents.length) parts.push(`ほか ${extraEvents.length}件`);
+    else if (head.length) parts.push(`${head.length}件を表示中`);
     else if (hasMore) parts.push(`取得済みの${rawItems.length}件に未紐付けなし`);
     else parts.push("未紐付けの投稿なし");
     if (urgentCount) parts.push(`急変連絡 ${urgentCount}件`);
@@ -424,27 +442,60 @@ function coopPatientSection(patientId, current, readPart = api) {
   const readEnrollment = () => readDoc(() => readCurrent("hc/pharmacy/cooperation/enrollment", {patient: patientId}));
   const knownEnrollment = answer => answer && (answer.record === null ||
     (answer.record?.patient_id === patientId && Object.hasOwn(COOP_STATUS, answer.record.status)));
-  // Another staff member can end the enrollment while this request is being drafted.
-  // The transaction still checks it again. Existing cases remain editable after the end.
+  // The add form is outside the list and survives a reload. Keep its gate independent of
+  // recordForm's own submit lock (saving, an unknown result, or an expired request key).
+  let caseBlocked = true, failClosed, blockNewCase;
+  const caseReady = () => !caseBlocked && current() && scopeGuard() && scopeAllowsPatient(patientId);
   const prepareCase = async () => {
-    const answer = await readEnrollment().catch(() => null);
-    if (!knownEnrollment(answer)) throw new Error("制度の利用状態を確認できませんでした。代行案件は登録していません。");
-    if (answer.record?.status === "ended") throw new Error("連携が終了しているため、新しい代行依頼は登録できません。入力は残しています。");
-    return {};
+    const turn = generation;
+    const checkReady = () => {
+      if (turn !== generation || !caseReady()) throw new Error("在宅協力薬局の記録を確認してから、もう一度登録してください。入力は残しています。");
+    };
+    const result = await coopCaptureRead(readEnrollment());
+    checkReady();
+    if (!result.ok && patientReadDenied(result.error)) failClosed(result.error);
+    if (!result.ok || !knownEnrollment(result.data)) throw new Error("制度の利用状態を確認できませんでした。代行案件は登録していません。");
+    if (result.data.record?.status === "ended") throw new Error("連携が終了しているため、新しい代行依頼は登録できません。入力は残しています。");
+    return {checkReady};
+  };
+  const newCaseForm = added => {
+    const form = coopCaseForm(patientId, null, added, prepareCase);
+    const save = [...form.children].find(node => node.type === "submit");
+    const note = el("p", null, "state-note", {role: "status"});
+    form.append(note);
+    form.blockRegistration = blocked => {
+      save.inert = blocked;
+      if (blocked) save.setAttribute("aria-disabled", "true");
+      else save.removeAttribute("aria-disabled");
+      note.hidden = !blocked;
+      note.textContent = blocked ? "登録できません。下の記録と制度の利用状態を確認してください。入力は残しています。" : "";
+    };
+    form.blockRegistration(caseBlocked);
+    // A resend uses its original request key and skips prepare. Guard that path too.
+    const submit = form.onsubmit;
+    form.onsubmit = event => caseReady() ? submit(event) : event.preventDefault();
+    return form;
   };
   const section = registerSection(title, async (box, reload, initial, addCase) => {
     const turn = ++generation;
     scopeGuard = careScopeGuard();
     reread = reload;
     const active = () => current() && turn === shown && scopeGuard() && scopeAllowsPatient(patientId);
-    const blockNewCase = blocked => {
+    blockNewCase = blocked => {
+      caseBlocked = blocked;
       addCase.button.disabled = blocked;
-      if (blocked && addCase.area.firstChild) addCase.area.reveal();
+      addCase.area.firstChild?.blockRegistration(blocked);
     };
-    if (initial) blockNewCase(true);
-    if (!scopeAllowsPatient(patientId)) {
+    failClosed = error => {
+      shown = 0;
       blockNewCase(true);
-      box.replaceChildren(readProblem("在宅協力薬局の記録を確認できませんでした。", {code: "project_not_allowed"}, reload));
+      addCase.area.inert = addCase.area.hidden = true;
+      addCase.button.setAttribute("aria-expanded", "false");
+      box.replaceChildren(readProblem("在宅協力薬局の記録を確認できませんでした。", error, reload));
+    };
+    blockNewCase(true);
+    if (!scopeAllowsPatient(patientId)) {
+      failClosed({code: "project_not_allowed"});
       return;
     }
     const [enrollmentRes, caseRes, eventRes, profileRes, contactRes, incidentRes] = await Promise.all([
@@ -459,11 +510,6 @@ function coopPatientSection(patientId, current, readPart = api) {
       enrollment: enrollmentRes, cases: caseRes, events: eventRes,
       profile: profileRes, contacts: contactRes, incidents: incidentRes,
     };
-    const failClosed = error => {
-      shown = 0;
-      blockNewCase(true);
-      box.replaceChildren(readProblem("在宅協力薬局の記録を確認できませんでした。", error, reload));
-    };
     const denied = !scopeAllowsPatient(patientId)
       ? {code: "project_not_allowed"}
       : coopDeniedError(Object.values(parts));
@@ -472,24 +518,31 @@ function coopPatientSection(patientId, current, readPart = api) {
       return;
     }
     const enrollmentValid = res => res.ok && knownEnrollment(res.data);
+    const anyReady = enrollmentValid(parts.enrollment) ||
+      [parts.cases, parts.events, parts.profile, parts.contacts, parts.incidents].some(res => res.ok);
     const syncNewCaseButton = () => {
+      if (turn !== generation) return;
       const allReady = enrollmentValid(parts.enrollment) &&
         parts.cases.ok && parts.events.ok && parts.profile.ok && parts.contacts.ok && parts.incidents.ok;
-      blockNewCase(!allReady || parts.enrollment.data.record?.status === "ended");
+      const blocked = !allReady || parts.enrollment.data.record?.status === "ended";
+      blockNewCase(blocked);
+      if (anyReady) {
+        if ((blocked || addCase.area.inert) && addCase.area.firstChild) addCase.area.reveal();
+        addCase.area.inert = false;
+      }
     };
     syncNewCaseButton();
     if (preserveEditors(box, reload, title)) return;
     shown = turn;
-    const anyReady = enrollmentValid(parts.enrollment) ||
-      [parts.cases, parts.events, parts.profile, parts.contacts, parts.incidents].some(res => res.ok);
     if (!anyReady) {
       box.replaceChildren(readProblem("在宅協力薬局の記録を読み込めませんでした。",
         Object.values(parts).find(res => !res.ok)?.error || null, reload));
       return;
     }
 
+    const readPage = coopPageReader(readCurrent, active, failClosed);
     const history = (route, field, body, first, render, label) => historyPages(body, first, render,
-      (offset, id) => readCurrent("hc/pharmacy/cooperation/" + route, id ? {patient: patientId, id} : {patient: patientId, offset}),
+      (offset, id) => readPage("hc/pharmacy/cooperation/" + route, id ? {patient: patientId, id} : {patient: patientId, offset}),
       label, active, null, field);
 
     const makeSlot = (key, label, fetchFn, renderFn) => {
@@ -525,8 +578,8 @@ function coopPatientSection(patientId, current, readPart = api) {
 
     const enrollmentSlot = makeSlot("enrollment", "制度利用の記録", readEnrollment, enrollmentAnswer => {
       const enrollment = enrollmentAnswer.record, contactDoc = enrollmentAnswer.contact_document, out = [];
-      const savedEnrollment = saved => {
-        blockNewCase(saved.status === "ended");
+      const savedEnrollment = () => {
+        blockNewCase(true);
         return reload();
       };
       const enrollmentForm = () => coopEnrollmentForm(patientId, enrollment, savedEnrollment);
@@ -547,7 +600,7 @@ function coopPatientSection(patientId, current, readPart = api) {
           return el("div", null, "coop-contact-delivery",
             el("div", null, "hc-inline", el("span", label, caution ? "visit-caution" : "hc-quiet"), deliveryBox),
             contactDocHistoryDetails(patientId, doc, refresh, {
-              readPart: readCurrent, onVersionMismatch: () => {if (deliveryButton) deliveryButton.disabled = true;},
+              readPart: readPage, onVersionMismatch: () => {if (deliveryButton) deliveryButton.disabled = true;},
             }));
         });
         refreshContactDoc = block.refreshActor;
@@ -562,7 +615,7 @@ function coopPatientSection(patientId, current, readPart = api) {
 
     const eventsSlot = makeSlot("events", "MCS投稿",
       () => readCurrent("hc/pharmacy/cooperation/events", {patient: patientId}),
-      eventAnswer => coopPatientNotices(patientId, eventAnswer, readCurrent, active));
+      eventAnswer => coopPatientNotices(patientId, eventAnswer, readPage, active));
 
     const tools = el("div", null, "hc-inline");
     tools.append(coopTemplateButton("計画共有文を写す", {kind: "plan_share", patient: patientId}),
@@ -657,14 +710,14 @@ function coopPatientSection(patientId, current, readPart = api) {
           out.push(el("p", `過去の代行案件 ${caseAnswer.items.length}${caseAnswer.more ? "件以上" : "件"}。同一患者への頻回代行はできないため、今回も臨時の事情があるか確認してください。`, "hc-note"));
         const {table, body} = rowTable(["状態", "依頼日時", "内容", "精算"], {label: "代行案件"});
         const caseRow = row => registerRecord(expandRow(coopCaseSummary(row),
-          () => coopCaseEditor(patientId, row, reload), 4), row, "case_id");
+          () => coopCaseEditor(patientId, row, reload, readPage), 4), row, "case_id");
         if (!caseAnswer.items.length) body.append(emptyRow("代行案件はまだありません。", 4));
         out.push(table, history("cases", "case_id", body, caseAnswer, caseRow, "以前の代行案件を表示"));
         return out;
       });
 
     box.replaceChildren(enrollmentSlot, eventsSlot, templateDetails, profileSlot, contactsSlot, incidentsSlot, casesSlot);
-  }, {label: "＋ 代行案件を登録する", form: added => coopCaseForm(patientId, null, added, prepareCase)});
+  }, {label: "＋ 代行案件を登録する", form: newCaseForm});
   section.dataset.registerSection = "cooperation";
   // Choosing or changing the operator can leave this page mounted. Drop what the earlier one was reading and read again;
   // a form being filled in stays, and the buttons beside it go on working for the operator chosen now.
@@ -673,6 +726,7 @@ function coopPatientSection(patientId, current, readPart = api) {
     if (operator === hc.actor) return false;
     operator = hc.actor;
     reader = {};
+    blockNewCase(true);
     ++generation;
     scopeGuard = careScopeGuard();
     return true;
@@ -782,7 +836,8 @@ function coopPatientButton(row) {
 async function showCooperationScreen(options = {}) {
   const current = hcScreen(); markPatient(null);
   const scopeGuard = careScopeGuard(), {actor: operator} = hc, place = {...options};
-  const active = () => current() && scopeGuard();
+  let closed = false;
+  const active = () => !closed && current() && scopeGuard();
   // Whatever is on screen, the first read included, is read again for an operator chosen later, at the same month and tab.
   const show = node => {
     node.className += " actor-restricted";
@@ -791,14 +846,22 @@ async function showCooperationScreen(options = {}) {
   };
   shell.heading("在宅協力薬局", "案件と精算");
   show(el("p", "読込中…", "empty"));
-  const [enrollmentsRes, requestedRes, acceptedRes, unlinkedRes] = await Promise.all([
-    coopCaptureRead(api("hc/pharmacy/cooperation/enrollments")),
-    coopCaptureRead(api("hc/pharmacy/cooperation/cases", {status: "requested"})),
-    coopCaptureRead(api("hc/pharmacy/cooperation/cases", {status: "accepted"})),
-    coopCaptureRead(api("hc/pharmacy/cooperation/events/unlinked"))]);
+  const workKeys = ["requested", "accepted"];
+  const reads = {
+    enrollments: () => api("hc/pharmacy/cooperation/enrollments"),
+    requested: () => api("hc/pharmacy/cooperation/cases", {status: "requested"}),
+    accepted: () => api("hc/pharmacy/cooperation/cases", {status: "accepted"}),
+    unlinked: () => api("hc/pharmacy/cooperation/events/unlinked"),
+  };
+  const readParts = async keys => Object.fromEntries(await Promise.all(keys.map(async key =>
+    [key, await coopCaptureRead(reads[key]())])));
+  const officeParts = await readParts(Object.keys(reads));
   if (!active()) return;
-  const officeParts = {enrollments: enrollmentsRes, requested: requestedRes, accepted: acceptedRes, unlinked: unlinkedRes};
-  const failOffice = error => show(readProblem("在宅協力薬局の記録を読み込めませんでした。", error, () => showCooperationScreen(place)));
+  const failOffice = error => {
+    closed = true;
+    show(readProblem("在宅協力薬局の記録を読み込めませんでした。", error, () => showCooperationScreen(place)));
+  };
+  const readPage = coopPageReader(api, active, failOffice);
   const officeDenied = coopDeniedError(Object.values(officeParts));
   if (officeDenied || !Object.values(officeParts).some(res => res.ok)) {
     failOffice(officeDenied || Object.values(officeParts).find(res => !res.ok)?.error || null);
@@ -812,11 +875,12 @@ async function showCooperationScreen(options = {}) {
     item.append(el("b", String(value)), el("span", label));
     return item;
   };
+  const workRowsById = new Map(), moreWork = new Set();
   const updateOverview = () => {
     const workOk = officeParts.requested.ok && officeParts.accepted.ok;
-    const openCount = workOk ? officeParts.requested.data.items.length + officeParts.accepted.data.items.length : 0;
+    const openCount = workRowsById.size;
     const openLabel = !workOk ? "取得失敗"
-      : `${openCount}${officeParts.requested.data.more || officeParts.accepted.data.more ? "以上" : ""}`;
+      : `${openCount}${moreWork.size ? "以上" : ""}`;
     const unlinkedLabel = !officeParts.unlinked.ok ? "取得失敗"
       : `${officeParts.unlinked.data.items.length}${officeParts.unlinked.data.more ? "以上" : ""}`;
     const enrollOk = officeParts.enrollments.ok;
@@ -829,18 +893,19 @@ async function showCooperationScreen(options = {}) {
       metric(enrollOk ? officeParts.enrollments.data.items.length : "取得失敗", "制度利用の患者", !enrollOk),
       metric(enrollOk ? preparingCount : "取得失敗", "手続きの記録を確認", !enrollOk || preparingCount > 0));
   };
-  const retryOfficePart = (key, fetcher, redraw) => {
+  const retryOffice = (keys, redraw) => {
     let retrying = false;
     return async () => {
       if (retrying || !active()) return;
       retrying = true;
-      const res = await coopCaptureRead(fetcher());
+      const results = await readParts(keys);
       retrying = false;
       if (!active()) return;
-      if (!res.ok && patientReadDenied(res.error)) {failOffice(res.error); return;}
-      officeParts[key] = res;
-      updateOverview();
+      const denied = coopDeniedError(Object.values(results));
+      if (denied) {failOffice(denied); return;}
+      Object.assign(officeParts, results);
       redraw();
+      updateOverview();
     };
   };
 
@@ -849,7 +914,7 @@ async function showCooperationScreen(options = {}) {
     if (!officeParts.enrollments.ok) {
       enrollmentHolder.replaceChildren(card("制度利用", [
         readProblem("制度利用の患者を読み込めませんでした。", officeParts.enrollments.error,
-          retryOfficePart("enrollments", () => api("hc/pharmacy/cooperation/enrollments"), drawEnrollments)),
+          retryOffice(["enrollments"], drawEnrollments)),
       ], {wide: true}));
       return;
     }
@@ -869,8 +934,14 @@ async function showCooperationScreen(options = {}) {
   };
   drawEnrollments();
 
+  // Keep the raw pages for their offsets. A case that moved between reads belongs to
+  // only one row and one count, with its latest revision winning on either page.
   const workRow = row => {
+    const prior = workRowsById.get(row.case_id);
+    if (prior && prior.version >= row.version) return document.createDocumentFragment();
+    prior?.line.remove();
     const line = el("tr");
+    workRowsById.set(row.case_id, {version: row.version, line});
     line.append(coopPatientButton(row), el("td", coopStateText(row)), el("td", row.requested_at ? coopTime(row.requested_at) : "—"),
                 el("td", row.reason || row.request_details || "—"));
     return line;
@@ -878,35 +949,41 @@ async function showCooperationScreen(options = {}) {
   const workBody = el("div");
   const drawWork = () => {
     const nodes = [el("p", "依頼中は可否回答、引受け済は訪問後報告を確認してください。MCSで緊急度が高いものは電話連絡も確認します。", "hc-note")];
-    if (!officeParts.requested.ok) {
-      nodes.push(readProblem("依頼中の案件を読み込めませんでした。", officeParts.requested.error,
-        retryOfficePart("requested", () => api("hc/pharmacy/cooperation/cases", {status: "requested"}), drawWork)));
+    workRowsById.clear();
+    moreWork.clear();
+    // Requested and accepted are two views of the same mutable set. Retry the pair
+    // together so a move out of the failed status cannot disappear from both lists.
+    const retryWork = retryOffice(workKeys, drawWork);
+    const workRows = rowTable(["患者", "状態", "依頼日時", "内容"], {label: "滞留の案件"});
+    const pagers = [];
+    for (const status of workKeys) {
+      const result = officeParts[status], label = status === "requested" ? "依頼中" : "引受け済";
+      if (!result.ok) {
+        nodes.push(readProblem(`${label}の案件を読み込めませんでした。`, result.error, retryWork));
+        continue;
+      }
+      const body = pagers.length ? el("tbody", null, "", {role: "rowgroup"}) : workRows.body;
+      if (pagers.length) workRows.table.append(body);
+      const live = () => active() && officeParts[status] === result;
+      const readWork = coopPageReader(api, live, failOffice);
+      const renderPage = page => {
+        if (page.more) moreWork.add(status);
+        else moreWork.delete(status);
+        return {items: page.items.map(workRow), more: page.more};
+      };
+      const more = async offset => {
+        const page = await readWork("hc/pharmacy/cooperation/cases", {status, offset});
+        if (!live()) return;
+        const rendered = renderPage(page);
+        updateOverview();
+        return rendered;
+      };
+      pagers.push(historyPages(body, renderPage(result.data), line => line, more, `以前の${label}を表示`, live));
     }
-    if (!officeParts.accepted.ok) {
-      nodes.push(readProblem("引受け済の案件を読み込めませんでした。", officeParts.accepted.error,
-        retryOfficePart("accepted", () => api("hc/pharmacy/cooperation/cases", {status: "accepted"}), drawWork)));
-    }
-    if (officeParts.requested.ok || officeParts.accepted.ok) {
-      const workRows = rowTable(["患者", "状態", "依頼日時", "内容"], {label: "滞留の案件"});
-      const requestedBody = el("tbody"), acceptedBody = el("tbody");
-      workRows.table.append(requestedBody, acceptedBody);
-      workRows.body.remove();
-      const openCount = (officeParts.requested.ok ? officeParts.requested.data.items.length : 0) +
-        (officeParts.accepted.ok ? officeParts.accepted.data.items.length : 0);
-      if (officeParts.requested.ok && officeParts.accepted.ok && !openCount) {
-        requestedBody.append(emptyRow("回答待ち・訪問後報告待ちの案件はありません。", 4));
-      } else if (!openCount) {
-        requestedBody.append(emptyRow("取得できた区分に滞留の案件はありません。", 4));
-      }
-      nodes.push(workRows.table);
-      if (officeParts.requested.ok) {
-        nodes.push(historyPages(requestedBody, officeParts.requested.data, workRow,
-          offset => api("hc/pharmacy/cooperation/cases", {status: "requested", offset}), "以前の依頼中を表示", active));
-      }
-      if (officeParts.accepted.ok) {
-        nodes.push(historyPages(acceptedBody, officeParts.accepted.data, workRow,
-          offset => api("hc/pharmacy/cooperation/cases", {status: "accepted", offset}), "以前の引受け済を表示", active));
-      }
+    if (pagers.length) {
+      if (!workRowsById.size) workRows.body.append(emptyRow(pagers.length === workKeys.length
+        ? "回答待ち・訪問後報告待ちの案件はありません。" : "取得できた区分に滞留の案件はありません。", 4));
+      nodes.push(workRows.table, ...pagers);
     }
     workBody.replaceChildren(...nodes);
   };
@@ -933,7 +1010,7 @@ async function showCooperationScreen(options = {}) {
     if (!officeParts.unlinked.ok) {
       unlinkedBody.replaceChildren(intro,
         readProblem("患者未確定のMCS投稿を読み込めませんでした。", officeParts.unlinked.error,
-          retryOfficePart("unlinked", () => api("hc/pharmacy/cooperation/events/unlinked"), drawUnlinked)),
+          retryOffice(["unlinked"], drawUnlinked)),
         linkReview);
       return;
     }
@@ -941,7 +1018,7 @@ async function showCooperationScreen(options = {}) {
     const unlinkedRows = rowTable(["種類", "日時", "投稿元", "内容"], {label: "患者未確定のMCS投稿"});
     if (!unlinked.items.length) unlinkedRows.body.append(emptyRow("患者未確定のMCS投稿はありません。", 4));
     const unlinkedMore = historyPages(unlinkedRows.body, unlinked, unlinkedRow,
-      offset => api("hc/pharmacy/cooperation/events/unlinked", {offset}), "以前の患者未確定の投稿を表示", active);
+      offset => readPage("hc/pharmacy/cooperation/events/unlinked", {offset}), "以前の患者未確定の投稿を表示", active);
     unlinkedBody.replaceChildren(intro, unlinkedRows.table, unlinkedMore, linkReview);
   };
   drawUnlinked();
@@ -952,8 +1029,10 @@ async function showCooperationScreen(options = {}) {
   const loadSettlement = async () => {
     const turn = ++settlementTurn, shownMonth = month.value;
     settlementBox.replaceChildren(el("p", "読込中…", "hc-quiet"));
-    const data = await api("hc/pharmacy/cooperation/settlement", {month: shownMonth}).catch(() => null);
-    if (turn !== settlementTurn || !current()) return;
+    const live = () => active() && turn === settlementTurn && month.value === shownMonth;
+    const readMonth = coopPageReader(api, live, failOffice);
+    const data = await readMonth("hc/pharmacy/cooperation/settlement", {month: shownMonth}).catch(() => null);
+    if (!live()) return;
     if (!data) {settlementBox.replaceChildren(readProblem("精算の集計を読み込めませんでした。", null, loadSettlement)); return;}
     const rows = rowTable(["患者", "状態", "10割相当", "交通費", "精算額", "精算状態"], {label: "月次精算"});
     for (const row of data.items) {
@@ -975,7 +1054,7 @@ async function showCooperationScreen(options = {}) {
     confirmAll.onclick = () => update(data.items.filter(row => row.settlement_status === "unconfirmed"), "confirmed");
     async function update(items, status) {
       const actor = hc.actor, user = hc.user, scope = hc.scope;
-      const visible = () => current() && turn === settlementTurn && month.value === shownMonth && rows.table.isConnected;
+      const visible = () => live() && rows.table.isConnected;
       const active = () => visible() && actor === hc.actor && user === hc.user && scope === hc.scope && !closingSession;
       if (!active() || rows.table.inert || !items.length) return;
       rows.table.inert = true;
@@ -1003,8 +1082,10 @@ async function showCooperationScreen(options = {}) {
   const loadPerformance = async () => {
     const turn = ++performanceTurn, shownMonth = month.value;
     performanceBox.replaceChildren(el("p", "読込中…", "hc-quiet"));
-    const data = await api("hc/pharmacy/cooperation/performance", {month: shownMonth, months: 3}).catch(() => null);
-    if (turn !== performanceTurn || !current()) return;
+    const live = () => active() && turn === performanceTurn && month.value === shownMonth;
+    const readMonth = coopPageReader(api, live, failOffice);
+    const data = await readMonth("hc/pharmacy/cooperation/performance", {month: shownMonth, months: 3}).catch(() => null);
+    if (!live()) return;
     if (!data) {performanceBox.replaceChildren(readProblem("実績集計を読み込めませんでした。", null, loadPerformance)); return;}
     const row = data.record;
     // A restricted launch counts only its in-scope rows and gets no draft text (#1206).
