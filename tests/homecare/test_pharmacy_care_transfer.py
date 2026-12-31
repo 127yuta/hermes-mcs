@@ -12,6 +12,7 @@ from homecare_records import InvalidFields
 from homecare_store import Conflict
 import homecare_testkit as kit
 import pharmacy_change_grouping as grouping
+import pharmacy_medication_changes as medication
 from test_pharmacy_medication_changes import _drug, _item, _world
 
 ISSUED, MOVED = "2026-01-05", "2026-02-01"
@@ -162,6 +163,58 @@ class CareTransferRecord(_Case):
         # 別の薬は、同じ発効日でも改めて明示できる。
         saved = self.w.create(day, drugs, copied_from=rx["prescription_id"], changes=[transfer(2)])
         self.assertEqual(saved["medication_changes"], [transfer(2)])
+
+    def two_doses(self, day):
+        """同じ薬の朝の1錠と夕の2錠。"""
+        return [_drug("A", 1, started_on=day, slots=("morning",)),
+                _drug("A", 2, amount="2", started_on=day, slots=("evening",))]
+
+    def test_copy_tells_two_doses_of_one_drug_apart(self):
+        source = self.w.create("2026-01-06", self.two_doses("2026-01-06"), changes=[transfer(1)])
+        day = "2026-03-02"
+        morning, evening = self.two_doses(day)
+        swapped = [dict(evening, rp_no=1), dict(morning, rp_no=2)]
+        changed = _drug("A", 2, amount="3", started_on=day, slots=("evening",))
+        refused = (([morning, evening], 1), (swapped, 2), ([morning], 1),
+                   # どの行を引き継いだか分からない用量は受け付けない。
+                   ([morning, changed], 2))
+        for lines, position in refused:
+            with self.subTest(position=position, lines=len(lines)), self.assertRaises(InvalidFields):
+                self.w.create(day, lines, copied_from=source["prescription_id"], changes=[transfer(position)])
+        for lines, position in (([morning, evening], 2), (swapped, 1), ([dict(evening, rp_no=1)], 1)):
+            with self.subTest(position=position, lines=len(lines)):
+                saved = self.w.create(day, lines, copied_from=source["prescription_id"],
+                                      changes=[transfer(position)])
+                self.assertEqual(saved["medication_changes"], [transfer(position)])
+
+    def test_copy_cannot_tell_identical_rows_apart(self):
+        rows = [_drug("A", 1, started_on="2026-01-06"), _drug("A", 2, started_on="2026-01-06")]
+        source = self.w.create("2026-01-06", rows, changes=[transfer(1)])
+        day = "2026-03-02"
+        for position in (1, 2):
+            with self.subTest(position=position), self.assertRaises(InvalidFields):
+                self.w.create(day, [_drug("A", 1, started_on=day), _drug("A", 2, started_on=day)],
+                              copied_from=source["prescription_id"], changes=[transfer(position)])
+
+    def test_correction_keeps_the_marked_dose_of_one_drug(self):
+        rows = self.two_doses("2026-01-06")
+        rx = self.w.create("2026-01-06", rows, changes=[transfer(1)])
+        swapped = [dict(rows[1], rp_no=1), dict(rows[0], rp_no=2)]
+        with self.assertRaises(InvalidFields):
+            self.correct(rx, [transfer(1)], lines=swapped)
+        moved = self.correct(rx, [transfer(2)], lines=swapped)
+        self.assertEqual(moved["medication_changes"], [transfer(2)])
+        with self.assertRaises(InvalidFields):
+            self.correct(moved, [transfer(1)], lines=swapped)
+        fixed = self.correct(moved, [transfer(1)], lines=swapped,
+                             medication_withdrawals=[{"number": 1, "reason": "wrong_target"}])
+        self.assertEqual(fixed["medication_changes"], [transfer(1)])
+
+    def test_dose_changes_leaves_out_only_the_transfer(self):
+        ordinary = continuation(2)
+        self.assertEqual(medication.dose_changes(None), [])
+        self.assertEqual(medication.dose_changes((transfer(1), ordinary, transfer(2), ordinary)),
+                         [ordinary, ordinary])
 
     def test_grouping_reads_the_recorded_relation(self):
         self.assertTrue(grouping._readable(dict(relation="care_transfer")))
