@@ -30,8 +30,11 @@ BOTH = {"residual_first": {"course": _span(START, END, 28), "supply": _span("202
         "shorten": {"course": _span(START, "2027-01-24", 21), "supply": _span(START, "2027-01-24", 21)}}
 
 
+DAILY_USAGE = "1日2回朝夕食後"  # 読み取れる連日の用法。読めない文は対照の試験で扱う。
+
+
 def _drug(name=NAME, **fields):
-    values = {"amount": "2", "days": 28, "started_on": START, "ended_on": END, **fields}
+    values = {"amount": "2", "days": 28, "started_on": START, "ended_on": END, "usage": DAILY_USAGE, **fields}
     return line(name, **values)
 
 
@@ -152,6 +155,22 @@ class ResidualCourseOffer(TestCase):
                                   result["requested_days"], result["periods"]),
                                  ("review", reason, None, None, {"shorten": BOTH["shorten"]}))
 
+    def test_a_row_without_an_end_date_gets_days_but_no_period(self):
+        rx = self.prescription(_drug(ended_on=None))
+        self.count(15)
+        for result in (self.offer(rx), self.offer(rx, inquiry=self.answered(rx), days=21)):
+            self.assertEqual((result["status"], result["requested_days"], result["periods"]), ("proposed", 21, {}))
+
+    def test_irregular_directions_get_neither_days_nor_periods(self):
+        for usage in ("不定期", "合成用法", "隔日朝食後", "毎朝"):
+            with self.subTest(usage=usage):
+                self.fresh()
+                rx = self.prescription(_drug(usage=usage))
+                self.count(15)
+                for result in (self.offer(rx), self.offer(rx, inquiry=self.answered(rx), days=21)):
+                    self.assertEqual((result["status"], result["requested_days"], result["periods"]),
+                                     ("review", None, {}))
+
     def test_used_stock_and_stopped_rows_offer_no_period(self):
         rx = self.prescription()
         item = self.count(20)
@@ -220,7 +239,7 @@ class ResidualCourseOffer(TestCase):
         self.assertEqual(self.db.total_changes, before)
 
     def test_rows_of_one_product_and_the_revision_of_the_evidence(self):
-        rx = self.prescription(_drug(), _drug(rp_no=2, amount="1", usage="合成の別の用法"))
+        rx = self.prescription(_drug(), _drug(rp_no=2, amount="1", usage="1日1回朝食後"))
         self.count(15)
         for position in (1, 2):
             result = self.offer(rx, position, inquiry=self.answered(rx), days=21)
