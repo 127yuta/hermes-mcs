@@ -196,7 +196,8 @@ class Course:
         # An out-of-course instruction may itself have a calculated end.
         # Only an independently confirmed end can extend the window here.
         start = effective_start(self.lines[0], self.lines[-1])
-        period = self.confirmed or {"started_on": start}
+        chosen = self.course_decision and self.course_decision["course"]
+        period = chosen or self.confirmed or {"started_on": start}
         for line in self.lines:
             if reason := line_day_reason(line, period, proposed_days):
                 return reason

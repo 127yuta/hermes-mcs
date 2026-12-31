@@ -83,6 +83,20 @@ class ResidualCourseHistory(TestCase):
             "answered_at": DAY + "T11:00", "answer": "合成薬Aは14日分へ変更", "answer_source": "合成医に再確認",
             "reason": "合成の聞き直し"})
 
+    def test_withdrawing_an_answer_does_not_subtract_the_same_tablets_again(self):
+        for action in PERIODS:
+            with self.subTest(action=action):
+                self.setUp()
+                saved = self.save_choice(action)
+                self.withdraw(saved)
+                for position in (1, 2):
+                    shown = self.course({**self.request(position=position), "expected_version": saved["version"]})
+                    self.assertEqual((shown["status"], shown["requested_days"]), ("review", None))
+                    if position == 1:
+                        self.assertEqual(shown["reason"], "days_adjusted")
+                    else:
+                        self.assertNotEqual(shown["reason"], "days_adjusted")
+
     def test_a_changed_answer_asks_to_review_only_a(self):
         for change in (self.withdraw, self.reflect_elsewhere, self.rewrite_answer):
             for action in PERIODS:

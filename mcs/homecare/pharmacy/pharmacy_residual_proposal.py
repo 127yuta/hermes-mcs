@@ -35,6 +35,8 @@ def _conditional_note(comment):
     """備考に、毎日の服用と確かめられない句があるか。"""
     for part in schedule_text.clauses(schedule_text.compact_note(comment or "")):
         part = part.rstrip(".")
+        if re.fullmatch(r"(?:服用|内服|服薬)後の[ぁ-んァ-ヶ一-龠]+に注意", part):
+            continue
         if (_TAKING.search(part) or _CONDITION.search(part)) and _PLAIN.sub("", part):
             return True
     return False
@@ -47,7 +49,10 @@ def daily_usage(line, days):
     if not line.get("started_on"):
         # 記載の照合に使うだけの仮の開始日。終了日があれば残し、備考の「まで」と照合する。
         end, length = line.get("ended_on"), line.get("days")
-        start = (date.fromisoformat(end) - timedelta(days=length - 1)).isoformat() if end and length else "2000-01-01"
+        try:
+            start = (date.fromisoformat(end) - timedelta(days=length - 1)).isoformat() if end and length else "2000-01-01"
+        except (ValueError, OverflowError):
+            return False
         line = dict(line, started_on=start)
     return (not _UNREAD.intersection(expand_drug_schedule(line).get("unresolved_reasons") or ())
             and fits_calendar_days(line, [_DAILY], expected.line_timings(line), days))
@@ -71,6 +76,9 @@ def regular_oral(line):
 def already_reduced(course, line):
     """照会の回答で今回の日数がすでに減っていれば、もう一度引かない。"""
     days = line.get("days")
+    # 通常の訂正で対象が明記されていないときは、照会と現物の照合で対象を絞る。
+    if course.course_decision and course.course_decision["original_position"] is not None:
+        return True
     return {course.effective.get("days"), course.effective.get("original_days", days)} != {days}
 
 

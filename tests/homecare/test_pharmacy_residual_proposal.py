@@ -208,7 +208,8 @@ class ResidualProposal(TestCase):
 
     def test_contact_notes_and_manner_of_taking_stay_daily(self):
         self.assert_comments(("受診は不定期", "生活リズムが不規則", "水のみで服用", "水だけで服用してください", "噛まずに服用",
-                              "かまずにそのまま飲んでください", "朝夕食後に服用", "1月31日まで服用", "一包化", "粉砕して服用", "眠気に注意"), ("proposed", 21))
+                              "かまずにそのまま飲んでください", "朝夕食後に服用", "1月31日まで服用", "一包化", "粉砕して服用", "眠気に注意",
+                              "服用後の眠気に注意"), ("proposed", 21))
 
     def test_a_timing_only_note_follows_the_recorded_timing(self):
         self.assert_comments(("朝のみ服用", "朝食後のみ"), ("proposed", 21), usage="1日1回朝食後")

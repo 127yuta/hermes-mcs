@@ -80,39 +80,77 @@ def _verified(inquiry, original, saved, split, position, choice, effective):
             and effective.get("applied_inquiry_id") == inquiry["inquiry_id"])
 
 
+def _restored(history, first, original):
+    """撤回済みの案で元の処方に戻した後の再照会を妨げない。"""
+    key = prescriptions._period_product(original)
+    for version, record in history.items():
+        if version <= first or record.get("voided_at") or record.get("unreadable_targets"):
+            continue
+        lines = [line for line in record["lines"] if prescriptions._period_product(line) == key]
+        if len(lines) == 1 and _period(lines[0]) == _period(original) and _signature(lines[0]) == _signature(original):
+            return True
+    return False
+
+
+def _selection(rx, inquiry, history, first, split, pos, number, effective):
+    """送信時の行と分離先を結べなければ、日付を引き継がずに対象薬だけを保留する。"""
+    trace = _one(split.get("trace"), "old_line", pos)
+    dest = trace and trace.get("line_no")
+    before = history.get(first - 1, {}).get("lines", [])
+    after = history[first]["lines"]
+    if (pos > len(before) or not positive(dest) or dest > len(after)
+            or _one(split["trace"], "line_no", dest) != trace):
+        return _review(inquiry, "course_changed", pos)
+    choice = _one(split.get("course_decisions"), "original_position", pos)
+    if not choice:
+        return _review(inquiry, "course_unselected", pos)
+    if not _retained(history, rx, first, dest, number):
+        return _review(inquiry, "course_changed", pos)
+    if not _verified(inquiry, before[pos - 1], after[dest - 1], split, pos, choice, effective):
+        return _review(inquiry, "answer_changed", pos)
+    # 現行行は今回分。手持ちを使う日まで遡って、試算・保存と同じ連日条件を再確認する。
+    if not proposals.daily_course(rx, number, choice["course"]):
+        return _review(inquiry, "course_changed", pos)
+    return _selected(inquiry, choice, split["expected_version"])
+
+
+def _split_rows(rx, history, first, split, closed):
+    """自由文の照会でも、訂正で明示した元行を後の別の薬の訂正まで広げない。"""
+    before = history.get(first - 1, {}).get("lines", [])
+    after = history[first]["lines"]
+    for entry in split["days_by_line"]:
+        pos = entry.get("position") if isinstance(entry, dict) else None
+        if not positive(pos):
+            continue
+        if pos <= len(before):
+            source = before[pos - 1]
+            if closed and _restored(history, first, source):
+                continue
+        else:
+            # 送信版の欠落時には訂正時の行で保留先だけを特定する。
+            trace = _one(split.get("trace"), "old_line", pos)
+            dest = trace and trace.get("line_no")
+            if not positive(dest) or dest > len(after):
+                continue
+            source = after[dest - 1]
+        for number, line in enumerate(rx["lines"], 1):
+            if prescriptions._period_product(line) == prescriptions._period_product(source):
+                yield number, pos
+
+
 def decisions(rx, inquiry, history, courses, reduced):
     """照会の反映と訂正時の期間選択は別の操作。どちらも他の行や別の処方には引き継がない。"""
     first = inquiry["sent_prescription_version"] + 1
-    original = history.get(first - 1, {}).get("lines", [])
-    saved = history.get(first, {})
-    split = saved.get("rp_split")
-    matching = isinstance(split, dict) and split.get("inquiry_id") == inquiry["inquiry_id"]
-    results = {}
-    if matching and isinstance(split.get("course_decisions"), list):
-        for choice in split["course_decisions"]:
-            pos = choice.get("original_position") if isinstance(choice, dict) else None
-            if not positive(pos) or pos > len(original):
-                continue
-            source = original[pos - 1]
-            trace = _one(split.get("trace"), "old_line", pos)
-            dest = trace and trace.get("line_no")
-            for number, current in enumerate(rx["lines"], 1):
-                if prescriptions._period_product(current) != prescriptions._period_product(source):
-                    continue
-                results[number] = _review(inquiry, "course_changed", pos)
-                if (not positive(dest) or dest > len(saved["lines"])
-                        or _one(split["trace"], "line_no", dest) != trace
-                        or _one(split["course_decisions"], "original_position", pos) != choice
-                        or not _retained(history, rx, first, dest, number)):
-                    continue
-                effective = courses[number - 1].effective
-                if _verified(inquiry, source, saved["lines"][dest - 1], split, pos, choice, effective):
-                    results[number] = _selected(inquiry, choice, split["expected_version"])
-                else:
-                    results[number] = _review(inquiry, "answer_changed", pos)
-    if matching or inquiry["status"] in ("sent", "partial", "reflected"):
-        for number in reduced:
-            results.setdefault(number, _review(inquiry, "course_unselected"))
+    split = history.get(first, {}).get("rp_split")
+    closed = inquiry["status"] in ("withdrawn", "rejected")
+    if (isinstance(split, dict) and split.get("inquiry_id") == inquiry["inquiry_id"]
+            and isinstance(split.get("days_by_line"), list) and split["days_by_line"]):
+        results = {n: _selection(rx, inquiry, history, first, split, pos, n, courses[n - 1].effective)
+                   for n, pos in _split_rows(rx, history, first, split, closed)}
+    elif closed:
+        return
+    else:
+        results = {n: _review(inquiry, "course_unselected") for n in reduced}
     for number, decision in results.items():
         course = courses[number - 1]
         course.course_decision = decision if course.course_decision is None else _review(inquiry, "inquiry_conflict")
