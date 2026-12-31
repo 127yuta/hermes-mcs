@@ -7,6 +7,7 @@ from mcs_util import payload_hash, positive
 import pharmacy_dose_schedule as schedules
 import pharmacy_expected as expected
 import pharmacy_instructions as instructions
+import pharmacy_medication_changes as medication
 import pharmacy_onetime_packaging as packaging
 import pharmacy_onetime_store as onetime_store
 import pharmacy_paper_lifecycle as paper
@@ -42,7 +43,9 @@ def _local_refs(change):
 
 
 def _check_shortening(rx, days):
-    if any(ref["position"] in days for change in rx.get("medication_changes", []) for ref in _local_refs(change)):
+    # 転院の記録は次回の要確認だけに使い、今回の服用期間を指さないので短縮を妨げない。
+    if any(ref["position"] in days for change in medication.dose_changes(rx.get("medication_changes"))
+           for ref in _local_refs(change)):
         raise InvalidFields(["rp_split.medication_changes"])
     for pos, line in enumerate(rx["lines"], 1):
         if pos not in days:
