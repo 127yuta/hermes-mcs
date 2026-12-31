@@ -5233,6 +5233,8 @@ async function checkVisitReportMakerEdges() {
     // A blocker hides the button: non-admin staff see the missing items to ask an admin about (no settings jump),
     // while an admin gets the jump to the office name field with a safe return route.
     h.materials = reportMaterials({blockers: ["office_profile_missing"], office_missing: ["name", "phone"], recipients: []});
+    const priorStaffAdmin = run("hc.staffAdmin");
+    run("hc.staffAdmin = false");
     const blockedNonAdmin = await maker(h);
     assert.equal(button(blockedNonAdmin, "下書きを作る"), null);
     assert.equal(button(blockedNonAdmin, "事業所の設定を開く"), null);
@@ -5242,7 +5244,6 @@ async function checkVisitReportMakerEdges() {
     assert.equal(JSON.stringify(h.screens), JSON.stringify([["patient", 3, "edit", "organizations"]]));
     blockedNonAdmin.remove();
 
-    const priorStaffAdmin = run("hc.staffAdmin");
     run("hc.staff[0].admin = true; hc.staffAdmin = true");
     const blocked = await maker(h);
     assert.equal(button(blocked, "下書きを作る"), null);
