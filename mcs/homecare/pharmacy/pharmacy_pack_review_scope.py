@@ -178,8 +178,7 @@ def _companion_periods(old, number, slot):
             continue
         for first, last in pending:
             yield first, last, None
-        if pending and not rules:
-            continue
+        # 未確認の例外だけなら、該当する日以外には薬品行の日程が残る。
         for rule in rules or (None,):
             selected = (rule,) if rule else ()
             bounds = expected.timing_bounds(line, old["issued_on"], slots, selected)
@@ -188,6 +187,9 @@ def _companion_periods(old, number, slot):
             if active is None and rule:
                 # 曖昧な指示を、日数から仮に求めた終了日で打ち切らない。
                 yield rule.get("starts_on") or line.get("started_on"), rule.get("ends_on") or line.get("ended_on"), None
+            elif active is None:
+                # 頓服など日ごとの予定が不明でも、明記した期間の外へ保留を広げない。
+                yield period.start or line.get("started_on"), period.end or line.get("ended_on"), None
             else:
                 yield period.start, period.end, active
 

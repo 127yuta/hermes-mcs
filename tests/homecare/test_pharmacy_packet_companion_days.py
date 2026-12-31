@@ -41,7 +41,7 @@ def _schedule(value, *numbers):
 
 
 class CompanionDoseDaysTest(TestCase):
-    def course(self, *instructions, a_timings=(PM,), b_days=2):
+    def course(self, *instructions, a_timings=(PM,), b_days=2, b_prn=False):
         """A・Bを一包化して調剤した旧処方と、Aを初日の初回から中止する変更処方。"""
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -57,6 +57,9 @@ class CompanionDoseDaysTest(TestCase):
         lines = [line("合成薬A", 1, days=14, per_day=len(a_timings), timings=list(a_timings), started_on=DAYS[0],
                       drug_code="690000001"),
                  line("合成薬B", 2, days=b_days, per_day=1, timings=[PM], started_on=DAYS[0], drug_code="690000002")]
+        if b_prn:
+            lines[1] = line("合成薬B", 2, form="2", usage="発熱時", days=None, times=3, per_day=None, timings=[PM],
+                            started_on=DAYS[1], ended_on=DAYS[3], drug_code="690000002")
         old = self.create(dict(patient_id=self.patient, issued_on=DAYS[0], institution="合成医院", lines=lines,
                                prep_groups=[dict(kind="one_pack", group_no=1, positions=[1, 2], timings=[])],
                                **(dict(instructions=list(instructions)) if instructions else {})))
@@ -208,12 +211,21 @@ class CompanionDoseDaysTest(TestCase):
         daily = _schedule(dict(pattern="daily"), 2)
         uncertain = dict(daily, starts_on=DAYS[2], ends_on=DAYS[3], status="unknown")
         del uncertain["value"]
-        self.course(daily, uncertain, a_timings=(AM, PM), b_days=14)
+        for rules in ((daily, uncertain), (uncertain,)):
+            with self.subTest(confirmed=len(rules) == 2):
+                self.course(*rules, a_timings=(AM, PM), b_days=14)
+                result = self.packets()
+                self.assertEqual(self.companions(result), self.expected(DAYS[:2] + DAYS[4:], (AM, PM)))
+                self.assertEqual([(row["day"], row["timing"], row["reason"]) for row in result["pending"]],
+                                 [(day, PM, "schedule_unknown") for day in DAYS[2:4]])
+                self.assertIsNone(result["scheduled_dose_count"])
+
+    def test_unconfirmed_prn_companion_is_limited_to_the_recorded_period(self):
+        self.course(a_timings=(AM, PM), b_prn=True)
         result = self.packets()
-        self.assertEqual(self.companions(result), self.expected(DAYS[:2] + DAYS[4:], (AM, PM)))
+        self.assertEqual(self.companions(result), self.expected((), (AM, PM)))
         self.assertEqual([(row["day"], row["timing"], row["reason"]) for row in result["pending"]],
-                         [(day, PM, "schedule_unknown") for day in DAYS[2:4]])
-        self.assertIsNone(result["scheduled_dose_count"])
+                         [(day, PM, "schedule_unknown") for day in DAYS[1:4]])
 
     def test_ambiguous_duration_does_not_end_at_the_unverified_line_count(self):
         rule = _schedule(dict(pattern="daily", dose_days=14), 2)
