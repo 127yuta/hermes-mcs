@@ -747,7 +747,8 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
     const pair = expandRow(cells,
       () => {
         const saved = record => reload(record, visit.kind);
-        const editor = el("div", null, "visit-edit", memoEditor(visit, null, changed), patientVisitForm(patient, visit, saved, "", {carryoverChanged}));
+        const editor = el("div", null, "visit-edit", memoEditor(visit, null, changed),
+          visitHistory(visit.visit_id, current.chart || current), patientVisitForm(patient, visit, saved, "", {carryoverChanged}));
         if (!hc.readOnly && hc.meta.visit_purposes) {
           const list = el("div", null, "visit-carryovers");
           const feedback = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});

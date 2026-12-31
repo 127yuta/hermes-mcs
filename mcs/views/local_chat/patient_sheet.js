@@ -53,20 +53,24 @@ function visitChangeValue(label, value) {
   if (label === "訪問時刻の連絡済み") return value ? "連絡済み" : "印なし";
   return String(value);
 }
-function visitHistoryEntry(item) {
+function visitHistoryEntry(item, current) {
   const when = item.visit_date ? visitWhen(item) : null;
   const row = el("details", null, "visit-change");
+  const names = {series_id: "繰り返し番号", staff_name: "担当者名"}, internal = ["created_at", "visit_id"];
+  const changed = item.kind === "visit.update" ? item.fields.map(part => part.field)
+    .filter(name => name !== "staff_name" && !internal.includes(name)).map(name => names[name] || name) : [];
+  const about = [changed.length && `変更した項目　${changed.join("、")}`, item.batches?.length && "まとめ操作"].filter(Boolean).join(" ・ ");
   const head = el("summary", null, "",
     el("b", item.kind_label),
     el("span", [when, `訪問番号 ${item.entity_id}`].filter(Boolean).join(" ・ ")),
+    about ? el("span", about) : null,
     el("span", [postTime(item.at), item.actor].filter(Boolean).join(" ・ "), "hc-quiet"));
   row.append(head);
   row.ontoggle = () => {
     if (!row.open || row.childElementCount > 1) return;
     const changes = [];
-    const names = {series_id: "繰り返し番号", staff_name: "担当者名"};
     for (const part of item.fields) {
-      if (["created_at", "visit_id"].includes(part.field)) continue;
+      if (internal.includes(part.field)) continue;
       if (item.kind === "visit.create" && !part.changed && (part.after == null || part.after === "")) continue;
       const title = names[part.field] || part.field;
       const value = visitChangeValue(part.field, part.after);
@@ -74,11 +78,35 @@ function visitHistoryEntry(item) {
       changes.push([title, part.changed ? (item.kind === "visit.create" ? "記入あり" : "変更あり") :
         item.kind === "visit.create" ? value : `${before} → ${value}`]);
     }
-    for (const batch of item.batches || []) changes.push(["まとめ操作", `${batch.kind_label}（操作番号 ${batch.batch_id}）`]);
     row.append(changes.length ? kv(changes) : el("p", "変更項目の記録はありません。", "hc-quiet"));
+    // An undo is a bulk operation too. Its own name reads as if it had cancelled the visit.
+    for (const batch of item.batches || []) {
+      const name = batch.kind === "core.revert" ? "元に戻した変更" : batch.kind_label;
+      row.append(batchHistory(`まとめ操作　${name}（操作番号 ${batch.batch_id}）`, batch.batch_id, current, item.entity_id));
+    }
   };
   return row;
 }
+// One appointment's own changes. Unlike the patient's history this read has no boundary: a change saved between two
+// pages moves every row down, so a page that repeats a shown one asks for a fresh start instead of listing it twice.
+function visitHistory(visitId, current, label = "この訪問の変更履歴", className) {
+  return historyDetails(label, async (valid, reload) => {
+    const shown = new Set();
+    const read = async offset => {
+      const page = await api("hc/history/visit", {id: visitId, ...(offset && {offset})});
+      if (!Array.isArray(page?.items) || page.items.some(item => item.entity_id !== visitId)) {
+        throw new Error("訪問番号が一致しません。画面を更新してください。");
+      }
+      const keys = page.items.map(item => [item.at, item.kind, item.version].join(":")), moved = keys.some(key => shown.has(key));
+      for (const key of keys) shown.add(key);
+      return {...page, history_revision: moved};
+    };
+    const first = await read(0), list = el("div", null, "visit-changes");
+    if (!first.items.length) return [el("p", "この訪問の変更の記録は見つかりません。", "hc-quiet")];
+    return [list, historyPages(list, first, item => visitHistoryEntry(item, valid), read, "以前の変更を表示", valid, reload)];
+  }, current, className);
+}
+hcNav.visitHistory = (...args) => visitHistory(...args);
 function historyCard(patientId, current) {
   const title = "訪問予定の変更履歴";
   const box = el("div");
@@ -92,7 +120,7 @@ function historyCard(patientId, current) {
         box.replaceChildren(el("p", "訪問予定の変更履歴はまだありません。", "hc-quiet", {role: "status"}));
         return;
       }
-      const pages = historyPages(list, first, visitHistoryEntry,
+      const pages = historyPages(list, first, item => visitHistoryEntry(item, current),
         offset => api("hc/history/patient", {patient: patientId, offset, through: first.through}),
         "以前の変更を表示", current);
       box.replaceChildren(list, pages);

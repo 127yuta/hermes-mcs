@@ -4840,7 +4840,219 @@ async function checkFirstOperatorKeepsInput() {
   }
 }
 
+// ---------- N07: why one appointment changed, and what one bulk operation did ----------
+const HISTORY = "hc/history/visit", BATCH = "hc/history/batch";
+const deferred = () => {let resolve, reject; const promise = new Promise((done, fail) => {resolve = done; reject = fail;}); return {promise, resolve, reject};};
+const visitChange = (version, extra = {}) => ({at: 1798700000 + version, kind: "visit.update", kind_label: "訪問の変更", actor: "合成職員" + version,
+  entity_id: 71, version, visit_date: "2099-04-02", start_time: "10:00", fields: [{field: "担当", before: 2, after: 3}], ...extra});
+const batchEntry = (kind, fields, extra = {}) => ({at: 1798700100, kind, kind_label: "その他の操作", actor: "合成職員乙", entity_id: 9, version: null,
+  visit_date: null, start_time: null, fields: Object.entries(fields).map(([field, after]) => ({field, before: null, after})), ...extra});
+const applied = visits => batchEntry("visit_batch.apply", {count: visits.length, "種類": "core.reassign", visit_ids: visits});
+const undone = (reverted_items, skipped = []) => batchEntry("visit_batch.revert", {reverted_items, skipped}, {at: 1798700200, actor: "合成職員丙"});
+
+async function withVisitHistory(check) {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const saved = Object.fromEntries(["api", "hcPost", "setScreen", "reviewAction", "visitWork"].map(key => [key, sandbox[key]]));
+  const box = document.createElement("div"), h = {run, home, box, reads: [], others: [], writes: [], answers: {}, live: true};
+  document.body.append(box);
+  const visit = {visit_id: 71, patient_id: 7, visit_date: "2099-04-02", start_time: "10:00", staff_id: 3, version: 4, status: "planned",
+    kind: "core.other", created_at: 123};
+  try {
+    Object.assign(home, {actor: 1, scope: "all", scopeResolved: null, readOnly: false});
+    sandbox.visitWork = () => null;
+    for (const name of ["hcPost", "setScreen", "reviewAction"]) sandbox[name] = async (...args) => {h.writes.push([name, ...args]);};
+    sandbox.api = withoutTags(async (kind, params = {}) => {
+      if (!Object.hasOwn(h.answers, kind)) {h.others.push(kind); return {items: []};}
+      h.reads.push([kind, {...params}]);
+      return h.answers[kind](params);
+    });
+    // The row behind a day card, a month's day and the patient's own list is this one.
+    await run("patientVisits")(box, {patient_id: 7, name: "合成 太郎"}, async () => {}, () => h.live, true, visit.visit_date,
+      async () => {}, async () => ({items: [visit], more: false}), {visit: 71, date: visit.visit_date});
+    h.open = async (start, on = true, root = box) => {
+      const summary = find(root, node => node.tagName === "summary" && content(node).trim().startsWith(start));
+      assert.ok(summary, start + " の入口がない");
+      summary.parentNode.open = on;
+      await summary.parentNode.ontoggle();
+      return summary.parentNode;
+    };
+    h.history = on => h.open("この訪問の変更履歴", on);
+    await check(h);
+    assert.deepEqual(h.writes, [], "reading a history saves nothing, moves nowhere and asks nothing");
+    assert.ok(!h.others.includes("hc/visit-batch"), "the withheld values are not looked up elsewhere");
+  } finally {
+    for (const control of sandbox.editingControls(box)) sandbox.trackEditor(control, false);
+    box.remove(); Object.assign(sandbox, saved);
+    for (const key of Object.keys(home)) if (!(key in before)) delete home[key];
+    Object.assign(home, before);
+  }
+}
+
+const checkOneVisitHistory = () => withVisitHistory(async h => {
+  const rows = [visitChange(4, {fields: [{field: "担当", before: 2, after: 3}, {field: "備考", changed: true}]}), visitChange(3), visitChange(2)];
+  h.answers[HISTORY] = ({offset}) => offset ? {items: [visitChange(1, {kind: "visit.create"})], more: false, offset: 53} : {items: rows, more: true, offset: 50};
+  assert.deepEqual(h.reads, [], "nothing is read before the reader asks");
+  const panel = await h.history();
+  assert.deepEqual(h.reads, [[HISTORY, {id: 71}]]);
+  assert.equal(panel.querySelectorAll(".visit-change").length, 3, "every edition is its own row");
+  const row = panel.querySelector(".visit-change");
+  // Which change moved the visit to another member of staff is seen without opening each one. No value is named here.
+  assert.match(content(row.firstElementChild), /変更した項目　担当、備考/);
+  assert.doesNotMatch(content(row.firstElementChild), /職員ID/);
+  row.open = true; await row.ontoggle();
+  assert.match(content(row), /訪問番号 71.*合成職員4.*職員ID 2 → 職員ID 3.*備考.*変更あり/s);
+  // The next page is counted in rows shown, not in the server's page size.
+  await button(panel, "以前の変更を表示").onclick();
+  assert.deepEqual(h.reads.at(-1), [HISTORY, {id: 71, offset: 3}]);
+  assert.equal(panel.querySelectorAll(".visit-change").length, 4);
+  assert.equal(button(panel, "以前の変更を表示"), null);
+  assert.equal(panel.querySelectorAll("form, input, select").length, 0);
+  // Closing releases it and opening reads again.
+  await h.history(false);
+  assert.equal(panel.querySelector(".visit-change"), null);
+  h.answers[HISTORY] = () => ({items: [], more: false, offset: 50});
+  await h.history();
+  assert.match(content(panel), /変更の記録は見つかりません/);
+  // A row of another visit is never shown as this one's.
+  await h.history(false);
+  h.answers[HISTORY] = () => ({items: [visitChange(4, {entity_id: 72})], more: false, offset: 50});
+  await h.history();
+  assert.match(content(panel), /読み込めませんでした/);
+  assert.doesNotMatch(content(panel), /合成職員4/);
+});
+
+// This read has no boundary: a change saved between two pages moves every row down by one.
+const checkVisitHistoryMoves = () => withVisitHistory(async h => {
+  h.answers[HISTORY] = ({offset}) => offset ? {items: [visitChange(3), visitChange(2)], more: false, offset: 52} :
+    {items: [visitChange(4), visitChange(3)], more: true, offset: 50};
+  const panel = await h.history();
+  await button(panel, "以前の変更を表示").onclick();
+  assert.equal(panel.querySelectorAll(".visit-change").length, 2, "no edition is listed twice");
+  assert.match(content(panel), /表示中に履歴が変わりました/);
+  h.answers[HISTORY] = () => ({items: [visitChange(5), visitChange(4), visitChange(3), visitChange(2)], more: false, offset: 50});
+  await button(panel, "もう一度読み込む").onclick();
+  assert.equal(panel.querySelectorAll(".visit-change").length, 4);
+});
+
+const checkVisitHistoryLateReplies = () => withVisitHistory(async h => {
+  const answer = {items: [visitChange(4)], more: false, offset: 50};
+  const held = async change => {
+    const reply = deferred();
+    h.answers[HISTORY] = () => reply.promise;
+    const opening = h.history();
+    await change();
+    reply.resolve(answer);
+    await opening; await settle();
+    return content(h.box);
+  };
+  assert.doesNotMatch(await held(() => h.history(false)), /合成職員4/, "closed before the answer");
+  const wide = await held(() => {h.home.scope = "mine"; h.home.scopeResolved = {patients: [7], projects: []};});
+  assert.doesNotMatch(wide, /合成職員4|読み込んでいます/, "the range changed before the answer");
+  assert.match(wide, /画面を更新/);
+  // The visit was drawn for the earlier range, so opening again reads nothing for it.
+  await h.history(false);
+  const count = h.reads.length;
+  await h.history();
+  assert.equal(h.reads.length, count);
+  assert.match(content(h.box), /画面を更新/);
+  await h.history(false);
+  Object.assign(h.home, {scope: "all", scopeResolved: null});
+  h.answers[HISTORY] = () => answer;
+  const panel = await h.history();
+  assert.match(content(panel), /合成職員4/);
+  // The next operator starts from a closed history.
+  h.home.actor = 2;
+  for (const control of h.box.querySelectorAll(".actor-restricted")) control.refreshActor?.();
+  assert.equal(panel.open, false);
+  assert.doesNotMatch(content(panel), /合成職員4/);
+  h.live = false;
+  const left = h.reads.length;
+  await h.history();
+  assert.equal(h.reads.length, left, "a screen that was left reads nothing");
+});
+
+const checkBatchHistory = () => withVisitHistory(async h => {
+  h.answers[HISTORY] = () => ({more: false, offset: 50, items: [
+    visitChange(4, {batches: [{batch_id: 10, kind: "core.revert", kind_label: "取り消し"}]}),
+    visitChange(3, {batches: [{batch_id: 9, kind: "core.reassign", kind_label: "振り直し"}]})]});
+  const panel = await h.history(), [undo, moved] = panel.querySelectorAll(".visit-change");
+  for (const row of [undo, moved]) {row.open = true; await row.ontoggle();}
+  assert.equal(h.reads.length, 1, "opening a change does not read its bulk operation");
+  const read = async (reply, row = moved, label = "まとめ操作　振り直し（操作番号 9）") => {
+    h.answers[BATCH] = () => reply;
+    await h.open(label, false, row);
+    const node = await h.open(label, true, row);
+    assert.deepEqual([...node.querySelectorAll("button, form, input")].map(control => content(control).trim()).filter(text => text !== "もう一度読み込む"), [],
+      "nothing here undoes or edits");
+    assert.doesNotMatch(content(node), /object Object|visit_ids|reverted_items|skipped|core\.|undefined|null/);
+    return content(node);
+  };
+  const base = {kind: "core.reassign", kind_label: "振り直し", visits: [71, 72]};
+  const whole = await read({...base, entries: [applied([71, 72])]});
+  assert.deepEqual(h.reads.at(-1), [BATCH, {id: 9}]);
+  assert.match(whole, /振り直し.*71、72.*元に戻した記録なし.*実行.*合成職員乙/s);
+  assert.doesNotMatch(whole, /全2件|訪問番号 9(?!\d)/, "the count is of this range only, and 9 is not a visit");
+  const part = await read({...base, entries: [undone([72], [{visit_id: 71, skip_reason: "already_done"}]), applied([71, 72])]});
+  assert.match(part, /2件のうち1件を元に戻した/);
+  assert.match(part, /元に戻した.*合成職員丙.*72.*戻さなかった.*71（実施済みです）/s);
+  assert.match(await read({...base, entries: [undone([71, 72]), applied([71, 72])]}), /2件すべてを元に戻した/);
+  // A second try can restore what the first one left.
+  assert.match(await read({...base, entries: [undone([71]), undone([72], [{visit_id: 71, skip_reason: "future_reason"}]), applied([71, 72])]}),
+    /2件すべてを元に戻した.*71（理由を確認できません）/s);
+  assert.match(await read({...base, visits: [71], entries: [applied([71])]}), /今の表示範囲.*1件/s);
+  // Outside the range and unknown read the same: neither is called an operation without a record.
+  const none = await read({entries: [], kind: null, kind_label: null, visits: []});
+  assert.match(none, /今の表示範囲では確認できません/);
+  assert.doesNotMatch(none, /元に戻した|0件/);
+  for (const wrong of [{...base, entries: [{...applied([71]), entity_id: 8}]}, {...base, visits: [72], entries: [applied([72])]}, {...base, entries: null}]) {
+    const text = await read(wrong);
+    assert.match(text, /読み込めませんでした/);
+    assert.doesNotMatch(text, /合成職員乙/);
+  }
+  // The undo itself is another operation. Its record is kept with the original, so nothing is missing here.
+  const back = await read({kind: "core.revert", kind_label: "取り消し", visits: [71], entries: []}, undo, "まとめ操作　元に戻した変更（操作番号 10）");
+  assert.match(back, /1つ前の変更/);
+  assert.doesNotMatch(back, /元に戻した記録なし|見つかりません/);
+  // A slow answer for one operation is dropped when it is closed first.
+  const late = deferred();
+  h.answers[BATCH] = () => late.promise;
+  await h.open("まとめ操作　振り直し", false, moved);
+  const waiting = h.open("まとめ操作　振り直し", true, moved);
+  await h.open("まとめ操作　振り直し", false, moved);
+  late.resolve({...base, entries: [applied([71, 72])]});
+  await waiting;
+  assert.doesNotMatch(content(moved), /合成職員乙/);
+});
+
+// A day card opens the patient, not the visit. The reason for a changed visit is read beside the card, without leaving the day.
+const checkDayVisitHistory = () => withVisitHistory(async h => {
+  const row = (visit_id, extra) => ({visit_id, patient_id: visit_id, patient_name: "合成 患者" + visit_id, visit_date: "2099-04-02", start_time: "10:00",
+    staff_id: 3, staff_name: "合成 三", version: 2, status: "planned", kind: "core.other", created_at: 123, ...extra});
+  const wraps = [row(71, {}), row(72, {status: "done"}), row(73, {status: "cancelled"}), row(74, {version: 1})]
+    .map(visit => h.run("visitMoveWrap")(visit, () => {}));
+  h.box.replaceChildren(...wraps);
+  const entries = wraps.map(wrap => find(wrap, node => node.tagName === "summary" && content(node).trim() === "変更履歴"));
+  // Only a visit written again after its registration has a change to explain.
+  assert.deepEqual(entries.map(Boolean), [true, true, true, false]);
+  assert.match(entries[0].getAttribute("aria-label"), /変更履歴.*合成 患者71.*患者ID 71/);
+  assert.deepEqual(h.reads, []);
+  h.answers[HISTORY] = ({id}) => ({items: [visitChange(2, {entity_id: id})], more: false, offset: 50});
+  const panel = await h.open("変更履歴", true, wraps[1]);
+  assert.deepEqual(h.reads, [[HISTORY, {id: 72}]]);
+  assert.match(content(panel), /訪問番号 72.*合成職員2/s);
+  // A resident's row in a round is one appointment too.
+  const visits = [row(75, {staff_id: 1}), row(76, {version: 1, staff_id: 1})];
+  const round = h.run("roundCard")({round_id: 5, facility_id: 1, facility_name: "合成施設", unit_id: null, round_date: "2099-04-02", start_time: "10:00",
+    status: "planned", staff_id: 1, staff_name: "合成 一", version: 1, visits_digest: "a".repeat(64), visits});
+  assert.deepEqual([...round.querySelectorAll("li")].map(item => /変更履歴/.test(content(item))), [true, false]);
+});
+
 module.exports = [
+  collected("N07 a changed visit on the day", checkDayVisitHistory),
+  collected("N07 one visit's history is read on request", checkOneVisitHistory),
+  collected("N07 a change saved between two pages", checkVisitHistoryMoves),
+  collected("N07 late replies, another range and another operator", checkVisitHistoryLateReplies),
+  collected("N07 a bulk operation and its undo", checkBatchHistory),
   collected("visit recording review resumes at its statement", checkAudioResumeOpensTheStatementOfADoneVisit),
   direct(checkBulkLinkReview),
   collected("checkRoomIntake", checkRoomIntake),

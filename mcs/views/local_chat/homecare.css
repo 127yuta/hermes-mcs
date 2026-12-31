@@ -1473,9 +1473,9 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
   .pharmacy-flow-links { display: flex; flex: 0 1 auto; flex-wrap: wrap; }
   .pharmacy-flow-links > * { flex: 0 1 auto; min-inline-size: var(--size-44); padding-inline: var(--space-12); }
 }
-.pharmacy-day-flow { min-width: 0; }
-.pharmacy-day-flow[open] { flex: 1 1 100%; }
-.pharmacy-day-flow > summary {
+:is(.pharmacy-day-flow, .visit-history) { min-width: 0; }
+.pharmacy-day-flow[open], .visit-history[open] { flex: 1 1 100%; }
+:is(.pharmacy-day-flow, .visit-history) > summary {
   cursor: pointer; color: var(--accent-ink); min-height: var(--size-44); padding: 11px var(--space-6); font-size: var(--fs-sm); font-weight: 600;
 }
 .pharmacy-selected, .rx-saved-next {
@@ -1677,6 +1677,7 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 .absence-batch { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-12); padding-block: var(--space-6); font-size: var(--fs-sm); }
 .absence-batch + .absence-batch { border-top: 1px solid var(--line); }
 .absence-batch .record-operations { margin-top: 0; min-width: 0; }
+.absence-batch > details { flex: 1 1 100%; min-width: 0; }
 .visit-review-list { padding: 0; margin: 0; list-style: none; }
 .visit-review-list li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-12); padding: 9px var(--space-2); font-size: var(--fs-sm); }
 .visit-review-list li + li { border-top: 1px solid var(--line); }

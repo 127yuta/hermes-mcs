@@ -1577,7 +1577,9 @@ function appendVisitShortcuts(parent, visit, link, start = null) {
   const flow = visitWork(visit.kind)?.dayFlow?.(visit, back);
   const contact = visitContactAdder({visit}, {current: () => link.isConnected, saved: () => changeScheduleDay(visit.visit_date),
     onSaved: row => {contact.close(); return visitContactSaved(visit, row);}});
-  if (!start && !task && !chat && !flow && !contact) return;
+  // The registration is version 1. Only a visit written again has a change to explain, so an unchanged card stays short.
+  const history = visit.version > 1 ? hcNav.visitHistory?.(visit.visit_id, () => link.isConnected, "変更履歴", "visit-history") : null;
+  if (!start && !task && !chat && !flow && !contact && !history) return;
   const tools = el("div", null, "visit-shortcuts");
   parent.append(tools);
   if (start) tools.append(start);
@@ -1592,6 +1594,10 @@ function appendVisitShortcuts(parent, visit, link, start = null) {
     link.dayFlow = flow;
     if (flow.preparation) tools.append(flow.preparation);
     tools.append(flow);
+  }
+  if (history) {
+    history.querySelector("summary").setAttribute("aria-label", `変更履歴　${visitIdentity(visit)}`);
+    tools.append(history);
   }
 }
 function visitMoveWrap(visit, reload, {allowMove = true, week} = {}) {
