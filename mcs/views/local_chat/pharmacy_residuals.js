@@ -626,7 +626,7 @@ function residualCorrection(row) {
           !Number.isSafeInteger(line.position) || line.position < 1 || line.line_key !== `rx:${prescription}:pos:${line.position}` ||
           saved.position != null && saved.position !== line.position || original.lines.some(l => l !== line && l.position === line.position) ||
           line.unit !== originalUnit || line.days !== saved.days) throw new Error();
-      const facts = residualCorrectionFacts(data, line, previous);
+      const facts = residualCorrectionFacts(data, line, previous, {current, reload: button.onclick});
       // Only compare the matched medicine, never the other members of its Rp.
       // Used quantities and actual deliveries are not inputs to the schedule.
       const rp = grid.rpOf(row);
@@ -1137,7 +1137,37 @@ function residualSplitComparison(grid, rx, plan, days) {
   return output;
 }
 
-function residualCorrectionFacts(data, line, previous) {
+// Read the referenced visit only on demand. These are pointers to fields, not
+// assertions that counselling or a handover took place.
+function residualFollowUp(info, patient, reference) {
+  const items = [], valid = n => Number.isSafeInteger(n) && n > 0;
+  for (const row of info.records) {
+    if (![row.visit_id, row.record_id, row.version].every(valid)) throw new Error();
+    const fields = [];
+    if (info.explanation_records.includes(row.record_id) && row.fields.includes("guidance")) fields.push("指導の内容");
+    if (info.next_visit_prompt_records.includes(row.record_id) && row.fields.includes("points")) fields.push("今後の留意点");
+    const title = `訪問記録${row.record_id}・第${row.version}版`;
+    items.push(pharmacyEvidence([title, ...fields].join("　"), async () => {
+      if (!reference.current()) return null;
+      const {records} = await api("hc/pharmacy/visit-records", {patient_id: patient, record_id: row.record_id});
+      const record = records?.length === 1 && records[0];
+      return reference.current() && record && record.patient_id === patient && record.record_id === row.record_id &&
+        record.visit_id === row.visit_id && record.status === "confirmed" && record.version === row.version
+        ? pharmacyRecordContents(record) : null;
+    }, reference.reload));
+    for (const p of row.provisions) {
+      const source = valid(p.document_id) && valid(p.confirmed_version) ? `文書${p.document_id}・確定第${p.confirmed_version}版` :
+        valid(p.report_id) && valid(p.report_version) ? `報告${p.report_id}・第${p.report_version}版` : null;
+      if (!source || !rxDoseValidDay(p.provided_on)) throw new Error();
+      items.push(el("p", `医師への提供記録　${source}　${p.provided_on}`));
+    }
+  }
+  if (typeof info.notebook_used === "boolean") items.push(el("p", "手帳の使用欄　" + (info.notebook_used ? "あり" : "なし")));
+  if (rxDoseValidDay(info.due_on)) items.push(el("p", "期限　" + info.due_on));
+  return items;
+}
+
+function residualCorrectionFacts(data, line, previous, reference) {
   const {basis, uses, lines} = data.reconciliation;
   const bound = (rows, optional = false) => {
     const matches = rows.filter(r => r.line_key === line.line_key || r.position === line.position);
@@ -1147,7 +1177,9 @@ function residualCorrectionFacts(data, line, previous) {
   };
   const check = bound(lines), effective = bound(basis.effective_after_inquiry.lines);
   const plan = bound(basis.dispensing_plan), delivery = bound(basis.explicit_deliveries, true);
-  if (check.prior_inquiry_id && (effective.applied_inquiry_id !== check.prior_inquiry_id ||
+  if (!Array.isArray(check.reasons)) throw new Error();
+  if (check.prior_inquiry_id != null && (!Number.isSafeInteger(check.prior_inquiry_id) || check.prior_inquiry_id < 1 ||
+      effective.applied_inquiry_id !== check.prior_inquiry_id ||
       effective.days !== check.effective_days)) throw new Error();
   const linked = uses.filter(u => u.line_key === line.line_key && u.state !== "cancelled" && u.cancelled_at == null);
   const use = linked.find(u => u.state === "active");
@@ -1155,8 +1187,15 @@ function residualCorrectionFacts(data, line, previous) {
       linked.some(u => u.prescription_id !== data.prescription_id || u.current_version !== data.version ||
         u.line_no !== line.ordinal || u.drug_system !== line.code_system || u.drug_key !== (line.drug_code || line.drug_name))) throw new Error();
   const conflict = effective.conflict || plan.recheck_required;
+  const reasons = new Set(check.reasons);
+  const contradictory = check.delivery_conflict || reasons.has("delivery_conflict");
+  const zero = check.zero_delivery_check || check.not_dispensed || reasons.has("zero_delivery");
+  const regimen = reasons.has("regimen_changed") || reasons.has("regimen_unconfirmed");
+  const prior = check.route === "prior_inquiry" || zero || reasons.has("regimen_changed");
+  const uncertain = contradictory || zero || regimen || prior && !check.prior_inquiry_id;
   if (!conflict && !linked.length && !check.prior_inquiry_id && !check.double_reduction_guard && !delivery && plan.days === line.days &&
-      !check.reasons.includes("residual_item_unconfirmed")) return {items: [el("p", "この薬に対応する残薬調整の記録は見つかりません。", "hc-quiet")]};
+      !uncertain && !check.follow_up && !check.reasons.length)
+    return {items: [el("p", "この薬に対応する残薬調整の記録は見つかりません。", "hc-quiet")]};
   const record = linked[0];
   const items = record ? data.counts.filter(c => c.item_key === record.item_key) : [];
   const item = items.length === 1 && items[0].version === record.current_item_version && items[0];
@@ -1173,7 +1212,14 @@ function residualCorrectionFacts(data, line, previous) {
   const amount = (value, unit) => value == null || !unit ? "" : value + unit;
   const facts = [el("strong", `訂正元の処方${data.prescription_id}・第${data.version}版　${line.ordinal}行目 ${line.drug_name}`)];
   const add = (label, ...values) => facts.push(el("p", label + "　" + (values.filter(Boolean).join("・") || "未確認")));
-  const unconfirmed = check.reasons.includes("residual_item_unconfirmed");
+  const unconfirmed = reasons.has("residual_item_unconfirmed");
+  const warnings = [];
+  if (contradictory) warnings.push("交付と非交付の記録が一致しません。交付実績と調剤資料を確認してください。");
+  else if (check.not_dispensed) warnings.push("非交付の記録があります。照会状況を確認してください。");
+  else if (zero) warnings.push("交付ゼロの可能性があります。照会状況を確認してください。");
+  else if (prior && !check.prior_inquiry_id) warnings.push("この薬の照会状況を確認してください。");
+  if (regimen) warnings.push(reasons.has("regimen_changed") ? "用法・用量が変わっています。" : "用法・用量の変更は未確認です。");
+  for (const text of warnings) facts.push(el("p", text, "hc-caution"));
   if (conflict || unconfirmed) {
     const reasons = [conflict && "回答が競合", unconfirmed && "減数に使った残薬が不明"];
     facts.push(el("p", "要確認　照会の回答と反映先", "hc-caution"), el("p", reasons.filter(Boolean).join("・")));
@@ -1181,9 +1227,13 @@ function residualCorrectionFacts(data, line, previous) {
   if (byName) {
     const confirm = check.reasons.includes("check_unit") ? "規格と処方の単位" : "規格";
     facts.push(el("p", "薬剤名のみ一致　" + confirm + "を確認", "hc-caution"));
-  } else if (!conflict && !unconfirmed && (check.reasons.length || (linked.length && !stock))) {
+  }
+  const explained = ["delivery_conflict", "zero_delivery", "regimen_changed", "regimen_unconfirmed", "residual_item_unconfirmed"];
+  if (byName) explained.push("name_only", "check_unit");
+  if (check.reasons.some(reason => !explained.includes(reason)) || (!conflict && !unconfirmed && !byName && linked.length && !stock)) {
     facts.push(el("p", "要確認　残薬の記録と処方を照合してください。", "hc-caution"));
   }
+  if (prior || check.prior_inquiry_id) facts.push(rxInquiryLinks(data, {...reference, id: check.prior_inquiry_id}));
   add(line.days == null && line.times == null ? "処方日数" : "処方", days(line.days), line.times != null && line.times + "回分");
   if (check.original_days != null && check.original_days !== line.days) add("変更前の処方", days(check.original_days));
   if (check.prior_inquiry_id && !conflict) {
@@ -1193,6 +1243,17 @@ function residualCorrectionFacts(data, line, previous) {
   if (!conflict) add("現在の交付案", days(plan.days));
   if (delivery) add("交付実績", days(delivery.days), amount(delivery.amount, delivery.unit),
     delivery.times != null && delivery.times + "回分");
+  if (check.follow_up) facts.push(...residualFollowUp(check.follow_up, data.patient_id, reference));
+  if (contradictory || zero || check.follow_up?.notebook_sources?.length) {
+    for (const book of basis.dispensing_records) {
+      if (book.line_key !== line.line_key || book.position !== line.position ||
+          !Number.isSafeInteger(book.read_source_id) || book.read_source_id < 1 || !Number.isSafeInteger(book.version) || book.version < 1) continue;
+      const label = `調剤資料${book.read_source_id}・第${book.version}版`;
+      const detail = book.not_dispensed ? "非交付の記録" : rxDispensingLineText(book.source);
+      facts.push(el("details", null, "rx-estimate-source", el("summary", label + (book.recheck_required ? "（要再確認）" : "")),
+        el("p", [book.dispensed_on, book.source_position && book.source_position + "行目", detail].filter(Boolean).join("　"))));
+    }
+  }
   const usageStart = facts.length;
   if (byName) add("使用量", amount(record.used_quantity, record.unit), "服用日数未確認", "使用記録" + record.use_id);
   if (previous && stock) {
@@ -1212,7 +1273,7 @@ function residualCorrectionFacts(data, line, previous) {
     }
   }
   let change;
-  if (!conflict && !check.reasons.length && (!linked.length || stock) && line.days > 0) {
+  if (!conflict && !uncertain && !check.reasons.length && (!linked.length || stock) && line.days > 0) {
     if (check.prior_inquiry_id && Number.isSafeInteger(effective.days) && effective.days > 0 && effective.days !== line.days) {
       change = {field: "effective_days", values: {effective_days: effective.days}};
     } else if (!check.prior_inquiry_id && stock && Number.isSafeInteger(check.active_days) && check.active_days > 0 &&

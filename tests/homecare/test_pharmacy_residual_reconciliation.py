@@ -1871,7 +1871,13 @@ class ResidualReconciliation(TestCase):
         self.assertEqual((preview["route"], preview["not_dispensed"], preview["disp_days"]), ("prior_inquiry", False, None))
         self.use(rx, item, days=28)
         self.assertEqual(self.read(rx, **options)["lines"][0]["route"], "prior_inquiry")
+        evidence, = self.evidence(rx)["reconciliation"]["lines"]
+        self.assertEqual((evidence["route"], evidence["zero_delivery_check"], evidence["not_dispensed"],
+                          evidence["prior_inquiry_id"]), ("prior_inquiry", True, False, None))
         resolved = self.resolve(rx, rx)
+        evidence, = self.evidence(rx)["reconciliation"]["lines"]
+        self.assertEqual(evidence["prior_inquiry_id"], resolved["inquiry_id"])
+        self.assertTrue(evidence["double_reduction_guard"])
         for zero in ({"position": 1, "days": 0}, {"position": 1, "amount": "0", "unit": "錠"}):
             result = self.read(rx, **options, explicit_deliveries=[zero])
             a, = result["lines"]
@@ -1908,10 +1914,16 @@ class ResidualReconciliation(TestCase):
             row, = self.read(rx)["lines"]
             self.assertTrue(row["delivery_conflict"])
             self.assertFalse(row["not_dispensed"])
+            conflict, = self.evidence(rx)["reconciliation"]["lines"]
+            self.assertEqual((conflict["reasons"], conflict["planned_days"]), (["delivery_conflict"], 28))
+            self.assertFalse(conflict["zero_delivery_check"])
         with patch("pharmacy_residual_dispensing._records", return_value=([missing], [])):
             row, = self.read(rx)["lines"]
             self.assertTrue(row["not_dispensed"])
             self.assertEqual((row["route"], row["disp_days"]), ("prior_inquiry", None))
+            absent, = self.evidence(rx)["reconciliation"]["lines"]
+            self.assertEqual((absent["not_dispensed"], absent["zero_delivery_check"], absent["delivery_conflict"]),
+                             (True, True, False))
         with patch("pharmacy_residual_dispensing._records", side_effect=InvalidFields(["unreadable"])):
             page = self.evidence(rx)
             self.assertTrue(page["reconciliation"]["unavailable"])
