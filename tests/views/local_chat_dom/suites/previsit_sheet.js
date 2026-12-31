@@ -529,6 +529,28 @@ const checkPrevisitExpansion = () => withCheck(async ({run, host, answers, calls
       assert.equal(count(), 0, "expansion supplies the newest pre-request refresh");
       assert.match(content(part.node), /合成の処方差分/);
     }
+    // A failed attempt cannot leave its refresh queued behind the next successful snapshot.
+    const retry = deferred(7, {patient, register_focus: "work"}, () => true);
+    const waiting = run("previsitReview")(7, () => true, retry.read);
+    host.replaceChildren(waiting.node);
+    let fail;
+    sandbox.patientApi = () => new Promise((_, reject) => {fail = reject;});
+    const failed = retry.prepare();
+    const changed = waiting.refresh();
+    fail(new Error("合成の一括取得失敗"));
+    await assert.rejects(failed, /一括取得失敗/);
+    assert.equal(count(), 0);
+    const forecasts = () => calls.filter(([key]) => key === "hc/pharmacy/expected-next").length;
+    const before = forecasts();
+    sandbox.patientApi = async () => page;
+    await retry.prepare();
+    await changed;
+    await settle();
+    assert.equal(count(), 0);
+    assert.equal(forecasts() - before, 1);
+    assert.match(content(waiting.node), /合成の処方差分/);
+    assert.doesNotMatch(content(waiting.node), /読み込めませんでした/);
+
     let release;
     const plan = deferred(7, {patient, register_focus: "work"}, () => true);
     const part = run("previsitReview")(7, () => true, plan.read);

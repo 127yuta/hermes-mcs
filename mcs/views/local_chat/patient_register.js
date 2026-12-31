@@ -379,7 +379,7 @@ function registerReads(patientId, data, current) {
   const work = registerReader(data.register);
   if (data.register_focus !== "work") return {work, read: work};
   const version = data.patient.version, room = data.history?.[0]?.link_id, scope = careRangeGuard();
-  let release, waiting = true;
+  let release, opening;
   const ready = new Promise(resolve => {release = resolve;});
   const live = () => current() && scope() && hc.patient === patientId;
   async function load(apply) {
@@ -396,19 +396,26 @@ function registerReads(patientId, data, current) {
       throw new Error("患者情報が変わりました。入力内容を確認してから患者情報を更新してください。");
     }
     apply?.(fresh);
+    delete read.deferRefresh;
     release(registerReader(fresh.register));
     return true;
   }
-  const read = (...args) => ready.then(reader => {
-    if (!live()) throw new DOMException("Patient changed", "AbortError");
+  // Check the section's owner at consumption time, before taking a one-use page.
+  const read = (...args) => read.ifCurrent(null, ...args);
+  read.ifCurrent = (valid, ...args) => ready.then(reader => {
+    if (!live() || valid && !valid()) throw new DOMException("Patient or reader changed", "AbortError");
     return reader(...args);
   });
-  // A change before the first request is already covered by the forthcoming snapshot.
-  read.waiting = () => waiting;
+  // Initial reads survive a failed expansion. A refresh belongs only to the attempt
+  // already in flight: a later retry will itself include the change.
+  read.deferRefresh = (initial, refresh) => {
+    if (!opening) return initial;
+    return opening.then(opened => opened && live() && refresh(), () => false);
+  };
   async function prepare(apply) {
-    waiting = false;
-    try {return await load(apply);}
-    catch (error) {waiting = true; throw error;}
+    opening = load(apply);
+    try {return await opening;}
+    finally {opening = null;}
   }
   return {work, read, prepare};
 }
