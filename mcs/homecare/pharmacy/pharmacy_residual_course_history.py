@@ -128,7 +128,7 @@ def _selection(rx, inquiry, history, first, split, pos, number, effective, refle
     return _selected(inquiry, choice, split["expected_version"])
 
 
-def _split_rows(rx, history, first, split, closed_at, selected):
+def _split_rows(rx, history, first, split, reduced, closed_at, selected):
     """自由文の照会でも、訂正で明示した元行を後の別の薬の訂正まで広げない。"""
     before = history.get(first - 1, {}).get("lines", [])
     after = history[first]["lines"]
@@ -146,7 +146,9 @@ def _split_rows(rx, history, first, split, closed_at, selected):
                 continue
             source = after[dest - 1]
         key = prescriptions._period_product(source)
-        numbers = [n for n, line in enumerate(rx["lines"], 1) if prescriptions._period_product(line) == key]
+        # 薬名やコードを直した行も保留の対象にする。選択の引継ぎは _retained で別に確かめる。
+        numbers = [n for n, line in enumerate(rx["lines"], 1)
+                   if prescriptions._period_product(line) == key or pos in reduced.get(n, {})]
         if closed_at is not None and pos <= len(before) and len(numbers) == 1:
             # 途中で一度戻しても、再び短くなった薬から手持ちを重ねて引かない。
             number = numbers[0]
@@ -166,10 +168,10 @@ def decisions(rx, inquiry, history, courses, reduced, selected, *, reflected=(),
     if (isinstance(split, dict) and split.get("inquiry_id") == inquiry["inquiry_id"]
             and isinstance(split.get("days_by_line"), list) and split["days_by_line"]):
         results = {n: _selection(rx, inquiry, history, first, split, pos, n, courses[n - 1].effective, reflected)
-                   for n, pos in _split_rows(rx, history, first, split, closed_at, selected)}
+                   for n, pos in _split_rows(rx, history, first, split, reduced, closed_at, selected)}
     elif closed:
-        results = {n: _review(inquiry, "answer_changed") for n, days in reduced.items()
-                   if not _replaced(selected, n, closed_at, days)}
+        results = {n: _review(inquiry, "answer_changed") for n, sources in reduced.items()
+                   if len(sources) != 1 or not _replaced(selected, n, closed_at, next(iter(sources.values())))}
     else:
         results = {n: _review(inquiry, "course_unselected") for n in reduced}
     for number, decision in results.items():

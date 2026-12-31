@@ -292,6 +292,22 @@ class ResidualCourseWithdrawal(TestCase):
                 with self.subTest("依頼の案"):
                     self.assert_held()
 
+    def test_changing_code_system_after_closing_does_not_deduct_the_same_stock_again(self):
+        for how in ("withdraw", "rejected"):
+            with self.subTest(close=how):
+                self.setUp()
+                self.register(A, B)
+                a, b = self.stored()["lines"]
+                self.rx = self.correct([_line(a, 1, drug_code="1111001F1020", code_system="yj"), _line(b, 1)])
+                self.confirm_current()
+                self.answer_21_days(A)
+                self.save({1: "shorten"})
+                self.close(how)
+                b, saved = self.rewrite_a(drug_code=a["drug_code"], code_system=a["code_system"])
+                self.assert_b_apart(b, saved)
+                self.assertEqual(self.decisions(self.evidence())[1]["status"], "review")
+                self.assert_held()
+
     def test_another_code_after_closing_the_inquiry_does_not_inherit_the_hold(self):
         """対照。別の薬コードへの差し替えには、A の選択も保留も引き継がない。"""
         for action, how in ((a, h) for a in partition.SUPPLY for h in ("withdraw", "rejected")):

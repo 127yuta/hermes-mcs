@@ -485,11 +485,11 @@ def _answered_reductions(db, inquiry, rx, scoped, targets):
     if inquiry["prescription_id"] != rx["prescription_id"]:
         return set()
     sent = inquiries_mod._sent_prescription(db, inquiry)
-    return set(_reduction_days(sent, inquiry, rx, scoped, targets))
+    return set(_reduced_sources(sent, inquiry, rx, scoped, targets))
 
 
-def _reduction_days(sent, inquiry, rx, scoped, targets):
-    """送信時から日数が減った可能性のある行と、照合できる元の日数。曖昧な対応では元の日数を決めない。"""
+def _reduced_sources(sent, inquiry, rx, scoped, targets):
+    """日数が減った可能性のある行ごとに、保留の根拠となる送信時の行番号と日数を残す。"""
     if not sent or sent.get("unreadable_targets"):
         return {}
     before, _, old_meta = _rx_rows({"instructions": [], **sent}, positions=False)
@@ -508,7 +508,7 @@ def _reduction_days(sent, inquiry, rx, scoped, targets):
         if sent_scope and line["ordinal"] not in targets:
             candidates = [row for row in candidates if row in sent_scope]
         if any(type(row["days"]) is int and row["days"] > line["days"] for row in candidates):
-            reduced[line["ordinal"]] = candidates[0]["days"] if len(candidates) == 1 else None
+            reduced[line["ordinal"]] = {row["ordinal"]: row["days"] for row in candidates}
     return reduced
 
 
@@ -978,7 +978,7 @@ def _course_choices(db, rx, rows, lines, courses, evals):
     for inquiry in sorted(inquiries, key=lambda row: row["status"] in ("withdrawn", "rejected")):
         scoped, _ = _resolve_scope(inquiry, lines, has_stored_positions=False)
         sent = history.get(inquiry["sent_prescription_version"])
-        reduced = _reduction_days(sent, inquiry, rx, scoped, set())
+        reduced = _reduced_sources(sent, inquiry, rx, scoped, set())
         event_id, saved = records.get(inquiry["inquiry_id"], (None, None))
         closed_at, reflected = None, ()
         if saved:
