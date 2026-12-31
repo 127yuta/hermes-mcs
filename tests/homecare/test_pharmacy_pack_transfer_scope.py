@@ -9,6 +9,8 @@ from unittest import TestCase
 from unittest.mock import patch
 import uuid
 
+import json
+
 import homecare_api
 import homecare_links
 import pharmacy_change_impact as impact
@@ -247,7 +249,9 @@ class PackTransferScope(TestCase):
             transferred()
             self.write("prescription.void", id=self.key, expected_version=2, note="合成の取消", kind="other")
 
-        for revise, same in ((normal, set()), (transferred, {1, 2}), (corrected, set()), (voided, set())):
+        # from_current は現行版から直接さかのぼる判定。後の訂正より前の組はそれだけでは見つからない。
+        for revise, same, from_current in ((normal, set(), set()), (transferred, {1, 2}, {1}),
+                                           (corrected, {1, 2}, set()), (voided, set(), set())):
             with self.subTest(revise.__name__):
                 self.doCleanups()
                 self.setUp()
@@ -268,7 +272,7 @@ class PackTransferScope(TestCase):
                 marked = {version: set(edition.get("_same_instruction_versions", ()))
                           for version, edition in editions.items()}
                 self.assertEqual(marked, {version: same if version in same else set() for version in editions})
-                self.assertEqual({version for _, version in separate}, same - {current})
+                self.assertEqual({version for _, version in separate}, from_current)
 
     def drop_audit(self, version, prescription=None):
         """合成の一時DBだけで、指定した版の監査を欠落させる。"""
@@ -279,6 +283,58 @@ class PackTransferScope(TestCase):
                                   "AND json_extract(after_json,'$.version')=?", (prescription or self.key, version))
         self.assertEqual(deleted.rowcount, 1)
         self.db.commit()
+
+    def rewrite_audit(self, version, edit):
+        """合成の一時DBだけで、指定した版の監査の内容を書き換える。"""
+        for name, in self.db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='audit_events'"
+                                     ).fetchall():
+            self.db.execute(f'DROP TRIGGER "{name}"')
+        (rowid, raw), = self.db.execute(
+            "SELECT rowid,after_json FROM audit_events WHERE entity_id=? AND kind LIKE 'pharmacy.prescription.%' "
+            "AND json_extract(after_json,'$.version')=?", (self.key, version)).fetchall()
+        record = json.loads(raw)
+        edit(record)
+        # 同じ項目が2回ある時点欄は、監査の読取りで「読めない」扱いになる。
+        text = json.dumps(record, ensure_ascii=False).replace('"__damaged__"', '{"a": 1, "a": 2}')
+        self.db.execute("UPDATE audit_events SET after_json=? WHERE rowid=?", (text, rowid))
+        self.db.commit()
+
+    def test_order_diff_stays_unconfirmed_when_a_version_record_cannot_be_compared(self):
+        def damaged_timings(record):
+            record["lines"][0]["timings"] = "__damaged__"
+
+        def differs_from_saved(record):
+            record["note"] = "保存済みの行と食い違う合成の値"
+
+        for label, referenced, version, edit in (
+                ("新しい版の時点欄が読めない", 1, 2, damaged_timings),
+                ("古い版の時点欄が読めない", 2, 1, damaged_timings),
+                ("現行の行と最新の監査が食い違う", 1, 2, differs_from_saved)):
+            with self.subTest(label):
+                self.doCleanups()
+                self.setUp()
+                change = self.both_editions(referenced, observed=True)
+                self.rewrite_audit(version, edit)
+                result, pack_scope, detail = self.order_diff(change)
+                self.assertTrue(result["incomplete_history"])
+                self.assertIn("old_pack_review", detail["unavailable_sources"])
+                self.assertFalse(pack_scope and pack_scope["complete"])
+
+    def test_order_diff_compares_the_pack_editions_even_after_a_later_correction(self):
+        change = self.both_editions(1)
+        self.revise(2, note="合成の訂正")
+        self.assert_order_stops_b(change, 1, 2)
+
+    def test_order_diff_stays_unconfirmed_for_equal_contents_without_a_proof(self):
+        # 内容が同じでも、同じ指示と証明できない保存を挟んだ版は確認済みにしない。
+        self.pack(1)
+        change = self.stop_b(1)
+        current = rx.prescription(self.db, self.key)
+        self.w.update(current)
+        self.pack(2, kind="partial")
+        result, _, detail = self.order_diff(change)
+        self.assertTrue(result["incomplete_history"])
+        self.assertIn("old_pack_review", detail["unavailable_sources"])
 
     def both_editions(self, referenced, *, note=None, observed=False):
         """転院の追記前と後の両方で調剤し、別の処方が referenced の版の薬Bを中止する。"""
@@ -297,8 +353,6 @@ class PackTransferScope(TestCase):
                 change = self.both_editions(referenced, observed=True)
                 self.drop_audit(missing)
                 result, pack_scope, detail = self.order_diff(change)
-                print("case", referenced, missing, result["incomplete_history"], pack_scope and pack_scope["complete"],
-                      detail["review_status"], "old_pack_review" in detail["unavailable_sources"])
                 self.assertTrue(result["incomplete_history"])
                 self.assertIn("old_pack_review", detail["unavailable_sources"])
                 self.assertFalse(pack_scope and pack_scope["complete"])
@@ -344,12 +398,12 @@ class PackTransferScope(TestCase):
         self.pack(2)
         self.assert_unknown_target(change, 2)
 
-    def test_a_correction_after_the_transfer_keeps_the_target_unknown(self):
+    def test_a_correction_after_the_transfer_does_not_separate_the_earlier_editions(self):
         change = self.stop_b(1)
         self.revise(1, medication_changes=[TRANSFER])
         self.pack(2)
         self.revise(2, note="合成の訂正")
-        self.assert_unknown_target(change, 2)
+        self.assert_stops_b(change, 2)
 
     def test_cancelled_prescription_is_not_treated_as_the_same(self):
         change = self.stop_b(1)

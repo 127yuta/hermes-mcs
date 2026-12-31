@@ -10,7 +10,7 @@ import pharmacy_dispensing_sources as sources
 import pharmacy_home_observations as home
 from pharmacy_medication_changes import load_courses
 import pharmacy_pack_review_scope as pack_scope
-from pharmacy_regular_history import readable_changes, transfer_only_editions
+import pharmacy_regular_history as history
 
 _EDITION = ("prescription_id", "version")
 
@@ -116,25 +116,52 @@ def _positions(old, following, links, targets, sparse):
     return [] if sparse else [line["position"] for line in old["lines"]]
 
 
+def _same_instruction_groups(db, patient, key, live, records):
+    """転院の追記だけが違う版の組を、過去の版を起点にしても調べる。判定は処方の指示の履歴と同じ。
+
+    現行版からさかのぼるだけでは、後の訂正より前の版どうしを比べられない。"""
+    proven = set()
+    for latest in range(live["version"], 1, -1):
+        head = live if latest == live["version"] else records.get(latest)
+        if latest in proven or not head:
+            continue
+        previous = {(key, version) for version in range(1, latest)}
+        same = history.transfer_only_editions(db, patient, {key: head}, previous, audits={key: records})
+        if same:
+            group = frozenset({latest, *(version for _, version in same)})
+            proven |= group
+            yield group
+
+
 def _mark_same_instructions(db, patient, courses, audits, editions):
-    """転院の追記だけが違う版に、同じ指示の版番号を持たせる。判定は処方の指示の履歴と同じ。"""
-    previous = {(key, version) for key, live in courses.items() for version in range(1, live["version"])}
-    same = defaultdict(set)
-    for key, version in transfer_only_editions(db, patient, courses, previous, audits=audits):
-        same[key].update((version, courses[key]["version"]))
-    for key, versions in same.items():
-        for version in versions & editions[key].keys():
-            editions[key][version] = dict(editions[key][version], _same_instruction_versions=frozenset(versions))
-
-
-def _mark_unreadable_versions(courses, audits, editions):
-    """記録を読めない版があれば現行版に持たせる。その版をまたぐ指示の同一性は判定できない。"""
+    """転院の追記だけが違う版に、同じ指示の版番号を持たせる。"""
     for key, live in courses.items():
-        records, current = audits.get(key, {}), live["version"]
-        unreadable = frozenset(v for v in range(1, current + 1)
-                               if v not in records or not readable_changes({key: records[v]}))
-        if current > 1 and unreadable:
-            editions[key][current] = dict(editions[key][current], _unreadable_versions=unreadable)
+        if live.get("voided_at") is not None:
+            continue
+        for group in _same_instruction_groups(db, patient, key, live, audits.get(key, {})):
+            for version in group & editions[key].keys():
+                editions[key][version] = dict(editions[key][version], _same_instruction_versions=group)
+
+
+def _instruction_content(records, version, live):
+    """内容を比べられる版の処方内容。記録の欠落・破損・現行の行との食い違いは None。"""
+    record = records.get(version)
+    if (not record or not history.readable_changes({version: record})
+            or any(line.get("unreadable_direction") for line in record["lines"])):
+        return None
+    content = history._course_and_transfers(record)
+    if version == live["version"] and content != history._course_and_transfers(live):
+        return None
+    return content[0]
+
+
+def _mark_instruction_contents(courses, audits, editions):
+    """版の違う調剤を外してよいかを呼出し側が判定できるように、各版の内容を現行版に持たせる。"""
+    for key, live in courses.items():
+        current = live["version"]
+        if current > 1:
+            contents = {v: _instruction_content(audits.get(key, {}), v, live) for v in range(1, current + 1)}
+            editions[key][current] = dict(editions[key][current], _instruction_contents=contents)
 
 
 def load_editions(db, patient, courses, observations):
@@ -164,7 +191,7 @@ def load_editions(db, patient, courses, observations):
                                                    targets[key, version], sparse)
             result[key][version] = old
     _mark_same_instructions(db, patient, courses, archives, result)
-    _mark_unreadable_versions(courses, archives, result)
+    _mark_instruction_contents(courses, archives, result)
     return result
 
 

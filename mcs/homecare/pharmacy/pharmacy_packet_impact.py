@@ -216,9 +216,12 @@ def _versions(version, old):
 
 
 def _unjudged(version, live, required):
-    """版違いで外す調剤が、版の記録を読めないために同じ指示かを判定できないだけかを返す。"""
-    unreadable = live.get("_unreadable_versions")
-    return bool(unreadable) and max(unreadable) >= min(version, *required)
+    """同じ指示と確かめられない調剤のうち、内容が違うとも言えないものがあるかを返す。"""
+    contents = live.get("_instruction_contents")
+    if contents is None:
+        return False
+    own = contents.get(version)
+    return own is None or any(contents.get(v) in (None, own) for v in required)
 
 
 def collect(db, rx, *, for_order=False):
