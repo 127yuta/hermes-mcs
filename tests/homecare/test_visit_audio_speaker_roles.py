@@ -49,7 +49,7 @@ def _set_flag(db, key, value, actor):
         )
 
 
-def _new_visit(db, actor, patient):
+def _new_visit(db, actor, patient, start_time="10:00"):
     return visits.create(
         db,
         REGISTRY,
@@ -58,7 +58,7 @@ def _new_visit(db, actor, patient):
             "staff_id": actor,
             "kind": "pharmacy.home_visit",
             "visit_date": visits.site_today(),
-            "start_time": "10:00",
+            "start_time": start_time,
             "status": "planned",
         },
         actor=actor,
@@ -633,6 +633,44 @@ def test_idempotency_conflict_isolation_and_audit_privacy(db):
             db, patient_id=patient, visit_id=visit_id, audio_id=audio_a, transcript_version=1,
             actor_context=None, now=now + 25,
         )
+
+
+def test_a_speaker_role_correction_does_not_reach_another_visit(db):
+    db, actor, patient = _world(db)
+    visit_a = _new_visit(db, actor, patient, start_time="09:00")
+    visit_b = _new_visit(db, actor, patient, start_time="15:00")
+    now = 1000.0
+    audio_a = _recorded(db, actor, visit_a, statements=((0, 16000, "午前の合成発言"),), now=now)
+    audio_b = _recorded(db, actor, visit_b, statements=((0, 16000, "午後の合成発言"),), now=now + 10)
+    ctx = _session(actor)
+
+    with transaction(db):
+        curation.set_speaker_role_tx(
+            db, patient_id=patient, visit_id=visit_a, audio_id=audio_a, transcript_version=1,
+            speaker_label="S1", role="family", display_name="午前だけの表示名",
+            expected_version=0, operation_id="op-visit-a-role1", actor=actor, actor_context=ctx, now=now + 20,
+        )
+
+    view_b = curation.effective_speakers_for_segments(
+        db, patient_id=patient, visit_id=visit_b, audio_id=audio_b, transcript_version=1,
+        actor_context=ctx, now=now + 21,
+    )
+    assert view_b["speaker_roles"] == {}
+    assert db.execute(
+        "SELECT count(*) FROM visit_transcript_speaker_roles WHERE visit_id=?", (visit_b,),
+    ).fetchone()[0] == 0
+
+    # 午後の訪問番号へ午前の録音IDを付けた遅着・誤対象も保存しない。
+    with pytest.raises(ValueError, match="not_found"):
+        with transaction(db):
+            curation.set_speaker_role_tx(
+                db, patient_id=patient, visit_id=visit_b, audio_id=audio_a, transcript_version=1,
+                speaker_label="S1", role="nurse", expected_version=0,
+                operation_id="op-wrong-visit-01", actor=actor, actor_context=ctx, now=now + 22,
+            )
+    assert db.execute(
+        "SELECT count(*) FROM visit_transcript_speaker_roles WHERE visit_id=?", (visit_b,),
+    ).fetchone()[0] == 0
 
 
 def test_retention_expiry_and_diarization_withdrawal_hide_and_purge(db):
