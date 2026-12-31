@@ -1465,6 +1465,12 @@ async function checkContactDocumentSync() {
       assert.equal(button(entry, title), null);
     }
     h.writes["delivered-document.record"] = save;
+    // The write may still land. The patient opened again offers no second one before the state has been checked again.
+    for (const entry of (await mount()).entries) {
+      assert.match(content(entry), /直前の保存が反映されたか、まだ確認できません/);
+      assert.equal(button(entry, title), null);
+    }
+    h.run("contactDocDoubts").clear();
     const next = await mount();
     let resolve;
     response = () => new Promise(r => {resolve = r;});
@@ -1862,7 +1868,10 @@ async function checkContactDocDetachedSave() {
   const missing = {patient_id: 1, doc_kind: kind, status: "missing", level: "confirm", current_version: 1, label: "合成の第1版は未交付"};
   const delivered = {...missing, status: "delivered", level: "ok", source: "delivered_documents", delivered_on: "2026-07-10",
     delivered_version: 1, delivery_id: 5, method_label: "手渡し", label: "合成の交付記録あり"};
-  const WARNING = /交付記録の保存結果は要再確認です/, WAITING = /確認中です。終わると交付状況を表示します/, old = {actor: home.actor, patient: home.patient, notice: home.notice};
+  const WARNING = /交付記録の保存結果は要再確認です/, WAITING = /確認中です。終わると交付状況を表示します/,
+    UNSETTLED = /要再確認です。直前の保存が反映されたか、まだ確認できません/, TWICE = /もう一度記録すると二重になることがあります/,
+    {actor: oldActor, patient: oldPatient, notice, mode, user, readOnly} = home,
+    old = {actor: oldActor, patient: oldPatient, notice, mode, user, readOnly};
   let row, reads, broken, record;
   const read = async key => {
     const contact_document = row;
@@ -1884,6 +1893,14 @@ async function checkContactDocDetachedSave() {
   const slots = () => host.querySelectorAll(".contact-doc-slot"), offers = () => slots().map(slot => button(slot, title)).filter(Boolean);
   const quiet = async () => {await settle(); contactDocConnections(host); await settle(); contactDocConnections(host);};
   let view;
+  // As in a browser, a new node is not connected before it is on the page.
+  const create = document.createElement;
+  document.createElement = function(...args) {
+    const node = create.apply(this, args);
+    if (args[0] === "div") Object.defineProperty(node, "isConnected",
+      {get: () => host.isConnected && host.querySelectorAll("div").includes(node), set() {}, configurable: true});
+    return node;
+  };
   const draw = async () => {
     const current = h.run("hcTurn")();
     const coop = h.run("coopPatientSection")(1, current, read), plan = h.run("pharmacyPlans")(1, current, read);
@@ -1913,11 +1930,13 @@ async function checkContactDocDetachedSave() {
     const missed = [];
     for (const [way, [source, leave]] of Object.entries(ways)) for (const [end, result] of Object.entries({
       "結果不明・記録済み": {error: unknown, after: delivered}, "結果不明・未記録": {error: unknown, after: missing},
+      "結果不明・後から確定": {error: unknown, after: missing},
       "結果不明・通信断": {error: unknown, after: delivered, broken: true},
       "拒否": {error: refusal, after: missing}, "成功": {after: delivered}})) {
       let finish = null, saving = null;
       try {
         Object.assign(home, {actor: 1, patient: 1, notice: null}); row = missing; reads = 0; broken = false; h.posts.length = 0;
+        h.run("contactDocDoubts").clear();
         await draw();
         h.writes["delivered-document.record"] = ({values}) => new Promise((done, fail) => {finish = () => result.error ?
           fail(result.error) : done({ok: true, data: {record: {...values, delivery_id: 5}}});});
@@ -1933,10 +1952,11 @@ async function checkContactDocDetachedSave() {
         await quiet();
         assert.equal(h.posts.length, 1, "sent once while it is being saved");
         const waited = slots().some(slot => WAITING.test(content(slot)));
+        const kept = slots().some(slot => button(slot, title) === pressed);
         row = result.after; broken = Boolean(result.broken); reads = 0;
         finish(); await saving; await quiet();
         assert.ok(slots().every(slot => !WAITING.test(content(slot))), "nothing keeps waiting");
-        assert.equal(reads, result.error === refusal && !waited ? 0 : 1, "read again once");
+        assert.equal(reads, result.error === refusal && kept && !waited ? 0 : 1, "read again once");
         const unsure = result.error === unknown;
         assert.equal(WARNING.test(home.notice?.text || ""), unsure, `notice ${JSON.stringify(home.notice)}`);
         if (result.broken) {
@@ -1950,6 +1970,40 @@ async function checkContactDocDetachedSave() {
           assert.ok(slots().every(slot => !/未交付|要再確認/.test(content(slot))), "a recorded delivery is never shown as missing");
           await pressed.onclick(); await quiet();
           assert.equal(h.posts.length, 1);
+        } else if (unsure) {
+          // Not there yet is not the same as not recorded: whichever way the entries are drawn, each says so itself.
+          const unsettled = () => {
+            assert.equal(offers().length, 0);
+            for (const slot of slots()) {
+              assert.match(content(slot), UNSETTLED);
+              assert.equal(slot.querySelector(".hc-caution").getAttribute("role"), "alert");
+              assert.ok(button(slot, "交付状況を再確認"), "each has the way to check");
+            }
+          };
+          unsettled();
+          await month(); unsettled();
+          await actor(home.actor === 1 ? 2 : 1); unsettled();
+          await draw(); unsettled();
+          // A check that gets no answer has checked nothing.
+          broken = true;
+          await button(slots()[3], "交付状況を再確認").onclick(); await quiet();
+          broken = false;
+          await draw(); unsettled();
+          if (end === "結果不明・後から確定") row = delivered;
+          await button(slots()[3], "交付状況を再確認").onclick(); await quiet();
+          if (row === delivered) assert.ok(slots().every(slot => !/未交付|要再確認|二重/.test(content(slot))));
+          else {
+            assert.ok(offers().length >= 2, "an unrecorded delivery can be recorded after checking");
+            for (const slot of slots()) assert.match(content(slot), TWICE);
+            await draw();
+            assert.ok(slots().every(slot => button(slot, "交付状況を再確認")), "it can be checked again later");
+            for (const slot of slots()) assert.match(content(slot), TWICE);
+            h.writes["delivered-document.record"] = ({values}) => {row = delivered; return {ok: true, data: {record: {...values, delivery_id: 5}}};};
+            await button(view.plan, title).onclick(); await quiet();
+            assert.equal(h.posts.length, 2);
+            assert.ok(slots().every(slot => !/未交付|要再確認|二重/.test(content(slot))));
+          }
+          assert.equal(h.posts.length, row === delivered && end === "結果不明・後から確定" ? 1 : 2);
         } else assert.ok(offers().length >= 2, "an unrecorded delivery can still be recorded");
       } catch (error) {
         missed.push(`${way} × ${end}: ${error.message.split("\n")[0]}`);
@@ -1991,16 +2045,56 @@ async function checkContactDocDetachedSave() {
     await undo.onclick(); await quiet();
     assert.equal(reads, 1);
     for (const slot of slots()) assert.match(content(slot), /未交付/);
-    // Another patient on the screen hears nothing about this one.
+    // The same news for all four when the control that asked has gone by then, whatever the refusal is called.
     let lose;
-    h.writes["delivered-document.record"] = () => new Promise((_, fail) => {lose = () => fail(unknown);});
-    const left = button(view.plan, title).onclick(); await quiet();
-    home.patient = 2; h.run("hcTurn")(); host.replaceChildren(); home.notice = null; reads = 0;
-    lose(); await left; await quiet();
-    assert.equal(home.notice, null);
-    assert.equal(reads, 0);
+    for (const code of ["already_reversed", "not_reversible", "not_found", "module_disabled", "version_conflict"]) {
+      row = delivered; await draw();
+      const gone = button(await opened(view.req), "この記録を打ち消す");
+      h.writes["delivered-document.reverse"] = () => new Promise((_, fail) => {lose = () => fail(Object.assign(new Error("合成の拒否"), {code, fields: []}));});
+      const undoing = gone.onclick(); await quiet(); await month();
+      row = missing; reads = 0;
+      lose(); await undoing; await quiet();
+      assert.equal(reads, 1, code);
+      for (const slot of slots()) assert.match(content(slot), /未交付/, code);
+    }
+    // Whether a record was taken back is unknown too. The server refuses to do that twice: checking once is enough.
+    row = delivered; await draw();
+    h.writes["delivered-document.reverse"] = () => {throw unknown;};
+    await button(await opened(view.plan), "この記録を打ち消す").onclick(); await quiet();
+    for (const slot of slots()) assert.match(content(slot), UNSETTLED);
+    await button(slots()[0], "交付状況を再確認").onclick(); await quiet();
+    for (const slot of slots()) assert.doesNotMatch(content(slot), /要再確認|二重/);
+    // A delivery of an earlier day is stored without becoming the latest one. Once it is saved, nothing is in doubt.
+    h.writes["delivered-document.record"] = () => {throw unknown;};
+    await button(view.plan, title).onclick(); await quiet();
+    await button(slots()[0], "交付状況を再確認").onclick(); await quiet();
+    for (const slot of slots().slice(0, 3)) assert.match(content(slot), TWICE);
+    h.writes["delivered-document.record"] = ({values}) => ({ok: true, data: {record: {...values, delivery_id: 4}}});
+    await button(view.plan, title).onclick(); await quiet();
+    for (const slot of slots()) assert.doesNotMatch(content(slot), /要再確認|二重/);
+    // Whoever has opened another patient or another screen, or may no longer record, hears nothing about this patient.
+    // The patient's own entries say it when they are drawn again, and a page still on its way out sends nothing.
+    for (const [name, elsewhere] of Object.entries({"別の患者": {patient: 2}, "別の画面": {mode: "visits"},
+      "別の利用者": {user: {staff_id: 9}}, "閲覧のみ": {readOnly: true}})) {
+      Object.assign(home, old, {actor: 1, patient: 1, notice: null, mode: "patients", readOnly: false});
+      h.run("contactDocDoubts").clear(); row = missing; await draw(); h.posts.length = 0;
+      h.writes["delivered-document.record"] = () => new Promise((_, fail) => {lose = () => fail(unknown);});
+      const left = button(view.plan, title).onclick(), leaving = button(view.coop, title); await quiet();
+      Object.assign(home, elsewhere); h.run("hcTurn")(); reads = 0;
+      lose(); await left; await quiet();
+      assert.equal(home.notice, null, name);
+      assert.equal(reads, 0, name);
+      Object.assign(home, {patient: 1, mode: "patients", user: old.user, readOnly: false});
+      h.writes["delivered-document.record"] = () => {throw refusal;};
+      await leaving.onclick(); await quiet();
+      assert.equal(h.posts.length, 1, name);
+      await draw();
+      assert.equal(offers().length, 0, name);
+      for (const slot of slots()) assert.match(content(slot), UNSETTLED, name);
+    }
   } finally {
-    host.remove(); Object.assign(home, old); h.restore();
+    document.createElement = create;
+    h.run("contactDocDoubts").clear(); host.remove(); Object.assign(home, old); h.restore();
   }
 }
 
