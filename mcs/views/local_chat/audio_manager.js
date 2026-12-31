@@ -706,6 +706,8 @@ function buildAudioManagerPanel(options = {}) {
       if (!stillCurrent()) return null;
       topStatus.textContent = "";
       if (!append) {
+        // 再読込では、画面に戻るときと同じ範囲で選択中の録音と対象を照合する。
+        if (selectedAudioId != null) pendingPlace = root.capturePlace();
         clearResults();
         listHost.replaceChildren(readProblem("録音の一覧を読み込めませんでした。", error, () => loadList({append: false})));
       } else {
