@@ -49,7 +49,46 @@ def zero_dispense_result():
     return zero.evaluate(10, 300, prescriptions=papers, adjustments=[residual], decisions=[], confirmations=[])
 
 
+def unlisted_pair(**options):
+    """前々回のA・Cに残薬調整があり、今回の処方はBだけ。元の保存行には欠番がある。"""
+    a = dict(drug_name="合成錠A", code_system="yj", drug_code="1124017F2030", strength="10mg", position=2)
+    b = dict(drug_name="合成錠B", code_system="yj", drug_code="2149001F1020", strength="別の規格", position=4)
+    c = dict(drug_name="合成錠C", code_system="yj", drug_code="1124017F2049", position=7, note="合成の非表示情報")
+    base = dict(patient_id=10, authorized=True, voided_at=None, original_read=True, source_key=7,
+                institution="合成医院", department="内科", prescription_kind="regular", version=1)
+    old = dict(base, prescription_id=100, issued_on="2026-01-01", lines=[a, b, c])
+    previous = dict(base, prescription_id=200, issued_on="2026-02-01", lines=[b])
+    current = dict(base, prescription_id=300, version=2, issued_on="2026-03-01", lines=[b])
+    adjustment = dict(patient_id=10, authorized=True, version=1, cancelled_at=None, category="residual",
+                      outcome="not_dispensed", scope="linked", role="continue", prescription_id=200,
+                      prescription_version=1, source_prescription_id=100, source_prescription_version=1)
+    records = [dict(adjustment, adjustment_id=1, source_position=1),
+               dict(adjustment, adjustment_id=2, source_position=3),
+               dict(adjustment, adjustment_id=3, source_position=1, outcome="removed")]
+    return zero.evaluate(10, 300, prescriptions=[old, previous, current], adjustments=records,
+                         decisions=[], confirmations=[], **options)
+
+
 class SourceComparisonViewTest(unittest.TestCase):
+    def test_two_missing_drugs_retain_only_their_recorded_names_and_evidence(self):
+        earlier = unlisted_pair()
+        display = unlisted_pair(for_display=True)
+        self.assertEqual([item["revision"] for item in earlier["candidates"]],
+                         [item["revision"] for item in display["candidates"]])
+        result = build(row(), followups=display)
+        self.assertEqual(result["row_count"], 1)
+        a, c = result["unlisted"]
+        self.assertEqual([a["source"]["drug_name"], c["source"]["drug_name"]], ["合成錠A", "合成錠C"])
+        self.assertEqual((a["source"]["strength"], c["source"]["strength"]), ("10mg", None))
+        self.assertEqual(a["source"]["issued_on"], "2026-01-01")
+        self.assertEqual([e["adjustment_id"] for e in a["non_dispensed_basis"]], [1, 3])
+        self.assertEqual(c["non_dispensed_basis"][0]["issued_on"], "2026-02-01")
+        self.assertNotIn("合成の非表示情報", str(result))
+        for other in (dict(patient_id=11), dict(issued_on="2026-03-02"), dict(allowed=False)):
+            hidden = build(row(), followups=display, context=dict(CONTEXT, **other))
+            self.assertEqual((hidden["unlisted_status"], hidden["unlisted"], hidden["unlisted_held"]),
+                             ("stale", [], None))
+
     def test_late_actual_keeps_original_input_and_actual_separate(self):
         context = dict(CONTEXT, inquiry_status="unanswered")
         entries = [entry("original", 28), entry("draft", 21), entry("proposal", 21), entry("effective", 21)]

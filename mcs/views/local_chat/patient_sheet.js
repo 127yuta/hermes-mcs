@@ -51,22 +51,28 @@ function visitChangeValue(label, value) {
   if (label === "患者") return `患者ID ${value}`;
   if (label === "巡回") return `巡回番号 ${value}`;
   if (label === "訪問時刻の連絡済み") return value ? "連絡済み" : "印なし";
+  if (label === "終了は翌日") return value ? "はい" : "いいえ";
   return String(value);
 }
-function visitHistoryEntry(item) {
-  const when = item.visit_date ? visitWhen(item) : null;
+// ``mixed`` marks a list of several visits, where the change before this one is not the next row.
+function visitHistoryEntry(item, current, mixed = false) {
+  const when = item.visit_date ? `訪問予定 ${visitWhen(item)}` : null;
   const row = el("details", null, "visit-change");
+  const names = {series_id: "繰り返し番号", staff_name: "担当者名"}, internal = ["登録日時", "訪問"];
+  const changed = item.kind === "visit.update" ? item.fields.map(part => part.field)
+    .filter(name => name !== "staff_name" && !internal.includes(name)).map(name => names[name] || name) : [];
+  const about = [changed.length && `変更した項目　${changed.join("、")}`, item.batches?.length && "まとめ操作"].filter(Boolean).join(" ・ ");
   const head = el("summary", null, "",
     el("b", item.kind_label),
     el("span", [when, `訪問番号 ${item.entity_id}`].filter(Boolean).join(" ・ ")),
-    el("span", [postTime(item.at), item.actor].filter(Boolean).join(" ・ "), "hc-quiet"));
+    about ? el("span", about) : null,
+    el("span", [`${item.kind === "visit.create" ? "登録" : "変更"} ${postTime(item.at)}`, item.actor].filter(Boolean).join(" ・ "), "hc-quiet"));
   row.append(head);
   row.ontoggle = () => {
     if (!row.open || row.childElementCount > 1) return;
     const changes = [];
-    const names = {series_id: "繰り返し番号", staff_name: "担当者名"};
     for (const part of item.fields) {
-      if (["created_at", "visit_id"].includes(part.field)) continue;
+      if (internal.includes(part.field)) continue;
       if (item.kind === "visit.create" && !part.changed && (part.after == null || part.after === "")) continue;
       const title = names[part.field] || part.field;
       const value = visitChangeValue(part.field, part.after);
@@ -74,37 +80,78 @@ function visitHistoryEntry(item) {
       changes.push([title, part.changed ? (item.kind === "visit.create" ? "記入あり" : "変更あり") :
         item.kind === "visit.create" ? value : `${before} → ${value}`]);
     }
-    for (const batch of item.batches || []) changes.push(["まとめ操作", `${batch.kind_label}（操作番号 ${batch.batch_id}）`]);
     row.append(changes.length ? kv(changes) : el("p", "変更項目の記録はありません。", "hc-quiet"));
+    // An undo is a bulk operation too. Its own name reads as if it had cancelled the visit.
+    for (const batch of item.batches || []) {
+      const name = batch.kind === "core.revert" ? "元に戻した変更" : batch.kind_label;
+      row.append(batchHistory(`まとめ操作　${name}（操作番号 ${batch.batch_id}）`, batch.batch_id, current, item.entity_id));
+    }
+    if (mixed) row.append(visitHistory(item.entity_id, current));
   };
   return row;
 }
+// One appointment's own changes. Unlike the patient's history this read has no boundary: a change saved between two
+// pages moves every row down, so a page that repeats a shown one asks for a fresh start instead of listing it twice.
+function visitHistory(visitId, current, label = "この訪問の変更履歴", className) {
+  return historyDetails(label, async (valid, reload) => {
+    const shown = new Set();
+    const read = async offset => {
+      const page = await api("hc/history/visit", {id: visitId, ...(offset && {offset})}).catch(error => {
+        // The first page is read again, so a refusal replaces the rows already shown.
+        if (offset && valid() && patientReadDenied(error)) reload();
+        throw error;
+      });
+      if (!Array.isArray(page?.items) || page.items.some(item => item.entity_id !== visitId)) {
+        throw new Error("訪問番号が一致しません。画面を更新してください。");
+      }
+      const keys = page.items.map(item => [item.at, item.kind, item.version].join(":")), moved = keys.some(key => shown.has(key));
+      for (const key of keys) shown.add(key);
+      return {...page, history_revision: moved};
+    };
+    const first = await read(0), list = el("div", null, "visit-changes");
+    if (!first.items.length) return [el("p", "この訪問の変更の記録は見つかりません。", "hc-quiet")];
+    return [list, historyPages(list, first, item => visitHistoryEntry(item, valid), read, "以前の変更を表示", valid, reload)];
+  }, current, className);
+}
+hcNav.visitHistory = (...args) => visitHistory(...args);
 function historyCard(patientId, current) {
   const title = "訪問予定の変更履歴";
   const box = el("div");
+  let turn = 0;
+  const read = page => api("hc/history/patient", {patient: patientId, ...page}).catch(error => {
+    if (current() && box.isConnected && patientReadDenied(error)) invalidatePatient();
+    throw error;
+  });
   const show = async () => {
+    const now = ++turn, shown = () => turn === now && current();
     box.replaceChildren(el("p", "変更履歴を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
-      const first = await api("hc/history/patient", {patient: patientId});
-      if (!current() || !box.isConnected) return;
+      const first = await read();
+      if (!shown() || !box.isConnected) return;
       const list = el("div", null, "visit-changes");
       if (!first.items.length) {
         box.replaceChildren(el("p", "訪問予定の変更履歴はまだありません。", "hc-quiet", {role: "status"}));
         return;
       }
-      const pages = historyPages(list, first, visitHistoryEntry,
-        offset => api("hc/history/patient", {patient: patientId, offset, through: first.through}),
-        "以前の変更を表示", current);
+      const pages = historyPages(list, first, item => visitHistoryEntry(item, shown, true),
+        offset => read({offset, through: first.through}),
+        "以前の変更を表示", shown);
       box.replaceChildren(list, pages);
       if (document.activeElement === document.body) list.querySelector("summary").focus({preventScroll: true});
     } catch (error) {
-      if (current() && box.isConnected) box.replaceChildren(readProblem("訪問予定の変更履歴を読み込めませんでした。", error, show));
+      if (shown() && box.isConnected) box.replaceChildren(readProblem("訪問予定の変更履歴を読み込めませんでした。", error, show));
     }
   };
-  const button = el("button", null, "text-button", {type: "button", onclick: () => {
-    button.hidden = true;
-    show();
-  }}, icon("list"), el("span", "履歴を読む"));
+  // An open history holds the sheet's own re-read back (sheetInUse), so the same button puts it away.
+  const name = el("span", "履歴を読む");
+  const button = el("button", null, "text-button", {type: "button", "aria-expanded": "false", onclick: () => {
+    const open = button.getAttribute("aria-expanded") !== "true";
+    button.setAttribute("aria-expanded", String(open));
+    name.textContent = open ? "履歴を閉じる" : "履歴を読む";
+    if (open) return show();
+    ++turn;
+    box.replaceChildren();
+  }}, icon("list"), name);
   box.classList.add("sheet-history");
   return card(title, [box], {actions: [button]});
 }
@@ -144,7 +191,12 @@ async function drawSheet(data, current, pending, full) {
     } catch (error) {
       if (!active()) return;
       if (patientScopeDenied(error)) return invalidatePatient();
-      loading.replaceChildren(readProblem(sections + "を取得できませんでした。", null, read));
+      loading.replaceChildren(readProblem(sections + "を取得できませんでした。", null, async () => {
+        const {afterRetry} = loading;
+        await read();
+        // The retry may have rebuilt the whole sheet for the same reader.
+        if (sameReader()) return afterRetry?.();
+      }));
       return;
     }
     if (!active()) return;
@@ -171,15 +223,60 @@ async function drawSheet(data, current, pending, full) {
 // The shown sheet stays until the new one has arrived: without a connection it is all the reader has.
 const SHEET_STALE_MS = 5 * 60 * 1000;
 // A section the reader opened or closed is named by its class and summary, so the re-read sheet shows it the same way.
-const sheetDetailsKey = node => `${node.className}|${node.querySelector("summary")?.textContent.trim() || ""}`;
-function sheetDetailsState(root) {
-  return new Map([...root.querySelectorAll("details")].map(node => [sheetDetailsKey(node), node.open]));
+// Two records can share every word of their heading, so a record's row (sheetRecord) is named by its patient, number and
+// edition instead. A section inside another one is named within it. What cannot be told apart is not restored.
+function sheetDetailsKey(node) {
+  const outer = node.parentElement?.closest("details"), within = outer ? sheetDetailsKey(outer) : "";
+  const own = node.sheetRecord ? node.sheetRecord.key : `${node.className}|${node.querySelector("summary")?.textContent.trim() || ""}`;
+  return within == null || own == null ? null : `${within}\n${own}`;
 }
-function restoreSheetDetails(root, state) {
+function sheetDetails(root) {
+  const nodes = new Map();
   for (const node of root.querySelectorAll("details")) {
     const key = sheetDetailsKey(node);
-    if (state.has(key) && node.open !== state.get(key)) node.open = state.get(key);
+    if (key != null) nodes.set(key, nodes.has(key) ? null : node);
   }
+  return new Map([...nodes].filter(([, node]) => node));
+}
+const sheetRecordRows = root => [...root.querySelectorAll("details")].filter(node => node.sheetRecord);
+const sheetCardTitle = node => node.closest(".card")?.querySelector("h3")?.textContent;
+function sheetDetailsState(root) {
+  return {open: new Map([...sheetDetails(root)].map(([key, node]) => [key, node.open])),
+    records: sheetRecordRows(root).filter(node => node.open)
+      .map(node => ({...node.sheetRecord, path: sheetDetailsKey(node), card: sheetCardTitle(node)}))};
+}
+function restoreSheetDetails(root, state) {
+  const nodes = sheetDetails(root);
+  for (const [key, node] of nodes) {
+    const open = state.open.get(key);
+    if (open === undefined || node.open === open) continue;
+    // A panel left open inside a closed row waits for its row. Opening it now would read a record nobody is looking at.
+    let outer = node.parentElement?.closest("details");
+    while (outer?.open) outer = outer.parentElement?.closest("details");
+    if (open && outer) continue;
+    if (open) node.sheetRecord?.show();
+    node.open = open;
+  }
+  // The reader had this record open. Say what became of it, and never pass another row off as it.
+  const told = new Set();
+  for (const record of state.records) {
+    if (state.open.has(record.path) && nodes.has(record.path) || told.has(record.label)) continue;
+    told.add(record.label);
+    const next = record.id == null ? [] : sheetRecordRows(root).filter(node => node.sheetRecord.id === record.id);
+    if (next.length === 1 && next[0].sheetRecord.key && next[0].sheetRecord.key !== record.key) {
+      next[0].before(el("p", `${record.label}は${next[0].sheetRecord.edition}に更新されています。内容を確かめ直してください。`,
+        "state-note", {role: "status"}));
+      continue;
+    }
+    const card = [...root.querySelectorAll(".card")].find(node => sheetCardTitle(node) === record.card);
+    (card?.querySelector(".card-head") || root.querySelector(".sheet-stamp"))?.after(
+      el("p", `開いていた${record.label}を、更新後の表示で確認できません。${record.recheck}`, "state-note", {role: "status"}));
+  }
+}
+// Rows of records that read the same carry their own numbers.
+function nameSheetRecords(root) {
+  const rows = sheetRecordRows(root).map(node => node.sheetRecord);
+  for (const row of rows) if (rows.some(other => other !== row && other.heading === row.heading)) row.showNumber();
 }
 function sheetStamp(patientId, current) {
   const readAt = Date.now(), sameReader = patientReader(patientId, current);
@@ -232,7 +329,7 @@ const sheetInUse = () => Boolean(hasEditors(document.body) || pageDrafts.size ||
   [...(hc.page?.querySelectorAll(".brief-item") || [])].some(item => item.dataset.page > 0));
 async function replaceSheet(data, patientId, stamp) {
   const top = scroller().scrollTop, sections = sheetDetailsState(stamp.closest(".hc-sheet") || stamp);
-  const focused = stamp.contains(document.activeElement);
+  const focused = stamp.contains(document.activeElement), sameReader = patientReader(patientId, () => true);
   if (pendingSnapshotGeneration) {
     invalidateNavBadges();
     usePendingSnapshot();
@@ -242,7 +339,8 @@ async function replaceSheet(data, patientId, stamp) {
   closeDetail();
   await drawPatientData(data, {patientId, tab: "sheet", current: hcTurn(), fullSheet: true});
   const sheet = hc.page?.querySelector(".hc-sheet");
-  if (!sheet || hc.patient !== patientId) return;
+  // What one reader opened is never opened for another, or under another range.
+  if (!sheet || !sameReader()) return;
   restoreSheetDetails(sheet, sections);
   scroller().scrollTop = top;
   if (focused) sheet.querySelector(".sheet-stamp").querySelector("button").focus({preventScroll: true});
@@ -415,8 +513,9 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
   }
   if (hc.meta?.workflows) related.append(patientWorkflowsCard(patient, current));
   if (contactsEnabled()) related.append(patientContactsCard(patient, current));
-  const tools = el("div", null, "sheet-tools",
-    filesCard(patient, data.files, data.file_rules, current), historyCard(patient.patient_id, current));
+  const files = filesCard(patient, data.files, data.file_rules, current);
+  files.dataset.registerSection = "files";
+  const tools = el("div", null, "sheet-tools", files, historyCard(patient.patient_id, current));
   const documentTarget = current.workTarget?.patient === patient.patient_id && current.workTarget.current?.()
     ? current.workTarget : null;
   if (documentsEnabled()) {
@@ -433,6 +532,7 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
   if (hc.meta?.record_retention) tools.append(recordRetentionCard(patient.patient_id, current));
   related.append(tools);
   grid.append(related);
+  nameSheetRecords(grid);
 }
 function mcsRoomNotices(link) {
   const notice = [];

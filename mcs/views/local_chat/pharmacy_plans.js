@@ -123,17 +123,32 @@ function planReviewMaterials(patientId) {
   });
   const outcomes = pharmacyEvidence("未評価の介入・再評価を参照（見直し材料）", async () => {
     const current = rxPaperReadGuard();
-    const data = await api("hc/pharmacy/outcomes", {patient: patientId, filter: "pending", offset: 0});
-    if (!current() || !Array.isArray(data?.items) || data.items.some(row => row.patient_id !== patientId)) return null;
+    const fetchPage = async offset => {
+      const page = await api("hc/pharmacy/outcomes", {patient: patientId, filter: "pending", offset});
+      if (!current() || !Array.isArray(page?.items) || page.items.some(row => row.patient_id !== patientId ||
+          !Number.isSafeInteger(row.inquiry_id) || !Number.isSafeInteger(row.inquiry_version) || !row.sent_at)) {
+        throw new Error("提案の対象と版を確認できません。");
+      }
+      return page;
+    };
+    const data = await fetchPage(0);
+    const list = el("div"), status = el("p", "", "hc-quiet", {role: "status"});
     const view = el("div", null, "plan-compare",
       el("p", `未評価の介入 ${data.count ?? data.items.length}件。見直し材料としての参照のみです。確認だけで計画の変更・予約・報告は行いません。`, "hc-quiet"));
     if (!data.items.length) view.append(el("p", "未評価の介入はありません。", "hc-quiet"));
-    for (const row of data.items) {
-      view.append(proposalOutcomes({patient_id: patientId, inquiry_id: row.inquiry_id,
-        version: row.inquiry_version, fromProblem: true}, null, current));
-    }
+    let shown = 0;
+    const active = () => current() && view.isConnected && outcomes.open;
+    const render = row => {
+      shown++;
+      const remaining = data.count - shown;
+      status.textContent = remaining > 0 ? `残り${remaining}件` : "";
+      return proposalOutcomes({patient_id: patientId, inquiry_id: row.inquiry_id, version: row.inquiry_version,
+        caption: [row.sent_at.slice(0, 10), row.target_drug || row.content, "提案" + row.inquiry_id].filter(Boolean).join("　"),
+        fromProblem: true}, null, active);
+    };
+    view.append(list, status, historyPages(list, data, render, fetchPage, "さらに表示", active, outcomes.ontoggle));
     view.append(el("button", "提案・照会と再評価を開く", "text-button", {type: "button", onclick: () => {
-      if (current()) setScreen("patients", {patient: patientId, tab: "edit", section: "inquiries"});
+      if (active()) setScreen("patients", {patient: patientId, tab: "edit", section: "inquiries"});
     }}));
     return view;
   });
@@ -481,46 +496,25 @@ function planEntry(plan, latest, limits, reload, current) {
   };
   return registerRecord(entry, plan, "plan_id");
 }
-function planContactDeliveryStatus(patientId, doc, reload) {
+function planContactDeliveryStatus(patientId, doc, reload, readPart = api) {
   if (!doc) return null;
   const holder = el("div", null, "plan-contact-delivery");
-  const {version: templateVersion, label: summary, caution} = contactDocDisplay(doc);
+  const {label: summary, caution} = contactDocDisplay(doc);
   holder.append(el("p", summary, caution ? "hc-caution" : "hc-quiet"));
-  if (canWriteNonclinical()) {
-    const actions = recordActions("連絡先文書の交付を記録", reload);
-    const label = doc.status === "redelivery_candidate" ? "連絡先文書の渡し直しを記録" : "連絡先文書の交付を記録";
-    const recordBtn = el("button", label, "text-button", {type: "button"});
-    recordBtn.disabled = !templateVersion;
-    recordBtn.onclick = () => !recordBtn.disabled && actions.submit(() => {
-      const today = siteToday();
-      const dayWrap = field(["delivered_on", "渡した日（必須）", "date"], today, "plan-delivered");
-      const dayInput = dayWrap.querySelector("[name]");
-      const methodWrap = field(["method", "渡し方", "select", {hand: "手渡し", bag: "薬袋に記載", mail: "郵送", other: "その他"}], "hand", "plan-delivered");
-      const methodInput = methodWrap.querySelector("[name]");
-      const recipientWrap = field(["recipient", "渡した相手（任意）", "text"], "", "plan-delivered");
-      const recipientInput = recipientWrap.querySelector("[name]");
-      recipientInput.maxLength = 100;
-      return {
-        op: "delivered-document.record",
-        body: ans => ({values: {patient_id: patientId, doc_kind: doc.doc_kind || "pharmacy.emergency_contact_doc",
-          template_version: templateVersion, delivered_on: ans.delivered_on, method: ans.method, recipient: ans.recipient, note: ""}}),
-        review: {title: label, fields: [rxPatient(patientId), ["記録される版", `第${templateVersion}版`]],
-          controls: [dayWrap, methodWrap, recipientWrap],
-          collect: () => dayInput.value && /^\d{4}-\d{2}-\d{2}$/.test(dayInput.value)
-            ? {delivered_on: dayInput.value, method: methodInput.value || "hand", recipient: recipientInput.value.trim()} : null,
-          accept: "交付を記録"},
-        saved: "連絡先文書の交付を記録しました。",
-      };
-    }, {guard: patientWriteGuard(patientId)});
-    actions.controls.append(recordBtn);
-    holder.append(actions.box);
-  }
+  const {box, button} = contactDocDeliveryControl(patientId, doc, reload, {
+    buttonClass: "text-button", redeliveryLabel: "連絡先文書の渡し直しを記録",
+  });
+  const history = contactDocHistoryDetails(patientId, doc, reload, {
+    readPart, onVersionMismatch: () => {if (button) button.disabled = true;},
+  });
+  holder.append(box, history);
   return holder;
 }
 function pharmacyPlans(patientId, current, readPart = api) {
   const title = "薬学的管理指導計画";
   let selected = null;
-  const read = () => readPart("hc/pharmacy/care-plans", {patient_id: patientId});
+  const readDoc = contactDocReader(patientId, readPart);
+  const read = () => readDoc(() => readPart("hc/pharmacy/care-plans", {patient_id: patientId}));
   const part = pharmacyPart(title, current, read, (data, reload) => {
     const review = data.review;
     const latest = data.current;
@@ -545,7 +539,8 @@ function pharmacyPlans(patientId, current, readPart = api) {
       const timing = review.days < 0 ? `期限を${-review.days}日経過` : review.days === 0 ? "本日が期限" : `あと${review.days}日`;
       region.append(el("p", `計画 ${latest.plan_id} の見直し期限　${review.deadline}（${timing}）`, due ? "hc-caution" : "hc-quiet"));
     } else if (data.plans.length) region.append(el("p", "現在の計画はすべて下書きです。", "hc-quiet"));
-    const contactDelivery = planContactDeliveryStatus(patientId, data.contact_document, reload);
+    const contactDelivery = data.contact_document && contactDocSlot(patientId, data.contact_document, current,
+      (doc, refresh) => planContactDeliveryStatus(patientId, doc, refresh, readPart));
     region.append(planMaterials(patientId, readPart), ...(contactDelivery ? [contactDelivery] : []), list);
     for (const plan of data.plans) {
       const entry = planEntry(plan, plan.plan_id === latest?.plan_id, data.limits, () => reopen(plan.plan_id), current);

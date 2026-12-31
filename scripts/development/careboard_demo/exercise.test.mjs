@@ -191,11 +191,12 @@ test("refused answers and lost connections are noted, cancelled or blocked or th
   }
 });
 
-function demoPage(paths = []) {
+function demoPage(paths = [], layout = null) {
   const element = () => ({
     hidden: false, disabled: false, open: false, textContent: "", returnValue: "",
     dataset: {},
     classList: {toggle() {}},
+    contains() { return false; },
     setAttribute() {},
     addEventListener() {},
     focus() {},
@@ -211,6 +212,7 @@ function demoPage(paths = []) {
     .map(id => [id, element()]));
   const choices = Object.fromEntries(paths.map(path => [path,
     {...element(), dataset: {path}, querySelector: () => ({textContent: path})}]));
+  if (layout) ids["page-head"] = layout.heading;
   ids["demo-start"].querySelectorAll = () => Object.values(choices);
   const listeners = new Map(), sent = [], counts = {reloads: 0, terminated: 0}, clock = {now: 0, tick: null};
   let worker;
@@ -230,17 +232,65 @@ function demoPage(paths = []) {
     document: {
       currentScript: {src: "https://demo.invalid/hermes-mcs/assets/shell/demo.js", dataset: {worker: "worker.js", manifest: "manifest.json"}},
       getElementById: id => ids[id],
-      querySelector: selector => selector === ".demo-bar" ? element() : {href: ""},
+      querySelector: selector => selector === ".demo-bar" ? layout?.bar ?? element() : {href: ""},
       querySelectorAll: () => [],
       addEventListener() {},
     },
   };
+  if (layout) {
+    sandbox.document.body = layout.body;
+    sandbox.matchMedia = () => layout.compact;
+    sandbox.ResizeObserver = class {observe() {}};
+    sandbox.MutationObserver = class {
+      constructor(changed) {this.changed = changed;}
+      observe(target, options) {
+        if (target === layout.body && options.attributeFilter.includes("data-mode")) layout.change = this.changed;
+      }
+    };
+  }
   sandbox.globalThis = sandbox;
   const context = vm.createContext(sandbox);
   vm.runInContext(readFileSync(new URL("./demo.js", import.meta.url), "utf8"), context);
   const at = ms => { clock.now = ms; clock.tick?.(); };
   return {ids, choices, listeners, sent, counts, clock, at, worker, fetch: vm.runInContext("fetch", context)};
 }
+
+test("the demo bar leaves the dispensing row even when both screen titles have the same height", () => {
+  const parent = () => ({prepend(node) {node.parentElement = this; node.previousElementSibling = null;}});
+  const site = parent(), heading = {...parent(), offsetHeight: 44};
+  function after(node) {node.parentElement = this.parentElement; node.previousElementSibling = this;}
+  const app = {parentElement: site, after};
+  site.querySelector = selector => selector === ".app-bar" ? app : null;
+  const bar = {parentElement: site, contains: () => false, after,
+    getBoundingClientRect: () => ({bottom: 44})};
+  const layout = {body: {dataset: {mode: "patients"}}, heading, bar,
+    compact: {matches: true, addEventListener(_, fn) {this.change = fn;}}};
+  const {ids} = demoPage([], layout);
+  const check = target => {
+    assert.equal(bar.parentElement, target);
+    assert.equal(ids["demo-notice"].parentElement, target);
+    assert.equal(ids["demo-notice"].previousElementSibling, bar);
+  };
+  check(heading);
+  layout.body.dataset.mode = "pharmacy.dispensing";
+  layout.change();
+  check(site);
+  assert.equal(bar.previousElementSibling, app);
+  layout.compact.matches = false;
+  layout.compact.change();
+  check(site);
+  assert.equal(bar.previousElementSibling, null);
+  layout.compact.matches = true;
+  layout.compact.change();
+  check(site);
+  assert.equal(bar.previousElementSibling, app);
+  layout.body.dataset.mode = "patients";
+  layout.change();
+  check(heading);
+  layout.compact.matches = false;
+  layout.compact.change();
+  check(site);
+});
 
 test("a board without replay data keeps free use and prescription history, and retries maps only on demand", async () => {
   const {ids, choices, listeners, sent, worker, fetch} = demoPage(["conversation", "admission", "qr", "rx", "memo"]);
@@ -254,7 +304,7 @@ test("a board without replay data keeps free use and prescription history, and r
     assert(choices[name].hidden && choices[name].disabled);
     assert(ids["demo-omitted"].textContent.includes(name));
   }
-  assert.match(ids["demo-omitted"].textContent, /処方箋とお薬手帳/);
+  assert.match(ids["demo-omitted"].textContent, /処方せんQRと電子お薬手帳QRの両方を読み取れる版で試せます。/);
   for (const name of ["rx", "memo"]) assert(!choices[name].hidden && !choices[name].disabled);
   assert(!ids["demo-open"].hidden);
   ids["demo-open"].onclick();

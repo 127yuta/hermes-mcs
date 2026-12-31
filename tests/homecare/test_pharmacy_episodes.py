@@ -3,10 +3,12 @@ import sqlite3
 
 import pytest
 
+import homecare_api
 import homecare_catalog
 import homecare_records as records
 import homecare_store
 import homecare_visits as visits
+import local_chat_homecare
 import pharmacy_api
 import pharmacy_episodes as episodes
 
@@ -487,3 +489,140 @@ def test_assign_rejects_workflow_instructions_without_updating_the_work_item(db,
     assigned = assign(base)
     assert assigned["assignee_staff_id"] == actor["staff_id"] and assigned["status"] == "open"
     assert assigned["version"] == item["version"] + 1
+
+
+# ---- work that is finished, and the confirmed record it does not prove ----
+
+def finished_visit(db, actor, patient, **values):
+    """A visit that took place, with one work item in the state asked for, ready for any mark on its record."""
+    status = values.pop("status", "open")
+    item = make_work_item(db, actor, patient, **values)
+    if status != "open":
+        item = episodes.transition_work_item(db, REGISTRY, item["work_item_id"], status,
+                                             reason="合成の理由" if status in ("blocked", "cancelled") else None,
+                                             expected_version=item["version"], actor=actor["staff_id"])
+    db.execute("UPDATE visits SET status='done' WHERE visit_id=?", (item["visit_id"],))
+    db.commit()
+    return item
+
+
+def mark_record(db, actor, patient, visit_id, kind, status):
+    """Store the drug history, or the report on a confirmed drug history, with the status asked for; none is no row."""
+    if kind == "drug_history" and status == "none":
+        return
+    record = db.execute("INSERT INTO pharmacy_visit_records(visit_id,patient_id,status,created_at,updated_at) VALUES(?,?,?,1,1)",
+                        (visit_id, patient["patient_id"], status if kind == "drug_history" else "confirmed")).lastrowid
+    if kind == "report" and status != "none":
+        db.execute("INSERT INTO pharmacy_reports(record_id,patient_id,recipient_kind,snapshot_json,status,created_by,"
+                   "created_at,updated_at) VALUES(?,?,'physician','{}',?,?,1,1)",
+                   (record, patient["patient_id"], status, actor["staff_id"]))
+    db.commit()
+
+
+def work_board(db, *, allowed=None, **params):
+    return homecare_api.read(db, "pharmacy/work-items", {"through": "2026-11-24", **params}, registry=REGISTRY, allowed=allowed)
+
+
+def without_record(db, kind, **params):
+    """What the derived list says about one kind of record: absent, or present with or without finished work."""
+    rows = work_board(db, unrecorded="1", **params)["items"]
+    assert all(set(row["finished"]) <= set(row["missing"]) for row in rows), "確定の記録がある種別は載せない"
+    return ["finished" if kind in row["finished"] else "plain" for row in rows if kind in row["missing"]]
+
+
+@pytest.mark.parametrize("kind", ["drug_history", "report"])
+@pytest.mark.parametrize("record", ["none", "draft", "confirmed"])
+@pytest.mark.parametrize("status", episodes.WORK_ITEM_STATUSES)
+def test_finished_work_keeps_a_visit_without_a_confirmed_record_in_reach(db, actor, patient, status, record, kind):
+    item = finished_visit(db, actor, patient, kind=kind, status=status)
+    mark_record(db, actor, patient, item["visit_id"], kind, record)
+    before = "\n".join(db.iterdump())
+    unfinished = [row["work_item_id"] for row in work_board(db, order="due")["items"]]
+    listed = without_record(db, kind)
+    if status in episodes.UNFINISHED:
+        assert (unfinished, listed) == ([item["work_item_id"]], []), "未完了の作業がある種別は作業の行だけに出す"
+    else:
+        expected = [] if record == "confirmed" else ["finished" if status == "done" else "plain"]
+        assert (unfinished, listed) == ([], expected), "済みでも確定の記録は別に示し、取消は済みと読まない"
+    assert "\n".join(db.iterdump()) == before, "読むだけで作業・報告を作らず、状態も変えない"
+
+
+@pytest.mark.parametrize("kind", ["drug_history", "report"])
+def test_a_visit_is_listed_once_for_each_kind_of_record(db, actor, patient, kind):
+    other = "report" if kind == "drug_history" else "drug_history"
+    item = finished_visit(db, actor, patient, kind=kind, status="done")
+    visit = item["visit_id"]
+
+    def rows():
+        return [(row["visit_id"], row["missing"], row["finished"]) for row in work_board(db, unrecorded="1")["items"]]
+
+    def add(name):
+        return episodes.create_work_item(db, {"episode_id": item["episode_id"], "kind": name, "title": "合成の作業"},
+                                         actor=actor["staff_id"])
+
+    def turn(row, status):
+        episodes.transition_work_item(db, REGISTRY, row["work_item_id"], status,
+                                      reason="合成の理由" if status == "cancelled" else None,
+                                      expected_version=row["version"], actor=actor["staff_id"])
+
+    assert rows() == [(visit, ["drug_history", "report"], [kind])]
+    second = add(other)
+    assert rows() == [(visit, [kind], [kind])], "未完了の別の種別は作業の行が示す"
+    again = add(kind)
+    assert rows() == [], "同じ種別に未完了があれば二重に出さない"
+    turn(again, "cancelled")
+    assert rows() == [(visit, [kind], [kind])]
+    turn(second, "done")
+    assert rows() == [(visit, ["drug_history", "report"], ["drug_history", "report"])]
+
+
+def test_the_two_lists_follow_the_work_owner_and_the_visit_owner(db, actor, patient):
+    visitor = actor["staff_id"]
+    owner = records.create(db, "staff", {"name": "合成 事務"}, actor=visitor, registry=REGISTRY)["staff_id"]
+    waiting = finished_visit(db, actor, patient, kind="report", assignee_staff_id=owner)
+    settled = finished_visit(db, actor, patient, kind="report", status="done", assignee_staff_id=owner)
+    for who, work, visits_of in ((owner, [waiting["visit_id"]], []), (visitor, [], [settled["visit_id"]])):
+        assert [row["visit_id"] for row in work_board(db, order="due", assignee=str(who))["items"]] == work
+        assert [row["visit_id"] for row in work_board(db, unrecorded="1", assignee=str(who))["items"]
+                if "report" in row["missing"]] == visits_of
+    # The line read again after a refused save: this patient's one record, whatever its state, and only in the scope.
+    def one(row, *, allowed=None, patient_id=patient["patient_id"]):
+        query = local_chat_homecare._read_params("pharmacy/work-items", f"patient={patient_id}&id={row['work_item_id']}")
+        return homecare_api.read(db, "pharmacy/work-items", query, registry=REGISTRY, allowed=allowed)["items"]
+
+    for row, state in ((waiting, "open"), (settled, "done")):
+        found, = one(row)
+        assert (found["work_item_id"], found["status"], found["version"]) == (row["work_item_id"], state, row["version"])
+        assert not one(row, patient_id=patient["patient_id"] + 1)
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            one(row, allowed=set())
+    assert not work_board(db, allowed=set(), order="due")["items"]
+    assert not work_board(db, allowed=set(), unrecorded="1")["items"], "範囲外の患者は作業済みでも出さない"
+
+
+def test_correcting_the_details_sends_only_what_changed_and_moves_the_line(db, actor, patient):
+    first = make_work_item(db, actor, patient, title="合成の作業1", due_date="2026-11-23", assignee_staff_id=actor["staff_id"])
+    second = make_work_item(db, actor, patient, title="合成の作業2", due_date="2026-11-24")
+
+    def shown(**params):
+        result = work_board(db, order="due", **params)
+        return [row["work_item_id"] for row in result["items"]], result["totals"]["overdue"]
+
+    def correct(item, values, version=None):
+        return homecare_api.write(db, "pharmacy/work_item.update",
+                                  {"actor": actor["staff_id"], "id": item["work_item_id"], "values": values,
+                                   "expected_version": item["version"] if version is None else version},
+                                  registry=REGISTRY, allowed=None)["record"]
+
+    assert shown() == ([first["work_item_id"], second["work_item_id"]], 1)
+    assert shown(overdue="1")[0] == [first["work_item_id"]], "当日が期限の作業は超過に含めない"
+    raised = correct(second, {"priority": "urgent"})
+    assert raised == second | {"priority": "urgent", "version": second["version"] + 1, "updated_at": raised["updated_at"]}
+    assert shown() == ([second["work_item_id"], first["work_item_id"]], 1)
+    cleared = correct(first, {"due_date": None})
+    assert (cleared["due_date"], cleared["title"], cleared["assignee_staff_id"]) == (None, "合成の作業1", actor["staff_id"])
+    assert shown() == ([second["work_item_id"], first["work_item_id"]], 0)
+    before = "\n".join(db.iterdump())
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        correct(first, {"title": "合成の古い画面"})
+    assert "\n".join(db.iterdump()) == before, "別の端末の変更を古い画面から上書きしない"

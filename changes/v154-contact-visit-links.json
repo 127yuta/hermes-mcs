@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "連絡の一覧・変更への対応・急な訪問・7日間の一覧から、目的の訪問や巡回へ直接移れるようにする",
+  "summary": "「今日」の巡回の連絡と返事待ち、薬局の変更への対応、急な訪問の登録後、「直近7日の変化」の訪問予定の印から、日付だけでなく目的の訪問や巡回の行へ移ります。「今日」から開いたときは「今日に戻る」で元の行へ戻れます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "返事待ちは、連絡した訪問を読み直して、今含まれる巡回を開く。巡回から外れていればその訪問を開く。訪問日が変わっていれば、移動の前に変更後の日付を示す。返事の期限の日と訪問日は混同しない。",
+    "急な訪問は、登録が1件ならその訪問へ、複数ならこれまでどおりその日の一覧へ移る。",
+    "7日間の一覧は、印の訪問が1件ならその訪問へ移る。同じ患者の訪問が複数ある日は「この日の訪問一覧を開く」と読み上げ、日の一覧を開く。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/contacts.js",
+    "mcs/views/local_chat/pharmacy_change_worklist.js",
+    "mcs/views/local_chat/urgent.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/schedule.js",
+    "tests/views/local_chat_dom/suites/visit_links.js"
+  ]
+}

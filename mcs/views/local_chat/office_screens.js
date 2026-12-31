@@ -54,9 +54,9 @@ function officeLoading(key) {
   const name = officeScreens.items[key].label;
   hcMain(officePage(key, el("p", `${name}を読み込んでいます…`, "state-note is-loading", {role: "status"})));
 }
-function officeReadProblem(key) {
+function officeReadProblem(key, options, current = null) {
   const {label: name, show} = officeScreens.items[key];
-  hcMain(officePage(key, readProblem(`${name}を読み込めませんでした。`, null, () => show())));
+  hcMain(officePage(key, readProblem(`${name}を読み込めませんでした。`, null, () => show(options), current)));
 }
 
 function showOffice(options = {}) {

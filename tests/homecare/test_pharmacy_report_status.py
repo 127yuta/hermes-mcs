@@ -63,10 +63,12 @@ def test_output_and_provision_are_separate_and_follow_the_version(world, monkeyp
         held = delivery.provide_tx(world.db, REGISTRY, did, 1, {"method": "hand", "provided_on": TODAY},
                                    expected_version=doc["version"], actor=world.clerk)
     assert item()["state"] == "provided" and item()["output_version"] is None
+    assert item()["provision_events"] == 1
     assert item()["message"] == "出力の記録が見つかりません"
     with homecare_store.transaction(world.db):
         delivery.reverse_provision_tx(world.db, REGISTRY, held["provision_id"], actor=world.clerk)
     assert item()["state"] == "unrecorded"
+    assert item()["provision_events"] == 2
     output(1)
     assert item()["state"] == "output"
     with homecare_store.transaction(world.db):
@@ -75,6 +77,7 @@ def test_output_and_provision_are_separate_and_follow_the_version(world, monkeyp
     assert item()["state"] == "draft"
     doc = world.confirm(correction)
     assert item()["state"] == "previous_output"
+    assert item()["provision_events"] == 0
     assert item()["message"] == "訂正後の版の出力の記録と提供の記録が見つかりません"
     output(2)
     assert item()["output_version"] == 2 and read(world)["missing_visit_count"] == 1
@@ -203,6 +206,7 @@ def test_worklist_preserves_both_recipients_of_one_changed_prescription(world, m
     assert [(row["id"], row["organization"], row["label"]) for row in rows] == [
         (physician["document_id"], world.physician, "提供先の再確認"),
         (manager["document_id"], world.manager, "文書の処方を再確認")]
+    assert [(row["provided_on"], row["provision_events"]) for row in rows] == [(TODAY, 1), (None, 0)]
     assert read(world) == before
 
 

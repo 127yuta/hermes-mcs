@@ -479,6 +479,8 @@ async function checkDefaultDispensing(copy, recover = false) {
     h.writes["pharmacy/prescription.create"] = ({values}) => ({ok: true, data: {
       record: {...values, prescription_id: 61, version: 1, rp_numbers: [1], entry_method: copy ? "copy" : "manual"},
       dispensing_source: {...source, version: 5, state: "linked", prescription_id: 61, prescription_version: 1}}});
+    const note = () => content(form.draftSavedNote).replace(/\n/g, "");
+    assert.equal(note(), RX_DRAFT_SAVED + RX_DRAFT_LOST + "いつもの調剤方法の反映分、一緒に登録する調剤資料。");
     await submit();
     if (recover) {
       assert.equal(h.created().length, 0);
@@ -508,6 +510,7 @@ async function checkDefaultDispensing(copy, recover = false) {
     assert.equal(sent.expected_period_digest, "9".repeat(64));
     assert.equal(sent.values.lines[0].pack_exclusion, recover ? "" : "preference");
     assert.equal(sent.values.copied_from, copy ? prior.prescription_id : undefined);
+    assert.equal(note(), "下書きを一時保存済み", "the registered edition keeps both");
   } finally {
     if (crypto === undefined) delete sandbox.crypto;
     else sandbox.crypto = crypto;
@@ -1151,7 +1154,7 @@ async function checkPrepRegisterReferences() {
   await withPrepRegister(async ({open, reads, state}) => {
     const first = await open();
     assert.match(content(first), /プロフィールの服薬支援（参考）　一包化・カレンダー/);
-    assert.deepEqual(reads("hc/patient"), [{patient: 1, register: "1", profile: "1", actor: 1}]);
+    assert.deepEqual(reads("hc/patient"), [{patient: 1, register: "1", register_entry: "all", profile: "1", actor: 1}]);
     assert.deepEqual(reads(historyRoute), []);
     assert.deepEqual(reads(prepRoute), [{patient_id: 1}]);
     button(first, copyTitle).click();
@@ -1652,6 +1655,255 @@ async function checkClearedUntimedPacking(mode) {
   } finally {h.restore();}
 }
 
+// 一時保存の案内は、開き直すと失われる項目だけを、その状態のときだけ示す（保存する中身は変えない）。
+const RX_DRAFT_SAVED = "一時保存済み（未登録）", RX_DRAFT_LOST = "　開き直すと入れ直しが必要：";
+const RX_DRAFT_REMOVED = "　開き直して「定期（前回の続き）」を選ぶと、外した一包化・包外が再び入ることがあります。";
+async function checkDraftLimits(mode) {
+  const h = rxWorkspaceHarness({pharmacist: true}), crypto = sandbox.crypto;
+  const note = form => content(form.draftSavedNote).replace(/\n/g, "");
+  const tick = async () => {await settle(); h.flush(); await settle();};
+  const apply = (form, plan) => h.run("rxApplyPrep")(form.grid, plan);
+  try {
+    sandbox.crypto = {randomUUID: () => "11111111-1111-4111-8111-000000000001"};
+    const previous = rxPreviousRecord();
+    const two = (extra = {}) => ({...previous, prescription_id: null, rp_numbers: [1, 1], lines: previous.lines.slice(0, 2),
+      mixes: [], instructions: [], ...extra});
+    const schedule = {kind: "schedule", status: "unknown", targets: [{scope: "line", number: 1}], timings: ["morning"],
+      origin: {kind: "manual"}};
+    if (mode === "once") {
+      const form = h.run("rxForm")(1, two(), () => {}), {grid} = form;
+      await tick();
+      assert.equal(note(form), RX_DRAFT_SAVED, "an untouched entry names nothing");
+      grid.prepTarget("prep_groups", 1).click();
+      grid.prepPanel.querySelector('[name="prep_kind"]').value = "separate";
+      button(grid.prepPanel, "入力に反映").click();
+      await tick();
+      assert.equal(note(form), RX_DRAFT_SAVED, "a saved group is not lost");
+      button(grid.legend, "今回だけ").click();
+      assert.equal(note(form), RX_DRAFT_SAVED + RX_DRAFT_LOST + "「今回だけ」の指定。");
+      button(grid.legend, "印を外す").click();
+      assert.equal(note(form), RX_DRAFT_SAVED);
+      return;
+    }
+    if (mode === "default") {
+      h.answers[historyRoute] = {items: [previous], previous: [previous], more: false};
+      h.answers[prepRoute] = {items: [{revision: 2, effective_on: "2026-12-01",
+        values: {packs: [{label: "朝の薬", timings: ["morning"]}], drugs: [], print: []}}]};
+      const {form} = await openDefaultCopy(h);
+      assert.equal(note(form), RX_DRAFT_SAVED, "the copied instructions can be copied again");
+      await button(form, "いつもの調剤方法を入れる").onclick();
+      assert.equal(note(form), RX_DRAFT_SAVED + RX_DRAFT_LOST + "いつもの調剤方法の反映分。");
+      form.querySelector(".rx-default-bar").querySelector("button").click();
+      assert.equal(note(form), RX_DRAFT_SAVED);
+      await button(form, "いつもの調剤方法を入れる").onclick();
+      let checked;
+      h.writes["pharmacy/prescription.preview"] = body => {
+        const reply = rxChecked(body, body.prep_default ? {digest: "c".repeat(64), prep_default: body.prep_default} : {});
+        checked = reply.data;
+        return reply;
+      };
+      h.writes["pharmacy/prescription.create"] = ({values, ...body}) => ({ok: true, data: {record: {...checked, ...checked.header,
+        prescription_kind: values.prescription_kind, prescription_id: 50, version: 1, patient_id: 1, rp_numbers: [1, 1],
+        copied_from: values.copied_from, ...(values.regular_copy && {copy_origin: {kind: "previous_do", source_version: body.expected_source_version}}),
+        ...(body.confirm_periods && {period_confirmed_by: 1, period_confirmed_at: 1000})}}});
+      await form.onsubmit({preventDefault() {}});
+      await tick();
+      assert.equal(h.created().length, 1, content(form));
+      assert.match(content(form.querySelector(".rx-entry-state")), /第1版/);
+      assert.equal(note(form), "下書きを一時保存済み", "the registered edition keeps the instructions");
+      return;
+    }
+    if (mode === "added") {
+      const form = h.run("rxForm")(1, two(), () => {}), {grid} = form;
+      grid.instructions.push({...schedule, _scope: "line", _keys: [grid.rows()[0].dataset.key], _rps: [], _preps: []});
+      grid.prepEdited();
+      assert.equal(note(form), RX_DRAFT_SAVED + RX_DRAFT_LOST + "追加指示。");
+      grid.instructions.pop();
+      grid.prepEdited();
+      assert.equal(note(form), RX_DRAFT_SAVED);
+      return;
+    }
+    if (mode === "clear") {
+      const {group_no, kind, positions, timings} = previous.prep_groups[0];
+      const onetime = {prescription_id: 7, version: 3, binding: "a".repeat(64), digest: "b".repeat(64),
+        normal: null, targets: [{group_no, kind, positions, timings}]};
+      const form = h.run("rxForm")(1, two({prescription_id: 7, version: 3, onetime}), () => {});
+      await tick();
+      assert.match(form.draftRestoredNote, /「今回だけ」の印は登録済みの第3版の内容です。/);
+      const saved = "下書きを一時保存済み";
+      assert.equal(note(form), saved);
+      button(form.grid.legend, "「今回だけ」をすべて解除").click();
+      assert.ok(form.grid.onetime.request().onetime.clear);
+      assert.equal(note(form), saved + RX_DRAFT_LOST + "「今回だけ」の解除（登録済みの指定に戻ります）。");
+      button(form.grid.legend, "解除を取り消す").click();
+      assert.equal(note(form), saved);
+      assert.equal(h.updated().length, 0);
+      return;
+    }
+    if (mode === "registered") {
+      const medication = {relation: "new", role: "new", position: 1, timings: []};
+      const record = {...two({instructions: [schedule], medication_changes: [medication]}), prescription_id: 7, version: 3, patient_id: 1};
+      const form = h.run("rxForm")(1, record, () => {}), {grid} = form;
+      await tick();
+      const saved = "下書きを一時保存済み";
+      assert.equal(note(form), saved, "registered instructions come back with the prescription");
+      assert.match(form.draftRestoredNote, /表示中の追加指示と薬ごとの変更は、登録済みの第3版の内容です。/);
+      assert.doesNotMatch(form.draftRestoredNote, /いつもの調剤方法/, "a correction has no defaults to lose");
+      grid.moveRow(grid.rows()[0], null);
+      assert.equal(note(form), saved, "a new row order is not a changed instruction");
+      const [item] = grid.instructions.splice(0, 1);
+      grid.prepEdited();
+      assert.equal(note(form), saved + RX_DRAFT_LOST + "追加指示の変更（登録済みの内容に戻ります）。");
+      grid.instructions.push(item);
+      grid.prepEdited();
+      assert.equal(note(form), saved);
+      grid.medication.load({...record, medication_changes: []});
+      grid.changed();
+      assert.equal(note(form), saved + RX_DRAFT_LOST + "薬ごとの変更（登録済みの内容に戻ります）。");
+      return;
+    }
+    // 前回と照合できる入力。手入力だけが下書きを使う。
+    const lines = [1, 2].map(n => rxElectronicLine("合成錠" + n, {drug_code: String(690000000 + n),
+      selection_digest: "f".repeat(64), timings: ["morning"]}));
+    const record = {issued_on: "2026-12-18", institution: previous.institution, department: previous.department,
+      prescriber: previous.prescriber, prescription_kind: "", lines, prep_groups: [], product_units: {"1": "錠", "2": "錠"},
+      direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}};
+    let checked;
+    h.writes["pharmacy/prescription.preview"] = async body => {
+      const request = body.read_carryover, known = request?.protected?.[1]?.packing;
+      const first = mode === "first" || body.values.institution === "別の合成医院";
+      const reply = rxChecked(body, {previous: first ? null : previous, comparison_state: first ? "none" : "ok",
+        ...(request?.preview && {read_carryover: {candidate_digest: "d".repeat(64), conflicts: [],
+          continuation: [1, 2].map(position => ({position, previous_position: position, eligible: true})),
+          proposals: {prep_groups: known ? [] : [{kind: "one_pack", positions: [1, 2], timings: ["morning"], previous_group_no: 1}],
+            pack_exclusions: [], processing_candidates: []}}})});
+      if (body.read) reply.data.header.issued_on_basis = "rx_51";
+      checked = reply.data;
+      return reply;
+    };
+    const registered = body => ({ok: true, data: {record: {...checked, ...checked.header, prescription_kind: body.values.prescription_kind,
+      prescription_id: 50, version: 1, patient_id: 1,
+      ...(body.confirm_periods && {period_confirmed_by: 1, period_confirmed_at: 1000}),
+      ...(body.read && {entry_method: "read", dispensed_on: null, read_source_kind: "rx", read_source_version: "11", rp_numbers: [1]})}}});
+    const options = mode === "scan" ? {canEnterRead: () => true, origin: {kind: "read", label: "処方せんQR"},
+      read: {record, read_id: "scan-A", source_kind: "rx", source_version: "11", date_basis: "issued", dispensed_on: null, checks: []}} : {};
+    const form = h.run("rxForm")(1, record, () => {}, options), {grid} = form;
+    const kind = form.querySelector('[name="prescription_kind"]'), state = () => content(form.querySelector(".rx-entry-state"));
+    await tick();
+    const group = {kind: "one_pack", timings: ["morning"], label: "", note: ""};
+    const pack = () => apply(form, {type: "group", rows: grid.rows(), values: {...group}});
+    const unpack = () => apply(form, {type: "group", item: grid.prep.groups[0], remove: true});
+    pack();
+    assert.equal(note(form), RX_DRAFT_SAVED);
+    if (mode === "restored") {
+      unpack();
+      form.dispatchEvent({type: "input", bubbles: true, rxFilled: true, draftRestored: true});
+      await tick();
+      assert.doesNotMatch(content(grid.readCarry.bar), /下書きに戻す前/, "nothing to check until packing is filled");
+      h.type(form, "", kind);
+      // 開き直した画面には、外した記録が無い。
+      apply(form, {type: "defaults", groups: [], marks: new Map()});
+      const fresh = h.run("rxForm")(1, record, () => {});
+      await tick();
+      fresh.dispatchEvent({type: "input", bubbles: true, rxFilled: true, draftRestored: true});
+      await tick();
+      button(fresh, "定期（前回の続き）").click();
+      await tick();
+      assert.equal(fresh.grid.prep.groups.length, 1);
+      assert.match(content(fresh.grid.readCarry.bar), /下書きに戻す前に外した調剤方法も入ることがあります。原本で確認してください。/);
+      assert.equal(note(fresh), RX_DRAFT_SAVED + RX_DRAFT_LOST + "前回から入れた調剤方法。");
+      // 登録した調剤方法は、開き直しても登録済みの版から読める。
+      const kept = h.run("rxForm")(1, record, () => {});
+      await tick();
+      button(kept, "定期（前回の続き）").click();
+      await tick();
+      assert.equal(note(kept), RX_DRAFT_SAVED + RX_DRAFT_LOST + "前回から入れた調剤方法。");
+      h.writes["pharmacy/prescription.create"] = registered;
+      await kept.onsubmit({preventDefault() {}});
+      await tick();
+      assert.equal(h.created().length, 1);
+      assert.match(content(kept.querySelector(".rx-entry-state")), /第1版/);
+      assert.equal(note(kept), "下書きを一時保存済み");
+      button(fresh, "調剤の自動分を外す").click();
+      await tick();
+      assert.doesNotMatch(content(fresh.grid.readCarry.bar), /下書きに戻す前/);
+      assert.equal(note(fresh), RX_DRAFT_SAVED);
+      assert.equal(h.created().length, 1, "restoring and continuing register nothing by themselves");
+      return;
+    }
+    unpack();
+    await tick();
+    if (mode === "scan") {
+      assert.match(state(), /^未登録（一時保存なし）$/);
+      assert.equal(form.querySelector('[name="rx_rows"]'), null);
+      assert.equal(form.dataset.draftBound, undefined);
+      assert.equal(note(form), RX_DRAFT_SAVED, "a scan has no draft to describe");
+      h.writes["pharmacy/prescription.create"] = registered;
+      await form.onsubmit({preventDefault() {}});
+      await tick();
+      assert.equal(h.created().length, 1);
+      assert.match(state(), /第1版/);
+      h.type(form, "訂正中の合成メモ", form.querySelector('[name="note"]'));
+      assert.match(state(), /・変更は未保存$/, "a registered scan uses the normal correction draft");
+      return;
+    }
+    assert.match(state(), /^未登録$/);
+    if (mode === "first") {
+      assert.equal(note(form), RX_DRAFT_SAVED, "without a comparable prescription nothing can come back");
+      return;
+    }
+    assert.equal(note(form), RX_DRAFT_SAVED + RX_DRAFT_REMOVED);
+    if (mode === "press") {
+      // 押している間は案内の行数を変えず、離した後に最新の内容へ更新する。
+      form.dispatchEvent({type: "pointerdown", bubbles: true, isPrimary: true, button: 0, pointerId: 4, target: form});
+      pack();
+      assert.equal(note(form), RX_DRAFT_SAVED + RX_DRAFT_REMOVED, "the form below must not move under the pointer");
+      for (const listener of listeners.pointerup || []) listener({type: "pointerup", pointerId: 4});
+      await tick();
+      assert.equal(note(form), RX_DRAFT_SAVED);
+      return;
+    }
+    // 前回との照合より先に外した場合も、照合が終わった時点で案内する。
+    const early = h.run("rxForm")(1, record, () => {});
+    apply(early, {type: "group", rows: early.grid.rows(), values: {...group}});
+    apply(early, {type: "group", item: early.grid.prep.groups[0], remove: true});
+    assert.equal(note(early), RX_DRAFT_SAVED);
+    await tick();
+    assert.equal(note(early), RX_DRAFT_SAVED + RX_DRAFT_REMOVED);
+    pack();
+    assert.equal(note(form), RX_DRAFT_SAVED, "a manual replacement is saved");
+    button(grid.history.bar, "直前の包装変更を戻す")?.click();
+    apply(form, {type: "group", item: grid.prep.groups[0], remove: true});
+    assert.equal(note(form), RX_DRAFT_SAVED + RX_DRAFT_REMOVED);
+    h.type(form, "temporary", kind);
+    assert.equal(note(form), RX_DRAFT_SAVED, "a temporary prescription does not continue the previous one");
+    h.type(form, "", kind);
+    await tick();
+    assert.equal(note(form), RX_DRAFT_SAVED + RX_DRAFT_REMOVED);
+    if (mode === "removed") {
+      const clinic = form.querySelector('[name="institution"]');
+      h.type(form, "別の合成医院", clinic);
+      await tick();
+      assert.equal(note(form), RX_DRAFT_SAVED, "no continuation at the new institution");
+      h.type(form, previous.institution, clinic);
+      await tick();
+      assert.equal(note(form), RX_DRAFT_SAVED + RX_DRAFT_REMOVED);
+    }
+    // 登録結果が不明な間は、入れ直しを促さない。
+    h.writes["pharmacy/prescription.create"] = () => ({unknown: true});
+    await form.onsubmit({preventDefault() {}});
+    await tick();
+    assert.equal(h.created().length, 1);
+    assert.match(state(), /登録結果が不明/);
+    assert.equal(note(form), "下書きを一時保存済み");
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.created().length, 1);
+  } finally {
+    if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
+    h.restore();
+  }
+}
+
 module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryResponses,
   checkPrepRegisterReferences, checkPrepRegisterMissingPage,
   checkPrepRegisterHistoryUpdates, checkPrepRegisterMissingTarget, checkPrepRegisterOmittedSource,
@@ -1687,4 +1939,7 @@ for (const mode of ["blank", "split", "exclude", "instructions", "exclude-dates"
 }
 for (const mode of ["remove", "timed", "part", "narrow", "narrow-other", "again", "undo-remove", "undo-remove-timed", "undo-add", "known"]) {
   module.exports.push(whenPharmacy(collected("1874 untimed packing " + mode, () => checkClearedUntimedPacking(mode))));
+}
+for (const mode of ["once", "default", "added", "registered", "clear", "removed", "first", "scan", "press", "restored"]) {
+  module.exports.push(whenPharmacy(collected("1750 draft limits " + mode, () => checkDraftLimits(mode))));
 }

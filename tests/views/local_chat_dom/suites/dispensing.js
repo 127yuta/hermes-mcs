@@ -414,12 +414,12 @@ async function checkDispensingBoard() {
   const saved = {api: sandbox.api, hcMain: sandbox.hcMain, hcScreen: sandbox.hcScreen,
     reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
   const prior = {actor: model.actor, scope: model.scope, staff: model.staff, patients: model.patients, people: model.people,
-    meta: model.meta, readOnly: model.readOnly, enabled: model.enabled, scopeResolved: model.scopeResolved};
+    meta: model.meta, readOnly: model.readOnly, enabled: model.enabled, scopeResolved: model.scopeResolved, resident: model.resident};
   const heading = shell.heading, root = document.createElement("div"), reads = [], posts = [];
   document.body.append(root);
   try {
     const pharmacist = {staff_id: 1, active: true, name: "合成 職員", qualifications: ["pharmacy.pharmacist"]};
-    Object.assign(model, {actor: 1, scope: "all", staff: [pharmacist], readOnly: false,
+    Object.assign(model, {actor: 1, scope: "all", staff: [pharmacist], readOnly: false, resident: false,
       meta: {...model.meta, write_level: "clinical_confirm"},
       patients: [], people: []});
     mountDispensingBoard(shell, root);
@@ -447,14 +447,20 @@ async function checkDispensingBoard() {
       instruction_summary: {changed: false, requires_recheck: true, blocked_steps: ["packaging", "audit", "set"],
         items: [{...reason, label: "粉砕・分割・簡易懸濁", unconfirmed: true, summary: "粉砕・分割・簡易懸濁：薬剤師未確認（要確認）"}]}};
     const normalRead = sandbox.api;
-    sandbox.api = async route => route.endsWith(".board") ? {items: [blocked]} :
-      {record: blocked, prescription: {patient_id: 17, prescription_id: 23, lines: []}};
+    const prescription = {patient_id: 17, prescription_id: 23, version: 3, lines: []};
+    const orders = [];
+    sandbox.api = async (route, params) => {
+      if (route.endsWith(".board")) return {items: [blocked]};
+      orders.push({...params});
+      return {record: blocked, prescription: {...prescription}};
+    };
     run("showDispensingBoard")();
     await settle();
     assert.match(content(root.querySelector(".dispensing-entry")), /追加指示の確認待ち/);
     await root.querySelector(".dispensing-entry").onclick();
     await settle();
     const warning = root.querySelector(".rx-instruction-changes");
+    assert.deepEqual(orders, [{id: 8}]);
     assert.match(content(warning), /処方ID 23 第3版[\s\S]*1行目[\s\S]*粉砕・分割・簡易懸濁：薬剤師未確認/);
     assert.doesNotMatch(content(warning), /processing_unconfirmed/);
     assert.equal(warning.querySelectorAll("li").length, 1);
@@ -464,6 +470,27 @@ async function checkDispensingBoard() {
     assert.equal(button(root, "一包化なし・対象外"), null);
     assert.ok(button(root, "差し戻す"));
     assert.match(content(warning), /「処方登録」で確認/);
+    // A signed-in pharmacist reads both versions. A mismatch must not show stale instructions.
+    model.resident = true;
+    for (const version of [3, 2]) {
+      prescription.version = version;
+      run("showDispensingBoard")();
+      await settle();
+      await root.querySelector(".dispensing-entry").onclick();
+      await settle();
+      assert.deepEqual(orders.at(-1), {id: 8, patient: 17, prescription: 23, actor: 1, part: "handoff",
+        version: 1, prescription_version: 3});
+      if (version === 3) {
+        assert.match(content(root.querySelector(".rx-instruction-changes")), /処方ID 23 第3版[\s\S]*薬剤師未確認/);
+        assert.doesNotMatch(content(root), /指図または処方の版が変わりました/);
+      } else {
+        assert.equal(root.querySelector(".rx-instruction-changes"), null);
+        assert.match(content(root), /指図または処方の版が変わりました/);
+        assert.ok(button(root, "一覧を更新"));
+      }
+    }
+    prescription.version = 3;
+    model.resident = false;
     model.readOnly = true;
     run("showDispensingBoard")();
     await settle();

@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "処方の変更履歴で追加指示を日本語に統一",
+  "summary": "外用混合の内容と明細を同時に変更した場合も、監査ログで「追加指示」として確認できます。",
+  "upgrade": "追加の操作はありません。",
+  "details": [
+    "保存する項目や記録の範囲に変更はありません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_module.py",
+    "tests/homecare/test_pharmacy_topical_recheck.py"
+  ]
+}

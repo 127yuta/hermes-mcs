@@ -693,7 +693,7 @@ function installSettingsPanel(current, shortcuts) {
       body.push(extra);
     }
     if (id === "local" && localAIAllowed()) body.push(el("button", "LLM稼働状況を開く", "button",
-      {type: "button", onclick: () => setScreen("office", {section: "local-ai"})}));
+      {type: "button", onclick: () => setScreen("office", {section: "local-ai", panel: "models"})}));
     if (id === "stamps" && shortcuts.stamps) body.push(el("button", "スタンプ送信者の設定を開く", "button",
       {type: "button", onclick: shortcuts.stamps}));
     if (id === "team" && !hc.readOnly) body.push(el("button", "他職種一覧で取得状況を確認", "button",

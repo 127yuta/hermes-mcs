@@ -2144,6 +2144,317 @@ async function checkDocumentBundlePrint() {
   });
 }
 
+// 確定した文書が31件以上でも、対象を選べばまとめて印刷できる。選ぶまでは何も読まず、選んでいない文書は最後まで読まない。
+async function checkDocumentPrintChoice() {
+  await withList(async h => {
+    const hc = run("hc"), listApi = sandbox.api;
+    const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction,
+      showPrintPreview: sandbox.showPrintPreview, showNotice: sandbox.showNotice};
+    // ブラウザーと同じく、入れ替えで外れた部品は切り離された状態になる。
+    const proto = Object.getPrototypeOf(document.createElement("div")), replaceChildren = proto.replaceChildren;
+    const drop = node => {node.isConnected = false; for (const child of node.children || []) drop(child);};
+    proto.replaceChildren = function(...nodes) {for (const child of this.children) drop(child); return replaceChildren.apply(this, nodes);};
+    const row = id => summary({document_id: id, status: "confirmed", confirmed_version: 1, version: 3,
+      visit_id: 100 + id, visit_date: "2026-12-01"});
+    let calls, posts, papers, reviews, active, peak, answer, checkSheet;
+    const paths = path => calls.filter(([name]) => name === path).map(([, params]) => params.id);
+    sandbox.api = async (path, params) => {
+      if (!["hc/document-version", "hc/document-review"].includes(path)) return listApi(path, params);
+      calls.push([path, {...params}]);
+      peak = Math.max(peak, ++active);
+      try {
+        await new Promise(resolve => setImmediate(resolve));
+        if (params.bundle) return {digests: params.bundle.split(",").map(() => "a".repeat(64))};
+        const special = answer?.(path, params);
+        if (special) return special;
+        if (path === "hc/document-review") return {issues: [], notices: [], digest: "a".repeat(64)};
+        const item = h.rows.find(entry => entry.document_id === params.id);
+        return {record: confirmedVersion({document_id: params.id, confirmed_version: item.confirmed_version, version: item.version})};
+      } finally {active--;}
+    };
+    let refuse = null;
+    sandbox.hcPost = async (op, body) => {
+      posts.push([op, JSON.parse(JSON.stringify(body))]);
+      if (refuse) {
+        const error = refuse;
+        refuse = null;
+        throw error;
+      }
+      return {records: body.documents.map(entry => confirmedVersion({document_id: entry.id,
+        confirmed_version: entry.confirmed_version, version: entry.expected_version, output_id: entry.id}))};
+    };
+    sandbox.reviewAction = async review => {reviews.push(review); return checkSheet;};
+    sandbox.showPrintPreview = (title, trigger, ...sheets) => {
+      const sheet = {title, sheets, requirePrintCheck(check) {this.check = check;}};
+      papers.push(sheet);
+      return sheet;
+    };
+    sandbox.showNotice = () => {};
+    const start = async (count, options) => {
+      Object.assign(h, {rows: Array.from({length: count}, (_, i) => row(i + 1))});
+      calls = []; posts = []; papers = []; reviews = []; active = peak = 0; answer = null; checkSheet = true;
+      return list(options);
+    };
+    const boxes = view => findAll(view.querySelector(".document-bundle") || view, node => node.type === "checkbox");
+    const pick = (view, id, checked = true) => {
+      const box = boxes(view)[id - 1];
+      box.checked = checked;
+      box.onchange();
+    };
+    const buttons = view => findAll(view, node => /^button$/i.test(node.tagName) && /まとめて印刷|件を印刷/.test(content(node))).map(node => content(node).trim());
+    const wrong = async (name, check) => {
+      try {await check();}
+      catch (error) {failures.push(`${name}: ${error.message}`);}
+      finally {for (const node of [...document.body.querySelectorAll(".patient-documents")]) node.remove();}
+    };
+    const failures = [];
+    try {
+      await wrong("件数ごとの入口", async () => {
+        for (const [count, names] of [[1, []], [2, ["確定した2件をまとめて印刷"]], [30, ["確定した30件をまとめて印刷"]], [31, []]]) {
+          const view = await start(count);
+          assert.deepEqual(buttons(view), names, `${count}件`);
+          assert.equal(Boolean(button(view, "対象を選ぶ")), count === 31, `${count}件の「対象を選ぶ」`);
+          if (count === 31) assert.match(content(view), /確定した文書は31件です。まとめて印刷できるのは1回に30件までです。/);
+          view.remove();
+        }
+      });
+      await wrong("30件は同時に3件まで読む", async () => {
+        const view = await start(30);
+        checkSheet = false;
+        await button(view, "確定した30件をまとめて印刷").onclick();
+        const all = Array.from({length: 30}, (_, i) => i + 1);
+        assert.deepEqual([paths("hc/document-version"), paths("hc/document-review")], [all, all]);
+        assert.equal(peak, 3);
+        assert.deepEqual([reviews.length, posts.length, papers.length], [1, 0, 0], "取り消すと記録も印刷もしない");
+      });
+      await wrong("選んだ2件だけ", async () => {
+        const view = await start(31);
+        const choose = button(view, "対象を選ぶ");
+        choose.onclick();
+        assert.equal(choose.getAttribute("aria-expanded"), "true");
+        assert.equal(boxes(view).length, 31);
+        assert.equal(boxes(view).filter(box => box.checked).length, 0, "先頭から勝手に選ばない");
+        assert.deepEqual([calls.length, buttons(view)], [0, []], "選ぶ前は何も読まない");
+        assert.match(content(view), /0件を選択中（1回に1〜30件）/);
+        pick(view, 2); pick(view, 31);
+        assert.match(content(view), /2件を選択中/);
+        assert.equal(calls.length, 0);
+        checkSheet = false;
+        await button(view, "選んだ2件を印刷").onclick();
+        assert.deepEqual([paths("hc/document-version"), paths("hc/document-review")], [[2, 31], [2, 31]], "選んでいない文書は読まない");
+        assert.deepEqual([posts.length, papers.length], [0, 0]);
+        assert.equal(boxes(view).filter(box => box.checked).length, 2, "取り消しても選択を保つ");
+        checkSheet = true;
+        await button(view, "選んだ2件を印刷").onclick();
+        assert.equal(reviews.at(-1).title, "2件をまとめて印刷しますか");
+        assert.deepEqual(posts.map(([op, body]) => [op, body.documents.map(entry => entry.id)]), [["document.output-bundle", [2, 31]]]);
+        assert.equal(papers[0].sheets.length, 2);
+        calls = [];
+        assert.equal(await papers[0].check(), true);
+        assert.deepEqual(calls, [["hc/document-review", {bundle: "2.1,31.1"}]], "印刷の直前は1回で照合する");
+        assert.equal(posts.length, 1);
+      });
+      await wrong("31件目と選択の取消", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        for (let id = 1; id <= 30; id++) pick(view, id);
+        assert.deepEqual(buttons(view), ["選んだ30件を印刷"]);
+        pick(view, 31);
+        assert.deepEqual(buttons(view), []);
+        assert.match(content(view), /31件を選択中。30件以下にしてください。/);
+        assert.equal(boxes(view).filter(box => box.checked).length, 31, "印を勝手に外さない");
+        button(view, "選択をやめる").onclick();
+        assert.ok(button(view, "対象を選ぶ"));
+        assert.deepEqual(buttons(view), []);
+        button(view, "対象を選ぶ").onclick();
+        assert.equal(boxes(view).filter(box => box.checked).length, 0);
+        assert.deepEqual([calls.length, posts.length, papers.length], [0, 0, 0]);
+      });
+      await wrong("準備中に選び直す", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        for (let id = 1; id <= 10; id++) pick(view, id);
+        const preparing = button(view, "選んだ10件を印刷").onclick();
+        pick(view, 10, false);
+        await preparing;
+        await settle();
+        assert.ok(calls.length <= 3, `始めた読取だけで止める（${calls.length}件）`);
+        assert.deepEqual([reviews.length, posts.length, papers.length], [0, 0, 0]);
+        assert.deepEqual(buttons(view), ["選んだ9件を印刷"]);
+      });
+      await wrong("準備後に1件更新", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        pick(view, 4); pick(view, 7);
+        h.rows[6] = {...h.rows[6], version: 5, confirmed_version: 2};
+        await button(view, "選んだ2件を印刷").onclick();
+        assert.match(content(view), /表示の後に文書が変わりました/);
+        assert.deepEqual([reviews.length, posts.length, papers.length], [0, 0, 0]);
+        const again = button(view, "画面を更新する");
+        document.activeElement = again;
+        await again.onclick();
+        await settle();
+        assert.deepEqual(boxes(view).flatMap((box, i) => box.checked ? [i + 1] : []), [4], "変わった文書だけ選択から外す");
+        assert.match(content(view), /内容が変わった1件を選択から外しました。/);
+        assert.deepEqual(buttons(view), ["選んだ1件を印刷"]);
+        assert.match(content(document.activeElement), /1件を選択中/, "選択を消すボタンへ移さない");
+        pick(view, 5);
+        assert.doesNotMatch(content(view), /選択から外しました/);
+      });
+      await wrong("確認画面の後に1件更新", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        pick(view, 4); pick(view, 7);
+        refuse = Object.assign(new Error("合成の競合"), {code: "version_conflict", fields: [], batchIndex: 2});
+        sandbox.reviewAction = async review => {
+          reviews.push(review);
+          h.rows[6] = {...h.rows[6], version: 5, confirmed_version: 2};
+          return true;
+        };
+        await button(view, "選んだ2件を印刷").onclick();
+        sandbox.reviewAction = async review => {reviews.push(review); return checkSheet;};
+        assert.deepEqual([reviews.length, posts.length, papers.length], [1, 1, 0], "1件でも変われば全件を印刷しない");
+        assert.match(content(view), /確認中に内容が変わりました。出力していません。/);
+        assert.equal(boxes(view).filter(box => box.checked).length, 2);
+        await button(view, "選んだ2件を印刷").onclick();
+        assert.match(content(view), /表示の後に文書が変わりました/);
+        await button(view, "画面を更新する").onclick();
+        await settle();
+        assert.deepEqual(boxes(view).flatMap((box, i) => box.checked ? [i + 1] : []), [4]);
+        assert.deepEqual([posts.length, papers.length], [1, 0]);
+      });
+      await wrong("記録後、印刷の直前に1件更新", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        pick(view, 4); pick(view, 7);
+        await button(view, "選んだ2件を印刷").onclick();
+        const read = sandbox.api;
+        sandbox.api = async (path, params) => params.bundle ? {digests: ["a".repeat(64), "b".repeat(64)]} : read(path, params);
+        assert.equal(await papers[0].check(), false);
+        sandbox.api = read;
+        assert.equal(posts.length, 1);
+      });
+      await wrong("読み直しても選択中の場所に残る", async () => {
+        const view = await start(31);
+        view.remove();
+        const part = run("patientDocuments")(3);
+        document.body.append(part.node);
+        await part.ready;
+        button(part.node, "対象を選ぶ").onclick();
+        await part.refresh();
+        assert.ok(button(part.node, "選択をやめる"), "選ぶ前でも開いたままにする");
+        pick(part.node, 9);
+        document.activeElement = boxes(part.node)[8];
+        await part.refresh();
+        assert.equal(document.activeElement, boxes(part.node)[8]);
+        assert.equal(boxes(part.node)[8].checked, true);
+        const all = h.rows;
+        h.rows = [all[8]];
+        await part.refresh();
+        h.rows = all;
+        await part.refresh();
+        assert.equal(boxes(part.node).filter(box => box.checked).length, 0, "印刷の欄が消えたら選択も終える");
+      });
+      await wrong("画面が残ったまま操作者が変わる", async () => {
+        hc.actor = null;
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        pick(view, 4);
+        const choice = findAll(view, node => node.refreshActor && /確定した文書は/.test(content(node))).at(-1);
+        assert.match(choice.className, /actor-restricted/);
+        hc.actor = 1;
+        choice.refreshActor();
+        assert.deepEqual(buttons(view), ["選んだ1件を印刷"], "操作者を選ぶ前の選択は、選んだ人が引き継ぐ");
+        hc.actor = 2;
+        choice.refreshActor();
+        assert.deepEqual([buttons(view), Boolean(button(view, "対象を選ぶ"))], [[], true]);
+        assert.equal(boxes(view).filter(box => box.checked).length, 0);
+        hc.actor = 1;
+      });
+      await wrong("ほかの場所でまとめて印刷する文書", async () => {
+        const view = await start(31, {covered: () => true});
+        assert.equal(button(view, "対象を選ぶ"), null);
+      });
+      await wrong("30件に減っても選択を保つ", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        pick(view, 4);
+        h.rows[30] = {...h.rows[30], status: "correcting", version: 4};
+        answer = path => path === "hc/document-version" ? {record: null} : null;
+        await button(view, "選んだ1件を印刷").onclick();
+        answer = null;
+        await button(view, "画面を更新する").onclick();
+        await settle();
+        assert.deepEqual(buttons(view), ["選んだ1件を印刷"], "選んだ1件が30件すべての印刷に変わらない");
+        await button(view, "選択をやめる").onclick();
+        await settle();
+        assert.deepEqual(buttons(view), ["確定した30件をまとめて印刷"]);
+      });
+      await wrong("操作者が変わったら選択を残さない", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        pick(view, 4);
+        answer = path => path === "hc/document-version" ? {record: null} : null;
+        await button(view, "選んだ1件を印刷").onclick();
+        const again = button(view, "画面を更新する");
+        hc.actor = 2;
+        await again.onclick();
+        await settle();
+        assert.equal(boxes(view).filter(box => box.checked).length, 0);
+        assert.ok(button(view, "対象を選ぶ"));
+        hc.actor = 1;
+      });
+      await wrong("個別の要確認", async () => {
+        const view = await start(31);
+        button(view, "対象を選ぶ").onclick();
+        pick(view, 1); pick(view, 2); pick(view, 3);
+        answer = (path, {id}) => path === "hc/document-review" && id === 2 ?
+          {issues: [{kind: "date", item: "memo", found: "12/1", against: "12/2"}], notices: [], digest: "b".repeat(64)} : null;
+        await button(view, "選んだ3件を印刷").onclick();
+        assert.equal(reviews[0].title, "個別に確かめる1件を外して印刷しますか");
+        assert.deepEqual(posts[0][1].documents.map(entry => entry.id), [1, 3]);
+      });
+      for (const stage of ["hc/document-version", "hc/document-review"]) {
+        await wrong(`途中の拒否 ${stage}`, async () => {
+          const view = await start(31);
+          button(view, "対象を選ぶ").onclick();
+          for (let id = 1; id <= 12; id++) pick(view, id);
+          answer = (path, {id}) => {
+            if (path === stage && id === 2) throw Object.assign(new Error("合成の拒否"), {status: 403, code: "project_not_allowed"});
+          };
+          await button(view, "選んだ12件を印刷").onclick();
+          await settle();
+          assert.ok(paths(stage).length <= 5, `拒否の後は新しく読まない（${paths(stage).length}件）`);
+          assert.deepEqual([reviews.length, posts.length, papers.length], [0, 0, 0]);
+          assert.doesNotMatch(content(view), /文書 2|件を選択中/, "見られなくなった文書を残さない");
+        });
+      }
+      await wrong("一時的な失敗は後の拒否を隠さない", async () => {
+        const view = await start(12);
+        answer = (path, {id}) => {
+          if (id <= 3) throw new Error("合成の一時的な失敗");
+          if (id === 11) throw Object.assign(new Error("合成の拒否"), {status: 403, code: "project_not_allowed"});
+        };
+        await button(view, "確定した12件をまとめて印刷").onclick();
+        for (let i = 0; i < 20; i++) await settle();
+        assert.equal(rows(view).length, 0);
+        assert.deepEqual([posts.length, papers.length], [0, 0]);
+      });
+      await wrong("閲覧だけ", async () => {
+        run('hc.meta.write_level = "read_only"');
+        const view = await start(31);
+        assert.equal(button(view, "対象を選ぶ"), null);
+        assert.equal(rows(view).length, 31);
+        run('hc.meta.write_level = "clinical_confirm"');
+      });
+      assert.equal(failures.join("\n"), "");
+    } finally {
+      proto.replaceChildren = replaceChildren;
+      Object.assign(sandbox, saved);
+    }
+  });
+}
+
 // Provisions list each record by day, method name and version; a wrong one is reversed. Recording asks for the method
 // and a day up to today, and sends the confirmed version shown.
 async function checkLegacyReportPrint() {
@@ -4864,15 +5175,33 @@ async function checkVisitReportMakerEdges() {
     clerk.remove();
     run("hc.actor = 1");
 
-    // A blocker hides the button and points at the setting; no recipient points at the patient's organizations.
-    h.materials = reportMaterials({blockers: ["office_profile_missing"], recipients: []});
+    // A blocker hides the button: non-admin staff see the missing items to ask an admin about (no settings jump),
+    // while an admin gets the jump to the office name field with a safe return route.
+    h.materials = reportMaterials({blockers: ["office_profile_missing"], office_missing: ["name", "phone"], recipients: []});
+    const blockedNonAdmin = await maker(h);
+    assert.equal(button(blockedNonAdmin, "下書きを作る"), null);
+    assert.equal(button(blockedNonAdmin, "事業所の設定を開く"), null);
+    assert.match(content(blockedNonAdmin), /事業所の名前が設定されていないため、作れません。/);
+    assert.match(content(blockedNonAdmin), /管理者へ次の不足項目の設定を依頼してください：事業所名（必須）、事業所の電話番号/);
+    button(blockedNonAdmin, "患者の関係機関を開く").onclick();
+    assert.equal(JSON.stringify(h.screens), JSON.stringify([["patient", 3, "edit", "organizations"]]));
+    blockedNonAdmin.remove();
+
+    const priorStaffAdmin = run("hc.staffAdmin");
+    run("hc.staff[0].admin = true; hc.staffAdmin = true");
     const blocked = await maker(h);
     assert.equal(button(blocked, "下書きを作る"), null);
-    assert.match(content(blocked), /事業所の名前が設定されていないため、作れません。/);
     button(blocked, "事業所の設定を開く").onclick();
-    button(blocked, "患者の関係機関を開く").onclick();
-    assert.equal(JSON.stringify(h.screens),
-      JSON.stringify([["screen", "office", {section: "settings"}], ["patient", 3, "edit", "organizations"]]));
+    const jumpCall = h.screens.at(-1);
+    assert.equal(jumpCall[0], "screen");
+    assert.equal(jumpCall[1], "office");
+    assert.equal(jumpCall[2].section, "settings");
+    assert.equal(jumpCall[2].focusSetting, "core.office.name");
+    assert.equal(typeof jumpCall[2].returnTo?.open, "function");
+    assert.equal(jumpCall[2].returnTo.current(), true);
+    h.screens.pop();
+    sandbox.priorStaffAdmin = priorStaffAdmin;
+    run("hc.staff[0].admin = false; hc.staffAdmin = priorStaffAdmin");
     blocked.remove();
 
     h.materials = reportMaterials({blockers: ["visit_not_done"]});
@@ -4882,9 +5211,10 @@ async function checkVisitReportMakerEdges() {
     checkVisit.onclick();
     assert.equal(JSON.stringify(h.screens.pop()), JSON.stringify(["screen", "patients",
       {patient: 3, tab: "visits", section: {visit: 40, date: "2026-06-10"}}]));
+    const screensBeforeRetained = h.screens.length;
     run("hc.patient = 4");
     checkVisit.onclick();
-    assert.equal(h.screens.length, 2, "a retained blocker must not switch back to the previous patient");
+    assert.equal(h.screens.length, screensBeforeRetained, "a retained blocker must not switch back to the previous patient");
     run("hc.patient = 3");
     planned.remove();
 
@@ -6378,7 +6708,444 @@ async function checkVisitReportSetRecordsEachProvision() {
 
 // A failure names its check and the later ones still run: each check here puts back what it replaced.
 const each = check => collected(check.name, check);
+async function checkDocumentWorklistVersionReview() {
+  await withList(async h => {
+    const hc = run("hc"), before = {page: hc.page, mode: hc.mode, patientIdentity: hc.patientIdentity,
+      actor: hc.actor, readOnly: hc.readOnly};
+    const saved = {setScreen: sandbox.setScreen, hcPost: sandbox.hcPost, api: sandbox.api};
+    const focus = document.activeElement, posts = [];
+    sandbox.hcPost = async (...a) => {posts.push(a); return {record: {}};};
+    const kind = "pharmacy.visit_report";
+    Object.assign(hc, {mode: "patients", patient: 3, patientIdentity: {patient_id: 3, name: "合成 患者"}});
+    Object.assign(hc.meta, {documents: {[kind]: [1]}, drafters: {[kind]: "訪問報告書"}});
+    let docRecord = null, provisionsReply = null, denyDoc = false;
+    const baseDoc = () => synthetic({
+      document_id: 13, patient_id: 3, visit_id: 41, kind, status: "confirmed",
+      version: 5, confirmed_version: 3,
+      recipient: {organization_id: 5, contact_id: null, relation: "caremanager"},
+      header: {patient: {name: "合成 患者"}, recipient: {organization: "合成 居宅", relation: "caremanager"}},
+    });
+    const baseApi = saved.api;
+    sandbox.api = async (path, params) => {
+      h.reads.push(path);
+      if (path === "hc/document") {
+        if (denyDoc) throw Object.assign(new Error("forbidden"), {status: 403, code: "project_not_allowed"});
+        return {record: structuredClone(docRecord)};
+      }
+      if (path === "hc/document-provisions") {
+        return {provisions: structuredClone(provisionsReply), methods: {hand: "手渡し", fax: "FAX"}};
+      }
+      if (path === "hc/document-version") {
+        return {record: {...structuredClone(docRecord), current: true, digest: "a".repeat(64)}};
+      }
+      return baseApi(path, params);
+    };
+    const openFromWorklist = async (workTarget, listRowOver = {}) => {
+      h.reads.length = 0;
+      h.rows[1] = {...h.rows[1], kind, visit_id: 41, document_id: 13,
+        recipient: {organization_id: 5, contact_id: null, relation: "caremanager"}, ...listRowOver};
+      let opened;
+      sandbox.setScreen = (_, opts) => {opened = opts;};
+      run("openRegisterSearchHit")({source: "reports", patient_id: 3, document_id: 13}, "reports", {
+        caption: "訂正後の提供先を再確認", openDocument: true, workTarget,
+      });
+      const card = showReportsForSearch(hc, opened);
+      await card.registerReady;
+      await opened.onShown("edit");
+      await settle();
+      return card;
+    };
+    try {
+      // 1. Same recipient, version/confirmed_version updated (4/2 -> 5/3): shows "一覧の後に更新",
+      //    re-reads latest detail and provisions, never reuses prescription expectedVersion wording, 0 posts.
+      docRecord = baseDoc();
+      provisionsReply = [{provision_id: 1, document_id: 13, confirmed_version: 2, provided_on: "2026-12-01",
+        method: "hand", reversed: false, reverses: null, recipient: docRecord.header.recipient}];
+      let card = await openFromWorklist({
+        patient: 3, visit: 41, documentKind: kind, organization: 5, contact: null, relation: "caremanager",
+        documentVersion: 4, confirmedVersion: 2, documentReviewReason: "訂正後の提供先を再確認",
+        back: {screen: "today", changeWork: true, focus: "3/document/13/4/2"},
+      }, {version: 5, confirmed_version: 3});
+      let txt = content(card);
+      assert.match(txt, /一覧の後に更新/);
+      assert.match(txt, /第4版[\s\S]*第5版/);
+      assert.match(txt, /第2版[\s\S]*第3版/);
+      assert.doesNotMatch(txt, /選んだ処方の版を確認できません/);
+      assert.ok(h.reads.includes("hc/document") && h.reads.includes("hc/document-provisions"));
+      assert.equal(posts.length, 0);
+      hc.page.remove();
+
+      // 2. Unconfirmed draft (confirmedVersion: null, record confirmed_version: 0): never treated as edition 0.
+      docRecord = {...baseDoc(), status: "draft", version: 2, confirmed_version: 0};
+      provisionsReply = [];
+      card = await openFromWorklist({
+        patient: 3, visit: 41, documentKind: kind, organization: 5, contact: null, relation: "caremanager",
+        documentVersion: 2, confirmedVersion: null, documentReviewReason: "文書の処方を再確認",
+      }, {status: "draft", version: 2, confirmed_version: 0});
+      txt = content(card);
+      assert.doesNotMatch(txt, /一覧の後に更新/);
+      assert.doesNotMatch(txt, /確定.*第0版|確定版0/);
+      hc.page.remove();
+
+      // 3. Recipient mismatch only: rejected by matchesWorkTarget without reading hc/document.
+      docRecord = baseDoc();
+      card = await openFromWorklist({
+        patient: 3, visit: 41, documentKind: kind, organization: 99, contact: null, relation: "caremanager",
+        documentVersion: 5, confirmedVersion: 3, documentReviewReason: "提供先の再確認",
+      });
+      assert.equal(h.reads.includes("hc/document"), false);
+      assert.match(content(card), /現在の一覧で確認できませんでした/);
+      hc.page.remove();
+
+      // 4. Correcting after confirmation (status: "correcting"): shows "一覧の後に更新" + correction reason + provisions.
+      docRecord = {...baseDoc(), status: "correcting", version: 5, confirmed_version: 2, correction_reason: "合成の訂正理由"};
+      provisionsReply = [{provision_id: 2, document_id: 13, confirmed_version: 2, provided_on: "2026-12-01",
+        method: "hand", reversed: false, reverses: null, recipient: docRecord.header.recipient}];
+      card = await openFromWorklist({
+        patient: 3, visit: 41, documentKind: kind, organization: 5, contact: null, relation: "caremanager",
+        documentVersion: 4, confirmedVersion: 2, documentReviewReason: "提供先の再確認",
+      }, {status: "correcting", version: 5, confirmed_version: 2});
+      txt = content(card);
+      assert.match(txt, /一覧の後に更新/);
+      assert.match(txt, /確定後に訂正中/);
+      assert.match(txt, /合成の訂正理由/);
+      assert.ok(h.reads.includes("hc/document-provisions"));
+      hc.page.remove();
+
+      // 5. Same documentVersion/confirmedVersion (4/2), but latest provision was reversed: shows "一覧の後に更新".
+      docRecord = {...baseDoc(), status: "confirmed", version: 4, confirmed_version: 2};
+      provisionsReply = [
+        {provision_id: 4, document_id: 13, confirmed_version: 2, provided_on: "2026-12-02",
+          method: "hand", reversed: false, reverses: 3, recipient: docRecord.header.recipient},
+        {provision_id: 3, document_id: 13, confirmed_version: 2, provided_on: "2026-12-01",
+          method: "hand", reversed: true, reverses: null, recipient: docRecord.header.recipient},
+      ];
+      card = await openFromWorklist({
+        patient: 3, visit: 41, documentKind: kind, organization: 5, contact: null, relation: "caremanager",
+        documentVersion: 4, confirmedVersion: 2, documentReviewReason: "提供先の再確認", listedProvidedOn: "2026-12-01",
+      }, {status: "confirmed", version: 4, confirmed_version: 2});
+      txt = content(card);
+      assert.match(txt, /一覧の後に更新/);
+      assert.match(txt, /打ち消/);
+      assert.equal(posts.length, 0);
+      hc.page.remove();
+
+      // 6. Permission change (403 project_not_allowed) fails closed without leaving stale document content.
+      denyDoc = true;
+      card = await openFromWorklist({
+        patient: 3, visit: 41, documentKind: kind, organization: 5, contact: null, relation: "caremanager",
+        documentVersion: 4, confirmedVersion: 2, documentReviewReason: "提供先の再確認",
+      });
+      assert.doesNotMatch(content(card), /一覧の後に更新|合成の訂正理由/);
+      assert.equal(posts.length, 0);
+      denyDoc = false;
+      hc.page.remove();
+    } finally {
+      if (hc.page !== before.page) hc.page?.remove();
+      Object.assign(hc, before);
+      Object.assign(sandbox, saved);
+      document.activeElement = focus;
+    }
+  });
+}
+
+// 一覧の応答の形から実際のクリックで得た行き先を文書画面へ渡し、一覧の後に起きた変化だけを変化と伝える。
+async function checkDocumentWorklistReviewClaims() {
+  await withList(async h => {
+    const hc = run("hc"), before = {...hc}, focus = document.activeElement;
+    const saved = {setScreen: sandbox.setScreen, hcPost: sandbox.hcPost, api: sandbox.api,
+      openRegisterSearchHit: sandbox.openRegisterSearchHit, AbortController: sandbox.AbortController};
+    const openHit = sandbox.openRegisterSearchHit, posts = [], kind = "pharmacy.visit_report", day = "2026-12-23";
+    const office = {organization_id: 5, contact_id: null, relation: "caremanager"};
+    let record, provisions, listed;
+    const paper = over => synthetic({document_id: 13, patient_id: 3, visit_id: 41, kind, status: "confirmed", version: 4,
+      confirmed_version: 2, recipient: office,
+      header: {patient: {name: "合成 患者"}, recipient: {organization: "合成 居宅", relation: "caremanager"}}, ...over});
+    // サーバーは登録した順に返し、打ち消しは元の行を指す別の行で残る。
+    const given = (id, edition, on, over = {}) => ({provision_id: id, document_id: 13, confirmed_version: edition,
+      provided_on: on, method: "hand", reversed: false, reverses: null, recipient: office, ...over});
+    const undone = (id, edition, on) => [given(id, edition, on, {reversed: true}), given(id + 1, edition, on, {reverses: id})];
+    const baseApi = saved.api;
+    sandbox.hcPost = async (...args) => {posts.push(args); return {record: {}};};
+    sandbox.api = async (path, params) => {
+      if (path === "hc/pharmacy/change-worklist") return {items: [listed], patients: 1, total: 1, date: day, visits: 1};
+      if (path === "hc/pharmacy/hearing-reuse") return {patient_id: 3, visit: {visit_id: 41, version: 1}, items: [listed]};
+      if (path === "hc/document") return {record: structuredClone(record)};
+      if (path === "hc/document-provisions") return {provisions: structuredClone(provisions), methods: {hand: "手渡し"}};
+      if (path === "hc/document-version") return {record: {...structuredClone(record), current: true, digest: "a".repeat(64)}};
+      return baseApi(path, params);
+    };
+    const target = async click => {
+      let hit;
+      sandbox.openRegisterSearchHit = (...args) => {hit = args;};
+      try {await click();} finally {sandbox.openRegisterSearchHit = openHit;}
+      assert.ok(hit, "一覧から文書を開く");
+      return hit;
+    };
+    const sources = {
+      today: row => target(async () => {
+        listed = {patient_id: 3, patient: "合成 患者", kind: "document", id: 13, visit_id: 41, document_kind: kind,
+          organization: 5, contact: null, relation: "caremanager", recipient: "合成 居宅", staff_id: null, staff: "", due: "", time: "", ...row};
+        const host = sandbox.el("main"), stop = new AbortController(), kept = {...hc};
+        sandbox.AbortController = AbortController;
+        Object.assign(hc, {page: host, mode: "today", patient: null, todayPlaces: new Map(), readOnly: false, enabled: true, resident: true,
+          staff: [{staff_id: 1, active: true, name: "合成 甲", qualifications: ["pharmacy.pharmacist"]}],
+          meta: {...hc.meta, write_level: "clinical_confirm", modules: [{name: "pharmacy"}]}});
+        document.body.append(host);
+        try {
+          const panel = sandbox.todayChangeWork(stop.signal, null, null, sandbox.todayBoardPlace);
+          host.append(panel.box);
+          await panel.load(day);
+          button(host, "文書を開く").onclick();
+        } finally {
+          stop.abort();
+          host.remove();
+          Object.assign(hc, kept);
+          sandbox.AbortController = saved.AbortController;
+        }
+      }),
+      hearing: row => target(async () => {
+        listed = {patient_id: 3, automatic: true, target_id: 13, document_id: 13, purpose: "care_manager", recipient: "合成 居宅",
+          recipient_organization_id: 5, recipient_contact_id: null, recipient_relation: "caremanager", label: "相談の事項",
+          sources: [{source_kind: "record", source_id: 7, source_version: 2, fact_id: 3, fact_version: 1, visit_id: 41,
+            visit_date: "2026-12-01", start: 4, end: 10, restricted: true}],
+          reasons: ["この宛先への共有許可を確認できません。"], premises: [], prescriptions: [], ...row};
+        const view = sandbox.hearingImpacts(3, {visit: 41, version: 1}, () => true);
+        document.body.append(view);
+        try {
+          view.open = true;
+          await view.ontoggle();
+          button(view, row.confirmed_version ? "報告書の版と訂正履歴を確認" : "下書きを確認").onclick();
+        } finally {view.remove();}
+      }),
+      outputs: row => target(async () => sandbox.reportDocumentLink({patient_id: 3, visit_id: 41, document_id: 13, organization_id: 5,
+        contact_id: null, recipient_kind: "caremanager", ...row}).onclick()),
+    };
+    const banner = async (source, row, over, rows) => {
+      record = paper(over);
+      provisions = rows;
+      const hit = await sources[source](row);
+      h.rows[1] = {...h.rows[1], kind, visit_id: 41, document_id: 13, recipient: office, status: record.status,
+        version: record.version, confirmed_version: record.confirmed_version};
+      let opened;
+      sandbox.setScreen = (_, options) => {opened = options;};
+      openHit(...hit);
+      const card = showReportsForSearch(hc, opened);
+      await card.registerReady;
+      await opened.onShown("edit");
+      await settle();
+      const editor = card.querySelector(".document-editor");
+      assert.ok(editor, "対象の文書が開く");
+      if (["confirmed", "correcting"].includes(record.status)) assert.match(content(editor), /提供の記録/);
+      const text = content(editor.querySelector(".document-worklist-updated") || sandbox.el("div"));
+      hc.page.remove();
+      return text;
+    };
+    const draft = {status: "correcting", version: 5, confirmed_version: 2, correction_reason: "合成の訂正理由"};
+    // [名前, 一覧, 一覧の行, 現在の文書, 現在の提供の記録]。どれも一覧の後に何も起きていない。
+    const unchanged = [
+      ["A 提供済みの文書", "today", {version: 4, edition: 2, label: "提供先の再確認"}, {}, [given(1, 2, "2026-12-01")]],
+      ["B 訂正中の文書", "today", {version: 5, edition: null, label: "文書の処方を再確認"}, draft, [given(1, 2, "2026-12-01")]],
+      ["C 影響一覧の旧版", "hearing", {version: 4, confirmed_version: 1, latest: 2, provided_on: "2026-12-01"}, {},
+        [given(1, 1, "2026-12-01"), given(2, 2, "2026-12-10")]],
+      ["C 影響一覧の訂正中の下書き", "hearing", {version: 5, confirmed_version: null, latest: 2, provided_on: null}, draft,
+        [given(1, 2, "2026-12-10")]],
+      ["D 一覧の前の打ち消し", "today", {version: 4, edition: 2, label: "訂正後の提供先を再確認"}, {},
+        [given(1, 1, "2026-12-01"), ...undone(2, 2, "2026-12-02")]],
+      ["D 月次の一覧の前の打ち消し", "outputs", {status: "confirmed", version: 4, confirmed_version: 2, provided_on: null,
+        message: "提供の記録が見つかりません"}, {}, undone(1, 2, "2026-12-02")],
+      ["E 後から古い日付を登録", "outputs", {status: "confirmed", version: 4, confirmed_version: 2, provided_on: "2026-12-03",
+        message: ""}, {}, [given(1, 2, "2026-12-05"), given(2, 2, "2026-12-03")]],
+      ["E 影響一覧の現在の版", "hearing", {version: 4, confirmed_version: 2, latest: 2, provided_on: "2026-12-03"}, {},
+        [given(1, 2, "2026-12-05"), given(2, 2, "2026-12-03")]],
+      ["未確定の下書き", "outputs", {status: "draft", version: 2, confirmed_version: 0, provided_on: null,
+        message: "報告書が確定していません"}, {status: "draft", version: 2, confirmed_version: 0}, []],
+      ["月次の訂正中", "outputs", {status: "correcting", version: 5, confirmed_version: 2, provided_on: "2026-12-01", message: "訂正中です"},
+        draft, [given(1, 2, "2026-12-01")]],
+      ["知らない確認理由", "today", {version: 4, edition: 2, label: "別の理由"}, {}, [given(1, 2, "2026-12-01")]],
+      ["旧版の提供だけを訂正", "today", {version: 4, edition: 2, label: "提供先の再確認", provided_on: "2026-12-01", provision_events: 1},
+        {}, [...undone(1, 1, "2026-11-30"), given(3, 2, "2026-12-01")]],
+      ["打ち消しと再提供は一覧にも反映済み", "outputs", {version: 4, confirmed_version: 2, status: "confirmed",
+        provided_on: "2026-12-01", provision_events: 3}, {}, [...undone(1, 2, "2026-12-01"), given(3, 2, "2026-12-01")]],
+    ];
+    // 一覧の後に実際に起きた変化。変化の文と現在の事実を分け、どちらも書込みはしない。
+    const changed = [
+      ["文書版と確定版", "today", {version: 4, edition: 2, label: "訂正後の提供先を再確認"}, {version: 6, confirmed_version: 3},
+        [given(1, 1, "2026-12-01")], [/第4版から第6版/, /確定版が第2版から第3版/, /確定 第3版の提供の記録はまだありません/],
+        /提供の記録が|打ち消され/],
+      ["確定から訂正中", "today", {version: 4, edition: 2, label: "提供先の再確認"}, draft, [given(1, 2, "2026-12-01")],
+        [/第4版から第5版/, /前の確定 第2版/, /合成の訂正理由/, /現在の提供の記録: 確定 第2版（2026-12-01）/], /確定版が|打ち消され/],
+      ["提供済みの版から次の版", "outputs", {status: "confirmed", version: 4, confirmed_version: 2, provided_on: "2026-12-01", message: ""},
+        {version: 6, confirmed_version: 3}, [given(1, 2, "2026-12-01")], [/確定版が第2版から第3版/,
+          /旧版（確定 第2版・2026-12-01）のみ/], /打ち消|追加/],
+      ["次の版の確定と提供", "today", {version: 4, edition: 2, label: "訂正後の提供先を再確認"}, {version: 6, confirmed_version: 3},
+        [given(1, 1, "2026-12-01"), given(2, 3, "2026-12-20")], [/確定版が第2版から第3版/,
+          /現在の提供の記録: 確定 第3版（2026-12-20）/], /への提供が記録|打ち消/],
+      ["一覧の時点の状態が分からない訂正中", "today", {version: 5, edition: null, label: "文書の処方を再確認"}, {...draft, version: 6},
+        [given(1, 2, "2026-12-01")], [/第5版から第6版/, /現在の状態: 確定後に訂正中/], /未確定でした|確定版が|への提供が記録/],
+      ["下書きから確定", "outputs", {status: "draft", version: 2, confirmed_version: 0, provided_on: null, message: "報告書が確定していません"},
+        {version: 3, confirmed_version: 1}, [], [/未確定でしたが、現在は確定 第1版/], /打ち消|への提供が記録/],
+      ["提供の追加", "today", {version: 4, edition: 2, label: "訂正後の提供先を再確認"}, {},
+        [given(1, 1, "2026-12-01"), given(2, 2, "2026-12-10")], [/確定 第2版への提供が記録されています（2026-12-10）/], /第4版から|打ち消/],
+      ["月次の提供の追加", "outputs", {status: "confirmed", version: 4, confirmed_version: 2, provided_on: null,
+        message: "出力の記録が見つかりません"}, {}, [given(1, 2, "2026-12-10")], [/確定 第2版への提供が記録されています（2026-12-10）/], /打ち消/],
+      ["日付の分からない提供の打ち消し", "today", {version: 4, edition: 2, label: "提供先の再確認"}, {}, undone(1, 2, "2026-12-01"),
+        [/一覧の時点の提供の記録が打ち消されています/, /確定 第2版の提供の記録はまだありません/], /への提供が記録/],
+      ["今日から提供日の変更", "today", {version: 4, edition: 2, label: "提供先の再確認", provided_on: "2026-12-01", provision_events: 1}, {},
+        [...undone(1, 2, "2026-12-01"), given(3, 2, "2026-12-03")], [/2026-12-01 の提供の記録が打ち消されています/,
+          /現在の提供の記録: 確定 第2版（2026-12-03）/], /提供履歴が更新/],
+      ...["today", "outputs", "hearing"].map(source => ["同日で提供方法を訂正 " + source, source,
+        {version: 4, edition: 2, confirmed_version: 2, latest: 2, label: "提供先の再確認", status: "confirmed",
+          provided_on: "2026-12-01", provision_events: 1}, {},
+        [...undone(1, 2, "2026-12-01"), {...given(3, 2, "2026-12-01"), method: "mail"}],
+        [/確定 第2版の提供履歴が更新/, /現在の提供の記録: 確定 第2版（2026-12-01）/], /打ち消され|追加され/]),
+      ["提供の打ち消し", "hearing", {version: 4, confirmed_version: 2, latest: 2, provided_on: "2026-12-01"}, {}, undone(1, 2, "2026-12-01"),
+        [/一覧の時点の提供の記録が打ち消されています/], /への提供が記録|から .* に/],
+      ["打ち消して別の日付", "outputs", {status: "confirmed", version: 4, confirmed_version: 2, provided_on: "2026-12-01", message: ""}, {},
+        [...undone(1, 2, "2026-12-01"), given(3, 2, "2026-12-03")], [/2026-12-01 の提供の記録が打ち消されています/,
+          /現在の提供の記録: 確定 第2版（2026-12-03）/], /から 2026/],
+      ["より古い日付の追加", "outputs", {status: "confirmed", version: 4, confirmed_version: 2, provided_on: "2026-12-05", message: ""}, {},
+        [given(1, 2, "2026-12-05"), given(2, 2, "2026-12-03")], [/2026-12-03 の提供の記録が追加されています/,
+          /現在の提供の記録: 確定 第2版（2026-12-03、2026-12-05）/], /打ち消|差し替/],
+      ["影響一覧の旧版から開き、最新も進んだ", "hearing", {version: 4, confirmed_version: 1, latest: 2, provided_on: "2026-12-01"},
+        {version: 6, confirmed_version: 3}, [given(1, 1, "2026-12-01"), given(2, 2, "2026-12-10")],
+        [/確定版が第2版から第3版/, /確定 第1版（旧版）/, /旧版（確定 第2版・2026-12-10）のみ/], /第1版から|打ち消|2026-12-01 の提供/],
+    ];
+    const wrong = [];
+    try {
+      Object.assign(hc, {mode: "patients", patient: 3, patientIdentity: {patient_id: 3, name: "合成 患者"}});
+      Object.assign(hc.meta, {documents: {[kind]: [1]}, drafters: {[kind]: "訪問報告書"}});
+      for (const [name, ...parts] of unchanged) {
+        const text = await banner(...parts);
+        if (text) wrong.push(`${name}: 変化がないのに「${text}」`);
+      }
+      for (const [name, source, row, over, rows, expected, never] of changed) {
+        const text = await banner(source, row, over, rows);
+        if (!text.includes("一覧の後に更新")) wrong.push(`${name}: 変化を伝えない`);
+        for (const pattern of expected) if (!pattern.test(text)) wrong.push(`${name}: ${pattern} がない「${text}」`);
+        if (never.test(text)) wrong.push(`${name}: ${never} がある「${text}」`);
+      }
+      assert.equal(wrong.join("\n"), "");
+      assert.equal(posts.length, 0, "開くだけでは書込みをしない");
+    } finally {
+      if (hc.page !== before.page) hc.page?.remove();
+      Object.assign(hc, before);
+      Object.assign(sandbox, saved);
+      document.activeElement = focus;
+    }
+  });
+}
+
+async function checkVisitReportOfficeSettingsReturn() {
+  await withReportMaker(async h => {
+    const savedResident = run("({resident: hc.resident, staffAdmin: hc.staffAdmin})");
+    const savedSettingsApi = sandbox.api;
+    try {
+      // 1) 事務（非管理者・非薬剤師）でも不足項目を案内し、設定変更リンクや自動書込を出さない
+      run("hc.resident = false; hc.actor = 2; hc.staff[0].admin = true; hc.staff[1].admin = false");
+      h.materials = reportMaterials({blockers: ["office_profile_missing"], office_missing: ["name", "address", "fax"]});
+      const clerkBox = await maker(h);
+      assert.equal(button(clerkBox, "事業所の設定を開く"), null);
+      assert.match(content(clerkBox), /管理者へ次の不足項目の設定を依頼してください：事業所名（必須）、事業所の住所、事業所のFAX番号/);
+      assert.equal(h.posts.length, 0);
+      clerkBox.remove();
+
+      // 2) 管理者薬剤師：書類 → 設定内の core.office.name へ既存移動で着地 → 復帰時に最新のみ再取得
+      run("hc.actor = 1");
+      const adminBox = await maker(h);
+      const openBtn = button(adminBox, "事業所の設定を開く");
+      assert.ok(openBtn);
+      openBtn.onclick();
+      const [, , settingsOpts] = h.screens.pop();
+      assert.equal(settingsOpts.section, "settings");
+      assert.equal(settingsOpts.focusSetting, "core.office.name");
+      adminBox.remove();
+
+      const readsBeforeSettings = h.reads.length;
+      sandbox.api = async (route, params) => {
+        if (route === "hc/settings") {
+          return {visit_default: 30, settings: {
+            "core.office.open_hour": {module: "core", topic: "営業時間", label: "開始時刻", type: "int", value: 9, default: 9, version: 1},
+            "core.office.name": {module: "core", topic: "事業所情報", label: "事業所名", type: "str", value: "", default: "", version: 1},
+          }};
+        }
+        if (route === "hc/settings-history") return {items: [], more: false};
+        if (route === "hc/inference-purposes") return {purposes: []};
+        if (route === "hc/office-calendar") return {items: [], weekdays: [], holidays: []};
+        if (route === "hc/tags") return {tags: []};
+        return savedSettingsApi(route, params);
+      };
+      await run("showOfficeSettings")(settingsOpts);
+      assert.equal(document.activeElement?.name, "core.office.name", "既存の設定内移動で事業所名欄に直接着地");
+      assert.equal(h.reads.length, readsBeforeSettings, "設定画面では報告書APIを先読みしない");
+      const backBtn = button(run("hc.page"), "元の報告書作成に戻る");
+      assert.ok(backBtn);
+
+      // 権限/操作者が変わったときは復帰を拒否して安全に中止
+      run("hc.actor = 2");
+      backBtn.onclick();
+      assert.equal(backBtn.disabled, true);
+      assert.equal(h.screens.length, 0);
+      run("hc.actor = 1");
+
+      // 正常復帰：workTarget.reportReturn を受け取り、戻った時だけ最新材料を再取得（自動下書き作成0件）
+      await run("showOfficeSettings")(settingsOpts);
+      button(run("hc.page"), "元の報告書作成に戻る").onclick();
+      const [, retScreen, retOpts] = h.screens.pop();
+      assert.equal(retScreen, "patients");
+      assert.equal(retOpts.patient, 3);
+      assert.equal(retOpts.section, "reports");
+      assert.equal(retOpts.workTarget.reportReturn.recordId, 70);
+      assert.equal(retOpts.workTarget.reportReturn.recordVersion, 3);
+
+      sandbox.api = savedSettingsApi;
+      // 2a) 事業所名が設定されて復帰 → blocker解消・下書きボタン表示・自動作成0件
+      h.materials = reportMaterials({blockers: [], office_missing: []});
+      const returnedOk = run("visitReportMaker")({patientId: 3, target: retOpts.workTarget, done: id => h.opened.push(id)});
+      document.body.append(returnedOk);
+      await settle();
+      assert.ok(button(returnedOk, "下書きを作る"));
+      assert.equal(h.posts.length, 0, "復帰しても下書きを自動作成しない");
+      returnedOk.remove();
+
+      // 2b) 戻った間に訪問記録の版が変更 → 再選択を強制
+      h.records[0] = {...h.records[0], version: 4};
+      const returnedVersionDrift = run("visitReportMaker")({patientId: 3, target: retOpts.workTarget, done: id => h.opened.push(id)});
+      document.body.append(returnedVersionDrift);
+      await settle();
+      assert.equal(find(returnedVersionDrift, n => n.tagName === "select")?.value, "");
+      assert.match(content(returnedVersionDrift), /事業所の設定から戻った間に、訪問または訪問記録が変わりました。.*選び直してください/);
+      returnedVersionDrift.remove();
+      h.records[0] = {...h.records[0], version: 3};
+
+      // 2c) 戻った間に宛先が変更 → 宛先チェックをすべて外して再選択を強制・偽の未保存扱いなし
+      h.materials = reportMaterials({
+        blockers: [],
+        office_missing: [],
+        recipients: [{
+          relation: "physician", organization_id: 5, organization: "合成クリニック",
+          contact_id: 99, contact: "合成 新担当医師", selected: true, document: null, former: [], old_reports: [], preview: null,
+        }],
+      });
+      const returnedRecipientDrift = run("visitReportMaker")({patientId: 3, target: retOpts.workTarget, done: id => h.opened.push(id)});
+      document.body.append(returnedRecipientDrift);
+      await settle();
+      const recBoxes = boxes(returnedRecipientDrift);
+      assert.equal(recBoxes.length, 1);
+      assert.equal(recBoxes[0].checked, false, "宛先変更時はチェックを外して再選択を強制");
+      assert.match(content(returnedRecipientDrift), /事業所の設定から戻った間に宛先が変わりました。.*選び直してください/);
+      assert.equal(run("hasEditors")(returnedRecipientDrift), false, "未入力のまま偽の未保存扱いにならない");
+      returnedRecipientDrift.remove();
+    } finally {
+      sandbox.api = savedSettingsApi;
+      sandbox.savedResident = savedResident;
+      run("hc.resident = savedResident.resident; hc.staffAdmin = savedResident.staffAdmin");
+    }
+  });
+}
+
 module.exports = [
+  whenPharmacy(each(checkVisitReportOfficeSettingsReturn)),
   each(checkDocumentPaper),
   each(checkDocumentPaperLeadAndOperationItems),
   each(checkDocumentPaperHeading),
@@ -6500,6 +7267,7 @@ module.exports = [
   whenPharmacy(each(checkLegacyReportPrint)),
   whenPharmacy(each(checkWithdrawnReport)),
   each(checkDocumentBundlePrint),
+  each(checkDocumentPrintChoice),
   each(checkDocumentProvisions),
   each(checkReadOnlyDocumentDelivery),
   each(checkDeliveryRefusesStaleAccess),
@@ -6509,4 +7277,6 @@ module.exports = [
   each(checkCorrectionSurvivesPrintReadBack),
   each(checkEditorStopsWritesForAnotherPatient),
   each(checkEarlierVersionsAreReadOnly),
+  whenPharmacy(each(checkDocumentWorklistVersionReview)),
+  whenPharmacy(each(checkDocumentWorklistReviewClaims)),
 ];

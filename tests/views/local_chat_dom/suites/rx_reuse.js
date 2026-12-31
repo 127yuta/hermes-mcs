@@ -324,12 +324,13 @@ async function automaticReportHistory() {
     recipient_relation: "physician", label: "相談の事項", sources: [source], reasons: ["この宛先への共有許可を確認できません。"],
     premises: [], prescriptions: []};
   const items = [{...base, document_id: 4, confirmed_version: 1, latest: 2, provided_on: "2026-12-10"},
-    {...base, document_id: 4, confirmed_version: null}, {...base, report_id: 4, status: "confirmed"}];
+    {...base, document_id: 4, confirmed_version: null, latest: 2, provided_on: null}, {...base, report_id: 4, status: "confirmed"},
+    {...base, document_id: 5, target_id: 5, confirmed_version: null, latest: 0, provided_on: null}];
   const view = sandbox.hearingImpacts(1, {visit: 8, version: 1}, () => true, {choice: () => assert.fail("自動転記は手動引用ではない")});
   document.body.append(view);
   try {
     h.answers["hc/pharmacy/hearing-reuse"] = {patient_id: 1, visit: {visit_id: 8, version: 1}, items};
-    sandbox.openRegisterSearchHit = item => destinations.push(item);
+    sandbox.openRegisterSearchHit = (...args) => destinations.push(args);
     view.open = true; await view.ontoggle();
     assert.match(content(view), /確定 第1版（旧版）/);
     assert.match(content(view), /2026-12-10 提供済み/);
@@ -337,10 +338,22 @@ async function automaticReportHistory() {
     assert.match(content(view), /下書きを作り直して/);
     assert.doesNotMatch(content(view), /undefined|外す引用/);
     button(view, "報告書の版と訂正履歴を確認").onclick();
+    button(view, "下書きを確認").onclick();
     button(view, "旧様式の報告を確認").onclick();
-    assert.equal(destinations[0].document_id, 4);
-    assert.equal(destinations[1].report_id, 4);
-    assert.equal(destinations[1].document_id, undefined);
+    assert.equal(destinations[0][0].document_id, 4);
+    assert.equal(destinations[0][2].expectedVersion, undefined, "report impact never reuses prescription expectedVersion");
+    assert.equal(destinations[0][2].workTarget.documentVersion, 6);
+    assert.equal(destinations[0][2].workTarget.confirmedVersion, 2, "旧版の行からも最新の確定版を渡す");
+    assert.equal(destinations[0][2].workTarget.listedProvidedOn, null, "旧版の提供日は最新の確定版と比べない");
+    assert.match(destinations[0][2].workTarget.documentReviewReason, /^確定 第1版（旧版）　この宛先/);
+    assert.equal(destinations[1][0].document_id, 4);
+    assert.equal(destinations[1][2].workTarget.documentVersion, 6);
+    assert.equal(destinations[1][2].workTarget.confirmedVersion, 2, "訂正中の下書きは前の確定版を渡す");
+    assert.equal(destinations[2][0].report_id, 4);
+    assert.equal(destinations[2][0].document_id, undefined);
+    [...view.querySelectorAll("button")].filter(node => content(node) === "下書きを確認").at(-1).onclick();
+    assert.equal(destinations[3][0].document_id, 5);
+    assert.equal(destinations[3][2].workTarget.confirmedVersion, null, "一度も確定していない報告書を確定 第0版にしない");
     assert.equal(h.posts.length, 0);
     view.refreshActorRead();
     assert.doesNotMatch(content(view), /合成医院|提供済み/);

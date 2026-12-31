@@ -257,11 +257,9 @@ function pharmacyFlow(active, target, current) {
     reading = true;
     note.textContent = "訪問を確認中…";
     try {
-      const {items} = await api("hc/visits", {patient, visit});
+      const row = await readDayVisit(patient, visit);
       if (!valid()) return;
-      const row = items.length === 1 && items[0];
-      if (!row || !pharmacyMatchesVisit(target, row, row.created_at) || !pharmacyWorkVisit(row) ||
-          !isDayValue(row.visit_date)) throw new Error();
+      if (!row || !pharmacyMatchesVisit(target, row, row.created_at) || !pharmacyWorkVisit(row)) throw new Error();
       note.textContent = "";
       const chartTarget = {patientId: patient, visitId: visit, date: row.visit_date, created: row.created_at,
         staff: "all", current: scope};

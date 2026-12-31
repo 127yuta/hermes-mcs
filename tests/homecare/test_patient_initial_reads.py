@@ -87,6 +87,53 @@ class PatientInitialReadsTest(unittest.TestCase):
         self.assertEqual(full, work)
         self.assertEqual(full, rest)
 
+    def test_selected_register_entry_uses_only_its_work_and_its_own_actor(self):
+        params = {"patient": "1", "actor": str(self.actor), "register": "1"}
+        rx = "pharmacy/prescriptions"
+        report = "pharmacy/reports"
+        legacy = self.read("patient", params)
+        self.assertEqual(self.read("patient", {**params, "register_entry": "favorites"}), legacy)
+        for resident in (False, True):
+            def read(entry, phase=None):
+                request = {**params, "register_entry": entry}
+                if phase:
+                    request["register_focus"] = phase
+                return homecare_api.read(self.db, "patient", request, registry=self.registry, mcs_patients=list,
+                                         actor_context={"auth_method": "session", "staff_id": self.actor} if resident else None)
+
+            all_pages = read("all")["register"]
+            self.assertEqual(set(all_pages), set(legacy["register"]) - {report})
+            self.assertEqual(all_pages[rx]["params"].get("actor"), None if resident else str(self.actor))
+            self.assertEqual(all_pages["visits"]["params"]["actor"], str(self.actor))
+            for entry, first in (("prescriptions", {rx, "pharmacy/sources"}), ("records", set()), ("reports", {report})):
+                work = read(entry, "work")
+                self.assertEqual((work["register_focus"], work["register_entry"]), ("work", entry))
+                pages = work["register"]
+                self.assertEqual(set(pages), first)
+                rest = read(entry, "rest")["register"]
+                self.assertFalse(first & rest.keys())
+                self.assertEqual({**pages, **rest}, {**all_pages, **({report: legacy["register"][report]} if report in first else {})})
+                self.assertNotIn("pharmacy/visit-records", pages)
+        # Unknown combinations and older providers keep the established work/rest protocol.
+        for phase in ("work", "rest"):
+            expected = self.read("patient", {**params, "register_focus": phase})
+            for key in ("all", "pharmacy/sources", "documents"):
+                self.assertEqual(expected, self.read("patient", {**params, "register_entry": key, "register_focus": phase}))
+            with patch.object(pharmacy_api, "REGISTER_ENTRIES", None, create=True):
+                other = self.read("patient", {**params, "register_entry": "records", "register_focus": phase})
+                self.assertEqual(other, expected)
+
+    def test_hidden_register_entries_do_not_run_their_queries(self):
+        request = {"patient": "1", "register": "1", "register_focus": "work"}
+        with patch.object(pharmacy_api.sources, "candidates", return_value=[]) as candidates, \
+                patch.object(pharmacy_api.records_reports, "reports_of_patient", return_value=[]) as reports:
+            for name in ("records", "reports", "prescriptions"):
+                self.read("patient", {**request, "register_entry": name})
+                self.assertEqual(candidates.call_count, int(name == "prescriptions"))
+                self.assertEqual(reports.call_count, int(name == "reports"))
+                reports.reset_mock()
+                candidates.reset_mock()
+
     def test_register_focus_requires_register_permission_and_provider_support(self):
         params = {"patient": "1", "register": "1"}
         full = self.read("patient", params)

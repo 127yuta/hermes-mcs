@@ -107,6 +107,7 @@ AUDIT_FIELD_LABELS = {
     "residual_instruction": "残薬確認時の指示", "reception_source": "受付日時の転記元", "next_source_id": "次の転記元",
     "institution": "医療機関", "prescriber": "処方医", "issued_on": "交付日",
     "prescription_id": "処方", "target_drug": "対象薬剤",
+    "instructions": "追加指示", "lines": "明細", "mix_recheck": "外用混合の配合量の確認",
     "rationale": "根拠", "to_whom": "相手", "sent_at": "実施日時",
     "sent_by": "実施者", "answered_at": "回答日時", "answer": "回答", "answer_source": "回答元",
     "reflected_scope": "反映範囲", "reflected_prescription_id": "反映先の処方", "reflected_version": "反映時の版",

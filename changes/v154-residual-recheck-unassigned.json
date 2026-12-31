@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "別の薬の訂正後も、照合が必要な残薬使用を表示",
+  "summary": "処方の訂正で旧版の残薬使用と行の対応が分からなくなった場合、同じ薬の残薬調整欄に照合が必要なことを示します。",
+  "upgrade": "追加の操作はありません。",
+  "details": [
+    "取消済みの使用記録や照合済みの履歴だけでは表示しません。使用先の決定や追加の減数は行いません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_residuals.js",
+    "tests/views/local_chat_dom/suites/rx_residual_evidence.js"
+  ]
+}

@@ -296,6 +296,10 @@ class CareTransitions(TestCase):
         self.assertTrue(all(item["hold"] for item in _with(result, "discharged")))
         self.assertEqual(_with(result, "hospital")[0]["positions"], [1, 2, 3])
         self.assertFalse(self.read(rx, position=4)["items"])
+        # Without a proposed end every course is held, but one row still names only itself.
+        one = self.read(rx, position=2, through="")
+        self.assertEqual({tuple(item["positions"]) for item in one["items"]}, {(2,)})
+        self.assertEqual({item["destination"] for item in _with(one, "proposed_end_unknown")}, {"prescriptions"})
         self.assertEqual([r["ended_on"] for r in prescriptions.prescription(self.db, rx["prescription_id"])["lines"]],
                          ["2027-01-14"] * 4)
 

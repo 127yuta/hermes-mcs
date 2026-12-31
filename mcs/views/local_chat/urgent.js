@@ -248,8 +248,10 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
                 clearEditorDraft(form);
                 save.controls.disabled = true;
                 const done = el("strong", `${longDay(proposal.day)}の訪問を${data.visits.length}件登録しました。`);
-                const view = el("button", "この日の訪問を見る", "button button-primary", {type: "button",
-                  onclick: () => setScreen("visits", {date: proposal.day})});
+                const [visit] = data.visits, one = data.visits.length === 1;
+                const view = el("button", one ? "登録した訪問を見る" : "この日の訪問を見る", "button button-primary", {type: "button",
+                  onclick: () => one ? openDayVisit(view, {patient: visit.patient_id, visit: visit.visit_id, date: proposal.day,
+                    label: "登録した訪問"}) : setScreen("visits", {date: proposal.day})});
                 const again = el("button", "続けて空きを探す", "button", {type: "button", onclick: reload});
                 save.message.replaceChildren(done, el("div", null, "urgent-actions", view, again));
                 save.message.focus(); reveal(save.message);

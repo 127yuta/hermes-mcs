@@ -89,6 +89,56 @@ async function checkDailyWorkUx() {
     document.activeElement = null;
     await run("showToday()"); await tick();
     assert.equal(document.activeElement, null);
+    // The same post can also be a work item. Return to the exact carry-over button, even after sorting.
+    const carryButton = () => byId("panel-view").querySelectorAll("button").find(node => /^合成 花子　.+の投稿$/.test(node.textContent));
+    const original = carry.items;
+    carry.close_date = "2026-11-01";
+    await run("showToday()");
+    carryButton().onclick();
+    assert.deepEqual(opened.at(-1), [1, 100]);
+    document.activeElement = null;
+    carry.items = [{...original[0], project_id: 5, patient_name: "合成 対照"}, ...original];
+    let continueQueue;
+    waiting = new Promise(resolve => {continueQueue = resolve;});
+    const slowQueue = run("showToday()");
+    await tick();
+    assert.equal(document.activeElement, carryButton(), "return to the previous closing before the work queue arrives");
+    waiting = null;
+    continueQueue();
+    await slowQueue; await tick();
+    assert.equal(document.activeElement, carryButton(), "return to the source in the previous closing, not another room or the queue");
+    document.activeElement = null;
+    await run("showToday()");
+    assert.equal(document.activeElement, null, "the carry-over return is consumed once");
+    for (const changed of [{items: original.slice(1)}, {close_date: "2026-11-02"}, {items: [{...original[0], patient_id: 7}]}]) {
+      carryButton().onclick();
+      document.activeElement = null;
+      const previous = carry;
+      carry = {...previous, ...changed};
+      await run("showToday()"); await tick();
+      assert.equal(document.activeElement, null, "a different closing, missing post or changed patient link cannot substitute");
+      carry = previous;
+      await run("showToday()");
+    }
+    carryButton().onclick();
+    run('hc.actor = 2; checkPatientStateScope(); hc.actor = 1');
+    document.activeElement = null;
+    await run("showToday()");
+    assert.equal(document.activeElement, null, "a staff handover retires the old return even if the original operator resumes");
+    carryButton().onclick();
+    const beforePause = carry;
+    let finishCarry;
+    carry = new Promise(resolve => {finishCarry = resolve;});
+    const drawing = run("showToday()");
+    await tick();
+    const otherTarget = byId("panel-view").querySelector(".work-item-head");
+    otherTarget.focus();
+    carry = beforePause;
+    finishCarry(carry);
+    await drawing; await tick();
+    assert.equal(document.activeElement, otherTarget, "a late carry-over read must not move the reader");
+    document.activeElement = null;
+    carry = {items: original};
     // Opened from the statistics' unread notices: the notices, once drawn, take the focus like 「お知らせへ」.
     let finishItems;
     waiting = new Promise(resolve => {finishItems = resolve;});
@@ -2642,6 +2692,18 @@ async function checkTodayApprovalAndReceipt() {
 }
 
 async function checkRoundFailures() {
+  const home = vm.runInContext("hc", sandbox);
+  const {enabled, csrf, resident, user, navLoaded} = home;
+  const {api, fetch, opsPost, queue} = sandbox;
+  try {
+    await exerciseRoundFailures();
+  } finally {
+    Object.assign(home, {enabled, csrf, resident, user, navLoaded});
+    Object.assign(sandbox, {api, fetch, opsPost, queue});
+  }
+}
+
+async function exerciseRoundFailures() {
   const run = code => vm.runInContext(code, sandbox), tick = async () => {for (let i = 0; i < 40; i++) await Promise.resolve();};
   run('hc.enabled = true; hc.csrf = "synthetic"; hc.resident = true; hc.user = "u"; hc.navLoaded = true');
   const mark = (index, id) => ({item_id: `i${index}`, project_id: id, message_id: 10 + index, patient_name: `合成 ${index}`, kind: "mention", reason: "合成", first_seen_at: 1});
@@ -2718,18 +2780,22 @@ async function checkRoundFailures() {
 
 async function checkNotificationOperationsScreen() {
   const run = code => vm.runInContext(code, sandbox);
+  const home = run("hc"), {resident, csrf, user, staffAdmin, readOnly, actor, scope, scopeResolved, mode, patientView, enabled} = home;
   const tick = async () => {for (let i = 0; i < 40; i++) await Promise.resolve();};
   const prevFetch = sandbox.fetch, prevOpsPost = sandbox.opsPost;
   const prevPrompt = sandbox.prompt, prevConfirm = sandbox.confirm, prevAlert = sandbox.alert;
   const prevReviewAction = sandbox.reviewAction;
   const prevSetTimeout = sandbox.setTimeout;
+  const prevApplyScope = sandbox.applyScope, prevOpenLinkedPatient = sandbox.openLinkedPatient, prevSetScreen = sandbox.setScreen;
   try {
-    run('hc.resident = true; hc.csrf = "op-csrf"; hc.user = {staff_id: 3, admin: true}');
+    run('hc.enabled = true; hc.resident = true; hc.readOnly = false; hc.csrf = "op-csrf"; hc.actor = 3; hc.user = {staff_id: 3, admin: true}; hc.scope = "all"; hc.scopeResolved = null');
     const definition = run('hcScreens.definition("operations")');
     assert.equal(definition.label, "運用");
     assert.equal(definition.listKind, "none");
     assert.equal(Boolean(run('hcScreens.items.operations.available()')), true);
-    run('hc.user = null');
+    run('hc.readOnly = true');
+    assert.equal(Boolean(run('hcScreens.items.operations.available()')), false, "read-only stays excluded from operations");
+    run('hc.readOnly = false; hc.user = null');
     assert.equal(Boolean(run('hcScreens.items.operations.available()')), false);
     assert.equal(run('hcScreens.definition("operations")'), null);
     run('hc.user = {staff_id: 3, admin: true}');
@@ -2748,11 +2814,26 @@ async function checkNotificationOperationsScreen() {
     assert.equal(button(unavailable, "確認して取り下げる"), null);
     assert.match(content(unavailable), /取り下げ不可/);
 
-    // operationsGet uses workspaceFetch (sends X-MCS-CSRF in resident mode) and showOperations renders holds.
+    // operationsGet uses workspaceFetch (sends X-MCS-CSRF in resident mode) and showOperations renders holds for admins.
     const fetched = [];
+    let failRequests = false, returnMissing = false, waitRequests = null;
     run("hc.staffAdmin = true");
     sandbox.fetch = async (route, options = {}) => {
       fetched.push({route, headers: options.headers || {}});
+      if (route.startsWith("api/ops/requests-all")) {
+        if (waitRequests) await waitRequests;
+        if (failRequests) return reply({error: "result_unavailable"}, false, 503);
+        const qs = new URLSearchParams(route.split("?")[1] || "");
+        const items = returnMissing ? [] : [
+          {request_id: 501, project_id: 101, patient_name: "合成 範囲内", source_message_id: 901,
+            title: "合成の依頼1", assignee: "合成 担当A", due_date: "2026-12-31", status: "open",
+            updated_at: 1793491200, source_state: "ok"},
+          {request_id: 502, project_id: 202, patient_name: "合成 範囲外", source_message_id: 902,
+            title: "合成の依頼2", assignee: "合成 担当A", due_date: "2027-01-02", status: "open",
+            updated_at: 1793491260, source_state: "ok"},
+        ];
+        return reply({items, truncated: !qs.get("assignee") && !qs.get("mine")});
+      }
       return reply({items: [{event_id: 12, kind: "run_failed", created_at: 1793491200,
         updated_at: 1793491260, attempts: 2, retirable: true}], more: false});
     };
@@ -2760,13 +2841,185 @@ async function checkNotificationOperationsScreen() {
     assert.equal(fetched.length, 1);
     assert.equal(fetched[0].route, "api/ops/notification-holds");
     assert.equal(fetched[0].headers["X-MCS-CSRF"], "op-csrf", "operationsGet must pass X-MCS-CSRF via workspaceFetch");
+    const adminTabs = run("hc.page").querySelectorAll("button").filter(node => node.getAttribute("role") === "tab");
+    assert.equal(adminTabs.find(node => node.getAttribute("aria-selected") === "true").textContent, "システム通知の保留");
 
+    // Non-administrator lands directly on MCS依頼: 0 notification-holds reads, 1 requests-all read, 0 extra on tab reselect.
     fetched.length = 0;
-    run("hc.staffAdmin = false");
+    run('hc.staffAdmin = false; hc.user = {staff_id: 4, admin: false}; hc.actor = 4; hc.scope = "mine"; hc.scopeResolved = {patients: [1], projects: [101]}');
     await run("showOperations()");
-    assert.equal(fetched.length, 0, "a non-administrator does not read operational holds");
+    await tick();
+    assert.equal(fetched.filter(entry => entry.route.includes("notification-holds")).length, 0,
+      "a non-administrator does not read operational holds");
+    assert.equal(fetched.filter(entry => entry.route.startsWith("api/ops/requests-all")).length, 1,
+      "a non-administrator loads MCS requests once on open");
+    assert.equal(fetched[0].route, "api/ops/requests-all?status=active&limit=100");
     assert.match(content(run("hc.page")), /システム通知の保留は管理者のみ確認できます/);
-    run("hc.staffAdmin = true");
+    const nonAdminTabs = run("hc.page").querySelectorAll("button").filter(node => node.getAttribute("role") === "tab");
+    assert.equal(nonAdminTabs.find(node => node.getAttribute("aria-selected") === "true").textContent, "MCS依頼");
+    nonAdminTabs.find(node => node.textContent === "システム通知の保留").onclick();
+    nonAdminTabs.find(node => node.textContent === "MCS依頼").onclick();
+    await tick();
+    assert.equal(fetched.length, 1, "reselecting the MCS依頼 tab must not fetch a second time");
+
+    // Failed initial requests read can be retried cleanly.
+    fetched.length = 0; failRequests = true;
+    await run("showOperations()");
+    await tick();
+    assert.match(content(run("hc.page")), /依頼の一覧を読み込めませんでした/);
+    failRequests = false;
+    await button(run("hc.page"), "もう一度読み込む").onclick();
+    await tick();
+    assert.equal(fetched.length, 2);
+    assert.match(content(run("hc.page")), /100件を超えたため一部だけ表示しています/);
+
+    // Toggling 自分宛てのみ ON -> OFF keeps typed assignee within the same staff/screen, never sends assignee while ON,
+    // and distinguishes unsubmitted filter edits from the currently displayed list.
+    const reqForm = run("hc.page").querySelector(".ops-requests-filter");
+    const mineBox = find(reqForm, node => node.tagName === "input" && node.type === "checkbox");
+    const assigneeInput = find(reqForm, node => node.tagName === "input" && node.type !== "checkbox");
+    const filterNote = run("hc.page").querySelector(".ops-filter-state");
+    assert.match(filterNote.textContent, /表示中の条件: 未完了/);
+    assigneeInput.value = "合成 担当A";
+    assigneeInput.oninput();
+    assert.match(filterNote.textContent, /条件を変更しています/);
+    mineBox.checked = true;
+    mineBox.onchange();
+    assert.equal(mineBox.checked, true);
+    assert.equal(assigneeInput.disabled, true);
+    assert.equal(assigneeInput.value, "");
+    fetched.length = 0;
+    await reqForm.onsubmit({preventDefault() {}});
+    await tick();
+    assert.equal(fetched[0].route, "api/ops/requests-all?status=active&mine=1&limit=100");
+    assert.match(filterNote.textContent, /表示中の条件:.*自分宛てのみ/);
+    mineBox.checked = false;
+    mineBox.onchange();
+    assert.equal(assigneeInput.disabled, false);
+    assert.equal(assigneeInput.value, "合成 担当A", "turning 自分宛てのみ off restores the typed assignee");
+    assert.match(filterNote.textContent, /条件を変更しています/);
+    fetched.length = 0;
+    await reqForm.onsubmit({preventDefault() {}});
+    await tick();
+    assert.equal(fetched[0].route, "api/ops/requests-all?status=active&assignee=%E5%90%88%E6%88%90+%E6%8B%85%E5%BD%93A&limit=100");
+    assert.doesNotMatch(content(run("hc.page")), /100件を超えたため/);
+
+    // Out-of-scope row switches to 全体, mounts return banner even when openMcs clears hc.page to null,
+    // and returning restores the original scope, filter, and target request row.
+    const scopeEvents = [];
+    sandbox.applyScope = async next => {
+      scopeEvents.push(next);
+      run(`hc.scope = ${JSON.stringify(next)}; hc.scopeResolved = ${next === "all" ? "null" : "{patients: [1], projects: [101]}"}`);
+      return true;
+    };
+    sandbox.openLinkedPatient = async () => {
+      run('hc.mode = "patients"; hc.patientView = "mcs"; hc.page = null');
+    };
+    sandbox.setScreen = (key, opts) => {
+      assert.equal(key, "operations");
+      return run("showOperations")(opts);
+    };
+    const outRow = run("hc.page").querySelectorAll(".request-row").find(node => node.dataset.requestId === "502");
+    await button(outRow, "全体に切り替えて開く").onclick();
+    await tick();
+    assert.deepEqual(scopeEvents, ["all"]);
+    assert.equal(run("hc.page"), null);
+    const viewContent = document.getElementById("view-content");
+    const returnBanner = viewContent.querySelector(".ops-scope-return");
+    assert.ok(returnBanner, "return banner mounts on #view-content when MCS view has hc.page === null");
+    assert.match(content(returnBanner), /範囲を「全体」に切り替えて開きました/);
+
+    // Returning restores original scope, MCS依頼 tab, assignee filter, and highlights/focuses request 502.
+    fetched.length = 0;
+    await button(returnBanner, "範囲を元に戻す").onclick();
+    await tick();
+    assert.deepEqual(scopeEvents, ["all", "mine"]);
+    assert.equal(viewContent.querySelector(".ops-scope-return"), null);
+    assert.equal(fetched[0].route, "api/ops/requests-all?status=active&assignee=%E5%90%88%E6%88%90+%E6%8B%85%E5%BD%93A&limit=100");
+    assert.equal(document.activeElement?.dataset?.requestId, "502");
+    assert.ok(document.activeElement.classList.contains("register-search-hit"));
+    assert.match(content(document.activeElement), /元の依頼/);
+
+    // If the target request is no longer in the list on return, show a status note instead of focusing an unrelated row.
+    returnMissing = true;
+    await run("showOperations")({
+      opsReturn: {tab: "requests", scope: "mine", user: home.user, actor: home.actor,
+        readOnly: false, enabled: true, filter: {status: "active", mine: false, assignee: "合成 担当A"},
+        requestId: 502, projectId: 202},
+    });
+    await tick();
+    assert.match(content(document.activeElement), /元の依頼は現在の条件の一覧に見つかりませんでした/);
+    returnMissing = false;
+
+    // Starting to edit filters while the return list is still loading must not lose focus when load() finishes.
+    let releaseReturnLoad;
+    waitRequests = new Promise(resolve => {releaseReturnLoad = resolve;});
+    document.activeElement = document.body;
+    const loadingReturn = run("showOperations")({
+      opsReturn: {tab: "requests", scope: "mine", user: home.user, actor: home.actor,
+        readOnly: false, enabled: true, filter: {status: "active", mine: false, assignee: "合成 担当A"},
+        requestId: 502, projectId: 202},
+    });
+    await tick();
+    const liveForm = run("hc.page").querySelector(".ops-requests-filter");
+    const liveAssignee = find(liveForm, node => node.tagName === "input" && node.type !== "checkbox");
+    liveAssignee.focus();
+    liveAssignee.value = "合成 担当B";
+    liveAssignee.oninput();
+    releaseReturnLoad();
+    waitRequests = null;
+    await loadingReturn;
+    await tick();
+    assert.equal(document.activeElement, liveAssignee,
+      "completing opsReturn load must not steal focus after the operator started editing the filter");
+    assert.equal(liveAssignee.value, "合成 担当B");
+    assert.match(run("hc.page").querySelector(".ops-filter-state").textContent, /条件を変更しています/);
+    const markedRow = run("hc.page").querySelectorAll(".request-row").find(node => node.dataset.requestId === "502");
+    assert.ok(markedRow?.classList.contains("register-search-hit"), "the returned row stays visually marked even when focus is not stolen");
+
+    // Scrolling or interacting while loading also prevents stealing focus back to the returned row.
+    waitRequests = new Promise(resolve => {releaseReturnLoad = resolve;});
+    document.activeElement = document.body;
+    const loadingScroll = run("showOperations")({
+      opsReturn: {tab: "requests", scope: "mine", user: home.user, actor: home.actor,
+        readOnly: false, enabled: true, filter: {status: "active", mine: false, assignee: "合成 担当A"},
+        requestId: 502, projectId: 202},
+    });
+    await tick();
+    for (const handler of [...(listeners.wheel || [])]) handler({type: "wheel", target: document.body});
+    releaseReturnLoad();
+    waitRequests = null;
+    await loadingScroll;
+    await tick();
+    assert.equal(document.activeElement, document.body,
+      "scrolling during opsReturn load must not pull focus back to the returned request row");
+
+    // Staff switch invalidates any mounted return banner and ignores stale opsReturn from another operator.
+    const previousUser = home.user;
+    await run("showOperations")();
+    await tick();
+    const outRow2 = run("hc.page").querySelectorAll(".request-row").find(node => node.dataset.requestId === "502");
+    await button(outRow2, "全体に切り替えて開く").onclick();
+    await tick();
+    const staleBanner = viewContent.querySelector(".ops-scope-return");
+    assert.ok(staleBanner);
+    run('hc.user = {staff_id: 9, admin: false}; hc.actor = 9');
+    scopeEvents.length = 0;
+    await button(staleBanner, "範囲を元に戻す").onclick();
+    await tick();
+    assert.deepEqual(scopeEvents, [], "a different operator must not trigger the previous operator's scope return");
+    assert.equal(viewContent.querySelector(".ops-scope-return"), null);
+    fetched.length = 0;
+    await run("showOperations")({
+      opsReturn: {tab: "requests", scope: "all", user: previousUser, actor: 4,
+        readOnly: false, enabled: true, filter: {status: "closed", mine: false, assignee: "合成 担当A"},
+        requestId: 502, projectId: 202},
+    });
+    await tick();
+    assert.equal(fetched[0].route, "api/ops/requests-all?status=active&limit=100",
+      "stale opsReturn from another staff member must not carry over filter conditions");
+
+    run('hc.staffAdmin = true; hc.user = {staff_id: 3, admin: true}; hc.actor = 3');
 
     // retireOperationHold uses reviewAction (never prompt/alert/confirm), reuses a single status node, and guards setTimeout redraw.
     sandbox.prompt = () => {throw new Error("prompt must not be used");};
@@ -2812,6 +3065,7 @@ async function checkNotificationOperationsScreen() {
     for (const fn of scheduled) fn();
     assert.equal(redraws, 0, "guarded setTimeout must not redraw after leaving the screen");
   } finally {
+    run("opsClearScopeReturn()");
     sandbox.fetch = prevFetch;
     sandbox.opsPost = prevOpsPost;
     sandbox.prompt = prevPrompt;
@@ -2819,6 +3073,10 @@ async function checkNotificationOperationsScreen() {
     sandbox.alert = prevAlert;
     sandbox.reviewAction = prevReviewAction;
     sandbox.setTimeout = prevSetTimeout;
+    sandbox.applyScope = prevApplyScope;
+    sandbox.openLinkedPatient = prevOpenLinkedPatient;
+    sandbox.setScreen = prevSetScreen;
+    Object.assign(home, {resident, csrf, user, staffAdmin, readOnly, actor, scope, scopeResolved, mode, patientView, enabled});
   }
 }
 

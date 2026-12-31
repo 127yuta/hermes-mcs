@@ -422,7 +422,35 @@ async function reportChangeImpactRegression() {
   }
 }
 
+async function reportDocumentLinkVersionContext() {
+  const saved = {openRegisterSearchHit: sandbox.openRegisterSearchHit};
+  const calls = [];
+  sandbox.openRegisterSearchHit = (...args) => calls.push(args);
+  try {
+    const confirmed = {patient_id: 1, visit_id: 6, document_id: 5, organization_id: 19, contact_id: 7,
+      recipient_kind: "physician", status: "confirmed", version: 4, confirmed_version: 2,
+      provided_on: "2026-12-01", message: "出力の記録が見つかりません"};
+    sandbox.reportDocumentLink(confirmed).onclick();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][2].expectedVersion, undefined, "reportDocumentLink never sets prescription expectedVersion");
+    assert.equal(calls[0][2].workTarget.documentVersion, 4);
+    assert.equal(calls[0][2].workTarget.confirmedVersion, 2);
+    assert.equal(calls[0][2].workTarget.listedProvidedOn, "2026-12-01");
+    assert.equal(calls[0][2].workTarget.documentReviewReason, "出力の記録が見つかりません");
+
+    const draft = {...confirmed, status: "draft", version: 2, confirmed_version: 0, provided_on: null,
+      message: "報告書が確定していません"};
+    sandbox.reportDocumentLink(draft).onclick();
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1][2].workTarget.documentVersion, 2);
+    assert.equal(calls[1][2].workTarget.confirmedVersion, null, "unconfirmed report keeps confirmedVersion null, not 0");
+  } finally {
+    Object.assign(sandbox, saved);
+  }
+}
+
 module.exports = [
   whenPharmacy(collected("visit report month, recipient bundles and stale reads", reportOutputs)),
   whenPharmacy(collected("1586 report_outputs change-impact delivered and unjudged regression", reportChangeImpactRegression)),
+  whenPharmacy(collected("N09 reportDocumentLink carries documentVersion and confirmedVersion without reusing expectedVersion", reportDocumentLinkVersionContext)),
 ];

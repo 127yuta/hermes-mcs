@@ -111,7 +111,7 @@ function followupTextarea(label, name, attrs = {}) {
 }
 
 // 1件の用件または1つの反映先ごとに、照会と再送で最初の操作番号と内容を共有する。
-function followupSubmission({root, buttons, status, guard, verb, route, lookup, describe, problem, onSaved}) {
+function followupSubmission({root, buttons, status, guard, verb, route, lookup, describe, problem, onSaved, onRejected}) {
   let busy = false, pending = null, locked = [];
   const canStart = () => !busy && !pending && guard();
 
@@ -124,8 +124,10 @@ function followupSubmission({root, buttons, status, guard, verb, route, lookup, 
     status.replaceChildren(mayRetry
       ? `${verb}結果をまだ確認できません。同じ内容だけを再送できます。`
       : `${verb}結果が分かりません。二重${verb}を防ぐため先に結果を確認してください。`,
-      action("保存結果を確認する", true));
-    if (mayRetry) status.append(action("同じ内容を再送する", false));
+      el("span", null, "hearing-actions", action("保存結果を確認する", true),
+        ...(mayRetry ? [action("同じ内容を再送する", false)] : [])));
+    // 押したボタンは使えなくなるので、ほかへ移っていなければ、続きの操作がある場所へ焦点を移す。
+    if (document.activeElement === document.body || document.activeElement?.disabled) status.focus();
   }
 
   async function run(payload, check = false) {
@@ -142,7 +144,7 @@ function followupSubmission({root, buttons, status, guard, verb, route, lookup, 
     }
     status.className = "hc-quiet";
     status.textContent = check ? `${verb}結果を確認しています。` : `${verb}しています。`;
-    let record;
+    let record, rejected = null;
     try {
       if (check) {
         record = await lookup(payload);
@@ -160,7 +162,7 @@ function followupSubmission({root, buttons, status, guard, verb, route, lookup, 
       if (pending || error?.code === "outcome_unknown") return offerCheck(payload);
       status.className = "state-note";
       status.textContent = verb + "できませんでした。" + problem(error);
-      return;
+      rejected = error;
     } finally {
       busy = false;
       root.setAttribute("aria-busy", "false");
@@ -171,7 +173,8 @@ function followupSubmission({root, buttons, status, guard, verb, route, lookup, 
         locked = [];
       }
     }
-    onSaved?.(record);
+    if (rejected) await onRejected?.(rejected);
+    else await onSaved?.(record);
   }
 
   return {canStart, send: run};
@@ -714,11 +717,18 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
   );
   panel.append(addDetails);
 
-  // Notes typed but not recorded yet, kept when the list is drawn again.
+  // 用件ごとの未記録のメモ。別の担当の更新で質問の番号が変わっても、同じ用件へ引き継ぐ。
   const noteDrafts = new Map();
-  let loading = false;
-  async function load(done = "") {
-    if (!guard() || loading) return;
+  const topicOf = item => item.topic_key || item.question_id;
+  // 表示中の質問。読み直す前の内訳・候補が後から届いても、ここに無ければ使わない。
+  let shown = new Map();
+  let loading = false, queued = null;
+  async function load(done = "", reopen = null) {
+    if (!guard()) return;
+    if (loading) {
+      queued = [done, reopen];
+      return;
+    }
     loading = true;
     status.className = "hc-quiet";
     status.textContent = "次回確認の質問を読み込んでいます。";
@@ -730,6 +740,7 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
       render(data);
       status.textContent = done;
       if (done) status.focus();
+      await shown.get(reopen?.topic)?.openMembers?.(reopen.lead);
     } catch {
       if (guard()) {
         status.className = "state-note";
@@ -738,102 +749,212 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
       }
     } finally {
       loading = false;
+      const next = queued;
+      queued = null;
+      if (next) await load(...next);
     }
   }
 
   function render(data) {
+    // 記録の結果を確かめている質問は、同じ操作番号で照会と再送を続けられるように残す。
+    const waiting = new Map([...shown].filter(([, entry]) => entry.waiting()));
+    shown = new Map(waiting);
     notices.replaceChildren();
     list.replaceChildren();
     const items = data?.items || [];
     if (data?.recording_refused || items.some(item => item.audio_expired)) {
       notices.append(el("p", "過去録音の保存期限切れや今回訪問の録音拒否があっても、手入力で回答・一部回答・持越しを記録できます。", "hc-quiet"));
     }
-    if (!items.length) {
+    const topics = new Set(items.map(topicOf));
+    for (const [topic, draft] of noteDrafts) {
+      if (draft.text.trim() && !topics.has(topic) && !waiting.has(topic)) {
+        notices.append(el("p", `「${draft.question}」は未確認の一覧にありません。記録していないメモ：${draft.text}`, "state-note"));
+      }
+    }
+    for (const [topic, entry] of waiting) if (!topics.has(topic)) list.append(entry.section);
+    if (!items.length && !waiting.size) {
       list.append(el("p", "未確認の聞き残し質問はありません。", "hc-quiet"));
       return;
     }
     for (const item of items) {
-      const section = el("section", null, "document-check");
-      const chips = el("div", null, "chips",
-        el("span", item.method_label || TRANSCRIPT_FOLLOWUP_QUESTION_METHODS[item.method] || item.method, "chip"),
-        el("span", item.state_label || TRANSCRIPT_FOLLOWUP_QUESTION_STATES[item.state] || item.state, "chip"),
-      );
-      section.append(chips, el("strong", item.question_summary));
-      const meta = [
-        item.source_visit_date && `元訪問 ${item.source_visit_date}`,
-        item.drug_name && `薬 ${item.drug_name}`,
-        item.storage_location && `保管場所 ${item.storage_location}`,
-      ].filter(Boolean).join(" ・ ");
-      if (meta) section.append(el("p", meta, "hc-quiet"));
-      if (item.reason) section.append(el("p", `理由：${item.reason}`, "hc-quiet"));
-      if (item.candidates?.length) {
-        const candBox = el("details", null, "hc-details", el("summary", `解決候補（${item.candidates.length}件・自動消込なし）`),
-          el("p", "内容を確認したうえで、下のボタンから手動で記録してください。", "hc-quiet"),
-          ...item.candidates.map(c => el("p", c.summary || "", "hc-memo-old")));
-        section.append(candBox);
-      }
-      const noteCtrl = followupInput("確認結果メモ（任意）", "resolution_note", {
-        maxLength: 200, value: noteDrafts.get(item.question_id) ?? item.resolution_note ?? "",
-      });
-      noteCtrl.input.oninput = () => noteDrafts.set(item.question_id, noteCtrl.input.value);
-      const rowStatus = el("p", "", "hc-quiet", {role: "status"});
-      const answeredBtn = el("button", "回答済みを記録", "button button-primary", {type: "button"});
-      const partialBtn = el("button", "一部回答を記録", "button", {type: "button"});
-      const carryBtn = el("button", "次回へ持越す", "button", {type: "button"});
-      let busy = false;
+      const topic = topicOf(item);
+      const entry = waiting.get(topic) || questionEntry(item, topic);
+      shown.set(topic, entry);
+      list.append(entry.section);
+    }
+  }
 
-      const updateState = async nextState => {
-        if (!guard() || busy) return;
-        busy = true;
-        answeredBtn.disabled = partialBtn.disabled = carryBtn.disabled = true;
-        rowStatus.textContent = "記録しています。";
+  // 1つの用件。同じ質問が複数あるときも、選んだ質問だけを記録する。
+  function questionEntry(item, topic) {
+    const section = el("section", null, "document-check");
+    const count = item.merged_question_ids?.length || 1;
+    let chosen = [item];
+    const live = () => guard() && shown.get(topic) === entry;
+    const methodText = row => row.method_label || TRANSCRIPT_FOLLOWUP_QUESTION_METHODS[row.method] || row.method;
+    const stateText = row => row.state_label || TRANSCRIPT_FOLLOWUP_QUESTION_STATES[row.state] || row.state;
+    const about = [item.drug_name && `薬 ${item.drug_name}`, item.storage_location && `保管場所 ${item.storage_location}`];
+
+    const readDetail = part => api("hc/pharmacy/transcript-followup", {
+      part, patient, ...(targetVisit?.visit_id ? {target_visit: targetVisit.visit_id} : {}), record_id: item.question_id,
+    });
+    // 開いた時に1回だけ読む。失敗したときは、読み直すまで前の表示を増やさない。
+    function detailBox(label, part, failed, draw) {
+      const title = el("span", label), body = el("div", null, "", {"aria-live": "polite"});
+      const box = el("details", null, "hc-details", el("summary", null, "", title), body);
+      let started = false;
+      // lead は、断られた記録の後に開き直すときの前置き。もう一度競合しても、記録していないことを伝え続ける。
+      const read = async (lead = "") => {
+        if (started || !live()) return;
+        started = true;
+        body.replaceChildren(el("p", "読み込んでいます。", "hc-quiet"));
         try {
-          const nextTargetVisitId = nextState === "carried_over" ? null : (targetVisit?.visit_id || item.target_visit_id || null);
-          const res = await hcPost("pharmacy/transcript-followup.question", {
-            patient,
-            source_visit_id: item.source_visit_id,
-            ...(item.fact_id ? {fact_id: item.fact_id} : {}),
-            ...(nextTargetVisitId ? {target_visit_id: nextTargetVisitId} : {}),
-            method: item.method,
-            drug_name: item.drug_name || "",
-            storage_location: item.storage_location || "",
-            question_summary: item.question_summary,
-            reason: item.reason || "",
-            state: nextState,
-            resolution_note: noteCtrl.input.value.trim(),
-            supersedes: item.question_id,
-            ...(Array.isArray(item.merged_question_ids) && item.merged_question_ids.length > 1
-              ? {supersedes_ids: item.merged_question_ids}
-              : {}),
-            operation_id: followupOperationId("qstate"),
-          }, {quiet: true});
-          if (!guard()) return;
-          const done = `${TRANSCRIPT_FOLLOWUP_QUESTION_STATES[nextState]}として記録しました。`;
-          rowStatus.textContent = done;
-          noteDrafts.delete(item.question_id);
-          onSaved?.(res?.record || res);
-          await load(done);
+          const data = await readDetail(part);
+          if (live()) await draw(data, body, title, lead);
         } catch (error) {
-          if (guard()) {
-            rowStatus.textContent = saveProblemText(error, "記録");
-            answeredBtn.disabled = partialBtn.disabled = carryBtn.disabled = false;
-          }
-        } finally {
-          busy = false;
+          if (!live()) return;
+          if (error?.code === "version_conflict") return changed(lead);
+          started = false;
+          body.replaceChildren(el("p", failed, "state-note"),
+            el("button", "もう一度読み込む", "button", {type: "button", onclick: () => read(lead)}));
         }
       };
-
-      answeredBtn.onclick = () => updateState("answered");
-      partialBtn.onclick = () => updateState("partial");
-      carryBtn.onclick = () => updateState("carried_over");
-
-      section.append(
-        noteCtrl.node,
-        el("div", null, "hearing-actions", answeredBtn, partialBtn, carryBtn),
-        rowStatus,
-      );
-      list.append(section);
+      box.ontoggle = () => box.open ? read() : undefined;
+      return {box, open: lead => {
+        box.open = true;
+        return read(lead);
+      }};
     }
+
+    const target = count > 1 ? el("p", "", "hc-quiet", {role: "status"}) : null;
+    const members = count > 1 ? detailBox(`同じ質問 ${count}件・元訪問${item.source_visit_ids.length}回`, "question-members",
+      "内訳を読み込めませんでした。", drawMembers) : null;
+    function drawMembers(data, body, title, lead) {
+      const rows = data?.items || [];
+      // 開くまでに別の担当が更新していたら、古い代表のまま選ばせない。
+      if (rows.length < 2 || !rows.some(row => row.question_id === item.question_id)) return changed(lead);
+      const picked = new Set([item.question_id]);
+      body.replaceChildren(el("p", "一緒に記録する質問を選んでください。選ばなかった質問は変わりません。", "hc-quiet"),
+        ...rows.map(row => {
+          const box = el("input", null, "", {type: "checkbox", checked: row.question_id === item.question_id});
+          box.onchange = () => {
+            if (entry.waiting()) {
+              box.checked = !box.checked;  // 結果を確かめている間は、送った対象を変えない
+              return;
+            }
+            if (box.checked) picked.add(row.question_id);
+            else picked.delete(row.question_id);
+            chosen = rows.filter(each => picked.has(each.question_id));
+            showChosen();
+          };
+          const own = [
+            row.question_summary !== item.question_summary && `登録した質問：${row.question_summary}`,
+            row.reason && `理由：${row.reason}`,
+            `対象の訪問：${row.target_visit_date || "指定なし"}`,
+            row.resolution_note && `前回のメモ：${row.resolution_note}`,
+          ].filter(Boolean).join(" ・ ");
+          return el("div", null, "", el("label", null, "hc-field hc-check document-check-mark", box,
+            el("span", `${row.source_visit_date} ・ ${methodText(row)} ・ ${stateText(row)}`)), el("p", own, "hc-quiet"));
+        }));
+    }
+
+    const evidence = detailBox("関連する連絡記録（未照合）", "question-evidence", "連絡記録を読み込めませんでした。", (data, body, title) => {
+      const {checked, candidates} = data;
+      const found = candidates.length ? `候補あり ${candidates.length}件` : "候補なし";
+      title.textContent = `関連する連絡記録（${checked.omitted ? "一部だけ照合・" : ""}${found}）`;
+      body.replaceChildren(
+        el("p", `${checked.since}以降の連絡記録${checked.count}件を照合しました。${checked.omitted ? "古い用件の一部は照合していません。" : ""}`
+          + "MCSの返信と処方の変更は照合していません。", "hc-quiet"),
+        ...(candidates.length ? [el("p", "記録の内容を確認してから、下のボタンで記録してください。", "hc-quiet")] : []),
+        ...candidates.map(({record}) => el("div", null, "",
+          el("p", [record.contacted_at.replace("T", " "), record.recipient_name, record.channel_label, record.direction_label,
+            record.result_label, record.actor_name && `記録 ${record.actor_name}`].filter(Boolean).join(" ・ "), "hc-quiet"),
+          el("p", record.memo, "hc-memo-old"))));
+    });
+
+    const noteCtrl = followupInput("確認結果メモ（任意）", "resolution_note", {maxLength: 200});
+    const keepNote = () => noteDrafts.set(topic, {text: noteCtrl.input.value, question: item.question_summary});
+    noteCtrl.input.oninput = keepNote;
+    const rowStatus = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
+    const actions = [["回答済みを記録", "answered", "button button-primary"], ["一部回答を記録", "partial", "button"],
+      ["次回へ持越す", "carried_over", "button"]].map(([label, state, look]) =>
+      el("button", label, look, {type: "button", onclick: () => record(state)}));
+
+    function showChosen() {
+      const notes = new Set(chosen.map(row => row.resolution_note || ""));
+      noteCtrl.input.value = noteDrafts.get(topic)?.text ?? (notes.size === 1 ? [...notes][0] : "");
+      for (const button of actions) button.disabled = !chosen.length;
+      if (!target) return;
+      const [row] = chosen;
+      target.textContent = !row ? "記録の対象を選んでください。"
+        : chosen.length > 1 ? `記録の対象：選択した${chosen.length}件（元訪問 ${chosen.map(each => each.source_visit_date).join("、")}）`
+        : `記録の対象：この1件（元訪問 ${[row.source_visit_date, methodText(row), stateText(row)].join(" ・ ")}${row.reason ? ` ・ 理由：${row.reason}` : ""}）`;
+    }
+    // 更新された質問は記録せず、メモを残して最新の一覧から選び直してもらう。内訳を開き直すのは、断られた記録の後の1回だけ。
+    const changed = (lead = "", reopen = null) => load(
+      `${lead}ほかの操作で質問が更新されたため、最新の内容を読み直しました。${count > 1 ? "記録の対象を選び直してください。" : ""}`, reopen && {topic: reopen, lead});
+
+    const submission = followupSubmission({
+      root: section, buttons: actions, status: rowStatus, guard, verb: "記録",
+      route: "pharmacy/transcript-followup.question", problem: error => error?.message || "",
+      async lookup(payload) {
+        const res = await api("hc/pharmacy/transcript-followup", {part: "question-receipt", patient, operation_id: payload.operation_id});
+        if (res?.operation_id !== payload.operation_id) return;
+        return res.record === null || res.record?.state === payload.state ? res.record : undefined;
+      },
+      describe: (saved, payload) => {
+        const number = saved.superseded_ids?.length || payload.supersedes_ids?.length || 1;
+        return `${TRANSCRIPT_FOLLOWUP_QUESTION_STATES[payload.state]}として${count > 1 ? `${number}件を` : ""}記録しました。`;
+      },
+      async onSaved(saved) {
+        noteDrafts.delete(topic);
+        onSaved?.(saved);
+        await load(rowStatus.textContent);
+      },
+      async onRejected(error) {
+        if (error?.code !== "version_conflict") return;
+        keepNote();
+        await changed("記録していません。", topic);
+      },
+    });
+    function record(state) {
+      if (!submission.canStart() || !chosen.length) return;
+      const lead = chosen.find(row => row.question_id === item.question_id) || chosen[0];
+      const targetVisitId = state === "carried_over" ? null : (targetVisit?.visit_id || lead.target_visit_id || null);
+      return submission.send({
+        patient,
+        source_visit_id: lead.source_visit_id,
+        ...(lead.fact_id ? {fact_id: lead.fact_id} : {}),
+        ...(targetVisitId ? {target_visit_id: targetVisitId} : {}),
+        method: lead.method,
+        drug_name: lead.drug_name || "",
+        storage_location: lead.storage_location || "",
+        question_summary: lead.question_summary,
+        reason: lead.reason || "",
+        state,
+        resolution_note: noteCtrl.input.value.trim(),
+        supersedes: lead.question_id,
+        ...(chosen.length > 1 ? {supersedes_ids: chosen.map(row => row.question_id)} : {}),
+        operation_id: followupOperationId("qstate"),
+      });
+    }
+
+    if (members) {
+      const meta = about.filter(Boolean).join(" ・ ");
+      section.append(el("strong", item.question_summary));
+      if (meta) section.append(el("p", meta, "hc-quiet"));
+      section.append(members.box, evidence.box, target);
+    } else {
+      const meta = [item.source_visit_date && `元訪問 ${item.source_visit_date}`, ...about].filter(Boolean).join(" ・ ");
+      section.append(el("div", null, "chips", el("span", methodText(item), "chip"), el("span", stateText(item), "chip")),
+        el("strong", item.question_summary));
+      if (meta) section.append(el("p", meta, "hc-quiet"));
+      if (item.reason) section.append(el("p", `理由：${item.reason}`, "hc-quiet"));
+      section.append(evidence.box);
+    }
+    section.append(noteCtrl.node, el("div", null, "hearing-actions", ...actions), rowStatus);
+    showChosen();
+    const entry = {section, openMembers: members?.open, waiting: () => rowStatus.dataset.awaitingResult === "true"};
+    return entry;
   }
 
   load();

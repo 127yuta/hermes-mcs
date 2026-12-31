@@ -114,7 +114,7 @@ function visitRunSteps(steps, stages, body, foot) {
   body.prepend(strip);
   const lock = pending => {
     [...strip.children].forEach((tab, i) => {
-      tab.setAttribute("aria-disabled", String(i !== index && (pending || Math.abs(i - index) > 1)));
+      tab.setAttribute("aria-disabled", String(i !== index && (pending || !actions[i - index])));
     });
     for (const button of foot.querySelectorAll("button")) button.disabled = pending;
   };
@@ -374,6 +374,9 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       !flow?.saving() && !body.querySelector('form[aria-busy="true"]');
     const show = (index, pane) => {
       if (!canMove()) return;
+      // An interrupted visit has nothing to arrive at or finish until it sets out again.
+      const interrupted = Boolean(flow?.interrupted?.());
+      if (interrupted) index = 0;
       const {section, heading, slot} = stages[index];
       if (slot === "onsite" && pane) section.dataset.visitPane = pane;
       if (slot !== "followup") completion?.leave?.();
@@ -404,7 +407,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
         const side = onsite ? el("div", null, "visit-run-side") : section;
         const main = onsite ? el("div", null, "visit-run-main") : section;
         // Missing arrival or receipt details lead to their own field, even on the first visit to this stage.
-        const part = flow?.stage(slot, target => go(target, "events"));
+        const part = flow?.stage(slot, target => go(target, "events"), move => proceed(move));
         if (part) side.append(part);
         if (onsite && hc.meta.visit_purposes) {
           const previous = visitRunCarryovers(row, active);
@@ -492,14 +495,14 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
         if (recordDeparture && !index && flow?.depart()) return flow.departNow(() => show(index+1));
         show(index+1);
       });
-      const skip = index === 0 && flow?.depart() ? () => advance(false) : null;
+      const skip = index === 0 && !interrupted && flow?.depart() ? () => advance(false) : null;
       if (skip) foot.append(el("button", "記録せずに次へ", "text-button", {type: "button", onclick: skip}));
       const onward = stages[index+1]?.slot === "followup" ? "訪問を終える" : stages[index+1]?.label + "へ";
       const forward = () => advance(true);
       if (index < stages.length-1) foot.append(el("button", flow?.next(slot) || onward, "button button-primary", {
         type: "button", onclick: forward}));
       resetPosition();
-      navigation.show(index, backStep, skip || forward, !!skip).focus({preventScroll: true});
+      navigation.show(index, backStep, interrupted ? null : skip || forward, !!skip).focus({preventScroll: true});
     };
     go(back && steps.some(([slot]) => slot === back.run.slot) ? back.run.slot : flow?.initial || "prepare");
     root.scrollIntoView({block: "nearest"});

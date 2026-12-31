@@ -1832,6 +1832,7 @@ function chatForgetState(reason) {
       continue;
     }
     if (everything) {
+      cs.el?.querySelector(".heading-dialog[open]")?.close();
       chatCancelRead(cs);
       chatResetWindow(cs);
       Object.assign(cs, {error: null, generation: null, name: null, newestKey: null, reviewedKey: null,
@@ -2267,6 +2268,7 @@ function syncChatColumnHead(cs) {
   cs.headEls.name.textContent = name;
   if (cs.headEls.sub) cs.headEls.sub.textContent = chatSubIds(chatPatientRow(cs.project), cs.project, name);
   cs.el.setAttribute("aria-label", cs.feed ? "すべての患者の投稿" : `${name} の投稿`);
+  cs.headEls.fitTitle();
 }
 function chatFocusHead(cs) {
   cs?.headEls?.title.focus({preventScroll: true});
@@ -3002,7 +3004,17 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   const titleSub = cs.feed ? null : el("span", chatSubIds(chatPatientRow(cs.project), cs.project, titleName.textContent), "chat-col-sub");
   const titleButton = el("button", null, "chat-col-title-button", {type: "button"}, titleName, titleSub);
   titleButton.append(el("span", $("board-scope").textContent, "chat-col-sub chat-reading-scope"));
-  titleButton.onclick = () => {if (mobileColumns()) openChatSwitcher();}
+  const fitTitle = () => {
+    const cut = titleSub && [titleName, titleSub].some(part => part.scrollWidth > part.clientWidth);
+    if (mobileColumns() || cut) titleButton.setAttribute("aria-haspopup", "dialog");
+    else titleButton.removeAttribute("aria-haspopup");
+    return cut;
+  };
+  titleButton.onclick = () => {
+    if (cs.headEls?.title !== titleButton || hc.mode !== "chats") return;
+    if (mobileColumns()) openChatSwitcher();
+    else if (fitTitle()) showHeading(titleName, titleSub, titleButton, {owner: section});
+  };
   title.append(titleButton);
   head.append(title);
   if (cs.feed) {
@@ -3179,7 +3191,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   deck.append(section);
   cs.el = section;
   cs.postsEl = posts;
-  cs.headEls = {title: titleButton, name: titleName, sub: titleSub, density, review};
+  cs.headEls = {title: titleButton, name: titleName, sub: titleSub, fitTitle, density, review};
   if (cs.width) chatApplyWidth(cs, cs.width);
   if (render && (cs.items.length || cs.loaded)) renderChatPosts(cs);
   syncChatNewPill(cs);
@@ -3208,13 +3220,25 @@ function chatWatchers() {
     }
     chatPumpReads();
   }, {root: $("timeline"), rootMargin, threshold: 0.01});
-  chatObservers = {near: watch("near", "0px 240px 0px 240px"), view: watch("inView", "0px")};
+  const headings = globalThis.ResizeObserver && new ResizeObserver(entries => {
+    for (const {target} of entries) {
+      const cs = chatColumnState.get(target.closest(".chat-col")?.dataset.chatKey);
+      if (cs?.headEls?.title === target) cs.headEls.fitTitle();
+    }
+  });
+  chatObservers = {near: watch("near", "0px 240px 0px 240px"), view: watch("inView", "0px"), headings};
   return chatObservers;
 }
 function chatUnwatchAll() {
   chatObservers?.near.disconnect();
   chatObservers?.view.disconnect();
+  chatObservers?.headings?.disconnect();
   chatObservers = null;
+}
+function unwatchChatColumn(cs) {
+  chatObservers?.near.unobserve(cs.el);
+  chatObservers?.view.unobserve(cs.el);
+  if (cs.headEls?.sub) chatObservers?.headings?.unobserve(cs.headEls.title);
 }
 function chatObserveColumn(cs) {
   if (!cs.el) return;
@@ -3222,6 +3246,7 @@ function chatObserveColumn(cs) {
   if (watchers) {
     watchers.view.observe(cs.el);
     watchers.near.observe(cs.el);
+    if (cs.headEls?.sub) watchers.headings?.observe(cs.headEls.title);
   }
   chatEnsureRead(cs);
 }
@@ -3241,6 +3266,7 @@ function syncChatMobileVisibility() {
   if (!deck || hc.mode !== "chats") return;
   // A folded feed unfolds on the phone (which has no fold control) and folds again on the PC.
   syncChatArrangement();
+  let closedHeading = false;
   for (const key of chatWorkspace.columns) {
     const cs = chatColumn(key);
     if (!cs.el) continue;
@@ -3249,16 +3275,20 @@ function syncChatMobileVisibility() {
     const wasHidden = cs.el.classList.contains("chat-col-hidden");
     cs.el.classList.toggle("chat-col-hidden", Boolean(hide));
     cs.el.inert = Boolean(hide);
+    const dialog = hide && !wasHidden && cs.el.querySelector(".heading-dialog[open]");
+    if (dialog) {
+      dialog.close();
+      closedHeading = true;
+    }
     syncChatFilterLayout(cs, mobile);
     if (wasHidden && !hide) chatShowPlace(cs);
-    // The heading opens the switcher only on a phone (#1062): there it announces the dialog.
-    if (mobile) cs.headEls?.title.setAttribute("aria-haspopup", "dialog");
-    else cs.headEls?.title.removeAttribute("aria-haspopup");
+    cs.headEls?.fitTitle();
   }
   const invite = deck.querySelector(".chat-invite");
   if (invite) invite.classList.toggle("chat-col-hidden", Boolean(mobile && chatWorkspace.activeKey !== "feed" && chatWorkspace.columns.length > 1));
   document.body.classList.toggle("chat-mobile", Boolean(mobile));
   updateChatMobileBar();
+  if (closedHeading) chatFocusHead(chatColumnState.get(chatWorkspace.maximized || chatWorkspace.activeKey));
 }
 
 function setActiveChatColumn(key, {scroll = false} = {}) {
@@ -3358,7 +3388,7 @@ function chatCloseKey(key, {fallback = null} = {}) {
   chatCancelRead(cs);
   chatDropSideReads(cs);
   chatStopVisitChanges(cs);
-  if (cs.el) {chatObservers?.near.unobserve(cs.el); chatObservers?.view.unobserve(cs.el);}
+  if (cs.el) unwatchChatColumn(cs);
   // The detail of this patient's post and the switcher listing the column close with it.
   const closesDetail = chatDetailIn(chatColumnRooms(cs), cs.el);
   closeChatSwitcher();
@@ -3483,7 +3513,7 @@ function chatDropColumn(cs) {
   chatCancelRead(cs);
   chatDropSideReads(cs);
   chatStopVisitChanges(cs);
-  if (cs.el) {chatObservers?.near.unobserve(cs.el); chatObservers?.view.unobserve(cs.el);}
+  if (cs.el) unwatchChatColumn(cs);
   cs.el?.remove();
   cs.el = cs.postsEl = cs.headEls = null;
   if (chatColumnState.get(cs.key) === cs) chatColumnState.delete(cs.key);
@@ -3524,6 +3554,7 @@ function rekeyChatColumns() {
       chatWorkspace.columns.splice(at, 1);
       chatCancelRead(cs);
       chatStopVisitChanges(cs);
+      if (cs.el) unwatchChatColumn(cs);
       cs.el?.remove();
       chatColumnState.delete(key);
       if (chatWorkspace.activeKey === key) chatWorkspace.activeKey = canonical;

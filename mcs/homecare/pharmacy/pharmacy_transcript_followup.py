@@ -2436,6 +2436,49 @@ def _question_topic(drug_name: str, storage_location: str, question_summary: str
     return tuple(_normalize_topic_text(text) for text in (drug_name, storage_location, question_summary))
 
 
+def _row_topic(row) -> tuple[str, str, str]:
+    return _question_topic(row["drug_name"], row["storage_location"], row["question_summary"])
+
+
+def _member_operation_id(operation_id: str, question_id: int) -> str:
+    return payload_hash(["next_question_member", operation_id, question_id])
+
+
+def _question_successors(db, row) -> list[int]:
+    """この操作で後継行を付けた質問の番号。先頭は操作の代表、続きは一緒に選んだ質問。"""
+    if row["supersedes"] is None:
+        return []
+    return [row["supersedes"]] + [member["supersedes"] for member in db.execute(
+        "SELECT supersedes,operation_id FROM pharmacy_transcript_next_questions "
+        "WHERE patient_id=? AND question_id>? AND created_at=? AND supersedes IS NOT NULL ORDER BY question_id",
+        (row["patient_id"], row["question_id"], row["created_at"]),
+    ) if member["operation_id"] == _member_operation_id(row["operation_id"], member["supersedes"])]
+
+
+def _question_to_replace(db, patient_id: int, question_id) -> dict:
+    """後継行を付けられる質問を返す。ほかの操作が先に後継行を付けていれば競合とする。"""
+    row = db.execute(
+        "SELECT q.*,n.question_id AS replaced_by FROM pharmacy_transcript_next_questions q "
+        "LEFT JOIN pharmacy_transcript_next_questions n ON n.supersedes=q.question_id "
+        "WHERE q.question_id=? AND q.patient_id=?",
+        (question_id, patient_id),
+    ).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    if row["replaced_by"] is not None:
+        raise Conflict("version_conflict")
+    return dict(row)
+
+
+def _insert_question(db, values: dict) -> int:
+    fields = ("patient_id", "source_visit_id", "fact_id", "target_visit_id", "method", "drug_name", "storage_location",
+              "question_summary", "reason", "state", "resolution_note", "supersedes", "operation_id", "actor", "created_at")
+    return db.execute(
+        f"INSERT INTO pharmacy_transcript_next_questions({','.join(fields)}) VALUES({','.join('?' * len(fields))})",
+        [values[field] for field in fields],
+    ).lastrowid
+
+
 def _question_public(row, *, source_visit_date: str = "", audio_expired: bool = False, recording_refused: bool = False) -> dict:
     item = dict(row)
     item.update({
@@ -2475,6 +2518,8 @@ def save_next_question_tx(
     """前回の聞き残しを次回訪問前質問として追記保存する（VA47）。
 
     過去録音の期限切れや今回訪問の録音拒否があっても、手入力による登録・回答・一部回答・持越しを妨げない。
+    ``supersedes_ids`` は一緒に記録すると選んだ質問。代表の ``supersedes`` も含めて、同じ用件で未完了の最新行だけを
+    受け付け、1件でも合わなければ何も保存しない。選ばなかった質問には後継行を付けない。
     """
     if not db.in_transaction:
         raise RuntimeError("next question write outside transaction")
@@ -2517,7 +2562,15 @@ def save_next_question_tx(
         if fact_row is None:
             raise ValueError("not_found")
 
-    # 1. operation_id 冪等判定
+    if supersedes is not None and not positive(supersedes):
+        raise records.InvalidFields(["supersedes"])
+    if supersedes_ids is not None and (
+        supersedes is None or not isinstance(supersedes_ids, (list, tuple)) or not all(map(positive, supersedes_ids))
+    ):
+        raise records.InvalidFields(["supersedes_ids"])
+    member_ids = [mid for mid in dict.fromkeys(supersedes_ids or ()) if mid != supersedes]
+
+    # 1. operation_id 冪等判定（一緒に選んだ質問の組と記入内容まで同じときだけ、保存済みの結果を返す）
     by_op = db.execute(
         "SELECT * FROM pharmacy_transcript_next_questions WHERE operation_id=?",
         (operation_id,),
@@ -2527,37 +2580,41 @@ def save_next_question_tx(
             by_op["actor"] == actor
             and by_op["patient_id"] == patient_id
             and by_op["source_visit_id"] == source_visit_id
+            and by_op["target_visit_id"] == target_visit_id
             and by_op["question_summary"] == question_summary
             and by_op["method"] == method
             and by_op["state"] == state
+            and by_op["resolution_note"] == resolution_note
             and by_op["supersedes"] == supersedes
         ):
-            return _question_public(by_op, source_visit_date=source_visit["visit_date"]) | {
-                "created": False,
-                "idempotent": True,
-                "duplicate_prevented": False,
-            }
+            successors = _question_successors(db, by_op)
+            if set(successors[1:]) == set(member_ids):
+                return _question_public(by_op, source_visit_date=source_visit["visit_date"]) | {
+                    "created": False,
+                    "idempotent": True,
+                    "duplicate_prevented": False,
+                    "superseded_ids": successors,
+                }
         raise Conflict("version_conflict")
 
-    # 2. supersedes 検証（すでに後継があれば競合）
+    # 2. 後継を付ける質問の再確認。1件でも変わっていれば、挿入の前に全体を断る
+    topic = _question_topic(drug_name, storage_location, question_summary)
+    members: list[dict] = []
     if supersedes is not None:
-        if not positive(supersedes):
+        prior = _question_to_replace(db, patient_id, supersedes)
+        if _row_topic(prior) != topic or prior["source_visit_id"] != source_visit_id or prior["fact_id"] != fact_id:
             raise records.InvalidFields(["supersedes"])
-        prior = db.execute(
-            "SELECT * FROM pharmacy_transcript_next_questions WHERE question_id=? AND patient_id=?",
-            (supersedes, patient_id),
-        ).fetchone()
-        if prior is None:
-            raise ValueError("not_found")
-        replaced = db.execute(
-            "SELECT 1 FROM pharmacy_transcript_next_questions WHERE supersedes=?",
-            (supersedes,),
-        ).fetchone()
-        if replaced is not None:
+        if prior["state"] == "answered":
             raise Conflict("version_conflict")
+        for mid in member_ids:
+            member = _question_to_replace(db, patient_id, mid)
+            if _row_topic(member) != topic:
+                raise records.InvalidFields(["supersedes_ids"])
+            if member["state"] == "answered":
+                raise Conflict("version_conflict")
+            members.append(member)
     elif state == "open":
         # 同一用件の重複登録防止（同一患者・元訪問で、同じ用件の未完了行があれば返す）
-        topic = _question_topic(drug_name, storage_location, question_summary)
         active_rows = db.execute(
             "SELECT q.* FROM pharmacy_transcript_next_questions q "
             "LEFT JOIN pharmacy_transcript_next_questions n ON n.supersedes=q.question_id "
@@ -2569,7 +2626,7 @@ def save_next_question_tx(
         for active in active_rows:
             if (
                 active["fact_id"] == fact_id
-                and _question_topic(active["drug_name"], active["storage_location"], active["question_summary"]) == topic
+                and _row_topic(active) == topic
             ):
                 return _question_public(active, source_visit_date=source_visit["visit_date"]) | {
                     "created": False,
@@ -2577,29 +2634,23 @@ def save_next_question_tx(
                     "duplicate_prevented": True,
                 }
 
-    qid = db.execute(
-        "INSERT INTO pharmacy_transcript_next_questions("
-        "patient_id,source_visit_id,fact_id,target_visit_id,method,drug_name,storage_location,"
-        "question_summary,reason,state,resolution_note,supersedes,operation_id,actor,created_at"
-        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (
-            patient_id,
-            source_visit_id,
-            fact_id,
-            target_visit_id,
-            method,
-            drug_name,
-            storage_location,
-            question_summary,
-            reason,
-            state,
-            resolution_note,
-            supersedes,
-            operation_id,
-            actor,
-            now_val,
-        ),
-    ).lastrowid
+    qid = _insert_question(db, {
+        "patient_id": patient_id,
+        "source_visit_id": source_visit_id,
+        "fact_id": fact_id,
+        "target_visit_id": target_visit_id,
+        "method": method,
+        "drug_name": drug_name,
+        "storage_location": storage_location,
+        "question_summary": question_summary,
+        "reason": reason,
+        "state": state,
+        "resolution_note": resolution_note,
+        "supersedes": supersedes,
+        "operation_id": operation_id,
+        "actor": actor,
+        "created_at": now_val,
+    })
 
     # 監査には会話本文・話者名を含めない。
     audit(db, actor, "pharmacy.transcript.next_question", qid, None, {
@@ -2617,63 +2668,20 @@ def save_next_question_tx(
         "SELECT * FROM pharmacy_transcript_next_questions WHERE question_id=?",
         (qid,),
     ).fetchone()
-    # 集約表示された同一用件の他メンバー質問も、同じ回答・持越し操作内でまとめて後継行を追記する。
-    extra_superseded: list[int] = []
-    if supersedes_ids is not None:
-        if not isinstance(supersedes_ids, (list, tuple)):
-            raise records.InvalidFields(["supersedes_ids"])
-        seen_members = {supersedes} if supersedes is not None else set()
-        for raw_mid in supersedes_ids:
-            if not positive(raw_mid):
-                raise records.InvalidFields(["supersedes_ids"])
-            mid = int(raw_mid)
-            if mid in seen_members:
-                continue
-            seen_members.add(mid)
-            member = db.execute(
-                "SELECT * FROM pharmacy_transcript_next_questions WHERE question_id=? AND patient_id=?",
-                (mid, patient_id),
-            ).fetchone()
-            if member is None:
-                raise ValueError("not_found")
-            member_op = payload_hash(["next_question_member", operation_id, mid])
-            already_by_op = db.execute(
-                "SELECT question_id FROM pharmacy_transcript_next_questions WHERE operation_id=?",
-                (member_op,),
-            ).fetchone()
-            if already_by_op is not None:
-                extra_superseded.append(mid)
-                continue
-            replaced_m = db.execute(
-                "SELECT 1 FROM pharmacy_transcript_next_questions WHERE supersedes=?",
-                (mid,),
-            ).fetchone()
-            if replaced_m is not None:
-                raise Conflict("version_conflict")
-            db.execute(
-                "INSERT INTO pharmacy_transcript_next_questions("
-                "patient_id,source_visit_id,fact_id,target_visit_id,method,drug_name,storage_location,"
-                "question_summary,reason,state,resolution_note,supersedes,operation_id,actor,created_at"
-                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    patient_id,
-                    member["source_visit_id"],
-                    member["fact_id"],
-                    target_visit_id,
-                    method,
-                    member["drug_name"],
-                    member["storage_location"],
-                    member["question_summary"],
-                    member["reason"],
-                    state,
-                    resolution_note,
-                    mid,
-                    member_op,
-                    actor,
-                    now_val,
-                ),
-            )
-            extra_superseded.append(mid)
+    # 一緒に選んだ質問は、状態と確認メモだけを共有し、確認方法・理由・元訪問は各自のものを引き継ぐ。
+    for member in members:
+        # 対象の訪問は、この操作が代表の対象を変えたときと、次回へ持ち越したときだけ変える。
+        moved = target_visit_id != prior["target_visit_id"] or (state == "carried_over" and target_visit_id is None)
+        _insert_question(db, {
+            **member,
+            "target_visit_id": target_visit_id if moved else member["target_visit_id"],
+            "state": state,
+            "resolution_note": resolution_note,
+            "supersedes": member["question_id"],
+            "operation_id": _member_operation_id(operation_id, member["question_id"]),
+            "actor": actor,
+            "created_at": now_val,
+        })
 
     refused_flag = bool(target_visit_id is not None and audio.refused(db, target_visit_id))
     return _question_public(
@@ -2684,7 +2692,7 @@ def save_next_question_tx(
         "created": True,
         "idempotent": False,
         "duplicate_prevented": False,
-        "superseded_ids": ([supersedes] if supersedes is not None else []) + extra_superseded,
+        "superseded_ids": _question_successors(db, row),
     }
 
 
@@ -2701,6 +2709,25 @@ def _visit_audio_expired(db, patient_id: int, visit_id: int, now: float) -> bool
         r["state"] == "deleted" or r["deleted_at"] is not None or r["purged_at"] is not None or r["delete_after"] <= now
         for r in rows
     )
+
+
+def _current_questions(db, patient_id: int, target_visit_id: int | None, *, include_closed: bool = False) -> list:
+    """対象の訪問で確かめる質問の最新行。一覧・内訳・照合は、すべてこの範囲から読む。"""
+    where = ["q.patient_id=?", "n.question_id IS NULL"]
+    args: list = [patient_id]
+    if target_visit_id is not None:
+        where.append("(q.target_visit_id IS NULL OR q.target_visit_id=?)")
+        args.append(target_visit_id)
+    if not include_closed:
+        where.append("q.state<>'answered'")
+
+    return db.execute(
+        "SELECT q.*,v.visit_date AS source_visit_date FROM pharmacy_transcript_next_questions q "
+        "JOIN visits v ON v.visit_id=q.source_visit_id "
+        "LEFT JOIN pharmacy_transcript_next_questions n ON n.supersedes=q.question_id "
+        "WHERE " + " AND ".join(where) + " ORDER BY q.question_id DESC",
+        args,
+    ).fetchall()
 
 
 def list_previsit_questions(
@@ -2726,21 +2753,7 @@ def list_previsit_questions(
     if target_visit_id is not None:
         _load_visit(db, patient_id, target_visit_id)
 
-    where = ["q.patient_id=?", "n.question_id IS NULL"]
-    args: list = [patient_id]
-    if target_visit_id is not None:
-        where.append("(q.target_visit_id IS NULL OR q.target_visit_id=?)")
-        args.append(target_visit_id)
-    if not include_closed:
-        where.append("q.state<>'answered'")
-
-    rows = db.execute(
-        "SELECT q.*,v.visit_date AS source_visit_date FROM pharmacy_transcript_next_questions q "
-        "JOIN visits v ON v.visit_id=q.source_visit_id "
-        "LEFT JOIN pharmacy_transcript_next_questions n ON n.supersedes=q.question_id "
-        "WHERE " + " AND ".join(where) + " ORDER BY q.question_id DESC",
-        args,
-    ).fetchall()
+    rows = _current_questions(db, patient_id, target_visit_id, include_closed=include_closed)
 
     recording_refused = bool(target_visit_id is not None and audio.refused(db, target_visit_id))
 
@@ -2748,7 +2761,7 @@ def list_previsit_questions(
     aggregated: dict[tuple[str, str, str], dict] = {}
     order: list[tuple[str, str, str]] = []
     for row in rows:
-        topic_key = _question_topic(row["drug_name"], row["storage_location"], row["question_summary"])
+        topic_key = _row_topic(row)
         expired = _visit_audio_expired(db, patient_id, row["source_visit_id"], now_val)
         pub = _question_public(
             row,
@@ -2759,6 +2772,7 @@ def list_previsit_questions(
         if topic_key not in aggregated:
             pub["merged_question_ids"] = [row["question_id"]]
             pub["source_visit_ids"] = [row["source_visit_id"]]
+            pub["topic_key"] = payload_hash(["next_question_topic", *topic_key])  # 後継行に変わっても同じ用件を見分ける
             aggregated[topic_key] = pub
             order.append(topic_key)
         else:
@@ -2775,6 +2789,77 @@ def list_previsit_questions(
         "manual_entry_available": True,
         "items": items,
     }
+
+
+def _same_topic_questions(db, *, patient_id, question_id, target_visit_id, actor_context, allowed) -> list:
+    """開いた質問と同じ用件の、いま未完了の質問。開いた質問は、患者と対象の訪問の範囲で照合する。"""
+    _require_scope_and_actor(db, patient_id=patient_id, visit_id=target_visit_id, actor_context=actor_context, allowed=allowed)
+    if target_visit_id is not None:
+        _load_visit(db, patient_id, target_visit_id)
+    opened = db.execute(
+        "SELECT * FROM pharmacy_transcript_next_questions WHERE question_id=? AND patient_id=? "
+        "AND (? IS NULL OR target_visit_id IS NULL OR target_visit_id=?)",
+        (question_id, patient_id, target_visit_id, target_visit_id),
+    ).fetchone()
+    if opened is None:
+        raise ValueError("not_found")
+    return [row for row in _current_questions(db, patient_id, target_visit_id) if _row_topic(row) == _row_topic(opened)]
+
+
+def list_question_members(db, **scope) -> dict:
+    """まとめて表示した質問の内訳。代表の行の内容を写さず、各質問の記録を返す。"""
+    fields = ("question_id", "source_visit_id", "source_visit_date", "fact_id", "target_visit_id", "target_visit_date", "method",
+              "method_label", "drug_name", "storage_location", "question_summary", "reason", "state", "state_label",
+              "resolution_note")
+    rows = _same_topic_questions(db, **scope)
+    days = {}
+    if targets := {row["target_visit_id"] for row in rows} - {None}:
+        days = dict(db.execute(
+            "SELECT visit_id,visit_date FROM visits WHERE visit_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(targets)),),
+        ).fetchall())
+    items = [_question_public(row, source_visit_date=row["source_visit_date"])
+             | {"target_visit_date": days.get(row["target_visit_id"], "")} for row in rows]
+    return {"items": [{field: item[field] for field in fields} for item in items]}
+
+
+def question_evidence(db, registry, **scope) -> dict:
+    """開いた質問を、元の訪問日以降の連絡記録と照合する。候補を示すだけで、質問の状態は変えない。
+
+    MCSの返信と処方の変更は、範囲を決めて読める経路がないため照合せず、``unchecked`` で伝える。
+    """
+    rows = _same_topic_questions(db, **scope)
+    if not rows:
+        raise Conflict("version_conflict")
+    since = min(row["source_visit_date"] for row in rows)
+    history = contacts.for_patient(db, registry, scope["patient_id"])
+    logs = {row["contact_id"]: row for thread in history["items"] for row in thread["rows"]
+            if row["memo"] and not row["reversed"] and row["contacted_at"][:10] >= since}
+    found = reconcile_question_candidates(
+        db, patient_id=scope["patient_id"], question_id=rows[0]["question_id"],
+        contact_logs=[{"contact_id": key, "memo": row["memo"]} for key, row in sorted(logs.items(), reverse=True)],
+    )
+    shown = ("contacted_at", "recipient_name", "channel_label", "direction_label", "result_label", "actor_name", "memo")
+    return {
+        "question_id": found["question_id"],
+        "auto_closed": found["auto_closed"],
+        "candidates": [{field: row[field] for field in ("source_kind", "source_id", "matched_terms")}
+                       | {"record": {field: logs[row["source_id"]][field] for field in shown}} for row in found["candidates"]],
+        "checked": {"source_kind": "contact_log", "since": since, "count": len(logs), "omitted": history["omitted"] > 0},
+        "unchecked": ["mcs_reply", "rx_change"],
+    }
+
+
+def lookup_question_receipt(db, *, patient_id, operation_id, actor_context, allowed) -> dict:
+    """結果が分からなかった記録の照会。同じ職員が同じ患者へ送った操作だけを返し、何も保存しない。"""
+    actor, _ = _require_scope_and_actor(db, patient_id=patient_id, actor_context=actor_context, allowed=allowed)
+    operation_id = _validate_operation_id(operation_id)
+    row = db.execute(
+        "SELECT * FROM pharmacy_transcript_next_questions WHERE operation_id=? AND patient_id=? AND actor=?",
+        (operation_id, patient_id, actor),
+    ).fetchone()
+    return {"operation_id": operation_id, "record": row and {
+        "question_id": row["question_id"], "state": row["state"], "superseded_ids": _question_successors(db, row)}}
 
 
 def _extract_meaningful_tokens(text: str) -> set[str]:
@@ -2926,6 +3011,10 @@ def read(db, params, ctx):
     """GET api/hc/pharmacy/transcript-followup の共通読取口。"""
     part = params.get("part") or "questions"
     patient = records.record_id(params.get("patient"))
+    # record_id は質問の番号。1件の質問を開く読取りだけで受け付ける。
+    opens_question = part in ("question-members", "question-evidence")
+    if "record_id" in params and not opens_question:
+        raise ValueError("bad_request")
     with nullcontext() if db.in_transaction else read_snapshot(db):
         if part == "promises":
             visit = records.record_id(params["visit"]) if params.get("visit") else None
@@ -2966,6 +3055,21 @@ def read(db, params, ctx):
                 actor_context=ctx.actor_context, allowed=ctx.allowed,
                 include_closed=include_closed,
             )
+        if part == "question-receipt":
+            return lookup_question_receipt(
+                db, patient_id=patient, operation_id=params.get("operation_id"),
+                actor_context=ctx.actor_context, allowed=ctx.allowed,
+            )
+        if opens_question:
+            scope = {
+                "patient_id": patient,
+                "question_id": records.record_id(params.get("record_id")),
+                "target_visit_id": records.record_id(params["target_visit"]) if params.get("target_visit") else None,
+                "actor_context": ctx.actor_context,
+                "allowed": ctx.allowed,
+            }
+            return (list_question_members(db, **scope) if part == "question-members"
+                    else question_evidence(db, ctx.registry, **scope))
         raise ValueError("bad_request")
 
 

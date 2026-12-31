@@ -2,7 +2,7 @@
 // Coordination, organizations, absences, facility candidates and participation, and the reads of these and the
 // neighbouring office screens that answer out of order.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, StubEvent, listeners, document, sandbox, content, button, tick, reply} = require("../runtime");
+const {Element, StubEvent, listeners, document, sandbox, content, find, button, tick, reply} = require("../runtime");
 const {direct} = require("../registry");
 
 async function checkPatientOrganizations() {
@@ -430,12 +430,14 @@ async function checkAbsenceCancelAndUndo() {
   const plan = {absence, digest: "a".repeat(64), items: [
     {...visits[0], revertible: true}, {...visits[1], revertible: false, skip_reason: "round_not_planned"}]};
   const asked = [];
+  let record = null;
   sandbox.api = async (kind, params) => {
     asked.push([kind, params]);
     if (kind === "hc/patient") return {patient, absences: [absence]};
     if (kind === "hc/visit-batches") {if (!batches) throw new Error("x"); return batches;}
     if (kind === "hc/absence-visits") return preview;
     if (kind === "hc/visit-batch") return plan;
+    if (kind === "hc/history/batch") return record;
     throw new Error(`unexpected ${kind}`);
   };
   const body = run('el("div")');
@@ -454,6 +456,22 @@ async function checkAbsenceCancelAndUndo() {
   };
   sandbox.fetch = send;
   const cancel = () => button(body, "期間内の予定を取り消す").onclick();
+  {
+    // The record of a bulk cancellation is read on request, apart from the button that undoes it.
+    const reads = () => asked.filter(([kind]) => /^hc\/history\//.test(kind)).map(([kind, params]) => [kind, {...params}]);
+    assert.deepEqual(reads(), []);
+    const node = find(body, item => item.tagName === "details" && /^この取り消しの記録/.test(content(item).trim()));
+    assert.ok(node, "the cancellation opens its own record");
+    record = {kind: "core.absence", kind_label: "不在のまとめての取り消し", visits: [1, 2], entries: [{at: 1793491200, kind: "visit_batch.apply",
+      kind_label: "その他の操作", actor: "合成職員", entity_id: 9, fields: [{field: "visit_ids", before: null, after: [1, 2]}]}]};
+    node.open = true;
+    await node.ontoggle();
+    assert.deepEqual(reads(), [["hc/history/batch", {id: 9}]]);
+    assert.match(content(node), /1、2.*元に戻した記録なし.*実行.*合成職員/s);
+    assert.ok(!node.querySelector("button") && button(body, "元に戻す"));
+    assert.deepEqual(posted, []);
+    assert.ok(!asked.some(([kind]) => kind === "hc/visit-batch"));
+  }
   await cancel();
   assert.match(question.title, /訪問予定を2件取り消します/);
   assert.match(question.fields[0][1], /合成 例.*患者ID 7/);

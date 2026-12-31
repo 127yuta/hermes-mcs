@@ -1169,6 +1169,10 @@ summary.chat-reply-quote-head time { margin-inline-start: var(--space-8); }
 .chat-reading-scope { display: none; }
 body.chat-reading:not(.retain-account) .chat-reading-scope:not(:empty) { display: block; }
 .chat-col-title-button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius-4); }
+@media (min-width: 900px) {
+  .chat-col-title-button[aria-haspopup] { cursor: pointer; }
+  .chat-col-title-button[aria-haspopup]:hover { color: var(--accent-ink); text-decoration: underline; }
+}
 /* Keep the patient switcher in view. Filter and display choices share one disclosure. */
 @media (max-width: 899px) {
   body[data-mode="chats"] .date-divider { position: static; margin-block: var(--space-6); }

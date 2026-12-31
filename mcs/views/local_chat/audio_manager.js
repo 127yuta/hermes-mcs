@@ -523,8 +523,8 @@ function buildAudioManagerPanel(options = {}) {
     toolbarControls.push(el("button", "音声処理の稼働状況", "text-button", {
       type: "button",
       onclick: () => {
-        if (typeof onOpenLocalAI === "function") onOpenLocalAI();
-        else setScreen("office", {section: "local-ai"});
+        if (typeof onOpenLocalAI === "function") onOpenLocalAI({panel: "audio-ops"});
+        else setScreen("office", {section: "local-ai", panel: "audio-ops"});
       },
     }));
   }

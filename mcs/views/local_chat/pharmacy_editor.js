@@ -589,9 +589,17 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
     area.append(el("p", "服用期間は確定済みです。日付・日数・服用間隔や薬ごとの指示を変更した場合や、訂正で前回から採用した日付の根拠が変わった場合は、再確定が必要です。", "hc-quiet"));
     return area;
   }
-  const missing = record.lines.filter(line => !line.started_on).length;
-  if (missing) {
-    area.append(el("p", `服用期間　未確定（開始日未入力　${missing}薬）`, "hc-quiet"));
+  const missing = record.lines.filter(line => !line.started_on);
+  if (missing.length) {
+    const line = missing.length === 1 && record.lines.length > 1 && missing[0];
+    // A shared RP cannot have a start for just one of its medicines.
+    if (line && Number.isSafeInteger(line.rp_no) && line.rp_no > 0 && line.drug_name &&
+        !record.lines.some(other => other !== line && other.rp_no === line.rp_no)) {
+      area.startPosition = record.lines.indexOf(line) + 1;
+    }
+    const target = area.startPosition ? `　剤${line.rp_no} ${line.drug_name}` : "";
+    const title = lock && target ? "保存時の服用期間" : "服用期間";
+    area.append(el("p", `${title}　未確定（開始日未入力　${missing.length}薬）` + target, "hc-quiet"));
     return area;
   }
   const history = !form.reviewPatient && rxSafetyBand(form, patientId);
@@ -1019,7 +1027,7 @@ function rxReceiptReference(row, fields, canUse, edits) {
     if (!item || ["patient_id", "receipt_id", "version", "received_at", "channel", "issued_on", "institution", "prescriber"]
         .some(key => (item[key] ?? null) !== (row[key] ?? null))) {
       const follow = document.activeElement === use;
-      const warning = el("p", "受取が変わった可能性があります。「未入力の処方箋」の表示を更新してください。", "hc-caution",
+      const warning = el("p", "受取が変わった可能性があります。「処方入力・紐付けの確認」の表示を更新してください。", "hc-caution",
         {role: "status", tabIndex: -1});
       panel.replaceChildren(warning);
       if (follow) warning.focus();
@@ -1679,11 +1687,17 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const state = el("span", "", "rx-entry-state");
   // A draft acknowledgement may arrive before or after the registration result.
   form.draftSavedNote = el("span");
+  const draftNotice = el("span"), draftLimits = el("span");
+  form.draftSavedNote.append(draftNotice, draftLimits);
   let busy = false, blocked = false, pending = null, entryPhase = "";
   const showState = () => {
+    const jump = current && after.querySelector(".rx-missing-start");
+    if (jump) jump.disabled = form.dataset.unsaved === "true" || busy || blocked || !!pending;
     let statusCode = current ? (form.dataset.unsaved === "true" ? "unsaved" : "saved") : "unsaved";
     let text = current ? rxPrescriptionEditionLabel(current) +
-      (form.dataset.unsaved === "true" ? "・変更は未保存" : "") : "未登録";
+      (form.dataset.unsaved === "true" ? "・変更は未保存" : "") :
+      // A scan keeps its input in this reading only, until it is registered.
+      options.read ? "未登録（一時保存なし）" : "未登録";
     if (pending || entryPhase === "unknown") {
       statusCode = "unknown";
       text = "登録結果が不明";
@@ -1706,7 +1720,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (state.textContent !== text) state.textContent = text;
     const notice = current || statusCode === "saving" || statusCode === "unknown" ?
       "下書きを一時保存済み" : "一時保存済み（未登録）";
-    if (form.draftSavedNote.textContent !== notice) form.draftSavedNote.textContent = notice;
+    if (draftNotice.textContent !== notice) draftNotice.textContent = notice;
+    if (!ready) return;
+    // While the result is open, checking the history comes before any re-entry.
+    const limits = ["saving", "unknown"].includes(statusCode) ? "" : leftOut();
+    if (draftLimits.textContent === limits) return;
+    // The note sits above the form. Do not move a button between press and release.
+    if (press) press.done.then(showState);
+    else draftLimits.textContent = limits;
   };
   showState();
   heading.append(state);
@@ -1914,11 +1935,47 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // are deliberately absent from the persisted field list.
   form.draftRestoreBlock = () => grid.prepInput || grid.instructionInput || grid.medication.editing ?
     "前の下書きがあります。入力中の指示を反映するか「やめる」を選んでから、下書きを確認してください。" : "";
-  form.draftRestoredNote = "一時保存した項目を復元しました。いつもの調剤方法の反映分、「今回だけ」の指定、追加指示と薬剤師の確認は下書きに含まれません。薬ごとの変更も対象外です。原本から再確認してください。";
+  // Reopening loads the registered instructions and medication changes again.
+  // Only a difference from what this entry loaded is lost with the form.
+  const outsideDraft = () => {
+    const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
+    const instructions = (grid.collectInstructions?.() || []).map(({origin, targets, ...item}) =>
+      [item, targets.map(({scope, number}) => [scope, scope === "line" ? rows[number - 1]?.dataset.key : number])]);
+    return {
+      instructions: JSON.stringify([instructions, grid.instructions?.map(item => Boolean(item._needsReconfirm))]),
+      medication: JSON.stringify(grid.medication.collect(), (key, value) => key === "position" ? undefined : value),
+    };
+  };
+  let loaded = null;
+  const leftOut = () => {
+    if (!loaded) return "";
+    const {instructions, medication} = outsideDraft();
+    const mark = grid.onetime?.request().onetime;
+    const items = [
+      mark?.clear && "「今回だけ」の解除（登録済みの指定に戻ります）",
+      (mark?.group_nos?.length || mark?.exclusion_positions?.length) && "「今回だけ」の指定",
+      defaults?.hasApplied() && "いつもの調剤方法の反映分",
+      carry?.request() && "前回から入れた調剤方法",
+      instructions !== loaded.instructions && (current ? "追加指示の変更（登録済みの内容に戻ります）" : "追加指示"),
+      medication !== loaded.medication && (current ? "薬ごとの変更（登録済みの内容に戻ります）" : "薬ごとの変更"),
+      !current && linkage?.selected() && "一緒に登録する調剤資料",
+    ].filter(Boolean);
+    return [items.length && "　開き直すと入れ直しが必要：" + items.join("、") + "。",
+      carry?.removed(values) && "　開き直して「定期（前回の続き）」を選ぶと、外した一包化・包外が再び入ることがあります。"].filter(Boolean).join("");
+  };
   const bindPrescription = () => {
     // The scan owns all unsaved documents in memory. Only a confirmed record
     // can later use the normal correction draft path.
     if (read) return;
+    loaded = outsideDraft();
+    showState();
+    form.draftRestoredNote = "一時保存した項目を復元しました。" +
+      (current ? "「今回だけ」の指定、追加指示と薬剤師の確認、薬ごとの変更は下書きに含まれません。" +
+        (current.onetime ? `「今回だけ」の印は登録済みの第${current.version}版の内容です。` : "") +
+        (current.instructions?.length || current.medication_changes?.length ?
+          `表示中の追加指示と薬ごとの変更は、登録済みの第${current.version}版の内容です。` : "") :
+        "いつもの調剤方法の反映分、「今回だけ」の指定、追加指示と薬剤師の確認は下書きに含まれません。薬ごとの変更も対象外です。") +
+      "原本から再確認してください。";
     if (!draftsEnabled && hc.editorDrafts !== false && !draftWarning) {
       draftWarning = el("p", "この端末では一時保存できません。画面を閉じると入力が失われます。開き直したときは原本から再確認してください。",
         "hc-caution", {role: "status"});
@@ -2254,6 +2311,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const saved = () => {draft = false; reset(); baseline = snapshot(); showState();};
   for (const type of ["input", "change"]) form.addEventListener(type, event => {
+    if (event.draftRestored) grid.draftRestored = true;
     if (rxByStaff(event)) {
       resume.changed(event);
       edits++;
@@ -2268,7 +2326,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const held = () => grid.rows().filter(row => row.review && !row.review.done).length;
   const refreshNext = () => {
     const count = held();
-    nextText.textContent = blocked && !pending ? "入力はこの画面に残しています。ここからは再登録できません。" :
+    nextText.textContent = blocked && !pending ? read ?
+      "「やめる」で閉じると、今回読み取った未保存の処方と手直しがすべて消えます。" :
+      "入力はこの画面に残しています。ここからは再登録できません。" :
       count ? `要確認 ${count}行を直すか、このまま使うを選んでください。` :
       "";
     nextText.hidden = !nextText.textContent;
@@ -2325,7 +2385,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // ---- The outlook: the difference from the prescription a save would be compared with (design 3.15).
   let activeReview = null;
   const linkage = !current && !copiedFrom && !options.dispensingLink
-    ? rxDispensingChoice(patientId, options.read, dispensingReads, issued, () => changed(true)) : null;
+    ? rxDispensingChoice(patientId, options.read, dispensingReads, issued, () => {changed(true); showState();}) : null;
   if (linkage) (read ? context : sheet).append(linkage.container);
   // A saved day count can remain visible while an edit awaits its first preview.
   let comparedBooks = current?.three_layer?.dispensing_sources;
@@ -2887,7 +2947,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (carry) await carry.renew(submission, inspectReady, valid);
       if (!valid() || !submission.matches()) throw new Error("入力が変わりました。もう一度確認してください。");
       const data = await inspectReady(submission, {entry_summary: true});
-      if (carry && await carry.compare(submission, data, inspectReady, valid, startsRemoved || adopted ? null : applyStarts)) return null;
+      const carried = carry && await carry.compare(submission, data, inspectReady, valid, startsRemoved || adopted ? null : applyStarts);
+      showState();
+      if (carried) return null;
       return data;
     }
     clearManualReference();
@@ -3123,12 +3185,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     if (error.fields?.includes("dispensing_link.dispensed_on")) return RX_EARLY_DISPENSING;
     if (!read) return "";
-    const retry = "入力は残っています。「やめる」で閉じ、最初から撮り直してください。";
+    const retry = "入力を確認してから「やめる」で閉じ、最初から撮り直してください。";
     const reasons = {
       version_conflict: "撮影後に患者情報か設定が変わりました。" + retry,
       scan_expired: "読み取りの期限が切れました。" + retry,
-      scan_unavailable: "読み取りを利用できません。事業所の設定を確認するか、手入力してください。",
-      read_registered: "このコードの処方は登録済みです。「やめる」で閉じ、処方履歴を確認してください。",
+      scan_unavailable: "読み取りを利用できません。事業所の設定を確認してください。",
+      read_registered: "このコードの処方は登録済みです。入力を残したまま処方履歴を確認できます。",
       read_rows: "読み取った薬と入力行が一致しません。外した行を確認し、必要なら撮り直してください。",
     };
     if (error.fields?.some(key => key.endsWith(".selection_digest"))) return "薬を検索し、候補から選び直してください。";
@@ -3185,10 +3247,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       // A pending day count can be dismissed without another input event.
       previewPaused = !!grid.bulkDays;
       comparisonFailed();
-      const {corrections, inputs} = readFocus.issueCounts(issues);
-      const hint = corrections ? "確定権限のある薬剤師に訂正を依頼してください。" + (inputs ? "要入力の欄も確認してください。" : "") :
-        "必要な欄を入力すると、前回との違いが表示されます。";
-      outlook.replaceChildren(el("h3", "前回との違い"), el("p", hint, "hc-quiet"));
+      outlook.replaceChildren(el("h3", "前回との違い"), readFocus.comparisonHint(issues));
       return;
     }
     const submission = captureSubmission(values());
@@ -4140,6 +4199,25 @@ function rxForm(patientId, record, onSaved, options = {}) {
   }, openLatest, period);
   if (current) {
     const status = confirmation([]);
+    if (status.startPosition) {
+      const row = grid.rows().find(item => item.loadedPosition === status.startPosition);
+      const rp = row && grid.rpOf(row);
+      if (rp && grid.rowsOf(rp).length === 1 && !rp.inputs.started_on.value) {
+        const sameEdition = grid.sameEdition();
+        const valid = grid.changeScope();
+        const jump = el("button", "開始日へ", "button rx-missing-start", {type: "button"});
+        const target = {row, key: row.dataset.key, period: rp};
+        jump.onclick = () => {
+          if (!jump.isConnected || jump.disabled || !valid()) return;
+          if (!sameEdition() || rp.inputs.started_on.value || snapshot() !== baseline) {
+            navigation.explain("処方の版か入力が変わりました。現在の開始日を確認してください。", heading);
+            return;
+          }
+          navigation.move(target);
+        };
+        status.append(jump);
+      }
+    }
     if (status.querySelector("button")) context.insertBefore(after, next);
     after.append(status);
   }
@@ -4342,6 +4420,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         details.push(["調剤資料の関連付け", [`調剤日 ${source.dispensed_on}`, source.source_institution, source.source_department,
           source.read_source_id ? `資料ID ${source.read_source_id}・第${source.version}版` : "撮影した電子お薬手帳QR"].filter(Boolean).join("　")]);
       }
+      if (grid.rpSplit) details.push(...grid.splitEvidence.review());
       grid.instructionReviewFields().forEach((pair, i) => {
         details.push(corrections.field(pair, {kind: "instructions", item: grid.instructions[i]}));
       });
