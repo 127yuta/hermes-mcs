@@ -341,6 +341,28 @@ class CompanionDoseDaysTest(TestCase):
                                  [(day, PM, "schedule_unknown") for day in DAYS[:4]])
                 self.assertIsNone(result["scheduled_dose_count"])
 
+    def test_unknown_phase_uses_a_calendar_window_without_assigning_the_first_dose(self):
+        steps = [dict(quantity=dict(amount=a, unit="錠", basis="product", meaning="single")) for a in ("2", "1")]
+        for details in (dict(pattern="cycle", on_days=1, off_days=1, phase="unknown"),
+                        dict(pattern="cycle", on_days=1, off_days=1, phase="on"),
+                        dict(pattern="alternating", steps=steps), dict(pattern="prn_conditional", condition="発熱時")):
+            for unanchored in (False, True):
+                with self.subTest(details=details, unanchored=unanchored):
+                    rule = _schedule(dict(details, calendar_days=4), 2)
+                    del rule["starts_on"]
+                    if unanchored:
+                        rule["value"]["start_basis"] = "unknown"
+                    prn = details["pattern"] == "prn_conditional"
+                    self.course(rule, b_prn=prn, b_prn_end=None)
+                    self.observe(PM, "自宅", members=[self.a])
+                    result = self.packets()
+                    held = DAYS[int(prn):] if unanchored else DAYS[-4:]
+                    self.assertEqual(self.companions(result), self.expected(()))
+                    self.assertEqual([(r["day"], r["timing"], r["reason"]) for r in result["pending"]],
+                                     [(d, PM, "schedule_unknown") for d in held])
+                    self.assertEqual(result["candidate_packet_count"], 14)
+                    self.assertIsNone(result["scheduled_dose_count"])
+
     def test_ambiguous_duration_does_not_end_at_the_unverified_line_count(self):
         rule = _schedule(dict(pattern="daily", dose_days=14), 2)
         del rule["ends_on"]
