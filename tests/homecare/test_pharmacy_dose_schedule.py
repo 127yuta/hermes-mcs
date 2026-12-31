@@ -763,6 +763,9 @@ class CourseScheduleTests(TestCase):
     def test_seven_days_on_seven_days_off_comment_is_not_counted_as_daily(self):
         self._assert_not_daily("7日服用7日休止")
         self._assert_not_daily("服薬は７日間内服後、７日間休止")
+        for note in ("７日投与７日休み", "７日間服用した後７日間休み", "７日投与７日休薬",
+                     "7日間服用後は7日休止", "7日間服用、次の7日間は休み", "三日間は休薬"):
+            self._assert_not_daily(note)
 
     def test_cycle_notice_must_agree_with_the_confirmed_pattern_for_all_timings(self):
         cycle = _inst(value={"pattern": "cycle", "on_days": 7, "off_days": 7, "phase": "on"})
@@ -810,12 +813,16 @@ class CourseScheduleTests(TestCase):
         self.assertTrue(dose_schedule.fits_calendar_days(dict(row, comment="受付終了"), [], ["morning"], 5))
 
     def test_visit_and_pharmacy_closure_notices_keep_the_daily_schedule(self):
-        for note in ("来週受診", "薬局は7日休み"):
+        for note in ("来週受診", "薬局は7日休み", "薬局は日曜休み", "薬局は1/3まで休み"):
             with self.subTest(note=note):
                 plan = _plan(comment=note)
                 self.assertEqual((plan["status"], plan["planned_doses"]), ("resolved", 7))
 
     def test_stated_finish_date_must_match_the_recorded_end(self):
+        for text in ("1/8終了", "１月８日に終了", "2027-01-08で終了"):
+            with self.subTest(text=text):
+                self.assertIsNone(_plan(comment=text)["planned_doses"])
+                self.assertEqual(_plan(comment=text, ends_on=_day(8))["planned_doses"], 5)
         matched = _plan(comment="1/8で終了", ends_on=_day(8))
         self.assertEqual((matched["status"], matched["planned_doses"], matched["ends_on"]), ("resolved", 5, _day(8)))
         mismatched = _plan(comment="1/8で終了")

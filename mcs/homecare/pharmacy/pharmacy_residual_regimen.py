@@ -159,6 +159,30 @@ def scheduled_lines(rx):
         yield raw
 
 
+def _course_limits(line, period, proposed_days):
+    """手持ち分と今回分は全期間の内訳。短縮時は変更後の行で改めて照合する。"""
+    end = line.get("ended_on") or period.get("ended_on")
+    if end:
+        yield end
+    if rules := line.get("schedule_instructions"):
+        # 薬品行に記載した日が同じでも、適用する指示が最終日を変えることがある。
+        limits = []
+        for _, _, confirmed in expected.split_timing_schedules(rules, expected.line_timings(line)):
+            limits.extend(rule.get("ends_on") or end for rule in confirmed)
+            if not confirmed:
+                limits.append(end)
+        yield max(limits) if limits and all(limits) else None
+    elif not end:
+        yield None
+    if proposed_days:
+        start = line.get("started_on") or period.get("started_on")
+        proposed = prescriptions.period_end(start, proposed_days)
+        if proposed and end and proposed > end:
+            yield proposed
+        elif not proposed and proposed_days > (line.get("days") or 0):
+            yield None
+
+
 def line_day_reason(line, period, proposed_days=None):
     """Check transcription against the same applicable non-daily rules used for conversion."""
     if line.get("unreadable_targets"):
@@ -167,15 +191,7 @@ def line_day_reason(line, period, proposed_days=None):
     target = line.get("paper_target")
     comment = line.get("comment")
     if target or comment:
-        ends = [line.get("ended_on") or period.get("ended_on")]
-        if proposed_days:
-            # 手持ち日数と依頼日数は服用全体の内訳。期間の短縮は実際に変更した行で別に照合する。
-            start = line.get("started_on") or period.get("started_on")
-            proposed = prescriptions.period_end(start, proposed_days)
-            if proposed and ends[0] and proposed > ends[0]:
-                ends.append(proposed)
-            elif not proposed and proposed_days > (line.get("days") or 0):
-                ends.append(None)
+        ends = tuple(_course_limits(line, period, proposed_days))
         if target and paper.has_untranscribed_special_schedule(target, line, [item for item, _ in exceptions],
                                                               slots=expected.resolve_line_timings(line), ends=ends):
             return paper.PAPER_SCHEDULE_UNTRANSCRIBED

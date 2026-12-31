@@ -430,13 +430,16 @@ def _check_supplements(item, direction, checks, reasons, rules, slots):
                 _add(reasons, "supplement_titration_unresolved")
         elif sup["kind"] != "3":  # 隔日は構造化日程と照合する
             text = _supplement_instruction(sup)
-            if sup["kind"] == "5" and rules:
-                # 全期間・全時点を照合できた曜日などだけを外し、併記された時点・回数も確認する。
-                parts = list(schedule_text.clauses(schedule_text.compact_note(text), _parse_daily_text))
-                rest = [part for part in parts if not (
-                    (key := schedule_text.spacing_key(part)) and schedule_text.matches_spacing(key, item, rules, slots))]
-                if len(rest) < len(parts):
-                    text = "、".join(rest)
+            if sup["kind"] == "5":
+                # 期限は期間を解決した後に照合し、併記された時点・回数も確認する。
+                rest = []
+                for part in schedule_text.clauses(schedule_text.compact_note(text), _parse_daily_text):
+                    if stated := schedule_text.stated_end(part):
+                        checks.ends.add(stated)
+                    elif not (rules and (key := schedule_text.spacing_key(part))
+                              and schedule_text.matches_spacing(key, item, rules, slots)):
+                        rest.append(part)
+                text = "、".join(rest)
             checks.check(text, "supplement_non_daily_unresolved", "supplement_conflict", "supplement_daily_unconfirmed")
 
 
@@ -858,7 +861,8 @@ def _checked_interval(line, direction, rules, slots, reasons):
 
 def fits_calendar_days(line, rules, slots, days):
     """剤を分ける前に、確定指示を変えずに短縮後の暦日数に収まるかを調べる。"""
-    if not rules and not line.get("comment"):
+    supplements = (line.get("direction") or {}).get("supplements")
+    if not rules and not line.get("comment") and not supplements:
         return True
     if not 1 <= days <= _MAX_PLAN_DAYS_HARD:
         return False
@@ -870,6 +874,8 @@ def fits_calendar_days(line, rules, slots, days):
         # 追加指示がなくても、備考の期限や周期を短縮だけで取り除かない。
         checks = _TextTimings(slots or (), line.get("per_day"), reasons)
         _check_comment(shortened, slots, checks, reasons, (), ())
+        if supplements:
+            _check_supplements(shortened, line["direction"], checks, reasons, (), slots)
         return checks.matches_end(end) and not reasons
     direction, entry = _direction_and_entry(shortened, reasons)
     _, _, checks, rules = _resolve_timings(dict(shortened, ended_on=end), direction, entry, reasons, rules, ())

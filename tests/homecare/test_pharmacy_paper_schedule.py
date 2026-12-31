@@ -3,12 +3,14 @@ from copy import deepcopy
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from homecare_records import InvalidFields
 from homecare_store import Conflict
 from pharmacy_carryover_evidence import Evidence
 import pharmacy_regular_continuation as continuation
 from pharmacy_residual_adjustments import conversion_courses
 from pharmacy_residuals import _plan, day_reasons
 from pharmacy_rp_split_plan import _amount
+from pharmacy_rp_split_review import _check_shortening
 
 
 HOLD = "paper_schedule_untranscribed"
@@ -93,7 +95,8 @@ class PaperScheduleNoticeTests(TestCase):
         self.assertEqual(day_reasons(rx, proposed_days=14), [HOLD, ""])
 
     def test_unmatched_course_in_a_longer_direction_stays_on_its_own_row(self):
-        for note in ("朝食後7日服用7日休止", "服薬は７日間内服後、７日間休止", "朝食後1/8で終了"):
+        for note in ("朝食後7日服用7日休止", "服薬は７日間内服後、７日間休止", "朝食後1/8で終了",
+                     "7日間服用後は7日休止", "7日間服用、次の7日間は休み"):
             with self.subTest(note=note):
                 self.assertEqual(day_reasons(_rx(note)), [HOLD, ""])
 
@@ -112,6 +115,41 @@ class PaperScheduleNoticeTests(TestCase):
                 self.assertEqual(day_reasons(rx), ["schedule", ""])
         row["comment"] = "1/14で終了"
         self.assertEqual(day_reasons(rx, proposed_days=21), ["schedule", ""])
+
+    def test_an_end_in_the_original_and_the_entered_line_does_not_override_an_instruction(self):
+        rx = _rx("1/10で終了")
+        rx["lines"][0].update(started_on="2027-01-04", ended_on="2027-01-10", days=7, timings=["morning"])
+        rule = dict(kind="schedule", targets=[dict(scope="line", number=1)], status="confirmed",
+                    ends_on="2027-01-12", value=dict(pattern="daily"))
+        rx["instructions"] = [rule]
+        self.assertEqual(day_reasons(rx), [HOLD, ""])
+        rule["ends_on"] = "2027-01-10"
+        self.assertEqual(day_reasons(rx), ["", ""])
+
+    def test_shortening_without_a_period_keeps_the_original_or_supplement_limit(self):
+        for source in ("paper", "supplement"):
+            for note in ("1/31で終了", "1月31日終了", "1/31に終了", "7日間服用した後7日間休み"):
+                with self.subTest(source=source, note=note):
+                    rx = _rx(note)
+                    row = rx["lines"][0]
+                    row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28, timings=["morning"])
+                    if source == "supplement":
+                        del rx["paper_origin"]
+                        row["direction"]["supplements"] = [dict(kind="5", text=note)]
+                    with self.assertRaises(InvalidFields):
+                        _check_shortening(rx, {1: 21}, {1: {}})
+                    _check_shortening(rx, {2: 10}, {2: {}})
+                    if "終了" in note:
+                        supply = dict(started_on="2027-01-11", ended_on="2027-01-31", days=21)
+                        _check_shortening(rx, {1: 21}, {1: {"supply": supply}})
+
+    def test_closure_notices_do_not_hide_a_separate_period_limit(self):
+        for note in ("薬局は1/3まで休み", "薬局は日曜休み"):
+            rx = _rx(note)
+            rx["lines"][0]["comment"] = note
+            self.assertEqual(day_reasons(rx), ["", ""])
+            rx["lines"][0]["comment"] += "、1/20終了"
+            self.assertEqual(day_reasons(rx), ["schedule", ""])
 
     def test_stated_finish_date_source_note_holds_the_untranscribed_drug(self):
         self.assertEqual(day_reasons(_rx("1/8で終了")), [HOLD, ""])
@@ -333,7 +371,15 @@ def test_missing_draft_instructions_without_previous_match():
 
 
 def test_residual_quantity_preserved_without_days_or_end():
-    rx = _rx("休薬")
+    for note in ("休薬", "７日服用７日休止", "1/8で終了"):
+        _check_quantity_only(_rx(note))
+        manual = _rx("")
+        del manual["paper_origin"]
+        manual["lines"][0]["comment"] = note
+        _check_quantity_only(manual)
+
+
+def _check_quantity_only(rx):
     rx.update(institution="", department="", prescriber="", prep_groups=[], mixes=[])
     line = rx["lines"][0]
     line.update(started_on="2027-01-01", drug_name="合成薬A")

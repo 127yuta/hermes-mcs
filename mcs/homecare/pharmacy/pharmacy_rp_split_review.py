@@ -59,6 +59,7 @@ def _check_shortening(rx, days, edits):
     if any(ref["position"] in days for change in medication.dose_changes(rx.get("medication_changes"))
            for ref in _local_refs(change)):
         raise InvalidFields(["rp_split.medication_changes"])
+    targets = paper._paper_targets(rx["paper_origin"], rx["lines"]) if rx.get("paper_origin") else None
     for pos, line in enumerate(rx["lines"], 1):
         if pos not in days:
             continue
@@ -66,6 +67,11 @@ def _check_shortening(rx, days, edits):
             line = {**line, **period}
         slots = expected.line_timings(line)
         rules = {id(rule): rule for _, _, items in expected.timing_schedules(rx, pos, slots) for rule in items}
+        if targets and targets[pos - 1]:
+            end = prescriptions.period_end(line.get("started_on"), days[pos])
+            if paper.has_untranscribed_special_schedule(targets[pos - 1], line, list(rules.values()),
+                                                         slots=slots, ends=(end,)):
+                raise InvalidFields(["rp_split.instructions"])
         if not schedules.fits_calendar_days(line, list(rules.values()), slots, days[pos]):
             raise InvalidFields(["rp_split.instructions"])
 

@@ -30,8 +30,11 @@ _RANGE = rf"{_NUMBER}(?:[〜~−・-]|から){_NUMBER}"
 _WEEK_COUNT = re.compile(r"週に?([1-7])回(.+)")
 _INTERVAL = re.compile(r"([1-9][0-9]?)日(?:ごと|毎)(?:に?(?:服用|内服)(?:する)?)?")
 _CYCLE = re.compile(
-    r"(?<![0-9])([0-9]{1,3})(日|週)間?(?:連続)?(?:服用|服薬|内服)(?:後に?|して|し)?[・、,]?"
-    r"([0-9]{1,3})(日|週)間?(?:休薬|休止|休み|休む)")
+    r"(?<![0-9])([0-9]{1,3})(日|週)間?(?:連続)?(?:服用|服薬|内服|投与)"
+    r"(?:(?:した|の)?(?:後|あと)[には]?|して|し)?[・、,]?"
+    r"([0-9]{1,3})(日|週)間?は?(?:休薬|休止|休み|休む)")
+# 服用期間の直後に限らず、休む期間の明記だけでも連日とは扱わない。
+_REST_SPAN = re.compile(rf"{_NUMBER}(?:日|週)間?は?(?:休薬|休止|休み|休む)")
 _DOSE_RANGE = re.compile(rf"{_RANGE}回")
 _COUNT_LIST = re.compile(rf"(?:週|月)に?{_NUMBER}、{_NUMBER}[回度]")
 _FREQUENCY = re.compile(
@@ -44,11 +47,15 @@ _DAY_INTERVAL = re.compile(
     rf"(?:{_RANGE}|[2-9二三四五六七八九十]|[1-9一二三四五六七八九十][0-9一二三四五六七八九十]{{1,2}})日"
     rf"(?:ごと|毎|に{_NUMBER}回|に[1-9一二三四五六七八九十]度)")
 _DATE_LABEL = re.compile(r"(?:年|交付|処方|調剤|服用)月日(?!曜)")
-_FINISH = r"(?:まで(?:服用|内服)?|で終了)"
+_FINISH = r"(?:まで(?:服用|内服)?|(?:で|に)?終了)"
+_CLOSURE = re.compile(
+    rf"(?:当|調剤)?薬局(?:は|が|の)?(?:{_DAY}|毎週{_DAY}|[0-9]+日間?|"
+    r"(?:[0-9]{4}[-/年])?[0-9]{1,2}[-/月][0-9]{1,2}日?(?:まで|から)?)"
+    r"(?:は|が|の)?(?:お?休み|休業|休局)(?:です)?")
 _END = re.compile(r"(?:(\d{4})[年/])?(\d{1,2})[月/](\d{1,2})日?" + _FINISH)
 _ISO_END = re.compile(r"(\d{4}-\d{2}-\d{2})" + _FINISH)
 _SCHEDULE_CUE = re.compile(
-    r"初日|最終日|[0-9]+(?:月|/|-)[0-9]+日?(?:から|まで|で終了)|(?:服用|内服)休止|"
+    rf"初日|最終日|[0-9]+(?:月|/|-)[0-9]+日?(?:から|{_FINISH})|(?:服用|内服)休止|"
     r"漸減|漸増|休薬|再開|交互|必要時|適宜|疼痛時|頓[服用](?!と別包)")
 
 
@@ -80,7 +87,7 @@ def weekday_key(text):
 
 def clauses(text, daily=None):
     """「月、水、金」や「朝、夕食後」は一つの指示として残し、併記された別の句を分ける。"""
-    parts = iter(part for part in re.split("[、,。;]", text) if part)
+    parts = (part for part in re.split("[、,。;]", text) if part and not _CLOSURE.fullmatch(part))
     current = next(parts, None)
     for part in parts:
         combined = current + "、" + part
@@ -264,7 +271,7 @@ def matches_end(stated, end):
 
 def has_course_limit(text):
     """日程が別の用法に続く場合も、周期や終了日を読み飛ばさない。"""
-    return _CYCLE.search(text) or _ISO_END.search(text) or _END.search(text)
+    return _REST_SPAN.search(text) or _ISO_END.search(text) or _END.search(text)
 
 
 def daily_note_conflict(comment, ends):
@@ -273,8 +280,7 @@ def daily_note_conflict(comment, ends):
         if stated := stated_end(part):
             if not all(matches_end(stated, end) for end in ends):
                 return True
-        elif (has_course_limit(part) or ALTERNATE_DAY.search(part) or has_weekdays(part)
-              or has_frequency(part) or spacing_key(part)):
+        elif other_condition(part, None) or spacing_key(part):
             return True
     return False
 
@@ -283,5 +289,5 @@ def other_condition(text, end):
     """日付欄の印字や受診の連絡は日程とみなさない。"""
     if stated := stated_end(text):
         return not matches_end(stated, end)
-    return (STOP.search(text) or _SCHEDULE_CUE.search(text) or ALTERNATE_DAY.search(text) or _CYCLE.search(text)
-            or has_weekdays(text) or has_frequency(text))
+    return (STOP.search(text) or _SCHEDULE_CUE.search(text) or ALTERNATE_DAY.search(text)
+            or has_course_limit(text) or has_weekdays(text) or has_frequency(text))
