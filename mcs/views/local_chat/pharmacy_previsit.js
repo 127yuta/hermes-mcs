@@ -644,9 +644,13 @@ function visitPrescriptionSheet(rx) {
         const record = jump.closest(".visit-run-record");
         const box = record?.querySelector(".visit-residuals");
         if (!box) return;
+        // 残薬の質問の行など、間にある折りたたみも開かないと数量欄は見えず、狭い画面では表示も切り替わらない。
         if (!box.open) box.open = true;
+        for (let up = box.parentElement; up; up = up.parentElement)
+          if (up.tagName === "DETAILS" && !up.open) up.open = true;
         // 計数欄は詳細を開いてから非同期に読み込まれる。現れるまで待って数量欄へ移動する。
-        for (let waited = 0; waited < 50; waited++) {
+        let found = false;
+        for (let waited = 0; waited < 50 && !found; waited++) {
           await new Promise(resolve => setTimeout(resolve, 100));
           if (!box.isConnected) return;
           const counter = [...box.querySelectorAll(".residual-counter")]
@@ -655,9 +659,16 @@ function visitPrescriptionSheet(rx) {
             const input = counter.querySelector('[name="quantity"]');
             input?.scrollIntoView?.({block: "nearest", inline: "nearest"});
             input?.focus();
-            return;
+            found = true;
+            break;
           }
-          if (box.querySelector(".hc-caution, .state-note")) return;
+          // 読み込み中の表示（読み込んでいます…）は打ち切らない。読み込みの失敗だけ待つのをやめる。
+          if (box.querySelector(".hc-caution, .read-problem")) break;
+        }
+        if (!found) {
+          // その薬が直近の処方にないなど計数の対象にない時は、少なくとも計数の一覧自体へ移動する。
+          box.querySelector("summary")?.scrollIntoView?.({block: "nearest"});
+          box.querySelector("summary")?.focus?.();
         }
       }});
     row.children[row.children.length - 1].append(el("div", null, "rx-residual-jump-cell", jump));
