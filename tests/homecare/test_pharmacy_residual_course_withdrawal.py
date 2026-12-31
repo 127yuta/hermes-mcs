@@ -163,6 +163,72 @@ class ResidualCourseWithdrawal(TestCase):
                 self.use_and_check({"used_quantity": 14}, 14, 7, use.NO_DATES)
 
 
+    # ---- 終了した照会の後の、次の回答と通常の訂正 ----
+    def close(self, how):
+        """回答済みの照会を、撤回か「採用しない」の確定で終える。処方は変えない。"""
+        if how == "withdraw":
+            self.withdraw()
+        else:
+            self.ok("薬剤師", "inquiry.resolve", {
+                "id": self.inquiry["inquiry_id"], "expected_version": self.inquiry["version"], "status": "rejected"})
+
+    def test_a_new_answer_after_moving_the_start_date_keeps_the_chosen_periods(self):
+        """A の開始日だけを1/5に直してから照会を終える。次の回答の選択は、前の照会と競合しない。"""
+        start, end, short_end = "2027-01-05", "2027-02-01", "2027-01-25"
+        shortened = {"started_on": start, "ended_on": short_end, "days": 21}
+        expected = {"shorten": {"course": shortened, "supply": shortened},
+                    "residual_first": {"course": {"started_on": start, "ended_on": end, "days": 28},
+                                       "supply": {"started_on": "2027-01-12", "ended_on": end, "days": 21}}}
+        for names, how, action in ((n, h, a) for n in ((A,), (A, B)) for h in ("withdraw", "rejected")
+                                   for a in expected):
+            with self.subTest(drugs=len(names), close=how, action=action):
+                self.setUp()
+                self.register(*names)
+                self.answer_21_days(A)
+                a, *others = self.stored()["lines"]
+                moved = self.correct([_line(a, 1, started_on=start, ended_on=end),
+                                      *(_line(row, 2) for row in others)])["lines"][0]
+                self.assertEqual((moved["days"], moved["started_on"], moved["ended_on"]), (28, start, end))
+                self.close(how)
+                self.confirm_current()
+                self.answer_21_days(A)
+                shown = self.course(1)
+                self.assertEqual((shown["status"], shown["on_hand_days"], shown["periods"]),
+                                 ("proposed", 7, expected), shown["reason"])
+                target, spec, answer = self.split([self.choice(1, action)])
+                self.assertIsNone(answer["error"], answer)
+                body = {**target, "rp_split": spec,
+                        "values": {key: answer["plan"][key] for key in ("lines", "prep_groups", "mixes")}}
+                body["expected_digest"] = self.reading("薬剤師", "prescription.preview", body)["digest"]
+                self.ok("薬剤師", "prescription.update", body)
+                seen = self.evidence()
+                decision = self.decisions(seen).get(1, {})
+                self.assertEqual((decision.get("status"), decision.get("reason"), decision.get("action")),
+                                 ("selected", None, action))
+                planned, supply = seen["lines"][0], self.stored()["lines"][0]
+                course = expected[action]["course"]
+                self.assertEqual((planned["planned_days"], planned["started_on"], planned["ended_on"]),
+                                 (course["days"], course["started_on"], course["ended_on"]))
+                self.assertEqual({key: supply[key] for key in ("days", "started_on", "ended_on")},
+                                 expected[action]["supply"])
+
+    def test_a_correction_to_21_days_after_closing_at_28_does_not_offer_14_days(self):
+        """28日のまま照会を終え、次の回答を受けずに通常の訂正で21日にした場合も、手持ちを重ねて引かない。"""
+        for names, how, confirmed in ((n, h, c) for n in ((A,), (A, B)) for h in ("withdraw", "rejected")
+                                      for c in (False, True)):
+            with self.subTest(drugs=len(names), close=how, confirmed=confirmed):
+                self.setUp()
+                self.register(*names)
+                self.answer_21_days(A)
+                self.close(how)
+                self.assertEqual(self.stored(), self.rx)
+                a, *others = self.stored()["lines"]
+                saved = self.correct([_line(a, 1, days=21, ended_on=SHORT_END), *(_line(row, 2) for row in others)])
+                self.assertEqual((saved["lines"][0]["days"], saved["lines"][0]["ended_on"]), (21, SHORT_END))
+                if confirmed:
+                    self.confirm_current()
+                self.assert_held()
+
 for _name in SHARED:
     setattr(ResidualCourseWithdrawal, _name, getattr(partition.ResidualCoursePartition, _name))
 for _name in USE_SHARED:
