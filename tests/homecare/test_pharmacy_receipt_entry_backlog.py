@@ -1,10 +1,13 @@
 """入力担当の受取残件の合成検査: 担当・再照合・ページ・版を受取ID単位で確かめる。"""
+import time
+
 import pytest
 
 import homecare_links
 import homecare_records
 import homecare_testkit as kit
 import homecare_visits
+from homecare_store import Conflict
 import pharmacy_api
 import pharmacy_episodes as episodes
 import pharmacy_prescriptions as prescriptions
@@ -186,6 +189,14 @@ def test_page_order_scope_auth_revision_and_constant_query_count(world):
     assigned = read(db, clerk)
     assert assigned["items"][49]["assignment"] == "mine"
     assert assigned["history_revision"] != unassigned["history_revision"]
+    mine = read(db, clerk, {"assignment": "mine"})
+    assert [row["receipt_id"] for row in mine["items"]] == [boundary["receipt_id"]]
+    assert mine["counts"]["receipts"] == assigned["counts"]["receipts"]
+    no_visit = read(db, clerk, {"assignment": "no_visit"})
+    assert len(no_visit["items"]) == 50 and not no_visit["more"]
+    assert read(db, clerk, {"assignment": "unassigned"})["items"] == []
+    with pytest.raises(ValueError, match="bad_request"):
+        read(db, clerk, {"assignment": "unexpected"})
 
     rx = prescription(db, actor, patient)
     linked_last = link(db, actor, last, rx["prescription_id"])
@@ -209,3 +220,67 @@ def test_page_order_scope_auth_revision_and_constant_query_count(world):
         read(db, clerk)
     homecare_records.update(db, "staff", clerk, {"active": True}, expected_version=2, actor=actor, registry=kit.REGISTRY)
     assert boundary["receipt_id"] in {row["receipt_id"] for row in read(db, clerk)["items"]}
+
+
+def create_linked(db, actor, patient, receipt, suffix, **extra):
+    key = str(int(time.time() * 1000)) + "-synthetic-" + suffix + "-receipt-link"
+    return pharmacy_api.write(db, "prescription.create", {
+        "values": {"patient_id": patient, "issued_on": DAY, "received_at": receipt["received_at"],
+                   "lines": [line("合成薬A", days=7)]},
+        "request_key": key, "receipt": receipt["receipt_id"], "expected_receipt_version": receipt["version"],
+        **extra}, actor=actor, registry=kit.REGISTRY)
+
+
+def test_prescription_create_links_the_origin_receipt_atomically_and_replays_without_duplicates(world):
+    db, actor, clerk, _other_staff, patient, _other_patient = world
+    first = record(db, actor, patient)
+    second = record(db, actor, patient, at="2026-12-10T09:05")
+    def counts():
+        return tuple(db.execute("SELECT count(*) FROM " + table).fetchone()[0]
+                     for table in ("pharmacy_prescriptions", "pharmacy_rx_receipts", "audit_events"))
+
+    with pytest.raises(homecare_records.InvalidFields) as missing_key:
+        pharmacy_api.write(db, "prescription.create", {
+            "values": {"patient_id": patient, "issued_on": DAY, "lines": [line("合成薬A", days=7)]},
+            "receipt": first["receipt_id"], "expected_receipt_version": first["version"]}, actor=clerk)
+    assert getattr(missing_key.value, "fields", None) == ["request_key"]
+    before = counts()
+    malformed_key = str(int(time.time() * 1000)) + "-synthetic-malformed"
+    with pytest.raises(homecare_records.InvalidFields) as malformed:
+        pharmacy_api.write(db, "prescription.create", {
+            "values": {"patient_id": patient, "issued_on": DAY, "lines": [line("合成薬A", days=7)]},
+            "request_key": malformed_key, "receipt": 0, "expected_receipt_version": first["version"]}, actor=clerk, registry=kit.REGISTRY)
+    assert getattr(malformed.value, "fields", None) == ["receipt"]
+    assert counts() == before
+
+    first_key = str(int(time.time() * 1000)) + "-synthetic-first-receipt-link"
+    saved_answer = create_linked(db, clerk, patient, first, "unused", request_key=first_key)
+    saved = saved_answer["record"]
+    linked = saved_answer["linked_receipt"]
+    assert (linked["receipt_id"], linked["patient_id"], linked["prescription_id"], linked["version"]) == (
+        first["receipt_id"], patient, saved["prescription_id"], first["version"] + 1)
+    assert linked["received_at"] == first["received_at"] == saved["received_at"]
+    stored = db.execute("SELECT prescription_id,version FROM pharmacy_rx_receipts WHERE receipt_id=?",
+                        (first["receipt_id"],)).fetchone()
+    assert tuple(stored) == (saved["prescription_id"], first["version"] + 1)
+    assert all(row["receipt_id"] != first["receipt_id"] for row in read(db, clerk)["items"])
+    assert [row["receipt_id"] for row in read(db, clerk)["items"]] == [second["receipt_id"]]
+
+    replayed = create_linked(db, clerk, patient, first, "unused", request_key=first_key)
+    assert replayed == saved_answer
+    prescription_count = db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0]
+    assert prescription_count == 1
+    with pytest.raises(Conflict, match="version_conflict"):
+        create_linked(db, clerk, patient, first, "second")
+    assert db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == prescription_count
+    with pytest.raises(Conflict, match="bad_transition"):
+        create_linked(db, clerk, patient, first, "linked-current", expected_receipt_version=first["version"] + 1)
+    assert db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == prescription_count
+
+    with pytest.raises(Conflict, match="version_conflict"):
+        create_linked(db, clerk, patient, second, "stale", expected_receipt_version=second["version"] + 1)
+    assert db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == prescription_count
+    row = db.execute("SELECT prescription_id,version FROM pharmacy_rx_receipts WHERE receipt_id=?",
+                     (second["receipt_id"],)).fetchone()
+    assert tuple(row) == (None, second["version"])
+    assert second["receipt_id"] in {row["receipt_id"] for row in read(db, clerk)["items"]}

@@ -3789,6 +3789,7 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
 @media (max-width: 699px) {
   .hc-phone-only { display: inline-block; }
   .rx-create-entry { display: none; }
+  .rx-create-entry-mobile { display: inline-flex; }
   .rx-mobile-note { display: block; }
   .hc-form, .hc-group-fields { grid-template-columns: 1fr; }
   .hc-inline input:where(:not([type="checkbox"], [type="radio"])) { flex: 1 1 10rem; width: auto; }
@@ -6947,15 +6948,21 @@ body:has(> .visit-audio-band:not([hidden])) .profile-fields :is(input, textarea,
 /* The today board: visits, the work left and what is finished. One column on a phone, two beside each other when wide. */
 .today-board { grid-column: 1 / -1; min-width: 0; display: grid; gap: var(--space-12) var(--space-16); grid-template-columns: minmax(0, 1fr); align-items: start; }
 .today-board-part, .today-board-finished { min-width: 0; padding: var(--space-8) var(--space-12); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
-.today-board-part h3, .today-work-list h4 { margin: 0 0 var(--space-4); }
+.today-board-part h3, .today-work-list h4, .today-receipt-list h4 { margin: 0 0 var(--space-4); }
 .today-board-part > .record-result:empty { display: none; }
 .today-work-lists { display: grid; gap: var(--space-12); }
-.today-work-list:empty { display: none; }
+.today-work-list:empty, .today-receipt-list:empty { display: none; }
 .today-work-filters { display: flex; flex-wrap: wrap; gap: var(--space-6); margin-bottom: var(--space-6); }
 .today-work-filters .chip-filter { min-height: var(--size-44); }
 .care-records .today-board-row:has(> .today-board-name) { padding-block: var(--space-6); }
 .today-board-name time { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
 .today-board-row small { color: var(--ink-2); }
+.rx-entry-backlog-today { display: grid; gap: var(--space-6); padding-block: var(--space-6); border-top: 1px solid var(--line); }
+.rx-entry-backlog-today .rx-entry-backlog-open { display: grid; justify-items: start; gap: var(--space-2); min-height: var(--size-44); text-align: start; }
+.rx-entry-backlog-today .rx-entry-backlog-open small { display: block; color: inherit; opacity: .88; }
+.receipt-entry-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6) var(--space-12); margin-top: var(--space-8); }
+.receipt-entry-actions > div { min-width: 0; }
+.receipt-entry-actions > div:has(.hc-adder:not([hidden]):not(:empty)) { flex-basis: 100%; }
 .today-board-row .card-actions .button, .today-board-more { min-height: var(--size-44); }
 .today-board-finished > summary { min-height: var(--size-44); display: list-item; align-content: center; cursor: pointer; font-weight: 700; }
 @container today-board (min-width: 57rem) {

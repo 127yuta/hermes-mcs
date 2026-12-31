@@ -500,7 +500,7 @@ function showPharmacyOfficeScreen(options = {}) {
   shell.heading("薬局の確認", "事業所全体");
   const page = el("div");
   if (hc.scope !== "all") page.append(el("p", "この画面は事業所全体の記録です。選んだ患者の範囲の外の行は「全体に切り替えて開く」から開けます。", "hc-note"));
-  page.append(...overdueCard(current), holidayPrepCard(current, options), careHoldsCard(current), pharmacyReceipts(null, current),
+  page.append(...overdueCard(current), holidayPrepCard(current, options), careHoldsCard(current), pharmacyReceipts(null, current, options),
     missingStartsCard(current), usageReviewCard(current), contactDocRedeliveryCard(current, api, coopScopedOpen));
   if ((hc.resident ? hc.staffAdmin === true : staffCanManage()) && hc.actor && hc.officeWide) page.append(rxEntryStatsCard(current));
   hcMain(page);

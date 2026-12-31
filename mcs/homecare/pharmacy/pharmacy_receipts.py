@@ -257,10 +257,14 @@ def entry_backlog(db, params, *, allowed, actor_context):
     if session.get("auth_method") != "session" or not positive(session.get("staff_id")):
         raise ValueError("auth_required")
     actor = session["staff_id"]
-    if set(params) - {"actor", "offset"}:
+    if set(params) - {"actor", "offset", "assignment"}:
         raise ValueError("bad_request")
     if "actor" in params and record_id(params["actor"]) != actor:
         raise ValueError("auth_required")
+    assignment_filter = params.get("assignment")
+    assignments = {"mine", "other_staff", "unassigned", "assignment_conflict", "no_visit", "no_work", "unknown"}
+    if assignment_filter is not None and assignment_filter not in assignments:
+        raise ValueError("bad_request")
     require_actor(db, actor)
     offset = page_offset(params)
     clause, args = homecare_links.scope_clause(db, allowed, "r.patient_id")
@@ -290,7 +294,8 @@ def entry_backlog(db, params, *, allowed, actor_context):
               "voided_prescription": sum(row["match"] == "voided_prescription" for row in classified)}
     for assignment in ("mine", "other_staff", "unassigned", "assignment_conflict", "no_visit", "no_work", "unknown"):
         counts[assignment] = sum(row["assignment"] == assignment for row in classified)
-    return {"items": classified[offset:offset + 50], "more": offset + 50 < len(classified), "limit": 50,
+    filtered = [row for row in classified if assignment_filter is None or row["assignment"] == assignment_filter]
+    return {"items": filtered[offset:offset + 50], "more": offset + 50 < len(filtered), "limit": 50,
             "counts": counts, "history_revision": _backlog_revision(rows, work_rows, candidate_episodes)}
 
 
