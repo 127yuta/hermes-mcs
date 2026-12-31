@@ -139,7 +139,8 @@ function checkFinding(item, data, reload, saved, filters) {
   const days = [...new Set(visits.map(row => row.visit_date))];
   if (days.every(Boolean) && (days.length === 1 || (item.rule === "staff_time_overlap" && days.length === 2))) {
     const current = careScopeGuard();
-    const checkReturn = {current, filters: {...filters}};
+    const checkReturn = {current, filters: {...filters}, label: "予定チェックに戻る",
+      open: () => setScreen("office", {section: "checks", checkReturn})};
     for (const day of days) {
       const label = days.length === 1 ? "この日の訪問を見る" : dayLabel(day) + "の訪問を見る";
       const rows = visits.filter(row => row.visit_date === day);

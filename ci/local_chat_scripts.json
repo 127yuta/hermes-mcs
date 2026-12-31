@@ -4928,7 +4928,9 @@
     "gridCardButton",
     "gridVisitTime",
     "heldVisitStaff",
+    "isCalendarDay",
     "keepRoundActuals",
+    "matchDayRound",
     "matchDayVisit",
     "meetingCard",
     "meetingKindName",
@@ -4939,7 +4941,9 @@
     "moveValues",
     "moveWhen",
     "offerScheduleReturn",
+    "openDayVisit",
     "periodVisitDays",
+    "readDayVisit",
     "readVisitPeriod",
     "residentNamer",
     "revealTimeCell",
@@ -6594,13 +6598,11 @@
      "setScreen",
      "visitWhen"
     ],
-    "app_runtime.js": [
-     "api"
-    ],
     "record_forms.js": [
      "canWriteNonclinical"
     ],
     "schedule.js": [
+     "readDayVisit",
      "visitActionLabel"
     ],
     "homecare.js": [
