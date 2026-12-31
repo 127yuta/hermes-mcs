@@ -1989,6 +1989,66 @@ class TestMedicationChanges(TestCase):
         assert w.regular("2027-01-09")[0]["positions"] == []
         assert w.regular("2027-01-11")[0]["positions"] == [1]
 
+    def test_late_stop_withdrawal_and_restart_keep_each_original_across_corrections(self):
+        w = self.w
+        old = w.create("2026-12-07", [_drug("A", amount="2"), _drug("C", 2)])
+        rx, question = _answered_resume(w, old)
+        # 再開を先に記録し、発効日がそれより前の中止を別の処方で登録する。
+        stop = w.create("2027-01-05", [_drug("B")], kind="temporary", changes=[_item("stop", previous=_ref(old))])
+        day = "2027-01-09"
+        earlier = w.detail(old, "2027-01-05")["events"]
+        assert [(e["item"]["relation"], e["timings"]["morning"]["state"]) for e in earlier] == [
+            ("stop", "future"), ("resume", "future")]
+        stopped, resumed = w.detail(old, day)["events"]
+        assert stopped["timings"]["morning"] == {"state": "superseded", "applies": "none"}
+        assert resumed["timings"]["morning"] == {"state": "active", "applies": "after"}
+
+        removal = [{"number": 1, "reason": "correction"}]
+        clash = w.update(stop, medication_changes=[_item("stop", previous=_ref(old), start=day)], medication_withdrawals=removal)
+        both = w.detail(old, day)["events"]
+        assert {e["item"]["relation"] for e in both} == {"stop", "resume"}
+        assert all(e["timings"]["morning"] == {"state": "conflict", "applies": "review"} for e in both)
+        assert w.regular(day)[0]["positions"] == []
+        clear = w.update(clash, medication_changes=[], medication_withdrawals=removal)
+        assert w.detail(clear, day)["withdrawals"] == [dict(removal[0], version=v) for v in (1, 2)]
+        event, = w.detail(old, day)["events"]
+        assert event["timings"]["morning"] == {"state": "active", "applies": "after"}
+        assert w.regular(day)[0]["positions"] == [1]
+
+        w.write("inquiry.answer", {"id": question, "expected_version": 3, "answered_at": "2027-01-04T11:00",
+                                   "answer": "合成の訂正", "answer_source": "電話", "reason": "記載訂正"})
+        assert w.detail(rx, day)["events"][0]["issues"] == ["reason_unavailable"]
+        assert w.regular(day)[0]["positions"] == []
+        restart = _item("resume", role="continue", previous=_ref(old), start="2027-01-11")
+        first = w.update(rx, medication_changes=[restart], medication_withdrawals=removal)
+        earlier_day = "2027-01-10"
+        assert w.regular(earlier_day)[0]["positions"] == []
+        revised = w.update(first, medication_changes=[dict(restart, starts_on=earlier_day)], medication_withdrawals=removal)
+        assert w.regular(earlier_day)[0]["positions"] == [1]
+        moved_item = dict(restart, position=2, starts_on=earlier_day)
+        moved = w.update(revised, lines=[_drug("Z"), _drug("A", 2)], prep_groups=[], mixes=[], medication_changes=[moved_item])
+        assert w.regular(earlier_day)[0]["positions"] == [1, 2]
+        assert [r["version"] for r in w.detail(moved, earlier_day)["withdrawals"]] == [2, 3]
+
+        edited = w.update(old, lines=[_drug("C"), _drug("A", 2, amount="2")], prep_groups=[], mixes=[])
+        changed, = w.detail(moved, earlier_day)["events"]
+        assert changed["issues"] == ["previous_changed"]
+        before = changed["before"]
+        assert (before["version"], before["position"], before["line"]["dosage"]["amount"]) == (1, 1, "2")
+        assert w.regular(earlier_day)[0]["positions"] == [1]
+        relinked = w.update(moved, medication_changes=[dict(moved_item, previous=_ref(edited, 2))], medication_withdrawals=removal)
+        final = w.detail(relinked, earlier_day)
+        assert [r["version"] for r in final["withdrawals"]] == [2, 3, 5]
+        assert final["events"][0]["timings"]["morning"] == {"state": "active", "applies": "after"}
+        assert w.regular(earlier_day)[0]["positions"] == [1, 2]
+        for record, start, position, previous in ((rx, day, 1, _ref(old)), (first, "2027-01-11", 1, _ref(old)),
+                                                 (revised, earlier_day, 1, _ref(old)), (moved, earlier_day, 2, _ref(old)),
+                                                 (relinked, earlier_day, 2, _ref(edited, 2))):
+            snapshot = w.detail(record, earlier_day)
+            assert snapshot["historical"] == (record is not relinked)
+            item = snapshot["events"][0]["item"]
+            assert (item["starts_on"], item["position"], item["previous"]) == (start, position, previous)
+
     def test_reorder_correct_withdraw_and_recover_original_version(self):
         w = self.w
         rx = _timeline(w, "E05")
