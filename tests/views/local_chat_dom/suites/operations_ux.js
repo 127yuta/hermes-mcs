@@ -2766,11 +2766,12 @@ async function checkNotificationOperationsScreen() {
 
     // operationsGet uses workspaceFetch (sends X-MCS-CSRF in resident mode) and showOperations renders holds for admins.
     const fetched = [];
-    let failRequests = false, returnMissing = false;
+    let failRequests = false, returnMissing = false, waitRequests = null;
     run("hc.staffAdmin = true");
     sandbox.fetch = async (route, options = {}) => {
       fetched.push({route, headers: options.headers || {}});
       if (route.startsWith("api/ops/requests-all")) {
+        if (waitRequests) await waitRequests;
         if (failRequests) return reply({error: "result_unavailable"}, false, 503);
         const qs = new URLSearchParams(route.split("?")[1] || "");
         const items = returnMissing ? [] : [
@@ -2899,6 +2900,49 @@ async function checkNotificationOperationsScreen() {
     await tick();
     assert.match(content(document.activeElement), /元の依頼は現在の条件の一覧に見つかりませんでした/);
     returnMissing = false;
+
+    // Starting to edit filters while the return list is still loading must not lose focus when load() finishes.
+    let releaseReturnLoad;
+    waitRequests = new Promise(resolve => {releaseReturnLoad = resolve;});
+    document.activeElement = document.body;
+    const loadingReturn = run("showOperations")({
+      opsReturn: {tab: "requests", scope: "mine", user: home.user, actor: home.actor,
+        readOnly: false, enabled: true, filter: {status: "active", mine: false, assignee: "合成 担当A"},
+        requestId: 502, projectId: 202},
+    });
+    await tick();
+    const liveForm = run("hc.page").querySelector(".ops-requests-filter");
+    const liveAssignee = find(liveForm, node => node.tagName === "input" && node.type !== "checkbox");
+    liveAssignee.focus();
+    liveAssignee.value = "合成 担当B";
+    liveAssignee.oninput();
+    releaseReturnLoad();
+    waitRequests = null;
+    await loadingReturn;
+    await tick();
+    assert.equal(document.activeElement, liveAssignee,
+      "completing opsReturn load must not steal focus after the operator started editing the filter");
+    assert.equal(liveAssignee.value, "合成 担当B");
+    assert.match(run("hc.page").querySelector(".ops-filter-state").textContent, /条件を変更しています/);
+    const markedRow = run("hc.page").querySelectorAll(".request-row").find(node => node.dataset.requestId === "502");
+    assert.ok(markedRow?.classList.contains("register-search-hit"), "the returned row stays visually marked even when focus is not stolen");
+
+    // Scrolling or interacting while loading also prevents stealing focus back to the returned row.
+    waitRequests = new Promise(resolve => {releaseReturnLoad = resolve;});
+    document.activeElement = document.body;
+    const loadingScroll = run("showOperations")({
+      opsReturn: {tab: "requests", scope: "mine", user: home.user, actor: home.actor,
+        readOnly: false, enabled: true, filter: {status: "active", mine: false, assignee: "合成 担当A"},
+        requestId: 502, projectId: 202},
+    });
+    await tick();
+    for (const handler of [...(listeners.wheel || [])]) handler({type: "wheel", target: document.body});
+    releaseReturnLoad();
+    waitRequests = null;
+    await loadingScroll;
+    await tick();
+    assert.equal(document.activeElement, document.body,
+      "scrolling during opsReturn load must not pull focus back to the returned request row");
 
     // Staff switch invalidates any mounted return banner and ignores stale opsReturn from another operator.
     const previousUser = home.user;

@@ -265,6 +265,7 @@ function opsRequestsAllCard(current, returnTarget = null) {
   const box = el("div");
   const inScope = careScopeGuard();
   let turn = 0;
+  let filterEdits = 0;
   let applied = null;
   let pendingReturn = returnTarget?.requestId != null
     ? {requestId: returnTarget.requestId, projectId: returnTarget.projectId}
@@ -297,12 +298,17 @@ function opsRequestsAllCard(current, returnTarget = null) {
       filterState.textContent = `条件を変更しています。「絞り込んで表示」を押すと更新します（表示中: ${shown}）。`;
     }
   };
-  status.onchange = updateFilterState;
+  status.onchange = () => {
+    filterEdits++;
+    updateFilterState();
+  };
   assignee.oninput = () => {
+    filterEdits++;
     if (!mine.checked) savedAssignee = assignee.value;
     updateFilterState();
   };
   mine.onchange = () => {
+    filterEdits++;
     if (mine.checked) {
       savedAssignee = assignee.value;
       assignee.disabled = true;
@@ -320,57 +326,72 @@ function opsRequestsAllCard(current, returnTarget = null) {
     const requested = currentFilter();
     const targetReturn = pendingReturn;
     pendingReturn = null;
+    const editTurn = filterEdits;
+    const origin = document.activeElement;
+    const alreadyInFilter = Boolean(origin && origin !== document.body && form.contains(origin));
+    const finishFocus = targetReturn && !alreadyInFilter ? watchActionFocus(origin, {reading: true}) : null;
+    let focusSettled = false;
+    const settleFocus = () => {
+      if (!finishFocus || focusSettled) return false;
+      focusSettled = true;
+      return finishFocus();
+    };
     box.replaceChildren(el("p", "依頼を読み込んでいます…", "hc-quiet", {role: "status"}));
     const params = new URLSearchParams();
     if (requested.status) params.set("status", requested.status);
     if (requested.mine) params.set("mine", "1");
     else if (requested.assignee) params.set("assignee", requested.assignee);
     params.set("limit", "100");
-    let data;
-    try {data = await operationsGet(`api/ops/requests-all?${params}`);}
-    catch (error) {
+    try {
+      let data;
+      try {data = await operationsGet(`api/ops/requests-all?${params}`);}
+      catch (error) {
+        if (turn !== now || !current() || !inScope() || !box.isConnected) return;
+        if (targetReturn) pendingReturn = targetReturn;
+        // operationsGet errors carry internal codes as their message; show the reader-facing text.
+        box.replaceChildren(readProblem("依頼の一覧を読み込めませんでした。", {message: operationErrorText(error)}, load));
+        return;
+      }
       if (turn !== now || !current() || !inScope() || !box.isConnected) return;
-      if (targetReturn) pendingReturn = targetReturn;
-      // operationsGet errors carry internal codes as their message; show the reader-facing text.
-      box.replaceChildren(readProblem("依頼の一覧を読み込めませんでした。", {message: operationErrorText(error)}, load));
-      return;
-    }
-    if (turn !== now || !current() || !inScope() || !box.isConnected) return;
-    applied = requested;
-    updateFilterState();
-    const items = (data.items || []).filter(item => Number.isSafeInteger(item.project_id) && item.request_id != null);
-    const nodes = [];
-    let matchedRow = null;
-    if (!items.length) nodes.push(el("p", "この条件の依頼はありません。", "hc-quiet"));
-    for (const item of items) {
-      const row = opsRequestAllRow(item, returnContext);
-      if (targetReturn && item.request_id === targetReturn.requestId && item.project_id === targetReturn.projectId) {
-        matchedRow = row;
+      applied = requested;
+      updateFilterState();
+      const items = (data.items || []).filter(item => Number.isSafeInteger(item.project_id) && item.request_id != null);
+      const nodes = [];
+      let matchedRow = null;
+      if (!items.length) nodes.push(el("p", "この条件の依頼はありません。", "hc-quiet"));
+      for (const item of items) {
+        const row = opsRequestAllRow(item, returnContext);
+        if (targetReturn && item.request_id === targetReturn.requestId && item.project_id === targetReturn.projectId) {
+          matchedRow = row;
+        }
+        nodes.push(row);
       }
-      nodes.push(row);
-    }
-    if (data.truncated) nodes.push(el("p", "100件を超えたため一部だけ表示しています。状態や担当で絞り込んでください。", "state-note"));
-    let focusTarget = null;
-    if (targetReturn) {
-      if (matchedRow) {
-        matchedRow.classList.add("register-search-hit");
-        matchedRow.querySelector(".request-head")?.append(el("span", "元の依頼", "hit-reason"));
-        matchedRow.tabIndex = -1;
-        focusTarget = matchedRow;
-      } else {
-        const missing = el("p", data.truncated
-          ? "元の依頼は先頭100件の範囲に見つかりませんでした。状態や担当で絞り込んで確認してください。"
-          : "元の依頼は現在の条件の一覧に見つかりませんでした。状態が変わった可能性があります。",
-        "state-note", {role: "status"});
-        missing.tabIndex = -1;
-        nodes.unshift(missing);
-        focusTarget = missing;
+      if (data.truncated) nodes.push(el("p", "100件を超えたため一部だけ表示しています。状態や担当で絞り込んでください。", "state-note"));
+      let focusTarget = null;
+      if (targetReturn) {
+        if (matchedRow) {
+          matchedRow.classList.add("register-search-hit");
+          matchedRow.querySelector(".request-head")?.append(el("span", "元の依頼", "hit-reason"));
+          matchedRow.tabIndex = -1;
+          focusTarget = matchedRow;
+        } else {
+          const missing = el("p", data.truncated
+            ? "元の依頼は先頭100件の範囲に見つかりませんでした。状態や担当で絞り込んで確認してください。"
+            : "元の依頼は現在の条件の一覧に見つかりませんでした。状態が変わった可能性があります。",
+          "state-note", {role: "status"});
+          missing.tabIndex = -1;
+          nodes.unshift(missing);
+          focusTarget = missing;
+        }
       }
-    }
-    box.replaceChildren(...nodes);
-    if (focusTarget && box.isConnected) {
-      focusTarget.focus({preventScroll: true});
-      focusTarget.scrollIntoView({block: "center", inline: "nearest"});
+      box.replaceChildren(...nodes);
+      const canFocus = settleFocus();
+      if (focusTarget && box.isConnected && canFocus && filterEdits === editTurn) {
+        focusTarget.focus({preventScroll: true});
+        focusTarget.scrollIntoView({block: "center", inline: "nearest"});
+      }
+    } finally {
+      settleFocus();
     }
   };
   form.onsubmit = event => {event.preventDefault(); pendingReturn = null; load();};
