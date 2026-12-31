@@ -796,8 +796,8 @@ async function checkCoopFourthNotice() {
         }
         if (kind === "hc/pharmacy/cooperation/cases") {
           return params.status === "requested"
-            ? {items: [{case_id: 3, patient_id: 1, patient_name: "合成 花子", status: "requested", requested_at: "", reason: "合成の代行依頼"}], more: false}
-            : {items: [], more: false};
+            ? {history_revision: "stable", items: [{case_id: 3, patient_id: 1, patient_name: "合成 花子", status: "requested", requested_at: "", reason: "合成の代行依頼"}], more: false}
+            : {history_revision: "stable", items: [], more: false};
         }
         if (kind === "hc/pharmacy/cooperation/events/unlinked") {
           if (unlinkedError) throw unlinkedError;
@@ -847,7 +847,7 @@ async function checkCoopFourthNotice() {
           const items = [caseRow(status === "requested" ? 1 : 2, status)];
           if (status === (moved ? "accepted" : "requested")) items.push(caseRow(3, status));
           if (!failed && status === "requested") moved = true; // moves between the two initial reads
-          return {items, more: false};
+          return {items, more: false, history_revision: "stable"};
         };
         await open();
         if (failed) {
@@ -868,13 +868,72 @@ async function checkCoopFourthNotice() {
         assert.match(content(main), /合成案件1[\s\S]*合成案件2/);
       }
 
+      // Accepted was read before the move, requested afterwards. Neither response contains the case.
+      // The same split can recur during the retry, so never turn the two empty pages into a zero.
+      for (const first of ["accepted", "requested"]) {
+        const reads = [];
+        let split = true, resume;
+        sandbox.api = async (kind, params = {}) => {
+          if (!kind.endsWith("/cases")) return office(kind, params);
+          const {status} = params;
+          if (split && status !== first) await new Promise(done => {resume = done;});
+          reads.push(status);
+          if (split && status === first) queueMicrotask(() => resume());
+          const moved = !split || status !== first;
+          const items = status === (moved ? "accepted" : "requested") ? [caseRow(3, status)] : [];
+          return {items, more: false, history_revision: moved ? "after" : "before"};
+        };
+        await open();
+        assert.equal(reads[0], first);
+        for (const again of [true, false]) {
+          assert.match(content(main), /履歴が変わりました/);
+          assert.doesNotMatch(content(main), /案件はありません/);
+          assert.equal(metric(), "要再確認");
+          reads.length = 0;
+          split = again;
+          await button(main, "もう一度読み込む").onclick(); await settle();
+          assert.deepEqual(reads.sort(), ["accepted", "requested"]);
+        }
+        assert.equal(metric(), "1");
+        assert.equal(moving().length, 1);
+        assert.match(content(moving()[0]), /引受け/);
+      }
+
+      // The first request moves to accepted. Offset 50 now points past the last remaining request.
+      {
+        let moved = false;
+        const reads = [];
+        sandbox.api = async (kind, params = {}) => {
+          if (!kind.endsWith("/cases")) return office(kind, params);
+          const {status, offset = 0} = params;
+          reads.push([status, offset]);
+          const rows = Array.from({length: 51}, (_, i) => caseRow(51 - i, moved && i === 0 ? "accepted" : "requested"))
+            .filter(row => row.status === status);
+          return {history_revision: moved ? "after" : "before", items: rows.slice(offset, offset + 50), more: rows.length > offset + 50};
+        };
+        await open();
+        assert.equal(metric(), "50以上");
+        moved = true;
+        await button(main, "以前の依頼中を表示").onclick(); await settle();
+        assert.deepEqual(reads.pop(), ["requested", 50]);
+        assert.match(content(main), /履歴が変わりました/);
+        assert.equal(metric(), "要再確認");
+        reads.length = 0;
+        await button(main, "もう一度読み込む").onclick(); await settle();
+        assert.deepEqual(reads, [["requested", 0], ["accepted", 0]]);
+        assert.equal(metric(), "51");
+        const rows = main.querySelectorAll("tr").map(content).filter(text => /合成案件/.test(text));
+        assert.equal(rows.filter(text => /合成案件1$/.test(text)).length, 1);
+        assert.equal(rows.filter(text => /引受け[\s\S]*合成案件51$/.test(text)).length, 1);
+      }
+
       for (const [key, label] of [["requested", "以前の依頼中を表示"], ["accepted", "以前の引受け済を表示"],
         ["unlinked", "以前の患者未確定の投稿を表示"]]) {
         let rejectPage;
         sandbox.api = async (kind, params = {}) => {
           if ((params.status || kind.split("/").pop()) !== key) return office(kind, params);
           if (params.offset) return new Promise((_, reject) => {rejectPage = reject;});
-          return {items: [key === "unlinked" ? makeEvent(8, "urgent", 20, {project_id: 101, template_no: 6})
+          return {history_revision: "stable", items: [key === "unlinked" ? makeEvent(8, "urgent", 20, {project_id: 101, template_no: 6})
             : caseRow(7, key)], more: true};
         };
         await open();
@@ -1127,7 +1186,7 @@ async function checkCoopReaderChange() {
         if (officeHold) {const wait = officeHold; officeHold = null; await wait;}
         return {items: [{patient_id: 1, patient_name: `合成 操作者${actor}`, status: "active", management_no: "K-1", profile_missing: []}]};
       }
-      if (name === "cases") return params.offset ? {items: [row(1, params.status)], more: false} : {items: [row(3, params.status)], more: true};
+      if (name === "cases") return {history_revision: "stable", items: [row(params.offset ? 1 : 3, params.status)], more: !params.offset};
       if (name === "events/unlinked") {
         if (failUnlinked) throw Object.assign(new Error("合成の一時失敗"), {status: 503});
         return {items: [], more: false};
@@ -1267,8 +1326,8 @@ async function checkCoopContactDocActor() {
     assert.match(content(section), /再表示を保留しています/);
     drop();
 
-    // 3. An answer that fails, is refused, or belongs to another patient leaves nothing to record from. It can be asked for again.
-    for (const wrong of [new Error("合成の一時失敗"), denied, {...missing(3), patient_id: 2}]) {
+    // 3. A transient or mismatched answer leaves the draft in place, with no old delivery to record.
+    for (const wrong of [new Error("合成の一時失敗"), {...missing(3), patient_id: 2}]) {
       ({section, old} = await mount(null));
       field = draft(section);
       doc = wrong;
@@ -1281,6 +1340,32 @@ async function checkCoopContactDocActor() {
       assert.equal(field.value, "未保存の合成メモ");
       drop();
     }
+
+    // A refusal on the only read still running beside a draft retires the entire section.
+    ({section, old} = await mount(null));
+    field = draft(section);
+    const contact = field.closest("form");
+    // replaceChildren in the stub retains parent links. Track attachment as for the delivery slot above.
+    Object.defineProperty(contact, "isConnected", {get: () => section.querySelectorAll("form").includes(contact), set() {}});
+    h.type(contact, "2026-12-31 09:00", contact.querySelector('[name="received_at"]'));
+    doc = denied;
+    await choose(1);
+    assert.equal(asked, 1);
+    assert.match(content(section), /在宅協力薬局の記録を確認できませんでした/);
+    assert.equal(section.querySelector(".coop-part-profile"), null);
+    assert.equal(section.querySelector("form"), null);
+    assert.equal(block(), null);
+    assert.equal(button(section, "＋ 代行案件を登録する").disabled, true);
+    await contact.onsubmit({preventDefault() {}});
+    await old.onclick();
+    assert.equal(h.posts.length, 0);
+    doc = missing(4);
+    await button(section, "もう一度読み込む").onclick(); await settle();
+    assert.match(content(block()), /合成の第4版は未交付/);
+    await contact.onsubmit({preventDefault() {}});
+    await old.onclick();
+    assert.equal(h.posts.length, 0, "neither recovery nor a retired control sends the old draft");
+    drop();
 
     // 4. Input begun while the section is being read again holds the section back, not the new answer.
     ({section, old} = await mount(1));
@@ -1296,7 +1381,7 @@ async function checkCoopContactDocActor() {
     // 5. Chosen again while that answer is on its way: it belongs to the operator before. The last one's is shown, unasked.
     ({section, old} = await mount(null));
     field = draft(section);
-    release = wait();
+    release = wait(); doc = denied;
     await choose(1);
     doc = missing(5);
     await choose(2);
@@ -1646,7 +1731,7 @@ async function checkCoopPanels(run, main) {
       {patient_id: 1, patient_name: "合成 花子", status: "preparing", management_no: "", profile_missing: ["管理番号"]},
       {patient_id: 2, patient_name: "合成 太郎", status: "active", management_no: "K-2", profile_missing: [],
         contracted: 1, patient_explained: 1, professions_explained: 1, initial_document_delivered: 0, contact_document_recorded: 1}]};
-    if (kind === "hc/pharmacy/cooperation/cases") return params.status === "requested" ? {items: [requested], more: false} : {items: [], more: false};
+    if (kind === "hc/pharmacy/cooperation/cases") return {history_revision: "stable", items: params.status === "requested" ? [requested] : [], more: false};
     if (kind === "hc/pharmacy/cooperation/events/unlinked") return {items: [
       {project_id: 101, template_no: 6, event_kind: "urgent", body_excerpt: "合成抜粋\n合成二行目"},
       {project_id: 102, template_no: 1, event_kind: "request", body_excerpt: ""}], more: false};

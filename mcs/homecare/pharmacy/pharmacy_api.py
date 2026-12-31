@@ -907,16 +907,22 @@ def _patient_record_filter(params):
     return {"patient_id": patient_id}
 
 
-def _cooperation_page(db, params, ctx, fetch, **filters):
+def _cooperation_page(db, params, ctx, fetch, *, revision=None, **filters):
     filters.update(_patient_record_filter(params))
     inside = homecare_links.in_scope_patient_ids(db, ctx.allowed)
-    return page(lambda limit, offset: fetch(db, patient_ids=inside,
-                                            limit=limit, offset=offset, **filters), params, size=50)
+    result = page(lambda limit, offset: fetch(db, patient_ids=inside,
+                                              limit=limit, offset=offset, **filters), params, size=50)
+    if revision is not None:
+        result["history_revision"] = revision(db, inside)
+    return result
 
 
 def _read_cooperation_cases(db, params, ctx):
+    status = params.get("status") or None
+    office_queue = status in cooperation.OPEN_CASE_STATUSES and not params.get("patient") and not params.get("month")
     return _cooperation_page(db, params, ctx, cooperation.list_cases,
-                             status=params.get("status") or None, month=params.get("month") or None)
+                             revision=cooperation.open_case_revision if office_queue else None,
+                             status=status, month=params.get("month") or None)
 
 
 def _read_cooperation_case(db, params, ctx):

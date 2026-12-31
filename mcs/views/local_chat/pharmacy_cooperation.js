@@ -489,7 +489,9 @@ function coopPatientSection(patientId, current, readPart = api) {
       addCase.area.firstChild?.blockRegistration(blocked);
     };
     failClosed = error => {
+      ++generation;
       shown = 0;
+      for (const button of box.querySelectorAll("button")) button.disabled = true;
       blockNewCase(true);
       addCase.area.inert = addCase.area.hidden = true;
       addCase.button.setAttribute("aria-expanded", "false");
@@ -604,7 +606,7 @@ function coopPatientSection(patientId, current, readPart = api) {
             contactDocHistoryDetails(patientId, doc, refresh, {
               readPart: readPage, onVersionMismatch: () => {if (deliveryButton) deliveryButton.disabled = true;},
             }));
-        });
+        }, error => {if (active()) failClosed(error);});
         refreshContactDoc = block.refreshActor;
         out.push(block);
       }
@@ -878,10 +880,11 @@ async function showCooperationScreen(options = {}) {
     return item;
   };
   const workRowsById = new Map(), moreWork = new Set();
+  let workChanged = false;
   const updateOverview = () => {
-    const workOk = officeParts.requested.ok && officeParts.accepted.ok;
+    const workOk = !workChanged && officeParts.requested.ok && officeParts.accepted.ok;
     const openCount = workRowsById.size;
-    const openLabel = !workOk ? "取得失敗"
+    const openLabel = workChanged ? "要再確認" : !workOk ? "取得失敗"
       : `${openCount}${moreWork.size ? "以上" : ""}`;
     const unlinkedLabel = !officeParts.unlinked.ok ? "取得失敗"
       : `${officeParts.unlinked.data.items.length}${officeParts.unlinked.data.more ? "以上" : ""}`;
@@ -949,13 +952,24 @@ async function showCooperationScreen(options = {}) {
     return line;
   };
   const workBody = el("div");
-  const drawWork = () => {
+  const sameWorkHistory = (first, next) => first.history_revision && first.history_revision === next.history_revision;
+  const drawWork = (changed = false) => {
     const nodes = [el("p", "依頼中は可否回答、引受け済は訪問後報告を確認してください。MCSで緊急度が高いものは電話連絡も確認します。", "hc-note")];
     workRowsById.clear();
     moreWork.clear();
     // Requested and accepted are two views of the same mutable set. Retry the pair
     // together so a move out of the failed status cannot disappear from both lists.
     const retryWork = retryOffice(workKeys, drawWork);
+    // A move can leave a case out of both responses, or shift it past a page boundary.
+    // Never combine pages until we know they describe the same two queues.
+    const {requested, accepted} = officeParts;
+    workChanged = changed || requested.ok && accepted.ok && !sameWorkHistory(requested.data, accepted.data);
+    if (workChanged) {
+      const focus = document.activeElement?.matches(".load-more") && workBody.contains(document.activeElement);
+      workBody.replaceChildren(readProblem("代行案件の履歴が変わりました。依頼中と引受け済を先頭から読み込み直してください。", null, retryWork));
+      if (focus) workBody.querySelector("button").focus();
+      return;
+    }
     const workRows = rowTable(["患者", "状態", "依頼日時", "内容"], {label: "滞留の案件"});
     const pagers = [];
     for (const status of workKeys) {
@@ -966,7 +980,7 @@ async function showCooperationScreen(options = {}) {
       }
       const body = pagers.length ? el("tbody", null, "", {role: "rowgroup"}) : workRows.body;
       if (pagers.length) workRows.table.append(body);
-      const live = () => active() && officeParts[status] === result;
+      const live = () => active() && !workChanged && officeParts[status] === result;
       const readWork = coopPageReader(api, live, failOffice);
       const renderPage = page => {
         if (page.more) moreWork.add(status);
@@ -976,6 +990,11 @@ async function showCooperationScreen(options = {}) {
       const more = async offset => {
         const page = await readWork("hc/pharmacy/cooperation/cases", {status, offset});
         if (!live()) return;
+        if (!sameWorkHistory(result.data, page)) {
+          drawWork(true);
+          updateOverview();
+          return;
+        }
         const rendered = renderPage(page);
         updateOverview();
         return rendered;

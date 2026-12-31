@@ -13,6 +13,7 @@ import homecare_records as records
 import homecare_settings
 from homecare_store import Conflict, audit, transaction
 from mcs_util import positive
+from mcs_values import payload_hash
 import pharmacy_requirements as requirements
 import pharmacy_settings
 
@@ -375,6 +376,15 @@ def update_case_tx(db, case_id, values, *, expected_version, actor):
 def update_case(db, case_id, values, *, expected_version, actor):
     with transaction(db):
         return update_case_tx(db, case_id, values, expected_version=expected_version, actor=actor)
+
+
+def open_case_revision(db, patient_ids):
+    """One revision for both office queues, including rows beyond the current page."""
+    scope, values = homecare_links.patients_clause(patient_ids, "patient_id")
+    rows = db.execute(
+        f"SELECT case_id,status,version FROM pharmacy_cooperation_cases WHERE status IN ({','.join('?' * len(OPEN_CASE_STATUSES))})"
+        + scope + " ORDER BY case_id", (*OPEN_CASE_STATUSES, *values))
+    return payload_hash([tuple(row) for row in rows])
 
 
 def list_cases(db, *, patient_id=None, status=None, month=None, limit=50, offset=0, patient_ids=None, record_id=None):
