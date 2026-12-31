@@ -88,6 +88,18 @@ def test_output_and_provision_are_separate_and_follow_the_version(world, monkeyp
     assert not item()["message"] and read(world)["missing_visit_count"] == 0
 
 
+def test_existing_date_mismatch_is_a_date_check_not_valid_delivery_evidence(world, monkeypatch):
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    doc = world.confirm(drafted(world)[2])
+    world.db.execute("INSERT INTO document_provisions(document_id,confirmed_version,method,provided_on,note,reverses,actor,created_at)"
+                     " VALUES(?,?,?,?,?,NULL,?,?)",
+                     (doc["document_id"], 1, "fax", "2026-12-09", "", world.clerk, 1.0))
+    item = read(world)["items"][0]
+    assert (item["state"], item["provided_on"], item["recorded_provided_on"]) == ("date_check", None, "2026-12-09")
+    assert item["message"].startswith("日付の確認が必要")
+    assert (item["provision_target_date"], item["provided_date_state"]) == (VISIT_DAY, "before_visit")
+
+
 def test_visit_set_includes_legacy_before_completion_without_changing_daily_output(world):
     import local_chat_homecare
 

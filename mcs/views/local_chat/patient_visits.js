@@ -630,11 +630,12 @@ function nextVisitLine(data, status) {
 
 function visitHistoryMarks(marks) {
   const status = {none: "なし", draft: "下書き", confirmed: "確定"};
-  if (!status[marks?.record] || !status[marks?.report] || !["none", "recorded"].includes(marks?.provided)) {
+  if (!status[marks?.record] || !status[marks?.report] || !["none", "recorded", "date_check"].includes(marks?.provided)) {
     return "印を確認できませんでした";
   }
   return el("div", null, "", el("div", "記録 " + status[marks.record]), el("div", "報告 " + status[marks.report]),
-    el("div", marks.provided === "recorded" ? "提供 記録あり" : "提供 記録が見つからない"));
+    el("div", marks.provided === "recorded" ? "提供 記録あり" :
+      marks.provided === "date_check" ? "提供 日付の確認が必要" : "提供 記録が見つからない"));
 }
 
 function carryoverSummary(visit) {

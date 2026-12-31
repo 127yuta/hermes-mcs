@@ -72,7 +72,7 @@ def _documents(db, patients, gaps):
            (SELECT 1 FROM document_provisions x WHERE x.reverses=p.provision_id))""", (pharmacy_visit_report.KIND, *args))
     reasons = {row["document_id"]: (row, "訂正後の提供先を再確認") for row in previous}
     for row in pharmacy_change_documents.stale_documents(db, patients, gaps=gaps):
-        reasons[row["document_id"]] = (row, "提供先の再確認" if row["provided_on"] else "文書の処方を再確認")
+        reasons[row["document_id"]] = (row, "提供先の再確認" if row["recorded_provided_on"] else "文書の処方を再確認")
     for key, (row, reason) in reasons.items():
         yield _item(row, "document", key, row["version"], reason, edition=row["confirmed_version"], visit_id=row["visit_id"],
                     provided_on=row["provided_on"], provision_events=row["provision_events"])

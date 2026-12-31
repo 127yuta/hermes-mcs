@@ -584,31 +584,95 @@ DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION, VISI
 
 
 def report_rows(db, *, search=False):
-    """統計・検索・出力の確認で共有する、訪問記録にひも付く新旧の報告（1通1行）の副問合せ。"""
+    """統計・検索・出力の確認で共有する、訪問記録にひも付く新旧の報告（1通1行）の副問合せ。
+
+    provided_on は有効な提供の証拠だけを示す。記録された日付そのものは recorded_provided_on に残し、
+    対象訪問より前の日付と、確定時の対象日を復元できないものは provided_date_state で区別する。"""
     # 統計や一覧のために報告の本文を取り出さない。
     old_text = ",snapshot_json,provided_note" if search else ""
+    old_inner_text = ",pharmacy_reports.snapshot_json,pharmacy_reports.provided_note" if search else ""
+
+    def sql_day(expr):
+        """SQLite で実在する年月日だけを元の文字列へ往復させる。date() は 2月30日を通すため使わない。"""
+        return f"strftime('%Y-%m-%d',strftime('%s',{expr}),'unixepoch')"
+
+    valid_raw_day = f"{sql_day('valid_provided_on')}=valid_provided_on"
+    invalid_raw_day = f"{sql_day('raw_provided_on')} IS NULL OR {sql_day('raw_provided_on')}<>raw_provided_on"
+    valid_evidence = ("COALESCE(valid_provided_on,'')<>'' AND " + valid_raw_day +
+                      " AND provision_target_date IS NOT NULL AND valid_provided_on>=provision_target_date")
+    target = """COALESCE(
+        (SELECT json_extract(u.after_json,'$.visit_date') FROM audit_events u
+         WHERE u.kind='visit.update' AND u.entity_id=report_record.visit_id AND u.event_id<report_confirm.event_id
+         ORDER BY u.event_id DESC LIMIT 1),
+        (SELECT json_extract(c.after_json,'$.visit_date') FROM audit_events c
+         WHERE c.kind='visit.create' AND c.entity_id=report_record.visit_id AND c.event_id<report_confirm.event_id
+         ORDER BY c.event_id DESC LIMIT 1))"""
     old = f"""
-        SELECT record_id,patient_id,report_id,NULL AS document_id,recipient_kind,recipient,
-               NULL AS organization_id,NULL AS contact_id,status,provided_on,created_at,
-               version,0 AS confirmed_version,NULL AS digest {old_text}
-        FROM pharmacy_reports"""
+        SELECT record_id,patient_id,report_id,document_id,recipient_kind,recipient,organization_id,contact_id,status,
+               raw_provided_on,raw_provided_on AS valid_provided_on,created_at,version,confirmed_version,digest{old_text},
+               CASE WHEN provision_visit_matches=1 AND {sql_day('raw_target_date')}=raw_target_date THEN raw_target_date END
+                 AS provision_target_date
+        FROM (
+          SELECT pharmacy_reports.record_id,pharmacy_reports.patient_id,pharmacy_reports.report_id,
+                 NULL AS document_id,pharmacy_reports.recipient_kind,pharmacy_reports.recipient,
+                 NULL AS organization_id,NULL AS contact_id,pharmacy_reports.status,
+                 pharmacy_reports.provided_on AS raw_provided_on,pharmacy_reports.created_at,
+                 pharmacy_reports.version,0 AS confirmed_version,NULL AS digest{old_inner_text},
+                 {target} AS raw_target_date,
+                 EXISTS(SELECT 1 FROM visits target_visit WHERE target_visit.visit_id=report_record.visit_id
+                        AND target_visit.patient_id=pharmacy_reports.patient_id) AS provision_visit_matches
+          FROM pharmacy_reports
+          LEFT JOIN pharmacy_visit_records report_record
+            ON report_record.record_id=pharmacy_reports.record_id AND report_record.patient_id=pharmacy_reports.patient_id
+          LEFT JOIN (SELECT entity_id AS report_id,MIN(event_id) AS event_id FROM audit_events
+                     WHERE kind='report.confirm' GROUP BY entity_id HAVING COUNT(*)=1) report_confirm
+            ON report_confirm.report_id=pharmacy_reports.report_id
+        )"""
     # 共通0059は下書きだけで、確定版と提供記録は0060で同時に加わる。
     # 移行済みの表が失われた場合は旧台帳とみなさず、読取りの失敗を伝える。
     tables = {row[0] for row in db.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
         "('documents','document_versions','document_provisions','schema_migrations')")}
     documents = tables - {"schema_migrations"}
+    search_columns = ",snapshot_json,provided_note" if search else ""
     if not documents or documents == {"documents"}:
         applied = "schema_migrations" in tables and db.execute(
             "SELECT 1 FROM schema_migrations WHERE module='core' AND number>=? LIMIT 1",
             (60 if documents else 59,)).fetchone()
         if not applied and not db.execute(
                 "SELECT 1 FROM pragma_table_info('documents') WHERE name='correction_reason'").fetchone():
-            return f"({old})"
+            union = old
+            return f"""(
+        SELECT record_id,patient_id,report_id,document_id,recipient_kind,recipient,organization_id,contact_id,status,
+               CASE WHEN {valid_evidence} THEN valid_provided_on END AS provided_on,
+               created_at,version,confirmed_version,digest{search_columns},
+               raw_provided_on AS recorded_provided_on,provision_target_date,
+               CASE WHEN COALESCE(raw_provided_on,'')='' THEN 'unrecorded'
+                    WHEN {valid_evidence} THEN 'valid'
+                    WHEN {invalid_raw_day} OR provision_target_date IS NULL THEN 'unknown'
+                    WHEN raw_provided_on<provision_target_date THEN 'before_visit' ELSE 'valid' END AS provided_date_state
+        FROM ({union}))"""
     # 確定版の本文は、患者の範囲を絞った後に文書基盤で digest を確かめてから読む。
     new_text = ",d.draft_json,''" if search else ""
-    return f"""({old}
-        UNION ALL
+    new_target = """CASE WHEN json_valid(c.values_json)
+                     AND strftime('%Y-%m-%d',strftime('%s',json_extract(c.values_json,'$.visit_date')),'unixepoch')=
+                         json_extract(c.values_json,'$.visit_date')
+                     AND json_valid(c.binding_json)
+                     AND json_array_length(json_extract(c.binding_json,'$.evidence.visit_date'))=1
+                     AND json_extract(c.binding_json,'$.evidence.visit_date[0][0]')='pharmacy.visit_day'
+                     AND json_extract(c.binding_json,'$.evidence.visit_date[0][1]')=d.visit_id
+                     AND json_extract(c.binding_json,'$.session.visit_id')=d.visit_id
+                     AND json_extract(c.binding_json,'$.session.patient_id')=d.patient_id
+                     AND json_extract(c.binding_json,'$.session.kind')=d.kind
+                     AND json_extract(c.binding_json,'$.session.version')=c.schema_version
+                     AND json_extract(c.binding_json,'$.session.recipient.organization_id')=d.recipient_organization_id
+                     AND json_extract(c.binding_json,'$.session.recipient.contact_id') IS d.recipient_contact_id
+                     AND json_extract(c.binding_json,'$.session.recipient.relation')=d.recipient_relation
+                     AND EXISTS(SELECT 1 FROM visits target_visit WHERE target_visit.visit_id=d.visit_id
+                                AND target_visit.patient_id=d.patient_id)
+                     THEN json_extract(c.values_json,'$.visit_date') END"""
+
+    new = f"""
         SELECT r.record_id,d.patient_id,NULL,d.document_id,d.recipient_relation,
                CASE WHEN d.status='confirmed' AND json_valid(c.header_json) THEN
                  trim(json_extract(c.header_json,'$.recipient.organization') || ' ' ||
@@ -618,10 +682,45 @@ def report_rows(db, *, search=False):
                (SELECT MIN(p.provided_on) FROM document_provisions p
                 WHERE p.document_id=d.document_id AND p.confirmed_version=d.confirmed_version
                 AND p.reverses IS NULL AND NOT EXISTS
-                    (SELECT 1 FROM document_provisions a WHERE a.reverses=p.provision_id)),
-               d.created_at,d.version,d.confirmed_version,c.digest {new_text}
+                    (SELECT 1 FROM document_provisions a WHERE a.reverses=p.provision_id)) AS raw_provided_on,
+               (SELECT MIN(p.provided_on) FROM document_provisions p
+                WHERE p.document_id=d.document_id AND p.confirmed_version=d.confirmed_version
+                AND p.reverses IS NULL AND NOT EXISTS
+                    (SELECT 1 FROM document_provisions a WHERE a.reverses=p.provision_id)
+                AND strftime('%Y-%m-%d',strftime('%s',p.provided_on),'unixepoch')=p.provided_on
+                AND p.provided_on>=({new_target})) AS valid_provided_on,
+               d.created_at,d.version,d.confirmed_version,c.digest{new_text},
+               CASE WHEN json_valid(c.values_json)
+                     AND strftime('%Y-%m-%d',strftime('%s',json_extract(c.values_json,'$.visit_date')),'unixepoch')=
+                         json_extract(c.values_json,'$.visit_date')
+                     AND json_valid(c.binding_json)
+                     AND json_array_length(json_extract(c.binding_json,'$.evidence.visit_date'))=1
+                     AND json_extract(c.binding_json,'$.evidence.visit_date[0][0]')='pharmacy.visit_day'
+                     AND json_extract(c.binding_json,'$.evidence.visit_date[0][1]')=d.visit_id
+                     AND json_extract(c.binding_json,'$.session.visit_id')=d.visit_id
+                     AND json_extract(c.binding_json,'$.session.patient_id')=d.patient_id
+                     AND json_extract(c.binding_json,'$.session.kind')=d.kind
+                     AND json_extract(c.binding_json,'$.session.version')=c.schema_version
+                     AND json_extract(c.binding_json,'$.session.recipient.organization_id')=d.recipient_organization_id
+                     AND json_extract(c.binding_json,'$.session.recipient.contact_id') IS d.recipient_contact_id
+                     AND json_extract(c.binding_json,'$.session.recipient.relation')=d.recipient_relation
+                     AND EXISTS(SELECT 1 FROM visits target_visit WHERE target_visit.visit_id=d.visit_id
+                                AND target_visit.patient_id=d.patient_id)
+                     THEN json_extract(c.values_json,'$.visit_date') END AS provision_target_date
         FROM documents d JOIN pharmacy_visit_records r ON r.visit_id=d.visit_id AND r.patient_id=d.patient_id
         LEFT JOIN document_versions c ON c.document_id=d.document_id AND c.confirmed_version=d.confirmed_version
         LEFT JOIN organizations o ON o.organization_id=d.recipient_organization_id
         LEFT JOIN organization_contacts t ON t.contact_id=d.recipient_contact_id AND t.organization_id=o.organization_id
-        WHERE d.kind='{KIND}' AND d.status<>'discarded')"""
+        WHERE d.kind='{KIND}' AND d.status<>'discarded'"""
+    return f"""(
+        SELECT record_id,patient_id,report_id,document_id,recipient_kind,recipient,organization_id,contact_id,status,
+               CASE WHEN {valid_evidence} THEN valid_provided_on END AS provided_on,
+               created_at,version,confirmed_version,digest{search_columns},
+               raw_provided_on AS recorded_provided_on,provision_target_date,
+               CASE WHEN COALESCE(raw_provided_on,'')='' THEN 'unrecorded'
+                    WHEN {valid_evidence} THEN 'valid'
+                    WHEN {invalid_raw_day} OR provision_target_date IS NULL THEN 'unknown'
+                    WHEN raw_provided_on<provision_target_date THEN 'before_visit' ELSE 'valid' END AS provided_date_state
+        FROM ({old}
+        UNION ALL
+        {new}))"""

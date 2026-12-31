@@ -177,6 +177,8 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   module_disabled: "その設定の機能はいま使われていません。",
   resident_required: "この画面では、この設定を変更できません。職員認証付きのまちそいを開いて変更するか、管理者に依頼してください。",
   reason_required: "理由を入力してください。",
+  provision_before_visit: "提供日が対象の訪問日より前です。提供日を確認してください。",
+  provision_date_unknown: "対象の訪問日を確認できません。提供日を記録できませんでした。",
   project_not_allowed: "この患者を見る権限がありません。必要なら管理者に担当の追加を依頼してください。",
   bad_request: "この操作は受け付けられませんでした。画面を更新してから、もう一度やり直してください。", bad_scope: "この範囲は選べません。",
   already_resident: "この患者はその日にほかの入居が続いています。先に退去を記録してください。",
@@ -234,6 +236,7 @@ async function hcPost(op, body, {quiet = false, verify = null, signal = null} = 
     error.fields = Array.isArray(data.fields) ? data.fields : [];
     error.status = status;
     error.batchIndex = data.batch_index; error.code = data.error; error.requestKeyUnused = data.request_key_unused === true;
+    error.provisionTargetDate = typeof data.provision_target_date === "string" ? data.provision_target_date : null;
     throw error;
   }
   // A saved write replaces the note of the one before it; ``quiet`` callers show the warnings beside their own result.
@@ -347,6 +350,18 @@ const dayLabel = date => {
   return `${year}${day.getUTCMonth() + 1}/${day.getUTCDate()}(${WEEKDAYS[day.getUTCDay()]})`;
 };
 const longDay = date => {const day = dayOf(date); return `${day.getUTCFullYear()}年${day.getUTCMonth() + 1}月${day.getUTCDate()}日(${WEEKDAYS[day.getUTCDay()]})`;};
+const validCalendarDay = date => typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) && shiftDay(date, 0) === date;
+const recordedDay = date => validCalendarDay(date) ? longDay(date) : `${date}（不正な日付）`;
+const provisionTargetDay = day => `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`;
+function provisionDateErrorText(error) {
+  if (error?.code === "provision_before_visit") {
+    const day = error.provisionTargetDate || error.provision_target_date;
+    return day ? `訪問日は${provisionTargetDay(day)}です。提供日を確認してください。` :
+      "提供日が対象の訪問日より前です。提供日を確認してください。";
+  }
+  if (error?.code === "provision_date_unknown") return "対象の訪問日を確認できません。提供日を記録できませんでした。";
+  return "";
+}
 const visitWhen = visit => `${dayLabel(visit.visit_date)}${visit.start_time ? " " + visit.start_time : ""}`;
 function age(birth) {
   const now = dayOf(siteToday()), born = dayOf(birth);

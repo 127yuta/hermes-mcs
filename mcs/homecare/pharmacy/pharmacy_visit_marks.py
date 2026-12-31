@@ -13,7 +13,9 @@ _MARKS = """
 SELECT v.visit_id, COALESCE(r.status,'none') AS record,
        CASE WHEN MAX(p.status='confirmed') THEN 'confirmed'
             WHEN COUNT(p.record_id)>0 THEN 'draft' ELSE 'none' END AS report,
-       CASE WHEN MAX(p.status='confirmed' AND p.provided_on!='') THEN 'recorded' ELSE 'none' END AS provided
+       CASE WHEN MAX(p.status='confirmed' AND p.provided_on!='') THEN 'recorded'
+            WHEN MAX(p.status='confirmed' AND COALESCE(p.recorded_provided_on,'')!='') THEN 'date_check'
+            ELSE 'none' END AS provided
 FROM visits v
 LEFT JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id AND r.patient_id=v.patient_id
 LEFT JOIN {reports} p ON p.record_id=r.record_id AND p.patient_id=v.patient_id

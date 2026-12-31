@@ -531,6 +531,7 @@ function hearingImpacts(patient, target, current, removals = null) {
       else if (!removals && row.document_id && !row.confirmed_version && row.sources.length && row.reasons.length)
         panel.append(el("p", "報告書の下書きで、外す引用を選んでください。"));
       if (row.provided_on) panel.append(el("p", row.provided_on + " 提供済み。当時の宛先と版を確認してください。"));
+      else if (row.recorded_provided_on) panel.append(el("p", row.recorded_provided_on + " の提供の記録がありますが、日付の確認が必要です。当時の宛先と版を確認してください。", "hc-caution"));
       else if (prior || row.report_id && row.status === "confirmed") panel.append(el("p", "提供の記録なし。"));
       else if (row.confirmed_version) panel.append(el("p", "提供の記録なし。変更が必要な場合は訂正してください。"));
       if (row.copied_version) panel.append(el("p", "薬歴への転記印あり ・ 訪問記録 第" + row.copied_version + "版"));
