@@ -103,9 +103,10 @@ def record_tx(db, values, *, actor):
     return after
 
 
-def link_tx(db, receipt_id, prescription_id, *, expected_version, actor):
+def link_tx(db, receipt_id, prescription_id, *, expected_version, actor, preserve_reception=False):
     return change_tx(db, "receipt.link", {"id": receipt_id, "prescription": prescription_id,
-                                         "expected_version": expected_version}, actor=actor)
+                                         "expected_version": expected_version}, actor=actor,
+                     preserve_reception=preserve_reception)
 
 
 def _set_reception(db, rx, received, actor, now):
@@ -117,7 +118,7 @@ def _set_reception(db, rx, received, actor, now):
     prescriptions.audit_retained_course(db, actor, "pharmacy.prescription.update", rx, for_review=True)
 
 
-def change_tx(db, op, body, *, actor):
+def change_tx(db, op, body, *, actor, preserve_reception=False):
     if not db.in_transaction:
         raise RuntimeError("receipt outside transaction")
     require_actor(db, actor)
@@ -139,7 +140,7 @@ def change_tx(db, op, body, *, actor):
         rx = active_prescription(db, before["patient_id"], rx_id)
         linked_before = db.execute(
             "SELECT 1 FROM pharmacy_rx_receipts WHERE prescription_id=? AND cancelled_at IS NULL", (rx_id,)).fetchone()
-        if not linked_before and rx["received_at"] is None:
+        if not linked_before and rx["received_at"] is None and not preserve_reception:
             _set_reception(db, rx, before["received_at"], actor, now)
             source = 1
         elif not linked_before and rx["received_at"] == before["received_at"]:

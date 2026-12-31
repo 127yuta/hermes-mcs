@@ -227,10 +227,12 @@ def test_page_order_scope_auth_revision_and_constant_query_count(world):
     assert boundary["receipt_id"] in {row["receipt_id"] for row in read(db, clerk)["items"]}
 
 
-def create_linked(db, actor, patient, receipt, suffix, **extra):
+def create_linked(db, actor, patient, receipt, suffix, received_at="__receipt__", **extra):
     key = str(int(time.time() * 1000)) + "-synthetic-" + suffix + "-receipt-link"
+    if received_at == "__receipt__":
+        received_at = receipt["received_at"]
     return pharmacy_api.write(db, "prescription.create", {
-        "values": {"patient_id": patient, "issued_on": DAY, "received_at": receipt["received_at"],
+        "values": {"patient_id": patient, "issued_on": DAY, "received_at": received_at,
                    "lines": [line("合成薬A", days=7)]},
         "request_key": key, "receipt": receipt["receipt_id"], "expected_receipt_version": receipt["version"],
         **extra}, actor=actor, registry=kit.REGISTRY)
@@ -289,6 +291,15 @@ def test_prescription_create_links_the_origin_receipt_atomically_and_replays_wit
                      (second["receipt_id"],)).fetchone()
     assert tuple(row) == (None, second["version"])
     assert second["receipt_id"] in {row["receipt_id"] for row in read(db, clerk)["items"]}
+
+    third = record(db, actor, patient, at="2026-12-10T09:10")
+    third_key = str(int(time.time() * 1000)) + "-synthetic-third-receipt-link"
+    blank_answer = create_linked(db, clerk, patient, third, "unused", received_at="", request_key=third_key)
+    assert blank_answer["record"]["received_at"] is None
+    assert blank_answer["linked_receipt"]["received_at"] == third["received_at"]
+    assert db.execute("SELECT reception_source FROM pharmacy_rx_receipts WHERE receipt_id=?",
+                      (third["receipt_id"],)).fetchone()[0] == 0
+    assert create_linked(db, clerk, patient, third, "unused", received_at="", request_key=third_key) == blank_answer
 
     pharmacy_api.write(db, "receipt.unlink", {"id": first["receipt_id"], "expected_version": first["version"] + 1,
                                               "reason": "合成の解除"}, actor=clerk)

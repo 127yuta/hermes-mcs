@@ -1660,7 +1660,7 @@ def _register_prescription(db, body, ctx, sample):
         if link := _create_receipt_link(body):
             receipt, receipt_version = link
             linked_receipt = receipts.link_tx(db, receipt, record["prescription_id"], expected_version=receipt_version,
-                                              actor=ctx.actor)
+                                              actor=ctx.actor, preserve_reception=True)
             record = prescriptions.prescription(db, record["prescription_id"])
         if read and read["remember"]:
             read_mappings.remember_many_tx(db, read["remember"], actor=ctx.actor)
