@@ -2,6 +2,7 @@
 import hashlib
 import time
 from contextlib import closing
+from datetime import datetime
 
 import pytest
 
@@ -117,7 +118,8 @@ def test_route_counts_skip_closed_individual_routes(cloud, monkeypatch):
 # ---- owner-approved bounded reopening of the stored-message backlog ----
 
 def _reopened(until="2999-01-01T00:00:00+09:00", **cloud):
-    return {"cloud_llm": {"mode": "on", "project_ids": [1], "window_start": "2026-11-01T00:00:00+09:00",
+    start = datetime.now(cloud_policy.JST).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+    return {"cloud_llm": {"mode": "on", "project_ids": [1], "window_start": start,
                           "window_budget_usd": 60, "reextract_backlog_until": until,
                           "semantic_backlog_until": None, **cloud}}
 
