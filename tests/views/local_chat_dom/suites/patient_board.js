@@ -2179,6 +2179,19 @@ async function checkParallelSheetBrief() {
 }
 async function checkModulePatientTab() {
   const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
+  const hc = run("hc"), before = {meta: hc.meta, modules: hc.modules, enabled: hc.enabled, mode: hc.mode};
+  const api = sandbox.api, state = run("state"), project = state.project;
+  hc.meta = {...hc.meta};
+  hc.modules = {...hc.modules};
+  try {
+    await exerciseModulePatientTab(run, main);
+  } finally {
+    Object.assign(hc, before);
+    sandbox.api = api;
+    state.project = project;
+  }
+}
+async function exerciseModulePatientTab(run, main) {
   run(`hc.enabled = true; hc.meta.modules = [{name: "synthetic"}];
        hc.modules.synthetic = {patientTab: {key: "modulex", label: "職種の記録", render: async (patientId, current, data) => {
          const box = el("section", null, "card"); box.append(el("h3", "職種の記録"), el("p", data.patient.name)); return box;
@@ -2200,7 +2213,6 @@ async function checkModulePatientTab() {
   await retry.onclick(); await settle();
   assert.ok(actions && content(actions).includes("職種の記録"), "an enabled module can add a patient tab");
   assert.match(content(main), /職種の記録[\s\S]*合成 花子/);
-  const mode = run("hc.mode");
   run('hc.mode = "modulex"');
   sandbox.api = async () => ({patient: {patient_id: 2, name: "別の合成患者", status: "active"}});
   await run("showHcPatient(1)");
@@ -2214,9 +2226,6 @@ async function checkModulePatientTab() {
   assert.equal(run("hc.view"), view, "a previous error cannot reopen a tab");
   assert.match(content(main), /職種の記録[\s\S]*合成 花子/);
   assert.equal(actions.querySelector(".tab").textContent, "職種の記録");
-  sandbox.hcModeForTest = mode;
-  run('hc.mode = hcModeForTest; delete hc.modules.synthetic; hc.meta.modules = []; state.project = null');
-  delete sandbox.hcModeForTest;
 }
 
 // Two prescriptions of one day, source, prescriber and length share every word of their heading.

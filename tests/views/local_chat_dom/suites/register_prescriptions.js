@@ -920,6 +920,7 @@ async function checkHomecareCreateOutcomeUnknown() {
   const previousReview = sandbox.reviewAction;
   const model = run("hc"), previousPatient = {patient: model.patient, patientIdentity: model.patientIdentity, scope: model.scope,
     scopeResolved: model.scopeResolved};
+  const previousOffice = {enabled: model.enabled, actor: model.actor, csrf: model.csrf, meta: model.meta, staff: model.staff};
   try {
   run('hc.enabled = true; hc.resident = false; hc.actor = 1; hc.csrf = "synthetic"; hc.meta = {write_level: "clinical_confirm", qualifications: {}, roles: {}, visit_kinds: {}, modules: [{name: "pharmacy"}]}; hc.staff = []');
   const forms = [["patient", () => run('recordForm("patient", PATIENT_FORM, null, () => {})'), () => run('recordForm("patient", PATIENT_FORM, {patient_id: 1, version: 1, name: "合成"}, () => {})')]];
@@ -1087,7 +1088,7 @@ async function checkHomecareCreateOutcomeUnknown() {
     assert.match(run("rxProblems")(form).map(item => item.text).join(" "), /薬剤名.*終了日/);
   }
   } finally {
-    Object.assign(model, previousPatient);
+    Object.assign(model, previousPatient, previousOffice);
     sandbox.reviewAction = previousReview;
     sandbox.fetch = previousFetch;
     run(`hc.resident = ${Boolean(previousResident)}`);
