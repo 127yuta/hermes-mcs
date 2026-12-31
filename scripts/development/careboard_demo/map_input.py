@@ -66,6 +66,15 @@ def _valid(stream, pin):
     return digest == pin["sha256"]
 
 
+def _network_state(error):
+    """Classify only whether this runner reached the public source; keep transport details out of reports."""
+    cause = error.__cause__
+    if (isinstance(cause, urllib.error.HTTPError) or isinstance(cause, ssl.SSLError)
+            or isinstance(getattr(cause, "reason", None), ssl.SSLError)):
+        return "reachable"
+    return "unavailable"
+
+
 def open_extract(root, cache, pin, progress, timing):
     """Recheck even a local PBF before streaming it to the release's map converter."""
     import homecare_map_source as source
@@ -79,19 +88,25 @@ def open_extract(root, cache, pin, progress, timing):
                 if _valid(stream, pin):
                     if timing:
                         timing.map_input = "hit"
+                        timing.map_network = "not_needed"
                     files.pop_all()
                     return stream
     if timing:
         timing.map_input = "download"
+        timing.map_network = "untested"
     try:
         stream = read_source(source.download, pin["region"], pin["edition"], root, progress, delays=(5,))
     except source.MapError as error:
         if timing and error.args == ("network",):
             missing = getattr(error.__cause__, "code", None) in (404, 410)
             timing.map_error = "input_missing" if missing else "source_unavailable"
+            timing.map_network = _network_state(error)
         elif timing and error.args in (("checksum",), ("size",), ("format",)):
             timing.map_error = "input_invalid"
+            timing.map_network = "reachable"
         raise
+    if timing:
+        timing.map_network = "reachable"
     try:
         if timing:
             timing.pbf_bytes = stream.seek(0, os.SEEK_END)

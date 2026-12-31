@@ -123,7 +123,8 @@ def run(tag, level, temp, *, candidate, command=_call):
         _write(reports / f"{variant}-checks.json", {"schema": 1, "checks": results})
     result = {"schema": 1, "variant": variant, "level": level, "tag": tag, "failure": problem, "digest": digest,
               "unclassified": unclassified, "seconds": round(perf_counter() - started, 3)}
-    for key in ("commit", "generator_commit", "map_cache", "map_input", "pbf_bytes"):
+    for key in ("commit", "generator_commit", "failed_phase", "map_error", "map_cache", "map_input", "pbf_bytes",
+                "map_input_definition", "map_cache_key", "map_workspace", "map_input_cache", "map_network"):
         result[key] = record.get(key)
     result["download_seconds"] = (record.get("seconds", {}).get("source_download")
                                   if result["map_input"] == "download" else None)
@@ -162,6 +163,12 @@ def main():
               f"reruns {int(os.environ['GITHUB_RUN_ATTEMPT']) - 1}  ", file=summary)
         print(f"Road cache `{result['map_cache']}` · input `{result['map_input']}` · "
               f"{transfer(result)}", file=summary)
+        pin = result["map_input_definition"] or {}
+        print(f"Road input `{pin.get('region') or 'unknown'}` `{pin.get('edition') or 'unknown'}` "
+              f"sha256 `{(pin.get('sha256') or 'unknown')[:16]}` · cache key `{(result['map_cache_key'] or 'none')[:16]}` · "
+              f"network `{result['map_network']}`  ", file=summary)
+        print(f"Road workspace `{result['map_workspace'] or 'none'}` · input cache `{result['map_input_cache'] or 'none'}`",
+              file=summary)
         if result["unclassified"]:
             print("\nOperations missing from operations.json, refused by the demo: "
                   + ", ".join(f"`{name}`" for name in result["unclassified"]), file=summary)

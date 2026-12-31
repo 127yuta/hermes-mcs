@@ -139,6 +139,11 @@ class BuildTiming(unittest.TestCase):
         self.assertEqual(result["seconds"], {"git_archive": 3, "source_editions": 0, "source_download": 7,
                                             "map_convert": 10, "dependencies": 4, "pack": 11, "other": 2, "total": 37})
         self.assertEqual(result["map_input"], "download")
+        self.assertEqual(result["map_input_definition"], self.pin)
+        self.assertEqual(result["map_input_cache"], str(self.root / "cache"))
+        self.assertIsNone(result["map_cache_key"])
+        self.assertTrue(Path(result["map_workspace"]).name.startswith("careboard-"))
+        self.assertEqual(result["map_network"], "reachable")
         self.assertEqual(result["pbf_bytes"], 5)
         self.assertEqual(result["cache"], {"persistent": True, "hits": 0, "misses": 2})
         self.assertEqual(result["operations"], {"read": 1, "write": 0, "simulate": 0, "replay": 0, "deny": 0,
@@ -151,6 +156,7 @@ class BuildTiming(unittest.TestCase):
         build.main(["--tag", "HEAD", "--output", str(self.root / "head"), "--timings", str(second)] + cache)
         head = json.loads(second.read_text())
         self.assertEqual(head["map_input"], "hit")
+        self.assertEqual(head["map_network"], "not_needed")
         self.assertIsNone(head["pbf_bytes"])
         self.assertEqual(head["seconds"]["source_download"], 0)
         self.assertEqual(head["cache"], {"persistent": True, "hits": 2, "misses": 0})
@@ -257,6 +263,7 @@ class BuildTiming(unittest.TestCase):
                 self.assertEqual(self.source.download.call_args.args[:2], ("kyushu", "2026-12-01"))
                 self.assertEqual(json.loads(report.read_text())["failed_phase"], "source_download")
                 self.assertEqual(json.loads(report.read_text())["map_error"], "input_invalid" if stream else "input_missing")
+                self.assertEqual(json.loads(report.read_text())["map_network"], "reachable")
                 self.assertFalse(target.exists())
                 if stream:
                     self.assertTrue(stream.closed)
@@ -328,6 +335,48 @@ class BuildTiming(unittest.TestCase):
         self.assertFalse(self.output.exists())
         self.assertEqual(json.loads(self.report.read_text())["failed_phase"], "source_download")
         self.assertEqual(json.loads(self.report.read_text())["map_error"], "source_unavailable")
+        self.assertEqual(json.loads(self.report.read_text())["map_network"], "reachable")
+
+    def test_network_unreachable_input_failure_is_recorded_before_generation(self):
+        unreachable = RuntimeError("network")
+        unreachable.__cause__ = urllib.error.URLError(OSError(101, "Network is unreachable"))
+        self.source.download = Mock(side_effect=unreachable)
+        with patch("time.sleep"), self.assertRaisesRegex(RuntimeError, "network"):
+            build.main(self.args)
+        result = json.loads(self.report.read_text())
+        self.assertEqual((result["failed_phase"], result["map_error"]), ("source_download", "source_unavailable"))
+        self.assertEqual(result["map_network"], "unavailable")
+        self.assertIsNone(result["pbf_bytes"])
+        self.assertFalse(self.output.exists())
+
+    def test_conversion_failure_after_a_verified_download_is_not_an_input_failure(self):
+        def broken(path, center, radius, load, progress):
+            for stream in load():
+                self.assertEqual(stream.read(), b"roads")
+            raise RuntimeError("synthetic conversion failure")
+        with patch.object(sys.modules["homecare_map_builder"], "build", broken):
+            with self.assertRaisesRegex(RuntimeError, "conversion failure"):
+                build.main(self.args)
+        result = json.loads(self.report.read_text())
+        self.assertEqual((result["failed_phase"], result["map_error"]), ("map_convert", None))
+        self.assertEqual((result["map_input"], result["map_network"]), ("download", "reachable"))
+        self.assertEqual(result["map_input_definition"], self.pin)
+        self.assertFalse(self.output.exists())
+
+    def test_report_records_the_converter_cache_key_workspace_and_reuse_locations(self):
+        cache, maps = self.root / "inputs", self.root / "maps"
+        key = "d" * 64
+        with patch.object(build.map_cache, "key", return_value=key), \
+             patch.object(build.map_cache, "restore", return_value=None), \
+             patch.object(build.map_cache, "save") as save:
+            build.main([*self.args, "--cache", str(cache), "--map-cache", str(maps)])
+        result = json.loads(self.report.read_text())
+        self.assertEqual(result["map_cache_key"], key)
+        self.assertEqual(result["map_input_cache"], str(cache))
+        self.assertTrue(Path(result["map_workspace"]).name.startswith("careboard-"))
+        self.assertEqual(result["map_input_definition"], self.pin)
+        self.assertEqual(result["map_network"], "reachable")
+        save.assert_called_once()
 
     def test_partial_failure_preserves_the_failed_phase_and_does_not_copy_error_text(self):
         def fail(*args):
