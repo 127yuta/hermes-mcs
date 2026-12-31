@@ -18,8 +18,11 @@ from test_pharmacy_medication_changes import _item, _ref, _world
 NAME, CODE = "合成薬A", "690000001"
 
 
+DAILY_USAGE = "1日2回朝夕食後"  # 読み取れる連日の用法。読めない文は対照の試験で扱う。
+
+
 def _drug(*, amount="2", days=28, **fields):
-    return line(NAME, amount=amount, days=days, **fields)
+    return line(NAME, amount=amount, days=days, **{"usage": DAILY_USAGE, **fields})
 
 
 class ResidualProposal(TestCase):
@@ -128,7 +131,7 @@ class ResidualProposal(TestCase):
         self.assertEqual(self.db.total_changes, before)
 
     def test_two_rows_of_one_product_and_a_wrong_position(self):
-        rx = self.prescription(_drug(), _drug(rp_no=2, amount="1", usage="合成の別の用法"))
+        rx = self.prescription(_drug(), _drug(rp_no=2, amount="1", usage="1日1回朝食後"))
         self.count(15)
         self.assert_review(self.propose(rx), "duplicate_lines")
         for position in (0, 3, True):
@@ -178,6 +181,26 @@ class ResidualProposal(TestCase):
         self.w.create("2027-01-05", [line("合成薬Z", drug_code="690000026", days=3, amount="1")], kind="temporary",
                       changes=[_item("stop", previous=_ref(rx))])
         self.assert_review(self.propose(rx), "medication_change")
+
+    def test_irregular_or_unread_directions_get_no_requested_days(self):
+        for fields in ({"usage": "不定期"}, {"usage": "合成用法"}, {"usage": "隔日朝食後"}, {"comment": "不定期に服用"}):
+            with self.subTest(fields=fields):
+                self.fresh()
+                rx = self.prescription(_drug(**fields))
+                self.count(15)
+                result = self.propose(rx)
+                self.assertEqual((result["status"], result["on_hand_days"], result["requested_days"]),
+                                 ("review", None, None))
+
+    def test_a_daily_course_without_dates_still_gets_requested_days(self):
+        for fields in ({}, {"started_on": "2027-01-04"}, {"ended_on": "2027-01-31"}):
+            with self.subTest(fields=fields):
+                self.fresh()
+                rx = self.prescription(_drug(**fields))
+                self.count(15)
+                result = self.propose(rx)
+                self.assertEqual((result["status"], result["on_hand_days"], result["requested_days"]),
+                                 ("proposed", 7, 21))
 
     def test_periods_for_both_choices(self):
         def span(start, end, days):

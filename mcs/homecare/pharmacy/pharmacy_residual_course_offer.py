@@ -173,7 +173,11 @@ def offer(db, rx, request, *, actor):
                      requested_days=None)
 
     target = days if inquiry else found["requested_days"]
-    periods = proposals.periods(line.get("started_on"), line.get("ended_on"), line.get("days"), target)
+    # 元の終了日がない行は固定する終了日がないので、日数の換算だけを返す。
+    periods = proposals.periods(line.get("started_on"), line.get("ended_on"), line.get("days"),
+                                target) if line.get("ended_on") else {}
+    periods = {action: spans for action, spans in periods.items()
+               if proposals.daily_course(rx, position, spans["supply"])}
     if periods and (adjusted or not _can_shorten(db, rx, line, courses[position - 1], target)):
         periods = {}
     # 残薬を先に使う案は、手持ちの日数がちょうど減らす日数に合うときだけ出す。

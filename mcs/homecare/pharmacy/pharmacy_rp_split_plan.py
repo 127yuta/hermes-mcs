@@ -6,12 +6,11 @@ from fractions import Fraction
 from homecare_records import InvalidFields
 from mcs_util import positive
 from pharmacy_directions import check_supplements
-from pharmacy_dose_schedule import fits_calendar_days
-import pharmacy_expected as expected
 from pharmacy_instruction_complex import COMPLEX_KINDS, clean_complex
 import pharmacy_instructions as instructions
 from pharmacy_paper_lifecycle import clean_paper_origin
 from pharmacy_prescriptions import LINE_FIELDS, MAX_LINES, period_end
+from pharmacy_residual_proposal import daily_course
 from pharmacy_residuals import day_reasons
 import pharmacy_rp as rp
 
@@ -52,18 +51,6 @@ def _days(rx, edits, answer):
     return changed
 
 
-# 指示のない行でも、用法と備考の自由文まで暦日の照合にかけるための連日指示。
-_DAILY = {"status": "confirmed", "value": {"pattern": "daily"}}
-
-
-def _daily_course(rx, pos, supply):
-    """元の期間と今回分の期間の両方で、間隔・周期・未転記の日程がない連日の定期か。"""
-    line = dict(rx["lines"][pos - 1], **supply)
-    lines = [line if n == pos else row for n, row in enumerate(rx["lines"], 1)]
-    return (not day_reasons(rx)[pos - 1] and not day_reasons(dict(rx, lines=lines))[pos - 1]
-            and fits_calendar_days(line, [_DAILY], expected.line_timings(line), supply["days"]))
-
-
 def _supplies(rx, edits, changed):
     """薬剤師が指定した今回分の期間。開始を保つ短縮か、終了を保つ開始の後ろ倒しだけを受け付ける。"""
     periods = {}
@@ -79,7 +66,7 @@ def _supplies(rx, edits, changed):
         old_start, old_end = line.get("started_on"), line.get("ended_on")
         _require(old_end is not None and old_end == period_end(old_start, line["days"]), field)
         _require(start == old_start or end == old_end, field)
-        _require(_daily_course(rx, pos, supply), field)
+        _require(daily_course(rx, pos, supply), field)
         periods[pos] = (start, end)
     return periods
 
