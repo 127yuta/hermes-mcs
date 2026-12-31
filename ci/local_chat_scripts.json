@@ -6010,6 +6010,7 @@
     "keypersonNode",
     "keypersonSection",
     "keypersonsEditor",
+    "patientAbsenceSection",
     "patientDifferences",
     "patientFields",
     "registerCore",
@@ -6052,6 +6053,7 @@
     ],
     "record_forms.js": [
      "adder",
+     "canWriteNonclinical",
      "field",
      "formValues",
      "patientRecordSection",
@@ -10395,7 +10397,9 @@
     "contactDocDisplay",
     "contactDocHistoryDetails",
     "contactDocHistoryState",
+    "contactDocReadGuard",
     "contactDocRedeliveryCard",
+    "contactDocSaves",
     "contactDocSaving",
     "contactDocSlot",
     "contactDocWriteGuard",
@@ -10403,6 +10407,7 @@
     "jointMultiConfirmationControl",
     "jointMultiSection",
     "pharmacyRequirements",
+    "refreshContactDocs",
     "requirementFacts",
     "validContactDocVersion"
    ],
@@ -12320,6 +12325,7 @@
      "contactDocDeliveryControl",
      "contactDocDisplay",
      "contactDocHistoryDetails",
+     "contactDocReadGuard",
      "contactDocSlot"
     ]
    },
