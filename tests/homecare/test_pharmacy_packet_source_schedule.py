@@ -52,7 +52,11 @@ class PacketSourceScheduleTest(TestCase):
         return pharmacy_packet_impact.project(7, [(_old(note), [_change()])], [_observation()])
 
     def test_mismatched_qr_timing_on_b_holds_only_that_companion_out_of_the_plan(self):
-        result = self.project("毎日朝食後に1錠服用")
+        for note in ("毎日朝食後に1錠服用", "毎朝食後", "7日間のみ服用", "7日間だけ服用"):
+            with self.subTest(note=note):
+                self.assert_held(self.project(note))
+
+    def assert_held(self, result):
         self.assertEqual([(slot["day"], slot["timing"]) for slot in result["slots"]],
                          [(day, PM) for day in DAYS])
         self.assertTrue(all(slot["target_lines"] == [A] for slot in result["slots"]))

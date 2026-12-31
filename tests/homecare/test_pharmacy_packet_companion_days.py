@@ -181,6 +181,8 @@ class CompanionDoseDaysTest(TestCase):
         for note, known in (("毎日朝食後に1錠服用", False), ("毎日夕食後に1錠服用", True),
                             ("1/15まで服用", False), ("1/23まで服用", True),
                             ("1/10から7日間", False), ("7日間は服用", False), ("薬局は7日間休み", True),
+                            ("7日間のみ服用", False), ("7日間だけ服用", False),
+                            ("毎朝食後", False), ("毎夕食後", True), ("毎朝食後に血圧測定", True),
                             ("朝食前・朝食後に血圧測定", True), ("夕食前か夕食後", False)):
             with self.subTest(note=note):
                 self.course(b_days=14, b_fields={"comment": note})
