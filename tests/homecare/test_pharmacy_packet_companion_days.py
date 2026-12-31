@@ -184,6 +184,47 @@ class CompanionDoseDaysTest(TestCase):
                 self.assertEqual([(p["day"], p["timing"], p["reason"]) for p in result["pending"]],
                                  [] if confirmed else [(day, PM, "schedule_unknown") for day in DAYS])
 
+    def test_companion_starts_at_the_first_day_of_its_own_calendar_window(self):
+        # 1/30から14日間を遡れば1/17から。1/10も土曜だが、Bの指示の開始前。
+        rule = dict(_schedule(_WEEKLY, 2), ends_on="2026-01-30")
+        del rule["starts_on"]
+        self.course(rule)
+        result = self.packets()
+        self.assertEqual(self.companions(result), self.expected({DAYS[7]}))
+        self.assertEqual(result["scheduled_dose_count"], 14)
+        self.assertEqual(result["pending"], [])
+
+    def test_separate_companion_periods_do_not_lose_known_days_or_fill_gaps(self):
+        daily = _schedule(dict(pattern="daily"), 2)
+        for start in (7, 9):
+            with self.subTest(start=start):
+                self.course(dict(daily, ends_on=DAYS[6]), dict(daily, starts_on=DAYS[start]), b_days=14)
+                result = self.packets()
+                self.assertEqual(self.companions(result), self.expected(DAYS[:7] + DAYS[start:]))
+                self.assertEqual(result["scheduled_dose_count"], 14)
+                self.assertEqual(result["pending"], [])
+
+    def test_conflicting_companion_instruction_only_holds_the_overlapping_evenings(self):
+        daily = _schedule(dict(pattern="daily"), 2)
+        uncertain = dict(daily, starts_on=DAYS[2], ends_on=DAYS[3], status="unknown")
+        del uncertain["value"]
+        self.course(daily, uncertain, a_timings=(AM, PM), b_days=14)
+        result = self.packets()
+        self.assertEqual(self.companions(result), self.expected(DAYS[:2] + DAYS[4:], (AM, PM)))
+        self.assertEqual([(row["day"], row["timing"], row["reason"]) for row in result["pending"]],
+                         [(day, PM, "schedule_unknown") for day in DAYS[2:4]])
+        self.assertIsNone(result["scheduled_dose_count"])
+
+    def test_ambiguous_duration_does_not_end_at_the_unverified_line_count(self):
+        rule = _schedule(dict(pattern="daily", dose_days=14), 2)
+        del rule["ends_on"]
+        self.course(rule, b_days=2)
+        result = self.packets()
+        self.assertEqual(self.companions(result), self.expected(()))
+        self.assertEqual([(row["day"], row["reason"]) for row in result["pending"]],
+                         [(day, "schedule_unknown") for day in DAYS])
+        self.assertIsNone(result["scheduled_dose_count"])
+
     def test_observed_members_stay_separate_from_the_planned_companion(self):
         self.course(_schedule(_WEEKLY, 2))
         planned = self.expected(WEEKLY_DAYS)

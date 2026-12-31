@@ -162,19 +162,34 @@ def _pack_context(old, day, slot):
     return packs, excluded, uncertain
 
 
-def _companion_calendar(old, number, slot):
-    """連日を含め、元の指示の全期間で服用日を照合する。読めない時点や別記の間隔は補わない。"""
+def _companion_periods(old, number, slot):
+    """指示ごとの期間を先に求める。指示の空白を薬品行の期間で埋めない。"""
     if not positive(number) or number > len(old["lines"]):
-        return None
+        yield None, None, None
+        return
     line = old["lines"][number - 1]
     slots = expected.line_timings(line)
-    if (slot not in slots or old.get("unreadable_targets") or line["line_kind"] != "regular"
-            or any(pharmacy_directions.spacing(line))):
-        return None
-    for period in expected.timing_periods(old, number, slots):
-        if not period.timing or period.timing == slot:
-            return dose_calendar(period, line, slots)
-    return None
+    if slots and slot not in slots:
+        return
+    readable = (slot in slots and not old.get("unreadable_targets") and line["line_kind"] == "regular"
+                and not any(pharmacy_directions.spacing(line)))
+    for timing, pending, rules in expected.timing_schedules(old, number, slots):
+        if timing and timing != slot:
+            continue
+        for first, last in pending:
+            yield first, last, None
+        if pending and not rules:
+            continue
+        for rule in rules or (None,):
+            selected = (rule,) if rule else ()
+            bounds = expected.timing_bounds(line, old["issued_on"], slots, selected)
+            period = expected.TimingPeriod(timing, *bounds, (), selected)
+            active = dose_calendar(period, line, slots) if readable else None
+            if active is None and rule:
+                # 曖昧な指示を、日数から仮に求めた終了日で打ち切らない。
+                yield rule.get("starts_on") or line.get("started_on"), rule.get("ends_on") or line.get("ended_on"), None
+            else:
+                yield period.start, period.end, active
 
 
 def _companions(old, changed, affected, day, slot, reasons, calendar_for):
@@ -188,14 +203,14 @@ def _companions(old, changed, affected, day, slot, reasons, calendar_for):
         reasons.add("pack_unknown")
     candidates = {}
     for n in members - affected:
-        spans = list(_spans(old, n, slot, day, day))
-        if not spans:
+        matches = [active for start, end, active in calendar_for(n, slot)
+                   if not day or ((not start or start <= day) and (not end or day <= end))]
+        if not matches:
             continue
-        if day and len(spans) == 1 and (is_dose_day := calendar_for(n, slot)):
-            if is_dose_day(day):
-                candidates[n] = True
-        else:
+        if not day or len(matches) != 1 or matches[0] is None:
             candidates[n] = False
+        elif matches[0](day):
+            candidates[n] = True
     return candidates
 
 
@@ -395,7 +410,7 @@ def review_scope(old, changes, observations, *, handling=None, with_change_numbe
 
     @lru_cache(maxsize=128)
     def calendar_for(number, slot):
-        return _companion_calendar(old, number, slot)
+        return tuple(_companion_periods(old, number, slot))
 
     result = {}
     for (key, version), change in editions.items():
