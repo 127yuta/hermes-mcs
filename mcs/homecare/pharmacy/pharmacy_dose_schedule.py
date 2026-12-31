@@ -216,35 +216,6 @@ def _supplement_instruction(sup: dict) -> str:
     return "、".join(part for part in re.split(r"[、,。;]", text) if part and not (non_dosing and non_dosing(part)))
 
 
-_CLOCK_TIME = r"(?:朝|昼|夕|夜|午前|午後)?[0-9]{1,2}(?:時(?:半|[0-9]{1,2}分)?|:[0-9]{2})"
-_CLOCK_NOTE = re.compile(rf"(?:毎日|連日)?{_CLOCK_TIME}(?:[・と/]{_CLOCK_TIME})*(?:に|から|まで)?")
-
-
-def _note_directions(part):
-    """分量が時点の前後どちらにあっても、回数と時点は通常の用法と同じ文法で読む。"""
-    return pharmacy_dosage.without_note_amounts(schedule_text.strip_dose_verb(part))
-
-
-def _note_group(text):
-    # 「朝1錠、夕1錠服用」は一組。「夕1錠のみ」の限定はほかの句に広げない。
-    return schedule_text.parse_daily_text(_note_directions(text))
-
-
-def _dosing_note(part, timing):
-    """分量を分けても読めない場合、連絡文と未確認の服用指示を区別する。"""
-    if not timing:
-        return False
-    if part.endswith(schedule_text.DOSE_VERBS) and schedule_text.has_administration_time(timing):
-        return True
-    count = schedule_text.DAILY_COUNT_PREFIX.match(timing)
-    if _CLOCK_NOTE.fullmatch(timing, count.end() if count else 0):
-        return True
-    # 「分2 1錠」は空白を詰めると「分21錠」となり、分量の先頭を確定できない。
-    if timing == part or re.fullmatch(r"(?:朝|昼|夕|夜)?の?残薬(?:量|数)?|水分摂取(?:量)?(?:1日)?", timing):
-        return False
-    return timing == "分" or schedule_text.has_administration_time(timing) or bool(re.fullmatch(r"[0-9一]日", timing))
-
-
 def _check_comment(item, slots, checks, reasons, rules, changes):
     """備考の連絡事項は除き、服用条件は入力済みの日程と照合する。"""
     comment = item.get("comment")
@@ -253,9 +224,8 @@ def _check_comment(item, slots, checks, reasons, rules, changes):
     text = _PACKAGING_ONLY.sub("", schedule_text.compact_note(comment).rstrip("。．.")).strip("、,。;")
     if not text:
         return
-    for part in schedule_text.clauses(text, _note_group):
-        note = re.sub(r"(?:のみ|だけ)$", "", part)
-        timing = re.sub(r"(?:のみ|だけ)$", "", _note_directions(note))
+    for part in schedule_text.clauses(text, schedule_text.note_group):
+        note, timing = schedule_text.note_timing(part)
         if match := re.fullmatch(r"(初日|最終日)は?(朝|昼|夕|起床時|就寝前|眠前)(から|まで)", part):
             key, marker = ("first_timing", "から") if match[1] == "初日" else ("last_timing", "まで")
             named = changes[0].get(key) if len(changes) == 1 else None
@@ -273,7 +243,7 @@ def _check_comment(item, slots, checks, reasons, rules, changes):
             if _HOURLY.search(part) or schedule_text.other_condition(part, item.get("ended_on") or item.get("ends_on")):
                 _add(reasons, "free_text_non_daily")
                 continue
-            if not _dosing_note(note, timing):
+            if not schedule_text.dosing_note(note, timing):
                 continue
         checks.check(timing, "free_text_non_daily", "usage_free_text_conflict", "free_text_daily_unconfirmed")
 

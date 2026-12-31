@@ -165,6 +165,25 @@ class PaperScheduleNoticeTests(TestCase):
                                    status="confirmed", value=dict(pattern="every_other_day"))]
         self.assertEqual(day_reasons(rx), [HOLD, ""])
 
+    def test_daily_dose_or_clock_in_the_original_is_not_a_measurement_reminder(self):
+        for text, hold in (("毎日朝食後に1錠服用", True), ("毎日朝8時に服用", True), ("連日投与", True),
+                           ("毎日血圧測定", False), ("毎日朝食後に体温測定", False)):
+            for source in ("same_field", "separate_fields", "comment"):
+                with self.subTest(text=text, source=source):
+                    rx = _rx(text + "、1/24まで" if source == "same_field" else "1/24まで")
+                    row = rx["lines"][0]
+                    row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28, interval_days=2,
+                               timings=["morning"], per_day=1, usage="1日1回朝食後")
+                    if source == "separate_fields":
+                        rx["paper_origin"]["lines"][0]["usage"] = text
+                    if source == "comment":
+                        row["comment"] = text
+                    if hold:
+                        with self.assertRaises(InvalidFields):
+                            _check_shortening(rx, {1: 21}, {1: {}})
+                    else:
+                        _check_shortening(rx, {1: 21}, {1: {}})
+
     def test_daily_deadline_checks_both_spacing_fields_but_allows_changes_in_amount(self):
         note = "毎日朝食後1/24まで"
         amounts = [dict(quantity=dict(amount=n, unit="錠", basis="product", meaning="single"))

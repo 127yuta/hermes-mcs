@@ -963,7 +963,7 @@ def _paper_schedule_text_kinds(text, *, dose_range=True):
     for part in schedule_text.clauses(compact):
         timed = schedule_text.course_timing(part)
         dosing = timed[0] if timed else part
-        if schedule_text.DAILY_MARKER.search(dosing) and schedule_text.parse_daily_text(dosing):
+        if schedule_text.daily_instruction(dosing):
             kinds.add("daily")
         if timed:
             kinds.add(("course_timings", dosing))

@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from homecare_records import calendar_date
+import pharmacy_dosage
 from pharmacy_instruction_fields import WEEKDAYS, count_weekdays
 
 ALTERNATE_DAY = re.compile(
@@ -194,6 +195,49 @@ def parse_daily_text(text: str):
             return None
         mentioned.update(dict.fromkeys(slots, phase))
     return (count, mentioned) if count is not None or daily or mentioned else None
+
+
+_CLOCK_TIME = r"(?:朝|昼|夕|夜|午前|午後)?[0-9]{1,2}(?:時(?:半|[0-9]{1,2}分)?|:[0-9]{2})"
+_CLOCK_NOTE = re.compile(rf"(?:毎日|連日)?{_CLOCK_TIME}(?:[・と/]{_CLOCK_TIME})*(?:に|から|まで)?")
+
+
+def _note_directions(part):
+    """分量が時点の前後どちらにあっても、回数と時点は通常の用法と同じ文法で読む。"""
+    return pharmacy_dosage.without_note_amounts(strip_dose_verb(part))
+
+
+def note_group(text):
+    # 「朝1錠、夕1錠服用」は一組。「夕1錠のみ」の限定はほかの句に広げない。
+    return parse_daily_text(_note_directions(text))
+
+
+def dosing_note(part, timing):
+    """分量を分けても読めない場合、連絡文と未確認の服用指示を区別する。"""
+    if not timing:
+        return False
+    if part.endswith(DOSE_VERBS + ("投与", "投与する")) and has_administration_time(timing):
+        return True
+    count = DAILY_COUNT_PREFIX.match(timing)
+    if _CLOCK_NOTE.fullmatch(timing, count.end() if count else 0):
+        return True
+    # 「分2 1錠」は空白を詰めると「分21錠」となり、分量の先頭を確定できない。
+    if timing == part or re.fullmatch(r"(?:朝|昼|夕|夜)?の?残薬(?:量|数)?|水分摂取(?:量)?(?:1日)?", timing):
+        return False
+    return timing == "分" or has_administration_time(timing) or bool(re.fullmatch(r"[0-9一]日", timing))
+
+
+def note_timing(part):
+    """「のみ」「だけ」の範囲を一つの句に限り、元の句と時点の記載を返す。"""
+    note = re.sub(r"(?:のみ|だけ)$", "", part)
+    return note, re.sub(r"(?:のみ|だけ)$", "", _note_directions(note))
+
+
+def daily_instruction(part):
+    """備考と同じ判定で、毎日の服用指示と測定などの連絡を区別する。"""
+    if not DAILY_MARKER.search(part):
+        return False
+    note, timing = note_timing(part)
+    return bool(parse_daily_text(timing) or dosing_note(note, timing))
 
 
 def course_timing(part):
