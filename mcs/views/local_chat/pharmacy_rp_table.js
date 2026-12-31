@@ -1801,10 +1801,12 @@ function rxGrid(record, options = {}) {
       if (!original.includes(row)) continue;
       const line = plan.lines[ref.line_no - 1];
       if (!children.has(ref.rp_no)) {
-        const child = rpBody([{...shared, days: line.days, ended_on: line.ended_on}]);
+        const child = rpBody([{...shared, days: line.days, started_on: line.started_on, ended_on: line.ended_on}]);
         rowsOf(child).forEach(blank => blank.remove());
         child.adopt({...state, review: null, ...(line.days !== shared.days &&
-          {endDerived: false, endCleared: true, warning: "", calculationFailed: false})});
+          {endDerived: false, endCleared: !line.ended_on, warning: "", calculationFailed: false}),
+          ...(line.started_on !== shared.started_on &&
+            {periodOrigin: "manual", startFromBand: false, startFromCarried: false})});
         children.set(ref.rp_no, child);
       }
     }
@@ -1840,7 +1842,9 @@ function rxGrid(record, options = {}) {
       received.addEventListener("input", dismiss, {once: true});
       return reason;
     };
-    grid.history.remember(title + "の回答に合わせて剤を分けました。未保存です。", "剤の分離", parts, unchanged => {
+    const divided = parts.length > 1;
+    grid.history.remember(title + (divided ? "の回答に合わせて剤を分けました。" : "の回答に合わせて期間を変更しました。") +
+      "未保存です。", divided ? "剤の分離" : "期間の変更", parts, unchanged => {
       if (grid.rpSplit !== request || !parts.every(unchanged)) {
         return {note: "分けた剤の内容が変わりました。入力を残しています。訂正元と照合してください。"};
       }

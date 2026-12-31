@@ -4321,6 +4321,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         details.push(["調剤資料の関連付け", [`調剤日 ${source.dispensed_on}`, source.source_institution, source.source_department,
           source.read_source_id ? `資料ID ${source.read_source_id}・第${source.version}版` : "撮影した電子お薬手帳QR"].filter(Boolean).join("　")]);
       }
+      if (grid.rpSplit) details.push(...grid.splitEvidence.review());
       grid.instructionReviewFields().forEach((pair, i) => {
         details.push(corrections.field(pair, {kind: "instructions", item: grid.instructions[i]}));
       });
