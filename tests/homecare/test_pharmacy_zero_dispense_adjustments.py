@@ -367,6 +367,27 @@ def test_prepare_keeps_source_line_when_target_reuses_position_and_distinguishes
         assert unclear["candidates"] == []
 
 
+def test_inquiry_resolve_links_matching_independent_record_once(tmp_path):
+    # 処方登録で先に記録された明示理由は、同じ照会の反映範囲に入った時に新規ではなく照会へ結ばれる。
+    with closing(kit.connect(tmp_path / "ledger.db")) as db, _world(db) as w:
+        source = w.create("2026-11-09", [_drug("A"), _drug("B", 2)])
+        target = w.create("2026-12-07", [_drug("B")])
+        answered = _answered_inquiry(w, source)
+        independent = w.save_zero(target, source)["record"]
+        outside = w.save_zero(target, source, position=2)["record"]
+        resolved = w.write("inquiry.resolve", {"id": answered["inquiry_id"], "expected_version": answered["version"],
+                                               "status": "partial", "reflected_prescription_id": target["prescription_id"],
+                                               "prescription_version": target["version"], "reflected_scope": "合成薬Aのみ"})
+        written = resolved["zero_dispense_adjustments"]
+        assert [row["adjustment_id"] for row in written] == [independent["adjustment_id"]]
+        assert written[0]["inquiry_id"] == resolved["record"]["inquiry_id"] and written[0]["version"] == 2
+        rows = w.read_zero(inquiry=resolved["record"]["inquiry_id"])["items"]
+        assert [row["adjustment_id"] for row in rows] == [independent["adjustment_id"]]
+        assert db.execute("SELECT count(*) FROM pharmacy_zero_dispense_adjustments").fetchone()[0] == 2
+        remaining = w.read_zero(id=outside["adjustment_id"])["items"][0]
+        assert remaining["inquiry_id"] is None
+
+
 def test_zero_listing_filters_inquiry(tmp_path):
     with closing(kit.connect(tmp_path / "ledger.db")) as db, _world(db) as w:
         source = w.create("2026-11-09", [_drug("A"), _drug("B", 2)])

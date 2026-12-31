@@ -229,6 +229,47 @@ def save_many_tx(db, items, *, patient_id, prescription, actor, registry, allowe
     return saved
 
 
+def link_existing_tx(db, *, patient_id, prescription, inquiry, actor):
+    """照会反映と同じ取引で、先に処方へ書かれた一致する独立記録へ照会版を結ぶ。
+
+    新しい理由を推定で作らず、元処方・表示位置・反映範囲が照会と一致する有効な記録だけを更新する。"""
+    if not db.in_transaction:
+        raise RuntimeError("zero-dispense link outside transaction")
+    source_id = inquiry.get("prescription_id")
+    target_id = inquiry.get("reflected_prescription_id")
+    target_version = inquiry.get("reflected_version")
+    if (not positive(source_id) or not positive(target_id) or not positive(target_version)
+            or target_id != prescription["prescription_id"] or target_version != prescription["version"]):
+        return []
+    rows = [dict(row) for row in db.execute(
+        "SELECT * FROM pharmacy_zero_dispense_adjustments WHERE patient_id=? AND prescription_id=? "
+        "AND prescription_version=? AND source_prescription_id=? AND inquiry_id IS NULL AND cancelled_at IS NULL "
+        "ORDER BY adjustment_id", (patient_id, target_id, target_version, source_id))]
+    linked = []
+    for row in rows:
+        sent_version = inquiry.get("sent_prescription_version")
+        if positive(sent_version) and row["source_prescription_version"] != sent_version:
+            continue
+        source = prescriptions.prescription(db, source_id)
+        try:
+            course, _, digest = _audited_line(db, source, row["source_prescription_version"], row["source_position"])
+        except (InvalidFields, ValueError):
+            continue
+        if digest != row["source_digest"] or not _within_inquiry_scope(db, source, course, row["source_position"], inquiry):
+            continue
+        before = dict(row)
+        now = time.time()
+        db.execute(
+            "UPDATE pharmacy_zero_dispense_adjustments SET inquiry_id=?,inquiry_version=?,"
+            "inquiry_reflected_version=?,inquiry_scope=?,version=version+1,updated_at=? WHERE adjustment_id=?",
+            (inquiry["inquiry_id"], inquiry["version"], target_version, inquiry.get("reflected_scope") or "",
+             now, row["adjustment_id"]))
+        after = _row(db, row["adjustment_id"])
+        audit(db, actor, "pharmacy.zero-dispense.save", row["adjustment_id"], before, after)
+        linked.append(after)
+    return linked
+
+
 def listing(db, patient, params):
     """保存済みの明示記録を取消履歴ごと返す。権限範囲の絞り込みは呼び出し元で済んでいる。"""
     where, args = "a.patient_id=?", [patient]
