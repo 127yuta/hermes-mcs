@@ -485,19 +485,20 @@ def _answered_reductions(db, inquiry, rx, scoped, targets):
     if inquiry["prescription_id"] != rx["prescription_id"]:
         return set()
     sent = inquiries_mod._sent_prescription(db, inquiry)
-    return _reduced_ordinals(sent, inquiry, rx, scoped, targets)
+    return set(_reduction_days(sent, inquiry, rx, scoped, targets))
 
 
-def _reduced_ordinals(sent, inquiry, rx, scoped, targets):
+def _reduction_days(sent, inquiry, rx, scoped, targets):
+    """送信時から日数が減った可能性のある行と、照合できる元の日数。曖昧な対応では元の日数を決めない。"""
     if not sent or sent.get("unreadable_targets"):
-        return set()
+        return {}
     before, _, old_meta = _rx_rows({"instructions": [], **sent}, positions=False)
     current, _, meta = _rx_rows(rx, positions=False)
     sent_scope, _ = _resolve_scope(inquiry, before, has_stored_positions=False)
     matches = _review_candidates(before, current, old_meta, meta)
     if scoped and not sent_scope:
         targets.update(line["ordinal"] for line in scoped)
-    reduced = set()
+    reduced = {}
     for line in current:
         if type(line["days"]) is not int or line["days"] <= 0:
             continue
@@ -507,7 +508,7 @@ def _reduced_ordinals(sent, inquiry, rx, scoped, targets):
         if sent_scope and line["ordinal"] not in targets:
             candidates = [row for row in candidates if row in sent_scope]
         if any(type(row["days"]) is int and row["days"] > line["days"] for row in candidates):
-            reduced.add(line["ordinal"])
+            reduced[line["ordinal"]] = candidates[0]["days"] if len(candidates) == 1 else None
     return reduced
 
 
@@ -972,10 +973,12 @@ def _course_choices(db, rx, rows, lines, courses, evals):
         return
     history = audited_prescriptions(db, rx, rx["version"], with_event_id=True)
     records = _resolution_records(db, evals)
-    for inquiry in inquiries:
+    # 有効な回答で選び直した期間を先に照合する。古い撤回・却下を読む順序で結果を変えない。
+    selected = {}
+    for inquiry in sorted(inquiries, key=lambda row: row["status"] in ("withdrawn", "rejected")):
         scoped, _ = _resolve_scope(inquiry, lines, has_stored_positions=False)
         sent = history.get(inquiry["sent_prescription_version"])
-        reduced = _reduced_ordinals(sent, inquiry, rx, scoped, set())
+        reduced = _reduction_days(sent, inquiry, rx, scoped, set())
         event_id, saved = records.get(inquiry["inquiry_id"], (None, None))
         closed_at, reflected = None, ()
         if saved:
@@ -983,7 +986,7 @@ def _course_choices(db, rx, rows, lines, courses, evals):
                 closed_at = closure_version(rx, history, inquiry, event_id, saved)
             else:
                 reflected = _reflected_positions(db, rx, inquiry, history, saved)
-        decisions(rx, inquiry, history, courses, reduced, reflected=reflected, closed_at=closed_at)
+        decisions(rx, inquiry, history, courses, reduced, selected, reflected=reflected, closed_at=closed_at)
 
 
 def _evaluated_prescription(db, patient, pid, rows):

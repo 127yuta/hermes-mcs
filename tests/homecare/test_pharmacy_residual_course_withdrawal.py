@@ -90,6 +90,23 @@ class ResidualCourseWithdrawal(TestCase):
         saved = self.save({1: "shorten"})
         self.assertEqual((saved["lines"][1]["days"], saved["lines"][1]["ended_on"]), (28, END))
 
+    def test_original_days_restored_after_a_split_with_a_new_start(self):
+        """分けた薬の開始日をずらして28日に戻しても、後で再び21日にすれば要確認。"""
+        self.register(A, B)
+        self.answer_21_days(A)
+        self.save({1: "residual_first"})
+        self.withdraw()
+        a, b = self.stored()["lines"]
+        self.correct([_line(a, 1, days=28, started_on="2027-01-05", ended_on="2027-02-01"), _line(b, 2)])
+        self.confirm_current()
+        shown = self.preview(1)
+        self.assertEqual((shown["status"], shown["on_hand_days"], shown["requested_days"]), ("proposed", 7, 21))
+        self.assertEqual(shown["periods"]["residual_first"]["supply"]["started_on"], "2027-01-12")
+        a, b = self.stored()["lines"]
+        self.correct([_line(a, 1, days=21, ended_on="2027-01-25"), _line(b, 2)])
+        self.assert_held()
+        self.assertEqual(self.preview(2)["reason"], "no_item")
+
     # ---- P3: 二つの照会がどちらも撤回済み ----
     def reduce_without_choice(self, days_by_position):
         """回答を受けた日数を、期間の扱いを選ばない分離案で保存する。"""
@@ -162,7 +179,6 @@ class ResidualCourseWithdrawal(TestCase):
                 # 14錠は記録できるが、今回分の 1/11 を使用開始日にしない。
                 self.use_and_check({"used_quantity": 14}, 14, 7, use.NO_DATES)
 
-
     # ---- 終了した照会の後の、次の回答と通常の訂正 ----
     def close(self, how):
         """回答済みの照会を、撤回か「採用しない」の確定で終える。処方は変えない。"""
@@ -228,6 +244,7 @@ class ResidualCourseWithdrawal(TestCase):
                 if confirmed:
                     self.confirm_current()
                 self.assert_held()
+
 
 for _name in SHARED:
     setattr(ResidualCourseWithdrawal, _name, getattr(partition.ResidualCoursePartition, _name))
