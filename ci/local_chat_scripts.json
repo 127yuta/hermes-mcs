@@ -3604,6 +3604,7 @@
     "checkExplanation",
     "checkFinding",
     "checkLabel",
+    "checkPlace",
     "checkResults",
     "checkRuleChoices",
     "checkRuleLabel",
@@ -9297,6 +9298,7 @@
     "residualPeriodText",
     "residualPeriods",
     "residualPlaceText",
+    "residualReportChecks",
     "residualSplit",
     "residualSplitComparison",
     "residualSplitEvidence",
@@ -10540,7 +10542,8 @@
      "bindDisclosureEscape",
      "el",
      "fmt",
-     "kv"
+     "kv",
+     "readProblem"
     ],
     "homecare_registry.js": [
      "ABSENCE_KINDS",
@@ -13762,6 +13765,7 @@
     "chatScopeSig",
     "chatSeekFailed",
     "chatServerUnits",
+    "chatSetColumnKey",
     "chatSetFilters",
     "chatSetStale",
     "chatShowPlace",
