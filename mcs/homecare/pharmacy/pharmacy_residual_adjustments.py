@@ -485,6 +485,10 @@ def _answered_reductions(db, inquiry, rx, scoped, targets):
     if inquiry["prescription_id"] != rx["prescription_id"]:
         return set()
     sent = inquiries_mod._sent_prescription(db, inquiry)
+    return _reduced_ordinals(sent, inquiry, rx, scoped, targets)
+
+
+def _reduced_ordinals(sent, inquiry, rx, scoped, targets):
     if not sent or sent.get("unreadable_targets"):
         return set()
     before, _, old_meta = _rx_rows({"instructions": [], **sent}, positions=False)
@@ -912,6 +916,24 @@ def _inquiry_rows(db, patient, pid):
     return [dict(r) for r in db.execute(_INQ_SQL, (patient, pid, pid))]
 
 
+def _course_choices(db, rx, rows, lines, courses):
+    """同じ処方への回答後の訂正だけで監査を読み、薬剤師が選んだ期間を照合する。"""
+    from pharmacy_change_impact import audited_prescriptions
+    from pharmacy_residual_course_history import decisions
+
+    inquiries = [row for row in rows if row["category"] == "residual" and row["answered_at"]
+                 and row["prescription_id"] == rx["prescription_id"]
+                 and row["sent_prescription_version"] and row["sent_prescription_version"] < rx["version"]]
+    if not inquiries:
+        return
+    history = audited_prescriptions(db, rx, rx["version"])
+    for inquiry in inquiries:
+        scoped, _ = _resolve_scope(inquiry, lines, has_stored_positions=False)
+        sent = history.get(inquiry["sent_prescription_version"])
+        reduced = _reduced_ordinals(sent, inquiry, rx, scoped, set())
+        decisions(rx, inquiry, history, courses, reduced)
+
+
 def _evaluated_prescription(db, patient, pid, rows):
     """Resolve the same editions, scopes and competing inquiries for reading and recording a use."""
     rx = _current(db, pid)
@@ -923,6 +945,7 @@ def _evaluated_prescription(db, patient, pid, rows):
     evals = [_evaluate(db, patient, rx, r, cache) for r in rows]
     competing = _competing_evals(db, patient, rx, rows, evals, cache)
     effective, courses, sent_days = _build_effective(original, evals, pid, orig_meta, cache, competing)
+    _course_choices(db, rx, rows, orig_rows, courses)
     return rx, original, evals, effective, courses, sent_days
 
 
@@ -955,7 +978,7 @@ def conversion_courses(db, rx):
     """Resolve applied and competing inquiries for a scoped candidate, preview or use."""
     patient, pid = rx["patient_id"], rx["prescription_id"]
     rows = _inquiry_rows(db, patient, pid) if rx.get("inquiry_count") != 0 else ()
-    if any(row["status"] in ("reflected", "partial") for row in rows):
+    if any(row["status"] in ("reflected", "partial") or row["category"] == "residual" and row["answered_at"] for row in rows):
         _, original, _, _, courses, _ = _evaluated_prescription(db, patient, pid, rows)
         regimen.check_regimen(courses, original["lines"])
         return courses

@@ -188,6 +188,7 @@ class Course:
     effective: dict
     confirmed: dict | None
     reasons: list[str] = field(default_factory=list)
+    course_decision: dict | None = None
 
     def day_reason(self, proposed_days=None):
         if self.reasons:
@@ -201,11 +202,29 @@ class Course:
                 return reason
         return ""
 
+    def use_start(self, item, days, start):
+        """手持ちを使う日付を、訂正後の処方分の開始日から逆算しない。"""
+        choice = self.course_decision
+        if not choice:
+            return start
+        if choice["action"] != "residual_first" or self.reasons:
+            return None
+        chosen_days = choice["course"]["days"] - choice["supply"]["days"]
+        if (days == chosen_days and item["item_key"] == choice["item_key"]
+                and item["version"] == choice["item_version"]):
+            return choice["course"]["started_on"]
+        return None
+
     def planned_period(self):
         if ("medication_change" in self.reasons or "inquiry_conflict" in self.reasons
                 or any(line.get("unreadable_direction") or line.get("unreadable_targets") for line in self.lines)):
             return None, None, None
-        period = self.confirmed or self.effective
+        if self.course_decision:
+            period = self.course_decision["course"]
+            if not period:
+                return None, None, None
+        else:
+            period = self.confirmed or self.effective
         return period["days"], period["started_on"], period["ended_on"]
 
 
