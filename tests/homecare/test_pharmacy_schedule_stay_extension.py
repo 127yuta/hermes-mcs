@@ -135,14 +135,15 @@ class ScheduleStayExtension(TestCase):
         self.stay("2027-01-10", "2027-01-15")
         return prior
 
-    def discharged_with(self, prior):
+    def discharged_with(self, prescription, position=1, day="2027-01-15"):
         def save(**values):
             return self.w.write("discharge.save", {"values": dict(values, patient_id=self.w.pid),
                                                     "expected_version": 0})["record"]
 
-        event = save(hospital="合成病院", discharged_on="2027-01-15")
+        event = save(hospital="合成病院", discharged_on=day)
         save(transition_id=event["root_id"], transition_version=event["version"], drug="合成薬",
-             prescription_id=prior["prescription_id"], prescription_version=prior["version"], position=1,
+             prescription_id=prescription["prescription_id"], prescription_version=prescription["version"],
+             position=position,
              state="confirmed", instruction="変更なし", observed="合成現物", observed_source="職員",
              used="未使用", use_source="本人", evidence="合成の退院指示")
 
@@ -157,6 +158,27 @@ class ScheduleStayExtension(TestCase):
         for pos in (1, 2):
             with self.subTest(position=pos):
                 self.assert_held(self.lookup(self.request(15, pos), **edit), pos)
+
+    def check_later_first_dose(self, before, after):
+        self.previous()
+        self.course(drugs=[proposal._bid(days=before, start="2027-01-10"),
+                           proposal._bid("B", 2, days=7, start="2027-01-24")])
+        saved = self.w.create("2027-01-01", self.values["lines"])
+        current = proposal.prescriptions.confirm_periods(self.db, saved["prescription_id"],
+                                                        expected_version=saved["version"],
+                                                        registry=proposal.kit.REGISTRY, actor=self.w.actor)
+        self.values.pop("patient_id")
+        self.stay("2027-01-06", "2027-01-10")
+        self.discharged_with(current, 2, "2027-01-10")
+        result = self.lookup(self.request(after), id=current["prescription_id"], expected_version=current["version"])
+        self.assert_applicable(result)
+        self.assertEqual(len(result["lines"][0]["diff"]["added_doses"]), max(0, after - before) * 2)
+
+    def test_shortening_past_another_drugs_first_dose_does_not_add_an_admission(self):
+        self.check_later_first_dose(28, 14)
+
+    def test_extending_past_another_drugs_first_dose_only_after_discharge(self):
+        self.check_later_first_dose(14, 28)
 
     def test_only_the_medicine_linked_to_discharge_is_held_on_the_last_day(self):
         self.discharged_with(self.prior_with_stay())

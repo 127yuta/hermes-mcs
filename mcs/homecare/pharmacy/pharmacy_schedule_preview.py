@@ -272,7 +272,11 @@ def _finding_key(finding):
         reasons = sorted(str(reason) for reason in reasons)
     # 別紙との重複区間は試算の末日で切られる。同じ開始・時点の重複を延長だけで新規にしない。
     end = None if finding.get("kind") in ("prescription", "medication_change") else finding.get("ends_on")
-    return _digest([finding.get("kind"), finding.get("reference"), reasons, finding.get("timing"),
+    reference = finding.get("reference")
+    if finding.get("kind") == "discharge" and isinstance(reference, dict) and "current_starts" in reference:
+        # 今回の初回日は照合の末日までしか載らない。版の照合には残し、重なりの同一性からだけ外す。
+        reference = {key: value for key, value in reference.items() if key != "current_starts"}
+    return _digest([finding.get("kind"), reference, reasons, finding.get("timing"),
                     finding.get("starts_on"), end], "lines.extension.findings")
 
 
