@@ -1418,7 +1418,11 @@ def _make_prebinding_legacy(ledger, reservation):
             (cloud_request_guard.SEMANTIC_MEMBER_BINDING_START_EPOCH - 1, reservation['reservation_id']))
 
 
-def test_prebinding_semantic_success_is_migration_evidence_not_duplicate_proof(tmp_path, monkeypatch):
+@pytest.mark.parametrize('age_seconds', [60 * 86400, 62 * 86400])
+def test_prebinding_semantic_success_is_migration_evidence_not_duplicate_proof(tmp_path, monkeypatch, age_seconds):
+    # Keep the late result inside the accounting retention window, independent of the test date.
+    stamp = cloud_request_guard.SEMANTIC_MEMBER_BINDING_START_EPOCH - 1
+    monkeypatch.setattr(time, 'time', lambda: stamp + age_seconds)
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         previous = _reserve(ledger, 'synthetic prompt', unit='semantic:1:abc123', owner={})
@@ -1428,6 +1432,22 @@ def test_prebinding_semantic_success_is_migration_evidence_not_duplicate_proof(t
                            owner=_semantic_owner('new-generation'))
         assert current['owner']['semantic_generation'] == 'new-generation'
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
+
+
+def test_a_prebinding_receipt_outside_retention_cannot_settle_a_recent_result(tmp_path, monkeypatch):
+    stamp = cloud_request_guard.SEMANTIC_MEMBER_BINDING_START_EPOCH - 1
+    monkeypatch.setattr(time, 'time', lambda: stamp + 62 * 86400 + 1)
+    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
+    with closing(_db(tmp_path)) as ledger:
+        previous = _reserve(ledger, 'synthetic prompt', unit='semantic:1:abc123', owner={})
+        _settled_success(ledger, previous)
+        _make_prebinding_legacy(ledger, previous)
+        with pytest.raises(anthropic_client.AnthropicError) as caught:
+            _reserve(ledger, 'synthetic prompt', unit='semantic:2:current',
+                     owner=_semantic_owner('new-generation'))
+        assert caught.value.kind == 'pricing_unverified'
+        assert len(ledger.artifacts('cloud_usage_reserve')) == 1
+        assert len(ledger.artifacts('cloud_usage_result')) == 1
 
 
 def test_postbinding_unbound_semantic_success_still_blocks_duplicate_send(tmp_path, monkeypatch):
