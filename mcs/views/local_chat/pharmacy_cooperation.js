@@ -537,20 +537,18 @@ function coopPatientSection(patientId, current, readPart = api) {
         out.push(el("p", "制度利用はまだ登録されていません。", "hc-quiet"));
       }
       if (contactDoc) {
-        const {label, caution} = contactDocDisplay(contactDoc), block = el("div", null, "coop-contact-delivery");
-        const drawContactDoc = () => {
-          const {box: deliveryBox, button: deliveryButton} = contactDocDeliveryControl(patientId, contactDoc, reload, {
+        const block = contactDocSlot(patientId, contactDoc, current, (doc, refresh) => {
+          const {label, caution} = contactDocDisplay(doc);
+          const {box: deliveryBox, button: deliveryButton} = contactDocDeliveryControl(patientId, doc, refresh, {
             buttonClass: "text-button", redeliveryLabel: "連絡先文書の渡し直しを記録",
           });
-          block.replaceChildren(
+          return el("div", null, "coop-contact-delivery",
             el("div", null, "hc-inline", el("span", label, caution ? "visit-caution" : "hc-quiet"), deliveryBox),
-            contactDocHistoryDetails(patientId, contactDoc, reload, {
+            contactDocHistoryDetails(patientId, doc, refresh, {
               readPart, onVersionMismatch: () => {if (deliveryButton) deliveryButton.disabled = true;},
             }));
-        };
-        drawContactDoc();
-        // These shared parts belong to the operator they were drawn for.
-        redrawContactDoc = () => {if (block.isConnected) drawContactDoc();};
+        });
+        redrawContactDoc = block.refreshActor;
         out.push(block);
       }
       if (!enrollment) out.push(enrollmentForm());

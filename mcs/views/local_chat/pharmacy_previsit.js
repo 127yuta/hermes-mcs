@@ -295,11 +295,13 @@ function previsitForecast(patientId, sheet, current, readPart, refresh = null) {
 function previsitContactDocument(sheet) {
   const doc = sheet?.contact_document;
   if (!doc || doc.status === "delivered") return null;
-  const label = doc.status === "before_first_visit" ? "緊急時の連絡先文書　" + doc.label : doc.label;
+  const label = doc.status === "before_first_visit" ? "緊急時の連絡先文書　" + doc.label :
+    doc.source === "care_plan" ? contactDocDisplay(doc).label : doc.label;
   return el("p", label, doc.level === "confirm" ? "hc-caution" : "hc-quiet");
 }
 function previsitDetails(patientId, current, sheet) {
-  const contact = previsitContactDocument(sheet);
+  const contact = sheet.contact_document && contactDocSlot(patientId, sheet.contact_document, current,
+    doc => previsitContactDocument({contact_document: doc}));
   const nextQuestions = typeof pharmacyTranscriptNextQuestionsPanel === "function" ? (() => {
     const panel = el("details", null, "hc-details", el("summary", "前回からの聞き残し・次回確認質問"));
     const body = el("div");

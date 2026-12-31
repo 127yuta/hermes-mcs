@@ -1,0 +1,22 @@
+{
+  "category": "fixed",
+  "title": "連絡先文書の交付日と渡し方を記録どおりに表示",
+  "summary": "計画書に交付日だけがある場合は、渡し方と交付時の版に記録がないことを示します。交付の記録や打ち消しの後は、算定の確認、薬学的管理指導計画、在宅協力薬局、訪問前の1枚の表示をまとめて更新します。",
+  "upgrade": "追加の操作はありません。過去の交付記録や協力薬局の初回文書、医師への提供記録は変更しません。",
+  "details": [
+    "共通台帳に有効な交付記録があれば、その記録の渡し方を表示します。計画書にだけ残る交付日は、共通台帳の履歴からは打ち消せません。",
+    "編集中の計画を残して同じ患者の交付状況だけを確認します。確認に失敗した場合は、画面の案内から状況を再確認できます。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_requirements.py",
+    "tests/homecare/test_pharmacy_contact_separation.py",
+    "mcs/views/local_chat/pharmacy_requirements.js",
+    "mcs/views/local_chat/pharmacy_cooperation.js",
+    "mcs/views/local_chat/pharmacy_plans.js",
+    "mcs/views/local_chat/pharmacy_previsit.js",
+    "tests/views/local_chat_dom/suites/register_prescriptions.js",
+    "tests/homecare/test_pharmacy_requirements.py",
+    "tests/views/local_chat_dom/suites/cooperation.js",
+    "tests/views/local_chat_dom/suites/previsit_sheet.js"
+  ]
+}

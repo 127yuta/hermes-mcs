@@ -1000,7 +1000,19 @@ const checkPrevisitChangeImpactRegression = () => withCheck(async ({hc, answers,
   }
 });
 
+function checkPrevisitContactSource() {
+  const contact = vm.runInContext("previsitContactDocument", sandbox);
+  const doc = {source: "care_plan", status: "redelivery_candidate", current_version: 2, delivered_on: "2026-01-12",
+    label: "旧計画書の渡し直し候補", method_label: "手渡し", level: "confirm"};
+  const message = content(contact({contact_document: doc}));
+  assert.match(message, /計画書に交付日の記録あり（2026-01-12）。交付時の版・渡し方は記録なし。.*第2版の渡し直し候補/);
+  assert.doesNotMatch(message, /手渡し/);
+  assert.equal(contact({contact_document: {...doc, status: "delivered"}}), null);
+}
+
+
 module.exports = [
+  whenPharmacy(collected("訪問前は計画書だけの交付日に渡し方を付けない", checkPrevisitContactSource)),
   whenPharmacy(collected("register visit history waits for explicit intent", checkRegisterHistory)),
   collected("schedule visit return to second appointment", checkScheduleRunReturn),
   whenPharmacy(collected("previsit citations point to fixed rows", checkBriefDigest)),

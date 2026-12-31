@@ -1289,6 +1289,115 @@ async function checkPharmacyRulesDom() {
   }
 }
 
+async function checkContactDocumentSync() {
+  const h = rxWorkspaceHarness(), host = document.createElement("div");
+  const openDoc = {patient_id: 1, doc_kind: "pharmacy.emergency_contact_doc", status: "before_first_visit",
+    label: "初回の訪問で渡します", level: "note", current_version: 1};
+  const postal = {...openDoc, source: "delivered_documents", status: "delivered", delivered_on: "2026-07-10",
+    delivered_version: 1, delivery_id: 5, method_label: "郵送", label: "交付記録あり（2026-07-10・第1版）"};
+  let doc = openDoc, response;
+  const reads = [], current = () => true, title = "連絡先文書の交付を記録";
+  const read = async (key, params) => {
+    reads.push(key);
+    if (key === "hc/pharmacy/cooperation/enrollment") {
+      assert.equal(params.patient, 1);
+      if (response) return response();
+      return {record: null, contact_document: doc};
+    }
+    if (key === "hc/pharmacy/care-plans") return {plans: [], contact_document: doc};
+    if (key === "hc/pharmacy/requirements") return {requirements: {patient_id: 1, month: "2026-07",
+      monthly_count: 0, per_kind: {}, filing: {}, items: [], building_candidates: [], contact_document: doc}};
+    return {items: [], record: null};
+  };
+  async function mount() {
+    response = null;
+    doc = openDoc;
+    const coop = h.run("coopPatientSection")(1, current, read);
+    const plan = h.run("pharmacyPlans")(1, current, read);
+    const req = h.run("pharmacyRequirements")(1, current, read).node;
+    const sheet = h.run("previsitDetails")(1, current, {contact_document: doc});
+    host.replaceChildren(coop, plan, req, sheet);
+    await Promise.all([coop.registerReady, plan.registerReady]);
+    await settle();
+    const draft = document.createElement("textarea");
+    draft.value = "合成 計画編集中";
+    plan.append(draft);
+    draft.setSelectionRange(2, 4);
+    reads.length = h.posts.length = 0;
+    return {entries: [coop, plan, req], sheet, draft};
+  }
+  try {
+    sandbox.api = read;
+    document.body.append(host);
+    h.review(({collect}) => collect ? collect() : true);
+    h.writes["delivered-document.record"] = () => {
+      doc = postal;
+      return {ok: true, data: {record: postal}};
+    };
+    for (const source of [0, 1, 2]) {
+      const {entries, sheet, draft} = await mount();
+      const old = entries.map(e => button(e, title));
+      assert.match(content(sheet), /初回の訪問/);
+      await Promise.all([old[source].onclick(), old[source].onclick()]);
+      await settle();
+      assert.doesNotMatch(content(sheet), /初回の訪問/);
+      for (const entry of entries) {
+        assert.match(content(entry), /交付記録あり/);
+        assert.doesNotMatch(content(entry), /初回の訪問/);
+      }
+      assert.deepEqual(reads, ["hc/pharmacy/cooperation/enrollment"]);
+      assert.deepEqual([draft.isConnected, draft.value, draft.selectionStart, draft.selectionEnd], [true, "合成 計画編集中", 2, 4]);
+      await old[(source + 1) % 3].onclick();
+      assert.equal(h.posts.length, 1);
+    }
+    const {entries} = await mount();
+    response = () => ({record: null, contact_document: {...postal, patient_id: 2}});
+    await button(entries[0], title).onclick();
+    for (const entry of entries) {
+      assert.match(content(entry), /要再確認/);
+      assert.doesNotMatch(content(entry), /交付記録あり|初回の訪問/);
+    }
+    response = () => ({record: null, contact_document: {...postal, current_version: 2, status: "redelivery_candidate",
+      label: "第2版の渡し直し候補"}});
+    await button(entries[2], "交付状況を再確認").onclick();
+    for (const entry of entries) assert.match(content(entry), /第2版の渡し直し候補/);
+    assert.equal(h.posts.length, 1);
+    const concurrent = await mount();
+    let finish;
+    const save = h.writes["delivered-document.record"];
+    h.writes["delivered-document.record"] = () => new Promise(r => {finish = () => r(save());});
+    const first = button(concurrent.entries[0], title).onclick();
+    await settle();
+    await button(concurrent.entries[2], title).onclick();
+    assert.match(content(concurrent.entries[2]), /交付の記録を確認中/);
+    assert.equal(h.posts.length, 1);
+    finish();
+    await first;
+    assert.match(content(concurrent.entries[2]), /郵送/);
+    const lost = await mount();
+    response = () => {throw new TypeError("Failed to fetch");};
+    h.writes["delivered-document.record"] = () => {throw Object.assign(new Error("不明"), {code: "outcome_unknown"});};
+    await button(lost.entries[2], title).onclick();
+    await settle();
+    assert.equal(h.posts.length, 1);
+    for (const entry of lost.entries) {
+      assert.match(content(entry), /要再確認/);
+      assert.equal(button(entry, title), null);
+    }
+    h.writes["delivered-document.record"] = save;
+    const next = await mount();
+    let resolve;
+    response = () => new Promise(r => {resolve = r;});
+    const pending = button(next.entries[1], title).onclick();
+    await settle();
+    h.run("hc").actor++;
+    resolve({record: null, contact_document: postal});
+    await pending;
+    assert.doesNotMatch(content(host), /交付記録あり/);
+    assert.equal(h.posts.length, 1);
+  } finally {host.remove(); h.restore();}
+}
+
 async function checkContactDocUnifiedAndHistory() {
   const h = rxWorkspaceHarness();
   const docKind = "pharmacy.emergency_contact_doc";
@@ -1353,6 +1462,27 @@ async function checkContactDocUnifiedAndHistory() {
       assert.equal(values.method, "bag");
       section.remove();
     }
+
+    for (const version of [0, 1, 2]) {
+      const legacy = {...doc, source: "care_plan", current_version: version, delivered_version: 0, method_label: "手渡し",
+        status: version === 2 ? "redelivery_candidate" : version ? "delivered" : "version_unknown",
+        label: version ? "交付記録あり" : "現在の版を確認できません。"};
+      h.answers["hc/delivered-documents"] = () => makeHistoryReply([], version);
+      const section = h.run("contactDocumentSection")(1, legacy, () => {});
+      document.body.append(section);
+      const history = section.querySelector(".contact-doc-history");
+      if (version) {
+        history.open = true;
+        await history.ontoggle();
+        assert.match(content(history), /計画書に交付日の記録あり/);
+      } else assert.equal(history, null);
+      assert.match(content(section), /交付時の版・渡し方は記録なし/);
+      assert.doesNotMatch(content(section), /手渡し|未交付|この記録を打ち消す/);
+      section.remove();
+    }
+    const unknown = h.run("contactDocHistoryState")(makeHistoryReply([makeItem(10)], 0), docKind, doc);
+    assert.match(unknown.chipText, /要確認/);
+    assert.doesNotMatch(unknown.chipText + unknown.text, /現行版を交付/);
 
     // 2. Three delivery states are separated cleanly in history: 未交付 / 旧版を交付 / 現行版を交付.
     for (const [items, curVer, expectRx] of [
@@ -1673,6 +1803,7 @@ module.exports = [
   direct(checkPlanRegistrationSummary),
   direct(checkPrescriptionAndPlanAccess),
   whenPharmacy(collected("状態の表にない薬局の操作を出さない", checkPharmacyStateControls)),
+  whenPharmacy(collected("交付後に同じ患者の4欄を1回で更新し編集中の計画を保つ", checkContactDocumentSync)),
   whenPharmacy(collected("連絡先文書の交付は算定要件・計画・協力薬局で確認した版を記録する", checkContactDeliveryReviewedVersion)),
   whenPharmacy(collected("連絡先文書の下書きが表示と同じ版か確認できなければ、交付を止めて更新を案内する", checkContactDraftVersion)),
   whenPharmacy(collected("連絡先文書交付・同時複数名確認・体制基準年間実績の表示と記録導線", checkPharmacyRulesDom)),

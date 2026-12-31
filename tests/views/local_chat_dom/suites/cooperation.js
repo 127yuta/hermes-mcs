@@ -1023,7 +1023,10 @@ async function checkCoopContactDelivery() {
     assert.equal(Boolean(h.posts[0][1].values.initial_document_delivered), false);
     assert.equal(Boolean(h.posts[0][1].values.initial_document_delivered_on), false);
     const outdated = await open({...enrolled, patient_explained: 0},
-      {...doc, source: "care_plan", status: "redelivery_candidate", level: "confirm", label: "渡し直し候補"});
+      {...doc, source: "care_plan", status: "redelivery_candidate", level: "confirm", label: "渡し直し候補",
+        delivered_on: "2026-06-17", method_label: "手渡し"});
+    assert.match(content(outdated), /計画書に交付日の記録あり（2026-06-17）。交付時の版・渡し方は記録なし/);
+    assert.doesNotMatch(content(outdated), /手渡し/);
     assert.match(content(outdated), /記録が見つかりません（患者説明・初回文書）[\s\S]*渡し直し候補/);
     assert.ok(button(outdated, "連絡先文書の渡し直しを記録"));
     const legacy = await open({...enrolled, initial_document_delivered: 1, initial_document_delivered_on: "2026-05-04"}, doc);
@@ -1161,6 +1164,9 @@ async function checkCoopContactDeliveryReviewAndGuards() {
     const section = h.run("coopPatientSection")(1, () => true, read);
     document.body.append(section);
     await section.registerReady;
+    h.answers["hc/pharmacy/cooperation/enrollment"] = () => ({record: enrolled, contact_document: {
+      ...doc, patient_id: 1, status: "missing", level: "confirm", label: "交付の記録が見つかりません",
+    }});
     // Shared history disclosure opens on demand and performs reversal without touching enrollment or document.provided.
     const hist = section.querySelector(".contact-doc-history");
     assert.ok(hist && !hist.open);
@@ -1178,7 +1184,10 @@ async function checkCoopContactDeliveryReviewAndGuards() {
     assert.equal(h.posts.length, 1);
     assert.equal(h.posts[0][0], "api/hc/delivered-document.reverse");
     assert.equal(h.posts[0][1].id, 81);
-    assert.match(content(hist), /未交付[\s\S]*打ち消し済み/);
+    const updated = section.querySelector(".contact-doc-history");
+    assert.ok(updated.open);
+    assert.match(content(updated), /未交付[\s\S]*打ち消し済み/);
+    assert.match(content(section), /交付の記録が見つかりません/);
     h.posts.length = 0;
 
     // Double-click on cooperation delivery record posts only once.

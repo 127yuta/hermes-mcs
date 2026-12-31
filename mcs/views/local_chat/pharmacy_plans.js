@@ -523,7 +523,8 @@ function pharmacyPlans(patientId, current, readPart = api) {
       const timing = review.days < 0 ? `期限を${-review.days}日経過` : review.days === 0 ? "本日が期限" : `あと${review.days}日`;
       region.append(el("p", `計画 ${latest.plan_id} の見直し期限　${review.deadline}（${timing}）`, due ? "hc-caution" : "hc-quiet"));
     } else if (data.plans.length) region.append(el("p", "現在の計画はすべて下書きです。", "hc-quiet"));
-    const contactDelivery = planContactDeliveryStatus(patientId, data.contact_document, reload, readPart);
+    const contactDelivery = data.contact_document && contactDocSlot(patientId, data.contact_document, current,
+      (doc, refresh) => planContactDeliveryStatus(patientId, doc, refresh, readPart));
     region.append(planMaterials(patientId, readPart), ...(contactDelivery ? [contactDelivery] : []), list);
     for (const plan of data.plans) {
       const entry = planEntry(plan, plan.plan_id === latest?.plan_id, data.limits, () => reopen(plan.plan_id), current);
