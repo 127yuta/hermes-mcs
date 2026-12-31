@@ -86,6 +86,26 @@ def test_d05_first_invalidating_version_before_during_or_after_completion(db):
         assert after["handoff_counts"] == before["handoff_counts"]
 
 
+def test_d05_two_lines_unknown_at_the_first_visit_stay_apart_from_none_outstanding_today(db):
+    """今日の未解決が0件でも、初回訪問の終了と同じ分に登録した2件は、当時の状態を確認できない件数として残る。"""
+    with _at("2025-01-01T08:00"):
+        actor = kit.first_staff(db)["staff_id"]
+    for when, unknown in (("10:00:30", 2), ("10:01:00", 0)):
+        with _at("2025-01-01T09:00"):
+            pid = kit.patient(db, actor)["patient_id"]
+            header = _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-01")
+            visit = _visit(db, actor, pid, "2025-01-02", actual_start_time="09:30", actual_end_time="10:00")
+        with _at("2025-01-02T" + when):
+            for drug in ("合成薬甲", "合成薬乙"):
+                _save(db, actor, pid, header=header, drug=drug, state="excluded", reason="合成理由")
+        with _at("2025-01-03T09:00"):
+            result = _read(db, pid)
+        counted, = result["handoff_counts"]
+        assert result["counts"] == {"pending": 0, "unassigned": 0}
+        assert _totals(counted) == (0, 0, unknown)
+        assert (counted["status"], counted["visit_id"], counted["visit_version"]) == ("minute", visit["visit_id"], visit["version"])
+
+
 def test_d05_rollback_carries_access_end_without_a_dated_staff_change(db):
     with _at("2025-01-01T09:00"):
         actor, pid = kit.staff_and_patient(db)

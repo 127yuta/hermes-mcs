@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "指図に結び付く訪問と巡回を開いた予定を引き継ぐ",
+  "summary": "訪問に結び付いた調剤指図を「今日」から再開でき、訪問予定から巡回を開いたときは元の日付と担当に戻れます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "指図の版と訪問を再確認し、取消済みや別の訪問に変わった指図では操作を止めます。調剤の期限と訪問日が違う場合も訪問日を確認します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_change_worklist.js",
+    "tests/views/local_chat_dom/suites/change_worklist.js",
+    "mcs/views/local_chat/pharmacy_flow.js",
+    "tests/views/local_chat_dom/suites/visit_links.js"
+  ]
+}

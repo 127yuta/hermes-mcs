@@ -520,6 +520,889 @@ async function checkCoopEnrollmentDefault() {
   } finally {sandbox.hcPost = previousPost; h.restore();}
 }
 
+async function checkCoopFourthNotice() {
+  const h = rxWorkspaceHarness(), prevApi = sandbox.api;
+  const home = h.run("hc"), savedOfficeWide = home.officeWide, savedScope = home.scope, savedResolved = home.scopeResolved;
+  const makeEvent = (id, kind, minute, extra = {}) => ({
+    event_id: id, patient_id: 1, case_id: null, event_kind: kind,
+    posted_at: `2026-12-01T12:${String(minute).padStart(2, "0")}:00+09:00`,
+    body_text: `非表示原文-${id}`, ...extra,
+  });
+  const baseAnswer = (route, overrides = {}) => {
+    if (overrides[route]) return overrides[route]();
+    if (route.endsWith("/enrollment")) {
+      return {record: {enrollment_id: 1, patient_id: 1, version: 1, status: "active", contracted: 1,
+        patient_explained: 1, professions_explained: 1, initial_document_delivered: 1, backup_pharmacy_name: "合成協力"}};
+    }
+    if (route.endsWith("/profile")) {
+      return {record: {profile_id: 1, patient_id: 1, version: 1, management_no: "K-1"}, missing: [], patient_proposals: [], patient_version: 1};
+    }
+    return {items: [], more: false};
+  };
+  try {
+    // 1. 0 and 3 unlinked events (more=false): keep compact top summary without extra disclosure.
+    for (const count of [0, 3]) {
+      const reads = [];
+      const items = Array.from({length: count}, (_, i) => makeEvent(10 + i, "report", 10 - i));
+      const section = h.run("coopPatientSection")(1, () => true, async (route, params) => {
+        reads.push([route, {...params}]);
+        return route.endsWith("/events") ? {items, more: false} : baseAnswer(route);
+      });
+      await section.registerReady;
+      assert.equal(section.querySelector(".coop-events-more"), null, `no overflow disclosure for ${count} events`);
+      assert.equal(reads.filter(([r]) => r.endsWith("/events")).length, 1);
+      assert.equal(h.posts.length, 0);
+    }
+
+    // 2. 4 unlinked events where only the 4th is urgent (more=false): urgent is surfaced before expanding,
+    //    expanding reveals the 4th timestamp without exposing body_text or triggering writes/reads.
+    {
+      const reads = [];
+      const items = ["report", "report", "report", "urgent"].map((kind, i) => makeEvent(21 + i, kind, 4 - i));
+      const section = h.run("coopPatientSection")(1, () => true, async (route, params) => {
+        reads.push([route, {...params}]);
+        return route.endsWith("/events") ? {items, more: false} : {record: null, items: []};
+      });
+      await section.registerReady;
+      const text = content(section);
+      assert.match(text, /急変連絡(?!文)/);
+      assert.doesNotMatch(text, /非表示原文/);
+      const more = section.querySelector(".coop-events-more");
+      assert.ok(more && !more.open);
+      assert.match(content(more.querySelector("summary")), /ほか 1件・急変連絡 1件/);
+      assert.match(content(more), /急変連絡・2026-12-01 12:01/);
+      assert.equal(more.querySelector(".load-more"), null);
+      assert.equal(reads.filter(([r]) => r.endsWith("/events")).length, 1);
+      assert.equal(h.posts.length, 0);
+    }
+
+    // 3. 20 case-linked events with more=true: never claims 0 unlinked posts; raw offset=20 loads page 2.
+    {
+      const offsets = [];
+      const page1 = Array.from({length: 20}, (_, i) => makeEvent(200 - i, "report", 50 - i, {case_id: 9}));
+      const page2 = [makeEvent(180, "urgent", 15)];
+      const section = h.run("coopPatientSection")(1, () => true, async (route, params = {}) => {
+        if (route.endsWith("/events")) {
+          offsets.push(params.offset ?? 0);
+          return params.offset ? {items: page2, more: false} : {items: page1, more: true};
+        }
+        return baseAnswer(route);
+      });
+      await section.registerReady;
+      const more = section.querySelector(".coop-events-more");
+      assert.ok(more);
+      assert.match(content(more.querySelector("summary")), /取得済みの20件に未紐付けなし・未取得あり/);
+      assert.deepEqual(offsets, [0], "never auto-fetches next page");
+      await more.querySelector(".load-more").onclick();
+      await settle();
+      assert.deepEqual(offsets, [0, 20], "offset uses pre-filter read count");
+      assert.match(content(more), /急変連絡・2026-12-01 12:15/);
+      assert.doesNotMatch(content(more.querySelector("summary")), /未取得あり/);
+      assert.equal(more.querySelector(".load-more"), null);
+      assert.equal(h.posts.length, 0);
+    }
+
+    // A linked-only tail does not make the unlinked posts above the disclosure disappear.
+    for (const count of [1, 2, 3]) {
+      const offsets = [];
+      const section = h.run("coopPatientSection")(1, () => true, async (route, params) => {
+        if (!route.endsWith("/events")) return baseAnswer(route);
+        offsets.push(params.offset || 0);
+        if (params.offset) return {items: [makeEvent(20, "report", 10, {case_id: 9})], more: false};
+        return {items: Array.from({length: 20}, (_, i) => makeEvent(40 - i, i ? "report" : "urgent", 50 - i,
+          {case_id: i < count ? null : 9})), more: true};
+      });
+      await section.registerReady;
+      const more = section.querySelector(".coop-events-more"), summary = more.querySelector("summary");
+      assert.match(content(summary), new RegExp(`${count}件を表示中・未取得あり`));
+      assert.doesNotMatch(content(summary), /未紐付け(の投稿)?なし/);
+      assert.deepEqual(offsets, [0]);
+      await more.querySelector(".load-more").onclick();
+      assert.deepEqual(offsets, [0, 20]);
+      assert.match(content(summary), new RegExp(`${count}件を表示中`));
+      assert.doesNotMatch(content(summary), /未紐付け(の投稿)?なし|未取得あり/);
+      assert.equal(section.querySelector(".coop-part-events").querySelectorAll("p").filter(node =>
+        /急変連絡・|訪問報告・/.test(content(node))).length, count);
+    }
+
+    // 4. 21 mixed events + duplicate event_id on re-read: deduplicates by event_id, surfaces plan_change & urgent.
+    {
+      const offsets = [];
+      const page1 = Array.from({length: 20}, (_, i) => makeEvent(320 - i, i === 19 ? "plan_change" : "report", 59 - i, {
+        case_id: i < 16 ? 9 : null,
+      }));
+      const page2 = [
+        makeEvent(301, "plan_change", 40), // duplicate of page1 item 19
+        makeEvent(300, "urgent", 30),      // 21st event
+      ];
+      const section = h.run("coopPatientSection")(1, () => true, async (route, params = {}) => {
+        if (route.endsWith("/events")) {
+          offsets.push(params.offset ?? 0);
+          return params.offset ? {items: page2, more: false} : {items: page1, more: true};
+        }
+        return baseAnswer(route);
+      });
+      await section.registerReady;
+      const more = section.querySelector(".coop-events-more");
+      assert.match(content(more.querySelector("summary")), /ほか 1件・変更共有 1件・未取得あり/);
+      await more.querySelector(".load-more").onclick();
+      await settle();
+      assert.deepEqual(offsets, [0, 20]);
+      const moreText = content(more);
+      assert.equal((moreText.match(/変更共有・2026-12-01 12:40/g) || []).length, 1, "duplicate event_id is deduplicated");
+      assert.match(moreText, /急変連絡・2026-12-01 12:30/);
+      assert.match(content(more.querySelector("summary")), /ほか 2件・急変連絡 1件・変更共有 1件/);
+      assert.equal(h.posts.length, 0);
+    }
+
+    // 5. Moving to another patient while page 2 is in flight discards the stale response.
+    {
+      let activePatient = true, releasePage2;
+      const page1 = Array.from({length: 20}, (_, i) => makeEvent(420 - i, "report", 59 - i, {case_id: 9}));
+      const section = h.run("coopPatientSection")(1, () => activePatient, async (route, params = {}) => {
+        if (route.endsWith("/events") && params.offset) {
+          return new Promise(resolve => {releasePage2 = () => resolve({items: [makeEvent(400, "urgent", 10)], more: false});});
+        }
+        return route.endsWith("/events") ? {items: page1, more: true} : baseAnswer(route);
+      });
+      await section.registerReady;
+      const loading = section.querySelector(".coop-events-more").querySelector(".load-more").onclick();
+      activePatient = false;
+      releasePage2();
+      await loading;
+      await settle();
+      assert.doesNotMatch(content(section), /急変連絡・2026-12-01 12:10/);
+    }
+
+    {
+      let current = true, refuse;
+      const section = h.run("coopPatientSection")(1, () => current, async (route, params) => {
+        if (!route.endsWith("/events")) return baseAnswer(route);
+        if (params.offset) return new Promise((_, reject) => {refuse = reject;});
+        return {items: [makeEvent(9, "urgent", 20)], more: true};
+      });
+      await section.registerReady;
+      const loading = section.querySelector(".load-more").onclick();
+      current = false;
+      refuse(Object.assign(new Error("合成の古い拒否"), {code: "project_not_allowed"}));
+      await loading;
+      assert.equal(section.querySelector(".read-problem"), null);
+      assert.equal(button(section, "＋ 代行案件を登録する").disabled, false);
+    }
+
+    // 6. Partial failure (incidents 503 only): keeps independent sections usable, disables new case until recovered,
+    //    preserves an unsaved direct contact draft during targeted retry, and performs 0 writes.
+    {
+      let failIncidents = true;
+      const retryCalls = [];
+      const section = h.run("coopPatientSection")(1, () => true, async route => {
+        retryCalls.push(route);
+        if (route.endsWith("/incidents") && failIncidents) throw Object.assign(new Error("合成の一時失敗"), {status: 503});
+        return baseAnswer(route);
+      });
+      await section.registerReady;
+      const text = content(section);
+      assert.match(text, /開始手続きの記録あり/);
+      assert.match(text, /管理番号 K-1/);
+      assert.match(text, /直接連絡/);
+      assert.match(text, /代行案件はまだありません/);
+      assert.match(text, /事故・ヒヤリハット・苦情を読み込めませんでした/);
+      const newCaseBtn = button(section, "＋ 代行案件を登録する");
+      assert.equal(newCaseBtn.disabled, true, "new case stays disabled while a required read failed");
+      // Open an unsaved direct-contact draft in a sibling slot.
+      const addContactBtn = button(section, "＋ 直接連絡を記録");
+      addContactBtn.onclick();
+      const subjectField = section.querySelector('[name="subject"]');
+      subjectField.value = "未保存の合成連絡メモ";
+      subjectField.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+      // Retry only incidents.
+      failIncidents = false;
+      retryCalls.length = 0;
+      await button(section.querySelector(".coop-part-incidents"), "もう一度読み込む").onclick();
+      await settle();
+      assert.deepEqual(retryCalls, ["hc/pharmacy/cooperation/incidents"]);
+      assert.equal(section.querySelector('[name="subject"]').value, "未保存の合成連絡メモ", "unsaved contact draft survives retry");
+      assert.match(content(section.querySelector(".coop-part-incidents")), /事故・ヒヤリハット・苦情の記録はまだありません/);
+      assert.equal(newCaseBtn.disabled, false, "new case re-enables once all required parts succeed");
+      assert.equal(h.posts.length, 0);
+    }
+
+    // 7. Ended enrollment keeps new case disabled even after partial retry succeeds.
+    {
+      let failIncidents = true;
+      const section = h.run("coopPatientSection")(1, () => true, async route => {
+        if (route.endsWith("/enrollment")) {
+          return {record: {enrollment_id: 1, patient_id: 1, version: 2, status: "ended", ended_on: "2026-12-20",
+            contracted: 1, patient_explained: 1, professions_explained: 1, initial_document_delivered: 1}};
+        }
+        if (route.endsWith("/incidents") && failIncidents) throw Object.assign(new Error("合成の一時失敗"), {status: 503});
+        return baseAnswer(route);
+      });
+      await section.registerReady;
+      const newCaseBtn = button(section, "＋ 代行案件を登録する");
+      assert.equal(newCaseBtn.disabled, true);
+      assert.match(content(section), /連携は終了しています（2026-12-20）/);
+      failIncidents = false;
+      await button(section.querySelector(".coop-part-incidents"), "もう一度読み込む").onclick();
+      await settle();
+      assert.equal(newCaseBtn.disabled, true, "ended enrollment never re-enables new case registration");
+    }
+
+    // 8. Permission/scope denial fails closed on initial read and on partial retry (no partial patient info left visible).
+    {
+      const denied = h.run("coopPatientSection")(1, () => true, async route => {
+        if (route.endsWith("/incidents")) throw Object.assign(new Error("forbidden"), {status: 403, code: "project_not_allowed"});
+        return baseAnswer(route);
+      });
+      await denied.registerReady;
+      assert.doesNotMatch(content(denied), /開始手続きの記録あり|管理番号 K-1/);
+      assert.equal(button(denied, "＋ 代行案件を登録する").disabled, true);
+      assert.ok(denied.querySelector(".read-problem"));
+    }
+
+    const deniedPage = Object.assign(new Error("合成の閲覧拒否"), {code: "project_not_allowed"});
+    for (const [part, label] of [["events", "以前のMCS投稿を読み込む"], ["cases", "以前の代行案件を表示"],
+      ["contacts", "以前の直接連絡を表示"], ["incidents", "以前の記録を表示"]]) {
+      const section = h.run("coopPatientSection")(1, () => true, async (route, params) => {
+        if (!route.endsWith("/" + part)) return baseAnswer(route);
+        if (params.offset) throw deniedPage;
+        return {items: [{...makeEvent(10, "urgent", 10), case_id: part === "events" ? null : 5,
+          contact_id: 4, incident_id: 3, status: "requested", reason: "合成の代行依頼"}], more: true};
+      });
+      await section.registerReady;
+      const add = button(section, "＋ 代行案件を登録する");
+      add.onclick();
+      const form = section.querySelector('[name="reason"]').closest("form");
+      await button(section, label).onclick();
+      assert.ok(section.querySelector(".read-problem"));
+      assert.equal(section.querySelector(".coop-part"), null);
+      assert.equal(add.disabled, true);
+      assert.equal(form.closest(".hc-adder").hidden, true);
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(h.posts.length, 0);
+    }
+
+    // 9. Office cooperation screen partial failure: keeps readable sections, marks failed overview as 取得失敗 (not 0),
+    //    retries only the failed part, and fails closed on permission denial.
+    {
+      home.officeWide = true; home.scope = "all"; home.scopeResolved = null;
+      let unlinkedError = Object.assign(new Error("合成の一時失敗"), {status: 503});
+      const officeReads = [];
+      sandbox.api = async (kind, params = {}) => {
+        officeReads.push([kind, {...params}]);
+        if (kind === "hc/pharmacy/cooperation/enrollments") {
+          return {items: [{patient_id: 1, patient_name: "合成 花子", status: "active", management_no: "K-1",
+            contracted: 1, patient_explained: 1, professions_explained: 1, initial_document_delivered: 1, profile_missing: []}]};
+        }
+        if (kind === "hc/pharmacy/cooperation/cases") {
+          return params.status === "requested"
+            ? {history_revision: "stable", items: [{case_id: 3, patient_id: 1, patient_name: "合成 花子", status: "requested", requested_at: "", reason: "合成の代行依頼"}], more: false}
+            : {history_revision: "stable", items: [], more: false};
+        }
+        if (kind === "hc/pharmacy/cooperation/events/unlinked") {
+          if (unlinkedError) throw unlinkedError;
+          return {items: [], more: false};
+        }
+        if (kind === "hc/pharmacy/cooperation/settlement") {
+          return {items: [], case_count: 0, settlement_total: 0, transport_total: 0, unconfirmed: 0};
+        }
+        if (kind === "hc/pharmacy/cooperation/performance") {
+          return {record: {active_patients: 1, medical_patients: 1, care_patients: 0, unknown_insurance_patients: 0,
+            request_count: 1, accepted_count: 0, declined_count: 0, direct_contact_count: 0, nonbillable_count: 0,
+            same_day_report_rate: null, incident_counts: {}}, text: "合成報告"};
+        }
+        throw new Error(`unexpected ${kind}`);
+      };
+      const main = document.getElementById("panel-view");
+      await h.run('showCooperationScreen({month: "2026-12"})');
+      await settle();
+      const pageText = content(main);
+      assert.match(pageText, /合成の代行依頼/);
+      assert.match(pageText, /取得失敗[\s\S]*患者未確定の投稿/);
+      assert.match(pageText, /患者未確定のMCS投稿を読み込めませんでした/);
+      unlinkedError = null;
+      officeReads.length = 0;
+      await button(main, "もう一度読み込む").onclick();
+      await settle();
+      assert.deepEqual(officeReads, [["hc/pharmacy/cooperation/events/unlinked", {}]]);
+      assert.match(content(main), /患者未確定のMCS投稿はありません/);
+      assert.doesNotMatch(content(main), /取得失敗/);
+
+      const office = sandbox.api, open = async () => {
+        await h.run('showCooperationScreen({month: "2026-12"})');
+        await settle();
+      };
+      const metric = () => main.querySelector(".hc-metric").querySelector("b").textContent;
+      const caseRow = (case_id, status) => ({case_id, status, patient_id: 1, patient_name: "合成 花子",
+        version: status === "accepted" ? 2 : 1, reason: `合成案件${case_id}`});
+      const moving = () => main.querySelectorAll("tr").filter(line => /合成案件3/.test(content(line)));
+      for (const failed of ["requested", "accepted", null]) {
+        let failure = failed, moved = false;
+        const reads = [];
+        sandbox.api = async (kind, params = {}) => {
+          reads.push(params.status || kind);
+          if (!kind.endsWith("/cases")) return office(kind, params);
+          const status = params.status;
+          if (status === failure) throw new Error("合成の一時失敗");
+          const items = [caseRow(status === "requested" ? 1 : 2, status)];
+          if (status === (moved ? "accepted" : "requested")) items.push(caseRow(3, status));
+          if (!failed && status === "requested") moved = true; // moves between the two initial reads
+          return {items, more: false, history_revision: "stable"};
+        };
+        await open();
+        if (failed) {
+          assert.equal(metric(), "取得失敗");
+          assert.match(content(main.querySelector(".read-problem")), failed === "requested" ? /依頼中/ : /引受け済/);
+          assert.match(content(main), failed === "requested" ? /合成案件2/ : /合成案件1/);
+          assert.equal(moving().length, failed === "requested" ? 0 : 1);
+          moved = true;
+          failure = null;
+          reads.length = 0;
+          await button(main, "もう一度読み込む").onclick();
+          assert.deepEqual(reads, ["requested", "accepted"], "only the two linked statuses are refreshed");
+        }
+        assert.equal(main.querySelector(".read-problem"), null);
+        assert.equal(metric(), "3");
+        assert.equal(moving().length, 1);
+        assert.match(content(moving()[0]), /引受け/);
+        assert.match(content(main), /合成案件1[\s\S]*合成案件2/);
+      }
+
+      // Accepted was read before the move, requested afterwards. Neither response contains the case.
+      // The same split can recur during the retry, so never turn the two empty pages into a zero.
+      for (const first of ["accepted", "requested"]) {
+        const reads = [];
+        let split = true, resume;
+        sandbox.api = async (kind, params = {}) => {
+          if (!kind.endsWith("/cases")) return office(kind, params);
+          const {status} = params;
+          if (split && status !== first) await new Promise(done => {resume = done;});
+          reads.push(status);
+          if (split && status === first) queueMicrotask(() => resume());
+          const moved = !split || status !== first;
+          const items = status === (moved ? "accepted" : "requested") ? [caseRow(3, status)] : [];
+          return {items, more: false, history_revision: moved ? "after" : "before"};
+        };
+        await open();
+        assert.equal(reads[0], first);
+        for (const again of [true, false]) {
+          assert.match(content(main), /履歴が変わりました/);
+          assert.doesNotMatch(content(main), /案件はありません/);
+          assert.equal(metric(), "要再確認");
+          reads.length = 0;
+          split = again;
+          await button(main, "もう一度読み込む").onclick(); await settle();
+          assert.deepEqual(reads.sort(), ["accepted", "requested"]);
+        }
+        assert.equal(metric(), "1");
+        assert.equal(moving().length, 1);
+        assert.match(content(moving()[0]), /引受け/);
+      }
+
+      // The first request moves to accepted. Offset 50 now points past the last remaining request.
+      {
+        let moved = false;
+        const reads = [];
+        sandbox.api = async (kind, params = {}) => {
+          if (!kind.endsWith("/cases")) return office(kind, params);
+          const {status, offset = 0} = params;
+          reads.push([status, offset]);
+          const rows = Array.from({length: 51}, (_, i) => caseRow(51 - i, moved && i === 0 ? "accepted" : "requested"))
+            .filter(row => row.status === status);
+          return {history_revision: moved ? "after" : "before", items: rows.slice(offset, offset + 50), more: rows.length > offset + 50};
+        };
+        await open();
+        assert.equal(metric(), "50以上");
+        moved = true;
+        await button(main, "以前の依頼中を表示").onclick(); await settle();
+        assert.deepEqual(reads.pop(), ["requested", 50]);
+        assert.match(content(main), /履歴が変わりました/);
+        assert.equal(metric(), "要再確認");
+        reads.length = 0;
+        await button(main, "もう一度読み込む").onclick(); await settle();
+        assert.deepEqual(reads, [["requested", 0], ["accepted", 0]]);
+        assert.equal(metric(), "51");
+        const rows = main.querySelectorAll("tr").map(content).filter(text => /合成案件/.test(text));
+        assert.equal(rows.filter(text => /合成案件1$/.test(text)).length, 1);
+        assert.equal(rows.filter(text => /引受け[\s\S]*合成案件51$/.test(text)).length, 1);
+      }
+
+      for (const [key, label] of [["requested", "以前の依頼中を表示"], ["accepted", "以前の引受け済を表示"],
+        ["unlinked", "以前の患者未確定の投稿を表示"]]) {
+        let rejectPage;
+        sandbox.api = async (kind, params = {}) => {
+          if ((params.status || kind.split("/").pop()) !== key) return office(kind, params);
+          if (params.offset) return new Promise((_, reject) => {rejectPage = reject;});
+          return {history_revision: "stable", items: [key === "unlinked" ? makeEvent(8, "urgent", 20, {project_id: 101, template_no: 6})
+            : caseRow(7, key)], more: true};
+        };
+        await open();
+        const oldPage = button(main, label).onclick();
+        await open();
+        rejectPage(deniedPage);
+        await oldPage;
+        assert.ok(main.querySelector(".hc-overview"), "a late refusal cannot replace the new office screen");
+        const page = button(main, label).onclick();
+        rejectPage(deniedPage);
+        await page;
+        assert.equal(main.querySelector(".hc-overview"), null);
+        assert.equal(main.querySelector("table"), null);
+        assert.match(content(main), /在宅協力薬局の記録を読み込めませんでした/);
+      }
+      sandbox.api = office;
+      assert.equal(h.posts.length, 0);
+
+      // Denied office read fails closed.
+      unlinkedError = Object.assign(new Error("forbidden"), {status: 403, code: "project_not_allowed"});
+      await h.run('showCooperationScreen({month: "2026-12"})');
+      await settle();
+      assert.doesNotMatch(content(main), /合成の代行依頼/);
+      assert.match(content(main), /在宅協力薬局の記録を読み込めませんでした/);
+    }
+  } finally {
+    sandbox.api = prevApi;
+    home.officeWide = savedOfficeWide; home.scope = savedScope; home.scopeResolved = savedResolved;
+    h.restore();
+  }
+}
+// The visit sheet's summary: what the limit left out is named by kind, and one press opens the register section.
+async function checkCoopSheetSummary() {
+  const h = rxWorkspaceHarness(), priorShow = sandbox.showHcPatient, moves = [];
+  try {
+    sandbox.showHcPatient = async (...args) => {moves.push(args);};
+    const sheet = part => h.run("coopSheetNodes")(part);
+    const event = (id, kind, posted = "2026-12-01T12:00:00+09:00") =>
+      ({event_id: id, patient_id: 1, case_id: null, event_kind: kind, posted_at: posted});
+    const text = nodes => nodes.map(content).join("\n");
+    const none = {urgent: 0, plan_change: 0}, noCases = {requested: 0, accepted: 0};
+    // Nothing to tell: no line and no way to an empty list.
+    assert.equal(sheet({cooperation_cases: [], cooperation_cases_more: noCases, cooperation_events: [], cooperation_events_more: none}).length, 0);
+    // Everything fits: the posts alone, an unknown time said as such, and no claim that they are unresolved.
+    const fits = sheet({cooperation_cases: [], cooperation_cases_more: noCases,
+      cooperation_events: [event(9, "urgent"), event(8, "plan_change", "")], cooperation_events_more: none});
+    assert.match(text(fits), /急変連絡・2026-12-01 12:00[\s\S]*変更共有・日時不明/);
+    assert.doesNotMatch(text(fits), /ほか|未対応|未返信|未解決/);
+    assert.equal(fits.some(node => node.tagName === "button"), false);
+    // More than the summary holds: an urgent post behind five plan changes is still announced.
+    const over = sheet({cooperation_cases: [{case_id: 4, patient_id: 1, status: "requested", reason: "合成の依頼"}],
+      cooperation_cases_more: {requested: 2, accepted: 1},
+      cooperation_events: [5, 4, 3, 2, 1].map(id => event(id, "plan_change")), cooperation_events_more: {urgent: 1, plan_change: 3}});
+    assert.match(text(over), /代行案件はほかに 依頼中 2件・引受け 1件/);
+    assert.match(text(over), /MCS投稿はほかに 急変連絡 1件・変更共有 3件/);
+    assert.equal(over.find(node => /急変連絡 1件/.test(content(node))).className, "visit-caution");
+    const open = over.filter(node => node.tagName === "button");
+    assert.equal(open.length, 1);
+    assert.equal(open[0].textContent, "在宅協力薬局を開く");
+    await open[0].onclick();
+    assert.deepEqual(moves, [[1, "edit", "cooperation"]]);
+    assert.equal(h.reads.length, 0, "the summary reads nothing of its own");
+    assert.equal(h.posts.length, 0);
+  } finally {sandbox.showHcPatient = priorShow; h.restore();}
+}
+
+async function checkCoopShortcutExpansion() {
+  const h = rxWorkspaceHarness(), original = sandbox.patientApi, host = document.createElement("div");
+  const keys = ["enrollment", "cases", "events", "profile", "contacts", "incidents"];
+  const data = {
+    enrollment: {record: {patient_id: 1, enrollment_id: 1, version: 1, status: "active",
+      contracted: 1, patient_explained: 1, professions_explained: 1, initial_document_delivered: 1}},
+    profile: {record: {patient_id: 1, profile_id: 1, version: 1, management_no: "合成の一括取得"}, missing: []},
+  };
+  const register = Object.fromEntries(keys.map(key => ["pharmacy/cooperation/" + key,
+    {params: {patient: "1"}, data: data[key] || {items: [], more: false}}]));
+  document.body.append(host);
+  try {
+    h.model.resident = false;
+    for (const retry of [false, true]) {
+      h.model.actor = 1;
+      const plan = h.run("registerReads")(1, {patient: h.patient, register_focus: "work", register_entry: "records"}, () => true);
+      const section = h.run("coopPatientSection")(1, () => true, plan.read);
+      host.replaceChildren(section);
+      const add = button(section, "＋ 代行案件を登録する");
+      const actors = [];
+      let fail;
+      sandbox.patientApi = async (route, params) => {
+        assert.equal(route, "hc/patient");
+        assert.equal(params.register_focus, "rest");
+        actors.push(params.actor);
+        if (retry && actors.length === 1) await new Promise((_, reject) => {fail = reject;});
+        return {patient: h.patient, register};
+      };
+      const opening = retry && plan.prepare();
+      h.model.actor = 2;
+      section.refreshActor();
+      if (retry) {
+        fail(new Error("合成の一括取得失敗"));
+        await assert.rejects(opening, /一括取得失敗/);
+      }
+      await settle();
+      assert.equal(add.disabled, true);
+      assert.deepEqual(h.reads, []);
+      assert.equal(await plan.prepare(), true);
+      await section.registerReady;
+      await settle();
+      assert.deepEqual(actors, retry ? [1, 2] : [2]);
+      assert.deepEqual(h.reads, [], "the previous operator cannot consume any of the six bundled pages");
+      for (const key of keys) assert.ok(section.querySelector(".coop-part-" + key));
+      assert.match(content(section), /管理番号 合成の一括取得/);
+      assert.equal(add.disabled, false);
+    }
+    assert.deepEqual(h.posts, []);
+  } finally {host.remove(); sandbox.patientApi = original; h.restore();}
+}
+
+// A device without staff sign-in: choosing or changing the operator keeps the page mounted and only calls
+// refreshActor on what is marked .actor-restricted. The lists must read again and every button must work afterwards.
+async function checkCoopReaderChange() {
+  const h = rxWorkspaceHarness(), prevApi = sandbox.api, home = h.run("hc"), savedOfficeWide = home.officeWide;
+  const main = document.getElementById("panel-view");
+  const restricted = node => /\bactor-restricted\b/.test(node.className);
+  // The same walk as the operator select in homecare.js.
+  const choose = async (root, actor) => {
+    home.actor = actor;
+    const marked = [...(restricted(root) ? [root] : []), ...root.querySelectorAll(".actor-restricted")];
+    for (const control of marked) control.refreshActor();
+    await settle();
+  };
+  const post = (id, kind = "report") => ({event_id: id, patient_id: 1, case_id: null, event_kind: kind, posted_at: "2026-12-01T12:00:00+09:00"});
+  const page = Array.from({length: 20}, (_, i) => post(100 - i));
+  // The contact document is looked for on the page itself.
+  document.body.append(main);
+  try {
+    const contactDocument = {patient_id: 1, doc_kind: "pharmacy.emergency_contact_doc", current_version: 2, status: "missing",
+      level: "confirm", label: "記録が見つかりません"};
+    h.answers["hc/pharmacy/cooperation/enrollment"] = {contact_document: contactDocument};
+    let reads = [], hold = null, failIncidents = true;
+    const read = async (route, params = {}) => {
+      reads.push([route.split("/").pop(), params.offset || 0]);
+      const actor = home.actor;
+      if (hold && hold.route === route && (hold.offset || 0) === (params.offset || 0)) {
+        const gate = hold; hold = null;
+        await gate.wait;
+        if (gate.error) throw gate.error;
+      }
+      if (route.endsWith("/incidents") && failIncidents) throw Object.assign(new Error("合成の一時失敗"), {status: 503});
+      if (route.endsWith("/enrollment")) return {record: {enrollment_id: 1, patient_id: 1, version: 1, status: "active", contracted: 1,
+        patient_explained: 1, professions_explained: 1, initial_document_delivered: 1, backup_pharmacy_name: "合成協力"},
+        contact_document: contactDocument};
+      if (route === "hc/delivered-documents") return {patient_id: 1, items: [], kinds: {"pharmacy.emergency_contact_doc": {}},
+        summary: {"pharmacy.emergency_contact_doc": {current_version: 2, latest: null}}};
+      if (route.endsWith("/profile")) return {record: {profile_id: 1, patient_id: 1, version: 1, management_no: `K-${actor}`},
+        missing: [], patient_proposals: [], patient_version: 1};
+      if (route.endsWith("/events")) return params.offset ? {items: [post(50, "urgent")], more: false} : {items: page, more: true};
+      return {items: [], more: false};
+    };
+    const pending = (route, extra = {}) => {
+      let release;
+      const wait = new Promise(done => {release = done;});
+      hold = {route: "hc/pharmacy/cooperation/" + route, wait, ...extra};
+      return release;
+    };
+    const mount = () => {const section = h.run("coopPatientSection")(1, () => true, read); main.replaceChildren(section); return section;};
+    const older = section => button(section, "以前のMCS投稿を読み込む");
+    home.actor = null;
+
+    // 1. After the first read: choose an operator, then page and retry. Both read, and nothing is written.
+    let section = mount();
+    await section.registerReady;
+    assert.match(content(section), /管理番号 K-null/);
+    for (const actor of [1, 2, null]) {
+      reads = [];
+      await choose(section, actor);
+      assert.deepEqual(reads.map(([name]) => name).sort(), ["cases", "contacts", "enrollment", "events", "incidents", "profile"]);
+      assert.match(content(section), new RegExp(`管理番号 K-${actor}`));
+      reads = [];
+      await older(section).onclick(); await settle();
+      assert.deepEqual(reads, [["events", 20]]);
+      assert.match(content(section.querySelector(".coop-events-more")), /急変連絡 1件/);
+      reads = [];
+      await button(section.querySelector(".coop-part-incidents"), "もう一度読み込む").onclick(); await settle();
+      assert.deepEqual(reads, [["incidents", 0]]);
+    }
+    // The same operator again reads nothing.
+    reads = [];
+    await choose(section, null);
+    assert.deepEqual(reads, []);
+    failIncidents = false;
+    await button(section.querySelector(".coop-part-incidents"), "もう一度読み込む").onclick(); await settle();
+    assert.equal(button(section, "＋ 代行案件を登録する").disabled, false);
+
+    // 2. An operator chosen during the first read: the earlier answer, even a refusal, is dropped and the section fills.
+    for (const error of [null, Object.assign(new Error("forbidden"), {status: 403, code: "project_not_allowed"})]) {
+      home.actor = null;
+      const release = pending("profile", {error});
+      section = mount();
+      await settle();
+      await choose(section, 1);
+      assert.match(content(section), /管理番号 K-1/);
+      release(); await settle();
+      assert.match(content(section), /管理番号 K-1/);
+      assert.doesNotMatch(content(section), /K-null/);
+      assert.equal(section.querySelector(".read-problem"), null);
+      assert.equal(button(section, "＋ 代行案件を登録する").disabled, false);
+    }
+
+    // 3. Input made before anyone was chosen stays. The mounted buttons read as the new operator; an older answer is dropped.
+    home.actor = null;
+    section = mount();
+    await section.registerReady;
+    button(section, "＋ 直接連絡を記録").onclick();
+    const subject = section.querySelector('[name="subject"]');
+    h.type(subject.closest("form"), "未保存の合成メモ", subject);
+    const release = pending("events", {offset: 20, error: Object.assign(new Error("forbidden"), {status: 403})});
+    const paging = older(section).onclick();
+    reads = [];
+    await choose(section, 1);
+    assert.deepEqual(reads, [], "a retained draft is never redrawn");
+    assert.match(content(section), /再表示を保留しています/);
+    release(); await paging; await settle();
+    assert.equal(section.querySelector('[name="subject"]').value, "未保存の合成メモ");
+    assert.match(content(section.querySelector(".coop-events-more")), /操作者が変わりました/);
+    assert.doesNotMatch(content(section.querySelector(".coop-events-more")), /急変連絡 1件/);
+    reads = [];
+    await older(section).onclick(); await settle();
+    assert.deepEqual(reads, [["events", 20]]);
+    assert.match(content(section.querySelector(".coop-events-more")), /急変連絡 1件/);
+    // The contact document beside the draft is read and recorded by the new operator too.
+    const contactDoc = section.querySelector(".coop-contact-delivery"), delivered = contactDoc.querySelector(".contact-doc-history");
+    reads = [];
+    delivered.open = true; await delivered.ontoggle?.(); delivered.dispatchEvent(new sandbox.Event("toggle")); await settle();
+    assert.deepEqual(reads, [["delivered-documents", 0]]);
+    assert.match(content(delivered), /未交付/);
+    assert.doesNotMatch(content(delivered), /権限がありません/);
+    assert.equal(section.querySelectorAll(".coop-contact-delivery").length, 1);
+    assert.equal(section.querySelector('[name="subject"]').value, "未保存の合成メモ");
+    h.run("trackEditor")(subject.closest("form"), false);
+    for (const control of h.run("[...changedEditors.keys()]")) h.run("trackEditor")(control, false);
+
+    // 4. The office screen, during and after the first read: the chosen month and tab stay, and paging and retry work.
+    home.officeWide = true; home.scope = "all"; home.scopeResolved = null; home.actor = null;
+    let officeHold = null, failUnlinked = true;
+    const row = (id, status) => ({case_id: id, patient_id: 1, patient_name: "合成 花子", status, requested_at: "", reason: `合成の依頼${id}`});
+    sandbox.api = async (kind, params = {}) => {
+      const name = kind.replace("hc/pharmacy/cooperation/", ""), actor = home.actor;
+      reads.push([name, params.status || params.month || "", params.offset || 0]);
+      if (name === "enrollments") {
+        if (officeHold) {const wait = officeHold; officeHold = null; await wait;}
+        return {items: [{patient_id: 1, patient_name: `合成 操作者${actor}`, status: "active", management_no: "K-1", profile_missing: []}]};
+      }
+      if (name === "cases") return {history_revision: "stable", items: [row(params.offset ? 1 : 3, params.status)], more: !params.offset};
+      if (name === "events/unlinked") {
+        if (failUnlinked) throw Object.assign(new Error("合成の一時失敗"), {status: 503});
+        return {items: [], more: false};
+      }
+      if (name === "settlement") return {items: [], case_count: 0, settlement_total: 0, transport_total: 0, unconfirmed: 0};
+      return {record: {active_patients: 0, medical_patients: 0, care_patients: 0, unknown_insurance_patients: 0, request_count: 0,
+        accepted_count: 0, declined_count: 0, direct_contact_count: 0, nonbillable_count: 0, same_day_report_rate: null, incident_counts: {}}, text: ""};
+    };
+    let releaseOffice;
+    officeHold = new Promise(done => {releaseOffice = done;});
+    const opening = h.run('showCooperationScreen({month: "2026-11"})');
+    await settle();
+    await choose(main, 1);
+    assert.doesNotMatch(content(main), /読込中/);
+    assert.match(content(main), /合成 操作者1/);
+    releaseOffice(); await opening; await settle();
+    assert.doesNotMatch(content(main), /操作者null/);
+    const month = find(main, node => node.tagName === "input" && node.type === "month");
+    assert.equal(month.value, "2026-11");
+    month.value = "2026-10"; month.onchange(); month.dispatchEvent(new sandbox.Event("change")); await settle();
+    button(main, "精算・報告").onclick();
+    for (const actor of [2, null]) {
+      reads = [];
+      await choose(main, actor);
+      assert.match(content(main), new RegExp(`合成 操作者${actor}`));
+      assert.equal(find(main, node => node.tagName === "input" && node.type === "month").value, "2026-10");
+      assert.ok(reads.some(([name, value]) => name === "settlement" && value === "2026-10"));
+      assert.equal(button(main, "精算・報告").getAttribute("aria-selected"), "true");
+      reads = [];
+      await button(main, "以前の依頼中を表示").onclick(); await settle();
+      await button(main, "以前の引受け済を表示").onclick(); await settle();
+      assert.deepEqual(reads, [["cases", "requested", 1], ["cases", "accepted", 1]]);
+    }
+    failUnlinked = false; reads = [];
+    await button(main, "もう一度読み込む").onclick(); await settle();
+    assert.deepEqual(reads, [["events/unlinked", "", 0]]);
+    assert.match(content(main), /患者未確定のMCS投稿はありません/);
+    // A screen that could not be read at all is read again as the operator chosen next.
+    sandbox.api = async () => {throw Object.assign(new Error("forbidden"), {status: 403, code: "actor_required"});};
+    await h.run("showCooperationScreen()"); await settle();
+    const recovered = [];
+    sandbox.api = async kind => {recovered.push(kind); throw Object.assign(new Error("合成の一時失敗"), {status: 503});};
+    await choose(main, 1);
+    assert.equal(recovered.length, 4);
+    assert.equal(h.posts.length, 0);
+  } finally {
+    sandbox.api = prevApi; home.officeWide = savedOfficeWide; main.replaceChildren(); main.remove(); main.isConnected = true; h.restore();
+  }
+}
+
+// What an earlier operator read about the contact document is never offered to the next one as a record to make:
+// the server also accepts an earlier edition and a second delivery, so only this screen can hold the old button back.
+async function checkCoopContactDocActor() {
+  const h = rxWorkspaceHarness(), home = h.run("hc"), main = document.createElement("div");
+  const kind = "pharmacy.emergency_contact_doc", ENROLLMENT = "hc/pharmacy/cooperation/enrollment", RECORD = "連絡先文書の交付を記録";
+  const missing = version => ({patient_id: 1, doc_kind: kind, current_version: version, status: "missing", level: "confirm", label: `合成の第${version}版は未交付`});
+  const denied = Object.assign(new Error("forbidden"), {status: 403, code: "project_not_allowed"});
+  let doc, gate, asked;
+  const answer = async (route, params = {}) => {
+    if (route === ENROLLMENT) {
+      ++asked;
+      const now = doc;
+      if (gate) await gate;
+      if (now instanceof Error) throw now;
+      return {record: {enrollment_id: 1, patient_id: 1, version: 1, status: "active"}, contact_document: now};
+    }
+    if (route === "hc/delivered-documents") return {patient_id: params.patient, items: [], kinds: {[kind]: {}}, summary: {[kind]: {current_version: doc.current_version, latest: null}}};
+    return {record: null, items: [], more: false};
+  };
+  const choose = async actor => {
+    home.actor = actor;
+    for (const control of [main.children[0], ...main.children[0].querySelectorAll(".actor-restricted")]) control.refreshActor();
+    await settle();
+  };
+  const block = () => main.querySelector(".contact-doc-slot");
+  const mount = async actor => {
+    home.actor = actor; doc = missing(2); gate = null; h.posts.length = 0;
+    const section = h.run("coopPatientSection")(1, () => true, answer);
+    main.replaceChildren(section);
+    await section.registerReady;
+    // As in a browser, a block that was replaced is no longer connected.
+    const first = block();
+    Object.defineProperty(first, "isConnected", {get: () => block() === first, set() {}});
+    asked = 0;
+    return {section, old: button(block(), RECORD)};
+  };
+  const wait = () => {let open; gate = new Promise(done => {open = done;}); return async () => {gate = null; open(); await settle();};};
+  const draft = section => {
+    button(section, "＋ 直接連絡を記録").onclick();
+    const field = section.querySelector('[name="subject"]');
+    h.type(field.closest("form"), "未保存の合成メモ", field);
+    return field;
+  };
+  const drop = () => {for (const control of h.run("[...changedEditors.keys()]")) h.run("trackEditor")(control, false);};
+  // Until the present operator's answer is here, neither the old state nor a way to record from it is shown.
+  const held = async old => {
+    assert.doesNotMatch(content(block()), /合成の第2版は未交付/);
+    assert.match(content(block()), /交付状況を確認しています|要再確認/);
+    assert.equal(button(block(), RECORD), null);
+    await old.onclick(); await settle();
+    assert.equal(h.posts.length, 0, "the button drawn for the earlier operator records nothing");
+  };
+  const records = async version => {
+    assert.match(content(block()), new RegExp(`合成の第${version}版は未交付`));
+    await button(block(), RECORD).onclick(); await settle();
+    assert.deepEqual(h.posts.map(([, body]) => body.values.template_version), [version]);
+    h.posts.length = 0;
+  };
+  document.body.append(main);
+  try {
+    sandbox.api = answer;
+    h.review(({collect}) => collect ? collect() : true);
+    h.writes["delivered-document.record"] = ({values}) => ({ok: true, data: {record: {...values, delivery_id: 9}}});
+
+    // 1. Nothing is being entered: the section's own read brings the new answer, without a second one.
+    let {section, old} = await mount(1), release = wait();
+    doc = missing(3);
+    await choose(2);
+    await held(old);
+    await release();
+    assert.equal(asked, 1);
+    await records(3);
+
+    // 2. A draft keeps the section as it is. Only the contact document is read again, and the draft stays.
+    ({section, old} = await mount(null));
+    let field = draft(section);
+    release = wait(); doc = missing(3);
+    await choose(1);
+    await held(old);
+    await release();
+    assert.equal(asked, 1);
+    await records(3);
+    const history = block().querySelector(".contact-doc-history");
+    history.open = true; await history.ontoggle(); await settle();
+    assert.match(content(history), /未交付/);
+    assert.deepEqual([field.isConnected, field.value], [true, "未保存の合成メモ"]);
+    assert.match(content(section), /再表示を保留しています/);
+    drop();
+
+    // 3. A transient or mismatched answer leaves the draft in place, with no old delivery to record.
+    for (const wrong of [new Error("合成の一時失敗"), {...missing(3), patient_id: 2}]) {
+      ({section, old} = await mount(null));
+      field = draft(section);
+      doc = wrong;
+      await choose(1);
+      assert.match(content(block()), /要再確認/);
+      await held(old);
+      doc = missing(4);
+      await button(block(), "交付状況を再確認").onclick(); await settle();
+      await records(4);
+      assert.equal(field.value, "未保存の合成メモ");
+      drop();
+    }
+
+    // A refusal on the only read still running beside a draft retires the entire section.
+    ({section, old} = await mount(null));
+    field = draft(section);
+    const contact = field.closest("form");
+    // replaceChildren in the stub retains parent links. Track attachment as for the delivery slot above.
+    Object.defineProperty(contact, "isConnected", {get: () => section.querySelectorAll("form").includes(contact), set() {}});
+    h.type(contact, "2026-12-31 09:00", contact.querySelector('[name="received_at"]'));
+    doc = denied;
+    await choose(1);
+    assert.equal(asked, 1);
+    assert.match(content(section), /在宅協力薬局の記録を確認できませんでした/);
+    assert.equal(section.querySelector(".coop-part-profile"), null);
+    assert.equal(section.querySelector("form"), null);
+    assert.equal(block(), null);
+    assert.equal(button(section, "＋ 代行案件を登録する").disabled, true);
+    await contact.onsubmit({preventDefault() {}});
+    await old.onclick();
+    assert.equal(h.posts.length, 0);
+    doc = missing(4);
+    await button(section, "もう一度読み込む").onclick(); await settle();
+    assert.match(content(block()), /合成の第4版は未交付/);
+    await contact.onsubmit({preventDefault() {}});
+    await old.onclick();
+    assert.equal(h.posts.length, 0, "neither recovery nor a retired control sends the old draft");
+    drop();
+
+    // 4. Input begun while the section is being read again holds the section back, not the new answer.
+    ({section, old} = await mount(1));
+    release = wait(); doc = missing(3);
+    await choose(2);
+    field = draft(section);
+    await release();
+    assert.match(content(section), /再表示を保留しています/);
+    await records(3);
+    assert.equal(field.value, "未保存の合成メモ");
+    drop();
+
+    // 5. Chosen again while that answer is on its way: it belongs to the operator before. The last one's is shown, unasked.
+    ({section, old} = await mount(null));
+    field = draft(section);
+    release = wait(); doc = denied;
+    await choose(1);
+    doc = missing(5);
+    await choose(2);
+    await held(old);
+    await release();
+    await records(5);
+    drop();
+
+    // 6. While a delivery is still being saved, the next operator cannot record it a second time.
+    ({section, old} = await mount(1));
+    let finish;
+    h.writes["delivered-document.record"] = ({values}) => new Promise(done => {finish = () => done({ok: true, data: {record: {...values, delivery_id: 9}}});});
+    const saving = old.onclick(); await settle();
+    assert.equal(h.posts.length, 1);
+    await choose(2);
+    await button(block(), RECORD)?.onclick(); await settle();
+    assert.equal(h.posts.length, 1);
+    finish(); await saving; await settle();
+  } finally {main.remove(); h.restore();}
+}
+
 async function checkCoopContactDelivery() {
   const h = rxWorkspaceHarness();
   try {
@@ -528,6 +1411,7 @@ async function checkCoopContactDelivery() {
     const doc = {doc_kind: "pharmacy.emergency_contact_doc", current_version: 2, source: "delivered_documents",
       status: "delivered", level: "ok", label: "交付記録あり（2026-06-17・第2版）"};
     const open = async (record, contact) => {
+      ++h.run("hc").view;  // 別の画面として開き直す。
       const read = async kind => kind.endsWith("/enrollment") ? {record, contact_document: contact} : {record: null, items: []};
       const section = h.run("coopPatientSection")(1, () => true, read);
       await section.registerReady;
@@ -547,7 +1431,10 @@ async function checkCoopContactDelivery() {
     assert.equal(Boolean(h.posts[0][1].values.initial_document_delivered), false);
     assert.equal(Boolean(h.posts[0][1].values.initial_document_delivered_on), false);
     const outdated = await open({...enrolled, patient_explained: 0},
-      {...doc, source: "care_plan", status: "redelivery_candidate", level: "confirm", label: "渡し直し候補"});
+      {...doc, source: "care_plan", status: "redelivery_candidate", level: "confirm", label: "渡し直し候補",
+        delivered_on: "2026-06-17", method_label: "手渡し"});
+    assert.match(content(outdated), /計画書に交付日の記録あり（2026-06-17）。交付時の版・渡し方は記録なし/);
+    assert.doesNotMatch(content(outdated), /手渡し/);
     assert.match(content(outdated), /記録が見つかりません（患者説明・初回文書）[\s\S]*渡し直し候補/);
     assert.ok(button(outdated, "連絡先文書の渡し直しを記録"));
     const legacy = await open({...enrolled, initial_document_delivered: 1, initial_document_delivered_on: "2026-05-04"}, doc);
@@ -576,6 +1463,79 @@ async function checkCoopContactDelivery() {
     assert.match(sheet({...enrolled, contact_document_recorded: 0}), /記録が見つかりません（初回文書）/);
     assert.match(sheet({...enrolled, initial_document_delivered_on: "2026-05-04"}), /開始手続きの記録あり/);
     assert.equal(h.posts.length, 1);
+  } finally {h.restore();}
+}
+
+// A direct contact is saved while the separate new-case form is being prepared.
+async function checkCoopCaseReadiness() {
+  const h = rxWorkspaceHarness();
+  try {
+    const submit = form => form.onsubmit({preventDefault() {}});
+    let prepare, finishIncidents, failed = false, holdEnrollment = false;
+    const reads = [];
+    const read = async route => {
+      reads.push(route);
+      if (route.endsWith("/enrollment")) {
+        if (holdEnrollment) {
+          holdEnrollment = false;
+          await new Promise(resolve => {prepare = resolve;});
+        }
+        return {record: {patient_id: 1, version: 1, enrollment_id: 1, status: "active"}};
+      }
+      if (route.endsWith("/profile")) return {record: null};
+      if (route.endsWith("/incidents") && failed) {
+        await new Promise(resolve => {finishIncidents = resolve;});
+        throw new Error("合成の一時失敗");
+      }
+      return {items: [], more: false};
+    };
+    const section = h.run("coopPatientSection")(1, () => true, read);
+    await section.registerReady;
+    const add = button(section, "＋ 代行案件を登録する");
+    add.onclick();
+    const reason = section.querySelector('[name="reason"]'), form = reason.closest("form");
+    const save = button(form, "代行案件を登録");
+    h.type(form, "合成の臨時依頼", reason);
+    button(section, "＋ 直接連絡を記録").onclick();
+    const subject = section.querySelector('[name="subject"]'), contact = subject.closest("form");
+    h.type(contact, "合成の連絡", subject);
+    h.type(contact, "2026-12-31 09:00", contact.querySelector('[name="received_at"]'));
+    h.writes["pharmacy/cooperation/contact.create"] = ({values}) =>
+      ({ok: true, data: {record: {...values, contact_id: 7, version: 1}}});
+    h.writes["pharmacy/cooperation/case.create"] = ({values}) =>
+      ({ok: true, data: {record: {...values, case_id: 8, version: 1}}});
+
+    holdEnrollment = true;
+    const pending = submit(form);
+    await settle();
+    failed = true;
+    const saving = submit(contact);
+    await settle();
+    assert.equal(add.disabled, true);
+    assert.equal(save.getAttribute("aria-disabled"), "true");
+    prepare();
+    await pending;
+    await submit(form);
+    assert.equal(h.posts.length, 1, "neither the pending nor a second submit passes a reload in progress");
+    finishIncidents();
+    await saving;
+    assert.match(content(section.querySelector(".coop-part-incidents")), /読み込めませんでした/);
+    assert.equal(section.querySelector('[name="reason"]'), reason);
+    assert.equal(reason.value, "合成の臨時依頼");
+    assert.equal(save.getAttribute("aria-disabled"), "true");
+    reads.length = 0;
+    await submit(form);
+    assert.deepEqual(reads, []);
+    assert.equal(h.posts.length, 1);
+    failed = false;
+    await button(section.querySelector(".coop-part-incidents"), "もう一度読み込む").onclick();
+    assert.deepEqual(reads, ["hc/pharmacy/cooperation/incidents"]);
+    assert.equal(add.disabled, false);
+    assert.equal(save.getAttribute("aria-disabled"), null);
+    assert.equal(reason.value, "合成の臨時依頼");
+    await submit(form);
+    assert.deepEqual(h.posts.map(([path]) => path.split("/").pop()), ["contact.create", "case.create"]);
+    assert.equal(h.posts[1][1].values.reason, "合成の臨時依頼");
   } finally {h.restore();}
 }
 
@@ -654,19 +1614,306 @@ async function checkCoopDraftRaces() {
   } finally {h.restore();}
 }
 
+async function checkCoopContactDeliveryReviewAndGuards() {
+  const h = rxWorkspaceHarness();
+  const docKind = "pharmacy.emergency_contact_doc";
+  try {
+    const enrolled = {patient_id: 1, enrollment_id: 7, version: 2, status: "active", contracted: 1,
+      patient_explained: 1, professions_explained: 1, initial_document_delivered: 0, initial_document_delivered_on: null};
+    const doc = {doc_kind: docKind, current_version: 2, source: "delivered_documents",
+      status: "delivered", level: "ok", label: "交付記録あり（2026-06-17・第2版）"};
+    let rows = [{
+      delivery_id: 81, patient_id: 1, doc_kind: docKind, template_version: 2,
+      delivered_on: "2026-06-17", method: "hand", method_label: "手渡し",
+      recipient: "合成 誤記相手", note: "協力薬局から交付", staff_name: "合成 一郎",
+      created_at: 1796001111, reversed_at: null, reversed_by: null,
+      label: "連絡先と緊急時の注意事項の文書", state: "active", enabled: true,
+    }];
+    const read = async (kind, params) => {
+      if (kind.endsWith("/enrollment")) return {record: enrolled, contact_document: doc};
+      if (kind === "hc/delivered-documents") {
+        const active = rows.filter(r => r.state === "active");
+        return {
+          patient_id: 1, items: rows,
+          kinds: {[docKind]: {label: "連絡先と緊急時の注意事項の文書", current_version: 2}},
+          methods: {hand: "手渡し", bag: "薬袋に記載", mail: "郵送", other: "その他"},
+          summary: {[docKind]: {label: "連絡先と緊急時の注意事項の文書", current_version: 2, latest: active[0] || null, redelivery_needed: false}},
+        };
+      }
+      return {record: null, items: [], more: false};
+    };
+    const section = h.run("coopPatientSection")(1, () => true, read);
+    document.body.append(section);
+    await section.registerReady;
+    h.answers["hc/pharmacy/cooperation/enrollment"] = () => ({record: enrolled, contact_document: {
+      ...doc, patient_id: 1, status: "missing", level: "confirm", label: "交付の記録が見つかりません",
+    }});
+    // Shared history disclosure opens on demand and performs reversal without touching enrollment or document.provided.
+    const hist = section.querySelector(".contact-doc-history");
+    assert.ok(hist && !hist.open);
+    hist.open = true;
+    await hist.ontoggle();
+    await settle();
+    assert.match(content(hist), /現行版を交付[\s\S]*合成 誤記相手/);
+    h.writes["delivered-document.reverse"] = ({id}) => {
+      rows = rows.map(r => r.delivery_id === id ? {...r, state: "reversed", reversed_at: 1796002222, reversed_by: "合成 一郎"} : r);
+      return {ok: true, data: {record: {delivery_id: 82, reverses: id}}};
+    };
+    h.review(() => true);
+    await button(hist, "この記録を打ち消す").onclick();
+    await settle();
+    assert.equal(h.posts.length, 1);
+    assert.equal(h.posts[0][0], "api/hc/delivered-document.reverse");
+    assert.equal(h.posts[0][1].id, 81);
+    const updated = section.querySelector(".contact-doc-history");
+    assert.ok(updated.open);
+    assert.match(content(updated), /未交付[\s\S]*打ち消し済み/);
+    assert.match(content(section), /交付の記録が見つかりません/);
+    h.posts.length = 0;
+
+    // Double-click on cooperation delivery record posts only once.
+    let releaseRecord;
+    h.writes["delivered-document.record"] = () => new Promise(resolve => {
+      releaseRecord = () => resolve({ok: true, data: {record: {delivery_id: 83}}});
+    });
+    h.review(({controls, collect}) => {
+      const recipient = controls.map(c => c.querySelector?.('[name="recipient"]')).find(Boolean);
+      const note = controls.map(c => c.querySelector?.('[name="note"]')).find(Boolean);
+      assert.ok(recipient && note, "cooperation uses shared recipient and note controls");
+      recipient.value = "合成 本人";
+      note.value = "協力薬局で再交付";
+      return collect ? collect() : true;
+    });
+    const recBtn = button(section, "連絡先文書の交付を記録");
+    const p1 = recBtn.onclick();
+    await settle();
+    await recBtn.onclick();
+    releaseRecord();
+    await p1;
+    await settle();
+    assert.equal(h.posts.length, 1);
+    assert.equal(h.posts[0][1].values.recipient, "合成 本人");
+    assert.equal(h.posts[0][1].values.note, "協力薬局で再交付");
+    h.posts.length = 0;
+    section.remove();
+
+    // Read-only hides delivery record and reverse actions in cooperation section.
+    const home = h.run("hc");
+    home.readOnly = true;
+    const ro = h.run("coopPatientSection")(1, () => true, read);
+    document.body.append(ro);
+    await ro.registerReady;
+    assert.equal([...ro.querySelectorAll("button")].filter(n => /交付を記録|渡し直しを記録/.test(n.textContent)).length, 0);
+    home.readOnly = false;
+    ro.remove();
+  } finally {h.restore();}
+}
+
 async function checkCooperationScreens() {
   const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
   if (!run("Boolean(hc.modules.pharmacy)")) return;
-  const originalApi = sandbox.api;
+  const originalApi = sandbox.api, home = run("hc");
+  const {enabled, meta, officeWide} = home;
   try {
     await checkCoopEnrollmentDefault();
     await checkCoopContactDelivery();
+    await checkCoopContactDeliveryReviewAndGuards();
     await checkCoopDraftRaces();
+    await checkCoopCaseReadiness();
     await checkCoopPanels(run, main);
-  } finally {sandbox.api = originalApi;}
+  } finally {
+    Object.assign(home, {enabled, meta, officeWide});
+    sandbox.api = originalApi;
+  }
+}
+// A register starts its screen turn before its read finishes. Only that turn can offer the return.
+async function checkCoopScopeReturn(run, main) {
+  const home = run("hc"), {actor, mode, page, patient, patientView, patientIdentity, scope, scopeResolved} = home;
+  const room = run("state"), {project, openPatient} = room;
+  const host = document.getElementById("view-content");
+  const prior = {applyScope: sandbox.applyScope, setScreen: sandbox.setScreen, api: sandbox.api};
+  try {
+    sandbox.applyScope = async (next, {current}) => {
+      if (!current()) return false;
+      home.scope = next;
+      home.scopeResolved = next === "all" ? null : scopeResolved;
+      if (next !== "all") {
+        home.patient = null;
+        room.project = null;
+      }
+      return true;
+    };
+    for (const change of ["patient", "today", "turn", "operator", "unchanged"]) {
+      Object.assign(home, {actor, mode: "pharmacy.cooperation", scope, scopeResolved});
+      await run('showCooperationScreen({month: "2026-11"})');
+      await settle();
+      let release, returned = null;
+      sandbox.setScreen = async (key, options) => {
+        if (key !== "patients") {returned = key; return;}
+        assert.equal(options.patient, 1);
+        assert.equal(options.section, "cooperation");
+        run('hcScreen(); hc.mode = "patients"; hc.patientView = "unified"; hc.patient = 1; hcMain(el("p", "読込中…"))');
+        await new Promise(resolve => {release = resolve;});
+      };
+      const row = find(main, node => node.tagName === "tr" && content(node).includes("合成の代行依頼"));
+      const opening = button(row, "全体に切り替えて開く").onclick();
+      await settle();
+      assert.equal(home.scope, "all");
+      if (change === "turn") run("hcScreen()");
+      if (change === "patient") home.patient = 2;
+      if (change === "today") home.mode = "today";
+      if (change === "operator") home.actor = actor === 9 ? 10 : 9;
+      home.patientIdentity = {patient_id: home.patient};
+      run('hcMain(el("p", "合成の移動先"))');
+      release();
+      await opening;
+      const back = button(main, "範囲を元に戻す");
+      if (change !== "unchanged") {
+        assert.equal(back, null, change);
+        assert.equal(main.querySelector(".coop-scope-return"), null, change);
+      } else {
+        assert.ok(back);
+        await back.onclick();
+        assert.equal(home.scope, "mine");
+        assert.equal(returned, "pharmacy.cooperation");
+      }
+    }
+    // An unlinked template opens a room through openMcs. No register page or patient identity is mounted.
+    for (const change of ["room", "turn", "operator", "today", "unchanged"]) {
+      Object.assign(home, {actor, mode: "pharmacy.cooperation", scope, scopeResolved});
+      await run('showCooperationScreen({month: "2026-11"})');
+      await settle();
+      let release, returned = null;
+      sandbox.setScreen = async (key, options) => {
+        if (key !== "patients") {returned = key; return;}
+        assert.equal(options.view, "mcs");
+        assert.equal(options.project, 101);
+        assert.equal(options.openRoom, true);
+        run('hcScreen(); hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = hc.page = null');
+        Object.assign(room, {project: options.project, openPatient: null});
+        await new Promise(resolve => {release = resolve;});
+      };
+      const row = find(main, node => node.tagName === "tr" && content(node).includes("テンプレート6"));
+      const opening = button(row, "全体に切り替えて開く").onclick();
+      await settle();
+      assert.equal(home.scope, "all");
+      assert.equal(home.page, null);
+      if (change === "room") room.project = 102;
+      if (change === "turn") run("hcScreen()");
+      if (change === "operator") home.actor = actor === 9 ? 10 : 9;
+      if (change === "today") home.mode = "today";
+      release();
+      await opening;
+      const banner = host.querySelector(".coop-scope-return");
+      if (change !== "unchanged") {
+        assert.equal(banner, null, change);
+        continue;
+      }
+      assert.ok(banner, "the MCS reader has a return even without a register page");
+      assert.match(content(banner), /範囲を「全体」に切り替えて開きました/);
+      await button(banner, "範囲を元に戻す").onclick();
+      assert.equal(home.scope, "mine");
+      assert.equal(returned, "pharmacy.cooperation");
+      assert.equal(host.querySelector(".coop-scope-return"), null);
+    }
+    // Another template from the same room is not the selected post. Returning must not
+    // replay the excerpt we saw before leaving, or fetch every intervening page.
+    const rows = Array.from({length: 101}, (_, i) => ({project_id: 101, event_id: 201 - i,
+      template_no: 6, event_kind: "urgent", organization: i === 100 ? "合成の元投稿" : "別の投稿"}));
+    const reads = [], older = "以前の患者未確定の投稿を表示";
+    const origin = () => find(main, node => node.tagName === "tr" && content(node).includes("合成の元投稿"));
+    let result = "initial", options, finishOlder;
+    sandbox.api = async (path, params = {}) => {
+      if (path !== "hc/pharmacy/cooperation/events/unlinked") return prior.api(path, params);
+      const offset = params.offset || 0;
+      reads.push(offset);
+      if (offset === 100 && result === "failed") throw Object.assign(Error("offline"), {status: 503});
+      if (offset === 100 && result === "denied") throw Object.assign(Error("forbidden"), {status: 403});
+      if (offset === 100 && result === "waiting") await new Promise(resolve => {finishOlder = resolve;});
+      const items = rows.slice(offset, offset + 50).map(row => ({...row}));
+      if (!offset && result === "recent") items[0] = {...rows.at(-1)};
+      if (offset === 100 && result === "moved") items[0].project_id = 102;
+      if (offset === 100) items[0].body_excerpt = result === "initial" ? "移動前" : "再読取後";
+      return {items, more: offset < 100};
+    };
+    sandbox.setScreen = async (key, next) => {
+      if (key === "pharmacy.cooperation") {
+        home.mode = key;
+        options = next;
+        return run("showCooperationScreen")(next);
+      }
+      assert.equal(key, "patients");
+      run('hcScreen(); hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = hc.page = null');
+      Object.assign(room, {project: next.project, openPatient: null});
+    };
+    Object.assign(home, {actor, mode: "pharmacy.cooperation", scope, scopeResolved});
+    await run('showCooperationScreen({month: "2026-11"})');
+    await button(main, older).onclick(); await button(main, older).onclick();
+    await button(origin(), "全体に切り替えて開く").onclick();
+    result = "back";
+    await button(host.querySelector(".coop-scope-return"), "範囲を元に戻す").onclick();
+    await settle();
+    assert.ok(origin(), "the post on page three is visible on return");
+    assert.equal(document.activeElement, origin());
+    assert.equal(origin().getAttribute("role"), "row");
+    assert.deepEqual(Array.from(origin().children, cell => cell.getAttribute("role")), Array(4).fill("cell"));
+    assert.match(content(origin()), /元の投稿/);
+    assert.match(content(origin()), /再読取後/);
+    assert.deepEqual(reads, [0, 50, 100, 0, 100]);
+    assert.equal(JSON.stringify(options).includes("移動前"), false);
+    await button(main, older).onclick(); await button(main, older).onclick();
+    assert.equal(main.querySelectorAll("tr").filter(row => content(row).includes("合成の元投稿")).length, 1);
+    result = "moved";
+    await run("showCooperationScreen")(options);
+    assert.equal(main.querySelector(".register-search-hit"), null);
+    assert.match(content(main), /元の投稿.*見つかりません/);
+    result = "failed";
+    await run("showCooperationScreen")(options);
+    assert.match(content(main), /元の投稿.*読み込めません/);
+    assert.match(content(main), /別の投稿/);
+    await button(main, older).onclick();
+    result = "waiting";
+    const stale = button(main, older).onclick();
+    await settle();
+    result = "back";
+    await button(main, "もう一度読み込む").onclick(); await settle();
+    assert.ok(origin());
+    finishOlder(); await stale;
+    assert.ok(origin(), "a detached pager must not clear the post found by retry");
+    const scopeChange = sandbox.applyScope, other = document.createElement("button");
+    document.body.append(other);
+    try {
+      await button(origin(), "全体に切り替えて開く").onclick();
+      sandbox.applyScope = async (...args) => {
+        await settle();
+        other.focus();
+        return scopeChange(...args);
+      };
+      await button(host.querySelector(".coop-scope-return"), "範囲を元に戻す").onclick();
+      assert.ok(origin());
+      assert.ok(document.activeElement === other, "moving focus during scope restoration cancels automatic focus");
+    } finally {
+      other.remove();
+      sandbox.applyScope = scopeChange;
+    }
+    result = "recent";
+    reads.length = 0;
+    await run("showCooperationScreen")(options);
+    assert.deepEqual(reads, [0], "no older read when the returned post is already in the first page");
+    assert.ok(origin().classList.contains("register-search-hit"));
+    result = "denied";
+    await run("showCooperationScreen")(options);
+    assert.doesNotMatch(content(main), /別の投稿|合成の元投稿|合成の代行依頼/);
+    assert.ok(main.querySelector(".read-problem"));
+  } finally {
+    run("opsClearScopeReturn()");
+    Object.assign(room, {project, openPatient});
+    Object.assign(home, {actor, mode, page, patient, patientView, patientIdentity, scope, scopeResolved});
+    Object.assign(sandbox, prior);
+  }
 }
 async function checkCoopPanels(run, main) {
-  run('hc.enabled = true; hc.meta.modules = [{name: "pharmacy"}]; hc.officeWide = true');
+  run('hc.enabled = true; hc.meta = {...hc.meta, modules: [{name: "pharmacy"}]}; hc.officeWide = true');
   assert.equal(Boolean(run('hcScreens.items["pharmacy.cooperation"].available()')), true, "the cooperation screen is reachable with the module on");
   const requested = {case_id: 3, patient_id: 1, patient_name: "合成 花子", status: "requested", requested_at: "", reason: "合成の代行依頼"};
   sandbox.api = async (kind, params) => {
@@ -674,7 +1921,7 @@ async function checkCoopPanels(run, main) {
       {patient_id: 1, patient_name: "合成 花子", status: "preparing", management_no: "", profile_missing: ["管理番号"]},
       {patient_id: 2, patient_name: "合成 太郎", status: "active", management_no: "K-2", profile_missing: [],
         contracted: 1, patient_explained: 1, professions_explained: 1, initial_document_delivered: 0, contact_document_recorded: 1}]};
-    if (kind === "hc/pharmacy/cooperation/cases") return params.status === "requested" ? {items: [requested], more: false} : {items: [], more: false};
+    if (kind === "hc/pharmacy/cooperation/cases") return {history_revision: "stable", items: params.status === "requested" ? [requested] : [], more: false};
     if (kind === "hc/pharmacy/cooperation/events/unlinked") return {items: [
       {project_id: 101, template_no: 6, event_kind: "urgent", body_excerpt: "合成抜粋\n合成二行目"},
       {project_id: 102, template_no: 1, event_kind: "request", body_excerpt: ""}], more: false};
@@ -759,6 +2006,7 @@ async function checkCoopPanels(run, main) {
   // The display filter is not the launch restriction (#1206): office-wide copies stay offered in an unrestricted launch.
   assert.ok(button(main, "確認文を写す"), "display filtering keeps the working settlement copy");
   assert.ok(button(main, "実績報告の下書きを写す"), "display filtering keeps the working report copy");
+  await checkCoopScopeReturn(run, main);
   // A restricted launch never offers the buttons the scope guard would refuse, even with the display on 全体.
   run('hc.scope = "all"; hc.scopeResolved = null; hc.officeWide = false');
   const officeApi = sandbox.api;
@@ -829,7 +2077,6 @@ async function checkCoopPanels(run, main) {
     cooperation_profile: {medical_narcotics: 1, narcotics_note: "合成の注意"}, cooperation_cases: [{status: "accepted", reason: "合成の代行"}],
     cooperation_events: []}, go);
   assert.match(content(sheet), /在宅協力薬局: 利用中（開始手続きの記録あり）[\s\S]*医療用麻薬あり（合成の注意）[\s\S]*代行案件: 引受け・合成の代行/);
-  run("hc.meta.modules = []; hc.enabled = false");
 }
 // The pharmacy office screen: nothing is dropped silently, a cut list says so, and every row names a prescription the
 // way the office reads it. Out-of-range rows keep the name hidden and offer the way back after switching to 全体.
@@ -838,6 +2085,7 @@ async function checkPharmacyOfficeScreen() {
   if (!run("Boolean(hc.modules.pharmacy)")) return;
   const prior = {api: sandbox.api, setScreen: sandbox.setScreen, applyScope: sandbox.applyScope};
   const scope = run("({scope: hc.scope, resolved: hc.scopeResolved, mode: hc.mode, enabled: hc.enabled, modules: hc.meta.modules})");
+  const home = run("hc"), {patient, patientView, patientIdentity} = home;
   const reads = [], moves = [], applied = [];
   const section = title => find(main, node => node.tagName === "section" && node.children[0]?.children[0]?.textContent === title);
   let overdue, prep, missing, usage;
@@ -858,9 +2106,10 @@ async function checkPharmacyOfficeScreen() {
           derivation: "issue_day_substituted", days: 28}}],
       uncomputable: [{patient_id: 3, name: null}]}};
     prep = {patients: [], uncomputable: [{patient_id: 3, name: "範囲外 患者"}]};
-    missing = {items: [{patient_id: 1, name: "合成 花子", prescription_id: 41, issued_on: "2026-11-02", institution: "合成医院"},
+    missing = {items: [{patient_id: 1, name: "合成 花子", prescription_id: 41, version: 3, issued_on: "2026-11-02", institution: "合成医院"},
       {patient_id: 3, name: "範囲外 患者", prescription_id: 42, issued_on: "2026-11-01", institution: ""}], truncated: false, limit: 200};
-    usage = {items: [{patient_id: 1, name: "合成 花子", prescription_id: 41, position: 2, issued_on: "2026-11-02", institution: "合成医院",
+    usage = {items: [{patient_id: 1, name: "合成 花子", prescription_id: 43, version: 5, position: 7, line_number: 2,
+      issued_on: "2026-11-02", institution: "合成医院",
       drug_name: "合成確認錠", dose: "1回1錠", usage: "朝食後"},
     {patient_id: 3, name: "範囲外 患者", prescription_id: 42, position: 1, issued_on: "2026-11-01",
       drug_name: "範囲外の薬", dose: "範囲外の分量", usage: "範囲外の用法"}], truncated: true, limit: 200};
@@ -939,6 +2188,27 @@ async function checkPharmacyOfficeScreen() {
       sandbox.ledgerPatient = ledger;
     }
     assert.match(content(section("用法の確認")), /合成医院・2行目/);
+    const destinations = [];
+    const originalNavigate = sandbox.setScreen;
+    try {
+      sandbox.setScreen = (name, {patient, section, workTarget, onShown}) => {
+        destinations.push([name, patient, section, workTarget?.prescription, workTarget?.prescriptionVersion, !!onShown]);
+      };
+      const required = section("服用開始の未入力");
+      await button(required, "合成 花子").onclick();
+      await required.querySelector("tbody").children[0].children[1].querySelector("button").onclick();
+      await section("用法の確認").querySelector("tbody").children[0].children[1].querySelector("button").onclick();
+      assert.deepEqual(destinations, [
+        ["patients", 1, "prescriptions", undefined, undefined, false],
+        ["patients", 1, "prescriptions", 41, 3, true],
+        ["patients", 1, "prescriptions", 43, 5, true],
+      ]);
+    } finally {
+      sandbox.setScreen = originalNavigate;
+    }
+    const redelivery = section("連絡先文書の渡し直し候補");
+    assert.ok(redelivery?.querySelector(".contact-doc-redelivery"));
+    assert.ok(!reads.some(([key]) => key === "hc/delivered-documents.redelivery"));
     assert.doesNotMatch(screen, /範囲外 患者/, "a row outside the chosen range keeps the name hidden");
     assert.match(content(section("服用開始の未入力")), /患者ID 3[\s\S]*（選んだ範囲の外）/);
     assert.ok(button(section("用法の確認"), "合成 花子"), "a row inside the range is named");
@@ -999,7 +2269,15 @@ async function checkPharmacyOfficeScreen() {
     missing = {items: [{patient_id: 3, name: "範囲外 患者", prescription_id: 42, issued_on: "2026-11-01", institution: ""}], truncated: false, limit: 200};
     run("showPharmacyOfficeScreen")({}); await settle();
     sandbox.applyScope = async next => {applied.push(next); run(`hc.scope = ${JSON.stringify(next)}`); return true;};
-    sandbox.setScreen = async (key, options) => {moves.push([key, options]); run('hcMain(el("p", "合成の登録内容"))');};
+    sandbox.setScreen = async (key, options) => {
+      moves.push([key, options]);
+      run("hcScreen()");
+      home.mode = key;
+      if (key === "patients") {
+        Object.assign(home, {patient: options.patient, patientView: "unified", patientIdentity: {patient_id: options.patient}});
+        run('hcMain(el("p", "合成の登録内容"))');
+      }
+    };
     await button(section("服用開始の未入力"), "全体に切り替えて開く").onclick();
     const page = run("hc.page");
     assert.match(content(page), /範囲を「全体」に切り替えて開きました[\s\S]*合成の登録内容/);
@@ -1008,6 +2286,7 @@ async function checkPharmacyOfficeScreen() {
     assert.equal(JSON.stringify(moves), JSON.stringify([["patients", {patient: 3, tab: "edit", section: "prescriptions"}], ["pharmacy.office", null]]));
   } finally {
     Object.assign(sandbox, prior);
+    Object.assign(home, {patient, patientView, patientIdentity});
     sandbox.__scope = scope;
     run("hc.scope = __scope.scope; hc.scopeResolved = __scope.resolved; hc.mode = __scope.mode; hc.enabled = __scope.enabled; hc.meta.modules = __scope.modules");
     delete sandbox.__scope;
@@ -1234,6 +2513,11 @@ function rxHistoricalRecord(extra = {}) {
 }
 
 module.exports = [
+  direct(checkCoopFourthNotice),
+  direct(checkCoopSheetSummary),
+  direct(checkCoopShortcutExpansion),
+  direct(checkCoopReaderChange),
+  direct(checkCoopContactDocActor),
   direct(checkCooperationScreens),
   direct(checkPharmacyOfficeScreen),
   direct(checkPrevisitRecordEvidence),

@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "登録内容を開くときに訪問前の1枚が重複して読み込まれる問題を修正",
+  "summary": "処方や訪問記録などを開いてから「すべての登録内容を表示」を押すまでに更新が重なっても、訪問前の1枚を一度の読み込みで表示します。",
+  "upgrade": "追加の操作はありません。",
+  "details": [
+    "登録内容の取得を始めた後の更新は改めて読み込み、取得できなかったときは古い結果を示さず再試行を案内します。"
+  ],
+  "refs": ["mcs/views/local_chat/patient_register.js", "mcs/views/local_chat/pharmacy_previsit.js", "tests/views/local_chat_dom/suites/previsit_sheet.js"]
+}

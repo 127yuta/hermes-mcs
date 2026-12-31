@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
-const {document, sandbox, content, find, findAll, button, settle, runTimers, storageUses} = require("../runtime");
+const {document, sandbox, content, find, findAll, button, settle, runTimers, storageUses, timers, listeners} = require("../runtime");
 const {collected} = require("../registry");
 
 const run = code => vm.runInContext(code, sandbox);
@@ -818,7 +818,191 @@ async function checkMeetingRunWorkspaceIntegration() {
   }
 }
 
+async function checkAudioOfficeReturn() {
+  ensureAudioManagerLoaded();
+  const hc = run("hc"), prior = {...hc}, active = document.activeElement;
+  const saved = {api: sandbox.api, csrfPost: sandbox.csrfPost, hcPost: sandbox.hcPost, setScreen: sandbox.setScreen,
+    AbortController: sandbox.AbortController};
+  const host = document.getElementById("panel-view"), children = [...host.children];
+  const closing = run("closingSession"), storage = storageUses.length;
+  const originalTimers = timers.splice(0), originalListeners = Object.entries(listeners).map(([name, set]) => [name, [...set]]);
+  const lists = [], details = [], writes = [];
+  const rows = [81, 82].map(audio_id => ({audio_id, context_kind: "visit", visit_id: audio_id + 10,
+    patient_id: 7, patient_name: "合成 訪問", date: "2026-12-28", start_time: "10:00", kind: "regular",
+    state: "sealed", progress_stage: "failed", summary_status: "none", playable: false}));
+  const detail = recording => ({recording, progress: {stage: "failed"}, transcript: {items: []},
+    marks: [], review: {}, summary: {status: "none", can_start: false, fields: []}});
+  const panel = () => hc.page?.querySelector(".audio-manager");
+  const field = label => find(panel(), n => n.getAttribute?.("aria-label") === label);
+  const item = id => panel().querySelector(`[data-audio-id="${id}"]`);
+  const open = (section, options = {}) => {
+    panel()?.dispose();
+    document.activeElement = document.body;
+    return sandbox.showOffice({section, ...options});
+  };
+  const recording = "core.audio.recording_enabled";
+  let pending, waitDetail, shown, failList;
+  try {
+    run("closingSession = false");
+    Object.assign(hc, {mode: "office", page: null, actor: 1, user: {staff_id: 1}, login: "synthetic", resident: true,
+      enabled: true, readOnly: false, officeWide: false, staffAdmin: true, tenantAdmin: true, localAI: true,
+      scope: "all", scopeResolved: null, meta: {...hc.meta, write_level: "clinical_confirm"}});
+    sandbox.AbortController = AbortController;
+    sandbox.setScreen = (key, options) => {
+      assert.equal(key, "office");
+      shown = open(options.section, options);
+      return shown;
+    };
+    sandbox.api = async (route, query) => {
+      if (route === "hc/audio-recordings") {
+        lists.push({...query});
+        if (failList) throw new Error("合成の読取失敗");
+        return {items: rows.slice(query.offset, query.offset + 1), more: query.offset + 1 < rows.length};
+      }
+      if (route === "hc/audio-recording") {
+        details.push(query.audio);
+        if (waitDetail) return new Promise(resolve => {pending = resolve;});
+        return detail(rows.find(row => row.audio_id === query.audio));
+      }
+      if (route === "ops/audio.status") return {at: 1800000000, flags: {recording_enabled: false, transcription_enabled: true},
+        selected_config: {state: "configured"}, loaded_entity: {state: "idle"}, current_stage: "idle", queue: {}, timestamps: {},
+        health: {installation_state: "installed", observation_state: "fresh", resources: {state: "measured"}}, switch: {status: "idle"}, aggregates: {}};
+      if (route === "ops/system.status") throw Object.assign(new Error("denied"), {status: 403});
+      if (route === "ops/llm.status") return {at: 1800000000, local: {counts: {}}, cloud: {counts: {}, providers: {}},
+        keys: {}, enabled: {}, stops: {}, policy: {state: "auto"}};
+      if (route === "ops/model.status") return {enabled: false, metrics: {}, job: {state: "idle"}, models: {}, results: {}};
+      if (route === "ops/model.runs") return {enabled: false, state: "idle", models: [], texts: {}};
+      if (route === "ops/model.progress") return {patients: {total: 0}, work: null};
+      if (route === "hc/settings") return {visit_default: 30, settings: {
+        "core.office.name": {module: "core", label: "事業所名", type: "str", value: "合成事業所", default: "", version: 1},
+        [recording]: {module: "core", topic: "録音と文字起こし", label: "訪問の会話を録音する",
+          type: "bool", security_sensitive: true, resident_required: true, value: false, default: false, version: 1},
+      }};
+      return {items: [], purposes: []};
+    };
+    sandbox.hcPost = sandbox.csrfPost = async (path, body) => {
+      if (path === "api/ops/model.runs" && body.action === "inspect") return {ok: true, data: {candidates: []}};
+      if (path === "api/hc/editor-draft" && body.op === "read") return {ok: true, data: {version: "d".repeat(64), value: null}};
+      writes.push(path);
+      throw new Error("unexpected write");
+    };
+
+    await open("recordings");
+    for (const [label, value] of [["種別で絞り込み", "visit"], ["進捗で絞り込み", "failed"]]) {
+      field(label).value = value;
+      await field(label).onchange();
+    }
+    const search = field("患者検索");
+    search.value = "合成";
+    search.dispatchEvent(new sandbox.Event("input"));
+    await button(panel(), "更新").onclick();
+    await button(panel(), "さらに表示").onclick();
+    await item(82).onclick();
+    const beforeRetry = details.length;
+    failList = true;
+    await button(panel(), "更新").onclick();
+    assert.equal(panel().getActiveDetail(), null, "更新に失敗したら古い詳細は残さない");
+    failList = false;
+    await button(panel(), "もう一度読み込む").onclick();
+    assert.deepEqual(details.slice(beforeRetry), [82], "再読込でも先頭を開かず、選んだ録音だけを照合する");
+    assert.equal(panel().getActiveDetail().recording.audio_id, 82);
+    assert.equal(item(82).getAttribute("aria-pressed"), "true");
+    button(panel(), "音声処理の稼働状況").onclick();
+    await shown;
+    await button(hc.page, "事業所の設定で録音・文字起こし設定を開く").onclick();
+    const target = hc.page.querySelector(`[name="${recording}"]`);
+    assert.ok(target && document.activeElement === target && !target.checked, "既存の設定欄へ移動し、値は変更しない");
+    const place = hc.page.querySelector(".office-page").officePlace.value;
+    assert.deepEqual(Object.keys(place).sort(), ["audio", "context", "loaded", "patient", "q", "state", "target"]);
+    const from = details.length;
+    await button(hc.page.querySelector(".tabs"), "録音管理").onclick();
+    assert.deepEqual(details.slice(from), [82], "先頭の詳細を開かず、選んだ録音だけを読み直す");
+    assert.deepEqual(lists.slice(-2).map(q => q.offset), [0, 1]);
+    assert.deepEqual(lists.at(-1), {context: "visit", state: "failed", q: "合成", offset: 1, limit: 50});
+    assert.equal(field("患者検索").value, "合成");
+    assert.equal(item(82).getAttribute("aria-pressed"), "true");
+    assert.equal(document.activeElement, item(82));
+    assert.equal(run("currentScreenHash().toString()"), "screen=office&section=recordings");
+
+    await open("system");
+    waitDetail = true;
+    const returning = open("recordings");
+    await settle();
+    const editing = field("患者検索");
+    editing.focus();
+    pending(detail(rows[1]));
+    await returning;
+    assert.equal(document.activeElement, editing, "待つ間に移ったフォーカスは奪わない");
+    assert.equal(panel().getActiveDetail().recording.audio_id, 82);
+    waitDetail = false;
+    await open("system");
+    rows[1] = {...rows[1], patient_id: 8};
+    await open("recordings");
+    assert.equal(panel().getSelectedAudioId(), null);
+    assert.deepEqual(details.slice(from), [82, 82], "対象の対応が変わったら別の詳細を開かない");
+    assert.match(content(panel()), /選び直してください/);
+    await button(panel(), "更新").onclick();
+    await open("system");
+    await open("recordings");
+    await button(panel(), "さらに表示").onclick();
+    assert.deepEqual(details.slice(from), [82, 82], "更新・再訪・追加取得でも明示選択まで別の録音を開かない");
+    const notice = find(panel(), n => n.getAttribute?.("role") === "status" && /選び直してください/.test(content(n)));
+    assert.ok(notice && !notice.closest(".audio-manager-grid"), "狭幅でも一覧の前で復帰失敗を伝える");
+    await item(rows[0].audio_id).onclick();
+    assert.equal(details.at(-1), rows[0].audio_id);
+    assert.doesNotMatch(content(panel()), /選び直してください/);
+    await open("system");
+    await open("recordings", {q: ""});
+    assert.deepEqual(lists.at(-1), {limit: 50, offset: 0}, "明示条件は以前の条件より優先");
+
+    for (const change of [{scope: "mine"}, {actor: 2}, {staffAdmin: false}, {login: "other"}]) {
+      await open("recordings", {q: "合成", patient: 7});
+      await open("system");
+      const before = {...hc};
+      Object.assign(hc, change);
+      await open("recordings");
+      assert.equal(field("患者検索").value, "");
+      assert.equal(lists.at(-1).patient, undefined);
+      if (change.scope) assert.deepEqual(lists.at(-1), {scope: "mine", actor: 1, offset: 0, limit: 50});
+      for (const key of Object.keys(change)) hc[key] = before[key];
+    }
+    waitDetail = true;
+    pending = null;
+    const late = open("recordings", {q: "合成"});
+    await settle();
+    const old = panel();
+    hc.staffAdmin = false;
+    pending(detail(rows[0]));
+    await late;
+    assert.equal(old.getActiveDetail(), null, "権限変更前の応答を描画しない");
+    hc.staffAdmin = true;
+    waitDetail = false;
+    await open("recordings", {q: "合成"});
+    await open("system");
+    run("closingSession = true");
+    const reads = lists.length;
+    await open("recordings");
+    assert.equal(lists.length, reads);
+    assert.equal(field("患者検索").value, "");
+    assert.equal(storageUses.length, storage);
+    assert.deepEqual(writes, []);
+  } finally {
+    panel()?.dispose();
+    run("hcViewReads.cancel()");
+    run(`closingSession = ${closing}`);
+    Object.assign(sandbox, saved);
+    timers.splice(0, timers.length, ...originalTimers);
+    for (const key of Object.keys(listeners)) delete listeners[key];
+    Object.assign(listeners, Object.fromEntries(originalListeners));
+    host.replaceChildren(...children);
+    for (const key of Object.keys(hc)) if (!Object.hasOwn(prior, key)) delete hc[key];
+    Object.assign(hc, prior);
+    document.activeElement = active;
+  }
+}
+
 module.exports = [
+  collected("録音管理は事業所内で対象を再照合して復帰し、録音設定を変更せずに開く", checkAudioOfficeReturn),
   collected("audioContextBanner and audioBand display unmistakable patient, date and context", checkContextBannerAndBandIdentification),
   collected("meetingEntry mounts meetingVoice with recording and transcript and hides cleanly on legacy responses", checkMeetingVoiceIntegrationAndLegacyHide),
   collected("meetingRunButton opens integrated conference recording and input workspace with same visit-run skeleton", checkMeetingRunWorkspaceIntegration),

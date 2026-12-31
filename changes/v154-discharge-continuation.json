@@ -1,0 +1,21 @@
+{
+  "category": "added",
+  "title": "退院時の照合から、薬ごとに継続の確認が必要な理由を見られるように",
+  "summary": "「退院時の薬の照合」で処方と結び付いた薬を開くと、入退院・外泊・入退居・現物の記録のうち、その薬の継続で確認が必要なものを理由と元の記録つきで見られます。退院ごとの詳細では、初回訪問時に残っていた確認と現在の未解決を分けて表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "開いた薬だけを読み取る。服用期間・残薬・照会は変更しない。",
+    "対象の薬を特定できない記録は、影響を否定できない薬として区別する。前回の服用を中止または再開したとは表示しない。",
+    "処方や元の記録の版が変わっていたら結果を出さず、選び直しか再読み込みを案内する。",
+    "初回訪問時の件数は現在の未解決やバッジに足さない。値がないときは「不明」とし、0件と区別する。",
+    "「初回訪問を開く」で、その訪問がある日の予定へ移る。訪問の記録が変わっていたら移らずに知らせる。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_discharge.js",
+    "mcs/views/local_chat/schedule.js",
+    "docs/specs/pharmacy-care-transitions.md",
+    "tests/views/local_chat_dom/suites/pharmacy_clinical.js",
+    "tests/views/local_chat_dom/suites/visit_links.js",
+    "tests/homecare/test_pharmacy_discharge.py"
+  ]
+}

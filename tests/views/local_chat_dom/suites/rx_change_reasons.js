@@ -306,12 +306,30 @@ async function medicationCorrectionPreview() {
       const amount = grid.rows()[1].inputs.amount;
       const change = async value => {h.type(form, value, amount); h.flush(); await settle();};
       await change("");
-      assert.equal(hint(), pharmacist ? ordinary : request + "要入力の欄も確認してください。");
+      assert.ok(hint().includes(pharmacist ? ordinary : request));
+      assert.match(hint(), /剤1 薬剤2　1日量/);
+      assert.match(hint(), /F8/);
+      const move = () => {
+        const label = hint();
+        h.press(form, "F8");
+        if (document.activeElement === amount) assert.match(label, /次の確認先は剤1 薬剤2　1日量/);
+        else {
+          assert.ok(!pharmacist && document.activeElement === grid.medication.targets()[0]);
+          assert.match(label, /次の確認先は1行目　対象の薬/);
+        }
+        return document.activeElement;
+      };
+      const first = move();
+      if (!pharmacist) assert.notEqual(first, move());
       const compared = () => h.posts.some(([path]) => path.endsWith("prescription.preview"));
       assert.ok(!compared());
       await change("1");
       assert.equal(compared(), pharmacist);
-      if (!pharmacist) assert.equal(hint(), request);
+      if (!pharmacist) {
+        assert.ok(hint().includes(request));
+        assert.match(hint(), /次の確認先は1行目　対象の薬/);
+        assert.doesNotMatch(hint(), /1日量/);
+      }
       assert.equal(h.created().length + h.updated().length + h.reviews.length, 0);
     } finally {done();}
   }

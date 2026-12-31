@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "連絡先文書の版が変わったときに旧版の交付記録を防止",
+  "summary": "交付履歴や下書きで版の違いが分かると、算定の確認、在宅協力薬局、薬学的管理指導計画のどこからも旧版の交付を記録できなくなります。古い下書きが後から届いても、記録は再開しません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["訪問前の1枚を含む4か所の交付状況をまとめて再確認できます。編集中の計画はそのまま残ります。"],
+  "refs": ["mcs/views/local_chat/pharmacy_requirements.js", "tests/views/local_chat_dom/suites/register_prescriptions.js"]
+}

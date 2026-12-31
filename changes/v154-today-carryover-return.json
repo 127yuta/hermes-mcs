@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "前の締めから開いた投稿に戻る",
+  "summary": "「前の締めで未確認の投稿」から原文を開いて「今日」に戻ると、同じ患者の同じ投稿に戻れます。",
+  "upgrade": "追加の操作はありません。",
+  "details": [
+    "確認項目の種類と投稿の位置を引き継ぎます。締めの日付や患者の連携、職員、表示範囲が変わると、以前の位置を使いません。",
+    "投稿の一覧を読み込む間に別の操作を始めた場合は、その操作を続けられます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/today.js",
+    "tests/views/local_chat_dom/suites/operations_ux.js"
+  ]
+}

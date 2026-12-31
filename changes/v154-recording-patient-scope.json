@@ -1,0 +1,22 @@
+{
+  "category": "fixed",
+  "title": "録音一覧の絞り込みを件数と続きの取得にも適用する",
+  "summary": "録音管理で「自分の担当」などを選んだときに一覧を開けるようにし、選択した範囲の録音だけを集計します。患者検索の語句は画面から送るURLに含めません。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "事業所で閲覧できる患者と選択した患者範囲の両方に入る録音を対象にしてから、検索とページ分けを行います。",
+    "検索語の送信に既存の検索ヘッダーを使います。語句が届かなかった場合は全件を表示せずに処理を止めます。旧画面の読取形式も引き続き受け付けます。",
+    "録音への同意や記録・再生の権限は変わりません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_audio_manager.py",
+    "mcs/homecare/core/homecare_audio_routes.py",
+    "mcs/ops/local_chat/local_chat_homecare.py",
+    "mcs/ops/local_chat/local_chat_search.py",
+    "mcs/views/local_chat/app_runtime.js",
+    "mcs/views/local_chat/audio_manager.js",
+    "tests/homecare/test_meeting_audio_and_manager.py",
+    "tests/views/local_chat_dom/suites/audio_manager.js",
+    "tests/views/local_chat_dom/suites/today_notifications.js"
+  ]
+}

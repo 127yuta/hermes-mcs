@@ -111,7 +111,7 @@ function inquiryPrescription(row, id, label, owner, reflected) {
   }, {current: () => owner.open && owner.isConnected});
 }
 
-function inquiryEntry(row, reload) {
+function inquiryEntry(row, reload, {readOnly = false} = {}) {
   const kind = INQUIRY_KIND[row.kind], state = inquiryState(row);
   const target = row.target_wrong_patient ? "患者の取り違えで対象処方を取消済み" : row.target_voided_at && "対象処方は取消済み";
   const change = row.reflected_wrong_patient ? "患者の取り違えで反映先の処方を取消済み" :
@@ -148,6 +148,7 @@ function inquiryEntry(row, reload) {
   }
   const compare = el("div", null, "rx-inquiry-compare", facts);
   node.append(compare);
+  if (readOnly) return node;
   const panels = [];
   const distinct = row.prescription_id !== row.reflected_prescription_id || row.sent_prescription_version !== row.current_version;
   if (row.prescription_id && !row.target_wrong_patient && distinct && (!row.sent_at || row.sent_prescription_version))
@@ -217,9 +218,34 @@ function pharmacyInquiries(patient, current) {
 pharmacyInquiries.recordOutcomes = record => proposalOutcomes({
   patient_id: record.patient_id, record_id: record.record_id, version: record.version, source_kind: "visit_record"});
 
-function rxInquiryLinks(rx) {
-  return rxPaperList("この処方の提案・照会", "inquiries.of-prescription", rx.patient_id, () => true,
-    inquiryEntry, null, {prescription: rx.prescription_id}, rx.inquiry_count);
+function rxInquiryLinks(rx, reference = null) {
+  const {patient_id: patient, prescription_id: prescription} = rx;
+  const route = "inquiries.of-prescription", id = reference?.id;
+  const current = reference?.current || (() => true);
+  const matches = row => row?.patient_id === patient &&
+    (row.prescription_id === prescription && !row.target_wrong_patient &&
+      (row.target_current_version == null || row.target_current_version === rx.version) ||
+     row.reflected_prescription_id === prescription && !row.reflected_wrong_patient &&
+      (row.current_version == null || row.current_version === rx.version));
+  if (id != null) {
+    const original = rx.reconciliation.basis.inquiries?.items?.filter(row => row.inquiry_id === id);
+    // A course decision can cite a residual proposal. A prior inquiry still requires an inquiry.
+    const label = reference.course ? "提案・照会" : "照会";
+    return pharmacyEvidence(label + id + "の内容を開く", async () => {
+      if (!current() || original?.length !== 1 || !Number.isSafeInteger(original[0].version)) return null;
+      const {items} = await api("hc/pharmacy/" + route, {patient, prescription, id});
+      const item = items?.length === 1 && items[0];
+      if (!current() || !matches(item) || item.inquiry_id !== id || original[0].version !== item.version) return null;
+      if (item.kind !== "inquiry" && !(reference.course && item.kind === "proposal" && item.category === "residual")) return null;
+      const entry = inquiryEntry(item, null, {readOnly: true});
+      entry.open = true;
+      return entry;
+    }, reference.reload);
+  }
+  const render = row => matches(row) ? inquiryEntry(row, null, {readOnly: true}) :
+    el("p", "対象の処方を確認できません。残薬調整を再読み込みしてください。", "hc-caution");
+  return rxPaperList("この処方の提案・照会", route, patient, current,
+    reference ? render : inquiryEntry, null, {prescription}, rx.inquiry_count);
 }
 
 function visitProposals(visit, current, changed) {

@@ -121,87 +121,289 @@ async function retireOperationHold(item, button, redraw, current = () => true) {
     if (error.unknown) setTimeout(() => {if (current()) redraw();}, 2500);
   }
 }
-// Rows outside the chosen scope say so and offer switching to 全体 before opening — the same rule
-// as the pharmacy cooperation screen's coopScopedOpen, kept local so this screen never depends on a module.
-function opsScopedOpen(label, allowed, open) {
-  if (allowed) {
-    const button = el("button", label, "hc-toggle", {type: "button"});
-    button.onclick = open;
-    return [button];
-  }
-  const all = el("button", "全体に切り替えて開く", "text-button", {type: "button"});
-  all.onclick = async () => {if (await applyScope("all")) await open();};
-  return [el("span", label), el("span", "（選んだ範囲の外）", "hc-quiet"), " ", all];
+let opsScopeReturnCleanup = null;
+function opsClearScopeReturn() {
+  const cleanup = opsScopeReturnCleanup;
+  opsScopeReturnCleanup = null;
+  cleanup?.();
 }
-// Cross-patient MCS requests (#467 read model). Rows keep the links a person already uses elsewhere:
-// the patient opens her room, the source opens the original post. Editing stays in the patient's own panel.
-function opsRequestAllRow(item) {
+function opsSameOperator(back) {
+  return Boolean(back) && !closingSession && opsAvailable() &&
+    hc.user === back.user && hc.actor === back.actor &&
+    hc.readOnly === back.readOnly && hc.enabled === back.enabled;
+}
+function opsOfferScopeReturn(back) {
+  offerRoomScopeReturn(back, {
+    listName: "MCS依頼", className: "ops-scope-return", sameOperator: () => opsSameOperator(back),
+    returnToList: allowFocus => setScreen("operations", {opsReturn: {...back, allowFocus}}),
+  });
+}
+// A room has no hc.page until an editor opens. Its return must survive panel changes and cancelled edits.
+function offerRoomScopeReturn(back, {listName, className, sameOperator, returnToList}) {
+  const changedScope = hc.scope !== back.scope;
+  if (changedScope && hc.scope !== "all") return;
+  const sameScreen = hcViewReads.follow(() => sameOperator() && hc.mode === "patients" && hc.patientView === "mcs");
+  const sameReader = postReadGuard();
+  const sameRoom = () => sameScreen() && sameReader() && inCurrentChannel(back.projectId);
+  // The timeline scrolls to the newest post. Keep the ordinary return beside the room actions.
+  const host = changedScope ? $("view-content") : $("heading-actions");
+  if (!host?.isConnected || !sameRoom()) return;
+  opsClearScopeReturn();
+  const restore = el("button", changedScope ? "範囲を元に戻す" : `${listName}の一覧に戻る`,
+    changedScope ? "text-button" : "chip chip-link", {type: "button"});
+  const banner = el("div", null, `hc-inline ${className}`, {role: "status"});
+  if (changedScope) {
+    restore.setAttribute("aria-label", `範囲を「${back.scopeName}」に戻して${listName}へ戻る`);
+    banner.append(el("span", `範囲を「全体」に切り替えて開きました（元の範囲は「${back.scopeName}」）。`, "state-note"));
+  }
+  banner.append(restore);
+  const stillValid = () => banner.isConnected && sameRoom();
+  const scopeSelect = $("hc-scope");
+  const dismiss = () => {if (opsScopeReturnCleanup === cleanup) opsClearScopeReturn();};
+  const checkReturn = () => {if (!stillValid()) dismiss();};
+  const observer = typeof MutationObserver === "function" ? new MutationObserver(checkReturn) : null;
+  const cleanup = () => {
+    observer?.disconnect();
+    scopeSelect?.removeEventListener?.("change", checkReturn);
+    document.removeEventListener?.("visibilitychange", checkReturn);
+    banner.remove();
+  };
+  opsScopeReturnCleanup = cleanup;
+  scopeSelect?.addEventListener?.("change", checkReturn);
+  document.addEventListener?.("visibilitychange", checkReturn);
+  observer?.observe(document.body, {attributes: true, attributeFilter: ["data-mode", "data-view"]});
+  observer?.observe($("patient-name"), {childList: true});
+  observer?.observe($("hc-account-name"), {childList: true});
+  restore.onclick = async () => {
+    if (restore.disabled) return;
+    if (!stillValid()) {dismiss(); return;}
+    restore.disabled = true;
+    try {
+      let allowFocus = true;
+      if (changedScope) {
+        const finish = watchActionFocus(document.activeElement, {reading: true});
+        try {if (!await applyScope(back.scope, {current: stillValid})) return;}
+        finally {allowFocus = finish();}
+      }
+      // Installing the old scope can clear the room and its reader on the patient states panel.
+      if (sameScreen() && hc.scope === back.scope) await returnToList(allowFocus);
+    } catch (error) {
+      if (stillValid()) fail(error);
+    } finally {
+      if (stillValid()) restore.disabled = false;
+      else dismiss();
+    }
+  };
+  host.prepend(banner);
+}
+// Both links return to the applied filter, even when the room already belongs to the displayed scope.
+function opsRequestAllRow(item, filter, fromList) {
+  const allowed = scopeAllowsProject(item.project_id);
+  const link = (label, open) => {
+    const button = el("button", allowed ? label : "全体に切り替えて開く", allowed ? "hc-toggle" : "text-button", {type: "button"});
+    button.onclick = async () => {
+      if (!button.isConnected || !fromList() || !opsAvailable()) return;
+      const {view, mode, scope, user, actor, readOnly, enabled} = hc;
+      const back = {tab: "requests", scope, scopeName: scopeLabel(), user, actor, readOnly, enabled,
+        filter, requestId: item.request_id, projectId: item.project_id};
+      if (!allowed && !await applyScope("all", {current: fromList})) return;
+      if (hc.view !== view || hc.mode !== mode || !button.isConnected || !opsSameOperator(back) ||
+          hc.scope !== (allowed ? scope : "all")) return;
+      const reader = postReadGuard();
+      // setScreen starts the destination turn synchronously, before the room or post read settles.
+      const opening = open();
+      const current = hcViewReads.follow(sectionReads.patient.follow(reader));
+      try {await opening;}
+      catch (error) {if (current()) fail(error); return;}
+      if (current()) opsOfferScopeReturn(back);
+    };
+    return allowed ? [button] : [el("span", label), el("span", "（選んだ範囲の外）", "hc-quiet"), " ", button];
+  };
   const patientBox = el("span", null, "request-patient");
-  patientBox.append(...opsScopedOpen(item.patient_name || `MCS ID ${item.project_id}`,
-    scopeAllowsProject(item.project_id), () => openLinkedPatient(item.project_id).catch(fail)));
+  patientBox.append(...link(item.patient_name || `MCS ID ${item.project_id}`, () => openLinkedPatient(item.project_id)));
   const row = requestSummaryRow(item, patientBox);
+  row.dataset.requestId = String(item.request_id);
+  row.dataset.projectId = String(item.project_id);
   const tools = el("div", null, "item-actions");
   if (item.source_message_id && item.source_state !== "source_missing") {
-    tools.append(...opsScopedOpen("起点の投稿を開く", scopeAllowsProject(item.project_id),
-      () => openLinkedMessage(item.project_id, item.source_message_id).catch(fail)));
+    tools.append(...link("起点の投稿を開く", () => openLinkedMessage(item.project_id, item.source_message_id)));
   }
   if (tools.childElementCount) row.append(tools);
   return row;
 }
 // Filters never silently discard input: they are search conditions, not a draft. The list itself re-reads.
-function opsRequestsAllCard(current) {
-  const status = pickList([["active", "未完了（受け入れ待ち・対応中）"], ["", "すべての状態"],
-    ...Object.entries(requestStatuses())]);
+function opsRequestsAllCard(current, returnTarget = null) {
+  const statusChoices = [["active", "未完了（受け入れ待ち・対応中）"], ["", "すべての状態"],
+    ...Object.entries(requestStatuses())];
+  const statusLabels = new Map(statusChoices);
+  const status = pickList(statusChoices);
+  const initialFilter = returnTarget?.filter || {status: "active", mine: false, assignee: ""};
+  status.value = statusLabels.has(initialFilter.status) ? initialFilter.status : "active";
   const mine = el("input");
   mine.type = "checkbox";
+  mine.checked = Boolean(initialFilter.mine);
   const mineLabel = el("label", null, "hc-check", mine, el("span", "自分宛てのみ"));
   const assignee = el("input");
   assignee.maxLength = 120;
   assignee.setAttribute("aria-label", "担当で絞り込み");
   assignee.placeholder = "担当で絞り込み";
-  mine.onchange = () => {assignee.disabled = mine.checked; if (mine.checked) assignee.value = "";};
+  let savedAssignee = typeof initialFilter.assignee === "string" ? initialFilter.assignee : "";
+  assignee.disabled = mine.checked;
+  assignee.value = mine.checked ? "" : savedAssignee;
   const show = el("button", "絞り込んで表示", "button", {type: "submit"});
   const form = el("form", null, "hc-inline ops-requests-filter");
   form.append(el("span", "状態", "hc-quiet"), status, mineLabel, assignee, show);
+  const filterState = el("p", "", "hc-quiet ops-filter-state", {role: "status"});
   const box = el("div");
   let turn = 0;
-  const load = async () => {
-    const now = ++turn;
-    box.replaceChildren(el("p", "依頼を読み込んでいます…", "hc-quiet", {role: "status"}));
-    const params = new URLSearchParams();
-    if (status.value) params.set("status", status.value);
-    if (mine.checked) params.set("mine", "1");
-    else if (assignee.value.trim()) params.set("assignee", assignee.value.trim());
-    params.set("limit", "100");
-    let data;
-    try {data = await operationsGet(`api/ops/requests-all?${params}`);}
-    catch (error) {
-      if (turn !== now || !current() || !box.isConnected) return;
-      // operationsGet errors carry internal codes as their message; show the reader-facing text.
-      box.replaceChildren(readProblem("依頼の一覧を読み込めませんでした。", {message: operationErrorText(error)}, load));
+  let filterEdits = 0;
+  let applied = null;
+  let pendingReturn = returnTarget?.requestId != null
+    ? {requestId: returnTarget.requestId, projectId: returnTarget.projectId}
+    : null;
+  const currentFilter = () => ({
+    status: status.value,
+    mine: mine.checked,
+    assignee: mine.checked ? "" : assignee.value.trim(),
+  });
+  const sameFilter = (a, b) => Boolean(a && b) &&
+    a.status === b.status && a.mine === b.mine && a.assignee === b.assignee;
+  const describeFilter = filter => {
+    const parts = [statusLabels.get(filter.status) || "すべての状態"];
+    if (filter.mine) parts.push("自分宛てのみ");
+    else if (filter.assignee) parts.push(`担当「${filter.assignee}」`);
+    return parts.join("・");
+  };
+  const updateFilterState = () => {
+    if (!applied) {
+      filterState.className = "hc-quiet ops-filter-state";
+      filterState.textContent = "";
       return;
     }
-    if (turn !== now || !current() || !box.isConnected) return;
-    const items = (data.items || []).filter(item => Number.isSafeInteger(item.project_id) && item.request_id != null);
-    const nodes = [];
-    if (!items.length) nodes.push(el("p", "この条件の依頼はありません。", "hc-quiet"));
-    for (const item of items) nodes.push(opsRequestAllRow(item));
-    if (data.truncated) nodes.push(el("p", "100件を超えたため一部だけ表示しています。状態や担当で絞り込んでください。", "state-note"));
-    box.replaceChildren(...nodes);
+    const shown = describeFilter(applied);
+    if (sameFilter(applied, currentFilter())) {
+      filterState.className = "hc-quiet ops-filter-state";
+      filterState.textContent = `表示中の条件: ${shown}`;
+    } else {
+      filterState.className = "state-note ops-filter-state";
+      filterState.textContent = `条件を変更しています。「絞り込んで表示」を押すと更新します（表示中: ${shown}）。`;
+    }
   };
-  form.onsubmit = event => {event.preventDefault(); load();};
+  status.onchange = () => {
+    filterEdits++;
+    updateFilterState();
+  };
+  assignee.oninput = () => {
+    filterEdits++;
+    if (!mine.checked) savedAssignee = assignee.value;
+    updateFilterState();
+  };
+  mine.onchange = () => {
+    filterEdits++;
+    if (mine.checked) {
+      savedAssignee = assignee.value;
+      assignee.disabled = true;
+      assignee.value = "";
+    } else {
+      assignee.disabled = false;
+      if (!assignee.value && savedAssignee) assignee.value = savedAssignee;
+    }
+    updateFilterState();
+  };
+  const load = async () => {
+    if (!current()) return;
+    const now = ++turn;
+    const currentList = () => turn === now && current() && box.isConnected;
+    const requested = currentFilter();
+    const targetReturn = pendingReturn;
+    pendingReturn = null;
+    const editTurn = filterEdits;
+    const origin = document.activeElement;
+    const alreadyInFilter = Boolean(origin && origin !== document.body && form.contains(origin));
+    const finishFocus = targetReturn && returnTarget.allowFocus !== false && !alreadyInFilter
+      ? watchActionFocus(origin, {reading: true}) : null;
+    let focusSettled = false;
+    const settleFocus = () => {
+      if (!finishFocus || focusSettled) return false;
+      focusSettled = true;
+      return finishFocus();
+    };
+    box.replaceChildren(el("p", "依頼を読み込んでいます…", "hc-quiet", {role: "status"}));
+    const params = new URLSearchParams();
+    if (requested.status) params.set("status", requested.status);
+    if (requested.mine) params.set("mine", "1");
+    else if (requested.assignee) params.set("assignee", requested.assignee);
+    params.set("limit", "100");
+    try {
+      let data;
+      try {data = await operationsGet(`api/ops/requests-all?${params}`);}
+      catch (error) {
+        if (!currentList()) return;
+        if (targetReturn) pendingReturn = targetReturn;
+        // operationsGet errors carry internal codes as their message; show the reader-facing text.
+        box.replaceChildren(readProblem("依頼の一覧を読み込めませんでした。", {message: operationErrorText(error)}, load));
+        return;
+      }
+      if (!currentList()) return;
+      applied = requested;
+      updateFilterState();
+      const items = (data.items || []).filter(item => Number.isSafeInteger(item.project_id) && item.request_id != null);
+      const nodes = [];
+      let matchedRow = null;
+      if (!items.length) nodes.push(el("p", "この条件の依頼はありません。", "hc-quiet"));
+      for (const item of items) {
+        const row = opsRequestAllRow(item, applied, currentList);
+        if (targetReturn && item.request_id === targetReturn.requestId && item.project_id === targetReturn.projectId) {
+          matchedRow = row;
+        }
+        nodes.push(row);
+      }
+      if (data.truncated) nodes.push(el("p", "100件を超えたため一部だけ表示しています。状態や担当で絞り込んでください。", "state-note"));
+      let focusTarget = null;
+      if (targetReturn) {
+        if (matchedRow) {
+          matchedRow.classList.add("register-search-hit");
+          matchedRow.querySelector(".request-head")?.append(el("span", "元の依頼", "hit-reason"));
+          matchedRow.tabIndex = -1;
+          focusTarget = matchedRow;
+        } else {
+          const missing = el("p", data.truncated
+            ? "元の依頼は先頭100件の範囲に見つかりませんでした。状態や担当で絞り込んで確認してください。"
+            : "元の依頼は現在の条件の一覧に見つかりませんでした。状態が変わった可能性があります。",
+          "state-note", {role: "status"});
+          missing.tabIndex = -1;
+          nodes.unshift(missing);
+          focusTarget = missing;
+        }
+      }
+      box.replaceChildren(...nodes);
+      const canFocus = settleFocus();
+      if (focusTarget && box.isConnected && canFocus && filterEdits === editTurn) {
+        focusTarget.focus({preventScroll: true});
+        focusTarget.scrollIntoView({block: "center", inline: "nearest"});
+      }
+    } finally {
+      settleFocus();
+    }
+  };
+  form.onsubmit = event => {event.preventDefault(); pendingReturn = null; load();};
   return {node: card("MCS依頼の一覧", [
     el("p", "すべての患者の依頼を横断で確認します。依頼の作成と編集は、患者ごとの依頼一覧から行います。", "hc-note"),
-    form, box], {wide: true}), load};
+    form, filterState, box], {wide: true}), load};
 }
 
-async function showOperations() {
-  const current = hcScreen();
+async function showOperations(options = {}) {
+  opsClearScopeReturn();
+  const turn = hcScreen(), reader = careScopeGuard();
+  const current = () => turn() && reader();
   shell.heading("運用", "システム通知とMCS依頼の確認");
   const box = el("div");
   const redraw = () => showOperations().catch(fail);
   hcMain(box);
   box.replaceChildren(el("p", "読込中…", "empty"));
+  const candidateReturn = options?.opsReturn;
+  const validReturn = candidateReturn && opsSameOperator(candidateReturn) && candidateReturn.scope === hc.scope
+    ? candidateReturn : null;
   let data = null, holdsError = null;
   if (hc.staffAdmin) {
     try {data = await operationsGet("api/ops/notification-holds");}
@@ -220,18 +422,20 @@ async function showOperations() {
     for (const item of data.items) nodes.push(operationHoldRow(item, redraw, current));
     if (data.more) nodes.push(el("p", "古い保留がさらにあります。先に表示されている20件から確認してください。", "state-note"));
   }
-  const requests = opsRequestsAllCard(current);
-  // The cross-patient list reads only when its tab is first opened: opening the screen itself stays one read.
+  const requests = opsRequestsAllCard(current, validReturn);
+  // The cross-patient list reads once when its tab is first shown (on open for non-admin or a return to requests).
   let requestsStarted = false;
   const startRequests = () => {
     if (requestsStarted || !current()) return;
     requestsStarted = true;
     requests.load();
   };
+  const initialTab = validReturn?.tab === "requests" || !hc.staffAdmin ? "requests" : "holds";
   const panels = tabbedPanels([
     ["holds", "システム通知の保留", [card("システム通知の保留", nodes, {wide: true})]],
     ["requests", "MCS依頼", [requests.node]],
-  ], "holds", {label: "運用の対象", onSelect: key => {if (key === "requests") startRequests();}});
+  ], initialTab, {label: "運用の対象", onSelect: key => {if (key === "requests") startRequests();}});
   box.replaceChildren(panels.node);
+  if (initialTab === "requests") startRequests();
 }
-hcScreens.register("operations", {label: "運用", order: 90, navGroup: "office", show: () => showOperations(), available: () => opsAvailable(), listKind: "none"});
+hcScreens.register("operations", {label: "運用", order: 90, navGroup: "office", show: options => showOperations(options), available: () => opsAvailable(), listKind: "none"});

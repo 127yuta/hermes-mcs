@@ -579,6 +579,9 @@ def read(db, params, ctx):
         review = _Review(rx, through or None, position, current)
         result = {"patient_id": patient, "prescription_id": key, "version": version,
                   "position": position, "through": review.through, "items": review.items}
+        if position is not None:
+            # The discharge detail can name a different drug. Use the verified stored line only.
+            result["drug_name"] = next(line["drug_name"] for line in rx["lines"] if line["position"] == position)
         comparison = None
         if current:
             comparison = sources.key_of(db, current)

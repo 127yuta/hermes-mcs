@@ -5,6 +5,11 @@
 
 const isDayValue = value => /^\d{4}-\d{2}-\d{2}$/.test(value || "");
 
+function rxProfession() {
+  const staff = hc.staff.find(row => row.staff_id === hc.actor);
+  return !!staff?.active && staff.qualifications?.includes("pharmacy.pharmacist");
+}
+
 function rxPatient(patientId) {
   const person = ledgerPatient(patientId);
   return person ? patientRef(person) : ["患者", `患者ID ${patientId}`];
@@ -26,8 +31,8 @@ function inquiryState(row) {
 }
 
 // Opens the register of one patient at one section.
-function pharmacyPatientOpen(patientId, section) {
-  return () => setScreen("patients", {patient: patientId, tab: "edit", section});
+function pharmacyPatientOpen(patientId, section, onShown) {
+  return () => setScreen("patients", {patient: patientId, tab: "edit", section, onShown});
 }
 
 // A prescription is named the way the office reads it: issue date and institution, never an internal number.
@@ -49,8 +54,27 @@ function pharmacyFollowupSaved(action, reload, source, message, acknowledge = nu
   };
 }
 
+// Enrollment and QR controls can start together. Never reuse a completed office read.
+const pharmacySettingsReads = new Map();
+function pharmacyRegisterSettings(patientId) {
+  const pending = pharmacySettingsReads.get(patientId);
+  if (pending?.current()) return pending.request;
+  const scope = careScopeGuard(), {patient, resident, view} = hc;
+  const current = () => view === hc.view && patient === hc.patient && resident === hc.resident && scope();
+  const request = api("hc/settings", {module: "pharmacy"}).then(data => {
+    if (!current() || pharmacySettingsReads.get(patientId)?.request !== request) {
+      throw new DOMException("Staff or patient changed", "AbortError");
+    }
+    return data;
+  }).finally(() => {
+    if (pharmacySettingsReads.get(patientId)?.request === request) pharmacySettingsReads.delete(patientId);
+  });
+  pharmacySettingsReads.set(patientId, {current, request});
+  return request;
+}
+
 // Independent register reads. An unavailable part must not turn into an empty list or erase a sibling draft.
-function pharmacyPart(title, current, read, render) {
+function pharmacyPart(title, current, read, render, locate = null) {
   const box = el("div", null, "pharmacy-part");
   let generation = 0;
   async function load(focus) {
@@ -58,6 +82,8 @@ function pharmacyPart(title, current, read, render) {
     const turn = ++generation;
     box.replaceChildren(el("p", `${title}を読み込んでいます…`, "state-note"));
     const before = document.activeElement;
+    const follow = locate ? watchActionFocus(before, {reading: true}) : null;
+    let canFollow;
     try {
       const data = await read();
       if (!current() || turn !== generation) return;
@@ -65,10 +91,13 @@ function pharmacyPart(title, current, read, render) {
     } catch (error) {
       if (!current() || turn !== generation) return;
       box.replaceChildren(readProblem(`${title}を読み込めませんでした。`, error, reload));
+    } finally {
+      canFollow = follow?.();
     }
-    if (focus && box.isConnected && !document.hidden && document.activeElement === before) {
+    const picked = canFollow && box.isConnected && locate(box, focus);
+    if (picked || (focus && !locate && box.isConnected && !document.hidden && document.activeElement === before)) {
       // The whole list may be taller than the viewport. Return to the open entry itself.
-      const heading = box.querySelector(".pharmacy-selected")?.querySelector(".pharmacy-entry[open]")?.querySelector("summary");
+      const heading = picked || box.querySelector(".pharmacy-selected")?.querySelector(".pharmacy-entry[open]")?.querySelector("summary");
       if (!heading) box.tabIndex = -1;
       const target = heading || box;
       target.focus({preventScroll: true});
@@ -177,7 +206,8 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     const valid = () => panel.open && owned();
     summary.textContent = label;
     if (!valid()) return;
-    body.append(el("p", loading, "hc-quiet", {role: "status"}));
+    const progress = el("p", loading, "hc-quiet", {role: "status"});
+    body.append(progress);
     // A save and a late read can retire only their own mounted panel, never a replacement.
     const refresh = () => reload();
     refresh.readBackRoot = panel;
@@ -228,6 +258,7 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
       if (!valid()) throw new Error(WRITE_GUARD_MOVED);
       try {
         const data = await read.get(route, {...params, patient});
+        if (data?.clinical_restricted) throw Object.assign(new Error(), {code: "forbidden"});
         if (!valid()) throw new Error(WRITE_GUARD_MOVED);
         return data;
       } catch (error) {
@@ -247,6 +278,9 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
       if (!valid() || refresh.onDenied(error)) return;
       if (valid() && error?.code === "version_conflict") panel.onReferenceInvalid?.(error);
       if (valid()) body.replaceChildren(readProblem(failure, error, reload));
+    } finally {
+      // A retired read must remove only its own progress message, never its successor.
+      progress.remove();
     }
   };
   panel.ontoggle = reload;

@@ -156,8 +156,9 @@ def _decisions(rows, courses):
     return by_line, origins
 
 
-def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, confirmations, inquiries=()):
-    """同じ時点で読んだ処方・根拠・判断を照合する。取得失敗は空の一覧と区別して None で渡す。"""
+def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, confirmations, inquiries=(),
+             for_display=False):
+    """同じ時点の記録を照合する。取得失敗は None。表示用の項目は確認済み判定には使わない。"""
     failed = dict(status="failed", candidates=[], references=[], excluded=[], unresolved=[])
     if (not positive(patient_id) or not positive(current_id)
             or any(rows is None for rows in (prescriptions, adjustments, decisions, confirmations, inquiries))):
@@ -182,6 +183,8 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
     papers = [courses[ident] for ident, _ in active_versions]
     result = dict(status="ok", current_id=current_id, issue_versions=active_versions,
                   candidates=[], references=[], excluded=[], unresolved=[])
+    if for_display:
+        result["display_context"] = dict(patient_id=patient_id, issued_on=day, source_key=current.get("source_key"))
     by_line, origins = _decisions(_visible(decisions, patient_id), courses)
     checked = {(_key(row), row["revision"]) for row in _visible(confirmations, patient_id)
                if row.get("revision") and row.get("cancelled_at") is None}
@@ -219,5 +222,13 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
                 bucket, detail = "excluded", "confirmed"
             else:
                 detail = dict(revision=revision, evidence=evidence[key])
+                if for_display:
+                    # _basis と _compare を通った元の版の表示順。今回の行や別版の同名薬から補わない。
+                    source = courses[key[0]]
+                    line = source["lines"][key[2] - 1]
+                    detail["source_info"] = dict(drug_name=line.get("drug_name"), strength=line.get("strength"),
+                                                 issued_on=source["issued_on"])
+                    detail["evidence"] = [dict(e, issued_on=courses[e["prescription_id"]]["issued_on"])
+                                          for e in evidence[key]]
         result[bucket].append(dict(ref, reason=detail) if isinstance(detail, str) else {**ref, **detail})
     return result

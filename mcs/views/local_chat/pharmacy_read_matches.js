@@ -714,8 +714,12 @@ function rxDispensingLineText(line) {
   if (!line) return "記載なし";
   const amount = line.amount ? `${line.amount}${line.unit || ""}` : "";
   const qty = line.quantity ? `${line.quantity}${line.quantity_unit || ""}` : "";
-  const unknown = Array.isArray(line.unknown_reasons) && line.unknown_reasons.length ?
-    `未確認(${line.unknown_reasons.join("・")})` : "";
+  const fields = {drug: "薬の特定", drug_name: "薬品名", drug_conflict: "薬品の一致", drug_candidate: "薬品候補",
+    material: "材料", usage: RX_COMPARE_FIELDS.usage, form: RX_COMPARE_FIELDS.form, quantity: "数量",
+    amount: "用量", amount_basis: RX_COMPARE_FIELDS.amount_basis, comment: "コメント"};
+  const reasons = Array.isArray(line.unknown_reasons) ? line.unknown_reasons : [];
+  const labels = new Set(reasons.map(reason => Object.hasOwn(fields, reason) ? fields[reason] : "その他の項目"));
+  const unknown = labels.size ? `未確認（${[...labels].join("・")}）` : "";
   return [line.drug_name || "薬品名なし", line.strength, amount, line.usage, qty, unknown].filter(Boolean).join(" ／ ");
 }
 

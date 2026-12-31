@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "録音を選び直すまで待ち、稼働状況の再取得後に警告を解除する",
+  "summary": "事業所で元の録音を確認できないときは一覧の上で案内し、更新や再訪後も、職員が選ぶまで別の録音を開きません。クラウドLLMの稼働状況を取得できなかった場合は、読込中にスクロールしても設定に戻れます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "稼働状況を再取得できたときは失敗の案内を消します。職員が移動した後は入力先を変えません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/audio_manager.js",
+    "tests/views/local_chat_dom/suites/audio_manager.js",
+    "mcs/views/local_chat/office_status.js",
+    "tests/views/local_chat_dom/suites/model_runs.js",
+    "mcs/views/local_chat/llm_status.js"
+  ]
+}

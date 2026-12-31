@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "照合の対象が変わったときに読み込み中の表示を消す",
+  "summary": "処方や薬、閲覧する職員が変わると、以前の照合結果とともに「照合しています」の表示も消えます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "後から開いた欄の表示を残し、読み終わった処理自身の進行表示だけを片付けます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_parts.js",
+    "tests/views/local_chat_dom/suites/rx_residual_evidence.js"
+  ]
+}

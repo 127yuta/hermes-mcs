@@ -197,7 +197,7 @@ function documentTarget(record) {
 // editor itself changed are dropped. Returns the editor's node; it reads by itself. `onChanged` is called when a save
 // or an operation has changed the document, so a list beside it can read again.
 function documentEditor(documentId, {patientId, read = (params, options) => api("hc/document", params, options),
-  onChanged = null, onDenied = null, selection, ...target} = {}) {
+  onChanged = null, onDenied = null, selection, workReview = null, ...target} = {}) {
   const box = el("section", null, "document-editor actor-restricted", {"aria-label": "文書"});
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
   let actor = hc.actor, retireReview, retirePaper, revoked = false;
@@ -270,13 +270,18 @@ function documentEditor(documentId, {patientId, read = (params, options) => api(
     target = documentTarget(record);
     const parts = documentEditorParts(record, {load: changed, onChanged, kept, suggestion, compared,
       redraw: (latest, values) => draw(latest, "heading", {kept: typingProvision(), compared: values, signal}),
-      read: () => read({id: documentId}), belongs, here, intent, signal, denied});
+      read: () => read({id: documentId}), belongs, here, intent, signal, denied, workReview});
     retireReview = parts.retireReview;
     retirePaper = parts.retirePaper;
     box.replaceChildren(...parts.nodes);
     if (focus === "heading") parts.heading.focus();
     else if (focus === "save") parts.save?.focus();
   }
+  box.refreshWorklistReview = nextReview => {
+    if (revoked || !here()) return;
+    workReview = nextReview;
+    if (!hasEditors(box.querySelector(".document-form"))) load();
+  };
   // Another operator: keep unsaved input behind the shared notice, otherwise read again for the new operator.
   box.refreshActor = () => {
     if (revoked || actor === hc.actor) return;
@@ -327,7 +332,7 @@ function documentLivePaper(live, editors, removals, nodes, here) {
   return {node: view.node, draw, retire};
 }
 
-function documentEditorParts(record, {load, onChanged, kept, suggestion, compared, redraw, read, belongs, here, intent, signal, denied}) {
+function documentEditorParts(record, {load, onChanged, kept, suggestion, compared, redraw, read, belongs, here, intent, signal, denied, workReview = null}) {
   const draft = EDITABLE_DOCUMENT.includes(record.status);
   const editable = draft && canDraftClinical();
   const unmade = record.status === "draft" && record.generated === false && documentKinds[record.kind]?.paper?.live;
@@ -347,6 +352,71 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
     head.append(patientEvidenceSearch({patient_id: record.patient_id, name: patient}, () => here() && owner(), signal));
   }
   const notice = el("div", null, "document-notice", {role: "status"});
+  const worklistBanner = el("div", null, "document-worklist-status");
+  const renderWorklistBanner = (provisions = null) => {
+    worklistBanner.replaceChildren();
+    if (!workReview) return;
+    const validVer = v => Number.isSafeInteger(v) && v > 0 ? v : null;
+    const listedDocVer = validVer(workReview.documentVersion);
+    const listedConfVer = validVer(workReview.confirmedVersion);
+    const currentDocVer = validVer(record.version);
+    const currentConfVer = validVer(record.confirmed_version);
+    const sameEdition = listedConfVer != null && listedConfVer === currentConfVer;
+    const changes = [];
+    // Every change of the text, the state or the edition moves the document version. A provision moves none of them.
+    if (listedDocVer != null && currentDocVer != null && listedDocVer !== currentDocVer) {
+      changes.push(`文書版が第${listedDocVer}版から第${currentDocVer}版に更新されました`);
+    }
+    if (listedConfVer != null && currentConfVer != null && !sameEdition) {
+      changes.push(`確定版が第${listedConfVer}版から第${currentConfVer}版に更新されました`);
+    } else if (workReview.status === "draft" && currentConfVer != null) {
+      changes.push(`一覧の時点では未確定でしたが、現在は確定 第${currentConfVer}版です`);
+    }
+    if (record.status === "correcting" && workReview.status === "confirmed") {
+      changes.push(`確定後に訂正中です（前の確定 第${currentConfVer}版）`);
+    }
+    const provisionNotes = [];
+    if (Array.isArray(provisions) && currentConfVer != null) {
+      const active = provisions.filter(row => !row.reversed && row.reverses == null);
+      const daysOf = edition => [...new Set(active.filter(row => row.confirmed_version === edition).map(row => row.provided_on))].sort();
+      const days = daysOf(currentConfVer), listed = workReview.providedOn;
+      const older = Math.max(0, ...active.map(row => row.confirmed_version).filter(edition => edition < currentConfVer));
+      const events = workReview.provisionEvents;
+      const historyChanged = sameEdition && Number.isSafeInteger(events) && events >= 0 &&
+        provisions.filter(row => row.confirmed_version === currentConfVer).length !== events;
+      // A list gives the earliest provision of its edition, or true when it only knows that there was one.
+      // Without one, only a list that also gives the state says that there was none.
+      if (sameEdition && listed && !days.length) {
+        changes.push("一覧の時点の提供の記録が打ち消されています");
+      } else if (sameEdition && typeof listed === "string" && !days.includes(listed)) {
+        changes.push(`${listed} の提供の記録が打ち消されています`);
+      } else if (sameEdition && typeof listed === "string" && days[0] < listed) {
+        changes.push(`${days[0]} の提供の記録が追加されています`);
+      } else if (sameEdition && !listed && workReview.status && days.length) {
+        changes.push(`確定 第${currentConfVer}版への提供が記録されています（${days.join("、")}）`);
+      } else if (historyChanged) {
+        changes.push(`確定 第${currentConfVer}版の提供履歴が更新されています`);
+      }
+      provisionNotes.push(days.length ? `現在の提供の記録: 確定 第${currentConfVer}版（${days.join("、")}）` : older ?
+        `現在の提供の記録: 旧版（確定 第${older}版・${daysOf(older).join("、")}）のみ。確定 第${currentConfVer}版の提供の記録はまだありません` :
+        `確定 第${currentConfVer}版の提供の記録はまだありません`);
+    }
+    if (!changes.length) return;
+    const summary = el("div", null, "document-worklist-updated",
+      el("p", null, "hc-caution", el("strong", "一覧の後に更新"), "　", changes.join("。")));
+    const reasons = [];
+    if (workReview.reason) reasons.push(`一覧時点の確認理由: ${workReview.reason}`);
+    if (record.status === "correcting") {
+      reasons.push(record.correction_reason ? `現在の状態: 確定後に訂正中（${record.correction_reason}）` : "現在の状態: 確定後に訂正中");
+    }
+    const latestNotice = documentNotices(record);
+    if (latestNotice) reasons.push(`現在の確認事項: ${latestNotice}`);
+    reasons.push(...provisionNotes);
+    if (reasons.length) summary.append(el("p", reasons.join(" ／ "), "hc-quiet"));
+    worklistBanner.replaceChildren(summary);
+  };
+  renderWorklistBanner();
+  notice.append(worklistBanner);
   const nodes = [head, notice];
   if (record.status === "correcting" && record.correction_reason) {
     head.append(el("p", `訂正の理由　${record.correction_reason}`, "hc-quiet"));
@@ -491,7 +561,7 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   nodes.push(action.box);
   // A document confirmed at least once can be printed and handed over, also while its next version is being written.
   if (record.confirmed_version > 0 && ["confirmed", "correcting"].includes(record.status)) {
-    nodes.push(documentDelivery(record, {kept, onChanged, onReadError}));
+    nodes.push(documentDelivery(record, {kept, onChanged, onReadError, onProvisionsLoaded: renderWorklistBanner}));
     const history = documentKinds[record.kind]?.history;
     if (history) nodes.push(history(record, onChanged, intent, onReadError));
   } else if (kept) nodes.push(kept);

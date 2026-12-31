@@ -3933,7 +3933,17 @@ async function checkRpHeadAndComparison1719() {
     const timing = {key: "timings", label: "服用時点", before: "朝", after: "朝・夕"};
     const unknownTime = {status: "uncomparable", uncomparable_axes: ["timings"]};
     const uncertain = compareSchedule([renamed], unknownTime);
-    assert.match(uncertain, /前回比較不能1薬.*前回差1薬.*初回は夕/s);
+    assert.match(uncertain, /前回差1薬.*指示比較不能1件.*初回は夕/s);
+    assert.doesNotMatch(uncertain, /前回比較不能/);
+    assert.equal(grid.dispensingSummary().drugs[1].methodComparison, "same");
+    const onlyFirst = compareSchedule([], {status: "uncomparable", uncomparable_axes: ["presence"], previous_positions: []});
+    assert.match(onlyFirst, /指示比較不能1件.*初回は夕/s);
+    assert.doesNotMatch(onlyFirst, /前回比較不能|前回差|指示差/);
+    // An unmatched earlier schedule must not mark the preparation of every unpaired drug as unknown.
+    for (const kind of ["schedule", "packing"]) {
+      compareSchedule([], {...unknownTime, kind, current_positions: []}, []);
+      assert.equal(grid.dispensingSummary().drugs[0].methodComparison, kind === "packing" ? "uncomparable" : "same");
+    }
     for (const head of [compareSchedule([renamed]), uncertain,
       compareSchedule([], {status: "different", changed_axes: ["note"], uncomparable_axes: ["timings"]}),
       compareSchedule([], {status: "different", previous_positions: [1], changed_axes: ["timings"]}),

@@ -322,6 +322,22 @@ function overdueCard(current) {
     });
   return [card(near, [upcoming], {wide: true}), card(title, [part.box], {wide: true})];
 }
+// Only an ordinal from the same read as the edition can identify a displayed line.
+// Older responses have a storage position, which is not necessarily the ordinal.
+function officePrescriptionCell(row, list) {
+  const valid = n => Number.isSafeInteger(n) && n > 0;
+  const {patient_id: patient, prescription_id: prescription, version, line_number: number} = row;
+  const missing = !valid(prescription) ? "処方" : !valid(version) ? "処方の版" :
+    list.byLine && !valid(number) ? "処方の行番号" : "";
+  if (missing) {
+    // A legacy list can lack the edition on every row. Offer just one refresh for the list.
+    list.retry ??= readProblem("直接開けない処方があります。患者名から処方一覧を開けます。", null, list.reload);
+    return el("td", null, "", el("span", pharmacyRxLabel(row)), el("p", missing + "を確認できません。", "hc-caution"));
+  }
+  const line = list.byLine ? number : null;
+  const open = () => pharmacyOpenRegister({patient, prescription, prescriptionVersion: version}, "prescriptions", line);
+  return el("td", null, "", ...coopScopedOpen(pharmacyRxLabel(row, line), scopeAllowsPatient(patient), open));
+}
 function missingStartsCard(current) {
   const title = "服用開始の未入力";
   const part = pharmacyPart(title, current,
@@ -330,15 +346,13 @@ function missingStartsCard(current) {
       const problem = officeListProblem(data, title, reload);
       if (problem) return problem;
       const rows = rowTable(["患者", "処方"], {label: title});
+      const links = {reload, byLine: false};
       for (const row of data.items) {
-        const line = el("tr"), place = el("td");
-        place.append(...coopScopedOpen(pharmacyRxLabel(row), scopeAllowsPatient(row.patient_id), pharmacyPatientOpen(row.patient_id, "prescriptions")));
-        line.append(pharmacyPatientCell(row), place);
-        rows.body.append(line);
+        rows.body.append(el("tr", null, "", pharmacyPatientCell(row), officePrescriptionCell(row, links)));
       }
       if (!data.items.length) rows.body.append(emptyRow("服用開始日の未入力はありません。", 2));
       return el("div", null, "", el("p", "服用開始日が入っていない有効な処方です。処方を開いて開始日を確かめてください。", "hc-note"),
-        officeListCut(data), rows.table);
+        links.retry, officeListCut(data), rows.table);
     });
   return card(title, [part.box], {wide: true});
 }
@@ -350,20 +364,20 @@ function usageReviewCard(current) {
       const problem = officeListProblem(data, title, reload);
       if (problem) return problem;
       const rows = rowTable(["患者", "処方・行", "剤形未入力の薬剤"], {label: title});
+      const links = {reload, byLine: true};
       for (const row of data.items) {
         const line = el("tr");
-        const place = el("td"), allowed = scopeAllowsPatient(row.patient_id);
-        place.append(...coopScopedOpen(pharmacyRxLabel(row, row.position), allowed, pharmacyPatientOpen(row.patient_id, "prescriptions")));
+        const allowed = scopeAllowsPatient(row.patient_id);
         const drug = el("td", allowed && row.drug_name || "—");
         if (allowed && (row.dose || row.usage)) {
           drug.append(el("details", null, "rx-recorded-text", el("summary", "原文"),
             el("div", [row.dose, row.usage].filter(Boolean).join("　"))));
         }
-        line.append(pharmacyPatientCell(row), place, drug);
+        line.append(pharmacyPatientCell(row), officePrescriptionCell(row, links), drug);
         rows.body.append(line);
       }
       if (!data.items.length) return el("p", "剤形が未入力の薬剤はありません。", "hc-quiet");
-      return el("div", null, "", officeListCut(data), rows.table);
+      return el("div", null, "", links.retry, officeListCut(data), rows.table);
     });
   return card(title, [part.box], {wide: true});
 }
@@ -409,7 +423,8 @@ function showPharmacyOfficeScreen(options = {}) {
   shell.heading("薬局の確認", "事業所全体");
   const page = el("div");
   if (hc.scope !== "all") page.append(el("p", "この画面は事業所全体の記録です。選んだ患者の範囲の外の行は「全体に切り替えて開く」から開けます。", "hc-note"));
-  page.append(...overdueCard(current), holidayPrepCard(current, options), careHoldsCard(current), pharmacyReceipts(null, current), missingStartsCard(current), usageReviewCard(current));
+  page.append(...overdueCard(current), holidayPrepCard(current, options), careHoldsCard(current), pharmacyReceipts(null, current),
+    missingStartsCard(current), usageReviewCard(current), contactDocRedeliveryCard(current, api, coopScopedOpen));
   if ((hc.resident ? hc.staffAdmin === true : staffCanManage()) && hc.actor && hc.officeWide) page.append(rxEntryStatsCard(current));
   hcMain(page);
 }
@@ -488,7 +503,13 @@ hc.registerModule("pharmacy", {
   openDocuments: patient => pharmacyOpenRegister({patient}, "documents"),
   contactTopicHandoffs({patient, inquiry, guard, place}) {
     const go = section => {
-      if (guard()) return setScreen("patients", {patient: patient.patient_id, tab: "edit", section});
+      if (!guard()) return;
+      const options = {patient: patient.patient_id, tab: "edit", section};
+      if (section === "inquiries" && inquiry) {
+        options.workTarget = {patient: patient.patient_id, current: careScopeGuard(),
+          inquiry: {id: inquiry.inquiry_id, version: inquiry.version}};
+      }
+      return setScreen("patients", options);
     };
     const actions = [];
     if (inquiry || place === "form") {
@@ -590,14 +611,23 @@ hc.registerModule("pharmacy", {
   registerProfile: true,
   showsCoverages: true,
   registerWork: ["prescriptions", "records", "reports"],
-  patient(patientId, current, readPart = api, patient = null, readWork = readPart) {
+  registerParents: {receipts: "prescriptions", inquiries: "prescriptions"},
+  patient(patientId, current, readPart = api, patient = null, readWork = readPart, entry = null) {
     const previsit = previsitReview(patientId, current, readPart);
     const timeline = drugTimeline(patientId, current, readPart);
-    // A saved, voided or corrected prescription also redraws an open timeline beside it.
-    const defaults = rxDefaultsSection(patientId, current, readWork, patient);
-    const prescriptions = rxHistory(patientId, current, () => {previsit.refresh?.(); timeline.refresh();}, readWork, defaults.historyChanged);
-    prescriptions.append(defaults, pharmacyReceipts(patientId, current), pharmacyInquiries(patientId, current), pharmacyResiduals(patientId, current));
-    prescriptions.dataset.registerSection = "prescriptions";
+    function prescriptionCard(read) {
+      const defaults = rxDefaultsSection(patientId, current, read, patient);
+      const card = rxHistory(patientId, current, () => {previsit.refresh(); timeline.refresh();}, read, defaults.historyChanged);
+      card.append(defaults, pharmacyReceipts(patientId, current), pharmacyInquiries(patientId, current), pharmacyResiduals(patientId, current));
+      card.dataset.registerSection = "prescriptions";
+      return card;
+    }
+    const later = entry === "records" || entry === "reports";
+    const prescriptions = later ? registerCard("処方", []) : prescriptionCard(readWork);
+    if (later) {
+      prescriptions.dataset.registerSection = "prescriptions";
+      prescriptions.registerExpand = () => prescriptionCard(readPart);
+    }
     const requirements = pharmacyRequirements(patientId, current, readPart);
     const coverage = coveragePeriods(patientId, current, requirements.refresh, readPart);
     coverage.dataset.registerSection = "coverage";

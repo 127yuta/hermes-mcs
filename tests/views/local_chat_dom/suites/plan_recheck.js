@@ -205,19 +205,125 @@ async function onDemandReviewMaterials() {
     assert.equal(destinations[0][0], "patients");
     assert.equal(destinations[0][1].section, "problems");
 
-    h.answers["hc/pharmacy/outcomes"] = {
-      items: [{patient_id: 1, inquiry_id: 9, inquiry_version: 2, version: 0, status: "sent",
-        content: "合成の提案", target_drug: "合成薬A", sent_at: "2026-12-10T10:00", lines: [], history: []}],
-      count: 1, plans: [], more: false};
+    const rows = ["A", "B", "C"].map((drug, i) => ({patient_id: 1, inquiry_id: 9 + i, inquiry_version: 2,
+      status: "sent", content: "合成の提案" + i, target_drug: "合成薬" + drug, sent_at: "2026-12-1" + i + "T10:00"}));
+    h.answers["hc/pharmacy/outcomes"] = ({offset}) => ({items: rows.slice(offset, offset + 2),
+      count: 3, plans: [], more: !offset, history_revision: 3});
     outcomeBox.open = true;
     await outcomeBox.ontoggle();
     assert.deepEqual(h.reads[1], ["hc/pharmacy/outcomes", {patient: 1, filter: "pending", offset: 0}]);
-    assert.match(content(outcomeBox), /未評価の介入 1件/);
+    assert.match(content(outcomeBox), /未評価の介入 3件/);
+    const titles = () => [...outcomeBox.querySelectorAll("summary")].map(content).filter(t => t.includes("実施確認・再評価"));
+    assert.equal(titles().length, 2);
+    assert.match(titles()[0], /2026-12-10.*合成薬A/);
+    assert.match(titles()[1], /2026-12-11.*合成薬B/);
+    assert.match(content(outcomeBox), /残り1件/);
+    await outcomeBox.querySelector(".load-more").onclick();
+    await settle();
+    assert.match(titles()[2], /2026-12-12.*合成薬C/);
+    assert.equal(h.reads.at(-1)[1].offset, 2);
+    assert.doesNotMatch(content(outcomeBox), /残り1件/);
     button(outcomeBox, "提案・照会と再評価を開く").onclick();
     assert.equal(destinations[1][1].section, "inquiries");
     assert.equal(h.posts.length, 0);
   } finally {sandbox.setScreen = savedSetScreen; host.remove(); h.restore();}
 }
 
-module.exports = [planRecheck, historyRead, receiptAfterHistory, printAuthority, onDemandReviewMaterials]
+async function checkPaperDestinations() {
+  const h = rxWorkspaceHarness(), hc = h.run("hc"), nav = h.run("hcNav");
+  const saved = {setScreen: sandbox.setScreen, patientApi: sandbox.patientApi, registerCore: sandbox.registerCore};
+  const previous = {page: hc.page, view: hc.view, screen: hc.mode, focus: nav.focusRegisterSection};
+  const record = {patient_id: 1, inquiry_id: 14, version: 3, kind: "proposal", status: "sent",
+    target_drug: "合成薬乙", content: "合成の提案", sent_at: "2026-12-02T10:00", lines: [], history: []};
+  const route = "hc/pharmacy/inquiries", other = "hc/pharmacy/receipts";
+  const count = key => h.reads.filter(([kind]) => kind === key).length;
+  try {
+    hc.mode = "patients";
+    nav.focusRegisterSection = (card, target) => {
+      target.getBoundingClientRect = () => ({top: 0});
+      previous.focus(card, target);
+    };
+    let last, landed;
+    sandbox.registerCore = () => [7, 4, 4].map(n => Array.from({length: n}, () => sandbox.card("合成の欄")));
+    sandbox.patientApi = async (kind, params) => {
+      if (kind !== "hc/patient") return sandbox.api(kind, params);
+      last = params;
+      return {patient: {patient_id: 1, version: 2, name: "合成 花子"}, register: {},
+        register_entry: params.register_entry, register_focus: params.register_focus};
+    };
+    h.answers["hc/settings"] = {settings: {}};
+    h.answers["hc/pharmacy/visit-records"] = {items: []};
+    h.answers[route] = {items: [record], more: false};
+    h.answers[other] = {items: [], more: false};
+    sandbox.setScreen = (mode, opts) => {
+      assert.equal(mode, "patients");
+      landed = sandbox.showHcPatient(opts.patient, opts.tab, opts.section, opts.onShown, null, opts.workTarget);
+    };
+    const open = async (index, inquiry) => {
+      hc.modules.pharmacy.contactTopicHandoffs({patient: {patient_id: 1}, inquiry, guard: () => true,
+        place: inquiry ? "evidence" : "form"})[index].open();
+      await landed;
+      await settle();
+      assert.equal(last.register_entry, "prescriptions");
+      const panels = [...hc.page.querySelectorAll("details")].filter(d => d.dataset.registerChild);
+      assert.deepEqual(panels.filter(d => d.open).map(d => d.dataset.registerChild), [index ? "receipts" : "inquiries"]);
+      const panel = panels.find(d => d.open);
+      assert.equal(document.activeElement, panel.querySelector("summary"));
+      await panel.ontoggle();
+      await settle();
+      return panel;
+    };
+    await open(1);
+    assert.deepEqual([count(other), count(route)], [1, 0]);
+    await open(0);
+    assert.deepEqual([count(other), count(route)], [1, 1]);
+    const target = await open(0, record);
+    assert.deepEqual(h.reads.filter(([key]) => key === route).at(-1)[1], {patient: 1, offset: 0, id: 14});
+    const row = target.querySelector(".rx-record");
+    assert.ok(row.open);
+    assert.equal(document.activeElement, row.querySelector("summary"));
+    h.answers[route] = {items: [{...record, version: 4}], more: false};
+    const stale = await open(0, record);
+    assert.equal(stale.querySelector(".rx-record"), null);
+    assert.match(content(stale), /照合できません/);
+    assert.deepEqual([count(other), count(route), h.posts.length], [1, 3, 0]);
+    // The first response belongs to the old reader. Keep the shortcut, never that reader's selection.
+    const firstActor = hc.actor, patientApi = sandbox.patientApi;
+    nav.focusRegisterSection = () => {};
+    try {
+      for (const section of ["reports", "records"]) {
+        const requests = [];
+        let finish;
+        sandbox.patientApi = async (kind, params) => {
+          if (kind === "hc/patient") {
+            requests.push({...params});
+            if (requests.length === 1) await new Promise(resolve => {finish = resolve;});
+          }
+          return patientApi(kind, params);
+        };
+        hc.actor = 1;
+        const original = sandbox.showHcPatient(1, "edit", section, () => assert.fail("old navigation ran"), null,
+          {patient: 1, section, current: () => hc.actor === 1, visit: 77, reportReturn: {visit: 77}});
+        await settle();
+        assert.ok(hc.page.loadsForActor);
+        hc.actor = 2;
+        await hc.page.reloadForActor();
+        finish();
+        await original;
+        assert.deepEqual(requests.map(q => [q.actor, q.register_entry, q.register_focus]), [[1, section, "work"], [2, section, "work"]]);
+        const selected = document.getElementById("heading-actions").firstElementChild.patientTurn.workTarget;
+        assert.equal(selected.section, section);
+        assert.ok(selected.current() && !selected.visit && !selected.reportReturn);
+      }
+    } finally {hc.actor = firstActor;}
+  } finally {
+    hc.page?.remove();
+    nav.focusRegisterSection = previous.focus;
+    Object.assign(hc, {page: previous.page, view: previous.view, mode: previous.screen});
+    Object.assign(sandbox, saved);
+    h.restore();
+  }
+}
+
+module.exports = [planRecheck, historyRead, receiptAfterHistory, printAuthority, onDemandReviewMaterials, checkPaperDestinations]
   .map(test => whenPharmacy(collected("計画の再点検と履歴 " + test.name, test)));

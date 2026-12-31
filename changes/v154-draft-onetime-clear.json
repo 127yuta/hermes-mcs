@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "処方の下書きに残らない「今回だけ」の解除を表示",
+  "summary": "訂正中に「今回だけ」の印を外すと、開き直したときに登録済みの指定へ戻ることを一時保存の案内に表示します。解除を取り消すと案内も消えます。",
+  "upgrade": "追加の操作はありません。",
+  "details": [
+    "下書きの復元時は、登録済みの印がどの版のものかを示します。",
+    "前回からの一包化・包外を外した場合は、処方元と入力内容が照合時と一致するときだけ、開き直した後に再び入る可能性を案内します。",
+    "下書きの保存項目と処方の登録内容は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_defaults.js",
+    "tests/views/local_chat_dom/suites/rx_defaults.js"
+  ]
+}

@@ -21,6 +21,111 @@ function evidence(rx) {
     lines: lines.map((l, i) => ({line_key: l.line_key, position: l.position, use_id: i ? null : 31,
       effective_days: l.days, double_reduction_guard: !i, reasons: []}))}};
 }
+async function checkDeliveryReview(flags, expected, absent, inspect, prepare) {
+  const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
+  try {
+    const rx = rxPreviousRecord();
+    rx.lines[0].days = 14;
+    const data = h.answers[route] = evidence(rx);
+    data.counts = [];
+    data.reconciliation.uses = [];
+    Object.assign(data.reconciliation.lines[0], {use_id: null, double_reduction_guard: false, route: "review", ...flags});
+    prepare?.(data.reconciliation.basis, data.reconciliation.uses);
+    const form = h.run("rxForm")(1, rx, () => {});
+    document.body.append(form);
+    await settle();
+    button(form, "処方内容").click();
+    const [row] = form.grid.rows();
+    row.openMore();
+    await button(row.moreBox, "残薬調整を確認").onclick();
+    const text = content(row.moreBox);
+    assert.match(text, expected);
+    assert.doesNotMatch(text, absent);
+    if (inspect) await inspect(h, row.moreBox, rx);
+    assert.equal(h.reads.filter(([r]) => r === route).length, 1);
+    assert.equal(h.posts.length, 0);
+    assert.equal(form.grid.rpOf(row).inputs.days.value, "14");
+  } finally {
+    document.activeElement = prior;
+    h.restore();
+  }
+}
+async function checkResidualReferences() {
+  const route = "hc/pharmacy/inquiries.of-prescription";
+  const open = async (area, label) => {
+    const details = area.querySelectorAll("details").find(d => label.test(content(d.querySelector("summary"))));
+    assert.ok(details, String(label));
+    details.open = true;
+    await details.ontoggle?.();
+    await settle();
+    return details;
+  };
+  const inquiry = {kind: "inquiry", category: "residual", inquiry_id: 9, patient_id: 1, prescription_id: 7, version: 3,
+    content: "合成の照会本文", target_drug: "合成薬A", status: "sent", answer: "合成の回答", answered_at: "2026-12-10T09:00"};
+  await checkDeliveryReview({delivery_conflict: true, reasons: ["delivery_conflict"]},
+    /交付と非交付の記録が一致しません.*調剤資料2・第3版.*非交付の記録.*調剤資料4・第1版.*合成錠.*未確認（用法・用量区分・その他の項目）/s,
+    /調剤資料5|別の薬|usage|amount_basis|unrecognized/, async (h, area) => {
+      const count = h.reads.length;
+      const record = await open(area, /調剤資料4/);
+      assert.match(content(record), /合成錠 .*未確認（用法・用量区分・その他の項目）/);
+      assert.equal(h.reads.length, count, "the evidence already contains the dispensing line");
+    }, basis => {
+      const {position, line_key} = basis.original_prescription.lines[0];
+      basis.dispensing_records = [
+        {position, line_key, read_source_id: 2, version: 3, not_dispensed: true},
+        {position, line_key, read_source_id: 4, version: 1, source_position: 1,
+          source: {drug_name: "合成錠", unknown_reasons: ["usage", "amount_basis", "unrecognized"]}},
+        {position: 2, line_key, read_source_id: 5, version: 1, source: {drug_name: "別の薬"}},
+      ];
+    });
+  await checkDeliveryReview({route: "prior_inquiry", reasons: ["zero_delivery"], prior_inquiry_id: 9},
+    /交付ゼロの可能性/, /見つかりません/, async (h, area) => {
+      const label = /照会9の内容/;
+      assert.ok(!h.reads.some(([p]) => p === route));
+      h.answers[route] = {items: [inquiry]};
+      const detail = await open(area, label);
+      assert.deepEqual(h.reads.filter(([p]) => p === route), [[route, {patient: 1, prescription: 7, id: 9}]]);
+      assert.match(content(detail), /合成の回答/);
+      assert.equal(detail.querySelectorAll("button").length, 0);
+      for (const change of [{version: 4}, {patient_id: 2}, {prescription_id: 8}, {inquiry_id: 10}, {kind: "proposal"}]) {
+        h.answers[route] = {items: [{...inquiry, ...change}]};
+        await open(area, label);
+        assert.doesNotMatch(content(detail), /合成の回答/);
+      }
+    }, basis => {
+      basis.inquiries = {items: [{inquiry_id: 9, version: 3}]};
+      basis.effective_after_inquiry.lines[0].applied_inquiry_id = 9;
+    });
+  await checkDeliveryReview({route: "prior_inquiry"}, /照会状況を確認/, /見つかりません/, async (h, area) => {
+    assert.ok(!h.reads.some(([path]) => path === route));
+    h.answers[route] = {items: [inquiry], more: false};
+    const shown = await open(area, /この処方の提案・照会/);
+    assert.deepEqual(h.reads.filter(([path]) => path === route), [[route, {patient: 1, prescription: 7, offset: 0}]]);
+    assert.match(content(shown), /合成の照会本文/);
+    assert.doesNotMatch(content(shown), /下書きを作る|回答を記録|日数を入力/);
+  });
+  const record = {visit_id: 22, record_id: 11, version: 3, fields: ["guidance", "points"],
+    provisions: [{report_id: 7, report_version: 5, provided_on: "2026-12-22"}]};
+  const follow_up = {records: [record], explanation_records: [11], next_visit_prompt_records: [11],
+    notebook_used: true, notebook_sources: [], provision_recorded: true, deadline_rule: "next_business_day", due_on: null};
+  await checkDeliveryReview({route: "review", reasons: ["regimen_unconfirmed"], follow_up},
+    /用法.*未確認/, /説明済み|依頼済み|提供済み|期限.*2026|見つかりません/, async (h, area) => {
+      const path = "hc/pharmacy/visit-records";
+      assert.ok(!h.reads.some(([p]) => p === path));
+      assert.match(content(area), /手帳/);
+      assert.match(content(area), /報告7.*2026-12-22/);
+      h.answers[path] = {records: [{...record, patient_id: 1, status: "confirmed", guidance: "合成の指導", points: "合成の留意点"}]};
+      const detail = await open(area, /訪問記録11/);
+      assert.deepEqual(h.reads.filter(([p]) => p === path), [[path, {patient_id: 1, record_id: 11}]]);
+      assert.match(content(detail), /合成の指導/);
+      assert.match(content(detail), /合成の留意点/);
+      detail.open = false;
+      await detail.ontoggle();
+      h.answers[path].records[0].version++;
+      await open(area, /訪問記録11/);
+      assert.doesNotMatch(content(detail), /合成の指導/);
+    });
+}
 async function checkEvidence() {
   const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
   try {
@@ -37,8 +142,26 @@ async function checkEvidence() {
     assert.ok(load && !load.closest(".actor-restricted").hidden);
     assert.equal(h.reads.filter(([r]) => r === route).length, 0);
     const data = h.answers[route] = evidence(rx), rec = data.reconciliation;
+    load.focus();
     await load.onclick();
     assert.deepEqual(h.reads.filter(([r]) => r === route), [[route, {patient: 1, prescription: 7, part: "evidence"}]]);
+    assert.equal(load.scrollOptions?.block, "nearest", "keep the focused button, not the whole long breakdown, visible");
+    assert.equal(load.closest(".actor-restricted").scrollOptions, undefined);
+    const port = form.grid.table.parentElement;
+    for (const leave of [() => port.scrollTop++, () => {
+      for (const handler of [...listeners.wheel]) handler({type: "wheel", target: port});
+    }, () => first.inputs.drug_name.focus()]) {
+      let respond;
+      load.focus();
+      load.scrollOptions = null;
+      h.answers[route] = () => new Promise(resolve => {respond = resolve;});
+      const waiting = load.onclick();
+      leave();
+      respond(data);
+      await waiting;
+      assert.equal(load.scrollOptions, null, "a late reload cannot take the reader back");
+    }
+    h.answers[route] = data;
     assert.match(content(area), /処方　28日分.*交付案　28日分.*手持ち（使用後）　0錠.*使用記録あり　7錠/s);
     assert.doesNotMatch(content(area), /交付実績|7日分/);
     const byName = () => {
@@ -249,10 +372,10 @@ async function checkEvidence() {
     h.restore();
   }
 }
-function splitResponse(rx) {
-  const lines = rx.lines.map((line, i) => ({...line, rp_no: i < 2 ? i + 1 : 3, ...(i === 0 && {days: 21, ended_on: null})}));
+function splitResponse(rx, position = 1) {
+  const lines = rx.lines.map((line, i) => ({...line, rp_no: i < 2 ? i + 1 : 3, ...(i + 1 === position && {days: 21, ended_on: null})}));
   return {ok: true, data: {rp_split: {plan: {lines, prep_groups: rx.prep_groups, mixes: [{...rx.mixes[0], rp_no: 3}],
-    review: ["lines.1.period"], review_instructions: [], trace: lines.map((line, i) => ({old_line: i + 1, old_rp: rx.lines[i].rp_no,
+    review: [`lines.${position}.period`], review_instructions: [], trace: lines.map((line, i) => ({old_line: i + 1, old_rp: rx.lines[i].rp_no,
       original_line: i + 1, original_rp: rx.lines[i].rp_no, rp_no: line.rp_no, line_no: i + 1}))}, error: null}}};
 }
 const inquiry = {patient_id: 1, prescription_id: 7, inquiry_id: 14, version: 5, sent_prescription_version: 3,
@@ -261,24 +384,462 @@ const inquiry = {patient_id: 1, prescription_id: 7, inquiry_id: 14, version: 5, 
 
 const recheck = "pharmacy/prescription.recheck";
 const revision = "c".repeat(64), handle = "Z".repeat(32);
-function recheckResult(status) {
+function recheckResult(status, target = 4) {
   const comparable = status !== "uncomparable";
   const axes = Object.fromEntries(["packaging", "dates", "current_quantity", "old_packet_impact"].map(key =>
     [key, {status, reasons: status === "changed" ? ["inquiry_changed"] : [], propagated_from: []}]));
   return {ok: true, data: {status, comparable, revision_changed: comparable ? status === "changed" : null,
-    targets: comparable ? {4: {target_id: 4, status, axes}} : {}, groups: {}, shared_rps: {}}};
+    targets: comparable ? {[target]: {target_id: target, status, axes}} : {}, groups: {}, shared_rps: {}}};
 }
-function splitEvidence(h, rx) {
+function splitEvidence(h, rx, target = 4) {
   const reads = [];
   h.answers["hc/pharmacy/prescriptions"] = {items: [rx], previous: []};
   h.writes[recheck] = body => {
     reads.push(body);
     if (body.action === "prepare") return {ok: true, data: {status: "prepared", revision, positions: rx.lines.map((_, i) => i + 4)}};
     if (body.action === "capture") return {ok: true, data: {status: "captured", recheck_id: handle}};
-    if (body.action === "compare") return recheckResult("unchanged");
+    if (body.action === "compare") return recheckResult("unchanged", target);
     return {ok: true, data: {status: "discarded"}};
   };
   return reads;
+}
+
+async function checkEstimateWithInstruction() {
+  const estimate = /残薬から依頼日数を試算/;
+  const instruction = (status, flags = {}) => basis => {
+    basis.original_instructions = {status};
+    Object.assign(basis.effective_after_inquiry.lines[0], {regimen_changed: false, regimen_unconfirmed: false, ...flags});
+  };
+  const inquiry = {route: "prior_inquiry"};
+  const inform = {route: "review", reasons: ["medication_history_unconfirmed", "residual_condition_unconfirmed",
+    "storage_unconfirmed", "appearance_unconfirmed", "regimen_unconfirmed"]};
+  await checkDeliveryReview(inquiry, /この薬の照会状況を確認.*残薬から依頼日数を試算/s,
+    /調整の記録は見つかりません/, null, instruction("inquiry"));
+  await checkDeliveryReview(inform, /用法・用量の変更は未確認.*薬歴・残薬の状態・保管方法・外観が未確認です。.*残薬から依頼日数を試算/s,
+    /調整の記録は見つかりません|残薬の記録と処方を照合/, null, instruction("reduce_inform"));
+  await checkDeliveryReview({reasons: ["appearance_unconfirmed", "appearance_unconfirmed", "unknown"]},
+    /外観が未確認です。.*残薬の記録と処方を照合/s,
+    /薬歴・|残薬の状態・|保管方法・|外観.*外観|unknown|残薬から依頼日数を試算/s, null, instruction("reduce_inform"));
+  for (const flags of [{zero_delivery_check: true}, {delivery_conflict: true}, {double_reduction_guard: true},
+    {reasons: ["regimen_changed"]}, {reasons: ["residual_item_unconfirmed"]}, {reasons: ["unknown"]}]) {
+    await checkDeliveryReview({...inquiry, ...flags}, /確認/, estimate, null, instruction("inquiry"));
+  }
+  for (const flags of [{conflict: true}, {regimen_changed: true}, {regimen_unconfirmed: true}]) {
+    await checkDeliveryReview(inform, /確認/, estimate, null, instruction("reduce_inform", flags));
+  }
+  await checkDeliveryReview({...inform, reasons: [...inform.reasons, "name_only"]}, /確認/, estimate, null, instruction("reduce_inform"));
+}
+
+async function checkUnassignedUse() {
+  const warning = /要確認　残薬の記録と処方を照合/;
+  const prepare = flags => (basis, uses) => {
+    const line = basis.original_prescription.lines[0];
+    uses.push({line_key: null, line_no: 2, state: "recheck", cancelled_at: null, reasons: ["target_changed"],
+      prescription_id: basis.prescription_id, current_version: basis.original_prescription.version,
+      drug_system: line.code_system, drug_key: line.drug_code, ...flags(line)});
+  };
+  const guarded = {double_reduction_guard: true, reasons: []};
+  for (const use of [() => ({}), line => ({drug_system: "", drug_key: line.drug_name})]) {
+    await checkDeliveryReview(guarded, warning, /残薬から依頼日数を試算|減数に使った残薬が不明|使用記録あり/, null, prepare(use));
+  }
+  await checkDeliveryReview(guarded, /現在の交付案/, /残薬の記録と処方を照合|残薬から依頼日数を試算/, null,
+    prepare(line => ({resolved_line_key: line.line_key})));
+  for (const other of [() => ({drug_key: "690000002"}), () => ({cancelled_at: 12})])
+    await checkDeliveryReview({route: "normal"}, /調整の記録は見つかりません/, warning, null, prepare(other));
+}
+
+async function checkCourseAfterSave() {
+  const course = {started_on: "2026-11-13", ended_on: "2026-12-03", days: 21};
+  const supply = {started_on: "2026-11-20", ended_on: "2026-12-03", days: 14};
+  const choice = {status: "selected", action: "residual_first", inquiry_id: 14, inquiry_version: 5, course, supply};
+  const read = (decision, answer, expected, absent, use) => checkDeliveryReview(
+    {course_decision: decision, planned_days: course.days, started_on: course.started_on, ended_on: course.ended_on,
+      ...(answer.status === "sent" ? {double_reduction_guard: true, reasons: ["residual_item_unconfirmed"]} : {})},
+    expected, absent, null, (basis, uses) => {
+      const line = basis.original_prescription.lines[0];
+      Object.assign(line, supply);
+      if (use) uses.push({line_key: null, state: "recheck", cancelled_at: null, prescription_id: basis.prescription_id,
+        current_version: basis.original_prescription.version, drug_system: line.code_system, drug_key: line.drug_code, ...use(line)});
+      basis.inquiries = {items: [{inquiry_id: 14, ...answer}]};
+    });
+  const pending = {status: "sent", version: 5};
+  await read(choice, pending, /訂正時の選択.*残薬を先に使う.*服用全体.*2026-11-13.*今回分.*2026-11-20.*照会の反映は未記録/s,
+    /残薬から依頼日数を試算|反映の記録あり|減数に使った残薬が不明/);
+  // Correcting a different line can detach an earlier use. It still guards the product, not its old ordinal.
+  for (const use of [() => ({line_no: 2}), line => ({drug_system: "", drug_key: line.drug_name})]) {
+    await read(choice, pending, /減数に使った残薬が不明.*訂正時の選択.*照会の反映は未記録/s,
+      /残薬から依頼日数を試算|反映の記録あり/, use);
+  }
+  for (const use of [() => ({drug_key: "690000002"}), () => ({cancelled_at: 12}), () => ({line_key: "rx:7:pos:5"})]) {
+    await read(choice, pending, /訂正時の選択.*照会の反映は未記録/s, /減数に使った残薬が不明/, use);
+  }
+  await read(choice, {status: "partial", version: 6}, /一部反映の記録あり/, /照会の反映は未記録/);
+  await read(choice, {...pending, version: 7}, /減数に使った残薬が不明.*服用期間は要確認/s, /訂正時の選択/);
+  await read({...choice, supply: {...supply, ended_on: "2026-12-01"}}, pending, /服用期間は要確認/, /訂正時の選択/);
+  await read({status: "review", reason: "course_unselected"}, pending, /服用期間が未選択/, /訂正時の選択/);
+  await read({status: "review", reason: "answer_changed"}, {status: "withdrawn", version: 6},
+    /照会の回答か反映先を確認/, /訂正時の選択|照会の回答が変わっています/);
+}
+
+const careRoute = "hc/pharmacy/discharge";
+const continuationChecks = area => area.querySelectorAll("details").filter(node =>
+  /^この薬の継続を確認/.test(node.querySelector("summary")?.textContent));
+const continuationReply = (rx, through = null) => ({patient_id: 1, prescription_id: 7, version: 3,
+  position: 4, drug_name: rx.lines[0].drug_name, through, revision: "care", items: [
+    {scope: "linked", positions: [4], timing: "morning", starts_on: "2026-11-21", ends_on: "2026-11-22",
+      reasons: ["overnight"], hold: true, destination: "discharge", reference: {absence_id: 8, version: 2}}]});
+
+async function checkCorrectionContinuation() {
+  const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
+  try {
+    const rx = rxPreviousRecord(), form = h.run("rxForm")(1, rx, () => assert.fail("read only"));
+    document.body.append(form);
+    await settle();
+    button(form, "処方内容").click();
+    const [first] = form.grid.rows(), area = first.moreBox, before = form.grid.collect().lines;
+    first.openMore();
+    const load = button(area, "残薬調整を確認");
+    assert.equal(continuationChecks(area).length, 0);
+    const bad = h.answers[route] = evidence(rx);
+    bad.reconciliation.basis.original_prescription.lines[1].position = 4;
+    await load.onclick();
+    assert.equal(continuationChecks(area).length, 0);
+    h.answers[route] = evidence(rx);
+    await load.onclick();
+    assert.equal(continuationChecks(area).length, 1);
+    assert.ok(!h.reads.some(([path]) => path === careRoute));
+    const [check] = continuationChecks(area), start = h.reads.length;
+    h.answers[careRoute] = continuationReply(rx);
+    check.open = true;
+    await check.ontoggle();
+    assert.deepEqual(h.reads.slice(start), [[careRoute, {patient: 1, part: "care-transitions", prescription: 7, version: 3, position: 4}]]);
+    assert.match(content(check), /対象薬.*見本錠A 5mg（4行目）.*外泊/s);
+    assert.doesNotMatch(content(check), /見本錠B/);
+    for (const [owner, key, replacement] of [[rx, "version", 4], [h.model, "patient", 2],
+      [h.model.staff[0], "qualifications", []], [first.inputs.drug_code, "value", rx.lines[1].drug_code]]) {
+      const value = owner[key];
+      let finish;
+      h.answers[careRoute] = () => new Promise(resolve => {finish = resolve;});
+      const pending = check.ontoggle();
+      owner[key] = replacement;
+      finish(continuationReply(rx));
+      await pending;
+      assert.doesNotMatch(content(check), /外泊|対象薬|照合しています/);
+      owner[key] = value;
+    }
+    assert.deepEqual(form.grid.collect().lines, before);
+    assert.deepEqual(h.posts, []);
+  } finally {document.activeElement = prior; h.restore();}
+}
+
+async function checkResidualCourse() {
+  const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
+  const rx = rxPreviousRecord();
+  const [a, b] = rx.lines;
+  const span = (started_on, ended_on, days) => ({started_on, ended_on, days});
+  const course = span(a.started_on, a.ended_on, 28), supply = span("2026-11-27", a.ended_on, 21);
+  const short = span(a.started_on, "2026-12-10", 21);
+  const offer = {patient_id: 1, prescription_id: 7, version: 3, position: 1, drug_name: a.drug_name,
+    status: "proposed", reason: null, item_key: 8, item_version: 2, recorded_at: 1796000000, visit_date: "2026-11-19",
+    unit: "錠", remaining_quantity: 7.5, daily_quantity: 1, on_hand_days: 7, remainder_quantity: 0.5,
+    original_days: 28, requested_days: 21, revision, inquiry_id: null, inquiry_version: null, days: null,
+    periods: {residual_first: {course, supply}, shorten: {course: short, supply: short}}};
+  const reply = options => ({ok: true, data: {residual_course: {...offer, ...options}}});
+  const preview = "pharmacy/prescription.preview";
+  const form = h.run("rxForm")(1, rx, () => {}), grid = form.grid;
+  try {
+    splitEvidence(h, rx);
+    h.answers["hc/pharmacy/inquiries.of-prescription"] = {items: [{...inquiry, category: "residual"}]};
+    document.body.append(form);
+    await settle();
+    button(form, "処方内容").click();
+    const first = grid.rows()[0], before = grid.collect(), area = first.moreBox;
+    first.openMore();
+    const data = h.answers[route] = evidence(rx);
+    data.reconciliation.uses = [];
+    Object.assign(data.reconciliation.lines[0], {use_id: null, double_reduction_guard: false});
+    await button(area, "残薬調整を確認").onclick();
+    const estimate = button(area, "残薬から依頼日数を試算");
+    assert.ok(estimate);
+    h.writes[preview] = () => reply({patient_id: 2});
+    await estimate.onclick();
+    assert.doesNotMatch(content(area), /7.5錠/);
+    h.writes[preview] = () => reply();
+    await estimate.onclick();
+    assert.deepEqual(h.posts.at(-1)[1], {actor: 1, id: 7, expected_version: 3, residual_course_preview: {position: 1}});
+    assert.match(content(area), /7.5錠.*7日分.*余り0.5錠.*依頼.*21日/s);
+    assert.deepEqual(grid.collect(), before);
+    await button(area, "照会の回答から処方日数を訂正").onclick();
+    button(area, "疑義照会14で日数を入力").click();
+    const input = document.activeElement, check = button(area, "手持ちと期間を確認");
+    assert.equal(input.value, "");
+    h.type(form, "21", input);
+    let finish;
+    h.writes[preview] = () => new Promise(resolve => {finish = resolve;});
+    const answer = {inquiry_id: 14, inquiry_version: 5, days: 21};
+    const pending = check.onclick();
+    await settle();
+    h.type(form, "22", input);
+    finish(reply(answer));
+    await pending;
+    const options = () => [...area.querySelectorAll("input")].filter(field => field.type === "radio");
+    assert.equal(options().length, 0);
+    h.type(form, "21", input);
+    h.writes[preview] = () => reply({...answer, inquiry_version: 4});
+    await check.onclick();
+    assert.equal(options().length, 0);
+    h.writes[preview] = () => reply(answer);
+    await check.onclick();
+    assert.deepEqual(h.posts.at(-1)[1].residual_course_preview, {position: 1, inquiry_id: 14, expected_version: 5, days: 21});
+    assert.match(content(area), /残薬を先に使う.*服用全体.*2026-11-20.*今回分.*2026-11-27.*服用期間を短縮.*2026-12-10/s);
+    assert.equal(options().length, 2);
+    assert.ok(options().every(option => !option.checked));
+    const choose = n => {
+      options().forEach((o, i) => {o.checked = n === i;});
+      options()[n].dispatchEvent(new StubEvent("change"));
+    };
+    const periodChecks = () => continuationChecks(check.parentNode);
+    assert.equal(periodChecks().length, 0);
+    choose(1);
+    assert.ok(!h.reads.some(([path]) => path === careRoute));
+    const [checkPeriod] = periodChecks(), writes = h.posts.length;
+    h.answers[careRoute] = continuationReply(rx, short.ended_on);
+    checkPeriod.open = true;
+    await checkPeriod.ontoggle();
+    assert.deepEqual(h.reads.filter(([path]) => path === careRoute), [[careRoute,
+      {patient: 1, part: "care-transitions", prescription: 7, version: 3, position: 4, through: short.ended_on}]]);
+    assert.match(content(checkPeriod), /見本錠A 5mg（4行目）.*外泊/s);
+    assert.equal(h.posts.length, writes);
+    choose(0);
+    assert.ok(!area.contains(checkPeriod));
+    assert.doesNotMatch(content(area), /外泊/);
+    const split = splitResponse(rx), next = split.data.rp_split.plan.lines[0];
+    h.writes[preview] = () => split;
+    const compare = button(area, "変更前後を比較");
+    await compare.onclick();
+    const action = "変更した薬を別の剤に分ける";
+    assert.ok(!button(area, action), "古い開始日・終了日なしの案は採用不可");
+    Object.assign(next, supply);
+    await compare.onclick();
+    assert.deepEqual(h.posts.at(-1)[1].rp_split_preview.days_by_line,
+      [{position: 1, days: 21, course_action: "residual_first", course_revision: revision}]);
+    assert.ok(button(area, action));
+    choose(1);
+    assert.ok(!button(area, action));
+    assert.deepEqual(grid.collect(), before);
+    choose(0);
+    await compare.onclick();
+    const oldApply = button(area, action), other = grid.rows()[1];
+    other.openMore();
+    const comment = other.more.comment, original = comment.value;
+    h.type(form, "合成の変更", comment);
+    assert.ok(!grid.canSplit());
+    options()[1].focus();
+    choose(1);
+    assert.equal(options().length, 0);
+    assert.equal(document.activeElement, check);
+    assert.match(content(area), /服用期間を選択できません/);
+    assert.ok(!button(area, action));
+    h.type(form, original, comment);
+    assert.ok(grid.canSplit());
+    await oldApply.onclick();
+    assert.ok(!grid.rpSplit);
+    await compare.onclick();
+    assert.deepEqual(h.posts.at(-1)[1].rp_split_preview.days_by_line, [{position: 1, days: 21}]);
+    assert.ok(!button(area, action));
+
+    // Even when shortening is available, the record list can still reject the offered prescription.
+    for (const editing of [false, true]) {
+      let rejectCounts;
+      h.answers[route] = () => new Promise((_, reject) => {rejectCounts = reject;});
+      h.writes[preview] = () => reply({...answer, status: "review", reason: "multiple_items",
+        item_key: null, item_version: null, requested_days: null, periods: {shorten: offer.periods.shorten}});
+      const waiting = check.onclick();
+      await settle();
+      assert.match(content(area), /手持ちと処方を照合しています/);
+      assert.equal(options().length, 0);
+      // An ordinary split without a period can still be compared while the lookup is pending.
+      h.writes[preview] = () => splitResponse(rx);
+      await compare.onclick();
+      assert.deepEqual(h.posts.at(-1)[1].rp_split_preview.days_by_line, [{position: 1, days: 21}]);
+      const pendingApply = button(area, action);
+      assert.ok(pendingApply);
+      if (editing) {
+        h.type(form, "合成の変更中", comment);
+        assert.ok(!grid.canSplit());
+      }
+      rejectCounts(new Error("offline"));
+      await waiting;
+      if (editing) h.type(form, original, comment);
+      assert.ok(grid.canSplit());
+      assert.match(content(area), /処方・残薬・回答を照合できません/);
+      assert.equal(options().length, 0);
+      assert.ok(!button(area, action));
+      await pendingApply.onclick();
+      assert.ok(!grid.rpSplit);
+      assert.equal(input.value, "21");
+      assert.deepEqual(grid.collect(), before);
+    }
+
+    h.answers[route] = data;
+    h.writes[preview] = () => reply(answer);
+    await check.onclick();
+    assert.ok(options().every(option => !option.checked));
+    choose(0);
+    h.writes[preview] = () => split;
+    await compare.onclick();
+    await button(area, action).onclick();
+    assert.equal(grid.rpSplit.days_by_line[0].course_action, "residual_first");
+    const review = grid.splitEvidence.review();
+    assert.equal(review.length, 1);
+    assert.equal(review[0][0], "訂正元の1行目 " + a.drug_name);
+    assert.match(review[0][1], /残薬を先に使う.*服用全体.*2026-11-20.*今回分.*2026-11-27/);
+    const [one, two] = grid.collect().lines;
+    assert.equal(one.started_on, supply.started_on);
+    assert.equal(one.ended_on, supply.ended_on);
+    assert.equal(two.started_on, b.started_on);
+    assert.equal(two.days, b.days);
+    button(form, "剤の分離を戻す").click();
+    assert.equal(grid.splitEvidence.review().length, 0);
+    assert.deepEqual(grid.collect(), before);
+    assert.equal(grid.rpSplit, undefined);
+  } finally {
+    form.remove();
+    document.activeElement = prior;
+    h.restore();
+  }
+}
+
+async function checkProposalCourse() {
+  const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
+  const rx = rxPreviousRecord(), drug = rx.lines[1], form = h.run("rxForm")(1, rx, () => {}), grid = form.grid;
+  const path = "hc/pharmacy/inquiries.of-prescription", preview = "pharmacy/prescription.preview";
+  const proposal = {...inquiry, kind: "proposal", category: "residual", target_drug: drug.drug_name,
+    content: "見本錠Bの処方日数を確認", answer: "見本錠Bのみ21日分に短縮"};
+  const short = {started_on: drug.started_on, ended_on: "2026-12-10", days: 21};
+  const stock = {candidate_lines: [2], drug_name: drug.drug_name, drug_code: drug.drug_code, code_system: drug.code_system,
+    unit: "錠", version: 2, reuse: true, visit_date: "2026-11-19", recorded_at: 1796000000, reasons: []};
+  const counts = [{...stock, item_key: 8, remaining: 3}, {...stock, item_key: 9, remaining: 7}];
+  const request = {position: 2, inquiry_id: 14, expected_version: 5, days: 21};
+  const selected = {position: 2, days: 21, course_action: "shorten", course_revision: "d".repeat(64), item_key: 9};
+  const split = {inquiry_id: 14, expected_version: 5, days_by_line: [selected]};
+  const plan = splitResponse(rx, 2);
+  Object.assign(plan.data.rp_split.plan.lines[1], short);
+  plan.data.rp_split.plan.review = [];
+  const offer = {patient_id: 1, prescription_id: 7, version: 3, position: 2, drug_name: drug.drug_name, original_days: 28,
+    inquiry_id: 14, inquiry_version: 5, days: 21, unit: "錠", daily_quantity: 1, periods: {shorten: {course: short, supply: short}}};
+  const multiple = {...offer, status: "review", reason: "multiple_items", item_key: null, item_version: null,
+    requested_days: null, revision};
+  const chosen = {...offer, status: "proposed", reason: null, item_key: 9, item_version: 2, visit_date: stock.visit_date,
+    recorded_at: stock.recorded_at, remaining_quantity: 7, on_hand_days: 7, remainder_quantity: 0, requested_days: 21,
+    revision: selected.course_revision, periods: {...offer.periods, residual_first: {
+      course: {started_on: drug.started_on, ended_on: drug.ended_on, days: 28},
+      supply: {started_on: "2026-11-27", ended_on: drug.ended_on, days: 21}}}};
+  try {
+    const checks = splitEvidence(h, rx, 5);
+    h.answers[path] = {items: [proposal]};
+    const stockEvidence = source => {
+      const data = evidence(source);
+      data.counts = counts;
+      data.reconciliation.uses = [];
+      Object.assign(data.reconciliation.lines[0], {use_id: null, double_reduction_guard: false});
+      return data;
+    };
+    h.answers[route] = stockEvidence(rx);
+    h.writes[preview] = body => body.rp_split_preview ? plan : body.residual_course_preview ?
+      {ok: true, data: {residual_course: body.residual_course_preview.item_key ? chosen : multiple}} : rxChecked(body);
+    document.body.append(form);
+    await settle();
+    button(form, "処方内容").click();
+    const row = grid.rows()[1], area = row.moreBox, before = grid.collect();
+    row.openMore();
+    const load = button(area, "照会の回答から処方日数を訂正"), action = "変更した薬を別の剤に分ける";
+    const compare = async () => {
+      await load.onclick();
+      button(area, "処方提案14で日数を入力").click();
+      const fields = area.querySelectorAll("input").filter(i => i.inputMode === "numeric" && i.autocomplete === "off");
+      assert.equal(fields.length, 2);
+      h.type(form, "21", fields[1]);
+      await area.querySelectorAll("button").filter(b => b.textContent === "手持ちと期間を確認")[1].onclick();
+      assert.deepEqual(h.posts.at(-1)[1].residual_course_preview, request);
+      const options = area.querySelectorAll("button").filter(b => /錠で試算$/.test(b.textContent));
+      assert.equal(options.length, 2);
+      await options.find(b => /7錠で試算$/.test(b.textContent)).onclick();
+      assert.deepEqual(h.posts.at(-1)[1].residual_course_preview, {...request, item_key: 9});
+      const radio = area.querySelectorAll("input").find(i => i.type === "radio" && i.value === "shorten");
+      assert.equal(radio.checked, false);
+      radio.checked = true;
+      radio.dispatchEvent(new StubEvent("change"));
+      await button(area, "変更前後を比較").onclick();
+      assert.deepEqual(h.posts.at(-1)[1].rp_split_preview, split);
+      assert.match(content(area), /変更前 → 変更後.*期間変更なし.*服用期間を短縮.*今回分.*2026-12-10/s);
+      assert.deepEqual(grid.collect(), before);
+      return {input: fields[1], apply: button(area, action)};
+    };
+    const paused = await compare();
+    form.entryVisibility(true);
+    await form.entryVisibility(false);
+    assert.ok(area.contains(paused.input));
+    assert.equal(paused.input.value, "21");
+    assert.match(content(area), /入力した日数は未反映/);
+    assert.doesNotMatch(content(area), /見本錠Bのみ21日分に短縮|手持ち7錠|服用期間を短縮|変更前 → 変更後/);
+    assert.ok(!button(area, action) && !area.querySelectorAll("input").some(i => i.type === "radio"));
+    await paused.apply.onclick();
+    assert.deepEqual(checks.map(c => c.action), ["prepare"]);
+    const first = await compare();
+    await first.apply.onclick();
+    assert.deepEqual(checks.at(-1).targets, [{position: 5, sources: ["inquiries"]}]);
+    button(form, "剤の分離を戻す").click();
+    assert.equal(checks.at(-1).action, "discard");
+    assert.deepEqual(grid.collect(), before);
+    assert.ok(!grid.rpSplit);
+    chosen.revision = selected.course_revision = "e".repeat(64);
+    const again = await compare();
+    await again.apply.onclick();
+    assert.deepEqual(checks.slice(-2).map(c => c.action), ["prepare", "capture"]);
+    delete h.writes[preview];
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.updated().length, 1);
+    const saved = h.updated()[0][1];
+    assert.deepEqual(h.posts.find(([, body]) => body.values && body.rp_split)?.[1].rp_split, split);
+    assert.deepEqual(saved.rp_split, split);
+    assert.deepEqual(checks.slice(-2).map(c => c.action), ["compare", "discard"]);
+    assert.deepEqual(saved.values.lines[0], structuredClone(before.lines[0]));
+    assert.deepEqual(saved.values.lines[1], {...structuredClone(before.lines[1]), ...short, rp_no: 2});
+    assert.ok(!h.posts.some(([p]) => /residual|inquiry/.test(p)));
+    const source = grid.viewSource(), posts = h.posts.length;
+    assert.equal(source.version, 4);
+    const latest = h.answers[route] = stockEvidence(source);
+    Object.assign(latest.reconciliation.lines[1], {planned_days: 21, started_on: short.started_on, ended_on: short.ended_on,
+      double_reduction_guard: true, reasons: ["residual_item_unconfirmed"], course_decision: {status: "selected",
+        action: "shorten", inquiry_id: 14, inquiry_version: 5, course: short, supply: short, item_key: 9, item_version: 2}});
+    latest.reconciliation.basis.inquiries = {items: [{inquiry_id: 14, version: 5, status: "sent"}]};
+    button(form, "処方内容").click();
+    const current = grid.rows()[1];
+    current.openMore();
+    await button(current.moreBox, "残薬調整を確認").onclick();
+    assert.match(content(current.moreBox), /訂正時の選択.*服用期間を短縮.*服用全体.*2026-12-10.*今回分.*2026-12-10.*現在の交付案.*21日分/s);
+    assert.doesNotMatch(content(current.moreBox), /残薬から依頼日数を試算|交付案.*14日分|使用記録あり/);
+    const detail = current.moreBox.querySelectorAll("details").find(d => /照会14の内容/.test(content(d.querySelector("summary"))));
+    detail.open = true;
+    const answer = {...proposal, target_current_version: 4};
+    h.answers[path] = {items: [answer]};
+    await detail.ontoggle();
+    assert.deepEqual(h.reads.at(-1), [path, {patient: 1, prescription: 7, id: 14}]);
+    assert.match(content(detail), /処方提案.*見本錠Bのみ21日分に短縮/s);
+    assert.equal(detail.querySelectorAll("button").length, 0);
+    for (const change of [{version: 6}, {target_current_version: 3}, {category: "other"}, {patient_id: 2}]) {
+      h.answers[path] = {items: [{...answer, ...change}]};
+      await detail.ontoggle();
+      assert.doesNotMatch(content(detail), /見本錠Bのみ21日分に短縮/);
+    }
+    assert.equal(h.posts.length, posts);
+  } finally {
+    form.remove();
+    document.activeElement = prior;
+    h.restore();
+  }
 }
 
 async function checkSplit() {
@@ -1671,6 +2232,17 @@ async function checkScheduleEvidence() {
 }
 
 module.exports = [whenPharmacy(collected("1783 残薬の使用・交付案と照会後の日数の試算を区別", checkScheduleEvidence)),
+  whenPharmacy(collected("N02 訂正元の保存行を確認後に継続を照合し、権限・患者・版・薬の変更で破棄", checkCorrectionContinuation)),
+  whenPharmacy(collected("残薬の照会と訪問記録を必要なときだけ版を照合して読む", checkResidualReferences)),
+  whenPharmacy(collected("残薬の非交付と未知の理由をそれぞれ残す", () =>
+    checkDeliveryReview({route: "prior_inquiry", reasons: ["zero_delivery", "new_reason"], not_dispensed: true},
+      /非交付の記録.*残薬の記録と処方を照合/s, /見つかりません|new_reason|交付ゼロの可能性/))),
+  whenPharmacy(collected("残薬の交付ゼロの疑いから照会を確認し、非交付と断定しない", () =>
+    checkDeliveryReview({route: "prior_inquiry", reasons: ["zero_delivery"], zero_delivery_check: true, double_reduction_guard: true},
+      /交付ゼロの可能性.*照会/s, /非交付の記録|見つかりません|日数を試算/))),
+  whenPharmacy(collected("交付案が変わらなくても交付・非交付の競合を区別する", () =>
+    checkDeliveryReview({reasons: ["delivery_conflict"], delivery_conflict: true, double_reduction_guard: true},
+      /交付と非交付の記録が一致しません/, /交付ゼロの可能性|見つかりません|日数を試算/))),
   whenPharmacy(collected("1880 服用期間の確定で内訳を新版に結び直し、確定前の遅延応答を破棄", checkEvidenceAfterPeriod)),
   whenPharmacy(collected("1880 訂正保存後は新版の残薬を照合し、旧版の操作と剤分離を使わない", checkEvidenceAfterCorrection)),
   whenPharmacy(collected("採用した回答だけを復帰時と保存直前に照合し、古い応答を使わない", checkResumeEvidence)),
@@ -1679,5 +2251,10 @@ module.exports = [whenPharmacy(collected("1783 残薬の使用・交付案と照
   whenPharmacy(collected("表示しただけの残薬は再採用せず、別の薬の未反映の粉砕と文字変換を残す", checkPassiveStockOnResume)),
   whenPharmacy(collected("剤を分けるとき、混合と薬の変更の両端を元の行に結び付ける", checkSplitOrder)),
   whenPharmacy(collected("剤の比較・分離・取消で入力途中の日付を残す", checkSplitPartialDate)),
+  whenPharmacy(collected("1865 処方提案で下段の残薬を選び、中断と取消を経て短縮した期間と根拠を再表示", checkProposalCourse)),
+  whenPharmacy(collected("残薬の日数案は未採用で開き、回答と期間が合う薬だけに反映して取り消せる", checkResidualCourse)),
+  whenPharmacy(collected("処方せんの指示による確認を残し、照会前の残薬の試算と再減算の防止を分ける", checkEstimateWithInstruction)),
+  whenPharmacy(collected("別の薬を訂正して旧版の残薬使用を照合できないとき、対象の薬だけに照合を促す", checkUnassignedUse)),
+  whenPharmacy(collected("訂正後も同じ薬の期間と照会の版を照合し、未選択や不一致は要確認にする", checkCourseAfterSave)),
   whenPharmacy(collected("回答と薬別の日数を比較した後だけ剤を分け、取消と訂正で版を保持", checkSplit)),
   whenPharmacy(collected("訂正元の薬だけに残薬調整と根拠を表示し、取消・別版・遅延で旧値を残さない", checkEvidence))];

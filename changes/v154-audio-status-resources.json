@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "音声処理のホスト資源に計測状態を表示する",
+  "summary": "音声処理の稼働状況で、ホスト資源の計測済み・一部未測定・古い観測値・未測定を見出しで確認できます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "表示だけの修正です。計測や録音の設定は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/audio_ops.js",
+    "tests/views/local_chat_dom/suites/audio_ops.js"
+  ]
+}

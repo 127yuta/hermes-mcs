@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "中断後の開始日への移動を処方の再照合まで待つ",
+  "summary": "処方の訂正中に画面を離れたときは、同じ版を確認できるまで「開始日へ」を使えなくしました。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "別の職員が訂正した処方と取り消された処方は、元の行へ移動できません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom/suites/rx_review.js"
+  ]
+}

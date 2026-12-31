@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "継続照合で選んだ処方行の薬名を区別",
+  "summary": "退院明細と処方の薬名が違う場合に備え、継続照合で選んだ処方行の薬名を確認できるようにしました。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "患者の閲覧範囲、処方の版、保存された行番号を確認してから、その行の薬名だけを照合結果に含めます。行番号を指定しない取得は従来どおりです。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_care_transitions.py",
+    "tests/homecare/test_pharmacy_care_transitions.py"
+  ]
+}

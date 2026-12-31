@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "登録内容の読込中に職員が替わっても開いた業務の種類を保つ",
+  "summary": "患者の登録内容を読み込んでいる間に職員を替えても、訪問記録や報告書から開いた場合はその欄を新しい職員の条件で読み直します。前の職員の訪問選択や報告書の入力内容は引き継ぎません。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "業務別の読取りに対応すると宣言したモジュールでは、起動時に業務の種類と職員の指定を受け取れるか確認します。従来の読取りに必要な条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "tests/views/local_chat_dom/suites/plan_recheck.js",
+    "mcs/homecare/core/homecare_module_hooks.py",
+    "tests/homecare/test_patient_initial_reads.py"
+  ]
+}

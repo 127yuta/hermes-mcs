@@ -671,7 +671,7 @@ function rxChangeNavigation(form, context, navigation) {
     const line = (name, items) => {
       if (items.length) host.append(el("strong", name), el("div", null, "", items));
     };
-    const state = {not_fetched: "未取得", loading: "照合中", failed: "取得失敗"};
+    const state = {not_fetched: acquisitionLabel("not_fetched"), loading: "照合中", failed: acquisitionLabel("fetch_failed")};
     if (Object.hasOwn(state, result.status)) {
       line("調剤・服用", [el("span", state[result.status], "hc-quiet")]);
       return;
@@ -1203,15 +1203,38 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   // Keep all validation results, but visit the required field before a
   // confirmation that cannot yet be performed.
   const available = issue => !issue.input.rxPrerequisite?.();
-  const issueFor = ref => issues.find(issue => rxSameReference(issue.ref, ref));
-  const destination = reverse => {
+  const issueFor = (ref, items = issues) => items.find(issue => rxSameReference(issue.ref, ref));
+  const destination = (reverse, items = issues) => {
     if (cursor?.edition()) {
       for (const ref of reverse ? cursor.before : cursor.after) {
-        const hit = issueFor(ref);
+        const hit = issueFor(ref, items);
         if (hit && available(hit)) return hit;
       }
     }
-    return reverse ? issues.findLast(available) : issues.find(available);
+    return reverse ? items.findLast(available) : items.find(available);
+  };
+  const fieldName = issue => issue && (issue.pharmacistTarget || issue.input.dateName ||
+    issue.input.rxFieldName || issue.recheck && "再確認");
+  const placeName = issue => [issue.prefix?.trim(), fieldName(issue) || issue.input.getAttribute("aria-label") ||
+    issue.input.closest("label")?.querySelector("span")?.textContent || "要入力の欄"].filter(Boolean).join("　");
+  // This paragraph is attached only while validation is holding the whole comparison.
+  // Following F8 changes its destination even when there has been no new edit.
+  const held = el("p", null, "hc-quiet");
+  const comparisonHint = (items, target = destination(false, items)) => {
+    const {corrections} = issueCounts(items);
+    const editing = blockingInput();
+    const reason = corrections ? "比較を保留しています。確定権限のある薬剤師に訂正を依頼してください。" :
+      "必要な欄を入力すると、前回との違いが表示されます。";
+    if (editing) {
+      const action = editing === grid.bulkDays ? "「日数を反映」か「一括入力をやめる」を選んでください。" :
+        "編集中の指示を反映するか、「やめる」を選んでください。";
+      held.textContent = (corrections ? reason : "比較を保留しています。") + action;
+      return held;
+    }
+    const input = target?.pharmacistTarget && items.find(item => !item.pharmacistTarget && available(item));
+    const next = target ? "次の確認先は" + placeName(target) + "（F8）です。" : "";
+    held.textContent = reason + next + (input ? placeName(input) + "も確認してください。" : "");
+    return held;
   };
   const title = ({input, prefix, text}, labelled = false) => {
     // A numbered caption already identifies the field. Keep its dose comparison or supplement type.
@@ -1221,12 +1244,11 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   };
   const label = () => {
     const targets = [destination(true), destination(false)];
+    if (held.parentNode && issues.length) comparisonHint(issues, targets[1]);
     const shared = targets[0] === targets[1];
     const correctionPair = !shared && targets.some(issue => issue.pharmacistTarget);
-    const fieldName = issue => issue && (issue.pharmacistTarget || issue.input.dateName ||
-      issue.input.rxFieldName || issue.recheck && "再確認" || correctionPair && "要入力");
     const fieldBase = issue => issue?.input.rxFieldBase || fieldName(issue);
-    const names = targets.map(fieldName);
+    const names = targets.map(issue => fieldName(issue) || correctionPair && "要入力");
     // With one destination, distinguish it from the current field only while both are actionable.
     const other = shared ? cursor?.edition() && issueFor(cursor.ref) : targets[0];
     const base = fieldBase(targets[1]);
@@ -1259,8 +1281,9 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
   // A pending edit is never replaced by navigation. An untouched instruction
   // opened by this very tour may stay open while visiting a line field.
   const pending = () => grid.prepInput || grid.instructionInput || grid.bulkDays;
-  const ready = target => navigation.ready() && [grid.prepInput, grid.instructionInput, grid.bulkDays]
-    .every(input => !input || input === untouched || input === target);
+  const blockingInput = target => [grid.prepInput, grid.instructionInput, grid.bulkDays]
+    .find(input => input && input !== untouched && input !== target);
+  const ready = target => navigation.ready() && !blockingInput(target);
   const focus = (issue, trigger, origin, reverse = false) => {
     if (!issue || trigger && problems.linkFor(issue.input) !== trigger) return;
     let index = currentIssues().findIndex(entry => rxSameReference(entry.ref, issue.ref));
@@ -1303,6 +1326,7 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     if (navigation.arriving(target)) return;
     const index = issues.findIndex(issue => issue.input === target);
     if (index >= 0) {remember(index); label();}
+    else if (held.parentNode && issues.length && target === grid.bulkDays) comparisonHint(issues);
   };
   form.addEventListener("focusin", track);
   grid.instructionTargetsChanged = () => {untouched = null;};
@@ -1384,5 +1408,5 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     comparison = source = null;
   };
   const disable = value => {for (const {button} of controls) button.disabled = value;};
-  return {refresh, key, review, place, reset, disable, removeComparison, focus, ready, currentIssues, issueCounts, watchIssues};
+  return {refresh, key, review, place, reset, disable, removeComparison, focus, ready, currentIssues, issueCounts, comparisonHint, watchIssues};
 }

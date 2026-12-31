@@ -75,6 +75,77 @@ async function checkIssueHistory() {
   } finally {h.restore();}
 }
 
+async function checkSheetPaperReads() {
+  const h = rxWorkspaceHarness(), route = "hc/pharmacy/prescriptions";
+  const paperRow = (prescription_id, issued_on) => rxPreviousRecord({prescription_id, issued_on, version: 2,
+    paper_origin: {version: 1, trace: null}, rp_numbers: [1], prep_groups: [], mixes: [],
+    lines: [rxElectronicLine("合成錠", {timings: ["morning"], started_on: issued_on, days: 7})]});
+  const prescriptions = [paperRow(8, "2026-11-19"), paperRow(7, "2026-11-18")];
+  h.answers[route] = ({id, part, on}) => {
+    const rx = prescriptions.find(item => item.prescription_id === id);
+    const {patient_id, prescription_id, version} = rx, header = {patient_id, prescription_id, version};
+    if (part === "medication-changes") return {...header, current_version: version, on, historical: false, voided: false,
+      events: [], withdrawals: [], lines: [{prescription_id, version, position: 1, line: rx.lines[0]}]};
+    const {dosage, direction, ...line} = rx.lines[0];
+    const lines = [{...line, ...dosage, position: 1, form: direction.form, usage_code: direction.code}];
+    return {items: [{...rx, three_layer: {layers: {paper_origin: {present: true, lines},
+      registered: {present: true, header, lines}}}}], more: false};
+  };
+  const reads = () => h.reads.splice(0).filter(([kind]) => kind === route).map(([, p]) => [p.id, p.part || "paper"]);
+  const comparison = row => row.querySelector(".rx-med-details");
+  let sheet;
+  const draw = async () => {
+    const state = sheet && h.run("sheetDetailsState")(sheet);
+    sheet?.remove();
+    sheet = h.model.modules.pharmacy.sheet({label: "最近の処方", prescriptions}, () => h.run("el")("button"));
+    document.body.append(sheet);
+    if (state) h.run("restoreSheetDetails")(sheet, state);
+    // The browser dispatches these after the synchronous restoration, including the initial open.
+    for (const row of sheet.querySelectorAll(".rx-record")) {
+      if (row.open) row.ontoggle();
+      if (comparison(row)?.open) await comparison(row).ontoggle();
+    }
+    await settle();
+    return sheet.querySelectorAll(".rx-record");
+  };
+  try {
+    let [latest, older] = await draw();
+    assert.deepEqual([latest.open, older.open], [true, false]);
+    assert.ok(latest.querySelector(".rx-three-layer"));
+    assert.deepEqual(reads(), [[8, "paper"]]);
+    latest.open = false;
+    latest.ontoggle();
+    older.open = true;
+    older.ontoggle();
+    comparison(older).open = true;
+    await comparison(older).ontoggle();
+    await settle();
+    assert.deepEqual(reads(), [[7, "paper"], [7, "medication-changes"]]);
+    [latest, older] = await draw();
+    assert.deepEqual([latest.open, older.open, comparison(older).open], [false, true, true]);
+    assert.ok(older.querySelector(".rx-three-layer"));
+    assert.ok(comparison(older).querySelector(".rx-med-fields"));
+    assert.match(content(comparison(older)), /処方7・第2版/);
+    assert.deepEqual(reads(), [[7, "paper"], [7, "medication-changes"]]);
+    older.open = false;
+    older.ontoggle();
+    [latest, older] = await draw();
+    assert.deepEqual([latest.open, older.open], [false, false]);
+    assert.deepEqual(reads(), [], "a hidden comparison and a closed latest paper row cost no reads");
+    latest.open = true;
+    latest.ontoggle();
+    await settle();
+    assert.ok(latest.querySelector(".rx-three-layer"));
+    assert.deepEqual(reads(), [[8, "paper"]]);
+    const pending = h.run("rxSheetEntry")(prescriptions[0], true);
+    sheet.append(pending);
+    h.model.actor = 2;
+    pending.ontoggle();
+    assert.deepEqual(reads(), [], "a queued initial toggle cannot fetch for another operator");
+    assert.equal(h.posts.length, 0);
+  } finally {sheet?.remove(); h.restore();}
+}
+
 async function checkInjectionReview() {
   const h = rxWorkspaceHarness({pharmacist: true});
   const quantity = (amount, meaning) => ({amount, unit: "単位", basis: "potency", meaning});
@@ -134,5 +205,6 @@ function checkLegacyIssueHistory() {
 }
 
 module.exports = [whenPharmacy(collected("checkInjectionReview", checkInjectionReview)),
+  whenPharmacy(collected("V5-08 checkSheetPaperReads", checkSheetPaperReads)),
   whenPharmacy(collected("1608 checkIssueHistory", checkIssueHistory)),
   whenPharmacy(collected("1608 checkLegacyIssueHistory", checkLegacyIssueHistory))];

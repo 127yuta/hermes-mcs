@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 
@@ -24,6 +25,7 @@ if str(ROOT / "mcs") not in sys.path:
     sys.path.insert(0, str(ROOT / "mcs"))
 import _mcs_path  # noqa: E402,F401
 
+import homecare_api  # noqa: E402
 import homecare_audio as audio  # noqa: E402
 import homecare_audio_consent as consent  # noqa: E402
 import homecare_audio_manager as manager  # noqa: E402
@@ -38,6 +40,8 @@ import homecare_modules  # noqa: E402
 import homecare_records as records  # noqa: E402
 import homecare_schema_contract as schema_contract  # noqa: E402
 import homecare_store as store  # noqa: E402
+import homecare_team as team  # noqa: E402
+import local_chat_homecare as http  # noqa: E402
 import homecare_transcript_curation as curation  # noqa: E402
 import homecare_transcription as transcription  # noqa: E402
 import homecare_transcription_engine as engine  # noqa: E402
@@ -719,6 +723,7 @@ def test_audio_manager_list_detail_scope_restored_and_offsite(tmp_path):
             },
         )
 
+        team.assign(db, reg, p1, admin, "pharmacy.primary_pharmacist", expected_assignments=[], actor=admin)
         audit_count_before_manager = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
         # 全体一覧（allowed=None）
         all_res = manager.list_recordings(
@@ -737,6 +742,31 @@ def test_audio_manager_list_detail_scope_restored_and_offsite(tmp_path):
         assert scoped["counts"]["total"] == 2
         assert scoped["counts"]["visit"] == 1 and scoped["counts"]["meeting"] == 1
         assert {item["patient_id"] for item in scoped["items"]} == {p1}
+
+        def recordings(query, *, allowed=None, headers=()):
+            params = http._read_params("audio-recordings", query, search_headers=headers)
+            return homecare_api.read(db, "audio-recordings", params, allowed=allowed, registry=reg,
+                                     actor_context=_session(admin))
+
+        mine = f"scope=mine&actor={admin}&limit=1&search=1"
+        first = recordings(mine, headers=[quote("花子")])
+        second = recordings(mine + "&offset=1", headers=[quote("花子")])
+        assert first["matched"] == second["matched"] == first["counts"]["total"] == 2
+        assert first["more"] and not second["more"]
+        assert first["items"][0]["audio_id"] != second["items"][0]["audio_id"]
+        assert {r["patient_id"] for r in first["items"] + second["items"]} == {p1}
+        filtered = recordings(mine, headers=[quote("次郎")])
+        assert filtered["matched"] == 0 and filtered["counts"]["total"] == 2
+        empty = recordings(mine, allowed={202}, headers=[quote("合成")])
+        assert empty["matched"] == empty["counts"]["total"] == 0 and not empty["items"]
+        assert recordings(f"scope=person:{p2}&q={quote('次郎')}")["matched"] == 1
+        for query in ["scope=mine", "scope=unknown", "search=1", "patient_scope=mine"]:
+            with pytest.raises(ValueError):
+                recordings(query)
+        for query, headers in [("search=1&q=x", ["y"]), ("search=1", ["x", "y"]),
+                               ("search=1", ["%zz"]), ("search=1", [""]), ("search=0", ["x"])]:
+            with pytest.raises(ValueError):
+                recordings(query, headers=headers)
 
         # context / query 絞り込み
         only_meetings = manager.list_recordings(

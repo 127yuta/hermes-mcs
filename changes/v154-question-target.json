@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "聞き残しの回答先が変わったら、記録前に選び直せるように修正",
+  "summary": "ほかの職員が先に回答したときは、書きかけのメモを残し、記録先を選び直すまで保存を止めます。別の質問の連絡記録を照合結果として表示しません。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "一緒に回答する質問の元訪問が1つでも取り消されていれば、どの質問にも回答を記録しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_transcript_followup.js",
+    "tests/views/local_chat_dom/suites/pharmacy_transcript_followup.js",
+    "mcs/homecare/pharmacy/pharmacy_transcript_followup.py",
+    "tests/homecare/test_visit_audio_followup_links.py"
+  ]
+}

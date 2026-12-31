@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "患者名を読める幅で表示し、チャットで画面の向きを変えた後も操作を続けられるようにした",
+  "summary": "読み方や生年月日が収まらないときも、見出しに収まる氏名は末尾まで読めます。MCSチャットで見出しの全文を開いたまま画面の幅を狭めると、隠れる列の全文表示が閉じ、表示中の列から操作を続けられます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "氏名を省略せずに表示している場合も、読み方や生年月日が途中で切れるときは、見出しから全文を開けます。",
+    "画面の幅を変えても、表示を続ける列では開いた見出しをそのまま読めます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/style.css",
+    "mcs/views/local_chat/chat.js",
+    "tests/views/local_chat_dom/suites/chat_focus.js",
+    "tests/views/local_chat_dom/suites/today_board.js"
+  ]
+}

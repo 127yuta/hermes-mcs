@@ -1414,20 +1414,42 @@ def _make_prebinding_legacy(ledger, reservation):
                 (kind, reservation['reservation_id']))
 
 
-def test_prebinding_semantic_success_is_migration_evidence_not_duplicate_proof(tmp_path, monkeypatch):
-    # Keep both sides of the old charge in the same accounting window across the migration.
-    boundary = cloud_request_guard.SEMANTIC_MEMBER_BINDING_START_EPOCH
-    now = boundary - 1
+@pytest.mark.parametrize('age_seconds', [2, 60 * 86400, 62 * 86400])
+def test_prebinding_semantic_success_is_migration_evidence_not_duplicate_proof(tmp_path, monkeypatch, age_seconds):
+    # Keep the late result inside the accounting retention window, independent of the test date.
+    stamp = cloud_request_guard.SEMANTIC_MEMBER_BINDING_START_EPOCH - 1
+    now = stamp
     monkeypatch.setattr(time, 'time', lambda: now)
+    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         previous = _reserve(ledger, 'synthetic prompt', unit='semantic:1:abc123', owner={})
+        now = stamp + age_seconds
         _settled_success(ledger, previous)
         _make_prebinding_legacy(ledger, previous)
-        now = boundary + 1
         current = _reserve(ledger, 'synthetic prompt', unit='semantic:2:current',
                            owner=_semantic_owner('new-generation'))
         assert current['owner']['semantic_generation'] == 'new-generation'
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
+
+
+def test_a_prebinding_receipt_outside_retention_cannot_settle_a_recent_result(tmp_path, monkeypatch):
+    stamp = cloud_request_guard.SEMANTIC_MEMBER_BINDING_START_EPOCH - 1
+    now = stamp
+    monkeypatch.setattr(time, 'time', lambda: now)
+    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
+    with closing(_db(tmp_path)) as ledger:
+        previous = _reserve(ledger, 'synthetic prompt', unit='semantic:1:abc123', owner={})
+        # Settle while the reservation is valid, then let only the reservation expire.
+        now = stamp + 62 * 86400
+        _settled_success(ledger, previous)
+        _make_prebinding_legacy(ledger, previous)
+        now += 1
+        with pytest.raises(anthropic_client.AnthropicError) as caught:
+            _reserve(ledger, 'synthetic prompt', unit='semantic:2:current',
+                     owner=_semantic_owner('new-generation'))
+        assert caught.value.kind == 'pricing_unverified'
+        assert len(ledger.artifacts('cloud_usage_reserve')) == 1
+        assert len(ledger.artifacts('cloud_usage_result')) == 1
 
 
 def test_postbinding_unbound_semantic_success_still_blocks_duplicate_send(tmp_path, monkeypatch):

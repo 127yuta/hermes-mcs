@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "聞き残しの再送競合後に未保存を確かめて対象を選び直す",
+  "summary": "聞き残しへの回答を再送したときに別の更新と重なった場合、同じ操作番号で未保存を確認すると、メモを残したまま最新の質問から対象を選び直せます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "保存済みなら記録を表示します。照会できないときや別の操作番号が返ったときは再送しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_transcript_followup.js",
+    "tests/views/local_chat_dom/suites/pharmacy_transcript_followup.js"
+  ]
+}

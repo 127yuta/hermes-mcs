@@ -119,8 +119,10 @@ function roundForm(facility, reload = () => showFacilities(facility.facility_id,
       review: {title: "巡回の登録を確認", fields, controls, accept: `${chosen.length}人の巡回を登録`},
       onResult: data => {
         clearDraft(); save.controls.disabled = true;
-        const open = el("button", "この日の訪問を見る", "button", {type: "button",
-          onclick: () => setScreen("visits", {date: values.round_date})});
+        const round = data.record, own = Number.isSafeInteger(round?.round_id) && round.facility_id === facility.facility_id &&
+          round.round_date === values.round_date;
+        const open = el("button", own ? "登録した巡回を見る" : "この日の訪問を見る", "button", {type: "button",
+          onclick: () => own ? openFacilityRound(facility, round, "plan") : setScreen("visits", {date: values.round_date})});
         save.message.append(el("p", `${chosen.length}人の巡回を登録しました。${roundNotes(data)}`), open,
           el("button", "別の巡回を登録", "text-button", {type: "button", onclick: reload}));
         save.message.focus();

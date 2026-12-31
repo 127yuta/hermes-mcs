@@ -296,6 +296,10 @@ class CareTransitions(TestCase):
         self.assertTrue(all(item["hold"] for item in _with(result, "discharged")))
         self.assertEqual(_with(result, "hospital")[0]["positions"], [1, 2, 3])
         self.assertFalse(self.read(rx, position=4)["items"])
+        # Without a proposed end every course is held, but one row still names only itself.
+        one = self.read(rx, position=2, through="")
+        self.assertEqual({tuple(item["positions"]) for item in one["items"]}, {(2,)})
+        self.assertEqual({item["destination"] for item in _with(one, "proposed_end_unknown")}, {"prescriptions"})
         self.assertEqual([r["ended_on"] for r in prescriptions.prescription(self.db, rx["prescription_id"])["lines"]],
                          ["2027-01-14"] * 4)
 
@@ -1498,6 +1502,19 @@ class CareTransitions(TestCase):
             self.assertIn("patient", _read_params(route, "patient=1&" + fields))
         with self.assertRaisesRegex(ValueError, "bad_arguments"):
             _read_params(route, query + "&version=8")
+
+    def test_only_a_selected_stored_position_names_its_drug(self):
+        rx = self.issue(_drug(), _drug(2), _drug(3))
+        self.assertNotIn("drug_name", self.read(rx))
+        second = self.read(rx, position=2)
+        self.assertEqual(second["drug_name"], "合成薬2")
+        self.assertNotIn("合成薬1", json.dumps(second, ensure_ascii=False))
+        self.assertNotIn("合成薬3", json.dumps(second, ensure_ascii=False))
+        self.assertEqual(self.read(rx, position=2, revision=second["revision"]), second)
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            self.read(rx, position=1, revision=second["revision"])
+        with self.assertRaisesRegex(ValueError, "not_found"):
+            self.read(rx, position=4)
 
     def test_patient_and_indirect_references_are_checked_before_disclosure(self):
         rx = self.issue(_drug())

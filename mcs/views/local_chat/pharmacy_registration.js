@@ -227,7 +227,13 @@ function rxRegistrationReview(patientId, checked, current, {sourceVersions, pati
       const state = !complete ? "処方全体の期間は未確定で登録します。" :
         !box || box.disabled ? "服用期間は未確定で登録します。" : "";
       summary.textContent = [state,
-        !complete && "開始日が空欄の薬　" + missing.map(line => `剤${line.rp_no} ${line.drug_name}`).join("、"),
+        !complete && "開始日が空欄の薬　" + missing.map(line => {
+          const position = lines.indexOf(line) + 1;
+          const pending = Array.isArray(checked.medication_changes) && checked.medication_changes.some(item =>
+            item?.position === position && item.role === "temporary" && item.confirmation === "pending");
+          return `剤${line.rp_no} ${line.drug_name}` + (pending ? "　臨時・未確認" : "");
+        }).join("、"),
+        !complete && !pharmacist && review.previous_rps > 0 && "開始日の確認と期間の確定は薬剤師に引き継いでください。",
         unknown && "由来が不明な開始日があります。原本で確認してください。",
         `服用開始日　前回由来 ${review.previous_rps}剤・個別指定 ${review.individual_rps}剤`,
         ...[...ends].map(([day, rps]) => `前回${day}まで　${[...rps].join("、")}`)].filter(Boolean).join("\n");

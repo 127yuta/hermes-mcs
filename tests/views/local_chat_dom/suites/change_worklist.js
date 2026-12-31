@@ -248,6 +248,221 @@ async function exactUse() {
   });
 }
 module.exports.push(whenPharmacy(collected("1588 同じ提案の使用回を区別し、遅れた応答や旧版を適用しない", exactUse)));
+async function worklistOrderAndDocumentVersions() {
+  // B + N09: carry prescriptionVersion/orderVersion for orders and documentVersion/confirmedVersion for documents.
+  await workday(async ({home, host, signal, moves, rows, reply}) => {
+    rows[0] = {...rows[0], visit_id: 17};
+    rows[2] = {...rows[2], id: 5, visit_id: 6, version: 4, edition: 2, document_kind: "pharmacy.visit_report",
+      organization: 19, contact: 7, relation: "physician", label: "訂正後の提供先を再確認"};
+    const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+    host.append(panel.box);
+    await panel.load(DAY);
+
+    // 1. Order click carries both prescriptionVersion (current_version) and orderVersion (version), plus back.
+    button(host, "処方を開く").onclick();
+    assert.equal(moves.length, 1);
+    assert.equal(moves[0][0].prescription_id, 8);
+    assert.equal(moves[0][2].expectedVersion, 2, "expectedVersion carries current_version");
+    assert.equal(moves[0][2].workTarget.prescriptionVersion, 2);
+    assert.equal(moves[0][2].workTarget.orderVersion, 1);
+    assert.equal(moves[0][2].workTarget.order, 3);
+    assert.equal(moves[0][2].workTarget.visit, 17);
+    assert.ok(moves[0][2].workTarget.back?.changeWork);
+
+    // 2. Document click carries documentVersion and confirmedVersion separately (never expectedVersion).
+    button(host, "文書を開く").onclick();
+    assert.equal(moves.length, 2);
+    assert.equal(moves[1][0].document_id, 5);
+    assert.equal(moves[1][2].expectedVersion, undefined, "document never reuses prescription expectedVersion");
+    assert.equal(moves[1][2].workTarget.documentVersion, 4);
+    assert.equal(moves[1][2].workTarget.confirmedVersion, 2);
+    assert.equal(moves[1][2].workTarget.documentReviewReason, "訂正後の提供先を再確認");
+
+    // 3. Same patient/visit/document/recipient with version/edition 4/2 -> 5/3 produces distinct version context.
+    rows[2] = {...rows[2], version: 5, edition: 3};
+    await panel.load(DAY);
+    button(host, "文書を開く").onclick();
+    assert.equal(moves.length, 3);
+    assert.equal(moves[2][2].workTarget.documentVersion, 5);
+    assert.equal(moves[2][2].workTarget.confirmedVersion, 3);
+
+    // 4. Unconfirmed document (edition null or 0) keeps confirmedVersion as null, never 0.
+    for (const edition of [null, 0, undefined]) {
+      rows[2] = {...rows[2], version: 6, edition};
+      await panel.load(DAY);
+      button(host, "文書を開く").onclick();
+      const last = moves.at(-1)[2].workTarget;
+      assert.equal(last.documentVersion, 6);
+      assert.equal(last.confirmedVersion, null, `unconfirmed edition (${edition}) must not become 0`);
+    }
+
+    // 5. Return & switch owner filter ("mine") drops unassigned rows and prevents stale navigation;
+    //    delayed response during actor switch is discarded.
+    await button(host, "自分").onclick();
+    assert.equal(button(host, "文書を開く"), null);
+    let releaseDelayed;
+    sandbox.api = () => new Promise(resolve => {releaseDelayed = resolve;});
+    const pending = panel.load(DAY);
+    home.actor = 2;
+    releaseDelayed(reply(rows));
+    await pending;
+    assert.doesNotMatch(content(host), /処方 8|文書 5/);
+  });
+
+  // B end-to-end: (i) both match, (ii) transfer-only rx 2->3 stops focusRegisterHit,
+  // (iii) order 1->2 only opens rx 2 then dispensing handoffRead catches mismatch (pharmacist & non-pharmacist & denied),
+  // (iv) cancelled/missing target stops cleanly.
+  const realOpenRegisterSearchHit = sandbox.openRegisterSearchHit;
+  await workday(async ({home, host}) => {
+    const saved = {setScreen: sandbox.setScreen, api: sandbox.api, hcPost: sandbox.hcPost};
+    const posts = [], handoffCalls = [];
+    sandbox.hcPost = async (...a) => {posts.push(a); return {record: {}};};
+    sandbox.openRegisterSearchHit = realOpenRegisterSearchHit;
+    try {
+      home.meta = {...home.meta, modules: [{name: "pharmacy", search: {prescriptions: {
+        label: "処方", section: "prescriptions", records: {prescription_id: "処方"}}}}]};
+      const runRxJump = async renderedVersion => {
+        let opened;
+        sandbox.setScreen = (_, opts) => {opened = opts;};
+        sandbox.pharmacyOpenRegister({
+          patient: 1, prescription: 8, prescriptionVersion: 2, order: 3, orderVersion: 1,
+          back: {screen: "today", changeWork: true, current: sandbox.careScopeGuard()},
+        }, "prescriptions");
+        assert.ok(opened && opened.onShown);
+        home.mode = "patients";
+        home.patient = 1;
+        home.patientIdentity = {patient_id: 1, name: "合成 同姓甲"};
+        const nodes = [];
+        if (renderedVersion != null) {
+          const entry = sandbox.el("details", null, "rx-entry", sandbox.el("summary", "処方 8"));
+          entry.registerVersion = renderedVersion;
+          sandbox.registerRecord(entry, {patient_id: 1, prescription_id: 8, version: renderedVersion}, "prescription_id");
+          nodes.push(entry);
+        }
+        const card = sandbox.card("処方", nodes, {wide: true});
+        card.dataset.registerSection = "prescriptions";
+        const heading = card.querySelector("h3");
+        card.registerReady = Promise.resolve();
+        home.page = sandbox.el("div", null, "hc-register", card);
+        host.replaceChildren(home.page);
+        heading.tabIndex = -1;
+        heading.focus();
+        await opened.onShown("edit");
+        await settle();
+        return {card, opened};
+      };
+
+      // (i) both match (rx v2)
+      const matched = await runRxJump(2);
+      assert.equal(matched.card.querySelector("details").open, true);
+      assert.match(content(matched.card), /選んだ処方/);
+      assert.doesNotMatch(content(matched.card), /選んだ処方の版を確認できません/);
+
+      // (ii) transfer-only prescription bump 2 -> 3: blocked without confirming stale row or posting
+      const bumped = await runRxJump(3);
+      assert.equal(Boolean(bumped.card.querySelector("details").open), false);
+      assert.match(content(bumped.card), /選んだ処方の版を確認できません/);
+
+      // (iv) missing/voided target absent from list
+      const missing = await runRxJump(null);
+      assert.equal(missing.card.querySelector("details"), null);
+      assert.match(content(missing.card), /選んだ処方の版を確認できません/);
+
+      // (iii) order 1 -> 2 only: rx v2 opened, then moving to dispensing runs handoffRead and detects mismatch
+      const baseRx = {prescription_id: 8, patient_id: 1, version: 2, issued_on: "2026-12-20",
+        institution: "合成院", lines: [], prep_groups: [], mixes: [], instructions: []};
+      const baseOrder = {order_id: 3, patient_id: 1, prescription_id: 8, version: 2, current_version: 2,
+        kind: "regular", status: "open", step: "input", priority: "normal", issued_on: "2026-12-20",
+        patient_name: "合成 同姓甲", events: []};
+      for (const role of ["pharmacist", "clerk", "denied"]) {
+        handoffCalls.length = 0;
+        home.mode = "pharmacy.dispensing";
+        home.patient = null;
+        home.resident = true;
+        home.readOnly = false;
+        home.staff = [{staff_id: 1, active: true, name: "合成 甲",
+          qualifications: role === "clerk" ? ["core.clerk"] : ["pharmacy.pharmacist"]}];
+        home.meta = {...home.meta, write_level: role === "clerk" ? "nonclinical_write" : "clinical_confirm",
+          modules: [{name: "pharmacy"}], dispensing: {kinds: {regular: "定期"}, steps: {input: "入力"}, priorities: {normal: "通常"}}};
+        sandbox.api = async (route, params) => {
+          handoffCalls.push([route, {...params}]);
+          if (route.endsWith(".board")) return {items: [baseOrder], total: 1};
+          if (route.endsWith(".order")) {
+            if (role === "denied") throw Object.assign(new Error("forbidden"), {status: 403, code: "pharmacist_required"});
+            return {record: baseOrder, prescription: baseRx,
+              handoff: {role: "pharmacist", has_order: true, order: baseOrder, diff: null, links: [], reference_state: "verified"}};
+          }
+          return {items: []};
+        };
+        const target = {patient: 1, prescription: 8, prescriptionVersion: 2, order: 3, orderVersion: 1,
+          back: {screen: "today", changeWork: true, current: sandbox.careScopeGuard()},
+          current: sandbox.careScopeGuard()};
+        sandbox.showDispensingBoard({patient: 1, prescription: 8, workTarget: target});
+        await settle();
+        const orderReq = handoffCalls.find(([r]) => r.endsWith(".order"));
+        assert.ok(orderReq, `${role}: reads dispensing.order`);
+        if (role === "pharmacist" || role === "denied") {
+          assert.equal(orderReq[1].part, "handoff");
+          assert.equal(orderReq[1].version, 1);
+          assert.equal(orderReq[1].prescription_version, 2);
+        }
+        const boardText = content(document.getElementById("panel-view"));
+        if (role === "denied") {
+          assert.match(boardText, /職員のログインと閲覧範囲を確認してください/);
+        } else {
+          assert.match(boardText, /指図または処方の版が変わりました/, `${role}: catches order version 1 -> 2 mismatch`);
+        }
+      }
+      // Today can point to an order linked to a visit on a different day from the due date.
+      home.staff[0].qualifications = ["pharmacy.pharmacist"];
+      const appointment = {patient_id: 1, visit_id: 17, visit_date: DAY, created_at: 49, status: "planned",
+        kind: "pharmacy.home_visit", start_time: "09:00"};
+      for (const state of ["planned", "cancelled", "reassigned"]) {
+        const record = {...baseOrder, version: 1, visit_id: state === "reassigned" ? 18 : 17, visit_created_at: 49,
+          visit_date: DAY, visit_status: state === "cancelled" ? state : "planned", due_on: "2026-12-25"};
+        const target = {patient: 1, prescription: 8, prescriptionVersion: 2, order: 3, orderVersion: 1, visit: 17,
+          back: {screen: "today", changeWork: true}, current: sandbox.careScopeGuard()};
+        sandbox.api = async (route, params) => {
+          if (route.endsWith(".board")) return {items: [record], total: 1};
+          if (route.endsWith(".order")) return {record, prescription: baseRx,
+            handoff: {role: "pharmacist", has_order: true, order: record, diff: null, links: [], reference_state: "verified"}};
+          if (route === "hc/visits" && params.visit === 17 && params.patient === 1) return {items: [appointment]};
+          return {items: []};
+        };
+        sandbox.showDispensingBoard({patient: 1, prescription: 8, workTarget: target});
+        await settle();
+        const detail = home.page.querySelector(".dispensing-detail");
+        if (state === "planned") {
+          assert.match(content(detail), /訪問ID 17/);
+          let opened;
+          sandbox.setScreen = (screen, options) => {opened = {screen, ...options};};
+          await button(detail.querySelector(".pharmacy-flow"), "スケジュール").onclick();
+          assert.deepEqual([opened.screen, opened.date, opened.chartTarget.visitId], ["visits", DAY, 17]);
+          const {work} = opened.chartTarget;
+          assert.equal(work.orderVersion, 1, "the appointment must not drop the order version");
+          record.version++;
+          for (const role of ["core.clerk", "pharmacy.pharmacist"]) {
+            home.staff[0].qualifications = [role];
+            const fromDay = {...work, patient: 1, visit: 17, back: {screen: "visits", visitId: 17},
+              current: sandbox.careScopeGuard()};
+            sandbox.showDispensingBoard({patient: 1, prescription: 8, workTarget: fromDay});
+            await settle();
+            const changed = home.page.querySelector(".dispensing-detail");
+            assert.match(content(changed), /指図または処方の版が変わりました/, role);
+            assert.equal(changed.querySelector(".record-actions"), null);
+          }
+        } else {
+          assert.match(content(detail), /指図の状態または関連訪問が変わりました/);
+          assert.equal(detail.querySelector(".record-actions"), null);
+        }
+      }
+      assert.equal(posts.length, 0, "viewing never selects/confirms an order or writes");
+    } finally {
+      Object.assign(sandbox, saved);
+    }
+  });
+}
+module.exports.push(whenPharmacy(collected("N09・B 今日の指図と文書の版文脈を引き継ぎ再照合する", worklistOrderAndDocumentVersions)));
 
 async function separateVisitAndDeadline() {
   await workday(async ({host, signal, rows, moves, reply}) => {

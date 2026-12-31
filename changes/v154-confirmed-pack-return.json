@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "転院の追記後も確認済みの旧包を参照できるように修正",
+  "summary": "転院の追記だけで処方の版が変わった場合も、薬剤師は調剤指図から同じ指示の旧包を確認できます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "別の版は、同じ処方の指示とサーバーで照合済みの参照だけが対象です。開いた先で現物の記録と版、日付、服用時点、薬の変更を照合します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_dispensing.js",
+    "tests/views/local_chat_dom/suites/rx_change_impact.js"
+  ]
+}
