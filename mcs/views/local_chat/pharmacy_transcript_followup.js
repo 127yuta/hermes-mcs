@@ -112,7 +112,7 @@ function followupTextarea(label, name, attrs = {}) {
 
 // 1件の用件または1つの反映先ごとに、照会と再送で最初の操作番号と内容を共有する。
 function followupSubmission({root, buttons, status, guard, verb, route, lookup, describe, problem, onSaved, onRejected}) {
-  let busy = false, pending = null, locked = [];
+  let busy = false, pending = null, retryConflict = null, locked = [];
   const canStart = () => !busy && !pending && guard();
 
   function offerCheck(payload, mayRetry = false) {
@@ -131,7 +131,7 @@ function followupSubmission({root, buttons, status, guard, verb, route, lookup, 
   }
 
   async function run(payload, check = false) {
-    if (busy || !guard() || (pending && pending !== payload)) return;
+    if (busy || !guard() || (pending && pending !== payload) || (retryConflict && !check)) return;
     busy = true;
     root.setAttribute("aria-busy", "true");
     if (!pending) {
@@ -153,15 +153,17 @@ function followupSubmission({root, buttons, status, guard, verb, route, lookup, 
         record = res?.record || res;
       }
       if (!guard()) return;
-      if (!record) return offerCheck(payload, check && record === null);
+      // 再送が競合した後、同じ操作番号で未保存を確認できたときだけ選び直せる。
+      if (retryConflict && check && record === null) rejected = retryConflict;
+      else if (!record) return offerCheck(payload, check && record === null);
+      retryConflict = null;
       pending = null;
-      status.textContent = describe(record, payload, check);
+      if (!rejected) status.textContent = describe(record, payload, check);
     } catch (error) {
       if (!guard()) return;
       // 再送の拒否は、最初に送った分が保存されなかったことを示さない。
+      if (pending && !check && onRejected && error?.code === "version_conflict") retryConflict = error;
       if (pending || error?.code === "outcome_unknown") return offerCheck(payload);
-      status.className = "state-note";
-      status.textContent = verb + "できませんでした。" + problem(error);
       rejected = error;
     } finally {
       busy = false;
@@ -173,8 +175,11 @@ function followupSubmission({root, buttons, status, guard, verb, route, lookup, 
         locked = [];
       }
     }
-    if (rejected) await onRejected?.(rejected);
-    else await onSaved?.(record);
+    if (rejected) {
+      status.className = "state-note";
+      status.textContent = verb + "できませんでした。" + problem(rejected);
+      await onRejected?.(rejected);
+    } else await onSaved?.(record);
   }
 
   return {canStart, send: run};
