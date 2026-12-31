@@ -1368,7 +1368,8 @@ function residualDecisionFacts(basis, line, check) {
       check.planned_days !== course.days || check.started_on !== course.started_on || check.ended_on !== course.ended_on) return hold();
   const pending = answer.status === "sent" && answer.version === version;
   if (!pending && !(["partial", "reflected"].includes(answer.status) && answer.version === version + 1)) return hold();
-  return {pending, items: [el("strong", "訂正時の選択　" + residualActions[action]), el("p", residualPeriodText(choice)),
+  return {pending, items: [el("p", null, null, el("strong", "訂正時の選択　" + residualActions[action])),
+    el("p", residualPeriodText(choice)),
     el("p", "照会" + id + "・第" + version + "版の回答　" + (pending ? "照会の反映は未記録" :
       answer.status === "partial" ? "一部反映の記録あり" : "反映の記録あり"))]};
 }
@@ -1387,11 +1388,15 @@ function residualCorrectionFacts(data, line, previous, reference) {
   if (check.prior_inquiry_id != null && (!Number.isSafeInteger(check.prior_inquiry_id) || check.prior_inquiry_id < 1 ||
       effective.applied_inquiry_id !== check.prior_inquiry_id ||
       effective.days !== check.effective_days)) throw new Error();
+  const sameProduct = u => u.drug_system === line.code_system && u.drug_key === (line.drug_code || line.drug_name);
   const linked = uses.filter(u => u.line_key === line.line_key && u.state !== "cancelled" && u.cancelled_at == null);
   const use = linked.find(u => u.state === "active");
   if (linked.length > 1 || (use?.use_id ?? null) !== check.use_id ||
       linked.some(u => u.prescription_id !== data.prescription_id || u.current_version !== data.version ||
-        u.line_no !== line.ordinal || u.drug_system !== line.code_system || u.drug_key !== (line.drug_code || line.drug_name))) throw new Error();
+        u.line_no !== line.ordinal || !sameProduct(u))) throw new Error();
+  // Like _recheck_guards, keep the warning for this product without assigning an old use to a new ordinal.
+  const hasUse = linked.length > 0 || uses.some(u => u.state === "recheck" && u.line_key == null && u.cancelled_at == null &&
+    (sameProduct(u) || u.drug_system === "" && u.drug_key === line.drug_name));
   const conflict = effective.conflict || plan.recheck_required;
   const reasons = new Set(check.reasons);
   const contradictory = check.delivery_conflict || reasons.has("delivery_conflict");
@@ -1408,7 +1413,7 @@ function residualCorrectionFacts(data, line, previous, reference) {
       "residual_condition_unconfirmed", "storage_unconfirmed", "appearance_unconfirmed", "regimen_unconfirmed"].includes(reason));
   const clear = !uncertain && !reasons.size;
   const canEstimate = !conflict && !contradictory && !zero && !effective.regimen_changed && !effective.regimen_unconfirmed &&
-    !linked.length && !check.prior_inquiry_id && !check.double_reduction_guard && !check.course_decision && !delivery &&
+    !hasUse && !check.prior_inquiry_id && !check.double_reduction_guard && !check.course_decision && !delivery &&
     plan.days === line.days && (clear || beforeInquiry || beforeReport);
   if (canEstimate && clear && !check.follow_up)
     return {items: [el("p", "この薬に対応する残薬調整の記録は見つかりません。", "hc-quiet")], canEstimate};
@@ -1431,7 +1436,7 @@ function residualCorrectionFacts(data, line, previous, reference) {
   const decision = check.course_decision;
   const selection = decision && residualDecisionFacts(basis, line, check);
   // A verified choice awaiting its reflection receipt also carries the double-reduction guard.
-  const unconfirmed = reasons.has("residual_item_unconfirmed") && !(selection?.pending && !conflict && !linked.length);
+  const unconfirmed = reasons.has("residual_item_unconfirmed") && !(selection?.pending && !conflict && !hasUse);
   const warnings = [];
   if (contradictory) warnings.push("交付と非交付の記録が一致しません。交付実績と調剤資料を確認してください。");
   else if (check.not_dispensed) warnings.push("非交付の記録があります。照会状況を確認してください。");

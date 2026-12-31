@@ -30,7 +30,7 @@ async function checkDeliveryReview(flags, expected, absent, inspect, prepare) {
     data.counts = [];
     data.reconciliation.uses = [];
     Object.assign(data.reconciliation.lines[0], {use_id: null, double_reduction_guard: false, route: "review", ...flags});
-    prepare?.(data.reconciliation.basis);
+    prepare?.(data.reconciliation.basis, data.reconciliation.uses);
     const form = h.run("rxForm")(1, rx, () => {});
     document.body.append(form);
     await settle();
@@ -413,16 +413,27 @@ async function checkCourseAfterSave() {
   const course = {started_on: "2026-11-13", ended_on: "2026-12-03", days: 21};
   const supply = {started_on: "2026-11-20", ended_on: "2026-12-03", days: 14};
   const choice = {status: "selected", action: "residual_first", inquiry_id: 14, inquiry_version: 5, course, supply};
-  const read = (decision, answer, expected, absent) => checkDeliveryReview(
+  const read = (decision, answer, expected, absent, use) => checkDeliveryReview(
     {course_decision: decision, planned_days: course.days, started_on: course.started_on, ended_on: course.ended_on,
       ...(answer.status === "sent" ? {double_reduction_guard: true, reasons: ["residual_item_unconfirmed"]} : {})},
-    expected, absent, null, basis => {
-      Object.assign(basis.original_prescription.lines[0], supply);
+    expected, absent, null, (basis, uses) => {
+      const line = basis.original_prescription.lines[0];
+      Object.assign(line, supply);
+      if (use) uses.push({line_key: null, state: "recheck", cancelled_at: null, prescription_id: basis.prescription_id,
+        current_version: basis.original_prescription.version, drug_system: line.code_system, drug_key: line.drug_code, ...use(line)});
       basis.inquiries = {items: [{inquiry_id: 14, ...answer}]};
     });
   const pending = {status: "sent", version: 5};
   await read(choice, pending, /訂正時の選択.*残薬を先に使う.*服用全体.*2026-11-13.*今回分.*2026-11-20.*照会の反映は未記録/s,
     /残薬から依頼日数を試算|反映の記録あり|減数に使った残薬が不明/);
+  // Correcting a different line can detach an earlier use. It still guards the product, not its old ordinal.
+  for (const use of [() => ({line_no: 2}), line => ({drug_system: "", drug_key: line.drug_name})]) {
+    await read(choice, pending, /減数に使った残薬が不明.*訂正時の選択.*照会の反映は未記録/s,
+      /残薬から依頼日数を試算|反映の記録あり/, use);
+  }
+  for (const use of [() => ({drug_key: "690000002"}), () => ({cancelled_at: 12}), () => ({line_key: "rx:7:pos:5"})]) {
+    await read(choice, pending, /訂正時の選択.*照会の反映は未記録/s, /減数に使った残薬が不明/, use);
+  }
   await read(choice, {status: "partial", version: 6}, /一部反映の記録あり/, /照会の反映は未記録/);
   await read(choice, {...pending, version: 7}, /減数に使った残薬が不明.*服用期間は要確認/s, /訂正時の選択/);
   await read({...choice, supply: {...supply, ended_on: "2026-12-01"}}, pending, /服用期間は要確認/, /訂正時の選択/);
