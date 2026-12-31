@@ -415,8 +415,11 @@ async function checkEstimateWithInstruction() {
     "storage_unconfirmed", "appearance_unconfirmed", "regimen_unconfirmed"]};
   await checkDeliveryReview(inquiry, /この薬の照会状況を確認.*残薬から依頼日数を試算/s,
     /調整の記録は見つかりません/, null, instruction("inquiry"));
-  await checkDeliveryReview(inform, /用法・用量の変更は未確認.*残薬の記録と処方を照合.*残薬から依頼日数を試算/s,
-    /調整の記録は見つかりません/, null, instruction("reduce_inform"));
+  await checkDeliveryReview(inform, /用法・用量の変更は未確認.*薬歴・残薬の状態・保管方法・外観が未確認です。.*残薬から依頼日数を試算/s,
+    /調整の記録は見つかりません|残薬の記録と処方を照合/, null, instruction("reduce_inform"));
+  await checkDeliveryReview({reasons: ["appearance_unconfirmed", "appearance_unconfirmed", "unknown"]},
+    /外観が未確認です。.*残薬の記録と処方を照合/s,
+    /薬歴・|残薬の状態・|保管方法・|外観.*外観|unknown|残薬から依頼日数を試算/s, null, instruction("reduce_inform"));
   for (const flags of [{zero_delivery_check: true}, {delivery_conflict: true}, {double_reduction_guard: true},
     {reasons: ["regimen_changed"]}, {reasons: ["residual_item_unconfirmed"]}, {reasons: ["unknown"]}]) {
     await checkDeliveryReview({...inquiry, ...flags}, /確認/, estimate, null, instruction("inquiry"));
@@ -625,6 +628,57 @@ async function checkResidualCourse() {
     assert.ok(!button(area, action));
     assert.deepEqual(grid.collect(), before);
     choose(0);
+    await compare.onclick();
+    const oldApply = button(area, action), other = grid.rows()[1];
+    other.openMore();
+    const comment = other.more.comment, original = comment.value;
+    h.type(form, "合成の変更", comment);
+    assert.ok(!grid.canSplit());
+    options()[1].focus();
+    choose(1);
+    assert.equal(options().length, 0);
+    assert.equal(document.activeElement, check);
+    assert.match(content(area), /服用期間を選択できません/);
+    assert.ok(!button(area, action));
+    h.type(form, original, comment);
+    assert.ok(grid.canSplit());
+    await oldApply.onclick();
+    assert.ok(!grid.rpSplit);
+    await compare.onclick();
+    assert.deepEqual(h.posts.at(-1)[1].rp_split_preview.days_by_line, [{position: 1, days: 21}]);
+    assert.ok(!button(area, action));
+
+    // Even when shortening is available, the record list can still reject the offered prescription.
+    let rejectCounts;
+    h.answers[route] = () => new Promise((_, reject) => {rejectCounts = reject;});
+    h.writes[preview] = () => reply({...answer, status: "review", reason: "multiple_items",
+      item_key: null, item_version: null, requested_days: null, periods: {shorten: offer.periods.shorten}});
+    const waiting = check.onclick();
+    await settle();
+    assert.match(content(area), /手持ちと処方を照合しています/);
+    assert.equal(options().length, 0);
+    // An ordinary split without a period can still be compared while the lookup is pending.
+    h.writes[preview] = () => splitResponse(rx);
+    await compare.onclick();
+    assert.deepEqual(h.posts.at(-1)[1].rp_split_preview.days_by_line, [{position: 1, days: 21}]);
+    const pendingApply = button(area, action);
+    assert.ok(pendingApply);
+    rejectCounts(new Error("offline"));
+    await waiting;
+    assert.match(content(area), /処方・残薬・回答を照合できません/);
+    assert.equal(options().length, 0);
+    assert.ok(!button(area, action));
+    await pendingApply.onclick();
+    assert.ok(!grid.rpSplit);
+    assert.equal(input.value, "21");
+    assert.deepEqual(grid.collect(), before);
+
+    h.answers[route] = data;
+    h.writes[preview] = () => reply(answer);
+    await check.onclick();
+    assert.ok(options().every(option => !option.checked));
+    choose(0);
+    h.writes[preview] = () => split;
     await compare.onclick();
     await button(area, action).onclick();
     assert.equal(grid.rpSplit.days_by_line[0].course_action, "residual_first");
