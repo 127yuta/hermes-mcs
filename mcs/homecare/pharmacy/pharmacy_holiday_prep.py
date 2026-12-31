@@ -59,6 +59,17 @@ def due_entries(patient, computed_row, readings):
     """
     patient_id, name = patient
     entries = []
+    # The patient-wide row carries shaped corrections without their identity; the same live correction leads the
+    # owning source's raw reading with it, on the same day. The identity keys the duplicate detection, so a
+    # corrected day of one source is one entry however many readings reflect it — while another source's day,
+    # even the same day, stays.
+    correction_ids = {}
+    for reading in readings:
+        if reading.get("human_adjustment"):
+            correction_ids[("next", expected.leading_date(reading))] = reading["human_adjustment"]["adjustment_id"]
+        first = reading.get("first_runout") or {}
+        if first.get("human_adjustment"):
+            correction_ids[("runout", first.get("date"))] = first["human_adjustment"]["adjustment_id"]
 
     def add(kind, date, basis, corrected, **detail):
         if date:
@@ -66,34 +77,51 @@ def due_entries(patient, computed_row, readings):
                             "basis": basis, "corrected": corrected, **detail})
 
     if computed_row is not None:
+        correction = computed_row.get("human_adjustment")
         add("next", expected.leading_date(computed_row), (computed_row.get("basis") or {}).get("prescription_id"),
-            bool(computed_row.get("human_adjustment")), row=computed_row, scope="patient")
+            bool(correction), row=computed_row, scope="patient",
+            adjustment=correction_ids.get(("next", expected.leading_date(computed_row))))
         first = computed_row.get("first_runout")
         if first and first.get("date"):
-            corrected = bool(first.get("human_adjustment"))
+            correction = first.get("human_adjustment")
+            corrected = bool(correction)
             shaped = {key: value for key, value in first.items() if not (corrected and key in ("drug_name", "position"))}
-            add("runout", first["date"], first.get("prescription_id"), corrected, first=shaped, scope="patient")
+            add("runout", first["date"], first.get("prescription_id"), corrected, first=shaped, scope="patient",
+                adjustment=correction_ids.get(("runout", first["date"])))
     for item in expected.standing_dates(readings, "next"):
         reading = item["reading"]
+        correction = reading.get("human_adjustment")
         add("next", item["date"], (reading.get("basis") or {}).get("prescription_id"), item["corrected"],
             row=_row(patient_id, name, reading), reading=reading, scope="source",
+            adjustment=(correction or {}).get("adjustment_id"),
             source={field: reading["source"][field] for field in ("prescription_id", "version", "institution", "department")})
     for item in expected.standing_dates(readings, "runout"):
         reading = item["reading"]
         first = reading.get("first_runout") or {}
+        correction = first.get("human_adjustment")
+        # The runout's own owner, never the arrival's: the two can be different prescriptions of one source.
+        owner = reading.get("runout_source") or reading["source"]
         add("runout", item["date"], first.get("prescription_id"), item["corrected"], reading=reading, first=first,
             scope="source",
-            source={field: reading["source"][field] for field in ("prescription_id", "version", "institution", "department")})
+            adjustment=(correction or {}).get("adjustment_id"),
+            source={field: owner[field] for field in ("prescription_id", "version", "institution", "department")})
     return entries
 
 
 def dedupe_entries(entries):
-    """Drop only exact duplicates of kind+date+basis. Same-day entries of another kind or source stay."""
+    """Drop only exact duplicates of kind+date+basis. Same-day entries of another kind or source stay.
+
+    The basis of a corrected day is the correction itself, never the calculation it replaced: the correction
+    of one source is one judgment however many readings reflect it, so a patient-wide row and its own source
+    collapse, while another source's day — even the same day — stays. The calculation's prescription keys an
+    uncorrected day, because a corrected runout names no prescription at all."""
     seen = set()
     out = []
     for entry in entries:
-        key = (entry["kind"], entry["date"], entry["basis"]) if entry["basis"] is not None else None
-        if key is not None:
+        basis = ("correction", entry["adjustment"]) if entry.get("adjustment") is not None else (
+            ("prescription", entry["basis"]) if entry["basis"] is not None else None)
+        if basis is not None:
+            key = (entry["kind"], entry["date"], basis)
             if key in seen:
                 continue
             seen.add(key)

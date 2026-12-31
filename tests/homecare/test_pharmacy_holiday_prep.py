@@ -476,3 +476,61 @@ def test_the_detail_listing_query_count_does_not_grow_with_patient_count(tmp_pat
     finally:
         small.close()
         large.close()
+
+
+def test_one_correction_is_one_entry_however_many_readings_reflect_it(world):
+    """同じ薬切れ補正は患者全体と処方元の読取にまたがっても1件だけ。計算元の処方ではなく補正で重複を判定する。"""
+    import pharmacy_supply
+    db, actor, pid, _other = world
+    _prescription(db, actor, pid, "2026-12-01", 28)   # A院: 見込み 2026-12-29
+    rxb = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-12-05", "institution": "合成B院",
+                                    "department": "", "prescriber": "合成医", "note": "",
+                                    "lines": [line("合成薬B", days=21, started_on="2026-12-05")]}, actor=actor)
+    pharmacy_supply.adjust(db, {"patient_id": pid, "kind": "runout", "adjusted_on": "2027-01-02",
+                                "reason": "合成の確認", "basis_prescription_id": rxb["prescription_id"]}, actor=actor, registry=REGISTRY)
+    computed, _unc, sources = prep._expectations(db)
+    own = next((r for r in computed if r["patient_id"] == pid), None)
+    entries = prep.dedupe_entries(prep.due_entries((pid, "合成 患者"), own, sources[(pid, "合成 患者")]))
+    corrected = [entry for entry in entries if entry["kind"] == "runout" and entry["corrected"]]
+    assert len(corrected) == 1, "患者全体と処方元に映る同じ補正は1件"
+    assert corrected[0]["date"] == "2027-01-02"
+
+
+def test_a_correction_does_not_erase_another_sources_same_day(world):
+    """補正された次回と同日に来る別処方元の計算値は残る。"""
+    import pharmacy_supply
+    db, actor, pid, _other = world
+    prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-12-01", "institution": "合成A院",
+                              "department": "", "prescriber": "合成医", "note": "",
+                              "lines": [line("合成薬", days=31, started_on="2026-12-01")]}, actor=actor)  # A院 計算 2027-01-01
+    rxb = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-12-05", "institution": "合成B院",
+                                    "department": "", "prescriber": "合成医", "note": "",
+                                    "lines": [line("合成薬B", days=21, started_on="2026-12-05")]}, actor=actor)
+    pharmacy_supply.adjust(db, {"patient_id": pid, "kind": "next", "adjusted_on": "2027-01-01",
+                                "reason": "合成の確認", "basis_prescription_id": rxb["prescription_id"]}, actor=actor, registry=REGISTRY)
+    computed, _unc, sources = prep._expectations(db)
+    own = next((r for r in computed if r["patient_id"] == pid), None)
+    entries = prep.dedupe_entries(prep.due_entries((pid, "合成 患者"), own, sources[(pid, "合成 患者")]))
+    same_day = [entry for entry in entries if entry["kind"] == "next" and entry["date"] == "2027-01-01"]
+    assert len(same_day) == 2, "補正1件とA院の計算1件。同日でも別根拠は残る"
+    assert {entry["corrected"] for entry in same_day} == {True, False}
+
+
+def test_a_runout_reason_references_the_prescription_the_runout_was_counted_from(world):
+    """薬切れの理由は次回処方の参照ではなく、薬切れ日を数えた処方を指す。"""
+    db, actor, pid, _other = world
+    # 同じ処方元の同日発行が2件。次回は長い行の処方、薬切れは短い行の処方から数える。
+    # 別院にさらに短い残りがあると患者全体の薬切れはそちらになり、合成医院の薬切れは処方元の該当として残る。
+    short = historical(db, {"patient_id": pid, "issued_on": "2026-12-01", "institution": "合成医院",
+                            "lines": [{"drug_name": "合成薬短", "days": 10}]}, actor=actor)
+    long_ = historical(db, {"patient_id": pid, "issued_on": "2026-12-01", "institution": "合成医院",
+                            "lines": [{"drug_name": "合成薬長", "days": 33}]}, actor=actor)
+    historical(db, {"patient_id": pid, "issued_on": "2026-12-01", "institution": "合成別院",
+                    "lines": [{"drug_name": "合成薬乙", "days": 9}]}, actor=actor)
+    result = prep.due_during_detail(db, "2026-12-10", "2027-01-04")
+    row = result["patients"][0]
+    runouts = [reason for reason in row["reasons"] if reason["kind"] == "runout" and reason["basis"] == "source"]
+    assert runouts, "薬切れの該当がある"
+    assert {reason["source"]["prescription_id"] for reason in runouts} == {short["prescription_id"]}, \
+        "最短で切れる行の処方を参照する。次回の参照ではない"
+    assert all(reason["source"]["prescription_id"] != long_["prescription_id"] for reason in runouts)
