@@ -192,6 +192,38 @@ class ResidualProposal(TestCase):
                 self.assertEqual((result["status"], result["on_hand_days"], result["requested_days"]),
                                  ("review", None, None))
 
+    def assert_comments(self, comments, expected, **fields):
+        for comment in comments:
+            with self.subTest(comment=comment):
+                self.fresh()
+                rx = self.prescription(_drug(comment=comment, started_on="2027-01-04", ended_on="2027-01-31", **fields))
+                self.count(15)
+                result = self.propose(rx)
+                self.assertEqual((result["status"], result["requested_days"]), expected)
+
+    def test_conditional_directions_in_the_comment_get_no_requested_days(self):
+        self.assert_comments(("デイサービスの日のみ服用", "症状のある時のみ服用", "飲めるときに服用", "デイサービスの日のみ",
+                              "症状がある場合は服用", "体調をみて内服", "眠れない時に飲む", "時に服用", "朝食後に服用できるとき",
+                              "不定期", "服用は不規則", "一包化、飲めるときに服用", "デイの日は飲まない", "デイの日を除く", "便秘時に使用", "雨の日は休み"), ("review", None))
+
+    def test_contact_notes_and_manner_of_taking_stay_daily(self):
+        self.assert_comments(("受診は不定期", "生活リズムが不規則", "水のみで服用", "水だけで服用してください", "噛まずに服用",
+                              "かまずにそのまま飲んでください", "朝夕食後に服用", "1月31日まで服用", "一包化", "粉砕して服用", "眠気に注意"), ("proposed", 21))
+
+    def test_a_timing_only_note_follows_the_recorded_timing(self):
+        self.assert_comments(("朝のみ服用", "朝食後のみ"), ("proposed", 21), usage="1日1回朝食後")
+        self.assert_comments(("朝のみ服用",), ("review", None))
+
+    def test_an_end_date_without_a_start_keeps_matching_the_note(self):
+        for comment, expected in (("1月31日まで", ("proposed", 21)), ("1月31日まで服用", ("proposed", 21)),
+                                  ("1月24日まで", ("review", None))):
+            with self.subTest(comment=comment):
+                self.fresh()
+                rx = self.prescription(_drug(comment=comment, ended_on="2027-01-31"))
+                self.count(15)
+                result = self.propose(rx)
+                self.assertEqual((result["status"], result["requested_days"]), expected)
+
     def test_a_daily_course_without_dates_still_gets_requested_days(self):
         for fields in ({}, {"started_on": "2027-01-04"}, {"ended_on": "2027-01-31"}):
             with self.subTest(fields=fields):

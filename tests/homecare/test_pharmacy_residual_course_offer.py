@@ -171,6 +171,21 @@ class ResidualCourseOffer(TestCase):
                     self.assertEqual((result["status"], result["requested_days"], result["periods"]),
                                      ("review", None, {}))
 
+    def test_a_conditional_note_offers_neither_days_nor_periods(self):
+        for comment in ("デイサービスの日のみ服用", "症状のある時のみ服用", "飲めるときに服用"):
+            with self.subTest(comment=comment):
+                self.fresh()
+                rx = self.prescription(_drug(comment=comment))
+                self.count(15)
+                for result in (self.offer(rx), self.offer(rx, inquiry=self.answered(rx), days=21)):
+                    self.assertEqual((result["status"], result["requested_days"], result["periods"]),
+                                     ("review", None, {}))
+
+    def test_a_contact_note_keeps_the_periods(self):
+        rx = self.prescription(_drug(comment="受診は不定期、水のみで服用"))
+        self.count(15)
+        self.assertEqual(self.offer(rx)["periods"], BOTH)
+
     def test_used_stock_and_stopped_rows_offer_no_period(self):
         rx = self.prescription()
         item = self.count(20)
