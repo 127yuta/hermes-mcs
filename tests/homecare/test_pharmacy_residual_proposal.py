@@ -213,9 +213,11 @@ class ResidualProposal(TestCase):
 
     def test_the_quantity_proposal_does_not_shorten_the_stated_course(self):
         self.assert_comments(("1/31で終了", "1/31に終了", "2027-01-31で終了", "薬局は7日休み", "薬局は1/3まで休み",
-                              "1/31に内服終了", "１月３１日で投与を終了", "薬局は土日休み"), ("proposed", 21))
+                              "1/31に内服終了", "１月３１日で投与を終了", "薬局は土日休み", "朝夕食後1/31まで",
+                              "1/31まで服用してください", "1月3日休診"), ("proposed", 21))
         self.assert_comments(("1/24で終了", "1/24終了", "７日服用７日休止", "１日服用、１日休み", "7日投与7日休薬",
-                              "7日投与7日お休み", "1/24服用終了", "デイサービスは7日休み、1/24投与終了"), ("review", None))
+                              "7日投与7日お休み", "1/24服用終了", "デイサービスは7日休み、1/24投与終了",
+                              "朝夕食後1/24まで", "夕食後1/31まで"), ("review", None))
 
     def test_a_timing_only_note_follows_the_recorded_timing(self):
         self.assert_comments(("朝のみ服用", "朝食後のみ"), ("proposed", 21), usage="1日1回朝食後")

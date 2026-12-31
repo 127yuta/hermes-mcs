@@ -30,7 +30,7 @@ _RANGE = rf"{_NUMBER}(?:[〜~−・-]|から){_NUMBER}"
 _WEEK_COUNT = re.compile(r"週に?([1-7])回(.+)")
 _INTERVAL = re.compile(r"([1-9][0-9]?)日(?:ごと|毎)(?:に?(?:服用|内服)(?:する)?)?")
 _TAKE = r"(?:服用|服薬|内服|投与)"
-_REST = r"(?:休薬|休止|お?休(?:み|む|んで)?)"
+_REST = r"(?:休薬|休止|お?休(?:み|む|んで|(?=$|[、,。;])))"
 _CYCLE = re.compile(
     rf"(?<![0-9])([0-9]{{1,3}})(日|週)間?(?:連続)?{_TAKE}"
     r"(?:(?:した|の)?(?:後|あと)[には]?|して|し)?[・、,]?"
@@ -49,7 +49,7 @@ _DAY_INTERVAL = re.compile(
     rf"(?:{_RANGE}|[2-9二三四五六七八九十]|[1-9一二三四五六七八九十][0-9一二三四五六七八九十]{{1,2}})日"
     rf"(?:ごと|毎|に{_NUMBER}回|に[1-9一二三四五六七八九十]度)")
 _DATE_LABEL = re.compile(r"(?:年|交付|処方|調剤|服用)月日(?!曜)")
-_FINISH = rf"(?:まで{_TAKE}?|(?:で|に|をもって)?(?:{_TAKE}を?)?終了)"
+_FINISH = rf"(?:まで(?:{_TAKE}(?:してください|する)?)?|(?:で|に|をもって)?(?:{_TAKE}を?)?終了)"
 _CLOSURE = re.compile(
     rf"(?:(?:当|調剤)?薬局|デイサービス)(?:は|が|の)?(?:(?:毎週)?{_DAY}(?:・?{_DAY}){{0,6}}|{_NUMBER}[日週]間?|"
     r"(?:[0-9]{4}[-/年])?[0-9]{1,2}[-/月][0-9]{1,2}日?(?:まで|から)?)"
@@ -87,7 +87,133 @@ def weekday_key(text):
     return None
 
 
+DAILY_COUNT_PREFIX = re.compile(r"(?:(?:1|一)日に?|毎日)([0-9]{1,2}|[一二三四五六七八九十]{1,3})回")
+DOSE_VERBS = tuple(prefix + verb for verb in (
+    "服用してください", "内服してください", "飲んでください", "服用する", "内服する", "飲用する",
+    "服薬する", "服用", "内服", "飲用", "服薬", "飲む", "飲んで") for prefix in ("を", ""))
+_TEXT_CONNECTORS = ("及び", "並びに", "、", "・", "と", "に")
+_MEAL_SUFFIX = re.compile(r"直?[前後]|事中|2時間後")
+_MEAL_SLOTS = {"朝": "morning", "昼": "noon", "夕": "evening"}
+SLOT_WORDS = {**_MEAL_SLOTS, "起床時": "waking", "就寝前": "bedtime", "寝る前": "bedtime", "眠前": "bedtime", "就寝": "bedtime"}
+
+
+def _meal_timing(text: str, pos: int):
+    if text.startswith("毎食", pos):
+        end = pos + 2
+        slots = set(_MEAL_SLOTS.values())
+    else:
+        slots, end = set(), pos
+        while end < len(text) and text[end] in _MEAL_SLOTS:
+            slot = _MEAL_SLOTS[text[end]]
+            if slot in slots:
+                return None
+            slots.add(slot)
+            end += 1
+            if end + 1 < len(text) and text[end] in "、・" and text[end + 1] in _MEAL_SLOTS:
+                end += 1
+        if not slots or not text.startswith("食", end):
+            return None
+        end += 1
+    suffix = _MEAL_SUFFIX.match(text, end)
+    return (suffix.end(), slots, suffix[0]) if suffix else (end, slots, None)
+
+
+def slot_timing(text: str, pos: int):
+    if meal := _meal_timing(text, pos):
+        return meal
+    for word, slot in SLOT_WORDS.items():
+        if text.startswith(word, pos):
+            return pos + len(word), {slot}, None
+    return None
+
+
+def compact_text(text: str) -> str:
+    return "".join(unicodedata.normalize("NFKC", text).split()).rstrip("。．.")
+
+
+def _text_number(raw: str) -> int:
+    if raw.isdigit():
+        return int(raw)
+    digits = {"零": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+    if "十" not in raw:
+        return digits.get(raw, -1) if len(raw) == 1 else -1
+    left, sep, right = raw.partition("十")
+    if not sep or "十" in right:
+        return -1
+    tens = digits.get(left, 1 if not left else -1)
+    ones = digits.get(right, 0 if not right else -1)
+    return tens * 10 + ones if tens >= 0 and ones >= 0 else -1
+
+
+def strip_dose_verb(text: str) -> str:
+    for suffix in DOSE_VERBS:
+        if text.endswith(suffix) and len(text) > len(suffix):
+            return text[:-len(suffix)]
+    return text
+
+
+def _consume_connectors(text: str, pos: int) -> int:
+    while pos < len(text):
+        for connector in _TEXT_CONNECTORS:
+            if text.startswith(connector, pos):
+                pos += len(connector)
+                break
+        else:
+            return pos
+    return pos
+
+
+def parse_daily_text(text: str):
+    rest = compact_text(text)
+    if rest.startswith("【") and rest.endswith("】"):
+        rest = rest[1:-1]
+    rest = strip_dose_verb(rest)
+    # 「分1」は服用日の回数を表す。「毎日」とは区別する。
+    rest = re.sub(r"^分([0-9]{1,2})(?![0-9])", r"1日\1回", rest)
+    pos, count, mentioned, daily = 0, None, {}, False
+    while pos < len(rest):
+        pos = _consume_connectors(rest, pos)
+        if pos >= len(rest):
+            break
+        if count is None and (match := DAILY_COUNT_PREFIX.match(rest, pos)):
+            count = _text_number(match[1])
+            if count < 1:
+                return None
+            pos, daily = match.end(), True
+            continue
+        if marker := next((word for word in ("毎日", "連日") if rest.startswith(word, pos)), None):
+            pos, daily = pos + len(marker), True
+            continue
+        if not (parsed := slot_timing(rest, pos)):
+            return None
+        pos, slots, phase = parsed
+        # 同じ時点の複数指示（朝食直前と直後など）は1回にまとめられない。
+        if mentioned.keys() & slots:
+            return None
+        mentioned.update(dict.fromkeys(slots, phase))
+    return (count, mentioned) if count is not None or daily or mentioned else None
+
+
+def course_timing(part):
+    """時点の直後に、句末まで続く期限か周期が明記されている場合だけ分ける。"""
+    if timing := slot_timing(part, 0):
+        stop = timing[0]
+        course = part[stop:]
+        if stated_end(course) or _CYCLE.fullmatch(course):
+            return part[:stop], course
+    return None
+
+
 def clauses(text, daily=None):
+    """時点と日程の併記を、区切りのある場合と同じ順で照合する。"""
+    for part in _joined_clauses(text, daily):
+        if daily and (timed := course_timing(part)):
+            yield from timed
+        else:
+            yield part
+
+
+def _joined_clauses(text, daily):
     """「月、水、金」や「朝、夕食後」は一つの指示として残し、併記された別の句を分ける。"""
     parts = (part for part in re.split("[、,。;]", text) if part and not _CLOSURE.fullmatch(part))
     current = next(parts, None)
@@ -276,9 +402,27 @@ def has_course_limit(text):
     return _REST_SPAN.search(text) or _ISO_END.search(text) or _END.search(text)
 
 
-def daily_note_conflict(comment, ends):
+def matches_course_timing(prefix, slots, usage):
+    """時点欄が空なら用法の記載と比べる。服用時点の補完には使わない。"""
+    _, named, phase = slot_timing(prefix, 0)
+    if slots is None or (slots and named != set(slots)):
+        return False
+    parsed = parse_daily_text(usage) if isinstance(usage, str) else None
+    if not parsed or not parsed[1]:
+        return bool(slots)
+    count, mentioned = parsed
+    if count not in (None, len(mentioned)) or mentioned.keys() != named:
+        return False
+    return not phase or all(value in (None, phase) for value in mentioned.values())
+
+
+def daily_note_conflict(comment, ends, *, slots, usage):
     """日数で残薬を扱う場合も、日程の指定と単なる連絡を区別する。"""
     for part in clauses(compact_note(comment)):
+        if timed := course_timing(part):
+            if not matches_course_timing(timed[0], slots, usage):
+                return True
+            part = timed[1]
         if stated := stated_end(part):
             if not all(matches_end(stated, end) for end in ends):
                 return True

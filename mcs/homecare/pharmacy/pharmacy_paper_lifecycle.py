@@ -961,6 +961,9 @@ def _paper_schedule_text_kinds(text, *, dose_range=True):
     if schedule_text.STOP.search(compact):
         kinds.add(("stop", compact))
     for part in schedule_text.clauses(compact):
+        if timed := schedule_text.course_timing(part):
+            kinds.add(("course_timings", timed[0]))
+            part = timed[1]
         if stated := schedule_text.stated_end(part):
             kinds.add(("end", stated))
             continue
@@ -1026,7 +1029,11 @@ def has_untranscribed_special_schedule(target, line, schedules, *, slots, ends=(
     if not needed:
         return False
     for kind in tuple(needed):
-        if isinstance(kind, tuple) and kind[0] == "end":
+        if isinstance(kind, tuple) and kind[0] == "course_timings":
+            if not slots or not schedule_text.matches_course_timing(kind[1], slots, line.get("usage")):
+                return True
+            needed.remove(kind)
+        elif isinstance(kind, tuple) and kind[0] == "end":
             if not all(schedule_text.matches_end(kind[1], end) for end in ends or [line.get("ended_on")]):
                 return True
             needed.remove(kind)

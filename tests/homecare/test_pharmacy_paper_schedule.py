@@ -63,12 +63,12 @@ class PaperScheduleNoticeTests(TestCase):
                 self.assertEqual(rx, original)
 
     def test_visit_and_pharmacy_closure_source_notes_do_not_hold(self):
-        for text in ("来週受診", "薬局は7日休み"):
+        for text in ("来週受診", "薬局は7日休み", "14日間休まず服用", "1月3日休診"):
             with self.subTest(text=text):
                 self.assertEqual(day_reasons(_rx(text)), ["", ""])
 
     def test_cycle_lengths_and_start_side_must_be_confirmed_for_the_original_drug(self):
-        for note in ("7日服用7日休止", "7日服用、7日休薬"):
+        for note in ("7日服用7日休止", "7日服用、7日休薬", "朝食後7日服用7日休薬"):
             rx = _rx(note)
             row = rx["lines"][0]
             row.update(started_on="2027-01-01", ended_on="2027-01-14", timings=["morning"])
@@ -101,6 +101,28 @@ class PaperScheduleNoticeTests(TestCase):
                      "1/8服用終了", "薬局は土日休み、1/24服用終了"):
             with self.subTest(note=note):
                 self.assertEqual(day_reasons(_rx(note)), [HOLD, ""])
+
+    def test_the_original_timing_and_deadline_must_both_match(self):
+        supply = dict(started_on="2027-01-11", ended_on="2027-01-31", days=21)
+        for note in ("朝食後1/31まで", "1/31まで服用してください", "朝食後1月31日で服用終了"):
+            with self.subTest(note=note):
+                rx = _rx(note)
+                row = rx["lines"][0]
+                row.update(started_on="2027-01-04", ended_on="2027-01-31", days=28, timings=["morning"])
+                self.assertEqual(day_reasons(rx), ["", ""])
+                _check_shortening(rx, {1: 21}, {1: {"supply": supply}})
+                with self.assertRaises(InvalidFields):
+                    _check_shortening(rx, {1: 21}, {1: {}})
+                if note.startswith("朝"):
+                    row["usage"] = "1日1回朝食前"
+                    self.assertEqual(day_reasons(rx), [HOLD, ""])
+                    row["usage"] = "1日1回朝食後"
+                    self.assertEqual(day_reasons(rx), ["", ""])
+                    for times in (["evening"], [], ["morning", "evening"]):
+                        row["timings"] = times
+                        self.assertEqual(day_reasons(rx), [HOLD, ""])
+                        with self.assertRaises(InvalidFields):
+                            _check_shortening(rx, {1: 21}, {1: {"supply": supply}})
 
     def test_only_a_matching_daily_note_can_be_used_to_convert_quantity_into_days(self):
         rx = _rx()

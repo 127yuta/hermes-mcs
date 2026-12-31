@@ -192,10 +192,12 @@ def line_day_reason(line, period, proposed_days=None):
     comment = line.get("comment")
     if target or comment:
         ends = tuple(_course_limits(line, period, proposed_days))
+        slots = expected.resolve_line_timings(line)
         if target and paper.has_untranscribed_special_schedule(target, line, [item for item, _ in exceptions],
-                                                              slots=expected.resolve_line_timings(line), ends=ends):
+                                                              slots=slots, ends=ends):
             return paper.PAPER_SCHEDULE_UNTRANSCRIBED
-        if isinstance(comment, str) and schedule_text.daily_note_conflict(comment, ends):
+        if isinstance(comment, str) and schedule_text.daily_note_conflict(
+                comment, ends, slots=slots, usage=line.get("usage")):
             return "schedule"
     if line.get("unreadable_direction"):
         return "unconfirmed"

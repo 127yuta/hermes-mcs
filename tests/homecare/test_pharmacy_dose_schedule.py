@@ -770,7 +770,7 @@ class CourseScheduleTests(TestCase):
 
     def test_cycle_notice_must_agree_with_the_confirmed_pattern_for_all_timings(self):
         cycle = _inst(value={"pattern": "cycle", "on_days": 7, "off_days": 7, "phase": "on"})
-        for text in ("7日服用7日休止", "７日服用・７日休薬", "１週間内服、１週間休み"):
+        for text in ("7日服用7日休止", "７日服用・７日休薬", "１週間内服、１週間休み", "朝食後7日服用7日休薬"):
             with self.subTest(text=text):
                 for phase, count in (("on", 8), ("off", 7)):
                     cycle["value"]["phase"] = phase
@@ -815,10 +815,18 @@ class CourseScheduleTests(TestCase):
 
     def test_visit_and_pharmacy_closure_notices_keep_the_daily_schedule(self):
         for note in ("来週受診", "薬局は7日休み", "薬局は日曜休み", "薬局は1/3まで休み",
-                     "薬局は土日休み", "薬局は1週間休み", "デイサービスは7日休み"):
+                     "薬局は土日休み", "薬局は1週間休み", "デイサービスは7日休み", "7日間休まず服用", "1月3日休診"):
             with self.subTest(note=note):
                 plan = _plan(comment=note)
                 self.assertEqual((plan["status"], plan["planned_doses"]), ("resolved", 7))
+
+    def test_timing_before_end_date_is_checked_with_the_same_daily_rules(self):
+        for text, count in (("朝食後1/10まで", 7), ("1/10まで服用してください", 7),
+                            ("夕食後1/10まで", None), ("朝食後1/9まで", None)):
+            with self.subTest(text=text):
+                self.assertEqual(_plan(comment=text)["planned_doses"], count)
+                direction = {"form": "1", "supplements": [{"kind": "5", "text": text}]}
+                self.assertEqual(_plan(direction=direction)["planned_doses"], count)
 
     def test_stated_finish_date_must_match_the_recorded_end(self):
         for text in ("1/8終了", "１月８日に終了", "2027-01-08で終了", "1/8で服用終了", "1月8日投与を終了"):
