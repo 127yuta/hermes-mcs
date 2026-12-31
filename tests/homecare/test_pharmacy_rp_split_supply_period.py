@@ -43,7 +43,7 @@ class SupplyPeriod(TestCase):
                 self.assertEqual((plan["review"], plan["adjustments"][0]["prescribed_days"]), (["lines.1.period"], 21))
 
     def test_recorded_limit_allows_using_the_supply_later_but_not_an_earlier_end(self):
-        for note in ("1/31で終了", "１月３１日まで服用", "1/31終了", "1/31に終了"):
+        for note in ("1/31で終了", "１月３１日まで服用", "1/31終了", "1/31に終了", "1/31で服用終了"):
             with self.subTest(note=note):
                 case = _new("A")
                 case["rx"]["lines"][0]["comment"] = note

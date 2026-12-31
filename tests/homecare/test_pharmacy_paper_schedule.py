@@ -96,7 +96,9 @@ class PaperScheduleNoticeTests(TestCase):
 
     def test_unmatched_course_in_a_longer_direction_stays_on_its_own_row(self):
         for note in ("朝食後7日服用7日休止", "服薬は７日間内服後、７日間休止", "朝食後1/8で終了",
-                     "7日間服用後は7日休止", "7日間服用、次の7日間は休み"):
+                     "7日間服用後は7日休止", "7日間服用、次の7日間は休み",
+                     "7日投与7日お休み", "7日服用7日休", "７日服用７日休んで", "1/8で服用終了",
+                     "1/8服用終了", "薬局は土日休み、1/24服用終了"):
             with self.subTest(note=note):
                 self.assertEqual(day_reasons(_rx(note)), [HOLD, ""])
 
@@ -128,7 +130,7 @@ class PaperScheduleNoticeTests(TestCase):
 
     def test_shortening_without_a_period_keeps_the_original_or_supplement_limit(self):
         for source in ("paper", "supplement"):
-            for note in ("1/31で終了", "1月31日終了", "1/31に終了", "7日間服用した後7日間休み"):
+            for note in ("1/31で終了", "1月31日終了", "1/31に終了", "1/31で服用終了", "7日間服用した後7日間休み"):
                 with self.subTest(source=source, note=note):
                     rx = _rx(note)
                     row = rx["lines"][0]
@@ -144,7 +146,7 @@ class PaperScheduleNoticeTests(TestCase):
                         _check_shortening(rx, {1: 21}, {1: {"supply": supply}})
 
     def test_closure_notices_do_not_hide_a_separate_period_limit(self):
-        for note in ("薬局は1/3まで休み", "薬局は日曜休み"):
+        for note in ("薬局は1/3まで休み", "薬局は日曜休み", "薬局は1週間休み", "デイサービスは7日休み"):
             rx = _rx(note)
             rx["lines"][0]["comment"] = note
             self.assertEqual(day_reasons(rx), ["", ""])

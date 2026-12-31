@@ -35,7 +35,8 @@ def _conditional_note(comment):
     """備考に、毎日の服用と確かめられない句があるか。"""
     for part in schedule_text.clauses(schedule_text.compact_note(comment or "")):
         part = part.rstrip(".")
-        if re.fullmatch(r"(?:服用|内服|服薬)後の[ぁ-んァ-ヶ一-龠]+に注意", part):
+        # 終了日の指定は連日の条件と分け、fits_calendar_days で実際の終了日と照合する。
+        if schedule_text.stated_end(part) or re.fullmatch(r"(?:服用|内服|服薬)後の[ぁ-んァ-ヶ一-龠]+に注意", part):
             continue
         if (_TAKING.search(part) or _CONDITION.search(part)) and _PLAIN.sub("", part):
             return True
