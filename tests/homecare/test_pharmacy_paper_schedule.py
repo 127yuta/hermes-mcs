@@ -338,7 +338,9 @@ class PaperScheduleNoticeTests(TestCase):
 
     def test_unresolved_meal_sequences_are_not_treated_as_contact_notes(self):
         for text in ("朝食前・朝食後", "朝食前と朝食後", "朝食前 朝食後", "朝食前／朝食後",
-                     "朝食前又は朝食後", "1日1回朝食前・1日2回朝食後", "朝食前・朝食後1/31まで"):
+                     "朝食前および朝食後", "朝食前ならびに朝食後", "朝食前か朝食後", "朝食前又は朝食後",
+                     "朝食前もしくは朝食後", "朝食前か朝食後のいずれか", "朝食前と朝食後の2回", "①朝食前②朝食後",
+                     "1日1回朝食前・1日2回朝食後", "朝食前・朝食後1/31まで"):
             for field in ("usage", "comment", "original"):
                 with self.subTest(field=field, text=text):
                     rx = _rx(text if field == "original" else "朝食前")
@@ -353,11 +355,12 @@ class PaperScheduleNoticeTests(TestCase):
                     _check_quantity_only(rx)
                     _check_shortening(rx, {2: 10}, {2: {}})
 
-        rx = _rx("朝食前")
-        rx["lines"][0].update(timings=["morning"], per_day=1, usage="1日1回",
-                              comment="朝食前・朝食後に血圧測定")
-        self.assertEqual(day_reasons(rx), ["", ""])
-        _check_shortening(rx, {1: 21}, {1: {}})
+        for text in ("朝食前・朝食後に血圧測定", "朝食前および朝食後に血圧測定", "朝食前か朝食後に来局"):
+            with self.subTest(contact=text):
+                rx = _rx("朝食前")
+                rx["lines"][0].update(timings=["morning"], per_day=1, usage="1日1回", comment=text)
+                self.assertEqual(day_reasons(rx), ["", ""])
+                _check_shortening(rx, {1: 21}, {1: {}})
 
     def test_original_meal_requires_consistent_times_and_count_in_the_registered_usage(self):
         for usage in ("1日2回", "毎日夜8時に服用", "1日1回夜8時", "1日1回朝食前、1/31まで", "朝食前に1錠服用"):

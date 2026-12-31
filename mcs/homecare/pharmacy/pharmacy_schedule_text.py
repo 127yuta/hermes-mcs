@@ -96,8 +96,10 @@ _DOSE_ENDINGS = tuple(action + ending for action in _DOSE_ACTIONS
                       for ending in ("してください", "して下さい", "すること", "する", ""))
 DOSE_VERBS = tuple(prefix + verb for verb in (
     *_DOSE_ENDINGS, "飲んでください", "飲んで下さい", "飲むこと", "飲む", "飲んで") for prefix in ("を", ""))
-_TEXT_CONNECTORS = ("及び", "並びに", "、", "・", "と", "に")
-_TIMING_CHOICE = re.compile(r"又は|または|あるいは|/")
+_TEXT_CONNECTORS = ("及び", "および", "並びに", "ならびに", "、", "・", "と", "に")
+# 選択肢や回数の追記は、時点が並んだだけの用法に読み替えない。
+_UNCERTAIN_TIMING = re.compile(rf"又は|または|若しくは|もしくは|或いは|あるいは|/|か|も|のいずれか|の{_NUMBER}回")
+_NUMBERED_SLOT = re.compile(r"[0-9]{1,2}[.)]?")
 _MEAL_SUFFIX = re.compile(r"直?[前後]|事中|2時間後")
 _MEAL_SLOTS = {"朝": "morning", "昼": "noon", "夕": "evening"}
 SLOT_WORDS = {**_MEAL_SLOTS, "起床時": "waking", "就寝前": "bedtime", "寝る前": "bedtime", "眠前": "bedtime", "就寝": "bedtime"}
@@ -199,9 +201,12 @@ def _daily_terms(text: str):
         if marker := next((word for word in ("毎日", "連日") if rest.startswith(word, pos)), None):
             pos, daily = pos + len(marker), True
             continue
-        if mentioned and (choice := _TIMING_CHOICE.match(rest, pos)):
-            pos, ambiguous = choice.end(), True
+        if mentioned and (uncertain := _UNCERTAIN_TIMING.match(rest, pos)):
+            pos, ambiguous = uncertain.end(), True
             continue
+        # 丸数字は正規化で数字になる。時点の前の番号を量や回数としては採用しない。
+        if ordinal := _NUMBERED_SLOT.match(rest, pos):
+            pos, ambiguous = ordinal.end(), True
         if not (parsed := slot_timing(rest, pos)):
             return None
         pos, slots, phase = parsed
